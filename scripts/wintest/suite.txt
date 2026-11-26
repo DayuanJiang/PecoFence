@@ -74,6 +74,8 @@ peek-cold-icons    3   ec2    debug   peek-cold-icons.ps1
 peek-chinese       4   ec2    debug   peek-chinese-input.ps1
 update-check       6   ec2    debug   update-check.ps1
 plugins            2   ec2    debug   plugins.ps1
+# The plugin store out of reach (feedback #237, #233, #214): what 设置 › 小工具 says above the list, 重试, a failed install, and the address and reason in the log.
+store-unreachable  2   ec2    debug   store-unreachable.ps1
 # A light plugin's pf.show caption in the rolled title row (feedback #175 for the store's 时钟).
 plugin-caption     1   ec2    debug   plugin-caption.ps1
 plugin-clock       2   ec2    debug   plugin-clock.ps1

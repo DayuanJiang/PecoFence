@@ -2045,11 +2045,14 @@
       c.append(l); list.append(c);
     }
     // The index did not come, or came without passing its check (its signature, an older one).
+    // It comes first: under a long list kept from an earlier read nobody saw it (feedback #237).
     if (pl.status === 'offline' || pl.status === 'unverified') {
-      const c = plEl('div', 'card child'), l = plEl('div', 'l'), r = plEl('button', '', t("重试"));
-      l.append(plEl('div', 's', pl.status === 'offline' ? t("暂时连不上插件目录") : t("插件目录没有通过校验，暂时不用它")));
+      const c = plEl('div', 'card child'), l = plEl('div', 'l'), box = plEl('div'), r = plEl('button', '', t("重试"));
+      if (pl.status === 'offline') box.append(plEl('div', 't', t("连不上插件商店")), plEl('div', 's', t("便签、时钟这些小工具要从商店下载，现在装不了。请检查网络，然后点“重试”。")));
+      else box.append(plEl('div', 's', t("插件目录没有通过校验，暂时不用它")));
+      l.append(box);
       r.onclick = () => send({ type: 'action', name: 'pluginsRefresh' });
-      c.append(l, r); list.append(c);
+      c.append(l, r); list.prepend(c);
     }
     if (pl.held) list.append(plEl('div', 'card child s caution', t("已导入配置。其中的脚本还没有运行。确认这些脚本可信后，在“小工具”页打开“小工具”开关。")));
     // Opened from a fence's menu: its details (插件详情) or its fence's settings (插件设置).

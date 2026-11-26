@@ -135,13 +135,40 @@ fn test_url(test_instance: bool) -> Option<String> {
     url.filter(|u| test_instance && u.starts_with("http://127.0.0.1:"))
 }
 
+/// Why an address gave no index or file, in fixed words: an error's own text names the address,
+/// which the log shared with feedback leaves out (feedback #233: six failed installs, no reason).
+fn failure(error: &str) -> &'static str {
+    if error.starts_with("no answer from ") || error.contains(" took longer than ") {
+        "no answer in time"
+    } else if error.starts_with("HTTP ") {
+        "another status than 200"
+    } else if error.starts_with("WinHttp") {
+        "no connection"
+    } else if error.contains("signature") {
+        "signature"
+    } else if error.starts_with("an older index") {
+        "older than the one kept"
+    } else {
+        "not as expected"
+    }
+}
+
+/// The status of an answer that was not 200 ("HTTP 404 from …").
+fn status_of(error: &str) -> Option<u32> {
+    error.strip_prefix("HTTP ")?.split(' ').next()?.parse().ok()
+}
+
 /// The first address that answers with at most `max` bytes (each gets `wait`).
 fn get_first(urls: &[String], max: usize, wait: std::time::Duration) -> Result<Vec<u8>, String> {
     let mut errors = Vec::new();
-    for url in urls {
+    for (i, url) in urls.iter().enumerate() {
         match super::updates::get_within(url, "", max, wait) {
             Ok(body) => return Ok(body),
-            Err(e) => errors.push(e),
+            Err(e) => {
+                let (address, reason, status) = (i + 1, failure(&e), status_of(&e));
+                tracing::warn!(url, address, reason, ?status, error = %e, "plugins: file not taken from this address");
+                errors.push(e);
+            }
         }
     }
     Err(errors.join("; "))
@@ -156,7 +183,7 @@ fn fetch_index(test: Option<String>, serial: u64) -> Result<(Index, Vec<u8>), (b
         |u| list::test_index_urls(&u),
     );
     let (mut errors, mut came) = (Vec::new(), false);
-    for url in urls {
+    for (i, url) in urls.into_iter().enumerate() {
         let got = super::updates::get_within(&url, "", list::MAX_INDEX, super::updates::INDEX_WAIT);
         let got = got.and_then(|bytes| {
             came = true;
@@ -183,7 +210,10 @@ fn fetch_index(test: Option<String>, serial: u64) -> Result<(Index, Vec<u8>), (b
                 return Ok((index, bytes));
             }
             Err(e) => {
-                tracing::warn!(url, error = %e, "plugins: index not taken from this address");
+                // The address by its place in the list (1 to 3 index-3.json from GitHub,
+                // jsDelivr and the website, 4 to 6 index.json from the same).
+                let (address, reason, status) = (i + 1, failure(&e), status_of(&e));
+                tracing::warn!(url, address, reason, ?status, error = %e, "plugins: index not taken from this address");
                 errors.push(e);
             }
         }
@@ -1333,6 +1363,53 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failed_address_is_logged_with_a_reason_in_fixed_words() {
+        use super::{failure, status_of};
+        let cases = [
+            (
+                "no answer from https://a/b within 8 s",
+                "no answer in time",
+                None,
+            ),
+            (
+                "https://a/b took longer than 120 s",
+                "no answer in time",
+                None,
+            ),
+            (
+                "HTTP 404 from https://a/b",
+                "another status than 200",
+                Some(404),
+            ),
+            ("WinHttpSendRequest: 0x80072EFE", "no connection", None),
+            (
+                "no signature: HTTP 404 from https://a/b.sig",
+                "signature",
+                None,
+            ),
+            ("the signature does not match", "signature", None),
+            (
+                "an older index (serial 3, the one kept has 5)",
+                "older than the one kept",
+                None,
+            ),
+            (
+                "https://a/b is larger than 10 bytes",
+                "not as expected",
+                None,
+            ),
+            ("expected value at line 1 column 1", "not as expected", None),
+        ];
+        for (error, reason, status) in cases {
+            assert_eq!(
+                (failure(error), status_of(error)),
+                (reason, status),
+                "{error}"
+            );
+        }
+    }
+
     #[test]
     fn a_file_written_whole_replaces_the_one_before_and_leaves_no_temporary_file() {
         let dir = std::env::temp_dir().join(format!("pf-whole-{}", std::process::id()));

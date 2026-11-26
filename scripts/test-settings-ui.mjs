@@ -564,7 +564,7 @@ async function runTests() {
       return [list.textContent, !![...list.querySelectorAll('button')].find(b => b.textContent === '重试')];
     };
     const [offline, retry1] = await shows('offline');
-    assert(offline.includes('暂时连不上插件目录') && retry1, 'Offline: ' + offline);
+    assert(offline.includes('连不上插件商店') && offline.includes('请检查网络，然后点“重试”') && retry1, 'Offline: ' + offline);
     const [unverified, retry2] = await shows('unverified');
     assert(unverified.includes('插件目录没有通过校验') && !unverified.includes('连不上') && retry2, 'Unverified: ' + unverified);
     const lede = doc.querySelector('#page-tools .page-lede');

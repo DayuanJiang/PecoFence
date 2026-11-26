@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The plugin store answers on networks that reach neither GitHub nor jsDelivr (feedback #237, #233, #214). PecoFence reads the store from three addresses, and the third, pecofence.jiang.jp/plugins, had never been published: it answered 404, so where the first two are blocked no note, clock or other tool could be installed. Every deployment of the website now copies the signed plugin list and every plugin's files there, and the plugin repository starts a deployment after each publish. When no address answers, Settings › 小工具 says 「连不上插件商店」 and 「便签、时钟这些小工具要从商店下载，现在装不了。请检查网络，然后点“重试”。」 above the plugin list, with 重试 beside it (it said 「暂时连不上插件目录」 in small grey type below the list). For each address that gave no list or no file, the log now says which of the addresses it was and why (no answer in time, another status than 200, no connection); the log sent with feedback showed neither.
+
 ## 0.5.1
 
 - Plugin interface 3 (`api: 3`, from 0.5.1): a plugin may now declare more, and PecoFence shows each in the install warning and asks again when an update adds one: `screen` (a web page captures the screen; you pick the screen or window each time), `pointer`, `focus` (where the keyboard focus and the text caret are), `camera`, `microphone`, `location`, `webrtc` (direct connections to other computers over the internet), `folders` `any` (files of any type in a folder you pick) and a shortcut of its own on a command (`key`). Hosts that are IP addresses or names without a dot, scripts in `system`, more than 4 local ports and files over the sizes of 0.5.0 are interface 3's too. PecoFence reads the plugin store's new `index-3.json` first (up to 16 MB) and `index.json` when there is none; the store keeps `index.json` readable for 0.5.0, which shows such a plugin as 需要更新 PecoFence and still gets its take-downs.
