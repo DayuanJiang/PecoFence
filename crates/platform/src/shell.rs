@@ -4,7 +4,7 @@ use crate::bindings::*;
 use crate::wide::to_wide;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use windows_core::{GUID, HRESULT, Interface, PCWSTR, PWSTR, Result};
 
 // FOLDERID_Desktop / FOLDERID_PublicDesktop (KnownFolders.h).
@@ -334,12 +334,38 @@ static RECYCLE_BIN_ASKING: AtomicBool = AtomicBool::new(false);
 static RECYCLE_BIN_ASKED: std::sync::Mutex<Option<std::time::Instant>> =
     std::sync::Mutex::new(None);
 static RECYCLE_BIN_NOTIFY: std::sync::OnceLock<(usize, u32)> = std::sync::OnceLock::new();
+/// How often the Recycle Bin was asked and how long that took in all (microseconds), since
+/// `take_recycle_bin_asks`.
+static RECYCLE_BIN_ASKS: AtomicU32 = AtomicU32::new(0);
+static RECYCLE_BIN_ASK_US: AtomicU64 = AtomicU64::new(0);
+
+/// How often the Recycle Bin was asked since the last call, and how long the asks took in all
+/// (for the App's busy line).
+pub fn take_recycle_bin_asks() -> (u32, std::time::Duration) {
+    (
+        RECYCLE_BIN_ASKS.swap(0, Ordering::Relaxed),
+        std::time::Duration::from_micros(RECYCLE_BIN_ASK_US.swap(0, Ordering::Relaxed)),
+    )
+}
+
+/// How long the worker rests after an ask that took `took` before it asks again: 20 times as
+/// long, twice that for each ask before it in a row since the answer last changed (`earlier`,
+/// up to 160 times), a minute at most. GitHub #270: on one machine a shell notice came every
+/// 0.6 s, each one had the bin asked again, and counting its items (0.17 s for 2,000 of them)
+/// kept a quarter of a core busy all day. With the rest such notices cost 5 % of a core for
+/// the first seconds and under 1 % from then on; a bin that answers in a millisecond is asked
+/// again 20 ms later.
+fn rest_after_ask(took: std::time::Duration, earlier: u32) -> std::time::Duration {
+    (took * (20 << earlier.min(3))).min(std::time::Duration::from_secs(60))
+}
 
 /// Whether the Recycle Bin holds anything (decides between the full and empty icon), as last
 /// known. Asking touches every fixed drive (a sleeping one wakes, which can take seconds) and
 /// counts every item in the bin (seconds when it holds tens of thousands), so a worker asks:
 /// after `recycle_bin_changed`, or ten minutes after the last answer, this starts it and
 /// returns the last answer; a different answer is posted as `notify_recycle_bin_changes` says.
+/// The worker rests after each ask (`rest_after_ask`); a change that comes in meanwhile is
+/// asked about when the rest is over.
 pub fn recycle_bin_has_items() -> bool {
     let due = RECYCLE_BIN_STALE.load(Ordering::Relaxed)
         || RECYCLE_BIN_ASKED
@@ -358,7 +384,8 @@ pub fn recycle_bin_has_items() -> bool {
 }
 
 /// Asks the Recycle Bin afresh and waits up to `wait` for the answer; `None` when it takes
-/// longer (a bin with tens of thousands of items). A different answer is posted as usual.
+/// longer (a bin with tens of thousands of items, or the worker resting after its last ask).
+/// A different answer is posted as usual.
 pub fn recycle_bin_has_items_now(wait: std::time::Duration) -> Option<bool> {
     recycle_bin_changed();
     let started = std::time::Instant::now();
@@ -409,31 +436,53 @@ pub fn empty_recycle_bin(owner: Option<HWND>) -> Result<bool> {
     Ok(true)
 }
 
-/// The worker behind `recycle_bin_has_items`: asks until no change came in meanwhile.
+/// The worker behind `recycle_bin_has_items`: asks, rests, and asks again until no change
+/// came in meanwhile. A different answer is posted right after its ask.
 fn ask_recycle_bin() {
     let _com = crate::com::MtaGuard::init();
-    let before = RECYCLE_BIN_FULL.load(Ordering::Relaxed);
+    // Asks in a row since the answer last changed.
+    let mut in_a_row = 0u32;
     loop {
         RECYCLE_BIN_STALE.store(false, Ordering::Relaxed);
-        *RECYCLE_BIN_ASKED.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(std::time::Instant::now());
-        if let Some(full) = query_recycle_bin() {
+        let started = std::time::Instant::now();
+        *RECYCLE_BIN_ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(started);
+        let before = RECYCLE_BIN_FULL.load(Ordering::Relaxed);
+        let answer = query_recycle_bin();
+        let took = started.elapsed();
+        RECYCLE_BIN_ASKS.fetch_add(1, Ordering::Relaxed);
+        RECYCLE_BIN_ASK_US.fetch_add(took.as_micros() as u64, Ordering::Relaxed);
+        if let Some(full) = answer {
             RECYCLE_BIN_FULL.store(full, Ordering::Relaxed);
+            if full != before
+                && let Some(&(hwnd, message)) = RECYCLE_BIN_NOTIFY.get()
+            {
+                // SAFETY: plain FFI call; a window that is gone just drops the message.
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(1), LPARAM(0));
+                }
+            }
         }
+        if answer.is_some_and(|full| full != before) {
+            in_a_row = 0;
+        }
+        let rest = rest_after_ask(took, in_a_row);
+        in_a_row += 1;
+        tracing::debug!(
+            ?answer,
+            before,
+            in_a_row,
+            took_ms = took.as_secs_f32() * 1000.0,
+            rest_ms = rest.as_millis() as u64,
+            "recycle bin asked; the worker rests before it asks again"
+        );
+        std::thread::sleep(rest);
         RECYCLE_BIN_ASKING.store(false, Ordering::Release);
-        // A change that came in while asking: ask again, unless a new worker took over.
+        // A change that came in while asking or resting: ask again, unless a new worker took
+        // over.
         if !RECYCLE_BIN_STALE.load(Ordering::Relaxed)
             || RECYCLE_BIN_ASKING.swap(true, Ordering::AcqRel)
         {
             break;
-        }
-    }
-    if RECYCLE_BIN_FULL.load(Ordering::Relaxed) != before
-        && let Some(&(hwnd, message)) = RECYCLE_BIN_NOTIFY.get()
-    {
-        // SAFETY: plain FFI call; a window that is gone just drops the message.
-        unsafe {
-            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(1), LPARAM(0));
         }
     }
 }
@@ -2712,6 +2761,21 @@ mod namespace_tests {
             Some(false),
             "the shell names the bin's type"
         );
+    }
+
+    #[test]
+    fn the_recycle_bin_worker_rests_longer_the_longer_its_ask_took() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(rest_after_ask(ms(0), 0), ms(0));
+        assert_eq!(rest_after_ask(ms(1), 0), ms(20));
+        // GitHub #270: 2,000 items took 0.17 s to count, so at most one ask in 3.6 s.
+        assert_eq!(rest_after_ask(ms(170), 0), ms(3400));
+        // Asks in a row since the answer last changed (notices that changed nothing): twice
+        // as long each time, up to 160 times the ask.
+        assert_eq!(rest_after_ask(ms(170), 1), ms(6800));
+        assert_eq!(rest_after_ask(ms(170), 3), ms(27_200));
+        assert_eq!(rest_after_ask(ms(170), 9), ms(27_200));
+        assert_eq!(rest_after_ask(ms(5000), 0), ms(60_000), "a minute at most");
     }
 
     /// The bin's full and empty icons come from its own DefaultIcon entries, not from whatever

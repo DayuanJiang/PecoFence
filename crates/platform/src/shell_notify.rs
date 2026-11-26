@@ -4,7 +4,37 @@
 
 use crate::bindings::*;
 use crate::wide::to_wide;
+use std::cell::RefCell;
 use windows_core::{Error, HRESULT, PCWSTR, Result};
+
+thread_local! {
+    /// The notices released on this thread since `take_seen`: (event, how many).
+    static SEEN: RefCell<Vec<(u32, u32)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn note_seen(event: u32) {
+    SEEN.with(|s| {
+        let mut s = s.borrow_mut();
+        if let Some((_, n)) = s.iter_mut().find(|(e, _)| *e == event) {
+            *n += 1;
+        } else if s.len() < 32 {
+            s.push((event, 1));
+        }
+    });
+}
+
+/// The notices released since the last call, by event (the `SHCNE_` value), most first:
+/// "0x2000 212, 0x8000 3" (0x2000 is SHCNE_UPDATEITEM, 0x1000 UPDATEDIR, 0x8000 UPDATEIMAGE).
+/// For the App's busy line: GitHub #270, where a notice came every 0.6 s and the log could
+/// not say which.
+pub fn take_seen() -> String {
+    let mut all = SEEN.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    all.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    all.iter()
+        .map(|(event, n)| format!("{event:#x} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 const E_FAIL: HRESULT = HRESULT(0x8000_4005_u32 as i32);
 
@@ -73,19 +103,23 @@ impl ShellChangeWatch {
         Ok(Self { id })
     }
 
-    /// Frees the shared memory behind one delivered message (`SHCNRF_NewDelivery`). The
-    /// payload itself is not needed: any event means "look again".
+    /// Frees the shared memory behind one delivered message (`SHCNRF_NewDelivery`). Of the
+    /// payload only the event is read, and only to count it (`take_seen`): any event means
+    /// "look again".
     pub fn release(wparam: usize, lparam: isize) {
         let handle = HANDLE(wparam as *mut core::ffi::c_void);
         let mut pidls: *mut LPITEMIDLIST = std::ptr::null_mut();
+        let mut event = 0i32;
         // SAFETY: `wparam`/`lparam` are the handle and process id the shell posted; the lock
         // is released right away.
         unsafe {
-            let lock = SHChangeNotification_Lock(handle, lparam as u32, &mut pidls, None);
+            let lock =
+                SHChangeNotification_Lock(handle, lparam as u32, &mut pidls, Some(&mut event));
             if !lock.0.is_null() {
                 let _ = SHChangeNotification_Unlock(lock);
             }
         }
+        note_seen(event as u32);
     }
 }
 
@@ -95,5 +129,19 @@ impl Drop for ShellChangeWatch {
         unsafe {
             let _ = SHChangeNotifyDeregister(self.id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_notices_are_counted_by_event_and_start_again_after_they_are_read() {
+        for event in [0x2000, 0x8000, 0x2000, 0x2000] {
+            note_seen(event);
+        }
+        assert_eq!(take_seen(), "0x2000 3, 0x8000 1");
+        assert_eq!(take_seen(), "");
     }
 }
