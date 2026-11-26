@@ -1800,19 +1800,52 @@ pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Re
     result
 }
 
-/// Whether Windows can start `path` with its "runas" verb: a program (`.exe`), a shortcut to one,
-/// or a shortcut to a packaged app (AppsFolder/MSIX) that offers "Run as administrator". Reading a
-/// shortcut's target reads the link file.
+/// Whether Windows has the "runas" verb for files of `path`'s type: programs, batch files and
+/// management consoles (`.exe`, `.bat`, `.cmd`, `.msc`, …), the types Explorer's own menu
+/// shows "Run as administrator" for; an installer package (`.msi`), a document and a folder have
+/// none. Read from the file association in the registry: no shell extension is loaded for it.
+fn has_runas_verb(path: &Path) -> bool {
+    // Not in the generated bindings.
+    const ASSOCSTR_COMMAND: ASSOCSTR = 1;
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    let assoc = to_wide(&format!(".{ext}"));
+    let verb = to_wide("runas");
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: COM calls on a live object; the strings and the buffer outlive the calls, and
+    // `len` is the buffer's length.
+    unsafe {
+        AssocCreate::<IQueryAssociations>(CLSID_QueryAssociations).is_ok_and(|qa| {
+            qa.Init(ASSOCF::default(), PCWSTR(assoc.as_ptr()), None, None)
+                .is_ok()
+                && qa
+                    .GetString(
+                        ASSOCF::default(),
+                        ASSOCSTR_COMMAND,
+                        PCWSTR(verb.as_ptr()),
+                        Some(PWSTR(buf.as_mut_ptr())),
+                        &mut len,
+                    )
+                    .is_ok()
+        })
+    }
+}
+
+/// Whether Windows can start `path` with its "runas" verb, for the files Explorer's own menu
+/// offers "Run as administrator" for: a file whose type has that verb (see [`has_runas_verb`]),
+/// a shortcut to such a file, or a shortcut to a packaged app (AppsFolder/MSIX) that offers it.
+/// Reading a shortcut's target reads the link file.
 pub fn can_run_as_admin(path: &Path) -> bool {
-    let program = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"));
-    program(path)
+    has_runas_verb(path)
         || (path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
             // A shortcut that is only online is not read: reading it would download it, on the
             // UI thread that builds the menu (as `shortcut_tip` refuses to).
             && file_attributes(path) & ATTRS_NOT_HERE == 0
-            && (shortcut_target_expanded(path).is_some_and(|t| program(&t))
+            && (shortcut_target_expanded(path).is_some_and(|t| has_runas_verb(&t))
                 // A packaged app's shortcut has no file target: it points at a shell item whose
                 // own menu decides whether it may be elevated (Windows Terminal can, many UWP
                 // apps cannot), so the verb is read, never assumed.
@@ -1871,18 +1904,25 @@ pub fn is_user_cancelled(error: &windows_core::Error) -> bool {
 /// and working directory, as Explorer's "Run as administrator" on that shortcut does; the shell's
 /// id-list form would hand the link to its own menu handler instead. A `.lnk` to a packaged app
 /// (no file target) is elevated through that app's own shell menu "runas" verb, which is where
-/// Explorer's own entry comes from.
-pub fn run_as_admin(path: &Path, owner: Option<HWND>) -> Result<()> {
+/// Explorer's own entry comes from. Any other file starts by its path, in its own folder.
+///
+/// No file goes in as its id list ([`shell_execute`]): the shell asks the item's menu for the verb
+/// then and loads every menu extension into this process, also on a PC where the Windows part of
+/// the item menus is off because one of them ended an earlier run.
+///
+/// `Ok` names the way taken, for the log: `shortcut target`, `packaged app` or `file`.
+pub fn run_as_admin(path: &Path, owner: Option<HWND>) -> Result<&'static str> {
     if let Some((target, arguments, directory)) = shortcut_launch_info(path) {
-        return execute_elevated(&target, arguments.as_deref(), directory.as_deref(), owner);
+        return execute_elevated(&target, arguments.as_deref(), directory.as_deref(), owner)
+            .map(|()| "shortcut target");
     }
     if let Some(pidl) = shortcut_app_idlist(path) {
         let result = run_as_admin_idlist(pidl, owner);
         // SAFETY: the id list came from `GetIDList` and is freed once.
         unsafe { ILFree(Some(pidl)) };
-        return result;
+        return result.map(|()| "packaged app");
     }
-    shell_execute(path, Some("runas"), owner)
+    execute_elevated(path, None, path.parent(), owner).map(|()| "file")
 }
 
 /// Invokes the "runas" verb of the shell item `pidl` names (a packaged app in the AppsFolder),
@@ -1893,7 +1933,9 @@ fn run_as_admin_idlist(pidl: *const ITEMIDLIST, owner: Option<HWND>) -> Result<(
     menu.invoke_verb("runas", owner.unwrap_or_default(), POINT::default(), false)
 }
 
-/// `runas` on a resolved program, with the arguments and working directory a shortcut keeps.
+/// `runas` on a file by its path, with the arguments and working directory a shortcut keeps. For
+/// a file that is no program (a batch file, a management console) Windows runs the command its
+/// type has registered for the verb.
 fn execute_elevated(
     program: &Path,
     arguments: Option<&str>,
@@ -1937,7 +1979,9 @@ fn shortcut_launch_info(path: &Path) -> Option<(PathBuf, Option<String>, Option<
     let target = PathBuf::from(shortcut_path(&link, 0)?);
     // SAFETY: the buffers are sized, NUL-terminated, and live for the calls.
     let (arguments, directory) = unsafe {
-        let mut args = [0u16; 1024];
+        // As long as a command line can be: a program must not start as administrator with
+        // only the first part of its arguments.
+        let mut args = vec![0u16; 32768];
         let arguments = link
             .GetArguments(PWSTR(args.as_mut_ptr()), args.len() as i32)
             .ok()
@@ -2805,24 +2849,7 @@ mod admin_tests {
         let program = dir.join("Demo App.exe");
         std::fs::write(&program, b"MZ").unwrap();
         let link_path = dir.join("Demo.lnk");
-        {
-            let target = path_wide(&program);
-            let args = to_wide("--flag \"two words\"");
-            let work = path_wide(&dir);
-            let file = path_wide(&link_path);
-            // SAFETY: standard IShellLink usage; every string outlives the calls.
-            unsafe {
-                let link: IShellLinkW =
-                    CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
-                link.SetPath(PCWSTR(target.as_ptr())).ok().unwrap();
-                link.SetArguments(PCWSTR(args.as_ptr())).ok().unwrap();
-                link.SetWorkingDirectory(PCWSTR(work.as_ptr()))
-                    .ok()
-                    .unwrap();
-                let persist: IPersistFile = link.cast().unwrap();
-                persist.Save(PCWSTR(file.as_ptr()), true).ok().unwrap();
-            }
-        }
+        save_link(&link_path, &program, "--flag \"two words\"", &dir);
         let (target, arguments, directory) = shortcut_launch_info(&link_path).unwrap();
         assert_eq!(target, program);
         assert_eq!(arguments.as_deref(), Some("--flag \"two words\""));
@@ -2832,7 +2859,50 @@ mod admin_tests {
         let text = dir.join("notes.txt");
         std::fs::write(&text, b"x").unwrap();
         assert!(!can_run_as_admin(&text));
+        // The other types Explorer's menu has the entry for, and those it has none for.
+        for (name, offered) in [
+            ("run.bat", true),
+            ("run.cmd", true),
+            ("tool.msc", true),
+            ("setup.msi", false),
+            ("no extension", false),
+        ] {
+            let file = dir.join(name);
+            std::fs::write(&file, b"x").unwrap();
+            assert_eq!(can_run_as_admin(&file), offered, "{name}");
+        }
+        // A shortcut to a batch file is offered like the batch file, a shortcut to a document
+        // is not; arguments longer than the 1,023 characters of the other readers stay whole.
+        let long = format!("--first {} --last", "x".repeat(3000));
+        let to_batch = dir.join("Batch.lnk");
+        save_link(&to_batch, &dir.join("run.bat"), &long, &dir);
+        assert!(can_run_as_admin(&to_batch));
+        let (_, arguments, _) = shortcut_launch_info(&to_batch).unwrap();
+        assert_eq!(arguments.as_deref(), Some(long.as_str()));
+        let to_text = dir.join("Notes.lnk");
+        save_link(&to_text, &text, "", &dir);
+        assert!(!can_run_as_admin(&to_text));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Writes the shortcut `link_path` to `target` with these arguments and working directory.
+    fn save_link(link_path: &Path, target: &Path, arguments: &str, work: &Path) {
+        let target = path_wide(target);
+        let args = to_wide(arguments);
+        let work = path_wide(work);
+        let file = path_wide(link_path);
+        // SAFETY: standard IShellLink usage; every string outlives the calls.
+        unsafe {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(PCWSTR(target.as_ptr())).ok().unwrap();
+            link.SetArguments(PCWSTR(args.as_ptr())).ok().unwrap();
+            link.SetWorkingDirectory(PCWSTR(work.as_ptr()))
+                .ok()
+                .unwrap();
+            let persist: IPersistFile = link.cast().unwrap();
+            persist.Save(PCWSTR(file.as_ptr()), true).ok().unwrap();
+        }
     }
 
     /// A refused UAC prompt arrives as ERROR_CANCELLED, which the menu reports as a cancel

@@ -256,8 +256,8 @@ pub(super) fn on_keydown(
                 });
             }
         }
-        // Ctrl+Shift+Enter: Windows' "Run as administrator" for the selected program, or the
-        // target of its shortcut, as in Explorer. A held key asks once.
+        // Ctrl+Shift+Enter: Windows' "Run as administrator" for the selected program or batch
+        // file, or the target of its shortcut, as in Explorer. A held key asks once.
         k if k == msg::VK_RETURN && ctrl && shift => {
             if lparam & (1 << 30) == 0 && !ids.is_empty() {
                 queue.push(Command::RunAsAdmin {

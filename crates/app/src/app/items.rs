@@ -843,10 +843,11 @@ impl App {
         }
     }
 
-    /// 以管理员身份运行 / Ctrl+Shift+Enter: one program, or one shortcut to a program, starts
-    /// with Windows' own UAC prompt. Only that program is elevated: PecoFence stays as it is, and
-    /// nothing is recorded to run the program elevated later. A refused prompt is a cancel, not
-    /// a fault.
+    /// 以管理员身份运行 / Ctrl+Shift+Enter: one program, batch file or management console, or
+    /// one shortcut to it, starts with Windows' own UAC prompt (the files Explorer's menu has
+    /// the entry for, `shell::can_run_as_admin`). Only that program is elevated: PecoFence stays
+    /// as it is, and nothing is recorded to run the program elevated later. A refused prompt is
+    /// a cancel, not a fault.
     pub(super) fn run_as_admin(&mut self, fence: FenceId, items: &[ItemId]) {
         let [item] = items else {
             tracing::info!(
@@ -862,11 +863,12 @@ impl App {
         else {
             return;
         };
+        let ext = shell::log_ext(&path);
         if shell::is_namespace_path(&path) || !shell::can_run_as_admin(&path) {
             tracing::info!(
                 place = shell::path_place(&path),
-                ext = shell::log_ext(&path),
-                "run as administrator: not a program or a shortcut to one"
+                file_ext = ext.as_str(),
+                "run as administrator: Windows has no such entry for this item"
             );
             return;
         }
@@ -875,20 +877,21 @@ impl App {
             .map(|w| w.hwnd())
             .unwrap_or(self.control.hwnd());
         match shell::run_as_admin(&path, Some(owner)) {
-            Ok(()) => tracing::info!(
+            Ok(what) => tracing::info!(
                 place = shell::path_place(&path),
-                ext = shell::log_ext(&path),
+                file_ext = ext.as_str(),
+                what,
                 "run as administrator: started"
             ),
             Err(e) if shell::is_user_cancelled(&e) => tracing::info!(
                 place = shell::path_place(&path),
-                ext = shell::log_ext(&path),
+                file_ext = ext.as_str(),
                 "run as administrator: cancelled at the UAC prompt"
             ),
             Err(e) => {
                 tracing::warn!(
                     place = shell::path_place(&path),
-                    ext = shell::log_ext(&path),
+                    file_ext = ext.as_str(),
                     error = %e,
                     "run as administrator failed"
                 );

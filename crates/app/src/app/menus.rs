@@ -41,7 +41,8 @@ const CMD_ITEM_EMPTY_BIN: u32 = 107;
 /// 剪切 / 复制 of our own, in a menu without Windows' part (which has them otherwise).
 const CMD_ITEM_CUT: u32 = 111;
 const CMD_ITEM_COPY: u32 = 112;
-/// 以管理员身份运行: one program, or a shortcut to one, through Windows' UAC prompt.
+/// 以管理员身份运行: one program, batch file or management console, or a shortcut to it, through
+/// Windows' UAC prompt.
 const CMD_ITEM_RUNAS: u32 = 119;
 /// 像桌面一样排列 and 栅栏选项… in the item menu of the arranged 「桌面」 fence, whose own fence
 /// menu is out of reach (its window is only the icon cells).
@@ -602,8 +603,9 @@ impl App {
         }
     }
 
-    /// The path of the single selected program, or shortcut to one, that Windows can start
-    /// with its "runas" verb (以管理员身份运行); None for folders, documents and selections of
+    /// The path of the single selected file that Windows can start with its "runas" verb
+    /// (以管理员身份运行): a program, a batch file, a management console or a shortcut to one, as in
+    /// Explorer's own menu; None for folders, documents, installer packages and selections of
     /// several items.
     fn admin_path_of(&self, items: &[ItemId]) -> Option<PathBuf> {
         let [only] = items else { return None };
@@ -644,7 +646,7 @@ impl App {
                 .and_then(|it| it.path())
                 .is_some_and(|p| shell::is_recycle_bin_path(Path::new(p)))
         );
-        // The one program (or shortcut to one) that Windows' "runas" verb can start.
+        // The one file that Windows' "runas" verb can start (a program, a batch file, …).
         let admin = self.admin_path_of(items).is_some();
         // PecoFence's own entries have a glyph each, as in the fence menu and the tray menu.
         menu.item(
@@ -815,9 +817,8 @@ impl App {
                     // Explorer's own 打开 / 删除 (and 重命名 where it adds one, 清空回收站 for
                     // the bin) duplicate ours.
                     sm.remove_verbs(menu.handle(), &["open", "delete", "rename", "empty"]);
-                    // Our 以管理员身份运行 above starts the shortcut's target with its own
-                    // arguments and folder: Explorer's copy would ask twice for the same
-                    // program (and only it is taken away: other items keep Windows' entry).
+                    // Our 以管理员身份运行 above stands for Explorer's own, which would be the
+                    // same entry a second time (taken away only when ours is there).
                     if admin {
                         sm.remove_verbs(menu.handle(), &["runas"]);
                     }

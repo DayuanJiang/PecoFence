@@ -116,8 +116,8 @@ pub enum Command {
         from: FenceId,
         inside: bool,
     },
-    /// 以管理员身份运行 (Ctrl+Shift+Enter) on a selection: the single program or shortcut to
-    /// one starts through Windows' UAC prompt; anything else is ignored.
+    /// 以管理员身份运行 (Ctrl+Shift+Enter) on a selection: the single program, batch file or
+    /// shortcut to one starts through Windows' UAC prompt; anything else is ignored.
     RunAsAdmin {
         fence: FenceId,
         items: Vec<ItemId>,
