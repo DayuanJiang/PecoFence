@@ -19,6 +19,11 @@ edge-cases         1   ec2    release 186-edge.ps1
 tool-fences        2   ec2    release 186-tools.ps1
 install-upgrade    3   signed release 186-install.ps1                --extra @installers
 shortcut-menu      2   ec2    release 190-shortcut-menu.ps1
+# 以管理员身份运行 (PR #265). The elevated runs need pf as an administrator whom UAC does not ask,
+# the refused prompt a key pressed from the dev box: uac.sh, see the steps file's header.
+runas-menu         1   ec2    release 265-run-as-admin.ps1           --var Part=M
+runas-elevated     2   manual release 265-run-as-admin.ps1           --extra @shellext --var Part=E
+runas-refused      1   manual release 265-run-as-admin.ps1           --var Part=C
 tools-030          2   ec2    debug   030-tools.ps1
 everything-15      2   manual release 030-everything15.ps1
 tabs               4   ec2    release holdout-tabs.ps1
