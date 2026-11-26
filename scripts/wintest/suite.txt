@@ -8,7 +8,8 @@
 #   build    release or debug (the settings page over CDP needs debug)
 #   file     the steps file in tests/
 #   options  run.sh options; @installers is the folder from installers.sh (--installers),
-#            @shellext the folder with the test shell extension that build.sh makes
+#            @shellext the folder with the test shell extension and the old-dialog test
+#            program that build.sh makes
 #
 # name             min where  build   file                           options
 matrix             5   ec2    release 186-matrix.ps1
@@ -318,6 +319,8 @@ undo-notices       1   ec2    release undo-notices.ps1
 undo-page          2   ec2    debug   undo-notices.ps1               --var Part=P
 # 对话框跳转 with Directory Opus (#240): manual, Directory Opus has to be installed on the box first (the file's header).
 dialog-jump-dopus  2   manual release dialog-jump-dopus.ps1
+# 对话框跳转 in old-style Open / Save dialogs without an address bar (#263, feedback #227; tools/old-dialog shows them) beside the modern dialog: back from Explorer, Ctrl+G, a folder fence, a search result, the offer card; the typed file name stays, nothing is opened or saved.
+dialog-jump-old    3   ec2    release dialog-jump-old.ps1            --extra @shellext
 # A snapshot restore and an import put a fence with auto height back where they have it.
 restore-autoheight 1   ec2    release restore-auto-height.ps1
 # Issues round 2026-11-20: a Peek drop into an Explorer name clash, new icons under a desktop right-click, 自定义… by mouse.
