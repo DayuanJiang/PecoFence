@@ -5,7 +5,7 @@ use super::*;
 pub(super) fn on_mousemove(
     h: &HandlerCtx,
     hwnd: HWND,
-    _wparam: usize,
+    wparam: usize,
     lparam: isize,
 ) -> Option<isize> {
     let HandlerCtx {
@@ -242,6 +242,50 @@ pub(super) fn on_mousemove(
                 v.press_inside = inside;
                 v.redraw_for_press(p);
             }
+            return Some(0);
+        }
+        // 列表 / 详细信息: a drag that began on the empty part of a row draws a selection
+        // rectangle, as in File Explorer's details view; the file is dragged by its icon,
+        // its name or the text of another column. The whole row dragged the file, so in a
+        // fence full of rows a rectangle had nowhere to begin (feedback #218).
+        if !right_drag && !v.on_row_content(item, sx) {
+            let ctrl = wparam & msg::MK_CONTROL as usize != 0;
+            let shift = wparam & msg::MK_SHIFT as usize != 0;
+            let (mode, mut base) = if ctrl {
+                (MarqueeMode::Toggle, v.selected.clone())
+            } else if shift {
+                (MarqueeMode::Add, v.selected.clone())
+            } else {
+                (MarqueeMode::Replace, HashSet::new())
+            };
+            // The Ctrl press itself selected the row: the rectangle toggles it from what it
+            // was before.
+            if ctrl && !d.deselect_on_up {
+                base.remove(&item);
+            }
+            tracing::info!(
+                item,
+                ctrl,
+                shift,
+                "drag from the empty part of a row: a selection rectangle begins"
+            );
+            v.drag = None;
+            v.pressed = None;
+            v.press_inside = false;
+            v.cancel_pending_rename();
+            v.hide_tip();
+            v.marquee = Some(MarqueeState {
+                start: (sx, sy),
+                start_scroll: v.scroll_y,
+                cur: (x, y),
+                pointer: (x, y),
+                auto_last: None,
+                base,
+                mode,
+            });
+            v.update_marquee_selection();
+            v.content_busy = true;
+            v.frames.request();
             return Some(0);
         }
         // Threshold crossed: hand the selection to an OLE drag carrying the

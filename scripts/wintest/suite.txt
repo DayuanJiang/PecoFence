@@ -372,3 +372,5 @@ delete-then-key    1   ec2    release delete-then-key.ps1
 marquee-fill       1   ec2    release fb216-marquee-fill.ps1
 # The details view's sort chevron and the order of the files after one and two clicks on each header, against a File Explorer window with the same files (feedback #217).
 sort-chevron       2   ec2    release fb217-sort-chevron.ps1
+# List and details views: a click and a drag on the icon, the name, another column's text and the empty parts of a row (feedback #218).
+row-blank          2   ec2    release fb218-row-blank.ps1

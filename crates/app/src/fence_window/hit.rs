@@ -971,6 +971,50 @@ impl FenceViewState {
             ItemLayout::Rows { .. } => y >= c.y + c.h / 4.0 && y < c.y + c.h * 0.75,
         }
     }
+
+    /// 列表 and 详细信息: is the client-pixel x on something row `i` shows (its icon, its name,
+    /// the text of another column, each with 4 DIPs around it)? The rest of the row is its
+    /// empty part. Always true in the icons view.
+    pub(super) fn on_row_content(&self, i: usize, x_px: i32) -> bool {
+        const SLACK: f32 = 4.0;
+        let Some(item) = self.items.get(i) else {
+            return true;
+        };
+        let scale = self.scale();
+        let (cw, _) = self.content_size_px();
+        let width_dip = cw as f32 / scale;
+        let ItemLayout::Rows { metrics, .. } = self.layout(width_dip) else {
+            return true;
+        };
+        let cols = self.columns_for(width_dip);
+        let x = (x_px - self.content_x) as f32 / scale;
+        let fmt = self.chrome.row_format();
+        let within = |left: f32, right: f32| x >= left - SLACK && x < right + SLACK;
+        // What a cell `w` wide shows of `text` (the rest is cut off with an ellipsis).
+        let shown = |text: &str, w: f32| pecofence_render::text::measure_width(text, &fmt).min(w);
+        let text_x = cols.name_x + metrics.icon + 8.0;
+        let name_w = (cols.name_x + cols.name_w - text_x).max(0.0);
+        if within(cols.name_x, text_x + shown(&item.name, name_w)) {
+            return true;
+        }
+        let cell = |cell: Option<(f32, f32)>, text: &Option<String>, right_aligned: bool| {
+            let (Some((cx, cw)), Some(text)) = (cell, text.as_deref()) else {
+                return false;
+            };
+            if text.is_empty() {
+                return false;
+            }
+            let w = shown(text, cw);
+            if right_aligned {
+                within(cx + cw - w, cx + cw)
+            } else {
+                within(cx, cx + w)
+            }
+        };
+        cell(cols.date, &item.date_label, false)
+            || cell(cols.type_, &item.type_label, false)
+            || cell(cols.size, &item.size_label, true)
+    }
 }
 
 /// The icon of `cell` (with a few DIPs of slack) or the name under it, in content DIPs.
