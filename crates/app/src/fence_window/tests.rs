@@ -14,6 +14,23 @@ fn a_scrolling_fence_keeps_the_scrollbar_strip_clear() {
     assert_eq!(render::label_inset(true), 3.0);
 }
 
+/// The details header's chevron points where File Explorer's does: up for the order that has
+/// the smallest value on top. 修改日期 and 大小 start with the newest and the largest, so their
+/// first order shows it pointing down and 倒序 pointing up (feedback #217).
+#[test]
+fn the_sort_chevron_points_as_in_explorer() {
+    use pecofence_core::model::SortMode;
+    for (sort, first_points_down) in [
+        (SortMode::Name, false),
+        (SortMode::Type, false),
+        (SortMode::Date, true),
+        (SortMode::Size, true),
+    ] {
+        assert_eq!(render::sort_descending(sort, false), first_points_down);
+        assert_eq!(render::sort_descending(sort, true), !first_points_down);
+    }
+}
+
 /// A 600 px fence grabbed 500 px from its left edge on a 200 % monitor is dragged onto a 100 %
 /// one: WM_DPICHANGED halves it to 300 px, and the cursor must keep holding the same point of
 /// it (250 px in), not sit 200 px to the right of the window.

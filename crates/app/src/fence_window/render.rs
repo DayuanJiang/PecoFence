@@ -21,6 +21,14 @@ pub(super) fn sort_column(sort: SortMode) -> Option<HeaderColumn> {
     }
 }
 
+/// Whether the details header's chevron points down (the largest value on top), as File
+/// Explorer's does. 修改日期 and 大小 start with the newest and the largest, in Explorer too, so
+/// their first order is the descending one and 倒序 the ascending one; 名称 and 类型 start
+/// ascending. The chevron pointed up for every column's first order (feedback #217).
+pub(super) fn sort_descending(sort: SortMode, reverse: bool) -> bool {
+    matches!(sort, SortMode::Date | SortMode::Size) != reverse
+}
+
 pub(super) fn column_sort(c: DetailColumn) -> SortMode {
     match c {
         DetailColumn::Name => SortMode::Name,
@@ -2809,7 +2817,7 @@ impl FenceViewState {
             icon_size: metrics.icon,
             header_h: metrics.header_h,
             sort_column: sort_column(self.sort),
-            sort_descending: self.sort_reverse,
+            sort_descending: sort_descending(self.sort, self.sort_reverse),
             header_hover: &header_alphas,
             header_pressed,
             scrollbar,

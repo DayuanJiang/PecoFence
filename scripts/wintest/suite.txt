@@ -370,3 +370,5 @@ fb-peek-keys-ime   1   ec2    release fb-peek-keys-ime.ps1
 delete-then-key    1   ec2    release delete-then-key.ps1
 # Round 2026-11-27. The rectangle drawn on the desktop: its wash and its border in every frame of a drag in four directions (feedback #216).
 marquee-fill       1   ec2    release fb216-marquee-fill.ps1
+# The details view's sort chevron and the order of the files after one and two clicks on each header, against a File Explorer window with the same files (feedback #217).
+sort-chevron       2   ec2    release fb217-sort-chevron.ps1
