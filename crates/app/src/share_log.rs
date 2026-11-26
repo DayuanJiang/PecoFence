@@ -47,6 +47,7 @@ const CODE_TEXT_FIELDS: &[&str] = &[
     "by",
     "class",
     "command",
+    "controls",
     "effect",
     "family",
     "file_ext",
@@ -690,6 +691,8 @@ mod tests {
         ("class", "%desktop::class_name(h)"),
         // Explorer's desktop windows: class names, handles and counts.
         ("layers", "%desktop::describe_desktop_windows()"),
+        // dialogs::file_list_controls: window classes and control ids of a dialog's controls.
+        ("controls", "controls.as_deref()"),
         ("command", "name"), // `Command` variant name
         // A plugin's command id: from its reviewed plugin.json (letters, digits, -).
         ("command", "command"),

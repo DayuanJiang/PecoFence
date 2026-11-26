@@ -11,6 +11,9 @@
 //!   dialog is in front, so Ctrl+G stays free in every other window.
 //! - While Listary runs, coming back from Explorer leaves the jump to Listary's own Quick
 //!   Switch (see `listary_running`); Ctrl+G and folder fences still jump.
+//! - An old-style dialog (Explorer's file list and a file name box but no address bar: 3ds
+//!   Max's and AutoCAD's, #263) jumps in all these ways too; the folder goes through its file
+//!   name box (`dialogs::jump`).
 //!
 //! While the tool is off and has never been offered, a file dialog that comes to the front
 //! while an Explorer window shows another folder is offered a jump there (`set_offering`); the
@@ -230,12 +233,22 @@ fn adopt(j: &mut Jumper, dlg: HWND) -> bool {
     }
     j.seen.push(raw);
     pecofence_platform::window::set_timer(j.control, POLL_TIMER, POLL_MS);
+    let kind = dialogs::dialog_kind(dlg);
     tracing::info!(
         dialog = raw,
-        kind = ?dialogs::dialog_kind(dlg),
+        kind = ?kind,
         address = ?dialogs::dialog_address(dlg),
         "dialog jump: a dialog opened; it keeps its own folder"
     );
+    if kind == dialogs::DialogKind::Old {
+        // What it was known by, and where a jump will type the folder.
+        let controls = dialogs::file_list_controls(dlg);
+        tracing::info!(
+            dialog = raw,
+            controls = controls.as_deref(),
+            "dialog jump: it is an old-style dialog (no address bar); its controls"
+        );
+    }
     true
 }
 
@@ -295,8 +308,11 @@ pub fn recheck(control: HWND) {
     } else if left > 0 && desktop::is_window(dlg) {
         pecofence_platform::window::set_timer(control, RECHECK_TIMER, RECHECK_MS);
     } else {
+        // With Explorer's file list inside, its controls tell why it was not taken for one.
+        let controls = dialogs::file_list_controls(dlg);
         tracing::info!(
             window = raw,
+            controls = controls.as_deref(),
             "dialog jump: a #32770 window in front is no file dialog"
         );
     }
