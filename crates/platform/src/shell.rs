@@ -400,34 +400,6 @@ pub fn recycle_bin_has_items_now(wait: std::time::Duration) -> Option<bool> {
     None
 }
 
-/// How many items the Recycle Bin of `path`'s drive holds. None when that drive has no bin
-/// to count (a network share, a USB stick: not a fixed drive with a letter) or does not
-/// answer. Counts every item (slow for a bin of tens of thousands): call it off the UI thread.
-pub fn recycle_bin_count_for(path: &Path) -> Option<i64> {
-    let text = path.to_string_lossy();
-    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
-    let mut chars = text.chars();
-    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
-    if chars.next() != Some(':') {
-        return None;
-    }
-    let root = to_wide(&format!("{letter}:\\"));
-    // SAFETY: the string is NUL-terminated and outlives the calls; `info` is a live struct
-    // with `cbSize` set.
-    unsafe {
-        if GetDriveTypeW(PCWSTR(root.as_ptr())) != DRIVE_FIXED as u32 {
-            return None;
-        }
-        let mut info = SHQUERYRBINFO {
-            cbSize: size_of::<SHQUERYRBINFO>() as u32,
-            ..Default::default()
-        };
-        SHQueryRecycleBinW(PCWSTR(root.as_ptr()), &mut info)
-            .is_ok()
-            .then_some(info.i64NumItems)
-    }
-}
-
 /// Empties the Recycle Bin of every drive, with Windows' own confirmation, progress and sound.
 /// Blocks until it is done: call it off the UI thread.
 pub fn empty_recycle_bin(owner: Option<HWND>) -> Result<bool> {
@@ -1448,7 +1420,11 @@ pub fn recycle_quietly(path: &Path) -> Result<()> {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL as u32)?;
         op.SetOperationFlags(FOFX_RECYCLEONDELETE | FOF_NOERRORUI | flags)
             .ok()?;
-        let sink: IRecycleOnly = RecycleOnly(nuke.clone()).into();
+        let sink: IDeleteSink = DeleteSink {
+            refuse_nuke: Some(nuke.clone()),
+            recycled: Default::default(),
+        }
+        .into();
         let sink = sink.cast::<IFileOperationProgressSink>()?;
         op.DeleteItem(&shell_item(path)?, &sink).ok()?;
         let performed = op.PerformOperations();
@@ -1494,7 +1470,8 @@ fn bin_capacity_mb(path: &Path) -> Option<u32> {
     reg_dword(HKEY_CURRENT_USER, &key, "MaxCapacity")
 }
 
-// The shell's progress sink of [`recycle_quietly`], with the SDK's method names.
+// The shell's progress sink of [`recycle_quietly`] and [`delete_items`], with the SDK's method
+// names.
 mod recycle_sink {
     #![allow(non_snake_case)]
     use super::*;
@@ -1505,11 +1482,9 @@ mod recycle_sink {
         windows_core::HRESULT(0x8027_003A_u32 as _);
     type Raw = *mut core::ffi::c_void;
 
-    // IFileOperationProgressSink (shobjidl_core.h) as the shell calls it, for
-    // [`recycle_quietly`]: an item the shell would delete for good (its `PreDeleteItem` lacks
-    // TSF_DELETE_RECYCLE_IF_POSSIBLE) stops the operation before anything is deleted.
+    // IFileOperationProgressSink (shobjidl_core.h) as the shell calls it.
     windows_core::interface_decl! {
-        unsafe trait IRecycleOnly(IRecycleOnly_Vtbl, IRecycleOnly_Impl) : windows_core::IUnknown
+        unsafe trait IDeleteSink(IDeleteSink_Vtbl, IDeleteSink_Impl) : windows_core::IUnknown
             = 0x04b0f1a7_9490_44bc_96e1_4296a31252e2
         {
             unsafe fn StartOperations(&self) -> HRESULT;
@@ -1531,15 +1506,26 @@ mod recycle_sink {
         }
     }
 
-    /// True once the shell meant to delete an item for good.
-    pub struct RecycleOnly(pub std::sync::Arc<AtomicBool>);
-
-    windows_core::implement_decl! {
-        impl RecycleOnly as pub RecycleOnly_Impl: [IRecycleOnly]
+    /// What the shell says about the items of a delete.
+    pub struct DeleteSink {
+        /// For [`recycle_quietly`]: an item the shell would delete for good (its
+        /// `PreDeleteItem` lacks TSF_DELETE_RECYCLE_IF_POSSIBLE) stops the operation before
+        /// anything is deleted, and this is set.
+        pub refuse_nuke: Option<std::sync::Arc<AtomicBool>>,
+        /// Set once an item went into the Recycle Bin (`PostDeleteItem` names the item it
+        /// became there; none for an item deleted for good).
+        pub recycled: std::sync::Arc<AtomicBool>,
     }
 
-    impl IRecycleOnly_Impl for RecycleOnly_Impl {
+    windows_core::implement_decl! {
+        impl DeleteSink as pub DeleteSink_Impl: [IDeleteSink]
+    }
+
+    impl IDeleteSink_Impl for DeleteSink_Impl {
         unsafe fn PreDeleteItem(&self, flags: u32, _: Raw) -> HRESULT {
+            let Some(nuke) = &self.refuse_nuke else {
+                return S_OK;
+            };
             if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE != 0 {
                 return S_OK;
             }
@@ -1547,8 +1533,14 @@ mod recycle_sink {
                 flags,
                 "move to the Recycle Bin: the shell would delete the item for good, stopped"
             );
-            self.0.store(true, Ordering::Relaxed);
+            nuke.store(true, Ordering::Relaxed);
             COPYENGINE_E_RECYCLE_BIN_NOT_FOUND
+        }
+        unsafe fn PostDeleteItem(&self, _: u32, _: Raw, result: HRESULT, made: Raw) -> HRESULT {
+            if result.is_ok() && !made.is_null() {
+                self.recycled.store(true, Ordering::Relaxed);
+            }
+            S_OK
         }
         unsafe fn StartOperations(&self) -> HRESULT {
             S_OK
@@ -1590,9 +1582,6 @@ mod recycle_sink {
         ) -> HRESULT {
             S_OK
         }
-        unsafe fn PostDeleteItem(&self, _: u32, _: Raw, _: HRESULT, _: Raw) -> HRESULT {
-            S_OK
-        }
         unsafe fn PreNewItem(&self, _: u32, _: Raw, _: Raw) -> HRESULT {
             S_OK
         }
@@ -1622,18 +1611,26 @@ mod recycle_sink {
         }
     }
 }
-use recycle_sink::{COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, IRecycleOnly, RecycleOnly};
+use recycle_sink::{COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, DeleteSink, IDeleteSink};
 
 /// Deletes `paths` as Explorer's Delete key does: to the Recycle Bin with a record in Windows'
 /// undo list, or for good with `permanent` (Shift+Delete), with Windows' own questions,
 /// progress and error boxes. Paths that are gone already are left out. Blocks like
-/// [`transfer_to_folder`]; false when the user said no or cancelled.
+/// [`transfer_to_folder`]; false when the user said no or cancelled. `recycled` is set once an
+/// item went into the Recycle Bin, as the shell tells its progress sink: only such a delete is
+/// in Windows' undo list. (Counting the bin before and after the delete took 2 s each with
+/// 20,000 items in it, and the delete waited for the first count: feedback #213.)
 ///
 /// The items' `delete` verb (`shell_menu`) ends in the same file operation, but for a verb
 /// the shell first loads the menu extension of every installed program, also when no menu is
 /// shown, and a fault in one of them ended PecoFence at the press of Delete (GitHub #167,
 /// #178). The file operation itself loads none of them.
-pub fn delete_items(paths: &[PathBuf], owner: Option<HWND>, permanent: bool) -> Result<bool> {
+pub fn delete_items(
+    paths: &[PathBuf],
+    owner: Option<HWND>,
+    permanent: bool,
+    recycled: &std::sync::Arc<AtomicBool>,
+) -> Result<bool> {
     const FOFX_RECYCLEONDELETE: u32 = 0x0008_0000;
     // Ask before an item that does not fit the bin is deleted for good, as Explorer does.
     const FOF_WANTNUKEWARNING: u32 = 0x4000;
@@ -1654,9 +1651,15 @@ pub fn delete_items(paths: &[PathBuf], owner: Option<HWND>, permanent: bool) -> 
         if let Some(h) = owner {
             let _ = op.SetOwnerWindow(h);
         }
+        let sink: IDeleteSink = DeleteSink {
+            refuse_nuke: None,
+            recycled: recycled.clone(),
+        }
+        .into();
+        let sink = sink.cast::<IFileOperationProgressSink>()?;
         let mut queued = 0;
         for item in paths.iter().filter_map(|p| shell_item(p).ok()) {
-            op.DeleteItem(&item, None).ok()?;
+            op.DeleteItem(&item, &sink).ok()?;
             queued += 1;
         }
         if queued == 0 {

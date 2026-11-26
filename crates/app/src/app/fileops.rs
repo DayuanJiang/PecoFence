@@ -31,8 +31,8 @@ pub(super) enum FileOpThen {
     /// The folder watcher pairs the rename, so the item keeps its fence.
     Rename,
     /// The shell's own delete of `paths`; the folder watchers take the items away.
-    /// `recycled`: set by the worker when the Recycle Bin gained items, so the delete can be
-    /// undone (a USB stick, a network folder and 「不将文件移到回收站」 delete for good).
+    /// `recycled`: set by the worker when an item went into the Recycle Bin, so the delete can
+    /// be undone (a USB stick, a network folder and 「不将文件移到回收站」 delete for good).
     Delete {
         paths: Vec<PathBuf>,
         permanent: bool,
@@ -119,27 +119,10 @@ impl App {
         };
         let job_paths = paths.clone();
         let spawned = self.run_fileop(Some(owner), then, move |owner| {
-            // The bin of the files' drive, counted before and after: only a delete that added
-            // to it is in Windows' undo list.
-            let bin = || {
-                (!permanent)
-                    .then(|| job_paths.first())
-                    .flatten()
-                    .and_then(|p| shell::recycle_bin_count_for(p))
-            };
-            let before = bin();
             let _loads = pecofence_platform::shell_menu::LoadWatch::new("Delete");
-            let done = shell::delete_items(&job_paths, owner, permanent);
-            let after = bin();
-            let gained = matches!((before, after), (Some(b), Some(a)) if a > b);
-            recycled.store(gained, std::sync::atomic::Ordering::Relaxed);
-            tracing::debug!(
-                ?before,
-                ?after,
-                gained,
-                permanent,
-                "shell delete and the Recycle Bin"
-            );
+            // The shell says which items went into the Recycle Bin (`recycled`): only such a
+            // delete is in Windows' undo list.
+            let done = shell::delete_items(&job_paths, owner, permanent, &recycled);
             // True when a file is gone: the delete was not declined in Windows' own dialog.
             done.map(|_| job_paths.iter().any(|p| !p.exists()))
         });
@@ -419,7 +402,7 @@ impl App {
                 paths,
                 permanent,
                 started,
-                ..
+                recycled,
             } => {
                 self.settle_delete(&paths);
                 // The fences hear how it went: a delete that removed nothing (declined in
@@ -431,7 +414,10 @@ impl App {
                 let count = paths.len();
                 let ms = crate::share_log::millis(started.elapsed());
                 match &result {
-                    Ok(_) => tracing::info!(count, permanent, ms, "shell delete finished"),
+                    Ok(_) => {
+                        let recycled = recycled.load(std::sync::atomic::Ordering::Relaxed);
+                        tracing::info!(count, permanent, recycled, ms, "shell delete finished")
+                    }
                     Err(e) => tracing::warn!(error = %e, count, ms, "shell delete failed"),
                 }
             }

@@ -377,3 +377,5 @@ row-blank          2   ec2    release fb218-row-blank.ps1
 # An icon's name box: every way it ends (Enter, Esc, a click on the desktop, a click in another fence, Alt+Tab to Notepad) in an ordinary fence, the desktop fence, a folder fence and a tab (#184, PR #257).
 rename-focus-1     4   ec2    release pr257-rename-focus.ps1         --var Click=single
 rename-focus-2     3   ec2    release pr257-rename-focus.ps1         --var Click=double
+# Feedback #213: Delete with 20,000 items in the Recycle Bin takes as long as with an empty bin (--var Part=WIN: Windows' own desktop, to compare).
+fb213-delete       3   ec2    release fb213-delete-latency.ps1       --var Part=PF
