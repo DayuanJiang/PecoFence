@@ -510,9 +510,15 @@ function UpPartO() {
   Start-Sleep -Milliseconds 800
   $o = [G]::FindWindowW('PecoFence.MarqueeOffer', [NullString]::Value); $or = Rect $o
   Check 'the two buttons show under the rectangle' ($o -ne [IntPtr]::Zero -and [G]::IsWindowVisible($o)) "buttons $($or.L),$($or.T),$($or.R),$($or.B)"
-  # Where the rectangle really is: the largest of its windows is its inside.
-  $band = @([W]::Tops('PecoFence.MarqueeBand') | Sort-Object { $q = Rect $_; -(($q.R - $q.L) * ($q.B - $q.T)) }) | Select-Object -First 1
-  $bandR = if ($band) { Rect $band } else { $null }
+  # Where the rectangle really is: its four edge windows (the largest window is the wash, which
+  # covers all the monitors and is cut to the rectangle); each edge reaches 1 px outside it.
+  $edges = @([W]::Tops('PecoFence.MarqueeBand') | ForEach-Object { Rect $_ } | Sort-Object { -(($_.R - $_.L) * ($_.B - $_.T)) } | Select-Object -Skip 1)
+  $bandR = if ($edges.Count -eq 4) {
+    [pscustomobject]@{
+      L = ($edges | ForEach-Object { $_.L } | Measure-Object -Minimum).Minimum + 1; T = ($edges | ForEach-Object { $_.T } | Measure-Object -Minimum).Minimum + 1
+      R = ($edges | ForEach-Object { $_.R } | Measure-Object -Maximum).Maximum - 1; B = ($edges | ForEach-Object { $_.B } | Measure-Object -Maximum).Maximum - 1
+    }
+  } else { $null }
   Check 'the rectangle stays with the buttons' ($null -ne $bandR -and ($bandR.R - $bandR.L) -ge 200) "rectangle $(if ($bandR) { "$($bandR.L),$($bandR.T),$($bandR.R),$($bandR.B)" } else { 'none' })"
   RecMark 'the pointer leaves; the buttons go after 3 s'
   [G]::MoveTo($fr[0] - 200, $fr[1] + 100)
