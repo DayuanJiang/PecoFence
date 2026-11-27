@@ -3207,6 +3207,8 @@ impl App {
                         .and_then(|w| w.desktop_free_changes())
                     && self.state.place_desktop_cells(fence, &from, &cells)
                 {
+                    // Icons a fence was let go on a moment ago: Ctrl+Z of that move knows them.
+                    self.note_displaced_for_undo(fence, &from, &cells);
                     // New icons took their cells: a right-click before them was for them, the
                     // next new ones take the first free cells again.
                     if cells.iter().any(|(id, _)| !from.contains_key(id))

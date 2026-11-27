@@ -21,9 +21,11 @@
 #   c12  a fence dragged over another fence's title shows through while the drop would merge
 #        (the merge and the landing place showed the same white outline)
 #   c13  one Esc ends a Peek also after a fence's title was clicked, dragged or double-clicked
+#   c15  Ctrl+Z after a fence was let go on hand-placed desktop icons: the fence goes back and
+#        the icons it sent to other cells go back to theirs (they stayed where it sent them)
 #   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
 # Default: every c part. 1600 x 900 at 100 %.
-if (-not $Part) { $Part = 'c01 c02 c04 c05 c07 c08 c09 c10 c11 c12 c13' }
+if (-not $Part) { $Part = 'c01 c02 c04 c05 c07 c08 c09 c10 c11 c12 c13 c15' }
 if (-not $Tag) { $Tag = 'after' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\pixels.ps1
@@ -748,3 +750,57 @@ if ($Part -match 'r13') {
   if (PeekDim) { PeekKey; Start-Sleep -Milliseconds 900 }
 }
 if ($Part -match 'c13|r13') { CloseWindows; Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Pf fence delete 速览里 | Out-Null; Start-Sleep -Milliseconds 600 }
+
+
+if ($Part -match 'c15|r15') {
+  # 「桌面」 like the desktop with 自由摆放 (a new install's defaults): two files placed by hand on
+  # the bare desktop, and a fence that will be let go on them.
+  Set-Content -LiteralPath (Join-Path $PfDesk 'zeta.txt') 'x'; Set-Content -LiteralPath (Join-Path $PfDesk 'omega.txt') 'x'
+  Start-Sleep -Seconds 2
+  $zid = ItemId 'zeta.txt'; $oid = ItemId 'omega.txt'
+  Pf fence create --title 搬家 --rect '300,200,300,260' | Out-Null
+  Pf item move "$PfDesk\预算表.xlsx" "$PfDesk\发票.pdf" "$PfDesk\a.txt" --to 搬家 | Out-Null
+  Start-Sleep -Seconds 1; Park
+  $z = CellPx (CellOf $zid); DragTo $z[0] $z[1] 764 428 20; Start-Sleep -Milliseconds 600
+  $o = CellPx (CellOf $oid); DragTo $o[0] $o[1] 924 524 20; Start-Sleep -Milliseconds 600
+  Park
+  $z1 = CellOf $zid; $o1 = CellOf $oid
+}
+if ($Part -match 'c15') {
+  Case '15 Ctrl+Z after a fence was let go on hand-placed desktop icons'
+  Check '15 setup: both icons stand where they were put' ($z1 -eq '9,4' -and $o1 -eq '11,5') "zeta $z1, omega $o1"
+  foreach ($anim in $true, $false) {
+    [Anim]::Set($anim); Start-Sleep -Milliseconds 700
+    $p = TitlePt 搬家; DragTo $p[0] $p[1] 800 398 20; Start-Sleep -Milliseconds 1500
+    $there = WinS 搬家; $zd = CellOf $zid; $od = CellOf $oid
+    Check "15 animations $($anim): let go on the icons, the fence covers their cells and they made room" ($there -eq '700,380,300,260' -and $zd -ne $z1 -and $od -ne $o1) "fence $there; zeta $z1 -> $zd, omega $o1 -> $od"
+    Chord 0x11 0x5A; Start-Sleep -Milliseconds 1800
+    Shot "15-undone-anim-$anim"
+    Check "15 animations $($anim): Ctrl+Z: the fence is back and both icons are back in their cells" ((WinS 搬家) -eq '300,200,300,260' -and (CellOf $zid) -eq $z1 -and (CellOf $oid) -eq $o1) "fence $(WinS 搬家); zeta $zd -> $(CellOf $zid) (was $z1), omega $od -> $(CellOf $oid) (was $o1)"
+    Park
+  }
+  [Anim]::Set($true); Start-Sleep -Milliseconds 700
+  # an icon the user put elsewhere by hand after the fence had sent it away, and Ctrl+Z after that
+  $p = TitlePt 搬家; DragTo $p[0] $p[1] 800 398 20; Start-Sleep -Milliseconds 1500
+  $zd = CellOf $zid
+  $z = CellPx $zd; DragTo $z[0] $z[1] 1244 716 20; Start-Sleep -Milliseconds 800
+  $zh = CellOf $zid
+  $p = TitlePt 搬家; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  Chord 0x11 0x5A; Start-Sleep -Milliseconds 1800
+  Check '15 an icon moved by hand since then stays where the user put it; the fence and the other icon go back' ((WinS 搬家) -eq '300,200,300,260' -and $zh -eq '15,7' -and (CellOf $zid) -eq $zh -and (CellOf $oid) -eq $o1) "fence $(WinS 搬家); zeta sent to $zd, by hand to $zh, now $(CellOf $zid); omega now $(CellOf $oid) (was $o1)"
+  Park
+}
+if ($Part -match 'r15') {
+  RecStart "15-$Tag" -X 240 -Y 160 -W 840 -H 520 -Fps 25
+  RecMark '把栅栏放到桌面上手摆的两个图标上：图标让到旁边'
+  $p = TitlePt 搬家; DragTo $p[0] $p[1] 800 398 24; [G]::MoveTo(1040, 200); Start-Sleep -Milliseconds 1600
+  RecMark '点一下栅栏的标题，按 Ctrl+Z 撤销'
+  $p = TitlePt 搬家; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  Chord 0x11 0x5A; [G]::MoveTo(1040, 200); Start-Sleep -Milliseconds 2200
+  RecStop
+}
+if ($Part -match 'c15|r15') {
+  Pf fence delete 搬家 | Out-Null
+  Remove-Item -LiteralPath (Join-Path $PfDesk 'zeta.txt'), (Join-Path $PfDesk 'omega.txt') -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 800
+}

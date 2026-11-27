@@ -15,12 +15,17 @@ use items::RenameError;
 const UNDO_KEPT: usize = 20;
 /// Bounds changes this close together are one step: a group drag ends with one per fence.
 const SAME_GESTURE: Duration = Duration::from_millis(400);
+/// How long after a fence was moved the desktop icons sent to other cells count as its doing.
+const DISPLACED_WITHIN: Duration = Duration::from_secs(2);
 
 pub(super) enum UndoStep {
-    /// Fences moved or resized: where each one was (its expanded rect, device px).
+    /// Fences moved or resized: where each one was (its expanded rect, device px). `icons`:
+    /// the hand-placed icons of the 「桌面」 fence that the move sent to other cells, with the
+    /// cell each had and the cell it was sent to (`note_displaced_for_undo`).
     Bounds {
         at: Instant,
         rects: Vec<(FenceId, RECT)>,
+        icons: Option<(FenceId, Vec<(ItemId, [u16; 2], [u16; 2])>)>,
     },
     /// Desktop icons moved into `to`: where each one was.
     Items {
@@ -184,7 +189,7 @@ impl App {
             return;
         }
         let now = Instant::now();
-        if let Some(UndoStep::Bounds { at, rects }) = self.undo.last_mut()
+        if let Some(UndoStep::Bounds { at, rects, .. }) = self.undo.last_mut()
             && now.duration_since(*at) < SAME_GESTURE
             && !rects.iter().any(|(f, _)| *f == fence)
         {
@@ -195,7 +200,97 @@ impl App {
         self.push_undo(UndoStep::Bounds {
             at: now,
             rects: vec![(fence, before)],
+            icons: None,
         });
+    }
+
+    /// The window of 「桌面」 (`desk`, 自由摆放) gave icons the cells `cells`, placing them from
+    /// the saved cells `from`. Right after a fence was moved, the icons that had a cell and
+    /// got another one are the ones that fence was let go on: Ctrl+Z of the move puts them back
+    /// as well (the fence went back and the icons stayed where it had sent them).
+    pub(super) fn note_displaced_for_undo(
+        &mut self,
+        desk: FenceId,
+        from: &std::collections::BTreeMap<ItemId, [u16; 2]>,
+        cells: &[(ItemId, [u16; 2])],
+    ) {
+        let Some(UndoStep::Bounds { at, icons, .. }) = self.undo.last_mut() else {
+            return;
+        };
+        if at.elapsed() >= DISPLACED_WITHIN {
+            return;
+        }
+        let moved: Vec<(ItemId, [u16; 2], [u16; 2])> = cells
+            .iter()
+            .filter_map(|(item, cell)| {
+                from.get(item)
+                    .filter(|old| *old != cell)
+                    .map(|old| (*item, *old, *cell))
+            })
+            .collect();
+        if moved.is_empty() {
+            return;
+        }
+        let list = &mut icons.get_or_insert_with(|| (desk, Vec::new())).1;
+        let before = list.len();
+        for (item, old, sent) in moved {
+            // Sent on twice within one move: the first cell is the one it goes back to.
+            match list.iter_mut().find(|(i, ..)| *i == item) {
+                Some(noted) => noted.2 = sent,
+                None => list.push((item, old, sent)),
+            }
+        }
+        tracing::info!(
+            icons = list.len() - before,
+            "undo: desktop icons the moved fence sent to other cells are noted with the move"
+        );
+    }
+
+    /// Ctrl+Z of a fence move: the desktop icons it had sent to other cells go back to theirs.
+    /// One the user has put elsewhere since, one whose cell another icon has taken, and one
+    /// that left 「桌面」 stay. `glides`: a
+    /// fence is still on its way back and covers the cells; the arrange at the end of its
+    /// glide places the icons.
+    fn put_desktop_icons_back(
+        &mut self,
+        desk: FenceId,
+        icons: &[(ItemId, [u16; 2], [u16; 2])],
+        glides: bool,
+    ) {
+        let Some(now) = self
+            .state
+            .fence(desk)
+            .filter(|f| f.free_placement && f.desktop_layout)
+            .map(|f| f.desktop_cells.clone())
+        else {
+            return;
+        };
+        let going: Vec<(ItemId, [u16; 2])> = icons
+            .iter()
+            .filter(|(item, _, sent)| now.get(item) == Some(sent))
+            .map(|(item, old, _)| (*item, *old))
+            .collect();
+        let back: Vec<(ItemId, [u16; 2])> = going
+            .iter()
+            .filter(|(_, old)| {
+                !now.iter()
+                    .any(|(other, c)| c == old && !going.iter().any(|(g, _)| g == other))
+            })
+            .copied()
+            .collect();
+        tracing::info!(
+            noted = icons.len(),
+            back = back.len(),
+            glides,
+            "undo: desktop icons go back to the cells they had before the fence was moved"
+        );
+        if back.is_empty() || !self.state.set_desktop_cells(desk, &back) {
+            return;
+        }
+        self.schedule_save();
+        if !glides {
+            self.arrange_desktop_fence();
+        }
     }
 
     /// `fence` was dropped on another fence's title and is a tab there now. The drag noted
@@ -444,10 +539,17 @@ impl App {
     fn apply_undo(&mut self, step: UndoStep, from: &'static str) {
         let kind = step.kind();
         let done = match step {
-            UndoStep::Bounds { rects, .. } => {
+            UndoStep::Bounds { rects, icons, .. } => {
                 let mut n = 0;
+                let mut glides = false;
                 for (fence, rect) in rects {
                     n += usize::from(self.put_fence_at(fence, rect));
+                    glides |= self.fences.get(&fence).is_some_and(|w| w.move_pending());
+                }
+                if n > 0
+                    && let Some((desk, icons)) = icons
+                {
+                    self.put_desktop_icons_back(desk, &icons, glides);
                 }
                 n
             }
