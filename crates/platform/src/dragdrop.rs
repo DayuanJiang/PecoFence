@@ -650,6 +650,13 @@ pub fn is_program_path(path: &Path) -> bool {
     })
 }
 
+/// A compressed folder (`.zip`): Windows' own drop target of the file adds what is dropped on
+/// it, as on the Windows desktop and in File Explorer.
+pub fn is_archive_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+}
+
 /// A drag delegated to a program file or an application's `.lnk` (preserving its arguments and
 /// working directory). Keep it for one hover, and call without holding a view's RefCell borrow:
 /// Shell extensions may pump messages. Dropping opens the dragged files and folders, never
@@ -675,6 +682,8 @@ impl ShortcutDropTarget {
         let refused = match &resolved {
             // A Store app's link, or a shortcut that cannot be read.
             None => Some("shortcut without a file target"),
+            // A compressed folder itself (not a shortcut to one): its own target adds the items.
+            Some(p) if !link && is_archive_path(p) && p.is_file() => None,
             // A document or a folder.
             Some(p) if !is_program_path(p) => Some("target is no program"),
             // A broken shortcut, or a program file that is gone.

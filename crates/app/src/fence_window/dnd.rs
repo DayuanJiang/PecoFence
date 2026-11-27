@@ -564,13 +564,15 @@ impl FenceDropHandler {
                 let rect = window::window_rect(v.hwnd);
                 let i = v.drop_onto_item(pt.x - rect.left, pt.y - rect.top, internal.is_some())?;
                 let item = v.items.get(i)?;
-                // A shortcut, or a program file itself (a portable app's .exe).
+                // A shortcut, a program file itself (a portable app's .exe), or a compressed
+                // folder (.zip), which takes what is dropped on it.
                 (!item.is_folder
                     && (item
                         .path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
-                        || dragdrop::is_program_path(&item.path))
+                        || dragdrop::is_program_path(&item.path)
+                        || dragdrop::is_archive_path(&item.path))
                     && !internal
                         .as_ref()
                         .is_some_and(|d| d.items.contains(&item.id)))
@@ -583,6 +585,7 @@ impl FenceDropHandler {
             self.shortcut_hover = None;
             return None;
         };
+        let archive = dragdrop::is_archive_path(&path);
         // No view borrow across Shell calls: a drop handler can dispatch window messages.
         if self
             .shortcut_hover
@@ -597,6 +600,9 @@ impl FenceDropHandler {
                 .map(|d| item_kinds(&dragdrop::hdrop_paths(d)))
                 .unwrap_or_default();
             let reason = match &bound {
+                Ok(_) if dragdrop::is_archive_path(&path) => {
+                    "a zip file: the items are added to it"
+                }
                 Ok(_) => "a program: the items open with it",
                 Err(why) => why,
             };
@@ -641,6 +647,9 @@ impl FenceDropHandler {
             effect,
             description: Some(if effect == DropEffect::None {
                 drop_description(effect, String::new())
+            } else if archive {
+                // 「复制到 <压缩包>」 (移动 with Shift), as for a folder.
+                drop_description(effect, name)
             } else {
                 (
                     DropImage::Label,

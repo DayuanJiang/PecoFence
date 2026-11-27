@@ -8,6 +8,7 @@
 #   --var Part=C   dndout-11 the fences answer while File Explorer asks about a file dragged out of a
 #                  fence; dndout-06 (part) a copy or a shortcut dragged out of a fence onto the
 #                  bare desktop lands in the cell where it was let go
+#   --var Part=D   dndout-04 files dropped on a zip file in a fence go into the zip
 #   --var Only=02,05   only these findings; --var Rec=before|after records the clips' frames
 # 1600x900 at 100 %, English Windows (the badge texts are read by OCR).
 
@@ -568,6 +569,61 @@ function P15() {
 }
 
 
+function P04() {
+  trap { PfTrap $_; continue }
+  Case '04 files dropped on a zip file in a fence'
+  Setup0
+  Pf fence create --title Tg --rect '900,60,420,240' | Out-Null
+  Pf fence create --title Src --rect '900,340,420,220' | Out-Null
+  $zip = Join-Path $PfDesk 'z1 archive.zip'
+  Set-Content -LiteralPath "$Dn\seed.txt" 'seed'
+  Compress-Archive -Path "$Dn\seed.txt" -DestinationPath $zip
+  Set-Content -LiteralPath (Join-Path $PfDesk 'z2 from a fence.txt') 'x'
+  Start-Sleep -Seconds 3
+  Pf item move $zip --to Tg | Out-Null
+  Pf item move (Join-Path $PfDesk 'z2 from a fence.txt') --to Src | Out-Null
+  $script:ExSrc = ExOpen "$Dn\src" 10 60 640 420 -Icons
+  Set-Content -LiteralPath "$Dn\src\z3 from explorer.txt" 'x'
+  Start-Sleep -Seconds 2
+  function InZip($name) { try { $z = [IO.Compression.ZipFile]::OpenRead($zip); $n = @($z.Entries | Where-Object { $_.Name -eq $name }).Count; $z.Dispose(); return ($n -gt 0) } catch { return $false } }
+  $q = ItemPt 'Tg' 'z1 archive'
+  $p = ExSelect $script:ExSrc @('z3 from explorer.txt')
+  RecGo 'dndout-04' 0 30 1340 560 12
+  RecM '把文件从资源管理器拖到栅栏里的压缩包图标上'
+  Carry $p[0] $p[1] $q[0] $q[1]
+  $badge = ((OcrText ($q[0] - 60) ($q[1] - 30) 460 170 '04-badge') -replace '\s+', ' ').Trim()
+  RecM '松开鼠标'
+  LetGo
+  Start-Sleep -Seconds 3
+  RecM '结果'
+  Start-Sleep -Milliseconds 1500
+  RecEnd
+  $dl = Dialogs; if ($dl) { Shot '04-dialog'; CloseDialogs }
+  Check 'dndout-04 a file dropped from File Explorer on a zip file goes into the zip' ((InZip 'z3 from explorer.txt') -and (Test-Path -LiteralPath "$Dn\src\z3 from explorer.txt") -and -not (Test-Path -LiteralPath (Join-Path $PfDesk 'z3 from explorer.txt'))) "badge '$badge'; in the zip $(InZip 'z3 from explorer.txt'); still in the folder $(Test-Path -LiteralPath "$Dn\src\z3 from explorer.txt"); on the desktop $(Test-Path -LiteralPath (Join-Path $PfDesk 'z3 from explorer.txt')); dialogs: $dl"
+  Check 'dndout-04 the badge names the zip file' ($badge -match 'Copy to z\S archive') "badge '$badge'"
+  $p = ItemPt 'Src' 'z2 from a fence'
+  Carry $p[0] $p[1] $q[0] $q[1]
+  LetGo
+  Start-Sleep -Seconds 3
+  $dl = Dialogs; if ($dl) { CloseDialogs }
+  Check 'dndout-04 an icon of another fence dropped on the zip file is added to it and stays in its fence' ((InZip 'z2 from a fence.txt') -and (ItemFence 'z2 from a fence.txt') -eq 'Src') "in the zip $(InZip 'z2 from a fence.txt'); fence '$(ItemFence 'z2 from a fence.txt')'; dialogs: $dl"
+  # a large file: do the fences answer while Windows compresses it?
+  $big = "$Dn\src\z4 big.bin"
+  $rnd = New-Object Random 7; $buf = New-Object byte[] (4MB); $fs = [IO.File]::Create($big); foreach ($k in 1..40) { $rnd.NextBytes($buf); $fs.Write($buf, 0, $buf.Length) }; $fs.Close()
+  Start-Sleep -Seconds 2
+  $h = @([W]::Tops('PecoFence.Fence') | Where-Object { [W]::Title($_) -eq 'Src' })[0]
+  $p = ExSelect $script:ExSrc @('z4 big.bin')
+  Carry $p[0] $p[1] $q[0] $q[1]
+  LetGo
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $ping = [Th]::MaxPing($h, 2500)
+  $dlb = Dialogs
+  $done = -1
+  while ($sw.Elapsed.TotalSeconds -lt 90) { if (InZip 'z4 big.bin') { $done = $sw.ElapsedMilliseconds; break }; Start-Sleep -Milliseconds 500 }
+  Check 'dndout-04 the fences answer while a 160 MB file is added to the zip' ($ping -lt 500 -and $done -gt 0) "longest wait for an answer in the first 2.5 s: $ping ms; in the zip after $done ms; windows then: $($dlb.Substring(0, [math]::Min(90, $dlb.Length)))"
+  CloseDialogs
+}
+
 function P11() {
   trap { PfTrap $_; continue }
   Case '11 the fences while File Explorer asks about a file dragged out of a fence'
@@ -703,7 +759,7 @@ function P06() {
   Check 'dndout-06 a file that appears without a drag still goes to the first free cell' ($cell -match '^[01],' -and $cell -ne $under) "pointer at cell $under; the new file is in cell $cell"
 }
 
-if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABC' }
+if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCD' }
 if (-not (Get-Variable Only -ErrorAction SilentlyContinue)) { $Only = '' }
 function Wanted($id) { return (-not $Only) -or (($Only -split ',') -contains $id) }
 if ($Part -match 'A') {
@@ -716,6 +772,9 @@ if ($Part -match 'B') {
   if (Wanted '10') { P10 }
   if (Wanted '08') { P08 }
   if (Wanted '15') { P15 }
+}
+if ($Part -match 'D') {
+  if (Wanted '04') { P04 }
 }
 if ($Part -match 'C') {
   if (Wanted '11') { P11 }
