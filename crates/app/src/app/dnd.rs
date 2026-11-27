@@ -189,6 +189,9 @@ impl App {
             "dropped files: selected when they show, placed where they were let go"
         );
         self.pasted = Some(self.paste_started(to, expected));
+        // The fence takes the keyboard, as Windows' desktop does when files are dropped on
+        // it: Delete, F2 and Ctrl+Z then reach what was just dropped.
+        self.give_keyboard(to, "files dropped from another program");
     }
 
     /// The shell's folder drop target took a drop onto `to` (Outlook mail, a Start-menu app): a

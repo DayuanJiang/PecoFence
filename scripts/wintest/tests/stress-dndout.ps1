@@ -292,6 +292,11 @@ function P02() {
   $i = [array]::IndexOf($o, 'm1 新文件')
   Check 'dndout-02 the file lands where it was let go (second place)' ($i -eq 1) "index $i of $($o.Count)"
   Check 'dndout-02 the dropped file is selected' ((DumpNum 'Docs' 'selected') -eq 1) (DumpText 'Docs')
+  $fg = Fg
+  [G]::Press(0x71); Start-Sleep -Milliseconds 900
+  $box = WaitWin 'PecoFence.Rename' 2
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 500
+  Check 'dndout-02 the fence has the keyboard after the drop: F2 opens the name box of the dropped file' ($fg -match 'PecoFence\.Fence' -and $box -ne [IntPtr]::Zero) "foreground after the drop: $fg; name box $box"
   $at = @(LogSince $pos 'files of another program let go on a fence') | Select-Object -Last 1
   Check 'dndout-02 the insertion place was shown and logged' ("$at" -match 'index=1 ') "$at"
   $glide = @(LogSince $pos 'routed icon lands where it was let go') | Select-Object -Last 1
