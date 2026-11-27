@@ -304,9 +304,10 @@ if ($Part -match 'O') {
   $said = @(LogSince $pos 'some stand off the screen|undo notice shown for icons dropped on a full desktop') -join ' ## '
   $hidden = if ($said -match 'hidden=(\d+)') { [int]$Matches[1] } else { 0 }
   Check 'O1 ten icons let go on a desktop with less room: a notice says how many are off the screen' ($hidden -gt 0 -and $said -match 'undo notice shown') "$said"
-  $words = OcrText 1000 560 600 300 'O-notice'
-  Log "notice words: $words"
-  CtrlZ
-  Check 'O1 Ctrl+Z takes all ten back' ((Short 'Alpha') -eq $AlphaStart) (Short 'Alpha')
+  $notice = [G]::FindWindowW('PecoFence.Notice', [NullString]::Value)
+  $shown = $notice -ne [IntPtr]::Zero -and [G]::IsWindowVisible($notice)
+  if ($shown) { $nr = Rect $notice; [G]::Click($nr.R - 50, $nr.B - 30); Start-Sleep -Milliseconds 1500 }
+  Check 'O1 撤销 on the card takes all ten back' ($shown -and (Short 'Alpha') -eq $AlphaStart) "card shown: $shown; Alpha [$(Short 'Alpha')]"
+  if ((Short 'Alpha') -ne $AlphaStart) { CtrlZ }
   foreach ($n in 'CoverA', 'CoverB', 'CoverC', 'CoverD') { Pf fence delete $n | Out-Null }
 }
