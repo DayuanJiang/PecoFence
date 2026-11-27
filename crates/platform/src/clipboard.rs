@@ -41,14 +41,16 @@ fn is_cut(data: &IDataObject) -> bool {
     effect & DROPEFFECT_MOVE as u32 != 0 && effect & DROPEFFECT_COPY as u32 == 0
 }
 
-/// The clipboard's data object when it holds items only the shell can write out and no file
-/// list: files copied inside a .zip, an Outlook attachment, a phone's photos
-/// ([`dragdrop::has_shell_items`]: their contents or shell items, no file paths). With whether
-/// they were cut.
+/// The clipboard's data object when it holds items the shell can write out: files copied
+/// inside a .zip, an Outlook attachment, a phone's photos ([`dragdrop::has_shell_items`]:
+/// their contents or shell items). With whether they were cut. Callers ask [`file_list`]
+/// first: a file list whose files are all there is pasted as files; one that names files
+/// that are not on the disk goes this way when the clipboard also carries the contents
+/// (GitHub #270).
 pub fn shell_items() -> Option<(IDataObject, bool)> {
     // SAFETY: plain OLE call; the returned object is released when dropped.
     let data = unsafe { OleGetClipboard() }.ok()?;
-    if dragdrop::has_hdrop(&data) || !dragdrop::has_shell_items(&data) {
+    if !dragdrop::has_shell_items(&data) {
         return None;
     }
     let cut = is_cut(&data);

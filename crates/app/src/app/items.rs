@@ -984,6 +984,26 @@ impl App {
             self.paste_shell_items(fence);
             return;
         };
+        // GitHub #270: files copied in a virtual machine and pasted on the host failed with
+        // 「系统找不到指定的文件」. Such a clipboard names files that are not on this disk and
+        // also carries their contents; Explorer then writes the contents out, so the paste
+        // goes through the shell as it does for a .zip's files.
+        let missing = paths.iter().filter(|p| !p.exists()).count();
+        if missing > 0 {
+            let through_shell = clipboard::shell_items().is_some();
+            tracing::info!(
+                %fence,
+                files = paths.len(),
+                missing,
+                cut,
+                through_shell,
+                "paste: files the clipboard names are not on the disk; through the shell when it carries their contents"
+            );
+            if through_shell {
+                self.paste_shell_items(fence);
+                return;
+            }
+        }
         let dest = self.state.portal_path(fence).or_else(shell::user_desktop);
         if !cut && let Some(dest) = dest.as_ref() {
             let dest_key = ItemKey::from_path(&dest.to_string_lossy());

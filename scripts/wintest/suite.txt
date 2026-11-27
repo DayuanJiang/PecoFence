@@ -336,6 +336,7 @@ cpu-rest           2   ec2    release 241-cpu.ps1
 busy-line          3   ec2    release 241-busy-line.ps1
 busy-line-low      3   ec2    release 241-busy-line.ps1              --var Part=low
 shell-notices      4   ec2    release 270-shell-notices.ps1
+paste-missing-file 2   ec2    release 270-paste-missing-file.ps1
 cpu-layout         2   manual release 241-cpu-layout.ps1
 # GitHub #251: processor time per thread in the reporter layout (manual: a measurement to compare a Server 2022 box, --var Part=left, with Server 2025; --var Part=pointer: a resting pointer that keeps reporting).
 cpu-threads        9   manual release 251-cpu-threads.ps1
