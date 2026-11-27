@@ -1,0 +1,148 @@
+# Stress round 2026-11-27, agent "fence": 拖动栅栏换位置 and 点击收起或展开栅栏. One part per finding
+# (run.sh --var Part=...); every check states the fixed behaviour, so on the build from before the
+# round (run.sh --bin <df3bcdc6's build>) a FAIL is the finding showing.
+#   c01  a hover-expanded fence's arrow keeps the glyph of a rolled fence and turns when a click
+#        keeps the fence open (the click changed nothing on screen)
+#   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
+# Default: every c part. 1600 x 900 at 100 %.
+if (-not $Part) { $Part = 'c01' }
+if (-not $Tag) { $Tag = 'after' }
+trap { PfTrap $_; continue }
+. C:\pf\kit\pixels.ps1
+. C:\pf\kit\rec.ps1
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Drawing; using System.Globalization; using System.Runtime.InteropServices; using System.Text; using System.Threading;
+public static class SfTk {
+  [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+  [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+  static Thread t; static volatile bool on; static List<string> rows = new List<string>(); static Stopwatch sw;
+  // Every rect one window has, read about once a millisecond: "ms L T W H" per change.
+  public static void Start(IntPtr h) {
+    if (on) Stop();
+    rows = new List<string>(); sw = Stopwatch.StartNew(); on = true;
+    t = new Thread(() => {
+      timeBeginPeriod(1); string last = null;
+      while (on) {
+        RECT r; if (!GetWindowRect(h, out r)) { r.L = r.T = r.R = r.B = -1; }
+        string v = r.L + " " + r.T + " " + (r.R - r.L) + " " + (r.B - r.T);
+        if (v != last) { last = v; lock (rows) rows.Add(sw.Elapsed.TotalMilliseconds.ToString("F0", CultureInfo.InvariantCulture) + " " + v); }
+        Thread.Sleep(1);
+      }
+      timeEndPeriod(1);
+    });
+    t.IsBackground = true; t.Priority = ThreadPriority.AboveNormal; t.Start();
+  }
+  public static double Now() { return sw == null ? 0 : sw.Elapsed.TotalMilliseconds; }
+  public static string[] Stop() { on = false; if (t != null) t.Join(1000); lock (rows) return rows.ToArray(); }
+  // Which way a chevron in the picture points: "up" (the tip above: an open fence), "down" (a
+  // rolled one), "none". Ink is what differs from the picture's most common brightness; the
+  // tip is the end where the two strokes meet (the narrow end).
+  public static string Chevron(Bitmap b) {
+    int w = b.Width, h = b.Height; var lum = new int[w * h]; var hist = new int[256];
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { var c = b.GetPixel(x, y); int l = (c.R * 3 + c.G * 6 + c.B) / 10; lum[y * w + x] = l; hist[l]++; }
+    int bg = 0; for (int i = 1; i < 256; i++) if (hist[i] > hist[bg]) bg = i;
+    var spans = new List<int>();
+    for (int y = 0; y < h; y++) {
+      int lo = -1, hi = -1;
+      for (int x = 0; x < w; x++) if (Math.Abs(lum[y * w + x] - bg) > 30) { if (lo < 0) lo = x; hi = x; }
+      if (lo >= 0) spans.Add(hi - lo);
+    }
+    if (spans.Count < 3) return "none";
+    int top = spans[0] + spans[1], bottom = spans[spans.Count - 1] + spans[spans.Count - 2];
+    if (top + 4 < bottom) return "up";
+    if (bottom + 4 < top) return "down";
+    return "none";
+  }
+}
+'@
+$SfFiles = @('季度报告 2026 第三季度.docx', '预算表.xlsx', '会议纪要（修订版）.txt', '读书笔记.md', '发票.pdf', '旅行计划.txt', 'a.txt', '合同.docx', '清单.txt')
+function Park() { ParkMouse 1450 300; Start-Sleep -Milliseconds 400 }
+function Hw($t) { return [G]::FindWindowW('PecoFence.Fence', $t) }
+function Win($t) { return (Rect (Hw $t)) }
+function WinS($t) { $r = Win $t; return "$($r.L),$($r.T),$($r.R - $r.L),$($r.B - $r.T)" }
+function WinH($t) { $r = Win $t; return $r.B - $r.T }
+function TitlePt($t) { $r = Win $t; return @(($r.L + 100), ($r.T + 18)) }
+function ChevronPt($t) { $r = Win $t; return @(($r.R - 20), ($r.T + 18)) }
+function Saved($t) { $f = FenceGet $t; return "rect=$($f.rect.x),$($f.rect.y),$($f.rect.w),$($f.rect.h) window=$($f.windowRect.x),$($f.windowRect.y),$($f.windowRect.w),$($f.windowRect.h) rolled=$($f.rolledUp)" }
+function RDown() { [G]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero) }
+function RUp() { [G]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero) }
+function Steps($x, $y, $dx, $dy, $n, $ms) { for ($i = 1; $i -le $n; $i++) { [G]::MoveTo($x + $dx * $i, $y + $dy * $i); if ($ms -gt 0) { Start-Sleep -Milliseconds $ms } } }
+# The arrow of a fence, as a picture of its 24 x 24 px middle, and which way it points.
+function ChevronDir($t) { $r = Win $t; $b = [Px]::Grab($r.R - 32, $r.T + 6, 24, 24); $d = [SfTk]::Chevron($b); $b.Dispose(); return $d }
+function HoverArrow($t) { $c = ChevronPt $t; [G]::MoveTo($c[0] - 3, $c[1]); [G]::MoveTo($c[0], $c[1]) }
+
+Case 'setup'
+CloseWindows
+foreach ($n in $SfFiles) { Set-Content -LiteralPath (Join-Path $PfDesk $n) 'stress' }
+[Anim]::Set($true)
+# An RDP session shows only an outline while a window is dragged: show the window itself.
+[G]::SystemParametersInfoW(0x25, 1, [NullString]::Value, 3) | Out-Null
+PfStart -Script @('sleep 3600000')
+ClearFences | Out-Null
+
+if ($Part -match 'c01|r01') {
+  Pf fence create --title 资料 --rect '300,160,320,300' | Out-Null
+  Pf item move "$PfDesk\预算表.xlsx" "$PfDesk\发票.pdf" "$PfDesk\a.txt" "$PfDesk\合同.docx" "$PfDesk\清单.txt" --to 资料 | Out-Null
+  Start-Sleep -Seconds 1
+}
+if ($Part -match 'c01') {
+  Case '01 the arrow of a hover-expanded fence'
+  # What the arrow looks like at rest: open (pointer on it) and rolled.
+  HoverArrow 资料; Start-Sleep -Milliseconds 700
+  $open = ChevronDir 资料
+  $c = ChevronPt 资料; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 900
+  $rolled = ChevronDir 资料
+  Check '01 the kit reads the arrow: up on an open fence, down on a rolled one' ($open -eq 'up' -and $rolled -eq 'down') "open '$open', rolled '$rolled'"
+  Park; Start-Sleep -Milliseconds 600
+  foreach ($k in 1, 2) {
+    HoverArrow 资料; Start-Sleep -Milliseconds 1300
+    $h = WinH 资料; $peek = ChevronDir 资料
+    Check "01 hover-expanded ($k): the fence is open and its arrow is still the one of a rolled fence" ($h -gt 200 -and $peek -eq 'down' -and (FenceGet 资料).rolledUp) "window height $h, arrow '$peek', rolledUp=$((FenceGet 资料).rolledUp)"
+    $c = ChevronPt 资料; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 700
+    $kept = ChevronDir 资料
+    Check "01 a click on the arrow ($k): the fence is kept open and the arrow has turned" ((WinH 资料) -gt 200 -and $kept -eq 'up' -and -not (FenceGet 资料).rolledUp) "window height $(WinH 资料), arrow '$kept', rolledUp=$((FenceGet 资料).rolledUp)"
+    Park; Start-Sleep -Milliseconds 1200
+    Check "01 the pointer leaves ($k): it stays open" ((WinH 资料) -gt 200) "window height $(WinH 资料)"
+    # rolled up again by its arrow, the pointer leaves
+    $c = ChevronPt 资料; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 900; Park; Start-Sleep -Milliseconds 600
+  }
+  # A hover expansion that ends by itself: the arrow is the rolled one before, during and after.
+  HoverArrow 资料; Start-Sleep -Milliseconds 1300
+  $during = ChevronDir 资料
+  $c = ChevronPt 资料; [G]::MoveTo($c[0], $c[1] - 60)
+  $seen = @()
+  foreach ($i in 1..14) { Start-Sleep -Milliseconds 50; $seen += (ChevronDir 资料) }
+  Start-Sleep -Milliseconds 600
+  Check '01 a hover expansion that ends by itself never shows the arrow of an open fence' ($during -eq 'down' -and ($seen -notcontains 'up') -and (ChevronDir 资料) -eq 'down' -and (WinH 资料) -lt 60) "during '$during', while it rolls up: $($seen -join ' '), after '$(ChevronDir 资料)', height $(WinH 资料)"
+  # The double-click on the title of a hover-expanded fence keeps it open too: the arrow turns.
+  $p = TitlePt 资料; [G]::MoveTo($p[0] - 3, $p[1]); [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 1300
+  DblClick $p[0] $p[1]; Start-Sleep -Milliseconds 700
+  Check '01 a double-click on the title of a hover-expanded fence keeps it open and turns the arrow' ((WinH 资料) -gt 200 -and (ChevronDir 资料) -eq 'up' -and -not (FenceGet 资料).rolledUp) "height $(WinH 资料), arrow '$(ChevronDir 资料)'"
+  Park
+  # Animations off: the same glyphs, at once.
+  [Anim]::Set($false); Start-Sleep -Milliseconds 800
+  $c = ChevronPt 资料; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 600; Park; Start-Sleep -Milliseconds 500
+  HoverArrow 资料; Start-Sleep -Milliseconds 900
+  $peek = ChevronDir 资料
+  $c = ChevronPt 资料; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 200
+  Check '01 with animations off: rolled arrow while hover-expanded, open arrow 0.2 s after the click' ($peek -eq 'down' -and (ChevronDir 资料) -eq 'up') "hover-expanded '$peek', after the click '$(ChevronDir 资料)'"
+  [Anim]::Set($true); Start-Sleep -Milliseconds 800
+  Park
+}
+if ($Part -match 'r01') {
+  Pf fence roll 资料 | Out-Null; Start-Sleep -Milliseconds 900; Park
+  RecStart "01-$Tag" -X 300 -Y 90 -W 340 -H 300 -Fps 30
+  RecMark '鼠标停在收起栅栏的箭头上，栅栏自动展开'
+  # at the lower right corner of the arrow's box, so the clip's pointer leaves the glyph in view
+  $r = Win 资料; $c = @(($r.R - 9), ($r.T + 30))
+  [G]::MoveTo($c[0] - 3, $c[1]); [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 1700
+  RecMark '点一下箭头'
+  [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1500
+  RecMark '再点一下箭头'
+  [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1500
+  RecStop
+  Park
+}
+if ($Part -match 'c01|r01') { Pf fence delete 资料 | Out-Null; Start-Sleep -Milliseconds 600 }

@@ -488,6 +488,10 @@ pub struct TitleState {
     /// The plate's top edge lies on the screen edge (a fence docked to the top): its top
     /// corners are square there, as a drawer's are at the edge it hangs from.
     pub edge_top: bool,
+    /// The fence is open only by a hover expansion (1 while it peeks): a click on the chevron
+    /// keeps it open, so the chevron stays the one of a rolled fence and turns when the click
+    /// comes (1 → 0, 167 ms).
+    pub peek: f32,
 }
 
 /// The visible span of a scrolled tab strip (DIPs). An end with more pills behind it fades out
@@ -1501,6 +1505,14 @@ fn draw_group_rule(
 /// half a turn, so the resting rolled state is ChevronDown.
 pub fn chevron_angle(roll_t: f32) -> f32 {
     180.0 * roll_t.clamp(0.0, 1.0)
+}
+
+/// The roll progress the chevron shows: the roll's own, or the rolled end while the fence is
+/// open only by a hover expansion (`peek` 1). There a click on the chevron keeps the fence
+/// open, as its tip and the fence menu say (展开): with the glyph of an open fence the click
+/// changed nothing on screen.
+pub fn chevron_turn(roll_t: f32, peek: f32) -> f32 {
+    roll_t.max(peek).clamp(0.0, 1.0)
 }
 
 /// How selected a row of a left tab column looks (0..=1): the shown tab while the fence is
@@ -3286,7 +3298,7 @@ impl FenceChrome {
         // user hid it.
         let chevron_shown = if style.hide_count_and_chevron {
             0.0
-        } else if rolled_up || roll_t > 0.0 {
+        } else if rolled_up || roll_t > 0.0 || state.peek > 0.0 {
             1.0
         } else {
             state.hover.clamp(0.0, 1.0)
@@ -3807,7 +3819,8 @@ impl FenceChrome {
             box_r.left + box_r.width() / 2.0,
             box_r.top + box_r.height() / 2.0,
         );
-        session.set_transform(&(Matrix3x2::rotation_around(chevron_angle(roll_t), centre) * saved));
+        let turn = chevron_turn(roll_t, state.peek);
+        session.set_transform(&(Matrix3x2::rotation_around(chevron_angle(turn), centre) * saved));
         session.draw_text(glyph, &self.glyph_format, &box_r, &brush);
         session.set_transform(&saved);
         Ok(())
@@ -7882,6 +7895,11 @@ mod tests {
         // Overshooting curves stay inside the half turn.
         assert_eq!(chevron_angle(1.2), 180.0);
         assert_eq!(chevron_angle(-0.1), 0.0);
+        // Open by a hover expansion: the glyph of a rolled fence; kept open by a click: it turns.
+        assert_eq!(chevron_angle(chevron_turn(0.0, 1.0)), 180.0);
+        assert_eq!(chevron_angle(chevron_turn(0.0, 0.5)), 90.0);
+        assert_eq!(chevron_angle(chevron_turn(0.0, 0.0)), 0.0);
+        assert_eq!(chevron_angle(chevron_turn(1.0, 0.0)), 180.0);
     }
 
     /// The column's chevron is centred in the room under the tabs; while the window is shorter

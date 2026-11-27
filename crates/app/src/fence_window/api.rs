@@ -363,6 +363,7 @@ impl FenceWindow {
             drop_hover: false,
             roll_anim: None,
             roll_t: Tween::at(rolled_up as u8 as f32, Instant::now()),
+            peek_t: Tween::at(0.0, Instant::now()),
             height_anim: None,
             reveal_after_height: false,
             vis_fade: None,
@@ -2339,6 +2340,9 @@ impl FenceWindow {
         self.with_view(|v| {
             v.peeking = false;
             v.rolled_up = false;
+            tracing::info!(fence = %v.fence_id, "hover expansion kept open: the chevron turns");
+            // The chevron turns from the rolled glyph to the open one: the click's answer.
+            let _ = v.redraw_chrome_only();
         });
     }
 

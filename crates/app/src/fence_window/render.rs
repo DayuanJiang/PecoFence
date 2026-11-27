@@ -844,6 +844,23 @@ impl FenceViewState {
         let plate_clear = 1.0 - self.plate_reveal.value_at(now).clamp(0.0, 1.0);
         let shown = (!self.bare()) as u8 as f32;
         let lock_shown = self.locked && self.pointer_reveals();
+        // Open only by a hover expansion: the chevron keeps the rolled glyph (the roll's own
+        // progress is 1 as the peek begins, so nothing jumps) and turns once a click keeps
+        // the fence open, with the timing of a roll-up.
+        // The roll-up that ends the peek counts as the peek still: the roll's progress takes
+        // the chevron over on its way to 1.
+        let closing =
+            self.peek_t.target() > 0.5 && self.roll_anim.as_ref().is_some_and(|a| a.rolled_at_end);
+        let peek = (self.peeking || closing) as u8 as f32;
+        if (self.peek_t.target() - peek).abs() > f32::EPSILON {
+            if peek > 0.5 || !animate {
+                self.peek_t = Tween::at(peek, now);
+            } else {
+                self.peek_t
+                    .retarget(peek, motion::FAST, Curve::Decelerate, now);
+            }
+        }
+        let peek = self.peek_t.value_at(now);
         let f = &mut self.chrome_fades;
         f.set(animate, ChromeKey::Title, title_visible as u8 as f32, now);
         f.set(
@@ -903,6 +920,7 @@ impl FenceViewState {
             swap: f.value(&ChromeKey::TitleSwap, now),
             strip_clip: self.tab_strip_clip(),
             lock,
+            peek,
         }
     }
 
@@ -1150,6 +1168,7 @@ impl FenceViewState {
             || !self.plate_reveal.is_done(now)
             || self.pill_anim.is_some()
             || !self.merge_t.is_done(now)
+            || !self.peek_t.is_done(now)
             || !self.tab_slide.is_empty()
             || self.tab_settle.is_some()
             || self.lock_pulse.is_some();

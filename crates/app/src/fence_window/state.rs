@@ -673,6 +673,9 @@ pub struct FenceViewState {
     /// Roll progress 0 (expanded) ..= 1 (rolled), phase-locked with the roll's height tween
     /// (same duration and curve): the chevron rotates with it instead of flipping at the end.
     pub(super) roll_t: Tween,
+    /// 1 while the fence is open only by a hover expansion, back to 0 over 167 ms when a click
+    /// keeps it open: the chevron keeps the rolled glyph meanwhile (`TitleState::peek`).
+    pub(super) peek_t: Tween,
     /// Auto-height settle (250 ms point-to-point): the bottom edge glides to the fitting
     /// height. Separate from `roll_anim` so it never blocks hover-peek or the chevron.
     pub(super) height_anim: Option<Tween>,
