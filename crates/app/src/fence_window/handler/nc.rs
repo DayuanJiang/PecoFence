@@ -810,6 +810,23 @@ pub(super) fn on_entersizemove(
         moving: caption.is_some(),
         group: h.group.borrow().iter().map(|m| m.hwnd).collect(),
     });
+    // A title drag that begins while the fence rolls: the system loop moves the rectangle it
+    // took at the press, with the passing height the window had then, and went back to that
+    // height on every move, also after the roll had landed. The fence stayed that short, the
+    // height was saved as its own, and with 向上展开 on the taskbar its title row could end
+    // under the taskbar (the state GitHub #262 reports). `on_moving` takes the window's own
+    // size for such a loop.
+    let rolling = view
+        .try_borrow()
+        .is_ok_and(|g| g.as_ref().is_some_and(|v| v.roll_anim.is_some()));
+    h.roll_in_move.set(rolling && caption.is_some());
+    if h.roll_in_move.get() {
+        tracing::info!(
+            fence = %h.fence_id,
+            rect = ?(r.left, r.top, r.right - r.left, r.bottom - r.top),
+            "title drag began while the fence rolls: it keeps the size the roll gives it"
+        );
+    }
     rect_at_enter.set(r);
     grab_offset.set((start_x - r.left, start_y - r.top));
     h.grab_dpi.set(monitors::dpi_for_window(hwnd));
@@ -972,7 +989,7 @@ pub(super) fn on_exitsizemove(
 
 pub(super) fn on_syscommand(
     h: &HandlerCtx,
-    hwnd: HWND,
+    _hwnd: HWND,
     wparam: usize,
     lparam: isize,
 ) -> Option<isize> {
@@ -995,12 +1012,6 @@ pub(super) fn on_syscommand(
     // An edge hit just before the animation started may already have queued SC_SIZE.
     if cmd == msg::SC_SIZE && rolling {
         return Some(0);
-    }
-    // The system move loop keeps the size the window has when it begins: the roll ends first,
-    // so a title drag takes the fence at the size it was rolling to (`finish_roll_now`).
-    if cmd == msg::SC_MOVE && rolling {
-        FrameHandle::of(h.fence_id, hwnd, view.clone())
-            .finish_roll_now("a title drag starts while the fence rolls");
     }
     if cmd == msg::SC_MOVE || cmd == msg::SC_SIZE {
         h.move_start
@@ -1187,7 +1198,13 @@ pub(super) fn on_moving(
     // Start from where the cursor says the window is (grab offset kept), not
     // from the previous, possibly snapped, position.
     let pt = window::cursor_pos();
-    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    // The loop's own size, or the window's while a roll changes it (`roll_in_move`).
+    let sized = if h.roll_in_move.get() {
+        window::window_rect(hwnd)
+    } else {
+        *rect
+    };
+    let (w, h) = (sized.right - sized.left, sized.bottom - sized.top);
     let (gx, gy) = grab_offset_for_dpi(grab_offset.get(), grab_dpi, monitors::dpi_for_window(hwnd));
     rect.left = pt.x - gx;
     rect.top = pt.y - gy;

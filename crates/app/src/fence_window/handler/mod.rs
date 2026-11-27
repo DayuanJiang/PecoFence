@@ -209,6 +209,9 @@ pub(super) struct HandlerCtx {
     pub(super) group: RefCell<Vec<GroupMember>>,
     /// WM_MOVING messages of the system move loop in progress (for its debug line at the end).
     pub(super) movings: Cell<u32>,
+    /// The title drag in the system move loop began while the fence was rolling: the loop's
+    /// rectangle has the height of that moment, so each move takes the window's own size.
+    pub(super) roll_in_move: Cell<bool>,
 }
 
 impl FenceWindow {
@@ -238,6 +241,7 @@ impl FenceWindow {
             merge_at: Cell::new((i32::MIN, i32::MIN)),
             group: RefCell::new(Vec::new()),
             movings: Cell::new(0),
+            roll_in_move: Cell::new(false),
         };
         let trace_test_input = cfg!(debug_assertions)
             && pecofence_core::brand::var_os("PECOFENCE_UI_TEST_WINDOWS").is_some();

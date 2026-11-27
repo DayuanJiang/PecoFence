@@ -4,7 +4,7 @@
 #      to its place on the taskbar. (The report's shift of 94 px did not come on the test boxes on
 #      0.5.1 either: these checks keep the sequence from breaking.)
 #   B  PR #272 and its follow-up: a press on the top edge of a fence that is still opening starts
-#      no resize, and a title drag begun then takes the fence at its full height. On 0.5.1 the
+#      no resize, and a title drag begun then lets it go on to its full height. On 0.5.1 the
 #      system's size or move loop took the window at the height it had just then: it stayed that
 #      tall (351 of 520 px), that height was saved as the fence's own, and its bottom edge went
 #      under the taskbar.

@@ -132,49 +132,8 @@ impl FenceWindow {
 }
 
 impl FrameHandle {
-    /// For the window's own message handler, which has the view but not the `FenceWindow`.
-    pub(super) fn of(id: FenceId, hwnd: HWND, view: Rc<RefCell<Option<FenceViewState>>>) -> Self {
-        Self { id, hwnd, view }
-    }
-
     fn hwnd(&self) -> HWND {
         self.hwnd
-    }
-
-    /// Ends a roll in flight at once: the window takes the size the roll was going to and the
-    /// roll lands. For what must not begin at a passing height: the system move loop keeps the
-    /// size the window has when it starts, so a title drag begun while the fence was still
-    /// opening put it back to that height after the roll had landed, with its bottom edge
-    /// wherever the drag had taken it (under the taskbar for a fence resting on it), and that
-    /// height was saved as the fence's own. False when no roll runs. Call with no borrow held.
-    pub(super) fn finish_roll_now(&self, reason: &'static str) -> bool {
-        let hwnd = self.hwnd();
-        let end = self.view.borrow().as_ref().and_then(|v| {
-            let a = v.roll_anim.as_ref()?;
-            Some((
-                a.height.target().round() as i32,
-                a.width.map(|w| w.target().round() as i32),
-                a.rolled_at_end,
-                v.anim_upward,
-            ))
-        });
-        let Some((h, w, rolled, upward)) = end else {
-            return false;
-        };
-        let r = window::window_rect(hwnd);
-        let w = w.unwrap_or(r.right - r.left);
-        let top = top_for_height(upward, &r, h);
-        tracing::info!(
-            fence = %self.id,
-            from = ?(r.left, r.top, r.right - r.left, r.bottom - r.top),
-            to = ?(r.left, top, w, h),
-            rolled,
-            reason,
-            "roll finished at once"
-        );
-        let _ = window::set_window_bounds(hwnd, r.left, top, w, h);
-        self.land(Some(rolled));
-        true
     }
 
     /// One step of a dropped window's glide to its landing place (`FenceWindow::glide_to`).
