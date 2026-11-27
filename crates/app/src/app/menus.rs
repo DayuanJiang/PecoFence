@@ -473,11 +473,18 @@ impl App {
         }
     }
 
-    pub(super) fn show_item_menu(&mut self, fence: FenceId, items: Vec<ItemId>, x: i32, y: i32) {
+    pub(super) fn show_item_menu(
+        &mut self,
+        fence: FenceId,
+        items: Vec<ItemId>,
+        lead: Option<ItemId>,
+        x: i32,
+        y: i32,
+    ) {
         if items.is_empty() {
             return;
         }
-        let (menu, shell_menu, paths) = self.build_item_menu(fence, &items);
+        let (menu, shell_menu, paths) = self.build_item_menu(fence, &items, lead);
         let owner = self
             .window_for(fence)
             .map(|w| w.hwnd())
@@ -620,14 +627,18 @@ impl App {
 
     /// Test dump (`--test-script item-menu`): the menu a right-click on `item` would show.
     pub(super) fn item_menu_labels(&self, fence: FenceId, item: ItemId) -> Vec<String> {
-        self.build_item_menu(fence, &[item]).0.labels()
+        self.build_item_menu(fence, &[item], None).0.labels()
     }
 
     /// The item context menu: our commands, then Explorer's own menu for the same files.
+    /// `lead` is the item under the pointer (or with the keyboard focus) when several are
+    /// selected: Windows builds its part for the first file it is given, as Explorer builds it
+    /// for the one that was right-clicked.
     fn build_item_menu(
         &self,
         fence: FenceId,
         items: &[ItemId],
+        lead: Option<ItemId>,
     ) -> (PopupMenu, Option<ShellContextMenu>, Vec<PathBuf>) {
         let started = Instant::now();
         let menu = PopupMenu::new();
@@ -653,7 +664,18 @@ impl App {
         // menu first: Windows and the menu extensions work out where their entries go from
         // the top of the menu, and filled in below ours some landed in another group (编辑
         // under 发送到, 还原以前的版本 first). Ours go in above it afterwards.
-        let paths = self.shell_paths_of(items);
+        let mut ordered = items.to_vec();
+        if let Some(at) = lead.and_then(|l| ordered.iter().position(|id| *id == l))
+            && at > 0
+        {
+            ordered[..=at].rotate_right(1);
+            tracing::info!(
+                items = items.len(),
+                was_at = at,
+                "item menu: Windows' part is built for the item under the pointer"
+            );
+        }
+        let paths = self.shell_paths_of(&ordered);
         let _loads = pecofence_platform::shell_menu::LoadWatch::new("ItemMenu");
         // Not after a crash in a menu extension, until the tray menu turns it back on.
         let mut shell_menu = if self.windows_menu_off() {

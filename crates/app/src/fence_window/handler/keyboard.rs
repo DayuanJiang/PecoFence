@@ -513,6 +513,7 @@ pub(super) fn on_contextmenu(
     queue.push(Command::ItemMenu {
         fence: v.active,
         items: ids,
+        lead: Some(item),
         x,
         y,
     });

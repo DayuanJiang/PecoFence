@@ -323,6 +323,8 @@ pub enum Command {
     ItemMenu {
         fence: FenceId,
         items: Vec<ItemId>,
+        /// The item under the pointer or with the keyboard focus, when it is one of `items`.
+        lead: Option<ItemId>,
         x: i32,
         y: i32,
     },

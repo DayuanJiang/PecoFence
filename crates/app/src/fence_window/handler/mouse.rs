@@ -1083,6 +1083,7 @@ pub(super) fn on_rbuttonup(
             let cmd = Command::ItemMenu {
                 fence: v.active,
                 items: v.selected_ids(),
+                lead: Some(v.items[i].id),
                 x: pt.x,
                 y: pt.y,
             };
