@@ -16,13 +16,15 @@
 #   N  marquee-13  the folder picker of 「在此显示文件夹…」 opens at the rectangle's corner (the tray
 #                  menu's at the tray); marquee-12: while it is open a file double-clicked in a
 #                  fence opens and the command line is answered
+#   Q  marquee-06  a rectangle in the empty edge of a loose icon's cell selects nothing; one
+#                  that reaches the icon or the rows of its name selects it
 #   P  marquee-17  Alt+F4 pressed 150 to 370 ms after the settings window shows closes it
 #   L  marquee-04  the settings window while its page loads: the page's background colour from the
 #                  first frame, no other colour, the navigation and the title fade in
 #   run.sh tests/stress-marquee.ps1                       all parts, about 5 minutes, release build
 #   run.sh --var Part=ACD --var Rec=after tests/...       some parts; Rec records rec-<part>-<Rec>
 #                                                         for the before / after animations
-if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHIJKLMNP' }
+if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHIJKLMNPQ' }
 if (-not (Get-Variable Rec -ErrorAction SilentlyContinue)) { $Rec = '' }
 . C:\pf\kit\rec.ps1
 Add-Type @'
@@ -824,6 +826,36 @@ function PartP() {
   CloseSettings
 }
 if ($Part -match 'P') { PartP }
+
+function PartQ() {
+  trap { PfTrap $_; continue }
+  Case 'Q marquee-06: a rectangle in the empty edge of a loose icon''s cell selects nothing'
+  [Anim]::Set($true)
+  $qp = ItemPt '桌面' 'a2.pf3'
+  $cellR = $qp[0] + 40
+  DeskClick 600 780 | Out-Null
+  RecOn 'Q' 0 ($qp[1] - 90) 360 240
+  RecStep '从图标右边的空白往左拖，矩形只伸进图标格子 7 像素'
+  Marq ($cellR + 60) ($qp[1] - 14) ($cellR - 7) ($qp[1] + 14) 500 -NoUp
+  Start-Sleep -Milliseconds 700
+  RecStep '松开鼠标'
+  MUp; Start-Sleep -Milliseconds 900
+  RecOff
+  $edge = SelNames
+  EscOffer; DeskClick 600 780 | Out-Null
+  Marq ($cellR + 60) ($qp[1] - 14) ($cellR - 22) ($qp[1] + 14) 300
+  Start-Sleep -Milliseconds 700
+  $onIcon = SelNames
+  EscOffer; DeskClick 600 780 | Out-Null
+  Marq ($cellR + 60) ($qp[1] + 38) ($cellR - 7) ($qp[1] + 46) 300
+  Start-Sleep -Milliseconds 700
+  $onName = SelNames
+  EscOffer; DeskClick 600 780 | Out-Null
+  Check 'Q a rectangle 7 px into the cell, beside the icon, selects nothing' ($edge -eq '') "selected [$edge]; icon centre $($qp -join ','), cell right $cellR"
+  Check 'Q a rectangle that reaches the icon selects it' ($onIcon -eq 'a2') "selected [$onIcon]"
+  Check 'Q a rectangle in the rows of the name selects it (the name''s box is as wide as the cell)' ($onName -eq 'a2') "selected [$onName]"
+}
+if ($Part -match 'Q') { PartQ }
 
 Case 'cleanup'
 PfQuit
