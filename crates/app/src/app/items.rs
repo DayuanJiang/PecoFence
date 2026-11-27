@@ -1620,7 +1620,7 @@ impl App {
                         online_only,
                         file_ext = ext.as_str(),
                         place = shell::path_place(&path),
-                        "launch: the shell took long to open the item (it waits while Windows downloads an online-only file)"
+                        "launch: the shell took long to open the item (online_only: Windows downloaded the file first; a target on a computer that does not answer and a box of Windows left open take as long)"
                     );
                 }
                 if let Ok(mut t) = opening_threads.lock() {
