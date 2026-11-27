@@ -128,6 +128,10 @@ function Tidy() {
     if (($cls -eq '#32770' -or $cls -eq 'OperationStatusWindow') -and [G]::IsWindowVisible($h)) { Start-Sleep -Milliseconds 600; [G]::Press(0x1B); Start-Sleep -Milliseconds 500 } else { break }
   }
   Get-Process notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -notlike 'Untitled*' } | Stop-Process -Force
+  # Enter opens the icon the operation left selected (the Recycle Bin after 清空回收站, as on Windows'
+  # desktop): its window would cover the icon for the next round.
+  $opened = @(@((New-Object -ComObject Shell.Application).Windows()) | Where-Object { [IntPtr]$_.HWND -ne $script:Ex })
+  if ($opened.Count) { Log "Tidy: $($opened.Count) File Explorer window(s) the key opened are closed"; $opened | ForEach-Object { $_.Quit() }; Start-Sleep -Milliseconds 600 }
 }
 # A folder of $count files of 1 KB.
 function MakeMany($dir, $count) {
