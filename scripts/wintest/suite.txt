@@ -379,7 +379,7 @@ rename-focus-1     4   ec2    release pr257-rename-focus.ps1         --var Click
 rename-focus-2     3   ec2    release pr257-rename-focus.ps1         --var Click=double
 # Feedback #213: Delete with 20,000 items in the Recycle Bin takes as long as with an empty bin (--var Part=WIN: Windows' own desktop, to compare).
 fb213-delete       3   ec2    release fb213-delete-latency.ps1       --var Part=PF
-# Feedback #226: an online-only cloud file (OneDrive) opened from a folder fence: showing the folder downloads nothing, and the other fences go on working while Windows downloads the file (a cloud folder of the test's own, Cloud Files API).
+# Feedback #226: an online-only cloud file (OneDrive) opened from a folder fence: showing the folder downloads nothing, and the other fences go on working while Windows downloads the file, and a downloaded shortcut to a folder opens inside a fence that opens folders inside itself (a cloud folder of the test's own, Cloud Files API; for the last case the desktop is one).
 fb226-cloud        2   ec2    release fb226-cloud-launch.ps1
 # GitHub #180 (comment of 2026-11-22): Ctrl+V pastes on the desktop by every way the keyboard gets there (a click on the desktop, on a fence, on an icon of 「桌面」, Win+D), Windows icons hidden and shown, 「桌面」 arranged like the desktop and plain.
 gh180-paste        2   ec2    release gh180-desktop-paste.ps1

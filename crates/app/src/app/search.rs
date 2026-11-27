@@ -718,7 +718,7 @@ impl App {
             (RowKind::File { .. }, Some((p, _)), None) => {
                 self.end_peek("search: whole-computer result opened");
                 let owner = self.control.hwnd();
-                self.start_launch(None, p, false, Some(owner));
+                self.start_launch(None, p, false, Some(owner), None);
             }
             _ => {}
         }

@@ -6,9 +6,11 @@
 # it, Windows downloads it first, and meanwhile another fence is asked: a right-click opens its
 # menu, the command line gets an answer. Showing the folder must download nothing.
 #   --var Part=EXE  a program    --var Part=LNK  a shortcut    --var Part=TXT  a text file
+#   --var Part=DESK an online-only shortcut to a folder on the desktop (the desktop is the cloud
+#                   folder for that case), in a fence with 「双击文件夹或文件夹快捷方式时在此栅栏内打开」
 #   --var Part=WHO  first shows the folder in File Explorer and logs which files it downloads
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'EXELNKTXT' }
+if (-not $Part) { $Part = 'EXELNKTXTDESK' }
 if (-not $Delay) { $Delay = 15 }
 
 Add-Type -TypeDefinition @'
@@ -21,7 +23,8 @@ public static class SlowCloud {
   [DllImport("cldapi.dll", CharSet=CharSet.Unicode)] static extern int CfCreatePlaceholders(string baseDir, IntPtr array, uint count, uint flags, out uint processed);
   [DllImport("cldapi.dll")] static extern int CfExecute(IntPtr opInfo, IntPtr opParams);
   delegate void Callback(IntPtr info, IntPtr parms);
-  static Callback keep; static long conn; static int delay;
+  static Callback keep; static int delay;
+  static Dictionary<string, long> conns = new Dictionary<string, long>();
   static Dictionary<string, byte[]> files = new Dictionary<string, byte[]>();
   public static int Fetches = 0, Done = 0;
   public static string Last = "";
@@ -45,11 +48,12 @@ public static class SlowCloud {
     Marshal.WriteInt16(pol, 8, 3);                           // population: always full
     int hr = CfRegisterSyncRoot(root, reg, pol, 1 | 2 | 4);
     if (hr != 0) return "register " + Hr(hr);
-    keep = new Callback(OnFetch);
+    if (keep == null) keep = new Callback(OnFetch);   // one delegate for every folder, never collected
     IntPtr table = Zero(32);                                 // CF_CALLBACK_REGISTRATION x 2
     Marshal.WriteInt32(table, 0, 0); Marshal.WriteIntPtr(table, 8, Marshal.GetFunctionPointerForDelegate(keep));
     Marshal.WriteInt32(table, 16, -1);
-    hr = CfConnectSyncRoot(root, table, IntPtr.Zero, 2, out conn);   // with the asking process
+    long conn; hr = CfConnectSyncRoot(root, table, IntPtr.Zero, 2, out conn);   // with the asking process
+    conns[root] = conn;
     if (hr != 0) return "connect " + Hr(hr);
     return "ok";
   }
@@ -130,7 +134,7 @@ public static class SlowCloud {
     return (r == IntPtr.Zero ? "none" : "ok") + " " + sw.ElapsedMilliseconds + " ms";
   }
   public static string Stop(string root) {
-    int a = CfDisconnectSyncRoot(conn); int b = CfUnregisterSyncRoot(root);
+    long conn; int a = conns.TryGetValue(root, out conn) ? CfDisconnectSyncRoot(conn) : -1; int b = CfUnregisterSyncRoot(root);
     return "disconnect " + Hr(a) + " unregister " + Hr(b);
   }
 }
@@ -217,6 +221,8 @@ Add-Type -OutputAssembly $exe -OutputType WindowsApplication -ReferencedAssembli
 $lnk = "$PfRun\cl.lnk"
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk); $s.TargetPath = "$env:WINDIR\System32\notepad.exe"; $s.Save()
 $exeBytes = [IO.File]::ReadAllBytes($exe); $lnkBytes = [IO.File]::ReadAllBytes($lnk)
+# The desktop is a cloud folder only during the DESK case; a job stopped there left it one.
+[SlowCloud]::Stop($PfDesk) | Out-Null
 $r = [SlowCloud]::Start($ClRoot, [int]$Delay * 1000)
 $fExe = ClFile 'exe' 'cl 云端程序.exe' $exeBytes
 $fLnk = ClFile 'lnk' 'cl 云端快捷方式.lnk' $lnkBytes
@@ -244,6 +250,19 @@ if ($Part -match 'WHO') {
       Log "WHO $($p[1]), .$($kind): $res; download asked: $(@([SlowCloud]::Asked).Count -gt $n); attributes after $(ClAttr $f)"
     }
   }
+}
+if ($Part -match 'DESK') {
+  # The desktop as a cloud folder with an online-only shortcut to a folder, before PecoFence
+  # starts (the placeholder's arrival is not among the folder changes Windows reports).
+  $target = "$PfRun\cl-target-folder"   # WScript.Shell takes no Chinese path
+  New-Item -ItemType Directory -Force $target | Out-Null
+  Set-Content -LiteralPath "$target\cl 里面.txt" -Value 'inside' -Encoding ASCII
+  $dl = "$PfRun\cl-folder.lnk"
+  $s = (New-Object -ComObject WScript.Shell).CreateShortcut($dl); $s.TargetPath = $target; $s.Save()
+  $deskAsked = @([SlowCloud]::Asked).Count
+  $rd = [SlowCloud]::Start($PfDesk, [int]$Delay * 1000)
+  $ad = [SlowCloud]::Add($PfDesk, 'cl 云端文件夹.lnk', [IO.File]::ReadAllBytes($dl))
+  $fDesk = Join-Path $PfDesk 'cl 云端文件夹.lnk'
 }
 $w0 = @([SlowCloud]::Asked).Count
 PfStart -Lang 'zh-CN'
@@ -274,6 +293,35 @@ if ($Part -match 'TXT') {
   ClOpen 'TXT' $fTxt { (ClNotepad) -match 'cl ' }
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
 }
+if ($Part -match 'DESK') {
+  Case 'DESK an online-only shortcut to a folder, in a fence that opens folders inside itself'
+  # The desktop is a cloud folder for this case (made one in the setup, as a desktop kept in
+  # OneDrive is) and stops being one at its end. The fence can read where the shortcut points
+  # only after the download: the folder must then open inside the fence, as it does for a
+  # shortcut on the disk.
+  $a0 = $deskAsked; $d0 = [SlowCloud]::Done
+  Pf item move $fDesk --to Alpha | Out-Null
+  Pf fence set Alpha openFoldersInside true | Out-Null
+  Start-Sleep -Milliseconds 1500
+  $attr = ClAttr $fDesk
+  # The other cases' downloads do not count: only this shortcut's.
+  $shown = (@([SlowCloud]::Asked) | Select-Object -Skip $a0 | Where-Object { $_ -like 'cl 云端文件夹*' }) -join ' ; '
+  $pt = CellPt 'Alpha' 0
+  DoubleClick $pt[0] $pt[1]
+  for ($k = 0; $k -lt ($Delay + 15) * 4 -and [SlowCloud]::Done -eq $d0; $k++) { Start-Sleep -Milliseconds 250 }
+  Start-Sleep -Seconds 3
+  $f = FenceGet 'Alpha'
+  $ex = @(@((New-Object -ComObject Shell.Application).Windows()) | ForEach-Object { try { $_.Document.Folder.Self.Path } catch { '?' } })
+  Shot 'DESK-after'
+  Log "DESK desktop cloud folder: $rd, shortcut: $ad ($attr); asked: $(ClAsked $a0); Alpha openFoldersInside=$($f.openFoldersInside) openedFolder='$($f.openedFolder)'; Explorer windows: $($ex -join ' | '); log: $((@(PfLogAll | Where-Object { $_ -match 'launch' } | Select-Object -Last 3) | ForEach-Object { $_ -replace '^\S+\s+', '' }) -join ' || ')"
+  Check 'DESK the shortcut on the desktop is online-only and showing it downloads nothing' ($rd -eq 'ok' -and $ad -eq 'ok' -and $attr -eq '0x401620' -and -not $shown -and $f.openFoldersInside) "desktop: $rd, shortcut: $ad, attributes $attr, asked before the double-click: $shown; openFoldersInside=$($f.openFoldersInside)"
+  Check 'DESK once it is downloaded, its folder opens inside the fence' ("$($f.openedFolder)" -eq $target) "the fence shows '$($f.openedFolder)'; asked: $(ClAsked $a0)"
+  Check 'DESK no File Explorer window opens for the folder' ($ex -notcontains $target) "Explorer windows: $($ex -join ' | ')"
+  CloseWindows
+  Pf fence set Alpha openFoldersInside false | Out-Null
+  Remove-Item -LiteralPath $fDesk -Force -ErrorAction SilentlyContinue
+  Log "DESK desktop cloud folder: $([SlowCloud]::Stop($PfDesk))"
+}
 Shot 'end'
 Log "downloads asked while PecoFence ran: $(ClAsked $w0)"
 
@@ -281,4 +329,5 @@ Case 'cleanup'
 PfQuit
 Get-Process 'cl 云端程序', notepad -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Seconds 1
-Log "cloud folder: $([SlowCloud]::Stop($ClRoot))"
+Log "cloud folder: $([SlowCloud]::Stop($ClRoot)); desktop: $([SlowCloud]::Stop($PfDesk))"
+if ($fDesk) { Remove-Item -LiteralPath $fDesk -Force -ErrorAction SilentlyContinue }

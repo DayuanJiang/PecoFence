@@ -52,6 +52,9 @@ pub(super) struct Launched {
     path: PathBuf,
     is_folder: bool,
     error: Option<String>,
+    /// The thread downloaded an online-only shortcut and opened nothing: `launch_decided`
+    /// opens it, with this as its `inside`.
+    decide_again: Option<bool>,
 }
 
 /// Why [`App::rename_item_to`] declined.
@@ -1431,6 +1434,15 @@ impl App {
     /// the fence; false opens it in Explorer (one of several items opened at once, a Peek search
     /// match).
     pub(super) fn launch(&mut self, item: ItemId, from: FenceId, inside: bool) {
+        self.launch_decided(item, from, inside, false);
+    }
+
+    /// [`Self::launch`]. `downloaded`: the item is a shortcut that was only online, and its
+    /// launch thread has just downloaded it and handed it back (`start_launch`). Before the
+    /// download nobody could read where it points, so what depends on that (a folder that
+    /// opens inside the fence, a program the Store edition opens another way) is decided here
+    /// once more, and the thread started now opens it without another round.
+    fn launch_decided(&mut self, item: ItemId, from: FenceId, inside: bool, downloaded: bool) {
         let Some((path, is_folder)) = self
             .state
             .item(item)
@@ -1494,7 +1506,8 @@ impl App {
                 return;
             }
         }
-        self.start_launch(Some((item, from)), path, is_folder, None);
+        let again = (!downloaded).then_some(inside);
+        self.start_launch(Some((item, from)), path, is_folder, None, again);
     }
 
     /// Opens `path` with the shell on a thread of its own; `drain_launches` takes the outcome
@@ -1503,12 +1516,16 @@ impl App {
     /// program or a shortcut in a OneDrive folder) Windows downloads the file first: minutes
     /// for a big one. On the UI thread no fence did anything until then (feedback #226: 375 s
     /// in the reporter's log; 13 s in a test with a download of 15 s).
+    /// `again`: a shortcut that is only online is handed back once it is downloaded, for
+    /// `launch_decided` to decide with what it points to (`inside` as `launch` got it); None
+    /// opens it here.
     pub(super) fn start_launch(
         &mut self,
         item: Option<(ItemId, FenceId)>,
         path: PathBuf,
         is_folder: bool,
         owner: Option<HWND>,
+        again: Option<bool>,
     ) {
         let done = self.launches_done.clone();
         let control = self.control.hwnd().0 as isize;
@@ -1524,20 +1541,28 @@ impl App {
                 // A shortcut that is only online: the shell does not read such a file and says
                 // that no program opens it. Read here, Windows downloads it first.
                 let online_only = shell::is_online_only(&path);
+                let mut decide_again = None;
                 if online_only && shell::is_link(&path) {
                     let read = std::fs::read(&path).map(|b| b.len());
+                    // Readable now: where it points decides how it opens (`launch_decided`).
+                    decide_again = again.filter(|_| read.is_ok());
                     tracing::info!(
                         ok = read.is_ok(),
                         bytes = read.unwrap_or(0),
                         ms = crate::share_log::millis(started.elapsed()),
+                        decided_again = decide_again.is_some(),
                         "launch: an online-only shortcut was downloaded before it is opened"
                     );
                 }
-                let error = shell::shell_execute(&path, None, owner)
-                    .err()
-                    .map(|e| e.to_string());
+                let error = if decide_again.is_some() {
+                    None
+                } else {
+                    shell::shell_execute(&path, None, owner)
+                        .err()
+                        .map(|e| e.to_string())
+                };
                 let ms = crate::share_log::millis(started.elapsed());
-                if ms >= 1000.0 {
+                if ms >= 1000.0 && decide_again.is_none() {
                     let ext = shell::log_ext(&path);
                     tracing::info!(
                         ms,
@@ -1554,6 +1579,7 @@ impl App {
                         path,
                         is_folder,
                         error,
+                        decide_again,
                     });
                 }
                 window::post_message(
@@ -1582,16 +1608,21 @@ impl App {
                 path,
                 is_folder,
                 error,
+                decide_again,
             } = l;
-            match (error, item) {
-                (Some(error), _) => {
+            match (error, item, decide_again) {
+                // A downloaded shortcut: opened as `launch` opens one it can read.
+                (_, Some((item, from)), Some(inside)) => {
+                    self.launch_decided(item, from, inside, true)
+                }
+                (Some(error), _, _) => {
                     tracing::warn!(path = %path.display(), place = shell::path_place(&path), %error, "launch failed")
                 }
-                (None, Some((item, from))) => {
+                (None, Some((item, from)), None) => {
                     self.note_opened(item);
                     self.folder_opened(item, from, &path, is_folder);
                 }
-                (None, None) => {}
+                (None, None, _) => {}
             }
         }
     }
