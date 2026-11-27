@@ -145,6 +145,7 @@ function RaMenus($state, $windowsPart) {
 if ($Part -match 'M') {
   Case 'M the entry per kind of file'
   RaMenus 'with Windows'' part' $true
+  RaSelect 'Exe probe'
   $m = RClickItem 'Work' 'Exe probe'; Start-Sleep -Milliseconds 300
   Shot 'ra-m1-program-menu'
   CloseMenus
@@ -161,6 +162,7 @@ if ($Part -match 'M') {
   $off = PfWaitLog 'item menus are built without the Windows part' 15
   Check 'the Windows part of the item menus is off' ([bool]$off) "$off"
   RaMenus 'without Windows'' part' $false
+  RaSelect 'Exe probe'
   $m = RClickItem 'Work' 'Exe probe'; Start-Sleep -Milliseconds 300
   Shot 'ra-m2-program-menu-windows-part-off'
   CloseMenus
