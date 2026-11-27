@@ -1912,6 +1912,14 @@ impl App {
         items: &[ItemId],
         at: Option<crate::commands::DesktopDrop>,
     ) {
+        // Windows shows its own desktop icons (「Windows 桌面图标」 显示): each file's icon is
+        // on that desktop already, wherever Windows has it. Explorer puts them where they
+        // were let go, as a drag on the Windows desktop would.
+        if let Some(at) = at.as_ref().filter(|at| at.bare)
+            && !pecofence_platform::shell_icons::desktop_icons_hidden()
+        {
+            self.place_windows_icons(items, at);
+        }
         // Files of a folder fence let go on the bare desktop: they are moved to the desktop
         // and become new icons of 「桌面」 a moment later. They land where they were let go,
         // as the new icons of a right-click on the desktop do (`desktop_menu_at`).
@@ -1970,6 +1978,46 @@ impl App {
                 );
                 self.offer_undo_off_screen(inbox, hidden);
             }
+        }
+    }
+
+    /// Asks Explorer to put the Windows desktop icons of `items` where they were let go
+    /// (`at.centres`), on a worker thread: Explorer answers the calls itself. Items without a
+    /// file on the desktop (a folder fence's, which arrive later) are left out.
+    fn place_windows_icons(&self, items: &[ItemId], at: &crate::commands::DesktopDrop) {
+        let wanted: Vec<(String, (i32, i32))> = items
+            .iter()
+            .filter(|id| !self.state.is_portal_item(**id))
+            .filter_map(|id| {
+                let path = self.state.item(*id)?.path()?.to_string();
+                let middle = at.centres.iter().find(|(i, _)| i == id)?.1;
+                Some((path, middle))
+            })
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-desktop-place".into())
+            .spawn(move || {
+                let _com = pecofence_platform::com::MtaGuard::init();
+                match pecofence_platform::shell_icons::place_desktop_icons(&wanted) {
+                    Ok(placed) => tracing::info!(
+                        icons = wanted.len(),
+                        placed,
+                        first = ?wanted.first().map(|w| w.1),
+                        "icons let go on the Windows desktop: Explorer put its icons there"
+                    ),
+                    Err((step, error)) => tracing::info!(
+                        icons = wanted.len(),
+                        step,
+                        %error,
+                        "icons let go on the Windows desktop: Explorer did not place its icons"
+                    ),
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "no thread to place the Windows desktop icons");
         }
     }
 

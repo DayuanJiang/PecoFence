@@ -12,10 +12,12 @@
 #   V  a row dragged in 列表 shows the row itself, not a large white card (dndin-09)
 #   O  icons let go on a desktop without free cells: a notice says how many are off the
 #      screen, its 撤销 takes them back (dndin-06)
+#   I  Windows shows its own icons: an icon dragged out of a fence stands where it was let
+#      go (dndin-07)
 #   F  a folder fence's file let go on the desktop lands there, whatever the rules say, and
 #      Ctrl+Z brings it back (dndin-11, dndin-12)
 # Parts with run.sh --var Part=...; default all. 1600x900 at 100 %.
-if (-not $Part) { $Part = 'USGPTQXWVFO' }
+if (-not $Part) { $Part = 'USGPTQXWVFOI' }
 trap { PfTrap $_; continue }
 
 function Names($t) { return @(@(PfJson item list --fence $t) | Where-Object { $_ -and $_.name } | ForEach-Object { $_.name -replace '\.(txt|lnk)$', '' }) }
@@ -310,4 +312,24 @@ if ($Part -match 'O') {
   Check 'O1 撤销 on the card takes all ten back' ($shown -and (Short 'Alpha') -eq $AlphaStart) "card shown: $shown; Alpha [$(Short 'Alpha')]"
   if ((Short 'Alpha') -ne $AlphaStart) { CtrlZ }
   foreach ($n in 'CoverA', 'CoverB', 'CoverC', 'CoverD') { Pf fence delete $n | Out-Null }
+}
+
+if ($Part -match 'I') {
+  Case "I Windows' own desktop icons shown (dndin-07)"
+  ResetAlpha
+  . C:\pf\kit\deskicons.ps1
+  Pf settings set hideRealIcons false | Out-Null; Start-Sleep -Seconds 3
+  $c0 = CellPt 'Alpha' 0
+  $fs = FreeSpot 1300 650
+  $before = @([DeskIcons]::List() | Where-Object { "$_" -match 'aa01' }) -join ' | '
+  $pos = LogPos
+  Hold $c0[0] $c0[1] $fs[0] $fs[1] 700; Drop 3500
+  Shot 'I-after-drop'
+  $after = @([DeskIcons]::List() | Where-Object { "$_" -match 'aa01' }) -join ' | '
+  $p = $after -split '\|'
+  $near = $p.Count -ge 3 -and [math]::Abs([int]$p[1] + 38 - $fs[0]) -le 80 -and [math]::Abs([int]$p[2] + 50 - $fs[1]) -le 110
+  Check 'I1 the icon Windows shows stands where the icon was let go' $near "let go at $($fs -join ','); Windows had it at [$before], has it at [$after]; log: $((LogSince $pos 'Explorer put its icons|did not place') -join ' ## ')"
+  CtrlZ
+  Check 'I1 Ctrl+Z puts it back into its fence' ((Short 'Alpha') -eq $AlphaStart) (Short 'Alpha')
+  Pf settings set hideRealIcons true | Out-Null; Start-Sleep -Seconds 2
 }

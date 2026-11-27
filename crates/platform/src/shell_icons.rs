@@ -378,14 +378,15 @@ fn explorer_system_dpi() -> Option<u32> {
 const SM_XVIRTUALSCREEN: i32 = 76;
 const SM_YVIRTUALSCREEN: i32 = 77;
 
-/// Reads [`DesktopIconPlaces`] from Explorer's desktop view (the desktop's top-level browser,
-/// its active view, `IFolderView`). Explorer answers these calls itself, so call it on a worker
-/// thread with COM initialized. The error is the step that failed (no desktop yet at sign-in,
-/// for one) and Windows' error.
-pub fn desktop_icon_places() -> Result<DesktopIconPlaces, (&'static str, String)> {
+/// Explorer's desktop view (the desktop's top-level browser, its active view, `IFolderView`)
+/// and the screen point its icon positions are counted from. The error is the step that
+/// failed and Windows' error.
+///
+/// # Safety
+/// COM must be initialized on the calling thread (a worker thread: Explorer answers itself).
+unsafe fn desktop_view() -> Result<(IFolderView, POINT), (&'static str, String)> {
     use windows_core::Interface;
-    // SAFETY: COM calls on interfaces this function owns; every result is checked, and every
-    // item ID list the view hands out is freed once.
+    // SAFETY: COM calls on interfaces this function owns; every result is checked.
     unsafe {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL as u32)
             .map_err(|e| ("ShellWindows", e.to_string()))?;
@@ -406,12 +407,6 @@ pub fn desktop_icon_places() -> Result<DesktopIconPlaces, (&'static str, String)
         let folder_view = view
             .cast::<IFolderView>()
             .map_err(|e| ("IFolderView", e.to_string()))?;
-        let mut spacing = POINT::default();
-        folder_view
-            .GetSpacing(&mut spacing)
-            .ok()
-            .map_err(|e| ("GetSpacing", e.to_string()))?;
-        let auto_arrange = folder_view.GetAutoArrange() == S_OK;
         // The positions are the list view's client coordinates; its client area starts at the
         // top-left of all monitors together. (The view's own GetWindow is an input-synchronous
         // call, which a worker thread may not make: RPC_E_CANTCALLOUT_ININPUTSYNCCALL.)
@@ -434,6 +429,91 @@ pub fn desktop_icon_places() -> Result<DesktopIconPlaces, (&'static str, String)
                 origin = at;
             }
         }
+        Ok((folder_view, origin))
+    }
+}
+
+/// `IFolderView::SelectAndPositionItems`: select the item, take the selection from the
+/// others, and put it at the point.
+const SVSI_SELECT: u32 = 0x1;
+const SVSI_DESELECTOTHERS: u32 = 0x4;
+const SVSI_POSITIONITEM: u32 = 0x80;
+
+/// Puts icons of Windows' own desktop where the user let them go: `wanted` holds each file's
+/// path and the middle of its new place (screen px). As a drag on the Windows desktop does,
+/// the icons are selected, and Explorer lines them up with its grid when that is on (with
+/// 「自动排列图标」 it keeps its own order). For icons dragged out of a fence while Windows
+/// shows its desktop icons: the file's icon is on that desktop already, somewhere else.
+/// Explorer answers these calls itself, so call it on a worker thread with COM initialized.
+/// Returns how many icons were placed; the error is the step that failed and Windows' error.
+pub fn place_desktop_icons(
+    wanted: &[(String, (i32, i32))],
+) -> Result<usize, (&'static str, String)> {
+    // SAFETY: COM calls on interfaces this function owns; every result is checked, and every
+    // item ID list the view hands out is freed once.
+    unsafe {
+        let (folder_view, origin) = desktop_view()?;
+        let mut spacing = POINT::default();
+        folder_view
+            .GetSpacing(&mut spacing)
+            .ok()
+            .map_err(|e| ("GetSpacing", e.to_string()))?;
+        let names = SHGetDesktopFolder().map_err(|e| ("desktop folder", e.to_string()))?;
+        let count = folder_view
+            .ItemCount(SVGIO_ALLVIEW)
+            .map_err(|e| ("ItemCount", e.to_string()))?;
+        let mut placed = 0;
+        for i in 0..count {
+            let Ok(pidl) = folder_view.Item(i) else {
+                continue;
+            };
+            let mut name = STRRET::default();
+            let mut parsing = windows_core::PWSTR::null();
+            let path = if names
+                .GetDisplayNameOf(pidl, SHGDN_FORPARSING, &mut name)
+                .is_ok()
+                && StrRetToStrW(&mut name, Some(pidl), &mut parsing).is_ok()
+            {
+                crate::shell::take_string(parsing)
+            } else {
+                String::new()
+            };
+            if let Some((_, middle)) = wanted.iter().find(|(p, _)| p.eq_ignore_ascii_case(&path)) {
+                // The place's top-left, in the view's own coordinates.
+                let at = POINT {
+                    x: middle.0 - spacing.x / 2 - origin.x,
+                    y: middle.1 - spacing.y / 2 - origin.y,
+                };
+                let others = if placed == 0 { SVSI_DESELECTOTHERS } else { 0 };
+                let item = pidl as LPCITEMIDLIST;
+                if folder_view
+                    .SelectAndPositionItems(1, &item, &at, SVSI_POSITIONITEM | SVSI_SELECT | others)
+                    .is_ok()
+                {
+                    placed += 1;
+                }
+            }
+            ILFree(Some(pidl));
+        }
+        Ok(placed)
+    }
+}
+
+/// Reads [`DesktopIconPlaces`] from Explorer's desktop view (the desktop's top-level browser,
+/// its active view, `IFolderView`). Explorer answers these calls itself, so call it on a worker
+/// thread with COM initialized. The error is the step that failed (no desktop yet at sign-in,
+/// for one) and Windows' error.
+pub fn desktop_icon_places() -> Result<DesktopIconPlaces, (&'static str, String)> {
+    // SAFETY: COM calls on interfaces this function owns; every result is checked, and every
+    // item ID list the view hands out is freed once.
+    unsafe {
+        let (folder_view, origin) = desktop_view()?;
+        let mut spacing = POINT::default();
+        folder_view
+            .GetSpacing(&mut spacing)
+            .ok()
+            .map_err(|e| ("GetSpacing", e.to_string()))?;
+        let auto_arrange = folder_view.GetAutoArrange() == S_OK;
         let names = SHGetDesktopFolder().map_err(|e| ("desktop folder", e.to_string()))?;
         let count = folder_view
             .ItemCount(SVGIO_ALLVIEW)
