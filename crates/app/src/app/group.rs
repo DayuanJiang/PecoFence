@@ -129,6 +129,29 @@ impl App {
                     w.end_desktop_band();
                 }
             }
+            MarqueeEvent::Escaped => {
+                self.hide_marquee_band();
+                let kept = self.marquee_base.take().unwrap_or_default();
+                let fences = kept.len();
+                self.set_fence_selection(kept);
+                let mut icons = 0;
+                if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
+                    // A rectangle that touches no icon leaves the ones kept at the press.
+                    let nowhere = RECT {
+                        left: i32::MIN,
+                        top: i32::MIN,
+                        right: i32::MIN,
+                        bottom: i32::MIN,
+                    };
+                    w.band_desktop_items(nowhere);
+                    icons = w.end_desktop_band();
+                }
+                tracing::info!(
+                    fences,
+                    icons,
+                    "desktop marquee cancelled by Esc: the selection is as at the press"
+                );
+            }
             // As 「显示所有栅栏」 from the command line does in this mode: the icons go again and
             // every fence comes back (nothing happens when the mode ended meanwhile).
             MarqueeEvent::DoubleClickInWindowsDesktop => {

@@ -46,6 +46,10 @@ const TIMER_REORDER_LATER: usize = 16;
 /// foreground change: show desktop raises the desktop over the fences and lowers it again then.
 const SHELL_REORDER_WATCH_MS: u128 = 1000;
 const QUICKHIDE_DELAY_MS: u32 = 300;
+/// While a rectangle is drawn on the desktop: Esc is looked for this often (the desktop has
+/// the keyboard, not PecoFence).
+const TIMER_MARQUEE_WATCH: usize = 20;
+const MARQUEE_WATCH_MS: u32 = 16;
 
 const RETRY_DELAYS_MS: [u32; 6] = [50, 150, 350, 750, 1500, 1200];
 /// Retries of a failed "hide desktop icons" request (logon: Explorer's desktop not ready yet),
@@ -254,6 +258,9 @@ pub enum MarqueeEvent {
     Released(RECT),
     /// Another window took the foreground mid-drag: the marquee ends where it was.
     Cancelled,
+    /// Esc while the rectangle was drawn, as on Windows' own desktop: the rectangle goes, the
+    /// selection is what it was at the press, and the rest of this drag draws nothing.
+    Escaped,
     /// The double-click that hides and shows the fences came during 「临时显示 Windows 桌面」:
     /// the App, which owns that mode, ends it (the anchor showing the fences by itself left
     /// them over Windows' own icons, with the fences kept on quick hide still away).
@@ -1401,6 +1408,7 @@ impl DesktopAnchor {
             if self.quick.marquee_origin.take().is_some()
                 && std::mem::take(&mut self.quick.marquee_live)
             {
+                self.sentinel.kill_timer(TIMER_MARQUEE_WATCH);
                 self.emit_marquee(MarqueeEvent::Cancelled);
             }
         }
@@ -1891,6 +1899,10 @@ impl DesktopAnchor {
                 return;
             }
             self.quick.marquee_live = true;
+            // An Esc from before the drag is forgotten: only one pressed from now on counts.
+            window::key_pressed_async(msg::VK_ESCAPE);
+            self.sentinel
+                .set_timer(TIMER_MARQUEE_WATCH, MARQUEE_WATCH_MS);
         }
         if self.quick.marquee_last == Some(pt) {
             return;
@@ -1909,6 +1921,7 @@ impl DesktopAnchor {
         if !std::mem::take(&mut self.quick.marquee_live) {
             return;
         }
+        self.sentinel.kill_timer(TIMER_MARQUEE_WATCH);
         let rect = marquee_rect(origin, window::cursor_pos());
         tracing::info!(?rect, "desktop marquee");
         if rect.right - rect.left >= MARQUEE_MIN_PX && rect.bottom - rect.top >= MARQUEE_MIN_PX {
@@ -1917,6 +1930,25 @@ impl DesktopAnchor {
             self.sentinel.kill_timer(TIMER_QUICKHIDE);
         }
         self.emit_marquee(MarqueeEvent::Released(rect));
+    }
+
+    /// `TIMER_MARQUEE_WATCH`, while a rectangle is drawn: Esc ends it. Explorer's own rectangle
+    /// goes at Esc; ours went on growing and offered a new fence at the release.
+    fn watch_marquee(&mut self) {
+        if !self.quick.marquee_live {
+            self.sentinel.kill_timer(TIMER_MARQUEE_WATCH);
+            return;
+        }
+        if window::key_pressed_async(msg::VK_ESCAPE) {
+            self.sentinel.kill_timer(TIMER_MARQUEE_WATCH);
+            let origin = self.quick.marquee_origin.take();
+            self.quick.marquee_live = false;
+            tracing::info!(
+                ?origin,
+                "desktop marquee ended by Esc; the rest of this drag draws nothing"
+            );
+            self.emit_marquee(MarqueeEvent::Escaped);
+        }
     }
 
     fn emit_marquee(&self, event: MarqueeEvent) {
@@ -2326,6 +2358,7 @@ impl DesktopAnchor {
                         .set_timer(TIMER_RETRY, RETRY_DELAYS_MS[self.retry_step]);
                 }
             }
+            TIMER_MARQUEE_WATCH => self.watch_marquee(),
             TIMER_QUICKHIDE => {
                 self.sentinel.kill_timer(TIMER_QUICKHIDE);
                 if let Some(origin) = self.quick.pending_toggle.take() {
