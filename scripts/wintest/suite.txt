@@ -397,3 +397,11 @@ fileop-key-away    2   ec2    release fileop-then-key.ps1            --var Op=aw
 usage-blend        1   ec2    release usage-blend.ps1
 # 主题风格 (usage statistics, feedback #234): the four ready-made themes are cards and one click applies each; the list of theme files under 「用主题文件自己做一个」, the starter file, the old example files; 纯色 covers a busy wallpaper in light and dark mode.
 theme-cards        2   ec2    debug   theme-cards.ps1                --extra ui/themes
+# The cards in the corner (round 2026-11-27): the what's-new card after an update, the Store
+# edition's rating card after an item was opened (PECOFENCE_RATING_PROMPT=now) and its row on
+# the 关于 page. cards-old-releases runs real older releases first: --extra <dir> with
+# old-0.4.0, old-0.5.0 and old-0.5.1 (each release's portable files).
+cards-whats-new    1   ec2    release corner-cards.ps1               --var Part=W
+cards-rating       4   ec2    release corner-cards.ps1               --var Part=R
+cards-about        1   ec2    debug   corner-cards.ps1               --var Part=A
+cards-old-releases 2   manual release corner-cards.ps1               --var Part=U
