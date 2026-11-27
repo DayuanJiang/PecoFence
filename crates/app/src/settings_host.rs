@@ -124,6 +124,18 @@ struct HostState {
     /// The browser's window stands beside the client area, out of sight, until the page has
     /// drawn (`SettingsHost::reveal`).
     parked: bool,
+    /// Where a close of the settings window stands (`Closing`).
+    closing: Closing,
+}
+
+/// The settings window is asked to close: the page first finishes an edit in progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Closing {
+    No,
+    /// Hidden; the page was told and `CLOSE_TIMER` runs.
+    Asked,
+    /// The wait is over: the next `WM_CLOSE` destroys the window.
+    Now,
 }
 
 /// `WM_TIMER` id of the host window: brings in the browser of a page that never said `drawn`.
@@ -135,6 +147,11 @@ const REVEAL_FALLBACK_MS: u32 = 3000;
 /// `WM_TIMER` id of the host window: the title bar takes a colour mode whose page never said
 /// `modeDrawn`.
 const THEME_TIMER: usize = 2;
+/// `WM_TIMER` id of the host window: a settings window asked to close is destroyed.
+const CLOSE_TIMER: usize = 3;
+/// How long the hidden window waits for what the page still has to say (a name typed into a
+/// box is sent when the box loses the keyboard; the answer takes a few milliseconds).
+const CLOSE_AFTER_MS: u32 = 150;
 /// How long the title bar waits for the page before it changes anyway.
 const THEME_FALLBACK_MS: u32 = 250;
 
@@ -189,6 +206,7 @@ impl SettingsHost {
             mode,
             pending_theme: None,
             parked: true,
+            closing: Closing::No,
         }));
 
         let mons = monitors::enumerate();
@@ -319,6 +337,58 @@ impl SettingsHost {
                                     "settings: the page did not say it draws the new colour mode, title bar changed anyway"
                                 );
                                 apply_theme(hwnd, &state, mode, mica);
+                            }
+                            Some(0)
+                        }
+                        // A name typed on the page (栅栏名称) is saved when its box loses the
+                        // keyboard, and a close took the window with the name unsaved. The
+                        // page is told to finish its edit, the window hides at once and goes
+                        // when the page's answer had time to arrive.
+                        msg::WM_CLOSE if kind == HostKind::Settings => {
+                            let (closing, page) = {
+                                let mut s = state.borrow_mut();
+                                let page = match s.closing {
+                                    Closing::No => s.webview.take(),
+                                    _ => None,
+                                };
+                                (s.closing, page)
+                            };
+                            match (closing, page) {
+                                // The timer's: Windows destroys the window.
+                                (Closing::Now, _) => None,
+                                // Asked again while it waits.
+                                (Closing::Asked, _) => Some(0),
+                                // No page yet: nothing to wait for.
+                                (Closing::No, None) => None,
+                                (Closing::No, Some(page)) => {
+                                    let _ = page.post_web_message_as_json(r#"{"type":"closing"}"#);
+                                    {
+                                        let mut s = state.borrow_mut();
+                                        s.webview.get_or_insert(page);
+                                        s.closing = Closing::Asked;
+                                    }
+                                    desktop::hide_window(hwnd);
+                                    window::set_timer(hwnd, CLOSE_TIMER, CLOSE_AFTER_MS);
+                                    tracing::info!(
+                                        wait_ms = CLOSE_AFTER_MS,
+                                        "settings: close asked; hidden while the page finishes its edit"
+                                    );
+                                    Some(0)
+                                }
+                            }
+                        }
+                        msg::WM_TIMER if wparam == CLOSE_TIMER => {
+                            window::kill_timer(hwnd, CLOSE_TIMER);
+                            // Opened again meanwhile (the tray icon, a menu): it stays.
+                            let reopened = desktop::is_visible(hwnd);
+                            state.borrow_mut().closing = if reopened {
+                                Closing::No
+                            } else {
+                                Closing::Now
+                            };
+                            tracing::info!(reopened, "settings: the wait for the page is over");
+                            if !reopened {
+                                window::send_message(hwnd, msg::WM_CLOSE, 0, 0);
                             }
                             Some(0)
                         }

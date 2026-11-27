@@ -137,6 +137,7 @@
 - 「＋ 新建栅栏」 and 「在此显示文件夹…」 leave when another program's window comes to the front. They are above every window and went away only at a press, Esc or after three seconds: after Alt+Tab, or when a window opened by itself, they floated over that window for up to three seconds.
 - 「＋ 新建栅栏」 answers the pointer: it turns lighter under the pointer and lighter still while pressed (darker in dark mode), as an accent button in Windows' Settings does, and the label of 「在此显示文件夹…」 dims while pressed. The button changed its colour by 2 to 5 levels of 255 under the pointer, which nobody could see.
 - PecoFence no longer ends when the settings window is closed by another program while its page loads (a window manager, a script, Task Manager's end task). About 0.3 seconds after the window showed, such a close message arrived inside a call to the browser, and PecoFence stopped with an internal error: every fence was gone until the watchdog brought it back (2 of 33 closes in the stress round). A click on the close button and Alt+F4 never did this.
+- A fence name typed in Settings › 栅栏 is kept when the window is closed right after typing. The name was saved only when its box lost the keyboard (Enter, Tab, a click elsewhere), so the close button and Alt+F4 threw it away without a word. The window now tells the page to finish its edit before it goes.
 
 ## 0.5.1
 
