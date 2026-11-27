@@ -150,6 +150,12 @@
      main, so a page that fits does not flash a scrollbar. */
   :where(:root.shown) .page.on > :not(.page-header) { animation: page-in var(--normal) var(--decelerate); }
   @keyframes page-in { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: none; } }
+  /* The window opens: the navigation and the page's title fade in (167 ms) while what is
+     under the title rises. After the frame in the page's plain colour they stood there whole
+     in one frame: the page popped in. Only at the opening: the title of a page that is shown
+     later stands, as above. */
+  :where(:root.opening) :is(nav, .page.on > .page-header) { animation: open-in var(--fast) linear; }
+  @keyframes open-in { from { opacity: 0; } }
   /* 栅栏: the settings of another fence come in like a page (a name of its own, so that the
      class restarts it). */
   #fenceBody.swap { animation: fence-in var(--normal) var(--decelerate); }
@@ -3959,7 +3965,13 @@
   function drawnSoon() {
     requestAnimationFrame(() => requestAnimationFrame(() => {
       document.documentElement.classList.add('ready', 'shown');
-      if (!drawnSent) { drawnSent = true; requestAnimationFrame(() => send({ type: 'drawn' })); }
+      if (!drawnSent) {
+        drawnSent = true;
+        // The entrance of the opening (`open-in`), taken off again once it has run.
+        document.documentElement.classList.add('opening');
+        setTimeout(() => document.documentElement.classList.remove('opening'), 500);
+        requestAnimationFrame(() => send({ type: 'drawn' }));
+      }
     }));
   }
 

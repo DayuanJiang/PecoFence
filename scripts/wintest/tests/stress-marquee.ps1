@@ -12,10 +12,12 @@
 #   I  marquee-18  a fence name typed in Settings and the window closed: the name is kept
 #   J  marquee-20  after a click on 「新建栅栏」 the rectangle fades with the buttons
 #   K  marquee-09  the buttons come beside the corner where the mouse was released
+#   L  marquee-04  the settings window while its page loads: the page's background colour from the
+#                  first frame, no other colour, the navigation and the title fade in
 #   run.sh tests/stress-marquee.ps1                       all parts, about 5 minutes, release build
 #   run.sh --var Part=ACD --var Rec=after tests/...       some parts; Rec records rec-<part>-<Rec>
 #                                                         for the before / after animations
-if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHIJK' }
+if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHIJKL' }
 if (-not (Get-Variable Rec -ErrorAction SilentlyContinue)) { $Rec = '' }
 . C:\pf\kit\rec.ps1
 Add-Type @'
@@ -118,6 +120,76 @@ function OfferRect() { $h = [Mq]::Vis($OFFER); if ($h -eq [IntPtr]::Zero) { retu
 function RS($r) { if ($null -eq $r) { return 'none' }; return "$($r.L),$($r.T),$($r.R),$($r.B)" }
 function EscOffer() { [G]::Press(0x1B); [Mq]::WaitGone($OFFER, 1500) | Out-Null; Start-Sleep -Milliseconds 250 }
 function FenceLines() { return (@(PfJson fence list) | Where-Object { $_ -and $_.id } | ForEach-Object { "$($_.title)[$($_.kind)] $($_.rect -join ',')" }) -join ' | ' }
+
+Add-Type -ReferencedAssemblies System.Drawing @'
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Drawing; using System.Drawing.Imaging;
+using System.Runtime.InteropServices; using System.Text; using System.Threading;
+public static class OpenShot {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowW(string c, string t);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  public static string Series = "";
+  static int[] Px(int x, int y, int w, int h) {
+    using (var b = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {
+      using (var g = Graphics.FromImage(b)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h));
+      var d = b.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+      var a = new int[w * h]; Marshal.Copy(d.Scan0, a, 0, a.Length); b.UnlockBits(d); return a;
+    }
+  }
+  static int Lum(int c) { return (((c >> 16) & 255) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000; }
+  // Waits for the settings window, then grabs its navigation column (178 x 380 px at 100 %) for ms
+  // and reads every frame against the last one and the page's background colour (sheet, 0xRRGGBB):
+  //   plain    every pixel is the background colour
+  //   fade     the pixels lie between the background colour and their final values, and so does the
+  //            frame's brightness (the fade in; up to a tenth of the pixels may be outside: text
+  //            is drawn without ClearType while it fades, and a page's own entrance moves)
+  //   done     as the last frame
+  //   other    anything else (the desktop while Windows brings the window in, a wrong colour)
+  // Returns { plain frames, fade frames, other frames later than 200 ms after the window showed,
+  // ms the plain colour stood, ms the fade took, colour of the plain frames or -1 when they differ,
+  // background colour of the finished page, lowest and highest mean brightness after those 200 ms }.
+  public static int[] Run(int ms, int sheet) {
+    var sw = Stopwatch.StartNew(); IntPtr h = IntPtr.Zero;
+    while (sw.ElapsedMilliseconds < 20000) { h = FindWindowW("PecoFence.Settings", null); if (h != IntPtr.Zero && IsWindowVisible(h)) break; h = IntPtr.Zero; Thread.Sleep(2); }
+    if (h == IntPtr.Zero) return new int[] { -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+    RECT r; GetWindowRect(h, out r);
+    int x = r.L + 12, y = r.T + 44, w = 178, hh = 380, n = w * hh;
+    var frames = new List<int[]>(); var at = new List<long>(); sw.Restart();
+    while (sw.ElapsedMilliseconds < ms) { at.Add(sw.ElapsedMilliseconds); frames.Add(Px(x, y, w, hh)); }
+    var last = frames[frames.Count - 1];
+    long lastSum = 0; for (int k = 0; k < n; k++) lastSum += Lum(last[k] & 0xFFFFFF);
+    int lastLum = (int)(lastSum / n), sheetLum = Lum(sheet);
+    int plain = 0, fade = 0, other = 0, colour = -2, lo = 255, hi = 0; long plainFrom = -1, plainTo = -1, fadeFrom = -1, fadeTo = -1;
+    var sb = new StringBuilder();
+    for (int f = 0; f < frames.Count; f++) {
+      var px = frames[f]; int offSheet = 0, offLast = 0, outside = 0; long sum = 0;
+      for (int k = 0; k < n; k++) {
+        int p = px[k] & 0xFFFFFF, q = last[k] & 0xFFFFFF; sum += Lum(p);
+        bool s = false, l = false, o = false;
+        for (int c = 0; c <= 16; c += 8) {
+          int v = (p >> c) & 255, sv = (sheet >> c) & 255, lv = (q >> c) & 255;
+          if (Math.Abs(v - sv) > 6) s = true;
+          if (Math.Abs(v - lv) > 24) l = true;
+          if (v < Math.Min(sv, lv) - 16 || v > Math.Max(sv, lv) + 16) o = true;
+        }
+        if (s) offSheet++; if (l) offLast++; if (o) outside++;
+      }
+      int mean = (int)(sum / n); string kind;
+      if (offSheet <= 20) { kind = "plain"; plain++; if (plainFrom < 0) plainFrom = at[f]; plainTo = at[f];
+        int c0 = px[5 * w + 5] & 0xFFFFFF; colour = colour == -2 || colour == c0 ? c0 : -1; }
+      else if (offLast <= 40) kind = "done";
+      else if (outside <= n / 10 && mean >= Math.Min(sheetLum, lastLum) - 4 && mean <= Math.Max(sheetLum, lastLum) + 4) { kind = "fade"; fade++; if (fadeFrom < 0) fadeFrom = at[f]; fadeTo = at[f]; }
+      else { kind = "other"; if (at[f] > 200) other++; }
+      if (at[f] > 200) { lo = Math.Min(lo, mean); hi = Math.Max(hi, mean); }
+      sb.Append(at[f] + ":" + kind + ":" + mean + " ");
+    }
+    Series = sb.ToString().Trim();
+    int pageBg = last[(hh - 6) * w + 5] & 0xFFFFFF;
+    return new int[] { plain, fade, other, plainFrom < 0 ? 0 : (int)(plainTo - plainFrom), fadeFrom < 0 ? 0 : (int)(fadeTo - fadeFrom), colour, pageBg, lo, hi };
+  }
+}
+'@
 
 function RecOn($name, $x, $y, $w, $h, $fps = 30) { if ($Rec) { RecStart "$name-$Rec" -X $x -Y $y -W $w -H $h -Fps $fps -InMemory; Start-Sleep -Milliseconds 400 } }
 function RecStep($text) { if ($Rec) { RecMark $text } }
@@ -496,6 +568,42 @@ function PartK() {
   Check 'K released at the top edge of the screen: the buttons are on the screen, inside the rectangle' ($shown -ge 0 -and $or.T -ge $wa.Top -and $or.T -le $wa.Top + 30) "buttons $(RS $or), work area top $($wa.Top)"
 }
 if ($Part -match 'K') { PartK }
+
+function PartL() {
+  trap { PfTrap $_; continue }
+  Case 'L marquee-04: the settings window while its page loads'
+  foreach ($mode in @('light', 'dark')) {
+    [Anim]::Set($true)
+    Pf settings set theme $mode | Out-Null; Start-Sleep -Seconds 2
+    $sheet = if ($mode -eq 'dark') { 0x202020 } else { 0xF3F3F3 }
+    # once to have the browser's files in memory, then the measured opening, then the recorded one
+    Pf settings open-ui | Out-Null; WaitWin 'PecoFence.Settings' 15 | Out-Null; Start-Sleep -Seconds 3; CloseSettings; Start-Sleep -Seconds 2
+    Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
+    $o = [OpenShot]::Run(1800, $sheet)
+    Log "L-OPEN $mode $Rec plain frames $($o[0]) for $($o[3]) ms, fade frames $($o[1]) over $($o[4]) ms, other frames after 200 ms $($o[2]); plain colour $('{0:X6}' -f $o[5]), page background $('{0:X6}' -f $o[6]); brightness $($o[7]) to $($o[8]); frames (ms:kind:brightness): $([OpenShot]::Series)"
+    CloseSettings; Start-Sleep -Seconds 2
+    Check "L $mode mode: the window has the page's own background colour until the page shows" ($o[0] -ge 3 -and $o[5] -eq $sheet -and $o[6] -eq $sheet) "plain frames $($o[0]) ($($o[3]) ms) in $('{0:X6}' -f $o[5]); the finished page's background $('{0:X6}' -f $o[6]); expected $('{0:X6}' -f $sheet)"
+    Check "L $mode mode: no frame in another colour between the plain frame and the page" ($o[2] -eq 0) "other frames later than 200 ms after the window showed: $($o[2]); brightness $($o[7]) to $($o[8])"
+    Check "L $mode mode: the navigation fades in over two frames or more" ($o[1] -ge 2) "fade frames $($o[1]) over $($o[4]) ms"
+    if ($Rec) {
+      RecOn "L-$mode" 320 96 960 660 30
+      RecStep '打开设置窗口'
+      Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
+      Start-Sleep -Milliseconds 1900
+      RecOff
+      CloseSettings; Start-Sleep -Seconds 2
+    }
+    [Anim]::Set($false); Start-Sleep -Milliseconds 600
+    Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
+    $o = [OpenShot]::Run(1800, $sheet)
+    Log "L-OPEN $mode animations off: plain frames $($o[0]), fade frames $($o[1]), other $($o[2]); frames: $([OpenShot]::Series)"
+    CloseSettings; Start-Sleep -Seconds 2
+    Check "L $mode mode, the animations of Windows off: the page comes in at once" ($o[1] -le 1 -and $o[0] -ge 3) "fade frames $($o[1]), plain frames $($o[0])"
+  }
+  [Anim]::Set($true)
+  Pf settings set theme light | Out-Null; Start-Sleep -Seconds 1
+}
+if ($Part -match 'L') { PartL }
 
 Case 'cleanup'
 PfQuit

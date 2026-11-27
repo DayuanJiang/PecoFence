@@ -140,6 +140,7 @@
 - A fence name typed in Settings › 栅栏 is kept when the window is closed right after typing. The name was saved only when its box lost the keyboard (Enter, Tab, a click elsewhere), so the close button and Alt+F4 threw it away without a word. The window now tells the page to finish its edit before it goes.
 - After a click on 「＋ 新建栅栏」 the rectangle you drew fades out with the two buttons while the new fence fades in. It vanished in the frame of the click, a frame before the fence began to show, while the buttons took their 167 ms.
 - 「＋ 新建栅栏」 and 「在此显示文件夹…」 come up beside the corner of the rectangle where you let the mouse go: under the rectangle at a bottom corner, over it at a top corner, on the pointer's side. They were always under the bottom-right corner, 400 pixels and more from the pointer after a drag up and to the left, and they stay only three seconds. The first-run tip and the description in Settings say "beside the box" now (all 11 languages).
+- The settings window opens in one piece. Its frame shows at once in the page's own background colour (light or dark, the same shade as the page that follows; measured in every frame of an opening in both modes), and when the page is ready its navigation and title now fade in over 167 ms while the settings under the title rise: they used to stand there whole in one frame after about 0.7 s of plain colour. With Windows' animations off the page still comes in at once. No browser process is kept or started ahead for this.
 
 ## 0.5.1
 
