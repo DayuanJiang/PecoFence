@@ -122,6 +122,8 @@ const CMD_FENCE_OPTIONS: u32 = 331;
 const CMD_FENCE_NEW_FOLDER: u32 = 340;
 const CMD_FENCE_NEW_TEXT: u32 = 341;
 const CMD_FENCE_PASTE: u32 = 342;
+/// 撤销 (the fence menu, while there is something to undo): what Ctrl+Z does.
+const CMD_FENCE_UNDO: u32 = 343;
 const CMD_FENCE_VIEW_ICONS: u32 = 360;
 const CMD_FENCE_VIEW_LIST: u32 = 361;
 const CMD_FENCE_VIEW_DETAILS: u32 = 362;
@@ -174,6 +176,8 @@ pub(super) mod glyph {
     pub const ADD: char = '\u{E710}';
     pub const DOCUMENT: char = '\u{E8A5}';
     pub const PASTE: char = '\u{E77F}';
+    /// Undo: 撤销 in the fence menu. In Segoe MDL2 Assets too.
+    pub const UNDO: char = '\u{E7A7}';
     pub const SETTING: char = '\u{E713}';
     pub const ADD_TO: char = '\u{ECC8}';
     /// QuickNote: 新建便签.
@@ -246,6 +250,7 @@ pub(super) mod glyph {
             ADD,
             DOCUMENT,
             PASTE,
+            UNDO,
             SETTING,
             ADD_TO,
             NOTE,
@@ -1355,6 +1360,17 @@ impl App {
                     )
                     .icon(glyph::PASTE);
             }
+            // What Ctrl+Z would undo now (a delete, a move, a rename, …): Explorer has the
+            // entry in this place, for whoever looks for it with the mouse.
+            if !self.undo.is_empty() {
+                menu.item(
+                    CMD_FENCE_UNDO,
+                    &format!("{}\tCtrl+Z", pecofence_core::i18n::text("撤销")),
+                    false,
+                    false,
+                )
+                .icon(glyph::UNDO);
+            }
             // Tabbed fences (Fences 6): split a tab out, move it along the strip, or merge this
             // fence into another window. Hidden when none of that applies.
             let other_hosts: Vec<(u32, String)> = self
@@ -1604,6 +1620,7 @@ impl App {
             CMD_TAB_MOVE_LEFT => self.reorder_tab(host, fence, tab_idx.saturating_sub(1)),
             CMD_TAB_MOVE_RIGHT => self.reorder_tab(host, fence, tab_idx + 1),
             CMD_FENCE_PASTE => self.paste_into(fence),
+            CMD_FENCE_UNDO => self.undo_last("fence menu"),
             c if c >= CMD_TAB_ATTACH_BASE
                 && c < CMD_TAB_ATTACH_BASE + self.state.host_fences().len() as u32 =>
             {
