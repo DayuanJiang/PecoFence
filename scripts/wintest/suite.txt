@@ -65,7 +65,7 @@ render-memory      5   ec2    release software-render-memory.ps1
 rolled-AB          4   ec2    release rolled-fences.ps1              --var Part=AB
 rolled-CD          3   ec2    release rolled-fences.ps1              --var Part=CD
 # Stress round 2026-11-27 (拖动栅栏换位置, 点击收起或展开栅栏): one part per finding, see the file's header.
-stress-fence       3   ec2    release stress-fence.ps1
+stress-fence       5   ec2    release stress-fence.ps1
 # Native resize hit tests stay off during expansion and return when the fence lands.
 roll-resize-hit    1   ec2    release roll-resize-hit.ps1
 # The real mouse: a hover peek after its top edge was dragged (#262), a press while it opens.
