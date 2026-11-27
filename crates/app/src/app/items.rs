@@ -730,11 +730,82 @@ impl App {
         }
     }
 
+    /// Why `name` can never be the name of `item`, in the user's words: it holds a character
+    /// Windows refuses, or another file in the folder has it. None for a name that can be
+    /// taken or changes nothing.
+    pub(super) fn name_refused(&self, item: ItemId, name: &str) -> Option<String> {
+        let it = self.state.item(item)?;
+        let name = name.trim();
+        if it.is_namespace() || name.is_empty() || name == it.display_name {
+            return None;
+        }
+        if crate::rename::has_reserved_char(name) {
+            return Some(
+                pecofence_core::i18n::text("名称不能为空，也不能包含 \\ / : * ? \" < > |")
+                    .to_string(),
+            );
+        }
+        let old = PathBuf::from(it.path()?);
+        let file_name = old.file_name()?.to_string_lossy().into_owned();
+        let suffix =
+            crate::rename::rename_hidden_suffix(&it.display_name, &file_name, it.is_folder);
+        let new_name = format!("{name}{suffix}");
+        let new = old
+            .parent()?
+            .join(new_name.trim().trim_end_matches(['.', ' ']));
+        // The same file in another spelling (case, trailing dots) is no other file.
+        let same = ItemKey::from_path(&new.to_string_lossy())
+            == ItemKey::from_path(&old.to_string_lossy());
+        (!same && new.exists())
+            .then(|| pecofence_core::i18n::text("此文件夹中已有同名项目。").to_string())
+    }
+
+    /// A click on another icon or fence closed the name box of `item` over `name`, which
+    /// cannot be taken (`name_refused`): the box opens again with the typed name and the reason
+    /// under it, as after Enter. The name was dropped and a notification in the corner said
+    /// why. Once for the same name (a second click elsewhere lets it go), and only while one
+    /// of PecoFence's own windows is in front: the box needs the keyboard. True when it opened.
+    pub(super) fn reopen_refused_name(&mut self, item: ItemId, name: &str) -> bool {
+        let Some(why) = self.name_refused(item, name) else {
+            return false;
+        };
+        let asked = (item, name.to_string());
+        let again = self.refused_reopened.take().is_some_and(|a| a == asked);
+        let ours = desktop::window_pid(desktop::foreground_window()) == std::process::id();
+        let fence = self.state.portal_of_item(item).or_else(|| {
+            let f = self.state.fences().iter().find(|f| f.contains_item(item));
+            f.map(|f| f.id)
+        });
+        let free = crate::rename::active_target().is_none();
+        tracing::info!(
+            again,
+            ours,
+            free,
+            fence = fence.is_some(),
+            "a click elsewhere closed the name box over a name that cannot be taken"
+        );
+        let Some(fence) = fence.filter(|_| !again && ours && free) else {
+            return false;
+        };
+        self.begin_item_rename(fence, item);
+        if !matches!(crate::rename::active_target(), Some(crate::rename::RenameTarget::Item(i)) if i == item)
+        {
+            return false;
+        }
+        crate::rename::set_active_text(name);
+        crate::rename::show_hint(&why);
+        self.refused_reopened = Some(asked);
+        true
+    }
+
     /// Why Enter in the name box of `item` cannot take `name` as typed, in the user's words;
     /// None when the rename can go ahead (or changes nothing). Checked before the box closes,
     /// so the typed name is not lost: it used to close, keep the old name and say so in a
     /// Windows notification at the other end of the screen.
     pub(super) fn name_box_problem(&mut self, item: ItemId, name: &str) -> Option<String> {
+        if let Some(why) = self.name_refused(item, name) {
+            return Some(why);
+        }
         let it = self.state.item(item)?;
         let name = name.trim();
         if it.is_namespace() || name.is_empty() || name == it.display_name {
@@ -751,8 +822,8 @@ impl App {
         // The same file in another spelling (case, trailing dots) is no other file.
         let same = ItemKey::from_path(&new.to_string_lossy())
             == ItemKey::from_path(&old.to_string_lossy());
-        if !same && new.exists() {
-            return Some(pecofence_core::i18n::text("此文件夹中已有同名项目。").to_string());
+        if same {
+            return None;
         }
         // A changed or dropped extension (only where the name shows it): the file may not
         // open any more. Explorer asks in a dialog; here the first Enter says so under the

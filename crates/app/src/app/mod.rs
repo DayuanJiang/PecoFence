@@ -672,6 +672,9 @@ pub struct App {
     /// extension (`name_box_problem`): the same Enter again goes ahead. Forgotten when the box
     /// closes.
     ext_change_asked: Option<(ItemId, String)>,
+    /// The item and the name of the last name box that opened again after a click elsewhere
+    /// had closed it over a refused name (`reopen_refused_name`).
+    refused_reopened: Option<(ItemId, String)>,
     /// Files of the delete whose undo was just passed on to Windows (`check_undone_delete`).
     undone_delete: Option<Vec<PathBuf>>,
     /// Explorer's 「文件扩展名」 as last seen: when it changes, the icons' names are asked again
@@ -2339,6 +2342,7 @@ impl App {
             busy: busy::BusyWatch::default(),
             cut_items: HashSet::new(),
             ext_change_asked: None,
+            refused_reopened: None,
             undone_delete: None,
             show_extensions: pecofence_platform::shell_icons::show_extensions(),
             names_asked_again: false,
@@ -3537,8 +3541,12 @@ impl App {
                 // Where the icon is before it gets its new name: in a folder fence the
                 // renamed file is another item.
                 let keyboard = restore_focus.map(|fence| (fence, self.item_probe(fence, item)));
-                self.rename_item_file(item, &name);
-                self.after_item_name_box(keyboard, "item name box committed");
+                // Closed by a click elsewhere over a name that cannot be taken: the box
+                // comes back with the name instead of dropping it.
+                if restore_focus.is_some() || !self.reopen_refused_name(item, &name) {
+                    self.rename_item_file(item, &name);
+                    self.after_item_name_box(keyboard, "item name box committed");
+                }
             }
             Command::ItemRenameCancelled {
                 fence,

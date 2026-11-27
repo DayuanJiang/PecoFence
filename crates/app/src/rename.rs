@@ -854,25 +854,33 @@ fn on_key(vk: u32) -> bool {
 /// the user is looking; it goes when the text changes or the box closes. False when no name
 /// box is open.
 pub fn show_hint(text: &str) -> bool {
-    ACTIVE.with(|a| {
+    // The tip is out of the session while it is made and shown: showing it can let the name
+    // box paint, and the paint asks the session for the box's colours.
+    let taken = ACTIVE.with(|a| {
         let mut a = a.borrow_mut();
-        let Some(s) = a.as_mut() else {
-            return false;
-        };
-        let hwnd = s.window.hwnd();
-        if s.hint.is_none() {
-            s.hint = Tooltip::create(hwnd, s.dark)
-                .map_err(|e| tracing::warn!(error = %e, "name box: no window for its hint"))
-                .ok();
+        let s = a.as_mut()?;
+        Some((s.window.hwnd(), s.dark, s.hint.take()))
+    });
+    let Some((hwnd, dark, tip)) = taken else {
+        return false;
+    };
+    let tip = tip.or_else(|| {
+        Tooltip::create(hwnd, dark)
+            .map_err(|e| tracing::warn!(error = %e, "name box: no window for its hint"))
+            .ok()
+    });
+    let Some(mut tip) = tip else {
+        return false;
+    };
+    let r = window::window_rect(hwnd);
+    tip.show(text, r.left, r.bottom + 4, r.top - 4);
+    tracing::debug!(at = ?(r.left, r.bottom + 4), "name box: hint shown under it");
+    ACTIVE.with(|a| {
+        if let Some(s) = a.borrow_mut().as_mut() {
+            s.hint = Some(tip);
         }
-        let r = window::window_rect(hwnd);
-        let Some(tip) = s.hint.as_mut() else {
-            return false;
-        };
-        tip.show(text, r.left, r.bottom + 4, r.top - 4);
-        tracing::debug!(at = ?(r.left, r.bottom + 4), "name box: hint shown under it");
-        true
-    })
+    });
+    true
 }
 
 /// The most UTF-16 units the name box of a file in a folder whose path is `folder_len` units
@@ -884,6 +892,17 @@ pub fn name_limit(folder_len: usize, hidden_len: usize) -> usize {
         .min(259usize.saturating_sub(folder_len + 1))
         .saturating_sub(hidden_len)
         .max(1)
+}
+
+/// Puts `text` into the open name box in place of what it holds, the caret after it (a typed
+/// name that comes back with the box).
+pub fn set_active_text(text: &str) {
+    // The control tells its owner about the change: nothing of the session is borrowed then.
+    let edit = ACTIVE.with(|a| a.borrow().as_ref().map(|s| s.edit.handle()));
+    if let Some(edit) = edit {
+        edit.select(0, usize::MAX);
+        edit.replace_selection(text);
+    }
 }
 
 /// The open name box takes at most `units` UTF-16 units from here on (typing and pasting).

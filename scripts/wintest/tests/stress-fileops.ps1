@@ -12,13 +12,14 @@
 #      Explorer set to show extensions; keep it last)
 #   I  fileops-08: a cut icon gets its full look back when another program copies something
 #   J  fileops-09: the names follow Explorer's 文件扩展名 setting
+#   M  fileops-19: a click on another icon over a name that cannot be taken brings the name box back
 #   K  fileops-17: the name box closes when another program deletes its file
 #   L  fileops-12: Ctrl+Z after a delete Windows keeps no record of (2,000 files) says where the
 #      files are (about a minute; not in the default parts)
 #   P  fileops-13: a pasted copy is put into the fence within 75 ms of Ctrl+V (it waited 60 ms
 #      for more changes of the folder; Windows' desktop lists the copy after 50 to 58 ms)
 # Default: all parts.
-if (-not $Part) { $Part = 'ABCDEGHIKJFP' }
+if (-not $Part) { $Part = 'ABCDEGHIMKJFP' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\rec.ps1
 function SfClean() {
@@ -292,6 +293,35 @@ if ($Part -match 'I') {
   $dCut = [math]::Round([Px]::Diff($whole, $cut, 0, 59, 0, 79), 1); $dLater = [math]::Round([Px]::Diff($whole, $later, 0, 59, 0, 79), 1)
   Check 'I1 the cut icon looks as before two seconds after another program copied text' ($dCut -gt 3 -and $dLater -lt 1) "difference from the uncut icon: $dCut while cut, $dLater after the other copy (0 = as before)"
   [G]::Press(0x1B); DeskClick | Out-Null
+}
+
+if ($Part -match 'M') {
+  Case 'M fileops-19 a refused name and a click elsewhere'
+  $names = @(SfNames 'Files'); $a = @($names | Where-Object { $_ -match '^f02' })[0]; $b = @($names | Where-Object { $_ -match '^f03' })[0]; $c = @($names | Where-Object { $_ -match '^f04' })[0]
+  $p = ItemAt 'Files' $a; $q = ItemAt 'Files' $c
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; ParkMouse
+  RecStart 'fileops-19' -X $RX -Y $RY -W 1180 -H 780 -Fps 12
+  Start-Sleep -Milliseconds 300
+  RecMark '按 F2，输入另一个文件的名称'
+  [G]::Press(0x71); SfWaitRename 2000 | Out-Null; Start-Sleep -Milliseconds 300
+  [G]::Type($b); Start-Sleep -Milliseconds 800
+  RecMark '不按 Enter，直接点另一个图标'
+  [G]::Click($q[0], $q[1]); Start-Sleep -Milliseconds 2500
+  $text = SfBoxText
+  RecStop
+  Check 'M1 the name box is back with the typed name' ($text -eq $b -and (Test-Path -LiteralPath (Join-Path $PfDesk "$a.txt"))) "box text [$text]; the file kept its name: $(Test-Path -LiteralPath (Join-Path $PfDesk "$a.txt"))"
+  # A second click elsewhere lets the name go: the box closes and the file keeps its name.
+  [G]::Click($q[0], $q[1]); Start-Sleep -Milliseconds 1500
+  $open = (SfRenameWin) -ne [IntPtr]::Zero
+  Check 'M2 a second click elsewhere closes the box and the file keeps its name' (-not $open -and (Test-Path -LiteralPath (Join-Path $PfDesk "$a.txt"))) "box open: $open"
+  # A name with a refused character comes back the same way; a changed one is then taken.
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; [G]::Press(0x71); SfWaitRename 2000 | Out-Null; Start-Sleep -Milliseconds 300
+  [G]::Type('a:b'); Start-Sleep -Milliseconds 300
+  [G]::Click($q[0], $q[1]); Start-Sleep -Milliseconds 2000
+  $text = SfBoxText
+  if ($null -ne $text) { [G]::Press(0x08); [G]::Press(0x08); [G]::Type(' 改好了'); Start-Sleep -Milliseconds 200; [G]::Press(0x0D); Start-Sleep -Milliseconds 1500 }
+  Check 'M3 a name with a refused character comes back too, and the corrected name is taken' ($text -eq 'a:b' -and (Test-Path -LiteralPath (Join-Path $PfDesk 'a 改好了.txt'))) "box text [$text]; a 改好了.txt there: $(Test-Path -LiteralPath (Join-Path $PfDesk 'a 改好了.txt'))"
+  SfEsc; ClearPfNotices; DeskClick | Out-Null
 }
 
 if ($Part -match 'K') {
