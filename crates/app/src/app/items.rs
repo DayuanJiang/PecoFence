@@ -2022,7 +2022,19 @@ impl App {
             peek,
             "icons dropped into a fence: selected there, the fence takes the keyboard"
         );
-        if selected > 0 && !peek {
+        if selected == 0 || peek {
+            return;
+        }
+        // 「桌面」 arranged like the desktop has no title row for `give_keyboard` to see it at:
+        // the icons were let go on it, so it is in sight.
+        let on_desktop = self
+            .fences
+            .get(&host)
+            .is_some_and(|w| w.is_desktop_arranged());
+        if on_desktop && crate::rename::active_target().is_none() && !crate::note_edit::is_open() {
+            let got = self.fences.get(&host).is_some_and(|w| w.take_keyboard());
+            tracing::debug!(fence = %to, got, "icons dropped on the desktop: 「桌面」 takes the keyboard");
+        } else {
             self.give_keyboard(host, "icons dropped into it");
         }
     }

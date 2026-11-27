@@ -128,6 +128,8 @@ if ($Part -match 'S') {
   $fs = FreeSpot 1300 650
   Hold $c0[0] $c0[1] $fs[0] $fs[1]; Drop 1300
   Check 'S2 an icon let go on the desktop is selected there' ((DumpVal (DumpOf '桌面') 'selected') -eq '1' -and (Idx 'inbox' 'aa01') -ge 0) "桌面 $(Sel '桌面')"
+  Check 'S2 the desktop has the keyboard, not the fence the icon came from' ((Fg) -notmatch "'Alpha'") (Fg)
+  Shot 'S2-after-desktop-drop'
   CtrlZ
   ResetAlpha
 }
