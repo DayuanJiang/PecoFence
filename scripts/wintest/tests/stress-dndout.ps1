@@ -296,6 +296,8 @@ function P02() {
   Check 'dndout-02 the insertion place was shown and logged' ("$at" -match 'index=1 ') "$at"
   $glide = @(LogSince $pos 'routed icon lands where it was let go') | Select-Object -Last 1
   Check 'dndout-13 the icon glides in from the pointer' ("$glide" -match 'glide=true') "$glide"
+  $settle = @(LogSince $pos "layout motion after the user's own drop") | Select-Object -Last 1
+  Check 'dndout-13 the other icons make room in the time the dropped file takes to arrive (167 ms, as for icons of our own)' ("$settle" -match 'slide_ms=167') "$settle"
 
   Case '02 three files between the icons'
   $c1 = CellPt 'Docs' 5
@@ -324,6 +326,21 @@ function P02() {
   LetGo
   Start-Sleep -Seconds 3
   Check 'dndout-02 a folder fence scrolls to the dropped file and selects it' ((DumpNum 'portal' 'scroll') -gt 0 -and (DumpNum 'portal' 'selected') -eq 1) (DumpText 'portal')
+
+  Case '02 the wheel scrolls the fence under a file dragged from File Explorer (as under icons of our own, dndin-08)'
+  Set-Content -LiteralPath "$Dn\src\w1 滚轮.txt" 'x'
+  Start-Sleep -Seconds 2
+  $f = FR 'Docs'
+  $p = ExSelect $script:ExSrc @('w1 滚轮.txt')
+  Carry $p[0] $p[1] ($f.x + 170) ($f.y + 170) @() -rest 600
+  [CW]::Wheel(6); Start-Sleep -Milliseconds 1200
+  $up = DumpNum 'Docs' 'scroll'
+  [CW]::Wheel(-3); Start-Sleep -Milliseconds 1200
+  $down = DumpNum 'Docs' 'scroll'
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 300
+  LetGo
+  Start-Sleep -Milliseconds 500
+  Check 'dndout-02 three wheel notches scroll the fence while a file of File Explorer is held over it' ($up -eq 0 -and $down -ge 96) "scroll after six notches up $up, after three notches down $down"
   [Anim]::Set($false)
 }
 
@@ -675,7 +692,7 @@ function P11() {
 function P06() {
   trap { PfTrap $_; continue }
   Case '06 a copy dragged out of a fence onto the bare desktop'
-  Setup0
+  Setup0 (DumpScript 250 12)
   Pf fence create --title Work --rect '900,60,420,300' | Out-Null
   foreach ($n in 'k1 复制.txt', 'k2 链接.txt') { Set-Content -LiteralPath (Join-Path $PfDesk $n) 'x' }
   Start-Sleep -Seconds 3
@@ -776,6 +793,29 @@ function P06() {
   $cell = CellOf 'e5 右键.png'
   $line = @(LogSince $pos 'a menu that opened with a release over the bare desktop closed') | Select-Object -Last 1
   Check 'dndout-16 a file dragged with the right button onto the bare desktop lands where it was let go, however long the menu stood' ($row -and $cell -eq $want5) "let go at $($spot5 -join ','), cell $want5; five seconds on the menu; the file is in cell $cell; $line"
+
+  Case '06 files let go on the bare desktop a few pixels beside a fence (as icons of our own, dndin-03)'
+  Set-Content -LiteralPath "$Dn\src\e6 缝隙.png" 'x'
+  Start-Sleep -Seconds 2
+  $f = FR 'Work'
+  $gx = $f.x - 4; $gy = $f.y + 150
+  $under = [W]::RootClassAt($gx, $gy)
+  $p = ExSelect $script:ExSrc @('e6 缝隙.png')
+  $pos = LogPos
+  Carry $p[0] $p[1] $gx $gy
+  LetGo
+  [G]::MoveTo($gx - 120, $gy + 330)
+  Start-Sleep -Seconds 4
+  $in = ItemFence 'e6 缝隙.png'
+  $line = @(LogSince $pos 'new desktop files after a drop beside a fence') | Select-Object -Last 1
+  Check 'dndout-06 a file from File Explorer let go 4 px beside a fence goes into that fence, selected' ($under -match 'Progman|WorkerW' -and $in -eq 'Work' -and (DumpNum 'Work' 'selected') -eq 1) "under the pointer: $under; the file is in '$in'; $(DumpText 'Work'); $line"
+  $p = ItemPt 'Work' 'k2 链接'
+  Carry $p[0] $p[1] $gx ($gy + 40) @(0x11)
+  LetGo @(0x11)
+  [G]::MoveTo($gx - 120, $gy + 330)
+  Start-Sleep -Seconds 4
+  $in2 = ItemFence 'k2 链接 - Copy.txt'
+  Check 'dndout-06 a copy dragged out of a fence with Ctrl and let go 4 px beside a fence goes into that fence' ($in2 -eq 'Work' -and (ItemFence 'k2 链接.txt') -eq 'Work') "the copy is in '$in2'; the original in '$(ItemFence 'k2 链接.txt')'"
 }
 
 if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCD' }

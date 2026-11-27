@@ -534,6 +534,11 @@ pub struct App {
     /// within `SHELL_DROP_CLAIM_SECS` that adds shortcuts puts them into it (the shell writes
     /// some after `Drop` returned), see `on_fs_changed`.
     shell_drop_claim: Option<(FenceId, Instant)>,
+    /// The fence beside which files were let go on the bare desktop (by another program, or
+    /// as a copy or shortcut dragged out of a fence), and when: the first desktop change
+    /// batch within `dnd::DROP_PLACE_FOR` that adds files puts them into it, see
+    /// `Command::NewDesktopIconsAt` and `on_fs_changed`.
+    beside_drop: Option<(FenceId, Instant)>,
     /// Pastes still copying files within their own folder, see `PasteDup`.
     paste_dups: Vec<PasteDup>,
     /// What the last paste put into its fence, until it is selected there, see `Pasted`.
@@ -2276,6 +2281,7 @@ impl App {
             pending_routes: Vec::new(),
             route_places: HashMap::new(),
             shell_drop_claim: None,
+            beside_drop: None,
             paste_dups: Vec::new(),
             pasted: None,
             hide_icons_at_frame: false,
@@ -3373,21 +3379,35 @@ impl App {
                 }
             }
             Command::NewDesktopIconsAt { pt, guessed } => {
-                tracing::debug!(
-                    ?pt,
-                    guessed,
-                    "files let go on the bare desktop: their new icons go where they were let go"
-                );
-                // A guess is good for the drop it was made for: a few seconds, where the
-                // desktop menu's click stands for half a minute.
-                let since = if guessed {
-                    Instant::now()
-                        .checked_sub(fences::MENU_PLACE_FOR - dnd::DROP_PLACE_FOR)
-                        .unwrap_or_else(Instant::now)
+                if let Some(to) = self.fence_beside((pt.x, pt.y)) {
+                    // Let go a few pixels beside a fence (in the strip between two fences,
+                    // just past an edge): the user aimed at that fence, as with icons of our
+                    // own (`fence_beside`). The files that are new on the desktop in the next
+                    // seconds go into it (`on_fs_changed`).
+                    tracing::debug!(
+                        ?pt,
+                        guessed,
+                        fence = %to,
+                        "files let go on the bare desktop beside a fence: the new files of the next seconds go into it"
+                    );
+                    self.beside_drop = Some((to, Instant::now()));
                 } else {
-                    Instant::now()
-                };
-                self.desktop_menu_at = Some((since, pt));
+                    tracing::debug!(
+                        ?pt,
+                        guessed,
+                        "files let go on the bare desktop: their new icons go where they were let go"
+                    );
+                    // A guess is good for the drop it was made for: a few seconds, where the
+                    // desktop menu's click stands for half a minute.
+                    let since = if guessed {
+                        Instant::now()
+                            .checked_sub(fences::MENU_PLACE_FOR - dnd::DROP_PLACE_FOR)
+                            .unwrap_or_else(Instant::now)
+                    } else {
+                        Instant::now()
+                    };
+                    self.desktop_menu_at = Some((since, pt));
+                }
             }
             Command::ExternalUrlDrop {
                 url,

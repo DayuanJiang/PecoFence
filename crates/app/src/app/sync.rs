@@ -273,6 +273,45 @@ impl App {
                 }
             }
         }
+        // Files let go on the bare desktop a few pixels beside a fence were meant for that fence
+        // (`Command::NewDesktopIconsAt`): Explorer's desktop took the drop, so the files that
+        // are new in the first batch that has any go into the fence, selected when they show,
+        // as files dropped on the fence itself.
+        if let Some((fence, since)) = self.beside_drop {
+            if since.elapsed() > super::dnd::DROP_PLACE_FOR {
+                self.beside_drop = None;
+            } else if let Some(desktop) = shell::user_desktop() {
+                let new: Vec<PathBuf> = events
+                    .iter()
+                    .filter_map(|ev| match ev {
+                        FsEvent::Added(p)
+                            if p.parent() == Some(desktop.as_path())
+                                && !self.pending_routes.iter().any(|r| r.path == *p) =>
+                        {
+                            Some(p.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if !new.is_empty() {
+                    self.beside_drop = None;
+                    tracing::info!(
+                        %fence,
+                        files = new.len(),
+                        "new desktop files after a drop beside a fence: they go into it"
+                    );
+                    for path in &new {
+                        self.pending_routes.push(PendingRoute {
+                            fence,
+                            path: path.clone(),
+                            since: Instant::now(),
+                            rename: false,
+                        });
+                    }
+                    self.dropped_files_expected(fence, new, &[], None);
+                }
+            }
+        }
         // Copies a paste is still making go into the fence pasted into, before the sync below
         // would file them by the rules.
         self.claim_pasted_duplicates(None);
