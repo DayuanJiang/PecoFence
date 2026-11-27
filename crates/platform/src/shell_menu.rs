@@ -50,6 +50,8 @@ pub struct ShellContextMenu {
     menu: IContextMenu,
     first: u32,
     end: u32,
+    /// Dropped after `menu`: the Work Folders extension stays out until the handler is gone.
+    _work_folders_out: WorkFoldersOut,
 }
 
 impl ShellContextMenu {
@@ -58,6 +60,7 @@ impl ShellContextMenu {
         if paths.is_empty() {
             return Err(Error::from_hresult(E_INVALIDARG));
         }
+        let work_folders_out = WorkFoldersOut::new();
         let pidls = id_lists_for(paths);
         let bound = (|| -> Result<IContextMenu> {
             if pidls.is_empty() {
@@ -78,6 +81,7 @@ impl ShellContextMenu {
             menu: bound?,
             first: 0,
             end: 0,
+            _work_folders_out: work_folders_out,
         })
     }
 
@@ -89,6 +93,7 @@ impl ShellContextMenu {
         if pidl.is_null() {
             return Err(Error::from_hresult(E_INVALIDARG));
         }
+        let work_folders_out = WorkFoldersOut::new();
         let pidls = [pidl as LPCITEMIDLIST];
         // SAFETY: the array copies the id list; BHID_SFUIObject yields its UI object.
         let menu = unsafe {
@@ -99,6 +104,7 @@ impl ShellContextMenu {
             menu,
             first: 0,
             end: 0,
+            _work_folders_out: work_folders_out,
         })
     }
 
@@ -631,6 +637,206 @@ pub fn forward_menu_message(msg: u32, wparam: usize, lparam: isize) -> Option<is
         }
     }
     None
+}
+
+// ---- Windows' Work Folders menu extension stays out of this process
+
+/// The class of Windows' 工作文件夹 (Work Folders) menu extension, WorkfoldersShell.dll.
+/// Windows registers it for every file and folder (`*` and `Directory`,
+/// `shellex\ContextMenuHandlers\WorkFolders`), and on Windows build 26100 every menu it is
+/// asked for leaves a suspended thread behind, in Explorer's classic menu too: 300 item menus
+/// took PecoFence from 30 to 326 threads and 6 MB more (stress round 2026-11-27, menus-01).
+const WORK_FOLDERS_MENU: windows_core::GUID =
+    windows_core::GUID::from_u128(0xE61BF828_5E63_4287_BEF1_60B1A4FDE0E3);
+
+/// A class object that makes nothing: registered for a class in this process, it has COM
+/// answer "no such class" where the shell asks for a menu extension, so the extension's DLL is
+/// not even loaded and the rest of the menu comes as usual.
+#[repr(C)]
+struct RefusingFactory {
+    vtbl: &'static RefusingFactoryVtbl,
+}
+#[repr(C)]
+struct RefusingFactoryVtbl {
+    query: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *const windows_core::GUID,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    add_ref: unsafe extern "system" fn(*mut core::ffi::c_void) -> u32,
+    release: unsafe extern "system" fn(*mut core::ffi::c_void) -> u32,
+    create: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *const windows_core::GUID,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    lock: unsafe extern "system" fn(*mut core::ffi::c_void, i32) -> windows_core::HRESULT,
+}
+// SAFETY: the object is a pointer to a table of functions and never changes.
+unsafe impl Sync for RefusingFactory {}
+static REFUSING_FACTORY: RefusingFactory = RefusingFactory {
+    vtbl: &RefusingFactoryVtbl {
+        query: refusing_query,
+        add_ref: refusing_count,
+        release: refusing_count,
+        create: refusing_create,
+        lock: refusing_lock,
+    },
+};
+
+unsafe extern "system" fn refusing_query(
+    this: *mut core::ffi::c_void,
+    iid: *const windows_core::GUID,
+    out: *mut *mut core::ffi::c_void,
+) -> windows_core::HRESULT {
+    const IUNKNOWN: windows_core::GUID =
+        windows_core::GUID::from_u128(0x00000000_0000_0000_C000_000000000046);
+    const ICLASSFACTORY: windows_core::GUID =
+        windows_core::GUID::from_u128(0x00000001_0000_0000_C000_000000000046);
+    if out.is_null() || iid.is_null() {
+        return windows_core::HRESULT(0x80004003_u32 as i32); // E_POINTER
+    }
+    // SAFETY: COM hands valid pointers; checked for null above.
+    unsafe {
+        if *iid == IUNKNOWN || *iid == ICLASSFACTORY {
+            *out = this;
+            windows_core::HRESULT(0)
+        } else {
+            *out = core::ptr::null_mut();
+            windows_core::HRESULT(0x80004002_u32 as i32) // E_NOINTERFACE
+        }
+    }
+}
+/// The object is a static: it is never freed, whatever the count.
+unsafe extern "system" fn refusing_count(_: *mut core::ffi::c_void) -> u32 {
+    1
+}
+unsafe extern "system" fn refusing_create(
+    _: *mut core::ffi::c_void,
+    _: *mut core::ffi::c_void,
+    _: *const windows_core::GUID,
+    out: *mut *mut core::ffi::c_void,
+) -> windows_core::HRESULT {
+    if !out.is_null() {
+        // SAFETY: COM's out-pointer, checked for null.
+        unsafe { *out = core::ptr::null_mut() };
+    }
+    REFUSED.fetch_add(1, Ordering::Relaxed);
+    windows_core::HRESULT(0x80040111_u32 as i32) // CLASS_E_CLASSNOTAVAILABLE
+}
+unsafe extern "system" fn refusing_lock(_: *mut core::ffi::c_void, _: i32) -> windows_core::HRESULT {
+    windows_core::HRESULT(0)
+}
+
+/// How often the shell asked for the extension and did not get it (for the log).
+static REFUSED: AtomicU32 = AtomicU32::new(0);
+
+thread_local! {
+    /// Shell menus alive on this thread, and the registration that keeps the Work Folders
+    /// extension out of them (its cookie) while there are any.
+    static REFUSALS: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Whether this user has Work Folders set up (its settings or a policy for it are in the
+/// registry): then its menu extension is left alone. Read once.
+fn work_folders_in_use() -> bool {
+    static IN_USE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IN_USE.get_or_init(|| {
+        let found = [
+            r"Software\Microsoft\Windows\CurrentVersion\WorkFolders",
+            r"Software\Policies\Microsoft\Windows\WorkFolders",
+        ]
+        .into_iter()
+        .find(|key| {
+            let path = to_wide(key);
+            let mut handle = HKEY::default();
+            // SAFETY: the string outlives the call; `handle` is a local out-pointer, closed below.
+            unsafe {
+                let status = RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    PCWSTR(path.as_ptr()),
+                    None,
+                    ACCESS_MASK(KEY_QUERY_VALUE as u32),
+                    &mut handle,
+                );
+                if status.0 != 0 {
+                    return false;
+                }
+                let _ = RegCloseKey(handle);
+            }
+            true
+        });
+        match found {
+            Some(key) => tracing::info!(
+                key,
+                "Work Folders is set up for this user: its menu extension is left alone"
+            ),
+            None => tracing::info!(
+                "Work Folders is not set up: its menu extension stays out of PecoFence's menus (a thread stayed behind per menu)"
+            ),
+        }
+        found.is_some()
+    })
+}
+
+/// While one lives on a thread, the shell does not get Windows' Work Folders menu extension
+/// there (see [`WORK_FOLDERS_MENU`]). Held by every [`ShellContextMenu`] from before its
+/// handler is bound until after it is released.
+struct WorkFoldersOut(bool);
+
+impl WorkFoldersOut {
+    fn new() -> Self {
+        windows_core::link!("ole32.dll" "system" fn CoRegisterClassObject(rclsid: *const windows_core::GUID, punk: *mut core::ffi::c_void, dwclscontext: u32, flags: u32, lpdwregister: *mut u32) -> windows_core::HRESULT);
+        const CLSCTX_INPROC_SERVER: u32 = 1;
+        const REGCLS_MULTIPLEUSE: u32 = 1;
+        if work_folders_in_use() {
+            return Self(false);
+        }
+        let (count, mut cookie) = REFUSALS.with(|r| r.get());
+        if count == 0 {
+            // SAFETY: the class object is a static; COM is initialized on a thread that
+            // builds shell menus.
+            let hr = unsafe {
+                CoRegisterClassObject(
+                    &WORK_FOLDERS_MENU,
+                    &REFUSING_FACTORY as *const RefusingFactory as *mut core::ffi::c_void,
+                    CLSCTX_INPROC_SERVER,
+                    REGCLS_MULTIPLEUSE,
+                    &mut cookie,
+                )
+            };
+            if hr.is_err() {
+                tracing::warn!(error = %Error::from_hresult(hr), "the Work Folders menu extension could not be kept out");
+                return Self(false);
+            }
+        }
+        REFUSALS.with(|r| r.set((count + 1, cookie)));
+        Self(true)
+    }
+}
+
+impl Drop for WorkFoldersOut {
+    fn drop(&mut self) {
+        windows_core::link!("ole32.dll" "system" fn CoRevokeClassObject(dwregister: u32) -> windows_core::HRESULT);
+        if !self.0 {
+            return;
+        }
+        let (count, cookie) = REFUSALS.with(|r| r.get());
+        if count <= 1 {
+            // SAFETY: the cookie of this thread's registration.
+            unsafe {
+                let _ = CoRevokeClassObject(cookie);
+            }
+            REFUSALS.with(|r| r.set((0, 0)));
+            tracing::debug!(
+                refused = REFUSED.load(Ordering::Relaxed),
+                "shell menu gone: times the Work Folders menu extension was asked for and kept out so far"
+            );
+        } else {
+            REFUSALS.with(|r| r.set((count - 1, cookie)));
+        }
+    }
 }
 
 #[cfg(test)]
