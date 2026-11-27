@@ -10,8 +10,8 @@
 #   X  a sorted fence says why its icons cannot be put in another order (dndin-02)
 #   W  the wheel scrolls the fence under a dragged icon (dndin-08)
 #   V  a row dragged in 列表 shows the row itself, not a large white card (dndin-09)
-#   O  icons let go on a desktop without free cells: a notice says how many are off the
-#      screen, its 撤销 takes them back (dndin-06)
+#   O  icons let go on a desktop without free cells: the ones without a cell stay in their
+#      fence, none goes off the screen (dndin-06)
 #   I  Windows shows its own icons: an icon dragged out of a fence stands where it was let
 #      go (dndin-07)
 #   F  a folder fence's file let go on the desktop lands there, whatever the rules say, and
@@ -294,23 +294,23 @@ if ($Part -match 'F') {
 if ($Part -match 'O') {
   Case 'O a desktop without free cells (dndin-06)'
   ResetAlpha
-  # four fences cover the desktop but for the strip beside the taskbar corner
+  # four fences cover the desktop but for a few cells
   NewFence 'CoverA' '0,410,410,440'; NewFence 'CoverB' '420,750,1180,100'; NewFence 'CoverC' '1450,0,150,740'; NewFence 'CoverD' '0,0,1440,50'
   Start-Sleep -Milliseconds 1500
+  $inb = Count 'inbox'
   FocusIn 'Alpha'; Chord 0x11 0x41; Start-Sleep -Milliseconds 300
   $c4 = CellPt 'Alpha' 4
   $fs = FreeSpot 1300 600
   $pos = LogPos
   Hold $c4[0] $c4[1] $fs[0] $fs[1] 700; Drop 2500
   Shot 'O-after-drop'
-  $said = @(LogSince $pos 'some stand off the screen|undo notice shown for icons dropped on a full desktop') -join ' ## '
-  $hidden = if ($said -match 'hidden=(\d+)') { [int]$Matches[1] } else { 0 }
-  Check 'O1 ten icons let go on a desktop with less room: a notice says how many are off the screen' ($hidden -gt 0 -and $said -match 'undo notice shown') "$said"
-  $notice = [G]::FindWindowW('PecoFence.Notice', [NullString]::Value)
-  $shown = $notice -ne [IntPtr]::Zero -and [G]::IsWindowVisible($notice)
-  if ($shown) { $nr = Rect $notice; [G]::Click($nr.R - 50, $nr.B - 30); Start-Sleep -Milliseconds 1500 }
-  Check 'O1 撤销 on the card takes all ten back' ($shown -and (Short 'Alpha') -eq $AlphaStart) "card shown: $shown; Alpha [$(Short 'Alpha')]"
-  if ((Short 'Alpha') -ne $AlphaStart) { CtrlZ }
+  $said = @(LogSince $pos 'stay in their fences') -join ' ## '
+  $stay = if ($said -match 'stay=(\d+)') { [int]$Matches[1] } else { -1 }
+  $w = (FenceGet 'inbox').windowRect
+  Check 'O1 ten icons let go on a desktop with fewer free cells: the ones without a cell stay in their fence' ($stay -gt 0 -and (Count 'Alpha') -eq $stay -and (Count 'inbox') -eq $inb + 10 - $stay) "stayed $stay; Alpha $(Count 'Alpha'); desktop $inb -> $(Count 'inbox')"
+  Check 'O1 no icon stands past the right edge of the screen' ($w.x + $w.w -le 1600) "the desktop fence's window reaches to $($w.x + $w.w)"
+  CtrlZ
+  Check 'O1 Ctrl+Z takes the others back too' ((Short 'Alpha') -eq $AlphaStart) (Short 'Alpha')
   foreach ($n in 'CoverA', 'CoverB', 'CoverC', 'CoverD') { Pf fence delete $n | Out-Null }
 }
 

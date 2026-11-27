@@ -101,8 +101,6 @@ pub(super) enum UndoNotice {
     Refiled(u64),
     /// The fence sent to another virtual desktop.
     Desktops(FenceId),
-    /// The icons dragged into this fence last (「桌面」, when some found no cell on screen).
-    Moved(FenceId),
 }
 
 /// Ids of the 「立即应用」 steps, so the notice undoes its own one.
@@ -393,7 +391,6 @@ impl App {
             (UndoStep::Deleted(d), UndoNotice::Deleted(fence)) => d.fence.id == fence,
             (UndoStep::Refiled { id, .. }, UndoNotice::Refiled(want)) => *id == want,
             (UndoStep::Desktops { fence, .. }, UndoNotice::Desktops(want)) => *fence == want,
-            (UndoStep::Items { to, .. }, UndoNotice::Moved(want)) => *to == want,
             _ => false,
         }) else {
             tracing::info!(?target, "no longer undoable");
@@ -422,14 +419,6 @@ impl App {
                     for f in fences {
                         self.refresh_fence(f);
                     }
-                }
-                if self
-                    .undo_notice
-                    .as_ref()
-                    .is_some_and(|(_, t)| *t == UndoNotice::Moved(to))
-                    && let Some((notice, _)) = self.undo_notice.take()
-                {
-                    notice.leave();
                 }
                 moved
             }
@@ -767,49 +756,6 @@ impl App {
                 tracing::info!(moved, "undo notice shown for the rules applied");
                 notice.stay_for(crate::notice::UNDO_SHOW_FOR_MS);
                 self.undo_notice = Some((notice, UndoNotice::Refiled(id)));
-                true
-            }
-            Err(error) => {
-                tracing::warn!(%error, "undo notice not shown");
-                false
-            }
-        }
-    }
-
-    /// Icons dragged onto the desktop found no free cell there (other fences cover most of
-    /// it) and stand past the screen's right edge, as on a full Windows desktop:
-    /// 「桌面放不下，有 N 个图标没有位置」 with 撤销, which takes them back to their fences.
-    /// Not beside another notice (Ctrl+Z still undoes the drag). Returns whether it is shown.
-    pub(super) fn offer_undo_off_screen(&mut self, inbox: FenceId, hidden: usize) -> bool {
-        if !self.undo_notices_on("icons off the screen") {
-            return false;
-        }
-        if self.notice_showing() {
-            tracing::info!("undo notice not shown: another notice is up");
-            return false;
-        }
-        self.undo_notice = None;
-        let head = pecofence_core::i18n::format(
-            "桌面放不下，有 {0} 个图标没有位置",
-            &[hidden.to_string()],
-        );
-        match crate::notice::Notice::show(
-            &self.ctx,
-            &head,
-            pecofence_core::i18n::text(
-                "它们排到了屏幕右边，可能看不到。点“撤销”，或按 Ctrl+Z，把刚拖来的图标放回原来的栅栏。",
-            ),
-            pecofence_core::i18n::text("撤销"),
-            crate::notice::locale(),
-            &self.notice_avoid_rects(),
-        ) {
-            Ok(notice) => {
-                tracing::info!(
-                    hidden,
-                    "undo notice shown for icons dropped on a full desktop"
-                );
-                notice.stay_for(crate::notice::UNDO_SHOW_FOR_MS);
-                self.undo_notice = Some((notice, UndoNotice::Moved(inbox)));
                 true
             }
             Err(error) => {

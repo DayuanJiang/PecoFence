@@ -929,8 +929,6 @@
   "栅栏“{0}”现在只在“{1}”上显示，切换到那个虚拟桌面就能看到它。": "Il riquadro «{0}» ora è visibile solo su «{1}». Passa a quel desktop virtuale per vederlo.",
   "“{0}”现在只在“{1}”上显示": "«{0}» ora è visibile solo su «{1}»",
   "切换到那个虚拟桌面就能看到它；点“撤销”让它回到这个桌面。": "Passa a quel desktop virtuale per vederlo, o fai clic su Annulla per riportarlo su questo.",
-  "桌面放不下，有 {0} 个图标没有位置": "Sul desktop non c’è spazio per {0} icone",
-  "它们排到了屏幕右边，可能看不到。点“撤销”，或按 Ctrl+Z，把刚拖来的图标放回原来的栅栏。": "Sono finite oltre il bordo destro dello schermo e potrebbero non vedersi. Fai clic su Annulla o premi Ctrl+Z per rimettere nei riquadri le icone appena trascinate.",
   "按 Win+Ctrl+左右键切换虚拟桌面时，不属于那个桌面的栅栏会淡出": "Quando cambi desktop virtuale con Win+Ctrl+Sinistra/Destra, i riquadri che non appartengono a quel desktop svaniscono",
   "只在“{0}”上显示": "Solo su «{0}»",
   "每个虚拟桌面各用一套栅栏": "Riquadri separati per ogni desktop virtuale",

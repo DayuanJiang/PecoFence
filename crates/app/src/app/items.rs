@@ -1912,6 +1912,12 @@ impl App {
         items: &[ItemId],
         at: Option<crate::commands::DesktopDrop>,
     ) {
+        // Only as many as the desktop has free cells for: the others stay in their fences.
+        let (items, at) = self.keep_room_on_desktop(items, at);
+        let items = &items[..];
+        if items.is_empty() {
+            return;
+        }
         // Windows shows its own desktop icons (「Windows 桌面图标」 显示): each file's icon is
         // on that desktop already, wherever Windows has it. Explorer puts them where they
         // were let go, as a drag on the Windows desktop would.
@@ -1965,20 +1971,83 @@ impl App {
         }
         if let Some(inbox) = self.state.inbox_id() {
             self.show_dropped(items, inbox);
-            // No cell left on screen for some of them: say so, with 撤销.
-            let hidden = self
-                .fences
-                .get(&inbox)
-                .map_or(0, |w| w.desktop_off_screen(items));
-            if hidden > 0 {
-                tracing::info!(
-                    dropped = items.len(),
-                    hidden,
-                    "icons dropped on the desktop: some stand off the screen, no free cell was left"
-                );
-                self.offer_undo_off_screen(inbox, hidden);
+        }
+    }
+
+    /// 「桌面」 arranged like the desktop has only so many whole cells that no other fence
+    /// covers. Icons dragged there beyond that number went past the screen's right edge, as
+    /// on a full Windows desktop, where nobody saw them again. They stay in their fences now,
+    /// where the user sees them, and glide back to their cells from where they were let go.
+    /// Returns the icons that go to the desktop, and the drop with their places only.
+    fn keep_room_on_desktop(
+        &mut self,
+        items: &[ItemId],
+        at: Option<crate::commands::DesktopDrop>,
+    ) -> (Vec<ItemId>, Option<crate::commands::DesktopDrop>) {
+        let inbox = self.state.inbox_id();
+        let room = inbox
+            .and_then(|id| self.fences.get(&id))
+            .and_then(|w| w.desktop_room());
+        let (Some(inbox), Some(room)) = (inbox, room) else {
+            return (items.to_vec(), at);
+        };
+        let own = |id: &ItemId| {
+            self.state
+                .fence(inbox)
+                .is_some_and(|f| f.contains_item(*id))
+        };
+        let mut left = room;
+        let (mut go, mut stay) = (Vec::new(), Vec::new());
+        for id in items {
+            if own(id) {
+                go.push(*id);
+            } else if left > 0 {
+                left -= 1;
+                go.push(*id);
+            } else {
+                stay.push(*id);
             }
         }
+        if stay.is_empty() {
+            return (go, at);
+        }
+        tracing::info!(
+            dropped = items.len(),
+            free_cells = room,
+            stay = stay.len(),
+            "icons let go on a desktop without enough free cells: the ones without a cell stay in their fences"
+        );
+        let Some(at) = at else {
+            return (go, None);
+        };
+        // Back into their cells from where they were let go.
+        let mut back: Vec<(FenceId, Vec<(ItemId, (i32, i32))>)> = Vec::new();
+        for (fence, r) in self.state.item_places(&stay) {
+            let Some(centre) = at.centres.iter().find(|(id, _)| *id == r.item_id) else {
+                continue;
+            };
+            let host = self.state.host_of(fence);
+            match back.iter_mut().find(|(f, _)| *f == host) {
+                Some((_, list)) => list.push(*centre),
+                None => back.push((host, vec![*centre])),
+            }
+        }
+        for (host, centres) in back {
+            if let Some(w) = self.fences.get(&host) {
+                w.land_moved_icons(&crate::commands::DesktopDrop {
+                    cursor: at.cursor,
+                    centres,
+                    bare: false,
+                });
+            }
+        }
+        let centres = at
+            .centres
+            .iter()
+            .filter(|(id, _)| go.contains(id))
+            .copied()
+            .collect();
+        (go, Some(crate::commands::DesktopDrop { centres, ..at }))
     }
 
     /// Asks Explorer to put the Windows desktop icons of `items` where they were let go

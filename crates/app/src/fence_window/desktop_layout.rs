@@ -634,17 +634,29 @@ impl FenceViewState {
             .collect()
     }
 
-    /// 自由摆放: how many of `items` the latest placing put past the grid's edge, off the
-    /// screen, because no free cell was left for them.
-    pub(super) fn desktop_off_screen(&self, items: &[ItemId]) -> usize {
-        let Some((grid, placed)) = self.desktop_free.as_ref() else {
-            return 0;
+    /// 像桌面一样排列: how many more icons find a whole cell on the screen, one that no other
+    /// fence covers and no icon stands in. None for a normal fence.
+    pub(super) fn desktop_room(&self) -> Option<usize> {
+        let area = self.desktop.as_ref()?;
+        let scale = self.scale();
+        let m = self.grid_metrics();
+        let cell = (
+            (m.cell_w * scale).round() as i32,
+            (m.cell_h * scale).round() as i32,
+        );
+        let edge = (EDGE_DIP * scale).round() as i32;
+        let grid = FreeGrid::new(&area.work, &area.covered, cell, edge);
+        let cells = grid.blocked.iter().filter(|covered| !**covered).count();
+        let taken = match self.desktop_free.as_ref() {
+            // 自由摆放: the icons that stand in a cell of the screen.
+            Some((_, placed)) => placed
+                .iter()
+                .filter(|c| grid.inside(**c) && !grid.blocked(**c))
+                .count(),
+            // In columns: the icons fill the cells in order.
+            None => self.items.len().min(cells),
         };
-        self.items
-            .iter()
-            .zip(placed)
-            .filter(|(it, cell)| items.contains(&it.id) && !grid.inside(**cell))
-            .count()
+        Some(cells.saturating_sub(taken))
     }
 
     /// 自由摆放: the cells the latest pass gave icons other than their saved ones, and the saved
