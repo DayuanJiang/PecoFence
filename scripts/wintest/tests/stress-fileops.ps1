@@ -8,7 +8,8 @@
 #   E  fileops-04: Enter with a name another file has keeps the name box open
 #   G  fileops-05: the name box stops at the longest name Windows takes
 #   H  fileops-10: Tab takes the name
-#   F  fileops-18: an Enter that changes the extension is held back once (restarts PecoFence with
+#   F  fileops-18: an Enter that changes the extension is held back once, and a click elsewhere is
+#      no confirmation either (review R13: F4 to F6) (restarts PecoFence with
 #      Explorer set to show extensions; keep it last)
 #   I  fileops-08: a cut icon gets its full look back when another program copies something
 #   J  fileops-09: the names follow Explorer's 文件扩展名 setting
@@ -620,6 +621,32 @@ if ($Part -match 'F') {
   [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; [G]::Press(0x71); SfWaitRename 2000 | Out-Null; Start-Sleep -Milliseconds 300
   [G]::Type('e2 新名'); Start-Sleep -Milliseconds 200; [G]::Press(0x0D); Start-Sleep -Milliseconds 1500
   Check 'F3 a new name with the old extension is taken at the first Enter' (Test-Path -LiteralPath (Join-Path $PfDesk 'e2 新名.txt')) "e2 新名.txt there: $(Test-Path -LiteralPath (Join-Path $PfDesk 'e2 新名.txt'))"
+  # A click elsewhere is no confirmation (review R13): the box comes back with the name and the reason,
+  # one Enter there takes the name; a second click elsewhere gives the name up.
+  SfEsc
+  $p = ItemAt 'Ext' 'e3 文档.txt'; $q = ItemAt 'Ext' 'e1 文档.pdf'
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; [G]::Press(0x71); SfWaitRename 2000 | Out-Null; Start-Sleep -Milliseconds 300
+  Chord 0x11 0x41; Start-Sleep -Milliseconds 100
+  [G]::Type('e3 文档.md'); Start-Sleep -Milliseconds 400
+  [G]::Click($q[0], $q[1]); Start-Sleep -Milliseconds 1800
+  $text = SfBoxText
+  $kept = (Test-Path -LiteralPath (Join-Path $PfDesk 'e3 文档.txt')) -and -not (Test-Path -LiteralPath (Join-Path $PfDesk 'e3 文档.md'))
+  Check 'F4 a changed extension and a click elsewhere: the file keeps its extension and the name box is back with the name' ($text -eq 'e3 文档.md' -and $kept) "box text [$text]; e3 文档.txt kept: $kept"
+  if ($null -ne $text) { [G]::Press(0x0D); Start-Sleep -Milliseconds 1500 }
+  Check 'F5 one Enter in the box that came back takes the name' ((Test-Path -LiteralPath (Join-Path $PfDesk 'e3 文档.md')) -and (SfRenameWin) -eq [IntPtr]::Zero) "e3 文档.md there: $(Test-Path -LiteralPath (Join-Path $PfDesk 'e3 文档.md'))"
+  SfEsc; ClearPfNotices
+  $p = ItemAt 'Ext' 'e2 新名.txt'; $q = ItemAt 'Ext' 'e1 文档.pdf'
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; [G]::Press(0x71); SfWaitRename 2000 | Out-Null; Start-Sleep -Milliseconds 300
+  Chord 0x11 0x41; Start-Sleep -Milliseconds 100
+  [G]::Type('e2 新名.md'); Start-Sleep -Milliseconds 400
+  [G]::Press(0x0D); Start-Sleep -Milliseconds 800
+  [G]::Click($q[0], $q[1]); Start-Sleep -Milliseconds 1800
+  $text = SfBoxText
+  [G]::Click($q[0], $q[1]); Start-Sleep -Milliseconds 1800
+  $open = (SfRenameWin) -ne [IntPtr]::Zero
+  $kept = (Test-Path -LiteralPath (Join-Path $PfDesk 'e2 新名.txt')) -and -not (Test-Path -LiteralPath (Join-Path $PfDesk 'e2 新名.md'))
+  Check 'F6 Enter once, then two clicks elsewhere: the box came back once, then the name was given up and the file keeps its extension' ($text -eq 'e2 新名.md' -and -not $open -and $kept) "box text after the first click [$text]; box open after the second: $open; e2 新名.txt kept: $kept"
+  ClearPfNotices
   SfEsc
   PfQuit
   [SfShell]::SetShowExt($extWas)

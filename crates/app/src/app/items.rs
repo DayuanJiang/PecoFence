@@ -778,12 +778,15 @@ impl App {
     }
 
     /// A click on another icon or fence closed the name box of `item` over `name`, which
-    /// cannot be taken (`name_refused`): the box opens again with the typed name and the reason
+    /// cannot be taken (`name_refused`) or changes the extension without the Enter that
+    /// confirms it (`extension_change`): the box opens again with the typed name and the reason
     /// under it, as after Enter. The name was dropped and a notification in the corner said
     /// why. Once for the same name (a second click elsewhere lets it go), and only while one
     /// of PecoFence's own windows is in front: the box needs the keyboard. True when it opened.
     pub(super) fn reopen_refused_name(&mut self, item: ItemId, name: &str) -> bool {
-        let Some(why) = self.name_refused(item, name) else {
+        let refused = self.name_refused(item, name);
+        let extension = refused.is_none() && self.extension_change(item, name).is_some();
+        let Some(why) = refused.or_else(|| extension.then(Self::extension_hint)) else {
             return false;
         };
         let asked = (item, name.to_string());
@@ -798,8 +801,9 @@ impl App {
             again,
             ours,
             free,
+            extension,
             fence = fence.is_some(),
-            "a click elsewhere closed the name box over a name that cannot be taken"
+            "a click elsewhere closed the name box over a name that cannot be taken as it is"
         );
         let Some(fence) = fence.filter(|_| !again && ours && free) else {
             return false;
@@ -811,18 +815,22 @@ impl App {
         }
         crate::rename::set_active_text(name);
         crate::rename::show_hint(&why);
+        if extension {
+            // The hint asks for one more Enter: that one takes the name.
+            self.ext_change_asked = Some((item, name.trim().to_string()));
+        }
         self.refused_reopened = Some(asked);
         true
     }
 
-    /// Why Enter in the name box of `item` cannot take `name` as typed, in the user's words;
-    /// None when the rename can go ahead (or changes nothing). Checked before the box closes,
-    /// so the typed name is not lost: it used to close, keep the old name and say so in a
-    /// Windows notification at the other end of the screen.
-    pub(super) fn name_box_problem(&mut self, item: ItemId, name: &str) -> Option<String> {
-        if let Some(why) = self.name_refused(item, name) {
-            return Some(why);
-        }
+    /// The extensions before and after when `name`, typed into the name box of `item`, changes or
+    /// drops the extension the name shows; None when it does not (a folder, a name shown
+    /// without its extension, the same name).
+    pub(super) fn extension_change(
+        &self,
+        item: ItemId,
+        name: &str,
+    ) -> Option<(Option<String>, Option<String>)> {
         let it = self.state.item(item)?;
         let name = name.trim();
         if it.is_namespace() || name.is_empty() || name == it.display_name {
@@ -839,24 +847,34 @@ impl App {
         // The same file in another spelling (case, trailing dots) is no other file.
         let same = ItemKey::from_path(&new.to_string_lossy())
             == ItemKey::from_path(&old.to_string_lossy());
-        if same {
+        let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
+        let (from, to) = (ext(&old), ext(&new));
+        if same || it.is_folder || !suffix.is_empty() || from.is_none() || from == to {
             return None;
+        }
+        Some((from, to))
+    }
+
+    /// Why Enter in the name box of `item` cannot take `name` as typed, in the user's words;
+    /// None when the rename can go ahead (or changes nothing). Checked before the box closes,
+    /// so the typed name is not lost: it used to close, keep the old name and say so in a
+    /// Windows notification at the other end of the screen.
+    pub(super) fn name_box_problem(&mut self, item: ItemId, name: &str) -> Option<String> {
+        if let Some(why) = self.name_refused(item, name) {
+            return Some(why);
         }
         // A changed or dropped extension (only where the name shows it): the file may not
         // open any more. Explorer asks in a dialog; here the first Enter says so under the
         // box and the second one, with the same name, goes ahead.
-        let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
-        let (from, to) = (ext(&old), ext(&new));
-        if it.is_folder || !suffix.is_empty() || from.is_none() || from == to {
-            return None;
-        }
-        let asked = (item, name.to_string());
+        let (from, to) = self.extension_change(item, name)?;
+        let asked = (item, name.trim().to_string());
         if self.ext_change_asked.as_ref() == Some(&asked) {
             tracing::info!(
                 ?from,
                 ?to,
                 "name box: the changed extension was confirmed by a second Enter"
             );
+            self.ext_change_confirmed = Some(asked);
             return None;
         }
         tracing::info!(
@@ -865,10 +883,12 @@ impl App {
             "name box: Enter changes the extension, asked once under the box"
         );
         self.ext_change_asked = Some(asked);
-        Some(
-            pecofence_core::i18n::text("改变扩展名可能让文件打不开。再按一次 Enter 就照这样改。")
-                .to_string(),
-        )
+        Some(Self::extension_hint())
+    }
+
+    fn extension_hint() -> String {
+        pecofence_core::i18n::text("改变扩展名可能让文件打不开。再按一次 Enter 就照这样改。")
+            .to_string()
     }
 
     /// The toast for a name no file can have (the inline editor's Enter and commit paths).

@@ -1170,5 +1170,6 @@
   "“桌面”栅栏像桌面一样排列时，它的图标已经在 Windows 桌面上，所以不显示它；要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”": "Finché il riquadro «Desktop» è disposto come il desktop, le sue icone sono già sul desktop di Windows e quindi non viene mostrato; per mostrarlo comunque, disattiva prima il suo «Disponi come il desktop» nella pagina «Riquadri»",
   "删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。关闭后不再显示，在栅栏上按 Ctrl+Z 照样能撤销": "Dopo l’eliminazione di un riquadro, l’organizzazione con le regole o lo spostamento di un riquadro su un altro desktop virtuale, nell’angolo compare per 10 secondi un avviso con Annulla. Disattivato, non compare; Ctrl+Z su un riquadro annulla comunque",
   "要打开这 {0} 个项目吗？": "Aprire questi {0} elementi?",
-  "撤销时有文件进不了回收站，没有删除，可以手动删除。": "L'annullamento ha lasciato un file al suo posto: non poteva andare nel Cestino, quindi non è stato eliminato. Puoi eliminarlo tu stesso."
+  "撤销时有文件进不了回收站，没有删除，可以手动删除。": "L'annullamento ha lasciato un file al suo posto: non poteva andare nel Cestino, quindi non è stato eliminato. Puoi eliminarlo tu stesso.",
+  "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "Il nome non è stato cambiato: il nuovo nome cambia l'estensione, e questo va confermato con Invio nella casella del nome."
 }

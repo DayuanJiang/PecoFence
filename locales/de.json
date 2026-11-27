@@ -1170,5 +1170,6 @@
   "“桌面”栅栏像桌面一样排列时，它的图标已经在 Windows 桌面上，所以不显示它；要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”": "Solange der Bereich „Desktop“ wie der Desktop angeordnet ist, liegen seine Symbole schon auf dem Windows-Desktop, daher wird er nicht angezeigt; um ihn auch anzuzeigen, schalte zuerst auf der Seite „Bereiche“ sein „Wie den Desktop anordnen“ aus",
   "删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。关闭后不再显示，在栅栏上按 Ctrl+Z 照样能撤销": "Nach dem Löschen eines Bereichs, dem Einsortieren nach Regeln oder dem Verschieben auf einen anderen virtuellen Desktop zeigt die Ecke 10 Sekunden lang einen Hinweis mit „Rückgängig“. Aus: kein Hinweis; Strg+Z in einem Bereich macht es weiterhin rückgängig",
   "要打开这 {0} 个项目吗？": "Diese {0} Elemente öffnen?",
-  "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Beim Rückgängigmachen blieb eine Datei liegen: Sie konnte nicht in den Papierkorb, deshalb wurde sie nicht gelöscht. Sie können sie selbst löschen."
+  "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Beim Rückgängigmachen blieb eine Datei liegen: Sie konnte nicht in den Papierkorb, deshalb wurde sie nicht gelöscht. Sie können sie selbst löschen.",
+  "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "Der Name wurde nicht geändert: Der neue Name ändert die Erweiterung, und das muss im Namensfeld mit der Eingabetaste bestätigt werden."
 }

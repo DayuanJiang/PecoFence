@@ -700,6 +700,9 @@ pub struct App {
     /// extension (`name_box_problem`): the same Enter again goes ahead. Forgotten when the box
     /// closes.
     ext_change_asked: Option<(ItemId, String)>,
+    /// The item and the name whose changed extension that second Enter confirmed: only such a
+    /// name changes an extension when its box closes (`Command::RenameItemCommit`).
+    ext_change_confirmed: Option<(ItemId, String)>,
     /// The item and the name of the last name box that opened again after a click elsewhere
     /// had closed it over a refused name (`reopen_refused_name`).
     refused_reopened: Option<(ItemId, String)>,
@@ -2380,6 +2383,7 @@ impl App {
             busy: busy::BusyWatch::default(),
             cut_items: HashSet::new(),
             ext_change_asked: None,
+            ext_change_confirmed: None,
             refused_reopened: None,
             undone_delete: None,
             show_extensions: pecofence_platform::shell_icons::show_extensions(),
@@ -3689,6 +3693,14 @@ impl App {
                 restore_focus,
             } => {
                 self.ext_change_asked = None;
+                // A changed extension is taken only with the Enter that confirmed it under the
+                // box. A box that closes another way (a click elsewhere, also after the first
+                // Enter) changed it without that: it comes back with the name and the reason,
+                // or, when it cannot (another program is in front, the second click elsewhere),
+                // the name is not taken and a notice says why.
+                let confirmed = (self.ext_change_confirmed.take())
+                    .is_some_and(|(i, n)| i == item && n == name.trim());
+                let unconfirmed = !confirmed && self.extension_change(item, &name).is_some();
                 if restore_focus.is_some() {
                     // Enter took a name: "once per name" (`reopen_refused_name`) ended with
                     // this box.
@@ -3700,8 +3712,20 @@ impl App {
                 let keyboard = restore_focus.map(|fence| (fence, self.item_probe(fence, item)));
                 // Closed by a click elsewhere over a name that cannot be taken: the box
                 // comes back with the name instead of dropping it.
-                if restore_focus.is_some() || !self.reopen_refused_name(item, &name) {
-                    self.rename_item_file(item, &name);
+                let reopened = (restore_focus.is_none() || unconfirmed)
+                    && self.reopen_refused_name(item, &name);
+                if !reopened {
+                    if unconfirmed {
+                        tracing::info!(%item, "name box closed over a changed extension without the Enter that confirms it: the name is not taken");
+                        self.toast(
+                            pecofence_core::i18n::text(
+                                "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。",
+                            )
+                            .to_string(),
+                        );
+                    } else {
+                        self.rename_item_file(item, &name);
+                    }
                     self.after_item_name_box(keyboard, "item name box committed");
                 }
             }
@@ -3711,6 +3735,7 @@ impl App {
                 restore_focus,
             } => {
                 self.ext_change_asked = None;
+                self.ext_change_confirmed = None;
                 // Esc gave the name up: typed again in a later name box, a refused name comes
                 // back again after a click elsewhere (it was remembered as "came back once
                 // already", and the later box dropped it with a notification).
