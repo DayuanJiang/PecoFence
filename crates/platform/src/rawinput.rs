@@ -179,6 +179,62 @@ unsafe extern "system" fn mouse_watch_proc(code: i32, wparam: WPARAM, lparam: LP
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// Hands wheel turns to this thread's window under the pointer while it lives (a low-level
+/// mouse hook on this thread). For a drag out of our own windows: OLE's drag loop runs on
+/// this thread and takes every mouse message out of its queue, the wheel's too, so a fence
+/// under the dragged icons never saw the wheel, while File Explorer scrolls its list during
+/// the same drag. Windows of other programs get their wheel messages as always.
+pub struct DragWheel(HHOOK);
+
+impl DragWheel {
+    pub fn start() -> Option<Self> {
+        // SAFETY: a low-level hook needs no module handle.
+        let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(drag_wheel_proc), None, 0) };
+        (!hook.0.is_null()).then_some(Self(hook))
+    }
+}
+
+impl Drop for DragWheel {
+    fn drop(&mut self) {
+        // SAFETY: balances SetWindowsHookExW.
+        unsafe {
+            let _ = UnhookWindowsHookEx(self.0);
+        }
+    }
+}
+
+unsafe extern "system" fn drag_wheel_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    /// The start of MSLLHOOKSTRUCT: the pointer's place, then the wheel's turn in the high word.
+    #[repr(C)]
+    struct WheelEvent {
+        pt: POINT,
+        mouse_data: u32,
+    }
+    if code >= 0 && wparam.0 as u32 == WM_MOUSEWHEEL as u32 {
+        // SAFETY: for WH_MOUSE_LL, lParam points to an MSLLHOOKSTRUCT; plain FFI calls. The
+        // window is one of this thread, so SendMessage is a direct call of its procedure.
+        unsafe {
+            let event = &*(lparam.0 as *const WheelEvent);
+            let under = GetAncestor(WindowFromPoint(event.pt), GA_ROOT as u32);
+            let ours =
+                !under.0.is_null() && GetWindowThreadProcessId(under, None) == GetCurrentThreadId();
+            tracing::debug!(
+                delta = (event.mouse_data >> 16) as i16,
+                ours,
+                "wheel during a drag out of our windows: handed to our window under the pointer"
+            );
+            if ours {
+                // No key state: Ctrl is the drag's "copy" key here, not Ctrl+wheel.
+                let turn = (event.mouse_data & 0xFFFF_0000) as usize;
+                let at = (event.pt.x as u16 as u32 | ((event.pt.y as u16 as u32) << 16)) as isize;
+                let _ = SendMessageW(under, WM_MOUSEWHEEL as u32, WPARAM(turn), LPARAM(at));
+            }
+        }
+    }
+    // SAFETY: passes the event on unchanged.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
 /// Is the primary mouse button the right one (Settings › Mouse › Primary button)?
 pub fn buttons_swapped() -> bool {
     // SAFETY: plain FFI call.

@@ -1129,6 +1129,8 @@ pub fn do_drag_drop(
     windows_core::link!("shell32.dll" "system" fn SHDoDragDrop(hwnd: HWND, pdata: *mut core::ffi::c_void, pdsrc: *mut core::ffi::c_void, dweffect: u32, pdweffect: *mut u32) -> windows_core::HRESULT);
     allow_drop_description_text(data);
     let source = skip_drop.map(|skip| new_drop_source(data, skip));
+    // The wheel scrolls the fence under the dragged icons, as Explorer's list does.
+    let _wheel = crate::rawinput::DragWheel::start();
     let mut effect: u32 = 0;
     // SAFETY: valid HWND and interfaces; a null IDropSource asks the shell for its default one.
     let hr = unsafe {
