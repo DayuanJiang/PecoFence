@@ -4,9 +4,11 @@
 #   c01  a hover-expanded fence's arrow keeps the glyph of a rolled fence and turns when a click
 #        keeps the fence open (the click changed nothing on screen)
 #   c04  Ctrl+Z after a title drag: the fence travels back to its place (167 ms), it does not jump
+#   c08  a title drag begun while the fence opens and cancelled (Esc, right button) after it has
+#        opened: the fence is back with its own height, and the drag left no step for Ctrl+Z
 #   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
 # Default: every c part. 1600 x 900 at 100 %.
-if (-not $Part) { $Part = 'c01 c04' }
+if (-not $Part) { $Part = 'c01 c04 c08' }
 if (-not $Tag) { $Tag = 'after' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\pixels.ps1
@@ -199,3 +201,62 @@ if ($Part -match 'r04') {
   RecStop
 }
 if ($Part -match 'c04|r04') { Pf fence delete 撤销 | Out-Null; Start-Sleep -Milliseconds 600 }
+
+
+if ($Part -match 'c08|r08') {
+  Pf fence create --title 展开中 --rect '300,200,300,260' | Out-Null
+  Pf item move "$PfDesk\预算表.xlsx" "$PfDesk\发票.pdf" "$PfDesk\a.txt" "$PfDesk\合同.docx" "$PfDesk\清单.txt" --to 展开中 | Out-Null
+  Pf settings set rollUp.hoverPeek false | Out-Null
+  Start-Sleep -Seconds 1; Park
+}
+# The rolled fence is opened by its arrow, its title pressed 0.2 s later (it is still opening),
+# dragged and held until it has opened, then the drag is cancelled.
+function GrabWhileOpening($t, $how) {
+  Pf fence roll $t | Out-Null; Start-Sleep -Milliseconds 900; Park
+  $c = ChevronPt $t; $p = TitlePt $t
+  [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 80; MDown; Start-Sleep -Milliseconds 20; MUp
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 140; MDown; Start-Sleep -Milliseconds 20
+  Steps $p[0] $p[1] 20 8 6 30
+  Start-Sleep -Milliseconds 250
+  if ($how -eq 'Esc') { [G]::Press(0x1B) } else { RDown; Start-Sleep -Milliseconds 30; RUp }
+  Start-Sleep -Milliseconds 80; MUp; Start-Sleep -Milliseconds 1200
+  CloseMenus
+}
+if ($Part -match 'c08') {
+  Case '08 a title drag begun while the fence opens, cancelled after it has opened'
+  foreach ($how in 'Esc', 'the right button', 'Esc') {
+    GrabWhileOpening 展开中 $how
+    $f = FenceGet 展开中
+    Check "08 cancelled by $($how): back at its place with its own height" ((WinS 展开中) -eq '300,200,300,260' -and $f.rect.h -eq 260 -and -not $f.rolledUp) (Saved 展开中)
+    Park
+    # nothing of the cancelled drag is a step of Ctrl+Z
+    Chord 0x11 0x5A; Start-Sleep -Milliseconds 900
+    Check "08 cancelled by $($how): Ctrl+Z afterwards moves nothing" ((WinS 展开中) -eq '300,200,300,260') (Saved 展开中)
+  }
+  # the same drag let go (not cancelled): the fence rests where it was dropped, at its own height
+  Pf fence roll 展开中 | Out-Null; Start-Sleep -Milliseconds 900; Park
+  $c = ChevronPt 展开中; $p = TitlePt 展开中
+  [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 80; MDown; Start-Sleep -Milliseconds 20; MUp
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 140; MDown; Start-Sleep -Milliseconds 20
+  Steps $p[0] $p[1] 20 8 6 30
+  Start-Sleep -Milliseconds 400; MUp; Start-Sleep -Milliseconds 1200; Park
+  $f = FenceGet 展开中
+  Check '08 the same drag let go: the fence rests where it was dropped, 260 px tall' ($f.rect.x -eq 420 -and $f.rect.h -eq 260 -and (WinH 展开中) -eq 260) (Saved 展开中)
+  Chord 0x11 0x5A; Start-Sleep -Milliseconds 900
+  Check '08 and one Ctrl+Z puts it back' ((WinS 展开中) -eq '300,200,300,260') (Saved 展开中)
+}
+if ($Part -match 'r08') {
+  Pf fence roll 展开中 | Out-Null; Start-Sleep -Milliseconds 900; Park
+  RecStart "08-$Tag" -X 280 -Y 180 -W 520 -H 320 -Fps 30
+  $c = ChevronPt 展开中; $p = TitlePt 展开中
+  RecMark '点箭头展开，还没展开完就按住标题拖动'
+  [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 400; MDown; Start-Sleep -Milliseconds 20; MUp
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 140; MDown; Start-Sleep -Milliseconds 20
+  Steps $p[0] $p[1] 20 8 6 30
+  Start-Sleep -Milliseconds 600
+  RecMark '按 Esc 取消拖动，松开鼠标'
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 80; MUp; Start-Sleep -Milliseconds 400
+  [G]::MoveTo(700, 470); Start-Sleep -Milliseconds 1200
+  RecStop
+}
+if ($Part -match 'c08|r08') { Pf settings set rollUp.hoverPeek true | Out-Null; Pf fence delete 展开中 | Out-Null; Start-Sleep -Milliseconds 600 }

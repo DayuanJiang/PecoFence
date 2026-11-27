@@ -378,6 +378,18 @@ impl FrameHandle {
             v.anim_upward = v.row_bottom;
             (v.queue.clone(), v.behavior.clone())
         };
+        // Landed while its title is being dragged: the drag's end records where the fence
+        // rests. Recorded here, the place it was passing became a step of Ctrl+Z, also for a
+        // drag that was cancelled afterwards.
+        let dragged = behavior
+            .size_move
+            .borrow()
+            .as_ref()
+            .is_some_and(|m| m.moving && m.hwnd == hwnd);
+        if dragged {
+            tracing::debug!(fence = %self.id, "roll landed during a title drag: bounds wait for its end");
+            return;
+        }
         queue_bounds_changed(&queue, &behavior, self.id, hwnd);
     }
 }

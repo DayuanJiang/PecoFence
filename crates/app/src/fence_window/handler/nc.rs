@@ -1190,7 +1190,7 @@ pub(super) fn on_moving(
     }
     if h.move_cancelled.get() {
         // Cancelled (`cancel_move`): the loop keeps asking until the button is released.
-        *rect = rect_at_enter.get();
+        *rect = cancelled_rect(h, hwnd);
         return Some(1);
     }
     let group = h.group.borrow().clone();
@@ -1296,7 +1296,45 @@ pub(super) fn cancel_move(h: &HandlerCtx, hwnd: HWND) {
     }
     let group = h.group.borrow().clone();
     restore_members(&group);
-    super::put_back(&h.view, hwnd, h.rect_at_enter.get());
+    let back = cancelled_rect(h, hwnd);
+    let at = h.rect_at_enter.get();
+    tracing::info!(
+        fence = %h.fence_id,
+        rolled_meanwhile = h.roll_in_move.get(),
+        at_press = ?(at.left, at.top, at.right - at.left, at.bottom - at.top),
+        back = ?(back.left, back.top, back.right - back.left, back.bottom - back.top),
+        "title drag cancelled: the fence goes back"
+    );
+    super::put_back(&h.view, hwnd, back);
+}
+
+/// Where a cancelled title drag puts the window back: the rect the press found it at. A drag
+/// that began while the fence rolled (`roll_in_move`) found it at a passing height: the place
+/// goes back, the size is the one the roll has given it by now (the edge the roll keeps still
+/// stays where it was). With the passing height put back, a fence grabbed while it opened
+/// stayed that short for good and the height was saved as its own.
+fn cancelled_rect(h: &HandlerCtx, hwnd: HWND) -> RECT {
+    let at = h.rect_at_enter.get();
+    if !h.roll_in_move.get() {
+        return at;
+    }
+    let now = window::window_rect(hwnd);
+    let (w, height) = (now.right - now.left, now.bottom - now.top);
+    let keeps_bottom = h
+        .view
+        .try_borrow()
+        .is_ok_and(|g| g.as_ref().is_some_and(|v| v.anim_upward));
+    let top = if keeps_bottom {
+        at.bottom - height
+    } else {
+        at.top
+    };
+    RECT {
+        left: at.left,
+        top,
+        right: at.left + w,
+        bottom: top + height,
+    }
 }
 
 /// TIMER_MOVE_RBUTTON: the right button pressed during a title drag cancels it, as in
