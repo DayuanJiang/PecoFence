@@ -2335,6 +2335,11 @@ impl FenceWindow {
             .is_some_and(|v| v.roll_target() && !v.peeking)
     }
 
+    /// Open only by a hover expansion (it rolls up again by itself).
+    pub fn hover_expanded(&self) -> bool {
+        self.view.borrow().as_ref().is_some_and(|v| v.peeking)
+    }
+
     /// Ends a peek without rolling back (the fence stays expanded).
     pub fn commit_expanded(&self) {
         self.with_view(|v| {

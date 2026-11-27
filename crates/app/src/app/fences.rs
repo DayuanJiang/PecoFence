@@ -560,12 +560,52 @@ impl App {
         // Windows not shown yet count too (startup creates them hidden), so the first arrange
         // is already the right one; a fence with no window (为空时自动隐藏) takes no cells, nor
         // one of another virtual desktop.
+        // A fence that only a hover expansion pushed out of its way counts where it rests as
+        // well: it is back there in a moment. Counted where the push left it, the icons it
+        // passed over went to other cells, and with 自由摆放 they stayed there for good, for a
+        // pointer that had only rested on a title.
+        let pushed = self.ctx.behavior.pushed.borrow().clone();
+        let peeks = |h: &HWND| {
+            self.fences
+                .values()
+                .any(|w| w.hwnd() == *h && w.hover_expanded())
+        };
+        let by_a_peek = |p: &crate::fence_window::Pushed| {
+            p.by.iter().any(peeks)
+                && p.by
+                    .iter()
+                    .all(|h| peeks(h) || pushed.iter().any(|q| q.hwnd == *h))
+        };
+        let mut kept = 0;
         let covered: Vec<RECT> = self
             .fences
             .iter()
             .filter(|(fid, _)| **fid != id && self.on_current_desktop(**fid))
-            .map(|(_, o)| o.resting_rect())
+            .map(|(_, o)| {
+                let r = o.resting_rect();
+                let hwnd = o.hwnd();
+                match pushed
+                    .iter()
+                    .find(|p| p.hwnd == hwnd && p.top == r.top && by_a_peek(p))
+                {
+                    Some(p) => {
+                        kept += 1;
+                        RECT {
+                            top: r.top - p.dy,
+                            bottom: r.bottom - p.dy,
+                            ..r
+                        }
+                    }
+                    None => r,
+                }
+            })
             .collect();
+        if kept > 0 {
+            tracing::debug!(
+                fences = kept,
+                "desktop icons keep their cells under fences a hover expansion pushed"
+            );
+        }
         // 自由摆放: the cells the icons were saved at on these monitors (not while a folder
         // opened inside 「桌面」 is shown: its entries stand down the columns).
         let mut free = self

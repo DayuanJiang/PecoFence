@@ -6,9 +6,11 @@
 #   c04  Ctrl+Z after a title drag: the fence travels back to its place (167 ms), it does not jump
 #   c08  a title drag begun while the fence opens and cancelled (Esc, right button) after it has
 #        opened: the fence is back with its own height, and the drag left no step for Ctrl+Z
+#   c09  a hover expansion that pushes a fence over hand-placed desktop icons leaves them in
+#        their cells
 #   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
 # Default: every c part. 1600 x 900 at 100 %.
-if (-not $Part) { $Part = 'c01 c04 c08' }
+if (-not $Part) { $Part = 'c01 c04 c08 c09' }
 if (-not $Tag) { $Tag = 'after' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\pixels.ps1
@@ -260,3 +262,56 @@ if ($Part -match 'r08') {
   RecStop
 }
 if ($Part -match 'c08|r08') { Pf settings set rollUp.hoverPeek true | Out-Null; Pf fence delete 展开中 | Out-Null; Start-Sleep -Milliseconds 600 }
+
+
+function Cells() { $j = (Pf fence get inbox) | ConvertFrom-Json; if ($j.fence) { $j = $j.fence }; return $j.desktopCells }
+function ItemId($name) { foreach ($it in @(PfJson item list)) { if ($it -and "$($it.path)" -match [regex]::Escape($name)) { return "$($it.id)" } }; return '' }
+function CellOf($id) { $c = Cells; $v = $c.$id; if ($v) { return "$($v[0]),$($v[1])" }; return 'none' }
+function CellPx($cell) { $p = $cell -split ','; return @((44 + 80 * [int]$p[0]), (44 + 96 * [int]$p[1])) }
+if ($Part -match 'c09|r09') {
+  # 「桌面」 like the desktop with 自由摆放 (a new install's defaults): two files placed by hand on
+  # the bare desktop under a fence that a rolled fence above pushes down when it opens.
+  Set-Content -LiteralPath (Join-Path $PfDesk 'zeta.txt') 'x'; Set-Content -LiteralPath (Join-Path $PfDesk 'omega.txt') 'x'
+  Start-Sleep -Seconds 2
+  $zid = ItemId 'zeta.txt'; $oid = ItemId 'omega.txt'
+  Pf fence create --title 上面 --rect '700,100,320,300' | Out-Null
+  Pf item move "$PfDesk\预算表.xlsx" "$PfDesk\发票.pdf" "$PfDesk\a.txt" --to 上面 | Out-Null
+  Start-Sleep -Milliseconds 600
+  Pf fence roll 上面 | Out-Null; Start-Sleep -Milliseconds 900
+  Pf fence create --title 下面 --rect '700,144,320,160' | Out-Null
+  Start-Sleep -Seconds 1; Park
+  $z = CellPx (CellOf $zid); DragTo $z[0] $z[1] 764 428 20; Start-Sleep -Milliseconds 600
+  $o = CellPx (CellOf $oid); DragTo $o[0] $o[1] 924 524 20; Start-Sleep -Milliseconds 600
+  Park
+  $z1 = CellOf $zid; $o1 = CellOf $oid
+}
+if ($Part -match 'c09') {
+  Case '09 a hover expansion that pushes a fence over hand-placed desktop icons'
+  Check '09 setup: both icons stand where they were put, under where the lower fence is pushed to' ($z1 -eq '9,4' -and $o1 -eq '11,5') "zeta $z1, omega $o1"
+  foreach ($k in 1, 2) {
+    $p = TitlePt 上面; [G]::MoveTo($p[0] - 2, $p[1]); [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 1500
+    $pushed = WinS 下面
+    $zd = CellOf $zid; $od = CellOf $oid
+    Park; Start-Sleep -Milliseconds 1500
+    Check "09 hover expansion ($k): the lower fence was pushed over the icons and is back" ($pushed -eq '700,408,320,160' -and (WinS 下面) -eq '700,144,320,160') "pushed to $pushed, now $(WinS 下面)"
+    Check "09 hover expansion ($k): the icons kept their cells, during it and after it" ($zd -eq $z1 -and $od -eq $o1 -and (CellOf $zid) -eq $z1 -and (CellOf $oid) -eq $o1) "zeta $z1 -> $zd -> $(CellOf $zid), omega $o1 -> $od -> $(CellOf $oid)"
+  }
+  # kept open by a click, the fence above rests open: the icons under the pushed fence make room
+  # (they could not be reached there), as before
+  $p = TitlePt 上面; [G]::MoveTo($p[0] - 2, $p[1]); [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 1300
+  $c = ChevronPt 上面; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1500; Park
+  Check '09 kept open by a click: the icons under the pushed fence make room' ((CellOf $zid) -ne $z1 -and (CellOf $oid) -ne $o1) "zeta $z1 -> $(CellOf $zid), omega $o1 -> $(CellOf $oid)"
+}
+if ($Part -match 'r09') {
+  RecStart "09-$Tag" -X 640 -Y 60 -W 460 -H 640 -Fps 25
+  RecMark '鼠标停在收起的栅栏上：它展开，把下面的栅栏推下去'
+  $p = TitlePt 上面; [G]::MoveTo($p[0] - 2, $p[1]); [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 2000
+  RecMark '鼠标移开：栅栏收起，下面的栅栏回到原位'
+  [G]::MoveTo(1060, 300); Start-Sleep -Milliseconds 2200
+  RecStop
+}
+if ($Part -match 'c09|r09') {
+  Pf fence delete 上面 | Out-Null; Pf fence delete 下面 | Out-Null
+  Remove-Item -LiteralPath (Join-Path $PfDesk 'zeta.txt'), (Join-Path $PfDesk 'omega.txt') -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 800
+}
