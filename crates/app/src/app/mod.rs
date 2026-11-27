@@ -853,6 +853,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::CardKeysBack
             | Command::ClearFenceSelection
             | Command::PeekDragStarted
+            | Command::DragOverDesktop { .. }
             | Command::PeekDragEnded { .. }
             | Command::PeekDropElsewhere
             | Command::PeekKeysToFence
@@ -2128,6 +2129,7 @@ impl App {
                 ),
                 compact_rolled: std::cell::Cell::new(state.config.settings.roll_up.compact_rolled),
                 wheel_lines: std::cell::Cell::new(sysparams::wheel_scroll_lines()),
+                drag_beside: std::cell::RefCell::new(None),
                 single_click: std::cell::Cell::new(
                     pecofence_platform::shell_icons::single_click_open(),
                 ),
@@ -3690,6 +3692,14 @@ impl App {
             Command::TogglePeek => self.toggle_peek(),
             Command::EndPeek(reason) => self.end_peek(reason),
             Command::PeekDragStarted => self.peek_drag(true),
+            Command::DragOverDesktop { pt } => {
+                let title = self
+                    .fence_near(pt)
+                    .filter(|near| near.3)
+                    .and_then(|near| self.state.fence(near.2))
+                    .map(|f| f.title.clone());
+                *self.ctx.behavior.drag_beside.borrow_mut() = Some((pt, title));
+            }
             Command::PeekDragEnded { elsewhere: true } => {
                 self.end_peek("file dropped on another window")
             }

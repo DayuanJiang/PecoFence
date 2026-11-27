@@ -153,6 +153,18 @@ if ($Part -match 'G') {
   Hold $c0[0] $c0[1] ($g.x + $g.w + 40) ($g.y + 120); Drop 1300
   Check 'G3 let go 40 px right of a fence: it is on the desktop' ((Idx 'inbox' 'aa01') -ge 0 -and (Count 'Golf') -eq 3) "Golf [$(Short 'Golf')] 桌面 $inb -> $(Count 'inbox')"
   CtrlZ; ResetAlpha
+  # The words beside the pointer while the icon is held there: the fence it goes into.
+  $pos = LogPos
+  $sx = $g.x + 150; $sy = $g.y + $g.h + 3
+  Hold $c0[0] $c0[1] $sx $sy 1000
+  $b = [Px]::Grab($sx - 40, $sy - 50, 360, 130); $b.Save("$PfShots\G-held-in-the-strip.png"); $b.Dispose()
+  $named = @(LogSince $pos 'the drag picture names that fence')
+  Glide $sx $sy ($g.x + $g.w + 70) ($sy + 300) 12 30; Start-Sleep -Milliseconds 900
+  $b = [Px]::Grab($g.x + $g.w + 30, $sy + 250, 360, 130); $b.Save("$PfShots\G-held-on-the-desktop.png"); $b.Dispose()
+  $back = @(LogSince $pos 'names the target under the pointer again')
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 250; MUp; Start-Sleep -Milliseconds 700
+  $lastNamed = if ($named.Count) { ([string]$named[-1]) -replace '^.*the drag picture', 'the drag picture' } else { 'none' }
+  Check 'G4 held in the strip between two fences the drag picture names the fence the icon goes into, and the desktop again away from it' ($named.Count -ge 1 -and $lastNamed -match 'Golf' -and $back.Count -ge 1 -and (Short 'Alpha') -eq $AlphaStart) "named $($named.Count) times, last: $lastNamed; the words of the desktop again $($back.Count) times; Alpha [$(Short 'Alpha')]"
 }
 
 if ($Part -match 'P') {

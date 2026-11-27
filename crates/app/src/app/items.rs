@@ -2217,6 +2217,28 @@ impl App {
     /// tab it shows takes the icons. None when no fence is that near, or the nearest one
     /// shows a folder (its files would move), a tool or a search.
     pub(super) fn fence_beside(&self, pt: (i32, i32)) -> Option<FenceId> {
+        let Some((far, gap, to, takes)) = self.fence_near(pt) else {
+            tracing::debug!(
+                ?pt,
+                "icons let go on the bare desktop: no fence beside the point"
+            );
+            return None;
+        };
+        tracing::info!(
+            ?pt,
+            fence = %to,
+            far_px = far,
+            gap_px = gap,
+            takes,
+            "icons let go on the desktop beside a fence: they go into it (unless it shows a folder, a tool or a search)"
+        );
+        takes.then_some(to)
+    }
+
+    /// [`Self::fence_beside`] without a word in the log, for a drag still held there: how far
+    /// the nearest fence is (px), the gap that counts, the tab it shows, and whether that tab
+    /// takes icons.
+    pub(super) fn fence_near(&self, pt: (i32, i32)) -> Option<(i32, i32, FenceId, bool)> {
         let near = self
             .fences
             .iter()
@@ -2232,25 +2254,11 @@ impl App {
             })
             .filter(|(far, gap, _)| far <= gap)
             .min_by_key(|(far, _, _)| *far);
-        let Some((far, gap, host)) = near else {
-            tracing::debug!(
-                ?pt,
-                "icons let go on the bare desktop: no fence beside the point"
-            );
-            return None;
-        };
+        let (far, gap, host) = near?;
         let to = self.state.active_tab_of(host);
         let takes = self.state.move_target_folder(to).is_none()
             && self.state.fence(to).is_some_and(|f| f.holds_items());
-        tracing::info!(
-            ?pt,
-            fence = %to,
-            far_px = far,
-            gap_px = gap,
-            takes,
-            "icons let go on the desktop beside a fence: they go into it (unless it shows a folder, a tool or a search)"
-        );
-        takes.then_some(to)
+        Some((far, gap, to, takes))
     }
 
     /// Icons the user dragged into `to` from another fence, or onto the desktop: they are

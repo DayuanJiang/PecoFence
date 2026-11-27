@@ -174,6 +174,10 @@ pub struct Behavior {
     /// `SPI_GETWHEELSCROLLLINES`: rows per wheel notch; `u32::MAX` (`WHEEL_PAGESCROLL`) = one
     /// viewport, 0 = the wheel does not scroll. Refreshed on WM_SETTINGCHANGE.
     pub wheel_lines: std::cell::Cell<u32>,
+    /// For icons dragged out of a fence and held over the bare desktop: the point last asked
+    /// about (`Command::DragOverDesktop`) and the title of the fence beside it that takes
+    /// icons let go there (`App::fence_beside`), if one does.
+    pub drag_beside: std::cell::RefCell<Option<((i32, i32), Option<String>)>>,
     /// Explorer's "Single-click to open an item (point to select)": resting the pointer on an
     /// item selects it and a click opens it, as on the desktop. Refreshed on WM_SETTINGCHANGE.
     pub single_click: std::cell::Cell<bool>,

@@ -171,6 +171,12 @@ pub enum Command {
     /// An OLE drag out of a fence ended with a Move/Copy performed by a foreign target: resync
     /// the desktop right away instead of waiting for the watcher.
     DragOutFinished,
+    /// Icons dragged out of a fence are held over the bare desktop at `pt` (screen px): the
+    /// App notes the fence beside that point that would take them (`Behavior::drag_beside`),
+    /// which the drag picture then names. Sent with `push_now` from the drop source.
+    DragOverDesktop {
+        pt: (i32, i32),
+    },
     /// Folder portal: open a subfolder inside the portal / go one level up.
     PortalEnter {
         fence: FenceId,

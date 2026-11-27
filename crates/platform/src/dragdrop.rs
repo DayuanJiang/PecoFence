@@ -1124,6 +1124,11 @@ const DRAGDROP_S_DROP: i32 = 0x0004_0100;
 /// nothing.
 pub type SkipDrop = Box<dyn Fn(u32) -> bool>;
 
+/// Asked at every `GiveFeedback` of our own drop source with the effect the target under the
+/// pointer reports: `Some` is the badge and text the drag picture shows instead of the
+/// target's (image, message with `%1`, the name for `%1`), `None` leaves the target's.
+pub type DescribeDrag = Box<dyn Fn(DropEffect) -> Option<(DropImage, String, String)>>;
+
 /// **Runs a nested message loop** until the button is released: the caller must hold no
 /// `RefCell` borrow and must have released mouse capture. Distinguishes a cancelled drag from
 /// a drop nobody accepted (the generated binding folds both into `Ok(0)`). With `skip_drop`
@@ -1134,10 +1139,11 @@ pub fn do_drag_drop(
     data: &IDataObject,
     allowed: u32,
     skip_drop: Option<SkipDrop>,
+    describe: Option<DescribeDrag>,
 ) -> DragOutcome {
     windows_core::link!("shell32.dll" "system" fn SHDoDragDrop(hwnd: HWND, pdata: *mut core::ffi::c_void, pdsrc: *mut core::ffi::c_void, dweffect: u32, pdweffect: *mut u32) -> windows_core::HRESULT);
     allow_drop_description_text(data);
-    let source = skip_drop.map(|skip| new_drop_source(data, skip));
+    let source = skip_drop.map(|skip| new_drop_source(data, skip, describe));
     // The wheel scrolls the fence under the dragged icons, as Explorer's list does.
     let _wheel = crate::rawinput::DragWheel::start();
     let mut effect: u32 = 0;
@@ -1569,6 +1575,11 @@ struct DropSourceObject {
     /// The button that carries the drag (`MK_LBUTTON` or `MK_RBUTTON`), known from the first
     /// `QueryContinueDrag`; 0 before it.
     button: std::cell::Cell<u32>,
+    describe: Option<DescribeDrag>,
+    /// The description `describe` put on the data object, while it stands there.
+    ours: std::cell::RefCell<Option<RawDescription>>,
+    /// What the target had written before ours went over it.
+    theirs: std::cell::RefCell<Option<RawDescription>>,
 }
 
 static SOURCE_VTBL: DropSourceVtbl = DropSourceVtbl {
@@ -1581,7 +1592,11 @@ static SOURCE_VTBL: DropSourceVtbl = DropSourceVtbl {
     give_feedback: source_give_feedback,
 };
 
-fn new_drop_source(data: &IDataObject, skip_drop: SkipDrop) -> IDropSource {
+fn new_drop_source(
+    data: &IDataObject,
+    skip_drop: SkipDrop,
+    describe: Option<DescribeDrag>,
+) -> IDropSource {
     let object = Box::new(DropSourceObject {
         vtbl: &SOURCE_VTBL,
         refs: AtomicU32::new(1),
@@ -1589,6 +1604,9 @@ fn new_drop_source(data: &IDataObject, skip_drop: SkipDrop) -> IDropSource {
         skip_drop,
         skipped: std::cell::Cell::new(false),
         button: std::cell::Cell::new(0),
+        describe,
+        ours: std::cell::RefCell::new(None),
+        theirs: std::cell::RefCell::new(None),
     });
     // SAFETY: a valid COM object with one owned reference, transferred to the wrapper.
     unsafe { IDropSource::from_raw(Box::into_raw(object).cast()) }
@@ -1713,7 +1731,53 @@ unsafe extern "system" fn source_give_feedback(
     if data_dword(&obj.data, "IsShowingLayered", &IS_SHOWING_LAYERED_FORMAT).unwrap_or(0) == 0 {
         return DRAGDROP_S_USEDEFAULTCURSORS;
     }
-    if let Some(window) = data_dword(&obj.data, "DragWindow", &DRAG_WINDOW_FORMAT) {
+    let window = data_dword(&obj.data, "DragWindow", &DRAG_WINDOW_FORMAT)
+        .map(|w| HWND(w as usize as *mut core::ffi::c_void));
+    // Our own text for a place whose window is not ours (the strip of desktop beside a fence
+    // that takes the icons): written after the target's, at every call, since the target
+    // writes its own again whenever it likes. The target's comes back when ours ends.
+    let mut effect = effect;
+    if let Some(describe) = &obj.describe {
+        let wanted = describe(DropEffect::from_raw(effect))
+            .map(|(image, message, insert)| (image.to_raw(), message, insert));
+        let now = drop_description(&obj.data);
+        let changed = match wanted {
+            Some(desc) => {
+                effect = DROPEFFECT_MOVE as u32;
+                if now.as_ref() == Some(&desc) {
+                    false
+                } else {
+                    if now != *obj.ours.borrow() {
+                        *obj.theirs.borrow_mut() = now;
+                    }
+                    set_drop_description_raw(&obj.data, desc.0, &desc.1, &desc.2);
+                    *obj.ours.borrow_mut() = Some(desc);
+                    true
+                }
+            }
+            None => match obj.ours.borrow_mut().take() {
+                Some(ours) if now.as_ref() == Some(&ours) => {
+                    let theirs = obj.theirs.borrow_mut().take();
+                    let (image, message, insert) = theirs.unwrap_or((
+                        DropImage::Invalid.to_raw(),
+                        String::new(),
+                        String::new(),
+                    ));
+                    set_drop_description_raw(&obj.data, image, &message, &insert);
+                    true
+                }
+                _ => false,
+            },
+        };
+        if changed && let Some(window) = window {
+            // `DDWM_UPDATEWINDOW`: the drag picture reads the description again.
+            // SAFETY: posting to a window handle; a stale one just fails.
+            unsafe {
+                let _ = PostMessageW(Some(window), WM_USER as u32 + 3, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+    if let Some(window) = window {
         let badge = match DropEffect::from_raw(effect) {
             DropEffect::None => 1,
             DropEffect::Move => 2,
@@ -1722,12 +1786,7 @@ unsafe extern "system" fn source_give_feedback(
         };
         // SAFETY: posting to a window handle; a stale one just fails.
         unsafe {
-            let _ = PostMessageW(
-                Some(HWND(window as usize as *mut core::ffi::c_void)),
-                WM_USER as u32 + 2,
-                WPARAM(badge),
-                LPARAM(0),
-            );
+            let _ = PostMessageW(Some(window), WM_USER as u32 + 2, WPARAM(badge), LPARAM(0));
         }
     }
     crate::window::set_standard_cursor(crate::window::StandardCursor::Arrow);
@@ -1940,6 +1999,31 @@ fn copy_wide_fixed<const N: usize>(dst: &mut [u16; N], s: &str) {
 /// e.g. "移动到 <insert>" with the matching badge instead of the legacy cursor glyph. Sources
 /// that refuse `SetData` are ignored (their image just keeps the default look).
 pub fn set_drop_description(data: &IDataObject, image: DropImage, message: &str, insert: &str) {
+    set_drop_description_raw(data, image.to_raw(), message, insert);
+}
+
+/// A drop description as it stands on a data object: `DROPIMAGETYPE`, message, insert.
+type RawDescription = (i32, String, String);
+
+/// The drop description on the data object now, if any.
+fn drop_description(data: &IDataObject) -> Option<RawDescription> {
+    let bytes = hglobal_bytes(data, &drop_description_format())?;
+    if bytes.len() < size_of::<DROPDESCRIPTION>() {
+        return None;
+    }
+    let wide = |from: usize| -> String {
+        let units: Vec<u16> = bytes[from..from + 2 * 260]
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .take_while(|&u| u != 0)
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    let image = i32::from_le_bytes(bytes[..4].try_into().ok()?);
+    Some((image, wide(4), wide(4 + 2 * 260)))
+}
+
+fn set_drop_description_raw(data: &IDataObject, image: i32, message: &str, insert: &str) {
     windows_core::link!("kernel32.dll" "system" fn GlobalAlloc(uflags: u32, dwbytes: usize) -> HGLOBAL);
     windows_core::link!("kernel32.dll" "system" fn GlobalFree(hmem: HGLOBAL) -> HGLOBAL);
     const GMEM_MOVEABLE_ZEROINIT: u32 = 0x0042;
@@ -1956,7 +2040,7 @@ pub fn set_drop_description(data: &IDataObject, image: DropImage, message: &str,
             let _ = GlobalFree(hmem);
             return;
         }
-        (*ptr).r#type = image.to_raw();
+        (*ptr).r#type = image;
         copy_wide_fixed(&mut (*ptr).sz_message, message);
         copy_wide_fixed(&mut (*ptr).sz_insert, insert);
         let _ = GlobalUnlock(hmem);

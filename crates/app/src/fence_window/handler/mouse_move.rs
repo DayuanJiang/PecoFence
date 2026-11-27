@@ -356,6 +356,53 @@ pub(super) fn on_mousemove(
                 skip
             })
         });
+        // Held over the strip of desktop beside a fence that takes the icons (they go into it,
+        // `App::fence_beside`): the drag picture names that fence. Explorer's desktop is the
+        // target there and wrote 「移动到 桌面」.
+        let describe = (!from_portal || !right_drag).then(|| -> dragdrop::DescribeDrag {
+            let behavior = behavior.clone();
+            let queue = queue.clone();
+            let named: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+            Box::new(move |_effect| {
+                let beside = (|| {
+                    let (hit, _, on_desktop) = window_under_cursor();
+                    if !on_desktop
+                        || window::key_down_async(msg::VK_CONTROL)
+                        || window::key_down_async(msg::VK_MENU)
+                    {
+                        return None;
+                    }
+                    let c = window::cursor_pos();
+                    let pt = (c.x, c.y);
+                    let asked = behavior.drag_beside.borrow().clone();
+                    let answer = match asked {
+                        Some((at, title)) if at == pt => title,
+                        _ => {
+                            queue.push_now(Command::DragOverDesktop { pt });
+                            let answer = behavior.drag_beside.borrow().clone();
+                            // The App was busy: no answer for this point yet.
+                            answer.filter(|(at, _)| *at == pt).and_then(|(_, t)| t)
+                        }
+                    };
+                    let title = answer?;
+                    (!pecofence_platform::shell_icons::desktop_icon_drop_target(hit))
+                        .then_some(title)
+                })();
+                if *named.borrow() != beside {
+                    tracing::debug!(
+                        fence = ?beside,
+                        "icons held over the desktop beside a fence: the drag picture names {}",
+                        if beside.is_some() { "that fence" } else { "the target under the pointer again" }
+                    );
+                    named.replace(beside.clone());
+                }
+                beside.map(|title| {
+                    let (image, message, insert) =
+                        super::super::dnd::drop_description(DropEffect::Move, title);
+                    (image, message.to_string(), insert)
+                })
+            })
+        });
         let mut drag_returned: Option<Instant> = None;
         let effect = match dragdrop::data_object_for_paths(&refs) {
             Ok(obj) => {
@@ -375,7 +422,7 @@ pub(super) fn on_mousemove(
                 crate::peek::set_drag_click_through(true);
                 queue.push(Command::PeekDragStarted);
                 let mut outcome =
-                    dragdrop::do_drag_drop(hwnd, &obj, dragdrop::ALL_EFFECTS, skip_drop);
+                    dragdrop::do_drag_drop(hwnd, &obj, dragdrop::ALL_EFFECTS, skip_drop, describe);
                 if outcome.dropped
                     && outcome.effect == DropEffect::None
                     && dragdrop::background_started(&obj)
@@ -815,7 +862,7 @@ fn row_drag_out(hwnd: HWND, drag: &RowDrag) -> bool {
     };
     crate::peek::set_drag_click_through(true);
     ROW_DRAG.with(|r| r.set(true));
-    let outcome = dragdrop::do_drag_drop(hwnd, &data, allowed, None);
+    let outcome = dragdrop::do_drag_drop(hwnd, &data, allowed, None, None);
     ROW_DRAG.with(|r| r.set(false));
     crate::peek::set_drag_click_through(false);
     let (_, class, on_desktop) = window_under_cursor();
