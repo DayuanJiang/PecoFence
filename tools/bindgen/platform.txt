@@ -243,6 +243,7 @@
     IDC_SIZENESW
     IDC_HAND
     IDC_IBEAM
+    IDC_NO
     SetTimer
     KillTimer
     SetCoalescableTimer

@@ -567,9 +567,9 @@ pub struct FenceViewState {
     /// shows only once the pointer has rested inside the SM_C[XY]MOUSEHOVER box for the delay.
     pub(super) tip_anchor: (i32, i32),
     pub(super) tip_armed: bool,
-    /// The lock's tip shows at the pointer for a drag the lock refused (`pulse_lock`): it stays
-    /// while the button is held, whatever the pointer passes over.
-    pub(super) lock_tip: bool,
+    /// The lock refused a drag of the press that is still held (`pulse_lock`): over the fence
+    /// the pointer is the "not allowed" sign until the button is let go.
+    pub(super) lock_refused: bool,
     /// The tip of a title drag over a merge target shows (`merge_tip`).
     pub(super) merge_tip: bool,
     /// Screen px of the last mouse move the infotip logic took (`update_tip_target`). As in

@@ -16,8 +16,10 @@
 #        their cells
 #   c10  a click on a tab of a fence that rests rolled up opens it on that tab (单击标题时 and
 #        只在双击标题或点箭头时; the click only moved the highlight)
-#   c11  a drag the lock refuses shows the lock's tip at the pointer while the button is held
-#   c12  a title drag over another fence's title shows 「松开即可合并为标签页」 at the pointer
+#   c11  a drag the lock refuses turns the pointer into the "not allowed" sign while the button
+#        is held over the fence (only the far lock glyph dimmed)
+#   c12  a fence dragged over another fence's title shows through while the drop would merge
+#        (the merge and the landing place showed the same white outline)
 #   c13  one Esc ends a Peek also after a fence's title was clicked, dragged or double-clicked
 #   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
 # Default: every c part. 1600 x 900 at 100 %.
@@ -49,6 +51,35 @@ public static class SfTk {
       timeEndPeriod(1);
     });
     t.IsBackground = true; t.Priority = ThreadPriority.AboveNormal; t.Start();
+  }
+  [StructLayout(LayoutKind.Sequential)] struct CI { public int cb; public int flags; public IntPtr h; public int x, y; }
+  [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CI ci);
+  [DllImport("user32.dll")] static extern IntPtr LoadCursorW(IntPtr inst, IntPtr id);
+  [DllImport("user32.dll")] static extern bool DrawIconEx(IntPtr dc, int x, int y, IntPtr icon, int w, int h, uint step, IntPtr brush, uint flags);
+  // The pointer's shape now: "no" (the not-allowed sign), "arrow", "move" or "other".
+  public static string Pointer() {
+    var ci = new CI(); ci.cb = Marshal.SizeOf(typeof(CI)); if (!GetCursorInfo(ref ci)) return "unknown";
+    if (ci.h == LoadCursorW(IntPtr.Zero, (IntPtr)32648)) return "no";
+    if (ci.h == LoadCursorW(IntPtr.Zero, (IntPtr)32512)) return "arrow";
+    if (ci.h == LoadCursorW(IntPtr.Zero, (IntPtr)32646)) return "move";
+    return "other";
+  }
+  // The pointer's picture (a screen copy has none in it), four times its size on white.
+  public static void PointerPng(string path) {
+    var ci = new CI(); ci.cb = Marshal.SizeOf(typeof(CI)); if (!GetCursorInfo(ref ci)) return;
+    using (var b = new Bitmap(160, 160)) {
+      using (var g = Graphics.FromImage(b)) { g.Clear(Color.White); var dc = g.GetHdc(); DrawIconEx(dc, 16, 16, ci.h, 128, 128, 0, IntPtr.Zero, 3); g.ReleaseHdc(dc); }
+      b.Save(path);
+    }
+  }
+  // How far apart the dark and the light of a picture are (5th to 95th percentile of brightness).
+  public static int Contrast(Bitmap b) {
+    var hist = new int[256]; int n = b.Width * b.Height;
+    for (int y = 0; y < b.Height; y++) for (int x = 0; x < b.Width; x++) { var c = b.GetPixel(x, y); hist[(c.R * 3 + c.G * 6 + c.B) / 10]++; }
+    int lo = 0, hi = 255, s = 0;
+    for (int i = 0; i < 256; i++) { s += hist[i]; if (s * 20 >= n) { lo = i; break; } }
+    s = 0; for (int i = 255; i >= 0; i--) { s += hist[i]; if (s * 20 >= n) { hi = i; break; } }
+    return hi - lo;
   }
   public static double Now() { return sw == null ? 0 : sw.Elapsed.TotalMilliseconds; }
   public static string[] Stop() { on = false; if (t != null) t.Join(1000); lock (rows) return rows.ToArray(); }
@@ -559,43 +590,48 @@ if ($Part -match 'c11') {
   foreach ($anim in $true, $false) {
     [Anim]::Set($anim); Start-Sleep -Milliseconds 700
     $p = TitlePt 锁住的; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
-    $none = @(TipsShown).Count
+    $rest = [SfTk]::Pointer()
     MDown; Start-Sleep -Milliseconds 150
+    $pressed = [SfTk]::Pointer()
     Steps $p[0] $p[1] 8 4 12 16
     Start-Sleep -Milliseconds 300
-    $tips = @(TipsShown)
-    $c = [Windows.Forms.Cursor]::Position
-    $near = $false
-    if ($tips.Count) { $t = $tips[0] -split ','; $near = ([int]$t[0] -ge $c.X - 140 -and [int]$t[0] -le $c.X + 60 -and [int]$t[1] -ge $c.Y - 80 -and [int]$t[1] -le $c.Y + 60) }
-    $text = if ($tips.Count) { $t = $tips[0] -split ','; OcrText ([int]$t[0]) ([int]$t[1]) ([int]$t[2] - [int]$t[0]) ([int]$t[3] - [int]$t[1]) 'locktip' } else { '' }
+    $held = [SfTk]::Pointer()
     Shot "11-held-anim-$anim"
-    Check "11 animations $($anim): the fence stays, and a tip at the pointer says that it is locked" ((WinS 锁住的) -eq '300,200,300,260' -and $none -eq 0 -and $tips.Count -eq 1 -and $near -and $text -match 'lock') "tips before the drag $none, while held: $($tips -join ' | '), pointer $($c.X),$($c.Y), text '$text'"
+    Check "11 animations $($anim): the fence stays, and the pointer turns into the not-allowed sign" ((WinS 锁住的) -eq '300,200,300,260' -and $rest -eq 'arrow' -and $pressed -eq 'arrow' -and $held -eq 'no') "pointer at rest '$rest', pressed '$pressed', dragged '$held'; window $(WinS 锁住的)"
     Steps ($p[0] + 96) ($p[1] + 48) 6 3 10 16
     Start-Sleep -Milliseconds 200
-    Check "11 animations $($anim): the tip stays while the button is held" (@(TipsShown).Count -eq 1) "tips: $((TipsShown) -join ' | ')"
+    Check "11 animations $($anim): the sign stays while the button is held over the fence" ([SfTk]::Pointer() -eq 'no') "pointer '$([SfTk]::Pointer())'"
     MUp; Start-Sleep -Milliseconds 200
     Steps ($p[0] + 156) ($p[1] + 78) 5 5 8 16
     Start-Sleep -Milliseconds 400
-    Check "11 animations $($anim): released and moved on, the tip is gone" (@(TipsShown).Count -eq 0) "tips: $((TipsShown) -join ' | ')"
+    Check "11 animations $($anim): released and moved on, the pointer is the arrow again" ([SfTk]::Pointer() -eq 'arrow') "pointer '$([SfTk]::Pointer())'"
+    Check "11 animations $($anim): no tip came up" (@(TipsShown).Count -eq 0) "tips: $((TipsShown) -join ' | ')"
     Park
   }
   [Anim]::Set($true); Start-Sleep -Milliseconds 700
-  # a plain click on the title of a locked fence brings no tip
-  $p = TitlePt 锁住的; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 300
-  Check '11 a click on the title of a locked fence shows no tip' (@(TipsShown).Count -eq 0) "tips: $((TipsShown) -join ' | ')"
+  # a plain click on the title of a locked fence, and a press held without a move: the arrow
+  $p = TitlePt 锁住的; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
+  MDown; Start-Sleep -Milliseconds 400; $still = [SfTk]::Pointer(); MUp; Start-Sleep -Milliseconds 300
+  Check '11 a press on the title of a locked fence without a move keeps the arrow' ($still -eq 'arrow') "pointer '$still'"
+  # after a refused drag, a drag of an icon of the same fence has its own pointer
+  $p = TitlePt 锁住的; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
+  MDown; Start-Sleep -Milliseconds 150; Steps $p[0] $p[1] 8 4 6 16; Start-Sleep -Milliseconds 200; MUp; Start-Sleep -Milliseconds 300
+  $r = Win 锁住的; [G]::MoveTo($r.L + 40, $r.T + 76); Start-Sleep -Milliseconds 300
+  $over = [SfTk]::Pointer()
+  Check '11 after a refused drag the pointer over an icon of the fence is the arrow' ($over -eq 'arrow') "pointer '$over'"
   Park
 }
 if ($Part -match 'r11') {
-  Pf settings set language zh-CN | Out-Null; Start-Sleep -Milliseconds 800
   RecStart "11-$Tag" -X 280 -Y 180 -W 560 -H 300 -Fps 25
   RecMark '按住已锁定栅栏的标题，想把它拖走'
   $p = TitlePt 锁住的; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 500
   MDown; Start-Sleep -Milliseconds 150
   Steps $p[0] $p[1] 6 3 30 20
-  Start-Sleep -Milliseconds 500
+  Start-Sleep -Milliseconds 300
+  [SfTk]::PointerPng("$PfShots\pointer-11-$Tag.png")
+  Start-Sleep -Milliseconds 300
   MUp; Start-Sleep -Milliseconds 300
   RecStop
-  Pf settings set language en | Out-Null
   Park
 }
 if ($Part -match 'c11|r11') { Pf fence delete 锁住的 | Out-Null; Start-Sleep -Milliseconds 600 }

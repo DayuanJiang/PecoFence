@@ -22,6 +22,22 @@ pub(super) fn on_setcursor(
             1
         })
     };
+    // A drag the lock refused: the "not allowed" sign while that press is held.
+    let refused = view
+        .try_borrow()
+        .ok()
+        .is_some_and(|g| g.as_ref().is_some_and(|v| v.lock_refused));
+    if refused {
+        if window::key_down(msg::VK_LBUTTON) {
+            window::set_standard_cursor(StandardCursor::No);
+            return Some(1);
+        }
+        if let Ok(mut guard) = view.try_borrow_mut()
+            && let Some(v) = guard.as_mut()
+        {
+            v.lock_refused = false;
+        }
+    }
     if hit == msg::HTCAPTION {
         // 鼠标移入时保持透明 with the title row folded away: the move cursor over the row
         // nobody sees says that the fence can be grabbed there.
@@ -119,21 +135,17 @@ pub(super) fn on_mouseleave(
         // A tip armed over a spot of the caption (the Task View glyph, a filter tag, the lock
         // glyph) is WM_NCMOUSEMOVE's, which can come before this message when the pointer goes
         // from the content straight onto it: it stays while the pointer is still in the window.
-        // The lock's tip for a refused drag stays while the button is held (the drag goes on
-        // out of the fence).
-        let lock_tip = v.lock_tip && window::key_down(msg::VK_LBUTTON);
-        if !lock_tip
-            && (!inside
-                || !matches!(
-                    v.tip_target,
-                    Some(
-                        TipTarget::Desktops
-                            | TipTarget::FilterTag
-                            | TipTarget::Lock
-                            | TipTarget::Title
-                            | TipTarget::Count
-                    )
-                ))
+        if !inside
+            || !matches!(
+                v.tip_target,
+                Some(
+                    TipTarget::Desktops
+                        | TipTarget::FilterTag
+                        | TipTarget::Lock
+                        | TipTarget::Title
+                        | TipTarget::Count
+                )
+            )
         {
             v.hide_tip();
         }
@@ -209,6 +221,7 @@ pub(super) fn on_lbuttondown(
         // else has taken the press: the scrollbar, a tab, a header, a tool's row and an icon
         // all return or go on before that.
         v.lock_press = None;
+        v.lock_refused = false;
         let on_locked_edge = v.locked && {
             let pt = window::client_to_screen(hwnd, pecofence_platform::POINT { x, y });
             super::nc::lock_refuses(v, &window::window_rect(hwnd), pt.x, pt.y)

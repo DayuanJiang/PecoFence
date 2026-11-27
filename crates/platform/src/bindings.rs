@@ -6983,6 +6983,7 @@ impl windows_core::RuntimeName for ID2D1StrokeStyle {}
 pub const IDC_ARROW: windows_core::PCWSTR = windows_core::PCWSTR(32512 as _);
 pub const IDC_HAND: windows_core::PCWSTR = windows_core::PCWSTR(32649 as _);
 pub const IDC_IBEAM: windows_core::PCWSTR = windows_core::PCWSTR(32513 as _);
+pub const IDC_NO: windows_core::PCWSTR = windows_core::PCWSTR(32648 as _);
 pub const IDC_SIZEALL: windows_core::PCWSTR = windows_core::PCWSTR(32646 as _);
 pub const IDC_SIZENESW: windows_core::PCWSTR = windows_core::PCWSTR(32643 as _);
 pub const IDC_SIZENS: windows_core::PCWSTR = windows_core::PCWSTR(32645 as _);

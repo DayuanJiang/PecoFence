@@ -321,7 +321,7 @@ impl FenceWindow {
             tip_hidden_at: None,
             tip_anchor: (0, 0),
             tip_armed: false,
-            lock_tip: false,
+            lock_refused: false,
             compact_hold: false,
             merge_tip: false,
             tip_move_at: None,

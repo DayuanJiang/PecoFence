@@ -639,6 +639,7 @@ pub fn set_standard_cursor(kind: StandardCursor) {
         StandardCursor::Hand => IDC_HAND,
         StandardCursor::IBeam => IDC_IBEAM,
         StandardCursor::AppStarting => IDC_APPSTARTING,
+        StandardCursor::No => IDC_NO,
     };
     // SAFETY: loading a shared system cursor.
     unsafe {
@@ -666,6 +667,8 @@ pub enum StandardCursor {
     IBeam,
     /// The arrow with the busy ring: something works in the background, clicks still count.
     AppStarting,
+    /// The "not allowed" sign.
+    No,
 }
 
 /// Requests `WM_NCMOUSELEAVE` for `hwnd` (non-client hover tracking).

@@ -119,7 +119,6 @@ impl FenceViewState {
         }
         self.tip_target = None;
         self.tip_armed = false;
-        self.lock_tip = false;
     }
 
     /// [`Self::hide_tip`] without the fade: a press, a wheel notch or a key takes the tip away
@@ -150,7 +149,6 @@ impl FenceViewState {
             self.tip_shown = false;
             self.tip_hidden_at = Some(Instant::now());
         }
-        self.lock_tip = false;
     }
 
     /// Pointer moved to client px (`x`, `y`): re-arm the infotip when it settles on something
@@ -163,13 +161,6 @@ impl FenceViewState {
         let pt = window::client_to_screen(self.hwnd, pecofence_platform::POINT { x, y });
         if self.tip_move_at.replace((pt.x, pt.y)) == Some((pt.x, pt.y)) {
             return;
-        }
-        // The lock's tip for a refused drag stays while the button is held, then goes.
-        if self.lock_tip {
-            if window::key_down(msg::VK_LBUTTON) {
-                return;
-            }
-            self.hide_tip();
         }
         if target == self.tip_target {
             if self.tip_armed
