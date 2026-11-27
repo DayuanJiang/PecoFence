@@ -713,7 +713,35 @@ impl App {
             w.set_row_at_bottom(true);
         }
         let h = rect.bottom - rect.top;
-        w.restore_geometry(rect, rolled, h);
+        // A fence that only moved travels back (167 ms, as one let go on another fence travels
+        // to its free spot): it stood at its old place in the next frame, and which fence went
+        // where was hard to see. Another size, a roll state to change, 向上展开 or animations
+        // off: placed at once, as before.
+        let now = w.rect();
+        let upward = self.state.fence(fence).is_some_and(|f| f.expand_upward);
+        let to = RECT {
+            right: rect.left + (now.right - now.left),
+            bottom: rect.top + (now.bottom - now.top),
+            ..rect
+        };
+        let only_moved = !upward
+            && (if rolled {
+                w.expanded_height_px() == h
+            } else {
+                to == rect
+            });
+        let glides = only_moved && w.glide_to(to);
+        tracing::info!(
+            %fence,
+            glides,
+            rolled,
+            from = ?(now.left, now.top),
+            to = ?(rect.left, rect.top),
+            "undo: fence goes back to its place"
+        );
+        if !glides {
+            w.restore_geometry(rect, rolled, h);
+        }
         self.record_bounds(fence, rect, rolled, h, "undo");
         self.apply_auto_height(fence);
         true

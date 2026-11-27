@@ -3,9 +3,10 @@
 # round (run.sh --bin <df3bcdc6's build>) a FAIL is the finding showing.
 #   c01  a hover-expanded fence's arrow keeps the glyph of a rolled fence and turns when a click
 #        keeps the fence open (the click changed nothing on screen)
+#   c04  Ctrl+Z after a title drag: the fence travels back to its place (167 ms), it does not jump
 #   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
 # Default: every c part. 1600 x 900 at 100 %.
-if (-not $Part) { $Part = 'c01' }
+if (-not $Part) { $Part = 'c01 c04' }
 if (-not $Tag) { $Tag = 'after' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\pixels.ps1
@@ -146,3 +147,55 @@ if ($Part -match 'r01') {
   Park
 }
 if ($Part -match 'c01|r01') { Pf fence delete 资料 | Out-Null; Start-Sleep -Milliseconds 600 }
+
+
+if ($Part -match 'c04|r04') {
+  Pf fence create --title 撤销 --rect '300,200,300,260' | Out-Null
+  Pf item move "$PfDesk\预算表.xlsx" "$PfDesk\发票.pdf" "$PfDesk\a.txt" --to 撤销 | Out-Null
+  Start-Sleep -Seconds 1; Park
+}
+# Ctrl+Z after a title drag: how many places the window took on its way back and how long it took.
+function UndoTrip($t) {
+  [SfTk]::Start((Hw $t)); Start-Sleep -Milliseconds 60
+  Chord 0x11 0x5A; Start-Sleep -Milliseconds 800
+  $rows = @([SfTk]::Stop() | ForEach-Object { $p = $_ -split ' '; [pscustomobject]@{ ms = [int]$p[0]; x = [int]$p[1]; y = [int]$p[2] } })
+  $ms = if ($rows.Count -gt 1) { $rows[-1].ms - $rows[1].ms } else { 0 }
+  return [pscustomobject]@{ places = $rows.Count - 1; ms = $ms; path = (($rows | Select-Object -First 8 | ForEach-Object { "$($_.ms):$($_.x),$($_.y)" }) -join ' ') }
+}
+if ($Part -match 'c04') {
+  Case '04 Ctrl+Z after a move: the fence travels back'
+  foreach ($k in 1, 2) {
+    $p = TitlePt 撤销; DragTo $p[0] $p[1] ($p[0] + 500) ($p[1] + 120) 16
+    $moved = WinS 撤销
+    $u = UndoTrip 撤销
+    Check "04 Ctrl+Z ($k): the fence is back at its place" ((WinS 撤销) -eq '300,200,300,260' -and (FenceGet 撤销).rect.x -eq 300) "moved to $moved, now $(Saved 撤销)"
+    Check "04 Ctrl+Z ($k): it travels there (6 places or more in 100 to 300 ms), it does not jump" ($u.places -ge 6 -and $u.ms -ge 100 -and $u.ms -le 300) "$($u.places) places in $($u.ms) ms: $($u.path)"
+  }
+  # a rolled fence travels back too
+  Pf fence roll 撤销 | Out-Null; Start-Sleep -Milliseconds 900; Park
+  $p = TitlePt 撤销; DragTo $p[0] $p[1] ($p[0] + 400) ($p[1] + 200) 16
+  [G]::MoveTo(1450, 300); Start-Sleep -Milliseconds 900
+  $u = UndoTrip 撤销
+  Check '04 Ctrl+Z on a rolled fence: back at its place, by a glide' ((WinS 撤销) -eq '300,200,300,36' -and $u.places -ge 6) "$(Saved 撤销); $($u.places) places in $($u.ms) ms"
+  Pf fence unroll 撤销 | Out-Null; Start-Sleep -Milliseconds 900; Park
+  # a resize is put back at once (another size)
+  $r = Win 撤销; DragTo ($r.L + 150) ($r.B - 2) ($r.L + 150) ($r.B + 96) 8
+  $u = UndoTrip 撤销
+  Check '04 Ctrl+Z after a resize: the size is back' ((WinS 撤销) -eq '300,200,300,260') "$(Saved 撤销); $($u.places) places"
+  # animations off: one step
+  [Anim]::Set($false); Start-Sleep -Milliseconds 800
+  $p = TitlePt 撤销; DragTo $p[0] $p[1] ($p[0] + 500) ($p[1] + 120) 16
+  $u = UndoTrip 撤销
+  Check '04 with animations off Ctrl+Z puts the fence back in one step' ((WinS 撤销) -eq '300,200,300,260' -and $u.places -eq 1) "$($u.places) places: $($u.path)"
+  [Anim]::Set($true); Start-Sleep -Milliseconds 800
+}
+if ($Part -match 'r04') {
+  RecStart "04-$Tag" -X 250 -Y 150 -W 1000 -H 480 -Fps 30
+  RecMark '把栅栏拖到右边 500 px 处放下'
+  $p = TitlePt 撤销; DragTo $p[0] $p[1] ($p[0] + 500) ($p[1] + 120) 16
+  [G]::MoveTo($p[0] + 560, $p[1] + 300); Start-Sleep -Milliseconds 500
+  RecMark '按 Ctrl+Z 撤销'
+  Chord 0x11 0x5A; Start-Sleep -Milliseconds 1200
+  RecStop
+}
+if ($Part -match 'c04|r04') { Pf fence delete 撤销 | Out-Null; Start-Sleep -Milliseconds 600 }
