@@ -843,6 +843,41 @@ impl FenceViewState {
         counts
     }
 
+    /// The press at client px (`x`, `y`) comes from a pointer that has not moved since its
+    /// click on the roll arrow opened the fence, and the title row has gone from under it
+    /// (向上展开, a row at the bottom of the screen): on no icon and no control, it is the
+    /// second click on the arrow, which rolls the fence up again.
+    pub(super) fn arrow_click_rest(&self, x: i32, y: i32) -> bool {
+        let Some((ax, ay)) = self.arrow_click_at else {
+            return false;
+        };
+        if self.peeking || self.roll_target() || self.chevron_at(x, y) || self.title_row_at(x, y) {
+            return false;
+        }
+        let pt = window::client_to_screen(self.hwnd, pecofence_platform::POINT { x, y });
+        let (dx, dy) = window::drag_threshold();
+        let rested = (pt.x - ax).abs() <= dx && (pt.y - ay).abs() <= dy;
+        let on_icon = self.hit_item(x, y).is_some();
+        tracing::debug!(
+            fence = %self.fence_id,
+            rested,
+            on_icon,
+            "press in a fence whose arrow left the pointer when its click opened it"
+        );
+        rested && !on_icon
+    }
+
+    /// The pointer is at the screen point `pt`: once it has moved from where it clicked the
+    /// arrow, a press is a press on what is under it.
+    pub(super) fn forget_arrow_click(&mut self, pt: (i32, i32)) {
+        if let Some((ax, ay)) = self.arrow_click_at {
+            let (dx, dy) = window::drag_threshold();
+            if (pt.0 - ax).abs() > dx || (pt.1 - ay).abs() > dy {
+                self.arrow_click_at = None;
+            }
+        }
+    }
+
     /// The pointer has left the fence (or the fence opens): a hover peek may start again.
     pub(super) fn lift_peek_block(&mut self, reason: &'static str) {
         if std::mem::take(&mut self.peek_blocked) {
@@ -858,6 +893,9 @@ impl FenceViewState {
 
     pub(super) fn start_roll_anim(&mut self, rolled: bool) {
         self.hide_tip();
+        if rolled {
+            self.arrow_click_at = None;
+        }
         if !rolled {
             self.lift_peek_block("the fence opens");
         }

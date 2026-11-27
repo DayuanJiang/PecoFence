@@ -24,11 +24,14 @@
 #   c16  a hover expansion that takes the arrow away from under the resting pointer (a row
 #        pushed to the bottom of the screen, 向上展开): the click meant for the arrow keeps
 #        the fence open (it fell on the icons' area and did nothing)
+#   c03  a click on the arrow that opens the fence and takes the arrow away from under the
+#        pointer (向上展开, a row at the bottom of the screen): the second click at the same
+#        place rolls the fence up again (it fell on the icons' area and did nothing)
 #   c15  Ctrl+Z after a fence was let go on hand-placed desktop icons: the fence goes back and
 #        the icons it sent to other cells go back to theirs (they stayed where it sent them)
 #   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
 # Default: every c part. 1600 x 900 at 100 %.
-if (-not $Part) { $Part = 'c01 c02 c04 c05 c16 c07 c08 c09 c10 c11 c12 c13 c15' }
+if (-not $Part) { $Part = 'c01 c02 c04 c05 c16 c03 c07 c08 c09 c10 c11 c12 c13 c15' }
 if (-not $Tag) { $Tag = 'after' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\pixels.ps1
@@ -300,7 +303,7 @@ if ($Part -match 'r04') {
 if ($Part -match 'c04|r04') { Pf fence delete 撤销 | Out-Null; Start-Sleep -Milliseconds 600 }
 
 
-if ($Part -match 'c05|r05|c16|r16') {
+if ($Part -match 'c05|r05|c16|r16|c03') {
   # Four fences (each 300 x 260 with icons) rolled up and stacked by hand as a column of title
   # rows 44 px apart from y = 408, on a work area that ends at 852.
   $SfCol = @('甲', '乙', '丙', '丁')
@@ -412,7 +415,54 @@ if ($Part -match 'r16') {
   [G]::MoveTo(1380, 420); Start-Sleep -Milliseconds 1800
   RecStop
 }
-if ($Part -match 'c05|r05|c16|r16') { foreach ($n in $SfCol) { Pf fence delete $n | Out-Null }; Start-Sleep -Milliseconds 600 }
+function SameSpotClick() { MDown; Start-Sleep -Milliseconds 40; MUp }
+if ($Part -match 'c03|r03') {
+  Pf fence create --title 向上 --rect '500,500,300,260' | Out-Null
+  Pf item move (Join-Path $PfDesk 'a.txt') --to 向上 | Out-Null
+  Pf fence set 向上 expandUpward true | Out-Null; Start-Sleep -Milliseconds 600
+  Pf fence roll 向上 | Out-Null; Start-Sleep -Milliseconds 1200; Park
+}
+if ($Part -match 'c03') {
+  Case '03 the second click at the place of the arrow, after the first one opened the fence and moved the row'
+  foreach ($n in $SfCol) { if (-not (FenceGet $n).rolledUp) { Pf fence roll $n | Out-Null } }
+  Start-Sleep -Milliseconds 1200; Park
+  # 向上展开: the arrow clicked three times without a move of the pointer
+  $c = ChevronPt 向上; [G]::MoveTo($c[0] - 3, $c[1]); [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 120
+  $seen = @()
+  foreach ($k in 1..3) { SameSpotClick; Start-Sleep -Milliseconds 1100; $seen += "$((FenceGet 向上).rolledUp) $(WinS 向上)" }
+  Check '03 向上展开: three clicks at one place open the fence, roll it up and open it again' ($seen[0] -eq 'False 500,276,300,260' -and $seen[1] -eq 'True 500,500,300,36' -and $seen[2] -eq 'False 500,276,300,260') ($seen -join ' | ')
+  # the pointer moved away and came back to the same place: a click on the icons area
+  [G]::MoveTo($c[0] - 80, $c[1]); Start-Sleep -Milliseconds 200; [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 200
+  SameSpotClick; Start-Sleep -Milliseconds 1100
+  Check '03 向上展开: after the pointer moved away and back, a click there is a click on the icons area' (-not (FenceGet 向上).rolledUp -and (WinS 向上) -eq '500,276,300,260') "rolledUp=$((FenceGet 向上).rolledUp), window $(WinS 向上)"
+  Pf fence roll 向上 | Out-Null; Start-Sleep -Milliseconds 1200; Park
+  # a row at the bottom of the screen (the two fences above it are open)
+  foreach ($n in '甲', '乙') { $c = ChevronPt $n; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1300; [G]::MoveTo(1450, 200); Start-Sleep -Milliseconds 900 }
+  $row = (Win 丙).T
+  $c = ChevronPt 丙; [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 80
+  $seen = @()
+  foreach ($k in 1..2) { SameSpotClick; Start-Sleep -Milliseconds 1300; $seen += "$((FenceGet 丙).rolledUp) row at $((Win 丙).T)" }
+  # the pointer rested on the arrow until the hover expansion took the row away, then two clicks
+  Pf fence roll 向上 | Out-Null; Start-Sleep -Milliseconds 1200; Park
+  $c = ChevronPt 向上; [G]::MoveTo($c[0] - 3, $c[1]); [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 700
+  $rest = @()
+  foreach ($k in 1..2) { SameSpotClick; Start-Sleep -Milliseconds 1100; $rest += "$((FenceGet 向上).rolledUp) $(WinS 向上)" }
+  Check '03 向上展开, hover-expanded under the resting pointer: the first click keeps it open, the second rolls it up' ($rest[0] -eq 'False 500,276,300,260' -and $rest[1] -eq 'True 500,500,300,36') ($rest -join ' | ')
+  Park
+  Check '03 a row at the bottom of the screen: the first click opens it and the row rises, the second at the same place rolls it up' ($seen[0] -match '^False' -and (($seen[0] -split ' ')[-1] -as [int]) -lt $row -and $seen[1] -eq "True row at $row") "row at $row; $($seen -join ' | ')"
+  Park
+}
+if ($Part -match 'r03') {
+  RecStart "03-$Tag" -X 440 -Y 220 -W 420 -H 360 -Fps 25
+  RecMark '「向上展开」的栅栏：点一下箭头'
+  $c = ChevronPt 向上; [G]::MoveTo($c[0] - 3, $c[1]); [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 400
+  SameSpotClick; Start-Sleep -Milliseconds 1300
+  RecMark '鼠标不动，在原处再点一下'
+  SameSpotClick; Start-Sleep -Milliseconds 1500
+  RecStop
+}
+if ($Part -match 'c03|r03') { Pf fence delete 向上 | Out-Null; Start-Sleep -Milliseconds 600 }
+if ($Part -match 'c05|r05|c16|r16|c03') { foreach ($n in $SfCol) { Pf fence delete $n | Out-Null }; Start-Sleep -Milliseconds 600 }
 
 
 function MergePair() {

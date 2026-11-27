@@ -253,8 +253,21 @@ pub(super) fn on_lbuttondown(
             tracing::info!(fence = %fence_id, "click where the arrow was before the hover expansion moved it: the fence is kept open");
             v.peek_arrow_at = None;
             v.peeking = false;
+            // The arrow is still away from the pointer: the next press here rolls it up.
+            let p = window::cursor_pos();
+            v.arrow_click_at = Some((p.x, p.y));
             drop(guard);
             queue.push(Command::CommitExpanded(fence_id));
+            queue.push(Command::RaiseFence(hwnd));
+            return Some(0);
+        }
+        // A click on the arrow opened the fence and took the arrow away from under the pointer
+        // (向上展开, a row at the bottom of the screen): the next click at that place rolls it up.
+        if v.arrow_click_rest(x, y) {
+            tracing::info!(fence = %fence_id, "second click where the arrow was before its click opened the fence: the fence rolls up");
+            v.arrow_click_at = None;
+            drop(guard);
+            queue.push(Command::ToggleRollUp(fence_id));
             queue.push(Command::RaiseFence(hwnd));
             return Some(0);
         }
@@ -728,6 +741,12 @@ pub(super) fn on_lbuttonup(
                     v.peeking = false;
                     queue.push(Command::CommitExpanded(fence_id));
                 } else {
+                    // Opening may take the title row away from under the pointer: the next
+                    // press at this place is then still the arrow's (`arrow_click_rest`).
+                    v.arrow_click_at = v.roll_target().then(|| {
+                        let p = window::cursor_pos();
+                        (p.x, p.y)
+                    });
                     queue.push(Command::ToggleRollUp(fence_id));
                 }
             }
