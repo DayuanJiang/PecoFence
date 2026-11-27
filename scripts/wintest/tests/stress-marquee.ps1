@@ -13,12 +13,16 @@
 #   J  marquee-20  after a click on 「新建栅栏」 the rectangle fades with the buttons
 #   K  marquee-09  the buttons come beside the corner where the mouse was released
 #   M  marquee-03  a press up to 4 DIPs outside a fence's edge resizes the fence
+#   N  marquee-13  the folder picker of 「在此显示文件夹…」 opens at the rectangle's corner (the tray
+#                  menu's at the tray); marquee-12: while it is open a file double-clicked in a
+#                  fence opens and the command line is answered
+#   P  marquee-17  Alt+F4 pressed 150 to 370 ms after the settings window shows closes it
 #   L  marquee-04  the settings window while its page loads: the page's background colour from the
 #                  first frame, no other colour, the navigation and the title fade in
 #   run.sh tests/stress-marquee.ps1                       all parts, about 5 minutes, release build
 #   run.sh --var Part=ACD --var Rec=after tests/...       some parts; Rec records rec-<part>-<Rec>
 #                                                         for the before / after animations
-if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHIJKLM' }
+if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHIJKLMNP' }
 if (-not (Get-Variable Rec -ErrorAction SilentlyContinue)) { $Rec = '' }
 . C:\pf\kit\rec.ps1
 Add-Type @'
@@ -684,6 +688,142 @@ function PartM() {
   Check 'M the zones hide with the fences (double-click on the desktop), come back with them, and go with a deleted fence' ($all -ge 1 -and $hidden -eq 0 -and $fencesHidden -eq 0 -and $back -eq $all -and $after -eq $all - 1) "frames shown $all with $fences fences; fences hidden: $hidden frames, $fencesHidden fences; shown again: $back; after the fence was deleted: $after"
 }
 if ($Part -match 'M') { PartM }
+
+# The folder pickers PecoFence shows, and one closed with a folder typed into it.
+function Pickers() { return @(@([W]::Tops('#32770')) | Where-Object { [W]::ProcOf($_) -eq 'pecofence' }) }
+function WaitPicker($ms = 5000) {
+  for ($i = 0; $i -lt $ms / 100; $i++) { $pk = Pickers; if ($pk.Count) { return $pk[0] }; Start-Sleep -Milliseconds 100 }
+  return [IntPtr]::Zero
+}
+function WaitNoPicker($ms = 5000) {
+  for ($i = 0; $i -lt $ms / 100; $i++) { if (-not (Pickers).Count) { return $true }; Start-Sleep -Milliseconds 100 }
+  return $false
+}
+function PickFolderIn($dlg, $path) {
+  [G]::SetForegroundWindow($dlg) | Out-Null; Start-Sleep -Milliseconds 300
+  Chord 0x11 0x41; Start-Sleep -Milliseconds 80
+  [G]::Type($path); Start-Sleep -Milliseconds 200
+  [G]::Press(0x0D); Start-Sleep -Milliseconds 1200
+  $bt = @(([W]::Buttons($dlg) -split [char]10) | Where-Object { $_ -match "\tSelect Folder\t" }) | Select-Object -First 1
+  if ($bt) { $br = ($bt -split [char]9)[3] -split ','; [G]::Click([int](([int]$br[0] + [int]$br[2]) / 2), [int](([int]$br[1] + [int]$br[3]) / 2)) }
+  return (WaitNoPicker 5000)
+}
+# Clicks the row matching the regex in whichever open menu has it (a submenu opens on the click).
+function SubPick($regex) {
+  for ($i = 0; $i -lt 20; $i++) {
+    foreach ($mw in @([W]::Tops('#32768'))) { $mp = MenuPoint $mw $regex; if ($mp) { [G]::Click($mp[0], $mp[1]); Start-Sleep -Milliseconds 500; return $true } }
+    Start-Sleep -Milliseconds 100
+  }
+  Log "SubPick '$regex' found no row; menus: $((@([W]::Tops('#32768')) | ForEach-Object { MenuTexts $_ }) -join ' || ')"
+  return $false
+}
+function FolderFence($name) { return (@(PfJson fence list) | Where-Object { $_ -and $_.title -eq $name } | Select-Object -First 1) }
+# The picker's corner where Windows puts it for an owner at x, y: there, or moved in from the right and the bottom.
+function NearCorner($dr, $x, $y) {
+  $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  $okx = ([math]::Abs($dr.L - $x) -le 60) -or ($x + ($dr.R - $dr.L) -gt $wa.Right -and $dr.R -ge $wa.Right - 60)
+  $oky = ([math]::Abs($dr.T - $y) -le 60) -or ($y + ($dr.B - $dr.T) -gt $wa.Bottom - 40 -and $dr.B -ge $wa.Bottom - 100)
+  return ($okx -and $oky)
+}
+
+function PartN() {
+  trap { PfTrap $_; continue }
+  Case 'N marquee-13 and marquee-12: the folder picker of the rectangle'
+  [Anim]::Set($true)
+  $pd = "$env:TEMP\pfmq-folder"
+  New-Item -ItemType Directory -Force $pd | Out-Null; 'x' | Set-Content "$pd\in.txt"
+  # a fence with a text file, left of where the picker will stand
+  $fo = FreeRect 240 200 80 420
+  Pf fence create --title '开' --rect "$($fo[0]),$($fo[1]),240,200" | Out-Null
+  Pf item move '说明.txt' --to '开' | Out-Null
+  Start-Sleep -Seconds 2
+  $ip = ItemPt '开' '说明'
+  DeskClick $X0 $Y0 | Out-Null
+  $nx0 = $X0 - 30; $ny0 = $Y0 - 30; $nx1 = $X0 + 270; $ny1 = $Y0 + 170
+  if ($Rec) { RecStart "N-$Rec" -X 0 -Y 0 -W 1600 -H 900 -Fps 15 -InMemory; Start-Sleep -Milliseconds 400 }
+  RecStep '在桌面上拖出一个矩形'
+  Marq $nx0 $ny0 $nx1 $ny1 300
+  $shown = [Mq]::WaitVis($OFFER, 1500); $or = OfferRect
+  RecStep '点「在此显示文件夹…」'
+  [G]::MoveTo($or.L + 40, [int](($or.T + $or.B) / 2)); Start-Sleep -Milliseconds 300
+  MDown; Start-Sleep -Milliseconds 30; MUp
+  $dlg = WaitPicker; Start-Sleep -Milliseconds 700
+  $dr = Rect $dlg
+  RecStep '文件夹选择框出现的位置'
+  if ($Rec) { Start-Sleep -Milliseconds 1500; RecStop }
+  Check 'N the folder picker opens at the corner of the rectangle' ($dlg -ne [IntPtr]::Zero -and (NearCorner $dr $nx0 $ny0)) "picker $(RS $dr); rectangle $nx0,$ny0 to $nx1,$ny1; buttons shown after $shown ms"
+  # marquee-12: the fences work while the picker is open
+  $n0 = @(Get-Process notepad -ErrorAction SilentlyContinue).Count
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $cliOut = & "$PfApp\pecofence-cli.exe" --timeout 4000 fence list 2>&1 | Out-String
+  $cliMs = $sw.ElapsedMilliseconds
+  DblClick $ip[0] $ip[1]
+  $n1 = $n0; for ($i = 0; $i -lt 40 -and $n1 -le $n0; $i++) { Start-Sleep -Milliseconds 100; $n1 = @(Get-Process notepad -ErrorAction SilentlyContinue).Count }
+  $still = (Pickers).Count
+  Check 'O with the picker open, a file double-clicked in a fence opens' ($n1 -gt $n0 -and $still -eq 1) "Notepad processes $n0 -> $n1 (说明 in 开 at $($ip -join ','), the picker at $(RS $dr)); pickers open $still"
+  Check 'O with the picker open, the command line is answered' ($cliMs -lt 2500 -and $cliOut -match '桌面') "fence list took $cliMs ms"
+  Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 600
+  $closed = PickFolderIn $dlg $pd; Start-Sleep -Milliseconds 1500
+  $ff = FolderFence 'pfmq-folder'
+  $fr = if ($ff) { @([int]$ff.rect.x, [int]$ff.rect.y, [int]$ff.rect.w, [int]$ff.rect.h) } else { @(0, 0, 0, 0) }
+  Check 'N the folder picked shows in a fence where the rectangle was' ($closed -and $ff -and [math]::Abs($fr[0] - $nx0) -le 16 -and [math]::Abs($fr[1] - $ny0) -le 16 -and [math]::Abs($fr[2] - ($nx1 - $nx0)) -le 24) "picker closed=$closed; fence $($fr -join ','); rectangle $nx0,$ny0 $($nx1 - $nx0)x$($ny1 - $ny0)"
+  if ($ff) { Pf fence delete 'pfmq-folder' | Out-Null; Start-Sleep -Milliseconds 1200; [G]::Press(0x1B) }
+  # a second rectangle elsewhere: its picker opens there (Windows on its own opens it where it
+  # was closed the last time); cancelled: no fence, the picker is gone
+  $before = Titles
+  $mx0 = $X0 + 140; $my0 = $Y0 + 100
+  Marq $mx0 $my0 ($mx0 + 300) ($my0 + 200) 300
+  [Mq]::WaitVis($OFFER, 1500) | Out-Null; $or = OfferRect
+  [G]::MoveTo($or.L + 40, [int](($or.T + $or.B) / 2)); Start-Sleep -Milliseconds 300
+  MDown; Start-Sleep -Milliseconds 30; MUp
+  $dlg = WaitPicker; Start-Sleep -Milliseconds 700
+  $dr2 = Rect $dlg
+  Check 'N the picker of a second rectangle opens at that rectangle, moved in to fit the screen' ($dlg -ne [IntPtr]::Zero -and (NearCorner $dr2 $mx0 $my0)) "picker $(RS $dr2); rectangle from $mx0,$my0; the first picker was at $(RS $dr)"
+  [G]::SetForegroundWindow($dlg) | Out-Null; Start-Sleep -Milliseconds 300; [G]::Press(0x1B)
+  $gone = WaitNoPicker 4000; Start-Sleep -Milliseconds 800
+  Check 'N Esc in the picker: it closes and no fence is made' ($dlg -ne [IntPtr]::Zero -and $gone -and (Titles) -eq $before -and (PfAlive)) "picker gone=$gone; fences before [$before], now [$(Titles)]"
+  # the tray menu's picker opens where its menu was, and its folder shows too
+  $tm = TrayMenu; Start-Sleep -Milliseconds 300
+  $tr = if ($tm -ne [IntPtr]::Zero) { Rect $tm } else { $null }
+  $okSub = (SubPick '在桌面显示文件夹') -and (SubPick '选择其他文件夹')
+  $dlg = WaitPicker; Start-Sleep -Milliseconds 700
+  $dr = Rect $dlg
+  $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  Check 'N the picker of the tray menu opens in the corner of the screen where the tray is' ($okSub -and $dlg -ne [IntPtr]::Zero -and $dr.R -ge $wa.Right - 60 -and $dr.L -gt 300) "picker $(RS $dr); tray menu $(RS $tr); menu rows found=$okSub"
+  $closed = if ($dlg -ne [IntPtr]::Zero) { PickFolderIn $dlg $pd } else { $false }; Start-Sleep -Milliseconds 1500
+  $ff = FolderFence 'pfmq-folder'
+  Check 'N the folder picked from the tray menu shows in a fence' ($closed -and [bool]$ff) "picker closed=$closed; fences [$(Titles)]"
+  if ($ff) { Pf fence delete 'pfmq-folder' | Out-Null; Start-Sleep -Milliseconds 1200; [G]::Press(0x1B) }
+  CloseMenus
+  Pf fence delete '开' | Out-Null; Start-Sleep -Milliseconds 1200; [G]::Press(0x1B)
+  Remove-Item -LiteralPath "$pd\in.txt" -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $pd -Force -ErrorAction SilentlyContinue
+}
+if ($Part -match 'N') { PartN }
+
+function PartP() {
+  trap { PfTrap $_; continue }
+  Case 'P marquee-17: Alt+F4 while the settings window loads closes it'
+  [Anim]::Set($true)
+  Pf settings open-ui | Out-Null; WaitWin 'PecoFence.Settings' 15 | Out-Null; Start-Sleep -Seconds 3; CloseSettings; Start-Sleep -Seconds 2
+  $left = @()
+  foreach ($d in @(150, 170, 190, 200, 210, 220, 230, 240, 250, 260, 270, 280, 290, 300, 310, 320, 330, 340, 350, 370)) {
+    Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
+    $h = [IntPtr]::Zero
+    for ($k = 0; $k -lt 400 -and ($h -eq [IntPtr]::Zero -or -not [G]::IsWindowVisible($h)); $k++) { $h = SettingsWin; Start-Sleep -Milliseconds 5 }
+    Start-Sleep -Milliseconds $d
+    Chord 0x12 0x73
+    Start-Sleep -Milliseconds 900
+    if ((SettingsWin) -ne [IntPtr]::Zero) { $left += $d; CloseSettings; Start-Sleep -Milliseconds 400 }
+  }
+  Check 'P Alt+F4 pressed 150 to 370 ms after the window shows closes it (18 of 20 times at least)' ($left.Count -le 2 -and (PfAlive)) "20 openings; still open after Alt+F4 at [$($left -join ', ')] ms"
+  # once the page is in, Alt+F4 still closes it, and another program's window in front keeps its own Alt+F4
+  Pf settings open-ui | Out-Null; WaitWin 'PecoFence.Settings' 15 | Out-Null; Start-Sleep -Seconds 3
+  [G]::SetForegroundWindow((SettingsWin)) | Out-Null; Start-Sleep -Milliseconds 300
+  Chord 0x12 0x73; Start-Sleep -Milliseconds 1200
+  Check 'P Alt+F4 on the loaded page closes the window' ((SettingsWin) -eq [IntPtr]::Zero) "settings window $(SettingsWin)"
+  CloseSettings
+}
+if ($Part -match 'P') { PartP }
 
 Case 'cleanup'
 PfQuit
