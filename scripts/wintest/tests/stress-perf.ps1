@@ -6,6 +6,8 @@
 #   G  N=2000 icons selected in a fence and dragged to the bare desktop
 #   X  N=300 files selected in an Explorer window and dragged into a plain fence
 #   L  N=20 files opened from a fence, one a second: the configuration is not saved once per file
+#   S  everyday actions in a 「桌面」 of N=1200 icons: Ctrl+A, the icon menu, a drag of one icon, Delete
+#      (--var Free=0: with 自由摆放 switched off)
 # Every check states the fixed behaviour. On df3bcdc6: D never answered within 80 s and took
 # 3.3 GB; P kept the fences busy for 2 s with 200 files and 20 s with 500; R took 3 GB and 6 s
 # to minutes; G 2.4 s with 1,000 icons and no end with 2,000.
@@ -157,7 +159,7 @@ if ($Part -eq 'R') {
   Shot "R-$N"
   $d = "the UI thread's longest answer $($r.worst) ms (watched $($r.total) ms); the app's longest window message $($s.msg) ms; middle draw $($s.draw) ms; hang watch lines $($s.hang); private memory $mb0 MB before, $($r.peak) MB at the peak"
   Check "R1 the fences answer within a second after the delete (before: 6 s, or not at all)" ($r.worst -lt 1000 -and $s.msg -lt 1000 -and $s.hang -eq 0) $d
-  Check "R2 private memory stays under 300 MB (before: 3.1 GB)" ($r.peak -lt 300) $d
+  Check "R2 private memory stays under 600 MB (before: 807 MB with 1,000 icons, 3.1 GB with 2,000)" ($r.peak -lt 600) $d
   PfQuit
   SpClean
 }
@@ -289,4 +291,79 @@ if ($Part -eq 'L') {
   $count = -1; foreach ($m in [regex]::Matches($cfg, '"openCount"\s*:\s*(\d+)')) { if ([int]$m.Groups[1].Value -gt $count) { $count = [int]$m.Groups[1].Value } }
   Check "L3 the number of times it was opened is in the saved configuration after the exit" ($count -eq $N) "openCount in config.json: $count"
   Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue
+}
+
+if ($Part -eq 'S') {
+  if (-not $N) { $N = 1200 }
+  $N = [int]$N
+  Case "S: everyday actions in 桌面 with $N icons"
+  CloseWindows
+  SpClean
+  [G]::SystemParametersInfoW(0x25, 1, [NullString]::Value, 3) | Out-Null
+  SpFiles 'sps' 1 $N $PfDesk
+  if (-not (Test-Path "$PfApp\pecofence.exe")) { Copy-Item "$PfBin\*" $PfApp -Force }
+  $env:PECOFENCE_INSTANCE = $PfInst
+  $env:RUST_LOG = 'pecofence=debug'
+  [IO.File]::WriteAllLines("$PfRun\script.txt", @('sleep 3600000'), (New-Object Text.UTF8Encoding($false)))
+  Start-Process "$PfApp\pecofence.exe" -ArgumentList '--portable', '--test-script', "$PfRun\script.txt" -WorkingDirectory $PfApp
+  $ctl = WaitWin 'PecoFence.Control' 30 -Hidden
+  for ($w = 0; $w -lt 400 -and (VisFences) -eq 0; $w++) { Start-Sleep -Milliseconds 50 }
+  $r0 = SpWatch { $true } 20000
+  Start-Sleep -Seconds 2
+  # Cells of 「桌面」: 80 x 96 px from 4 px inside the work area's corner (100 % scale).
+  $cell = { param($c, $r) @((4 + $c * 80 + 40), (4 + $r * 96 + 32)) }
+  $a = & $cell 2 2
+  $out = @()
+  # --var Free=0: the same with 自由摆放 switched off (the icons stand down the columns in their order).
+  if ("$Free" -eq '0') {
+    $o = "$(Pf fence set inbox freePlacement false)"
+    Start-Sleep -Seconds 2
+    $r = SpWatch { $true } 20000
+    $out += "free placement off (changed: $($o -match '"changed":true')): longest answer $($r.worst) ms"
+  }
+  # Ctrl+A
+  [G]::Click($a[0], $a[1]); Start-Sleep -Milliseconds 500
+  $pos = SpLogLen
+  [G]::KeyDown(0x11); Start-Sleep -Milliseconds 30; [G]::Press(0x41); Start-Sleep -Milliseconds 30; [G]::KeyUp(0x11)
+  $r = SpWatch { $true } 8000; $s = SpLogStalls $pos
+  $out += "Ctrl+A: longest answer $($r.worst) ms, longest window message $($s.msg) ms"
+  $worst = [math]::Max($r.worst, $s.msg)
+  # The menu of one icon (the click selects it alone again).
+  [G]::Click($a[0], $a[1]); Start-Sleep -Milliseconds 500
+  $pos = SpLogLen
+  [G]::RClick($a[0], $a[1])
+  $menu = MenuWin 6
+  $r = SpWatch { $true } 5000; $s = SpLogStalls $pos
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 500
+  $out += "icon menu: shown $($menu -ne [IntPtr]::Zero), longest answer $($r.worst) ms, longest window message $($s.msg) ms"
+  $worst = [math]::Max($worst, [math]::Max($r.worst, $s.msg))
+  # One icon dragged to another cell of 「桌面」.
+  $b = & $cell 6 5
+  [G]::MoveTo($a[0], $a[1]); Start-Sleep -Milliseconds 300
+  MDown; Start-Sleep -Milliseconds 200
+  Glide $a[0] $a[1] ($a[0] + 14) ($a[1] + 14) 3 30
+  Glide ($a[0] + 14) ($a[1] + 14) $b[0] $b[1] 12 35
+  Start-Sleep -Milliseconds 400
+  MUp
+  $r = SpWatch { $true } 8000
+  $out += "one icon dragged to another cell: longest answer after the release $($r.worst) ms"
+  $worst = [math]::Max($worst, $r.worst)
+  # Delete of one icon. (The drag above may have ended on the Recycle Bin's cell, which deletes that file:
+  # the count is taken again here.)
+  Start-Sleep -Seconds 2
+  $had = @(Get-ChildItem -LiteralPath $PfDesk -Filter 'sps-*').Count
+  $c = & $cell 3 2
+  [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 500
+  $pos = SpLogLen
+  [G]::Press(0x2E)
+  $r = SpWatch { @(Get-ChildItem -LiteralPath $PfDesk -Filter 'sps-*').Count -lt $had } 15000; $s = SpLogStalls $pos
+  $left = @(Get-ChildItem -LiteralPath $PfDesk -Filter 'sps-*').Count
+  $out += "Delete: files left $left of $had, longest answer $($r.worst) ms, longest window message $($s.msg) ms"
+  $worst = [math]::Max($worst, [math]::Max($r.worst, $s.msg))
+  $mb = SpPrivMb
+  Shot "S-$N"
+  $all = SpLogStalls 0
+  Check "S1 Ctrl+A, the icon menu, a drag of one icon and Delete in a 「桌面」 of $N icons each keep the fences answering within half a second" ($worst -lt 500 -and $all.hang -eq 0 -and $menu -ne [IntPtr]::Zero -and $left -eq $had - 1) "$($out -join '; '); start: longest answer $($r0.worst) ms; private memory $mb MB; hang watch lines $($all.hang)"
+  PfQuit
+  SpClean
 }

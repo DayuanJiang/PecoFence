@@ -454,3 +454,5 @@ stress-perf-R      1   ec2    release stress-perf.ps1                --var Part=
 stress-perf-G      2   ec2    release stress-perf.ps1                --var Part=G
 # Stress round 2026-11-27: 20 files opened from a fence, one a second: the configuration is saved at most twice meanwhile, and the number of opens is in it after the exit.
 stress-perf-L      1   ec2    release stress-perf.ps1                --var Part=L
+# Stress round 2026-11-27: Ctrl+A, the icon menu, a drag of one icon and Delete in a 「桌面」 of 1,200 icons each answer within half a second (on df3bcdc6 the fences never answered).
+stress-perf-S      1   ec2    release stress-perf.ps1                --var Part=S
