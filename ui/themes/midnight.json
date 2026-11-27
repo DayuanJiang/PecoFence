@@ -1,0 +1,22 @@
+{
+  "base": "fluent",
+  "accent": "#5AA2FF",
+  "cornerRadius": 14,
+  "shadowOpacity": 0.4,
+  "shadowBlur": 14,
+  "shadowOffset": 6,
+  "glassLayerFill": "#0E1A33E6",
+  "glassRimTop": "#A8C5FF47",
+  "glassRimBottom": "#A8C5FF1F",
+  "tabActiveFill": "#A8C5FF2E",
+  "textPrimary": "#FFFFFF",
+  "textSecondary": "#FFFFFFC5",
+  "textTertiary": "#FFFFFF87",
+  "controlStrong": "#FFFFFF8B",
+  "subtleHover": "#FFFFFF0F",
+  "subtlePressed": "#FFFFFF0A",
+  "selectionFillInactive": "#FFFFFF1F",
+  "selectionStrokeInactive": "#FFFFFF2E",
+  "focusOuter": "#FFFFFF",
+  "focusInner": "#000000B3"
+}

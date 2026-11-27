@@ -1,10 +1,11 @@
 {
   "base": "fluent",
   "accent": "#E8710A",
+  "cornerRadius": 12,
   "light": {
     "tint": "#FFDDB8CC",
     "luminosity": 0.3,
-    "glassLayerFill": "#FFF0DC59",
+    "glassLayerFill": "#FFEBD2B3",
     "textPrimary": "#3B2412",
     "textSecondary": "#6B4A2E",
     "tabActiveFill": "#FFFFFFCC",
@@ -12,7 +13,7 @@
   },
   "dark": {
     "tint": "#3A2414D9",
-    "glassLayerFill": "#2A180C40",
+    "glassLayerFill": "#33200FB3",
     "textPrimary": "#FFF3E6",
     "textSecondary": "#F2DCC6",
     "tabActiveFill": "#FFE4C833"

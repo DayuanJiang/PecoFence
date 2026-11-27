@@ -111,8 +111,8 @@ use fileops::{FileOp, FileOpThen};
 use peek::peek_hotkey_label;
 use visuals::{
     StartupBackdrops, apply_menu_colors, backdrop_mode_for, custom_theme_names, fence_style_for,
-    icon_variant_for, load_custom_theme, pick_theme_mode, shadow_style_for, text_size_index,
-    theme_for, tray_icon_image, verify_wallpaper_later, write_example_themes,
+    icon_variant_for, load_custom_theme, pick_theme_mode, ready_themes_json, shadow_style_for,
+    text_size_index, theme_for, tray_icon_image, verify_wallpaper_later, write_starter_theme,
 };
 use wallpaper_refresh::{
     BackdropCache, FIRST_CHECK_MS, RefreshSchedule, WallpaperReader, supersedes,

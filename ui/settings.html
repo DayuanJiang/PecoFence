@@ -331,8 +331,16 @@
   button[aria-pressed=true]:disabled { background: var(--control-disabled); color: var(--text-disabled); border-color: var(--control-stroke); }
 
   /* Theme style tiles double as the live preview of the icon settings below them. */
-  .style-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; padding-left: 40px; }
-  .theme-files { display: flex; flex-direction: column; gap: 6px; padding-left: 40px; } .theme-files[hidden] { display: none; }
+  /* Three cards a row, as wide as when there were three; the ready-made themes fill a second row. */
+  .style-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(120px, (100% - 16px) / 3), 1fr)); grid-auto-rows: 1fr; gap: 8px; padding-left: 40px; }
+  /* 「用主题文件自己做一个」: one quiet line under the cards that opens the list of theme files. */
+  .own-theme { padding-left: 40px; }
+  .own-theme > summary { display: inline-flex; align-items: center; gap: 6px; list-style: none; border-radius: var(--r-control); }
+  .own-theme > summary::-webkit-details-marker { display: none; }
+  .own-theme > summary:hover { color: var(--text); }
+  .own-theme > summary .chev { font-size: 10px; transition: transform var(--fast) var(--collapse); }
+  .own-theme[open] > summary .chev { transform: rotate(180deg); transition: transform var(--slow) var(--decelerate); }
+  .theme-files { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; }
   .theme-files .actions { justify-content: flex-start; }
   .card .s.style-note { padding-left: 40px; } .card .s.style-note[hidden] { display: none; }
   .tile { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 6px 6px 10px; border-radius: 6px;
@@ -350,7 +358,6 @@
     background: repeating-linear-gradient(0deg, transparent 0 23px, #ffffff0d 23px 24px), repeating-linear-gradient(90deg, transparent 0 23px, #ffffff0d 23px 24px), var(--wall); }
   .mini-fence { position: relative; width: 84%; max-width: 230px; overflow: hidden; display: flex; flex-direction: column; }
   .tile-fluent .mini-fence { border-radius: 8px; background: var(--mini-panel); backdrop-filter: blur(14px) saturate(120%); border: 1px solid var(--mini-stroke); box-shadow: 0 8px 16px #0000003d; }
-  .tile-custom .mini-fence { border-radius: 8px; background: var(--mini-panel); border: 1px dashed var(--control-strong); }
   .tile-glass .mini-fence { border-radius: 16px; box-shadow: 0 12px 22px -8px #15162250, 0 3px 6px -2px #15162224; }
   .tile-glass .mini-fence::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 2;
     padding: 1px; background: linear-gradient(145deg, #fffffff5, #ffffff25 36%, #53566338 58%, #ffffffcc 88%);
@@ -560,7 +567,7 @@
     .brand { justify-content: center; padding: 8px 0 16px; }
     .brand-name, .nav-text, .nav-footer, .nav-search { display: none; } nav a { justify-content: center; padding: 8px 0; }
     main { padding: 16px 12px 24px; } .card { padding: 12px; } .card.child, .rows > .card, #pluginList > .card.child { padding-left: 12px; }
-    .style-tiles, .theme-files, .chips, .fb-kinds, .fb-field { padding-left: 0; } .newrule, .cond-list, .fb-preview { padding-left: 12px; }
+    .style-tiles, .own-theme, .chips, .fb-kinds, .fb-field { padding-left: 0; } .newrule, .cond-list, .fb-preview { padding-left: 12px; }
     .about-head { gap: 14px; } .about-head .brand-mark { width: 44px; height: 44px; }
   }
   /* Liquid Glass keeps the Fluent sheet (an opaque window has nothing to refract); only the
@@ -718,16 +725,14 @@
           <label class="tile tile-glass"><input type="radio" name="themeStyle" value="liquidGlass">
             <span class="shot" aria-hidden="true"><span class="mini-fence"><span class="preview-title">工作空间</span><span class="mini-items"><span class="file-icon folder ic">&#xE8B7;</span><span class="file-icon ic">&#xE8A5;</span><span class="file-icon sheet ic">&#xE9F9;</span></span></span></span>
             <span class="cap">Liquid Glass · 液态玻璃</span></label>
-          <label class="tile tile-custom"><input type="radio" name="themeStyle" value="custom">
-            <span class="shot" aria-hidden="true"><span class="mini-fence"><span class="preview-title">工作空间</span><span class="mini-items"><span class="file-icon folder ic">&#xE8B7;</span><span class="file-icon ic">&#xE8A5;</span><span class="file-icon sheet ic">&#xE9F9;</span></span></span></span>
-            <span class="cap">自定义 · 主题文件</span></label>
         </div>
         <div class="s style-note" id="liveWallpaperNote" aria-live="polite" hidden></div>
-        <div class="theme-files" id="customThemeRow" hidden>
-          <div class="actions"><select id="customTheme" aria-label="主题文件"></select><button id="openThemes">打开主题文件夹</button><button id="themeGuide">写法说明</button></div>
-          <div class="s" id="customThemeHelp"></div>
-          <div class="s error" id="customThemeError" aria-live="polite" hidden></div>
-        </div></div>
+        <details class="own-theme" id="ownTheme"><summary class="s"><span>用主题文件自己做一个</span><span class="ic chev">&#xE70D;</span></summary>
+          <div class="theme-files">
+            <div class="actions"><select id="customTheme" aria-label="主题文件"></select><button id="openThemes">打开主题文件夹</button><button id="themeGuide">写法说明</button></div>
+            <div class="s" id="customThemeHelp"></div>
+            <div class="s error" id="customThemeError" aria-live="polite" hidden></div>
+          </div></details></div>
       <div class="card"><div class="l"><span class="ic" data-alt="&#xE793;">&#xE7A1;</span><div><div class="t">颜色模式</div></div></div>
         <select data-bind="theme"><option value="followWindowsMode">跟随 Windows 模式</option><option value="followAppMode">跟随应用模式</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE700;</span><div><div class="t">菜单颜色</div><div class="s">托盘菜单，以及栅栏和图标的右键菜单</div></div></div>
@@ -1248,68 +1253,83 @@
     preview.style.setProperty('--preview-tint-strength', settings.icons.tintStrength);
     preview.style.setProperty('--preview-title-align', settings.titleAlign || 'left');
   }
-  // 主题风格: Fluent, Liquid Glass or 自定义 (a theme file of the themes folder, `customTheme`).
-  // 自定义 shows its row of files under the tiles and picks the first file at once. With no file
-  // yet, the host writes the three example themes into a themes folder that does not exist
-  // (`quiet`: no Explorer window) and the first one is used when its list arrives; a folder the
-  // user emptied stays empty and the row says how to add a file (the tile stays chosen on this
-  // page until another is).
-  let themeCustomOpen = false;
+  // 主题风格: Fluent, Liquid Glass and the ready-made themes the host lists (`readyThemes`), a
+  // card each, drawn from the theme's own values. A card of a ready-made theme sets
+  // `customTheme` to `builtin:<name>`. A theme file of the user's own (`customTheme` without
+  // that start) is chosen in the list under 「用主题文件自己做一个」; the line is open while a file
+  // is in use, and then no card is chosen.
+  const READY = 'builtin:';
+  const ownThemeFile = () => { const name = state.settings.customTheme || ''; return name.startsWith(READY) ? '' : name; };
   function bindThemeStyle() {
-    const custom = !!state.settings.customTheme || themeCustomOpen;
-    const value = custom ? 'custom' : state.settings.themeStyle || 'fluent';
+    readyTiles();
+    const own = ownThemeFile();
+    const value = own ? '' : state.settings.customTheme || state.settings.themeStyle || 'fluent';
     document.querySelectorAll('input[name=themeStyle]').forEach(radio => {
       radio.checked = radio.value === value;
       radio.onchange = () => {
         if (!radio.checked) return;
-        if (radio.value === 'custom') {
-          themeCustomOpen = true;
-          const first = (state.customThemes || [])[0];
-          if (first && !state.settings.customTheme) {
-            state.settings.customTheme = first;
-            bindThemeStyle(); bindCustomTheme();
-            commit('customTheme');
-          } else {
-            if (!first) send({ type: 'action', name: 'openThemesFolder', quiet: true });
-            bindThemeStyle(); bindCustomTheme();
-          }
-          return;
-        }
-        themeCustomOpen = false;
-        state.settings.themeStyle = radio.value;
-        state.settings.customTheme = null;
+        const ready = radio.value.startsWith(READY);
+        if (!ready) state.settings.themeStyle = radio.value;
+        state.settings.customTheme = ready ? radio.value : null;
         bindThemeStyle(); bindCustomTheme();
-        commit('themeStyle');
+        commit(ready ? 'customTheme' : 'themeStyle');
       };
     });
-    reveal(document.getElementById('customThemeRow'), custom);
+    if (own) document.getElementById('ownTheme').open = true;
+  }
+  // The cards of the ready-made themes: copies of the Fluent card (with Liquid Glass's rim for
+  // a theme on that base), made again when the list or the language changes. Each preview
+  // takes its theme's values in the page's colour mode: the plate (`glassLayerFill` over
+  // `tint`), the corner, the edge, the shadow, the frosting and the title colour.
+  function readyTiles() {
+    const host = document.getElementById('desktopPreview'), ready = state.readyThemes || [];
+    const key = document.documentElement.lang + ready.map(r => r.name).join();
+    if (host.dataset.ready !== key) {
+      host.dataset.ready = key;
+      host.querySelectorAll('.tile-ready').forEach(tile => tile.remove());
+      const names = { solid: t("纯色"), frosted: t("磨砂玻璃"), warm: t("暖色"), midnight: t("夜蓝") };
+      for (const { name, theme } of ready) {
+        const tile = host.querySelector('.tile-fluent').cloneNode(true);
+        tile.className = 'tile tile-ready ' + (theme.base === 'liquidGlass' ? 'tile-glass' : 'tile-fluent');
+        tile.querySelector('input').value = READY + name;
+        tile.querySelector('.cap').textContent = names[name] || name;
+        host.append(tile);
+      }
+    }
+    const mode = document.documentElement.classList.contains('light') ? 'light' : 'dark';
+    host.querySelectorAll('.tile-ready').forEach((tile, i) => {
+      const theme = ready[i].theme, v = { ...theme, ...theme[mode] }, glass = theme.base === 'liquidGlass';
+      const fence = tile.querySelector('.mini-fence').style, wash = c => `linear-gradient(${c}, ${c})`;
+      fence.borderRadius = (v.cornerRadius ?? (glass ? 16 : 8)) + 'px';
+      fence.background = glass ? v.tint || '' : [v.glassLayerFill, v.tint].filter(Boolean).map(wash).concat('var(--mini-panel)').join();
+      if (glass) fence.backdropFilter = `blur(${(v.blur || 0) / 2}px)`;
+      else fence.borderColor = v.glassRimTop || '';
+      // The cards draw a shadow twice as deep as a fence's, as the Fluent card does.
+      fence.boxShadow = v.shadowOpacity == null ? '' : `0 ${(v.shadowOffset ?? 4) * 2}px ${(v.shadowBlur ?? 8) * 2}px rgb(0 0 0 / ${Math.min(1, v.shadowOpacity * 1.5)})`;
+      tile.querySelector('.preview-title').style.color = v.titleColor || v.textPrimary || '';
+    });
   }
   // The theme files of the themes folder; a chosen file that is gone stays listed with its error.
   function bindCustomTheme() {
     const names = [...(state.customThemes || [])];
-    // 自定义 chosen while the folder had no theme files: the first file that appears is used, as a
-    // click on the tile would.
-    if (themeCustomOpen && !state.settings.customTheme && names.length) {
-      state.settings.customTheme = names[0];
-      bindThemeStyle();
-      commit('customTheme');
-    }
-    const select = document.getElementById('customTheme'), chosen = state.settings.customTheme || '';
+    const select = document.getElementById('customTheme'), chosen = ownThemeFile();
     if (chosen && !names.includes(chosen)) names.push(chosen);
     // Rebuilt only when the list changed: every host state passes through here, and a rebuild
-    // closes the list while it is open.
+    // closes the list while it is open. The first row stands for no theme file in use.
     const listed = [...select.options].map(o => o.text);
-    const wanted = names.length ? names : [t("还没有主题文件")];
+    const wanted = [names.length ? t("选一个主题文件") : t("还没有主题文件"), ...names];
     if (listed.join('\n') !== wanted.join('\n')) {
-      select.replaceChildren(...(names.length ? names.map(name => new Option(name, name)) : [new Option(wanted[0], '')]));
+      select.replaceChildren(new Option(wanted[0], ''), ...names.map(name => new Option(name, name)));
+      select.options[0].hidden = names.length > 0;
     }
     select.value = chosen;
     select.disabled = !names.length;
     document.getElementById('customThemeHelp').textContent = names.length
       ? t("主题文件放在 themes 文件夹里，文件保存后栅栏立即更新")
-      : t("themes 文件夹是空的。点“打开主题文件夹”放入主题文件，或看“写法说明”");
+      : t("还没有主题文件。点“打开主题文件夹”放一个进去，或看“写法说明”");
     select.onchange = () => {
-      state.settings.customTheme = select.value || null;
+      if (!select.value) return;
+      state.settings.customTheme = select.value;
       bindThemeStyle();
       commit('customTheme');
     };

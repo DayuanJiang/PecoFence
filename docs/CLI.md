@@ -334,9 +334,10 @@ mode's names where they read and takes the other ones where they would not, such
 light wallpaper; white and black
 also colour the titles, tabs and item counts of fences whose `titleColor` is `theme`, while a fence
 or tab with a `titleColor` of its own keeps it; default auto),
-`customTheme` (the name of a theme file in the `themes` folder next to `config.json`, without
-`.json`; while it loads, its base style takes the place of `themeStyle`; `null` = the built-in
-style; see [THEMES.md](THEMES.md)),
+`customTheme` (a ready-made theme, `builtin:solid`, `builtin:frosted`, `builtin:warm` or
+`builtin:midnight`, or the name of a theme file in the `themes` folder next to `config.json`,
+without `.json`; while it loads, its base style takes the place of `themeStyle`; `null` = the
+built-in style; see [THEMES.md](THEMES.md)),
 `font` (「字体」 on the settings page: the family of the fence titles, tabs and item names, such as
 `"Malgun Gothic"` or `"微软雅黑"`; it takes the place of the theme file's fonts and of Windows'
 fonts at their sizes and weights; a family that is not installed is left aside; `null` = 默认),

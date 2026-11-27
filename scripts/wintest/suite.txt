@@ -275,7 +275,7 @@ o3-notices-page    1   ec2    debug   owner3-ux3-notices.ps1         --var Part=
 o3-folder          5   ec2    release owner3-ux3-folder.ps1
 issues-small       3   ec2    release issues-small.ps1
 o3-keys            4   ec2    release owner3-ux3-keys.ps1
-o3-looks           4   ec2    release owner3-ux3-looks.ps1           --extra ui/themes --var Look=fluent-dark-bright,glass-light-dark
+o3-looks           4   ec2    release owner3-ux3-looks.ps1           --var Look=fluent-dark-bright,glass-light-dark
 o3-icons3          2   ec2    release owner3-ux3-icons3.ps1          --var Part=F
 o3-windows         4   vm     debug   owner3-ux3-windows.ps1
 # Owner round, the night of 2026-11-12: latency of everyday actions (each part holds one bound).
@@ -395,3 +395,5 @@ fileop-long-delete 1   ec2    release fileop-then-key.ps1            --var Op=lo
 fileop-key-away    2   ec2    release fileop-then-key.ps1            --var Op=away
 # 图标融入背景 (usage statistics, feedback #90): how much colour a calm icon keeps, and the full colours of the fence the pointer is in, of the other fence, after the pointer leaves and with the switch off again.
 usage-blend        1   ec2    release usage-blend.ps1
+# 主题风格 (usage statistics, feedback #234): the four ready-made themes are cards and one click applies each; the list of theme files under 「用主题文件自己做一个」, the starter file, the old example files; 纯色 covers a busy wallpaper in light and dark mode.
+theme-cards        2   ec2    debug   theme-cards.ps1                --extra ui/themes

@@ -1,0 +1,18 @@
+{
+  "base": "fluent",
+  "cornerRadius": 6,
+  "shadowBlur": 10,
+  "shadowOffset": 3,
+  "light": {
+    "glassLayerFill": "#F3F3F3FF",
+    "glassRimTop": "#00000033",
+    "glassRimBottom": "#00000033",
+    "shadowOpacity": 0.22
+  },
+  "dark": {
+    "glassLayerFill": "#202020FF",
+    "glassRimTop": "#FFFFFF33",
+    "glassRimBottom": "#FFFFFF33",
+    "shadowOpacity": 0.45
+  }
+}
