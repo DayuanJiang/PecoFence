@@ -88,6 +88,10 @@ from a few central places of the program:
 
 - **`start`** with `at_sign_in`, `by_hand`, `after_update` or `after_crash`; **`exit`**.
 - **`hotkey`** with `peek`, `double_ctrl`, `dialog_jump` or `windows_desktop`.
+- **`update`**, when the ZIP edition's own update left something to do, with `not_undone`
+  (a failed update could not put every old file back; the next start tries again) or
+  `stepped_back` (the new version did not get through its first minute twice and the old one
+  was put back).
 - **`dialog_jump`**, when 对话框跳转 sends an Open / Save dialog to a folder, with how it was
   asked for: `on_return` (back in the dialog from Explorer or a folder fence), `fence_press`
   (a folder fence pressed with the dialog in front), `ctrl_g` or `offer` (its offer card was

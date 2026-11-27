@@ -310,6 +310,10 @@ fn main() -> Result<()> {
         app.shutdown();
     }
     drop(cell);
+    // A new version of the ZIP edition that ends as it should runs: the old one's files go.
+    if !START_NEW_VERSION.load(std::sync::atomic::Ordering::Relaxed) {
+        app::confirm_zip_update();
+    }
     // The next start looks for this line: a log without it ended in a hang or a kill.
     tracing::info!(
         code,

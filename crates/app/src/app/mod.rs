@@ -97,7 +97,7 @@ mod testscript;
 mod tools;
 mod undo;
 mod updates;
-pub(crate) use updates::finish_zip_update;
+pub(crate) use updates::{confirm_zip_update, finish_zip_update};
 mod usage;
 mod vdesktops;
 mod view;
@@ -2566,6 +2566,8 @@ impl App {
         app.arm_plugins_check(true);
         // Last of the startup balloons, so it is the one left showing.
         app.offer_crash_feedback();
+        // Before the welcome cards, which wait for a card that shows.
+        app.after_zip_update_start();
         app.offer_welcome();
         if args.open_settings {
             app.queue.push(Command::OpenSettings);

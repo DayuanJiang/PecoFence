@@ -35,9 +35,10 @@ initiate, such as moving, renaming, copying and deleting, operate on real files.
 **Settings → About → Check for updates** tells you when a newer version is out.
 **Download and install** there, or **Update** on the card and in the tray menu, downloads
 the new ZIP, replaces the program files in this folder and starts the new version; your
-`config` folder and files you added stay. When the folder cannot be written or the download
-fails, the download page opens instead: exit PecoFence and extract the new ZIP over this
-folder. A copy installed with winget is upgraded with `winget upgrade`.
+`config` folder and files you added stay. When the folder cannot be written, is on a FAT or
+exFAT drive (many USB sticks) or the download fails, the download page opens instead: exit
+PecoFence and extract the new ZIP over this folder. A copy installed with winget is upgraded
+with `winget upgrade`.
 
 Exit restores Windows desktop icons. If needed, use **Fix missing desktop icons**
 in the tray menu, or **Show Windows desktop icons** in Settings → About.
