@@ -366,6 +366,17 @@ pub(super) fn on_keydown(
             } else {
                 v.selected.clear();
                 v.type_ahead.clear();
+                // During a Peek the fence itself is in front after a press on its title (a
+                // press on its icons leaves the keyboard with the dimmer, which ends the Peek
+                // at Esc): Esc ends the Peek here too. It ended nothing, three times over,
+                // after a fence had been moved or rolled by its title during the Peek.
+                if h.behavior.floating.get() && lparam & (1 << 30) == 0 {
+                    tracing::info!(
+                        fence = %h.fence_id,
+                        "Esc in a fence that is in front during a Peek: the Peek ends"
+                    );
+                    queue.push(Command::EndPeek("Esc pressed"));
+                }
             }
             seer::close();
             quicklook::close();
