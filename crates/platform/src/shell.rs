@@ -1407,19 +1407,21 @@ fn fit_within(w: u32, h: u32, max_px: u32) -> Option<(u32, u32)> {
 /// prompts and Ctrl+Z undo in Explorer (plan §5.9 / §5.12 `IFileOperation`).
 /// Returns `Ok(false)` when the user cancelled.
 pub fn move_to_folder(paths: &[PathBuf], dest: &Path, owner: Option<HWND>) -> Result<bool> {
-    transfer_to_folder(paths, dest, owner, false, false)
+    transfer_to_folder(paths, dest, owner, false, false, true)
 }
 
 /// One shell file operation (`IFileOperation`, with undo and the shell's own conflict /
 /// progress UI): moves or copies `paths` into `dest`. Blocks until it finishes — callers on
 /// the UI thread run it on a worker thread with its own STA (the operation takes hundreds of
-/// milliseconds on a OneDrive folder). Returns false when the user aborted.
+/// milliseconds on a OneDrive folder). Returns false when the user aborted. `record_undo`: the
+/// operation gets a record in Windows' undo list; false for one the caller undoes itself.
 pub fn transfer_to_folder(
     paths: &[PathBuf],
     dest: &Path,
     owner: Option<HWND>,
     copy: bool,
     rename_on_collision: bool,
+    record_undo: bool,
 ) -> Result<bool> {
     if paths.is_empty() {
         return Ok(true);
@@ -1427,7 +1429,10 @@ pub fn transfer_to_folder(
     // SAFETY: COM calls on objects created here; the caller's thread has COM initialized.
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL as u32)?;
-        let mut flags = (FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOF_NOCONFIRMMKDIR) as u32;
+        let mut flags = FOF_NOCONFIRMMKDIR as u32;
+        if record_undo {
+            flags |= (FOF_ALLOWUNDO | FOFX_ADDUNDORECORD) as u32;
+        }
         if rename_on_collision {
             flags |= FOF_RENAMEONCOLLISION as u32;
         }

@@ -163,8 +163,13 @@ impl App {
             owner,
             then,
         } = op;
+        // The copies of a paste within their folder are taken back here (`UndoStep::Created`),
+        // so Windows' undo list gets no record of them: its own undo of one copy keeps Explorer
+        // busy for 22 to 136 s on a desktop of 2,000 files (1 s with 300), and the copy stays
+        // that long.
+        let recorded = !matches!(then, FileOpThen::Duplicate);
         self.run_fileop(owner, then, move |owner| {
-            shell::transfer_to_folder(&paths, &dest, owner, copy, rename_on_collision)
+            shell::transfer_to_folder(&paths, &dest, owner, copy, rename_on_collision, recorded)
         });
     }
 
@@ -384,7 +389,9 @@ impl App {
                 FileOpThen::ToDesktop { .. } => {
                     self.note_fileop_for_undo("files onto the desktop", true)
                 }
-                FileOpThen::Duplicate => self.note_fileop_for_undo("pasted copies", true),
+                // Not in Windows' list (`start_fileop`): the copies are noted below, once the
+                // last of them is claimed.
+                FileOpThen::Duplicate => {}
                 FileOpThen::Rename => self.note_fileop_for_undo("rename through the shell", true),
                 // Shift+Delete, and a delete that put nothing into the Recycle Bin (a drive
                 // without one, the bin switched off, a delete inside the bin), leave nothing
@@ -506,7 +513,14 @@ impl App {
                 // into: routes for the desktop ones, taken at once so they never show where
                 // the rules would put them.
                 let routes = self.pending_routes.len();
-                self.claim_pasted_duplicates(Some(serial));
+                let made = self.claim_pasted_duplicates(Some(serial));
+                // Ctrl+Z takes these copies away again, to the Recycle Bin, as it does with a
+                // file 新建 made (also the copies of a paste that was cancelled halfway).
+                tracing::info!(
+                    copies = made.len(),
+                    "paste: its copies are the step Ctrl+Z takes back (not in Windows' undo list)"
+                );
+                self.note_created_for_undo(made);
                 if self.pending_routes.len() > routes {
                     let report = self.sync_desktop_if_available("paste");
                     self.route_pending_creation();

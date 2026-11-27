@@ -18,8 +18,11 @@
 #      files are (about a minute; not in the default parts)
 #   P  fileops-13: a pasted copy is put into the fence within 75 ms of Ctrl+V (it waited 60 ms
 #      for more changes of the folder; Windows' desktop lists the copy after 50 to 58 ms)
+#   U  fileops-20: Ctrl+Z after Ctrl+C, Ctrl+V takes the copy away at once, into the Recycle Bin
+#      (handed to Windows it took Explorer 17 s with 1,000 files on the desktop, 22 to 136 s
+#      with 2,000), and the step before the paste is still the next one
 # Default: all parts.
-if (-not $Part) { $Part = 'ABCDEGHIMKJFP' }
+if (-not $Part) { $Part = 'ABCDEGHIMKJFPU' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\rec.ps1
 function SfClean() {
@@ -428,6 +431,43 @@ if ($Part -match 'P') {
   $median = if ($rest.Count) { $rest[[int](($rest.Count - 1) / 2)] } else { -1 }
   Check 'P1 the copy is put into the fence within 75 ms of Ctrl+V (median of six pastes)' ($rest.Count -ge 5 -and $median -ge 0 -and $median -le 75) "ms from Ctrl+V to the fence taking the new file: first paste $($ms | Select-Object -First 1), then $($rest -join ', '); median $median"
   Get-ChildItem -LiteralPath $PfDesk -Filter '* - Copy*' | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
+if ($Part -match 'U') {
+  Case 'U fileops-20 Ctrl+Z after a paste'
+  Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+  foreach ($k in 1..3) { DeskFile "z$k 粘贴.txt" | Out-Null }
+  Start-Sleep -Seconds 2
+  SfMk 'Undo' '1100,440,340,200' '^z\d 粘贴'
+  ParkMouse; Start-Sleep -Seconds 2
+  # A step Windows keeps (a delete), then the paste.
+  $p = ItemAt 'Undo' (@(SfNames 'Undo' | Where-Object { $_ -match '^z1' })[0])
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400; [G]::Press(0x2E); Start-Sleep -Seconds 2
+  $deleted = -not (Test-Path -LiteralPath (Join-Path $PfDesk 'z1 粘贴.txt'))
+  $p = ItemAt 'Undo' (@(SfNames 'Undo' | Where-Object { $_ -match '^z2' })[0])
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  # Chord holds Ctrl as a person does: when the desktop was in front a moment ago, the first
+  # Ctrl+V is PecoFence's shortcut for the desktop, and it sends the V on to the fence.
+  Chord 0x11 0x43; Start-Sleep -Milliseconds 400
+  Chord 0x11 0x56
+  $t = [Diagnostics.Stopwatch]::StartNew(); while ((SfCount '^z2.* - Copy') -eq 0 -and $t.ElapsedMilliseconds -lt 8000) { Start-Sleep -Milliseconds 100 }
+  $made = SfCount '^z2.* - Copy'
+  Start-Sleep -Milliseconds 1200
+  Chord 0x11 0x5A
+  $t = [Diagnostics.Stopwatch]::StartNew(); while ((SfCount '^z2.* - Copy') -gt 0 -and $t.ElapsedMilliseconds -lt 8000) { Start-Sleep -Milliseconds 50 }
+  $ms = [int]$t.ElapsedMilliseconds; $left = SfCount '^z2.* - Copy'
+  Start-Sleep -Milliseconds 800
+  $inBin = 0
+  foreach ($i in @(Get-ChildItem -LiteralPath (RecycleDir) -Filter '$I*' -Force -ErrorAction SilentlyContinue)) {
+    if ([Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($i.FullName)) -match 'z2 粘贴 - Copy') { $inBin++ }
+  }
+  Check 'U1 Ctrl+Z after a paste: the copy is gone within 1.5 s and is in the Recycle Bin' ($made -eq 1 -and $left -eq 0 -and $ms -le 1500 -and $inBin -eq 1) "copies made: $made; left: $left, $ms ms after Ctrl+Z; in the Recycle Bin: $inBin"
+  # Windows' list holds no record of the paste: its newest one is the delete before it.
+  Chord 0x11 0x5A
+  $t = [Diagnostics.Stopwatch]::StartNew(); while (-not (Test-Path -LiteralPath (Join-Path $PfDesk 'z1 粘贴.txt')) -and $t.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 100 }
+  Check 'U2 the next Ctrl+Z brings back the file deleted before the paste' ($deleted -and (Test-Path -LiteralPath (Join-Path $PfDesk 'z1 粘贴.txt'))) "deleted before the paste: $deleted; back: $(Test-Path -LiteralPath (Join-Path $PfDesk 'z1 粘贴.txt')) after $([int]$t.ElapsedMilliseconds) ms; z2 and z3 there: $(SfCount '^z[23] 粘贴\.txt$')"
+  Pf fence delete Undo | Out-Null
+  Clear-RecycleBin -Force -ErrorAction SilentlyContinue
 }
 
 if ($Part -match 'F') {

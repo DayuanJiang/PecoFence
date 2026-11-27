@@ -1302,6 +1302,7 @@ impl App {
                         dir: dest.clone(),
                         known,
                         sources: paths,
+                        made: Vec::new(),
                     });
                     self.pasted = Some(self.paste_started(fence, Vec::new()));
                 }
@@ -1524,8 +1525,9 @@ impl App {
     /// Copies that pastes still running have made so far go into the fence pasted into: a
     /// route for each (it bypasses the rules) and a place in the selection to come. Called
     /// before a desktop sync, so a copy never shows in the fence the rules would pick, and
-    /// when the paste `done` has finished, which forgets that paste.
-    pub(super) fn claim_pasted_duplicates(&mut self, done: Option<u64>) {
+    /// when the paste `done` has finished, which forgets that paste: all the copies it made
+    /// are returned then.
+    pub(super) fn claim_pasted_duplicates(&mut self, done: Option<u64>) -> Vec<PathBuf> {
         let mut dups = std::mem::take(&mut self.paste_dups);
         for d in &mut dups {
             let landed = pasted_duplicates(&d.known, &dir_entries(&d.dir), &d.sources);
@@ -1537,6 +1539,7 @@ impl App {
             tracing::info!(%fence, copies = landed.len(), virtual_fence, "pasted copies found");
             for path in landed {
                 d.known.insert(path.clone());
+                d.made.push(path.clone());
                 if virtual_fence && !self.pending_routes.iter().any(|r| r.path == path) {
                     self.pending_routes.push(PendingRoute {
                         fence,
@@ -1550,10 +1553,12 @@ impl App {
                 }
             }
         }
-        if let Some(serial) = done {
-            dups.retain(|d| d.serial != serial);
-        }
+        let made = done
+            .and_then(|serial| dups.iter().position(|d| d.serial == serial))
+            .map(|i| dups.remove(i).made)
+            .unwrap_or_default();
         self.paste_dups = dups;
+        made
     }
 
     /// The record of a paste into `fence` that starts now and will bring `paths`: it notes
