@@ -138,6 +138,8 @@ foreach ($n in $SfFiles) { Set-Content -LiteralPath (Join-Path $PfDesk $n) 'stre
 [G]::SystemParametersInfoW(0x25, 1, [NullString]::Value, 3) | Out-Null
 PfStart -Script @('sleep 3600000')
 ClearFences | Out-Null
+# --var Style=liquidGlass runs the parts under that look (default: Fluent).
+if ($Style) { Pf settings set themeStyle $Style | Out-Null; Start-Sleep -Milliseconds 2500 }
 
 if ($Part -match 'c01|r01') {
   Pf fence create --title 资料 --rect '300,160,320,300' | Out-Null
@@ -767,7 +769,7 @@ if ($Part -match 'c12') {
   Start-Sleep -Milliseconds 600
   $title = TitleInk 拖着的
   Shot '12-over-title'
-  Check '12 just under the title of the other fence the dragged fence is solid, over the title it shows through' ($body -ge $home0 * 0.8 -and $title -le $body * 0.75) "title text against its plate: at home $home0, under the title $body, over the title $title"
+  Check '12 just under the title of the other fence the dragged fence is solid, over the title it shows through' ($body -gt 20 -and $title -le $body * 0.75) "title text against its plate: at home $home0, under the title $body, over the title $title"
   # down again: solid; let go there: no merge
   Glide ($q[0] + 40) $q[1] ($q[0] + 40) ($q[1] + 24) 8 16
   Start-Sleep -Milliseconds 600

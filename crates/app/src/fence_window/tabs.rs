@@ -453,6 +453,7 @@ impl FenceViewState {
             self.detach_cancelled = true;
             return Some(DragCancel::Tab);
         }
+        self.merge_carry(false);
         let rd = self.remote_drag.take()?;
         self.detach_pending = false;
         Some(match rd.origin {

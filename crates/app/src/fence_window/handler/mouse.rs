@@ -555,6 +555,7 @@ pub(super) fn on_lbuttonup(
     flush_window_drag(view, hwnd, Instant::now(), Some((release.x, release.y)));
     let remote = view.borrow_mut().as_mut().and_then(|v| {
         v.detach_pending = false;
+        v.merge_carry(false);
         v.remote_drag.take()
     });
     if let Some(drag) = remote {
@@ -863,6 +864,7 @@ pub(super) fn on_capturechanged(
             );
         }
         v.detach_pending = false;
+        v.merge_carry(false);
         if let Some(rd) = v.remote_drag.take() {
             hide_drag_feedback(&v.behavior);
             for (fence, hwnd) in std::iter::once((rd.fence, rd.hwnd))
