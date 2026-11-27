@@ -61,6 +61,9 @@ function UpPartN() {
   $t1 = [L]::Text($n)
   Check 'the undo card names the deleted fence' ($n -ne [IntPtr]::Zero -and $t1 -match '临时甲') "title='$t1'"
   if ($Record) { RecMark '接着删除栅栏“临时乙”' }
+  # The undo card shows once: made new, so this delete is one whose card is due while the
+  # first card is still up (as the first 立即应用 would be), and the card takes its texts.
+  UndoCardsNew
   UpMenuDelete '临时乙' | Out-Null
   Start-Sleep -Milliseconds 1200
   $n2 = UpNotice
@@ -105,6 +108,7 @@ function UpPartN() {
   Chord 0x11 0x5A; Start-Sleep -Milliseconds 1200
   Check 'Ctrl+Z then brings back the older fence too' ($null -ne (UpFence '临时甲')) "临时甲=$($null -ne (UpFence '临时甲'))"
   # A new card after one that left by its button: it shows, and x still fades it out.
+  UndoCardsNew
   UpMenuDelete '临时甲' | Out-Null
   $n3 = UpWaitNotice
   Start-Sleep -Milliseconds 700
@@ -114,6 +118,7 @@ function UpPartN() {
   Check 'x closes the card' ((UpNotice) -eq [IntPtr]::Zero) "notice=$(UpNotice)"
   # With Windows' animations off the card goes at once.
   [Anim]::Set($false); Start-Sleep -Milliseconds 800
+  UndoCardsNew
   UpMenuDelete '临时乙' | Out-Null
   $n4 = UpWaitNotice
   Start-Sleep -Milliseconds 700

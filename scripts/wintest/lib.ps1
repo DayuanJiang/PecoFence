@@ -1063,6 +1063,19 @@ function FenceIds() {
 }
 function FenceGet($t) { $j = PfJson fence get $t; if ($j.fence) { return $j.fence }; return $j }
 
+# The undo cards (after a fence delete from its menu, 立即应用, a fence sent to another virtual
+# desktop) show once each; notices.json beside config.json keeps which were shown, and PecoFence
+# reads it each time. Steps that need such a card again in one job make the three new first, as
+# on fresh data.
+function UndoCardsNew() {
+  $f = Join-Path (Split-Path ((TJson paths).config)) 'notices.json'
+  if (-not (Test-Path $f)) { return }
+  $j = Get-Content $f -Raw | ConvertFrom-Json
+  foreach ($n in 'undoDeleteShown', 'undoRulesShown', 'undoDesktopsShown') { if ($j.PSObject.Properties[$n]) { $j.$n = $false } }
+  [IO.File]::WriteAllText($f, ($j | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+  Log 'undo cards: new again (notices.json)'
+}
+
 # Desktop files: one with that name (and a line of text), and the fence title of a desktop item.
 function DeskFile($name) { $p = Join-Path $PfDesk $name; Set-Content -LiteralPath $p -Value "hold-out $name" -Encoding ASCII; return $p }
 # The fence an item is in (by display name or file name), read from the test instance or, after

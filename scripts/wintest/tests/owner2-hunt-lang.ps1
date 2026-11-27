@@ -345,7 +345,9 @@ function HlCards($lang) {
   Pf settings set language $lang | Out-Null
   Start-Sleep -Milliseconds 1500
   HlCloseNotice
-  # 「已删除栅栏」 with 撤销: an empty fence deleted from its menu (the last entry but one).
+  # 「已删除栅栏」 with 撤销: an empty fence deleted from its menu (the last entry but one). The
+  # card shows once, so it is made new for each language.
+  UndoCardsNew
   $long = 'Geschwindigkeitsbegrenzungen 季度报告'
   Pf fence create --title $long --rect '700,60,330,200' | Out-Null
   Start-Sleep -Milliseconds 900
