@@ -474,6 +474,8 @@ impl App {
         // menu keeps TIMER_SAVE from saving meanwhile: save pending changes first.
         self.state.save_if_dirty();
         let owner = self.control.hwnd();
+        // Our own entries only: in the look of Windows 11's menus where Windows has it.
+        menu.windows_11_look();
         let cmd = self.track_menu("tray", || menu.show(owner, x, y));
         match cmd {
             CMD_TOGGLE_FENCES => self.toggle_all_fences("tray menu"),
@@ -1639,6 +1641,8 @@ impl App {
             .unwrap_or(self.control.hwnd());
         // Saved first, as for the tray menu.
         self.state.save_if_dirty();
+        // Our own entries only: in the look of Windows 11's menus where Windows has it.
+        menu.windows_11_look();
         let cmd = self.track_menu("fence", || menu.show_context(owner, x, y));
         tracing::info!(cmd, "fence menu closed");
         match cmd {

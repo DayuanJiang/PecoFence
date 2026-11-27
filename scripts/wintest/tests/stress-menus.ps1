@@ -17,8 +17,11 @@
 #   X  menus-13  the fence menu's 新建 has the kinds of files Explorer's 新建 makes
 #   H  menus-21  a name another file has keeps the name box open with a line under it
 #   P  menus-14  the first right-click on a picture or an archive after a start is as fast as the later ones
-# run.sh [--bin <build>] scripts/wintest/tests/stress-menus.ps1 [--var Part=OL...]   (default: all, about 4 minutes)
-if (-not $Part) { $Part = 'OLBNRUTGEAKWSZXHP' }
+#   M            the fence menu and the tray menu in the look of Windows 11's menus (rows 32 DIPs apart and
+#                the rounded highlight, by pixels, light and dark); Windows' classic menus with
+#                PECOFENCE_CLASSIC_MENUS set, which stands in for Windows 10 and a high-contrast theme
+# run.sh [--bin <build>] scripts/wintest/tests/stress-menus.ps1 [--var Part=OL...]   (default: all, about 5 minutes)
+if (-not $Part) { $Part = 'OLBNRUTGEAKWSZXHPM' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 $SmF = '常用'
@@ -514,6 +517,77 @@ if (SmOn 'H') {
   $box = [G]::FindWindowW('PecoFence.Rename', [NullString]::Value)
   Check 'H another name is taken at the next Enter' ((Test-Path -LiteralPath (Join-Path $PfDesk '没人用.txt')) -and -not ($box -ne [IntPtr]::Zero -and [G]::IsWindowVisible($box))) "files: $(@(Get-ChildItem -LiteralPath $PfDesk -Filter '*.txt' | ForEach-Object { $_.Name }) -join ', ')"
   [G]::Press(0x1B); Start-Sleep -Milliseconds 300
+  $null = DeskClick 1300 600
+}
+
+if (SmOn 'M') {
+  Case 'M the fence menu and the tray menu in the look of Windows 11''s menus, the classic ones by PECOFENCE_CLASSIC_MENUS'
+  # One column of a menu row on screen (at four fifths of its width, where no text is): how many
+  # of its pixels have the grey $hot, the screen y of the first, whether the highlight's left
+  # corner is cut round, and the grey of the row's first pixel there.
+  function SmHot($row, $hot, $inset) {
+    $w = $row.R - $row.L; $h = $row.B - $row.T
+    $b = [Px]::Grab($row.L, $row.T, $w, $h)
+    $is = { param($c) ([math]::Abs($c.R - $hot) -le 2 -and [math]::Abs($c.G - $hot) -le 2 -and [math]::Abs($c.B - $hot) -le 2) }
+    $x = [int]($w * 0.8); $n = 0; $first = -1
+    for ($y = 0; $y -lt $h; $y++) { if (& $is ($b.GetPixel($x, $y))) { $n++; if ($first -lt 0) { $first = $y } } }
+    $round = ($first -ge 0 -and -not (& $is ($b.GetPixel($inset, $first))) -and (& $is ($b.GetPixel($inset, [int]($h / 2)))))
+    $edge = $b.GetPixel($x, 0).R
+    $b.Dispose()
+    return [pscustomobject]@{ n = $n; top = $(if ($first -lt 0) { -1 } else { $first + $row.T }); round = $round; edge = $edge }
+  }
+  function SmLook() { return "$(@(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'popup menu look' }) | Select-Object -Last 1)" }
+  foreach ($mode in 'light', 'dark') {
+    $hot = 0xEC; $back = 0xF9; if ($mode -eq 'dark') { $hot = 0x3D; $back = 0x2C }
+    Pf settings set theme $mode | Out-Null
+    Start-Sleep -Seconds 3
+    $null = DeskClick 1300 600
+    $m = SmFenceMenu
+    $look = SmLook
+    $s = 1.0; if ($look -match 'dpi=(\d+)') { $s = [int]$Matches[1] / 96.0 }
+    $want = [int][math]::Round(32 * $s); $inset = [int][math]::Round(4 * $s)
+    $rows = @(MenuRows $m)
+    $r1 = $rows | Where-Object { $_.text -match '^收起|^展开' } | Select-Object -First 1
+    $r2 = $rows | Where-Object { $_.text -match '^重命名' } | Select-Object -First 1
+    [G]::MoveTo([int](($r1.L + $r1.R) / 2), [int](($r1.T + $r1.B) / 2)); Start-Sleep -Milliseconds 500
+    $h1 = SmHot $r1 $hot $inset
+    [G]::MoveTo([int](($r2.L + $r2.R) / 2), [int](($r2.T + $r2.B) / 2)); Start-Sleep -Milliseconds 500
+    $h2 = SmHot $r2 $hot $inset
+    $rest = SmHot $r1 $hot $inset
+    $null = Crop "menus-look-$mode-fence" ([math]::Max(0, $r1.L - 12)) ([math]::Max(0, $r1.T - 12)) ($r1.R - $r1.L + 24) ([int](420 * $s))
+    SmEsc
+    Check "M $($mode): the fence menu's rows are 32 DIPs apart, measured at the highlight on screen" ($h1.top -ge 0 -and ($h2.top - $h1.top) -eq $want -and $look -match 'look="windows 11"') "highlight tops $($h1.top) and $($h2.top), wanted $want apart; log: $($look -replace '^.*popup menu look', '')"
+    Check "M $($mode): the highlight is a rounded rectangle inside the row, on the menu's own ground" ([math]::Abs($h2.n - ($want - 2 * [int][math]::Round(2 * $s))) -le 1 -and $h2.round -and $rest.n -eq 0 -and [math]::Abs($rest.edge - $back) -le 2) "highlight $($h2.n) px of a row of $want, corner cut $($h2.round); a row without the pointer: $($rest.n) px highlighted, grey $($rest.edge) (wanted $back)"
+  }
+  Pf settings set theme light | Out-Null
+  Start-Sleep -Seconds 3
+  [G]::MoveTo(700, 450); Start-Sleep -Milliseconds 200
+  $r = TrayIconRect
+  if ($r) {
+    [G]::RClick([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)); $m = MenuWin 6; Start-Sleep -Milliseconds 600
+    $rows = @(MenuRows $m)
+    $r2 = $rows | Where-Object { $_.text -match '^设置' } | Select-Object -First 1
+    [G]::MoveTo([int](($r2.L + $r2.R) / 2), [int](($r2.T + $r2.B) / 2)); Start-Sleep -Milliseconds 500
+    $h2 = SmHot $r2 0xEC $inset
+    $mr = Rect $m; $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $null = Crop 'menus-look-light-tray' ([math]::Max(0, $mr.L - 12)) ([math]::Max(0, $mr.T - 12)) ($mr.R - $mr.L + 24) ($mr.B - $mr.T + 24)
+    SmEsc
+    Check 'M the tray menu has the same rows and highlight, and is on the screen' (($r2.B - $r2.T) -eq $want -and $h2.round -and $mr.T -ge $wa.Top -and $mr.B -le $wa.Bottom -and $mr.R -le $wa.Right) "row $($r2.B - $r2.T) px (wanted $want), corner cut $($h2.round), menu $($mr.L),$($mr.T),$($mr.R),$($mr.B), work area $($wa.Left),$($wa.Top),$($wa.Right),$($wa.Bottom)"
+  } else { Check 'M the tray icon is found' $false '' }
+  # The switch that stands in for Windows 10 and a high-contrast theme.
+  PfQuit
+  $env:PECOFENCE_CLASSIC_MENUS = '1'
+  PfStart -Lang 'zh-CN'
+  Remove-Item Env:\PECOFENCE_CLASSIC_MENUS
+  Start-Sleep -Seconds 2
+  $m = SmFenceMenu
+  $rows = @(MenuRows $m)
+  $r1 = $rows | Where-Object { $_.text -match '^收起|^展开' } | Select-Object -First 1
+  $r2 = $rows | Where-Object { $_.text -match '^重命名' } | Select-Object -First 1
+  $look = SmLook
+  $null = Crop 'menus-look-classic-fence' ([math]::Max(0, $r1.L - 12)) ([math]::Max(0, $r1.T - 12)) ($r1.R - $r1.L + 24) ([int](300 * $s))
+  SmEsc
+  Check 'M with PECOFENCE_CLASSIC_MENUS set the fence menu is Windows'' classic one, and the log says why' ($r1 -and $r2 -and ($r2.T - $r1.T) -lt [int](28 * $s) -and $look -match 'look="classic"' -and $look -match 'PECOFENCE_CLASSIC_MENUS') "rows $($r2.T - $r1.T) px apart; log: $($look -replace '^.*popup menu look', '')"
   $null = DeskClick 1300 600
 }
 

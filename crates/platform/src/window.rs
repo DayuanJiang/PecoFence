@@ -1209,6 +1209,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
         // Our code runs with exceptions masked, whatever a menu extension left (crate::fpu).
         crate::fpu::restore("window message");
+        // A row of the fence menu or the tray menu, drawn in Windows 11's look.
+        if let Some(result) = crate::menu_w11::owner_draw(msg, lparam.0) {
+            return LRESULT(result);
+        }
         // A shell context menu being tracked on this thread gets first pick of menu messages.
         let forwarded = crate::shell_menu::forward_menu_message(msg, wparam.0, lparam.0);
         if forwarded.is_some() {

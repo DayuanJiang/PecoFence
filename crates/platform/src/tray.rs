@@ -447,6 +447,8 @@ pub struct PopupMenu {
     tips: RefCell<Vec<(u32, String)>>,
     /// Access keys from `key`: the letter, and the item's command id or its submenu.
     keys: RefCell<Vec<(char, MenuKey)>>,
+    /// Set by `windows_11_look` until the menu is shown.
+    windows_11_look: Cell<bool>,
     /// Where the next item goes (`insert_from`); None appends.
     at: Cell<Option<u32>>,
     /// The position of the item added last, for `icon`, `tip` and `radio`.
@@ -575,6 +577,7 @@ impl PopupMenu {
             bitmaps: RefCell::default(),
             tips: RefCell::default(),
             keys: RefCell::default(),
+            windows_11_look: Cell::new(false),
             at: Cell::new(None),
             last: Cell::new(None),
         }
@@ -650,6 +653,55 @@ impl PopupMenu {
             .borrow_mut()
             .push((letter.to_ascii_uppercase(), key));
         self
+    }
+
+    /// This menu holds only PecoFence's own entries: where Windows 11 draws its own menus in
+    /// its new look, the rows of this menu and of its submenus are drawn in that look too
+    /// (`menu_w11`); on Windows 10, under a high-contrast theme and with
+    /// `PECOFENCE_CLASSIC_MENUS` set they stay Windows' to draw.
+    pub fn windows_11_look(&self) -> &Self {
+        self.windows_11_look.set(true);
+        self
+    }
+
+    /// Hands the rows to `menu_w11` for a menu about to open at `(x, y)`, or logs why not.
+    fn apply_look(&self, x: i32, y: i32) {
+        if !self.windows_11_look.replace(false) {
+            return;
+        }
+        if let Some(reason) = crate::menu_w11::classic_reason() {
+            tracing::info!(look = "classic", reason, "popup menu look");
+            return;
+        }
+        let monitor = crate::monitors::query(crate::monitors::monitor_from_point(x, y));
+        let dpi = monitor
+            .as_ref()
+            .map_or(USER_DEFAULT_SCREEN_DPI as u32, |m| m.dpi);
+        let dark = DARK_MENUS.load(Ordering::Relaxed);
+        let colors = crate::menu_w11::colors(dark);
+        let scaled = |dip: f32| (dip * dpi as f32 / 96.0).round() as i32;
+        let small = scaled(crate::menu_w11::SMALL_GLYPH);
+        let marks = [
+            glyph_bitmap('\u{E73E}', small, colors.text),
+            glyph_bitmap('\u{E915}', scaled(16.0), colors.text),
+            glyph_bitmap('\u{E76C}', small, colors.second),
+        ];
+        let handle = |b: &Option<HBITMAP>| b.map_or(core::ptr::null_mut(), |b| b.0);
+        let objects = crate::menu_w11::begin(
+            self.hmenu.0,
+            &crate::menu_w11::Look {
+                dpi,
+                dark,
+                text_face: crate::fonts::han_text_face(),
+                check: handle(&marks[0]),
+                dot: handle(&marks[1]),
+                arrow: handle(&marks[2]),
+                max_height: monitor.map_or(i32::MAX, |m| m.work_area.bottom - m.work_area.top),
+            },
+        );
+        let mut bitmaps = self.bitmaps.borrow_mut();
+        bitmaps.extend(marks.into_iter().flatten());
+        bitmaps.extend(objects.into_iter().map(HBITMAP));
     }
 
     /// Marks the item added last as one choice of several: checked, it shows a bullet instead
@@ -904,6 +956,7 @@ impl PopupMenu {
         // Items with tooltips: a hook on this thread sees the highlight move for as long as
         // the menu is open.
         MENU_KEYS.with(|k| *k.borrow_mut() = self.keys.borrow().clone());
+        self.apply_look(x, y);
         let tips = self.tips.borrow().clone();
         let hook = if tips.is_empty() {
             None
@@ -972,6 +1025,7 @@ impl PopupMenu {
         // The tip window goes with the state.
         MENU_TIPS.with(|t| t.borrow_mut().take());
         MENU_KEYS.with(|k| k.borrow_mut().clear());
+        crate::menu_w11::end();
         cmd
     }
 }
