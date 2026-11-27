@@ -579,7 +579,11 @@ impl App {
         let max_len = it.path().map(|p| {
             let (folder, file) = p.rsplit_once('\\').unwrap_or(("", p));
             let hidden = crate::rename::rename_hidden_suffix(&current, file, it.is_folder);
-            crate::rename::name_limit(folder.encode_utf16().count(), hidden.encode_utf16().count())
+            crate::rename::name_limit(
+                folder.encode_utf16().count(),
+                hidden.encode_utf16().count(),
+                current.encode_utf16().count(),
+            )
         });
         let select_end = crate::rename::rename_select_len(
             &current,

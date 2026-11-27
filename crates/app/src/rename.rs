@@ -886,12 +886,20 @@ pub fn show_hint(text: &str) -> bool {
 /// The most UTF-16 units the name box of a file in a folder whose path is `folder_len` units
 /// long may take, with `hidden_len` units of an extension that is not shown: 255 for the file
 /// name and 259 for the whole path, as Explorer's name box stops (a longer name failed at Enter
-/// with the system's error text, and the typed name was lost).
-pub fn name_limit(folder_len: usize, hidden_len: usize) -> usize {
-    255usize
-        .min(259usize.saturating_sub(folder_len + 1))
-        .saturating_sub(hidden_len)
-        .max(1)
+/// with the system's error text, and the typed name was lost). `current_len`: the name the box
+/// opens with. Where that is longer already than the path would leave, the file lives past 259
+/// characters (long paths are on, or a program that knows them made it) and can be renamed
+/// there: only the name's own 255 hold, where the box used to take one character.
+pub fn name_limit(folder_len: usize, hidden_len: usize, current_len: usize) -> usize {
+    let by_name = 255usize.saturating_sub(hidden_len).max(1);
+    let by_path = 259usize
+        .saturating_sub(folder_len + 1)
+        .saturating_sub(hidden_len);
+    if by_path < current_len {
+        by_name
+    } else {
+        by_name.min(by_path).max(1)
+    }
 }
 
 /// Puts `text` into the open name box in place of what it holds, the caret after it (a typed
@@ -1225,12 +1233,22 @@ mod tests {
     #[test]
     fn the_name_box_stops_where_the_path_is_full() {
         // A file on the desktop (C:\Users\pf\Desktop, 19) with a hidden .txt: 259 - 20 - 4.
-        assert_eq!(super::name_limit(19, 4), 235);
+        assert_eq!(super::name_limit(19, 4, 8), 235);
         // A short folder: the file name's own 255, less the hidden extension.
-        assert_eq!(super::name_limit(2, 4), 251);
-        assert_eq!(super::name_limit(2, 0), 255);
-        // A folder that is too deep already still lets one character be typed.
-        assert_eq!(super::name_limit(300, 4), 1);
+        assert_eq!(super::name_limit(2, 4, 8), 251);
+        assert_eq!(super::name_limit(2, 0, 8), 255);
+        // A deep folder that the name still fits: what the path leaves.
+        assert_eq!(super::name_limit(250, 4, 3), 4);
+    }
+
+    #[test]
+    fn a_file_past_the_longest_path_keeps_a_name_box_that_takes_a_name() {
+        // The folder alone is longer than 259: the box took one character, so the file could
+        // not be renamed in a fence at all (File Explorer renames it).
+        assert_eq!(super::name_limit(300, 4, 12), 251);
+        assert_eq!(super::name_limit(300, 0, 12), 255);
+        // The folder fits, the name it has does not: the same.
+        assert_eq!(super::name_limit(250, 4, 12), 251);
     }
 
     #[test]
