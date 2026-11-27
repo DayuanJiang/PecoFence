@@ -75,6 +75,7 @@
 - A name another file already has keeps the name box open. Enter closed the box, the file kept its old name, the typed text was gone and a Windows notification in the corner of the screen said 「此文件夹中已有同名项目。」. The box now stays open with the typed name and says so right under it, as it does for a name with a character Windows refuses; change a letter and press Enter again. A click elsewhere still closes the box, and the notification says why the name was not taken.
 - A rename that changes or drops a file's extension asks first. Where Windows shows extensions, typing over 「文档.txt」 with 「文档.pdf」, or with a name without an extension, renamed the file at once and it no longer opened with its program; File Explorer asks before that. The first Enter now keeps the name box open and says under it 「改变扩展名可能让文件打不开。再按一次 Enter 就照这样改。」; a second Enter renames. A click elsewhere takes the name as before, and Ctrl+Z puts the old name back.
 - The name box stops at the longest name Windows can take (255 characters for the name and 259 for the whole path, less a hidden extension), as File Explorer's does. It took any length; Enter then failed with 「重命名失败：The filename, directory name, or volume label syntax is incorrect. (os error 123)」 and the typed name was gone.
+- Tab in a name box takes the name, as Enter does and as on Windows' desktop. The key did nothing.
 
 ## 0.5.1
 

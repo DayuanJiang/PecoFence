@@ -813,8 +813,10 @@ fn on_key(vk: u32) -> bool {
         }
         return ends;
     }
+    // Tab takes the name as Enter does (on Windows' desktop too); it did nothing.
+    const VK_TAB: u32 = 0x09;
     match vk {
-        k if k == msg::VK_RETURN => {
+        k if k == msg::VK_RETURN || k == VK_TAB => {
             // Explorer keeps the editor open on a name with a reserved character; the App says
             // why. An emptied box commits as before (`rename_item_file` keeps the name then).
             let kept = ACTIVE.with(|a| {
