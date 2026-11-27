@@ -78,6 +78,7 @@
 - Tab in a name box takes the name, as Enter does and as on Windows' desktop. The key did nothing.
 - A cut icon gets its full look back as soon as another program copies something. It stayed half transparent until the next click or key in a fence, although nothing could paste it any more; Windows' desktop restores it at once. PecoFence now hears the clipboard change itself.
 - The icons' names follow Explorer's 「文件扩展名」 setting. A name was asked from Windows once, when its file first showed: after the setting was switched, the icons already in the fences kept their old spelling beside new files in the new one, after a restart of PecoFence too, and renaming an old icon to 「报告.pdf」 gave 「报告.pdf.txt」. When the setting changes, and once in every run, all names are asked again. The log says `Explorer's file name extensions setting was read: the icons' names are asked again`.
+- A name box closes when another program deletes or moves its file. The box stayed open over the place where the icon had been, and Enter then showed 「重命名失败：The system cannot find the file specified. (os error 2)」. Nothing is renamed and no notice comes.
 
 ## 0.5.1
 

@@ -949,6 +949,17 @@ impl FenceViewState {
         if self.anchor_index.is_none() && !self.roll_target() && !self.items.is_empty() {
             self.focus_visible = false;
         }
+        // The icon whose name box is open left the fence (another program deleted or moved its
+        // file): the box goes too. It stayed over the empty place, and Enter then failed with
+        // the system's error text.
+        if let Some(id) = self.renaming
+            && !new.contains_key(&id)
+        {
+            tracing::debug!(
+                "the icon under the open name box is gone: the box closes, nothing is renamed"
+            );
+            self.queue.push(Command::EndItemRename { commit: false });
+        }
         // The user's own Delete took the focused item away: its neighbour takes the focus and
         // the selection. The note stays while the focused item is one of them and still here
         // (the shell deletes them one by one, or still asks).

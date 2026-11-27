@@ -12,9 +12,10 @@
 #      Explorer set to show extensions; keep it last)
 #   I  fileops-08: a cut icon gets its full look back when another program copies something
 #   J  fileops-09: the names follow Explorer's 文件扩展名 setting
+#   K  fileops-17: the name box closes when another program deletes its file
 #   P  numbers only: how long after Ctrl+V the folder's change is taken up, six pastes in a row
 # Default: all parts.
-if (-not $Part) { $Part = 'ABCDEGHIJFP' }
+if (-not $Part) { $Part = 'ABCDEGHIKJFP' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\rec.ps1
 function SfClean() {
@@ -288,6 +289,25 @@ if ($Part -match 'I') {
   $dCut = [math]::Round([Px]::Diff($whole, $cut, 0, 59, 0, 79), 1); $dLater = [math]::Round([Px]::Diff($whole, $later, 0, 59, 0, 79), 1)
   Check 'I1 the cut icon looks as before two seconds after another program copied text' ($dCut -gt 3 -and $dLater -lt 1) "difference from the uncut icon: $dCut while cut, $dLater after the other copy (0 = as before)"
   [G]::Press(0x1B); DeskClick | Out-Null
+}
+
+if ($Part -match 'K') {
+  Case 'K fileops-17 the file under an open name box is deleted by another program'
+  DeskFile 'k1 外删.txt' | Out-Null; Start-Sleep -Seconds 2
+  Pf item move (Join-Path $PfDesk 'k1 外删.txt') --to Files | Out-Null; Start-Sleep -Seconds 2
+  $p = ItemAt 'Files' 'k1 外删'
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; ParkMouse
+  RecStart 'fileops-17' -X $RX -Y $RY -W $RW -H 330 -Fps 12
+  Start-Sleep -Milliseconds 300
+  RecMark '按 F2，输入新名称，先不按 Enter'
+  [G]::Press(0x71); SfWaitRename 2000 | Out-Null; Start-Sleep -Milliseconds 300
+  [G]::Type('k1 新名'); Start-Sleep -Milliseconds 800
+  RecMark '别的程序把这个文件删掉了'
+  Remove-Item -LiteralPath (Join-Path $PfDesk 'k1 外删.txt') -Force; Start-Sleep -Milliseconds 2500
+  $open = (SfRenameWin) -ne [IntPtr]::Zero
+  RecStop
+  Check 'K1 the name box is gone with the icon' (-not $open) "name box still open 2.5 s after the delete: $open; in front: $(Fg)"
+  SfEsc; ClearPfNotices; DeskClick | Out-Null
 }
 
 if ($Part -match 'J') {
