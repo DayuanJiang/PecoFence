@@ -245,6 +245,7 @@ if ($Part -eq 'X') {
   [G]::KeyDown(0x11); Start-Sleep -Milliseconds 30; [G]::Press(0x41); Start-Sleep -Milliseconds 30; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 700
   $w = (FenceGet 'SP 拖入').windowRect
   $to = @(($w.x + 350), ($w.y + 300))
+  $mb0 = SpPrivMb
   $pos = SpLogLen
   [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 200
   MDown; Start-Sleep -Milliseconds 200
@@ -260,6 +261,13 @@ if ($Part -eq 'X') {
   Check "X1 all $N dragged files are in the fence" ($in -eq $N) $d
   Check "X2 the fences never stand still for more than 500 ms (before: 5.8 s with 200 files, 19 s and 22 s with 500)" ($r.worst -lt 500 -and $s.msg -lt 500 -and $s.hang -eq 0) $d
   Check "X3 private memory stays under 300 MB (before: 3.2 GB with 500 files)" ($r.peak -lt 300) $d
+  # The files leave again (moved back to their folder), then a rest: the memory the drop took
+  # is handed back (dndout-12: it stayed at four times the start).
+  Get-ChildItem -LiteralPath $PfDesk -Filter 'spx-*' | Move-Item -Destination $src -Force
+  $r2 = SpWatch { (SpInFence 'SP 拖入') -eq 0 } 60000
+  Start-Sleep -Seconds 45
+  $mb2 = SpPrivMb
+  Check "X4 after the files left again and a rest the memory is back within 15 MB of the start (before: four times the start)" ($mb2 -le $mb0 + 15) "private memory $mb0 MB before the drop, $($r.peak) MB at the peak, $mb2 MB 45 s after the files left; icons left in the fence: $(SpInFence 'SP 拖入')"
   foreach ($win in @((New-Object -ComObject Shell.Application).Windows())) { $pp = try { $win.Document.Folder.Self.Path } catch { '' }; if ($pp -eq $src) { try { $win.Quit() } catch { } } }
   PfQuit
   SpClean
