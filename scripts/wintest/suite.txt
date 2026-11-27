@@ -366,4 +366,5 @@ fb-note-wheel      1   ec2    release fb-note-wheel.ps1
 fb-note-wheel-old  1   ec2    release fb-note-wheel.ps1              --var Kind=builtin
 fb-peek-keys-A     3   ec2    release fb-peek-keys.ps1               --var Part=h,ht,d
 fb-peek-keys-B     2   ec2    release fb-peek-keys.ps1               --var Part=dt,da
+fb-peek-keys-ime   1   ec2    release fb-peek-keys-ime.ps1
 delete-then-key    1   ec2    release delete-then-key.ps1
