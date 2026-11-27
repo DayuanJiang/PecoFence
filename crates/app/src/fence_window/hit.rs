@@ -622,6 +622,12 @@ impl FenceViewState {
     /// The item layout at `width_dip`. Its rows keep their pitch at any fence height; with
     /// 「调整大小时按整行整列对齐」 the viewport shows only the whole rows (`scroll_view_h`).
     pub(super) fn layout(&self, width_dip: f32) -> ItemLayout {
+        self.layout_of(width_dip, self.items.len())
+    }
+
+    /// [`Self::layout`] for `n` items: the cells the icons take while they make room for
+    /// dragged icons of another fence (`DropGap`).
+    pub(super) fn layout_of(&self, width_dip: f32, n: usize) -> ItemLayout {
         if self.scrolls_text() {
             // A note or a script fence scrolls its text: an empty grid as tall as that text
             // gives the wheel, the glide and the scrollbar their range.
@@ -630,7 +636,6 @@ impl FenceViewState {
             return ItemLayout::Grid(grid);
         }
         let spans = self.group_spans();
-        let n = self.items.len();
         match self.row_metrics() {
             Some(rm) => ItemLayout::rows_grouped(rm, width_dip, n, &spans),
             None if self.bare() && !self.desktop_slots.is_empty() => {
@@ -1007,7 +1012,12 @@ impl FenceViewState {
                 .hit_test(x, y, self.items.len())
                 .filter(|&i| on_icon_or_label(&m, &layout.cell(i), x, y));
         }
-        if at_rest || self.item_motion.is_empty() {
+        // Under a drag of our own the cells count, not where the icons glide while they make
+        // room: an icon passing under the pointer would take the drop and close the room again.
+        if at_rest
+            || self.item_motion.is_empty()
+            || super::dnd::FenceDropHandler::internal().is_some()
+        {
             return layout.hit_test(x, y, self.items.len());
         }
         // Layout motion running: every item is hit where it is drawn, in paint order (later
@@ -1034,6 +1044,7 @@ impl FenceViewState {
         if let Some(m) = self
             .items
             .get(i)
+            .filter(|_| super::dnd::FenceDropHandler::internal().is_none())
             .and_then(|it| self.item_motion.get(&it.id))
         {
             let now = Instant::now();

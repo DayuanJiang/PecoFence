@@ -1808,7 +1808,7 @@ impl FenceViewState {
         if let Some(d) = internal
             && !self.places_freely()
         {
-            match self.insertion_at(cx, cy) {
+            match self.room_insertion(cx, cy, d) {
                 Some(i) => spot.insert = Some(i),
                 // Its own fence takes its icons nowhere else; another fence's go after the
                 // others (a sorted fence, the title row).
@@ -1826,6 +1826,156 @@ impl FenceViewState {
             let _ = self.redraw();
         } else if chrome_changed {
             let _ = self.redraw_chrome_only();
+        }
+    }
+
+    /// Do the icons of this fence make room for dragged icons (sample for dndin-14, option
+    /// B)? Not 「像桌面一样排列」 (its icons stand where they were put) and not a fence grouped
+    /// by date (the groups decide the place): those keep the caret.
+    pub(super) fn makes_room(&self) -> bool {
+        !self.bare() && !self.rolled_up && self.group_spans().is_empty()
+    }
+
+    /// Where a drag of our own puts its icons at a client-pixel point of a 手动 fence. Where
+    /// the icons make room the cell under the pointer is the room, so the dragged picture
+    /// stands in it; elsewhere the nearest cell boundary, where the caret shows.
+    pub(super) fn room_insertion(&self, x_px: i32, y_px: i32, d: &InternalDrag) -> Option<usize> {
+        let boundary = self.insertion_at(x_px, y_px)?;
+        if !self.makes_room() {
+            return Some(boundary);
+        }
+        let own = |id: &ItemId| d.items.contains(id);
+        let rest = self.items.iter().filter(|it| !own(&it.id)).count();
+        let scale = self.scale();
+        let (cw, _) = self.content_size_px();
+        let preview = self.layout_of(cw as f32 / scale, rest + d.items.len());
+        let x = (x_px - self.content_x) as f32 / scale;
+        let y = (y_px - self.content_y) as f32 / scale - preview.fixed_top() + self.scroll_y;
+        let Some(cell) = preview.hit_test(x, y, rest + d.items.len()) else {
+            return Some(boundary);
+        };
+        // The display index that leaves `cell` icons before the dragged ones.
+        let mut rank = 0usize;
+        for (i, it) in self.items.iter().enumerate() {
+            if own(&it.id) {
+                continue;
+            }
+            if rank == cell {
+                return Some(i);
+            }
+            rank += 1;
+        }
+        Some(self.items.len())
+    }
+
+    /// Sample for dndin-14 (option B): the icons make room where a drag of our own would put
+    /// its icons (`insert`) once the pointer has rested there for `DROP_ROOM_DWELL_MS` (a drag
+    /// that only crosses the fence moves nothing), and close it when the drag leaves or ends.
+    /// They glide with the standard motion and take their places at once with animations off.
+    /// Returns whether this fence shows the place by making room (then no caret).
+    pub(super) fn set_drop_gap(&mut self, insert: Option<usize>) -> bool {
+        let room = insert.is_some() && FenceDropHandler::internal().is_some() && self.makes_room();
+        let wanted = insert.filter(|_| room);
+        if wanted == self.gap.as_ref().map(|g| g.at) {
+            if self.gap_wait.take().is_some() {
+                window::kill_timer(self.hwnd, TIMER_DROP_ROOM);
+            }
+        } else if wanted.is_none() || !self.motion.enabled() {
+            if self.gap_wait.take().is_some() {
+                window::kill_timer(self.hwnd, TIMER_DROP_ROOM);
+            }
+            self.open_gap(wanted);
+        } else if self.gap_wait != wanted {
+            self.gap_wait = wanted;
+            window::set_timer(self.hwnd, TIMER_DROP_ROOM, DROP_ROOM_DWELL_MS);
+        }
+        room
+    }
+
+    /// Makes the room before display index `at`, moves it there from another place, or closes
+    /// it (`None`).
+    pub(super) fn open_gap(&mut self, at: Option<usize>) {
+        let drag = FenceDropHandler::internal();
+        let wanted = match (at, &drag) {
+            (Some(at), Some(d)) => Some((at, d)),
+            _ => None,
+        };
+        if wanted.map(|(at, _)| at) == self.gap.as_ref().map(|g| g.at) {
+            return;
+        }
+        let scale = self.scale();
+        let (cw, _) = self.content_size_px();
+        let width = cw as f32 / scale;
+        let layout = self.layout(width);
+        let now = Instant::now();
+        let mut cells: HashMap<ItemId, (f32, f32)> = HashMap::new();
+        let mut dragged: Vec<ItemId> = Vec::new();
+        if let Some((at, d)) = wanted {
+            // The order a drop here gives (`AppState::reorder_items`, `move_items_at`): the
+            // dragged icons before display index `at`, counted without the dragged ones.
+            let own = |id: &ItemId| d.items.contains(id);
+            let own_n = self.items.iter().filter(|it| own(&it.id)).count();
+            let before = self.items[..at.min(self.items.len())]
+                .iter()
+                .filter(|it| own(&it.id))
+                .count();
+            let at = at.saturating_sub(before);
+            let n = d.items.len();
+            let preview = self.layout_of(width, self.items.len() - own_n + n);
+            let (mut rank, mut k) = (0usize, 0usize);
+            for it in &self.items {
+                let index = if own(&it.id) {
+                    dragged.push(it.id);
+                    k += 1;
+                    at + k - 1
+                } else {
+                    rank += 1;
+                    if rank - 1 < at {
+                        rank - 1
+                    } else {
+                        rank - 1 + n
+                    }
+                };
+                let c = preview.cell(index);
+                cells.insert(it.id, (c.x, c.y));
+            }
+        }
+        let mut gliding = 0usize;
+        for (i, it) in self.items.iter().enumerate() {
+            let c = layout.cell(i);
+            let prev = self.item_motion.get(&it.id).copied();
+            let from = prev.map_or_else(
+                || self.rest_origin(it.id, &c),
+                |m| (m.x.value_at(now), m.y.value_at(now)),
+            );
+            let to = cells.get(&it.id).copied().unwrap_or((c.x, c.y));
+            if (from.0 - to.0).abs() <= 0.5 && (from.1 - to.1).abs() <= 0.5 {
+                continue;
+            }
+            let glide = |a: f32, b: f32| {
+                self.motion
+                    .tween(a, b, motion::FAST, Curve::PointToPoint, now)
+            };
+            let m = super::items::ItemMotion {
+                x: glide(from.0, to.0),
+                y: glide(from.1, to.1),
+                alpha: prev.map_or(Tween::at(1.0, now), |m| m.alpha),
+            };
+            self.item_motion.insert(it.id, m);
+            gliding += 1;
+        }
+        tracing::debug!(
+            fence = %self.fence_id,
+            at = ?wanted.map(|(at, _)| at),
+            dragged = dragged.len(),
+            gliding,
+            animated = self.motion.enabled(),
+            "drag over a place between the icons: {}",
+            if wanted.is_some() { "they make room there" } else { "the room closes" }
+        );
+        self.gap = wanted.map(|(at, _)| DropGap { at, cells, dragged });
+        if gliding > 0 {
+            self.frames.request();
         }
     }
 
@@ -1855,6 +2005,7 @@ impl FenceViewState {
         self.drop_tab = tab;
         self.drop_item = folder;
         self.drop_insert = insert;
+        let room = self.set_drop_gap(insert);
         if self.drop_hover != wash {
             // Fluent fade in (83 ms) / direct exit (167 ms) for the fence-wide wash + ring.
             self.drop_hover = wash;
@@ -1871,7 +2022,9 @@ impl FenceViewState {
         if insert.is_some() {
             self.caret_shown = insert;
         }
-        let caret_to = insert.is_some() as u8 as f32;
+        // The room the icons make says where the drop goes: the caret shows only where they
+        // make none (a fence grouped by date).
+        let caret_to = (insert.is_some() && !room) as u8 as f32;
         if (self.caret_alpha.target() - caret_to).abs() > f32::EPSILON {
             self.caret_alpha
                 .retarget(caret_to, self.anim_dur(motion::FASTER), Curve::Linear, now);

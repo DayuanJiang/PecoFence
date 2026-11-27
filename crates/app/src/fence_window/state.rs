@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// The icons of a 手动 fence making room while dragged icons rest on a place between them
+/// (sample for dndin-14, option B): every icon stands where a drop at `at` would put it, the
+/// dragged ones of this fence faint in the room itself. Unscrolled content DIPs, as
+/// `ItemMotion`.
+pub(super) struct DropGap {
+    /// The insertion index the room was made for (`drop_insert`).
+    pub(super) at: usize,
+    pub(super) cells: HashMap<ItemId, (f32, f32)>,
+    /// The dragged icons that belong to this fence.
+    pub(super) dragged: Vec<ItemId>,
+}
+
 /// What a plugin fence takes dropped on it (`drop` in its manifest): files (folders too for a
 /// launcher), text, links.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -534,6 +546,11 @@ pub struct FenceViewState {
     pub(super) drop_item: Option<usize>,
     /// Insertion caret index while an internal drag reorders this fence.
     pub(super) drop_insert: Option<usize>,
+    /// Sample for dndin-14 (option B): the room the icons make while dragged icons rest on a
+    /// place between them.
+    pub(super) gap: Option<DropGap>,
+    /// The place the pointer rests on, until the icons make room there (`TIMER_DROP_ROOM`).
+    pub(super) gap_wait: Option<usize>,
     pub(super) scroll_drag: Option<ScrollDrag>,
     /// Track segment pressed and held: pages again at the keyboard-repeat cadence until the
     /// thumb reaches the pointer (TIMER_SCROLL_REPEAT).
@@ -976,6 +993,20 @@ impl FenceViewState {
             "view changed: the selected item is kept in view"
         );
         self.scroll_y != before
+    }
+
+    /// Where item `id` stands when no motion carries it: its cell `c`, or the cell it holds
+    /// while the icons make room for a drag ([`DropGap`]).
+    pub(super) fn rest_origin(&self, id: ItemId, c: &CellRect) -> (f32, f32) {
+        self.gap
+            .as_ref()
+            .and_then(|g| g.cells.get(&id).copied())
+            .unwrap_or((c.x, c.y))
+    }
+
+    /// Is `id` one of the dragged icons, shown faint in the room made for it?
+    pub(super) fn in_gap(&self, id: ItemId) -> bool {
+        self.gap.as_ref().is_some_and(|g| g.dragged.contains(&id))
     }
 
     /// Ends the layout motion at once: the geometry it was computed for (cell size, layout,

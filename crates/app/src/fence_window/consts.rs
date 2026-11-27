@@ -46,6 +46,10 @@ pub(super) const TIMER_SCROLL_REPEAT: usize = 41;
 /// A drag resting on a rolled fence's title unrolls it after the hover delay (Explorer's
 /// navigation pane spring-loads a collapsed folder under a drag the same way).
 pub(super) const TIMER_DRAG_PEEK: usize = 42;
+/// Sample for dndin-14: a dragged icon rested on a place between the icons, which make room.
+pub(super) const TIMER_DROP_ROOM: usize = 63;
+/// How long the pointer rests on a place before the icons make room there.
+pub(super) const DROP_ROOM_DWELL_MS: u32 = 120;
 pub(super) const TIMER_VISIBILITY_FINISH: usize = 43;
 pub(super) const TIMER_CONTENT_FINISH: usize = 44;
 /// The pointer rests on another tab with `rollUp.switchTabOnHover` on: switch to it after the

@@ -100,6 +100,9 @@ pub(super) struct UnfoldCache {
     pub(super) lines: u32,
 }
 
+/// How strong a dragged icon shows in the room the others made for it (sample for dndin-14).
+pub(super) const GAP_GHOST_ALPHA: f32 = 0.35;
+
 /// Where the hover and selection plates of a content `width_dip` wide end: before the
 /// scrollbar's strip in a fence that scrolls, nowhere otherwise.
 /// What the content surface shows since the last draw of the icons view.
@@ -679,7 +682,7 @@ impl FenceViewState {
         view_h: f32,
     ) -> std::ops::Range<usize> {
         let count = self.items.len();
-        if self.item_motion.is_empty() {
+        if self.item_motion.is_empty() && self.gap.is_none() {
             band_range(layout, count, scroll - 1.0, scroll + view_h + 1.0)
         } else {
             0..count
@@ -2703,7 +2706,15 @@ impl FenceViewState {
                 let c = grid.cell(i);
                 let (x, y, alpha) = match self.item_motion.get(&item.id) {
                     Some(m) => (m.x.value_at(now), m.y.value_at(now), m.alpha.value_at(now)),
-                    None => (c.x, c.y, 1.0),
+                    None => {
+                        let (x, y) = self.rest_origin(item.id, &c);
+                        (x, y, 1.0)
+                    }
+                };
+                let alpha = if self.in_gap(item.id) {
+                    alpha * GAP_GHOST_ALPHA
+                } else {
+                    alpha
                 };
                 let y = y - scroll;
                 // In view from top to bottom and, for the cells of a 「桌面」 with more icons
@@ -3223,7 +3234,12 @@ impl FenceViewState {
                 let c = layout.cell(i);
                 let (y, alpha) = match self.item_motion.get(&item.id) {
                     Some(m) => (m.y.value_at(now), m.alpha.value_at(now)),
-                    None => (c.y, 1.0),
+                    None => (self.rest_origin(item.id, &c).1, 1.0),
+                };
+                let alpha = if self.in_gap(item.id) {
+                    alpha * GAP_GHOST_ALPHA
+                } else {
+                    alpha
                 };
                 let y = y - scroll + metrics.header_h;
                 (y + c.h > metrics.header_h && y <= metrics.header_h + view_h)

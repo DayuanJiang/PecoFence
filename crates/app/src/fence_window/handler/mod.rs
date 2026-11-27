@@ -499,6 +499,9 @@ impl FenceWindow {
                     msg::WM_TIMER if wparam == TIMER_PEEK_OPEN => {
                         timers::on_timer_peek_open(h, hwnd, wparam, lparam)
                     }
+                    msg::WM_TIMER if wparam == TIMER_DROP_ROOM => {
+                        timers::on_timer_drop_room(h, hwnd)
+                    }
                     msg::WM_TIMER if wparam == TIMER_DRAG_PEEK => {
                         timers::on_timer_drag_peek(h, hwnd, wparam, lparam)
                     }

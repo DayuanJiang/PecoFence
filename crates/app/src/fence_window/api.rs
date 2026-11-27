@@ -296,6 +296,8 @@ impl FenceWindow {
             marquee: None,
             drop_item: None,
             drop_insert: None,
+            gap: None,
+            gap_wait: None,
             scroll_drag: None,
             page_repeat: None,
             scrollbar_hot: false,

@@ -347,6 +347,16 @@ impl FenceViewState {
         } else {
             HashMap::new()
         };
+        // The icons that made room for a drag stand in the cells of that room: they go on from
+        // there (a drop here puts them where they already are).
+        self.gap_wait = None;
+        if let Some(gap) = self.gap.take() {
+            for (id, (x, y)) in gap.cells {
+                if let Some(c) = old_pos.get_mut(&id) {
+                    (c.x, c.y) = (x, y);
+                }
+            }
+        }
         // 自由摆放: every icon stands in a cell of its own, but `desktop_slots` pairs with the
         // items by their place in the list, and holds the old list's cells until
         // `arrange_desktop` places the new one (after this, in `set_items`). With an icon gone
