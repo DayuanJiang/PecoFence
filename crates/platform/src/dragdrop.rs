@@ -1347,7 +1347,11 @@ struct CapabilityVtbl {
 /// shell's own data objects answer the interface but keep async mode off in another program
 /// (`GetAsyncMode` stays FALSE after `SetAsyncMode(TRUE)`), hence this wrapper. It answers
 /// IUnknown, IDataObject and the capability only: every other interface (IMarshal among them)
-/// is refused, so COM marshals the wrapper itself to the target.
+/// is refused, so COM marshals the wrapper itself to the target and every call of the target
+/// arrives on the thread of the drag, where the shell's data object lives. That is why the
+/// vtables are written by hand: an object of `windows_core::implement_decl!` also answers
+/// IAgileObject and IMarshal with the free-threaded marshaler, and the target's calls would
+/// then come on other threads.
 #[repr(C)]
 struct BackgroundDataObject {
     data: *const DataVtbl,
@@ -1488,81 +1492,28 @@ unsafe extern "system" fn bg_release(this: Raw) -> u32 {
     }
 }
 
-unsafe extern "system" fn bg_get_data(this: Raw, format: Raw, medium: Raw) -> HRESULT {
-    // SAFETY (this and the eight below): the call goes on to the same method of the inner
-    // IDataObject with the caller's own arguments.
-    unsafe {
-        let (raw, vtbl) = bg_inner(this);
-        ((*vtbl).get_data)(raw, format, medium)
-    }
+/// One method of the wrapper's IDataObject: the call goes on to the same method of the shell's
+/// data object with the caller's own arguments.
+macro_rules! forward {
+    ($name:ident, $method:ident $(, $arg:ident: $ty:ty)*) => {
+        unsafe extern "system" fn $name(this: Raw $(, $arg: $ty)*) -> HRESULT {
+            // SAFETY: COM contract, see `bg_inner`; the arguments are passed on untouched.
+            unsafe {
+                let (raw, vtbl) = bg_inner(this);
+                ((*vtbl).$method)(raw $(, $arg)*)
+            }
+        }
+    };
 }
-
-unsafe extern "system" fn bg_get_data_here(this: Raw, format: Raw, medium: Raw) -> HRESULT {
-    unsafe {
-        let (raw, vtbl) = bg_inner(this);
-        ((*vtbl).get_data_here)(raw, format, medium)
-    }
-}
-
-unsafe extern "system" fn bg_query_get_data(this: Raw, format: Raw) -> HRESULT {
-    unsafe {
-        let (raw, vtbl) = bg_inner(this);
-        ((*vtbl).query_get_data)(raw, format)
-    }
-}
-
-unsafe extern "system" fn bg_get_canonical_format(this: Raw, format: Raw, out: Raw) -> HRESULT {
-    unsafe {
-        let (raw, vtbl) = bg_inner(this);
-        ((*vtbl).get_canonical_format)(raw, format, out)
-    }
-}
-
-unsafe extern "system" fn bg_set_data(
-    this: Raw,
-    format: Raw,
-    medium: Raw,
-    release: windows_core::BOOL,
-) -> HRESULT {
-    unsafe {
-        let (raw, vtbl) = bg_inner(this);
-        ((*vtbl).set_data)(raw, format, medium, release)
-    }
-}
-
-unsafe extern "system" fn bg_enum_format_etc(this: Raw, direction: u32, out: Raw) -> HRESULT {
-    unsafe {
-        let (raw, vtbl) = bg_inner(this);
-        ((*vtbl).enum_format_etc)(raw, direction, out)
-    }
-}
-
-unsafe extern "system" fn bg_d_advise(
-    this: Raw,
-    format: Raw,
-    advf: u32,
-    sink: Raw,
-    connection: Raw,
-) -> HRESULT {
-    unsafe {
-        let (raw, vtbl) = bg_inner(this);
-        ((*vtbl).d_advise)(raw, format, advf, sink, connection)
-    }
-}
-
-unsafe extern "system" fn bg_d_unadvise(this: Raw, connection: u32) -> HRESULT {
-    unsafe {
-        let (raw, vtbl) = bg_inner(this);
-        ((*vtbl).d_unadvise)(raw, connection)
-    }
-}
-
-unsafe extern "system" fn bg_enum_d_advise(this: Raw, out: Raw) -> HRESULT {
-    unsafe {
-        let (raw, vtbl) = bg_inner(this);
-        ((*vtbl).enum_d_advise)(raw, out)
-    }
-}
+forward!(bg_get_data, get_data, format: Raw, medium: Raw);
+forward!(bg_get_data_here, get_data_here, format: Raw, medium: Raw);
+forward!(bg_query_get_data, query_get_data, format: Raw);
+forward!(bg_get_canonical_format, get_canonical_format, format: Raw, out: Raw);
+forward!(bg_set_data, set_data, format: Raw, medium: Raw, release: windows_core::BOOL);
+forward!(bg_enum_format_etc, enum_format_etc, direction: u32, out: Raw);
+forward!(bg_d_advise, d_advise, format: Raw, advf: u32, sink: Raw, connection: Raw);
+forward!(bg_d_unadvise, d_unadvise, connection: u32);
+forward!(bg_enum_d_advise, enum_d_advise, out: Raw);
 
 unsafe extern "system" fn cap_query_interface(
     this: Raw,

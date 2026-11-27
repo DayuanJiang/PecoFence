@@ -720,6 +720,22 @@ function P11() {
   CloseDialogs
   $inFolder = "$(Get-Content -LiteralPath "$Dn\src\dup 重名.txt" -ErrorAction SilentlyContinue)"
   Check 'dndout-11 the move goes through after the answer' ($ok -and $inFolder -eq 'from the fence' -and -not (Test-Path -LiteralPath (Join-Path $PfDesk 'dup 重名.txt')) -and (FenceGet 'Work').itemCount -eq 0) "clicked Replace $ok; the folder's file says '$inFolder'; Work has $((FenceGet 'Work').itemCount) icons"
+  # Review R7: the answer Skip. The effect of the drag was taken from the keys (a move) when
+  # File Explorer went on in the background; the icon must stay in its fence all the same.
+  Set-Content -LiteralPath (Join-Path $PfDesk 'dup 不动.txt') 'from the fence'
+  Set-Content -LiteralPath "$Dn\src\dup 不动.txt" 'in the folder'
+  Start-Sleep -Seconds 3
+  Pf item move (Join-Path $PfDesk 'dup 不动.txt') --to Work | Out-Null
+  Start-Sleep -Seconds 1
+  $p = ItemPt 'Work' 'dup 不动'
+  Carry $p[0] $p[1] ($rs.L + 420) ($rs.B - 70)
+  LetGo
+  Start-Sleep -Seconds 2
+  $ok = OcrClick 'Skip this file'
+  Start-Sleep -Seconds 3
+  CloseDialogs
+  $stayed = (ItemFence 'dup 不动.txt') -eq 'Work' -and (Test-Path -LiteralPath (Join-Path $PfDesk 'dup 不动.txt')) -and "$(Get-Content -LiteralPath "$Dn\src\dup 不动.txt")" -eq 'in the folder'
+  Check 'R7 after Skip in File Explorer''s question the icon is still in its fence and both files are as they were' ($ok -and $stayed) "clicked Skip $ok; the file is in '$(ItemFence 'dup 不动.txt')'; the folder's file says '$(Get-Content -LiteralPath "$Dn\src\dup 不动.txt" -ErrorAction SilentlyContinue)'"
   # a move without a question, a copy with Ctrl: the files and the icons end where they should
   foreach ($n in 'm1 移动.txt', 'c1 复制.txt') { Set-Content -LiteralPath (Join-Path $PfDesk $n) 'x' }
   Start-Sleep -Seconds 3

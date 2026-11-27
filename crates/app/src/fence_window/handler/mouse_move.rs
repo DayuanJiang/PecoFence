@@ -434,8 +434,12 @@ pub(super) fn on_mousemove(
                     && outcome.effect == DropEffect::None
                     && dragdrop::background_started(&obj)
                 {
-                    // The target tells the effect when it is done: until then, what the keys
-                    // asked for.
+                    // The target tells the effect when it is done (`EndOperation`, only logged):
+                    // here it is what the keys asked for. Nothing below takes that for a fact
+                    // about the files: it asks for a re-read of the desktop and the folder
+                    // fences, and gives a copy on the bare desktop its place. A file the user
+                    // skips or cancels in the target's question stays in its fence; one that
+                    // moves leaves when the folder watcher reports it.
                     outcome.effect = asked.get();
                     tracing::info!(
                         effect = ?outcome.effect,
