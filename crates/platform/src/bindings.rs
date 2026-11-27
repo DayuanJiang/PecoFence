@@ -533,6 +533,23 @@ where
     }
 }
 #[inline]
+pub unsafe fn D3DKMTCloseAdapter(param0: *const D3DKMT_CLOSEADAPTER) -> windows_core::NTSTATUS {
+    windows_core::link!("gdi32.dll" "system" fn D3DKMTCloseAdapter(param0 : *const D3DKMT_CLOSEADAPTER) -> windows_core::NTSTATUS);
+    unsafe { D3DKMTCloseAdapter(param0) }
+}
+#[inline]
+pub unsafe fn D3DKMTEnumAdapters2(param0: *mut D3DKMT_ENUMADAPTERS2) -> windows_core::NTSTATUS {
+    windows_core::link!("gdi32.dll" "system" fn D3DKMTEnumAdapters2(param0 : *mut D3DKMT_ENUMADAPTERS2) -> windows_core::NTSTATUS);
+    unsafe { D3DKMTEnumAdapters2(param0 as _) }
+}
+#[inline]
+pub unsafe fn D3DKMTQueryAdapterInfo(
+    param0: *mut D3DKMT_QUERYADAPTERINFO,
+) -> windows_core::NTSTATUS {
+    windows_core::link!("gdi32.dll" "system" fn D3DKMTQueryAdapterInfo(param0 : *mut D3DKMT_QUERYADAPTERINFO) -> windows_core::NTSTATUS);
+    unsafe { D3DKMTQueryAdapterInfo(param0 as _) }
+}
+#[inline]
 pub unsafe fn DefSubclassProc(hwnd: HWND, umsg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     windows_core::link!("comctl32.dll" "system" fn DefSubclassProc(hwnd : HWND, umsg : u32, wparam : WPARAM, lparam : LPARAM) -> LRESULT);
     unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
@@ -1769,6 +1786,67 @@ where
 {
     windows_core::link!("kernel32.dll" "system" fn OutputDebugStringW(lpoutputstring : windows_core::PCWSTR));
     unsafe { OutputDebugStringW(lpoutputstring.param().abi()) }
+}
+#[inline]
+pub unsafe fn PdhAddEnglishCounterW<P1>(
+    hquery: PDH_HQUERY,
+    szfullcounterpath: P1,
+    dwuserdata: usize,
+    phcounter: *mut PDH_HCOUNTER,
+) -> PDH_STATUS
+where
+    P1: windows_core::Param<windows_core::PCWSTR>,
+{
+    windows_core::link!("pdh.dll" "system" fn PdhAddEnglishCounterW(hquery : PDH_HQUERY, szfullcounterpath : windows_core::PCWSTR, dwuserdata : usize, phcounter : *mut PDH_HCOUNTER) -> PDH_STATUS);
+    unsafe {
+        PdhAddEnglishCounterW(
+            hquery,
+            szfullcounterpath.param().abi(),
+            dwuserdata,
+            phcounter as _,
+        )
+    }
+}
+#[inline]
+pub unsafe fn PdhCloseQuery(hquery: PDH_HQUERY) -> PDH_STATUS {
+    windows_core::link!("pdh.dll" "system" fn PdhCloseQuery(hquery : PDH_HQUERY) -> PDH_STATUS);
+    unsafe { PdhCloseQuery(hquery as _) }
+}
+#[inline]
+pub unsafe fn PdhCollectQueryData(hquery: PDH_HQUERY) -> PDH_STATUS {
+    windows_core::link!("pdh.dll" "system" fn PdhCollectQueryData(hquery : PDH_HQUERY) -> PDH_STATUS);
+    unsafe { PdhCollectQueryData(hquery as _) }
+}
+#[inline]
+pub unsafe fn PdhGetFormattedCounterArrayW(
+    hcounter: PDH_HCOUNTER,
+    dwformat: u32,
+    lpdwbuffersize: *mut u32,
+    lpdwitemcount: *mut u32,
+    itembuffer: Option<*mut PDH_FMT_COUNTERVALUE_ITEM_W>,
+) -> PDH_STATUS {
+    windows_core::link!("pdh.dll" "system" fn PdhGetFormattedCounterArrayW(hcounter : PDH_HCOUNTER, dwformat : u32, lpdwbuffersize : *mut u32, lpdwitemcount : *mut u32, itembuffer : *mut PDH_FMT_COUNTERVALUE_ITEM_W) -> PDH_STATUS);
+    unsafe {
+        PdhGetFormattedCounterArrayW(
+            hcounter,
+            dwformat,
+            lpdwbuffersize as _,
+            lpdwitemcount as _,
+            itembuffer.unwrap_or(core::mem::zeroed()) as _,
+        )
+    }
+}
+#[inline]
+pub unsafe fn PdhOpenQueryW<P0>(
+    szdatasource: P0,
+    dwuserdata: usize,
+    phquery: *mut PDH_HQUERY,
+) -> PDH_STATUS
+where
+    P0: windows_core::Param<windows_core::PCWSTR>,
+{
+    windows_core::link!("pdh.dll" "system" fn PdhOpenQueryW(szdatasource : windows_core::PCWSTR, dwuserdata : usize, phquery : *mut PDH_HQUERY) -> PDH_STATUS);
+    unsafe { PdhOpenQueryW(szdatasource.param().abi(), dwuserdata, phquery as _) }
 }
 #[inline]
 pub unsafe fn PeekMessageW(
@@ -3708,6 +3786,193 @@ pub struct D3DCOLORVALUE {
     pub g: f32,
     pub b: f32,
     pub a: f32,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct D3DKMT_ADAPTERINFO {
+    pub hAdapter: D3DKMT_HANDLE,
+    pub AdapterLuid: LUID,
+    pub NumOfSources: u32,
+    pub bPrecisePresentRegionsPreferred: windows_core::BOOL,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct D3DKMT_ADAPTERREGISTRYINFO {
+    pub AdapterString: [u16; 260],
+    pub BiosString: [u16; 260],
+    pub DacType: [u16; 260],
+    pub ChipType: [u16; 260],
+}
+impl Default for D3DKMT_ADAPTERREGISTRYINFO {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct D3DKMT_ADAPTERTYPE {
+    pub Anonymous: D3DKMT_ADAPTERTYPE_0,
+}
+impl Default for D3DKMT_ADAPTERTYPE {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union D3DKMT_ADAPTERTYPE_0 {
+    pub Anonymous: D3DKMT_ADAPTERTYPE_0_0,
+    pub Value: u32,
+}
+impl Default for D3DKMT_ADAPTERTYPE_0 {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct D3DKMT_ADAPTERTYPE_0_0 {
+    pub _bitfield: u32,
+}
+impl D3DKMT_ADAPTERTYPE_0_0 {
+    pub fn RenderSupported(&self) -> bool {
+        self._bitfield & 1 != 0
+    }
+    pub fn set_RenderSupported(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !1) | (value as u32);
+    }
+    pub fn DisplaySupported(&self) -> bool {
+        (self._bitfield >> 1) & 1 != 0
+    }
+    pub fn set_DisplaySupported(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 1)) | ((value as u32) << 1);
+    }
+    pub fn SoftwareDevice(&self) -> bool {
+        (self._bitfield >> 2) & 1 != 0
+    }
+    pub fn set_SoftwareDevice(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 2)) | ((value as u32) << 2);
+    }
+    pub fn PostDevice(&self) -> bool {
+        (self._bitfield >> 3) & 1 != 0
+    }
+    pub fn set_PostDevice(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 3)) | ((value as u32) << 3);
+    }
+    pub fn HybridDiscrete(&self) -> bool {
+        (self._bitfield >> 4) & 1 != 0
+    }
+    pub fn set_HybridDiscrete(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 4)) | ((value as u32) << 4);
+    }
+    pub fn HybridIntegrated(&self) -> bool {
+        (self._bitfield >> 5) & 1 != 0
+    }
+    pub fn set_HybridIntegrated(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 5)) | ((value as u32) << 5);
+    }
+    pub fn IndirectDisplayDevice(&self) -> bool {
+        (self._bitfield >> 6) & 1 != 0
+    }
+    pub fn set_IndirectDisplayDevice(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 6)) | ((value as u32) << 6);
+    }
+    pub fn Paravirtualized(&self) -> bool {
+        (self._bitfield >> 7) & 1 != 0
+    }
+    pub fn set_Paravirtualized(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 7)) | ((value as u32) << 7);
+    }
+    pub fn ACGSupported(&self) -> bool {
+        (self._bitfield >> 8) & 1 != 0
+    }
+    pub fn set_ACGSupported(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 8)) | ((value as u32) << 8);
+    }
+    pub fn SupportSetTimingsFromVidPn(&self) -> bool {
+        (self._bitfield >> 9) & 1 != 0
+    }
+    pub fn set_SupportSetTimingsFromVidPn(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 9)) | ((value as u32) << 9);
+    }
+    pub fn Detachable(&self) -> bool {
+        (self._bitfield >> 10) & 1 != 0
+    }
+    pub fn set_Detachable(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 10)) | ((value as u32) << 10);
+    }
+    pub fn ComputeOnly(&self) -> bool {
+        (self._bitfield >> 11) & 1 != 0
+    }
+    pub fn set_ComputeOnly(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 11)) | ((value as u32) << 11);
+    }
+    pub fn Prototype(&self) -> bool {
+        (self._bitfield >> 12) & 1 != 0
+    }
+    pub fn set_Prototype(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 12)) | ((value as u32) << 12);
+    }
+    pub fn RuntimePowerManagement(&self) -> bool {
+        (self._bitfield >> 13) & 1 != 0
+    }
+    pub fn set_RuntimePowerManagement(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 13)) | ((value as u32) << 13);
+    }
+    pub fn TestOnly(&self) -> bool {
+        (self._bitfield >> 14) & 1 != 0
+    }
+    pub fn set_TestOnly(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 14)) | ((value as u32) << 14);
+    }
+    pub fn SingleAdapterHybridMode(&self) -> bool {
+        (self._bitfield >> 15) & 1 != 0
+    }
+    pub fn set_SingleAdapterHybridMode(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 15)) | ((value as u32) << 15);
+    }
+    pub fn Reserved(&self) -> u32 {
+        self._bitfield >> 16
+    }
+    pub fn set_Reserved(&mut self, value: u32) {
+        self._bitfield = (self._bitfield & !(65535 << 16)) | ((value & 65535) << 16);
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct D3DKMT_ADAPTER_PERFDATA {
+    pub PhysicalAdapterIndex: u32,
+    pub MemoryFrequency: u64,
+    pub MaxMemoryFrequency: u64,
+    pub MaxMemoryFrequencyOC: u64,
+    pub MemoryBandwidth: u64,
+    pub PCIEBandwidth: u64,
+    pub FanRPM: u32,
+    pub Power: u32,
+    pub Temperature: u32,
+    pub PowerStateOverride: u8,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct D3DKMT_CLOSEADAPTER {
+    pub hAdapter: D3DKMT_HANDLE,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct D3DKMT_ENUMADAPTERS2 {
+    pub NumAdapters: u32,
+    pub pAdapters: *mut D3DKMT_ADAPTERINFO,
+}
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct D3DKMT_HANDLE(pub u32);
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct D3DKMT_QUERYADAPTERINFO {
+    pub hAdapter: D3DKMT_HANDLE,
+    pub Type: KMTQUERYADAPTERINFOTYPE,
+    pub pPrivateDriverData: *mut core::ffi::c_void,
+    pub PrivateDriverDataSize: u32,
 }
 pub const DATE_SHORTDATE: i32 = 1;
 #[repr(C)]
@@ -19257,6 +19522,10 @@ pub const KEY_QUERY_VALUE: i32 = 1;
 pub const KEY_READ: i32 = 131097;
 pub const KEY_SET_VALUE: i32 = 2;
 pub const KF_FLAG_DEFAULT: KNOWN_FOLDER_FLAG = 0;
+pub const KMTQAITYPE_ADAPTERPERFDATA: KMTQUERYADAPTERINFOTYPE = 62;
+pub const KMTQAITYPE_ADAPTERREGISTRYINFO: KMTQUERYADAPTERINFOTYPE = 8;
+pub const KMTQAITYPE_ADAPTERTYPE: KMTQUERYADAPTERINFOTYPE = 15;
+pub type KMTQUERYADAPTERINFOTYPE = i32;
 pub type KNOWNFOLDERID = windows_core::GUID;
 pub type KNOWN_FOLDER_FLAG = u32;
 pub const LOAD_LIBRARY_SEARCH_SYSTEM32: i32 = 2048;
@@ -20291,6 +20560,49 @@ pub type PCHAR = *mut i8;
 pub type PCONTEXT = *mut CONTEXT;
 #[cfg(target_arch = "aarch64")]
 pub type PCONTEXT = *mut ARM64_NT_CONTEXT;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PDH_FMT_COUNTERVALUE {
+    pub CStatus: u32,
+    pub Anonymous: PDH_FMT_COUNTERVALUE_0,
+}
+impl Default for PDH_FMT_COUNTERVALUE {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union PDH_FMT_COUNTERVALUE_0 {
+    pub longValue: i32,
+    pub doubleValue: f64,
+    pub largeValue: i64,
+    pub AnsiStringValue: windows_core::PCSTR,
+    pub WideStringValue: windows_core::PCWSTR,
+}
+impl Default for PDH_FMT_COUNTERVALUE_0 {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PDH_FMT_COUNTERVALUE_ITEM_W {
+    pub szName: windows_core::PWSTR,
+    pub FmtValue: PDH_FMT_COUNTERVALUE,
+}
+impl Default for PDH_FMT_COUNTERVALUE_ITEM_W {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+pub const PDH_FMT_DOUBLE: u32 = 512;
+pub const PDH_FMT_NOCAP100: u32 = 32768;
+pub type PDH_HCOUNTER = HANDLE;
+pub type PDH_HQUERY = HANDLE;
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PDH_STATUS(pub i32);
 pub type PEXCEPTION_POINTERS = *mut EXCEPTION_POINTERS;
 pub type PEXCEPTION_RECORD = *mut EXCEPTION_RECORD;
 pub type PFUNCTION_TABLE_ACCESS_ROUTINE64 =

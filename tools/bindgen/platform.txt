@@ -404,6 +404,29 @@
     MIB_IF_ROW2
     ERROR_BUFFER_OVERFLOW
 
+    // ---- pf.sys.gpu: each graphics card's load and temperature (sysinfo.rs)
+    D3DKMTEnumAdapters2
+    D3DKMT_ENUMADAPTERS2
+    D3DKMT_ADAPTERINFO
+    D3DKMTCloseAdapter
+    D3DKMT_CLOSEADAPTER
+    D3DKMTQueryAdapterInfo
+    D3DKMT_QUERYADAPTERINFO
+    KMTQAITYPE_ADAPTERTYPE
+    KMTQAITYPE_ADAPTERREGISTRYINFO
+    KMTQAITYPE_ADAPTERPERFDATA
+    D3DKMT_ADAPTERTYPE
+    D3DKMT_ADAPTERREGISTRYINFO
+    D3DKMT_ADAPTER_PERFDATA
+    PdhOpenQueryW
+    PdhAddEnglishCounterW
+    PdhCollectQueryData
+    PdhGetFormattedCounterArrayW
+    PdhCloseQuery
+    PDH_FMT_COUNTERVALUE_ITEM_W
+    PDH_FMT_DOUBLE
+    PDH_FMT_NOCAP100
+
     // ---- CLI named pipe (pecofence-cli IPC)
     CreateNamedPipeW
     ConnectNamedPipe
