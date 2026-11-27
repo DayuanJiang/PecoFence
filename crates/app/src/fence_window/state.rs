@@ -570,6 +570,8 @@ pub struct FenceViewState {
     /// The lock's tip shows at the pointer for a drag the lock refused (`pulse_lock`): it stays
     /// while the button is held, whatever the pointer passes over.
     pub(super) lock_tip: bool,
+    /// The tip of a title drag over a merge target shows (`merge_tip`).
+    pub(super) merge_tip: bool,
     /// Screen px of the last mouse move the infotip logic took (`update_tip_target`). As in
     /// comctl32, a move to the same point neither arms nor re-targets the tip: Windows sends
     /// one after a click, when a window appears or when the content moves under a resting

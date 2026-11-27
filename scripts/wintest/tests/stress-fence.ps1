@@ -15,10 +15,11 @@
 #   c10  a click on a tab of a fence that rests rolled up opens it on that tab (单击标题时 and
 #        只在双击标题或点箭头时; the click only moved the highlight)
 #   c11  a drag the lock refuses shows the lock's tip at the pointer while the button is held
+#   c12  a title drag over another fence's title shows 「松开即可合并为标签页」 at the pointer
 #   c13  one Esc ends a Peek also after a fence's title was clicked, dragged or double-clicked
 #   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
 # Default: every c part. 1600 x 900 at 100 %.
-if (-not $Part) { $Part = 'c01 c04 c05 c07 c08 c09 c10 c11 c13' }
+if (-not $Part) { $Part = 'c01 c04 c05 c07 c08 c09 c10 c11 c12 c13' }
 if (-not $Tag) { $Tag = 'after' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\pixels.ps1
@@ -548,6 +549,73 @@ if ($Part -match 'r11') {
   Park
 }
 if ($Part -match 'c11|r11') { Pf fence delete 锁住的 | Out-Null; Start-Sleep -Milliseconds 600 }
+
+
+if ($Part -match 'c12|r12') {
+  Pf fence create --title 拖着的 --rect '300,200,300,260' | Out-Null
+  Pf fence create --title 目标 --rect '900,300,300,260' | Out-Null
+  Pf item move "$PfDesk\预算表.xlsx" "$PfDesk\发票.pdf" --to 拖着的 | Out-Null
+  Pf item move "$PfDesk\读书笔记.md" "$PfDesk\a.txt" --to 目标 | Out-Null
+  Start-Sleep -Seconds 1; Park
+}
+function MergeTips() { return @(ProcTops 'tooltips_class32' 'pecofence' | Where-Object { [G]::IsWindowVisible($_) } | ForEach-Object { $r = Rect $_; "$($r.L),$($r.T),$($r.R),$($r.B)" }) }
+if ($Part -match 'c12') {
+  Case '12 a title drag over another fence: what the drop will do'
+  $p = TitlePt 拖着的; $q = TitlePt 目标
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300; MDown; Start-Sleep -Milliseconds 200
+  # onto the other fence's icons: it will land beside it, no tip
+  Glide $p[0] $p[1] ($q[0] + 40) ($q[1] + 110) 30 16
+  Start-Sleep -Milliseconds 500
+  $body = @(MergeTips).Count
+  # up onto its title row: the drop merges, and a tip at the pointer says so
+  Glide ($q[0] + 40) ($q[1] + 110) ($q[0] + 40) $q[1] 12 16
+  Start-Sleep -Milliseconds 500
+  $tips = @(MergeTips); $c = [Windows.Forms.Cursor]::Position
+  $near = $false; $text = ''
+  if ($tips.Count) { $t = $tips[0] -split ','; $near = ([int]$t[0] -ge $c.X - 40 -and [int]$t[0] -le $c.X + 60 -and [int]$t[1] -ge $c.Y - 80 -and [int]$t[1] -le $c.Y + 60); $text = OcrText ([int]$t[0]) ([int]$t[1]) ([int]$t[2] - [int]$t[0]) ([int]$t[3] - [int]$t[1]) 'mergetip' }
+  Shot '12-over-title'
+  Check '12 over the icons of the other fence no tip, over its title a tip at the pointer that says merge' ($body -eq 0 -and $tips.Count -eq 1 -and $near -and $text -match 'merge') "tips over the icons $body, over the title: $($tips -join ' | '), pointer $($c.X),$($c.Y), text '$text'"
+  # down again: the tip goes; let go there: no merge
+  Glide ($q[0] + 40) $q[1] ($q[0] + 40) ($q[1] + 110) 12 16
+  Start-Sleep -Milliseconds 400
+  $again = @(MergeTips).Count
+  MUp; Start-Sleep -Milliseconds 1200
+  Check '12 back over the icons the tip is gone, and the drop there merges nothing' ($again -eq 0 -and [bool](FenceGet 拖着的).windowRect.w) "tips $again; $(Saved 拖着的)"
+  # Esc on the title: the tip goes with the drag
+  Pf fence move 拖着的 --rect '300,200,300,260' | Out-Null; Start-Sleep -Milliseconds 800; Park
+  $p = TitlePt 拖着的; $q = TitlePt 目标
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300; MDown; Start-Sleep -Milliseconds 200
+  Glide $p[0] $p[1] ($q[0] + 40) $q[1] 30 16
+  Start-Sleep -Milliseconds 400
+  $on = @(MergeTips).Count
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 400
+  $esc = @(MergeTips).Count
+  MUp; Start-Sleep -Milliseconds 800
+  Check '12 Esc over the title: the tip goes, nothing is merged, the fence is back' ($on -eq 1 -and $esc -eq 0 -and (WinS 拖着的) -eq '300,200,300,260') "tips before Esc $on, after $esc; $(Saved 拖着的)"
+  # let go on the title: merged, the tip is gone
+  $p = TitlePt 拖着的; $q = TitlePt 目标
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300; MDown; Start-Sleep -Milliseconds 200
+  Glide $p[0] $p[1] ($q[0] + 40) $q[1] 30 16
+  Start-Sleep -Milliseconds 400; MUp; Start-Sleep -Milliseconds 1200
+  Check '12 let go on the title: merged, and the tip is gone' (-not (FenceGet 拖着的).windowRect.w -and @(MergeTips).Count -eq 0) "$(Saved 拖着的); tips $(@(MergeTips).Count)"
+  Chord 0x11 0x5A; Start-Sleep -Milliseconds 1000
+}
+if ($Part -match 'r12') {
+  Pf settings set language zh-CN | Out-Null; Start-Sleep -Milliseconds 800
+  RecStart "12-$Tag" -X 560 -Y 240 -W 700 -H 380 -Fps 25
+  $p = TitlePt 拖着的; $q = TitlePt 目标
+  RecMark '把栅栏拖到另一个栅栏的图标区上：会落到旁边的空位'
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300; MDown; Start-Sleep -Milliseconds 200
+  Glide $p[0] $p[1] ($q[0] + 40) ($q[1] + 110) 30 16
+  Start-Sleep -Milliseconds 1200
+  RecMark '指针上移到对方的标题上：会合并成标签页'
+  Glide ($q[0] + 40) ($q[1] + 110) ($q[0] + 40) $q[1] 12 16
+  Start-Sleep -Milliseconds 1600
+  RecStop
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 300; MUp; Start-Sleep -Milliseconds 600
+  Pf settings set language en | Out-Null
+}
+if ($Part -match 'c12|r12') { Pf fence delete 拖着的 | Out-Null; Pf fence delete 目标 | Out-Null; Start-Sleep -Milliseconds 600 }
 
 
 function PeekDim() { return [G]::IsWindowVisible([G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value)) }

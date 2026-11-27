@@ -879,6 +879,11 @@ pub(super) fn on_exitsizemove(
         .replace(None)
         .is_some_and(|m| m.moving && m.hwnd == hwnd);
     hide_drag_feedback(&h.behavior);
+    if let Ok(mut guard) = view.try_borrow_mut()
+        && let Some(v) = guard.as_mut()
+    {
+        v.merge_tip(false);
+    }
     let rect = window::window_rect(hwnd);
     let at_enter = rect_at_enter.get();
     // Cancelled while the pointer was over a monitor with another scale, the move loop can
@@ -1261,6 +1266,13 @@ pub(super) fn on_moving(
         })
         .unwrap_or((8.0, (0, 0)));
     update_drag_feedback(behavior, hwnd, rect, hang, merge, &guides, radius);
+    // Over another fence's title the drop makes this fence a tab there, where a few pixels
+    // lower it lands beside it: both showed the same white outline. The pointer says which.
+    if let Ok(mut guard) = view.try_borrow_mut()
+        && let Some(v) = guard.as_mut()
+    {
+        v.merge_tip(merge.is_some());
+    }
     // Re-sent while the pointer moves along a target's strip so the
     // insertion gap follows it (cheap: the target ignores an unchanged slot).
     let target_changed = merge_target.replace(target) != target;
@@ -1288,6 +1300,11 @@ pub(super) fn cancel_move(h: &HandlerCtx, hwnd: HWND) {
         return;
     }
     hide_drag_feedback(&h.behavior);
+    if let Ok(mut guard) = h.view.try_borrow_mut()
+        && let Some(v) = guard.as_mut()
+    {
+        v.merge_tip(false);
+    }
     if h.merge_target.replace(0) != 0 {
         h.queue.push(Command::MergeHint {
             target: HWND(std::ptr::null_mut()),
