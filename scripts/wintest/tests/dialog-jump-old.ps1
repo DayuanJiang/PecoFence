@@ -3,7 +3,9 @@
 # same dialogs), beside Notepad's modern Open dialog. Every way a jump is asked for: back from
 # Explorer, Ctrl+G, a press on a folder fence, a search result, the offer card. Each check reads
 # where the dialog is (its "Look in" list, and at the end the file it returns) and what its
-# file name box holds; a jump must never open or save anything.
+# file name box holds; a jump must never open or save anything, also when the folder is gone by
+# then, the file name box does not take the path or the OK command does not come back (the
+# test program's stand-ins). A dialog without the standard file name box or OK button is left alone.
 # Needs --extra with pf_old_dialog.exe (build.sh puts it into target/wintest-shellext).
 Add-Type @'
 using System; using System.Text; using System.Runtime.InteropServices;
@@ -21,9 +23,9 @@ function WaitLookIn($dlg, $want) {
   for ($i = 0; $i -lt 30; $i++) { if ([OD]::LookIn($dlg) -eq $want) { break }; Start-Sleep -Milliseconds 100 }
   return [OD]::LookIn($dlg)
 }
-function OldDialog($mode, $dir, $name, $out) {
+function OldDialog($mode, $dir, $name, $out, [string[]]$more = @()) {
   Remove-Item $out -ErrorAction SilentlyContinue
-  Start-Process "$PfExtra\pf_old_dialog.exe" -ArgumentList $mode, '--dir', "`"$dir`"", '--name', "`"$name`"", '--out', $out
+  Start-Process "$PfExtra\pf_old_dialog.exe" -ArgumentList (@($mode, '--dir', "`"$dir`"", '--name', "`"$name`"", '--out', $out) + $more)
   $title = if ($mode -eq 'save') { 'Old Save' } else { 'Old Open' }
   for ($i = 0; $i -lt 50; $i++) { $h = [G]::FindWindowW('#32770', $title); if ($h -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 100 }
   Start-Sleep -Seconds 3
@@ -198,6 +200,55 @@ $none2 = LogCount 'a #32770 window in front is no file dialog'
 Check 'the Run dialog, a message box and a property sheet were in front' ($isRun -and $isBox -and $isProp) "run=$isRun box=$isBox properties=$isProp"
 Check 'none of them is taken for a file dialog' ($opened2 -eq $opened -and ($none2 - $none) -ge 3) "opened lines $opened -> $opened2, no file dialog lines $none -> $none2"
 
+Case 'a folder that is gone when its path would be typed'
+$gone = 'C:\pf\run\demo\G 临时'
+New-Item -ItemType Directory -Force $gone | Out-Null
+TitleClick $ex; AltD $gone
+$sd = OldDialog 'save' $c 'report.txt' $outSave
+$name = [QS]::FileName($sd)
+TitleClick $ex
+# The press that brings the dialog back is held: the jump waits for the button, and the folder
+# goes meanwhile.
+$r = Rect $sd; [G]::MoveTo($r.L + 120, $r.T + 14); Start-Sleep -Milliseconds 100
+MDown; Start-Sleep -Milliseconds 900
+Remove-Item $gone -Recurse -Force; Start-Sleep -Milliseconds 300
+MUp; Start-Sleep -Seconds 3
+Check 'the folder went while the jump waited for the mouse button' (-not (Test-Path $gone) -and (LogCount 'outcome=FolderGone') -ge 1) "folder there=$(Test-Path $gone) FolderGone lines=$(LogCount 'outcome=FolderGone')"
+Check 'its path is not typed: the Save dialog stays as it was and saves nothing' ([QS]::IsWindowVisible($sd) -and -not (Test-Path $outSave) -and [OD]::LookIn($sd) -eq 'C 自己的' -and [QS]::FileName($sd) -eq $name) "$(OldState $sd) name before='$name' out=$(Get-Content $outSave -Encoding UTF8 -ErrorAction SilentlyContinue)"
+[L]::PostMessageW($sd, 0x111, [IntPtr]2, [IntPtr]0) | Out-Null; Start-Sleep -Seconds 1
+Get-Process pf_old_dialog -ErrorAction SilentlyContinue | Stop-Process -Force
+
+Case 'a file name box that does not take the folder'
+TitleClick $ex; AltD $b
+$od = OldDialog 'open' $c 'in-c.txt' $out @('--refuse-path')
+$name = [QS]::FileName($od)
+TitleClick $ex
+Front $od; Start-Sleep -Seconds 3
+Check 'OK is not pressed: the Open dialog stays as it was and opens nothing' ($name -like 'in-c*' -and [QS]::IsWindowVisible($od) -and -not (Test-Path $out) -and [OD]::LookIn($od) -eq 'C 自己的' -and [QS]::FileName($od) -eq $name -and (LogCount 'outcome=BoxNotSet') -ge 1) "$(OldState $od) name before='$name' BoxNotSet lines=$(LogCount 'outcome=BoxNotSet') out=$(Get-Content $out -Encoding UTF8 -ErrorAction SilentlyContinue)"
+[L]::PostMessageW($od, 0x111, [IntPtr]2, [IntPtr]0) | Out-Null; Start-Sleep -Seconds 1
+Get-Process pf_old_dialog -ErrorAction SilentlyContinue | Stop-Process -Force
+
+Case 'an OK command that does not come back in time'
+$od = OldDialog 'open' $c 'in-c.txt' $out @('--slow-ok', '3500')
+TitleClick $ex
+Front $od; Start-Sleep -Seconds 6
+Check 'the typed name is not put back for OK to find: no file is opened, the dialog goes to the folder' ([QS]::IsWindowVisible($od) -and -not (Test-Path $out) -and [OD]::LookIn($od) -eq 'B 其他' -and (LogCount 'outcome=OkPending') -ge 1) "$(OldState $od) OkPending lines=$(LogCount 'outcome=OkPending') out=$(Get-Content $out -Encoding UTF8 -ErrorAction SilentlyContinue)"
+[L]::PostMessageW($od, 0x111, [IntPtr]2, [IntPtr]0) | Out-Null; Start-Sleep -Seconds 1
+Get-Process pf_old_dialog -ErrorAction SilentlyContinue | Stop-Process -Force
+
+Case 'a dialog without the standard file name box or OK button'
+foreach ($kind in '--own-box', '--no-ok') {
+  $opened = LogCount 'a dialog opened; it keeps its own folder'
+  $od = OldDialog 'open' $c 'in-c.txt' $out @($kind)
+  TitleClick $ex
+  Front $od; Start-Sleep -Seconds 3
+  Chord 0x11 0x47; Start-Sleep -Seconds 2
+  $listed = @(Get-Content (ShareLog) -Encoding UTF8 | Where-Object { $_ -match "no file dialog window=$od controls=.*SHELLDLL_DefView" }).Count
+  Check "$kind is no file dialog: it is not jumped, and the shareable log lists its controls" ($od -ne [IntPtr]::Zero -and (LogCount 'a dialog opened; it keeps its own folder') -eq $opened -and $listed -ge 1 -and [OD]::LookIn($od) -eq 'C 自己的' -and -not (Test-Path $out)) "opened lines $opened -> $(LogCount 'a dialog opened; it keeps its own folder'), control lines=$listed $(OldState $od)"
+  [L]::PostMessageW($od, 0x111, [IntPtr]2, [IntPtr]0) | Out-Null; Start-Sleep -Seconds 1
+  Get-Process pf_old_dialog -ErrorAction SilentlyContinue | Stop-Process -Force
+}
+
 Case 'switched off'
 $od = OldDialog 'open' $c '' $out
 Pf settings set tools.dialogJump false | Out-Null
@@ -216,7 +267,7 @@ Copy-Item (PfLogPath) "$PfRun\logs\app-before-offer.log"
 Start-Process "$PfApp\pecofence.exe" -ArgumentList '--portable' -WorkingDirectory $PfApp
 WaitWin 'PecoFence.Control' 20 -Hidden | Out-Null
 Start-Sleep -Seconds 4
-TitleClick $ex
+TitleClick $ex; AltD $a
 $od = OldDialog 'open' $c '' $out
 for ($i = 0; $i -lt 40 -and (NoticeWin) -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 200 }
 $card = NoticeWin
