@@ -1680,6 +1680,7 @@ impl App {
                 // that the double-click was taken (`Behavior::opening_in_background`).
                 let under_way = self.ctx.behavior.opening.get() + 1;
                 self.ctx.behavior.opening.set(under_way);
+                self.ctx.behavior.opening_since.set(Some(Instant::now()));
                 tracing::debug!(
                     under_way,
                     "launch: started on a thread of its own; the pointer over the fences shows 'working in background' until it ends"

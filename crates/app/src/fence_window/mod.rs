@@ -226,7 +226,15 @@ pub struct Behavior {
     /// box of Windows waits for an answer about it, the pointer over a fence is Windows'
     /// "working in background" arrow.
     pub opening: std::cell::Cell<u32>,
+    /// When the latest of them began: an open that never comes back (a shell extension that
+    /// hangs) stops showing after [`OPENING_SHOWS`].
+    pub opening_since: std::cell::Cell<Option<Instant>>,
 }
+
+/// How long the "working in background" pointer shows for an open: longer than Windows takes
+/// to give up on a computer that does not answer (21 s) and than most downloads of a file that
+/// is only online; an open still not back by then tells the user nothing more.
+pub const OPENING_SHOWS: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// A fence window the push pass moved down (or up, out of the way of a fence that expands
 /// upward). The shift stands only while the window is still at the top the pass gave it:
@@ -261,7 +269,12 @@ impl Behavior {
     /// fences. A box Windows put up for that open (the target is gone, the file has no
     /// program) is the user's turn: the plain arrow.
     pub fn opening_in_background(&self) -> bool {
-        self.opening.get() > 0 && !pecofence_platform::desktop::box_of_another_thread_shows()
+        self.opening.get() > 0
+            && self
+                .opening_since
+                .get()
+                .is_some_and(|began| began.elapsed() < OPENING_SHOWS)
+            && !pecofence_platform::desktop::box_of_another_thread_shows()
     }
 
     /// One frame of the drag feedback's fades (the alignment guides and the landing outline
