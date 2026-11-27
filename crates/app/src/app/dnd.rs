@@ -308,9 +308,15 @@ impl App {
         pasted.held = held;
         self.pasted = Some(pasted);
         // The fence takes the keyboard, as Windows' desktop does when files are dropped on
-        // it: Delete, F2 and Ctrl+Z then reach what was just dropped. During a Peek the keys
-        // stay with the dimmer, as for icons of our own dropped there (`show_dropped`).
-        if self.peek.is_none() {
+        // it: Delete, F2 and Ctrl+Z then reach what was just dropped. During a Peek the dimmer
+        // keeps the keyboard and hands the keys to one fence (the one clicked last, or none
+        // yet): from now on to this one, as for icons of our own dropped there
+        // (`show_dropped`).
+        if self.peek.is_some() {
+            if let Some(w) = self.window_for(to) {
+                crate::peek::set_key_fence(w.hwnd());
+            }
+        } else {
             self.give_keyboard(to, "files dropped from another program");
         }
     }
