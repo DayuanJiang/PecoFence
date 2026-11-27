@@ -10,6 +10,9 @@
 #      (--var Free=0: with 自由摆放 switched off)
 #   B  N=40 new shortcuts to programs appear on the desktop at once (a setup, an unpacked archive);
 #      a debug build makes every read of a target last 60 ms (--var Slow=...)
+#   A  N=2000 files appear on the desktop at once while the app runs (another program copies them)
+#   T  N=30 folders shown in fences: each fence hears of a new file, and the app has a few
+#      watcher threads, not one per folder
 # Every check states the fixed behaviour. On df3bcdc6: D never answered within 80 s and took
 # 3.3 GB; P kept the fences busy for 2 s with 200 files and 20 s with 500; R took 3 GB and 6 s
 # to minutes; G 2.4 s with 1,000 icons and no end with 2,000.
@@ -428,5 +431,71 @@ if ($Part -eq 'B') {
   PfQuit
   Get-ChildItem -LiteralPath $PfDesk -Filter 'spb-*.lnk' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
   Get-ChildItem -LiteralPath $dir -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+  SpClean
+}
+
+if ($Part -eq 'T') {
+  if (-not $N) { $N = 30 }
+  $N = [int]$N
+  Case "T: $N folders shown in fences"
+  CloseWindows
+  SpClean
+  $root = "$PfRun\spt"
+  if (Test-Path $root) { Get-ChildItem -LiteralPath $root -Recurse -File | Remove-Item -Force -ErrorAction SilentlyContinue }
+  foreach ($i in 1..$N) { New-Item -ItemType Directory -Force "$root\d$i" | Out-Null; foreach ($k in 1..5) { [IO.File]::WriteAllText("$root\d$i\spt-$k.zzq", 'x') } }
+  PfStart
+  Start-Sleep -Seconds 2
+  $null = ClearFences
+  Pf settings set featureTips false | Out-Null
+  $t0 = @(Get-Process pecofence | Select-Object -First 1)[0].Threads.Count
+  foreach ($i in 1..$N) {
+    $x = 20 + (($i - 1) % 6) * 255; $y = 20 + [int][math]::Floor(($i - 1) / 6) * 160
+    Pf fence create --portal "$root\d$i" --rect "$x,$y,245,150" | Out-Null
+  }
+  Start-Sleep -Seconds 5
+  $t1 = @(Get-Process pecofence | Select-Object -First 1)[0].Threads.Count
+  # Every fence hears of a new file in its folder.
+  foreach ($i in 1..$N) { [IO.File]::WriteAllText("$root\d$i\spt-new.zzq", 'x') }
+  $r = SpWatch { @(1..$N | Where-Object { (SpInFence "d$_") -ne 6 }).Count -eq 0 } 30000
+  $short = @(1..$N | Where-Object { (SpInFence "d$_") -ne 6 })
+  # A folder taken away ends its watch, and the others go on.
+  Remove-Item -LiteralPath "$root\d1" -Recurse -Force
+  [IO.File]::WriteAllText("$root\d2\spt-late.zzq", 'x')
+  Start-Sleep -Seconds 3
+  $late = SpInFence 'd2'
+  $log = SpLogFrom 0
+  $hubs = [regex]::Matches($log, 'folder watcher thread started').Count
+  Shot "T-$N"
+  $d = "threads of the app: $t0 with no folder fence, $t1 with $N; watcher threads started: $hubs; fences that do not show their new file: $($short.Count) ($($short -join ' ')); the fences answered after $($r.doneAt) ms; d2 after another new file: $late icons"
+  Check "T1 a new file in each of the $N folders shows in its fence, also after one of the folders is deleted" ($short.Count -eq 0 -and $late -eq 7) $d
+  Check "T2 the folders are watched by a few threads, not one each (before: $N more threads)" ($t1 - $t0 -lt 10) $d
+  PfQuit
+  if (Test-Path $root) { Get-ChildItem -LiteralPath $root -Recurse -File | Remove-Item -Force -ErrorAction SilentlyContinue }
+  SpClean
+}
+
+if ($Part -eq 'A') {
+  if (-not $N) { $N = 2000 }
+  $N = [int]$N
+  Case "A: $N files appear on the desktop at once while the app runs"
+  CloseWindows
+  SpClean
+  PfStart
+  Start-Sleep -Seconds 2
+  $null = ClearFences
+  Pf settings set featureTips false | Out-Null
+  $pos = SpLogLen
+  $mb0 = SpPrivMb
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  SpFiles 'spa' 1 $N $PfDesk
+  $made = $sw.ElapsedMilliseconds
+  $r = SpWatch { (SpInFence 'inbox') -ge $N } 120000
+  $s = SpLogStalls $pos
+  $in = SpInFence 'inbox'
+  Shot "A-$N"
+  $d = "$N files written in $made ms; all in 「桌面」 after $($r.doneAt) ms; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; hang watch lines $($s.hang); private memory $mb0 MB before, $($r.peak) MB at the peak; in 「桌面」: $in"
+  Check "A1 every file is in 「桌面」 and the fences answered within a second all the time (before: no answer for two and a half minutes)" ($in -ge $N -and $r.worst -lt 1000 -and $s.msg -lt 1000 -and $s.hang -eq 0) $d
+  Check "A2 private memory stays under 600 MB (before: 3.7 GB)" ($r.peak -lt 600) $d
+  PfQuit
   SpClean
 }

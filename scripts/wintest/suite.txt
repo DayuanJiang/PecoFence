@@ -458,3 +458,5 @@ stress-perf-L      1   ec2    release stress-perf.ps1                --var Part=
 stress-perf-S      1   ec2    release stress-perf.ps1                --var Part=S
 # Stress round 2026-11-27: 40 new shortcuts to programs appear on the desktop at once while every read of a shortcut's target lasts 60 ms (debug build): the targets are read off the UI thread, the fences answer all the time and every shortcut goes to the fence of the rule for programs.
 stress-perf-B      1   ec2    debug   stress-perf.ps1                --var Part=B
+# Stress round 2026-11-27: 30 folders shown in fences are watched by a few threads (one each before: 30 more threads), each fence shows a new file of its folder, and a deleted folder ends its watch while the others go on.
+stress-perf-T      1   ec2    release stress-perf.ps1                --var Part=T
