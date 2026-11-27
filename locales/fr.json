@@ -104,6 +104,7 @@
   "在当前位置创建快捷方式(&S)": "Créer un &raccourci ici",
   "使用 %1 打开": "Ouvrir avec %1",
   "移动到 %1": "Déplacer vers %1",
+  "已%1排序，不能调整顺序": "Tri par %1 : ordre non modifiable",
   "复制到 %1": "Copier vers %1",
   "在 %1 中创建链接": "Créer un lien dans %1",
   "向上": "Remonter d’un niveau",

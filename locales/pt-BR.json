@@ -102,6 +102,7 @@
   "在当前位置创建快捷方式(&S)": "Criar &atalho aqui",
   "使用 %1 打开": "Abrir com %1",
   "移动到 %1": "Mover para %1",
+  "已%1排序，不能调整顺序": "Ordenado por %1: não é possível reordenar",
   "复制到 %1": "Copiar para %1",
   "在 %1 中创建链接": "Criar link em %1",
   "向上": "Subir",

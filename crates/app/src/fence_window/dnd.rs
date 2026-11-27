@@ -360,6 +360,19 @@ pub(super) fn drop_description(
     }
 }
 
+/// A sort order as the fence menu names it (「按名称」), for the badge of icons held over
+/// their own sorted fence.
+fn sort_label(sort: SortMode) -> &'static str {
+    match sort {
+        SortMode::Manual => "",
+        SortMode::Name => pecofence_core::i18n::text("按名称"),
+        SortMode::Type => pecofence_core::i18n::text("按类型"),
+        SortMode::Date => pecofence_core::i18n::text("按修改日期"),
+        SortMode::Size => pecofence_core::i18n::text("按大小"),
+        SortMode::OpenCount => pecofence_core::i18n::text("按打开次数"),
+    }
+}
+
 /// What `feedback` resolved for one DragEnter / DragOver.
 pub(super) struct Feedback {
     pub(super) effect: DropEffect,
@@ -751,8 +764,22 @@ impl FenceDropHandler {
         let own = internal.as_ref().is_some_and(|d| d.from == v.active);
         let own_place = v.places_freely() && spot.folder.is_none() && spot.tab.is_none();
         let reorder = own && (spot.insert.is_some() || own_place);
+        // Icons held over their own sorted fence: they cannot be put elsewhere in it, and
+        // the "not allowed" badge alone did not say why.
+        let sorted_own = own
+            && spot.self_drop
+            && spot.tab.is_none()
+            && spot.folder.is_none()
+            && !v.rolled_up
+            && v.sort != SortMode::Manual;
         let description = if reorder {
             (DropImage::Move, "", String::new())
+        } else if sorted_own {
+            (
+                DropImage::None,
+                pecofence_core::i18n::text("已%1排序，不能调整顺序"),
+                sort_label(v.sort).to_string(),
+            )
         } else {
             drop_description(effect, insert)
         };
@@ -782,6 +809,7 @@ impl FenceDropHandler {
         if self.last_description.as_ref() == Some(&desc) {
             return;
         }
+        tracing::debug!(image = ?desc.0, text = desc.1, about = %desc.2, "drag badge changed");
         dragdrop::set_drop_description(data, desc.0, desc.1, &desc.2);
         self.last_description = Some(desc);
     }
