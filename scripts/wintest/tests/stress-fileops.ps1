@@ -16,6 +16,9 @@
 #   K  fileops-17: the name box closes when another program deletes its file
 #   L  fileops-12: Ctrl+Z after a delete Windows keeps no record of (2,000 files) says where the
 #      files are (about a minute; not in the default parts)
+#   N  review R2: Ctrl+Z after one file was deleted on a desktop of 2,000: while Windows is still
+#      at work on its undo (10 to 60 s there) no notice says the delete cannot be undone (about
+#      three minutes; not in the default parts)
 #   P  fileops-13: a pasted copy is put into the fence within 75 ms of Ctrl+V (it waited 60 ms
 #      for more changes of the folder; Windows' desktop lists the copy after 50 to 58 ms)
 #   U  fileops-20: Ctrl+Z after Ctrl+C, Ctrl+V takes the copy away at once, into the Recycle Bin
@@ -424,6 +427,34 @@ if ($Part -match 'L') {
   $back = SfCount '\.dat$'
   Check 'L1 Windows brings nothing back, and a notice says where the files are' ($back -eq 0 -and "$toast" -match 'Ctrl|回收站|Recycle') "files back: $back of 2000; notice: [$toast]"
   ClearPfNotices
+  Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+}
+
+if ($Part -match 'N') {
+  Case 'N review R2: Ctrl+Z after a delete on a desktop of 2,000 files'
+  Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+  Pf fence create --title Many --rect '420,440,660,300' | Out-Null
+  Pf rule add --name many --ext dat --to Many | Out-Null; Start-Sleep -Seconds 1
+  foreach ($k in 1..2000) { [IO.File]::WriteAllText((Join-Path $PfDesk ('m{0:D4} 多.dat' -f $k)), "file $k") }
+  $t = [Diagnostics.Stopwatch]::StartNew(); while (@(SfNames 'Many').Count -lt 2000 -and $t.ElapsedMilliseconds -lt 60000) { Start-Sleep -Milliseconds 800 }
+  ParkMouse; Start-Sleep -Seconds 5
+  $p = CellPt 'Many' 3; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  [G]::Press(0x2E)
+  $t = [Diagnostics.Stopwatch]::StartNew(); while ((SfCount '\.dat$') -ge 2000 -and $t.ElapsedMilliseconds -lt 30000) { Start-Sleep -Milliseconds 200 }
+  $deleted = (SfCount '\.dat$') -eq 1999
+  Start-Sleep -Milliseconds 2500
+  ClearPfNotices
+  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
+  Chord 0x11 0x5A
+  # Windows' own undo takes 10 to 60 s here; Explorer's desktop answers nothing meanwhile.
+  $t = [Diagnostics.Stopwatch]::StartNew(); while ((SfCount '\.dat$') -lt 2000 -and $t.ElapsedMilliseconds -lt 150000) { Start-Sleep -Milliseconds 700 }
+  $ms = [int]$t.ElapsedMilliseconds; $back = (SfCount '\.dat$') -ge 2000
+  $looks = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0 | Where-Object { $_ -match 'undo of a delete: are the files back' })
+  $said = @($looks | Where-Object { $_ -match 'back=0' -and $_ -notmatch 'at_work=true' }).Count
+  Check 'N1 the file comes back, and no notice said meanwhile that this delete cannot be undone' ($deleted -and $back -and $said -eq 0) "deleted: $deleted; back: $back after $ms ms; looks at the files meanwhile: $($looks.Count), of them with the notice: $said"
+  ClearPfNotices
+  Pf fence delete Many | Out-Null
+  Get-ChildItem -LiteralPath $PfDesk -Filter '*.dat' | Remove-Item -Force -ErrorAction SilentlyContinue
   Clear-RecycleBin -Force -ErrorAction SilentlyContinue
 }
 

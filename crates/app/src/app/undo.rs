@@ -436,17 +436,34 @@ impl App {
     /// Some seconds after Ctrl+Z was passed on to Windows for a delete: when none of the
     /// remembered files is back, Windows had no record of that delete (2,000 files were too
     /// many in the tests, 500 came back) and the user is told where the files are. It did
-    /// nothing and said nothing.
+    /// nothing and said nothing. While Explorer's desktop does not answer, it is still at work
+    /// on the undo (one file on a desktop of 2,000 came back after 10 and 57 s): the look is
+    /// put off, so the notice does not come for files that are on their way.
     pub(super) fn check_undone_delete(&mut self) {
-        let Some(paths) = self.undone_delete.take() else {
+        let Some((paths, put_off)) = self.undone_delete.take() else {
             return;
         };
         let back = paths.iter().filter(|p| p.exists()).count();
+        let at_work = back == 0
+            && !self
+                .desktop_view()
+                .is_none_or(|v| pecofence_platform::shell_icons::desktop_view_answers(v, 100));
         tracing::info!(
             looked_at = paths.len(),
             back,
+            at_work,
+            put_off,
             "undo of a delete: are the files back"
         );
+        if at_work && put_off < UNDO_DELETE_CHECKS {
+            self.undone_delete = Some((paths, put_off + 1));
+            window::set_timer(
+                self.control.hwnd(),
+                TIMER_UNDO_DELETE_CHECK,
+                UNDO_DELETE_CHECK_MS,
+            );
+            return;
+        }
         if back == 0 {
             self.toast(
                 pecofence_core::i18n::text(
@@ -465,15 +482,19 @@ impl App {
         })
     }
 
-    /// Passes Ctrl+Z on to Windows (see [`UndoStep::Shell`]). The fences follow through the
-    /// folder watchers once Windows has put the files back.
-    fn ask_windows_to_undo(&self) -> bool {
-        let view = self
-            .anchor
+    /// Explorer's desktop view, which takes Windows' own commands.
+    fn desktop_view(&self) -> Option<HWND> {
+        self.anchor
             .borrow()
             .as_ref()
             .and_then(|a| desktop::resolve_icon_host(a.generation))
-            .map(|h| h.def_view);
+            .map(|h| h.def_view)
+    }
+
+    /// Passes Ctrl+Z on to Windows (see [`UndoStep::Shell`]). The fences follow through the
+    /// folder watchers once Windows has put the files back.
+    fn ask_windows_to_undo(&self) -> bool {
+        let view = self.desktop_view();
         let asked = view.is_some_and(pecofence_platform::shell_icons::undo_last_file_operation);
         if !asked {
             tracing::warn!(?view, "Windows' undo not asked: no desktop view");
@@ -711,7 +732,7 @@ impl App {
             UndoStep::Shell { paths, .. } => {
                 let asked = self.ask_windows_to_undo();
                 if asked && !paths.is_empty() {
-                    self.undone_delete = Some(paths);
+                    self.undone_delete = Some((paths, 0));
                     window::set_timer(
                         self.control.hwnd(),
                         TIMER_UNDO_DELETE_CHECK,

@@ -84,6 +84,30 @@ pub fn toggle_desktop_icons(def_view: HWND, fallback: HWND) -> bool {
     ok.0 != 0
 }
 
+/// Whether Explorer's desktop view takes messages now. It does not while Explorer is at work
+/// on something of its own there, as its undo of a file operation (which takes it a minute on
+/// a desktop of 2,000 files). At most `wait_ms`, and at once when Windows already counts the
+/// view as not responding.
+pub fn desktop_view_answers(def_view: HWND, wait_ms: u32) -> bool {
+    if def_view.0.is_null() {
+        return true;
+    }
+    let mut result: usize = 0;
+    // SAFETY: plain FFI call with a timeout; Explorer owns the target window.
+    let ok = unsafe {
+        SendMessageTimeoutW(
+            def_view,
+            WM_NULL as u32,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG as u32,
+            wait_ms,
+            Some(&mut result),
+        )
+    };
+    ok.0 != 0
+}
+
 /// Asks the desktop view to undo the newest file operation in Windows' own undo list: the
 /// command its Edit › Undo and Ctrl+Z on the desktop run. The list is Explorer's and holds the
 /// operations of every program that recorded them (`FOFX_ADDUNDORECORD`): a delete to the
