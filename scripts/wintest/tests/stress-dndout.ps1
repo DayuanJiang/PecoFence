@@ -7,7 +7,8 @@
 #                  copy-and-move source hears Copy; dndout-15 Ctrl+Z after 300 files were deleted
 #   --var Part=C   dndout-11 the fences answer while File Explorer asks about a file dragged out of a
 #                  fence; dndout-06 (part) a copy or a shortcut dragged out of a fence onto the
-#                  bare desktop lands in the cell where it was let go
+#                  bare desktop lands in the cell where it was let go; dndout-16 so does a file
+#                  dragged there with the right button after a slow pick from the menu
 #   --var Part=D   dndout-04 files dropped on a zip file in a fence go into the zip
 #   --var Only=02,05   only these findings; --var Rec=before|after records the clips' frames
 # 1600x900 at 100 %, English Windows (the badge texts are read by OCR).
@@ -198,14 +199,6 @@ function PfNums() {
   if (-not $p) { return 'no process' }
   $p.Refresh()
   return "handles=$($p.HandleCount) gdi=$([Cur]::GetGuiResources($p.Handle, 0)) user=$([Cur]::GetGuiResources($p.Handle, 1)) threads=$($p.Threads.Count) privateMB=$([math]::Round($p.PrivateMemorySize64 / 1MB, 1))"
-}
-
-# Closes a popup menu by its Cancel row (Esc goes to the foreground window, which may be another one).
-function MenuCancel($m) {
-  $row = @(MenuRows $m) | Where-Object { $_.text -match '^(Cancel|取消)$' } | Select-Object -First 1
-  if ($row) { [G]::Click([int](($row.L + $row.R) / 2), [int](($row.T + $row.B) / 2)) } else { [G]::Press(0x1B) }
-  Start-Sleep -Milliseconds 500
-  CloseMenus
 }
 
 # Closes a popup menu by its Cancel row (Esc goes to the foreground window, which may be another one).
@@ -757,6 +750,32 @@ function P06() {
   $cell = CellOf 'n1 新文件.png'
   $under = "$([math]::Floor(($rest[0] - 4) / 80)),$([math]::Floor(($rest[1] - 4) / 96))"
   Check 'dndout-06 a file that appears without a drag still goes to the first free cell' ($cell -match '^[01],' -and $cell -ne $under) "pointer at cell $under; the new file is in cell $cell"
+
+  Case '16 a right-button drag from File Explorer onto the bare desktop, a slow pick from the menu'
+  Set-Content -LiteralPath "$Dn\src\e5 右键.png" 'x'
+  Start-Sleep -Seconds 2
+  $spot5 = FreeSpot 420 700
+  $want5 = "$([math]::Floor(($spot5[0] - 4) / 80)),$([math]::Floor(($spot5[1] - 4) / 96))"
+  $p = ExSelect $script:ExSrc @('e5 右键.png')
+  $pos = LogPos
+  RecGo 'dndout-16' 0 0 1340 860 12
+  RecM '用右键把文件从资源管理器拖到桌面空白处'
+  Carry $p[0] $p[1] $spot5[0] $spot5[1] -Right
+  RecM '松开鼠标，菜单出现，停五秒'
+  LetGo -Right
+  $m = MenuWin 3
+  Start-Sleep -Seconds 5
+  RecM '点 Copy here（复制到当前位置）'
+  $row = @(MenuRows $m) | Where-Object { $_.text -match '^Copy here' } | Select-Object -First 1
+  if ($row) { [G]::Click([int](($row.L + $row.R) / 2), [int](($row.T + $row.B) / 2)) } else { CloseMenus }
+  [G]::MoveTo($spot5[0] + 200, $spot5[1] - 140)
+  Start-Sleep -Seconds 3
+  RecM '结果：文件出现的位置'
+  Start-Sleep -Milliseconds 1500
+  RecEnd
+  $cell = CellOf 'e5 右键.png'
+  $line = @(LogSince $pos 'a menu that opened with a release over the bare desktop closed') | Select-Object -Last 1
+  Check 'dndout-16 a file dragged with the right button onto the bare desktop lands where it was let go, however long the menu stood' ($row -and $cell -eq $want5) "let go at $($spot5 -join ','), cell $want5; five seconds on the menu; the file is in cell $cell; $line"
 }
 
 if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCD' }
