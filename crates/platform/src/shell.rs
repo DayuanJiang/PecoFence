@@ -1933,6 +1933,21 @@ pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Re
         let _ =
             unsafe { SHParseDisplayName(PCWSTR(file.as_ptr()), None, &mut pidl, SFGAOF(0), None) };
     }
+    // The folder the file is in becomes the working directory of what starts, as a double-click
+    // on Windows' desktop gives it (a shortcut's own "Start in" still wins). Without it a
+    // program, a batch file and a shortcut without "Start in" started in PecoFence's own current
+    // directory, where a script's relative paths find nothing (stress round 2026-11-27).
+    let dir_w = path
+        .is_absolute()
+        .then(|| path.parent())
+        .flatten()
+        .map(path_wide);
+    tracing::debug!(
+        verb = verb.unwrap_or("default"),
+        by_id_list = !pidl.is_null(),
+        in_its_folder = dir_w.is_some(),
+        "shell_execute"
+    );
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: (SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC) as u32,
@@ -1946,6 +1961,9 @@ pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Re
         } else {
             PCWSTR::null()
         },
+        lpDirectory: dir_w
+            .as_ref()
+            .map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
         lpIDList: pidl.cast(),
         nShow: SW_SHOWNORMAL,
         ..Default::default()
