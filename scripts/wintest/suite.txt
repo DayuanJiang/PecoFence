@@ -385,3 +385,8 @@ fb226-cloud        2   ec2    release fb226-cloud-launch.ps1
 gh180-paste        2   ec2    release gh180-desktop-paste.ps1
 # Feedback #230: a new shortcut on the desktop shows in the fence the rules send it to (the fence scrolls to it).
 fb230-shortcut     1   ec2    release fb230-new-shortcut-shows.ps1
+# A key right after any file operation that lets Windows show its progress window (paste, a Peek's paste, drops, Shift+Delete, the asked delete, 清空回收站) x Esc, Enter, Space x 100, 200, 300 ms; a long copy's progress window still shows in front and Esc and its ✕ stop the copy.
+fileop-key-paste   3   ec2    release fileop-then-key.ps1            --var Op=paste-copy,paste-move,peek-paste
+fileop-key-drop    3   ec2    release fileop-then-key.ps1            --var Op=drop-in,into-folder,drag-out
+fileop-key-delete  3   ec2    release fileop-then-key.ps1            --var Op=shift-del,recycle-ask,empty-bin
+fileop-key-long    1   ec2    release fileop-then-key.ps1            --var Op=long

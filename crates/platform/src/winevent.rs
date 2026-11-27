@@ -38,18 +38,34 @@ impl WinEventHook {
         pid: u32,
         callback: EventCallback,
     ) -> Result<Self> {
+        let flags = (WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) as u32;
+        Self::hook(event_min, event_max, pid, flags, callback)
+    }
+
+    /// An out-of-context hook for the events that the threads of this process cause (the
+    /// other hooks skip them): a window Windows makes inside this process, such as a file
+    /// operation's progress window, reports only here.
+    pub fn install_own(event_min: u32, event_max: u32, callback: EventCallback) -> Result<Self> {
+        let pid = std::process::id();
+        Self::hook(
+            event_min,
+            event_max,
+            pid,
+            WINEVENT_OUTOFCONTEXT as u32,
+            callback,
+        )
+    }
+
+    fn hook(
+        event_min: u32,
+        event_max: u32,
+        pid: u32,
+        flags: u32,
+        callback: EventCallback,
+    ) -> Result<Self> {
         // SAFETY: the callback is a `extern "system"` fn with the documented signature.
-        let hook = unsafe {
-            SetWinEventHook(
-                event_min,
-                event_max,
-                None,
-                Some(event_proc),
-                pid,
-                0,
-                (WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) as u32,
-            )
-        };
+        let hook =
+            unsafe { SetWinEventHook(event_min, event_max, None, Some(event_proc), pid, 0, flags) };
         if hook.0.is_null() {
             return Err(Error::from_thread());
         }

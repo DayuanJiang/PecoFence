@@ -90,6 +90,14 @@ pub fn set_ex_style(hwnd: HWND, ex: u32) {
     }
 }
 
+/// The window that owns `hwnd` (null for a window without an owner).
+pub fn owner_window(hwnd: HWND) -> HWND {
+    /// `GW_OWNER`.
+    const OWNER: u32 = 4;
+    // SAFETY: plain FFI call.
+    unsafe { GetWindow(hwnd, OWNER) }
+}
+
 pub fn is_visible(hwnd: HWND) -> bool {
     // SAFETY: plain FFI call.
     unsafe { IsWindowVisible(hwnd).as_bool() }
