@@ -1146,6 +1146,34 @@ mod ipc {
 /// network place or to a drive that is not there is left alone, and the disk is asked about a
 /// target on a fixed drive only.
 #[test]
+fn the_prewarm_takes_one_file_of_each_other_kind() {
+    let files: Vec<PathBuf> = [
+        r"C:\d\a.url",
+        r"C:\d\b.PNG",
+        r"C:\d\c.png",
+        r"C:\d\folder",
+        r"C:\d\gone.zip",
+        r"C:\d\e.txt",
+        r"C:\d\f.docx",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
+    let there = |p: &Path| !p.to_string_lossy().contains("gone");
+    let names = |v: Vec<&Path>| -> Vec<String> {
+        v.into_iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect()
+    };
+    // The kind of the first menu is not built again; a kind once, whatever its case; no
+    // folder, nothing that is not there.
+    let more = prewarm_more_kinds(&files, Some(Path::new(r"C:\d\x.URL")), 6, there);
+    assert_eq!(names(more), ["b.PNG", "e.txt", "f.docx"]);
+    let more = prewarm_more_kinds(&files, None, 2, there);
+    assert_eq!(names(more), ["a.url", "b.PNG"]);
+}
+
+#[test]
 fn the_shell_menu_prewarm_takes_a_shortcut_to_a_local_file() {
     use super::{prewarm_passes_over, prewarm_pick};
     use std::path::Path;
