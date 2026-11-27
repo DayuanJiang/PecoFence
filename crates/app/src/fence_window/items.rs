@@ -796,6 +796,10 @@ impl FenceViewState {
                 "new icons bring a scroll bar: it fades in with them"
             );
         }
+        // The hover does not wait for the glides' end, as after a wheel notch.
+        if !self.item_motion.is_empty() {
+            let _ = self.hover_follows_layout();
+        }
         if !self.item_motion.is_empty() || !self.leaving.is_empty() {
             self.frames.request();
         }

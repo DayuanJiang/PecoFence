@@ -1051,7 +1051,12 @@ impl FenceWindow {
             }
             let _ = v.redraw();
             // The item under a stationary pointer may have changed: re-hit-test from the loop.
-            v.request_hover_refresh();
+            // Not while the icons glide to new places: the hover went to the icon that comes
+            // under the pointer (`hover_follows_layout`), and a test now, with every icon
+            // still at its old place, would give it back; the glides' end asks again.
+            if v.item_motion.is_empty() {
+                v.request_hover_refresh();
+            }
         });
         // 像桌面一样排列: more or fewer icons take more or fewer cells.
         self.arrange_desktop(false);

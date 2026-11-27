@@ -470,4 +470,5 @@ stress-perf-H      2   ec2    release stress-perf.ps1                --var Part=
 stress-perf-E      2   ec2    release stress-perf.ps1                --var Part=E
 # Stress round 2026-11-27, motion pass on the merged build: after a wheel notch the hover highlight goes at once to the icon the glide brings under the pointer.
 # Stress round 2026-11-27, motion pass on the merged build: after a wheel notch the hover highlight goes at once to the icon the glide brings under the pointer; a press and a wheel notch take an icon's tip away in that frame.
+# Stress round 2026-11-27, motion pass on the merged build: after a wheel notch the hover highlight goes at once to the icon the glide brings under the pointer, and so when icons glide to new places; a press and a wheel notch take an icon's tip away in that frame.
 stress-motion      1   ec2    release stress-motion.ps1

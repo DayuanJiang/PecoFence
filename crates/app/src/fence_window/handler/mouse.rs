@@ -1425,15 +1425,8 @@ pub(super) fn on_mousewheel(
             tracing::debug!(fence = %v.active, from = v.scroll_target(), step, to = target, "wheel over a tool fence's text: to a line's top");
         }
         v.scroll_to_by_wheel(target, cap);
-        // The hover does not wait for the glide's end. With Explorer's single-click open the
-        // wait before the icon is selected starts again, as for a pointer that came onto it.
-        if v.hover_follows_wheel(pt.x, pt.y) && behavior.single_click.get() {
-            if v.hover.is_some() {
-                window::set_timer(hwnd, TIMER_HOVER_SELECT, Tooltip::hover_delay_ms());
-            } else {
-                window::kill_timer(hwnd, TIMER_HOVER_SELECT);
-            }
-        }
+        // The hover does not wait for the glide's end.
+        let _ = v.hover_follows_wheel(pt.x, pt.y);
         if v.scroll_anim.is_none() {
             // Animations off: the offset snapped, draw it now.
             if v.marquee.is_some() {

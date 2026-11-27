@@ -4,8 +4,10 @@
 #                 under the pointer (it stayed on the icon that scrolls away until the glide had ended)
 #   T  motion-02  a press and a wheel notch take an icon's tip away in that frame, as Explorer does (it
 #                 faded for 250 ms over the icon, the picture of a drag and the icons the wheel scrolled)
-# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WT]   (default: all, under a minute)
-if (-not $Part) { $Part = 'WT' }
+#   L  motion-03  icons that glide to new places under a resting pointer (a delete): the hover goes at
+#                 once to the icon that comes under the pointer (it rode along on the icon that glides away)
+# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WTL]   (default: all, about a minute)
+if (-not $Part) { $Part = 'WTL' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 function SmOn($p) { return ($Part -match $p) }
@@ -61,11 +63,11 @@ if (SmOn 'W') {
   $glide = @($log | Where-Object { $_.text -match 'content draw .* scroll=([0-9.]+)' -and [double]$Matches[1] -gt 0.5 })
   $fade = @($log | Where-Object { $_.text -match 'fill drawn hover=' })
   $end = @($log | Where-Object { $_.text -match 'content draw .* scroll=96\.0' }) | Select-Object -First 1
-  $said = @($log | Where-Object { $_.text -match 'wheel: the hover goes to the icon the glide brings under the pointer' }) | Select-Object -First 1
+  $said = @($log | Where-Object { $_.text -match 'the hover goes to the icon the motion brings under the pointer.*why="wheel"' }) | Select-Object -First 1
   $t0 = if ($glide.Count) { $glide[0].ms } else { -1 }
   $after = if ($fade.Count -and $t0 -ge 0) { [int]($fade[0].ms - $t0) } else { -1 }
   $took = if ($end -and $t0 -ge 0) { [int]($end.ms - $t0) } else { -1 }
-  Check 'W the hover starts to move over with the first frames of the glide' ($after -ge -20 -and $after -lt 60 -and $took -gt 150) "the hover's fade began $after ms after the glide's first frame; the glide took $took ms; log: $(if ($said) { $said.text -replace '^.*wheel: ', '' } else { 'no line about the hover at the wheel' })"
+  Check 'W the hover starts to move over with the first frames of the glide' ($after -ge -20 -and $after -lt 60 -and $took -gt 150) "the hover's fade began $after ms after the glide's first frame; the glide took $took ms; log: $(if ($said) { $said.text -replace '^.*: the hover', 'the hover' } else { 'no line about the hover at the wheel' })"
   [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 400
 }
 
@@ -96,6 +98,39 @@ if (SmOn 'T') {
   Start-Sleep -Milliseconds 900
   Check 'T 90 ms after a wheel notch the tip is gone' ($up -ge 1 -and $at90 -eq 0) "tip windows before the notch: $up, 90 ms after it: $at90"
   [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 400
+}
+
+if (SmOn 'L') {
+  Case 'L icons glide to new places: the hover goes at once to the one that comes under the pointer (motion-03)'
+  # The second icon is selected, the pointer rests on the fourth: Delete moves the fifth under the pointer.
+  $a = CellPt $SmF 1; $b = CellPt $SmF 3
+  [G]::Click($a[0], $a[1]); Start-Sleep -Milliseconds 400
+  [G]::Press(0x24); Start-Sleep -Milliseconds 700
+  [G]::Click($a[0], $a[1]); Start-Sleep -Milliseconds 400
+  [G]::MoveTo($b[0] - 3, $b[1] + 2); Start-Sleep -Milliseconds 200; [G]::MoveTo($b[0], $b[1]); Start-Sleep -Milliseconds 300
+  RecStart 'motion-03' -X ($w.x - 10) -Y ($w.y - 10) -W ($w.w + 20) -H ($w.h + 20) -Fps 30
+  Start-Sleep -Milliseconds 500
+  $pos = SmLogPos
+  RecMark '选中第二个图标，指针停在第四个图标上，按 Delete'
+  [G]::Press(0x2E)
+  # The step above ends 0.1 s after the icons begin to move: that frame is the one the clip's sheet shows.
+  $t = [Diagnostics.Stopwatch]::StartNew(); $seen = $false
+  while ($t.ElapsedMilliseconds -lt 3000 -and -not $seen) { Start-Sleep -Milliseconds 15; $seen = @(SmLogFrom $pos | Where-Object { $_.text -match 'icons leaving fade out' }).Count -gt 0 }
+  Start-Sleep -Milliseconds 90
+  RecMark '图标滑到新位置'
+  Start-Sleep -Milliseconds 1300
+  $log = @(SmLogFrom $pos)
+  RecStop
+  $start = @($log | Where-Object { $_.text -match 'icons leaving fade out' }) | Select-Object -First 1
+  $ended = @($log | Where-Object { $_.text -match 'layout motion ended' }) | Select-Object -First 1
+  $said = @($log | Where-Object { $_.text -match 'the hover goes to the icon the motion brings under the pointer.*why="layout"' }) | Select-Object -First 1
+  # A hover fade in flight: its value is under 1 (the selection's own fade logs hover=1).
+  $fade = @($log | Where-Object { $start -and $_.ms -ge $start.ms - 1 -and $_.text -match 'fill drawn hover=([0-9.]+)' -and [double]$Matches[1] -lt 0.99 }) | Select-Object -First 1
+  $after = if ($start -and $fade) { [int]($fade.ms - $start.ms) } else { -1 }
+  $took = if ($start -and $ended) { [int]($ended.ms - $start.ms) } else { -1 }
+  Check 'L the hover starts to move over when the icons start to glide' ($after -ge 0 -and $after -lt 60 -and $took -gt 150) "the hover's fade began $after ms after the icons began to move; they moved for $took ms; log: $(if ($said) { $said.text -replace '^.*: the hover', 'the hover' } else { 'no line about the hover' })"
+  [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 300
+  Chord 0x11 0x5A; Start-Sleep -Milliseconds 1500
 }
 
 Case 'end'

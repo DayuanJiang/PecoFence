@@ -466,10 +466,36 @@ impl FenceViewState {
     /// the icon the glide brings under the pointer (the one under it where the glide ends), as
     /// Explorer highlights the row under the pointer in the frame of the scroll. It stayed on
     /// the icon that scrolls away for the whole glide and moved over only when the glide had
-    /// ended (`request_hover_refresh`), about a third of a second after the notch. Left alone
-    /// where `request_hover_refresh` leaves it alone, and over the scroll bar. True when the
-    /// hover changed.
+    /// ended (`request_hover_refresh`), about a third of a second after the notch. True when
+    /// the hover changed.
     pub(super) fn hover_follows_wheel(&mut self, x_px: i32, y_px: i32) -> bool {
+        let to = self.hit_item_at(x_px, y_px, self.scroll_target(), false);
+        self.hover_goes_ahead(x_px, y_px, to, "wheel")
+    }
+
+    /// Icons glide to new places under a resting pointer (a delete, an undo, a paste, a sort):
+    /// the hover goes at once to the icon that comes to rest under the pointer. It rode along
+    /// on the icon that glides away and moved over when the glides had ended.
+    pub(super) fn hover_follows_layout(&mut self) -> bool {
+        if !self.mouse_inside {
+            return false;
+        }
+        let pt = window::screen_to_client(self.hwnd, window::cursor_pos());
+        let to = self.hit_item_at(pt.x, pt.y, self.scroll_target(), true);
+        self.hover_goes_ahead(pt.x, pt.y, to, "layout")
+    }
+
+    /// Gives the hover to `to`, the icon a motion that just began brings under the pointer at
+    /// client px (`x_px`, `y_px`). Left alone where `request_hover_refresh` leaves the hover
+    /// alone, and over the scroll bar. With Explorer's single-click open the wait before the
+    /// icon is selected starts again, as for a pointer that came onto it (`on_mousemove`).
+    fn hover_goes_ahead(
+        &mut self,
+        x_px: i32,
+        y_px: i32,
+        to: Option<usize>,
+        why: &'static str,
+    ) -> bool {
         if !self.mouse_inside
             || self.marquee.is_some()
             || self.drag.is_some()
@@ -482,20 +508,28 @@ impl FenceViewState {
             return false;
         }
         let from = self.hover;
-        let to = self.hit_item_at(x_px, y_px, self.scroll_target());
         let (changed, _) = self.set_hover(to, self.title_hover);
-        if changed {
-            tracing::debug!(
-                fence = %self.fence_id,
-                ?from,
-                ?to,
-                offset = self.scroll_y,
-                target = self.scroll_target(),
-                "wheel: the hover goes to the icon the glide brings under the pointer"
-            );
-            self.frames.request();
+        if !changed {
+            return false;
         }
-        changed
+        tracing::debug!(
+            fence = %self.fence_id,
+            why,
+            ?from,
+            ?to,
+            offset = self.scroll_y,
+            target = self.scroll_target(),
+            "the hover goes to the icon the motion brings under the pointer"
+        );
+        if self.behavior.single_click.get() {
+            if to.is_some() {
+                window::set_timer(self.hwnd, TIMER_HOVER_SELECT, Tooltip::hover_delay_ms());
+            } else {
+                window::kill_timer(self.hwnd, TIMER_HOVER_SELECT);
+            }
+        }
+        self.frames.request();
+        true
     }
 
     /// Cancels an armed slow-double-click rename.

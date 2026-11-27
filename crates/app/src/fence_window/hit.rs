@@ -968,12 +968,19 @@ impl FenceViewState {
 
     /// Item index under a client-pixel point, if any.
     pub(super) fn hit_item(&self, x_px: i32, y_px: i32) -> Option<usize> {
-        self.hit_item_at(x_px, y_px, self.scroll_y)
+        self.hit_item_at(x_px, y_px, self.scroll_y, false)
     }
 
     /// [`Self::hit_item`] with the content scrolled to `scroll_y`: the item a glide brings
-    /// under the point when that is where it ends.
-    pub(super) fn hit_item_at(&self, x_px: i32, y_px: i32, scroll_y: f32) -> Option<usize> {
+    /// under the point when that is where it ends. `at_rest`: every icon counts at its cell,
+    /// where a layout motion in flight will have put it.
+    pub(super) fn hit_item_at(
+        &self,
+        x_px: i32,
+        y_px: i32,
+        scroll_y: f32,
+        at_rest: bool,
+    ) -> Option<usize> {
         if self.rolled_up {
             return None;
         }
@@ -1000,7 +1007,7 @@ impl FenceViewState {
                 .hit_test(x, y, self.items.len())
                 .filter(|&i| on_icon_or_label(&m, &layout.cell(i), x, y));
         }
-        if self.item_motion.is_empty() {
+        if at_rest || self.item_motion.is_empty() {
             return layout.hit_test(x, y, self.items.len());
         }
         // Layout motion running: every item is hit where it is drawn, in paint order (later
