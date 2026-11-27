@@ -1966,7 +1966,9 @@ impl App {
     /// (stress round 2026-11-27: three double-clicks on one spot opened three programs).
     fn note_opened(&mut self, item: ItemId) {
         self.state.note_opened(item);
-        // Persist lazily with the next save.
+        // Saved with the next save: another change's, the one-minute housekeeping's, or the
+        // one at the exit. A save 0.8 s after every opened file wrote the whole configuration
+        // once per file (200 files opened: 196 writes, 7.9 MB).
         let sorted: Vec<FenceId> = self
             .state
             .fences()
@@ -1990,7 +1992,6 @@ impl App {
                 self.resort_waiting.push(f);
             }
         }
-        self.schedule_save();
     }
 
     /// The pointer left the window of `fence`: the fences in it that waited with their new

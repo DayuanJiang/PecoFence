@@ -5,6 +5,7 @@
 #   R  a fence of N=1000 icons is deleted: its icons go back to 「桌面」
 #   G  N=2000 icons selected in a fence and dragged to the bare desktop
 #   X  N=300 files selected in an Explorer window and dragged into a plain fence
+#   L  N=20 files opened from a fence, one a second: the configuration is not saved once per file
 # Every check states the fixed behaviour. On df3bcdc6: D never answered within 80 s and took
 # 3.3 GB; P kept the fences busy for 2 s with 200 files and 20 s with 500; R took 3 GB and 6 s
 # to minutes; G 2.4 s with 1,000 icons and no end with 2,000.
@@ -254,4 +255,38 @@ if ($Part -eq 'X') {
   foreach ($win in @((New-Object -ComObject Shell.Application).Windows())) { $pp = try { $win.Document.Folder.Self.Path } catch { '' }; if ($pp -eq $src) { try { $win.Quit() } catch { } } }
   PfQuit
   SpClean
+}
+
+if ($Part -eq 'L') {
+  if (-not $N) { $N = 20 }
+  $N = [int]$N
+  Case "L: $N files opened from a fence, one a second"
+  CloseWindows
+  $vbs = "$PfRun\launch.vbs"
+  Set-Content -LiteralPath $vbs -Encoding ASCII -Value @('Set f = CreateObject("Scripting.FileSystemObject").OpenTextFile("C:\pf\run\launch.txt", 8, True)', 'f.WriteLine "x"', 'f.Close')
+  $lnk = Join-Path $PfDesk 'spl-open.lnk'
+  $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk); $s.TargetPath = "$env:WINDIR\System32\wscript.exe"; $s.Arguments = '//B "' + $vbs + '"'; $s.Save()
+  PfStart
+  Start-Sleep -Seconds 2
+  $null = ClearFences
+  Pf settings set featureTips false | Out-Null
+  Pf fence create --title 'SP 打开' --rect '300,140,300,220' | Out-Null
+  for ($w = 0; $w -lt 40 -and @(PfJson item list | Where-Object { $_ -and $_.fileName -eq 'spl-open.lnk' }).Count -lt 1; $w++) { Start-Sleep -Milliseconds 250 }
+  Pf item move $lnk --to 'SP 打开' | Out-Null
+  Start-Sleep -Seconds 3
+  $p = CellPt 'SP 打开' 0
+  $pos = SpLogLen
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  foreach ($k in 1..$N) { DblClick $p[0] $p[1]; Start-Sleep -Milliseconds 900 }
+  Start-Sleep -Seconds 2
+  $sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+  $ran = @(Get-Content "$PfRun\launch.txt" -ErrorAction SilentlyContinue).Count
+  $saves = [regex]::Matches((SpLogFrom $pos), 'config handed to the saver thread').Count
+  Check "L1 every double-click opened the file" ($ran -eq $N) "opened $ran of $N"
+  Check "L2 the configuration is saved at most twice while $N files are opened (before: once per file)" ($saves -le 2) "saves: $saves in $sec s"
+  PfQuit
+  $cfg = Get-Content "$PfApp\config\config.json" -Raw -Encoding UTF8
+  $count = -1; foreach ($m in [regex]::Matches($cfg, '"openCount"\s*:\s*(\d+)')) { if ([int]$m.Groups[1].Value -gt $count) { $count = [int]$m.Groups[1].Value } }
+  Check "L3 the number of times it was opened is in the saved configuration after the exit" ($count -eq $N) "openCount in config.json: $count"
+  Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue
 }

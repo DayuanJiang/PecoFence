@@ -452,3 +452,5 @@ stress-perf-P      1   ec2    release stress-perf.ps1                --var Part=
 stress-perf-X      1   ec2    release stress-perf.ps1                --var Part=X
 stress-perf-R      1   ec2    release stress-perf.ps1                --var Part=R
 stress-perf-G      2   ec2    release stress-perf.ps1                --var Part=G
+# Stress round 2026-11-27: 20 files opened from a fence, one a second: the configuration is saved at most twice meanwhile, and the number of opens is in it after the exit.
+stress-perf-L      1   ec2    release stress-perf.ps1                --var Part=L
