@@ -398,7 +398,7 @@ function P05() {
   LetGo
   Start-Sleep -Seconds 2
   RecM '选“替换目标中的文件”'
-  $ok = OcrClick '^Replace the file'
+  $ok = OcrClick 'Replace the file'
   Start-Sleep -Seconds 3
   RecM '结果'
   Start-Sleep -Milliseconds 1500
@@ -417,7 +417,7 @@ function P05() {
   Carry $p[0] $p[1] ($f.x + 150) ($f.y + 150)
   LetGo
   Start-Sleep -Seconds 2
-  $ok = OcrClick '^Skip this file'
+  $ok = OcrClick 'Skip this file'
   Start-Sleep -Seconds 3
   CloseDialogs
   Check 'dndout-05 a file the user skips stays in its own fence' ((ItemFence $leaf) -eq 'Other' -and (Test-Path -LiteralPath "$Dn\src\$leaf")) "clicked Skip $ok; the file is in '$(ItemFence $leaf)'"
