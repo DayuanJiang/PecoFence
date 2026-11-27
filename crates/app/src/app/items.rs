@@ -1586,7 +1586,12 @@ impl App {
             }
         }
         let again = (!downloaded).then_some(inside);
-        self.start_launch(Some((item, from)), path, is_folder, None, again);
+        // A box Windows shows for this open (the shortcut's target is gone, the file cannot be
+        // found) belongs to PecoFence's own hidden window, as for a file opened from the Peek
+        // search: without an owner it stood in the taskbar as a window of its own, with a blank
+        // icon and the box's title.
+        let owner = self.control.hwnd();
+        self.start_launch(Some((item, from)), path, is_folder, Some(owner), again);
     }
 
     /// Opens `path` with the shell on a thread of its own; `drain_launches` takes the outcome

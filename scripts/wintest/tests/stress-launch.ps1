@@ -6,6 +6,7 @@
 #   --var Part=D  Alt + double-click shows the properties (launch-10)
 #   --var Part=E  four presses on a folder that opens inside its fence start nothing in it (launch-07)
 #   --var Part=F  the pointer over the fences while a shortcut to a computer that does not answer opens (launch-04; 2 minutes)
+#   --var Part=G  a box Windows shows for an open has no taskbar button of its own (launch-08)
 #   --var Rec=before|after records the clip of parts B, C, D and E (shots\rec-<part>-<Rec>).
 # The opens are counted by a small test program the steps compile (C:\pf\run\probe.exe): it writes its
 # start (QPC ticks), folder and arguments to C:\pf\run\probe.log, and shows a window with its arguments
@@ -28,6 +29,7 @@ public static class LW {
   [DllImport("user32.dll")] public static extern bool SetDoubleClickTime(uint ms);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr proc, uint flags);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
   [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint t, out IntPtr r);
   public static int Settle = 150;
   public static long Q() { return Stopwatch.GetTimestamp(); }
@@ -383,6 +385,30 @@ if ($Part -eq 'F') {
   Check 'F the plain arrow is back when Windows shows its box and after it' ($box -gt 3000 -and $atBox -eq 'arrow' -and $after -eq 'arrow') "box after $box ms; pointer with the box: $atBox, after it: $after"
   $PfAllowLogErrors = $true
   CloseBoxes
+}
+
+if ($Part -eq 'G') {
+  Case 'G the box Windows shows for a broken shortcut'
+  Copy-Item $ProbeExe C:\pf\run\gone.exe; MkLnk "$PfDesk\lt-broken.lnk" 'C:\pf\run\gone.exe'; Remove-Item C:\pf\run\gone.exe
+  Apps 1 ' --quick'
+  LtStart '420,60,560,230'
+  $pb = LPt LT 'lt-broken.lnk'; $pq = LPt LT 'lt-app 01.lnk'
+  ParkMouse; Start-Sleep -Milliseconds 400
+  if ($Rec) { RecStart "G-$Rec" -X 380 -Y 40 -W 840 -H 860 -Fps 20; Start-Sleep -Milliseconds 400; RecMark '双击一个目标已经删除的快捷方式' }
+  [LW]::Clicks($pb[0], $pb[1], 2, 40, 130, 0, 0, 0, 0) | Out-Null; Start-Sleep -Milliseconds 3000
+  $box = @(Boxes)
+  $owner = if ($box.Count) { [LW]::GetWindow($box[0], 4) } else { [IntPtr]::Zero }
+  $front = [L]::GetForegroundWindow()
+  if ($Rec) { RecStop } else { Shot 'G-box' }
+  Check 'G the box belongs to PecoFence''s own window: no taskbar button of its own' ($box.Count -eq 1 -and $owner -ne [IntPtr]::Zero) "boxes $($box.Count), owner $owner ($(if ($owner -ne [IntPtr]::Zero) { [L]::Cls($owner) }))"
+  Check 'G the box is in front' ($box.Count -eq 1 -and $front -eq $box[0]) "front: $(Fg)"
+  # the fences work on while the box waits
+  $n0 = ProbeCount
+  [LW]::Clicks($pq[0], $pq[1], 2, 40, 130, 0, 0, 0, 0) | Out-Null; ProbeWait ($n0 + 1) 3 | Out-Null
+  Check 'G another icon opens while the box waits' (((ProbeCount) - $n0) -eq 1) "started $((ProbeCount) - $n0)"
+  CloseBoxes; Start-Sleep -Milliseconds 800
+  Check 'G the box closes' (@(Boxes).Count -eq 0) "boxes $(@(Boxes).Count)"
+  $PfAllowLogErrors = $true
 }
 [Anim]::Set($animWas)
 KillProbes

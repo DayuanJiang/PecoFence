@@ -418,9 +418,11 @@ icons-twice-B      2   ec2    release icons-twice-card.ps1           --var Part=
 icons-twice-lang   1   ec2    release icons-twice-card.ps1           --var Part=L
 icons-twice-page   1   ec2    debug   icons-twice-card.ps1           --var Part=P
 # Stress round 2026-11-27, opening from a fence (launch-01, -06, -02, -10, -07, -04).
+# Stress round 2026-11-27, opening from a fence (launch-01, -06, -02, -10, -07, -04, -08).
 st-launch-folder   1   ec2    release stress-launch.ps1              --var Part=A
 st-launch-count    1   ec2    release stress-launch.ps1              --var Part=B
 st-launch-many     1   ec2    release stress-launch.ps1              --var Part=C
 st-launch-alt      1   ec2    release stress-launch.ps1              --var Part=D
 st-launch-folder4  1   ec2    release stress-launch.ps1              --var Part=E
 st-launch-pointer  3   ec2    release stress-launch.ps1              --var Part=F
+st-launch-box      1   ec2    release stress-launch.ps1              --var Part=G
