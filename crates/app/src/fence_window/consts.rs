@@ -50,6 +50,8 @@ pub(super) const TIMER_DRAG_PEEK: usize = 42;
 pub(super) const TIMER_DROP_ROOM: usize = 63;
 /// How long the pointer rests on a place before the icons make room there.
 pub(super) const DROP_ROOM_DWELL_MS: u32 = 120;
+/// How far the pointer may drift meanwhile and still count as resting.
+pub(super) const DROP_ROOM_REST_DIP: f32 = 6.0;
 pub(super) const TIMER_VISIBILITY_FINISH: usize = 43;
 pub(super) const TIMER_CONTENT_FINISH: usize = 44;
 /// The pointer rests on another tab with `rollUp.switchTabOnHover` on: switch to it after the

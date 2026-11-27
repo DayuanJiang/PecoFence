@@ -3,15 +3,62 @@
 use super::*;
 
 /// The icons of a 手动 fence making room while dragged icons rest on a place between them
-/// (sample for dndin-14, option B): every icon stands where a drop at `at` would put it, the
-/// dragged ones of this fence faint in the room itself. Unscrolled content DIPs, as
-/// `ItemMotion`.
+/// (sample for dndin-14, option B): every icon stands where a drop there would put it, in a
+/// layout with one cell more for every dragged icon of another fence (`gap_layout`); the
+/// dragged ones of this fence show faint in the room itself.
 pub(super) struct DropGap {
     /// The insertion index the room was made for (`drop_insert`).
     pub(super) at: usize,
-    pub(super) cells: HashMap<ItemId, (f32, f32)>,
-    /// The dragged icons that belong to this fence.
-    pub(super) dragged: Vec<ItemId>,
+    /// How many icons stand before the room (the dragged ones not counted).
+    pub(super) room: usize,
+    /// Cells of the room: one for every dragged icon.
+    pub(super) n: usize,
+    /// The dragged icons that belong to this fence: their indices, ascending.
+    pub(super) own: Vec<usize>,
+}
+
+impl DropGap {
+    /// Cells of the layout the icons stand in, for a fence of `len` icons.
+    pub(super) fn cells(&self, len: usize) -> usize {
+        len - self.own.len() + self.n
+    }
+
+    /// The cell icon `i` stands in.
+    pub(super) fn cell_of(&self, i: usize) -> usize {
+        match self.own.binary_search(&i) {
+            Ok(k) => self.room + k,
+            Err(k) if i - k < self.room => i - k,
+            Err(k) => i - k + self.n,
+        }
+    }
+
+    /// The icon that stands in `cell`; none in the room (the dragged icons shown there take
+    /// no drop) and past the last icon.
+    pub(super) fn item_at(&self, cell: usize, len: usize) -> Option<usize> {
+        if cell >= self.room && cell < self.room + self.n {
+            return None;
+        }
+        let rank = if cell < self.room {
+            cell
+        } else {
+            cell - self.n
+        };
+        let i = nth_not_in(&self.own, rank);
+        (i < len).then_some(i)
+    }
+}
+
+/// The index of the `rank`-th icon (from 0) that is not one of `own` (ascending indices).
+pub(super) fn nth_not_in(own: &[usize], rank: usize) -> usize {
+    let mut i = rank;
+    for &o in own {
+        if o <= i {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    i
 }
 
 /// What a plugin fence takes dropped on it (`drop` in its manifest): files (folders too for a
@@ -549,8 +596,9 @@ pub struct FenceViewState {
     /// Sample for dndin-14 (option B): the room the icons make while dragged icons rest on a
     /// place between them.
     pub(super) gap: Option<DropGap>,
-    /// The place the pointer rests on, until the icons make room there (`TIMER_DROP_ROOM`).
-    pub(super) gap_wait: Option<usize>,
+    /// The place the pointer rests on and where it came to rest (screen px), until the icons
+    /// make room there (`TIMER_DROP_ROOM`).
+    pub(super) gap_wait: Option<(usize, (i32, i32))>,
     pub(super) scroll_drag: Option<ScrollDrag>,
     /// Track segment pressed and held: pages again at the keyboard-repeat cadence until the
     /// thumb reaches the pointer (TIMER_SCROLL_REPEAT).
@@ -995,18 +1043,35 @@ impl FenceViewState {
         self.scroll_y != before
     }
 
-    /// Where item `id` stands when no motion carries it: its cell `c`, or the cell it holds
-    /// while the icons make room for a drag ([`DropGap`]).
-    pub(super) fn rest_origin(&self, id: ItemId, c: &CellRect) -> (f32, f32) {
+    /// The layout the icons stand in while they make room for a drag (`DropGap`).
+    pub(super) fn gap_layout(&self, width_dip: f32) -> Option<ItemLayout> {
         self.gap
             .as_ref()
-            .and_then(|g| g.cells.get(&id).copied())
-            .unwrap_or((c.x, c.y))
+            .map(|g| self.layout_of(width_dip, g.cells(self.items.len())))
     }
 
-    /// Is `id` one of the dragged icons, shown faint in the room made for it?
-    pub(super) fn in_gap(&self, id: ItemId) -> bool {
-        self.gap.as_ref().is_some_and(|g| g.dragged.contains(&id))
+    /// Where icon `i` stands when no motion carries it: its cell `c`, or the cell it holds in
+    /// `preview` (`gap_layout`) while the icons make room for a drag.
+    pub(super) fn rest_origin(
+        &self,
+        i: usize,
+        c: &CellRect,
+        preview: Option<&ItemLayout>,
+    ) -> (f32, f32) {
+        match (&self.gap, preview) {
+            (Some(g), Some(p)) => {
+                let pc = p.cell(g.cell_of(i));
+                (pc.x, pc.y)
+            }
+            _ => (c.x, c.y),
+        }
+    }
+
+    /// Is icon `i` one of the dragged icons, shown faint in the room made for it?
+    pub(super) fn in_gap(&self, i: usize) -> bool {
+        self.gap
+            .as_ref()
+            .is_some_and(|g| g.own.binary_search(&i).is_ok())
     }
 
     /// Ends the layout motion at once: the geometry it was computed for (cell size, layout,
@@ -1473,5 +1538,46 @@ pub(super) fn rolled_caption_of(
     match clock_time {
         Some(time) => (!time.is_empty()).then_some(time),
         None => plugin.map(str::to_string),
+    }
+}
+
+#[cfg(test)]
+mod gap_tests {
+    use super::*;
+
+    #[test]
+    fn icons_and_cells_of_a_room_match() {
+        // Six icons, the second and the fifth dragged, two icons before the room.
+        let g = DropGap {
+            at: 3,
+            room: 2,
+            n: 2,
+            own: vec![1, 4],
+        };
+        assert_eq!(g.cells(6), 6);
+        let cells: Vec<usize> = (0..6).map(|i| g.cell_of(i)).collect();
+        assert_eq!(cells, [0, 2, 1, 4, 3, 5]);
+        let icons: Vec<Option<usize>> = (0..7).map(|c| g.item_at(c, 6)).collect();
+        assert_eq!(
+            icons,
+            [Some(0), Some(2), None, None, Some(3), Some(5), None]
+        );
+        // Three icons of another fence, one icon before their room in a fence of four.
+        let g = DropGap {
+            at: 1,
+            room: 1,
+            n: 3,
+            own: Vec::new(),
+        };
+        assert_eq!(g.cells(4), 7);
+        let cells: Vec<usize> = (0..4).map(|i| g.cell_of(i)).collect();
+        assert_eq!(cells, [0, 4, 5, 6]);
+        let icons: Vec<Option<usize>> = (0..8).map(|c| g.item_at(c, 4)).collect();
+        assert_eq!(
+            icons,
+            [Some(0), None, None, None, Some(1), Some(2), Some(3), None]
+        );
+        assert_eq!(nth_not_in(&[0, 1], 0), 2);
+        assert_eq!(nth_not_in(&[3], 5), 6);
     }
 }

@@ -350,10 +350,15 @@ impl FenceViewState {
         // The icons that made room for a drag stand in the cells of that room: they go on from
         // there (a drop here puts them where they already are).
         self.gap_wait = None;
-        if let Some(gap) = self.gap.take() {
-            for (id, (x, y)) in gap.cells {
-                if let Some(c) = old_pos.get_mut(&id) {
-                    (c.x, c.y) = (x, y);
+        let gap = self.gap.take();
+        if let Some(gap) = gap
+            && animate
+        {
+            let preview = self.layout_of(width_dip, gap.cells(self.items.len()));
+            for (i, item) in self.items.iter().enumerate() {
+                if let Some(c) = old_pos.get_mut(&item.id) {
+                    let pc = preview.cell(gap.cell_of(i));
+                    (c.x, c.y) = (pc.x, pc.y);
                 }
             }
         }

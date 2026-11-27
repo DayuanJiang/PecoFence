@@ -1014,10 +1014,14 @@ impl FenceViewState {
         }
         // Under a drag of our own the cells count, not where the icons glide while they make
         // room: an icon passing under the pointer would take the drop and close the room again.
-        if at_rest
-            || self.item_motion.is_empty()
-            || super::dnd::FenceDropHandler::internal().is_some()
-        {
+        let dragging = super::dnd::FenceDropHandler::internal().is_some();
+        if let Some(g) = self.gap.as_ref().filter(|_| dragging) {
+            // The icons stand apart for the dragged ones: the one drawn under the pointer.
+            let (len, cells) = (self.items.len(), g.cells(self.items.len()));
+            let preview = self.layout_of(cw as f32 / scale, cells);
+            return (preview.hit_test(x, y, cells)).and_then(|cell| g.item_at(cell, len));
+        }
+        if at_rest || self.item_motion.is_empty() || dragging {
             return layout.hit_test(x, y, self.items.len());
         }
         // Layout motion running: every item is hit where it is drawn, in paint order (later
@@ -1041,10 +1045,20 @@ impl FenceViewState {
         let x = (x_px - self.content_x) as f32 / scale;
         let y = (y_px - self.content_y) as f32 / scale - layout.fixed_top() + self.scroll_y;
         let mut c = layout.cell(i);
-        if let Some(m) = self
+        let dragging = super::dnd::FenceDropHandler::internal().is_some();
+        if let Some(g) = self
+            .gap
+            .as_ref()
+            .filter(|_| dragging && i < self.items.len())
+        {
+            // Where it stands while the icons make room for the dragged ones.
+            let preview = self.layout_of(cw as f32 / scale, g.cells(self.items.len()));
+            let pc = preview.cell(g.cell_of(i));
+            (c.x, c.y) = (pc.x, pc.y);
+        } else if let Some(m) = self
             .items
             .get(i)
-            .filter(|_| super::dnd::FenceDropHandler::internal().is_none())
+            .filter(|_| !dragging)
             .and_then(|it| self.item_motion.get(&it.id))
         {
             let now = Instant::now();

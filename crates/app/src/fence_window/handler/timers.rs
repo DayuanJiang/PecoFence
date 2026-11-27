@@ -360,7 +360,7 @@ pub(super) fn on_timer_drop_room(h: &HandlerCtx, hwnd: HWND) -> Option<isize> {
     window::kill_timer(hwnd, TIMER_DROP_ROOM);
     if let Ok(mut guard) = h.view.try_borrow_mut()
         && let Some(v) = guard.as_mut()
-        && let Some(at) = v.gap_wait.take()
+        && let Some((at, _)) = v.gap_wait.take()
         && v.drop_insert == Some(at)
         && !v.retired
     {

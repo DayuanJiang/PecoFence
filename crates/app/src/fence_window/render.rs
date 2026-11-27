@@ -674,19 +674,35 @@ impl FenceViewState {
     }
 
     /// Indices of the items a content draw has to look at: the rows that cross the viewport,
-    /// or every item while some glide to new cells (one may be drawn far from its cell).
+    /// or every item while some glide to new cells (one may be drawn far from its cell). While
+    /// the icons stand apart for a drag (`DropGap`) the cells in view hold icons at most the
+    /// room's width away in the list, and the dragged ones stand in the room.
     pub(super) fn rows_drawn(
         &self,
         layout: &ItemLayout,
         scroll: f32,
         view_h: f32,
-    ) -> std::ops::Range<usize> {
+    ) -> std::iter::Chain<std::ops::Range<usize>, std::vec::IntoIter<usize>> {
         let count = self.items.len();
-        if self.item_motion.is_empty() && self.gap.is_none() {
-            band_range(layout, count, scroll - 1.0, scroll + view_h + 1.0)
+        let (range, extra) = if !self.item_motion.is_empty() {
+            (0..count, Vec::new())
+        } else if let Some(g) = &self.gap {
+            let (cw, _) = self.content_size_px();
+            let cells = g.cells(count);
+            let preview = self.layout_of(cw as f32 / self.scale(), cells);
+            let seen = band_range(&preview, cells, scroll - 1.0, scroll + view_h + 1.0);
+            let range = seen.start.saturating_sub(g.n)..(seen.end + g.own.len()).min(count);
+            let extra = (g.own.iter().copied())
+                .filter(|i| !range.contains(i))
+                .collect();
+            (range, extra)
         } else {
-            0..count
-        }
+            (
+                band_range(layout, count, scroll - 1.0, scroll + view_h + 1.0),
+                Vec::new(),
+            )
+        };
+        range.chain(extra)
     }
 
     /// How many of the icons on the move are in the content's view at `now` or end there (a
@@ -2682,13 +2698,19 @@ impl FenceViewState {
         let target = self.scroll_target();
         let near = |y: f32, h: f32, at: f32| y + h > at - view_h && y < at + 2.0 * view_h;
         let count = self.items.len();
-        let rows_near = |at: f32| band_range(&layout, count, at - view_h, at + 2.0 * view_h);
+        // While the icons stand apart for a drag, one in view may come from a room's width
+        // further up or down the list.
+        let reach = self.gap.as_ref().map_or(0, |g| g.n + g.own.len());
+        let rows_near = |at: f32| {
+            let r = band_range(&layout, count, at - view_h, at + 2.0 * view_h);
+            r.start.saturating_sub(reach)..(r.end + reach).min(count)
+        };
         let (here, there) = (rows_near(scroll), rows_near(target));
         let draw_started = Instant::now();
         self.ensure_icons_and_labels(label_w, wide_w, [here, there], |i| {
             let c = grid.cell(i);
             // Not for a cell right of the content (a 「桌面」 with more icons than cells).
-            c.x < width_dip && (near(c.y, c.h, scroll) || near(c.y, c.h, target))
+            c.x < width_dip && (reach > 0 || near(c.y, c.h, scroll) || near(c.y, c.h, target))
         });
         let labels_spent = draw_started.elapsed();
 
@@ -2699,6 +2721,7 @@ impl FenceViewState {
         // Only the cells in the viewport are prepared (`draw_content` skips the others anyway);
         // an item gliding in from outside counts where it is drawn.
         let fit = self.desktop_fit_dip();
+        let preview = self.gap_layout(width_dip);
         let placed: Vec<(usize, f32, f32, f32)> = self
             .rows_drawn(&layout, scroll, view_h)
             .filter_map(|i| {
@@ -2707,11 +2730,11 @@ impl FenceViewState {
                 let (x, y, alpha) = match self.item_motion.get(&item.id) {
                     Some(m) => (m.x.value_at(now), m.y.value_at(now), m.alpha.value_at(now)),
                     None => {
-                        let (x, y) = self.rest_origin(item.id, &c);
+                        let (x, y) = self.rest_origin(i, &c, preview.as_ref());
                         (x, y, 1.0)
                     }
                 };
-                let alpha = if self.in_gap(item.id) {
+                let alpha = if self.in_gap(i) {
                     alpha * GAP_GHOST_ALPHA
                 } else {
                     alpha
@@ -2761,6 +2784,8 @@ impl FenceViewState {
                     // under a held icon).
                     && self.drop_insert.is_none()
                     && !self.drop_hover
+                    // The icons stand apart for a drag: they are not where the rows are.
+                    && self.gap.is_none()
                     && (scroll_px - s.scroll_px).abs() < view_h_px
             })
             .map(|s| {
@@ -3212,12 +3237,18 @@ impl FenceViewState {
         let target = self.scroll_target();
         let near = |y: f32, h: f32, at: f32| y + h > at - view_h && y < at + 2.0 * view_h;
         let count = self.items.len();
-        let rows_near = |at: f32| band_range(&layout, count, at - view_h, at + 2.0 * view_h);
+        // While the icons stand apart for a drag, one in view may come from a room's width
+        // further up or down the list.
+        let reach = self.gap.as_ref().map_or(0, |g| g.n + g.own.len());
+        let rows_near = |at: f32| {
+            let r = band_range(&layout, count, at - view_h, at + 2.0 * view_h);
+            r.start.saturating_sub(reach)..(r.end + reach).min(count)
+        };
         let (here, there) = (rows_near(scroll), rows_near(target));
         let draw_started = Instant::now();
         self.ensure_icons_and_labels(text_w, text_w, [here, there], |i| {
             let c = layout.cell(i);
-            near(c.y, c.h, scroll) || near(c.y, c.h, target)
+            reach > 0 || near(c.y, c.h, scroll) || near(c.y, c.h, target)
         });
         let labels_spent = draw_started.elapsed();
 
@@ -3227,6 +3258,7 @@ impl FenceViewState {
         self.sync_scrollbar_alpha();
         // Only the rows in the viewport are prepared (`draw_rows` skips the others anyway); a
         // row gliding in from outside counts where it is drawn.
+        let preview = self.gap_layout(width_dip);
         let placed: Vec<(usize, f32, f32)> = self
             .rows_drawn(&layout, scroll, view_h)
             .filter_map(|i| {
@@ -3234,9 +3266,9 @@ impl FenceViewState {
                 let c = layout.cell(i);
                 let (y, alpha) = match self.item_motion.get(&item.id) {
                     Some(m) => (m.y.value_at(now), m.alpha.value_at(now)),
-                    None => (self.rest_origin(item.id, &c).1, 1.0),
+                    None => (self.rest_origin(i, &c, preview.as_ref()).1, 1.0),
                 };
-                let alpha = if self.in_gap(item.id) {
+                let alpha = if self.in_gap(i) {
                     alpha * GAP_GHOST_ALPHA
                 } else {
                     alpha
