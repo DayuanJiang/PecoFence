@@ -2013,8 +2013,10 @@ fn drop_description(data: &IDataObject) -> Option<RawDescription> {
     }
     let wide = |from: usize| -> String {
         let units: Vec<u16> = bytes[from..from + 2 * 260]
-            .chunks_exact(2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
             .take_while(|&u| u != 0)
             .collect();
         String::from_utf16_lossy(&units)
