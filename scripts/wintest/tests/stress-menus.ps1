@@ -9,10 +9,10 @@
 #   T  menus-04  the tray menu is in groups
 #   G  menus-17  the Recycle Bin's menu has no entry that can never apply
 #   E  menus-20  the fence menu says 重命名 without the three dots
+#   A  menus-03  M, D and O after a right-click choose 重命名, 删除 and 打开, as in Explorer
 #   K  menus-12  the Peek shortcut pressed while a menu is open opens Peek
-#   D  menus-10  重命名 of a file that is gone opens no name box
 # run.sh [--bin <build>] scripts/wintest/tests/stress-menus.ps1 [--var Part=OL...]   (default: all, about 4 minutes)
-if (-not $Part) { $Part = 'OLBNRUTGEKD' }
+if (-not $Part) { $Part = 'OLBNRUTGEAK' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 $SmF = '常用'
@@ -299,6 +299,65 @@ if (SmOn 'E') {
   $box = [G]::FindWindowW('PecoFence.Rename', [NullString]::Value)
   Check 'E it opens the name box in the title row' ($box -ne [IntPtr]::Zero -and [G]::IsWindowVisible($box)) "box=$box"
   [G]::Press(0x1B); Start-Sleep -Milliseconds 500
+}
+
+if (SmOn 'A') {
+  Case 'A the letters of Explorer''s entries work in PecoFence''s own (menus-03)'
+  RecStart 'menus-03' -X 280 -Y 120 -W 800 -H 640 -Fps 12
+  RecMark '在文本文件上点右键'
+  $m = SmItemMenu '月度报告.txt'; Start-Sleep -Milliseconds 1500
+  RecMark '按 M，资源管理器里“重命名”的字母'
+  [G]::Press(0x4D); Start-Sleep -Milliseconds 2500
+  $box = [G]::FindWindowW('PecoFence.Rename', [NullString]::Value)
+  $boxOn = ($box -ne [IntPtr]::Zero -and [G]::IsWindowVisible($box))
+  $left = @([W]::Tops('#32768')).Count
+  RecStop
+  Check 'A M after a right-click starts the rename' ($boxOn -and $left -eq 0) "name box: $boxOn, menus still open: $left"
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 400; SmEsc; $null = DeskClick 1300 600
+  # D deletes
+  $f = Join-Path $PfDesk '按键删除.txt'
+  Set-Content -LiteralPath $f -Value 'x' -Encoding ASCII; Start-Sleep -Seconds 2
+  Pf item move $f --to $SmF | Out-Null; Start-Sleep -Seconds 1
+  $m = SmItemMenu '按键删除.txt'; Start-Sleep -Milliseconds 600
+  [G]::Press(0x44)
+  $gone = $false; for ($i = 0; $i -lt 15 -and -not $gone; $i++) { Start-Sleep -Milliseconds 300; $gone = -not (Test-Path -LiteralPath $f) }
+  Check 'A D after a right-click deletes the file' $gone "menus still open: $(@([W]::Tops('#32768')).Count)"
+  SmEsc; Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue; $null = DeskClick 1300 600
+  # Windows' own letter still answers: R opens the properties
+  $m = SmItemMenu '月度报告.txt'; Start-Sleep -Milliseconds 600
+  [G]::Press(0x52); Start-Sleep -Milliseconds 2000
+  $dlg = @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -eq 'pecofence' })
+  Check 'A R still opens Windows'' Properties' ($dlg.Count -ge 1) "dialogs: $(@($dlg | ForEach-Object { [W]::Title($_) }) -join ', ')"
+  foreach ($w in $dlg) { [W]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+  Start-Sleep -Milliseconds 600; SmEsc; $null = DeskClick 1300 600
+  # the fence menu: V opens 视图
+  $m = SmFenceMenu; Start-Sleep -Milliseconds 600
+  [G]::Press(0x56); Start-Sleep -Milliseconds 700
+  $n = @([W]::Tops('#32768')).Count
+  Check 'A V in the fence menu opens 视图' ($n -eq 2) "menu windows: $n"
+  SmEsc
+}
+
+if (SmOn 'K') {
+  Case 'K the Peek shortcut while a menu is open (menus-12)'
+  Start-Process notepad.exe; Start-Sleep -Seconds 2
+  $np = [G]::FindWindowW('Notepad', [NullString]::Value)
+  if ($np -ne [IntPtr]::Zero) { [L]::MoveWindow($np, 640, 200, 430, 380, $true) | Out-Null }
+  Start-Sleep -Milliseconds 800
+  RecStart 'menus-12' -X 280 -Y 120 -W 800 -H 640 -Fps 12
+  RecMark '记事本盖住栅栏的一部分，在栅栏里的图标上点右键'
+  $m = SmItemMenu '月度报告.txt'; Start-Sleep -Milliseconds 1500
+  RecMark '按速览的快捷键 Ctrl+Alt+空格'
+  PeekKey; Start-Sleep -Milliseconds 2800
+  $dim = [G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value)
+  $peek = ($dim -ne [IntPtr]::Zero -and [G]::IsWindowVisible($dim))
+  $left = @([W]::Tops('#32768')).Count
+  RecStop
+  Check 'K one press closes the menu and opens Peek' ($peek -and $left -eq 0) "Peek showing: $peek, menus still open: $left"
+  if ($peek) { PeekKey; Start-Sleep -Milliseconds 1000 }
+  SmEsc
+  Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 500
 }
 
 Case 'end'
