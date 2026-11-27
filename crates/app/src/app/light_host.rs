@@ -54,15 +54,25 @@ pub(super) struct AppHost {
 /// What `pf.sys.gpu` keeps between calls.
 #[derive(Default)]
 struct GpuRead {
-    /// None before the first call with a card, and for good when they could not be opened
-    /// (`tried`: opened or failed, never asked twice).
+    /// None before the first call with a card, and while they could not be opened.
     loads: Option<sysinfo::GpuLoads>,
-    tried: bool,
+    /// When the last try to open them failed (the performance counters are not always ready
+    /// right after sign-in): the next try waits [`GPU_RETRY`].
+    failed: Option<Instant>,
     /// The loads of the last read that answered: shown again when one read fails, so the row
     /// does not come and go.
     last: Option<Vec<((i32, u32), u32)>>,
     /// The adapters and the counters' state as last logged: logged again when they change.
     logged: String,
+}
+
+/// How long after a failed open of the GPU Engine counters `pf.sys.gpu` tries again.
+const GPU_RETRY: Duration = Duration::from_secs(60);
+
+/// Whether a `pf.sys.gpu` call at `now` opens the counters: they are not open, and the last
+/// try that failed, if any, is at least [`GPU_RETRY`] old.
+fn opens_gpu_counters(open: bool, failed: Option<Instant>, now: Instant) -> bool {
+    !open && failed.is_none_or(|at| now.saturating_duration_since(at) >= GPU_RETRY)
 }
 
 /// The focused element and the caret (screen pixels, None for none).
@@ -393,19 +403,36 @@ impl AppHost {
         let mut counters = "not opened: no card";
         let mut loads = None;
         if !cards.is_empty() {
-            if !state.tried {
-                state.tried = true;
+            let now = Instant::now();
+            if opens_gpu_counters(state.loads.is_some(), state.failed, now) {
                 match sysinfo::GpuLoads::open() {
                     Ok(opened) => {
                         // A load is measured between two samples: the first call waits.
                         std::thread::sleep(Duration::from_millis(250));
+                        if state.failed.take().is_some() {
+                            tracing::info!(
+                                "pf.sys.gpu: the GPU Engine counters opened on a later try"
+                            );
+                        }
                         state.loads = Some(opened);
                     }
                     Err(status) => {
-                        tracing::warn!(
-                            status = format!("{status:#x}"),
-                            "pf.sys.gpu: the GPU Engine counters did not open; cards show no load"
-                        );
+                        // The first failure is a warning; the tries after it, one a minute,
+                        // are told at debug level only.
+                        let status = format!("{status:#x}");
+                        if state.failed.is_none() {
+                            tracing::warn!(
+                                status,
+                                retry_s = GPU_RETRY.as_secs(),
+                                "pf.sys.gpu: the GPU Engine counters did not open; cards show no load until a later try opens them"
+                            );
+                        } else {
+                            tracing::debug!(
+                                status,
+                                "pf.sys.gpu: the GPU Engine counters did not open again"
+                            );
+                        }
+                        state.failed = Some(now);
                     }
                 }
             }
@@ -1281,6 +1308,32 @@ fn drop_text(bytes: Vec<u8>) -> Result<String, String> {
 mod tests {
     use super::*;
     use pecofence_plugin_host::Host;
+
+    #[test]
+    fn gpu_counters_that_did_not_open_are_tried_again_a_minute_later() {
+        let failed = Instant::now();
+        // Never tried: the first call opens them. Open: nothing to open.
+        assert!(opens_gpu_counters(false, None, failed));
+        assert!(!opens_gpu_counters(true, None, failed));
+        // A failed try (the counters not ready right after sign-in): the calls of the next
+        // minute, one every 2 s, leave them alone; then one tries again.
+        assert!(!opens_gpu_counters(
+            false,
+            Some(failed),
+            failed + Duration::from_secs(2)
+        ));
+        assert!(!opens_gpu_counters(
+            false,
+            Some(failed),
+            failed + Duration::from_secs(59)
+        ));
+        assert!(opens_gpu_counters(false, Some(failed), failed + GPU_RETRY));
+        assert!(opens_gpu_counters(
+            false,
+            Some(failed),
+            failed + Duration::from_secs(3600)
+        ));
+    }
 
     #[test]
     fn drop_text_takes_text_and_refuses_binary_files() {
