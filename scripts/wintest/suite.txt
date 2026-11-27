@@ -407,3 +407,12 @@ cards-whats-new    1   ec2    release corner-cards.ps1               --var Part=
 cards-rating       4   ec2    release corner-cards.ps1               --var Part=R
 cards-about        1   ec2    debug   corner-cards.ps1               --var Part=A
 cards-old-releases 2   manual release corner-cards.ps1               --var Part=U
+# Windows' desktop icons shown beside fences with files (round 2026-11-27, feedback #193, #236,
+# #238): the card 「栅栏里的文件在桌面上也有图标」 by every way that state begins (the setting,
+# the tray menu, a start, a file dragged into a fence), once only, leaving when the icons are
+# hidden, one card at a time, a full-screen program, eleven languages; and the picture under
+# Settings › 常规 › 「Windows 桌面图标」.
+icons-twice-A      2   ec2    release icons-twice-card.ps1           --var Part=STU
+icons-twice-B      2   ec2    release icons-twice-card.ps1           --var Part=DQF
+icons-twice-lang   1   ec2    release icons-twice-card.ps1           --var Part=L
+icons-twice-page   1   ec2    debug   icons-twice-card.ps1           --var Part=P

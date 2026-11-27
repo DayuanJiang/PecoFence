@@ -1627,7 +1627,9 @@ async function runTests() {
     assert(!hotkey.disabled && !doc.getElementById('peekHotkeyChoice').disabled && !doc.getElementById('peekHotkeyCard').classList.contains('disabled'), 'Hotkey stayed disabled');
   });
   await test('Windows 桌面图标 is one list of three; 保持隐藏 shows only for 隐藏', async () => {
-    const list = doc.getElementById('desktopIcons'), help = doc.getElementById('desktopIconsHelp'), keepCard = doc.getElementById('keepIconsCard');
+    const list = doc.getElementById('desktopIcons'), help = doc.getElementById('desktopIconsPicHelp'), keepCard = doc.getElementById('keepIconsCard');
+    // The small picture under the list: how often a file shows, and one dashed line per file that shows twice.
+    const picTitle = () => doc.getElementById('desktopIconsPicTitle').textContent, twins = () => doc.querySelectorAll('#desktopIconsPic svg line').length;
     assert(!doc.querySelector('[data-bind=hideRealIcons]') && !doc.querySelector('[data-bind=hideInboxWhenIconsShown]'), 'The old switches are still there');
     // The mock's 「桌面」 is arranged like the desktop: it never shows beside the Windows icons.
     assert(list.value === 'showNoInbox' && list.querySelector('option[value=showWithInbox]').disabled && help.textContent.includes('像桌面一样排列'), 'An arranged 桌面 fence not explained: ' + list.value + ' ' + help.textContent);
@@ -1635,11 +1637,15 @@ async function runTests() {
     inbox.desktopLayout = false;
     frame.contentWindow.testRefresh(); await settle();
     assert(!list.querySelector('option[value=showWithInbox]').disabled, 'Showing the 桌面 fence still greyed');
-    assert(list.value === 'showWithInbox' && keepCard.hidden && help.textContent.includes('同时出现'), 'Shown icons with the Desktop fence not shown: ' + list.value);
+    assert(list.value === 'showWithInbox' && keepCard.hidden && help.textContent.includes('再显示一次'), 'Shown icons with the Desktop fence not shown: ' + list.value);
+    assert(picTitle() === '栅栏里的文件会显示两次' && twins() === 4, 'Shown with the 桌面 fence: the picture is "' + picTitle() + '" with ' + twins() + ' pairs');
     change(doc, 'desktopIcons', 'showNoInbox'); await settle();
-    assert(!current().settings.hideRealIcons && current().settings.hideInboxWhenIconsShown && list.value === 'showNoInbox' && help.textContent.includes('不显示'), 'showNoInbox not posted');
+    assert(!current().settings.hideRealIcons && current().settings.hideInboxWhenIconsShown && list.value === 'showNoInbox' && help.textContent.includes('不显示“桌面”栅栏'), 'showNoInbox not posted');
+    assert(picTitle() === '栅栏里的文件会显示两次' && twins() === 3, 'Shown without the 桌面 fence: the picture is "' + picTitle() + '" with ' + twins() + ' pairs');
     change(doc, 'desktopIcons', 'hide'); await settle();
     assert(current().settings.hideRealIcons && list.value === 'hide' && !keepCard.hidden, 'hide not posted or 保持隐藏 missing');
+    assert(picTitle() === '每个文件只显示一次' && twins() === 0 && help.textContent.includes('“桌面”栅栏里') && list.selectedOptions[0].textContent === '隐藏（推荐）',
+      'Hidden: the picture is "' + picTitle() + '" with ' + twins() + ' pairs under 「' + list.selectedOptions[0].textContent + '」');
     const keep = doc.querySelector('[data-bind=keepIconsHidden]');
     keep.click(); await settle();
     assert(current().settings.keepIconsHidden && keep.getAttribute('aria-checked') === 'true', 'Keep switch did not post its setting');
@@ -1764,7 +1770,7 @@ async function runTests() {
     assert(doc.getElementById('page-fences').classList.contains('on') && card.classList.contains('found') && list.hidden, 'The pick did not open its page');
     assert(card.contains(doc.activeElement), 'Focus not on the picked card');
     // A list choice is found too, and a click opens its card.
-    type('项目放在栅栏里');
+    type('也显示“桌面”栅栏');
     assert(rows().length === 1 && titles()[0] === 'Windows 桌面图标', 'A list choice was not found: ' + titles().join(' | '));
     rows()[0].dispatchEvent(new frame.contentWindow.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
     rows()[0].click(); await settle();
