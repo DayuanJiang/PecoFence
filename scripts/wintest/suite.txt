@@ -468,3 +468,5 @@ stress-perf-C      2   ec2    release stress-perf.ps1                --var Part=
 stress-perf-H      2   ec2    release stress-perf.ps1                --var Part=H
 # Stress round 2026-11-27: 200 files of a folder fence deleted with one Delete: the fence's list gets shorter once, when Windows' delete is done (on df3bcdc6 in four lumps, the last one 0.5 s after the delete).
 stress-perf-E      2   ec2    release stress-perf.ps1                --var Part=E
+# Stress round 2026-11-27, motion pass on the merged build: after a wheel notch the hover highlight goes at once to the icon the glide brings under the pointer.
+stress-motion      1   ec2    release stress-motion.ps1

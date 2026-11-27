@@ -462,6 +462,42 @@ impl FenceViewState {
         );
     }
 
+    /// A wheel notch scrolls the content under a resting pointer: the hover goes at once to
+    /// the icon the glide brings under the pointer (the one under it where the glide ends), as
+    /// Explorer highlights the row under the pointer in the frame of the scroll. It stayed on
+    /// the icon that scrolls away for the whole glide and moved over only when the glide had
+    /// ended (`request_hover_refresh`), about a third of a second after the notch. Left alone
+    /// where `request_hover_refresh` leaves it alone, and over the scroll bar. True when the
+    /// hover changed.
+    pub(super) fn hover_follows_wheel(&mut self, x_px: i32, y_px: i32) -> bool {
+        if !self.mouse_inside
+            || self.marquee.is_some()
+            || self.drag.is_some()
+            || self.ole_drag
+            || super::dnd::FenceDropHandler::internal().is_some()
+            || window::key_down_async(msg::VK_LBUTTON)
+            || self.scrollbar_pressed()
+            || self.scrollbar_hit(x_px, y_px).is_some()
+        {
+            return false;
+        }
+        let from = self.hover;
+        let to = self.hit_item_at(x_px, y_px, self.scroll_target());
+        let (changed, _) = self.set_hover(to, self.title_hover);
+        if changed {
+            tracing::debug!(
+                fence = %self.fence_id,
+                ?from,
+                ?to,
+                offset = self.scroll_y,
+                target = self.scroll_target(),
+                "wheel: the hover goes to the icon the glide brings under the pointer"
+            );
+            self.frames.request();
+        }
+        changed
+    }
+
     /// Cancels an armed slow-double-click rename.
     pub(super) fn cancel_pending_rename(&mut self) {
         if self.pending_rename.take().is_some() {

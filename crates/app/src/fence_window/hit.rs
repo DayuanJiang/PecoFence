@@ -968,6 +968,12 @@ impl FenceViewState {
 
     /// Item index under a client-pixel point, if any.
     pub(super) fn hit_item(&self, x_px: i32, y_px: i32) -> Option<usize> {
+        self.hit_item_at(x_px, y_px, self.scroll_y)
+    }
+
+    /// [`Self::hit_item`] with the content scrolled to `scroll_y`: the item a glide brings
+    /// under the point when that is where it ends.
+    pub(super) fn hit_item_at(&self, x_px: i32, y_px: i32, scroll_y: f32) -> Option<usize> {
         if self.rolled_up {
             return None;
         }
@@ -984,7 +990,7 @@ impl FenceViewState {
         if y < 0.0 || y >= self.scroll_view_h(&layout) {
             return None;
         }
-        let y = y + self.scroll_y;
+        let y = y + scroll_y;
         if self.bare() {
             // 像桌面一样排列: as on the Windows desktop only the icon and its name take a press;
             // the rest of a cell is desktop, where a press starts a rectangle (a press at the top
