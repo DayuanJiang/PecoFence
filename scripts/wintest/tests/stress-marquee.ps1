@@ -1,0 +1,436 @@
+# Stress round 2026-11-27, the rectangle drawn on the empty desktop and the settings window
+# (findings marquee-01 to marquee-19 of the round; each part fails on df3bcdc6 and passes after
+# its fix):
+#   A  marquee-01  a small rectangle brings no new-fence buttons; one a fence fits in does
+#   B  marquee-11  a rectangle over a locked fence offers no new fence, the locked fence stays
+#   C  marquee-15  Esc while the rectangle is drawn ends it: no rectangle, no buttons
+#   D  marquee-05  Ctrl + rectangle inverts the loose icons of 「桌面」 it touches
+#   E  marquee-02  the buttons leave when another program's window comes to the front
+#   F  marquee-14  「新建栅栏」 changes colour under the pointer and when pressed
+#   G  marquee-07  a 1000 Hz mouse: CPU of a 3.2 s drag
+#   H  marquee-16  the settings window closed by a sent message while it loads: no crash
+#   I  marquee-18  a fence name typed in Settings and the window closed: the name is kept
+#   run.sh tests/stress-marquee.ps1                       all parts, about 5 minutes, release build
+#   run.sh --var Part=ACD --var Rec=after tests/...       some parts; Rec records rec-<part>-<Rec>
+#                                                         for the before / after animations
+if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHI' }
+if (-not (Get-Variable Rec -ErrorAction SilentlyContinue)) { $Rec = '' }
+. C:\pf\kit\rec.ps1
+Add-Type @'
+using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading; using System.Text;
+public static class Mq {
+  [DllImport("user32.dll")] static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string t);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetGuiResources(IntPtr hProcess, uint flags);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  public static void MoveTo(int x, int y) {
+    int w = GetSystemMetrics(0), h = GetSystemMetrics(1);
+    mouse_event(0x8001, x * 65535 / (w - 1), y * 65535 / (h - 1), 0, UIntPtr.Zero);
+  }
+  public static Thread Glide(int x0, int y0, int x1, int y1, int ms) {
+    var t = new Thread(() => {
+      var sw = Stopwatch.StartNew(); long last = -1;
+      while (true) {
+        long now = sw.ElapsedMilliseconds;
+        if (now == last) { Thread.SpinWait(200); continue; }
+        last = now;
+        double k = Math.Min(1.0, now / (double)ms);
+        MoveTo((int)Math.Round(x0 + (x1 - x0) * k), (int)Math.Round(y0 + (y1 - y0) * k));
+        if (k >= 1.0) break;
+      }
+    });
+    t.IsBackground = true; t.Start(); return t;
+  }
+  public static Thread GlideStep(int x0, int y0, int x1, int y1, int ms, int stepMs) {
+    var t = new Thread(() => {
+      var sw = Stopwatch.StartNew();
+      while (true) {
+        double k = Math.Min(1.0, sw.ElapsedMilliseconds / (double)ms);
+        MoveTo((int)Math.Round(x0 + (x1 - x0) * k), (int)Math.Round(y0 + (y1 - y0) * k));
+        if (k >= 1.0) break;
+        long next = sw.ElapsedMilliseconds + stepMs;
+        while (sw.ElapsedMilliseconds < next) Thread.SpinWait(200);
+      }
+    });
+    t.IsBackground = true; t.Start(); return t;
+  }
+  public static IntPtr Vis(string cls) {
+    IntPtr h = IntPtr.Zero;
+    while ((h = FindWindowExW(IntPtr.Zero, h, cls, null)) != IntPtr.Zero) if (IsWindowVisible(h)) return h;
+    return IntPtr.Zero;
+  }
+  public static int CountVis(string cls) {
+    int n = 0; IntPtr h = IntPtr.Zero;
+    while ((h = FindWindowExW(IntPtr.Zero, h, cls, null)) != IntPtr.Zero) if (IsWindowVisible(h)) n++;
+    return n;
+  }
+  public static int WaitVis(string cls, int timeoutMs) {
+    var sw = Stopwatch.StartNew();
+    while (sw.ElapsedMilliseconds < timeoutMs) { if (Vis(cls) != IntPtr.Zero) return (int)sw.ElapsedMilliseconds; Thread.SpinWait(2000); }
+    return -1;
+  }
+  public static int WaitGone(string cls, int timeoutMs) {
+    var sw = Stopwatch.StartNew();
+    while (sw.ElapsedMilliseconds < timeoutMs) { if (Vis(cls) == IntPtr.Zero) return (int)sw.ElapsedMilliseconds; Thread.SpinWait(2000); }
+    return -1;
+  }
+  public static int WaitCount(string cls, int n, int timeoutMs) {
+    var sw = Stopwatch.StartNew();
+    while (sw.ElapsedMilliseconds < timeoutMs) { if (CountVis(cls) >= n) return (int)sw.ElapsedMilliseconds; Thread.SpinWait(2000); }
+    return -1;
+  }
+  [StructLayout(LayoutKind.Sequential)] struct CURSORINFO { public int cbSize; public int flags; public IntPtr hCursor; public int x; public int y; }
+  [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSORINFO ci);
+  [DllImport("user32.dll")] static extern IntPtr LoadCursorW(IntPtr inst, IntPtr name);
+  public static string Cursor() {
+    var ci = new CURSORINFO(); ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
+    if (!GetCursorInfo(ref ci)) return "?";
+    int[] ids = { 32512, 32513, 32642, 32643, 32644, 32645, 32646, 32649, 32648 };
+    string[] names = { "arrow", "ibeam", "size-nwse", "size-nesw", "size-we", "size-ns", "size-all", "hand", "no" };
+    for (int i = 0; i < ids.Length; i++) if (LoadCursorW(IntPtr.Zero, (IntPtr)ids[i]) == ci.hCursor) return names[i];
+    return "other:" + ci.hCursor;
+  }
+  public static string Res(int pid) {
+    var p = Process.GetProcessById(pid); p.Refresh();
+    return "handles=" + p.HandleCount + " gdi=" + GetGuiResources(p.Handle, 0) + " user=" + GetGuiResources(p.Handle, 1)
+      + " threads=" + p.Threads.Count + " privateMB=" + (p.PrivateMemorySize64 / 1048576.0).ToString("F1")
+      + " wsMB=" + (p.WorkingSet64 / 1048576.0).ToString("F1") + " cpuMs=" + (long)p.TotalProcessorTime.TotalMilliseconds;
+  }
+}
+'@
+$OFFER = 'PecoFence.MarqueeOffer'
+function PfPid() { return (Get-Process pecofence | Select-Object -First 1).Id }
+# A drag on the desktop from x0,y0 to x1,y1 in $ms ms with a move every millisecond.
+function Marq($x0, $y0, $x1, $y1, $ms = 250, [switch]$NoUp) {
+  [G]::MoveTo($x0, $y0); Start-Sleep -Milliseconds 120
+  MDown; Start-Sleep -Milliseconds 70
+  $t = [Mq]::Glide($x0, $y0, $x1, $y1, $ms); $t.Join()
+  Start-Sleep -Milliseconds 50
+  if (-not $NoUp) { MUp }
+}
+function OfferRect() { $h = [Mq]::Vis($OFFER); if ($h -eq [IntPtr]::Zero) { return $null }; return (Rect $h) }
+function RS($r) { if ($null -eq $r) { return 'none' }; return "$($r.L),$($r.T),$($r.R),$($r.B)" }
+function EscOffer() { [G]::Press(0x1B); [Mq]::WaitGone($OFFER, 1500) | Out-Null; Start-Sleep -Milliseconds 250 }
+function FenceLines() { return (@(PfJson fence list) | Where-Object { $_ -and $_.id } | ForEach-Object { "$($_.title)[$($_.kind)] $($_.rect -join ',')" }) -join ' | ' }
+
+function RecOn($name, $x, $y, $w, $h, $fps = 30) { if ($Rec) { RecStart "$name-$Rec" -X $x -Y $y -W $w -H $h -Fps $fps -InMemory; Start-Sleep -Milliseconds 400 } }
+function RecStep($text) { if ($Rec) { RecMark $text } }
+function RecOff() { if ($Rec) { Start-Sleep -Milliseconds 500; RecStop } }
+function SettingsWin() { return [G]::FindWindowW('PecoFence.Settings', [NullString]::Value) }
+function CloseSettings() {
+  $h = SettingsWin; $res = [IntPtr]::Zero
+  if ($h -ne [IntPtr]::Zero) { [G]::SendMessageTimeoutW($h, 0x10, [IntPtr]0, [IntPtr]0, 2, 5000, [ref]$res) | Out-Null }
+  for ($i = 0; $i -lt 50 -and (SettingsWin) -ne [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100 }
+}
+# The files selected in the fence that has the keyboard, read with Ctrl+C.
+function SelNames() {
+  [Windows.Forms.Clipboard]::Clear(); Start-Sleep -Milliseconds 150
+  Chord 0x11 0x43; Start-Sleep -Milliseconds 500
+  return ((@(ClipFiles) | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) } | Sort-Object) -join ',')
+}
+function FenceWin($title) { return (@([W]::Tops('PecoFence.Fence')) | Where-Object { [W]::Title($_) -eq $title } | Select-Object -First 1) }
+function Titles() { return ((@(PfJson fence list) | Where-Object { $_ -and $_.id } | ForEach-Object { $_.title }) -join ',') }
+
+Case 'setup'
+CloseWindows
+[Anim]::Set($true)
+$wp0 = (Get-ItemProperty 'HKCU:\Control Panel\Desktop').WallPaper
+$made = @()
+foreach ($n in @('a1.pf3', 'a2.pf3', 'a3.pf3', 'a4.pf3', 'a5.pf3', 'a6.pf3', '说明.txt', '预算表.txt')) { $made += (DeskFile $n) }
+PfStart -Lang 'zh-CN'
+Start-Sleep -Seconds 5
+Pf settings set featureTips false | Out-Null
+Start-Sleep -Seconds 1
+$fq = FreeRect 520 400 700 300
+Check 'setup: a free 520 x 400 piece of desktop' ($null -ne $fq) "rect=$fq"
+$X0 = $fq[0] + 40; $Y0 = $fq[1] + 40
+DeskClick $X0 $Y0 | Out-Null
+
+function PartA() {
+  trap { PfTrap $_; continue }
+  Case 'A marquee-01: the smallest rectangle that offers a fence'
+  DeskClick $X0 $Y0 | Out-Null
+  RecOn 'A' ($fq[0] - 150) $fq[1] 670 400
+  RecStep '拖一个放得下栅栏的矩形（300 × 200 像素）'
+  Marq $X0 $Y0 ($X0 + 300) ($Y0 + 200) 400
+  $large = [Mq]::WaitVis($OFFER, 900)
+  Start-Sleep -Milliseconds 1500
+  EscOffer
+  RecStep '再随手拖一个小矩形（100 × 100 像素）'
+  Marq $X0 $Y0 ($X0 + 100) ($Y0 + 100) 300
+  $small = [Mq]::WaitVis($OFFER, 900)
+  Start-Sleep -Milliseconds 700
+  RecOff
+  EscOffer
+  Check 'A a 100 x 100 rectangle brings no buttons' ($small -lt 0) "offer after $small ms"
+  Check 'A a 300 x 200 rectangle offers a new fence' ($large -ge 0) "offer after $large ms"
+  $seen = @()
+  foreach ($wh in @(@(159, 200), @(200, 127), @(160, 128))) {
+    Marq $X0 $Y0 ($X0 + $wh[0]) ($Y0 + $wh[1]) 150
+    $seen += "$($wh[0])x$($wh[1]):$([Mq]::WaitVis($OFFER, 700) -ge 0)"
+    EscOffer
+  }
+  Check 'A the limit is 160 x 128 at 100 %' (($seen -join ' ') -eq '159x200:False 200x127:False 160x128:True') ($seen -join ' ')
+}
+if ($Part -match 'A') { PartA }
+
+function PartB() {
+  trap { PfTrap $_; continue }
+  Case 'B marquee-11: a rectangle over a locked fence'
+  Pf fence create --title '已锁定' --rect "$($X0 + 70),$($Y0 + 60),240,150" | Out-Null
+  Start-Sleep -Seconds 2
+  Pf item move '说明.txt' '预算表.txt' --to '已锁定' | Out-Null
+  Pf fence set '已锁定' locked true | Out-Null
+  Start-Sleep -Seconds 1
+  DeskClick ($X0 - 20) ($Y0 + 330) | Out-Null
+  $was = Rect (FenceWin '已锁定')
+  RecOn 'B' $fq[0] $fq[1] 520 520
+  RecStep '在锁定的栅栏上拖出一个把它包住的矩形'
+  Marq $X0 $Y0 ($X0 + 400) ($Y0 + 250) 400
+  $btns = [Mq]::WaitVis($OFFER, 900); $or = OfferRect
+  Start-Sleep -Milliseconds 1000
+  RecStep '如果出现按钮，就点「新建栅栏」'
+  if ($or) {
+    [Mq]::MoveTo($or.R - 40, [int](($or.T + $or.B) / 2)); Start-Sleep -Milliseconds 400; MDown; Start-Sleep -Milliseconds 30; MUp
+    [Mq]::WaitVis('PecoFence.Rename', 2500) | Out-Null; Start-Sleep -Milliseconds 500; [G]::Press(0x1B)
+  }
+  Start-Sleep -Milliseconds 1800
+  RecOff
+  $now = Rect (FenceWin '已锁定')
+  Check 'B a rectangle over a locked fence brings no buttons' ($btns -lt 0) "offer after $btns ms"
+  Check 'B the locked fence stays where it is' ((RS $now) -eq (RS $was)) "was $(RS $was), now $(RS $now); fences: $(Titles)"
+  $new = @(PfJson fence list) | Where-Object { $_ -and $_.title -eq '新栅栏' } | Select-Object -First 1
+  if ($new) { Pf fence delete $new.id | Out-Null }
+  Pf fence set '已锁定' locked false | Out-Null
+  Pf fence delete '已锁定' | Out-Null
+  Start-Sleep -Milliseconds 800
+}
+if ($Part -match 'B') { PartB }
+
+function PartC() {
+  trap { PfTrap $_; continue }
+  Case 'C marquee-15: Esc while the rectangle is drawn'
+  DeskClick $X0 $Y0 | Out-Null
+  RecOn 'C' $fq[0] $fq[1] 520 400
+  RecStep '按住鼠标拖出矩形'
+  [G]::MoveTo($X0, $Y0); Start-Sleep -Milliseconds 200; MDown; Start-Sleep -Milliseconds 70
+  $th = [Mq]::Glide($X0, $Y0, $X0 + 220, $Y0 + 160, 400); $th.Join(); Start-Sleep -Milliseconds 500
+  $drawn = ([Mq]::Vis('PecoFence.MarqueeBand') -ne [IntPtr]::Zero)
+  RecStep '不松手，按一下 Esc'
+  [G]::Press(0x1B)
+  $gone = [Mq]::WaitGone('PecoFence.MarqueeBand', 1000)
+  Start-Sleep -Milliseconds 900
+  RecStep '继续拖，然后松开'
+  $th = [Mq]::Glide($X0 + 220, $Y0 + 160, $X0 + 420, $Y0 + 280, 500); $th.Join(); Start-Sleep -Milliseconds 300
+  $again = ([Mq]::Vis('PecoFence.MarqueeBand') -ne [IntPtr]::Zero)
+  MUp
+  $btns = [Mq]::WaitVis($OFFER, 900)
+  Start-Sleep -Milliseconds 1500
+  RecOff
+  EscOffer
+  Check 'C Esc takes the rectangle away while the button is still down' ($drawn -and $gone -ge 0 -and $gone -le 300) "drawn before Esc=$drawn; gone $gone ms after Esc"
+  Check 'C the rest of the drag draws nothing and offers nothing' (-not $again -and $btns -lt 0) "rectangle again=$again; offer after $btns ms"
+  Marq $X0 $Y0 ($X0 + 300) ($Y0 + 200) 200
+  $next = [Mq]::WaitVis($OFFER, 900)
+  EscOffer
+  Check 'C the next rectangle is drawn and offers a fence as usual' ($next -ge 0) "offer after $next ms"
+}
+if ($Part -match 'C') { PartC }
+
+function PartD() {
+  trap { PfTrap $_; continue }
+  Case 'D marquee-05: Ctrl inverts the loose icons'
+  $pts = @()
+  foreach ($n in 1..6) { $pts += , (ItemPt '桌面' "a$n.pf3") }
+  $pts = @($pts | Sort-Object { $_[1] })
+  $ix = $pts[0][0]
+  DeskClick 600 780 | Out-Null
+  RecOn 'D' 0 ($pts[0][1] - 60) 320 560
+  RecStep '框选第 2、3 个图标'
+  Marq ($ix + 62) ($pts[1][1] - 30) ($ix - 20) ($pts[2][1] + 20) 400
+  Start-Sleep -Milliseconds 900
+  $plain = SelNames
+  RecStep '按住 Ctrl，框选第 3、4 个图标'
+  [G]::KeyDown(0x11); Start-Sleep -Milliseconds 80
+  Marq ($ix + 62) ($pts[2][1] - 30) ($ix - 20) ($pts[3][1] + 20) 400
+  Start-Sleep -Milliseconds 150; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 1200
+  [G]::MoveTo($ix + 200, $pts[5][1]); Start-Sleep -Milliseconds 600
+  RecOff
+  $ctrl = SelNames
+  [G]::KeyDown(0x10); Start-Sleep -Milliseconds 80
+  Marq ($ix + 62) ($pts[4][1] - 30) ($ix - 20) ($pts[4][1] + 20) 250
+  Start-Sleep -Milliseconds 150; [G]::KeyUp(0x10); Start-Sleep -Milliseconds 500
+  $shift = SelNames
+  DeskClick 600 780 | Out-Null
+  Check 'D a plain rectangle selects the icons it touches' ($plain -eq 'a2,a3') "[$plain]"
+  Check 'D Ctrl takes a selected icon out and puts another in (Explorer: a2,a4)' ($ctrl -eq 'a2,a4') "[$ctrl]"
+  Check 'D Shift adds' ($shift -eq 'a2,a4,a5') "[$shift]"
+}
+if ($Part -match 'D') { PartD }
+
+function PartE() {
+  trap { PfTrap $_; continue }
+  Case 'E marquee-02: another window comes to the front'
+  $np = Start-Process notepad -PassThru
+  Start-Sleep -Seconds 2
+  $nh = (Get-Process -Id $np.Id).MainWindowHandle
+  [L]::MoveWindow($nh, $fq[0] + 60, $fq[1] + 20, 440, 360, $true) | Out-Null
+  Start-Sleep -Milliseconds 400
+  [Mq]::ShowWindow($nh, 6) | Out-Null
+  Start-Sleep -Milliseconds 800
+  DeskClick $X0 $Y0 | Out-Null
+  RecOn 'E' $fq[0] $fq[1] 520 400
+  RecStep '在桌面上拖出矩形，按钮出现'
+  Marq $X0 $Y0 ($X0 + 380) ($Y0 + 250) 400
+  $shown = [Mq]::WaitVis($OFFER, 1500)
+  Start-Sleep -Milliseconds 700
+  RecStep '用键盘切到记事本（Alt+Tab）'
+  [Mq]::ShowWindow($nh, 9) | Out-Null
+  [G]::SetForegroundWindow($nh) | Out-Null
+  $gone = [Mq]::WaitGone($OFFER, 900)
+  Start-Sleep -Milliseconds 300
+  RecOff
+  # Still there: how much longer (the recording took about 0.6 s of it).
+  if ($gone -lt 0) { $gone = 1800 + [Mq]::WaitGone($OFFER, 4000) }
+  $front = Fg
+  Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 600
+  Check 'E the buttons leave within half a second of the other window' ($shown -ge 0 -and $gone -ge 0 -and $gone -le 500) "shown after $shown ms; gone about $gone ms after Notepad was asked to the front (front: $front)"
+  DeskClick $X0 $Y0 | Out-Null
+  Marq $X0 $Y0 ($X0 + 380) ($Y0 + 250) 200
+  $shown = [Mq]::WaitVis($OFFER, 1500); Start-Sleep -Milliseconds 1500
+  $stays = ([Mq]::Vis($OFFER) -ne [IntPtr]::Zero)
+  EscOffer
+  Check 'E on the desktop they stay their three seconds' ($shown -ge 0 -and $stays) "shown after $shown ms; there 1.5 s later=$stays"
+}
+if ($Part -match 'E') { PartE }
+
+function PartF() {
+  trap { PfTrap $_; continue }
+  Case 'F marquee-14: the new-fence button answers the pointer'
+  GreyWallpaper; Start-Sleep -Seconds 2
+  DeskClick $X0 $Y0 | Out-Null
+  Marq $X0 $Y0 ($X0 + 380) ($Y0 + 250) 200
+  $shown = [Mq]::WaitVis($OFFER, 1500); $or = OfferRect
+  $my = [int](($or.T + $or.B) / 2)
+  RecOn 'F' ($or.L - 30) ($or.T - 24) (($or.R - $or.L) + 60) (($or.B - $or.T) + 48)
+  RecStep '指针在按钮旁边'
+  [G]::MoveTo($or.R - 60, $or.B + 16); Start-Sleep -Milliseconds 900
+  $rest = MeanRgb ([Px]::Grab($or.R - 10, $my - 6, 6, 12))
+  RecStep '指针移到「新建栅栏」上'
+  [G]::MoveTo($or.R - 60, $my); Start-Sleep -Milliseconds 1100
+  $hover = MeanRgb ([Px]::Grab($or.R - 10, $my - 6, 6, 12))
+  RecStep '按住鼠标'
+  MDown; Start-Sleep -Milliseconds 1100
+  $down = MeanRgb ([Px]::Grab($or.R - 10, $my - 6, 6, 12))
+  RecOff
+  [G]::MoveTo($or.R - 60, $or.B + 40); Start-Sleep -Milliseconds 150; MUp
+  EscOffer
+  [G]::SystemParametersInfoW(0x14, 0, $wp0, 3) | Out-Null
+  Start-Sleep -Seconds 2
+  $dh = [math]::Abs($hover[0] - $rest[0]) + [math]::Abs($hover[1] - $rest[1]) + [math]::Abs($hover[2] - $rest[2])
+  $dp = [math]::Abs($down[0] - $hover[0]) + [math]::Abs($down[1] - $hover[1]) + [math]::Abs($down[2] - $hover[2])
+  Check 'F under the pointer the button changes colour by 30 levels or more (three channels together)' ($dh -ge 30) "rest $($rest -join ','), under the pointer $($hover -join ','): $dh"
+  Check 'F pressed it changes by 30 more' ($dp -ge 30) "pressed $($down -join ','): $dp"
+}
+if ($Part -match 'F') { PartF }
+
+function PartG() {
+  trap { PfTrap $_; continue }
+  Case 'G marquee-07: a mouse that reports 1000 times a second'
+  $ctl = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
+  $proc = Get-Process -Id (PfPid)
+  $cpu = @(); $ping = 0
+  foreach ($i in 1..3) {
+    DeskClick 1290 800 | Out-Null
+    [G]::MoveTo(1290, 800); Start-Sleep -Milliseconds 300
+    $proc.Refresh(); $c0 = $proc.TotalProcessorTime.TotalMilliseconds
+    MDown; Start-Sleep -Milliseconds 70
+    $th = [Mq]::GlideStep(1290, 800, 200, 12, 3000, 1)
+    $ping = [math]::Max($ping, [Th]::MaxPing($ctl, 3000))
+    $th.Join(); Start-Sleep -Milliseconds 100
+    $proc.Refresh(); $cpu += [int]($proc.TotalProcessorTime.TotalMilliseconds - $c0)
+    MUp; Start-Sleep -Milliseconds 300; EscOffer
+  }
+  $mid = ($cpu | Sort-Object)[1]
+  Log "G-CPU $Rec $($cpu -join ',') ping $ping"
+  Check 'G a 3.2 s drag costs under 1.2 s of CPU (2.0 to 2.3 s before)' ($mid -lt 1200) "CPU ms of three drags: $($cpu -join ', '); UI thread longest answer $ping ms"
+}
+if ($Part -match 'G') { PartG }
+
+function PartH() {
+  trap { PfTrap $_; continue }
+  Case 'H marquee-16: the settings window closed by a message while it loads'
+  $rnd = New-Object Random 13
+  $crashes = 0; $at = @()
+  foreach ($i in 1..30) {
+    if (-not (PfAlive)) { PfStart -Lang 'zh-CN'; Start-Sleep -Seconds 4 }
+    Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
+    $h = [IntPtr]::Zero
+    for ($k = 0; $k -lt 400 -and ($h -eq [IntPtr]::Zero -or -not [G]::IsWindowVisible($h)); $k++) { $h = SettingsWin; Start-Sleep -Milliseconds 5 }
+    $d = $rnd.Next(230, 370)
+    Start-Sleep -Milliseconds $d
+    $res = [IntPtr]::Zero
+    [G]::SendMessageTimeoutW($h, 0x10, [IntPtr]0, [IntPtr]0, 2, 5000, [ref]$res) | Out-Null
+    Start-Sleep -Milliseconds 900
+    if (-not (PfAlive)) { $crashes++; $at += $d }
+    elseif ((SettingsWin) -ne [IntPtr]::Zero) { CloseSettings; Start-Sleep -Milliseconds 300 }
+  }
+  $panics = @(PfLogAll | Where-Object { $_ -cmatch 'PANIC location' }).Count
+  if (-not (PfAlive)) { PfStart -Lang 'zh-CN'; Start-Sleep -Seconds 4 }
+  Check 'H 30 closes sent 0.23 to 0.37 s after the window showed: PecoFence goes on' ($crashes -eq 0 -and $panics -eq 0) "gone $crashes times (closed after $($at -join ', ') ms); panic lines $panics"
+}
+if ($Part -match 'H') { PartH }
+
+function PartI() {
+  trap { PfTrap $_; continue }
+  Case 'I marquee-18: a fence name typed in Settings, then the window closed'
+  DeskClick $X0 $Y0 | Out-Null
+  Pf settings open-ui | Out-Null
+  $h = WaitWin 'PecoFence.Settings' 15; Start-Sleep -Seconds 4
+  $sr = Rect $h
+  [G]::Click($sr.L + 75, $sr.T + 244); Start-Sleep -Milliseconds 1200
+  RecOn 'I' 320 0 1280 760 15
+  RecStep '在设置的「栅栏」页把「程序」改名为「常用程序」'
+  [G]::Click($sr.L + 796, $sr.T + 182); Start-Sleep -Milliseconds 400
+  Chord 0x11 0x41; Start-Sleep -Milliseconds 100
+  [G]::Type('常用程序'); Start-Sleep -Milliseconds 1500
+  RecStep '不按 Enter，直接点窗口的关闭按钮'
+  [G]::MoveTo($sr.R - 23, $sr.T + 15); Start-Sleep -Milliseconds 500; MDown; Start-Sleep -Milliseconds 20; MUp
+  Start-Sleep -Milliseconds 2500
+  RecOff
+  $closed = ((SettingsWin) -eq [IntPtr]::Zero)
+  $names = Titles
+  Check 'I the close button closes the window' $closed "settings window gone=$closed"
+  Check 'I the name typed before the close button is kept' ($names -match '常用程序') "fences: $names"
+  Pf settings open-ui | Out-Null
+  $h = WaitWin 'PecoFence.Settings' 15; Start-Sleep -Seconds 3
+  $sr = Rect $h
+  [G]::Click($sr.L + 75, $sr.T + 244); Start-Sleep -Milliseconds 1200
+  [G]::Click($sr.L + 796, $sr.T + 182); Start-Sleep -Milliseconds 400
+  Chord 0x11 0x41; Start-Sleep -Milliseconds 100
+  [G]::Type('我的程序'); Start-Sleep -Milliseconds 600
+  Chord 0x12 0x73; Start-Sleep -Milliseconds 2000
+  $names = Titles
+  Check 'I the name typed before Alt+F4 is kept' ($names -match '我的程序' -and (SettingsWin) -eq [IntPtr]::Zero) "fences: $names"
+  Pf settings open-ui | Out-Null
+  $h = WaitWin 'PecoFence.Settings' 15; Start-Sleep -Seconds 3
+  $res = [IntPtr]::Zero
+  [G]::SendMessageTimeoutW($h, 0x10, [IntPtr]0, [IntPtr]0, 2, 5000, [ref]$res) | Out-Null
+  Start-Sleep -Milliseconds 40
+  Pf settings open-ui | Out-Null
+  Start-Sleep -Milliseconds 1500
+  $h2 = SettingsWin
+  Check 'I opened again right after a close: a settings window is open and shown' ($h2 -ne [IntPtr]::Zero -and [G]::IsWindowVisible($h2)) "window=$h2 visible=$([G]::IsWindowVisible($h2)) fg=$(Fg)"
+  CloseSettings
+}
+if ($Part -match 'I') { PartI }
+
+Case 'cleanup'
+PfQuit
+foreach ($p in $made) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+Check 'cleanup' $true ''
