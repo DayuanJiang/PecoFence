@@ -566,8 +566,12 @@ pub enum Command {
     /// thread waits for its answer (File Explorer's 「替换或跳过文件」, #238): the Peek ends at
     /// once, so its dimmer and the floating fences do not cover the question.
     PeekDropElsewhere,
-    /// Text typed during a Peek while the search box did not have the keyboard yet: opens the
-    /// box with it, or adds it to the box.
+    /// A mouse button went down in a fence during a Peek while the search box had the keyboard
+    /// (feedback #240): the keyboard goes to the dimmer, which hands the keys a fence uses
+    /// (Delete, F2, Ctrl+C / X / V, Enter, the arrows) on to that fence.
+    PeekKeysToFence,
+    /// Text typed during a Peek while the search box did not have the keyboard: opens the
+    /// box with it, or adds it to the box, which takes the keyboard.
     PeekSearchType(String),
     /// The Peek search box text changed.
     PeekSearchChanged,

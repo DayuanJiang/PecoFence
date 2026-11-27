@@ -264,6 +264,12 @@ impl EditControl {
         }
     }
 
+    /// Whether the control has the keyboard.
+    pub fn has_focus(&self) -> bool {
+        // SAFETY: plain FFI call.
+        unsafe { GetFocus() == self.hwnd }
+    }
+
     pub fn focus_and_select_all(&self) {
         self.focus_and_select(0, -1);
     }

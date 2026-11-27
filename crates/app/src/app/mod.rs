@@ -807,6 +807,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::PeekDragStarted
             | Command::PeekDragEnded { .. }
             | Command::PeekDropElsewhere
+            | Command::PeekKeysToFence
             | Command::PeekSearchFaded
             | Command::NoteCaretBlink { .. }
             | Command::SmartResults { .. }
@@ -3451,6 +3452,7 @@ impl App {
             }
             Command::PeekDragEnded { elsewhere: false } => self.peek_drag(false),
             Command::PeekDropElsewhere => self.end_peek_for_drop(),
+            Command::PeekKeysToFence => self.peek_keys_to_fence(),
             Command::PeekSearchType(text) => self.peek_search_type(&text),
             Command::PeekSearchChanged => self.update_peek_search(),
             Command::PeekSearchFaded => crate::peek_search::drop_faded(),
