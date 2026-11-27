@@ -466,3 +466,5 @@ stress-perf-A      1   ec2    release stress-perf.ps1                --var Part=
 stress-perf-C      2   ec2    release stress-perf.ps1                --var Part=C
 # Stress round 2026-11-27: 60 icons dragged to another fence, then into an Explorer window, while the drag shield is up (from 20 dragged icons on Windows' desktop does not see the drag: it looked at every file first, 15 to 70 s for 2,000): both drops arrive, none comes to the shield. stress-perf-G checks that the drag to the bare desktop ends within 3 s of the release.
 stress-perf-H      2   ec2    release stress-perf.ps1                --var Part=H
+# Stress round 2026-11-27: 200 files of a folder fence deleted with one Delete: the fence's list gets shorter once, when Windows' delete is done (on df3bcdc6 in four lumps, the last one 0.5 s after the delete).
+stress-perf-E      2   ec2    release stress-perf.ps1                --var Part=E

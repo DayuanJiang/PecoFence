@@ -12,6 +12,7 @@
 #      a debug build makes every read of a target last 60 ms (--var Slow=...)
 #   A  N=2000 files appear on the desktop at once while the app runs (another program copies them)
 #   C  N=2000 icons selected in a fence and cut with Ctrl+X
+#   E  N=200 files of a folder fence deleted with one Delete: their icons leave together
 #   H  N=60 icons dragged to another fence, then into an Explorer window: the drag shield (up
 #      from 20 icons, so that Windows' desktop does not see the drag) takes neither drop
 #   T  N=30 folders shown in fences: each fence hears of a new file, and the app has a few
@@ -612,5 +613,51 @@ if ($Part -eq 'H') {
   foreach ($win in @((New-Object -ComObject Shell.Application).Windows())) { $pp = try { $win.Document.Folder.Self.Path } catch { '' }; if ($pp -eq $dst) { try { $win.Quit() } catch { } } }
   PfQuit
   Get-ChildItem -LiteralPath $dst -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+  SpClean
+}
+
+if ($Part -eq 'E') {
+  if (-not $N) { $N = 200 }
+  $N = [int]$N
+  Case "E: $N files of a folder fence deleted with one Delete"
+  CloseWindows
+  SpClean
+  [G]::SystemParametersInfoW(0x25, 1, [NullString]::Value, 3) | Out-Null
+  $dir = "$PfRun\spe"
+  if (Test-Path $dir) { Get-ChildItem -LiteralPath $dir -File | Remove-Item -Force -ErrorAction SilentlyContinue }
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  SpFiles 'spe' 1 $N $dir
+  PfStart
+  Start-Sleep -Seconds 2
+  $null = ClearFences
+  Pf settings set featureTips false | Out-Null
+  Pf fence create --portal $dir --rect '300,140,880,500' | Out-Null
+  Start-Sleep -Seconds 2
+  $have = SpInFence 'spe'
+  if ($Rec) { . C:\pf\kit\rec.ps1 }
+  $p = CellPt 'spe' 1
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  [G]::KeyDown(0x11); Start-Sleep -Milliseconds 30; [G]::Press(0x41); Start-Sleep -Milliseconds 30; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 700
+  $pos = SpLogLen
+  if ($Rec) { RecStart "E-$Rec" -X 280 -Y 120 -W 920 -H 540 -Fps 15; RecMark "全选 $N 个文件，按 Delete" }
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  [G]::Press(0x2E)
+  if ($Rec) { Start-Sleep -Milliseconds 600; RecMark '按键后 0.6 秒'; Start-Sleep -Milliseconds 500; RecMark '按键后 1.1 秒' }
+  $r = SpWatch { @(Get-ChildItem -LiteralPath $dir -File).Count -eq 0 -and (SpInFence 'spe') -eq 0 } 60000
+  if ($Rec) { RecStop }
+  Start-Sleep -Milliseconds 500
+  $t = SpLogFrom $pos
+  $s = SpStallsOf $t
+  # The times the fence's list got shorter: one per lump of icons that left.
+  $steps = @([regex]::Matches($t, 'replace_items animate=\w+ ole_drag=\w+ old_len=(\d+) new_len=(\d+)') | Where-Object { [int]$_.Groups[1].Value -ge 20 -and [int]$_.Groups[2].Value -lt [int]$_.Groups[1].Value } | ForEach-Object { "$($_.Groups[1].Value) to $($_.Groups[2].Value)" })
+  $held = [regex]::Matches($t, 'desktop change batch held').Count
+  $took = [regex]::Match($t, 'shell delete finished count=\d+[^\r\n]*? ms=([\d.]+)').Groups[1].Value
+  $left = @(Get-ChildItem -LiteralPath $dir -File).Count
+  Shot "E-$N"
+  $d = "icons at the start: $have; files left in the folder: $left; icons left in the fence: $(SpInFence 'spe'); the fence was empty $($r.doneAt) ms after the key; Windows' delete took $took ms; the fence's list got shorter $($steps.Count) times ($($steps -join ', ')); batches held: $held; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms"
+  Check "E1 all $N files are gone and the fence is empty" ($have -eq $N -and $left -eq 0 -and $r.doneAt -ge 0) $d
+  Check "E2 the icons of one delete leave the fence together (before: in three lumps)" ($steps.Count -eq 1) $d
+  Check "E3 the fences answer within half a second meanwhile" ($r.worst -lt 500 -and $s.msg -lt 500 -and $s.hang -eq 0) $d
+  PfQuit
   SpClean
 }

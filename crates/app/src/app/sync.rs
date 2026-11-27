@@ -6,6 +6,10 @@ use super::*;
 /// thread (`hold_unread_shortcuts`).
 const LNK_HOLD_MAX: Duration = Duration::from_secs(5);
 
+/// How long the fences wait for a delete of our own before they show its progress
+/// (`holds_for_own_delete`): 200 files take 1.2 s on the test boxes.
+const DELETE_HOLD: Duration = Duration::from_millis(1500);
+
 /// How often a gone folder shown in a fence is looked for (`check_missing_portals`).
 const PORTAL_BACK_MS: u32 = 1500;
 
@@ -244,6 +248,20 @@ impl App {
         }
     }
 
+    /// Whether a batch of folder changes waits for the delete of our own that is running:
+    /// every event in it is one of that delete's files going (or the batch is a bare notice,
+    /// the Recycle Bin's), and the delete has not been held for `DELETE_HOLD` yet.
+    fn holds_for_own_delete(&mut self, events: &[FsEvent]) -> bool {
+        if self.deleting.is_empty() {
+            self.delete_hold = None;
+            return false;
+        }
+        let own = events.iter().all(|e| {
+            matches!(e, FsEvent::Removed(p) | FsEvent::Modified(p) if self.deleting.contains(p))
+        });
+        own && self.delete_hold.get_or_insert_with(Instant::now).elapsed() < DELETE_HOLD
+    }
+
     /// `desktop`: the batch carries a shell notice or a menu's request, so the desktop is
     /// synced whatever folders its events name.
     pub(super) fn on_fs_changed(&mut self, desktop: bool) {
@@ -252,6 +270,27 @@ impl App {
             .lock()
             .map(|mut p| p.drain(..).collect())
             .unwrap_or_default();
+        // A delete of our own is running and this batch is nothing but its files going: the
+        // fences show it when the delete is done (`drain_fileops` comes here again), all its
+        // icons leaving together as in an Explorer window. They used to leave in lumps, one
+        // per batch (200 files: at 0.35 s, 0.85 s and 1.25 s). A delete that takes longer than
+        // `DELETE_HOLD` shows its progress batch by batch as before.
+        if self.holds_for_own_delete(&events) {
+            let held = events.len();
+            if let Ok(mut pending) = self.fs_pending.lock() {
+                pending.splice(0..0, events);
+            }
+            let left =
+                DELETE_HOLD.saturating_sub(self.delete_hold.map_or(DELETE_HOLD, |t| t.elapsed()));
+            window::set_timer(self.control.hwnd(), TIMER_FS, left.as_millis() as u32 + 10);
+            tracing::debug!(
+                held,
+                deleting = self.deleting.len(),
+                left_ms = left.as_millis() as u64,
+                "desktop change batch held: a delete of our own is still running"
+            );
+            return;
+        }
         tracing::debug!(count = events.len(), "desktop change batch");
         // What a shell drop onto a virtual fence writes after the fact (a shortcut per item)
         // goes into that fence: the new shortcuts of the first batch that has any. Other files

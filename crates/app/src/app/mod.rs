@@ -614,6 +614,9 @@ pub struct App {
     /// When the shortcuts that waited were last filed (at most one sync per `LNK_FILE_GAP`
     /// while targets still come).
     lnk_filed: Instant,
+    /// Since when folder changes wait for the delete of our own that is running
+    /// (`holds_for_own_delete`).
+    delete_hold: Option<Instant>,
     /// The tray told the user that the configuration cannot be saved (once per run).
     save_failure_shown: bool,
     /// Tries to read the config file another program held open at start (`retry_locked_config`).
@@ -2353,6 +2356,7 @@ impl App {
             desktop_unavailable: false,
             lnk_held: HashMap::new(),
             lnk_filed: Instant::now(),
+            delete_hold: None,
             save_failure_shown: false,
             config_lock_tries: 0,
             idle_rules_checked: None,
