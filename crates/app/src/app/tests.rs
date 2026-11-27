@@ -1,4 +1,5 @@
 use super::dnd::url_shortcut_base_name;
+use super::fileops::foreground_after_progress;
 use super::items::{pasted_duplicates, pasted_to_select};
 
 /// Files of one paste that arrive one after the other: a later one joins the pasted icons
@@ -1374,4 +1375,26 @@ fn desktop_arranged_item_probe_uses_clipped_cell_midpoint() {
         bottom: 100,
     };
     assert_eq!(visible_cell_probe(empty, bounds), None);
+}
+
+/// A hidden progress window gives the foreground back to the window that was in front, else to
+/// the operation's owner, else to the desktop. A fence that Windows has disabled for the
+/// operation's question (永久删除 asks first) keeps the desktop out: the question comes to the
+/// front by itself, and the desktop in front would end the fence's selection.
+#[test]
+fn a_fence_disabled_for_a_question_does_not_pass_the_foreground_to_the_desktop() {
+    let (gone, usable, disabled) = ((false, false), (true, true), (true, false));
+    assert_eq!(foreground_after_progress([usable, usable, usable]), Some(0));
+    assert_eq!(foreground_after_progress([gone, usable, usable]), Some(1));
+    assert_eq!(foreground_after_progress([gone, gone, usable]), Some(2));
+    assert_eq!(
+        foreground_after_progress([disabled, disabled, usable]),
+        None
+    );
+    assert_eq!(foreground_after_progress([disabled, gone, usable]), None);
+    assert_eq!(
+        foreground_after_progress([disabled, usable, usable]),
+        Some(1)
+    );
+    assert_eq!(foreground_after_progress([gone, gone, gone]), None);
 }

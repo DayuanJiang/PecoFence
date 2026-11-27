@@ -48,18 +48,17 @@ fn on_own_foreground(front: HWND) {
     }
     let shows = desktop::is_visible(front);
     let still_front = desktop::foreground_window() == front;
-    let there = |w: &HWND| {
-        !w.0.is_null()
-            && desktop::is_window(*w)
-            && desktop::is_visible(*w)
-            && desktop::is_enabled(*w)
-    };
     let candidates = [
         crate::anchor::front_before(),
         desktop::owner_window(front),
         desktop::shell_window(),
     ];
-    let to = candidates.iter().position(there);
+    // (shows, takes input) of each candidate.
+    let states = candidates.map(|w| {
+        let shown = !w.0.is_null() && desktop::is_window(w) && desktop::is_visible(w);
+        (shown, shown && desktop::is_enabled(w))
+    });
+    let to = foreground_after_progress(states);
     let given =
         !shows && still_front && to.is_some_and(|i| window::claim_foreground(candidates[i]));
     tracing::info!(
@@ -67,10 +66,24 @@ fn on_own_foreground(front: HWND) {
         still_front,
         // 0: the window in front before, 1: the operation's owner, 2: the desktop.
         to = ?to,
+        // The fence was there but Windows had it disabled for the operation's question.
+        question_coming = to.is_none() && states.iter().any(|s| s.0),
         ours = to.is_some_and(|i| desktop::window_pid(candidates[i]) == std::process::id()),
         given,
         "a file operation's progress window came to the front; a hidden one gives the foreground back"
     );
+}
+
+/// Which of the three candidates of `on_own_foreground` (the window in front before, the
+/// operation's owner, the desktop) gets the foreground from a hidden progress window, by
+/// (shows, takes input) of each: the first that takes input. A fence that shows but takes no
+/// input has been disabled by Windows for the operation's own question (永久删除 asks first):
+/// the question comes to the front by itself, and the desktop must not get the keyboard
+/// meanwhile (it ended the fence's selection, so 否 left nothing selected).
+pub(super) fn foreground_after_progress(states: [(bool, bool); 3]) -> Option<usize> {
+    let to = states.iter().position(|s| s.1)?;
+    let question_coming = states[..2].iter().any(|s| s.0 && !s.1);
+    (to < 2 || !question_coming).then_some(to)
 }
 
 /// What to do on the UI thread once the operation has finished.
