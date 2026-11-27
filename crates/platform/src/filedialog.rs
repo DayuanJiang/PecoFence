@@ -177,7 +177,13 @@ pub fn raise_dialog(title: &str) -> bool {
         }
         let mut buf = [0u16; 256];
         // SAFETY: the buffer outlives the call and its length is passed.
-        let n = unsafe { GetWindowTextW(hwnd, windows_core::PWSTR(buf.as_mut_ptr()), buf.len() as i32) };
+        let n = unsafe {
+            GetWindowTextW(
+                hwnd,
+                windows_core::PWSTR(buf.as_mut_ptr()),
+                buf.len() as i32,
+            )
+        };
         if String::from_utf16_lossy(&buf[..n.max(0) as usize]) == title {
             return crate::window::claim_foreground(hwnd);
         }

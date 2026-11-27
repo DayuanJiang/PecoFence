@@ -203,7 +203,10 @@ impl App {
         // was first asked for stands).
         if self.folder_picker_open.swap(true, Ordering::SeqCst) {
             let raised = pecofence_platform::filedialog::raise_dialog(title);
-            tracing::info!(raised, "folder picker asked for while one is open: that one comes to the front");
+            tracing::info!(
+                raised,
+                "folder picker asked for while one is open: that one comes to the front"
+            );
             return;
         }
         tracing::info!(x, y, "folder picker opens");
