@@ -132,6 +132,7 @@
 - A rectangle on the empty desktop offers 「＋ 新建栅栏」 and 「在此显示文件夹…」 only when a fence fits in it: 160 x 128 at 100 %, growing with the screen's scale (a title with two icons under it). The limit was 48 pixels each way at every scale, so a small drag by habit brought the two buttons up for three seconds (a third of the installs meet them), and a fence made from such a rectangle was 64 x 50: its name box was wider than the fence and no icon fitted. A smaller rectangle still selects the fences and loose icons it touches.
 - A rectangle drawn over a fence that is 「锁定位置和大小」 no longer offers 「＋ 新建栅栏」. A locked fence joins no selection, so the rectangle counted as one on the empty desktop: the new fence was made on top of the locked one, which was pushed out of its place.
 - Esc while a rectangle is being drawn on the desktop cancels it, as on Windows' own desktop: the rectangle goes, the fences and loose icons selected before the press are selected again, and the rest of the drag draws nothing and offers no new fence. Before, the rectangle went on growing and the two buttons came up at the release.
+- Drawing a rectangle on the desktop costs the same with any mouse. The rectangle was redrawn, and the fences and icons under it looked up, for every report of the mouse: with a mouse that reports 1000 times a second PecoFence used two thirds of a processor core for as long as the rectangle was drawn. It now follows the pointer once per screen frame.
 
 ## 0.5.1
 

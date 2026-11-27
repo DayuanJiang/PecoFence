@@ -50,6 +50,9 @@ const QUICKHIDE_DELAY_MS: u32 = 300;
 /// the keyboard, not PecoFence).
 const TIMER_MARQUEE_WATCH: usize = 20;
 const MARQUEE_WATCH_MS: u32 = 16;
+/// The rectangle is reported at most this often while it is drawn: once per frame of a 144 Hz
+/// screen. Every report redraws it and looks for the fences and icons under it.
+const MARQUEE_REPORT_EVERY: Duration = Duration::from_millis(6);
 
 const RETRY_DELAYS_MS: [u32; 6] = [50, 150, 350, 750, 1500, 1200];
 /// Retries of a failed "hide desktop icons" request (logon: Explorer's desktop not ready yet),
@@ -168,8 +171,9 @@ struct QuickHide {
     marquee_origin: Option<POINT>,
     /// The pointer left the drag threshold since that press: the marquee is being drawn.
     marquee_live: bool,
-    /// Cursor position last reported with `MarqueeEvent::Moved`.
+    /// Cursor position last reported with `MarqueeEvent::Moved`, and when.
     marquee_last: Option<POINT>,
+    marquee_reported: Option<Instant>,
     /// What raw input reported while the desktop was in front (logged when it leaves).
     seen: SinkCounts,
 }
@@ -1899,15 +1903,32 @@ impl DesktopAnchor {
                 return;
             }
             self.quick.marquee_live = true;
+            self.quick.marquee_reported = None;
             // An Esc from before the drag is forgotten: only one pressed from now on counts.
             window::key_pressed_async(msg::VK_ESCAPE);
             self.sentinel
                 .set_timer(TIMER_MARQUEE_WATCH, MARQUEE_WATCH_MS);
         }
+        // A mouse that reports 1000 times a second had the rectangle redrawn for every report
+        // (two thirds of a core for as long as it was drawn). A report skipped here is made
+        // up for by the next one, or by the watch timer when the pointer stops.
+        if self
+            .quick
+            .marquee_reported
+            .is_some_and(|t| t.elapsed() < MARQUEE_REPORT_EVERY)
+        {
+            return;
+        }
+        self.report_marquee(origin, pt);
+    }
+
+    /// Tells the App where the rectangle is now, unless it was told this very place.
+    fn report_marquee(&mut self, origin: POINT, pt: POINT) {
         if self.quick.marquee_last == Some(pt) {
             return;
         }
         self.quick.marquee_last = Some(pt);
+        self.quick.marquee_reported = Some(Instant::now());
         self.emit_marquee(MarqueeEvent::Moved(marquee_rect(origin, pt)));
     }
 
@@ -1948,6 +1969,9 @@ impl DesktopAnchor {
                 "desktop marquee ended by Esc; the rest of this drag draws nothing"
             );
             self.emit_marquee(MarqueeEvent::Escaped);
+        } else if let Some(origin) = self.quick.marquee_origin {
+            // Where the pointer came to rest after a report that was skipped.
+            self.report_marquee(origin, window::cursor_pos());
         }
     }
 
