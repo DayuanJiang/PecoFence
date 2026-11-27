@@ -918,8 +918,30 @@ pub(super) fn on_lbuttondblclk(
         if let Some(i) = v.hit_item(x, y)
             && let Some(item) = v.items.get(i)
         {
+            // Presses three and four of a quick row on a folder that opened in the fence: the
+            // first pair showed the folder's files within 0.06 s, and this pair, on the same
+            // spot within the double-click time, would open whatever stands there now, which
+            // nobody has seen yet (stress round 2026-11-27: four presses started a program
+            // inside the folder 3 times of 3).
+            let now = Instant::now();
+            let (near_x, near_y) = window::drag_threshold();
+            let unseen = v
+                .item_dblclk
+                .replace((now, x, y))
+                .is_some_and(|(at, px, py)| {
+                    now.duration_since(at).as_millis()
+                        < u128::from(pecofence_platform::sysparams::double_click_time_ms())
+                        && (x - px).abs() <= near_x
+                        && (y - py).abs() <= near_y
+                        && v.navigated_at.is_some_and(|shown| shown >= at)
+                });
             // With single-click open the first click of the pair opened it already.
             if h.behavior.single_click.get() {
+            } else if unseen {
+                tracing::debug!(
+                    fence = %fence_id,
+                    "double-click on an icon ignored: the fence showed another folder since the double-click before it, on this spot within the double-click time"
+                );
             } else if window::key_down(msg::VK_MENU) {
                 // Alt + double-click: the item's 属性, as on Windows' desktop and in Explorer
                 // (Alt+Enter's way); it started the program.

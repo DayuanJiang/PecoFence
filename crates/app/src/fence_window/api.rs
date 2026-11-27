@@ -186,6 +186,8 @@ impl FenceWindow {
             click_pending: None,
             suppress_dblclk: false,
             dblclk_blank: false,
+            item_dblclk: None,
+            navigated_at: None,
             navigate_folders: false,
             portal_folder: None,
             layout: ViewLayout::Icons,
@@ -1069,6 +1071,7 @@ impl FenceWindow {
             v.scroll_y = 0.0;
             // A double-click under way began in the folder just left: it does not go up.
             v.dblclk_blank = false;
+            v.navigated_at = Some(Instant::now());
             v.select_after_nav = select.map(|id| (id, v.focus_visible));
             v.focus_first_after_nav = select.is_none() && v.focus_visible;
             if !v.rolled_up

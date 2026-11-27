@@ -284,6 +284,11 @@ pub struct FenceViewState {
     /// zooms the fence (`fence_window/zoom.rs`). A first click that opened or entered
     /// something (single-click open) leaves it false.
     pub(super) dblclk_blank: bool,
+    /// The last double-click on an item: when and where (client px). With `navigated_at` it
+    /// tells presses three and four of a quick row on a folder (`on_lbuttondblclk`).
+    pub(super) item_dblclk: Option<(Instant, i32, i32)>,
+    /// When the fence last showed another folder (`begin_portal_navigation`).
+    pub(super) navigated_at: Option<Instant>,
     /// Double-click on a folder item navigates inside the portal instead of launching it.
     pub(super) navigate_folders: bool,
     /// The folder the shown fence's drops land in when it is a portal (its current folder).
