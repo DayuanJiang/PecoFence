@@ -236,6 +236,15 @@ pub(super) fn tab_strip_rects_with(
         .collect()
 }
 
+/// A title-row strip whose pills take `span` DIPs leaves room for the rolled item count
+/// (`count_w`, with the lock glyph's `lock_w`) before the chevron in a fence `width` DIPs wide.
+/// A strip that has to scroll takes that room itself: it then ends where it ends in the open
+/// fence, so no tab is cut off half way along the row and shows up only once the fence opens
+/// (feedback #221).
+pub(super) fn strip_leaves_count_room(span: f32, width: f32, lock_w: f32, count_w: f32) -> bool {
+    TAB_LEFT + span + TAB_RIGHT_RESERVE + lock_w + count_w <= width + 0.5
+}
+
 /// Length (DIPs) of a strip of pills at their `natural` widths, `TAB_GAP` apart, with the
 /// phantom gap (slot, length) of a merge included.
 pub(super) fn tab_strip_span(natural: &[f32], gap: Option<(usize, f32)>) -> f32 {
@@ -619,7 +628,7 @@ impl FenceViewState {
             } else {
                 TAB_LEFT
             }
-        } else if self.roll_target() {
+        } else if self.roll_target() && self.tabs_leave_count_room() {
             TAB_RIGHT_RESERVE
                 + lock_w
                 + pecofence_render::fence_chrome::header_count_width(
@@ -698,6 +707,21 @@ impl FenceViewState {
             .fold(0.0, f32::max);
         self.tab_strip_clip()
             .map_or(end, |clip| end.min(clip.right))
+    }
+
+    /// The rolled item count has room beside the tabs (`strip_leaves_count_room`), measured on
+    /// the width the fence opens to: the same answer while a row as wide as it needs
+    /// (`rollUp.compactRolled`) gets narrower. True without a title-row strip.
+    pub(super) fn tabs_leave_count_room(&self) -> bool {
+        if !self.title_row_strip() {
+            return true;
+        }
+        strip_leaves_count_room(
+            tab_strip_span(&self.tab_natural_widths(), None),
+            self.expanded_w_px as f32 / self.scale(),
+            self.deco.lock_w(),
+            self.rolled_count_room(),
+        )
     }
 
     /// The tabs stack in a column on the left (标签栏位置 → 左侧, two or more tabs).

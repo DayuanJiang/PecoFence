@@ -354,6 +354,23 @@ fn narrow_tab_strips_cannot_cover_the_chevron_or_count() {
     }
 }
 
+/// Feedback #221: the rolled item count stays only where every tab fits before it. Five tabs
+/// in a 240 DIP fence take the count's room (the strip then ends where it ends in the open
+/// fence); two tabs in a 400 DIP fence keep the count; a lock glyph needs its 16 DIPs too.
+#[test]
+fn rolled_count_gives_way_to_a_strip_that_scrolls() {
+    let count = pecofence_render::fence_chrome::ROLLED_COUNT_W;
+    let five = tab_strip_span(&[56.0; 5], None);
+    assert!(!strip_leaves_count_room(five, 240.0, 0.0, count));
+    let two = tab_strip_span(&[56.0; 2], None);
+    assert!(strip_leaves_count_room(two, 400.0, 0.0, count));
+    // Exactly the room: 8 + span + 44 + count.
+    let exact = TAB_LEFT + two + TAB_RIGHT_RESERVE + count;
+    assert!(strip_leaves_count_room(two, exact, 0.0, count));
+    assert!(!strip_leaves_count_room(two, exact, 16.0, count));
+    assert!(!strip_leaves_count_room(two, exact - 1.0, 0.0, count));
+}
+
 /// A scrolled title-row strip keeps every pill at its natural width, `TAB_GAP` apart, and the
 /// merge gap opens a slot in it.
 #[test]

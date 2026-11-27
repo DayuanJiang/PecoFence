@@ -1242,9 +1242,13 @@ impl FenceViewState {
     }
 
     /// The rolled title shows 「N 项」 before the chevron: not for a tool (no items), a smart
-    /// fence (its capsule counts) or a filter tag (it carries the count).
+    /// fence (its capsule counts) or a filter tag (it carries the count), and beside a tab
+    /// strip only where every tab fits before it (`tabs_leave_count_room`).
     pub(super) fn shows_rolled_count(&self) -> bool {
-        !self.shows_tool() && self.title_count.is_none() && self.filter_tag.is_none()
+        !self.shows_tool()
+            && self.title_count.is_none()
+            && self.filter_tag.is_none()
+            && self.tabs_leave_count_room()
     }
 
     /// 「12 项」: the count a rolled fence shows before its chevron, in the interface language.
