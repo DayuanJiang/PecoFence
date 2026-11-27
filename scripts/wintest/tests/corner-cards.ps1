@@ -315,7 +315,8 @@ function PartA() {
   $line = PfWaitLog 'store rating dialog (unavailable|closed)' 10
   Start-Sleep -Seconds 2
   Get-Process OpenWith -ErrorAction SilentlyContinue | Stop-Process -Force
-  Check 'its button asks for the Store''s rating; no card comes after that' ($line -and (ReadJson 'rating.json').answered -eq $true) "$line | $(JsonText 'rating.json')"
+  $j = ReadJson 'rating.json'
+  Check 'its button asks for the Store''s rating; the record says answered, and asked for 0.5.1' ($line -and $j.answered -eq $true -and $j.asked -eq $true) "$line | $(JsonText 'rating.json')"
   CloseHost 'PecoFence.Settings'
 
   Case 'about: the other editions'

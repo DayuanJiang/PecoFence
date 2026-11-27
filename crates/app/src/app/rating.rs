@@ -112,6 +112,17 @@ impl RatingPrompt {
         prompt
     }
 
+    /// The card's button or ×, or the row on the 「关于」 page: no card comes again. `asked`
+    /// goes with it: the row can be used before any card came, and a 0.5.1 that the user goes
+    /// back to reads only `asked` (it would ask, and write the record back without `answered`).
+    fn answered(&mut self) {
+        if !self.saved.answered || !self.saved.asked {
+            self.saved.answered = true;
+            self.saved.asked = true;
+            self.save();
+        }
+    }
+
     fn save(&self) {
         // The first start records itself before the first configuration save made the folder.
         if let Some(dir) = self.path.parent() {
@@ -196,14 +207,6 @@ impl App {
         }
     }
 
-    /// The card's button or ×, or the row on the 「关于」 page: no card comes again.
-    fn rating_answered(&mut self) {
-        if !self.rating.saved.answered {
-            self.rating.saved.answered = true;
-            self.rating.save();
-        }
-    }
-
     /// A notice was clicked or went away. The welcome and the rating offer never show at
     /// the same time.
     pub(super) fn on_notice(&mut self, card: isize, event: crate::notice::NoticeEvent) {
@@ -261,7 +264,7 @@ impl App {
             pecofence_core::usage::event_named("notice", "rating.timeout");
         } else {
             record_notice("rating", event);
-            self.rating_answered();
+            self.rating.answered();
         }
         tracing::info!(
             ?event,
@@ -372,7 +375,7 @@ impl App {
     /// on the screen with the pointer. Falls back to the product's review page in the Store.
     /// Whoever comes here (the card's button, the row on the 「关于」 page) is not asked again.
     pub(super) fn open_store_rating(&mut self) {
-        self.rating_answered();
+        self.rating.answered();
         // The test switch in another edition goes straight to the Store's page. (On a Windows
         // without the Microsoft Store, such as the Server 2025 test boxes, the Store's own
         // code faults when asked for the dialog: a read of address 0 in
@@ -509,6 +512,29 @@ mod tests {
         again.saved.answered = true;
         again.save();
         assert!(RatingPrompt::load(&dir, true).saved.answered);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The row on the 「关于」 page can be used before any card came. A 0.5.1 that the user goes
+    /// back to reads only `firstSeen` and `asked`: without `asked` it would ask, and write the
+    /// record back without `answered`.
+    #[test]
+    fn an_answer_before_any_card_reads_as_asked_in_0_5_1() {
+        #[derive(Default, serde::Deserialize)]
+        #[serde(rename_all = "camelCase", default)]
+        struct Record051 {
+            first_seen: u64,
+            asked: bool,
+        }
+        let dir = std::env::temp_dir().join(format!("pecofence-answered-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut prompt = RatingPrompt::load(&dir, true);
+        prompt.answered();
+        let old: Record051 =
+            serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap();
+        assert!(old.asked && old.first_seen > 0);
+        let again = RatingPrompt::load(&dir, true);
+        assert!(again.saved.answered && !due(u64::MAX, &again.saved));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
