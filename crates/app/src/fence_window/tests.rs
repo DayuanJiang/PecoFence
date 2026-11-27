@@ -2265,3 +2265,26 @@ fn hover_select_mode_follows_real_foreground_and_peek() {
     assert_eq!(hover_select_mode(true, false, false, false), (true, true));
     assert_eq!(hover_select_mode(true, false, true, false), (false, false));
 }
+
+/// The second click that renames must be on the name's text, as on Windows' desktop: the box
+/// tested is the text's width around the label's centre (3 px beside it) and its lines, so the
+/// room beside the two letters of 「ab」 and the unused second line only select.
+#[test]
+fn a_names_text_box_is_as_wide_as_the_text_and_as_tall_as_its_lines() {
+    let label = RECT {
+        left: 100,
+        top: 200,
+        right: 172,
+        bottom: 232,
+    };
+    // 「ab」: 14 px wide, one line of 16 px.
+    let r = hit::label_text_box(label, 14, 16, 3);
+    assert_eq!((r.left, r.right), (126, 146), "14 px around the centre 136, 3 beside");
+    assert_eq!((r.top, r.bottom), (200, 216), "one line, not the label's two");
+    // A name that fills the label: the box is the label's width, never more.
+    let r = hit::label_text_box(label, 80, 32, 3);
+    assert_eq!((r.left, r.right), (100, 172));
+    // An unfolded name of four lines reaches below the label box.
+    let r = hit::label_text_box(label, 60, 64, 3);
+    assert_eq!(r.bottom, 264);
+}

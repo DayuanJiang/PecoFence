@@ -724,18 +724,26 @@ pub(super) fn on_lbuttonup(
             && !d.open_on_up
             && v.selected.len() == 1
             && v.selected.contains(&d.item)
-            && v.label_hit(x, y, d.item)
             && let Some(it) = v.items.get(d.item)
         {
-            // Explorer's slow double-click: a second click on the label of
-            // the already-selected item renames it once the double-click
-            // interval has passed (a real double-click cancels this).
-            v.pending_rename = Some(it.id);
-            window::set_timer(
-                hwnd,
-                TIMER_RENAME,
-                pecofence_platform::sysparams::double_click_time_ms(),
+            // Explorer's slow double-click: a second click on the text of the
+            // already-selected item's name renames it once the double-click
+            // interval has passed (a real double-click cancels this). The icon and
+            // the room beside or under a short name only keep it selected.
+            let on_text = v.label_hit(x, y, d.item);
+            tracing::debug!(
+                item = d.item,
+                on_text,
+                "second click on the selected icon: a rename waits only when it is on the name's text"
             );
+            if on_text {
+                v.pending_rename = Some(it.id);
+                window::set_timer(
+                    hwnd,
+                    TIMER_RENAME,
+                    pecofence_platform::sysparams::double_click_time_ms(),
+                );
+            }
         }
         // Explorer's single-click open: a click without a drag opens the item.
         if d.open_on_up
