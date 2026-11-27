@@ -69,6 +69,9 @@ pub struct Panel {
     raw_compositor: comp::Compositor,
     /// The commit batch of the last draw; until it has ended, that update is still pending.
     drawn_in: RefCell<Option<comp::CompositionCommitBatch>>,
+    /// Counts the times the surface lost what was drawn on it (a new size, a new surface):
+    /// who keeps part of an earlier draw (`scroll`, `draw_part`) checks it.
+    generation: u32,
 }
 
 impl Panel {
@@ -86,11 +89,17 @@ impl Panel {
             compositor: stack.compositor.clone(),
             raw_compositor: stack.compositor.as_raw().cast()?,
             drawn_in: RefCell::new(None),
+            generation: 0,
         })
     }
 
     pub fn size_px(&self) -> (i32, i32) {
         (self.width_px, self.height_px)
+    }
+
+    /// See the field: another number means that the surface holds nothing of earlier draws.
+    pub fn generation(&self) -> u32 {
+        self.generation
     }
 
     /// Replaces the backing surface with one from the (rebuilt) graphics device, keeping the
@@ -104,6 +113,7 @@ impl Panel {
         self.surface = surface;
         self.graphics = stack.graphics();
         self.drawn_in.get_mut().take();
+        self.generation = self.generation.wrapping_add(1);
         Ok(())
     }
 
@@ -146,6 +156,7 @@ impl Panel {
         self.visual.set_size(width_px as f32, height_px as f32);
         self.width_px = width_px;
         self.height_px = height_px;
+        self.generation = self.generation.wrapping_add(1);
         Ok(true)
     }
 
@@ -167,15 +178,56 @@ impl Panel {
         dpi: u32,
         draw: impl FnOnce(&DrawingSession<'_>, &Clip<'_>, f32, f32) -> Result<()>,
     ) -> Result<bool> {
+        self.draw_in(dpi, None, draw)
+    }
+
+    /// Moves what the surface shows inside `rect` (px: left, top, right, bottom) by `dy` px
+    /// (a scroll): the strip that came free is drawn next with [`Panel::draw_part`].
+    /// `Ok(false)` on device loss.
+    pub fn scroll(&self, rect: [i32; 4], dy: i32) -> Result<bool> {
+        match self.surface.scroll(rect, 0, dy) {
+            Ok(()) => Ok(true),
+            Err(e) if is_device_lost(e.code()) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// [`Panel::draw_ex`] for the pixels `rect` (left, top, right, bottom) only: the callback
+    /// draws as for the whole surface, what falls outside the rectangle is clipped away, and
+    /// the rest of the surface keeps what it shows.
+    pub fn draw_part(
+        &self,
+        dpi: u32,
+        rect: [i32; 4],
+        draw: impl FnOnce(&DrawingSession<'_>, &Clip<'_>, f32, f32) -> Result<()>,
+    ) -> Result<bool> {
+        self.draw_in(dpi, Some(rect), draw)
+    }
+
+    fn draw_in(
+        &self,
+        dpi: u32,
+        part: Option<[i32; 4]>,
+        draw: impl FnOnce(&DrawingSession<'_>, &Clip<'_>, f32, f32) -> Result<()>,
+    ) -> Result<bool> {
         let scale = dpi as f32 / 96.0;
         let width_dip = self.width_px as f32 / scale;
         let height_dip = self.height_px as f32 / scale;
         let started = std::time::Instant::now();
-        let (context, (offset_x, offset_y)) = match self.surface.begin_draw::<ID2D1DeviceContext>()
-        {
+        let begun = match part {
+            Some(rect) => self.surface.begin_draw_in::<ID2D1DeviceContext>(rect),
+            None => self.surface.begin_draw::<ID2D1DeviceContext>(),
+        };
+        let (context, (offset_x, offset_y)) = match begun {
             Ok(v) => v,
             Err(e) if is_device_lost(e.code()) => return Ok(false),
             Err(e) => return Err(e),
+        };
+        // The offset is where the top-left corner of the part goes: the surface's own corner
+        // is that far up and left of it.
+        let (offset_x, offset_y) = match part {
+            Some(rect) => (offset_x - rect[0], offset_y - rect[1]),
+            None => (offset_x, offset_y),
         };
         let guard = EndDrawGuard(&self.surface);
         release_retired_surfaces();
@@ -202,6 +254,18 @@ impl Panel {
                 m32: 0.0,
             });
             let clip = Clip { context: &context };
+            // A part: nothing may land outside it (the rest of the surface is not this
+            // draw's). In DIPs, as the session draws; the edges are whole pixels.
+            let _part = match part {
+                Some(rect) => Some(pecofence_platform::d2d::push_axis_aligned_clip(
+                    &context,
+                    rect[0] as f32 / scale,
+                    rect[1] as f32 / scale,
+                    rect[2] as f32 / scale,
+                    rect[3] as f32 / scale,
+                )?),
+                None => None,
+            };
             let result = draw(&session, &clip, width_dip, height_dip);
             called = started.elapsed();
             result

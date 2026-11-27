@@ -1198,6 +1198,23 @@ impl ICompositionDrawingSurfaceInterop {
             )
         }
     }
+    pub(crate) unsafe fn Scroll(
+        &self,
+        scrollrect: *const RECT,
+        cliprect: *const RECT,
+        offsetx: i32,
+        offsety: i32,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).Scroll)(
+                windows_core::Interface::as_raw(self),
+                scrollrect,
+                cliprect,
+                offsetx,
+                offsety,
+            )
+        }
+    }
 }
 #[repr(C)]
 pub struct ICompositionDrawingSurfaceInterop_Vtbl {
@@ -1211,7 +1228,13 @@ pub struct ICompositionDrawingSurfaceInterop_Vtbl {
     ) -> windows_core::HRESULT,
     pub EndDraw: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
     pub Resize: unsafe extern "system" fn(*mut core::ffi::c_void, SIZE) -> windows_core::HRESULT,
-    Scroll: usize,
+    pub Scroll: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *const RECT,
+        *const RECT,
+        i32,
+        i32,
+    ) -> windows_core::HRESULT,
     ResumeDraw: usize,
     SuspendDraw: usize,
 }
