@@ -11,8 +11,9 @@
 #   E  menus-20  the fence menu says 重命名 without the three dots
 #   A  menus-03  M, D and O after a right-click choose 重命名, 删除 and 打开, as in Explorer
 #   K  menus-12  the Peek shortcut pressed while a menu is open opens Peek
+#   W  menus-01  thirty item menus leave no thread behind (Windows' Work Folders menu extension)
 # run.sh [--bin <build>] scripts/wintest/tests/stress-menus.ps1 [--var Part=OL...]   (default: all, about 4 minutes)
-if (-not $Part) { $Part = 'OLBNRUTGEAK' }
+if (-not $Part) { $Part = 'OLBNRUTGEAKW' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 $SmF = '常用'
@@ -358,6 +359,22 @@ if (SmOn 'K') {
   SmEsc
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 500
+}
+
+if (SmOn 'W') {
+  Case 'W thirty item menus leave no thread behind (menus-01)'
+  $p = SmPt $SmF '月度报告.txt'
+  $m = SmItemMenu '月度报告.txt'; Start-Sleep -Milliseconds 400; $rows0 = (SmTexts $m).Count; SmEsc
+  $proc = Get-Process pecofence | Select-Object -First 1
+  $proc.Refresh(); $t0 = $proc.Threads.Count; $m0 = [math]::Round($proc.PrivateMemorySize64 / 1MB, 1)
+  foreach ($k in 1..30) { [G]::RClick($p[0], $p[1]); $null = MenuWin 6; Start-Sleep -Milliseconds 80; [G]::Press(0x1B); Start-Sleep -Milliseconds 150 }
+  SmEsc; Start-Sleep -Seconds 2
+  $proc.Refresh(); $t1 = $proc.Threads.Count; $m1 = [math]::Round($proc.PrivateMemorySize64 / 1MB, 1)
+  $line = @(PfLogAll | Where-Object { $_ -match 'Work Folders' }) | Select-Object -First 1
+  Log "menus-01: threads $t0 -> $t1, private MB $m0 -> $m1, menu rows $rows0; $line"
+  Check 'W thirty item menus leave at most five threads more' (($t1 - $t0) -le 5) "threads before $t0, after $t1; private memory $m0 MB, then $m1 MB"
+  Check 'W the menu still has Windows'' entries' ($rows0 -ge 18) "rows $rows0"
+  $null = DeskClick 1300 600
 }
 
 Case 'end'
