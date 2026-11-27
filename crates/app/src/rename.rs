@@ -514,10 +514,15 @@ fn fit_item_box(window: &Window, ctl: &edit::EditControl, b: &ItemBox) {
         if widest > 0 {
             let r = window.window_rect();
             let (w, h) = (r.right - r.left, r.bottom - r.top);
-            let want = (ctl.text_width() + 2 * b.edit_x + ctl.line_height())
-                .clamp(narrowest, widest);
+            let want =
+                (ctl.text_width() + 2 * b.edit_x + ctl.line_height()).clamp(narrowest, widest);
             if want != w {
-                tracing::debug!(from = w, to = want, widest, "row rename box follows its text");
+                tracing::debug!(
+                    from = w,
+                    to = want,
+                    widest,
+                    "row rename box follows its text"
+                );
                 let _ = window.set_bounds(r.left, r.top, want, h);
                 ctl.set_bounds(b.edit_x, (h - b.line_h) / 2, want - 2 * b.edit_x, b.line_h);
                 ctl.scroll_caret();
