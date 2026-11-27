@@ -92,7 +92,9 @@ impl App {
                         );
                     }
                 }
-                let touched = banded || !self.fences_touching(rect).is_empty();
+                let touched = banded
+                    || !self.fences_touching(rect).is_empty()
+                    || self.locked_fence_under(rect);
                 let selection = self.marquee_selection(rect);
                 self.marquee_base = None;
                 let count = selection.len();
@@ -299,6 +301,26 @@ impl App {
             (r.top, r.left)
         });
         hits
+    }
+
+    /// A showing, locked fence overlaps `rect` (screen px). A locked fence joins no selection,
+    /// but the rectangle over it is not on the empty desktop: it offers no new fence (the
+    /// fence made there took the locked fence's place and pushed it away).
+    fn locked_fence_under(&self, rect: RECT) -> bool {
+        let under = self.fences.iter().find(|(id, w)| {
+            let r = w.rect();
+            desktop::is_visible(w.hwnd())
+                && !w.is_desktop_arranged()
+                && self.state.fence(**id).is_some_and(|f| f.locked)
+                && r.left < rect.right
+                && rect.left < r.right
+                && r.top < rect.bottom
+                && rect.top < r.bottom
+        });
+        if let Some((id, _)) = under {
+            tracing::info!(fence = %id, "desktop marquee over a locked fence; no new fence offer");
+        }
+        under.is_some()
     }
 
     /// Replaces the selection, updating the rings of the fences that joined or left it.
