@@ -361,3 +361,6 @@ index3-fallback    2   ec2    release plugin-index3.ps1             --var Part=f
 plugin-live-old    1   manual release plugin-live.ps1                --var Part=old
 plugin-live-new    1   manual debug   plugin-live.ps1                --var Part=new
 index3-old         2   manual release plugin-index3.ps1             --var Part=old
+# Round 2026-11-27: the wheel over a note that is a plugin's (feedback #233) and over one without a plugin, in every state; the Peek's shortcuts for a clicked file under every way of opening it (feedback #240); a key right after Delete (Windows' hidden progress window took it, Esc ended PecoFence).
+fb-note-wheel      1   ec2    release fb-note-wheel.ps1
+fb-note-wheel-old  1   ec2    release fb-note-wheel.ps1              --var Kind=builtin
