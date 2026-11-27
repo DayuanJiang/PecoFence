@@ -649,6 +649,47 @@ impl App {
         );
         // The one file that Windows' "runas" verb can start (a program, a batch file, …).
         let admin = self.admin_path_of(items).is_some();
+        // Explorer's own menu (send to / copy / delete / pin / extensions …) goes into the empty
+        // menu first: Windows and the menu extensions work out where their entries go from
+        // the top of the menu, and filled in below ours some landed in another group (编辑
+        // under 发送到, 还原以前的版本 first). Ours go in above it afterwards.
+        let paths = self.shell_paths_of(items);
+        let _loads = pecofence_platform::shell_menu::LoadWatch::new("ItemMenu");
+        // Not after a crash in a menu extension, until the tray menu turns it back on.
+        let mut shell_menu = if self.windows_menu_off() {
+            tracing::info!("item menu: the Windows part is off");
+            None
+        } else {
+            ShellContextMenu::for_paths(&paths.iter().map(|p| p.as_path()).collect::<Vec<_>>()).ok()
+        };
+        let mut shell_items = 0;
+        // Windows' own 打开文件所在的位置 is there (a shortcut): ours stays out.
+        let mut target_location = false;
+        let mut populated = false;
+        if let Some(sm) = shell_menu.as_mut() {
+            let extended = window::key_down(msg::VK_SHIFT);
+            match sm.populate(menu.handle(), 0, CMD_SHELL_FIRST, CMD_SHELL_LAST, extended) {
+                Ok(n) => {
+                    shell_items = n;
+                    populated = true;
+                    // Explorer's own 打开 / 删除 (and 重命名 where it adds one, 清空回收站 for
+                    // the bin) duplicate ours.
+                    sm.remove_verbs(menu.handle(), &["open", "delete", "rename", "empty"]);
+                    // Our 以管理员身份运行 above stands for Explorer's own, which would be the
+                    // same entry a second time (taken away only when ours is there).
+                    if admin {
+                        sm.remove_verbs(menu.handle(), &["runas"]);
+                    }
+                    let verbs = sm.verbs(menu.handle());
+                    target_location = verbs
+                        .iter()
+                        .any(|v| v.eq_ignore_ascii_case(SHELL_VERB_TARGET_LOCATION));
+                    tracing::debug!(?verbs, "item menu: shell verbs");
+                }
+                Err(e) => tracing::warn!(error = %e, "shell context menu unavailable"),
+            }
+        }
+        menu.insert_from(0);
         // PecoFence's own entries have a glyph each, as in the fence menu and the tray menu.
         menu.item(
             CMD_ITEM_OPEN,
@@ -678,14 +719,19 @@ impl App {
             )
             .icon(glyph::CLEAR);
         }
+        // A shortcut gets Windows' own 打开文件所在的位置: it opens the target's folder with the
+        // target selected, as on Explorer's desktop. Ours, under the same name, would select
+        // the shortcut itself, so Windows' entry stays alone.
+        if !target_location {
+            menu.item(
+                CMD_ITEM_LOCATION,
+                pecofence_core::i18n::text("打开文件所在位置"),
+                false,
+                items.len() != 1 || single_namespace,
+            )
+            .icon(glyph::FOLDER_OPEN);
+        }
         menu.item(
-            CMD_ITEM_LOCATION,
-            pecofence_core::i18n::text("打开文件所在位置"),
-            false,
-            items.len() != 1 || single_namespace,
-        )
-        .icon(glyph::FOLDER_OPEN)
-        .item(
             CMD_ITEM_RENAME,
             pecofence_core::i18n::text("重命名\tF2"),
             false,
@@ -793,69 +839,7 @@ impl App {
                 .icon(glyph::SETTING);
         }
         menu.separator();
-        // Explorer's own menu (send to / copy / delete / pin / extensions …) appended below ours.
-        let paths = self.shell_paths_of(items);
-        let _loads = pecofence_platform::shell_menu::LoadWatch::new("ItemMenu");
-        // Not after a crash in a menu extension, until the tray menu turns it back on.
-        let mut shell_menu = if self.windows_menu_off() {
-            tracing::info!("item menu: the Windows part is off");
-            None
-        } else {
-            ShellContextMenu::for_paths(&paths.iter().map(|p| p.as_path()).collect::<Vec<_>>()).ok()
-        };
-        let mut shell_items = 0;
-        if let Some(sm) = shell_menu.as_mut() {
-            let extended = window::key_down(msg::VK_SHIFT);
-            match sm.populate(
-                menu.handle(),
-                menu.len(),
-                CMD_SHELL_FIRST,
-                CMD_SHELL_LAST,
-                extended,
-            ) {
-                Ok(n) => {
-                    shell_items = n;
-                    // Explorer's own 打开 / 删除 (and 重命名 where it adds one, 清空回收站 for
-                    // the bin) duplicate ours.
-                    sm.remove_verbs(menu.handle(), &["open", "delete", "rename", "empty"]);
-                    // Our 以管理员身份运行 above stands for Explorer's own, which would be the
-                    // same entry a second time (taken away only when ours is there).
-                    if admin {
-                        sm.remove_verbs(menu.handle(), &["runas"]);
-                    }
-                    // A shortcut gets Windows' own 打开文件所在的位置: it opens the target's
-                    // folder with the target selected, as on Explorer's desktop. Ours, under the
-                    // same name, would select the shortcut itself, so Windows' entry stays alone.
-                    let verbs = sm.verbs(menu.handle());
-                    let target_location = verbs
-                        .iter()
-                        .any(|v| v.eq_ignore_ascii_case(SHELL_VERB_TARGET_LOCATION));
-                    if target_location {
-                        menu.remove(CMD_ITEM_LOCATION);
-                    }
-                    tracing::debug!(?verbs, "item menu: shell verbs");
-                    if target_location {
-                        tracing::info!(
-                            items = items.len(),
-                            shell_ids = n,
-                            own_location = false,
-                            ms = started.elapsed().as_millis() as u64,
-                            "item menu built: Windows' open file location (shortcut target) replaces ours"
-                        );
-                    } else {
-                        tracing::info!(
-                            items = items.len(),
-                            shell_ids = n,
-                            own_location = true,
-                            ms = started.elapsed().as_millis() as u64,
-                            "item menu built"
-                        );
-                    }
-                    menu.tidy_separators();
-                }
-                Err(e) => tracing::warn!(error = %e, "shell context menu unavailable"),
-            }
-        }
+        menu.append_again();
         if shell_items == 0 {
             shell_menu = None;
             // Windows' part has 剪切 and 复制; without it they are ours, in Explorer's place
@@ -881,6 +865,26 @@ impl App {
                 false,
                 false,
             );
+        }
+        menu.tidy_separators();
+        if populated {
+            if target_location {
+                tracing::info!(
+                    items = items.len(),
+                    shell_ids = shell_items,
+                    own_location = false,
+                    ms = started.elapsed().as_millis() as u64,
+                    "item menu built: Windows' open file location (shortcut target) replaces ours"
+                );
+            } else {
+                tracing::info!(
+                    items = items.len(),
+                    shell_ids = shell_items,
+                    own_location = true,
+                    ms = started.elapsed().as_millis() as u64,
+                    "item menu built"
+                );
+            }
         }
         (menu, shell_menu, paths)
     }

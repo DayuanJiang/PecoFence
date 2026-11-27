@@ -10,6 +10,7 @@ use windows_core::{Error, PCSTR, PCWSTR, Result};
 windows_core::link!("user32.dll" "system" fn GetMenuState(hmenu: HMENU, uid: u32, uflags: u32) -> u32);
 windows_core::link!("user32.dll" "system" fn GetMenuStringW(hmenu: HMENU, uiditem: u32, lpstring: windows_core::PWSTR, cchmax: i32, flags: u32) -> i32);
 windows_core::link!("user32.dll" "system" fn EndMenu() -> windows_core::BOOL);
+windows_core::link!("user32.dll" "system" fn InsertMenuW(hmenu: HMENU, uposition: u32, uflags: u32, uidnewitem: usize, lpnewitem: PCWSTR) -> windows_core::BOOL);
 
 /// Microseconds spent in [`PopupMenu`]s so far (`TrackPopupMenuEx` waits for the user).
 static MENU_TIME_US: AtomicU64 = AtomicU64::new(0);
@@ -441,6 +442,10 @@ pub struct PopupMenu {
     bitmaps: RefCell<Vec<HBITMAP>>,
     /// Item tooltips from `tip`: the item id and its text.
     tips: RefCell<Vec<(u32, String)>>,
+    /// Where the next item goes (`insert_from`); None appends.
+    at: Cell<Option<u32>>,
+    /// The position of the item added last, for `icon` and `tip`.
+    last: Cell<Option<u32>>,
 }
 
 /// The tooltips of the menu shown now, with the tip window, while its `TrackPopupMenuEx` runs
@@ -518,6 +523,34 @@ impl PopupMenu {
             hmenu: unsafe { CreatePopupMenu() },
             bitmaps: RefCell::default(),
             tips: RefCell::default(),
+            at: Cell::new(None),
+            last: Cell::new(None),
+        }
+    }
+
+    /// The items added from now on go in at position `pos` and after one another, above what
+    /// the menu holds there already (the item menu's own entries above Windows' part).
+    pub fn insert_from(&self, pos: u32) -> &Self {
+        self.at.set(Some(pos));
+        self
+    }
+
+    /// The items added from now on go to the end again.
+    pub fn append_again(&self) -> &Self {
+        self.at.set(None);
+        self
+    }
+
+    /// Adds one row where the next item goes and notes its position.
+    fn add(&self, flags: u32, id: usize, text: PCWSTR) {
+        let pos = self.at.get().unwrap_or_else(|| self.len());
+        // SAFETY: plain FFI call on a menu we own; the caller's string outlives the call.
+        unsafe {
+            let _ = InsertMenuW(self.hmenu, pos, flags | MF_BYPOSITION as u32, id, text);
+        }
+        self.last.set(Some(pos));
+        if self.at.get().is_some() {
+            self.at.set(Some(pos + 1));
         }
     }
 
@@ -540,17 +573,14 @@ impl PopupMenu {
         if disabled {
             flags |= (MF_GRAYED | MF_DISABLED) as u32;
         }
-        // SAFETY: string outlives the call.
-        unsafe {
-            let _ = AppendMenuW(self.hmenu, flags, id as usize, PCWSTR(w.as_ptr()));
-        }
+        self.add(flags, id as usize, PCWSTR(w.as_ptr()));
         self
     }
 
     /// A tooltip for the item added last, shown beside it while it is highlighted: why a
     /// disabled item is off, say.
     pub fn tip(&self, text: &str) -> &Self {
-        let Some(pos) = self.len().checked_sub(1) else {
+        let Some(pos) = self.last.get() else {
             return self;
         };
         // SAFETY: plain FFI call on a menu we own.
@@ -575,7 +605,7 @@ impl PopupMenu {
     /// the cursor, where context and tray menus open: 16 DIP, the size the font is drawn
     /// crisp at. Like Windows' own menu icons it follows the DPI, not Settings › Text size.
     pub fn icon(&self, glyph: char) -> &Self {
-        let Some(pos) = self.len().checked_sub(1) else {
+        let Some(pos) = self.last.get() else {
             return self;
         };
         let mut cursor = POINT::default();
@@ -614,10 +644,7 @@ impl PopupMenu {
     }
 
     pub fn separator(&self) -> &Self {
-        // SAFETY: plain FFI call.
-        unsafe {
-            let _ = AppendMenuW(self.hmenu, MF_SEPARATOR as u32, 0, PCWSTR::null());
-        }
+        self.add(MF_SEPARATOR as u32, 0, PCWSTR::null());
         self
     }
 
@@ -630,15 +657,12 @@ impl PopupMenu {
         // The hook of the menu shown looks a highlighted item's tip up by id, submenus' too.
         self.tips.borrow_mut().extend(sub.tips.take());
         std::mem::forget(sub);
-        // SAFETY: string outlives the call; submenu handle is now owned by the parent.
-        unsafe {
-            let _ = AppendMenuW(
-                self.hmenu,
-                (MF_STRING | MF_POPUP) as u32,
-                h.0 as usize,
-                PCWSTR(w.as_ptr()),
-            );
-        }
+        // The submenu handle is now owned by the parent.
+        self.add(
+            (MF_STRING | MF_POPUP) as u32,
+            h.0 as usize,
+            PCWSTR(w.as_ptr()),
+        );
         self
     }
 
