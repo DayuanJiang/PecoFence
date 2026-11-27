@@ -1397,7 +1397,6 @@ impl App {
             self.state.config.settings.hide_real_icons = hidden;
             self.settings_mutated();
             self.desktop_icons_setting_changed();
-            self.offer_icons_twice("icons shown again");
             self.settings_toast(if hidden {
                 pecofence_core::i18n::text("Windows 桌面图标已重新隐藏。")
             } else {
@@ -1418,6 +1417,7 @@ impl App {
         self.refresh_all();
         self.push_workspace_summary();
         self.follow_desktop_paste(desktop::foreground_window());
+        self.offer_icons_twice("icons switched");
     }
 
     fn apply_desktop_icons_hidden(&self, hidden: bool) -> bool {
@@ -1663,7 +1663,6 @@ impl App {
         self.sync_dialog_jump();
         if icons_toggled {
             self.desktop_icons_setting_changed();
-            self.offer_icons_twice("setting switched to shown");
         }
         if icons_changed {
             self.apply_icon_variant();

@@ -21,6 +21,11 @@
 //!   waits while another card is up, and an offer takes its place like a tip's; it then comes
 //!   back at a later wallpaper check.
 //!
+//! - Windows shows its desktop icons while fences hold some of the same files (the setting
+//!   switched to 显示, a start, a drop into a fence): one card, once ever, says that the two
+//!   icons are one file, with 「隐藏 Windows 桌面图标」 and 「保持显示」 (`offer_icons_twice`).
+//!   It waits while another card is up, and leaves when the Windows icons are hidden.
+//!
 //! None of them shows under a test script or `--exit-after`. What was shown is kept in
 //! `notices.json` beside config.json.
 
@@ -414,13 +419,14 @@ impl App {
                 },
                 text("改用 Fluent"),
             ),
+            // With the full path, so that check-locales.py reads these texts.
             Welcome::IconsTwice => (
-                text("栅栏里的文件在桌面上也有图标").to_string(),
-                text(
+                pecofence_core::i18n::text("栅栏里的文件在桌面上也有图标").to_string(),
+                pecofence_core::i18n::text(
                     "Windows 桌面图标现在是显示的，所以栅栏里的每个文件在桌面上还有一个图标。两个图标是同一个文件，没有多出一份。想让文件只显示在栅栏里，就隐藏 Windows 桌面图标。",
                 )
                 .to_string(),
-                text("隐藏 Windows 桌面图标"),
+                pecofence_core::i18n::text("隐藏 Windows 桌面图标"),
             ),
             Welcome::Tip(i) => {
                 let i = *i;
@@ -555,7 +561,7 @@ impl App {
         let secondary = match which {
             Welcome::FolderTip { .. } | Welcome::RuleTip { .. } => Some(text("不用")),
             Welcome::LiveWallpaper { .. } => Some(text("保留 Liquid Glass")),
-            Welcome::IconsTwice => Some(text("保持显示")),
+            Welcome::IconsTwice => Some(pecofence_core::i18n::text("保持显示")),
             _ => None,
         };
         let locale = crate::notice::locale();
@@ -675,28 +681,45 @@ impl App {
         }
     }
 
-    /// Windows shows its desktop icons and fences hold some of the same files, so each of
-    /// those files is on screen twice: one card, once ever, says so and offers to hide the
-    /// Windows icons. `what`: the moment it is looked at (the start, the setting switched to
-    /// shown, a drop into a fence). Another card on screen keeps it for the next such moment.
+    /// Windows shows its desktop icons and fences on screen hold some of the same files, so
+    /// each of those files is there twice: one card, once ever, says so and offers to hide the
+    /// Windows icons. `what`: the moment it is looked at (the start, the icons switched in
+    /// Settings or from the tray menu, a drop into a fence, another card gone). While another
+    /// card is up or Windows takes no notifications (a full-screen program) it waits for the
+    /// next such moment. The card on screen leaves as soon as the icons are hidden.
     pub(super) fn offer_icons_twice(&mut self, what: &'static str) {
-        if !self.notices || self.state.config.settings.hide_real_icons {
+        if self.state.config.settings.hide_real_icons {
+            if let Some((notice, _)) = self.welcome.take_if(|(_, w)| *w == Welcome::IconsTwice) {
+                tracing::info!(
+                    what,
+                    "icons twice card leaves: the Windows icons are hidden"
+                );
+                notice.leave();
+            }
+            return;
+        }
+        if !self.notices {
             return;
         }
         let windows_icons = !pecofence_platform::shell_icons::desktop_icons_hidden();
+        // 「桌面」 counts while it shows beside the Windows icons.
+        let hidden = self.state.hidden_fences();
         let in_fences: usize = (self.state.fences().iter())
-            .filter(|f| f.kind == FenceKind::Virtual && f.holds_items())
+            .filter(|f| f.holds_items() && !hidden.contains(&f.id))
             .map(|f| f.items.len())
             .sum();
         let mut saved = self.load_notices();
         let other_card = self.notice_showing();
-        let show = windows_icons && in_fences > 0 && !saved.icons_twice_shown && !other_card;
+        let accepts = pecofence_platform::store::user_accepts_notifications();
+        let show =
+            windows_icons && in_fences > 0 && !saved.icons_twice_shown && !other_card && accepts;
         tracing::info!(
             what,
             windows_icons,
             in_fences,
             seen = saved.icons_twice_shown,
             other_card,
+            accepts,
             show,
             "icons twice card due"
         );
@@ -707,6 +730,8 @@ impl App {
         if self.welcome.is_some() {
             saved.icons_twice_shown = true;
             self.save_notices(&saved);
+            // A full-screen program that starts takes it away, like the rating card.
+            window::set_timer(self.control.hwnd(), rating::TIMER_RATING_WATCH, 1000);
         }
     }
 

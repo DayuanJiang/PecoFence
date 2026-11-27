@@ -3594,6 +3594,8 @@ impl App {
             Command::Notice(card, event) => {
                 self.on_notice(card, event);
                 self.card_keys_settle();
+                // It waited while this card was up.
+                self.offer_icons_twice("another card gone");
             }
             Command::CardKeys { from } => self.card_takes_keys(from),
             Command::CardKeysBack => self.card_gives_keys_back(),

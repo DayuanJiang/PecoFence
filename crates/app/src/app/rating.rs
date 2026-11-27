@@ -189,16 +189,25 @@ impl App {
     /// `TIMER_RATING_WATCH`, once a second while the rating card shows: when Windows does not
     /// accept notifications any more (a game opened from the fence fills the screen, a
     /// presentation began), the card goes at once. It counts as left alone: it comes again
-    /// later (`due`).
+    /// later (`due`). The card about the Windows icons (`offer_icons_twice`) goes the same
+    /// way; that one was shown and does not come again.
     pub(super) fn watch_rating_card(&mut self) {
-        if self.rating.notice.is_none() {
+        let icons_twice = matches!(self.welcome, Some((_, welcome::Welcome::IconsTwice)));
+        if self.rating.notice.is_none() && !icons_twice {
             return;
         }
         if store::user_accepts_notifications() {
             window::set_timer(self.control.hwnd(), TIMER_RATING_WATCH, 1000);
-        } else {
-            // Dropped, not faded out: nothing of it stays over the full-screen program.
-            self.rating.notice = None;
+            return;
+        }
+        // Dropped, not faded out: nothing of it stays over the full-screen program.
+        if icons_twice {
+            self.welcome = None;
+            tracing::info!(
+                "icons twice card taken away: a full-screen program or a presentation came up"
+            );
+        }
+        if self.rating.notice.take().is_some() {
             pecofence_core::usage::event_named("notice", "rating.timeout");
             tracing::info!(
                 cards = self.rating.saved.cards(),
