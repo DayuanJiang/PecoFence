@@ -41,6 +41,11 @@ pub fn set_key_fence(fence: HWND) {
     }
 }
 
+/// Whether the keys of this Peek go to `fence` (it was the fence clicked last).
+pub fn key_fence_is(fence: HWND) -> bool {
+    KEY_FENCE.load(std::sync::atomic::Ordering::Relaxed) == fence.0 as isize
+}
+
 /// Whether a fence was clicked in this Peek, so that the keys are that fence's.
 pub fn has_key_fence() -> bool {
     KEY_FENCE.load(std::sync::atomic::Ordering::Relaxed) != 0

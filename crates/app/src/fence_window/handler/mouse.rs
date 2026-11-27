@@ -391,11 +391,25 @@ pub(super) fn on_lbuttondown(
                 // double-click rename.
                 let press = press_item(&mut v.selected, &mut v.range_anchor, i, shift, ctrl);
                 v.anchor_index = Some(i);
+                // A click that brings the fence back from behind another program's window
+                // only selects, as on Windows' desktop: the second click that renames is one
+                // made while the fence already had the keyboard (in a Peek: the keys).
+                let had_keyboard = if v.behavior.floating.get() {
+                    crate::peek::key_fence_is(hwnd)
+                } else {
+                    desktop::foreground_window() == hwnd
+                };
+                if press.was_sole_selected && !had_keyboard {
+                    tracing::debug!(
+                        item = i,
+                        "press on the selected icon while the fence had no keyboard: no rename by this click"
+                    );
+                }
                 v.drag = Some(DragState {
                     start: (x, y),
                     item: i,
                     collapse_on_up: press.collapse_on_up,
-                    was_sole_selected: press.was_sole_selected,
+                    was_sole_selected: press.was_sole_selected && had_keyboard,
                     deselect_on_up: press.deselect_on_up,
                     open_on_up: h.behavior.single_click.get() && !ctrl && !shift,
                 });
