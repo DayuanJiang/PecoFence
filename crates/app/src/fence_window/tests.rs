@@ -620,6 +620,20 @@ fn right_drag_choices_follow_source_and_target() {
     );
 }
 
+/// A link dropped in never tells its source "moved".
+#[test]
+fn a_dropped_link_reports_link_or_copy_never_move() {
+    let (copy, mv, link) = (
+        DropEffect::Copy.to_raw(),
+        DropEffect::Move.to_raw(),
+        DropEffect::Link.to_raw(),
+    );
+    assert_eq!(link_effect(copy | link), DropEffect::Link);
+    assert_eq!(link_effect(copy | mv), DropEffect::Copy);
+    assert_eq!(link_effect(dragdrop::ALL_EFFECTS), DropEffect::Link);
+    assert_eq!(link_effect(mv), DropEffect::None);
+}
+
 /// A picture dragged off a web page carries its address and the picture: it is no link.
 #[test]
 fn a_link_is_only_a_link_without_a_file_beside_it() {

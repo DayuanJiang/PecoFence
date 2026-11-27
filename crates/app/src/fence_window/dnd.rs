@@ -93,6 +93,17 @@ pub(super) fn link_only(virtual_names: &[String]) -> bool {
         .all(|n| n.to_ascii_lowercase().ends_with(".url"))
 }
 
+/// The effect to report for a link dropped in: it becomes a new `.url` file and nothing of
+/// the source's is taken, so Link when the source offers it, else Copy. Never Move: a source
+/// that is told "moved" deletes what was dragged (the general fallback order of
+/// `dragdrop::resolve` is Move, Copy, Link).
+pub(super) fn link_effect(allowed: u32) -> DropEffect {
+    [DropEffect::Link, DropEffect::Copy]
+        .into_iter()
+        .find(|e| e.to_raw() & allowed != 0)
+        .unwrap_or(DropEffect::None)
+}
+
 /// The effect to show for a shell drop: Explorer's modifiers for a copy from elsewhere (plain
 /// = Copy, Shift = Move, Alt = Link), clipped to the source (the Start menu offers Link only).
 /// The shell's own target decides the effect at the drop.
@@ -730,7 +741,7 @@ impl FenceDropHandler {
             // A link is written as a new file: into a folder item, but not into the bin.
             DropKind::Url if on_bin => DropEffect::None,
             // A browser usually offers COPY|LINK: Link when it may, else the best it allows.
-            DropKind::Url => dragdrop::resolve(DropEffect::Link, allowed),
+            DropKind::Url => link_effect(allowed),
             DropKind::Shell => {
                 if on_bin {
                     // A mail or a Start-menu app cannot be recycled.
@@ -1193,7 +1204,7 @@ impl DropHandler for FenceDropHandler {
                     {
                         break 'resolve DropEffect::None;
                     }
-                    let mut effect = dragdrop::resolve(DropEffect::Link, allowed);
+                    let mut effect = link_effect(allowed);
                     if effect == DropEffect::None {
                         break 'resolve DropEffect::None;
                     }
