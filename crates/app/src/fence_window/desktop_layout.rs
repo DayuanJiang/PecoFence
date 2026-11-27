@@ -854,22 +854,29 @@ impl FenceViewState {
         }
     }
 
-    /// A rectangle drawn on the empty desktop (screen px) selects the icons whose cells it
-    /// touches, as Explorer's rubber band selects desktop icons; with Ctrl or Shift the icons
-    /// selected when it started stay selected. Returns whether any icon is in the band.
+    /// A rectangle drawn on the empty desktop (screen px) selects the icons it touches, as
+    /// Explorer's rubber band selects desktop icons: the icon itself or the name under it,
+    /// what a press there takes (`hit_item`). The empty rest of a cell is desktop: a
+    /// rectangle begun there selected the cell's icon without touching it (stress round
+    /// marquee-06). With Ctrl or Shift the icons selected when it started stay selected.
+    /// Returns whether any icon is in the band.
     pub(super) fn band_desktop_items(&mut self, band: RECT) -> bool {
         if !self.bare() || self.desktop_slots.is_empty() {
             return false;
         }
         let win = window::window_rect(self.hwnd);
         let scale = self.scale();
+        // In the window's DIPs, like the cells.
+        let band = CellRect {
+            x: (band.left - win.left) as f32 / scale,
+            y: (band.top - win.top) as f32 / scale,
+            w: (band.right - band.left) as f32 / scale,
+            h: (band.bottom - band.top) as f32 / scale,
+        };
+        let m = self.grid_metrics();
         let mut hit = HashSet::new();
         for (i, c) in self.desktop_slots.iter().take(self.items.len()).enumerate() {
-            let left = win.left + (c.x * scale).round() as i32;
-            let top = win.top + (c.y * scale).round() as i32;
-            let right = left + (c.w * scale).round() as i32;
-            let bottom = top + (c.h * scale).round() as i32;
-            if left < band.right && band.left < right && top < band.bottom && band.top < bottom {
+            if super::hit::band_on_icon_or_label(&m, c, &band) {
                 hit.insert(i);
             }
         }
@@ -899,6 +906,28 @@ mod tests {
             right,
             bottom,
         }
+    }
+
+    #[test]
+    fn a_band_in_the_empty_edge_of_a_cell_touches_no_icon() {
+        use crate::layout::{CellRect, GridMetrics};
+        let m = GridMetrics::for_icon_size(48, 2);
+        let cell = CellRect {
+            x: 4.0,
+            y: 4.0,
+            w: 80.0,
+            h: 96.0,
+        };
+        let touched = |x: f32, y: f32, w: f32, h: f32| {
+            crate::fence_window::hit::band_on_icon_or_label(&m, &cell, &CellRect { x, y, w, h })
+        };
+        // The icon is 48 wide in the middle of 80: with its 4 of slack, 12 are empty beside it.
+        assert!(!touched(77.0, 20.0, 40.0, 20.0), "7 into the cell, beside the icon");
+        assert!(touched(60.0, 20.0, 40.0, 20.0), "reaches the icon");
+        // The name's box is as wide as the cell, as for a press.
+        let name = m.label_rect(cell);
+        assert!(touched(77.0, name.y + 2.0, 40.0, 6.0), "7 into the cell, in the name's rows");
+        assert!(!touched(90.0, 20.0, 40.0, 60.0), "outside the cell");
     }
 
     #[test]

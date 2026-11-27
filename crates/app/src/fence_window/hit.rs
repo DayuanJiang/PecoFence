@@ -1095,12 +1095,26 @@ impl FenceViewState {
     }
 }
 
+/// The icon of `cell` with a few DIPs of slack, in content DIPs.
+fn icon_box(m: &GridMetrics, cell: &CellRect) -> CellRect {
+    const SLACK: f32 = 4.0;
+    CellRect {
+        x: cell.x + (cell.w - m.icon) / 2.0 - SLACK,
+        y: cell.y + m.icon_top - SLACK,
+        w: m.icon + 2.0 * SLACK,
+        h: m.icon + 2.0 * SLACK,
+    }
+}
+
 /// The icon of `cell` (with a few DIPs of slack) or the name under it, in content DIPs.
 pub(super) fn on_icon_or_label(m: &GridMetrics, cell: &CellRect, x: f32, y: f32) -> bool {
-    const SLACK: f32 = 4.0;
-    let left = cell.x + (cell.w - m.icon) / 2.0 - SLACK;
-    let top = cell.y + m.icon_top - SLACK;
-    let size = m.icon + 2.0 * SLACK;
-    let on_icon = x >= left && x < left + size && y >= top && y < top + size;
-    on_icon || m.label_rect(*cell).contains(x, y)
+    icon_box(m, cell).contains(x, y) || m.label_rect(*cell).contains(x, y)
+}
+
+/// Does the rectangle `band` touch what [`on_icon_or_label`] takes a press on?
+pub(super) fn band_on_icon_or_label(m: &GridMetrics, cell: &CellRect, band: &CellRect) -> bool {
+    let touches = |r: CellRect| {
+        r.x < band.x + band.w && band.x < r.x + r.w && r.y < band.y + band.h && band.y < r.y + r.h
+    };
+    touches(icon_box(m, cell)) || touches(m.label_rect(*cell))
 }
