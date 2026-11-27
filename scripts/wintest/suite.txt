@@ -456,3 +456,5 @@ stress-perf-G      2   ec2    release stress-perf.ps1                --var Part=
 stress-perf-L      1   ec2    release stress-perf.ps1                --var Part=L
 # Stress round 2026-11-27: Ctrl+A, the icon menu, a drag of one icon and Delete in a 「桌面」 of 1,200 icons each answer within half a second (on df3bcdc6 the fences never answered).
 stress-perf-S      1   ec2    release stress-perf.ps1                --var Part=S
+# Stress round 2026-11-27: 40 new shortcuts to programs appear on the desktop at once while every read of a shortcut's target lasts 60 ms (debug build): the targets are read off the UI thread, the fences answer all the time and every shortcut goes to the fence of the rule for programs.
+stress-perf-B      1   ec2    debug   stress-perf.ps1                --var Part=B

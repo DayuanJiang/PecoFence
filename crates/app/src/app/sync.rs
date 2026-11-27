@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// How long a new shortcut stays out of the desktop syncs for its target to be read off the UI
+/// thread (`hold_unread_shortcuts`).
+pub(super) const LNK_HOLD_MAX: Duration = Duration::from_secs(5);
+
 /// How often a gone folder shown in a fence is looked for (`check_missing_portals`).
 const PORTAL_BACK_MS: u32 = 1500;
 
@@ -486,6 +490,7 @@ impl App {
             self.desktop_unavailable = false;
         }
         self.follow_moved_desktop(reason);
+        let started = Instant::now();
         let (mut entries, unread) = shell::enumerate_desktop_reporting();
         // With the real icons hidden, the Recycle Bin and the other special desktop items would
         // be unreachable: surface the ones Windows shows inside the inbox fence. When the
@@ -497,7 +502,10 @@ impl App {
             }
             entries.extend(shell::enumerate_special_desktop_items());
         }
+        self.hold_unread_shortcuts(reason, &mut entries);
+        let listed = started.elapsed();
         let report = self.state.sync_desktop_partly_read(&entries, &unread);
+        let synced = started.elapsed() - listed;
         if let Some(at) = self.state.take_tmp_settle_at() {
             let wait_s = (at - pecofence_core::now_unix()).max(0) as u32;
             window::set_timer(self.control.hwnd(), TIMER_TMP_SETTLE, wait_s * 1000 + 500);
@@ -507,9 +515,74 @@ impl App {
             items = entries.len(),
             ?unread,
             ?report,
+            list_ms = listed.as_secs_f32() * 1000.0,
+            sync_ms = synced.as_secs_f32() * 1000.0,
             "desktop synced"
         );
         report
+    }
+
+    /// New shortcuts whose target is not read yet stay out of this pass: the rules ask for the
+    /// target (类型：程序), and reading it here made every fence stand still while Windows
+    /// looked at the new files (40 new shortcuts at once: 1.4 to 3.5 s). Their targets are read
+    /// off the UI thread (`lnk_targets`), and the pass after that files them
+    /// (`lnk_targets_read`). Only passes that follow a change on the desktop wait like this:
+    /// at the start and after an operation of our own everything is filed at once. A shortcut
+    /// whose target has not come within [`LNK_HOLD_MAX`] is read by the pass itself.
+    fn hold_unread_shortcuts(
+        &mut self,
+        reason: &'static str,
+        entries: &mut Vec<shell::DesktopEntry>,
+    ) {
+        let before = std::mem::take(&mut self.lnk_held);
+        let mut held: HashMap<PathBuf, Instant> = HashMap::new();
+        let mut waited_too_long = 0usize;
+        if self.state.config.rules.keep_updated
+            && matches!(reason, "fs change" | "housekeeping" | "tmp settled")
+        {
+            entries.retain(|e| {
+                // A shortcut of no bytes is still being written: the rules leave it out.
+                if e.is_folder
+                    || e.size == 0
+                    || e.origin == shell::EntryOrigin::Namespace
+                    || !e.file_name.to_lowercase().ends_with(".lnk")
+                    || self.state.live_item_by_path(&e.path).is_some()
+                {
+                    return true;
+                }
+                let path = e.path.to_string_lossy();
+                if lnk_targets::known(&path, Some(e.mtime)).is_some() {
+                    return true;
+                }
+                let since = before.get(&e.path).copied().unwrap_or_else(Instant::now);
+                if since.elapsed() > LNK_HOLD_MAX {
+                    waited_too_long += 1;
+                    return true;
+                }
+                lnk_targets::ask(&path, Some(e.mtime));
+                held.insert(e.path.clone(), since);
+                false
+            });
+        }
+        if !held.is_empty() || !before.is_empty() || waited_too_long > 0 {
+            tracing::debug!(
+                reason,
+                waiting = held.len(),
+                waited_before = before.len(),
+                waited_too_long,
+                "new shortcuts stay out of the sync until their targets are read off the UI thread"
+            );
+        }
+        if !held.is_empty() {
+            // Should no answer come (no thread for the drive), the pass after this wait reads
+            // them itself.
+            window::set_timer(
+                self.control.hwnd(),
+                lnk_targets::TIMER_LNK_TARGETS,
+                LNK_HOLD_MAX.as_millis() as u32 + 200,
+            );
+        }
+        self.lnk_held = held;
     }
 
     /// F5: re-read what this fence shows (portal folder or desktop) and its icons, like

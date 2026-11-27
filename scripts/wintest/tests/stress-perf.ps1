@@ -8,6 +8,8 @@
 #   L  N=20 files opened from a fence, one a second: the configuration is not saved once per file
 #   S  everyday actions in a 「桌面」 of N=1200 icons: Ctrl+A, the icon menu, a drag of one icon, Delete
 #      (--var Free=0: with 自由摆放 switched off)
+#   B  N=40 new shortcuts to programs appear on the desktop at once (a setup, an unpacked archive);
+#      a debug build makes every read of a target last 60 ms (--var Slow=...)
 # Every check states the fixed behaviour. On df3bcdc6: D never answered within 80 s and took
 # 3.3 GB; P kept the fences busy for 2 s with 200 files and 20 s with 500; R took 3 GB and 6 s
 # to minutes; G 2.4 s with 1,000 icons and no end with 2,000.
@@ -365,5 +367,66 @@ if ($Part -eq 'S') {
   $all = SpLogStalls 0
   Check "S1 Ctrl+A, the icon menu, a drag of one icon and Delete in a 「桌面」 of $N icons each keep the fences answering within half a second" ($worst -lt 500 -and $all.hang -eq 0 -and $menu -ne [IntPtr]::Zero -and $left -eq $had - 1) "$($out -join '; '); start: longest answer $($r0.worst) ms; private memory $mb MB; hang watch lines $($all.hang)"
   PfQuit
+  SpClean
+}
+
+if ($Part -eq 'B') {
+  if (-not $N) { $N = 40 }
+  $N = [int]$N
+  Case "B: $N new shortcuts on the desktop at once"
+  CloseWindows
+  SpClean
+  Get-ChildItem -LiteralPath $PfDesk -Filter 'spb-*.lnk' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+  # A debug build takes this: every read of a shortcut's target lasts $Slow ms, as for programs
+  # Windows has not looked at since it started (a release build reads them as fast as it can).
+  if (-not $Slow) { $Slow = 60 }
+  $env:PECOFENCE_TEST_SLOW_LNK_MS = "$Slow"
+  PfStart
+  Remove-Item Env:\PECOFENCE_TEST_SLOW_LNK_MS
+  Start-Sleep -Seconds 2
+  $null = ClearFences
+  Pf settings set featureTips false | Out-Null
+  Pf fence create --title '程序' --rect '800,90,700,400' | Out-Null
+  Pf rule add --name '程序' --type programs --to '程序' | Out-Null
+  # Programs Windows has not looked at yet, as after a setup: copies of the biggest programs of
+  # System32 with a few bytes of their own at the end. Reading a shortcut to one waits for
+  # Windows Defender to look at the program first.
+  $dir = "$PfRun\spb"
+  if (Test-Path $dir) { Get-ChildItem -LiteralPath $dir | Remove-Item -Force -ErrorAction SilentlyContinue }
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  $exes = @(Get-ChildItem "$env:WINDIR\System32\*.exe" | Sort-Object Length -Descending | Select-Object -First $N)
+  $rnd = New-Object Random
+  $targets = @()
+  foreach ($i in 1..$N) {
+    $to = "$dir\spb-$i-$([guid]::NewGuid().ToString('N').Substring(0, 8)).exe"
+    Copy-Item -LiteralPath $exes[($i - 1) % $exes.Count].FullName -Destination $to
+    $b = New-Object byte[] 64; $rnd.NextBytes($b)
+    $fs = [IO.File]::Open($to, 'Append'); $fs.Write($b, 0, 64); $fs.Close()
+    $targets += $to
+  }
+  $sh = New-Object -ComObject WScript.Shell; $tmp = Join-Path $PfRun 'spb.lnk'
+  $pos = SpLogLen
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  foreach ($i in 1..$N) {
+    $s = $sh.CreateShortcut($tmp); $s.TargetPath = $targets[$i - 1]; $s.Save()
+    Move-Item -LiteralPath $tmp -Destination ("$PfDesk\spb-{0:D4}.lnk" -f $i) -Force
+  }
+  $made = $sw.ElapsedMilliseconds
+  $r = SpWatch { (SpInFence '程序') -ge $N } 40000
+  Start-Sleep -Seconds 1
+  $text = SpLogFrom $pos
+  $s = SpStallsOf $text
+  $in = SpInFence '程序'
+  $inbox = @(@(PfJson item list --fence inbox) | Where-Object { $_ -and $_.name -like 'spb-*' }).Count
+  $onUi = [regex]::Matches($text, "a shortcut's target took long to read on the UI thread").Count
+  $waited = [regex]::Matches($text, 'new shortcuts stay out of the sync').Count
+  Shot "B-$N"
+  $d = "$N shortcuts made in $made ms; all in 「程序」 after $($r.doneAt) ms; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; hang watch lines $($s.hang); in 「程序」: $in, left in 「桌面」: $inbox; syncs that waited for targets: $waited; slow reads on the UI thread: $onUi"
+  Check "B1 all $N shortcuts are in the fence of the rule for programs" ($in -eq $N -and $inbox -eq 0) $d
+  Check "B2 the fences never stand still for more than 300 ms while the shortcuts come (before: 1.4 to 3.5 s)" ($r.worst -lt 300 -and $s.msg -lt 300 -and $s.hang -eq 0) $d
+  Check "B3 the targets of the new shortcuts are read off the UI thread (before: the sync read them itself)" ($waited -ge 1 -and $onUi -eq 0) $d
+  PfQuit
+  Get-ChildItem -LiteralPath $PfDesk -Filter 'spb-*.lnk' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+  Get-ChildItem -LiteralPath $dir -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
   SpClean
 }

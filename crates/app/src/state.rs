@@ -1430,7 +1430,25 @@ impl AppState {
         let mut facts = Self::plain_facts(entry, last_opened, now);
         let lower = entry.file_name.to_lowercase();
         if lower.ends_with(".lnk") {
-            facts.shortcut_target = shell::shortcut_target(&entry.path);
+            // The target read off the UI thread when there is one (the App keeps a new
+            // shortcut out of its syncs until then, `hold_unread_shortcuts`); read here at
+            // the start and for a shortcut that waited too long.
+            let known =
+                crate::app::lnk_targets::known(&entry.path.to_string_lossy(), Some(entry.mtime));
+            facts.shortcut_target = known.unwrap_or_else(|| {
+                let started = std::time::Instant::now();
+                crate::app::lnk_targets::test_slow_target();
+                let target = shell::shortcut_target(&entry.path);
+                let ms = started.elapsed().as_secs_f32() * 1000.0;
+                if ms >= 20.0 {
+                    tracing::debug!(
+                        ms,
+                        found = target.is_some(),
+                        "a shortcut's target took long to read on the UI thread"
+                    );
+                }
+                target
+            });
             facts.shortcut_target_ext = facts
                 .shortcut_target
                 .as_deref()
@@ -1557,6 +1575,10 @@ impl AppState {
                 new_dirs.push(d);
             }
         }
+        // Where the time of a pass with new items goes (logged at its end): their names, and
+        // what the rules read to place them (a shortcut's target).
+        let names_started = std::time::Instant::now();
+        let mut route_time = std::time::Duration::ZERO;
         let listed: HashMap<&Path, HashMap<String, String>> = if new_count > 2 {
             new_dirs
                 .iter()
@@ -1565,6 +1587,7 @@ impl AppState {
         } else {
             HashMap::new()
         };
+        let names_time = names_started.elapsed();
 
         for entry in entries {
             let key = ItemKey::from_path(&entry.path.to_string_lossy());
@@ -1714,7 +1737,9 @@ impl AppState {
             self.config.items.insert(id, item);
             self.catalog.insert(key, id);
             seen.insert(id);
+            let route_started = std::time::Instant::now();
             let (decision, facts) = self.route_decision(entry);
+            route_time += route_started.elapsed();
             let target = self.target_fence(decision);
             report.note_route(target.as_ref());
             if entry.origin != EntryOrigin::Namespace {
@@ -1736,6 +1761,14 @@ impl AppState {
             self.dirty = true;
         }
         report.unread = unread.len();
+        if new_count > 0 {
+            tracing::debug!(
+                new = new_count,
+                names_ms = names_time.as_secs_f32() * 1000.0,
+                rules_ms = route_time.as_secs_f32() * 1000.0,
+                "desktop sync: time for the new items' names and for what the rules read"
+            );
+        }
         self.place_last(&arrived);
         self.arrived = arrived;
 

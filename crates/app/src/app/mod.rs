@@ -74,7 +74,7 @@ mod launch;
 mod light;
 mod light_host;
 mod live_wallpaper;
-mod lnk_targets;
+pub(crate) mod lnk_targets;
 mod media;
 mod menu_frames;
 mod menus;
@@ -608,6 +608,12 @@ pub struct App {
     snap_held: bool,
     /// The desktop folder could not be read at the last sync (removable / network drive).
     desktop_unavailable: bool,
+    /// New desktop shortcuts kept out of the syncs until their targets are read off the UI
+    /// thread, and since when each waits (`hold_unread_shortcuts`).
+    lnk_held: HashMap<PathBuf, Instant>,
+    /// When the shortcuts that waited were last filed (at most one sync per `LNK_FILE_GAP`
+    /// while targets still come).
+    lnk_filed: Instant,
     /// The tray told the user that the configuration cannot be saved (once per run).
     save_failure_shown: bool,
     /// Tries to read the config file another program held open at start (`retry_locked_config`).
@@ -2345,6 +2351,8 @@ impl App {
             windows_desktop_hotkey: None,
             windows_desktop_hotkey_taken: None,
             desktop_unavailable: false,
+            lnk_held: HashMap::new(),
+            lnk_filed: Instant::now(),
             save_failure_shown: false,
             config_lock_tries: 0,
             idle_rules_checked: None,
