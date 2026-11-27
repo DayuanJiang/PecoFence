@@ -2569,6 +2569,7 @@ impl App {
         // Before the welcome cards, which wait for a card that shows.
         app.after_zip_update_start();
         app.offer_welcome();
+        app.offer_icons_twice("start");
         if args.open_settings {
             app.queue.push(Command::OpenSettings);
         }
@@ -2827,6 +2828,10 @@ impl App {
                     _ => {}
                 }
                 let tip_drop = self.tip_drop(&cmd);
+                let into_fence = matches!(
+                    cmd,
+                    Command::MoveItems { .. } | Command::ExternalDrop { .. }
+                );
                 let started = Instant::now();
                 let in_menus = tray::time_in_menus();
                 pecofence_platform::hangwatch::running(Some(&name));
@@ -2834,6 +2839,9 @@ impl App {
                 pecofence_platform::hangwatch::running(None);
                 if let Some((to, names)) = tip_drop {
                     self.note_tip_drag(to, &names);
+                }
+                if into_fence {
+                    self.offer_icons_twice("drop into a fence");
                 }
                 // A menu it opened waited for the user, which is no delay of ours.
                 let spent = started

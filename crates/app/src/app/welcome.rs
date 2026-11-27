@@ -62,6 +62,8 @@ struct Saved {
     /// The live wallpaper players whose card was answered, closed or timed out
     /// (`LiveNote::key`): it does not come again for them.
     live_wallpaper_told: Vec<String>,
+    /// The card that says the fences' files show on the Windows desktop too was shown.
+    icons_twice_shown: bool,
 }
 
 /// What the update card did for which version (kept in `notices.json`; the app keeps a copy
@@ -123,6 +125,10 @@ pub(super) enum Welcome {
         player: Option<&'static str>,
         key: String,
     },
+    /// Windows shows its desktop icons while fences hold some of the same files (feedback
+    /// #193, #236, #238): the card says that both icons are one file and offers to hide the
+    /// Windows icons.
+    IconsTwice,
 }
 
 impl Welcome {
@@ -138,6 +144,7 @@ impl Welcome {
             Welcome::RuleTip { .. } => "rule_tip",
             Welcome::RuleAdded { .. } => "rule_added",
             Welcome::LiveWallpaper { .. } => "live_wallpaper",
+            Welcome::IconsTwice => "icons_twice",
         }
     }
 }
@@ -407,6 +414,14 @@ impl App {
                 },
                 text("改用 Fluent"),
             ),
+            Welcome::IconsTwice => (
+                text("栅栏里的文件在桌面上也有图标").to_string(),
+                text(
+                    "Windows 桌面图标现在是显示的，所以栅栏里的每个文件在桌面上还有一个图标。两个图标是同一个文件，没有多出一份。想让文件只显示在栅栏里，就隐藏 Windows 桌面图标。",
+                )
+                .to_string(),
+                text("隐藏 Windows 桌面图标"),
+            ),
             Welcome::Tip(i) => {
                 let i = *i;
                 let tips = self.tips();
@@ -512,7 +527,10 @@ impl App {
         };
         if matches!(
             which,
-            Welcome::FolderTip { .. } | Welcome::RuleTip { .. } | Welcome::LiveWallpaper { .. }
+            Welcome::FolderTip { .. }
+                | Welcome::RuleTip { .. }
+                | Welcome::LiveWallpaper { .. }
+                | Welcome::IconsTwice
         ) {
             return;
         }
@@ -537,6 +555,7 @@ impl App {
         let secondary = match which {
             Welcome::FolderTip { .. } | Welcome::RuleTip { .. } => Some(text("不用")),
             Welcome::LiveWallpaper { .. } => Some(text("保留 Liquid Glass")),
+            Welcome::IconsTwice => Some(text("保持显示")),
             _ => None,
         };
         let locale = crate::notice::locale();
@@ -647,6 +666,47 @@ impl App {
                 new.custom_theme = None;
                 self.apply_settings(new, "live wallpaper card");
             }
+            Welcome::IconsTwice => {
+                // As 「隐藏」 of Settings › 常规 › Windows 桌面图标.
+                let mut new = self.state.config.settings.clone();
+                new.hide_real_icons = true;
+                self.apply_settings(new, "icons twice card");
+            }
+        }
+    }
+
+    /// Windows shows its desktop icons and fences hold some of the same files, so each of
+    /// those files is on screen twice: one card, once ever, says so and offers to hide the
+    /// Windows icons. `what`: the moment it is looked at (the start, the setting switched to
+    /// shown, a drop into a fence). Another card on screen keeps it for the next such moment.
+    pub(super) fn offer_icons_twice(&mut self, what: &'static str) {
+        if !self.notices || self.state.config.settings.hide_real_icons {
+            return;
+        }
+        let windows_icons = !pecofence_platform::shell_icons::desktop_icons_hidden();
+        let in_fences: usize = (self.state.fences().iter())
+            .filter(|f| f.kind == FenceKind::Virtual && f.holds_items())
+            .map(|f| f.items.len())
+            .sum();
+        let mut saved = self.load_notices();
+        let other_card = self.notice_showing();
+        let show = windows_icons && in_fences > 0 && !saved.icons_twice_shown && !other_card;
+        tracing::info!(
+            what,
+            windows_icons,
+            in_fences,
+            seen = saved.icons_twice_shown,
+            other_card,
+            show,
+            "icons twice card due"
+        );
+        if !show {
+            return;
+        }
+        self.show_welcome(Welcome::IconsTwice);
+        if self.welcome.is_some() {
+            saved.icons_twice_shown = true;
+            self.save_notices(&saved);
         }
     }
 
@@ -947,6 +1007,7 @@ fn welcome_kind(which: &Welcome) -> String {
         Welcome::RuleTip { count, .. } => format!("RuleTip(count={count})"),
         Welcome::RuleAdded { already, .. } => format!("RuleAdded(already={already})"),
         Welcome::LiveWallpaper { key, .. } => format!("LiveWallpaper({key})"),
+        Welcome::IconsTwice => "IconsTwice".into(),
     }
 }
 
