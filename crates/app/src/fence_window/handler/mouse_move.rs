@@ -321,6 +321,9 @@ pub(super) fn on_mousemove(
         // During a Peek the release also ends the Peek when the files go to another program's
         // window (#238): that window may ask a question while our thread waits in the drop.
         let skipped = std::rc::Rc::new(std::cell::Cell::new(false));
+        // What the keys asked for when the button came up: it stands in for the effect of a
+        // target that goes on working in the background and answers later.
+        let asked = std::rc::Rc::new(std::cell::Cell::new(DropEffect::Move));
         // The window under the pointer at the release: the drop's target may keep the drag
         // going long after it (a question to answer), and by then the pointer is elsewhere.
         let released_over: std::rc::Rc<std::cell::RefCell<Option<(String, bool)>>> =
@@ -328,11 +331,13 @@ pub(super) fn on_mousemove(
         let peeking = behavior.floating.get();
         let skip_drop = (!from_portal || peeking || !right_drag).then(|| -> dragdrop::SkipDrop {
             let skipped = skipped.clone();
+            let asked = asked.clone();
             let released_over = released_over.clone();
             let behavior = behavior.clone();
             let queue = queue.clone();
             Box::new(move |keys| {
                 let (hit, class, on_desktop) = window_under_cursor();
+                asked.set(dragdrop::modifier_effect(keys, true));
                 *released_over.borrow_mut() = Some((class.clone(), on_desktop));
                 // A folder fence's files let go on the bare desktop with the left button end
                 // here too: PecoFence moves them itself, so they land where they were let go
@@ -354,6 +359,9 @@ pub(super) fn on_mousemove(
         let mut drag_returned: Option<Instant> = None;
         let effect = match dragdrop::data_object_for_paths(&refs) {
             Ok(obj) => {
+                // File Explorer may copy, move and ask its questions on a thread of its own, as
+                // for a drag out of one of its windows: the fences stay usable meanwhile.
+                let obj = dragdrop::background_capable(obj);
                 INTERNAL_DRAG.with(|s| {
                     *s.borrow_mut() = Some(InternalDrag {
                         from,
@@ -366,7 +374,20 @@ pub(super) fn on_mousemove(
                 // Nested message loop until the button is released.
                 crate::peek::set_drag_click_through(true);
                 queue.push(Command::PeekDragStarted);
-                let effect = dragdrop::do_drag_drop(hwnd, &obj, dragdrop::ALL_EFFECTS, skip_drop);
+                let mut effect =
+                    dragdrop::do_drag_drop(hwnd, &obj, dragdrop::ALL_EFFECTS, skip_drop);
+                if effect.dropped
+                    && effect.effect == DropEffect::None
+                    && dragdrop::background_started(&obj)
+                {
+                    // The target tells the effect when it is done: until then, what the keys
+                    // asked for.
+                    effect.effect = asked.get();
+                    tracing::info!(
+                        effect = ?effect.effect,
+                        "drag out: the target works on in the background; the effect the keys asked for is taken"
+                    );
+                }
                 drag_returned = Some(Instant::now());
                 INTERNAL_DRAG.with(|s| *s.borrow_mut() = None);
                 Some(effect)

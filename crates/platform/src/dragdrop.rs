@@ -1205,6 +1205,341 @@ fn allow_drop_description_text(data: &IDataObject) {
     );
 }
 
+// ---- Data object that lets the drop target work in the background ----------------------------
+
+/// `IDataObjectAsyncCapability`.
+const IID_ASYNC_CAPABILITY: GUID = GUID::from_u128(0x3d8b0590_f691_11d2_8ea9_006097df5bd4);
+
+type Raw = *mut core::ffi::c_void;
+
+/// `IDataObject`'s methods with every pointer as an opaque one: the wrapper passes each call
+/// on to the shell's data object as it came.
+#[repr(C)]
+struct DataVtbl {
+    base: windows_core::IUnknown_Vtbl,
+    get_data: unsafe extern "system" fn(Raw, Raw, Raw) -> HRESULT,
+    get_data_here: unsafe extern "system" fn(Raw, Raw, Raw) -> HRESULT,
+    query_get_data: unsafe extern "system" fn(Raw, Raw) -> HRESULT,
+    get_canonical_format: unsafe extern "system" fn(Raw, Raw, Raw) -> HRESULT,
+    set_data: unsafe extern "system" fn(Raw, Raw, Raw, windows_core::BOOL) -> HRESULT,
+    enum_format_etc: unsafe extern "system" fn(Raw, u32, Raw) -> HRESULT,
+    d_advise: unsafe extern "system" fn(Raw, Raw, u32, Raw, Raw) -> HRESULT,
+    d_unadvise: unsafe extern "system" fn(Raw, u32) -> HRESULT,
+    enum_d_advise: unsafe extern "system" fn(Raw, Raw) -> HRESULT,
+}
+
+#[repr(C)]
+struct CapabilityVtbl {
+    base: windows_core::IUnknown_Vtbl,
+    set_async_mode: unsafe extern "system" fn(Raw, windows_core::BOOL) -> HRESULT,
+    get_async_mode: unsafe extern "system" fn(Raw, *mut windows_core::BOOL) -> HRESULT,
+    start_operation: unsafe extern "system" fn(Raw, Raw) -> HRESULT,
+    in_operation: unsafe extern "system" fn(Raw, *mut windows_core::BOOL) -> HRESULT,
+    end_operation: unsafe extern "system" fn(Raw, HRESULT, Raw, u32) -> HRESULT,
+}
+
+/// The shell's data object for dragged files, plus `IDataObjectAsyncCapability` with async mode
+/// on. File Explorer asks a dragged data object for that interface: with it, it returns from
+/// `Drop` at once and copies, moves and asks "replace or skip" on a thread of its own, as it
+/// does for a drag out of one of its own windows. Without it `SHDoDragDrop` returns only when
+/// File Explorer is done, and while a question of its is open no fence takes a click. The
+/// shell's own data objects answer the interface but keep async mode off in another program
+/// (`GetAsyncMode` stays FALSE after `SetAsyncMode(TRUE)`), hence this wrapper. It answers
+/// IUnknown, IDataObject and the capability only: every other interface (IMarshal among them)
+/// is refused, so COM marshals the wrapper itself to the target.
+#[repr(C)]
+struct BackgroundDataObject {
+    data: *const DataVtbl,
+    capability: *const CapabilityVtbl,
+    refs: AtomicU32,
+    inner: IDataObject,
+    async_mode: std::cell::Cell<bool>,
+    in_operation: std::cell::Cell<bool>,
+    /// A target called `StartOperation`: it works on after its `Drop` returned.
+    started: std::cell::Cell<bool>,
+}
+
+static DATA_VTBL: DataVtbl = DataVtbl {
+    base: windows_core::IUnknown_Vtbl {
+        QueryInterface: bg_query_interface,
+        AddRef: bg_add_ref,
+        Release: bg_release,
+    },
+    get_data: bg_get_data,
+    get_data_here: bg_get_data_here,
+    query_get_data: bg_query_get_data,
+    get_canonical_format: bg_get_canonical_format,
+    set_data: bg_set_data,
+    enum_format_etc: bg_enum_format_etc,
+    d_advise: bg_d_advise,
+    d_unadvise: bg_d_unadvise,
+    enum_d_advise: bg_enum_d_advise,
+};
+
+static CAPABILITY_VTBL: CapabilityVtbl = CapabilityVtbl {
+    base: windows_core::IUnknown_Vtbl {
+        QueryInterface: cap_query_interface,
+        AddRef: cap_add_ref,
+        Release: cap_release,
+    },
+    set_async_mode: cap_set_async_mode,
+    get_async_mode: cap_get_async_mode,
+    start_operation: cap_start_operation,
+    in_operation: cap_in_operation,
+    end_operation: cap_end_operation,
+};
+
+/// Wraps the shell's data object of a file drag so that the drop target may work in the
+/// background (see `BackgroundDataObject`).
+pub fn background_capable(inner: IDataObject) -> IDataObject {
+    let object = Box::new(BackgroundDataObject {
+        data: &DATA_VTBL,
+        capability: &CAPABILITY_VTBL,
+        refs: AtomicU32::new(1),
+        inner,
+        async_mode: std::cell::Cell::new(true),
+        in_operation: std::cell::Cell::new(false),
+        started: std::cell::Cell::new(false),
+    });
+    // SAFETY: a valid COM object with one owned reference, transferred to the wrapper.
+    unsafe { IDataObject::from_raw(Box::into_raw(object).cast()) }
+}
+
+/// Did a drop target start to work in the background on `data` (a data object of
+/// `background_capable`)? Then the effect `SHDoDragDrop` returned is `None`: the target tells
+/// the real one when it is done.
+pub fn background_started(data: &IDataObject) -> bool {
+    let raw = data.as_raw();
+    // SAFETY: the first field of any COM object is its vtable pointer; only our own object,
+    // known by its vtable, is read further.
+    unsafe {
+        let ours = std::ptr::eq(*(raw as *const *const DataVtbl), &DATA_VTBL);
+        ours && (*(raw as *const BackgroundDataObject)).started.get()
+    }
+}
+
+/// The wrapper behind an interface pointer of its capability interface.
+unsafe fn bg_of_capability(this: Raw) -> Raw {
+    // SAFETY: `this` points at the `capability` field of a live BackgroundDataObject.
+    unsafe {
+        (this as *mut u8)
+            .sub(std::mem::offset_of!(BackgroundDataObject, capability))
+            .cast()
+    }
+}
+
+/// The shell's data object behind the wrapper, and its vtable.
+unsafe fn bg_inner(this: Raw) -> (Raw, *const DataVtbl) {
+    // SAFETY: COM contract: `this` is a live BackgroundDataObject, whose `inner` is a live
+    // IDataObject (its first field is its vtable).
+    unsafe {
+        let raw = (*(this as *const BackgroundDataObject)).inner.as_raw();
+        (raw, *(raw as *const *const DataVtbl))
+    }
+}
+
+unsafe extern "system" fn bg_query_interface(
+    this: Raw,
+    iid: *const GUID,
+    out: *mut Raw,
+) -> HRESULT {
+    // SAFETY: COM contract: `this` is a live BackgroundDataObject, `iid` / `out` are valid.
+    unsafe {
+        if out.is_null() {
+            return E_POINTER;
+        }
+        let iid = &*iid;
+        if *iid == IDataObject::IID || *iid == windows_core::IUnknown::IID {
+            bg_add_ref(this);
+            *out = this;
+            S_OK
+        } else if *iid == IID_ASYNC_CAPABILITY {
+            bg_add_ref(this);
+            *out =
+                core::ptr::addr_of_mut!((*(this as *mut BackgroundDataObject)).capability).cast();
+            S_OK
+        } else {
+            *out = core::ptr::null_mut();
+            E_NOINTERFACE
+        }
+    }
+}
+
+unsafe extern "system" fn bg_add_ref(this: Raw) -> u32 {
+    // SAFETY: COM contract.
+    unsafe {
+        (*(this as *mut BackgroundDataObject))
+            .refs
+            .fetch_add(1, Ordering::AcqRel)
+            + 1
+    }
+}
+
+unsafe extern "system" fn bg_release(this: Raw) -> u32 {
+    // SAFETY: COM contract; the box is freed exactly when the count reaches zero.
+    unsafe {
+        let obj = this as *mut BackgroundDataObject;
+        let remaining = (*obj).refs.fetch_sub(1, Ordering::AcqRel) - 1;
+        if remaining == 0 {
+            drop(Box::from_raw(obj));
+        }
+        remaining
+    }
+}
+
+unsafe extern "system" fn bg_get_data(this: Raw, format: Raw, medium: Raw) -> HRESULT {
+    // SAFETY (this and the eight below): the call goes on to the same method of the inner
+    // IDataObject with the caller's own arguments.
+    unsafe {
+        let (raw, vtbl) = bg_inner(this);
+        ((*vtbl).get_data)(raw, format, medium)
+    }
+}
+
+unsafe extern "system" fn bg_get_data_here(this: Raw, format: Raw, medium: Raw) -> HRESULT {
+    unsafe {
+        let (raw, vtbl) = bg_inner(this);
+        ((*vtbl).get_data_here)(raw, format, medium)
+    }
+}
+
+unsafe extern "system" fn bg_query_get_data(this: Raw, format: Raw) -> HRESULT {
+    unsafe {
+        let (raw, vtbl) = bg_inner(this);
+        ((*vtbl).query_get_data)(raw, format)
+    }
+}
+
+unsafe extern "system" fn bg_get_canonical_format(this: Raw, format: Raw, out: Raw) -> HRESULT {
+    unsafe {
+        let (raw, vtbl) = bg_inner(this);
+        ((*vtbl).get_canonical_format)(raw, format, out)
+    }
+}
+
+unsafe extern "system" fn bg_set_data(
+    this: Raw,
+    format: Raw,
+    medium: Raw,
+    release: windows_core::BOOL,
+) -> HRESULT {
+    unsafe {
+        let (raw, vtbl) = bg_inner(this);
+        ((*vtbl).set_data)(raw, format, medium, release)
+    }
+}
+
+unsafe extern "system" fn bg_enum_format_etc(this: Raw, direction: u32, out: Raw) -> HRESULT {
+    unsafe {
+        let (raw, vtbl) = bg_inner(this);
+        ((*vtbl).enum_format_etc)(raw, direction, out)
+    }
+}
+
+unsafe extern "system" fn bg_d_advise(
+    this: Raw,
+    format: Raw,
+    advf: u32,
+    sink: Raw,
+    connection: Raw,
+) -> HRESULT {
+    unsafe {
+        let (raw, vtbl) = bg_inner(this);
+        ((*vtbl).d_advise)(raw, format, advf, sink, connection)
+    }
+}
+
+unsafe extern "system" fn bg_d_unadvise(this: Raw, connection: u32) -> HRESULT {
+    unsafe {
+        let (raw, vtbl) = bg_inner(this);
+        ((*vtbl).d_unadvise)(raw, connection)
+    }
+}
+
+unsafe extern "system" fn bg_enum_d_advise(this: Raw, out: Raw) -> HRESULT {
+    unsafe {
+        let (raw, vtbl) = bg_inner(this);
+        ((*vtbl).enum_d_advise)(raw, out)
+    }
+}
+
+unsafe extern "system" fn cap_query_interface(
+    this: Raw,
+    iid: *const GUID,
+    out: *mut Raw,
+) -> HRESULT {
+    // SAFETY (this and the two below): the capability interface shares the wrapper's IUnknown.
+    unsafe { bg_query_interface(bg_of_capability(this), iid, out) }
+}
+
+unsafe extern "system" fn cap_add_ref(this: Raw) -> u32 {
+    unsafe { bg_add_ref(bg_of_capability(this)) }
+}
+
+unsafe extern "system" fn cap_release(this: Raw) -> u32 {
+    unsafe { bg_release(bg_of_capability(this)) }
+}
+
+unsafe extern "system" fn cap_set_async_mode(this: Raw, on: windows_core::BOOL) -> HRESULT {
+    // SAFETY (this and the four below): COM contract, see `bg_of_capability`; the out
+    // pointers are checked.
+    unsafe {
+        let obj = bg_of_capability(this) as *const BackgroundDataObject;
+        (*obj).async_mode.set(on.as_bool());
+    }
+    S_OK
+}
+
+unsafe extern "system" fn cap_get_async_mode(this: Raw, on: *mut windows_core::BOOL) -> HRESULT {
+    unsafe {
+        if on.is_null() {
+            return E_POINTER;
+        }
+        let obj = bg_of_capability(this) as *const BackgroundDataObject;
+        *on = windows_core::BOOL::from((*obj).async_mode.get());
+    }
+    S_OK
+}
+
+unsafe extern "system" fn cap_start_operation(this: Raw, _reserved: Raw) -> HRESULT {
+    unsafe {
+        let obj = bg_of_capability(this) as *const BackgroundDataObject;
+        (*obj).in_operation.set(true);
+        (*obj).started.set(true);
+    }
+    tracing::info!("drag out: the target works on the files in the background");
+    S_OK
+}
+
+unsafe extern "system" fn cap_in_operation(this: Raw, on: *mut windows_core::BOOL) -> HRESULT {
+    unsafe {
+        if on.is_null() {
+            return E_POINTER;
+        }
+        let obj = bg_of_capability(this) as *const BackgroundDataObject;
+        *on = windows_core::BOOL::from((*obj).in_operation.get());
+    }
+    S_OK
+}
+
+unsafe extern "system" fn cap_end_operation(
+    this: Raw,
+    result: HRESULT,
+    _reserved: Raw,
+    effects: u32,
+) -> HRESULT {
+    unsafe {
+        let obj = bg_of_capability(this) as *const BackgroundDataObject;
+        (*obj).in_operation.set(false);
+    }
+    tracing::info!(
+        hresult = result.0,
+        effects,
+        "drag out: the target has finished its work in the background"
+    );
+    S_OK
+}
+
 // ---- Drop source (the shell's default one plus `SkipDrop`) -----------------------------------
 
 #[repr(C)]

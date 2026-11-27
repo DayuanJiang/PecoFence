@@ -5,8 +5,9 @@
 #                  order; dndout-05 a replaced file shows in the fence dropped on
 #   --var Part=B   dndout-10 a picture dragged out of Edge is the picture; dndout-08 a link from a
 #                  copy-and-move source hears Copy; dndout-15 Ctrl+Z after 300 files were deleted
-#   --var Part=C   dndout-06 (part) a copy or a shortcut dragged out of a fence onto the bare desktop
-#                  lands in the cell where it was let go
+#   --var Part=C   dndout-11 the fences answer while File Explorer asks about a file dragged out of a
+#                  fence; dndout-06 (part) a copy or a shortcut dragged out of a fence onto the
+#                  bare desktop lands in the cell where it was let go
 #   --var Only=02,05   only these findings; --var Rec=before|after records the clips' frames
 # 1600x900 at 100 %, English Windows (the badge texts are read by OCR).
 
@@ -567,6 +568,61 @@ function P15() {
 }
 
 
+function P11() {
+  trap { PfTrap $_; continue }
+  Case '11 the fences while File Explorer asks about a file dragged out of a fence'
+  Setup0
+  Pf fence create --title Work --rect '1100,60,420,280' | Out-Null
+  Pf fence create --title Side --rect '1100,380,420,280' | Out-Null
+  foreach ($n in 'dup 重名.txt', 'u2 其他.txt', 'u3 其他.txt') { Set-Content -LiteralPath (Join-Path $PfDesk $n) 'from the fence' }
+  Start-Sleep -Seconds 3
+  Pf item move (Join-Path $PfDesk 'dup 重名.txt') --to Work | Out-Null
+  Pf item move (Join-Path $PfDesk 'u2 其他.txt') (Join-Path $PfDesk 'u3 其他.txt') --to Side | Out-Null
+  Set-Content -LiteralPath "$Dn\src\dup 重名.txt" 'in the folder'
+  $script:ExSrc = ExOpen "$Dn\src" 10 60 640 420 -Icons
+  $rs = Rect $script:ExSrc
+  $side = @([W]::Tops('PecoFence.Fence') | Where-Object { [W]::Title($_) -eq 'Side' })[0]
+  $p = CellPt 'Work' 0
+  RecGo 'dndout-11' 0 30 1560 660 10
+  RecM '把文件从栅栏拖进资源管理器，那里已有同名文件'
+  Carry $p[0] $p[1] ($rs.L + 420) ($rs.B - 70)
+  LetGo
+  Start-Sleep -Seconds 2
+  $dl = Dialogs
+  $h0 = (Rect $side).B - (Rect $side).T
+  RecM '资源管理器在提问，这时双击另一个栅栏的标题'
+  $sr = Rect $side
+  DblClick ($sr.L + 200) ($sr.T + 14); Start-Sleep -Milliseconds 1800
+  $h1 = (Rect $side).B - (Rect $side).T
+  RecM '结果'
+  Start-Sleep -Milliseconds 1500
+  RecEnd
+  Check 'dndout-11 another fence rolls up on a double-click while Explorer asks Replace or Skip' ($dl -match 'Replace or Skip' -and $h0 -gt 200 -and $h1 -lt 100) "dialog: $($dl.Substring(0, [math]::Min(80, $dl.Length))); height of the other fence $h0 before, $h1 after the double-click"
+  $ok = OcrClick 'Replace the file'
+  Start-Sleep -Seconds 3
+  CloseDialogs
+  $inFolder = "$(Get-Content -LiteralPath "$Dn\src\dup 重名.txt" -ErrorAction SilentlyContinue)"
+  Check 'dndout-11 the move goes through after the answer' ($ok -and $inFolder -eq 'from the fence' -and -not (Test-Path -LiteralPath (Join-Path $PfDesk 'dup 重名.txt')) -and (FenceGet 'Work').itemCount -eq 0) "clicked Replace $ok; the folder's file says '$inFolder'; Work has $((FenceGet 'Work').itemCount) icons"
+  # a move without a question, a copy with Ctrl: the files and the icons end where they should
+  foreach ($n in 'm1 移动.txt', 'c1 复制.txt') { Set-Content -LiteralPath (Join-Path $PfDesk $n) 'x' }
+  Start-Sleep -Seconds 3
+  Pf item move (Join-Path $PfDesk 'm1 移动.txt') (Join-Path $PfDesk 'c1 复制.txt') --to Work | Out-Null
+  Pf fence set Work sort name | Out-Null
+  Start-Sleep -Seconds 1
+  $p = ItemPt 'Work' 'm1 移动'
+  Carry $p[0] $p[1] ($rs.L + 420) ($rs.B - 70)
+  LetGo
+  Start-Sleep -Seconds 2
+  $p = ItemPt 'Work' 'c1 复制'
+  Carry $p[0] $p[1] ($rs.L + 420) ($rs.B - 70) @(0x11)
+  LetGo @(0x11)
+  Start-Sleep -Seconds 2
+  $moved = (Test-Path -LiteralPath "$Dn\src\m1 移动.txt") -and -not (Test-Path -LiteralPath (Join-Path $PfDesk 'm1 移动.txt'))
+  $copied = (Test-Path -LiteralPath "$Dn\src\c1 复制.txt") -and (ItemFence 'c1 复制.txt') -eq 'Work'
+  $fin = @(PfLogAll | Where-Object { $_ -match 'drag-out finished' }) | Select-Object -Last 2 | ForEach-Object { if ($_ -match 'outcome=(\S+ \S+)') { $Matches[1] } }
+  Check 'dndout-11 a plain move and a Ctrl copy out of the fence still end as before' ($moved -and $copied) "moved $moved, copied $copied; outcomes $($fin -join ' ')"
+}
+
 function P06() {
   trap { PfTrap $_; continue }
   Case '06 a copy dragged out of a fence onto the bare desktop'
@@ -623,6 +679,7 @@ if ($Part -match 'B') {
   if (Wanted '15') { P15 }
 }
 if ($Part -match 'C') {
+  if (Wanted '11') { P11 }
   if (Wanted '06') { P06 }
 }
 Case 'cleanup'
