@@ -444,5 +444,5 @@ st-scroll-pixels   2   ec2    release stress-scroll.ps1              --var Part=
 stress-fileops     2   ec2    release stress-fileops.ps1
 stress-dndout-A    3   ec2    release stress-dndout.ps1              --var Part=A
 stress-dndout-B    3   ec2    release stress-dndout.ps1              --var Part=B
-stress-dndout-C    1   ec2    release stress-dndout.ps1              --var Part=C
+stress-dndout-C    2   ec2    release stress-dndout.ps1              --var Part=C
 stress-dndout-D    1   ec2    release stress-dndout.ps1              --var Part=D
