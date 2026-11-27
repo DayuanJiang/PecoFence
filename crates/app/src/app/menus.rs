@@ -773,30 +773,38 @@ impl App {
         // A shortcut gets Windows' own 打开文件所在的位置: it opens the target's folder with the
         // target selected, as on Explorer's desktop. Ours, under the same name, would select
         // the shortcut itself, so Windows' entry stays alone.
-        if !target_location {
+        // What can never apply to this selection stays out, as in Explorer's menus, rather than
+        // stand there greyed: 打开文件所在位置 and 重命名 for several icons or a special icon
+        // (回收站, 此电脑), 删除 for a special icon.
+        let one_file = items.len() == 1 && !single_namespace;
+        if !target_location && one_file {
             menu.item(
                 CMD_ITEM_LOCATION,
                 pecofence_core::i18n::text("打开文件所在位置"),
                 false,
-                items.len() != 1 || single_namespace,
+                false,
             )
             .icon(glyph::FOLDER_OPEN);
         }
-        menu.item(
-            CMD_ITEM_RENAME,
-            pecofence_core::i18n::text("重命名\tF2"),
-            false,
-            items.len() != 1 || single_namespace,
-        )
-        .icon(glyph::RENAME)
-        .item(
-            CMD_ITEM_DELETE,
-            pecofence_core::i18n::text("删除\tDelete"),
-            false,
-            single_namespace,
-        )
-        .icon(glyph::DELETE)
-        .separator();
+        if one_file {
+            menu.item(
+                CMD_ITEM_RENAME,
+                pecofence_core::i18n::text("重命名\tF2"),
+                false,
+                false,
+            )
+            .icon(glyph::RENAME);
+        }
+        if !single_namespace {
+            menu.item(
+                CMD_ITEM_DELETE,
+                pecofence_core::i18n::text("删除\tDelete"),
+                false,
+                false,
+            )
+            .icon(glyph::DELETE);
+        }
+        menu.separator();
         if self.single_folder_of(items).is_some() {
             menu.item(
                 CMD_ITEM_PORTAL,
@@ -852,17 +860,20 @@ impl App {
                 )
                 .icon(glyph::BROOM);
             }
-            menu.item(
-                CMD_ITEM_TO_INBOX,
-                if self.state.portal_path(fence).is_some() {
-                    pecofence_core::i18n::text("移出到桌面（移动文件）")
-                } else {
-                    pecofence_core::i18n::text("移出栅栏（放回“桌面”）")
-                },
-                false,
-                inbox == Some(fence),
-            )
-            .icon(glyph::REMOVE);
+            // Nothing to move out of 「桌面」 itself.
+            if inbox != Some(fence) {
+                menu.item(
+                    CMD_ITEM_TO_INBOX,
+                    if self.state.portal_path(fence).is_some() {
+                        pecofence_core::i18n::text("移出到桌面（移动文件）")
+                    } else {
+                        pecofence_core::i18n::text("移出栅栏（放回“桌面”）")
+                    },
+                    false,
+                    false,
+                )
+                .icon(glyph::REMOVE);
+            }
         }
         if self
             .window_for(fence)
