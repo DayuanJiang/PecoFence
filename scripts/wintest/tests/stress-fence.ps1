@@ -4,6 +4,8 @@
 #   c01  a hover-expanded fence's arrow keeps the glyph of a rolled fence and turns when a click
 #        keeps the fence open (the click changed nothing on screen)
 #   c04  Ctrl+Z after a title drag: the fence travels back to its place (167 ms), it does not jump
+#   c05  a column of rolled fences opened one after another by their arrows: no open fence
+#        covers the title row of the next, every arrow can be clicked
 #   c07  a fence let go right over another one's title (a merge): the fence it joined has the
 #        keyboard, so Ctrl+Z takes the merge back at once
 #   c08  a title drag begun while the fence opens and cancelled (Esc, right button) after it has
@@ -16,7 +18,7 @@
 #   c13  one Esc ends a Peek also after a fence's title was clicked, dragged or double-clicked
 #   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
 # Default: every c part. 1600 x 900 at 100 %.
-if (-not $Part) { $Part = 'c01 c04 c07 c08 c09 c10 c11 c13' }
+if (-not $Part) { $Part = 'c01 c04 c05 c07 c08 c09 c10 c11 c13' }
 if (-not $Tag) { $Tag = 'after' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\pixels.ps1
@@ -211,6 +213,115 @@ if ($Part -match 'r04') {
 if ($Part -match 'c04|r04') { Pf fence delete 撤销 | Out-Null; Start-Sleep -Milliseconds 600 }
 
 
+if ($Part -match 'c05|r05') {
+  # Four fences (each 300 x 260 with icons) rolled up and stacked by hand as a column of title
+  # rows 44 px apart from y = 408, on a work area that ends at 852.
+  $SfCol = @('甲', '乙', '丙', '丁')
+  $k = 0
+  foreach ($n in $SfCol) { Pf fence create --title $n --rect "$(60 + $k * 320),40,300,260" | Out-Null; Pf item move (Join-Path $PfDesk $SfFiles[$k + 1]) (Join-Path $PfDesk $SfFiles[$k + 5]) --to $n | Out-Null; $k++ }
+  Start-Sleep -Milliseconds 800
+  foreach ($n in $SfCol) { Pf fence roll $n | Out-Null }
+  Start-Sleep -Milliseconds 900; Park
+  $y = 400
+  foreach ($n in $SfCol) {
+    $p = TitlePt $n
+    [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 120; MDown; Start-Sleep -Milliseconds 120
+    Glide $p[0] $p[1] 1100 ($y + 18) 20 16
+    Start-Sleep -Milliseconds 300; MUp; Start-Sleep -Milliseconds 900
+    [G]::MoveTo(1450, 200); Start-Sleep -Milliseconds 900
+    $y += 44
+  }
+}
+function ColState() { return (($SfCol | ForEach-Object { "$_ $(WinS $_)" }) -join ' | ') }
+# No fence of the column covers another one and none ends under the work area.
+function ColClean() {
+  $wb = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Bottom
+  $bad = @()
+  for ($i = 0; $i -lt $SfCol.Count; $i++) {
+    $a = Win $SfCol[$i]
+    if ($a.B -gt $wb) { $bad += "$($SfCol[$i]) ends at $($a.B)" }
+    for ($j = $i + 1; $j -lt $SfCol.Count; $j++) { $b = Win $SfCol[$j]; if ($a.T -lt $b.B -and $b.T -lt $a.B) { $bad += "$($SfCol[$i]) and $($SfCol[$j]) overlap" } }
+  }
+  return ($bad -join '; ')
+}
+if ($Part -match 'c05') {
+  Case '05 a column of rolled fences opened one after another'
+  Check '05 setup: the four title rows stand 44 px apart' ((ColState) -eq '甲 1000,408,300,36 | 乙 1000,452,300,36 | 丙 1000,496,300,36 | 丁 1000,540,300,36') (ColState)
+  foreach ($n in $SfCol) {
+    $c = ChevronPt $n; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1300
+    [G]::MoveTo(1450, 200); Start-Sleep -Milliseconds 900
+    $f = FenceGet $n
+    Check "05 the arrow of $n clicked: it is open, and no fence of the column covers another" (-not $f.rolledUp -and (WinH $n) -ge 76 -and (ColClean) -eq '') "rolledUp=$($f.rolledUp); $(ColState); $(ColClean)"
+  }
+  Check '05 all four open: every one keeps its saved height of 260' ((($SfCol | ForEach-Object { (FenceGet $_).rect.h }) -join ',') -eq '260,260,260,260') (($SfCol | ForEach-Object { (FenceGet $_).rect.h }) -join ',')
+  # rolled up again from the top: the rows are back where they stood
+  foreach ($n in $SfCol) { $c = ChevronPt $n; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1100; [G]::MoveTo(1450, 200); Start-Sleep -Milliseconds 700 }
+  Check '05 all four rolled up again: the column is as it was' ((ColState) -eq '甲 1000,408,300,36 | 乙 1000,452,300,36 | 丙 1000,496,300,36 | 丁 1000,540,300,36') (ColState)
+  # one alone still opens in full
+  $c = ChevronPt 乙; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1300; [G]::MoveTo(1450, 200); Start-Sleep -Milliseconds 900
+  Check '05 one of them opened alone has its full height' ((WinH 乙) -eq 260 -and (ColClean) -eq '') (ColState)
+  $c = ChevronPt 乙; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1100; [G]::MoveTo(1450, 200); Start-Sleep -Milliseconds 700
+}
+if ($Part -match 'r05') {
+  RecStart "05-$Tag" -X 960 -Y 370 -W 400 -H 500 -Fps 20
+  $i = 0
+  foreach ($n in $SfCol) {
+    $i++
+    RecMark "点第 $i 个栅栏的箭头"
+    # clicked as the pointer arrives, before the hover time: a row pushed to the bottom of the
+    # screen rises as a whole when a hover expansion opens it, and the arrow leaves the pointer
+    $c = ChevronPt $n; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1500
+    [G]::MoveTo(1380, 420); Start-Sleep -Milliseconds 700
+  }
+  RecStop
+}
+if ($Part -match 'c05|r05') { foreach ($n in $SfCol) { Pf fence delete $n | Out-Null }; Start-Sleep -Milliseconds 600 }
+
+
+function MergePair() {
+  foreach ($t in '合并甲', '合并乙') { Pf fence delete $t | Out-Null }
+  Start-Sleep -Milliseconds 500
+  Pf fence create --title 合并甲 --rect '300,200,300,260' | Out-Null
+  Pf fence create --title 合并乙 --rect '900,300,300,260' | Out-Null
+  Pf item move "$PfDesk\预算表.xlsx" "$PfDesk\发票.pdf" --to 合并甲 | Out-Null
+  Pf item move "$PfDesk\读书笔记.md" --to 合并乙 | Out-Null
+  Start-Sleep -Seconds 1; Park
+}
+# 合并甲 dragged by its title and let go right over 合并乙 (same place and size), the pointer on its title.
+function MergeOver() {
+  $p = TitlePt 合并甲; $q = TitlePt 合并乙
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300; MDown; Start-Sleep -Milliseconds 200
+  Glide $p[0] $p[1] $q[0] $q[1] 30 16
+  Start-Sleep -Milliseconds 500; MUp; Start-Sleep -Milliseconds 1200
+}
+if ($Part -match 'c07') {
+  Case '07 merged by a drop on a title: the keyboard and Ctrl+Z'
+  foreach ($k in 1, 2, 3) {
+    MergePair
+    # the desktop in front, as after a start: neither fence was clicked before
+    DeskClick 700 760 | Out-Null
+    MergeOver
+    $merged = -not (FenceGet 合并甲).windowRect.w
+    $fg = Fg
+    Check "07 merge $($k): the fence it merged into has the keyboard" ($merged -and $fg -match 'PecoFence\.Fence') "merged=$merged, foreground $fg"
+    Chord 0x11 0x5A; Start-Sleep -Milliseconds 1200
+    Check "07 merge $($k): Ctrl+Z right away takes the merge back" ((WinS 合并甲) -eq '300,200,300,260') "$(Saved 合并甲); foreground $(Fg)"
+  }
+}
+if ($Part -match 'r07') {
+  MergePair
+  DeskClick 700 760 | Out-Null
+  RecStart "07-$Tag" -X 250 -Y 150 -W 1000 -H 480 -Fps 25
+  RecMark '把一个栅栏拖到另一个栅栏的标题上松手，合并成标签页'
+  MergeOver
+  [G]::MoveTo(760, 600); Start-Sleep -Milliseconds 400
+  RecMark '马上按 Ctrl+Z'
+  Chord 0x11 0x5A; Start-Sleep -Milliseconds 1600
+  RecStop
+}
+if ($Part -match 'c07|r07') { foreach ($t in '合并甲', '合并乙') { Pf fence delete $t | Out-Null }; Start-Sleep -Milliseconds 600 }
+
+
 if ($Part -match 'c08|r08') {
   Pf fence create --title 展开中 --rect '300,200,300,260' | Out-Null
   Pf item move "$PfDesk\预算表.xlsx" "$PfDesk\发票.pdf" "$PfDesk\a.txt" "$PfDesk\合同.docx" "$PfDesk\清单.txt" --to 展开中 | Out-Null
@@ -270,50 +381,6 @@ if ($Part -match 'r08') {
 if ($Part -match 'c08|r08') { Pf settings set rollUp.hoverPeek true | Out-Null; Pf fence delete 展开中 | Out-Null; Start-Sleep -Milliseconds 600 }
 
 
-function MergePair() {
-  foreach ($t in '合并甲', '合并乙') { Pf fence delete $t | Out-Null }
-  Start-Sleep -Milliseconds 500
-  Pf fence create --title 合并甲 --rect '300,200,300,260' | Out-Null
-  Pf fence create --title 合并乙 --rect '900,300,300,260' | Out-Null
-  Pf item move "$PfDesk\预算表.xlsx" "$PfDesk\发票.pdf" --to 合并甲 | Out-Null
-  Pf item move "$PfDesk\读书笔记.md" --to 合并乙 | Out-Null
-  Start-Sleep -Seconds 1; Park
-}
-# 合并甲 dragged by its title and let go right over 合并乙 (same place and size), the pointer on its title.
-function MergeOver() {
-  $p = TitlePt 合并甲; $q = TitlePt 合并乙
-  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300; MDown; Start-Sleep -Milliseconds 200
-  Glide $p[0] $p[1] $q[0] $q[1] 30 16
-  Start-Sleep -Milliseconds 500; MUp; Start-Sleep -Milliseconds 1200
-}
-if ($Part -match 'c07') {
-  Case '07 merged by a drop on a title: the keyboard and Ctrl+Z'
-  foreach ($k in 1, 2, 3) {
-    MergePair
-    # the desktop in front, as after a start: neither fence was clicked before
-    DeskClick 700 760 | Out-Null
-    MergeOver
-    $merged = -not (FenceGet 合并甲).windowRect.w
-    $fg = Fg
-    Check "07 merge $($k): the fence it merged into has the keyboard" ($merged -and $fg -match 'PecoFence\.Fence') "merged=$merged, foreground $fg"
-    Chord 0x11 0x5A; Start-Sleep -Milliseconds 1200
-    Check "07 merge $($k): Ctrl+Z right away takes the merge back" ((WinS 合并甲) -eq '300,200,300,260') "$(Saved 合并甲); foreground $(Fg)"
-  }
-}
-if ($Part -match 'r07') {
-  MergePair
-  DeskClick 700 760 | Out-Null
-  RecStart "07-$Tag" -X 250 -Y 150 -W 1000 -H 480 -Fps 25
-  RecMark '把一个栅栏拖到另一个栅栏的标题上松手，合并成标签页'
-  MergeOver
-  [G]::MoveTo(760, 600); Start-Sleep -Milliseconds 400
-  RecMark '马上按 Ctrl+Z'
-  Chord 0x11 0x5A; Start-Sleep -Milliseconds 1600
-  RecStop
-}
-if ($Part -match 'c07|r07') { foreach ($t in '合并甲', '合并乙') { Pf fence delete $t | Out-Null }; Start-Sleep -Milliseconds 600 }
-
-
 function Cells() { $j = (Pf fence get inbox) | ConvertFrom-Json; if ($j.fence) { $j = $j.fence }; return $j.desktopCells }
 function ItemId($name) { foreach ($it in @(PfJson item list)) { if ($it -and "$($it.path)" -match [regex]::Escape($name)) { return "$($it.id)" } }; return '' }
 function CellOf($id) { $c = Cells; $v = $c.$id; if ($v) { return "$($v[0]),$($v[1])" }; return 'none' }
@@ -365,52 +432,6 @@ if ($Part -match 'c09|r09') {
   Remove-Item -LiteralPath (Join-Path $PfDesk 'zeta.txt'), (Join-Path $PfDesk 'omega.txt') -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 800
 }
-
-
-function PeekDim() { return [G]::IsWindowVisible([G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value)) }
-function PeekOverNotepad() { [G]::SetForegroundWindow($script:SfNp) | Out-Null; Start-Sleep -Milliseconds 500; [G]::MoveTo(800, 700); Start-Sleep -Milliseconds 200; PeekKey; Start-Sleep -Milliseconds 1200 }
-if ($Part -match 'c13|r13') {
-  Pf fence create --title 速览里 --rect '300,200,300,260' | Out-Null
-  Pf item move "$PfDesk\预算表.xlsx" "$PfDesk\发票.pdf" "$PfDesk\a.txt" --to 速览里 | Out-Null
-  Start-Process notepad; Start-Sleep -Seconds 3
-  $script:SfNp = [IntPtr]::Zero
-  foreach ($pr in @(Get-Process notepad -ErrorAction SilentlyContinue)) { if ($pr.MainWindowHandle -ne [IntPtr]::Zero) { $script:SfNp = $pr.MainWindowHandle } }
-  [L]::MoveWindow($script:SfNp, 100, 60, 1400, 760, $true) | Out-Null; Start-Sleep -Milliseconds 800
-}
-if ($Part -match 'c13') {
-  Case '13 Esc during a Peek after the title of a fence was used'
-  $n = 0
-  foreach ($what in 'nothing touched', 'a click on the title', 'the fence dragged by its title', 'a double-click on the title (rolled up)', 'a click on an icon') {
-    $n++
-    PeekOverNotepad
-    $on = PeekDim
-    $p = TitlePt 速览里
-    if ($n -eq 2) { [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500 }
-    if ($n -eq 3) { DragTo $p[0] $p[1] ($p[0] + 200) ($p[1] + 100) 12 }
-    if ($n -eq 4) { DblClick $p[0] $p[1]; Start-Sleep -Milliseconds 900 }
-    if ($n -eq 5) { $r = Win 速览里; [G]::Click($r.L + 50, $r.T + 90); Start-Sleep -Milliseconds 500 }
-    [G]::Press(0x1B); Start-Sleep -Milliseconds 900
-    Check "13 after $($what): one Esc ends the Peek" ($on -and -not (PeekDim)) "Peek on before: $on, after Esc: $(PeekDim), foreground $(Fg)"
-    if (PeekDim) { PeekKey; Start-Sleep -Milliseconds 900 }
-    Pf fence unroll 速览里 | Out-Null; Pf fence move 速览里 --rect '300,200,300,260' | Out-Null; Start-Sleep -Milliseconds 900
-  }
-  # Esc with a selection in a fence that is in front, no Peek: the selection ends, nothing else
-  CloseWindows; Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 800
-  $r = Win 速览里; [G]::Click($r.L + 50, $r.T + 90); Start-Sleep -Milliseconds 400; [G]::Press(0x1B); Start-Sleep -Milliseconds 500
-  Check '13 without a Peek, Esc in a fence only ends the selection' ((Fg) -match '速览里' -and -not (PeekDim)) "foreground $(Fg)"
-}
-if ($Part -match 'r13') {
-  PeekOverNotepad
-  RecStart "13-$Tag" -X 0 -Y 0 -W 1600 -H 900 -Fps 12
-  RecMark '速览中（窗口被压暗），拖动一个栅栏换位置'
-  $p = TitlePt 速览里; DragTo $p[0] $p[1] ($p[0] + 300) ($p[1] + 160) 12
-  [G]::MoveTo(1200, 700); Start-Sleep -Milliseconds 500
-  RecMark '按 Esc'
-  [G]::Press(0x1B); Start-Sleep -Milliseconds 1800
-  RecStop
-  if (PeekDim) { PeekKey; Start-Sleep -Milliseconds 900 }
-}
-if ($Part -match 'c13|r13') { CloseWindows; Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Pf fence delete 速览里 | Out-Null; Start-Sleep -Milliseconds 600 }
 
 
 if ($Part -match 'c10|r10') {
@@ -527,3 +548,49 @@ if ($Part -match 'r11') {
   Park
 }
 if ($Part -match 'c11|r11') { Pf fence delete 锁住的 | Out-Null; Start-Sleep -Milliseconds 600 }
+
+
+function PeekDim() { return [G]::IsWindowVisible([G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value)) }
+function PeekOverNotepad() { [G]::SetForegroundWindow($script:SfNp) | Out-Null; Start-Sleep -Milliseconds 500; [G]::MoveTo(800, 700); Start-Sleep -Milliseconds 200; PeekKey; Start-Sleep -Milliseconds 1200 }
+if ($Part -match 'c13|r13') {
+  Pf fence create --title 速览里 --rect '300,200,300,260' | Out-Null
+  Pf item move "$PfDesk\预算表.xlsx" "$PfDesk\发票.pdf" "$PfDesk\a.txt" --to 速览里 | Out-Null
+  Start-Process notepad; Start-Sleep -Seconds 3
+  $script:SfNp = [IntPtr]::Zero
+  foreach ($pr in @(Get-Process notepad -ErrorAction SilentlyContinue)) { if ($pr.MainWindowHandle -ne [IntPtr]::Zero) { $script:SfNp = $pr.MainWindowHandle } }
+  [L]::MoveWindow($script:SfNp, 100, 60, 1400, 760, $true) | Out-Null; Start-Sleep -Milliseconds 800
+}
+if ($Part -match 'c13') {
+  Case '13 Esc during a Peek after the title of a fence was used'
+  $n = 0
+  foreach ($what in 'nothing touched', 'a click on the title', 'the fence dragged by its title', 'a double-click on the title (rolled up)', 'a click on an icon') {
+    $n++
+    PeekOverNotepad
+    $on = PeekDim
+    $p = TitlePt 速览里
+    if ($n -eq 2) { [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500 }
+    if ($n -eq 3) { DragTo $p[0] $p[1] ($p[0] + 200) ($p[1] + 100) 12 }
+    if ($n -eq 4) { DblClick $p[0] $p[1]; Start-Sleep -Milliseconds 900 }
+    if ($n -eq 5) { $r = Win 速览里; [G]::Click($r.L + 50, $r.T + 90); Start-Sleep -Milliseconds 500 }
+    [G]::Press(0x1B); Start-Sleep -Milliseconds 900
+    Check "13 after $($what): one Esc ends the Peek" ($on -and -not (PeekDim)) "Peek on before: $on, after Esc: $(PeekDim), foreground $(Fg)"
+    if (PeekDim) { PeekKey; Start-Sleep -Milliseconds 900 }
+    Pf fence unroll 速览里 | Out-Null; Pf fence move 速览里 --rect '300,200,300,260' | Out-Null; Start-Sleep -Milliseconds 900
+  }
+  # Esc with a selection in a fence that is in front, no Peek: the selection ends, nothing else
+  CloseWindows; Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 800
+  $r = Win 速览里; [G]::Click($r.L + 50, $r.T + 90); Start-Sleep -Milliseconds 400; [G]::Press(0x1B); Start-Sleep -Milliseconds 500
+  Check '13 without a Peek, Esc in a fence only ends the selection' ((Fg) -match '速览里' -and -not (PeekDim)) "foreground $(Fg)"
+}
+if ($Part -match 'r13') {
+  PeekOverNotepad
+  RecStart "13-$Tag" -X 0 -Y 0 -W 1600 -H 900 -Fps 12
+  RecMark '速览中（窗口被压暗），拖动一个栅栏换位置'
+  $p = TitlePt 速览里; DragTo $p[0] $p[1] ($p[0] + 300) ($p[1] + 160) 12
+  [G]::MoveTo(1200, 700); Start-Sleep -Milliseconds 500
+  RecMark '按 Esc'
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 1800
+  RecStop
+  if (PeekDim) { PeekKey; Start-Sleep -Milliseconds 900 }
+}
+if ($Part -match 'c13|r13') { CloseWindows; Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Pf fence delete 速览里 | Out-Null; Start-Sleep -Milliseconds 600 }
