@@ -2874,6 +2874,14 @@ impl FenceWindow {
             .and_then(|v| v.desktop_free_changes())
     }
 
+    /// 自由摆放: see `FenceViewState::desktop_off_screen`.
+    pub fn desktop_off_screen(&self, items: &[ItemId]) -> usize {
+        self.view
+            .borrow()
+            .as_ref()
+            .map_or(0, |v| v.desktop_off_screen(items))
+    }
+
     /// 像桌面一样排列 is on for this window.
     pub fn is_desktop_arranged(&self) -> bool {
         self.view

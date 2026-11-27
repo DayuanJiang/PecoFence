@@ -1957,6 +1957,19 @@ impl App {
         }
         if let Some(inbox) = self.state.inbox_id() {
             self.show_dropped(items, inbox);
+            // No cell left on screen for some of them: say so, with 撤销.
+            let hidden = self
+                .fences
+                .get(&inbox)
+                .map_or(0, |w| w.desktop_off_screen(items));
+            if hidden > 0 {
+                tracing::info!(
+                    dropped = items.len(),
+                    hidden,
+                    "icons dropped on the desktop: some stand off the screen, no free cell was left"
+                );
+                self.offer_undo_off_screen(inbox, hidden);
+            }
         }
     }
 

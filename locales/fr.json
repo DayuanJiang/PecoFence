@@ -929,6 +929,8 @@
   "栅栏“{0}”现在只在“{1}”上显示，切换到那个虚拟桌面就能看到它。": "Le groupe « {0} » ne s’affiche plus que sur « {1} ». Passez à ce bureau virtuel pour le voir.",
   "“{0}”现在只在“{1}”上显示": "« {0} » ne s’affiche plus que sur « {1} »",
   "切换到那个虚拟桌面就能看到它；点“撤销”让它回到这个桌面。": "Passez à ce bureau virtuel pour le voir, ou cliquez sur Annuler pour le ramener sur celui-ci.",
+  "桌面放不下，有 {0} 个图标没有位置": "Plus de place sur le bureau pour {0} icônes",
+  "它们排到了屏幕右边，可能看不到。点“撤销”，或按 Ctrl+Z，把刚拖来的图标放回原来的栅栏。": "Elles sont au-delà du bord droit de l’écran et peuvent être invisibles. Cliquez sur Annuler ou appuyez sur Ctrl+Z pour remettre dans leurs groupes les icônes que vous venez de faire glisser.",
   "按 Win+Ctrl+左右键切换虚拟桌面时，不属于那个桌面的栅栏会淡出": "Quand vous changez de bureau virtuel avec Win+Ctrl+Gauche/Droite, les groupes qui n’appartiennent pas à ce bureau s’estompent",
   "只在“{0}”上显示": "Uniquement sur « {0} »",
   "每个虚拟桌面各用一套栅栏": "Des groupes propres à chaque bureau virtuel",

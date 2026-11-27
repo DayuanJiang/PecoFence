@@ -10,10 +10,12 @@
 #   X  a sorted fence says why its icons cannot be put in another order (dndin-02)
 #   W  the wheel scrolls the fence under a dragged icon (dndin-08)
 #   V  a row dragged in 列表 shows the row itself, not a large white card (dndin-09)
+#   O  icons let go on a desktop without free cells: a notice says how many are off the
+#      screen, its 撤销 takes them back (dndin-06)
 #   F  a folder fence's file let go on the desktop lands there, whatever the rules say, and
 #      Ctrl+Z brings it back (dndin-11, dndin-12)
 # Parts with run.sh --var Part=...; default all. 1600x900 at 100 %.
-if (-not $Part) { $Part = 'USGPTQXWVF' }
+if (-not $Part) { $Part = 'USGPTQXWVFO' }
 trap { PfTrap $_; continue }
 
 function Names($t) { return @(@(PfJson item list --fence $t) | Where-Object { $_ -and $_.name } | ForEach-Object { $_.name -replace '\.(txt|lnk)$', '' }) }
@@ -285,4 +287,26 @@ if ($Part -match 'F') {
   CtrlZ; Start-Sleep -Milliseconds 1500
   Pf fence delete $pt | Out-Null
   Pf rule remove 'md to RuleMd' | Out-Null
+}
+
+if ($Part -match 'O') {
+  Case 'O a desktop without free cells (dndin-06)'
+  ResetAlpha
+  # four fences cover the desktop but for the strip beside the taskbar corner
+  NewFence 'CoverA' '0,410,410,440'; NewFence 'CoverB' '420,750,1180,100'; NewFence 'CoverC' '1450,0,150,740'; NewFence 'CoverD' '0,0,1440,50'
+  Start-Sleep -Milliseconds 1500
+  FocusIn 'Alpha'; Chord 0x11 0x41; Start-Sleep -Milliseconds 300
+  $c4 = CellPt 'Alpha' 4
+  $fs = FreeSpot 1300 600
+  $pos = LogPos
+  Hold $c4[0] $c4[1] $fs[0] $fs[1] 700; Drop 2500
+  Shot 'O-after-drop'
+  $said = @(LogSince $pos 'some stand off the screen|undo notice shown for icons dropped on a full desktop') -join ' ## '
+  $hidden = if ($said -match 'hidden=(\d+)') { [int]$Matches[1] } else { 0 }
+  Check 'O1 ten icons let go on a desktop with less room: a notice says how many are off the screen' ($hidden -gt 0 -and $said -match 'undo notice shown') "$said"
+  $words = OcrText 1000 560 600 300 'O-notice'
+  Log "notice words: $words"
+  CtrlZ
+  Check 'O1 Ctrl+Z takes all ten back' ((Short 'Alpha') -eq $AlphaStart) (Short 'Alpha')
+  foreach ($n in 'CoverA', 'CoverB', 'CoverC', 'CoverD') { Pf fence delete $n | Out-Null }
 }

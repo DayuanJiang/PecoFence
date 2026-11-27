@@ -634,6 +634,19 @@ impl FenceViewState {
             .collect()
     }
 
+    /// 自由摆放: how many of `items` the latest placing put past the grid's edge, off the
+    /// screen, because no free cell was left for them.
+    pub(super) fn desktop_off_screen(&self, items: &[ItemId]) -> usize {
+        let Some((grid, placed)) = self.desktop_free.as_ref() else {
+            return 0;
+        };
+        self.items
+            .iter()
+            .zip(placed)
+            .filter(|(it, cell)| items.contains(&it.id) && !grid.inside(**cell))
+            .count()
+    }
+
     /// 自由摆放: the cells the latest pass gave icons other than their saved ones, and the saved
     /// cells it placed them from; None when every icon has its saved cell.
     pub(super) fn desktop_free_changes(
