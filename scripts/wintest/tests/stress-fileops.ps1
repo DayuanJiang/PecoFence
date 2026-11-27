@@ -5,8 +5,14 @@
 #   B  fileops-02: a click that brings the fence back from behind another window does not rename
 #   C  fileops-03: Ctrl+Backspace in the name box deletes a word and leaves no control character
 #   D  fileops-06: Delete pressed five times walks down the fence
+#   E  fileops-04: Enter with a name another file has keeps the name box open
+#   G  fileops-05: the name box stops at the longest name Windows takes
+#   H  fileops-10: Tab takes the name
+#   F  fileops-18: an Enter that changes the extension is held back once (restarts PecoFence with
+#      Explorer set to show extensions; keep it last)
+#   P  numbers only: how long after Ctrl+V the folder's change is taken up, six pastes in a row
 # Default: all parts.
-if (-not $Part) { $Part = 'ABCD' }
+if (-not $Part) { $Part = 'ABCDEGHFP' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\rec.ps1
 function SfClean() {
@@ -183,6 +189,140 @@ if ($Part -match 'D') {
     $want = if ($gap -eq 300) { 5 } else { 3 }
     Check "D Delete pressed 5 times, $gap ms apart: the files go one by one and the next icon is selected" ($gone -ge $want -and $failed -eq 0 -and $next -ne '') "files gone: $gone of 5 (at least $want); failed deletes in the log: $failed; F2 then names [$next]"
   }
+}
+if ($Part -match 'E') {
+  Case 'E fileops-04 a name another file has'
+  $p = ItemAt 'Files' 'f09 文件'
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; ParkMouse
+  RecStart 'fileops-04' -X $RX -Y $RY -W 1180 -H 780 -Fps 12
+  Start-Sleep -Milliseconds 300
+  RecMark '按 F2，输入另一个文件的名称 f10 文件'
+  [G]::Press(0x71); SfWaitRename 2000 | Out-Null; Start-Sleep -Milliseconds 300
+  [G]::Type('f10 文件'); Start-Sleep -Milliseconds 800
+  RecMark '按 Enter'
+  [G]::Press(0x0D); Start-Sleep -Milliseconds 2500
+  $text = SfBoxText
+  $kept = Test-Path -LiteralPath (Join-Path $PfDesk 'f09 文件.txt')
+  RecStop
+  Check 'E1 the name box stays open with the typed name' ($text -eq 'f10 文件' -and $kept) "box text [$text]; f09 still has its name: $kept"
+  # Only into the open box: on a build that closed it, the keys would go to the fence and open a file.
+  if ((SfRenameWin) -ne [IntPtr]::Zero) {
+    [G]::KeyDown(0x11); [G]::Press(0x41); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 100
+    [G]::Type('f09 新名'); Start-Sleep -Milliseconds 300; [G]::Press(0x0D); Start-Sleep -Milliseconds 1500
+  }
+  Check 'E2 another name and Enter rename the file' ((Test-Path -LiteralPath (Join-Path $PfDesk 'f09 新名.txt')) -and (SfRenameWin) -eq [IntPtr]::Zero) "f09 新名.txt there: $(Test-Path -LiteralPath (Join-Path $PfDesk 'f09 新名.txt')); box open: $((SfRenameWin) -ne [IntPtr]::Zero)"
+  SfEsc; ClearPfNotices; DeskClick | Out-Null
+}
+
+if ($Part -match 'G') {
+  Case 'G fileops-05 the longest name'
+  $p = ItemAt 'Files' 'f11 文件'
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; ParkMouse
+  RecStart 'fileops-05' -X $RX -Y $RY -W 1180 -H 780 -Fps 12
+  Start-Sleep -Milliseconds 300
+  RecMark '按 F2，输入 300 个字母'
+  [G]::Press(0x71); SfWaitRename 2000 | Out-Null; Start-Sleep -Milliseconds 300
+  [G]::Type(('x' * 300)); Start-Sleep -Milliseconds 1000
+  $len = "$(SfBoxText)".Length
+  RecMark '按 Enter'
+  [G]::Press(0x0D); Start-Sleep -Milliseconds 2500
+  RecStop
+  $want = 259 - ($PfDesk.Length + 1) - 4
+  $long = @(Get-ChildItem -LiteralPath $PfDesk | Where-Object { $_.Name -match '^x{50}' })
+  Check 'G1 the name box takes as many letters as the path has room for' ($len -eq $want) "letters taken: $len (room: $want)"
+  Check 'G2 Enter renames the file to that name' ($long.Count -eq 1 -and $long[0].Name.Length -eq $want + 4) "files named x...: $($long.Count), length $(if ($long.Count) { $long[0].Name.Length })"
+  ClearPfNotices
+  $long | Remove-Item -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 800
+  DeskClick | Out-Null
+}
+
+if ($Part -match 'H') {
+  Case 'H fileops-10 Tab takes the name'
+  $p = ItemAt 'Files' 'f12 文件'
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; ParkMouse
+  RecStart 'fileops-10' -X $RX -Y $RY -W $RW -H 200 -Fps 20
+  Start-Sleep -Milliseconds 300
+  RecMark '按 F2，输入新名称'
+  [G]::Press(0x71); SfWaitRename 2000 | Out-Null; Start-Sleep -Milliseconds 300
+  [G]::Type('f12 制表键'); Start-Sleep -Milliseconds 800
+  RecMark '按 Tab'
+  [G]::Press(0x09); Start-Sleep -Milliseconds 1500
+  $open = (SfRenameWin) -ne [IntPtr]::Zero
+  RecStop
+  Check 'H1 Tab closes the name box and renames the file' (-not $open -and (Test-Path -LiteralPath (Join-Path $PfDesk 'f12 制表键.txt'))) "box open: $open; renamed: $(Test-Path -LiteralPath (Join-Path $PfDesk 'f12 制表键.txt'))"
+  SfEsc; DeskClick | Out-Null
+}
+
+if ($Part -match 'P') {
+  Case 'P how soon a paste is taken up'
+  $n = @(SfNames 'Files' | Where-Object { $_ -match '^f13' })[0]
+  $p = ItemAt 'Files' $n
+  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
+  foreach ($k in 1..6) {
+    [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 300
+    [G]::KeyDown(0x11); [G]::Press(0x43); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 300
+    [G]::KeyDown(0x11); [G]::Press(0x56); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 1800
+  }
+  $log = @(Get-Content (PfLogPath) -Encoding UTF8); $new = @($log[$n0..($log.Count - 1)])
+  $ms = @(); $t0 = $null
+  foreach ($l in $new) {
+    if ($l -match '^(\S+Z)\s.*paste copies files within their folder') { $t0 = [DateTimeOffset]::Parse($Matches[1]) }
+    elseif ($t0 -and $l -match '^(\S+Z)\s.*fs change batch armed') { $ms += [int]([DateTimeOffset]::Parse($Matches[1]) - $t0).TotalMilliseconds; $t0 = $null }
+  }
+  Check 'P ms from Ctrl+V to the folder change being taken up, six pastes in a row (numbers only)' $true "animations on: $($ms -join ', ')"
+  Get-ChildItem -LiteralPath $PfDesk -Filter '* - Copy*' | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
+if ($Part -match 'F') {
+  Case 'F fileops-18 an Enter that changes the extension'
+  Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class SfShell {
+  [DllImport("shell32.dll")] static extern void SHGetSetSettings(byte[] s, uint mask, bool set);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, string l, uint f, uint t, out IntPtr r);
+  public static bool ShowExt() { var s = new byte[64]; SHGetSetSettings(s, 0x2, false); return (s[0] & 0x02) != 0; }
+  public static void SetShowExt(bool on) {
+    var s = new byte[64]; SHGetSetSettings(s, 0x2, false);
+    s[0] = on ? (byte)(s[0] | 0x02) : (byte)(s[0] & ~0x02);
+    SHGetSetSettings(s, 0x2, true);
+    IntPtr r; SendMessageTimeoutW((IntPtr)0xFFFF, 0x1A, IntPtr.Zero, "ShellState", 2, 3000, out r);
+  }
+}
+'@
+  PfQuit
+  $extWas = [SfShell]::ShowExt()
+  [SfShell]::SetShowExt($true); Start-Sleep -Seconds 2
+  foreach ($k in 1..3) { DeskFile "e$k 文档.txt" | Out-Null }
+  PfStart -Script @('sleep 3600000') -Lang 'zh-CN'
+  Start-Sleep -Seconds 4
+  ClearPfNotices
+  SfMk 'Ext' '420,440,500,240' '^e\d 文档'
+  ParkMouse; Start-Sleep -Seconds 3
+  $E = FenceGet 'Ext'
+  $p = ItemAt 'Ext' 'e1 文档.txt'
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; ParkMouse
+  RecStart 'fileops-18' -X $E.windowRect.x -Y $E.windowRect.y -W $E.windowRect.w -H $E.windowRect.h -Fps 20
+  Start-Sleep -Milliseconds 300
+  RecMark '按 F2，把名称改成 e1 文档.pdf'
+  [G]::Press(0x71); SfWaitRename 2000 | Out-Null; Start-Sleep -Milliseconds 300
+  [G]::KeyDown(0x11); [G]::Press(0x41); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 100
+  [G]::Type('e1 文档.pdf'); Start-Sleep -Milliseconds 800
+  RecMark '按 Enter'
+  [G]::Press(0x0D); Start-Sleep -Milliseconds 2200
+  $open = (SfRenameWin) -ne [IntPtr]::Zero
+  $still = Test-Path -LiteralPath (Join-Path $PfDesk 'e1 文档.txt')
+  RecStop
+  Check 'F1 the first Enter keeps the name box open and the file as it is' ($open -and $still) "box open: $open; e1 文档.txt still there: $still"
+  if ($open) { [G]::Press(0x0D); Start-Sleep -Milliseconds 1500 }
+  Check 'F2 a second Enter renames it' ((Test-Path -LiteralPath (Join-Path $PfDesk 'e1 文档.pdf')) -and (SfRenameWin) -eq [IntPtr]::Zero) "e1 文档.pdf there: $(Test-Path -LiteralPath (Join-Path $PfDesk 'e1 文档.pdf'))"
+  # The same extension in another name: no question.
+  $p = ItemAt 'Ext' 'e2 文档.txt'
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; [G]::Press(0x71); SfWaitRename 2000 | Out-Null; Start-Sleep -Milliseconds 300
+  [G]::Type('e2 新名'); Start-Sleep -Milliseconds 200; [G]::Press(0x0D); Start-Sleep -Milliseconds 1500
+  Check 'F3 a new name with the old extension is taken at the first Enter' (Test-Path -LiteralPath (Join-Path $PfDesk 'e2 新名.txt')) "e2 新名.txt there: $(Test-Path -LiteralPath (Join-Path $PfDesk 'e2 新名.txt'))"
+  SfEsc
+  PfQuit
+  [SfShell]::SetShowExt($extWas)
 }
 [Anim]::Set($AnimWas)
 SfClean
