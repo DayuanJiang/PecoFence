@@ -166,6 +166,25 @@ pub fn pick_folder_at(x: i32, y: i32, title: &str) -> Result<Option<PathBuf>> {
     picked
 }
 
+/// Brings this process's open file dialog titled `title` to the front; false when there is
+/// none on screen.
+pub fn raise_dialog(title: &str) -> bool {
+    // SAFETY: plain FFI call.
+    let own = unsafe { GetCurrentProcessId() };
+    for hwnd in crate::desktop::windows_of_class("#32770") {
+        if crate::desktop::window_pid(hwnd) != own || !crate::desktop::is_visible(hwnd) {
+            continue;
+        }
+        let mut buf = [0u16; 256];
+        // SAFETY: the buffer outlives the call and its length is passed.
+        let n = unsafe { GetWindowTextW(hwnd, windows_core::PWSTR(buf.as_mut_ptr()), buf.len() as i32) };
+        if String::from_utf16_lossy(&buf[..n.max(0) as usize]) == title {
+            return crate::window::claim_foreground(hwnd);
+        }
+    }
+    false
+}
+
 /// "Select folder" picker. `None` when the user cancelled.
 pub fn pick_folder(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> {
     let title_w = to_wide(title);

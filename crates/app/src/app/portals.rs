@@ -188,19 +188,37 @@ impl App {
     /// The folder picker of 「在此显示文件夹…」 and 「选择其他文件夹…」, opened with its corner at
     /// (`x`, `y`) on a thread of its own; `then` runs here with the folder picked. Run on this
     /// thread, it kept every fence waiting for as long as it was open: an icon double-clicked
-    /// meanwhile opened only after the picker had closed (stress round marquee-12).
+    /// meanwhile opened only after the picker had closed (stress round marquee-12). Only one
+    /// is open at a time.
     pub(super) fn pick_folder_then(
         &mut self,
         x: i32,
         y: i32,
         then: impl FnOnce(&mut App, PathBuf) + Send + 'static,
     ) {
+        use std::sync::atomic::Ordering;
         let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
         let title = pecofence_core::i18n::text("选择要在桌面显示的文件夹");
+        // One picker at a time: asked for again, the open one comes to the front (what it
+        // was first asked for stands).
+        if self.folder_picker_open.swap(true, Ordering::SeqCst) {
+            let raised = pecofence_platform::filedialog::raise_dialog(title);
+            tracing::info!(raised, "folder picker asked for while one is open: that one comes to the front");
+            return;
+        }
         tracing::info!(x, y, "folder picker opens");
+        /// Says the picker is closed when its thread ends, however it ends.
+        struct Closed(std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Closed {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let closed = Closed(self.folder_picker_open.clone());
         let spawned = std::thread::Builder::new()
             .name("pecofence-folder-picker".into())
             .spawn(move || {
+                let _closed = closed;
                 // OLE: files can be dragged inside the picker.
                 let _ole = pecofence_platform::com::OleGuard::init();
                 match pecofence_platform::filedialog::pick_folder_at(x, y, title) {

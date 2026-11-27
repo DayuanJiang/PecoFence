@@ -511,6 +511,8 @@ pub struct App {
     /// The buttons that were clicked, fading out (their window hides itself at the end), and
     /// the rectangle that fades with them.
     marquee_offer_leaving: Option<(crate::marquee_offer::MarqueeOffer, RECT)>,
+    /// The folder picker of 「在此显示文件夹…」 / 「选择其他文件夹…」 is open (on its own thread).
+    folder_picker_open: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The welcome, what's-new and 对话框跳转 notices may show (not under a test script or
     /// `--exit-after`).
     notices: bool,
@@ -2292,6 +2294,7 @@ impl App {
             undo_waiting: false,
             marquee_offer: None,
             marquee_offer_leaving: None,
+            folder_picker_open: Default::default(),
             notices: args.exit_after_ms.is_none() && args.test_script.is_none(),
             tip_drags: HashMap::new(),
             settings_ring: None,

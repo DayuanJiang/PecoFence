@@ -775,7 +775,21 @@ function PartN() {
   $still = (Pickers).Count
   Check 'O with the picker open, a file double-clicked in a fence opens' ($n1 -gt $n0 -and $still -eq 1) "Notepad processes $n0 -> $n1 (说明 in 开 at $($ip -join ','), the picker at $(RS $dr)); pickers open $still"
   Check 'O with the picker open, the command line is answered' ($cliMs -lt 2500 -and $cliOut -match '桌面') "fence list took $cliMs ms"
+  # Notepad is in front now: Alt+Tab goes back to the picker (it has no button on the taskbar)
+  Start-Sleep -Milliseconds 800
+  $fg0 = Fg
+  Chord 0x12 0x09; Start-Sleep -Milliseconds 1200
+  $back = ([L]::GetForegroundWindow() -eq $dlg)
+  Check 'N Alt+Tab from the window that opened over it goes back to the picker' $back "in front before: $fg0; after Alt+Tab: $(Fg)"
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 600
+  # asked for again from the tray menu: no second picker, the open one is in front
+  [G]::SetForegroundWindow([G]::FindWindowW('Progman', [NullString]::Value)) | Out-Null; Start-Sleep -Milliseconds 300
+  $tm2 = TrayMenu; Start-Sleep -Milliseconds 300
+  $ok2 = (SubPick '在桌面显示文件夹') -and (SubPick '选择其他文件夹')
+  Start-Sleep -Milliseconds 1500
+  $open2 = (Pickers).Count
+  Check 'N asked for again while it is open: still one picker, and it is in front' ($ok2 -and $open2 -eq 1 -and [L]::GetForegroundWindow() -eq $dlg) "menu rows found=$ok2; pickers open $open2; in front: $(Fg)"
+  CloseMenus
   $closed = PickFolderIn $dlg $pd; Start-Sleep -Milliseconds 1500
   $ff = FolderFence 'pfmq-folder'
   $fr = if ($ff) { @([int]$ff.rect.x, [int]$ff.rect.y, [int]$ff.rect.w, [int]$ff.rect.h) } else { @(0, 0, 0, 0) }
