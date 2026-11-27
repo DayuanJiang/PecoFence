@@ -58,7 +58,12 @@ fn sync(t: &mut Tracker) {
     match result {
         Ok(()) => {
             t.listening = want;
-            tracing::debug!(want, double_ctrl = t.on, close_key = t.close_for.is_some(), "raw keyboard input");
+            tracing::debug!(
+                want,
+                double_ctrl = t.on,
+                close_key = t.close_for.is_some(),
+                "raw keyboard input"
+            );
         }
         Err(e) => tracing::warn!(error = %e, want, "raw keyboard registration failed"),
     }

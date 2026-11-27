@@ -154,7 +154,6 @@ const CLOSE_AFTER_MS: u32 = 150;
 /// How long the title bar waits for the page before it changes anyway.
 const THEME_FALLBACK_MS: u32 = 250;
 
-
 pub struct SettingsHost {
     window: Window,
     state: Rc<RefCell<HostState>>,
