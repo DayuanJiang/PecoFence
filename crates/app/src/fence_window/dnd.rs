@@ -205,7 +205,8 @@ pub(super) fn transfer_mode(effect: DropEffect) -> Option<TransferMode> {
 /// The effects a right-button drag can pick from, in Explorer's menu order, limited to what
 /// the source allows and this target performs (`candidates`).
 pub(super) fn right_drag_choices(candidates: &[DropEffect], allowed: u32) -> Vec<DropEffect> {
-    [DropEffect::Move, DropEffect::Copy, DropEffect::Link]
+    // File Explorer's order: 复制到当前位置, 移动到当前位置, 在当前位置创建快捷方式.
+    [DropEffect::Copy, DropEffect::Move, DropEffect::Link]
         .into_iter()
         .filter(|e| candidates.contains(e) && e.to_raw() & allowed != 0)
         .collect()
@@ -240,7 +241,7 @@ pub(super) const CMD_RDRAG_COPY: u32 = 2;
 pub(super) const CMD_RDRAG_LINK: u32 = 3;
 pub(super) const CMD_RDRAG_CANCEL: u32 = 4;
 
-/// Explorer's right-button-drag menu at the drop point (移动到当前位置 / 复制到当前位置 /
+/// Explorer's right-button-drag menu at the drop point (复制到当前位置 / 移动到当前位置 /
 /// 在当前位置创建快捷方式 / 取消; the effect the modifiers would have produced is the bold
 /// default). Runs a menu loop **with no borrow held**; returns the chosen effect, `None` for
 /// 取消 / Esc / a click elsewhere.

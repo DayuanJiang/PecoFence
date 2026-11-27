@@ -579,9 +579,10 @@ fn shell_drop_landed_lists_new_desktop_entries() {
 #[test]
 fn right_drag_choices_follow_source_and_target() {
     let all = [DropEffect::Move, DropEffect::Copy, DropEffect::Link];
+    // In File Explorer's order: copy, move, shortcut.
     assert_eq!(
         right_drag_choices(&all, dragdrop::ALL_EFFECTS),
-        all.to_vec()
+        vec![DropEffect::Copy, DropEffect::Move, DropEffect::Link]
     );
     assert_eq!(
         right_drag_choices(&all, DropEffect::Copy.to_raw() | DropEffect::Link.to_raw()),
