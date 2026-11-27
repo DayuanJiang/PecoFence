@@ -422,6 +422,8 @@ pub struct App {
     fs_pending: Arc<Mutex<Vec<FsEvent>>>,
     /// Finished shell file operations from the worker threads (see `fileops.rs`).
     fileops_done: fileops::FileOpResults,
+    /// Launches that ended on their worker threads (`start_launch`).
+    launches_done: Arc<Mutex<Vec<items::Launched>>>,
     /// File operations still running: their PendingRoutes must not expire mid-copy.
     fileops_running: usize,
     /// Serial of the last file operation started (`run_fileop`).
@@ -2130,6 +2132,7 @@ impl App {
             fits_at_once: false,
             fs_pending,
             fileops_done: Arc::new(Mutex::new(Vec::new())),
+            launches_done: Arc::new(Mutex::new(Vec::new())),
             fileops_running: 0,
             fileop_serial: 0,
             deleting: HashSet::new(),
@@ -2789,6 +2792,7 @@ impl App {
     pub fn process_commands(&mut self) {
         self.check_cut_clipboard();
         self.drain_fileops();
+        self.drain_launches();
         self.drain_ipc();
         self.drain_updates();
         self.drain_plugins();

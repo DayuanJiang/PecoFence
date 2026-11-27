@@ -717,9 +717,8 @@ impl App {
             }
             (RowKind::File { .. }, Some((p, _)), None) => {
                 self.end_peek("search: whole-computer result opened");
-                if let Err(e) = shell::shell_execute(&p, None, Some(self.control.hwnd())) {
-                    tracing::warn!(error = %e, path = %p.display(), "search: open failed");
-                }
+                let owner = self.control.hwnd();
+                self.start_launch(None, p, false, Some(owner));
             }
             _ => {}
         }

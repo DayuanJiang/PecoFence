@@ -1553,8 +1553,12 @@ impl AppState {
 
         for entry in entries {
             let key = ItemKey::from_path(&entry.path.to_string_lossy());
-            let (icon_key, _) =
-                crate::icons::icon_key_for(&entry.path, entry.is_folder, entry.mtime);
+            let (icon_key, _) = crate::icons::icon_key_for_entry(
+                &entry.path,
+                entry.is_folder,
+                entry.mtime,
+                entry.attributes,
+            );
             if let Some(&id) = self.catalog.get(&key) {
                 seen.insert(id);
                 let mut returned = false;
@@ -3690,7 +3694,12 @@ pub(crate) fn entry_display_name(entry: &DesktopEntry) -> String {
 /// already known, else the shell's name for it.
 fn runtime_item(entry: DesktopEntry, display_name: Option<String>) -> Item {
     let path_str = entry.path.to_string_lossy().to_string();
-    let (icon_key, _) = crate::icons::icon_key_for(&entry.path, entry.is_folder, entry.mtime);
+    let (icon_key, _) = crate::icons::icon_key_for_entry(
+        &entry.path,
+        entry.is_folder,
+        entry.mtime,
+        entry.attributes,
+    );
     let display_name = display_name.unwrap_or_else(|| entry_display_name(&entry));
     Item {
         id: portal_item_id(&path_str),

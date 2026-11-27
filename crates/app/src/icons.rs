@@ -800,6 +800,24 @@ pub fn icon_key_for(path: &Path, is_folder: bool, mtime: i64) -> (IconKey, bool)
     (key, picture != FilePicture::Thumbnail && !is_folder)
 }
 
+/// [`icon_key_for`] for a file with the attributes `attrs`. A cloud file that is only online
+/// has a key of its own: the shell hands back the icon of its type without reading the file,
+/// and once Windows has downloaded it (its modified time stays the same) the file's own
+/// picture is asked for.
+pub fn icon_key_for_entry(path: &Path, is_folder: bool, mtime: i64, attrs: u32) -> (IconKey, bool) {
+    let (key, icon_only) = icon_key_for(path, is_folder, mtime);
+    let key = match key {
+        IconKey::ByContent { path, mtime } if shell::attrs_online_only(attrs) => {
+            IconKey::ByContent {
+                path,
+                mtime: !mtime,
+            }
+        }
+        other => other,
+    };
+    (key, icon_only)
+}
+
 /// `.pdf` for `a.PDF`, empty without an extension.
 fn extension(path: &Path) -> String {
     path.extension()
@@ -1238,6 +1256,23 @@ mod tests {
     /// pictures stay thumbnails.
     #[test]
     fn folders_ask_for_previews() {
+        // A program that is only online in a cloud folder: another key than once it is on the
+        // disk (its time is the same), a text file's key is its type's either way.
+        let exe = Path::new("C:\\pf-test\\a.exe");
+        const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+        assert_ne!(
+            icon_key_for_entry(exe, false, 1, RECALL_ON_DATA_ACCESS).0,
+            icon_key_for_entry(exe, false, 1, 0x20).0
+        );
+        assert_eq!(
+            icon_key_for_entry(exe, false, 1, 0x20),
+            icon_key_for(exe, false, 1)
+        );
+        let txt = Path::new("C:\\pf-test\\a.txt");
+        assert_eq!(
+            icon_key_for_entry(txt, false, 1, RECALL_ON_DATA_ACCESS).0,
+            icon_key_for_entry(txt, false, 1, 0x20).0
+        );
         assert!(!icon_key_for(Path::new("C:\\pf-test\\Photos"), true, 1).1);
         assert!(icon_key_for(Path::new("C:\\pf-test\\a.txt"), false, 1).1);
         assert!(icon_key_for(Path::new("C:\\pf-test\\a.website"), false, 1).1);

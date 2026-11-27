@@ -379,3 +379,5 @@ rename-focus-1     4   ec2    release pr257-rename-focus.ps1         --var Click
 rename-focus-2     3   ec2    release pr257-rename-focus.ps1         --var Click=double
 # Feedback #213: Delete with 20,000 items in the Recycle Bin takes as long as with an empty bin (--var Part=WIN: Windows' own desktop, to compare).
 fb213-delete       3   ec2    release fb213-delete-latency.ps1       --var Part=PF
+# Feedback #226: an online-only cloud file (OneDrive) opened from a folder fence: showing the folder downloads nothing, and the other fences go on working while Windows downloads the file (a cloud folder of the test's own, Cloud Files API).
+fb226-cloud        2   ec2    release fb226-cloud-launch.ps1

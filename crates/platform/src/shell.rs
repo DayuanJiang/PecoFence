@@ -732,9 +732,15 @@ pub fn shell_image(path: &Path, size_px: u32, icon_only: bool) -> Result<ShellIm
 /// read it: a copy or an unpacker still writing it, a virus scanner checking a new program. The
 /// shell then cannot read the icon out of the file and hands back the generic one as if it were
 /// the file's own. The check opens the file for an instant, for reading, sharing reading and
-/// deleting but not writing, so that a writer shows.
+/// deleting but not writing, so that a writer shows. A cloud file that is only online is not
+/// opened and counts as free: Windows downloads such a file as soon as it is opened for reading
+/// (feedback #226: a folder fence downloaded every online-only program and shortcut of a cloud
+/// folder for its icon, which File Explorer does not).
 pub fn file_busy(path: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
+    if file_attributes(path) & ATTRS_NOT_HERE != 0 {
+        return false;
+    }
     const FILE_SHARE_READ: u32 = 0x1;
     const FILE_SHARE_DELETE: u32 = 0x4;
     const ERROR_SHARING_VIOLATION: i32 = 32;
@@ -1089,6 +1095,17 @@ const ATTRS_RECALL: u32 = 0x4_0000 | 0x40_0000;
 /// File attributes that say reading the file fetches it first: offline storage
 /// (`FILE_ATTRIBUTE_OFFLINE`), or such a cloud file.
 const ATTRS_NOT_HERE: u32 = 0x1000 | ATTRS_RECALL;
+
+/// Whether `path` is a cloud file that is only online (OneDrive's 「仅联机可用」): Windows
+/// downloads it when it is opened for reading.
+pub fn is_online_only(path: &Path) -> bool {
+    attrs_online_only(file_attributes(path))
+}
+
+/// [`is_online_only`] for file attributes already read.
+pub fn attrs_online_only(attrs: u32) -> bool {
+    attrs & ATTRS_RECALL != 0
+}
 
 /// The file attributes of `path` (of a link itself, not of what it points to); 0 when they
 /// cannot be read.
@@ -2191,7 +2208,13 @@ pub fn shortcut_info(path: &Path) -> Option<(String, Option<String>)> {
     }
 }
 
+/// Reads shortcut `path`. A shortcut that is a cloud file only online is not read (None, as
+/// for one that cannot be read): Windows would download it, and the caller would wait for that
+/// (feedback #226: the log line about a shortcut's generic icon downloaded it).
 fn load_shortcut(path: &Path) -> Option<IShellLinkW> {
+    if is_online_only(path) {
+        return None;
+    }
     let w = path_wide(path);
     // SAFETY: standard IShellLink usage; the path is NUL-terminated and outlives the call.
     unsafe {

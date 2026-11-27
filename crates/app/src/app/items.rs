@@ -44,6 +44,16 @@ pub(super) fn run_shell_paste(job: &ShellPaste) -> dragdrop::DropEffect {
     })
 }
 
+/// A launch that ended on its worker thread (`App::start_launch`).
+pub(super) struct Launched {
+    /// The fence item and the fence it was opened from; None for a path that is no item (a row
+    /// of the Peek search from the whole computer).
+    item: Option<(ItemId, FenceId)>,
+    path: PathBuf,
+    is_folder: bool,
+    error: Option<String>,
+}
+
 /// Why [`App::rename_item_to`] declined.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RenameError {
@@ -1484,14 +1494,97 @@ impl App {
                 return;
             }
         }
-        let _loads = pecofence_platform::shell_menu::LoadWatch::new("Launch");
-        match shell::shell_execute(&path, None, None) {
-            Ok(()) => {
-                self.note_opened(item);
-                self.folder_opened(item, from, &path, is_folder);
-            }
-            Err(e) => {
-                tracing::warn!(path = %path.display(), place = shell::path_place(&path), error = %e, "launch failed")
+        self.start_launch(Some((item, from)), path, is_folder, None);
+    }
+
+    /// Opens `path` with the shell on a thread of its own; `drain_launches` takes the outcome
+    /// (`item`: the fence item it is and the fence it was opened from). The shell's call comes
+    /// back only once the program has started, and for a cloud file that is only online (a
+    /// program or a shortcut in a OneDrive folder) Windows downloads the file first: minutes
+    /// for a big one. On the UI thread no fence did anything until then (feedback #226: 375 s
+    /// in the reporter's log; 13 s in a test with a download of 15 s).
+    pub(super) fn start_launch(
+        &mut self,
+        item: Option<(ItemId, FenceId)>,
+        path: PathBuf,
+        is_folder: bool,
+        owner: Option<HWND>,
+    ) {
+        let done = self.launches_done.clone();
+        let control = self.control.hwnd().0 as isize;
+        let owner = owner.map(|h| h.0 as isize);
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-launch".into())
+            .spawn(move || {
+                // The shell's verbs and the programs' own handlers want an STA.
+                let _sta = pecofence_platform::com::OleGuard::init();
+                let _loads = pecofence_platform::shell_menu::LoadWatch::new("Launch");
+                let started = Instant::now();
+                let owner = owner.map(|h| HWND(h as *mut core::ffi::c_void));
+                // A shortcut that is only online: the shell does not read such a file and says
+                // that no program opens it. Read here, Windows downloads it first.
+                let online_only = shell::is_online_only(&path);
+                if online_only && shell::is_link(&path) {
+                    let read = std::fs::read(&path).map(|b| b.len());
+                    tracing::info!(
+                        ok = read.is_ok(),
+                        bytes = read.unwrap_or(0),
+                        ms = crate::share_log::millis(started.elapsed()),
+                        "launch: an online-only shortcut was downloaded before it is opened"
+                    );
+                }
+                let error = shell::shell_execute(&path, None, owner)
+                    .err()
+                    .map(|e| e.to_string());
+                let ms = crate::share_log::millis(started.elapsed());
+                if ms >= 1000.0 {
+                    tracing::info!(
+                        ms,
+                        ok = error.is_none(),
+                        online_only,
+                        file_ext = shell::log_ext(&path),
+                        place = shell::path_place(&path),
+                        "launch: the shell took long to open the item (it waits while Windows downloads an online-only file)"
+                    );
+                }
+                if let Ok(mut d) = done.lock() {
+                    d.push(Launched {
+                        item,
+                        path,
+                        is_folder,
+                        error,
+                    });
+                }
+                window::post_message(
+                    HWND(control as *mut core::ffi::c_void),
+                    WM_APP_COMMAND,
+                    0,
+                    0,
+                );
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "launch thread failed to start");
+        }
+    }
+
+    /// The launches that ended (called from the command pump): an item that opened counts as
+    /// opened, a failure goes to the log.
+    pub(super) fn drain_launches(&mut self) {
+        let done: Vec<Launched> = self
+            .launches_done
+            .lock()
+            .map(|mut d| d.drain(..).collect())
+            .unwrap_or_default();
+        for l in done {
+            match (l.error, l.item) {
+                (Some(error), _) => {
+                    tracing::warn!(path = %l.path.display(), place = shell::path_place(&l.path), %error, "launch failed")
+                }
+                (None, Some((item, from))) => {
+                    self.note_opened(item);
+                    self.folder_opened(item, from, &l.path, l.is_folder);
+                }
+                (None, None) => {}
             }
         }
     }
