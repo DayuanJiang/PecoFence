@@ -10,10 +10,12 @@
 #        opened: the fence is back with its own height, and the drag left no step for Ctrl+Z
 #   c09  a hover expansion that pushes a fence over hand-placed desktop icons leaves them in
 #        their cells
+#   c10  a click on a tab of a fence that rests rolled up opens it on that tab (单击标题时 and
+#        只在双击标题或点箭头时; the click only moved the highlight)
 #   c13  one Esc ends a Peek also after a fence's title was clicked, dragged or double-clicked
 #   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
 # Default: every c part. 1600 x 900 at 100 %.
-if (-not $Part) { $Part = 'c01 c04 c07 c08 c09 c13' }
+if (-not $Part) { $Part = 'c01 c04 c07 c08 c09 c10 c13' }
 if (-not $Tag) { $Tag = 'after' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\pixels.ps1
@@ -408,3 +410,64 @@ if ($Part -match 'r13') {
   if (PeekDim) { PeekKey; Start-Sleep -Milliseconds 900 }
 }
 if ($Part -match 'c13|r13') { CloseWindows; Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Pf fence delete 速览里 | Out-Null; Start-Sleep -Milliseconds 600 }
+
+
+if ($Part -match 'c10|r10') {
+  Pf fence create --title T1 --rect '300,160,360,300' | Out-Null
+  Pf fence create --title T2 --rect '700,160,300,300' | Out-Null
+  Pf fence create --title T3 --rect '1050,160,300,300' | Out-Null
+  Pf item move "$PfDesk\预算表.xlsx" "$PfDesk\发票.pdf" --to T1 | Out-Null
+  Pf item move "$PfDesk\读书笔记.md" --to T2 | Out-Null
+  Pf item move "$PfDesk\旅行计划.txt" "$PfDesk\清单.txt" "$PfDesk\合同.docx" --to T3 | Out-Null
+  Pf fence merge T2 --into T1 | Out-Null; Pf fence merge T3 --into T1 | Out-Null
+  Start-Sleep -Seconds 1; Park
+  $script:SfTabs = [IntPtr]::Zero; foreach ($t in 'T1', 'T2', 'T3') { if ($script:SfTabs -eq [IntPtr]::Zero) { $script:SfTabs = Hw $t } }
+}
+# The tabbed fence rolled up by its arrow with the pointer away; then a click on tab $n (1 to 3).
+function TabsRolled() {
+  $r = Rect $script:SfTabs
+  if ($r.B - $r.T -gt 100) { [G]::Click($r.R - 20, $r.T + 18); Start-Sleep -Milliseconds 900 }
+  Park; Start-Sleep -Milliseconds 700
+}
+function TabClick($n) { $r = Rect $script:SfTabs; [G]::Click($r.L + 8 + 52 * ($n - 1) + 24, $r.T + 18); Start-Sleep -Milliseconds 1100 }
+function TabsH() { $r = Rect $script:SfTabs; return $r.B - $r.T }
+if ($Part -match 'c10') {
+  Case '10 a click on a tab of a rolled-up fence'
+  foreach ($mode in @(@('只在双击标题或点箭头时', 'false', 'false'), @('单击标题时', 'false', 'true'))) {
+    Pf settings set rollUp.hoverPeek $mode[1] | Out-Null; Pf settings set rollUp.clickToExpand $mode[2] | Out-Null; Start-Sleep -Milliseconds 400
+    foreach ($tab in 1, 3) {
+      TabsRolled
+      $before = TabsH
+      TabClick $tab
+      Check "10 $($mode[0]): a click on tab $tab opens the fence on that tab" ($before -lt 60 -and (TabsH) -gt 200) "height $before -> $(TabsH)"
+      Park; Start-Sleep -Milliseconds 900
+      Check "10 $($mode[0]): and it stays open when the pointer leaves (tab $tab)" ((TabsH) -gt 200) "height $(TabsH)"
+    }
+    # a double-click on a tab of the rolled fence opens it once (it does not roll up again)
+    TabsRolled
+    $r = Rect $script:SfTabs; DblClick ($r.L + 8 + 52 + 24) ($r.T + 18); Start-Sleep -Milliseconds 1100
+    Check "10 $($mode[0]): a double-click on a tab of the rolled fence leaves it open" ((TabsH) -gt 200) "height $(TabsH)"
+    # and a double-click on a tab of the open fence still rolls it up
+    Park; $r = Rect $script:SfTabs; DblClick ($r.L + 8 + 52 + 24) ($r.T + 18); Start-Sleep -Milliseconds 1100; Park; Start-Sleep -Milliseconds 600
+    Check "10 $($mode[0]): a double-click on a tab of the open fence rolls it up" ((TabsH) -lt 60) "height $(TabsH)"
+  }
+  # the default (hover): the click on a tab of the hover-expanded fence switches, the fence rolls up when the pointer leaves
+  Pf settings set rollUp.hoverPeek true | Out-Null; Pf settings set rollUp.clickToExpand false | Out-Null; Start-Sleep -Milliseconds 400
+  TabsRolled
+  $r = Rect $script:SfTabs; [G]::MoveTo($r.L + 8 + 24 - 2, $r.T + 18); [G]::MoveTo($r.L + 8 + 24, $r.T + 18); Start-Sleep -Milliseconds 1300
+  TabClick 1
+  $open = TabsH
+  Park; Start-Sleep -Milliseconds 1300
+  Check '10 鼠标停在上面时: a tab clicked in the hover-expanded fence, it rolls up again when the pointer leaves' ($open -gt 200 -and (TabsH) -lt 60) "height while hovered $open, after the pointer left $(TabsH)"
+}
+if ($Part -match 'r10') {
+  Pf settings set rollUp.hoverPeek false | Out-Null; Start-Sleep -Milliseconds 400
+  TabsRolled
+  RecStart "10-$Tag" -X 280 -Y 130 -W 420 -H 360 -Fps 25
+  RecMark '收起的栅栏有三个标签页，点第三个'
+  $r = Rect $script:SfTabs; [G]::MoveTo($r.L + 8 + 104 + 30, $r.T + 26); Start-Sleep -Milliseconds 600
+  [G]::Click($r.L + 8 + 104 + 30, $r.T + 26); Start-Sleep -Milliseconds 1600
+  RecStop
+  Pf settings set rollUp.hoverPeek true | Out-Null
+}
+if ($Part -match 'c10|r10') { Pf settings set rollUp.hoverPeek true | Out-Null; Pf settings set rollUp.clickToExpand false | Out-Null; foreach ($t in 'T1', 'T2', 'T3') { Pf fence delete $t | Out-Null }; Start-Sleep -Milliseconds 600 }

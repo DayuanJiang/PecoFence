@@ -703,14 +703,21 @@ pub(super) fn on_lbuttonup(
                     queue.push(Command::ToggleRollUp(fence_id));
                 }
             }
-            // A fence collapsed to its left tab column has no chevron: a click on a tab (not
-            // a drag) expands it on that tab, which the press already switched to.
+            // A click on a tab (not a drag) of a fence that rests rolled up opens it on that
+            // tab, which the press already switched to: a fence collapsed to its left tab
+            // column has no chevron, and in a title row the click only moved the highlight (with
+            // 单击标题时 or 只在双击标题或点箭头时; a hover expansion has opened it already).
             PressTarget::Tab(_)
                 if matches!(tab_drag, Some((.., false)))
-                    && v.column_collapsed
                     && v.rolled_up
+                    && !v.peeking
                     && v.roll_anim.is_none() =>
             {
+                tracing::info!(
+                    fence = %fence_id,
+                    column = v.column_collapsed,
+                    "tab clicked on a rolled-up fence: it opens on that tab"
+                );
                 // The next press may arrive as WM_LBUTTONDBLCLK; it must not collapse the
                 // fence this click just expanded.
                 v.suppress_dblclk = true;
