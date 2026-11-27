@@ -919,7 +919,16 @@ pub(super) fn on_lbuttondblclk(
             && let Some(item) = v.items.get(i)
         {
             // With single-click open the first click of the pair opened it already.
-            if !h.behavior.single_click.get() {
+            if h.behavior.single_click.get() {
+            } else if window::key_down(msg::VK_MENU) {
+                // Alt + double-click: the item's 属性, as on Windows' desktop and in Explorer
+                // (Alt+Enter's way); it started the program.
+                tracing::debug!(fence = %fence_id, "Alt + double-click on an icon: its properties, no open");
+                queue.push(Command::ItemProperties {
+                    fence: v.active,
+                    items: vec![item.id],
+                });
+            } else {
                 open_items(v, queue, vec![item.id]);
             }
         } else if v.tab_at(x, y).is_some() && !std::mem::take(&mut v.suppress_dblclk) {
