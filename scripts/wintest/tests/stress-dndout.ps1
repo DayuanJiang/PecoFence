@@ -341,7 +341,7 @@ function P03() {
   Carry $p[0] $p[1] ($bin[0] + 6) ($bin[1] + 6) @(0x10)
   RecM '看指针旁的文字'
   Start-Sleep -Milliseconds 1200
-  $badge = ((OcrText 0 0 420 200 '03-badge') -replace '\s+', ' ').Trim()
+  $badge = ((OcrText ([math]::Max(0, $bin[0] - 120)) ([math]::Max(0, $bin[1] - 100)) 460 220 '03-badge') -replace '\s+', ' ').Trim()
   RecEnd
   [G]::Press(0x1B); Start-Sleep -Milliseconds 300
   LetGo @(0x10)
