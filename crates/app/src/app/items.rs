@@ -1695,7 +1695,11 @@ impl App {
         }
     }
 
-    /// Counts an open of `item`; a fence sorted by open count reorders.
+    /// Counts an open of `item`; a fence sorted by open count reorders, at once when the
+    /// pointer is elsewhere and otherwise when the pointer has left it. With the pointer on
+    /// the fence (the icon was just double-clicked) the new order slid another icon under the
+    /// pointer within 0.4 s, and a second double-click on the same spot opened that one
+    /// (stress round 2026-11-27: three double-clicks on one spot opened three programs).
     fn note_opened(&mut self, item: ItemId) {
         self.state.note_opened(item);
         // Persist lazily with the next save.
@@ -1707,9 +1711,39 @@ impl App {
             .map(|f| f.id)
             .collect();
         for f in sorted {
-            self.refresh_fence(f);
+            let pointer_on_it = self
+                .window_for(f)
+                .is_some_and(|w| w.pointer_inside() && w.active_fence() == f);
+            tracing::debug!(
+                fence = %f,
+                pointer_on_it,
+                waiting = self.resort_waiting.len(),
+                "opened from a fence sorted by open count: the new order comes now, or when the pointer has left the fence"
+            );
+            if !pointer_on_it {
+                self.refresh_fence(f);
+            } else if !self.resort_waiting.contains(&f) {
+                self.resort_waiting.push(f);
+            }
         }
         self.schedule_save();
+    }
+
+    /// The pointer left the window of `fence`: the fences in it that waited with their new
+    /// order by open count (`note_opened`) take it now.
+    pub(super) fn resort_after_pointer_left(&mut self, fence: FenceId) {
+        if self.resort_waiting.is_empty() {
+            return;
+        }
+        let host = self.state.host_of(fence);
+        let (now, later): (Vec<FenceId>, Vec<FenceId>) = std::mem::take(&mut self.resort_waiting)
+            .into_iter()
+            .partition(|f| self.state.host_of(*f) == host);
+        self.resort_waiting = later;
+        for f in now {
+            tracing::debug!(fence = %f, "the pointer left the fence: its icons take the order by open count");
+            self.refresh_fence(f);
+        }
     }
 
     /// Moves items into `to`. Virtual fences only change membership (files stay put), also while

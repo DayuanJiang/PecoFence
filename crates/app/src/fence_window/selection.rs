@@ -648,6 +648,9 @@ impl FenceViewState {
             return;
         }
         self.mouse_inside = inside;
+        if !inside {
+            self.queue.push(Command::PointerLeftFence(self.active));
+        }
         self.sync_idle_fade(Instant::now());
         // A locked fence shows its lock glyph while the pointer is over it.
         if self.title_on_hover() || self.is_clear() || self.locked {

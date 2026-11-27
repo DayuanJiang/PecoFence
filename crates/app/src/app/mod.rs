@@ -425,6 +425,9 @@ pub struct App {
     fileops_done: fileops::FileOpResults,
     /// Launches that ended on their worker threads (`start_launch`).
     launches_done: Arc<Mutex<Vec<items::Launched>>>,
+    /// Fences sorted by open count whose new order waits until the pointer has left them
+    /// (`note_opened`).
+    resort_waiting: Vec<FenceId>,
     /// File operations still running: their PendingRoutes must not expire mid-copy.
     fileops_running: usize,
     /// Serial of the last file operation started (`run_fileop`).
@@ -807,6 +810,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::EndHoverRaise(_)
             | Command::ZoomEnded(_)
             | Command::PortalPointerIn(_)
+            | Command::PointerLeftFence(_)
             | Command::EndItemSelection { .. }
             | Command::EndNoteEdit
             | Command::CardKeysBack
@@ -2140,6 +2144,7 @@ impl App {
             fs_pending,
             fileops_done: Arc::new(Mutex::new(Vec::new())),
             launches_done: Arc::new(Mutex::new(Vec::new())),
+            resort_waiting: Vec::new(),
             fileops_running: 0,
             fileop_serial: 0,
             _progress_watch: fileops::watch_progress_windows(),
@@ -2983,6 +2988,7 @@ impl App {
                 self.portal_pointer_in(fence);
                 self.smart_pointer_in(fence);
             }
+            Command::PointerLeftFence(fence) => self.resort_after_pointer_left(fence),
             Command::SwitchTab { host, tab } => self.switch_tab(host, tab),
             Command::SetColumnWidths { fence, widths } => {
                 self.state.set_column_widths(fence, widths);

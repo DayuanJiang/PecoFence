@@ -161,6 +161,9 @@ pub enum Command {
     /// The pointer came onto a fence: a folder it shows, or a folder a smart fence searches,
     /// that was renamed or deleted since is noticed now, before a click on one of its icons.
     PortalPointerIn(FenceId),
+    /// The pointer left a fence window: a fence sorted by open count that kept its order
+    /// while the pointer was on it takes the new one now (`App::note_opened`).
+    PointerLeftFence(FenceId),
     /// Tab / Shift+Tab in fence window `from`: the keyboard moves to the next / previous
     /// fence in reading order. A null `from` is the Peek's first Tab or arrow key, which no
     /// fence received: the first fence (the last one for Shift+Tab).

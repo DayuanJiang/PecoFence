@@ -1910,6 +1910,14 @@ impl FenceWindow {
     }
 
     /// The fence whose items this window currently shows (host or active tab).
+    /// The pointer is over this window, its title row included.
+    pub fn pointer_inside(&self) -> bool {
+        self.view
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.mouse_inside)
+    }
+
     pub fn active_fence(&self) -> FenceId {
         self.view
             .borrow()
