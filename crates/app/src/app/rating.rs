@@ -2,7 +2,8 @@
 //! start, a notice in the corner (`crate::notice`, 30 s) offers it right after the user opened
 //! an item from a fence, a moment they look at the desktop. Its button opens the Store's own
 //! rating dialog; the button or × ends the asking. A card that left by itself comes again
-//! three days later at the earliest, three cards in all. Windows keeps a window that a
+//! three days later at the earliest, three cards in all; so does a card that a full-screen
+//! program or a presentation took away (`watch_rating_card`). Windows keeps a window that a
 //! background app opens behind the active one, so the dialog only ever follows a click (the
 //! notice, or the row 「给 PecoFence 评分」 on the 「关于」 page, which the Store edition
 //! always has).
@@ -27,6 +28,9 @@ const ASK_AFTER: u64 = 7 * 24 * 60 * 60;
 const ASK_AGAIN_AFTER: u64 = 3 * 24 * 60 * 60;
 /// How many cards come in all when each one is left alone.
 const MAX_CARDS: u32 = 3;
+/// While the rating card shows: a look once a second at whether Windows still accepts
+/// notifications (`App::watch_rating_card`).
+pub(super) const TIMER_RATING_WATCH: usize = 136;
 /// Kept beside config.json, so each test instance has its own.
 const FILE: &str = "rating.json";
 
@@ -152,6 +156,7 @@ impl App {
         ) {
             Ok(notice) => {
                 self.rating.notice = Some(notice);
+                window::set_timer(self.control.hwnd(), TIMER_RATING_WATCH, 1000);
                 let saved = &mut self.rating.saved;
                 saved.shown = saved.cards() + 1;
                 saved.last_shown = now;
@@ -167,6 +172,27 @@ impl App {
                 self.rating.failed = true;
                 tracing::warn!(%error, "rating notice not shown");
             }
+        }
+    }
+
+    /// `TIMER_RATING_WATCH`, once a second while the rating card shows: when Windows does not
+    /// accept notifications any more (a game opened from the fence fills the screen, a
+    /// presentation began), the card goes at once. It counts as left alone: it comes again
+    /// later (`due`).
+    pub(super) fn watch_rating_card(&mut self) {
+        if self.rating.notice.is_none() {
+            return;
+        }
+        if store::user_accepts_notifications() {
+            window::set_timer(self.control.hwnd(), TIMER_RATING_WATCH, 1000);
+        } else {
+            // Dropped, not faded out: nothing of it stays over the full-screen program.
+            self.rating.notice = None;
+            pecofence_core::usage::event_named("notice", "rating.timeout");
+            tracing::info!(
+                cards = self.rating.saved.cards(),
+                "rating card taken away: a full-screen program or a presentation came up"
+            );
         }
     }
 

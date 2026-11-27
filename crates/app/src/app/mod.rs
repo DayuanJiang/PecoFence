@@ -1405,6 +1405,7 @@ impl App {
                                 | plugins::TIMER_PLUGINS_CHECK
                                 | light::TIMER_PLUGIN_APPS
                                 | light::TIMER_PLUGIN_POINTER
+                                | rating::TIMER_RATING_WATCH
                                 | TIMER_PORTAL_BACK
                                 | TIMER_CONFIG_LOCKED
                                 | desktop_import::TIMER_WINDOWS_PLACES
@@ -1454,6 +1455,7 @@ impl App {
                                             light::TIMER_PLUGIN_POINTER => {
                                                 app.poll_plugin_pointer()
                                             }
+                                            rating::TIMER_RATING_WATCH => app.watch_rating_card(),
                                             updates::TIMER_UPDATE_RESUME => {
                                                 app.update_check_after_resume()
                                             }
