@@ -4,12 +4,14 @@ use crate::backdrop::{Image, MonitorBackdrop};
 use crate::stack::RenderStack;
 use std::collections::HashMap;
 use std::rc::Rc;
-use windows_canvas::{Bitmap, DrawingSession};
+use windows_canvas::{Bitmap, DrawingSession, GradientStop, LinearGradient, Vector2};
 use windows_core::{Interface, Result};
 
 #[derive(Default)]
 pub struct BitmapCache {
     map: HashMap<String, Bitmap>,
+    /// Linear gradient brushes by what they were made from (`linear_gradient`).
+    gradients: HashMap<Vec<u32>, Rc<LinearGradient>>,
     pub(crate) glass_wallpaper: crate::gpu_glass::WallpaperCache,
 }
 
@@ -37,6 +39,38 @@ impl BitmapCache {
         Ok(bitmap)
     }
 
+    /// The linear gradient brush from `start` to `end` with `stops`, made on first use. A
+    /// plate drawn again with nothing but its place changed (a fence pushed by one that
+    /// opens: every frame) reuses its sheen and its rim; making the two took a third of such
+    /// a draw. A roll makes new ones with every frame: the list starts over when it is full.
+    pub fn linear_gradient(
+        &mut self,
+        session: &DrawingSession<'_>,
+        start: (f32, f32),
+        end: (f32, f32),
+        stops: &[GradientStop],
+    ) -> Result<Rc<LinearGradient>> {
+        const KEPT: usize = 128;
+        let mut key = Vec::with_capacity(4 + stops.len() * 5);
+        key.extend([start.0, start.1, end.0, end.1].map(f32::to_bits));
+        for s in stops {
+            key.extend([s.position, s.color.r, s.color.g, s.color.b, s.color.a].map(f32::to_bits));
+        }
+        if let Some(brush) = self.gradients.get(&key) {
+            return Ok(brush.clone());
+        }
+        if self.gradients.len() >= KEPT {
+            self.gradients.clear();
+        }
+        let brush = Rc::new(session.create_linear_gradient(
+            Vector2::new(start.0, start.1),
+            Vector2::new(end.0, end.1),
+            stops,
+        )?);
+        self.gradients.insert(key, brush.clone());
+        Ok(brush)
+    }
+
     /// Drops every bitmap whose key starts with `prefix` (an icon key at any size / variant).
     pub fn remove_prefix(&mut self, prefix: &str) {
         self.map.retain(|k, _| !k.starts_with(prefix));
@@ -55,6 +89,7 @@ impl BitmapCache {
     /// by their backdrop set and cost a full decode to redo once their pixels are released.
     pub fn clear_keyed(&mut self) {
         self.map.clear();
+        self.gradients.clear();
     }
 
     /// Releases wallpaper textures whose backdrop set is gone (see `WallpaperCache::prune`).

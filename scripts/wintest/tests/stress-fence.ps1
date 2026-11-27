@@ -29,6 +29,8 @@
 #        place rolls the fence up again (it fell on the icons' area and did nothing)
 #   c15  Ctrl+Z after a fence was let go on hand-placed desktop icons: the fence goes back and
 #        the icons it sent to other cells go back to theirs (they stayed where it sent them)
+#   p14  (not in the default list: it measures time) the UI thread's work per frame while a
+#        fence pushes eight fences, against the same fence pushing none
 #   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
 # Default: every c part. 1600 x 900 at 100 %.
 if (-not $Part) { $Part = 'c01 c02 c04 c05 c16 c03 c07 c08 c09 c10 c11 c12 c13 c15' }
@@ -906,4 +908,33 @@ if ($Part -match 'c15|r15') {
   Pf fence delete 搬家 | Out-Null
   Remove-Item -LiteralPath (Join-Path $PfDesk 'zeta.txt'), (Join-Path $PfDesk 'omega.txt') -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 800
+}
+
+
+# Work of the UI thread per frame in the animation runs the log has from line $from on ("animation run" lines of 8 frames or more).
+function RunWork([int]$from) {
+  $rows = @(); $all = @(PfLogAll)
+  for ($i = $from; $i -lt $all.Count; $i++) {
+    if ($all[$i] -match 'animation run' -and $all[$i] -match ' frames=(\d+)') { $f = [int]$Matches[1]; if ($f -ge 8 -and $all[$i] -match 'work_ms=([\d.]+)') { $rows += [math]::Round([double]$Matches[1] / $f, 2) } }
+  }
+  return $rows
+}
+if ($Part -match 'p14') {
+  Case '14 the work of a frame while a fence pushes eight fences'
+  Pf fence create --title 顶 --rect '300,40,400,330' | Out-Null
+  Pf item move (Join-Path $PfDesk $SfFiles[0]) (Join-Path $PfDesk $SfFiles[1]) (Join-Path $PfDesk $SfFiles[2]) --to 顶 | Out-Null
+  Pf fence roll 顶 | Out-Null; Start-Sleep -Milliseconds 900
+  $from = @(PfLogAll).Count
+  foreach ($rep in 1..4) { $c = ChevronPt 顶; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1200; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1200; Park }
+  $alone = @(RunWork $from)
+  $names = @()
+  foreach ($k in 0..7) { $n = "推$k"; $names += $n; Pf fence create --title $n --rect "$(300 + ($k % 2) * 204),$(84 + [math]::Floor($k / 2) * 108),196,100" | Out-Null }
+  Start-Sleep -Seconds 1; Park
+  $from = @(PfLogAll).Count
+  foreach ($rep in 1..4) { $c = ChevronPt 顶; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1200; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1200; Park }
+  $eight = @(RunWork $from)
+  $a = ($alone | Measure-Object -Average).Average; $e = ($eight | Measure-Object -Average).Average
+  Check '14 a frame with eight fences pushed costs at most 4 times a frame with none (it was 4.3 to 4.7 times)' ($alone.Count -ge 4 -and $eight.Count -ge 4 -and $e -le $a * 4.0) ("alone {0:N2} ms a frame ({1}); eight pushed {2:N2} ms a frame ({3}); {4:N1} times" -f $a, ($alone -join ' '), $e, ($eight -join ' '), ($e / [math]::Max($a, 0.01)))
+  foreach ($n in $names) { Pf fence delete $n | Out-Null }
+  Pf fence delete 顶 | Out-Null; Start-Sleep -Milliseconds 800
 }

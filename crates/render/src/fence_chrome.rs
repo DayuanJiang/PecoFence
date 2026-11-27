@@ -67,6 +67,9 @@ struct TitleFonts {
     tab_lists: [TextFormat; 4],
     face: Option<String>,
     weight: i32,
+    /// Widths of titles measured in `titles` (`title_width`), by size and text: a title row
+    /// drawn again asks for the same one, and a measurement lays the text out.
+    widths: RefCell<std::collections::HashMap<(u8, String), f32>>,
 }
 
 /// A note or script fence's text at one 文字大小: the lines, and the glyphs (check mark, open
@@ -1327,16 +1330,17 @@ fn draw_plate(
         Backdrop::Glass(..) | Backdrop::MicaLike(..) | Backdrop::GpuGlass { .. }
     );
     if sampled_material && !theme.liquid_glass {
-        let sheen = session.create_linear_gradient(
-            Vector2::new(0.0, plate_top),
-            Vector2::new(width, height.max(plate_top + 1.0)),
+        let sheen = bitmaps.linear_gradient(
+            session,
+            (0.0, plate_top),
+            (width, height.max(plate_top + 1.0)),
             &[
                 GradientStop::new(0.0, with_alpha(theme.glass_rim_top, 0.16 * plate_a)),
                 GradientStop::new(0.48, ColorF::TRANSPARENT),
                 GradientStop::new(1.0, with_alpha(theme.glass_rim_bottom, 0.12 * plate_a)),
             ],
         )?;
-        session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &sheen);
+        session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &*sheen);
     }
 
     // A single 1 px rim, lit from the upper left and snapped to device pixels at every DPI.
@@ -1359,9 +1363,10 @@ fn draw_plate(
             drawn?;
         }
     } else if sampled_material {
-        let rim = session.create_linear_gradient(
-            Vector2::new(0.0, plate_top),
-            Vector2::new(width * 0.65, height.max(plate_top + 1.0)),
+        let rim = bitmaps.linear_gradient(
+            session,
+            (0.0, plate_top),
+            (width * 0.65, height.max(plate_top + 1.0)),
             &[
                 GradientStop::new(
                     0.0,
@@ -1377,7 +1382,7 @@ fn draw_plate(
                 GradientStop::new(1.0, with_alpha(theme.glass_rim_bottom, plate_a)),
             ],
         )?;
-        session.draw_rounded_rect(&rim_rect, &rim, px.hair());
+        session.draw_rounded_rect(&rim_rect, &*rim, px.hair());
     } else {
         let stroke = session.create_solid_brush(with_alpha(theme.stroke, plate_a))?;
         session.draw_rounded_rect(&rim_rect, &stroke, px.hair());
@@ -2270,6 +2275,7 @@ impl FenceChrome {
             tab_lists: set(FontWeight::NORMAL.0, TextAlignment::Leading)?,
             face: face.map(str::to_string),
             weight,
+            widths: RefCell::new(std::collections::HashMap::new()),
         })
     }
 
@@ -2394,6 +2400,23 @@ impl FenceChrome {
     pub fn title_font(&self) -> (Option<String>, i32) {
         let fonts = self.title_fonts.borrow();
         (fonts.face.clone(), fonts.weight)
+    }
+
+    /// Width of `title` on one line at title size `size`, in DIPs (kept per text and size).
+    fn title_width(&self, title: &str, size: u8) -> f32 {
+        const KEPT: usize = 256;
+        let fonts = self.title_fonts.borrow();
+        let key = (size.min(3), title.to_string());
+        if let Some(w) = fonts.widths.borrow().get(&key) {
+            return *w;
+        }
+        let w = crate::text::measure_width(title, &fonts.titles[usize::from(size.min(3))]);
+        let mut widths = fonts.widths.borrow_mut();
+        if widths.len() >= KEPT {
+            widths.clear();
+        }
+        widths.insert(key, w);
+        w
     }
 
     /// Title at 12 / 14 / 16 / 18 px for the per-fence "title size" option (0 to 3).
@@ -3232,7 +3255,8 @@ impl FenceChrome {
         // A locked fence keeps the lock glyph's slot before the chevron: the count, a smart
         // fence's capsule and a filter tag are laid out in a row that much narrower.
         let lock_w = deco.lock_w();
-        let title_width = crate::text::measure_width(title, &self.title_format(style.title_size))
+        let title_width = self
+            .title_width(title, style.title_size)
             .min((width - deco.title_x() - TITLE_RIGHT_RESERVE - lock_w).max(1.0));
         let sample_x = aligned_x(
             style.title_align,
