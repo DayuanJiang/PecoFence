@@ -1147,6 +1147,8 @@ mod ipc {
 /// target on a fixed drive only.
 #[test]
 fn the_prewarm_takes_one_file_of_each_other_kind() {
+    use super::prewarm_more_kinds;
+    use std::path::{Path, PathBuf};
     let files: Vec<PathBuf> = [
         r"C:\d\a.url",
         r"C:\d\b.PNG",
