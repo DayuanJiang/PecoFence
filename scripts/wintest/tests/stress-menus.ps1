@@ -1,6 +1,7 @@
 # Stress round 2026-11-27, the three right-click menus: one part per fix, each with a short recording
 # (shots\rec-menus-NN, for scripts/wintest/mkanim.py) and a check that fails on df3bcdc6.
 #   O  menus-06  Windows' entries of an icon's menu stand in Explorer's order
+#   S  menus-06  the same order in the menu of a Peek search row
 #   L  menus-02  several icons selected: Windows' entries are those of the icon under the pointer
 #   B  menus-15  a right-click on the sizing border of a fence opens the fence menu
 #   N  menus-09  a fence name with an & keeps it in 移动到栅栏, a long name is cut
@@ -13,7 +14,7 @@
 #   K  menus-12  the Peek shortcut pressed while a menu is open opens Peek
 #   W  menus-01  thirty item menus leave no thread behind (Windows' Work Folders menu extension)
 # run.sh [--bin <build>] scripts/wintest/tests/stress-menus.ps1 [--var Part=OL...]   (default: all, about 4 minutes)
-if (-not $Part) { $Part = 'OLBNRUTGEAKW' }
+if (-not $Part) { $Part = 'OLBNRUTGEAKWS' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 $SmF = '常用'
@@ -375,6 +376,31 @@ if (SmOn 'W') {
   Check 'W thirty item menus leave at most five threads more' (($t1 - $t0) -le 5) "threads before $t0, after $t1; private memory $m0 MB, then $m1 MB"
   Check 'W the menu still has Windows'' entries' ($rows0 -ge 18) "rows $rows0"
   $null = DeskClick 1300 600
+}
+
+if (SmOn 'S') {
+  Case 'S the menu of a Peek search row has Windows'' entries in Explorer''s order too (menus-06)'
+  $f = Join-Path $PfDesk 'stress-row-menu.txt'
+  Set-Content -LiteralPath $f -Value 'x' -Encoding ASCII; Start-Sleep -Seconds 2
+  Pf item move $f --to $SmF | Out-Null; Start-Sleep -Seconds 1
+  $ex = SmExplorer $PfDesk
+  $q = SmExplorerPt $ex 'stress-row-menu'
+  [G]::KeyDown(0x10); [G]::RClick($q[0], $q[1]); $me = MenuWin 8; Start-Sleep -Milliseconds 600; [G]::KeyUp(0x10)
+  $e = SmTexts $me
+  SmEsc; CloseWindows
+  PeekKey; Start-Sleep -Milliseconds 1200
+  [G]::Type('stress-row-menu'); Start-Sleep -Milliseconds 1800
+  [G]::KeyDown(0x10); [G]::Press(0x79); [G]::KeyUp(0x10)
+  $m = MenuWin 6; Start-Sleep -Milliseconds 700
+  $pf = if ($m -ne [IntPtr]::Zero) { SmTexts $m } else { @() }
+  Shot 'menus-06-search-row'
+  SmEsc; [G]::Press(0x1B); Start-Sleep -Milliseconds 500; [G]::Press(0x1B); Start-Sleep -Milliseconds 800
+  $dim = [G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value)
+  if ($dim -ne [IntPtr]::Zero -and [G]::IsWindowVisible($dim)) { PeekKey; Start-Sleep -Milliseconds 800 }
+  $pfCommon = @($pf | Where-Object { $e -contains $_ }); $eCommon = @($e | Where-Object { $pf -contains $_ })
+  Check 'S the row''s menu opens with its three own entries first' ($pf.Count -ge 8 -and $pf[0] -eq '打开' -and $pf[2] -eq '复制路径') "rows: $($pf -join ' | ')"
+  Check 'S the entries both menus have stand in the same order' ($pfCommon.Count -ge 8 -and ($pfCommon -join ' | ') -eq ($eCommon -join ' | ')) "PecoFence: $($pfCommon -join ' | ') ### Explorer: $($eCommon -join ' | ')"
+  Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
 }
 
 Case 'end'
