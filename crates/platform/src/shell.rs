@@ -1407,7 +1407,7 @@ fn fit_within(w: u32, h: u32, max_px: u32) -> Option<(u32, u32)> {
 /// prompts and Ctrl+Z undo in Explorer (plan §5.9 / §5.12 `IFileOperation`).
 /// Returns `Ok(false)` when the user cancelled.
 pub fn move_to_folder(paths: &[PathBuf], dest: &Path, owner: Option<HWND>) -> Result<bool> {
-    transfer_to_folder(paths, dest, owner, false, false, true)
+    transfer_to_folder(paths, dest, owner, false, false, true, None)
 }
 
 /// One shell file operation (`IFileOperation`, with undo and the shell's own conflict /
@@ -1415,6 +1415,9 @@ pub fn move_to_folder(paths: &[PathBuf], dest: &Path, owner: Option<HWND>) -> Re
 /// the UI thread run it on a worker thread with its own STA (the operation takes hundreds of
 /// milliseconds on a OneDrive folder). Returns false when the user aborted. `record_undo`: the
 /// operation gets a record in Windows' undo list; false for one the caller undoes itself.
+/// `made` gets the path of every item the operation wrote at the destination, as the shell
+/// tells its progress sink item by item: a file the user let it replace is in it, one the user
+/// skipped in Windows' question is not, whatever stands at that path.
 pub fn transfer_to_folder(
     paths: &[PathBuf],
     dest: &Path,
@@ -1422,6 +1425,7 @@ pub fn transfer_to_folder(
     copy: bool,
     rename_on_collision: bool,
     record_undo: bool,
+    made: Option<&std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>>,
 ) -> Result<bool> {
     if paths.is_empty() {
         return Ok(true);
@@ -1441,6 +1445,18 @@ pub fn transfer_to_folder(
             let _ = op.SetOwnerWindow(h);
         }
         let dest_item = shell_item(dest)?;
+        let sink = match made {
+            Some(made) => {
+                let sink: IDeleteSink = DeleteSink {
+                    refuse_nuke: None,
+                    recycled: Default::default(),
+                    made: Some(made.clone()),
+                }
+                .into();
+                Some(sink.cast::<IFileOperationProgressSink>()?)
+            }
+            None => None,
+        };
         // Recycle Bin items get back the name they had before the delete, as Explorer gives
         // them; the wide names live until the operation has run.
         let mut recycled = Vec::new();
@@ -1450,9 +1466,11 @@ pub fn transfer_to_folder(
             let name = recycled_original_name(p).map(|n| to_wide(&n));
             let new_name = name.as_ref().map_or(PCWSTR::null(), |n| PCWSTR(n.as_ptr()));
             if copy {
-                op.CopyItem(&item, &dest_item, new_name, None).ok()?;
+                op.CopyItem(&item, &dest_item, new_name, sink.as_ref())
+                    .ok()?;
             } else {
-                op.MoveItem(&item, &dest_item, new_name, None).ok()?;
+                op.MoveItem(&item, &dest_item, new_name, sink.as_ref())
+                    .ok()?;
             }
             if name.is_some() {
                 recycled.push(p);
@@ -1531,6 +1549,7 @@ pub fn recycle_quietly(path: &Path) -> Result<()> {
         let sink: IDeleteSink = DeleteSink {
             refuse_nuke: Some(nuke.clone()),
             recycled: Default::default(),
+            made: None,
         }
         .into();
         let sink = sink.cast::<IFileOperationProgressSink>()?;
@@ -1623,6 +1642,37 @@ mod recycle_sink {
         /// Set once an item went into the Recycle Bin (`PostDeleteItem` names the item it
         /// became there; none for an item deleted for good).
         pub recycled: std::sync::Arc<AtomicBool>,
+        /// For [`transfer_to_folder`]: the path of each item a copy or a move wrote at the
+        /// destination (`PostCopyItem` / `PostMoveItem` name it).
+        pub made: Option<std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>>,
+    }
+
+    impl DeleteSink {
+        /// A copy or a move of one item is over: `made` is the item it wrote, none when
+        /// nothing was written (skipped in Windows' question, failed, cancelled).
+        fn note_made(&self, what: &'static str, result: HRESULT, made: Raw) {
+            let Some(list) = &self.made else {
+                return;
+            };
+            // SAFETY: the shell's item for the duration of the call, or null.
+            let path = unsafe { IShellItem::from_raw_borrowed(&made) }
+                .and_then(|item| unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }.ok())
+                .map(take_string)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            tracing::debug!(
+                what,
+                hresult = result.0,
+                written = path.is_some(),
+                "file operation: the shell reports one item"
+            );
+            if result.is_ok()
+                && let Some(path) = path
+                && let Ok(mut list) = list.lock()
+            {
+                list.push(path);
+            }
+        }
     }
 
     windows_core::implement_decl! {
@@ -1671,9 +1721,10 @@ mod recycle_sink {
             _: Raw,
             _: Raw,
             _: Raw,
-            _: HRESULT,
-            _: Raw,
+            result: HRESULT,
+            made: Raw,
         ) -> HRESULT {
+            self.note_made("move", result, made);
             S_OK
         }
         unsafe fn PreCopyItem(&self, _: u32, _: Raw, _: Raw, _: Raw) -> HRESULT {
@@ -1685,9 +1736,10 @@ mod recycle_sink {
             _: Raw,
             _: Raw,
             _: Raw,
-            _: HRESULT,
-            _: Raw,
+            result: HRESULT,
+            made: Raw,
         ) -> HRESULT {
+            self.note_made("copy", result, made);
             S_OK
         }
         unsafe fn PreNewItem(&self, _: u32, _: Raw, _: Raw) -> HRESULT {
@@ -1760,6 +1812,7 @@ pub fn delete_items(
         let sink: IDeleteSink = DeleteSink {
             refuse_nuke: None,
             recycled: recycled.clone(),
+            made: None,
         }
         .into();
         let sink = sink.cast::<IFileOperationProgressSink>()?;

@@ -242,6 +242,7 @@ impl App {
                 dest,
                 copy,
                 sources: paths,
+                made: Default::default(),
             },
         });
     }
@@ -264,10 +265,13 @@ impl App {
     /// record a paste keeps, `select_pasted`). Those of `routed` (on their way to the desktop
     /// for a virtual fence) also land where they were let go: in front of the icon the
     /// insertion line stood before, gliding in from the pointer (`RoutePlace`).
+    /// `held`: the ones whose name is taken at the destination. The file that stands there is
+    /// not the dropped one until Windows has replaced it (`Pasted::held`).
     pub(super) fn dropped_files_expected(
         &mut self,
         to: FenceId,
         expected: Vec<PathBuf>,
+        held: Vec<PathBuf>,
         routed: &[PathBuf],
         place: Option<crate::commands::DropPlace>,
     ) {
@@ -292,7 +296,9 @@ impl App {
             glide = from.is_some(),
             "dropped files: selected when they show, placed where they were let go"
         );
-        self.pasted = Some(self.paste_started(to, expected));
+        let mut pasted = self.paste_started(to, expected);
+        pasted.held = held;
+        self.pasted = Some(pasted);
         // The fence takes the keyboard, as Windows' desktop does when files are dropped on
         // it: Delete, F2 and Ctrl+Z then reach what was just dropped. During a Peek the keys
         // stay with the dimmer, as for icons of our own dropped there (`show_dropped`).
@@ -325,7 +331,7 @@ impl App {
         if place.is_some() {
             // Let go on the fence with the mouse (a paste keeps its own record): selected when
             // it shows, at the place it was let go.
-            self.dropped_files_expected(to, landed.clone(), &landed, place);
+            self.dropped_files_expected(to, landed.clone(), Vec::new(), &landed, place);
         }
         for path in landed {
             self.pending_routes.push(PendingRoute {
@@ -384,6 +390,7 @@ impl App {
                     self.dropped_files_expected(
                         to,
                         vec![path.clone()],
+                        Vec::new(),
                         std::slice::from_ref(&path),
                         place,
                     );

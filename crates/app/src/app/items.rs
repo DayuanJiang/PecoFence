@@ -542,6 +542,7 @@ impl App {
                 what: "moved out of portal to the desktop",
                 to,
                 same_name: Vec::new(),
+                made: Default::default(),
             },
         });
         self.refresh_portals();
@@ -1339,7 +1340,15 @@ impl App {
                 Some(dest.as_ref()?.join(shell::transferred_name(p)?))
             })
             .collect();
-        self.pasted = Some(self.paste_started(fence, expected));
+        // In a folder fence a name that is taken in the folder waits for the answer to
+        // Windows' question: skipped, the file there is not the pasted one (`Pasted::held`).
+        // On the desktop the drop handler below finds those names itself.
+        let (held, expected): (Vec<PathBuf>, Vec<PathBuf>) = expected
+            .into_iter()
+            .partition(|p| portal && !paths.contains(p) && p.exists());
+        let mut pasted = self.paste_started(fence, expected);
+        pasted.held = held;
+        self.pasted = Some(pasted);
         let running = self.fileops_running;
         self.handle(Command::ExternalDrop {
             paths,
@@ -1590,6 +1599,7 @@ impl App {
             chosen: Vec::new(),
             left,
             since: Instant::now(),
+            held: Vec::new(),
         }
     }
 
@@ -1661,7 +1671,10 @@ impl App {
                 chosen = got;
             }
         }
-        let done = !copying && ids.len() >= keys.len() && ids.iter().all(|id| chosen.contains(id));
+        let done = !copying
+            && p.held.is_empty()
+            && ids.len() >= keys.len()
+            && ids.iter().all(|id| chosen.contains(id));
         if done {
             self.pasted = None;
         } else if let Some(p) = self.pasted.as_mut()

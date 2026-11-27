@@ -351,7 +351,7 @@ impl App {
                             rename: false,
                         });
                     }
-                    self.dropped_files_expected(fence, new, &[], None);
+                    self.dropped_files_expected(fence, new, Vec::new(), &[], None);
                 }
             }
         }

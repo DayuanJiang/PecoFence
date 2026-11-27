@@ -347,6 +347,11 @@ struct Pasted {
     left: HashSet<ItemId>,
     /// When the paste started, or the last file operation ended after that.
     since: Instant,
+    /// Files of the same paste or drop whose name was taken at the destination when it
+    /// started. Until Windows' question is answered each is the file that stood there before:
+    /// it joins `paths` only when the operation reports that it wrote it (replaced, not
+    /// skipped), see `settle_held`. The record stays while any is waiting.
+    held: Vec<PathBuf>,
 }
 
 pub struct Args {
@@ -3257,12 +3262,14 @@ impl App {
                     && let Some(dir) = self.state.portal_path(to)
                 {
                     // Explorer selects what was dropped into a folder window: the folder
-                    // fence selects it too, and scrolls to it.
-                    let expected: Vec<PathBuf> = paths
+                    // fence selects it too, and scrolls to it. A name that is taken in the
+                    // folder waits for the answer to Windows' question: skipped, the file
+                    // there is not the dropped one.
+                    let (held, expected): (Vec<PathBuf>, Vec<PathBuf>) = paths
                         .iter()
                         .filter_map(|p| shell::transferred_name(p).map(|n| dir.join(n)))
-                        .collect();
-                    self.dropped_files_expected(to, expected, &[], None);
+                        .partition(|p| p.exists());
+                    self.dropped_files_expected(to, expected, held, &[], None);
                 }
                 self.transfer_files_into_portal(paths, to, mode);
             }
@@ -3279,7 +3286,7 @@ impl App {
                     // One step of Ctrl+Z, like a new folder: the shortcuts go again.
                     self.note_created_for_undo(made.clone());
                     if place.is_some() {
-                        self.dropped_files_expected(to, made.clone(), &made, place);
+                        self.dropped_files_expected(to, made.clone(), Vec::new(), &made, place);
                     }
                     for path in made {
                         self.pending_routes.push(PendingRoute {
@@ -3343,13 +3350,6 @@ impl App {
                             .partition(|p| self.state.live_item_by_path(p).is_some());
                         // One of those that the user lets Windows replace is the dropped file
                         // from then on: it follows into `to` when the operation is done.
-                        let same_name: Vec<(PathBuf, fileops::FileStamp)> = same_name
-                            .into_iter()
-                            .map(|p| {
-                                let stamp = fileops::file_stamp(&p);
-                                (p, stamp)
-                            })
-                            .collect();
                         for path in &routed {
                             self.pending_routes.push(PendingRoute {
                                 fence: to,
@@ -3359,13 +3359,19 @@ impl App {
                             });
                         }
                         if place.is_some() {
-                            let expected = routed
-                                .iter()
-                                .chain(same_name.iter().map(|(p, _)| p))
-                                .chain(&here)
-                                .cloned()
-                                .collect();
-                            self.dropped_files_expected(to, expected, &routed, place);
+                            let expected = routed.iter().chain(&here).cloned().collect();
+                            self.dropped_files_expected(
+                                to,
+                                expected,
+                                same_name.clone(),
+                                &routed,
+                                place,
+                            );
+                        } else if let Some(p) = self.pasted.as_mut().filter(|p| p.fence == to) {
+                            // A paste keeps its own record (`paste_into`): the names taken on
+                            // the desktop wait there too.
+                            p.paths.retain(|path| !same_name.iter().any(|s| s == path));
+                            p.held.extend(same_name.iter().cloned());
                         }
                         let owner = self.window_for(to).map(|w| w.hwnd());
                         self.start_fileop(FileOp {
@@ -3380,6 +3386,7 @@ impl App {
                                 what: "dropped files placed on the desktop",
                                 to,
                                 same_name,
+                                made: Default::default(),
                             },
                         });
                     }
@@ -3390,7 +3397,7 @@ impl App {
                     // a 手动 fence (dragged out of a window of the Desktop folder), they go
                     // to that place.
                     if place.is_some() && self.pasted.as_ref().is_none_or(|p| p.fence != to) {
-                        self.dropped_files_expected(to, here, &[], None);
+                        self.dropped_files_expected(to, here, Vec::new(), &[], None);
                     }
                     self.move_items_at(&ids, to, place.and_then(|p| p.at));
                     if place.is_some() {

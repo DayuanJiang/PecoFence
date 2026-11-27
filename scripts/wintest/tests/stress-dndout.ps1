@@ -392,7 +392,7 @@ function P07() {
 function P05() {
   trap { PfTrap $_; continue }
   Case '05 a dropped file replaces one of its name in another fence'
-  Setup0
+  Setup0 (DumpScript 250 12)
   Pf fence create --title Docs --rect '700,60,300,260' | Out-Null
   Pf fence create --title Other --rect '1020,60,300,260' | Out-Null
   $script:ExSrc = ExOpen "$Dn\src" 10 60 640 420 -Icons
@@ -433,6 +433,57 @@ function P05() {
   Start-Sleep -Seconds 3
   CloseDialogs
   Check 'dndout-05 a file the user skips stays in its own fence' ((ItemFence $leaf) -eq 'Other' -and (Test-Path -LiteralPath "$Dn\src\$leaf")) "clicked Skip $ok; the file is in '$(ItemFence $leaf)'"
+
+  # Review of the merged round (R8, R9): what Windows wrote decides, item by item.
+  function DropAnswer($leaf, $fence, $answer) {
+    $f = FR $fence
+    $p = ExSelect $script:ExSrc @($leaf)
+    Carry $p[0] $p[1] ($f.x + 150) ($f.y + 190)
+    LetGo
+    Start-Sleep -Seconds 2
+    $ok = OcrClick $answer
+    Start-Sleep -Seconds 3
+    CloseDialogs
+    return $ok
+  }
+  Case '05 a file replaced although it has the size and the time of the dropped one (R8)'
+  $leaf = 'dup 同样.txt'
+  Set-Content -LiteralPath (Join-Path $PfDesk $leaf) 'same size, on the desktop'
+  Start-Sleep -Seconds 3
+  Pf item move (Join-Path $PfDesk $leaf) --to Other | Out-Null
+  Set-Content -LiteralPath "$Dn\src\$leaf" 'same size, from a folder!'
+  $when = [datetime]'2026-01-02 10:00:00'
+  (Get-Item -LiteralPath (Join-Path $PfDesk $leaf)).LastWriteTime = $when
+  (Get-Item -LiteralPath "$Dn\src\$leaf").LastWriteTime = $when
+  Start-Sleep -Seconds 2
+  $ok = DropAnswer $leaf 'Docs' 'Replace the file'
+  Check 'R8 a replaced file of the same size and time goes into the fence it was dropped on' ($ok -and (ItemFence $leaf) -eq 'Docs' -and (Get-Content -LiteralPath (Join-Path $PfDesk $leaf)) -match 'from a folder') "clicked Replace $ok; the file is in '$(ItemFence $leaf)'; content '$(Get-Content -LiteralPath (Join-Path $PfDesk $leaf) -ErrorAction SilentlyContinue)'"
+
+  Case '05 a skipped file of a name the fence itself holds is not selected (R9)'
+  $leaf = 'dup 自己.txt'
+  Set-Content -LiteralPath (Join-Path $PfDesk $leaf) 'old in the fence'
+  Start-Sleep -Seconds 3
+  Pf item move (Join-Path $PfDesk $leaf) --to Docs | Out-Null
+  Set-Content -LiteralPath "$Dn\src\$leaf" 'new from the folder, longer'
+  Start-Sleep -Seconds 1
+  [G]::Click((FR 'Other').x + 150, (FR 'Other').y + 200); Start-Sleep -Milliseconds 400
+  $ok = DropAnswer $leaf 'Docs' 'Skip this file'
+  Check 'R9 after Skip the file that was in the fence before is not selected' ($ok -and (DumpNum 'Docs' 'selected') -eq 0 -and (Get-Content -LiteralPath (Join-Path $PfDesk $leaf)) -match 'old in the fence') "clicked Skip $ok; $(DumpText 'Docs'); content '$(Get-Content -LiteralPath (Join-Path $PfDesk $leaf))'"
+  $ok = DropAnswer $leaf 'Docs' 'Replace the file'
+  Check 'R9 after Replace the dropped file is selected' ($ok -and (DumpNum 'Docs' 'selected') -eq 1 -and (Get-Content -LiteralPath (Join-Path $PfDesk $leaf)) -match 'new from the folder') "clicked Replace $ok; $(DumpText 'Docs')"
+
+  Case '05 the same in a folder fence (R9)'
+  New-Item -ItemType Directory -Force "$Dn\pf" | Out-Null
+  $leaf = 'dup 文件夹.txt'
+  Set-Content -LiteralPath "$Dn\pf\$leaf" 'old in the folder'
+  Set-Content -LiteralPath "$Dn\pf\other 文件.txt" 'x'
+  Pf fence create --portal "$Dn\pf" --rect '700,340,300,260' | Out-Null
+  Set-Content -LiteralPath "$Dn\src\$leaf" 'new from the folder, longer'
+  Start-Sleep -Seconds 2
+  $ok = DropAnswer $leaf 'pf' 'Skip this file'
+  Check 'R9 folder fence: after Skip the file that was in the folder before is not selected' ($ok -and (DumpNum 'pf' 'selected') -eq 0 -and (Get-Content -LiteralPath "$Dn\pf\$leaf") -match 'old in the folder') "clicked Skip $ok; $(DumpText 'pf')"
+  $ok = DropAnswer $leaf 'pf' 'Replace the file'
+  Check 'R9 folder fence: after Replace the dropped file is selected' ($ok -and (DumpNum 'pf' 'selected') -eq 1 -and (Get-Content -LiteralPath "$Dn\pf\$leaf") -match 'new from the folder') "clicked Replace $ok; $(DumpText 'pf')"
 }
 
 function P10() {

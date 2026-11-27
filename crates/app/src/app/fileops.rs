@@ -86,13 +86,13 @@ pub(super) fn foreground_after_progress(states: [(bool, bool); 3]) -> Option<usi
     (to < 2 || !question_coming).then_some(to)
 }
 
-/// Size and last write time of a file: what tells a file that was replaced from one that was
-/// left alone (`FileOpThen::ToDesktop`). None when it cannot be read.
-pub(super) type FileStamp = Option<(u64, Option<std::time::SystemTime>)>;
+/// The paths of the items a transfer wrote at its destination, as the shell reported them
+/// item by item (`shell::transfer_to_folder`).
+pub(super) type MadePaths = Arc<Mutex<Vec<PathBuf>>>;
 
-pub(super) fn file_stamp(path: &Path) -> FileStamp {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.len(), meta.modified().ok()))
+/// Two paths of one file, whatever their case.
+fn same_file(a: &Path, b: &Path) -> bool {
+    ItemKey::from_path(&a.to_string_lossy()) == ItemKey::from_path(&b.to_string_lossy())
 }
 
 /// What to do on the UI thread once the operation has finished.
@@ -103,6 +103,9 @@ pub(super) enum FileOpThen {
         dest: PathBuf,
         copy: bool,
         sources: Vec<PathBuf>,
+        /// What the operation wrote into `dest`: a file of a name that was taken there counts
+        /// as dropped only when it is in here (`settle_held`).
+        made: MadePaths,
     },
     /// Files moved / copied onto the desktop with `PendingRoute`s for where they should land:
     /// a cancelled or failed operation withdraws those routes.
@@ -111,12 +114,13 @@ pub(super) enum FileOpThen {
         copy: bool,
         what: &'static str,
         /// The fence the files were dropped on, and the desktop files that already had the
-        /// name of one of them, with their size and time before (`file_stamp`). No route
-        /// leads those into the fence: until the user answers Windows' question each is
-        /// another file. One that was replaced is the dropped file from then on and goes
-        /// into the fence; one that was skipped stays where it is.
+        /// name of one of them. No route leads those into the fence: until the user answers
+        /// Windows' question each is another file. One that Windows replaced (it is in
+        /// `made`, what the operation wrote) is the dropped file from then on and goes into
+        /// the fence; one that was skipped stays where it is.
         to: FenceId,
-        same_name: Vec<(PathBuf, FileStamp)>,
+        same_name: Vec<PathBuf>,
+        made: MadePaths,
     },
     /// Paste into the folder the files already live in ("xxx - 副本").
     Duplicate,
@@ -168,8 +172,22 @@ impl App {
         // busy for 22 to 136 s on a desktop of 2,000 files (1 s with 300), and the copy stays
         // that long.
         let recorded = !matches!(then, FileOpThen::Duplicate);
+        let made = match &then {
+            FileOpThen::IntoFolder { made, .. } | FileOpThen::ToDesktop { made, .. } => {
+                Some(made.clone())
+            }
+            _ => None,
+        };
         self.run_fileop(owner, then, move |owner| {
-            shell::transfer_to_folder(&paths, &dest, owner, copy, rename_on_collision, recorded)
+            shell::transfer_to_folder(
+                &paths,
+                &dest,
+                owner,
+                copy,
+                rename_on_collision,
+                recorded,
+                made.as_ref(),
+            )
         });
     }
 
@@ -310,6 +328,36 @@ impl App {
         }
     }
 
+    /// A transfer has ended. The files of the last paste or drop whose name was taken at the
+    /// destination when it started (`Pasted::held`, those of them `mine` names): the ones in
+    /// `written` were replaced by the dropped files and count as dropped from now on, so they
+    /// are selected with the others; the ones the user skipped in Windows' question are the
+    /// files that stood there before, and stay unselected.
+    fn settle_held(&mut self, mine: impl Fn(&Path) -> bool, written: &[PathBuf]) {
+        let Some(p) = self.pasted.as_mut() else {
+            return;
+        };
+        let (settled, rest): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut p.held)
+            .into_iter()
+            .partition(|h| mine(h));
+        p.held = rest;
+        if settled.is_empty() {
+            return;
+        }
+        let came: Vec<PathBuf> = settled
+            .iter()
+            .filter(|h| written.iter().any(|w| same_file(w, h)))
+            .cloned()
+            .collect();
+        tracing::info!(
+            fence = %p.fence,
+            taken = settled.len(),
+            replaced = came.len(),
+            "files whose name was taken at the destination: the replaced ones count as dropped, the skipped ones do not"
+        );
+        p.paths.extend(came);
+    }
+
     /// The delete of `paths` is over (or never started): another Delete may ask for them again.
     fn settle_delete(&mut self, paths: &[PathBuf]) {
         for p in paths {
@@ -417,8 +465,13 @@ impl App {
                 dest,
                 copy,
                 sources,
+                made,
             } => {
                 self.settle_cut_paste(serial, matches!(result, Ok(true)));
+                // However it ended: what it wrote over a file of the same name is part of the
+                // drop or paste, what the user skipped is not.
+                let written = made.lock().map(|m| m.clone()).unwrap_or_default();
+                self.settle_held(|p| p.parent() == Some(dest.as_path()), &written);
                 match &result {
                     Ok(true) => {
                         tracing::info!(count = sources.len(), copy, dest = %dest.display(), "placed into folder")
@@ -450,18 +503,18 @@ impl App {
                 what,
                 to,
                 same_name,
+                made,
             } => {
                 self.settle_cut_paste(serial, matches!(result, Ok(true)));
+                let written = made.lock().map(|m| m.clone()).unwrap_or_default();
+                self.settle_held(|p| same_name.iter().any(|s| s == p), &written);
                 match result {
                     Ok(true) => {
                         tracing::info!(count = routed.len(), copy, what, "files transferred");
                         let replaced: Vec<ItemId> = same_name
                             .iter()
-                            .filter(|(p, before)| {
-                                let now = file_stamp(p);
-                                now.is_some() && now != *before
-                            })
-                            .filter_map(|(p, _)| self.state.item_by_path(p))
+                            .filter(|p| written.iter().any(|w| same_file(w, p)))
+                            .filter_map(|p| self.state.item_by_path(p))
                             .collect();
                         if !same_name.is_empty() {
                             tracing::info!(
