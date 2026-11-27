@@ -1903,6 +1903,86 @@ impl App {
         }
     }
 
+    /// Icons dropped on the bare desktop, or on the icons of a freely placed 「桌面」: back to
+    /// the inbox, as 「移出栅栏」 in the item menu does. The rules sent a shortcut straight
+    /// back to 「程序」, so it could not be taken out of its fence by dragging (feedback #49).
+    /// 自由摆放: they stay where they were dropped.
+    pub(super) fn move_items_to_inbox(
+        &mut self,
+        items: &[ItemId],
+        at: Option<crate::commands::DesktopDrop>,
+    ) {
+        let placed = self
+            .state
+            .inbox_id()
+            .zip(at)
+            .is_some_and(|(inbox, at)| self.drop_on_free_desktop(inbox, items, &at));
+        if !placed && let Some(inbox) = self.state.inbox_id() {
+            // 像桌面一样排列: icons of 「桌面」 itself dropped on the empty desktop beside
+            // them go to the end of the columns (sorted 手动), as on a desktop that
+            // arranges its icons.
+            let arranged = self
+                .fences
+                .get(&inbox)
+                .is_some_and(|w| w.is_desktop_arranged());
+            let own = self
+                .state
+                .fence(inbox)
+                .filter(|f| items.iter().all(|i| f.contains_item(*i)));
+            if let Some(end) = own.filter(|_| arranged).map(|f| f.items.len()) {
+                self.reorder_items(inbox, items, end);
+            } else {
+                tracing::debug!(items = items.len(), "dropped on the desktop: inbox");
+                self.move_items(items, inbox);
+            }
+        }
+        if let Some(inbox) = self.state.inbox_id() {
+            self.show_dropped(items, inbox);
+        }
+    }
+
+    /// The fence an icon let go on the bare desktop at `pt` (screen px) was meant for: the
+    /// nearest fence window whose edge is no further away than the gap fences keep between
+    /// them (the strip between two snapped fences, a slip of a few pixels past an edge). The
+    /// tab it shows takes the icons. None when no fence is that near, or the nearest one
+    /// shows a folder (its files would move), a tool or a search.
+    pub(super) fn fence_beside(&self, pt: (i32, i32)) -> Option<FenceId> {
+        let near = self
+            .fences
+            .iter()
+            .filter(|(_, w)| {
+                pecofence_platform::desktop::is_visible(w.hwnd())
+                    && !crate::anchor::is_desktop_fence(w.hwnd())
+            })
+            .map(|(id, w)| {
+                let r = w.rect();
+                let dx = (r.left - pt.0).max(pt.0 - (r.right - 1)).max(0);
+                let dy = (r.top - pt.1).max(pt.1 - (r.bottom - 1)).max(0);
+                (dx.max(dy), self.gap_px(w.hwnd()).max(4), *id)
+            })
+            .filter(|(far, gap, _)| far <= gap)
+            .min_by_key(|(far, _, _)| *far);
+        let Some((far, gap, host)) = near else {
+            tracing::debug!(
+                ?pt,
+                "icons let go on the bare desktop: no fence beside the point"
+            );
+            return None;
+        };
+        let to = self.state.active_tab_of(host);
+        let takes = self.state.move_target_folder(to).is_none()
+            && self.state.fence(to).is_some_and(|f| f.holds_items());
+        tracing::info!(
+            ?pt,
+            fence = %to,
+            far_px = far,
+            gap_px = gap,
+            takes,
+            "icons let go on the desktop beside a fence: they go into it (unless it shows a folder, a tool or a search)"
+        );
+        takes.then_some(to)
+    }
+
     /// Icons the user dragged into `to` from another fence, or onto the desktop: they are
     /// selected there with the first one scrolled into view, and that fence takes the
     /// keyboard, as File Explorer selects the files dropped into a folder window and brings

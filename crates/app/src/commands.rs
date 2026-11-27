@@ -89,6 +89,8 @@ pub enum TransferMode {
 pub struct DesktopDrop {
     pub cursor: (i32, i32),
     pub centres: Vec<(ItemId, (i32, i32))>,
+    /// Let go on the bare desktop, outside every fence window (not on the icons of 「桌面」).
+    pub bare: bool,
 }
 
 #[derive(Debug)]

@@ -434,6 +434,7 @@ pub(super) fn on_mousemove(
                         .iter()
                         .map(|(id, (dx, dy))| (*id, (c.x + dx, c.y + dy)))
                         .collect(),
+                    bare: true,
                 };
                 queue.push(Command::MoveItemsToInbox {
                     items: ids,

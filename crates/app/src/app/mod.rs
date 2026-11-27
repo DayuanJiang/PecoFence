@@ -3110,36 +3110,18 @@ impl App {
             }
             Command::DesktopIconsAtRest => self.arrange_desktop_fence(),
             Command::MoveItemsToInbox { items, at } => {
-                // Dropped on the bare desktop: back to the inbox, as 「移出栅栏」 in the item
-                // menu does. The rules sent a shortcut straight back to 「程序」, so it could
-                // not be taken out of its fence by dragging (feedback #49).
-                // 自由摆放: they stay where they were dropped.
-                let placed = self
-                    .state
-                    .inbox_id()
-                    .zip(at)
-                    .is_some_and(|(inbox, at)| self.drop_on_free_desktop(inbox, &items, &at));
-                if !placed && let Some(inbox) = self.state.inbox_id() {
-                    // 像桌面一样排列: icons of 「桌面」 itself dropped on the empty desktop beside
-                    // them go to the end of the columns (sorted 手动), as on a desktop that
-                    // arranges its icons.
-                    let arranged = self
-                        .fences
-                        .get(&inbox)
-                        .is_some_and(|w| w.is_desktop_arranged());
-                    let own = self
-                        .state
-                        .fence(inbox)
-                        .filter(|f| items.iter().all(|i| f.contains_item(*i)));
-                    if let Some(end) = own.filter(|_| arranged).map(|f| f.items.len()) {
-                        self.reorder_items(inbox, &items, end);
-                    } else {
-                        tracing::debug!(items = items.len(), "dropped on the desktop: inbox");
-                        self.move_items(&items, inbox);
+                // Let go a few pixels beside a fence (in the strip between two fences, just
+                // past an edge): the user aimed at that fence, the icons go into it.
+                let beside = at
+                    .as_ref()
+                    .filter(|at| at.bare)
+                    .and_then(|at| self.fence_beside(at.cursor));
+                match beside {
+                    Some(to) => {
+                        self.move_items_at(&items, to, None);
+                        self.show_dropped(&items, to);
                     }
-                }
-                if let Some(inbox) = self.state.inbox_id() {
-                    self.show_dropped(&items, inbox);
+                    None => self.move_items_to_inbox(&items, at),
                 }
             }
             // Dropped on a smart fence's tab (its window refuses drops already): no file is moved

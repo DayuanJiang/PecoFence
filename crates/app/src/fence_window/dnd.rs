@@ -1211,6 +1211,7 @@ impl DropHandler for FenceDropHandler {
                                 .iter()
                                 .map(|(id, (dx, dy))| (*id, (pt.x + dx, pt.y + dy)))
                                 .collect(),
+                            bare: false,
                         };
                         self.queue.push(Command::MoveItemsToInbox {
                             items: d.items,
