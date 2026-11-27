@@ -1985,7 +1985,7 @@ pub fn is_user_cancelled(error: &windows_core::Error) -> bool {
 ///
 /// `Ok` names the way taken, for the log: `shortcut target`, `packaged app` or `file`.
 pub fn run_as_admin(path: &Path, owner: Option<HWND>) -> Result<&'static str> {
-    if let Some((target, arguments, directory)) = shortcut_launch_info(path) {
+    if let Some((target, arguments, directory)) = shortcut_launch_info(path, owner)? {
         return execute_elevated(&target, arguments.as_deref(), directory.as_deref(), owner)
             .map(|()| "shortcut target");
     }
@@ -2041,15 +2041,46 @@ fn execute_elevated(
 /// What a shortcut starts, for [`run_as_admin`]: its target (environment variables expanded),
 /// its command-line arguments and its working directory. None for a file that is no `.lnk` or
 /// cannot be read as one.
-fn shortcut_launch_info(path: &Path) -> Option<(PathBuf, Option<String>, Option<PathBuf>)> {
+///
+/// A target that is no longer where the shortcut says (moved or renamed) is looked for by
+/// Windows, as for a double-click and for Explorer's own "Run as administrator": found, the
+/// program starts from its new place and the shortcut is corrected; not found, Windows shows
+/// its "Problem with Shortcut" box (owned by `owner`) and the answer is
+/// [`is_user_cancelled`]'s code.
+fn shortcut_launch_info(
+    path: &Path,
+    owner: Option<HWND>,
+) -> Result<Option<(PathBuf, Option<String>, Option<PathBuf>)>> {
+    // Not in the generated bindings.
+    const SLR_UPDATE: u32 = 0x0004;
     if !path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
     {
-        return None;
+        return Ok(None);
     }
-    let link = load_shortcut(path)?;
-    let target = PathBuf::from(shortcut_path(&link, 0)?);
+    let Some(link) = load_shortcut(path) else {
+        return Ok(None);
+    };
+    let Some(mut target) = shortcut_path(&link, 0).map(PathBuf::from) else {
+        return Ok(None);
+    };
+    if !target.exists() {
+        // SAFETY: COM call on a live shortcut; the window handle may be null.
+        let hr = unsafe { link.Resolve(owner.unwrap_or_default(), SLR_UPDATE) };
+        let found = shortcut_path(&link, 0)
+            .map(PathBuf::from)
+            .filter(|_| hr == S_OK);
+        tracing::info!(
+            found = found.is_some(),
+            hr = hr.0,
+            "run as administrator: the shortcut's target is not where the shortcut says; Windows looked for it"
+        );
+        match found {
+            Some(now) => target = now,
+            None => return Err(E_CANCELLED.into()),
+        }
+    }
     // SAFETY: the buffers are sized, NUL-terminated, and live for the calls.
     let (arguments, directory) = unsafe {
         // As long as a command line can be: a program must not start as administrator with
@@ -2071,7 +2102,7 @@ fn shortcut_launch_info(path: &Path) -> Option<(PathBuf, Option<String>, Option<
             .map(PathBuf::from);
         (arguments, directory)
     };
-    Some((target, arguments, directory))
+    Ok(Some((target, arguments, directory)))
 }
 
 /// Whether `path` lies where the Store edition, installed on another drive, sees its own data
@@ -2944,7 +2975,8 @@ mod admin_tests {
         std::fs::write(&program, b"MZ").unwrap();
         let link_path = dir.join("Demo.lnk");
         save_link(&link_path, &program, "--flag \"two words\"", &dir);
-        let (target, arguments, directory) = shortcut_launch_info(&link_path).unwrap();
+        let (target, arguments, directory) =
+            shortcut_launch_info(&link_path, None).unwrap().unwrap();
         assert_eq!(target, program);
         assert_eq!(arguments.as_deref(), Some("--flag \"two words\""));
         assert_eq!(directory.as_deref(), Some(dir.as_path()));
@@ -2971,7 +3003,7 @@ mod admin_tests {
         let to_batch = dir.join("Batch.lnk");
         save_link(&to_batch, &dir.join("run.bat"), &long, &dir);
         assert!(can_run_as_admin(&to_batch));
-        let (_, arguments, _) = shortcut_launch_info(&to_batch).unwrap();
+        let (_, arguments, _) = shortcut_launch_info(&to_batch, None).unwrap().unwrap();
         assert_eq!(arguments.as_deref(), Some(long.as_str()));
         let to_text = dir.join("Notes.lnk");
         save_link(&to_text, &text, "", &dir);
@@ -3041,7 +3073,7 @@ mod admin_tests {
             ILFree(Some(pidl));
         }
         // It has no file target (so the file-launch path declines it)…
-        assert!(shortcut_launch_info(&link_path).is_none());
+        assert!(shortcut_launch_info(&link_path, None).unwrap().is_none());
         // …but it is recognised as an id-list (namespace/packaged) shortcut…
         let pidl = shortcut_app_idlist(&link_path).expect("an id-list shortcut");
         // SAFETY: from `shortcut_app_idlist`, freed once here.

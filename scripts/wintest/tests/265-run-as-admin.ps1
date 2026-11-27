@@ -11,11 +11,13 @@
 #      by the menu entry and by Ctrl+Shift+Enter, during a Peek and with Windows' part of the
 #      menu off: the program runs elevated, a shortcut's arguments arrive as written, PecoFence
 #      stays unelevated, and no menu extension is called (the test extension of
-#      shellext-fault.ps1: run.sh --extra target/wintest-shellext)
+#      shellext-fault.ps1: run.sh --extra target/wintest-shellext); a shortcut whose program
+#      was renamed starts it from its new place, one whose program is gone gets Windows' box
 #   C  (manual) the prompt refused. The prompt is on the secure desktop, where no program in
 #      pf's session can press a key: run "scripts/wintest/uac.sh answer <box> Escape" on the
 #      dev box while the steps run. A refused prompt is logged as a cancel, without the warning
-#      that comes with the notice, and starts nothing
+#      that comes with the notice, and starts nothing; while a prompt waits (43 s) the fences
+#      answer and the hang watch stays quiet
 # Parts: run.sh --var Part=E ... (default: M).
 if (-not $Part) { $Part = 'M' }
 trap { PfTrap $_; continue }
@@ -89,7 +91,7 @@ Set-Culture en-US
 New-Item -ItemType Directory -Force $RaProbe | Out-Null
 # A probe run leaves out-<tag>.txt beside it: elevated or not, the working folder, the arguments.
 Set-Content "$RaProbe\probe.cmd" @('@echo off', 'set EL=not-high', 'whoami /groups | find "S-1-16-12288" >nul && set EL=high', '>"%~dp0out-%~1.txt" (echo el=%EL%& echo cd=%CD%& echo args=%*)') -Encoding ASCII
-$RaNames = 'Bat probe.bat', 'Cmd probe.cmd', 'Doc notes.txt', 'Exe probe.exe', 'Folder one', 'Link bat.lnk', 'Link doc.lnk', 'Link exe.lnk', 'Msc tool.msc', 'Msi setup.msi', 'Term app.lnk'
+$RaNames = 'Bat probe.bat', 'Cmd probe.cmd', 'Doc notes.txt', 'Exe probe.exe', 'Folder one', 'Link bat.lnk', 'Link doc.lnk', 'Link exe.lnk', 'Link moved.lnk', 'Msc tool.msc', 'Msi setup.msi', 'Term app.lnk'
 foreach ($n in $RaNames) { Remove-Item -LiteralPath "$PfDesk\$n" -Recurse -Force -ErrorAction SilentlyContinue }
 Set-Content "$PfDesk\Bat probe.bat" ('@call "' + $RaProbe + '\probe.cmd" bat %*') -Encoding ASCII
 Set-Content "$PfDesk\Cmd probe.cmd" ('@call "' + $RaProbe + '\probe.cmd" cmd %*') -Encoding ASCII
@@ -102,6 +104,11 @@ $ws = New-Object -ComObject WScript.Shell
 $sc = $ws.CreateShortcut("$PfDesk\Link bat.lnk"); $sc.TargetPath = "$PfDesk\Bat probe.bat"; $sc.Arguments = 'viaLink two'; $sc.WorkingDirectory = $RaProbe; $sc.Save()
 $sc = $ws.CreateShortcut("$PfDesk\Link doc.lnk"); $sc.TargetPath = "$PfDesk\Doc notes.txt"; $sc.Save()
 $sc = $ws.CreateShortcut("$PfDesk\Link exe.lnk"); $sc.TargetPath = "$env:WINDIR\System32\cmd.exe"; $sc.Arguments = '/c ""' + $RaProbe + '\probe.cmd" lnk "two words" third"'; $sc.WorkingDirectory = $RaProbe; $sc.Save()
+# A shortcut whose program was renamed after the shortcut was made.
+Remove-Item "$RaProbe\tool one.exe", "$RaProbe\tool two.exe" -ErrorAction SilentlyContinue
+Copy-Item "$env:WINDIR\System32\cmd.exe" "$RaProbe\tool one.exe"
+$sc = $ws.CreateShortcut("$PfDesk\Link moved.lnk"); $sc.TargetPath = "$RaProbe\tool one.exe"; $sc.Arguments = '/c ""' + $RaProbe + '\probe.cmd" moved"'; $sc.Save()
+Rename-Item "$RaProbe\tool one.exe" 'tool two.exe'
 Copy-Item "$env:WINDIR\System32\services.msc" "$PfDesk\Msc tool.msc"
 Set-Content "$PfDesk\Msi setup.msi" 'not an installer'
 # Windows Terminal, where the box has it (Server 2025, Windows 11).
@@ -119,7 +126,7 @@ Pf fence move inbox --rect '20,290,300,240' | Out-Null
 Start-Sleep -Seconds 2
 $work = @(PfJson item list --fence Work | ForEach-Object { $_.name })
 Check 'Work holds the probes' ($work.Count -eq $paths.Count) "Work: $($work -join ', ')"
-$RaOffered = @('Bat probe', 'Cmd probe', 'Exe probe', 'Link bat', 'Link exe', 'Msc tool') + @(if ($RaTerm) { 'Term app' })
+$RaOffered = @('Bat probe', 'Cmd probe', 'Exe probe', 'Link bat', 'Link exe', 'Link moved', 'Msc tool') + @(if ($RaTerm) { 'Term app' })
 $RaNone = 'Doc notes', 'Folder one', 'Link doc', 'Msi setup'
 Shot 'ra-00-setup'
 
@@ -226,6 +233,27 @@ if ($Part -match 'E') {
   [G]::Press(0x1B); Start-Sleep -Milliseconds 500
   CloseWindows
 
+  Case 'E a shortcut whose program was renamed or is gone'
+  # Explorer's own entry finds the renamed program and corrects the shortcut (measured on 0.5.1).
+  $g = RaRun 'Link moved' 'out-moved'
+  foreach ($h in [W]::Tops('#32770')) { [G]::Press(0x1B); Start-Sleep -Milliseconds 700 }
+  $now = $ws.CreateShortcut("$PfDesk\Link moved.lnk").TargetPath
+  Check 'the renamed program starts elevated with the shortcut''s arguments' ($g -match 'el=high' -and $g -match 'args=moved$') "$g"
+  Check 'the shortcut is corrected, as Explorer''s own entry leaves it' ($now -eq "$RaProbe\tool two.exe") "target now: $now"
+  # Gone for good: Windows' "Problem with Shortcut" box, as from Explorer; its answer is a cancel.
+  Remove-Item "$RaProbe\tool two.exe" -Force
+  $warn0 = @(RaLog ' WARN .*administrator').Count; $cancel0 = @(RaLog 'run as administrator: cancelled').Count
+  $m = RClickItem 'Work' 'Link moved'; MenuPick $RaEntry $m | Out-Null
+  $box = $null
+  for ($i = 0; $i -lt 40 -and -not $box; $i++) { Start-Sleep -Milliseconds 250; $box = @([W]::Tops('#32770') | Where-Object { [L]::Text($_) -eq 'Problem with Shortcut' }) | Select-Object -First 1 }
+  $list = "$(Pf fence list)"
+  Shot 'ra-e-program-gone'
+  $titles = @([W]::Tops('#32770') | ForEach-Object { [L]::Text($_) }) -join ' | '
+  for ($i = 0; $i -lt 4 -and @([W]::Tops('#32770')).Count; $i++) { [G]::Press(0x1B); Start-Sleep -Milliseconds 700 }
+  Start-Sleep -Seconds 1
+  Check 'a program that is gone: Windows'' "Problem with Shortcut" box, and the fences answer while it is up' ([bool]$box -and $list -match 'Work') "boxes: $titles; fence list: $($list.Substring(0, [Math]::Min(70, $list.Length)))"
+  Check 'the box closed: a cancel in the log, no warning' (@(RaLog 'run as administrator: cancelled').Count -eq $cancel0 + 1 -and @(RaLog ' WARN .*administrator').Count -eq $warn0) "cancels $(@(RaLog 'run as administrator: cancelled').Count - $cancel0), warnings $(@(RaLog ' WARN .*administrator').Count - $warn0)"
+
   Case 'E no menu extension is called'
   $dll = "$PfExtra\pf_shellext_fault.dll"
   if (Test-Path $dll) {
@@ -288,15 +316,36 @@ if ($Part -match 'C') {
   if (-not (Get-Process pecofence -ErrorAction SilentlyContinue)) { PfStart }
   $l = RaRefused 'menu' 'Exe probe'
   Shot 'ra-c1-after-refusing'
-  Check 'the menu entry, refused: logged as a cancel' ($l -match 'cancelled at the UAC prompt' -and $l -match 'file_ext="?exe') "$l"
+  Check 'the menu entry, refused: logged as a cancel' ($l -match 'run as administrator: cancelled' -and $l -match 'file_ext="?exe') "$l"
   $l = RaRefused 'keys' 'Link exe' -Keys
-  Check 'Ctrl+Shift+Enter, refused: logged as a cancel' ($l -match 'cancelled at the UAC prompt' -and $l -match 'file_ext="?lnk') "$l"
+  Check 'Ctrl+Shift+Enter, refused: logged as a cancel' ($l -match 'run as administrator: cancelled' -and $l -match 'file_ext="?lnk') "$l"
   $l = RaRefused 'bat' 'Bat probe' -Keys
-  Check 'a batch file, refused: logged as a cancel' ($l -match 'cancelled at the UAC prompt' -and $l -match 'file_ext="?bat') "$l"
+  Check 'a batch file, refused: logged as a cancel' ($l -match 'run as administrator: cancelled' -and $l -match 'file_ext="?bat') "$l"
   $warn = @(RaLog ' WARN .*administrator')
   Check 'a refused prompt logs no warning (the notice 无法以管理员身份运行 comes only with one)' ($warn.Count -eq 0) "warnings: $($warn -join ' / ')"
   $started = @(Get-Process 'Exe probe' -ErrorAction SilentlyContinue).Count + @(Get-ChildItem "$RaProbe\out-*.txt" -ErrorAction SilentlyContinue).Count
   Check 'nothing was started' ($started -eq 0) "processes and probe outputs: $started"
   $list = @(PfJson fence list)
   Check 'PecoFence goes on answering' ($list.Count -gt 0) "fences $($list.Count)"
+}
+
+if ($Part -match 'C') {
+  Case 'C the fences answer while the prompt waits'
+  $pid0 = (Get-Process pecofence | Select-Object -First 1).Id
+  $before = @(RaLog 'run as administrator: ').Count
+  RaSelect 'Exe probe'; RaKeys
+  Start-Sleep -Seconds 3
+  $sw = [Diagnostics.Stopwatch]::StartNew(); $txt = "$(Pf fence list)"; $ms = $sw.ElapsedMilliseconds
+  Start-Sleep -Seconds 40
+  $pids = @(Get-Process pecofence -ErrorAction SilentlyContinue | ForEach-Object Id) -join ','
+  Set-Content "$PfRun\uac-wait-long.txt" 'x'
+  $line = ''
+  for ($i = 0; $i -lt 60 -and -not $line; $i++) { Start-Sleep -Seconds 1; $new = @(RaLog 'run as administrator: '); if ($new.Count -gt $before) { $line = $new[-1] } }
+  Remove-Item "$PfRun\uac-wait-long.txt" -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 1
+  # The checks come after the prompt: a failed one takes a picture, which the secure desktop refuses.
+  Check 'fence list answers with the prompt up' ($txt -match 'Work' -and $ms -lt 5000) "$ms ms: $($txt.Substring(0, [Math]::Min(90, $txt.Length)))"
+  $hang = @(RaLog 'UI thread')
+  Check 'after 43 s at the prompt PecoFence is the same process and the hang watch wrote nothing' ($pids -eq "$pid0" -and $hang.Count -eq 0) "process $pids (was $pid0); hang watch lines: $($hang.Count)"
+  Check 'refused after the wait: logged as a cancel' ($line -match 'run as administrator: cancelled') "$line"
 }

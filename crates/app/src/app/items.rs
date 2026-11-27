@@ -55,6 +55,9 @@ pub(super) struct Launched {
     /// The thread downloaded an online-only shortcut and opened nothing: `launch_decided`
     /// opens it, with this as its `inside`.
     decide_again: Option<bool>,
+    /// 以管理员身份运行 that could not start the program (not a refused prompt): its notice is
+    /// due (`App::run_as_admin`).
+    admin_failed: bool,
 }
 
 /// Why [`App::rename_item_to`] declined.
@@ -888,6 +891,11 @@ impl App {
     /// the entry for, `shell::can_run_as_admin`). Only that program is elevated: PecoFence stays
     /// as it is, and nothing is recorded to run the program elevated later. A refused prompt is
     /// a cancel, not a fault.
+    ///
+    /// The start runs on a thread of its own, as an open does (`start_launch`): Windows' call
+    /// comes back only once the UAC prompt is answered (it may wait unseen in the taskbar),
+    /// and for a file that is only online once it is downloaded. On the UI thread no command
+    /// ran until then: with the prompt up, `pecofence-cli fence list` gave up after 16 s.
     pub(super) fn run_as_admin(&mut self, fence: FenceId, items: &[ItemId]) {
         let [item] = items else {
             tracing::info!(
@@ -916,27 +924,64 @@ impl App {
             .window_for(fence)
             .map(|w| w.hwnd())
             .unwrap_or(self.control.hwnd());
-        match shell::run_as_admin(&path, Some(owner)) {
-            Ok(what) => tracing::info!(
-                place = shell::path_place(&path),
-                file_ext = ext.as_str(),
-                what,
-                "run as administrator: started"
-            ),
-            Err(e) if shell::is_user_cancelled(&e) => tracing::info!(
-                place = shell::path_place(&path),
-                file_ext = ext.as_str(),
-                "run as administrator: cancelled at the UAC prompt"
-            ),
-            Err(e) => {
-                tracing::warn!(
-                    place = shell::path_place(&path),
-                    file_ext = ext.as_str(),
-                    error = %e,
-                    "run as administrator failed"
-                );
-                self.toast(pecofence_core::i18n::text("无法以管理员身份运行。").to_string());
-            }
+        let done = self.launches_done.clone();
+        let control = self.control.hwnd().0 as isize;
+        let owner = owner.0 as isize;
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-run-as-admin".into())
+            .spawn(move || {
+                // The shell's verbs want an STA.
+                let _sta = pecofence_platform::com::OleGuard::init();
+                let _loads = pecofence_platform::shell_menu::LoadWatch::new("RunAsAdmin");
+                let started = Instant::now();
+                let outcome =
+                    shell::run_as_admin(&path, Some(HWND(owner as *mut core::ffi::c_void)));
+                let ms = crate::share_log::millis(started.elapsed());
+                match outcome {
+                    Ok(what) => tracing::info!(
+                        place = shell::path_place(&path),
+                        file_ext = ext.as_str(),
+                        what,
+                        ms,
+                        "run as administrator: started"
+                    ),
+                    // The UAC prompt, or Windows' box about a shortcut whose target is gone.
+                    Err(e) if shell::is_user_cancelled(&e) => tracing::info!(
+                        place = shell::path_place(&path),
+                        file_ext = ext.as_str(),
+                        ms,
+                        "run as administrator: cancelled at Windows' prompt"
+                    ),
+                    Err(e) => {
+                        tracing::warn!(
+                            place = shell::path_place(&path),
+                            file_ext = ext.as_str(),
+                            error = %e,
+                            ms,
+                            "run as administrator failed"
+                        );
+                        // The notice comes from the UI thread (`drain_launches`).
+                        if let Ok(mut d) = done.lock() {
+                            d.push(Launched {
+                                item: None,
+                                path,
+                                is_folder: false,
+                                error: None,
+                                decide_again: None,
+                                admin_failed: true,
+                            });
+                        }
+                        window::post_message(
+                            HWND(control as *mut core::ffi::c_void),
+                            WM_APP_COMMAND,
+                            0,
+                            0,
+                        );
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "run as administrator: its thread failed to start");
         }
     }
 
@@ -1580,6 +1625,7 @@ impl App {
                         is_folder,
                         error,
                         decide_again,
+                        admin_failed: false,
                     });
                 }
                 window::post_message(
@@ -1609,7 +1655,12 @@ impl App {
                 is_folder,
                 error,
                 decide_again,
+                admin_failed,
             } = l;
+            if admin_failed {
+                self.toast(pecofence_core::i18n::text("无法以管理员身份运行。").to_string());
+                continue;
+            }
             match (error, item, decide_again) {
                 // A downloaded shortcut: opened as `launch` opens one it can read.
                 (_, Some((item, from)), Some(inside)) => {

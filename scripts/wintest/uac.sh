@@ -38,7 +38,10 @@ case "${1:-}" in
     key=${3:?key}; end=$(( $(date +%s) + ${4:-300} )); seen=
     ip=$(awk -v b="$box" '$1 == b {print $3}' "$CONF/boxes")
     while [ "$(date +%s)" -lt "$end" ]; do
-      for f in $("$KIT/box.sh" ssh "$box" 'Get-ChildItem C:\pf\run\uac-wait-*.txt -Name -ErrorAction SilentlyContinue' 2>/dev/null | tr -d '\r'); do
+      now=$("$KIT/box.sh" ssh "$box" 'Get-ChildItem C:\pf\run\uac-wait-*.txt -Name -ErrorAction SilentlyContinue' 2>/dev/null | tr -d '\r' | tr '\n' ' ')
+      # A file that is gone is forgotten: the next run's file of that name gets its key too.
+      keep=; for f in $seen; do case " $now " in *" $f "*) keep="$keep $f" ;; esac; done; seen=$keep
+      for f in $now; do
         case " $seen " in *" $f "*) continue ;; esac
         seen="$seen $f"
         sleep 4
