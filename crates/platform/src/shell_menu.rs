@@ -392,10 +392,7 @@ pub fn prepare_handler_cache() {
 /// freeze started (see there). A shortcut's menu is built from its target's, so a shortcut to
 /// a folder is a folder here: `pick` chooses the file on the worker (it may read shortcut
 /// targets and ask the disk; COM is initialized), None when no file fits.
-pub fn prewarm(
-    pick: impl FnOnce() -> Vec<std::path::PathBuf> + Send + 'static,
-    after: Duration,
-) {
+pub fn prewarm(pick: impl FnOnce() -> Vec<std::path::PathBuf> + Send + 'static, after: Duration) {
     let spawned = std::thread::Builder::new()
         .name("shell menu prewarm".into())
         .spawn(move || {
