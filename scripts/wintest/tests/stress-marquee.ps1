@@ -18,13 +18,15 @@
 #                  fence opens and the command line is answered
 #   Q  marquee-06  a rectangle in the empty edge of a loose icon's cell selects nothing; one
 #                  that reaches the icon or the rows of its name selects it
+#   R  marquee-08  a rectangle over 60 loose icons: most draws of 「桌面」 are of the parts that
+#                  changed, and what stands after them equals a whole draw (after a hover too)
 #   P  marquee-17  Alt+F4 pressed 150 to 370 ms after the settings window shows closes it
 #   L  marquee-04  the settings window while its page loads: the page's background colour from the
 #                  first frame, no other colour, the navigation and the title fade in
 #   run.sh tests/stress-marquee.ps1                       all parts, about 5 minutes, release build
 #   run.sh --var Part=ACD --var Rec=after tests/...       some parts; Rec records rec-<part>-<Rec>
 #                                                         for the before / after animations
-if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHIJKLMNPQ' }
+if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHIJKLMNPQR' }
 if (-not (Get-Variable Rec -ErrorAction SilentlyContinue)) { $Rec = '' }
 . C:\pf\kit\rec.ps1
 Add-Type @'
@@ -68,6 +70,15 @@ public static class Mq {
       }
     });
     t.IsBackground = true; t.Start(); return t;
+  }
+  // How many pixels of two grabs of the same size differ by more than 2 in a colour channel.
+  public static int Differ(int[] a, int[] b) {
+    int n = 0;
+    for (int i = 0; i < a.Length && i < b.Length; i++) {
+      int x = a[i], y = b[i];
+      if (Math.Abs((x & 255) - (y & 255)) > 2 || Math.Abs(((x >> 8) & 255) - ((y >> 8) & 255)) > 2 || Math.Abs(((x >> 16) & 255) - ((y >> 16) & 255)) > 2) n++;
+    }
+    return n + Math.Abs(a.Length - b.Length);
   }
   public static IntPtr Vis(string cls) {
     IntPtr h = IntPtr.Zero;
@@ -856,6 +867,65 @@ function PartQ() {
   Check 'Q a rectangle in the rows of the name selects it (the name''s box is as wide as the cell)' ($onName -eq 'a2') "selected [$onName]"
 }
 if ($Part -match 'Q') { PartQ }
+
+# The content draws of fence $id the app logged since $since: how many drew parts, how many the whole.
+function ContentDraws($id, $since) {
+  $parts = 0; $whole = 0; $ms = 0.0; $last = ''
+  foreach ($l in @(PfLogAll | Where-Object { $_ -match 'content draw' -and $_ -match "fence=$id" })) {
+    $at = LogTime $l
+    if ($null -eq $at -or $at -lt $since) { continue }
+    if ($l -match ' ms=([0-9.]+)') { $ms += [double]$Matches[1] }
+    if ($l -match 'parts=Some') { $parts++; $last = 'parts' } else { $whole++; $last = 'whole' }
+  }
+  return @($parts, $whole, [math]::Round($ms, 1), $last)
+}
+# Grabs x, y, w, h now, has every fence drawn whole (the label colour set to black and back), grabs again: the pixels that differ.
+function PartsVsWhole($x, $y, $w, $h) {
+  [G]::MoveTo(1290, 840); Start-Sleep -Milliseconds 1500
+  $g1 = [Px]::Grab($x, $y, $w, $h); $p1 = [Px]::Pixels($g1)
+  Pf settings set labelColor black | Out-Null; Start-Sleep -Milliseconds 1200
+  Pf settings set labelColor auto | Out-Null; Start-Sleep -Milliseconds 1800
+  $g2 = [Px]::Grab($x, $y, $w, $h); $p2 = [Px]::Pixels($g2)
+  $n = [Mq]::Differ($p1, $p2)
+  if ($n -gt 0) { $g1.Save("$PfShots\R-parts-$x-$y.png"); $g2.Save("$PfShots\R-whole-$x-$y.png") }
+  $g1.Dispose(); $g2.Dispose()
+  return $n
+}
+function PartR() {
+  trap { PfTrap $_; continue }
+  Case 'R marquee-08: a rectangle over many loose icons draws only the icons that change'
+  [Anim]::Set($true)
+  $more = @()
+  foreach ($i in 1..60) { $more += (DeskFile "r$i.pf3") }
+  Start-Sleep -Seconds 9
+  $desk = (@(PfJson fence list) | Where-Object { $_ -and $_.kind -eq 'desktop' } | Select-Object -First 1)
+  $n = @(@(PfJson item list --fence '桌面') | Where-Object { $_ -and $_.name }).Count
+  $pfp = Get-Process -Id (PfPid)
+  DeskClick 660 800 | Out-Null
+  [G]::MoveTo(660, 800); Start-Sleep -Milliseconds 400
+  $since = (Get-Date).ToUniversalTime(); $c0 = $pfp.TotalProcessorTime.TotalMilliseconds
+  MDown; Start-Sleep -Milliseconds 70
+  $th = [Mq]::GlideStep(660, 800, 12, 12, 2500, 8); $th.Join(); Start-Sleep -Milliseconds 300
+  $pfp.Refresh(); $cpu = [int]($pfp.TotalProcessorTime.TotalMilliseconds - $c0)
+  $d = ContentDraws $desk.id $since
+  MUp; Start-Sleep -Milliseconds 400
+  Check 'R while the rectangle sweeps over the loose icons, most draws of 「桌面」 are of parts' ($n -ge 60 -and $d[0] -ge 20 -and $d[0] -ge 3 * $d[1]) "$n loose icons; draws of parts $($d[0]), of the whole $($d[1]), $($d[2]) ms in all; CPU $cpu ms in the 2.9 s of the drag"
+  $diff = PartsVsWhole 0 0 700 800
+  Check 'R the selected icons after the sweep look as after a whole draw' ($diff -eq 0) "$diff of 560000 pixels differ"
+  EscOffer; DeskClick 660 800 | Out-Null; Start-Sleep -Milliseconds 600
+  $diff2 = PartsVsWhole 0 0 700 800
+  Check 'R the icons after the selection was taken off look as after a whole draw' ($diff2 -eq 0) "$diff2 of 560000 pixels differ"
+  # the pointer over one loose icon, then another, then away
+  $h1 = ItemPt '桌面' 'r1.pf3'; $h2 = ItemPt '桌面' 'r2.pf3'
+  $since = (Get-Date).ToUniversalTime()
+  foreach ($hp in @($h1, $h2, $h1)) { [G]::MoveTo($hp[0], $hp[1]); Start-Sleep -Milliseconds 500 }
+  $d2 = ContentDraws $desk.id $since
+  $diff3 = PartsVsWhole 0 0 700 800
+  Check 'R the icons the pointer went over look as after a whole draw' ($diff3 -eq 0 -and $d2[0] -ge 3) "$diff3 of 560000 pixels differ; draws of parts $($d2[0]), of the whole $($d2[1])"
+  foreach ($p in $more) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+  Start-Sleep -Seconds 4
+}
+if ($Part -match 'R') { PartR }
 
 Case 'cleanup'
 PfQuit

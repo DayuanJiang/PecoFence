@@ -349,6 +349,7 @@ impl FenceWindow {
             desktop: None,
             desktop_slots: Vec::new(),
             desktop_slots_moved: false,
+            content_drawn: None,
             desktop_free: None,
             desktop_free_sent: None,
             desktop_band_base: None,

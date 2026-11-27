@@ -304,6 +304,50 @@ fn unreadable_pane_alpha(opacity: f32, dark_tinted: bool) -> f32 {
     (0.5 + 0.28 * opacity).clamp(floor, 0.78)
 }
 
+/// The look of what the icons view drew last: a number for everything the cells share and,
+/// in paint order, each cell's ink rectangle (DIPs) with a number for its look. Kept with
+/// `ContentShown` after a draw of every cell in view; a scroll frame draws only the rows that
+/// came in and keeps none.
+pub(super) struct ContentDrawn {
+    shared: u64,
+    cells: Vec<([f32; 4], u64)>,
+}
+
+/// The union of `rects` (left, top, right, bottom) as rectangles that do not overlap: a strip
+/// for every stretch between two of their top and bottom edges, as wide as the rects that
+/// cover it, and strips of the same width one under the other joined.
+pub(super) fn disjoint(rects: &[[i32; 4]]) -> Vec<[i32; 4]> {
+    let mut edges: Vec<i32> = rects.iter().flat_map(|r| [r[1], r[3]]).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let mut out: Vec<[i32; 4]> = Vec::new();
+    for strip in edges.windows(2) {
+        let (top, bottom) = (strip[0], strip[1]);
+        let mut across: Vec<(i32, i32)> = (rects.iter())
+            .filter(|r| r[1] <= top && r[3] >= bottom)
+            .map(|r| (r[0], r[2]))
+            .collect();
+        across.sort_unstable();
+        let mut spans: Vec<(i32, i32)> = Vec::new();
+        for (left, right) in across {
+            match spans.last_mut() {
+                Some(span) if left <= span.1 => span.1 = span.1.max(right),
+                _ => spans.push((left, right)),
+            }
+        }
+        for (left, right) in spans {
+            let above = out
+                .iter_mut()
+                .find(|o| o[0] == left && o[2] == right && o[3] == top);
+            match above {
+                Some(o) => o[3] = bottom,
+                None => out.push([left, top, right, bottom]),
+            }
+        }
+    }
+    out
+}
+
 impl FenceViewState {
     /// Opacity multiplier the plate is drawn with. A fully transparent fence draws the
     /// default plate while it shows it (its alpha comes from `plate_reveal`).
@@ -2486,6 +2530,7 @@ impl FenceViewState {
         // What the surface holds of the icons view, and whether this draw is a frame of a
         // scroll glide (`tick`): any other draw below starts from nothing.
         let shown = self.content_shown.take();
+        let looks_shown = self.content_drawn.take();
         let scroll_frame = std::mem::take(&mut self.scroll_frame);
         self.sync_idle_fade(Instant::now());
         let picked = self.material_foreground();
@@ -2805,11 +2850,38 @@ impl FenceViewState {
                 &content,
             )
         };
+        // What this frame draws: the rows a scroll brought in (`part`), or, with every cell in
+        // view at hand, only the cells that look different from the last draw with what stands
+        // around them (`pieces`), or everything. One icon more in a selection drew the whole
+        // surface, which for 「桌面」 arranged like the desktop is the size of the screen
+        // (stress round marquee-08).
+        let line_h = grid.metrics.line_h;
+        let margin = pecofence_render::fence_chrome::cell_ink_margin(&theme);
+        let looks = part.is_none().then(|| ContentDrawn {
+            shared: content.shared_signature(
+                &theme,
+                scale,
+                surface_px.0 as f32,
+                surface_px.1 as f32,
+                chrome.label_font_signature(),
+            ),
+            cells: (cells.iter())
+                .map(|c| (c.ink(line_h, margin), c.signature()))
+                .collect(),
+        });
+        let (pieces, all_why) = match &looks {
+            None => (None, ""),
+            Some(looks) => {
+                match self.content_parts(shown, looks_shown.as_ref(), looks, scale, surface_px) {
+                    Ok(pieces) => (Some(pieces), ""),
+                    Err(why) => (None, why),
+                }
+            }
+        };
         let panel = &self.content_panel;
         let mut moving = Duration::ZERO;
-        let ok = match &part {
-            None => panel.draw_ex(self.dpi, draw)?,
-            Some(p) => {
+        let ok = match (&part, &pieces) {
+            (Some(p), _) => {
                 let mut ok = true;
                 if let Some(strip) = p.strip {
                     let began = Instant::now();
@@ -2819,7 +2891,43 @@ impl FenceViewState {
                 }
                 ok && panel.draw_part(self.dpi, p.bar, draw)?
             }
+            (None, Some(pieces)) => {
+                let mut ok = true;
+                for piece in pieces {
+                    let [l, t, r, b] = piece.map(|v| v as f32 / scale);
+                    let inside: Vec<ItemCell<'_>> = (cells.iter())
+                        .filter(|c| {
+                            let ink = c.ink(line_h, margin);
+                            ink[0] < r && l < ink[2] && ink[1] < b && t < ink[3]
+                        })
+                        .copied()
+                        .collect();
+                    let content = ContentDraw {
+                        items: &inside,
+                        ..content
+                    };
+                    ok = panel.draw_part(self.dpi, *piece, |session, clip, wd, hd| {
+                        chrome.draw_content(
+                            session,
+                            Some(clip),
+                            &theme,
+                            scale,
+                            &mut bitmaps.borrow_mut(),
+                            wd,
+                            hd,
+                            &content,
+                        )
+                    })?;
+                    if !ok {
+                        break;
+                    }
+                }
+                ok
+            }
+            (None, None) => panel.draw_ex(self.dpi, draw)?,
         };
+        let piece_count = pieces.as_ref().map_or(0, Vec::len);
+        self.content_drawn = looks.filter(|_| ok);
         self.note_draw_result(ok);
         self.content_shown = ok.then_some(ContentShown {
             generation: self.content_panel.generation(),
@@ -2829,17 +2937,103 @@ impl FenceViewState {
             bar_thin,
         });
         self.note_content_fades(now);
-        let how = if part.is_some() { "scrolled" } else { "all" };
-        self.log_content_draw(draw_started, labels_spent, placed_count, how, moving);
+        let how = match (&part, piece_count) {
+            (Some(_), _) => "scrolled",
+            (None, 0) => "all",
+            (None, _) => "cells",
+        };
+        self.log_content_draw(
+            draw_started,
+            labels_spent,
+            placed_count,
+            how,
+            moving,
+            piece_count,
+            all_why,
+        );
         self.arm_fit_ahead();
         Ok(())
     }
 
+    /// The parts of the content surface (pixel rectangles) that show something else than at
+    /// the last draw, when only cells changed and they are few; else why the whole surface
+    /// is drawn. `shown` and `last`: what `redraw_content` kept of the last draw.
+    fn content_parts(
+        &self,
+        shown: Option<ContentShown>,
+        last: Option<&ContentDrawn>,
+        now: &ContentDrawn,
+        scale: f32,
+        (width, height): (i32, i32),
+    ) -> std::result::Result<Vec<[i32; 4]>, &'static str> {
+        /// More parts than this, more than a quarter of the cells or more than half of the
+        /// surface: one whole draw is cheaper. Each part is a draw of its own for Windows:
+        /// three icons gliding over a wide 「桌面」 in ten parts took 4 to 9 ms a frame where
+        /// the whole took 2 ms, and the frames came late (owner-frames-A).
+        const MAX_PARTS: usize = 4;
+        const MAX_CHANGED: usize = 48;
+        // Another view or tool drew the surface since: `redraw_content` took what was kept.
+        let Some(shown) = shown else {
+            return Err("first draw of this view");
+        };
+        if shown.generation != self.content_panel.generation()
+            || shown.size_px != (width, height)
+            || self.device_lost
+        {
+            return Err("new surface");
+        }
+        let Some(last) = last else {
+            return Err("after a scroll frame");
+        };
+        if last.shared != now.shared {
+            return Err("something all cells share changed");
+        }
+        if last.cells.len() != now.cells.len() {
+            return Err("other cells");
+        }
+        let mut parts: Vec<[i32; 4]> = Vec::new();
+        let mut changed = 0;
+        for (was, is) in last.cells.iter().zip(&now.cells) {
+            if was == is {
+                continue;
+            }
+            changed += 1;
+            if changed > MAX_CHANGED || changed * 4 > now.cells.len() {
+                return Err("many cells changed");
+            }
+            for ink in [was.0, is.0] {
+                let part = [
+                    ((ink[0] * scale).floor() as i32).max(0),
+                    ((ink[1] * scale).floor() as i32).max(0),
+                    ((ink[2] * scale).ceil() as i32).min(width),
+                    ((ink[3] * scale).ceil() as i32).min(height),
+                ];
+                if part[0] < part[2] && part[1] < part[3] {
+                    parts.push(part);
+                }
+            }
+        }
+        // Changed cells stand side by side along the edge of a growing rectangle: their
+        // union, not the rectangle around them all.
+        let parts = disjoint(&parts);
+        let area: i64 = (parts.iter())
+            .map(|p| (p[2] - p[0]) as i64 * (p[3] - p[1]) as i64)
+            .sum();
+        if parts.is_empty() {
+            return Err("nothing changed");
+        }
+        if parts.len() > MAX_PARTS || area * 2 > width as i64 * height as i64 {
+            return Err("large parts");
+        }
+        Ok(parts)
+    }
+
     /// One line per content draw: how many items the fence has, how many were drawn, and
     /// what the time went to (`labels`: icon requests and fitted names; the rest: the
-    /// per-item states and the drawing). `part`: `all` of the surface, or `scrolled` (the
-    /// picture moved and only the rows that came in and the scrollbar's strip were drawn).
-    /// `moving`: of the rest, what moving the picture took.
+    /// per-item states and the drawing). `part`: `all` of the surface, `scrolled` (the
+    /// picture moved and only the rows that came in and the scrollbar's strip were drawn) or
+    /// `cells` (only the `pieces` around the cells whose look changed). `moving`: of the
+    /// rest, what moving the picture took. `all_why`: why everything was drawn.
     fn log_content_draw(
         &self,
         started: Instant,
@@ -2847,6 +3041,8 @@ impl FenceViewState {
         drawn: usize,
         part: &str,
         moving: Duration,
+        pieces: usize,
+        all_why: &str,
     ) {
         let ms = |d: Duration| (d.as_secs_f64() * 100_000.0).round() / 100.0;
         let spent = started.elapsed();
@@ -2860,6 +3056,8 @@ impl FenceViewState {
             draw_ms = ms(spent.saturating_sub(labels)),
             part,
             move_ms = ms(moving),
+            pieces,
+            all_why,
             "content draw"
         );
     }
@@ -3107,6 +3305,8 @@ impl FenceViewState {
             placed_count,
             "all",
             Duration::ZERO,
+            0,
+            "rows",
         );
         self.arm_fit_ahead();
         Ok(())
@@ -3260,5 +3460,32 @@ mod scroll_part_tests {
         assert!(p.touches(1190.0, 100.0, 80.0, 96.0));
         let thin = ScrollPart::new(96, (1280, 760), 720, 1.0, true);
         assert!(!thin.touches(1190.0, 100.0, 80.0, 96.0));
+    }
+}
+
+#[cfg(test)]
+mod parts_tests {
+    use super::disjoint;
+
+    #[test]
+    fn overlapping_rects_become_their_union_in_pieces_that_do_not_overlap() {
+        // A column of two cells and a row of two cells that meet in a corner, as along the
+        // edge of a growing rectangle: an L, not the square around it.
+        let rects = [
+            [0, 0, 100, 100],
+            [0, 90, 100, 200],
+            [90, 100, 200, 200],
+            [0, 0, 100, 100],
+        ];
+        let parts = disjoint(&rects);
+        assert_eq!(parts, vec![[0, 0, 100, 100], [0, 100, 200, 200]]);
+        let area: i32 = parts.iter().map(|p| (p[2] - p[0]) * (p[3] - p[1])).sum();
+        assert_eq!(area, 100 * 100 + 200 * 100);
+        // Two rects apart stay two.
+        assert_eq!(
+            disjoint(&[[0, 0, 10, 10], [20, 0, 30, 10]]),
+            vec![[0, 0, 10, 10], [20, 0, 30, 10]]
+        );
+        assert!(disjoint(&[]).is_empty());
     }
 }

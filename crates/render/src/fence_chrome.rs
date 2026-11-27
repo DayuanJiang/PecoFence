@@ -179,6 +179,7 @@ pub enum Backdrop<'a> {
 }
 
 /// One icon cell to draw, in content-local DIPs (already scrolled).
+#[derive(Clone, Copy)]
 pub struct ItemCell<'a> {
     pub x: f32,
     pub y: f32,
@@ -1555,6 +1556,7 @@ const NOISE_BITMAP_KEY: &str = "backdrop:noise";
 /// SelectedPointerOver): dark accent 0x33 -> 0x40, light 0x29 -> 0x36.
 const HOT_SELECTED_LIFT: f32 = 0x0D as f32 / 255.0;
 
+#[derive(Clone, Copy)]
 pub struct ContentDraw<'a> {
     pub items: &'a [ItemCell<'a>],
     /// Section headers between the row blocks of grouped items.
@@ -1599,6 +1601,7 @@ pub struct ContentDraw<'a> {
 
 /// See [`ContentDraw::corner_mark`]: its text, where it is (surface DIPs, as
 /// [`FenceChrome::corner_mark_size`] sizes it) and whether the pointer is over it.
+#[derive(Clone, Copy)]
 pub struct CornerMark<'a> {
     pub text: &'a str,
     pub rect: Rect,
@@ -1608,6 +1611,115 @@ pub struct CornerMark<'a> {
 /// Height of a corner mark and the room at each side of its text (DIPs).
 const CORNER_MARK_H: f32 = 20.0;
 const CORNER_MARK_PAD: f32 = 8.0;
+
+/// How far outside its rectangle a cell may leave ink (DIPs): the keyboard ring, and the halo
+/// and soft shadow of its name, which a theme file can make as wide as 3 + 4 + three times 8.
+pub fn cell_ink_margin(theme: &Theme) -> f32 {
+    let reach = |fx: &TextFx| {
+        let shadow = fx.shadow.map_or(0.0, |_| {
+            fx.shadow_offset.unwrap_or(TextFx::SHADOW_OFFSET)
+                + 3.0 * fx.shadow_blur.unwrap_or(TextFx::SHADOW_BLUR)
+        });
+        fx.halo_width.unwrap_or(TextFx::HALO_WIDTH) + shadow
+    };
+    (4.0 + reach(&theme.text_fx[0]).max(reach(&theme.text_fx[1]))).max(8.0)
+}
+
+impl ItemCell<'_> {
+    /// A number that differs when the cell would be drawn differently (the things every cell
+    /// shares are in [`ContentDraw::shared_signature`]). The icon counts by its key and by
+    /// which image it is.
+    pub fn signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for v in [
+            self.x,
+            self.y,
+            self.w,
+            self.h,
+            self.hover,
+            self.selection,
+            self.drop_target,
+            self.alpha,
+            self.icon_alpha,
+            self.label_inset,
+        ] {
+            v.to_bits().hash(&mut h);
+        }
+        self.icon_key.hash(&mut h);
+        self.icon.map(|i| i as *const Image as usize).hash(&mut h);
+        self.label.hash(&mut h);
+        (self.pressed, self.focused, self.dimmed, self.failed).hash(&mut h);
+        self.full_label.hash(&mut h);
+        h.finish()
+    }
+
+    /// Where the cell may leave ink (left, top, right, bottom in DIPs): its rectangle with
+    /// `margin` around it ([`cell_ink_margin`]), and the lines of an unfolded name under it.
+    pub fn ink(&self, line_h: f32, margin: f32) -> [f32; 4] {
+        let unfolded = self
+            .full_label
+            .map_or(0.0, |(_, lines)| lines as f32 * line_h);
+        [
+            self.x - margin,
+            self.y - margin,
+            self.x + self.w + margin,
+            self.y + self.h + unfolded + margin,
+        ]
+    }
+}
+
+impl ContentDraw<'_> {
+    /// A number that differs when anything but the cells themselves would be drawn
+    /// differently: the theme, the scale, the surface's size, the name font and what the
+    /// content shows besides its items.
+    pub fn shared_signature(
+        &self,
+        theme: &Theme,
+        scale: f32,
+        width: f32,
+        height: f32,
+        font: u64,
+    ) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!("{theme:?}").hash(&mut h);
+        for v in [
+            scale,
+            width,
+            height,
+            self.icon_size,
+            self.line_h,
+            self.icon_top,
+            self.label_gap,
+            self.drop_highlight,
+            self.insert_caret_alpha,
+            self.selection_inactive,
+            self.items_bottom,
+            self.plates_right,
+            self.empty_text_height.unwrap_or(-1.0),
+        ] {
+            v.to_bits().hash(&mut h);
+        }
+        (font, self.label_lines).hash(&mut h);
+        for g in self.group_headers {
+            (g.y.to_bits(), g.h.to_bits(), g.text).hash(&mut h);
+        }
+        format!("{:?}", self.scrollbar).hash(&mut h);
+        self.empty_text.map(|(t, a)| (t, a.to_bits())).hash(&mut h);
+        format!("{:?}", self.empty_action).hash(&mut h);
+        for r in [
+            self.marquee,
+            self.insert_caret,
+            self.corner_mark.map(|m| m.rect),
+        ] {
+            r.map(|r| [r.left, r.top, r.right, r.bottom].map(f32::to_bits))
+                .hash(&mut h);
+        }
+        self.corner_mark.map(|m| (m.text, m.hover)).hash(&mut h);
+        h.finish()
+    }
+}
 
 /// The brushes an item-state pass needs, created once per content draw. The per-item alphas
 /// only recolour them (`ID2D1SolidColorBrush::SetColor`, no allocation), so a selection fade
@@ -2389,6 +2501,15 @@ impl FenceChrome {
             line_h,
         };
         Ok(true)
+    }
+
+    /// A number that differs when the name font does (family, size, weight).
+    pub fn label_font_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let font = self.label_font.borrow();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&font.family, font.size.to_bits(), font.weight).hash(&mut h);
+        h.finish()
     }
 
     /// Label text format (a cheap COM clone; borrow it for one fit / draw).
