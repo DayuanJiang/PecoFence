@@ -75,7 +75,8 @@ function TcPage() {
     $bad = TcNotLoaded
     PageClick ('.tile:has(input[value="builtin:' + $name + '"])'); Start-Sleep -Milliseconds 1200
     $l = TcList
-    Check "one click on the card of $name applies it" ((TcTheme) -eq "builtin:$name" -and $l.card -eq "builtin:$name" -and -not $l.error -and (TcNotLoaded) -eq $bad) "customTheme=$(TcTheme) card=$($l.card) error=$($l.error) not loaded=$((TcNotLoaded) - $bad)"
+    $logged = PfWaitLog ('theme refreshed.* theme="?builtin:' + $name + '"? loaded=true') 5
+    Check "one click on the card of $name applies it, and the log names the theme" ((TcTheme) -eq "builtin:$name" -and $l.card -eq "builtin:$name" -and -not $l.error -and (TcNotLoaded) -eq $bad -and [bool]$logged) "customTheme=$(TcTheme) card=$($l.card) error=$($l.error) not loaded=$((TcNotLoaded) - $bad) log=$(if ("$logged" -match '(theme refreshed.*)$') { $Matches[1] })"
   }
   $glass = Js "document.documentElement.classList.contains('liquid-glass')"
   PageClick ('.tile:has(input[value="builtin:frosted"])'); Start-Sleep -Milliseconds 1200
@@ -104,7 +105,8 @@ function TcPage() {
   Js "(() => { const s = document.getElementById('customTheme'); s.value = '我的主题'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()" | Out-Null
   Start-Sleep -Milliseconds 1200
   $l = TcList
-  Check 'choosing the file applies it, and no card is chosen' ((TcTheme) -eq '我的主题' -and $l.value -eq '我的主题' -and $l.card -eq '' -and $l.open -and -not $l.error -and (TcNotLoaded) -eq $bad) "customTheme=$(TcTheme) list=$($l | ConvertTo-Json -Compress)"
+  $logged = PfWaitLog 'theme refreshed.* theme="?file"? loaded=true' 5
+  Check 'choosing the file applies it, and no card is chosen (the log says a theme file, not its name)' ((TcTheme) -eq '我的主题' -and $l.value -eq '我的主题' -and $l.card -eq '' -and $l.open -and -not $l.error -and (TcNotLoaded) -eq $bad -and [bool]$logged) "customTheme=$(TcTheme) list=$($l | ConvertTo-Json -Compress) log=$(if ("$logged" -match '(theme refreshed.*)$') { $Matches[1] })"
   Shot 'page-20-own-file'
 
   Case 'page: the example files 0.5.1 wrote'

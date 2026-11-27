@@ -90,6 +90,16 @@ fn ready_theme(name: &str) -> Option<&'static str> {
     Some(READY_THEME_FILES[at])
 }
 
+/// How the log and a report name the chosen theme: a ready-made theme by its name, a theme
+/// file as `file` (its name is the user's own text).
+pub(super) fn theme_label(name: Option<&str>) -> &str {
+    match name {
+        None => "none",
+        Some(name) if ready_theme(name).is_some() => name,
+        Some(_) => "file",
+    }
+}
+
 /// The ready-made themes for the cards of the settings page: each name with its values.
 pub(super) fn ready_themes_json() -> serde_json::Value {
     let theme = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
@@ -1626,7 +1636,15 @@ impl App {
             // reads the new style's baseline instead of rebuilding the render stack for it.
             self.gpu_baseline = None;
         }
-        tracing::info!(?mode, ?style, accent = ?accent.map(|a| a.accent), "theme refreshed");
+        let chosen = self.state.config.settings.custom_theme.as_deref();
+        tracing::info!(
+            ?mode,
+            ?style,
+            theme = theme_label(chosen),
+            loaded = self.custom_theme.is_some(),
+            accent = ?accent.map(|a| a.accent),
+            "theme refreshed"
+        );
         // The card that offers Fluent leaves at once when the user chose Fluent elsewhere.
         self.retire_live_wallpaper_card();
     }

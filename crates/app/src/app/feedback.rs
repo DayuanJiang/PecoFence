@@ -733,10 +733,14 @@ impl App {
             "theme": format!(
                 "{}{}, {}",
                 if self.ctx.theme.borrow().liquid_glass { "LiquidGlass" } else { "Fluent" },
-                match (&settings.custom_theme, &self.custom_theme_error) {
-                    (None, _) => "",
-                    (Some(_), None) => " (custom theme)",
-                    (Some(_), Some(_)) => " (custom theme not loaded)",
+                match (settings.custom_theme.as_deref(), &self.custom_theme_error) {
+                    (None, _) => String::new(),
+                    (Some(_), Some(_)) => " (custom theme not loaded)".to_string(),
+                    // A ready-made theme by its name; a theme file's name stays out.
+                    (name, None) => match super::visuals::theme_label(name) {
+                        "file" => " (custom theme)".to_string(),
+                        ready => format!(" ({ready})"),
+                    },
                 },
                 if self.theme_mode == ThemeMode::Dark { "dark" } else { "light" }
             ),
