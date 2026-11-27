@@ -112,6 +112,8 @@ pub(super) struct ContentShown {
     view_h_px: i32,
     /// The scroll offset it was drawn at, px.
     scroll_px: i32,
+    /// The scrollbar was drawn inside its own strip (the thin thumb, no track and buttons).
+    bar_thin: bool,
 }
 
 /// The parts of the content surface a scroll frame draws, in px (left, top, right, bottom).
@@ -124,15 +126,24 @@ pub(super) struct ScrollPart {
     /// The strip of it that came into view; none when the offset is the same pixel.
     strip: Option<[i32; 4]>,
     /// The scrollbar's strip along the right edge: its thumb moves the other way, so it is
-    /// drawn again in full. Twice `SCROLL_STRIP` wide, for the thumb the pointer widened.
+    /// drawn again in full. `SCROLL_STRIP` wide, where no icon or name is, while the thumb is
+    /// thin; twice that with the thumb the pointer widened, its track and buttons, which lie
+    /// over the last column (those icons are drawn again with it).
     bar: [i32; 4],
 }
 
 impl ScrollPart {
-    pub(super) fn new(dy: i32, surface_px: (i32, i32), view_h_px: i32, scale: f32) -> Self {
+    pub(super) fn new(
+        dy: i32,
+        surface_px: (i32, i32),
+        view_h_px: i32,
+        scale: f32,
+        bar_thin: bool,
+    ) -> Self {
         let (w, h) = surface_px;
         let bottom = view_h_px.min(h);
-        let bar_w = (2.0 * pecofence_render::fence_chrome::SCROLL_STRIP * scale).ceil() as i32;
+        let strips = if bar_thin { 1.0 } else { 2.0 };
+        let bar_w = (strips * pecofence_render::fence_chrome::SCROLL_STRIP * scale).ceil() as i32;
         let strip = match dy {
             0 => None,
             d if d > 0 => Some([0, bottom - d, w, bottom]),
@@ -2543,6 +2554,10 @@ impl FenceViewState {
         // again took 2.5 ms a frame in a fence of 1280 x 760, 5.5 ms with Liquid Glass.
         let surface_px = self.content_panel.size_px();
         let view_h_px = (view_h * scale).round() as i32;
+        let scrollbar = self.scrollbar_draw_in(&layout, view_h);
+        let bar_thin = scrollbar
+            .as_ref()
+            .is_none_or(|b| b.parts <= 0.0 && b.width <= ScrollbarDraw::REST_WIDTH + 2.0);
         let part = shown
             .filter(|s| {
                 scroll_frame
@@ -2559,7 +2574,15 @@ impl FenceViewState {
                     && self.drop_item.is_none()
                     && (scroll_px - s.scroll_px).abs() < view_h_px
             })
-            .map(|s| ScrollPart::new(scroll_px - s.scroll_px, surface_px, view_h_px, scale));
+            .map(|s| {
+                ScrollPart::new(
+                    scroll_px - s.scroll_px,
+                    surface_px,
+                    view_h_px,
+                    scale,
+                    s.bar_thin && bar_thin,
+                )
+            });
         // Two icons paint outside their cells: the selected one whose full name unfolds below
         // it, and the one with the keyboard's ring. While one of them is on the strip that
         // came in, or reaches into it, everything is drawn (the part of it that lies on the
@@ -2688,7 +2711,6 @@ impl FenceViewState {
             }
         }));
         let group_headers = group_header_draws(&layout, scroll, 0.0);
-        let scrollbar = self.scrollbar_draw_in(&layout, view_h);
         let content = ContentDraw {
             items: &cells,
             group_headers: &group_headers,
@@ -2750,6 +2772,7 @@ impl FenceViewState {
             size_px: surface_px,
             view_h_px,
             scroll_px,
+            bar_thin,
         });
         self.note_content_fades(now);
         let how = if part.is_some() { "scrolled" } else { "all" };
