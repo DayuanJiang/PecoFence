@@ -7,10 +7,15 @@
 # row told); the wheel over wheel: true cells and rows goes to the plugin and the fence stays,
 # elsewhere it scrolls. Then 设置 › 小工具: plain 安装 buttons, grey tags (启动程序 yellow), a grey
 # warning for a plugin that asks for nothing; and the gray text on light-text fences (#C5C5C5).
+# Last, the usage statistics of the run: the hovers, the wheel and the fence's text colour
+# are commands the program queues for itself, and none of them is an event (0.5.1 recorded
+# them: 70 of this run's 96 events).
 # Debug build (CDP on the settings page), English interface (--var Lang=zh-CN for Chinese). Run it on the build before too
 # for the pictures to compare: its new checks fail there.
 #   run.sh --bin target/wintest-bin-debug scripts/wintest/tests/plugin-ui.ps1
 $Feed = 'C:\pf\run\uifeed'
+# Nothing listens there: a test run records, and an upload fails without harm.
+$env:PECOFENCE_USAGE_URL = 'http://127.0.0.1:9'
 # --var Lang=zh-CN: the Chinese interface, for the pictures.
 if (-not (Get-Variable Lang -ErrorAction SilentlyContinue)) { $Lang = 'en' }
 
@@ -215,5 +220,11 @@ Check 'the warning of a plugin that asks for nothing is grey, of one that goes o
 
 Case 'the end'
 PfQuit
+$usage = Get-Content "$PfApp\config\usage.json" -Raw -ErrorAction SilentlyContinue
+$events = @(); if ($usage) { $events = @(@(($usage | ConvertFrom-Json) | ForEach-Object { $_ })[-1].events | ForEach-Object { "$($_[1])" }) }
+$counts = @($events | Group-Object | Sort-Object Count -Descending | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' '
+$own = @($events | Where-Object { $_ -match '^(plugin_hover|plugin_wheel|fence_ink_changed|rolled_width_stale|start_web_fence|web_call|web_notification|web_page_reload|web_page_failed)$' }).Count
+Check 'usage statistics: the text boxes are events, what the program queues for itself is not' ($events -contains 'plugin_line_closed' -and $own -eq 0) "$own of $($events.Count): $counts"
+Remove-Item Env:\PECOFENCE_USAGE_URL -ErrorAction SilentlyContinue
 Stop-Process -Id $script:FeedProc.Id -Force -ErrorAction SilentlyContinue
 Remove-Item Env:\PECOFENCE_PLUGINS_URL, Env:\PECOFENCE_WEBVIEW_ARGS -ErrorAction SilentlyContinue

@@ -817,12 +817,24 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::FadeOutDone(_)
             | Command::ToolShownChanged
             | Command::SettingsActivated
+            | Command::RolledWidthStale(_)
+            | Command::FenceInkChanged { .. }
+            // A web plugin's page asks for these, not the user: every `pf.*` call, its
+            // notifications, its own start, reload and failure.
+            | Command::StartWebFence(_)
+            | Command::WebCall { .. }
+            | Command::WebNotification { .. }
+            | Command::WebPageReload { .. }
+            | Command::WebPageFailed { .. }
+            // One for every row of a plugin fence the pointer goes onto or off.
+            | Command::PluginHover { .. }
             // One for every frame while the 「新建栅栏」 button fades away by itself.
             | Command::MarqueeOffer(crate::marquee_offer::OfferEvent::Fading(_))
             // Many during one drag or one turn of the wheel.
             | Command::MergeHint { .. }
             | Command::DesktopMarquee(_)
             | Command::PeekSearchScroll(_)
+            | Command::PluginWheel { .. }
             // One for every typed character or move of the caret in a note.
             | Command::PeekSearchType(_)
             | Command::PeekSearchChanged

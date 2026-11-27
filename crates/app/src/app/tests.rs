@@ -1212,3 +1212,62 @@ fn the_shell_menu_prewarm_takes_a_shortcut_to_a_local_file() {
     let (file, _) = prewarm_pick(&shortcuts, &[], |_| Some("no target path"), there);
     assert_eq!(file, None);
 }
+
+/// Every command is on one of two lists: recorded as a usage event, under its name in
+/// `docs/USAGE_STATS.md`, or left out by `not_recorded`. A new command fails here until it is
+/// put on one; one that the program queues by itself belongs on the skip list (0.5.0 recorded
+/// six of those, and they filled a day's 2,000 events).
+#[test]
+fn every_command_is_recorded_under_a_listed_name_or_skipped() {
+    let part = |text: &'static str, from: &str, to: &str| {
+        let text = &text[text.find(from).expect(from)..];
+        &text[..text.find(to).expect(to)]
+    };
+    let commands = part(
+        include_str!("../commands.rs"),
+        "pub enum Command {",
+        "\n}\n",
+    );
+    let skipped = part(include_str!("mod.rs"), "fn not_recorded(", "\n}\n");
+    let listed = part(
+        include_str!("../../../../docs/USAGE_STATS.md"),
+        "**A command of the program**",
+        "\n\n",
+    );
+    let listed: Vec<&str> = listed.split('`').skip(1).step_by(2).collect();
+    // A variant starts a line of the enum, four spaces in.
+    let variants: Vec<&str> = commands
+        .lines()
+        .filter_map(|line| line.strip_prefix("    "))
+        .filter(|line| line.starts_with(|c: char| c.is_ascii_uppercase()))
+        .map(|line| {
+            line.split(|c: char| !c.is_ascii_alphanumeric())
+                .next()
+                .unwrap()
+        })
+        .collect();
+    assert!(variants.len() > 100, "{variants:?}");
+    let event = |variant: &str| {
+        let mut name = String::new();
+        for c in variant.chars() {
+            if c.is_ascii_uppercase() && !name.is_empty() {
+                name.push('_');
+            }
+            name.push(c.to_ascii_lowercase());
+        }
+        name
+    };
+    for variant in &variants {
+        let skip = skipped.contains(&format!("Command::{variant}("))
+            || skipped.contains(&format!("Command::{variant} "))
+            || skipped.contains(&format!("Command::{variant}\n"));
+        assert!(
+            skip || listed.contains(&event(variant).as_str()),
+            "{variant}: on neither list"
+        );
+    }
+    // And the page lists no name that no command has.
+    for name in &listed {
+        assert!(variants.iter().any(|v| event(v) == *name), "{name}");
+    }
+}

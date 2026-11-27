@@ -120,16 +120,22 @@ from a few central places of the program:
   `new_folder`, `step_icon_size`, `item_properties`, `refresh_fence`, `rename_fence`,
   `edit_fence_name`, `rename_item`, `rename_item_commit`, `rename_item_invalid`,
   `delete_items`, `delete_fence`, `new_fence`, `new_note`, `new_clock`, `new_script`,
-  `new_script_example`, `open_smart_editor`, `open_fence_filter`, `fence_filter_closed`,
+  `open_smart_editor`, `open_fence_filter`, `fence_filter_closed`,
   `clear_fence_filter`, `edit_note`, `note_edited`, `toggle_note_line`, `move_note_line`,
   `open_note_link`, `note_edit_menu`, `script_row_clicked`, `empty_action_clicked`,
   `new_fence_rect`, `marquee_offer`, `cancel_cut`, `toggle_peek`, `end_peek`,
   `peek_search_step`, `peek_search_page`, `peek_search_open`, `peek_search_open_row`,
   `peek_search_open_folder`, `peek_search_actions`, `peek_search_row_menu`, `apply_rules_now`,
   `open_settings`, `open_options_for_fence`, `sort_column`, `card_keys` (F6: the keyboard
-  goes to a card in the corner), `undo`.
+  goes to a card in the corner), `undo`, and for a plugin's fence `plugin_drop` (something
+  was dropped on it), `plugin_drag_ended` (a drag out of one of its rows ended) and
+  `plugin_line_closed` (its text box was closed).
 
 Not recorded: what the program does by itself (redrawing, raising a fence that was clicked,
-taking a search result), what happens many times during one drag or one turn of the wheel, and
-every typed character and move of the caret in a note. Resizing a fence and the buttons of the
-settings window are not recorded either.
+taking a search result), what a plugin's page asks for (its `pf.*` calls, its notifications,
+its reloads), what happens many times during one drag or one turn of the wheel or while the
+pointer moves over a plugin's rows, and every typed character and move of the caret in a note.
+Resizing a fence and the buttons of the settings window are not recorded either. Versions
+0.5.0 and 0.5.1 recorded six of these (`web_call`, `web_notification`, `start_web_fence`,
+`fence_ink_changed`, `plugin_hover`, `rolled_width_stale`), which could use up a day's 2,000
+events.
