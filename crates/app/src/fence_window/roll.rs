@@ -148,6 +148,9 @@ pub(super) fn shadow_interval_ms(cost: Duration) -> u128 {
     (cost.as_micros() * 6 / 1000).clamp(SHADOW_FRAME_MS, SHADOW_MIN_INTERVAL_MS)
 }
 
+/// How much of a fence shows while it is dragged over the title it would join as a tab.
+const MERGE_CARRY_OPACITY: f32 = 0.55;
+
 /// Shows a fence's shadow window just below it. Called with no view borrow held.
 pub(super) fn show_shadow(shadow: HWND, fence: HWND) {
     desktop::show_no_activate(shadow);
@@ -159,6 +162,7 @@ impl FenceViewState {
     pub(super) fn sync_idle_fade(&mut self, now: Instant) -> bool {
         // Off (the default) and at full strength: nothing to work out, per frame or per draw.
         if self.behavior.idle_opacity.get() >= 1.0
+            && !self.merge_carry
             && self.idle_opacity_applied == 1.0
             && self.idle_fade.target() == 1.0
         {
@@ -186,7 +190,9 @@ impl FenceViewState {
             || self.drop_tab.is_some()
             || self.behavior.floating.get()
             || self.menu_open;
-        let target = if self.bare() || engaged {
+        let target = if self.merge_carry {
+            MERGE_CARRY_OPACITY
+        } else if self.bare() || engaged {
             1.0
         } else {
             self.behavior.idle_opacity.get()
@@ -208,6 +214,19 @@ impl FenceViewState {
             self.frames.request();
         }
         busy
+    }
+
+    /// A title drag of this fence is over another fence's title (`on`) or has left it: while
+    /// the drop would make it a tab there it shows through (`MERGE_CARRY_OPACITY`, 167 ms
+    /// each way), so the lit title it would join is seen under it. A drop beside the other
+    /// fence keeps it solid.
+    pub(super) fn merge_carry(&mut self, on: bool) {
+        if self.merge_carry == on {
+            return;
+        }
+        self.merge_carry = on;
+        tracing::debug!(fence = %self.fence_id, on, "title drag over a merge target: the dragged fence shows through");
+        self.sync_idle_fade(Instant::now());
     }
 
     pub(super) fn update_shadow(&mut self) {

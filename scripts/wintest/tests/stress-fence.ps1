@@ -644,50 +644,51 @@ if ($Part -match 'c12|r12') {
   Pf item move "$PfDesk\读书笔记.md" "$PfDesk\a.txt" --to 目标 | Out-Null
   Start-Sleep -Seconds 1; Park
 }
-function MergeTips() { return @(ProcTops 'tooltips_class32' 'pecofence' | Where-Object { [G]::IsWindowVisible($_) } | ForEach-Object { $r = Rect $_; "$($r.L),$($r.T),$($r.R),$($r.B)" }) }
+# How sharp the title text of a fence stands on its plate (0 to 255): a fence that shows through loses about half.
+function TitleInk($t) { $r = Win $t; $b = [Px]::Grab($r.L + 12, $r.T + 6, 64, 24); $c = [SfTk]::Contrast($b); $b.Dispose(); return $c }
 if ($Part -match 'c12') {
   Case '12 a title drag over another fence: what the drop will do'
+  $home0 = TitleInk 拖着的
   $p = TitlePt 拖着的; $q = TitlePt 目标
   [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300; MDown; Start-Sleep -Milliseconds 200
-  # onto the other fence's icons: it will land beside it, no tip
-  Glide $p[0] $p[1] ($q[0] + 40) ($q[1] + 110) 30 16
-  Start-Sleep -Milliseconds 500
-  $body = @(MergeTips).Count
-  # up onto its title row: the drop merges, and a tip at the pointer says so
-  Glide ($q[0] + 40) ($q[1] + 110) ($q[0] + 40) $q[1] 12 16
-  Start-Sleep -Milliseconds 500
-  $tips = @(MergeTips); $c = [Windows.Forms.Cursor]::Position
-  $near = $false; $text = ''
-  if ($tips.Count) { $t = $tips[0] -split ','; $near = ([int]$t[0] -ge $c.X - 40 -and [int]$t[0] -le $c.X + 60 -and [int]$t[1] -ge $c.Y - 80 -and [int]$t[1] -le $c.Y + 60); $text = OcrText ([int]$t[0]) ([int]$t[1]) ([int]$t[2] - [int]$t[0]) ([int]$t[3] - [int]$t[1]) 'mergetip' }
+  # just under the other fence's title row: it will land beside it, and it is solid
+  Glide $p[0] $p[1] ($q[0] + 40) ($q[1] + 24) 30 16
+  Start-Sleep -Milliseconds 600
+  $body = TitleInk 拖着的
+  # 24 px up, onto the title row: the drop merges, and the dragged fence shows through
+  Glide ($q[0] + 40) ($q[1] + 24) ($q[0] + 40) $q[1] 8 16
+  Start-Sleep -Milliseconds 600
+  $title = TitleInk 拖着的
   Shot '12-over-title'
-  Check '12 over the icons of the other fence no tip, over its title a tip at the pointer that says merge' ($body -eq 0 -and $tips.Count -eq 1 -and $near -and $text -match 'merge') "tips over the icons $body, over the title: $($tips -join ' | '), pointer $($c.X),$($c.Y), text '$text'"
-  # down again: the tip goes; let go there: no merge
-  Glide ($q[0] + 40) $q[1] ($q[0] + 40) ($q[1] + 110) 12 16
-  Start-Sleep -Milliseconds 400
-  $again = @(MergeTips).Count
+  Check '12 just under the title of the other fence the dragged fence is solid, over the title it shows through' ($body -ge $home0 * 0.8 -and $title -le $body * 0.75) "title text against its plate: at home $home0, under the title $body, over the title $title"
+  # down again: solid; let go there: no merge
+  Glide ($q[0] + 40) $q[1] ($q[0] + 40) ($q[1] + 24) 8 16
+  Start-Sleep -Milliseconds 600
+  $again = TitleInk 拖着的
   MUp; Start-Sleep -Milliseconds 1200
-  Check '12 back over the icons the tip is gone, and the drop there merges nothing' ($again -eq 0 -and [bool](FenceGet 拖着的).windowRect.w) "tips $again; $(Saved 拖着的)"
-  # Esc on the title: the tip goes with the drag
+  Check '12 back under the title it is solid again, and the drop there merges nothing' ($again -ge $body * 0.9 -and [bool](FenceGet 拖着的).windowRect.w) "title text against its plate $again (was $body); $(Saved 拖着的)"
+  # Esc on the title: the fence is back, and solid
   Pf fence move 拖着的 --rect '300,200,300,260' | Out-Null; Start-Sleep -Milliseconds 800; Park
   $p = TitlePt 拖着的; $q = TitlePt 目标
   [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300; MDown; Start-Sleep -Milliseconds 200
   Glide $p[0] $p[1] ($q[0] + 40) $q[1] 30 16
-  Start-Sleep -Milliseconds 400
-  $on = @(MergeTips).Count
-  [G]::Press(0x1B); Start-Sleep -Milliseconds 400
-  $esc = @(MergeTips).Count
-  MUp; Start-Sleep -Milliseconds 800
-  Check '12 Esc over the title: the tip goes, nothing is merged, the fence is back' ($on -eq 1 -and $esc -eq 0 -and (WinS 拖着的) -eq '300,200,300,260') "tips before Esc $on, after $esc; $(Saved 拖着的)"
-  # let go on the title: merged, the tip is gone
+  Start-Sleep -Milliseconds 600
+  $on = TitleInk 拖着的
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 600
+  MUp; Start-Sleep -Milliseconds 800; Park
+  $esc = TitleInk 拖着的
+  Check '12 Esc over the title: nothing is merged, the fence is back and solid' ($on -le $home0 * 0.75 -and $esc -ge $home0 * 0.9 -and (WinS 拖着的) -eq '300,200,300,260') "title text against its plate: over the title $on, after Esc $esc, at home before $home0; $(Saved 拖着的)"
+  # let go on the title: merged; Ctrl+Z brings the fence back, solid
   $p = TitlePt 拖着的; $q = TitlePt 目标
   [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300; MDown; Start-Sleep -Milliseconds 200
   Glide $p[0] $p[1] ($q[0] + 40) $q[1] 30 16
   Start-Sleep -Milliseconds 400; MUp; Start-Sleep -Milliseconds 1200
-  Check '12 let go on the title: merged, and the tip is gone' (-not (FenceGet 拖着的).windowRect.w -and @(MergeTips).Count -eq 0) "$(Saved 拖着的); tips $(@(MergeTips).Count)"
-  Chord 0x11 0x5A; Start-Sleep -Milliseconds 1000
+  $merged = -not (FenceGet 拖着的).windowRect.w
+  Chord 0x11 0x5A; Start-Sleep -Milliseconds 1200; Park
+  $undone = TitleInk 拖着的
+  Check '12 let go on the title: merged; after Ctrl+Z the fence is back and solid' ($merged -and (WinS 拖着的) -eq '300,200,300,260' -and $undone -ge $home0 * 0.9) "merged $merged; after Ctrl+Z $(Saved 拖着的), title text against its plate $undone (at home before $home0)"
 }
 if ($Part -match 'r12') {
-  Pf settings set language zh-CN | Out-Null; Start-Sleep -Milliseconds 800
   RecStart "12-$Tag" -X 560 -Y 240 -W 700 -H 380 -Fps 25
   $p = TitlePt 拖着的; $q = TitlePt 目标
   RecMark '把栅栏拖到另一个栅栏的图标区上：会落到旁边的空位'
@@ -699,7 +700,6 @@ if ($Part -match 'r12') {
   Start-Sleep -Milliseconds 1600
   RecStop
   [G]::Press(0x1B); Start-Sleep -Milliseconds 300; MUp; Start-Sleep -Milliseconds 600
-  Pf settings set language en | Out-Null
 }
 if ($Part -match 'c12|r12') { Pf fence delete 拖着的 | Out-Null; Pf fence delete 目标 | Out-Null; Start-Sleep -Milliseconds 600 }
 

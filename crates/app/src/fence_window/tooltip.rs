@@ -329,22 +329,6 @@ impl FenceViewState {
         }
     }
 
-    /// A title drag is over another fence's title (`on`) or has left it: 「松开即可合并为标签页」
-    /// at the pointer, following it, for as long as the drop would merge the fences.
-    pub(super) fn merge_tip(&mut self, on: bool) {
-        if on {
-            if !self.merge_tip {
-                tracing::debug!(fence = %self.fence_id, "title drag over a merge target: the tip says so");
-            }
-            let text = pecofence_core::i18n::text("松开即可合并为标签页").to_string();
-            let (x, y, above) = pointer_tip_place(self.scale());
-            self.show_tip_text_at(&text, x, y, above);
-            self.merge_tip = true;
-        } else if std::mem::take(&mut self.merge_tip) {
-            self.hide_tip();
-        }
-    }
-
     pub(super) fn show_tip(&mut self) {
         let (x, y, above) = pointer_tip_place(self.scale());
         self.show_tip_at(x, y, above);

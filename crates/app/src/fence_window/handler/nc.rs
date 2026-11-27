@@ -883,7 +883,7 @@ pub(super) fn on_exitsizemove(
     if let Ok(mut guard) = view.try_borrow_mut()
         && let Some(v) = guard.as_mut()
     {
-        v.merge_tip(false);
+        v.merge_carry(false);
     }
     let rect = window::window_rect(hwnd);
     let at_enter = rect_at_enter.get();
@@ -1268,11 +1268,12 @@ pub(super) fn on_moving(
         .unwrap_or((8.0, (0, 0)));
     update_drag_feedback(behavior, hwnd, rect, hang, merge, &guides, radius);
     // Over another fence's title the drop makes this fence a tab there, where a few pixels
-    // lower it lands beside it: both showed the same white outline. The pointer says which.
+    // lower it lands beside it: both showed the same white outline. Now the dragged fence
+    // shows through while the drop would merge.
     if let Ok(mut guard) = view.try_borrow_mut()
         && let Some(v) = guard.as_mut()
     {
-        v.merge_tip(merge.is_some());
+        v.merge_carry(merge.is_some());
     }
     // Re-sent while the pointer moves along a target's strip so the
     // insertion gap follows it (cheap: the target ignores an unchanged slot).
@@ -1304,7 +1305,7 @@ pub(super) fn cancel_move(h: &HandlerCtx, hwnd: HWND) {
     if let Ok(mut guard) = h.view.try_borrow_mut()
         && let Some(v) = guard.as_mut()
     {
-        v.merge_tip(false);
+        v.merge_carry(false);
     }
     if h.merge_target.replace(0) != 0 {
         h.queue.push(Command::MergeHint {

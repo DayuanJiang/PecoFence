@@ -323,7 +323,7 @@ impl FenceWindow {
             tip_armed: false,
             lock_refused: false,
             compact_hold: false,
-            merge_tip: false,
+            merge_carry: false,
             tip_move_at: None,
             hand_moved: Vec::new(),
             cut: HashSet::new(),
