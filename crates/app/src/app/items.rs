@@ -1575,9 +1575,14 @@ impl App {
         let done = self.launches_done.clone();
         let control = self.control.hwnd().0 as isize;
         let owner = owner.map(|h| h.0 as isize);
+        let opening_threads = self.ctx.behavior.opening_threads.clone();
         let spawned = std::thread::Builder::new()
             .name("pecofence-launch".into())
             .spawn(move || {
+                let thread = pecofence_platform::busy::current_thread_id();
+                if let Ok(mut t) = opening_threads.lock() {
+                    t.push(thread);
+                }
                 // The shell's verbs and the programs' own handlers want an STA.
                 let _sta = pecofence_platform::com::OleGuard::init();
                 let _loads = pecofence_platform::shell_menu::LoadWatch::new("Launch");
@@ -1618,6 +1623,9 @@ impl App {
                         "launch: the shell took long to open the item (it waits while Windows downloads an online-only file)"
                     );
                 }
+                if let Ok(mut t) = opening_threads.lock() {
+                    t.retain(|id| *id != thread);
+                }
                 if let Ok(mut d) = done.lock() {
                     d.push(Launched {
                         item,
@@ -1635,8 +1643,19 @@ impl App {
                     0,
                 );
             });
-        if let Err(e) = spawned {
-            tracing::warn!(error = %e, "launch thread failed to start");
+        match spawned {
+            Ok(_) => {
+                // Until `drain_launches` takes the outcome the pointer over the fences says
+                // that the double-click was taken (`Behavior::opening_in_background`).
+                let under_way = self.ctx.behavior.opening.get() + 1;
+                self.ctx.behavior.opening.set(under_way);
+                tracing::debug!(
+                    under_way,
+                    "launch: started on a thread of its own; the pointer over the fences shows 'working in background' until it ends"
+                );
+                window::refresh_cursor();
+            }
+            Err(e) => tracing::warn!(error = %e, "launch thread failed to start"),
         }
     }
 
@@ -1661,6 +1680,14 @@ impl App {
                 self.toast(pecofence_core::i18n::text("无法以管理员身份运行。").to_string());
                 continue;
             }
+            let under_way = self.ctx.behavior.opening.get().saturating_sub(1);
+            self.ctx.behavior.opening.set(under_way);
+            tracing::debug!(
+                under_way,
+                ok = error.is_none(),
+                "launch: ended; the pointer over the fences is the plain arrow again when none is under way"
+            );
+            window::refresh_cursor();
             match (error, item, decide_again) {
                 // A downloaded shortcut: opened as `launch` opens one it can read.
                 (_, Some((item, from)), Some(inside)) => {

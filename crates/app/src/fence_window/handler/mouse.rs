@@ -14,6 +14,14 @@ pub(super) fn on_setcursor(
 ) -> Option<isize> {
     let HandlerCtx { view, .. } = h;
     let hit = msg::lo_i16(lparam) as isize;
+    // Where nothing else decides the cursor: the arrow with the busy ring while an open is
+    // under way, the class arrow (DefWindowProc) otherwise.
+    let plain = || {
+        h.behavior.opening_in_background().then(|| {
+            window::set_standard_cursor(StandardCursor::AppStarting);
+            1
+        })
+    };
     if hit == msg::HTCAPTION {
         // 鼠标移入时保持透明 with the title row folded away: the move cursor over the row
         // nobody sees says that the fence can be grabbed there.
@@ -25,7 +33,7 @@ pub(super) fn on_setcursor(
             window::set_standard_cursor(StandardCursor::SizeAll);
             return Some(1);
         }
-        return None;
+        return plain();
     }
     if hit != msg::HTCLIENT {
         return None;
@@ -68,7 +76,8 @@ pub(super) fn on_setcursor(
         window::set_standard_cursor(StandardCursor::Hand);
         return Some(1);
     }
-    None
+    drop(guard);
+    plain()
 }
 
 pub(super) fn on_mouseleave(

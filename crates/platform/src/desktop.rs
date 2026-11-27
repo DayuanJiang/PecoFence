@@ -200,6 +200,15 @@ pub fn windows_of_class(class: &str) -> Vec<HWND> {
     out
 }
 
+/// True when thread `thread_id` shows a top-level window: a box Windows put up inside a call
+/// that thread made (a shortcut whose target is gone, a file no program opens).
+pub fn thread_shows_window(thread_id: u32) -> bool {
+    top_level_windows().into_iter().any(|h| {
+        // SAFETY: plain FFI calls on a window handle that may be gone by now (both then say no).
+        unsafe { GetWindowThreadProcessId(h, None) == thread_id && IsWindowVisible(h).as_bool() }
+    })
+}
+
 /// Enumerates top-level windows in z-order (top to bottom).
 pub fn top_level_windows() -> Vec<HWND> {
     let mut out: Vec<HWND> = Vec::new();

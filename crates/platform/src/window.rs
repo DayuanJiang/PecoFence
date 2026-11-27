@@ -616,6 +616,20 @@ pub fn drag_threshold() -> (i32, i32) {
     }
 }
 
+/// Windows' "working in background" pointer (the arrow with the busy ring); not among the
+/// generated bindings.
+const IDC_APPSTARTING: PCWSTR = PCWSTR(32650 as _);
+
+/// Has Windows ask the window under the pointer for its cursor again (WM_SETCURSOR): what
+/// decides the cursor changed and the mouse did not move.
+pub fn refresh_cursor() {
+    let pt = cursor_pos();
+    // SAFETY: plain FFI call; the pointer stays where it is.
+    unsafe {
+        let _ = SetCursorPos(pt.x, pt.y);
+    }
+}
+
 /// Sets the cursor to a standard shape.
 pub fn set_standard_cursor(kind: StandardCursor) {
     let id = match kind {
@@ -624,6 +638,7 @@ pub fn set_standard_cursor(kind: StandardCursor) {
         StandardCursor::SizeWE => IDC_SIZEWE,
         StandardCursor::Hand => IDC_HAND,
         StandardCursor::IBeam => IDC_IBEAM,
+        StandardCursor::AppStarting => IDC_APPSTARTING,
     };
     // SAFETY: loading a shared system cursor.
     unsafe {
@@ -649,6 +664,8 @@ pub enum StandardCursor {
     SizeWE,
     Hand,
     IBeam,
+    /// The arrow with the busy ring: something works in the background, clicks still count.
+    AppStarting,
 }
 
 /// Requests `WM_NCMOUSELEAVE` for `hwnd` (non-client hover tracking).
