@@ -82,11 +82,14 @@ if ($Part -eq 'P') {
     $diffs += $d
     $how = if ($last -match 'part="?(\w+)') { $Matches[1] } else { 'no part in the log' }
     $movedFrames = @(LogLines | Select-Object -Skip $from | Where-Object { $_ -match 'content draw' -and $_ -match 'part="?scrolled' }).Count
+    # 0 at 100 %. At 150 % a few dozen pixels of the icon with the keyboard's ring differ by up to
+    # 9 of 255 levels (mean 0.00006): its edges are smoothed a rounding step apart. A row drawn in
+    # the wrong place gave 0.04.
     if ($d -ne 0) { $a.Save("$PfShots\P-scrolled-$($keys.Count)-$($keys[0]).png"); $b.Save("$PfShots\P-full-$($keys.Count)-$($keys[0]).png") }
     # Page keys and End scroll by a glide; an arrow key only when the next row is out of view.
     # The last frame is a full one when the icon with the keyboard's ring came in with it.
     $glides = $keys[0] -in 0x21, 0x22, 0x23
-    Check "P keys $($keys -join ',') : the picture after the scroll equals a full draw$(if ($glides) { ', and frames of the glide moved the picture' })" ($d -eq 0 -and ($movedFrames -ge 3 -or -not $glides)) "frames that moved the picture: $movedFrames; last draw: $how; mean difference of the pixels: $d"
+    Check "P keys $($keys -join ',') : the picture after the scroll equals a full draw$(if ($glides) { ', and frames of the glide moved the picture' })" ($d -lt 0.001 -and ($movedFrames -ge 3 -or -not $glides)) "frames that moved the picture: $movedFrames; last draw: $how; mean difference of the pixels: $d"
   }
 }
 [Anim]::Set($animWas)
