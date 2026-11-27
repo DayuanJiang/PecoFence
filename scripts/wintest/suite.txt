@@ -426,3 +426,4 @@ st-launch-alt      1   ec2    release stress-launch.ps1              --var Part=
 st-launch-folder4  1   ec2    release stress-launch.ps1              --var Part=E
 st-launch-pointer  3   ec2    release stress-launch.ps1              --var Part=F
 st-launch-box      1   ec2    release stress-launch.ps1              --var Part=G
+stress-menus       4   ec2    release stress-menus.ps1

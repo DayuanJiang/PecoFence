@@ -1,0 +1,306 @@
+# Stress round 2026-11-27, the three right-click menus: one part per fix, each with a short recording
+# (shots\rec-menus-NN, for scripts/wintest/mkanim.py) and a check that fails on df3bcdc6.
+#   O  menus-06  Windows' entries of an icon's menu stand in Explorer's order
+#   L  menus-02  several icons selected: Windows' entries are those of the icon under the pointer
+#   B  menus-15  a right-click on the sizing border of a fence opens the fence menu
+#   N  menus-09  a fence name with an & keeps it in 移动到栅栏, a long name is cut
+#   R  menus-19  one choice of several shows a bullet (视图, 排序方式), a switch a check mark
+#   U  menus-05  the fence menu has 撤销 after a delete, and it brings the file back
+#   T  menus-04  the tray menu is in groups
+#   G  menus-17  the Recycle Bin's menu has no entry that can never apply
+#   E  menus-20  the fence menu says 重命名 without the three dots
+#   K  menus-12  the Peek shortcut pressed while a menu is open opens Peek
+#   D  menus-10  重命名 of a file that is gone opens no name box
+# run.sh [--bin <build>] scripts/wintest/tests/stress-menus.ps1 [--var Part=OL...]   (default: all, about 4 minutes)
+if (-not $Part) { $Part = 'OLBNRUTGEKD' }
+. C:\pf\kit\rec.ps1
+trap { PfTrap $_; continue }
+$SmF = '常用'
+function SmOn($p) { return ($Part -match $p) }
+function SmEsc() { for ($i = 0; $i -lt 5 -and @([W]::Tops('#32768')).Count -gt 0; $i++) { [G]::Press(0x1B); Start-Sleep -Milliseconds 300 } }
+# Where a file of a fence is, by its file name, in the order item list gives.
+function SmPt($fence, $file) {
+  $list = @(@(PfJson item list --fence $fence) | Where-Object { $_ -and $_.name })
+  for ($i = 0; $i -lt $list.Count; $i++) { if ($list[$i].fileName -eq $file) { return (CellPt $fence $i) } }
+  Log "SmPt: '$file' not in '$fence'"; return $null
+}
+# The rows of a popup menu window as they are stored: text (with its & marks), state, rect.
+function SmRaw($h) {
+  $rows = @()
+  foreach ($line in ([W]::MenuItems($h) -split "`n")) {
+    if (-not $line) { continue }
+    $p = $line -split "`t"; $r = $p[-1] -split ','
+    $rows += [pscustomobject]@{ text = (($p[1..($p.Count - 3)]) -join ' '); state = [int64]$p[-2]; L = [int]$r[0]; T = [int]$r[1]; R = [int]$r[2]; B = [int]$r[3] }
+  }
+  return $rows
+}
+function SmTexts($h) { return @(@(MenuRows $h) | Where-Object { $_.text } | ForEach-Object { ($_.text -replace '\s*~.*$', '').Trim() }) }
+function SmRect($h) { $r = Rect $h; return "$($r.L),$($r.T),$($r.R),$($r.B)" }
+function SmItemMenu($file) { $p = SmPt $SmF $file; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 500; [G]::RClick($p[0], $p[1]); return (MenuWin 8) }
+function SmFenceMenu() { $w = (FenceGet $SmF).windowRect; [G]::MoveTo($w.x + 300, $w.y + 14); Start-Sleep -Milliseconds 500; [G]::RClick($w.x + 300, $w.y + 14); return (MenuWin 8) }
+# A new Explorer window on a folder, and the centre of its list item whose name starts with $base.
+function SmExplorer($dir) {
+  $before = @([W]::Tops('CabinetWClass'))
+  Start-Process explorer.exe -ArgumentList ('"' + $dir + '"')
+  $h = [IntPtr]::Zero
+  for ($i = 0; $i -lt 100 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 150; foreach ($w in @([W]::Tops('CabinetWClass'))) { if ($before -notcontains $w) { $h = $w } } }
+  Start-Sleep -Milliseconds 2500
+  return $h
+}
+function SmExplorerPt($h, $base) {
+  $root = [Windows.Automation.AutomationElement]::FromHandle($h)
+  $cond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)
+  foreach ($e in @($root.FindAll([Windows.Automation.TreeScope]::Descendants, $cond))) {
+    $n = $e.Current.Name
+    if ($n -eq $base -or $n.StartsWith($base)) { $r = $e.Current.BoundingRectangle; if ($r.Width -gt 0) { return @([int]($r.X + [math]::Min(40, $r.Width / 2)), [int]($r.Y + $r.Height / 2)) } }
+  }
+  return $null
+}
+
+Case 'setup'
+CloseWindows
+[Anim]::Set($true)
+$d = $PfDesk
+Set-Content -LiteralPath "$d\月度报告.txt" -Value 'menus' -Encoding ASCII
+$bmp = New-Object Drawing.Bitmap 64, 64; $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::Teal); $g.Dispose()
+$bmp.Save("$d\照片.png", [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+Compress-Archive -LiteralPath "$d\月度报告.txt" -DestinationPath "$PfRun\z.zip" -Force; Move-Item -LiteralPath "$PfRun\z.zip" -Destination "$d\归档.zip" -Force
+New-Item -ItemType Directory -Force "$d\项目资料" | Out-Null
+$SmFiles = @('归档.zip', '月度报告.txt', '照片.png', '项目资料')
+PfStart -Lang 'zh-CN'
+Start-Sleep -Seconds 2
+ClearFences
+Pf fence create --title $SmF --rect '300,140,760,240' | Out-Null
+Start-Sleep -Seconds 1
+$paths = @($SmFiles | ForEach-Object { Join-Path $PfDesk $_ })
+Pf item move @paths --to $SmF | Out-Null
+Start-Sleep -Seconds 2
+$in = @(@(PfJson item list --fence $SmF) | Where-Object { $_ -and $_.name } | ForEach-Object { $_.fileName })
+Check 'setup: four items in the fence' ($in.Count -eq 4) ($in -join ', ')
+$SmW = (FenceGet $SmF).windowRect
+ParkMouse 1300 820
+
+if (SmOn 'O') {
+  Case 'O Windows'' entries stand in Explorer''s order (menus-06)'
+  RecStart 'menus-06' -X 280 -Y 120 -W 800 -H 640 -Fps 12
+  RecMark '在栅栏里的文本文件上点右键'
+  $m = SmItemMenu '月度报告.txt'
+  Start-Sleep -Milliseconds 2500
+  $pf = SmTexts $m
+  Log "REC menus-06 menu $(SmRect $m)"
+  RecStop
+  SmEsc
+  $ex = SmExplorer $PfDesk
+  $q = SmExplorerPt $ex '月度报告'
+  [G]::KeyDown(0x10); [G]::RClick($q[0], $q[1]); $me = MenuWin 8; Start-Sleep -Milliseconds 600; [G]::KeyUp(0x10)
+  $e = SmTexts $me
+  Shot 'menus-06-explorer'
+  SmEsc; CloseWindows
+  $pfCommon = @($pf | Where-Object { $e -contains $_ }); $eCommon = @($e | Where-Object { $pf -contains $_ })
+  Check 'O the entries both menus have stand in the same order' ($pfCommon.Count -ge 8 -and ($pfCommon -join ' | ') -eq ($eCommon -join ' | ')) "PecoFence: $($pfCommon -join ' | ') ### Explorer: $($eCommon -join ' | ')"
+}
+
+if (SmOn 'L') {
+  Case 'L several selected: Windows'' entries follow the icon under the pointer (menus-02)'
+  $p = SmPt $SmF '月度报告.txt'
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 300; Chord 0x11 0x41; Start-Sleep -Milliseconds 500
+  RecStart 'menus-02' -X 280 -Y 120 -W 800 -H 640 -Fps 12
+  RecMark '全选四个图标，在文本文件上点右键'
+  $m = SmItemMenu '月度报告.txt'; Start-Sleep -Milliseconds 2200
+  $t1 = SmTexts $m; Log "REC menus-02 text menu $(SmRect $m)"
+  RecMark '再在图片上点右键'
+  SmEsc; Start-Sleep -Milliseconds 400
+  $m = SmItemMenu '照片.png'; Start-Sleep -Milliseconds 2200
+  $t2 = SmTexts $m; Log "REC menus-02 picture menu $(SmRect $m)"
+  RecStop
+  SmEsc
+  $null = DeskClick 1300 600
+  # the picture alone: its own Windows entries
+  $m = SmItemMenu '照片.png'; Start-Sleep -Milliseconds 500
+  $single = SmTexts $m
+  SmEsc; $null = DeskClick 1300 600
+  $m = SmItemMenu '归档.zip'; Start-Sleep -Milliseconds 500
+  $zip = SmTexts $m
+  SmEsc; $null = DeskClick 1300 600
+  $onlyPic = @($single | Where-Object { $zip -notcontains $_ -and $_ -match '^[\x20-\x7E]+$' })
+  $onlyZip = @($zip | Where-Object { $single -notcontains $_ -and $_ -match '^[\x20-\x7E]+$' })
+  $hasPic = @($onlyPic | Where-Object { $t2 -contains $_ }).Count
+  $hasZip = @($onlyZip | Where-Object { $t2 -contains $_ }).Count
+  Check 'L a right-click on the picture shows the picture''s entries, not the archive''s' ($hasPic -ge 1 -and $hasZip -eq 0) "only a picture has: $($onlyPic -join ' | '); only an archive has: $($onlyZip -join ' | '); all four selected, on the picture: $($t2 -join ' | ')"
+  Check 'L the menu on the text file differs from the one on the picture' (($t1 -join '|') -ne ($t2 -join '|')) "on the text file: $($t1 -join ' | ')"
+}
+
+if (SmOn 'B') {
+  Case 'B a right-click on the sizing border opens the fence menu (menus-15)'
+  $x = $SmW.x + 380; $y = $SmW.y + $SmW.h - 2
+  RecStart 'menus-15' -X 280 -Y 120 -W 800 -H 640 -Fps 12
+  RecMark '把指针移到栅栏的下边缘'
+  ParkMouse 1300 820; Start-Sleep -Milliseconds 300
+  Glide ($x + 60) ($y + 90) $x $y 10 30; Start-Sleep -Milliseconds 900
+  RecMark '在边缘上点右键'
+  [G]::RClick($x, $y); $m = MenuWin 2; Start-Sleep -Milliseconds 2200
+  $first = if ($m -ne [IntPtr]::Zero) { (SmTexts $m)[0] } else { '' }
+  Log "REC menus-15 point $x,$y menu $(if ($m -ne [IntPtr]::Zero) { SmRect $m })"
+  RecStop
+  $any = @([W]::Tops('#32768')).Count
+  SmEsc; [G]::Press(0x1B)
+  Check 'B the bottom edge opens the fence menu' ($first -eq '收起') "menu windows $any, first row '$first'"
+  $n = 0
+  foreach ($pt in @(@(($SmW.x + 2), ($SmW.y + 120)), @(($SmW.x + $SmW.w - 2), ($SmW.y + 120)), @(($SmW.x + 200), ($SmW.y + 2)))) {
+    [G]::RClick($pt[0], $pt[1]); $m = MenuWin 2; Start-Sleep -Milliseconds 300
+    if ($m -ne [IntPtr]::Zero -and (SmTexts $m)[0] -eq '收起') { $n++ }
+    SmEsc; [G]::Press(0x1B); Start-Sleep -Milliseconds 300
+  }
+  Check 'B so do the left, right and top edges' ($n -eq 3) "$n of 3"
+}
+
+if (SmOn 'N') {
+  Case 'N a fence name with an & and a long one in 移动到栅栏 (menus-09)'
+  Pf fence create --title 'A&B 文件 & 资料' --rect '300,420,300,150' | Out-Null
+  Pf fence create --title '季度销售数据汇总表与项目计划书以及各部门会议纪要的最终版本归档文件夹（请勿删除）二〇二六年度' --rect '640,420,420,150' | Out-Null
+  Start-Sleep -Seconds 2
+  RecStart 'menus-09' -X 280 -Y 120 -W 1120 -H 640 -Fps 12
+  RecMark '在图标上点右键，打开“移动到栅栏”'
+  $m = SmItemMenu '月度报告.txt'; Start-Sleep -Milliseconds 600
+  $sp = MenuPoint $m '移动到栅栏'; [G]::Click($sp[0], $sp[1]); Start-Sleep -Milliseconds 2500
+  $subs = @([W]::Tops('#32768'))
+  $sub = $subs[0]
+  $rows = @(SmRaw $sub)
+  $r = Rect $sub
+  Log "REC menus-09 submenu $(SmRect $sub) menu $(SmRect $m)"
+  RecStop
+  SmEsc
+  $amp = @($rows | Where-Object { $_.text -match 'A&&B 文件 && 资料' }).Count
+  Check 'N the name with an & is stored so that the & shows' ($amp -eq 1) "rows: $(@($rows | ForEach-Object { $_.text }) -join ' | ')"
+  Check 'N the submenu is no wider than 560 px' (($r.R - $r.L) -le 560 -and ($r.R - $r.L) -gt 80) "width $($r.R - $r.L)"
+  Pf fence delete 'A&B 文件 & 资料' | Out-Null
+  $long = @(@(PfJson fence list) | Where-Object { $_ -and $_.title -like '季度销售*' })[0]
+  if ($long) { Pf fence delete "$($long.id)" | Out-Null }
+  Start-Sleep -Seconds 1
+}
+
+if (SmOn 'R') {
+  Case 'R one choice of several shows a bullet (menus-19)'
+  RecStart 'menus-19' -X 280 -Y 120 -W 800 -H 640 -Fps 12
+  RecMark '在栅栏标题上点右键，打开“视图”'
+  $m = SmFenceMenu; Start-Sleep -Milliseconds 600
+  $sp = MenuPoint $m '^视图'; [G]::Click($sp[0], $sp[1]); Start-Sleep -Milliseconds 2200
+  $sub = @([W]::Tops('#32768'))[0]
+  $view = @(SmRaw $sub)
+  Log "REC menus-19 view submenu $(SmRect $sub)"
+  RecMark '再打开“排序方式”'
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 400
+  $sp = MenuPoint $m '排序方式'; [G]::Click($sp[0], $sp[1]); Start-Sleep -Milliseconds 2200
+  $sub = @([W]::Tops('#32768'))[0]
+  $sort = @(SmRaw $sub)
+  Log "REC menus-19 sort submenu $(SmRect $sub)"
+  RecStop
+  SmEsc
+  $vc = @($view | Where-Object { $_.state -band 8 }); $sc = @($sort | Where-Object { $_.state -band 8 })
+  Check 'R the chosen layout, icon size and sort order are marked as one of several' (@($vc | Where-Object { $_.state -band 0x200 }).Count -eq $vc.Count -and $vc.Count -eq 2 -and @($sc | Where-Object { $_.state -band 0x200 }).Count -eq 1) "视图: $(@($vc | ForEach-Object { "$($_.text) 0x$('{0:x}' -f $_.state)" }) -join ', '); 排序方式: $(@($sc | ForEach-Object { "$($_.text) 0x$('{0:x}' -f $_.state)" }) -join ', ')"
+  # a switch keeps its check mark
+  Pf fence set $SmF foldersFirst true | Out-Null; Start-Sleep -Milliseconds 600
+  $m = SmFenceMenu; Start-Sleep -Milliseconds 500
+  $sp = MenuPoint $m '排序方式'; [G]::Click($sp[0], $sp[1]); Start-Sleep -Milliseconds 700
+  $sort = @(SmRaw (@([W]::Tops('#32768'))[0]))
+  $sw = $sort | Where-Object { $_.text -eq '文件夹优先' } | Select-Object -First 1
+  SmEsc
+  Check 'R a switch that is on has a check mark, no bullet' ($sw -and ($sw.state -band 8) -and -not ($sw.state -band 0x200)) "文件夹优先 0x$('{0:x}' -f $sw.state)"
+  Pf fence set $SmF foldersFirst false | Out-Null
+}
+
+if (SmOn 'U') {
+  Case 'U the fence menu has 撤销 after a delete (menus-05)'
+  $f = Join-Path $PfDesk '误删的文件.txt'
+  Set-Content -LiteralPath $f -Value 'x' -Encoding ASCII; Start-Sleep -Seconds 2
+  Pf item move $f --to $SmF | Out-Null; Start-Sleep -Seconds 1
+  $p = SmPt $SmF '误删的文件.txt'
+  RecStart 'menus-05' -X 280 -Y 120 -W 800 -H 640 -Fps 12
+  RecMark '选中一个文件，按 Delete'
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 900
+  [G]::Press(0x2E); Start-Sleep -Milliseconds 2200
+  $gone = -not (Test-Path -LiteralPath $f)
+  RecMark '在栅栏标题上点右键，找“撤销”'
+  $m = SmFenceMenu; Start-Sleep -Milliseconds 2200
+  $rows = SmTexts $m
+  $has = @($rows | Where-Object { $_ -match '^撤销' }).Count
+  $u = MenuPoint $m '^撤销'
+  Log "REC menus-05 menu $(SmRect $m) undo row $($u -join ',')"
+  if ($has) { RecMark '点“撤销”'; $null = MenuPick '^撤销' $m; Start-Sleep -Milliseconds 2500 } else { RecMark '菜单里没有“撤销”'; Start-Sleep -Milliseconds 1500; SmEsc }
+  RecStop
+  SmEsc
+  Check 'U the delete took the file away' $gone ''
+  Check 'U the fence menu has 撤销' ($has -eq 1) "rows: $($rows -join ' | ')"
+  $back = $false; for ($i = 0; $i -lt 10 -and -not $back; $i++) { $back = Test-Path -LiteralPath $f; Start-Sleep -Milliseconds 300 }
+  Check 'U 撤销 brings the file back' $back ''
+  if (-not $back) { $w = (FenceGet $SmF).windowRect; [G]::Click($w.x + $w.w - 40, $w.y + $w.h - 30); Start-Sleep -Milliseconds 300; Chord 0x11 0x5A; Start-Sleep -Seconds 2 }
+  Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+  # nothing to undo: no entry (a restart empties the list)
+}
+
+if (SmOn 'T') {
+  Case 'T the tray menu is in groups (menus-04)'
+  [G]::MoveTo(700, 450); Start-Sleep -Milliseconds 200
+  $r = TrayIconRect
+  Check 'T the tray icon is found' ([bool]$r) "$r"
+  $tx = [int]($r.X + $r.Width / 2); $ty = [int]($r.Y + $r.Height / 2)
+  RecStart 'menus-04' -X 1100 -Y 380 -W 500 -H 520 -Fps 12
+  RecMark '在托盘图标上点右键'
+  [G]::RClick($tx, $ty); $m = MenuWin 6; Start-Sleep -Milliseconds 2800
+  $rows = @(SmRaw $m)
+  Log "REC menus-04 menu $(SmRect $m)"
+  RecStop
+  SmEsc
+  $seps = @($rows | Where-Object { -not $_.text }).Count
+  $i1 = [array]::IndexOf(@($rows | ForEach-Object { $_.text }), '新建栅栏')
+  Check 'T a separator stands before 新建栅栏 and four in all' ($seps -ge 4 -and $i1 -gt 0 -and -not $rows[$i1 - 1].text) "separators $seps; rows: $(@($rows | ForEach-Object { if ($_.text) { $_.text } else { '-' } }) -join ' | ')"
+}
+
+if (SmOn 'G') {
+  Case 'G the Recycle Bin''s menu has no entry that can never apply (menus-17)'
+  $inbox = @(@(PfJson fence list) | Where-Object { $_ -and $_.kind -eq 'inbox' })[0].title
+  $rb = ItemPt $inbox 'Recycle Bin'
+  Check 'G the Recycle Bin is in the desktop fence' ([bool]$rb) "$rb"
+  RecStart 'menus-17' -X 0 -Y 0 -W 520 -H 560 -Fps 12
+  RecMark '在“桌面”栅栏里的回收站上点右键'
+  [G]::MoveTo($rb[0], $rb[1]); Start-Sleep -Milliseconds 500
+  [G]::RClick($rb[0], $rb[1]); $m = MenuWin 6; Start-Sleep -Milliseconds 2800
+  $rows = @(MenuRows $m | Where-Object { $_.text })
+  Log "REC menus-17 menu $(SmRect $m)"
+  RecStop
+  SmEsc; $null = DeskClick 1300 600
+  $grey = @($rows | Where-Object { ($_.state -band 3) -and $_.text -notmatch '清空回收站' -and $_.text -match '[^\x00-\x7F]' } | ForEach-Object { $_.text })
+  Check 'G none of PecoFence''s own entries is greyed there' ($grey.Count -eq 0 -and $rows.Count -ge 5) "greyed: $($grey -join ' | '); rows $($rows.Count)"
+  # several icons selected: no greyed 打开文件所在位置 / 重命名, and 删除 is there
+  $p = SmPt $SmF '月度报告.txt'
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 300; Chord 0x11 0x41; Start-Sleep -Milliseconds 500
+  $m = SmItemMenu '月度报告.txt'; Start-Sleep -Milliseconds 500
+  $rows = @(MenuRows $m | Where-Object { $_.text })
+  SmEsc; $null = DeskClick 1300 600
+  $grey = @($rows | Where-Object { ($_.state -band 3) -and $_.text -match '[^\x00-\x7F]' -and $_.text -ne $SmF } | ForEach-Object { $_.text })
+  Check 'G four icons selected: nothing greyed, 删除 and 打开 are there' ($grey.Count -eq 0 -and @($rows | Where-Object { $_.text -match '^删除' }).Count -eq 1 -and @($rows | Where-Object { $_.text -match '^打开' }).Count -eq 1) "greyed: $($grey -join ' | ')"
+  # one file: all four of its own entries
+  $m = SmItemMenu '月度报告.txt'; Start-Sleep -Milliseconds 500
+  $t = SmTexts $m
+  SmEsc; $null = DeskClick 1300 600
+  Check 'G one file keeps 打开, 打开文件所在位置, 重命名, 删除, 移出栅栏' (($t[0..3] -join '|') -eq '打开|打开文件所在位置|重命名|删除' -and ($t -contains '移出栅栏（放回“桌面”）')) ($t[0..7] -join ' | ')
+}
+
+if (SmOn 'E') {
+  Case 'E the fence menu says 重命名 without the dots (menus-20)'
+  RecStart 'menus-20' -X 280 -Y 120 -W 800 -H 640 -Fps 12
+  RecMark '在栅栏标题上点右键'
+  $m = SmFenceMenu; Start-Sleep -Milliseconds 2500
+  $t = SmTexts $m
+  Log "REC menus-20 menu $(SmRect $m)"
+  RecStop
+  Check 'E the second row is 重命名' ($t[1] -eq '重命名') "rows: $($t[0..2] -join ' | ')"
+  $null = MenuPick '^重命名' $m; Start-Sleep -Milliseconds 900
+  $box = [G]::FindWindowW('PecoFence.Rename', [NullString]::Value)
+  Check 'E it opens the name box in the title row' ($box -ne [IntPtr]::Zero -and [G]::IsWindowVisible($box)) "box=$box"
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 500
+}
+
+Case 'end'
+SmEsc
+PfQuit
