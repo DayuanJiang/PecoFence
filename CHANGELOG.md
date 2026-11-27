@@ -133,6 +133,7 @@
 - A rectangle drawn over a fence that is 「锁定位置和大小」 no longer offers 「＋ 新建栅栏」. A locked fence joins no selection, so the rectangle counted as one on the empty desktop: the new fence was made on top of the locked one, which was pushed out of its place.
 - Esc while a rectangle is being drawn on the desktop cancels it, as on Windows' own desktop: the rectangle goes, the fences and loose icons selected before the press are selected again, and the rest of the drag draws nothing and offers no new fence. Before, the rectangle went on growing and the two buttons came up at the release.
 - Drawing a rectangle on the desktop costs the same with any mouse. The rectangle was redrawn, and the fences and icons under it looked up, for every report of the mouse: with a mouse that reports 1000 times a second PecoFence used two thirds of a processor core for as long as the rectangle was drawn. It now follows the pointer once per screen frame.
+- Ctrl with a rectangle on the desktop takes loose icons of 「桌面」 out of the selection again, as on Windows' own desktop and inside a fence: the icons the rectangle touches leave the selection when they were in it and join it when they were not. Ctrl only added, like Shift.
 
 ## 0.5.1
 

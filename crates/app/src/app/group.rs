@@ -47,7 +47,7 @@ fn large_enough_for_a_fence(rect: RECT) -> bool {
 impl App {
     pub(super) fn on_desktop_marquee(&mut self, event: MarqueeEvent) {
         match event {
-            MarqueeEvent::Pressed { additive } => {
+            MarqueeEvent::Pressed { additive, invert } => {
                 let kept = if additive {
                     self.ctx.behavior.selection.borrow().clone()
                 } else {
@@ -58,7 +58,7 @@ impl App {
                 self.set_fence_selection(kept.clone());
                 self.marquee_base = Some(kept);
                 if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
-                    w.begin_desktop_band(additive);
+                    w.begin_desktop_band(additive, invert);
                 }
                 self.hide_marquee_band();
                 self.marquee_draws_band = pecofence_platform::shell_icons::desktop_icons_hidden();

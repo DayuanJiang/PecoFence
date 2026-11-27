@@ -254,8 +254,9 @@ const MARQUEE_MIN_PX: i32 = 48;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MarqueeEvent {
     /// The left button went down on the empty desktop (or the desktop was just activated);
-    /// `additive` = Ctrl or Shift held, which keeps the current selection.
-    Pressed { additive: bool },
+    /// `additive` = Ctrl or Shift held, which keeps the current selection; `invert` = it is
+    /// Ctrl: the loose icons the rectangle touches change sides, as on Windows' desktop.
+    Pressed { additive: bool, invert: bool },
     /// The marquee now spans this screen rectangle (past the drag threshold).
     Moved(RECT),
     /// Released: the final marquee.
@@ -291,7 +292,12 @@ fn on_icon(hit: HWND) -> bool {
 
 /// Ctrl or Shift is down (physical state; the desktop, not us, has the keyboard focus).
 fn additive_modifier() -> bool {
-    window::key_down_async(msg::VK_CONTROL) || window::key_down_async(msg::VK_SHIFT)
+    invert_modifier() || window::key_down_async(msg::VK_SHIFT)
+}
+
+/// Ctrl is down: the rectangle takes out the loose icons it touches that were selected.
+fn invert_modifier() -> bool {
+    window::key_down_async(msg::VK_CONTROL)
 }
 
 /// Real desktop icon visibility management (plan §5.3).
@@ -1404,6 +1410,7 @@ impl DesktopAnchor {
             } else if back_to.is_none() {
                 self.emit_marquee(MarqueeEvent::Pressed {
                     additive: additive_modifier(),
+                invert: invert_modifier(),
                 });
             }
         } else {
@@ -1864,6 +1871,7 @@ impl DesktopAnchor {
             self.quick.marquee_last = None;
             self.emit_marquee(MarqueeEvent::Pressed {
                 additive: additive_modifier(),
+                invert: invert_modifier(),
             });
         }
         true

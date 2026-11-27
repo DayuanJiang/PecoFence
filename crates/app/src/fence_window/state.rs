@@ -653,6 +653,9 @@ pub struct FenceViewState {
     /// The icons selected when a rectangle drawn on the desktop started (kept with Ctrl or
     /// Shift); None while no rectangle is drawn.
     pub(super) desktop_band_base: Option<HashSet<usize>>,
+    /// That rectangle was started with Ctrl: the icons it touches leave the selection when
+    /// they were in it and join it when they were not (Explorer's rule; they only joined).
+    pub(super) desktop_band_invert: bool,
     /// The (selected icon, icon count) the window's shape was last made for.
     pub(super) desktop_shape_for: Option<(Option<(usize, u32)>, usize)>,
     /// The shape `WM_APP_DESKTOP_SHAPE` applies.

@@ -875,7 +875,11 @@ impl FenceViewState {
         }
         let any = !hit.is_empty();
         let base = self.desktop_band_base.clone().unwrap_or_default();
-        let selected: HashSet<usize> = base.union(&hit).copied().collect();
+        let selected: HashSet<usize> = if self.desktop_band_invert {
+            base.symmetric_difference(&hit).copied().collect()
+        } else {
+            base.union(&hit).copied().collect()
+        };
         if selected != self.selected {
             self.selected = selected;
             let _ = self.redraw_content();

@@ -352,6 +352,7 @@ impl FenceWindow {
             desktop_free: None,
             desktop_free_sent: None,
             desktop_band_base: None,
+            desktop_band_invert: false,
             desktop_shape_for: None,
             desktop_shape_pending: None,
             wanted_layout: ViewLayout::Icons,
@@ -2886,14 +2887,16 @@ impl FenceWindow {
     }
 
     /// A rectangle starts on the empty desktop: with `additive` (Ctrl / Shift) the icons
-    /// selected now stay selected while it grows.
-    pub fn begin_desktop_band(&self, additive: bool) {
+    /// selected now stay selected while it grows; with `invert` too (Ctrl) the ones it
+    /// touches change sides.
+    pub fn begin_desktop_band(&self, additive: bool, invert: bool) {
         self.with_view(|v| {
             v.desktop_band_base = Some(if additive {
                 v.selected.clone()
             } else {
                 HashSet::new()
             });
+            v.desktop_band_invert = additive && invert;
         });
     }
 
@@ -2910,6 +2913,7 @@ impl FenceWindow {
         let mut selected = 0;
         self.with_view(|v| {
             v.desktop_band_base = None;
+            v.desktop_band_invert = false;
             selected = v.selected.len();
         });
         selected
