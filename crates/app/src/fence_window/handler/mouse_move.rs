@@ -374,23 +374,23 @@ pub(super) fn on_mousemove(
                 // Nested message loop until the button is released.
                 crate::peek::set_drag_click_through(true);
                 queue.push(Command::PeekDragStarted);
-                let mut effect =
+                let mut outcome =
                     dragdrop::do_drag_drop(hwnd, &obj, dragdrop::ALL_EFFECTS, skip_drop);
-                if effect.dropped
-                    && effect.effect == DropEffect::None
+                if outcome.dropped
+                    && outcome.effect == DropEffect::None
                     && dragdrop::background_started(&obj)
                 {
                     // The target tells the effect when it is done: until then, what the keys
                     // asked for.
-                    effect.effect = asked.get();
+                    outcome.effect = asked.get();
                     tracing::info!(
-                        effect = ?effect.effect,
+                        effect = ?outcome.effect,
                         "drag out: the target works on in the background; the effect the keys asked for is taken"
                     );
                 }
                 drag_returned = Some(Instant::now());
                 INTERNAL_DRAG.with(|s| *s.borrow_mut() = None);
-                Some(effect)
+                Some(outcome)
             }
             Err(e) => {
                 tracing::warn!(error = %e, "shell data object for drag failed");
