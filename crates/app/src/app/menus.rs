@@ -279,6 +279,27 @@ pub(super) mod glyph {
     }
 }
 
+/// A fence's or a virtual desktop's name as a menu label. A menu takes a single `&` for an
+/// access key and drops it (「A&B」 read 「AB」), puts what follows a tab into the shortcut
+/// column, and grows as wide as its longest row: `&` is doubled, a tab or line break
+/// becomes a space, and a name of more than 40 characters ends in an ellipsis.
+fn menu_label(name: &str) -> String {
+    const MAX: usize = 40;
+    let mut out = String::with_capacity(name.len() + 2);
+    for (i, c) in name.chars().enumerate() {
+        if i == MAX {
+            out.push('…');
+            break;
+        }
+        match c {
+            '&' => out.push_str("&&"),
+            '\t' | '\n' | '\r' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 impl App {
     pub(super) fn show_tray_menu(&mut self, x: i32, y: i32) {
         let hidden = self
@@ -796,15 +817,15 @@ impl App {
                     let label = if self.state.move_target_folder(f.id).is_some() {
                         pecofence_core::i18n::format(
                             "{0}（文件会移到此文件夹）",
-                            &[self.state.display_title(f).to_string()],
+                            &[menu_label(&self.state.display_title(f))],
                         )
                     } else if from_portal {
                         pecofence_core::i18n::format(
                             "{0}（文件会移到桌面）",
-                            std::slice::from_ref(&f.title),
+                            &[menu_label(&f.title)],
                         )
                     } else {
-                        f.title.clone()
+                        menu_label(&f.title)
                     };
                     (CMD_ITEM_MOVE_BASE + i as u32, label, f.id == fence)
                 })
@@ -1378,7 +1399,7 @@ impl App {
                     }
                     let attach_menu = PopupMenu::new();
                     for (id, title) in &other_hosts {
-                        attach_menu.item(*id, title, false, false);
+                        attach_menu.item(*id, &menu_label(title), false, false);
                     }
                     tab_menu.submenu(pecofence_core::i18n::text("合并到…"), attach_menu);
                 }
@@ -1432,10 +1453,11 @@ impl App {
                 )
                 .separator();
             for (i, (key, label, current)) in desktops.iter().enumerate().take(VD_MENU_MAX) {
+                let label = menu_label(label);
                 let label = if *current {
-                    pecofence_core::i18n::format("{0}（当前）", std::slice::from_ref(label))
+                    pecofence_core::i18n::format("{0}（当前）", std::slice::from_ref(&label))
                 } else {
-                    label.clone()
+                    label
                 };
                 let on = h
                     .virtual_desktops
@@ -1849,6 +1871,18 @@ impl App {
 mod tests {
     /// A glyph the icon font of this Windows lacks is drawn as an empty box beside the menu
     /// item (退出 PecoFence on Windows 10 1809, #219).
+    #[test]
+    fn a_name_in_a_menu_keeps_its_ampersand_and_stays_short() {
+        assert_eq!(super::menu_label("A&B 文件 & 资料"), "A&&B 文件 && 资料");
+        assert_eq!(super::menu_label("制表\t符"), "制表 符");
+        assert_eq!(super::menu_label("工作"), "工作");
+        let long = "季".repeat(41);
+        let cut = super::menu_label(&long);
+        assert_eq!(cut.chars().count(), 41);
+        assert!(cut.ends_with('…'));
+        assert_eq!(super::menu_label(&"季".repeat(40)), "季".repeat(40));
+    }
+
     #[test]
     fn the_icon_font_has_every_menu_glyph() {
         for glyph in super::glyph::all() {
