@@ -641,7 +641,10 @@ fn a_link_is_only_a_link_without_a_file_beside_it() {
     assert!(link_only(&["PecoFence.url".to_string()]));
     assert!(link_only(&["Page.URL".to_string()]));
     assert!(!link_only(&["photo.png".to_string()]));
-    assert!(!link_only(&["Page.url".to_string(), "photo.jpg".to_string()]));
+    assert!(!link_only(&[
+        "Page.url".to_string(),
+        "photo.jpg".to_string()
+    ]));
 }
 
 /// Wheel distance follows SPI_GETWHEELSCROLLLINES: N rows per notch in List / Details, one

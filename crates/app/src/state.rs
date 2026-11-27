@@ -5372,7 +5372,9 @@ mod tests {
     #[test]
     fn files_deleted_in_one_go_all_keep_their_records_for_an_undo() {
         let mut state = test_state();
-        let names: Vec<String> = (0..MAX_ORPHANS + 100).map(|i| format!("g{i}.txt")).collect();
+        let names: Vec<String> = (0..MAX_ORPHANS + 100)
+            .map(|i| format!("g{i}.txt"))
+            .collect();
         let entries: Vec<DesktopEntry> = names.iter().map(|n| desktop_entry(n)).collect();
         state.sync_desktop(&entries);
         let ids: Vec<ItemId> = names

@@ -929,17 +929,18 @@ impl DropHandler for FenceDropHandler {
             internal,
             hdrop.as_deref(),
             || {
-                dragdrop::has_inet_url(data) && {
-                    let names = dragdrop::file_group_descriptor_names(data);
-                    let link = link_only(&names);
-                    if !link {
-                        tracing::info!(
-                            files = names.len(),
-                            "a drag with an address and a file's contents (a picture of a web page): taken as the file"
-                        );
+                dragdrop::has_inet_url(data)
+                    && {
+                        let names = dragdrop::file_group_descriptor_names(data);
+                        let link = link_only(&names);
+                        if !link {
+                            tracing::info!(
+                                files = names.len(),
+                                "a drag with an address and a file's contents (a picture of a web page): taken as the file"
+                            );
+                        }
+                        link
                     }
-                    link
-                }
             },
             || dragdrop::has_shell_items(data),
         );
