@@ -85,6 +85,10 @@ struct ItemBox {
     /// A plugin's box of several lines: Enter starts a new line, the box keeps its height and
     /// scrolls (the note editor's control and keys).
     breaks: bool,
+    /// A row's name box (list and details views) is as wide as the name it holds, as File
+    /// Explorer's: the narrowest and the widest it may be in px, the widest being the name
+    /// column. (0, 0): the box keeps the width it opened with.
+    row_w: (i32, i32),
 }
 
 /// A fence title or a tab's caption as it is drawn (`FenceWindow::title_text_place`): `x` px
@@ -156,6 +160,7 @@ fn title_box_place(r: RECT, dpi: u32, title: &TitlePlace) -> (RECT, ItemBox) {
         max_lines: 1,
         align,
         breaks: false,
+        row_w: (0, 0),
     };
     (rect, item_box)
 }
@@ -282,6 +287,7 @@ pub fn begin_line_input(
         max_lines: 1,
         align: TitleAlign::Left,
         breaks: lines > 1,
+        row_w: (0, 0),
     };
     let face = pecofence_platform::fonts::text_face();
     // The control breaks lines at "\r\n" only.
@@ -464,6 +470,7 @@ fn item_box_place(
                 max_lines: ITEM_BOX_MAX_LINES,
                 align: TitleAlign::Center,
                 breaks: false,
+                row_w: (0, 0),
             }
         }
         None => {
@@ -483,6 +490,7 @@ fn item_box_place(
                 max_lines: 1,
                 align: TitleAlign::Left,
                 breaks: false,
+                row_w: (min_w.min(r.right - r.left), r.right - r.left),
             }
         }
     };
@@ -499,6 +507,23 @@ pub fn item_rename_h(text_scale: f32) -> f32 {
 /// show keeps the caret in view instead. Rows keep their one line.
 fn fit_item_box(window: &Window, ctl: &edit::EditControl, b: &ItemBox) {
     if b.max_lines <= 1 {
+        // A row's name: the box is as wide as the name, with room for the caret and the next
+        // letter, between its narrowest width and the name column (the list view's column is
+        // the whole row: a box across the fence for a name of five letters).
+        let (narrowest, widest) = b.row_w;
+        if widest > 0 {
+            let r = window.window_rect();
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            let want = (ctl.text_width() + 2 * b.edit_x + ctl.line_height())
+                .clamp(narrowest, widest);
+            if want != w {
+                tracing::debug!(from = w, to = want, widest, "row rename box follows its text");
+                let _ = window.set_bounds(r.left, r.top, want, h);
+                ctl.set_bounds(b.edit_x, (h - b.line_h) / 2, want - 2 * b.edit_x, b.line_h);
+                ctl.scroll_caret();
+                paint::invalidate(window.hwnd());
+            }
+        }
         return;
     }
     let count = ctl.line_count();

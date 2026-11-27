@@ -342,6 +342,25 @@ impl EditControl {
         (n.0 as i32).max(1)
     }
 
+    /// Width of the control's text on one line in pixels, in its font.
+    pub fn text_width(&self) -> i32 {
+        let text: Vec<u16> = self.text().encode_utf16().collect();
+        if text.is_empty() {
+            return 0;
+        }
+        let mut size = SIZE::default();
+        // SAFETY: the DC is released before returning; the font stays ours and is selected
+        // out again; the buffer and `size` outlive the call.
+        unsafe {
+            let hdc = GetDC(Some(self.hwnd));
+            let old = SelectObject(hdc, HGDIOBJ(self.font.0));
+            let _ = GetTextExtentPoint32W(hdc, &text, &mut size);
+            SelectObject(hdc, old);
+            ReleaseDC(Some(self.hwnd), hdc);
+        }
+        size.cx.max(0)
+    }
+
     /// Height of one text line in pixels (the font's cell height, which is the control's
     /// line pitch).
     pub fn line_height(&self) -> i32 {
