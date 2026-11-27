@@ -484,6 +484,14 @@ function PluginFences([string]$id) { return @(@((PfJson fence list)) | Where-Obj
 function FenceOut([string]$fid) { return "$((FenceGet $fid).script.output)" }
 # The rows of the plugin list in 设置 › 小工具 (CDP on the settings page), joined by ' / '.
 function PluginRows() { return (Js "[...document.querySelectorAll('#pluginList .pl-row')].map(r => r.textContent).join(' / ')") }
+# Today's usage statistics events as "name key", in order. usage.json is written when PecoFence
+# exits (PfQuit first), and a test run records only with $env:PECOFENCE_USAGE_URL set to a
+# 127.0.0.1 address before PfStart (nothing needs to listen there).
+function PfUsageEvents() {
+  $t = Get-Content "$PfApp\config\usage.json" -Raw -ErrorAction SilentlyContinue
+  if (-not $t) { return @() }
+  return @(@(($t | ConvertFrom-Json) | ForEach-Object { $_ })[-1].events | ForEach-Object { "$($_[1]) $($_[2])".Trim() })
+}
 # The number of lines matching the regex in every app log of this job.
 function LogCount($regex) { return @(PfLogAll | Where-Object { $_ -match $regex }).Count }
 

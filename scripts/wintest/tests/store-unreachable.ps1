@@ -2,7 +2,11 @@
 # when no address answers with the plugin list, and when the list was read once and a plugin's
 # files do not come. A named instance with PECOFENCE_PLUGINS_URL: a dead port for the list
 # (part A), a local feed that is stopped before the install (part B). Debug build (CDP).
+# Usage statistics: the store out of reach is one plugin_store offline event per start, however
+# often the page is opened; the install whose files do not come is started and failed.network.
 $Feed = 'C:\pf\run\pfeed'
+# Nothing listens there: a test run records usage statistics, and an upload fails without harm.
+$env:PECOFENCE_USAGE_URL = 'http://127.0.0.1:9'
 function TrayOpen() {
   $ctl = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
   [W]::PostMessageW($ctl, 0x8003, [IntPtr](1500 -bor (830 -shl 16)), [IntPtr](0x7B -bor (1 -shl 16))) | Out-Null
@@ -81,11 +85,14 @@ Shot 'a3-more-plugins'
 Check 'A3 the message and 重试' ($ok -and $t -match '连不上插件商店' -and $b -match '重试') "list: $t ; buttons: $b"
 PageClose
 PfQuit
+$pl = @(PfUsageEvents | Where-Object { $_ -like 'plugin*' })
+Check 'A usage statistics: the page opened three times and 重试 once are one plugin_store offline, and nothing else about plugins' (($pl -join ',') -eq 'plugin_store offline') ($pl -join ', ')
 }
 
 if ($Part -ne 'A') {
 Case 'B setup: the list was read once, then the store goes out of reach'
 CloseWindows
+$seen = @(PfUsageEvents | Where-Object { $_ -like 'plugin*' }).Count
 $commit = 'e27'.PadLeft(40, 'a')
 $entries = foreach ($id in 'notes', 'clock') {
   $dir = "$Feed\$commit\plugins\$id"; New-Item -ItemType Directory -Force $dir | Out-Null
@@ -132,5 +139,7 @@ Shot 'b2-list-kept-store-out-of-reach'
 Check 'B2 the rows of the list read before stay, with the message and 重试' ($ok -and [bool]$line -and $t -match '便签' -and $t -match '连不上插件商店' -and $b -match '重试') "list: $t ; buttons: $b"
 PageClose
 PfQuit
+$pl = @(PfUsageEvents | Where-Object { $_ -like 'plugin*' } | Select-Object -Skip $seen)
+Check 'B usage statistics: the install is started and failed.network, then the store out of reach is plugin_store offline' (($pl -join ',') -eq 'plugin_install notes.started,plugin_install notes.failed.network,plugin_store offline') ($pl -join ', ')
 }
-Remove-Item Env:\PECOFENCE_PLUGINS_URL, Env:\PECOFENCE_WEBVIEW_ARGS -ErrorAction SilentlyContinue
+Remove-Item Env:\PECOFENCE_PLUGINS_URL, Env:\PECOFENCE_WEBVIEW_ARGS, Env:\PECOFENCE_USAGE_URL -ErrorAction SilentlyContinue

@@ -9,7 +9,8 @@
 # warning for a plugin that asks for nothing; and the gray text on light-text fences (#C5C5C5).
 # Last, the usage statistics of the run: the hovers, the wheel and the fence's text colour
 # are commands the program queues for itself, and none of them is an event (0.5.1 recorded
-# them: 70 of this run's 96 events).
+# them: 70 of this run's 96 events); 取消 at a plugin's install warning is an install started
+# and failed.refused, and a fence of a plugin the store's list does not have is `unlisted`.
 # Debug build (CDP on the settings page), English interface (--var Lang=zh-CN for Chinese). Run it on the build before too
 # for the pictures to compare: its new checks fail there.
 #   run.sh --bin target/wintest-bin-debug scripts/wintest/tests/plugin-ui.ps1
@@ -217,6 +218,8 @@ $net = Js "document.getElementById('plDoesBox').className"
 SettingsShot 'settings-warning-net'
 PageClick '#plCancel'; Start-Sleep -Milliseconds 500
 Check 'the warning of a plugin that asks for nothing is grey, of one that goes online yellow; 安装并添加 stays blue' ($plain -match 'plain' -and $plain -match 'ok:accent' -and $net -notmatch 'plain') "plain: $plain, net: $net"
+# 添加到桌面 for the test plugin, which was put into the folder by hand: the feed does not list it.
+Js "window.chrome.webview.postMessage({ type: 'action', name: 'pluginAdd', id: 'uidemo' })" | Out-Null; Start-Sleep -Seconds 2
 
 Case 'the end'
 PfQuit
@@ -225,6 +228,8 @@ $events = @(); if ($usage) { $events = @(@(($usage | ConvertFrom-Json) | ForEach
 $counts = @($events | Group-Object | Sort-Object Count -Descending | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' '
 $own = @($events | Where-Object { $_ -match '^(plugin_hover|plugin_wheel|fence_ink_changed|rolled_width_stale|start_web_fence|web_call|web_notification|web_page_reload|web_page_failed)$' }).Count
 Check 'usage statistics: the text boxes are events, what the program queues for itself is not' ($events -contains 'plugin_line_closed' -and $own -eq 0) "$own of $($events.Count): $counts"
+$pl = @(PfUsageEvents | Where-Object { $_ -match '^plugin_(install|update|uninstall|fence|store)\b' })
+Check 'usage statistics: 取消 at the two warnings is started and failed.refused; the fence of a plugin the store does not list is unlisted, its id is nowhere' (($pl -join ',') -eq 'plugin_install pf_plain.started,plugin_install pf_plain.failed.refused,plugin_install pf_net.started,plugin_install pf_net.failed.refused,plugin_fence unlisted.page' -and $usage -notmatch 'uidemo') ($pl -join ', ')
 Remove-Item Env:\PECOFENCE_USAGE_URL -ErrorAction SilentlyContinue
 Stop-Process -Id $script:FeedProc.Id -Force -ErrorAction SilentlyContinue
 Remove-Item Env:\PECOFENCE_PLUGINS_URL, Env:\PECOFENCE_WEBVIEW_ARGS -ErrorAction SilentlyContinue
