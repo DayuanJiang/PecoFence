@@ -1810,7 +1810,8 @@ impl FenceViewState {
     /// DefView answers this way for a small selection footprint). None = let the shell use its
     /// default image — the thumbnail stack with the item-count badge — which Explorer also
     /// falls back to for more than `DRAG_IMAGE_MAX_ITEMS` items or a footprint wider / taller
-    /// than `DRAG_IMAGE_MAX_DIP`, so the image never blankets the drop target.
+    /// than `DRAG_IMAGE_MAX_DIP`, so the image never blankets the drop target. In 列表 and
+    /// 详细信息 a row's picture is cut at that width (icon and the start of the name).
     pub(super) fn render_drag_image(&self) -> Option<DragImage> {
         if self.rolled_up || self.selected.is_empty() {
             return None;
@@ -1834,7 +1835,10 @@ impl FenceViewState {
                 let c = layout.cell(i);
                 let (x, w) = match layout {
                     ItemLayout::Grid(_) => (c.x, c.w),
-                    ItemLayout::Rows { .. } => (0.0, width_dip),
+                    // A row's picture is its first part, no wider than the limit: the whole
+                    // row of a fence wider than that fell back to the shell's large card,
+                    // which covered four rows around the pointer.
+                    ItemLayout::Rows { .. } => (0.0, width_dip.min(DRAG_IMAGE_MAX_DIP)),
                 };
                 (
                     i,
@@ -2011,7 +2015,8 @@ impl FenceViewState {
                     group_headers: &[],
                     columns: RowColumns {
                         name_x: cols.name_x - l,
-                        name_w: cols.name_w,
+                        // The name ends with the picture.
+                        name_w: cols.name_w.min((bw - (cols.name_x - l)).max(0.0)),
                         date: cols.date.map(|(x, w)| (x - l, w)),
                         type_: cols.type_.map(|(x, w)| (x - l, w)),
                         size: cols.size.map(|(x, w)| (x - l, w)),
