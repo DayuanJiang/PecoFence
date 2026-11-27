@@ -12,12 +12,13 @@
 #   I  marquee-18  a fence name typed in Settings and the window closed: the name is kept
 #   J  marquee-20  after a click on 「新建栅栏」 the rectangle fades with the buttons
 #   K  marquee-09  the buttons come beside the corner where the mouse was released
+#   M  marquee-03  a press up to 4 DIPs outside a fence's edge resizes the fence
 #   L  marquee-04  the settings window while its page loads: the page's background colour from the
 #                  first frame, no other colour, the navigation and the title fade in
 #   run.sh tests/stress-marquee.ps1                       all parts, about 5 minutes, release build
 #   run.sh --var Part=ACD --var Rec=after tests/...       some parts; Rec records rec-<part>-<Rec>
 #                                                         for the before / after animations
-if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHIJKL' }
+if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHIJKLM' }
 if (-not (Get-Variable Rec -ErrorAction SilentlyContinue)) { $Rec = '' }
 . C:\pf\kit\rec.ps1
 Add-Type @'
@@ -206,6 +207,8 @@ function SelNames() {
   Chord 0x11 0x43; Start-Sleep -Milliseconds 500
   return ((@(ClipFiles) | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) } | Sort-Object) -join ',')
 }
+# The frames outside the fences' edges that are on screen (one for a fence with an edge to resize).
+function GrabFrames() { return [Mq]::CountVis('PecoFence.GrabEdge') }
 function FenceWin($title) { return (@([W]::Tops('PecoFence.Fence')) | Where-Object { [W]::Title($_) -eq $title } | Select-Object -First 1) }
 function Titles() { return ((@(PfJson fence list) | Where-Object { $_ -and $_.id } | ForEach-Object { $_.title }) -join ',') }
 
@@ -604,6 +607,83 @@ function PartL() {
   Pf settings set theme light | Out-Null; Start-Sleep -Seconds 1
 }
 if ($Part -match 'L') { PartL }
+
+function PartM() {
+  trap { PfTrap $_; continue }
+  Case 'M marquee-03: a press just outside a fence edge resizes the fence'
+  [Anim]::Set($true)
+  # Windows shows the window's contents while it is sized (an RDP session shows an outline).
+  [G]::SystemParametersInfoW(0x25, 1, [NullString]::Value, 3) | Out-Null
+  Pf fence create --title '边' --rect "$($X0 + 120),$($Y0 + 60),260,180" | Out-Null
+  Start-Sleep -Seconds 2
+  DeskClick ($X0 - 20) ($Y0 + 340) | Out-Null
+  $fw = FenceWin '边'; $r0 = Rect $fw
+  $cur = @()
+  foreach ($p in @(@('left', ($r0.L - 2), ($r0.T + 90)), @('right', ($r0.R + 1), ($r0.T + 90)), @('top', ($r0.L + 130), ($r0.T - 2)), @('bottom', ($r0.L + 130), ($r0.B + 1)), @('corner', ($r0.R + 1), ($r0.B + 1)), @('far', ($r0.L - 7), ($r0.T + 90)))) {
+    [G]::MoveTo($p[1], $p[2]); Start-Sleep -Milliseconds 350
+    $cur += "$($p[0]):$([Mq]::Cursor())"
+  }
+  Check 'M 2 px outside an edge the pointer is the resize arrow of that edge; 7 px outside it is the plain arrow' (($cur -join ' ') -eq 'left:size-we right:size-we top:size-ns bottom:size-ns corner:size-nwse far:arrow') ($cur -join ' ')
+  RecOn 'M' $fq[0] $fq[1] 520 400
+  RecStep '指针停在栅栏左边线外 2 像素的地方'
+  [G]::MoveTo($r0.L - 2, $r0.T + 90); Start-Sleep -Milliseconds 1000
+  RecStep '按住往左拖 80 像素'
+  MDown; Start-Sleep -Milliseconds 120
+  $th = [Mq]::Glide($r0.L - 2, $r0.T + 90, $r0.L - 82, $r0.T + 100, 500); $th.Join(); Start-Sleep -Milliseconds 400
+  $band = ([Mq]::Vis('PecoFence.MarqueeBand') -ne [IntPtr]::Zero)
+  MUp; Start-Sleep -Milliseconds 900
+  RecOff
+  $r1 = Rect $fw
+  $btns = ([Mq]::Vis($OFFER) -ne [IntPtr]::Zero)
+  EscOffer
+  Check 'M a drag that starts 2 px outside the left edge moves that edge' ($r1.L -le $r0.L - 60 -and $r1.R -eq $r0.R -and $r1.T -eq $r0.T) "fence was $(RS $r0), now $(RS $r1)"
+  Check 'M it draws no rectangle on the desktop' (-not $band -and -not $btns) "rectangle drawn=$band buttons=$btns"
+  # the bottom-right corner from outside
+  [G]::MoveTo($r1.R + 1, $r1.B + 1); Start-Sleep -Milliseconds 400
+  MDown; Start-Sleep -Milliseconds 120
+  $th = [Mq]::Glide($r1.R + 1, $r1.B + 1, $r1.R + 41, $r1.B + 31, 300); $th.Join(); Start-Sleep -Milliseconds 300
+  MUp; Start-Sleep -Milliseconds 700
+  $r2 = Rect $fw
+  Check 'M a drag from just outside the bottom-right corner sizes both edges' ($r2.R -ge $r1.R + 30 -and $r2.B -ge $r1.B + 20 -and $r2.L -eq $r1.L) "fence was $(RS $r1), now $(RS $r2)"
+  # a locked fence has no such zone: the desktop there is the desktop
+  Pf fence set '边' locked true | Out-Null; Start-Sleep -Milliseconds 1200
+  [G]::MoveTo($r2.L - 30, $r2.T + 90); Start-Sleep -Milliseconds 300
+  [G]::MoveTo($r2.L - 2, $r2.T + 90); Start-Sleep -Milliseconds 500
+  $lockedCur = [Mq]::Cursor()
+  Marq ($r2.L - 2) ($r2.T + 90) ($r2.L - 190) ($r2.T + 240) 300
+  $lockedBtns = [Mq]::WaitVis($OFFER, 1200)
+  EscOffer
+  $r3 = Rect $fw
+  Check 'M beside a locked fence the pointer is the plain arrow and a drag draws a rectangle on the desktop' ($lockedCur -eq 'arrow' -and $lockedBtns -ge 0 -and (RS $r3) -eq (RS $r2)) "pointer $lockedCur; buttons after $lockedBtns ms; fence $(RS $r3)"
+  Pf fence set '边' locked false | Out-Null; Start-Sleep -Milliseconds 1200
+  [G]::MoveTo($r2.L - 30, $r2.T + 90); Start-Sleep -Milliseconds 300
+  [G]::MoveTo($r2.L - 2, $r2.T + 90); Start-Sleep -Milliseconds 500
+  Check 'M unlocked again, the zone is back' ([Mq]::Cursor() -eq 'size-we') "pointer $([Mq]::Cursor())"
+  # rolled up: no zone over and under the title row; back after it is expanded
+  $o = ClientOrigin $fw
+  DblClick ($r2.L + 130) ($r2.T + 14); Start-Sleep -Milliseconds 1500
+  $rr = Rect $fw
+  [G]::MoveTo($rr.L + 130, $rr.B + 30); Start-Sleep -Milliseconds 300
+  [G]::MoveTo($rr.L + 130, $rr.B + 1); Start-Sleep -Milliseconds 500
+  $rolledCur = [Mq]::Cursor()
+  DblClick ($rr.L + 130) ($rr.T + 14); Start-Sleep -Milliseconds 1500
+  $re = Rect $fw
+  [G]::MoveTo($re.L + 130, $re.B + 30); Start-Sleep -Milliseconds 300
+  [G]::MoveTo($re.L + 130, $re.B + 1); Start-Sleep -Milliseconds 500
+  Check 'M under a rolled-up fence the pointer is the plain arrow; expanded again, the resize arrow' ($rolledCur -eq 'arrow' -and [Mq]::Cursor() -eq 'size-ns') "rolled up ($(RS $rr)): $rolledCur; expanded ($(RS $re)): $([Mq]::Cursor())"
+  # the strips go and come with their fence
+  DeskClick ($X0 - 20) ($Y0 + 340) | Out-Null
+  $all = (GrabFrames); $fences = [Mq]::CountVis('PecoFence.Fence')
+  DblClick ($X0 - 20) ($Y0 + 340); Start-Sleep -Milliseconds 1200
+  $hidden = (GrabFrames); $fencesHidden = [Mq]::CountVis('PecoFence.Fence')
+  DblClick ($X0 - 20) ($Y0 + 340); Start-Sleep -Milliseconds 1200
+  $back = (GrabFrames)
+  Pf fence delete '边' | Out-Null
+  Start-Sleep -Milliseconds 1200
+  $after = (GrabFrames)
+  Check 'M the zones hide with the fences (double-click on the desktop), come back with them, and go with a deleted fence' ($all -ge 1 -and $hidden -eq 0 -and $fencesHidden -eq 0 -and $back -eq $all -and $after -eq $all - 1) "frames shown $all with $fences fences; fences hidden: $hidden frames, $fencesHidden fences; shown again: $back; after the fence was deleted: $after"
+}
+if ($Part -match 'M') { PartM }
 
 Case 'cleanup'
 PfQuit

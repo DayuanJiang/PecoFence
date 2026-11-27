@@ -425,6 +425,7 @@ impl FenceWindow {
         let (w, h) = window.client_size();
         state.layout_panels(w, h)?;
         state.redraw()?;
+        state.shadow.set_grab_target(hwnd);
         state.update_shadow();
         let shadow_hwnd = state.shadow.hwnd();
         *view.borrow_mut() = Some(state);
@@ -2677,6 +2678,7 @@ impl FenceWindow {
             }
             v.locked = on;
             v.deco.locked = on;
+            v.shadow.resync_grab();
             v.lock_press = None;
             v.lock_pulse = None;
             let _ = v.redraw_chrome_only();

@@ -315,6 +315,9 @@ impl FrameHandle {
             };
             v.roll_anim = None;
             v.height_anim = None;
+            // The edges can be resized again (or, rolled up, no longer): the strips outside
+            // them follow.
+            v.shadow.resync_grab();
             if let Some(rolled) = rolled_at_end {
                 v.rolled_up = rolled;
                 if v.script.is_some() {

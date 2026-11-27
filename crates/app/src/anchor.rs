@@ -100,6 +100,7 @@ fn is_drag_overlay(hwnd: HWND) -> bool {
     let cls = desktop::class_name(hwnd);
     (cls == crate::drop_preview::DROP_PREVIEW_CLASS
         || cls == crate::drag_guides::DRAG_GUIDE_CLASS
+        || cls == crate::shadow::GRAB_EDGE_CLASS
         || cls.starts_with(crate::marquee_band::MARQUEE_BAND_CLASS))
         && desktop::window_pid(hwnd) == std::process::id()
 }
