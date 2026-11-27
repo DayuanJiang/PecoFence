@@ -147,22 +147,38 @@ impl OfferButtons {
             &s.create_solid_brush(theme.stroke)?,
             1.0,
         );
-        let ink = s.create_solid_brush(theme.text_primary)?;
+        // Pressed, its label dims as a standard button's does.
+        let ink = s.create_solid_brush(if pressed == OfferHit::Folder {
+            theme.text_secondary
+        } else {
+            theme.text_primary
+        })?;
         self.draw_label(s, r, FOLDER_GLYPH, &self.folder, &ink)?;
 
         // 新建栅栏: accent, with the text colour WinUI puts on it (as the notice's button).
         let r = layout.new_fence;
         let accent = theme.accent;
+        let dark_text = 0.2126 * accent.r + 0.7152 * accent.g + 0.0722 * accent.b > 0.5;
+        // Under the pointer and pressed as WinUI's accent button looks over its layer: the
+        // accent 10 % and 20 % towards white (towards black for the light accent of dark
+        // mode). The accent at 90 % and 80 % alpha let the wallpaper through instead, and
+        // the button changed by 2 to 5 levels of 255: it showed no answer to the pointer.
+        let towards = if dark_text { 0.0 } else { 1.0 };
+        let mixed = |k: f32| ColorF {
+            r: accent.r + (towards - accent.r) * k,
+            g: accent.g + (towards - accent.g) * k,
+            b: accent.b + (towards - accent.b) * k,
+            a: accent.a,
+        };
         let fill = match (pressed, hover) {
-            (OfferHit::NewFence, _) => with_alpha(accent, 0.8),
-            (_, OfferHit::NewFence) => with_alpha(accent, 0.9),
+            (OfferHit::NewFence, _) => mixed(0.2),
+            (_, OfferHit::NewFence) => mixed(0.1),
             _ => accent,
         };
         s.fill_rounded_rect(
             &RoundedRect::uniform(r, radius),
             &s.create_solid_brush(fill)?,
         );
-        let dark_text = 0.2126 * accent.r + 0.7152 * accent.g + 0.0722 * accent.b > 0.5;
         let c = if dark_text { 0.0 } else { 1.0 };
         let on_accent = s.create_solid_brush(ColorF {
             r: c,
