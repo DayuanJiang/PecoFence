@@ -126,7 +126,7 @@ function HlLanguage($lang) {
   DeskClick 1500 840 | Out-Null
 
   # The marquee's buttons.
-  $fr = FreeRect 260 150 60 560
+  $fr = FreeRect 260 180 60 560
   if ($fr) {
     DragTo ($fr[0] + 10) ($fr[1] + 10) ($fr[2] - 10) ($fr[3] - 30) 12
     $o = [IntPtr]::Zero
