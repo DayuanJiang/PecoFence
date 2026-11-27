@@ -273,6 +273,8 @@ pub enum Command {
         name: Option<String>,
         to: FenceId,
         folder: Option<PathBuf>,
+        /// Where it was let go on the fence (`DropPlace`).
+        place: Option<DropPlace>,
     },
     /// Files, a text or a link dropped on plugin fence `fence` (its plugin takes them), on its
     /// row `row`, or at `point` of its web page (DIPs): its `drop` event.
@@ -300,6 +302,8 @@ pub enum Command {
         to: FenceId,
         landed: Vec<PathBuf>,
         on_desktop: bool,
+        /// Where it was let go on the fence (`DropPlace`).
+        place: Option<DropPlace>,
     },
     /// Right-click on the Details header: column visibility menu at screen coordinates.
     HeaderMenu {

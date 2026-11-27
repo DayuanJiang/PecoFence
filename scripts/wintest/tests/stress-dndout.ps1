@@ -421,8 +421,9 @@ function P05() {
 function P10() {
   trap { PfTrap $_; continue }
   Case '10 a picture dragged out of Edge'
-  Setup0
+  Setup0 (DumpScript 250 12)
   Pf fence create --title Web --rect '700,60,420,300' | Out-Null
+  Fill 'Web' 'w' 3
   $bmp = New-Object Drawing.Bitmap 160, 120; $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::OrangeRed); $g.FillEllipse([Drawing.Brushes]::White, 40, 20, 80, 80); $g.Dispose()
   $bmp.Save("$Dn\pic.png", [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
   $html = '<!doctype html><html><head><meta charset="utf-8"><title>DNPAGE ready</title><style>body{margin:0;font-family:Segoe UI}a{font-size:44px;display:inline-block;margin:10px 20px}img{margin:6px 20px;width:160px;height:120px}</style></head><body><a href="https://example.com/some/page?x=1">LINKHERE</a><br><img id="pic" src="pic.png" alt="pic"></body></html>'
@@ -440,8 +441,11 @@ function P10() {
   $f = FR 'Web'
   $before = @(Get-ChildItem -LiteralPath $PfDesk | ForEach-Object { $_.Name })
   RecGo 'dndout-10' 0 30 1140 560 12
+  # between the first and the second icon of the fence
+  $c1 = CellPt 'Web' 1
+  $drop = @(($c1[0] - 40), $c1[1])
   RecM '把网页里的图片拖进栅栏'
-  Carry $pic[0] $pic[1] ($f.x + 120) ($f.y + 130)
+  Carry $pic[0] $pic[1] $drop[0] $drop[1]
   RecM '松开鼠标'
   LetGo
   Start-Sleep -Seconds 3
@@ -451,14 +455,18 @@ function P10() {
   $new = @(Get-ChildItem -LiteralPath $PfDesk | Where-Object { $before -notcontains $_.Name })
   $desc = ($new | ForEach-Object { "$($_.Name) ($($_.Length) bytes) in '$(ItemFence $_.Name)'" }) -join '; '
   Check 'dndout-10 the picture arrives as the picture, in the fence' ($new.Count -eq 1 -and $new[0].Name -eq 'pic.png' -and $new[0].Length -gt 500 -and (ItemFence 'pic.png') -eq 'Web') $desc
+  $o = Order 'Web'
+  Check 'dndout-02 the picture lands where it was let go and is selected' ([array]::IndexOf($o, 'pic') -eq 1 -and (DumpNum 'Web' 'selected') -eq 1) "order $($o -join ', '); $(DumpText 'Web')"
   foreach ($n in $new) { Remove-Item -LiteralPath $n.FullName -Force -ErrorAction SilentlyContinue }
   Start-Sleep -Seconds 1
   $before = @(Get-ChildItem -LiteralPath $PfDesk | ForEach-Object { $_.Name })
-  Carry $link[0] $link[1] ($f.x + 120) ($f.y + 130)
+  Carry $link[0] $link[1] $drop[0] $drop[1]
   LetGo
   Start-Sleep -Seconds 3
   $new = @(Get-ChildItem -LiteralPath $PfDesk | Where-Object { $before -notcontains $_.Name })
   Check 'dndout-10 a link of the page is still an Internet shortcut' ($new.Count -eq 1 -and $new[0].Name -eq 'LINKHERE.url') (($new | ForEach-Object { $_.Name }) -join '; ')
+  $o = Order 'Web'
+  Check 'dndout-02 the link lands where it was let go and is selected' ([array]::IndexOf($o, 'LINKHERE') -eq 1 -and (DumpNum 'Web' 'selected') -eq 1) "order $($o -join ', '); $(DumpText 'Web')"
   Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.StartTime -ge $PfJobStart } | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
@@ -573,11 +581,12 @@ function P06() {
   $spot = FreeSpot 500 500
   $want = "$([math]::Floor(($spot[0] - 4) / 80)),$([math]::Floor(($spot[1] - 4) / 96))"
   $p = ItemPt 'Work' 'k1 复制'
-  RecGo 'dndout-06' 0 0 1340 640 12
+  RecGo 'dndout-06' 0 0 1340 860 12
   RecM '按住 Ctrl 把图标从栅栏拖到桌面空白处'
   Carry $p[0] $p[1] $spot[0] $spot[1] @(0x11)
   RecM '松开鼠标'
   LetGo @(0x11)
+  [G]::MoveTo($spot[0] + 200, $spot[1] - 140)
   Start-Sleep -Seconds 3
   RecM '结果：副本出现的位置'
   Start-Sleep -Milliseconds 1500

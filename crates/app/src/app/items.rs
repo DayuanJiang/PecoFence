@@ -1516,6 +1516,7 @@ impl App {
             fence,
             if on_desktop { landed } else { Vec::new() },
             on_desktop,
+            None,
         );
         self.select_pasted();
     }

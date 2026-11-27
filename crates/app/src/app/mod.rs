@@ -3379,12 +3379,14 @@ impl App {
                 name,
                 to,
                 folder,
-            } => self.create_url_shortcut(url, name, to, folder),
+                place,
+            } => self.create_url_shortcut(url, name, to, folder, place),
             Command::ShellDrop {
                 to,
                 landed,
                 on_desktop,
-            } => self.shell_drop_landed(to, landed, on_desktop),
+                place,
+            } => self.shell_drop_landed(to, landed, on_desktop, place),
             Command::PluginDrop {
                 fence,
                 paths,

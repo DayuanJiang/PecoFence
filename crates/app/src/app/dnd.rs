@@ -200,6 +200,7 @@ impl App {
         to: FenceId,
         landed: Vec<PathBuf>,
         on_desktop: bool,
+        place: Option<crate::commands::DropPlace>,
     ) {
         tracing::info!(%to, landed = landed.len(), "shell drop finished");
         if on_desktop && landed.is_empty() {
@@ -211,7 +212,11 @@ impl App {
             self.refresh_portals();
             return;
         }
-        self.dropped_files_expected(to, landed.clone(), &[], None);
+        if place.is_some() {
+            // Let go on the fence with the mouse (a paste keeps its own record): selected when
+            // it shows, at the place it was let go.
+            self.dropped_files_expected(to, landed.clone(), &landed, place);
+        }
         for path in landed {
             self.pending_routes.push(PendingRoute {
                 fence: to,
@@ -237,6 +242,7 @@ impl App {
         name: Option<String>,
         to: FenceId,
         folder: Option<PathBuf>,
+        place: Option<crate::commands::DropPlace>,
     ) {
         let portal_dir = self.state.portal_path(to);
         let on_desktop = folder.is_none() && portal_dir.is_none();
@@ -263,6 +269,14 @@ impl App {
                     // Not a desktop item: the portals showing that folder list it.
                     self.refresh_portals();
                     return;
+                }
+                if place.is_some() {
+                    self.dropped_files_expected(
+                        to,
+                        vec![path.clone()],
+                        std::slice::from_ref(&path),
+                        place,
+                    );
                 }
                 self.pending_routes.push(PendingRoute {
                     fence: to,

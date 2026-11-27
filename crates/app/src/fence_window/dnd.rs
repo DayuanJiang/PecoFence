@@ -722,8 +722,9 @@ impl FenceDropHandler {
         }
         let internal = Self::internal();
         let mut spot = v.drop_spot_at(pt.x, pt.y, internal.as_ref());
-        if internal.is_none() && self.kind == DropKind::Files {
-            // Files of another program land where they are let go, as our own icons do.
+        if internal.is_none() && self.kind != DropKind::None {
+            // What another program brings (files, a link, a picture of a web page) lands
+            // where it is let go, as our own icons do.
             spot.insert = v.external_insertion(&spot, pt.x, pt.y);
         }
         v.apply_drop_feedback(Some(spot));
@@ -1132,7 +1133,7 @@ impl DropHandler for FenceDropHandler {
         let resolved = self.view.try_borrow_mut().ok().and_then(|mut g| {
             g.as_mut().filter(|v| !v.takes_no_drops()).map(|v| {
                 let mut spot = v.drop_spot_at(pt.x, pt.y, internal.as_ref());
-                if internal.is_none() && kind == DropKind::Files {
+                if internal.is_none() && kind != DropKind::None {
                     spot.insert = v.external_insertion(&spot, pt.x, pt.y);
                 }
                 if let Some(at) = spot.insert {
@@ -1183,6 +1184,12 @@ impl DropHandler for FenceDropHandler {
             let same_volume =
                 dragdrop::same_volume(self.source_volume.take().as_deref(), dest.as_deref());
             let to = tab_fence.unwrap_or(active);
+            // What another program brings, let go on the fence shown: its place in the order
+            // and where the pointer was. On another tab's pill: after that tab's icons.
+            let place = DropPlace {
+                at: spot.insert.filter(|_| to == active),
+                from: let_go.filter(|_| to == active),
+            };
             // Over its own fence, or over a pill that takes nothing (a smart fence's): whatever
             // the drag carries, nothing lands in the tab shown instead.
             if spot.self_drop {
@@ -1222,6 +1229,7 @@ impl DropHandler for FenceDropHandler {
                         name,
                         to,
                         folder,
+                        place: Some(place),
                     });
                     effect
                 }
@@ -1261,6 +1269,7 @@ impl DropHandler for FenceDropHandler {
                             to,
                             landed,
                             on_desktop,
+                            place: Some(place),
                         });
                     }
                     effect
@@ -1411,13 +1420,6 @@ impl DropHandler for FenceDropHandler {
                             mode,
                         }),
                         _ => {
-                            // On the fence shown: the place in its order and where the
-                            // pointer was. On another tab's pill: after that tab's icons.
-                            let shown = to == active;
-                            let place = DropPlace {
-                                at: spot.insert.filter(|_| shown),
-                                from: let_go.filter(|_| shown),
-                            };
                             tracing::info!(
                                 files = paths.len(),
                                 ?mode,
