@@ -191,6 +191,13 @@ pub struct FenceViewState {
     /// The last content draw kept the scrollbar's strip clear (the fence scrolled): only for
     /// the debug line when that changes.
     pub(super) strip_kept: bool,
+    /// What the content surface shows since the last draw of the icons view
+    /// (`redraw_content`): a frame of a scroll glide moves that picture and draws only the
+    /// rows that came in. None after any other draw of the content.
+    pub(super) content_shown: Option<super::render::ContentShown>,
+    /// The content draw that follows is a frame of a scroll glide and nothing else asked for
+    /// it (`tick`).
+    pub(super) scroll_frame: bool,
     /// A tab was just torn off; the App will hand us the new window to drag.
     pub(super) detach_pending: bool,
     pub(super) detach_cancelled: bool,

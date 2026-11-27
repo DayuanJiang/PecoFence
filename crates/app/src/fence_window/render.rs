@@ -102,6 +102,60 @@ pub(super) struct UnfoldCache {
 
 /// Where the hover and selection plates of a content `width_dip` wide end: before the
 /// scrollbar's strip in a fence that scrolls, nowhere otherwise.
+/// What the content surface shows since the last draw of the icons view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ContentShown {
+    /// `Panel::generation`: another one means that the surface was made anew since.
+    generation: u32,
+    size_px: (i32, i32),
+    /// The height the items show in (`scroll_view_h`), px.
+    view_h_px: i32,
+    /// The scroll offset it was drawn at, px.
+    scroll_px: i32,
+}
+
+/// The parts of the content surface a scroll frame draws, in px (left, top, right, bottom).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ScrollPart {
+    /// How far the content went up since the last draw (negative: down).
+    dy: i32,
+    /// The rows' area, whose picture moves by `-dy`.
+    moved: [i32; 4],
+    /// The strip of it that came into view; none when the offset is the same pixel.
+    strip: Option<[i32; 4]>,
+    /// The scrollbar's strip along the right edge: its thumb moves the other way, so it is
+    /// drawn again in full. Twice `SCROLL_STRIP` wide, for the thumb the pointer widened.
+    bar: [i32; 4],
+}
+
+impl ScrollPart {
+    pub(super) fn new(dy: i32, surface_px: (i32, i32), view_h_px: i32, scale: f32) -> Self {
+        let (w, h) = surface_px;
+        let bottom = view_h_px.min(h);
+        let bar_w = (2.0 * pecofence_render::fence_chrome::SCROLL_STRIP * scale).ceil() as i32;
+        let strip = match dy {
+            0 => None,
+            d if d > 0 => Some([0, bottom - d, w, bottom]),
+            d => Some([0, 0, w, -d]),
+        };
+        Self {
+            dy,
+            moved: [0, 0, w, bottom],
+            strip,
+            bar: [(w - bar_w).max(0), 0, w, h],
+        }
+    }
+
+    /// A cell at `x`, `y` (px, as drawn) of `w` x `h` px paints into one of the parts.
+    pub(super) fn touches(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
+        let in_bar = x + w > self.bar[0] as f32;
+        let in_strip = self
+            .strip
+            .is_some_and(|s| y + h > s[1] as f32 && y < s[3] as f32);
+        in_bar || in_strip
+    }
+}
+
 pub(super) fn plates_right(width_dip: f32, scrolls: bool) -> f32 {
     if scrolls {
         width_dip - pecofence_render::fence_chrome::SCROLL_STRIP
@@ -2379,6 +2433,10 @@ impl FenceViewState {
     }
 
     pub(super) fn redraw_content(&mut self) -> Result<()> {
+        // What the surface holds of the icons view, and whether this draw is a frame of a
+        // scroll glide (`tick`): any other draw below starts from nothing.
+        let shown = self.content_shown.take();
+        let scroll_frame = std::mem::take(&mut self.scroll_frame);
         self.sync_idle_fade(Instant::now());
         let picked = self.material_foreground();
         self.content_look.set(Some(picked.label_look()));
@@ -2420,7 +2478,11 @@ impl FenceViewState {
         let view_h = self.scroll_view_h(&layout);
         let max_scroll = grid.max_scroll(view_h);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
-        let scroll = self.scroll_y;
+        // Drawn at a whole device pixel, also while a glide passes between two (at rest the
+        // offset is one): a scroll frame can then move the picture it has and draw only the
+        // rows that came in, and they meet the moved ones exactly.
+        let scroll_px = (self.scroll_y * scale).round() as i32;
+        let scroll = scroll_px as f32 / scale;
         // A fence that scrolls keeps the strip along its right edge for the thumb: no name
         // takes the wider box there and the plates end before the strip.
         let scrolls = max_scroll > 0.0;
@@ -2475,6 +2537,57 @@ impl FenceViewState {
                 (y + c.h >= 0.0 && y <= view_h).then_some((i, x, y, alpha))
             })
             .collect();
+        // A frame of a scroll glide with nothing else going on: the picture of the last draw
+        // moves by the pixels scrolled, and only the rows that came into view and the strip
+        // of the scrollbar are drawn (`ScrollPart`). Drawing every icon and name in view
+        // again took 2.5 ms a frame in a fence of 1280 x 760, 5.5 ms with Liquid Glass.
+        let surface_px = self.content_panel.size_px();
+        let view_h_px = (view_h * scale).round() as i32;
+        let part = shown
+            .filter(|s| {
+                scroll_frame
+                    && scrolls
+                    && s.generation == self.content_panel.generation()
+                    && s.size_px == surface_px
+                    && s.view_h_px == view_h_px
+                    && (view_h * scale - view_h_px as f32).abs() < 0.01
+                    && !self.device_lost
+                    && self.item_motion.is_empty()
+                    && self.leaving.is_empty()
+                    && self.marquee.is_none()
+                    && !self.ole_drag
+                    && self.drop_item.is_none()
+                    && (scroll_px - s.scroll_px).abs() < view_h_px
+            })
+            .map(|s| ScrollPart::new(scroll_px - s.scroll_px, surface_px, view_h_px, scale));
+        // Two icons paint outside their cells: the selected one whose full name unfolds below
+        // it, and the one with the keyboard's ring. While one of them is on the strip that
+        // came in, or reaches into it, everything is drawn (the part of it that lies on the
+        // moved picture would stay as it was).
+        let outside = [
+            self.anchor_index.filter(|a| self.selected.contains(a)),
+            self.focus_index(),
+        ];
+        let part = part.filter(|p| {
+            !placed.iter().any(|&(i, _, y, _)| {
+                outside.contains(&Some(i)) && {
+                    let c = grid.cell(i);
+                    p.strip.is_some_and(|s| {
+                        (y + 2.0 * c.h) * scale > s[1] as f32 && y * scale - 4.0 < s[3] as f32
+                    })
+                }
+            })
+        });
+        let placed: Vec<(usize, f32, f32, f32)> = match &part {
+            Some(p) => placed
+                .into_iter()
+                .filter(|&(i, x, y, _)| {
+                    let c = grid.cell(i);
+                    p.touches(x * scale, y * scale, c.w * scale, c.h * scale)
+                })
+                .collect(),
+            None => placed,
+        };
         let fit_started = Instant::now();
         self.fit_drawn(placed.iter().map(|&(i, ..)| i), label_w, wide_w);
         let labels_spent = labels_spent + fit_started.elapsed();
@@ -2601,31 +2714,63 @@ impl FenceViewState {
             .with_label_color(self.behavior.label_color.get());
         let chrome = self.chrome.clone();
         let bitmaps = self.bitmaps.clone();
-        let ok = self
-            .content_panel
-            .draw_ex(self.dpi, |session, clip, wd, hd| {
-                chrome.draw_content(
-                    session,
-                    Some(clip),
-                    &theme,
-                    scale,
-                    &mut bitmaps.borrow_mut(),
-                    wd,
-                    hd,
-                    &content,
-                )
-            })?;
+        let draw = |session: &pecofence_render::DrawingSession<'_>,
+                    clip: &pecofence_render::Clip<'_>,
+                    wd: f32,
+                    hd: f32| {
+            chrome.draw_content(
+                session,
+                Some(clip),
+                &theme,
+                scale,
+                &mut bitmaps.borrow_mut(),
+                wd,
+                hd,
+                &content,
+            )
+        };
+        let panel = &self.content_panel;
+        let mut moving = Duration::ZERO;
+        let ok = match &part {
+            None => panel.draw_ex(self.dpi, draw)?,
+            Some(p) => {
+                let mut ok = true;
+                if let Some(strip) = p.strip {
+                    let began = Instant::now();
+                    ok = panel.scroll(p.moved, -p.dy)?;
+                    moving = began.elapsed();
+                    ok = ok && panel.draw_part(self.dpi, strip, draw)?;
+                }
+                ok && panel.draw_part(self.dpi, p.bar, draw)?
+            }
+        };
         self.note_draw_result(ok);
+        self.content_shown = ok.then_some(ContentShown {
+            generation: self.content_panel.generation(),
+            size_px: surface_px,
+            view_h_px,
+            scroll_px,
+        });
         self.note_content_fades(now);
-        self.log_content_draw(draw_started, labels_spent, placed_count);
+        let how = if part.is_some() { "scrolled" } else { "all" };
+        self.log_content_draw(draw_started, labels_spent, placed_count, how, moving);
         self.arm_fit_ahead();
         Ok(())
     }
 
     /// One line per content draw: how many items the fence has, how many were drawn, and
     /// what the time went to (`labels`: icon requests and fitted names; the rest: the
-    /// per-item states and the drawing).
-    fn log_content_draw(&self, started: Instant, labels: Duration, drawn: usize) {
+    /// per-item states and the drawing). `part`: `all` of the surface, or `scrolled` (the
+    /// picture moved and only the rows that came in and the scrollbar's strip were drawn).
+    /// `moving`: of the rest, what moving the picture took.
+    fn log_content_draw(
+        &self,
+        started: Instant,
+        labels: Duration,
+        drawn: usize,
+        part: &str,
+        moving: Duration,
+    ) {
         let ms = |d: Duration| (d.as_secs_f64() * 100_000.0).round() / 100.0;
         let spent = started.elapsed();
         tracing::debug!(
@@ -2636,6 +2781,8 @@ impl FenceViewState {
             ms = ms(spent),
             labels_ms = ms(labels),
             draw_ms = ms(spent.saturating_sub(labels)),
+            part,
+            move_ms = ms(moving),
             "content draw"
         );
     }
@@ -2877,7 +3024,13 @@ impl FenceViewState {
             })?;
         self.note_draw_result(ok);
         self.note_content_fades(now);
-        self.log_content_draw(draw_started, labels_spent, placed_count);
+        self.log_content_draw(
+            draw_started,
+            labels_spent,
+            placed_count,
+            "all",
+            Duration::ZERO,
+        );
         self.arm_fit_ahead();
         Ok(())
     }

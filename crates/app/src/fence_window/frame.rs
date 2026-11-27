@@ -14,6 +14,10 @@ impl FenceViewState {
         more |= self.tick_shadow_alpha(now);
         let mut content = false;
         let mut glide_done = false;
+        // A content draw that only a scroll glide (and its scrollbar) asks for moves the
+        // picture it has (`redraw_content`); a fade or a motion that was running anyway, or a
+        // drag that scrolls, draws everything.
+        let mut scroll_frame = self.scroll_anim.is_some() && !self.content_busy;
         if let Some(t) = self.scroll_anim {
             self.scroll_y = t.value_at(now);
             let done = t.is_done(now);
@@ -29,14 +33,17 @@ impl FenceViewState {
         if self.marquee_autoscroll(now) {
             content = true;
             more = true;
+            scroll_frame = false;
         }
         if self.drag_autoscroll(now) {
             content = true;
             more = true;
+            scroll_frame = false;
         }
         if self.todo_autoscroll(now) {
             content = true;
             more = true;
+            scroll_frame = false;
         }
         if self.tab_strip_autoscroll(now) {
             more = true;
@@ -74,6 +81,7 @@ impl FenceViewState {
                 self.update_marquee_selection();
             }
             let before = self.scroll_y;
+            self.scroll_frame = scroll_frame;
             let _ = self.redraw_content();
             if self.scroll_y != before {
                 // The draw clamped the offset (content shrank mid-glide): drop the glide.

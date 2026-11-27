@@ -146,6 +146,8 @@ impl FenceWindow {
             fit_ahead_input: None,
             fit_ahead_waits: 0,
             strip_kept: false,
+            content_shown: None,
+            scroll_frame: false,
             detach_pending: false,
             detach_cancelled: false,
             remote_drag: None,

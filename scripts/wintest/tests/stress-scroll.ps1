@@ -1,0 +1,86 @@
+# Stress round 2026-11-27, perf-09: a frame of a wheel scroll in a large fence costs what the rows that
+# came into view cost, where it drew every icon and name in view again.
+#   --var Part=T  the time of a scroll frame, from the app's log (content draw ... ms= part=)
+#                 --var N=500 (files) --var Style=fluent|liquidGlass --var Labels=2|0 --var Size=1280x760
+#                 --var UiScale=1.5 on a box at 150 % (the fence is 1.5 times as large in px)
+#   --var Part=P  the picture after a scroll is the one a full draw gives, pixel for pixel
+# Part T writes shots\scroll.tsv (one line per run) for the before / after numbers.
+if (-not $Part) { $Part = 'T' }
+if (-not $N) { $N = 500 }
+if (-not $Style) { $Style = 'fluent' }
+if (-not $Labels) { $Labels = 2 }
+if (-not $Size) { $Size = '1280x760' }
+$S = if ($UiScale) { [double]$UiScale } else { 1.0 }
+$animWas = [Anim]::Get(); [Anim]::Set($true)
+CloseWindows
+# Files with Chinese names of mixed length.
+$words = '季度预算', '客户往来', '合同', '最终版', '会议纪要', '图', '项目计划书', '发票', '报价单修订稿', '照片', '说明', '备份', '设计稿', '第三季度销售数据汇总', '清单'
+$dir = 'C:\pf\run\many'; New-Item -ItemType Directory -Force $dir | Out-Null
+for ($i = 1; $i -le [int]$N; $i++) {
+  $name = $words[$i % 15] + $(if ($i % 3 -eq 0) { $words[($i * 7) % 15] } else { '' }) + $(if ($i % 5 -eq 0) { ' ' + $words[($i * 11) % 15] } else { '' })
+  [IO.File]::WriteAllText(("$dir\{0:D4} $name.txt" -f $i), 'x')
+}
+$sz = $Size -split 'x'; $w = [int]([int]$sz[0] * $S); $h = [int]([int]$sz[1] * $S)
+$w = [math]::Min($w, 1560); $h = [math]::Min($h, 800)
+PfStart -Lang 'zh-CN' -LogLevel 'pecofence=debug,pecofence::render_timing=trace'
+Start-Sleep -Seconds 3; CloseNotice | Out-Null; ClearFences
+Pf settings set themeStyle $Style | Out-Null; Start-Sleep -Seconds 2
+Pf fence create --portal $dir --title Many --rect "20,30,$w,$h" | Out-Null; Start-Sleep -Seconds 4
+if ("$Labels" -eq '0') { Pf fence set Many labelLines 0 | Out-Null; Start-Sleep -Seconds 2 }
+$wr = (FenceGet Many).windowRect
+function LogLines() { $p = PfLogPath; $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite'); $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8); $t = $sr.ReadToEnd(); $sr.Close(); return @($t -split "[\r\n]+") }
+function Num($line, $key) { if ($line -match "\b$key=([0-9.]+)") { return [double]$Matches[1] }; return $null }
+function Mean($a) { $a = @($a); if (-not $a.Count) { return 0 }; return [math]::Round((($a | Measure-Object -Sum).Sum / $a.Count), 2) }
+
+if ($Part -eq 'T') {
+  Case "T scroll frames, $N files, $Style, $($w)x$($h), labels $Labels"
+  # once down and up, so that every icon and name is there
+  [G]::MoveTo($wr.x + [int]($wr.w / 2), $wr.y + [int]($wr.h / 2)); Start-Sleep -Milliseconds 300
+  for ($k = 0; $k -lt 12; $k++) { [CW]::Wheel(-3); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 1500
+  for ($k = 0; $k -lt 12; $k++) { [CW]::Wheel(3); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 2500
+  $from = (LogLines).Count
+  for ($k = 0; $k -lt 40; $k++) { [CW]::Wheel(-1); Start-Sleep -Milliseconds 60 }
+  Start-Sleep -Milliseconds 700
+  $lines = @(LogLines | Select-Object -Skip $from)
+  $draws = @($lines | Where-Object { $_ -match 'content draw' -and $_ -match "items=$N\b" })
+  $moved = @($draws | Where-Object { $_ -match 'part="?scrolled' })
+  $all = @($draws | Where-Object { $_ -notmatch 'part="?scrolled' })
+  $ms = @($draws | ForEach-Object { Num $_ 'ms' })
+  $surf = @($lines | Where-Object { $_ -match 'surface draw' })
+  $worst = ($ms | Measure-Object -Maximum).Maximum
+  $over = @($ms | Where-Object { $_ -gt 6.9 }).Count
+  $row = "$Style" + [char]9 + $N + [char]9 + "$($w)x$($h)" + [char]9 + $Labels + [char]9 + $draws.Count + [char]9 + (Mean $ms) + [char]9 + $worst + [char]9 + $over + [char]9 + $moved.Count + [char]9 + (Mean @($moved | ForEach-Object { Num $_ 'ms' })) + [char]9 + (Mean @($all | ForEach-Object { Num $_ 'ms' })) + [char]9 + (Mean @($draws | ForEach-Object { Num $_ 'drawn' })) + [char]9 + (Mean @($draws | ForEach-Object { Num $_ 'labels_ms' })) + [char]9 + (Mean @($surf | ForEach-Object { Num $_ 'begin_us' })) + [char]9 + (Mean @($surf | ForEach-Object { Num $_ 'calls_us' })) + [char]9 + (Mean @($surf | ForEach-Object { Num $_ 'end_us' })) + [char]9 + (Mean @($moved | ForEach-Object { Num $_ 'move_ms' }))
+  if (-not (Test-Path "$PfShots\scroll.tsv")) { Add-Content "$PfShots\scroll.tsv" ("style" + [char]9 + "files" + [char]9 + "fence px" + [char]9 + "name lines" + [char]9 + "content draws" + [char]9 + "mean ms" + [char]9 + "worst ms" + [char]9 + "over 6.9 ms" + [char]9 + "draws that moved the picture" + [char]9 + "their mean ms" + [char]9 + "mean ms of the full draws" + [char]9 + "icons drawn per draw" + [char]9 + "of it names and icon requests ms" + [char]9 + "BeginDraw us" + [char]9 + "drawing calls us" + [char]9 + "EndDraw us" + [char]9 + "moving the picture ms") -Encoding UTF8 }
+  Add-Content "$PfShots\scroll.tsv" $row -Encoding UTF8
+  Check 'T the wheel scrolled the fence' ($draws.Count -ge 40) "$($draws.Count) content draws"
+  Check 'T at least 80 % of the scroll frames moved the picture they had' ($draws.Count -gt 0 -and $moved.Count -ge 0.8 * $draws.Count) "$($moved.Count) of $($draws.Count)"
+  Check 'T a scroll frame takes under 1 ms on average' ((Mean $ms) -lt 1.0) "mean $(Mean $ms) ms, worst $worst ms, $over over 6.9 ms; moved the picture: $(Mean @($moved | ForEach-Object { Num $_ 'ms' })) ms, full draws: $(Mean @($all | ForEach-Object { Num $_ 'ms' })) ms"
+}
+
+if ($Part -eq 'P') {
+  Case 'P the picture after a scroll'
+  # the keyboard scrolls with the pointer outside the fence: no hover, so the last frame of the
+  # glide is one that moved the picture
+  $x0 = $wr.x + 60; $y0 = $wr.y + 90
+  $cx = 4; $cy = 40; $cw = $wr.w - 8 - [int](24 * $S); $ch = $wr.h - 48
+  $diffs = @()
+  foreach ($keys in @(@(0x22), @(0x22, 0x22), @(0x21), @(0x28, 0x28, 0x28), @(0x23), @(0x26))) {
+    [G]::Click($x0, $y0); Start-Sleep -Milliseconds 600; ParkMouse; Start-Sleep -Milliseconds 2600
+    $from = (LogLines).Count
+    foreach ($k in $keys) { [G]::Press($k); Start-Sleep -Milliseconds 120 }
+    Start-Sleep -Milliseconds 1300
+    $a = [Px]::Grab($wr.x + $cx, $wr.y + $cy, $cw, $ch)
+    $last = @(LogLines | Select-Object -Skip $from | Where-Object { $_ -match 'content draw' }) | Select-Object -Last 1
+    # a full draw of the same: the pointer comes onto an icon and goes again
+    [G]::MoveTo($wr.x + [int]($wr.w / 2), $wr.y + [int]($wr.h / 2)); Start-Sleep -Milliseconds 500; ParkMouse; Start-Sleep -Milliseconds 700
+    $b = [Px]::Grab($wr.x + $cx, $wr.y + $cy, $cw, $ch)
+    $d = [Px]::Diff($a, $b, 0, $cw - 1, 0, $ch - 1)
+    $diffs += $d
+    $how = if ($last -match 'part="?(\w+)') { $Matches[1] } else { 'no part in the log' }
+    if ($d -ne 0) { $a.Save("$PfShots\P-scrolled-$($keys.Count)-$($keys[0]).png"); $b.Save("$PfShots\P-full-$($keys.Count)-$($keys[0]).png") }
+    # Page keys and End scroll by a glide; an arrow key only when the next row is out of view.
+    $glides = $keys[0] -in 0x21, 0x22, 0x23
+    Check "P keys $($keys -join ',') : the picture after the scroll equals a full draw$(if ($glides) { ', and the last frame moved the picture' })" ($d -eq 0 -and ($how -eq 'scrolled' -or -not $glides)) "last draw: $how; mean difference of the pixels: $d"
+  }
+}
+[Anim]::Set($animWas)
