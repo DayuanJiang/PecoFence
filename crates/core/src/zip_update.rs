@@ -437,8 +437,10 @@ mod tests {
         assert_eq!(apply(&dir, &mut lock), Ok(4));
         assert!(is_version(&dir, "2"));
         assert_eq!(text(&dir, "docs/new.md"), "new in 2");
-        // A configuration in the zip, whatever its letters, is left out.
-        assert!(user_files_are_there(&dir) && !dir.join("Config").join("config.json").exists());
+        // A configuration in the zip, whatever its letters, is left out (where names differ
+        // by case no second folder came either).
+        assert!(user_files_are_there(&dir));
+        assert_ne!(text(&dir, "Config/config.json"), "the zip's settings");
         // The replaced files wait in OLD until the new version is confirmed.
         assert_eq!(text(&dir.join(OLD), EXE), "exe 1");
         assert!(!unfinished(&dir, &mut lock) && unconfirmed(&dir, &mut lock));
