@@ -12,10 +12,11 @@
 #        their cells
 #   c10  a click on a tab of a fence that rests rolled up opens it on that tab (单击标题时 and
 #        只在双击标题或点箭头时; the click only moved the highlight)
+#   c11  a drag the lock refuses shows the lock's tip at the pointer while the button is held
 #   c13  one Esc ends a Peek also after a fence's title was clicked, dragged or double-clicked
 #   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
 # Default: every c part. 1600 x 900 at 100 %.
-if (-not $Part) { $Part = 'c01 c04 c07 c08 c09 c10 c13' }
+if (-not $Part) { $Part = 'c01 c04 c07 c08 c09 c10 c11 c13' }
 if (-not $Tag) { $Tag = 'after' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\pixels.ps1
@@ -471,3 +472,58 @@ if ($Part -match 'r10') {
   Pf settings set rollUp.hoverPeek true | Out-Null
 }
 if ($Part -match 'c10|r10') { Pf settings set rollUp.hoverPeek true | Out-Null; Pf settings set rollUp.clickToExpand false | Out-Null; foreach ($t in 'T1', 'T2', 'T3') { Pf fence delete $t | Out-Null }; Start-Sleep -Milliseconds 600 }
+
+
+# The app's tooltip windows that show now: "L,T,R,B" each.
+function TipsShown() { return @(ProcTops 'tooltips_class32' 'pecofence' | Where-Object { [G]::IsWindowVisible($_) } | ForEach-Object { $r = Rect $_; "$($r.L),$($r.T),$($r.R),$($r.B)" }) }
+if ($Part -match 'c11|r11') {
+  Pf fence create --title 锁住的 --rect '300,200,300,260' | Out-Null
+  Pf item move "$PfDesk\预算表.xlsx" "$PfDesk\发票.pdf" "$PfDesk\a.txt" --to 锁住的 | Out-Null
+  Pf fence set 锁住的 locked true | Out-Null
+  Start-Sleep -Seconds 1; Park
+}
+if ($Part -match 'c11') {
+  Case '11 a locked fence dragged by its title'
+  foreach ($anim in $true, $false) {
+    [Anim]::Set($anim); Start-Sleep -Milliseconds 700
+    $p = TitlePt 锁住的; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
+    $none = @(TipsShown).Count
+    MDown; Start-Sleep -Milliseconds 150
+    Steps $p[0] $p[1] 8 4 12 16
+    Start-Sleep -Milliseconds 300
+    $tips = @(TipsShown)
+    $c = [Windows.Forms.Cursor]::Position
+    $near = $false
+    if ($tips.Count) { $t = $tips[0] -split ','; $near = ([int]$t[0] -ge $c.X - 140 -and [int]$t[0] -le $c.X + 60 -and [int]$t[1] -ge $c.Y - 80 -and [int]$t[1] -le $c.Y + 60) }
+    $text = if ($tips.Count) { $t = $tips[0] -split ','; OcrText ([int]$t[0]) ([int]$t[1]) ([int]$t[2] - [int]$t[0]) ([int]$t[3] - [int]$t[1]) 'locktip' } else { '' }
+    Shot "11-held-anim-$anim"
+    Check "11 animations $($anim): the fence stays, and a tip at the pointer says that it is locked" ((WinS 锁住的) -eq '300,200,300,260' -and $none -eq 0 -and $tips.Count -eq 1 -and $near -and $text -match 'lock') "tips before the drag $none, while held: $($tips -join ' | '), pointer $($c.X),$($c.Y), text '$text'"
+    Steps ($p[0] + 96) ($p[1] + 48) 6 3 10 16
+    Start-Sleep -Milliseconds 200
+    Check "11 animations $($anim): the tip stays while the button is held" (@(TipsShown).Count -eq 1) "tips: $((TipsShown) -join ' | ')"
+    MUp; Start-Sleep -Milliseconds 200
+    Steps ($p[0] + 156) ($p[1] + 78) 5 5 8 16
+    Start-Sleep -Milliseconds 400
+    Check "11 animations $($anim): released and moved on, the tip is gone" (@(TipsShown).Count -eq 0) "tips: $((TipsShown) -join ' | ')"
+    Park
+  }
+  [Anim]::Set($true); Start-Sleep -Milliseconds 700
+  # a plain click on the title of a locked fence brings no tip
+  $p = TitlePt 锁住的; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 300
+  Check '11 a click on the title of a locked fence shows no tip' (@(TipsShown).Count -eq 0) "tips: $((TipsShown) -join ' | ')"
+  Park
+}
+if ($Part -match 'r11') {
+  Pf settings set language zh-CN | Out-Null; Start-Sleep -Milliseconds 800
+  RecStart "11-$Tag" -X 280 -Y 180 -W 560 -H 300 -Fps 25
+  RecMark '按住已锁定栅栏的标题，想把它拖走'
+  $p = TitlePt 锁住的; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 500
+  MDown; Start-Sleep -Milliseconds 150
+  Steps $p[0] $p[1] 6 3 30 20
+  Start-Sleep -Milliseconds 500
+  MUp; Start-Sleep -Milliseconds 300
+  RecStop
+  Pf settings set language en | Out-Null
+  Park
+}
+if ($Part -match 'c11|r11') { Pf fence delete 锁住的 | Out-Null; Start-Sleep -Milliseconds 600 }

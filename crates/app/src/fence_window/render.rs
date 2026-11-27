@@ -937,6 +937,18 @@ impl FenceViewState {
             animate,
             "the lock refused a drag: lock glyph pulse"
         );
+        // The reason shows where the user looks: the lock's own tip at the pointer, for as
+        // long as the button is held. The glyph's pulse alone is 12 px wide at the far end of
+        // the title row, and with animations off there was nothing.
+        if !self.lock_tip {
+            let text = pecofence_core::i18n::text("已锁定位置和大小，右键可解除锁定").to_string();
+            let (x, y, above) = pointer_tip_place(self.scale());
+            self.hide_tip();
+            self.show_tip_text_at(&text, x, y, above);
+            // Two seconds at most: a button released outside the fence sends it no message.
+            window::set_timer(self.hwnd, TIMER_TIP_HIDE, 2000);
+            self.lock_tip = true;
+        }
         if pulsing || !animate {
             return;
         }

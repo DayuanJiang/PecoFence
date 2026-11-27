@@ -321,6 +321,7 @@ impl FenceWindow {
             tip_hidden_at: None,
             tip_anchor: (0, 0),
             tip_armed: false,
+            lock_tip: false,
             tip_move_at: None,
             hand_moved: Vec::new(),
             cut: HashSet::new(),

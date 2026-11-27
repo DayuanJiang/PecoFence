@@ -119,17 +119,21 @@ pub(super) fn on_mouseleave(
         // A tip armed over a spot of the caption (the Task View glyph, a filter tag, the lock
         // glyph) is WM_NCMOUSEMOVE's, which can come before this message when the pointer goes
         // from the content straight onto it: it stays while the pointer is still in the window.
-        if !inside
-            || !matches!(
-                v.tip_target,
-                Some(
-                    TipTarget::Desktops
-                        | TipTarget::FilterTag
-                        | TipTarget::Lock
-                        | TipTarget::Title
-                        | TipTarget::Count
-                )
-            )
+        // The lock's tip for a refused drag stays while the button is held (the drag goes on
+        // out of the fence).
+        let lock_tip = v.lock_tip && window::key_down(msg::VK_LBUTTON);
+        if !lock_tip
+            && (!inside
+                || !matches!(
+                    v.tip_target,
+                    Some(
+                        TipTarget::Desktops
+                            | TipTarget::FilterTag
+                            | TipTarget::Lock
+                            | TipTarget::Title
+                            | TipTarget::Count
+                    )
+                ))
         {
             v.hide_tip();
         }

@@ -567,6 +567,9 @@ pub struct FenceViewState {
     /// shows only once the pointer has rested inside the SM_C[XY]MOUSEHOVER box for the delay.
     pub(super) tip_anchor: (i32, i32),
     pub(super) tip_armed: bool,
+    /// The lock's tip shows at the pointer for a drag the lock refused (`pulse_lock`): it stays
+    /// while the button is held, whatever the pointer passes over.
+    pub(super) lock_tip: bool,
     /// Screen px of the last mouse move the infotip logic took (`update_tip_target`). As in
     /// comctl32, a move to the same point neither arms nor re-targets the tip: Windows sends
     /// one after a click, when a window appears or when the content moves under a resting
