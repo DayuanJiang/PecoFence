@@ -14,9 +14,10 @@
 #   K  menus-12  the Peek shortcut pressed while a menu is open opens Peek
 #   W  menus-01  thirty item menus leave no thread behind (Windows' Work Folders menu extension)
 #   Z  menus-08  the menu of 500 selected files is built fast, and its Copy takes them all
+#   X  menus-13  the fence menu's 新建 has the kinds of files Explorer's 新建 makes
 #   P  menus-14  the first right-click on a picture or an archive after a start is as fast as the later ones
 # run.sh [--bin <build>] scripts/wintest/tests/stress-menus.ps1 [--var Part=OL...]   (default: all, about 4 minutes)
-if (-not $Part) { $Part = 'OLBNRUTGEAKWSZP' }
+if (-not $Part) { $Part = 'OLBNRUTGEAKWSZXP' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 $SmF = '常用'
@@ -446,6 +447,48 @@ if (SmOn 'P') {
   SmEsc; $null = DeskClick 1300 600
   Log "menus-14: first menu of a picture built in $ms ms, of an archive in $ms2 ms; $(($warm -replace '^\S+\s+', ''))"
   Check 'P the first menu of a picture and of an archive are built in under 80 ms each' ($ms -ge 0 -and $ms -lt 80 -and $ms2 -ge 0 -and $ms2 -lt 80) "picture $ms ms, archive $ms2 ms"
+}
+
+if (SmOn 'X') {
+  Case 'X the fence menu''s 新建 has the kinds of Explorer''s 新建 (menus-13)'
+  # Explorer's own list, from the background menu of a folder window
+  New-Item -ItemType Directory -Force "$PfRun\newkinds" | Out-Null
+  $ex = SmExplorer "$PfRun\newkinds"
+  $r = Rect $ex
+  [G]::KeyDown(0x10); [G]::RClick($r.R - 120, $r.B - 120); $me = MenuWin 8; Start-Sleep -Milliseconds 600; [G]::KeyUp(0x10)
+  $np = MenuPoint $me '^(New|新建)'
+  $want = @()
+  if ($np) { [G]::Click($np[0], $np[1]); Start-Sleep -Milliseconds 1200; $want = @(SmTexts (@([W]::Tops('#32768'))[0])) }
+  SmEsc; CloseWindows
+  # without the first two (folder, shortcut) and the text document, which PecoFence has as its own
+  $kinds = @($want | Select-Object -Skip 2 | Where-Object { $_ -notmatch '^(Text Document|文本文档)$' })
+  $w = (FenceGet $SmF).windowRect
+  RecStart 'menus-13' -X 280 -Y 120 -W 1120 -H 640 -Fps 12
+  RecMark '在栅栏空白处点右键，打开“新建”'
+  [G]::MoveTo($w.x + $w.w - 200, $w.y + $w.h - 40); Start-Sleep -Milliseconds 500
+  [G]::RClick($w.x + $w.w - 200, $w.y + $w.h - 40); $m = MenuWin 8; Start-Sleep -Milliseconds 700
+  $sp2 = MenuPoint $m '^新建'; [G]::Click($sp2[0], $sp2[1]); Start-Sleep -Milliseconds 2500
+  $sub = @([W]::Tops('#32768'))[0]
+  $have = @(SmTexts $sub)
+  Log "REC menus-13 submenu $(SmRect $sub) menu $(SmRect $m)"
+  $zip = @($have | Where-Object { $_ -match 'zip|压缩' }) | Select-Object -First 1
+  $made = ''
+  if ($zip) {
+    RecMark '点其中的压缩文件夹，输入名称'
+    $null = MenuPick ([regex]::Escape($zip)) $sub; Start-Sleep -Milliseconds 2000
+    $box = [G]::FindWindowW('PecoFence.Rename', [NullString]::Value)
+    $boxOn = ($box -ne [IntPtr]::Zero -and [G]::IsWindowVisible($box))
+    [G]::Type('newkind'); Start-Sleep -Milliseconds 400; [G]::Press(0x0D); Start-Sleep -Milliseconds 2500
+    $made = Join-Path $PfDesk 'newkind.zip'
+  } else { RecMark '“新建”里只有文件夹和文本文档'; Start-Sleep -Milliseconds 1500; SmEsc }
+  RecStop
+  SmEsc
+  $missing = @($kinds | Where-Object { $have -notcontains $_ })
+  Check 'X every kind of file Explorer''s 新建 makes is in the fence''s 新建' ($kinds.Count -ge 1 -and $missing.Count -eq 0) "Explorer: $($want -join ' | ') ### PecoFence: $($have -join ' | ')"
+  $ok = ($made -and (Test-Path -LiteralPath $made))
+  Check 'X the archive is made with its starting bytes, gets its name from the name box and is in this fence' ($ok -and $boxOn -and (Get-Item -LiteralPath $made).Length -eq 22 -and (ItemFence 'newkind.zip') -eq $SmF) "name box: $boxOn, file: $ok, bytes: $(if ($ok) { (Get-Item -LiteralPath $made).Length }), fence: $(ItemFence 'newkind.zip')"
+  if ($ok) { Remove-Item -LiteralPath $made -Force }
+  $null = DeskClick 1300 600
 }
 
 Case 'end'

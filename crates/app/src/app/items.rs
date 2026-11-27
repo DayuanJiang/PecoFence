@@ -61,6 +61,14 @@ pub(super) struct Launched {
 }
 
 /// Why [`App::rename_item_to`] declined.
+/// What 新建 in a fence makes.
+pub(super) enum NewItem<'a> {
+    Folder,
+    Text,
+    /// One of the kinds of Explorer's own 新建.
+    Kind(&'a pecofence_platform::shell_new::NewKind),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RenameError {
     /// Namespace item, or no path / parent folder to rename within.
@@ -144,6 +152,20 @@ impl App {
     /// Fence menu "新建 ▸": create the file/folder on the real desktop and remember which fence
     /// asked for it; the watcher's next Added event routes it there and opens rename.
     pub(super) fn create_desktop_item(&mut self, fence: FenceId, folder: bool) {
+        self.create_desktop_item_of(
+            fence,
+            if folder {
+                NewItem::Folder
+            } else {
+                NewItem::Text
+            },
+        );
+    }
+
+    /// The same for any kind 新建 offers: a folder, a text document, or one of the kinds of
+    /// Explorer's own 新建 (an empty file, a copy of its template, or its starting bytes).
+    pub(super) fn create_desktop_item_of(&mut self, fence: FenceId, what: NewItem) {
+        let folder = matches!(what, NewItem::Folder);
         let portal_dir = self.state.portal_path(fence);
         // Ctrl+Shift+N in a smart or tool fence: it has no folder to make it in and would not
         // show a desktop item routed to it.
@@ -157,10 +179,18 @@ impl App {
         let Some(dir) = portal_dir.clone().or_else(shell::user_desktop) else {
             return;
         };
-        let (base, ext) = if folder {
-            (pecofence_core::i18n::text("新建文件夹"), "")
-        } else {
-            (pecofence_core::i18n::text("新建 文本文档"), ".txt")
+        let (base, ext) = match what {
+            NewItem::Folder => (pecofence_core::i18n::text("新建文件夹").to_string(), ""),
+            NewItem::Text => (
+                pecofence_core::i18n::text("新建 文本文档").to_string(),
+                ".txt",
+            ),
+            // A name Windows gives may hold what a file name cannot.
+            NewItem::Kind(kind) => (
+                pecofence_core::i18n::format("新建 {0}", std::slice::from_ref(&kind.name))
+                    .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], " "),
+                kind.ext.as_str(),
+            ),
         };
         let mut path = dir.join(format!("{base}{ext}"));
         let mut n = 2;
@@ -168,15 +198,29 @@ impl App {
             path = dir.join(format!("{base} ({n}){ext}"));
             n += 1;
         }
-        let created = if folder {
-            std::fs::create_dir(&path)
-        } else {
+        use pecofence_platform::shell_new::NewContent;
+        let created = match what {
+            NewItem::Folder => std::fs::create_dir(&path),
             // `create_new`: a file another program put there since the check is not truncated.
-            std::fs::File::create_new(&path).map(drop)
+            NewItem::Text
+            | NewItem::Kind(pecofence_platform::shell_new::NewKind {
+                content: NewContent::Empty,
+                ..
+            }) => std::fs::File::create_new(&path).map(drop),
+            NewItem::Kind(kind) => std::fs::File::create_new(&path).and_then(|mut file| {
+                use std::io::Write;
+                match &kind.content {
+                    NewContent::Data(bytes) => file.write_all(bytes),
+                    NewContent::Template(from) => {
+                        std::fs::read(from).and_then(|b| file.write_all(&b))
+                    }
+                    NewContent::Empty => Ok(()),
+                }
+            }),
         };
         match created {
             Ok(()) => {
-                tracing::info!(path = %path.display(), %fence, "created item from fence menu");
+                tracing::info!(path = %path.display(), %fence, kind = ext, "created item from fence menu");
                 self.note_created_for_undo(vec![path.clone()]);
                 if let Some(dir) = portal_dir {
                     // A portal has no desktop PendingRoute. Refresh it now and start the

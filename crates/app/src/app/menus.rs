@@ -124,6 +124,9 @@ const CMD_FENCE_NEW_TEXT: u32 = 341;
 const CMD_FENCE_PASTE: u32 = 342;
 /// 撤销 (the fence menu, while there is something to undo): what Ctrl+Z does.
 const CMD_FENCE_UNDO: u32 = 343;
+/// 新建 › a kind of file Explorer's 新建 offers (the index in `shell_new::new_kinds`).
+const CMD_FENCE_NEW_KIND: u32 = 1840;
+const _: () = assert!(CMD_FENCE_NEW_KIND + 24 < CMD_FENCE_SCRIPT_INTERVAL_BASE);
 const CMD_FENCE_VIEW_ICONS: u32 = 360;
 const CMD_FENCE_VIEW_LIST: u32 = 361;
 const CMD_FENCE_VIEW_DETAILS: u32 = 362;
@@ -975,6 +978,12 @@ impl App {
         let host = self.state.host_of(fence);
         let h = self.state.fence(host).cloned().unwrap_or_else(|| f.clone());
         let menu = PopupMenu::new();
+        // What 新建 offers beside 文件夹 and 文本文档, where the fence takes new files.
+        let new_kinds = if f.tool.is_none() && f.smart.is_none() {
+            pecofence_platform::shell_new::new_kinds()
+        } else {
+            Vec::new()
+        };
         let rolled = self.fences.get(&host).is_some_and(|w| w.is_rolled());
         // 像桌面一样排列 places itself: no roll, no lock.
         let arranged = self
@@ -1369,14 +1378,23 @@ impl App {
                     false,
                     false,
                 )
-                .icon(glyph::DOCUMENT)
-                .separator()
-                .item(
-                    CMD_TAB_NEW,
-                    pecofence_core::i18n::text("新建\x04标签页"),
+                .icon(glyph::DOCUMENT);
+            // The other kinds Explorer's 新建 has on this PC (a Word document, a picture, an
+            // archive …), under the names Windows gives them.
+            for (i, kind) in new_kinds.iter().enumerate() {
+                new_menu.item(
+                    CMD_FENCE_NEW_KIND + i as u32,
+                    &menu_label(&kind.name),
                     false,
                     false,
                 );
+            }
+            new_menu.separator().item(
+                CMD_TAB_NEW,
+                pecofence_core::i18n::text("新建\x04标签页"),
+                false,
+                false,
+            );
             // A smart fence shows a search: nothing is made or pasted into it.
             if f.smart.is_none() {
                 menu.submenu(pecofence_core::i18n::text("新建"), new_menu)
@@ -1735,6 +1753,12 @@ impl App {
             }
             CMD_FENCE_NEW_FOLDER => self.create_desktop_item(fence, true),
             CMD_FENCE_NEW_TEXT => self.create_desktop_item(fence, false),
+            c if (CMD_FENCE_NEW_KIND..CMD_FENCE_NEW_KIND + new_kinds.len() as u32).contains(&c) => {
+                self.create_desktop_item_of(
+                    fence,
+                    super::items::NewItem::Kind(&new_kinds[(c - CMD_FENCE_NEW_KIND) as usize]),
+                )
+            }
             CMD_FENCE_ICON_FIRST..=CMD_FENCE_ICON_LAST => {
                 let size = ICON_SIZE_PRESETS[(cmd - CMD_FENCE_ICON_FIRST) as usize];
                 self.apply_icon_size(fence, size);
