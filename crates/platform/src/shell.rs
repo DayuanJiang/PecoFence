@@ -317,9 +317,55 @@ fn in_desktop_namespace(clsid: &str) -> bool {
 }
 
 /// The Recycle Bin is asked again (see `recycle_bin_has_items`) only after this (a folder
-/// change, the shell's notice, a refresh) or ten minutes after the last answer.
+/// change, the shell's notice) or ten minutes after the last answer. A worker that rests
+/// after its first ask in a row asks at once; one that rests after more of them goes on
+/// resting (`rest_ends`).
 pub fn recycle_bin_changed() {
     RECYCLE_BIN_STALE.store(true, Ordering::Relaxed);
+    wake_recycle_bin_worker();
+}
+
+/// PecoFence itself changed the Recycle Bin (清空回收站; a delete: `recycle_bin_took_items`),
+/// or the user asks for its state (the bin's menu, F5): the bin is asked at once, also while
+/// the worker rests. An undo that Windows runs comes as a notice: a bin that such an undo
+/// can empty is counted in a millisecond, so its rests are over in a moment. With the rest of up to a minute that
+/// follows a slow count, the icon and 「清空回收站」 of a bin of 20,000 files stayed "full"
+/// for half a minute after the bin was emptied from PecoFence's own menu.
+pub fn recycle_bin_changed_by_us() {
+    RECYCLE_BIN_NOW.store(true, Ordering::Relaxed);
+    RECYCLE_BIN_STALE.store(true, Ordering::Relaxed);
+    wake_recycle_bin_worker();
+    start_recycle_bin_worker();
+}
+
+/// PecoFence put items into the Recycle Bin (a delete, an undo of new items). A bin known as
+/// empty is asked at once; one that holds items already stays "full" whatever was added, and
+/// is not counted for it (2 s with 20,000 items, after every delete).
+pub fn recycle_bin_took_items() {
+    if RECYCLE_BIN_FULL.load(Ordering::Relaxed) {
+        recycle_bin_changed();
+    } else {
+        recycle_bin_changed_by_us();
+    }
+}
+
+/// Lets a resting worker look at what it waits on again. The lock is taken so that a worker
+/// about to wait cannot miss the wake.
+fn wake_recycle_bin_worker() {
+    drop(RECYCLE_BIN_WAKE.0.lock().unwrap_or_else(|e| e.into_inner()));
+    RECYCLE_BIN_WAKE.1.notify_all();
+}
+
+/// Starts the worker unless one is asking or resting.
+fn start_recycle_bin_worker() {
+    if !RECYCLE_BIN_ASKING.swap(true, Ordering::AcqRel) {
+        let spawned = std::thread::Builder::new()
+            .name("recycle bin".into())
+            .spawn(ask_recycle_bin);
+        if spawned.is_err() {
+            RECYCLE_BIN_ASKING.store(false, Ordering::Release);
+        }
+    }
 }
 
 /// Where the Recycle Bin worker posts `message` (wparam 1) when its answer changed: `hwnd`
@@ -334,6 +380,13 @@ static RECYCLE_BIN_ASKING: AtomicBool = AtomicBool::new(false);
 static RECYCLE_BIN_ASKED: std::sync::Mutex<Option<std::time::Instant>> =
     std::sync::Mutex::new(None);
 static RECYCLE_BIN_NOTIFY: std::sync::OnceLock<(usize, u32)> = std::sync::OnceLock::new();
+/// What a resting worker waits on (`wake_recycle_bin_worker`).
+static RECYCLE_BIN_WAKE: (std::sync::Mutex<()>, std::sync::Condvar) =
+    (std::sync::Mutex::new(()), std::sync::Condvar::new());
+/// `recycle_bin_changed_by_us`: ask at once.
+static RECYCLE_BIN_NOW: AtomicBool = AtomicBool::new(false);
+/// Asks answered so far (wraps), for `recycle_bin_has_items_now`.
+static RECYCLE_BIN_ANSWERS: AtomicU32 = AtomicU32::new(0);
 /// How often the Recycle Bin was asked and how long that took in all (microseconds), since
 /// `take_recycle_bin_asks`.
 static RECYCLE_BIN_ASKS: AtomicU32 = AtomicU32::new(0);
@@ -349,14 +402,23 @@ pub fn take_recycle_bin_asks() -> (u32, std::time::Duration) {
 }
 
 /// How long the worker rests after an ask that took `took` before it asks again: 20 times as
-/// long, twice that for each ask before it in a row since the answer last changed (`earlier`,
-/// up to 160 times), a minute at most. GitHub #270: on one machine a shell notice came every
-/// 0.6 s, each one had the bin asked again, and counting its items (0.17 s for 2,000 of them)
-/// kept a quarter of a core busy all day. With the rest such notices cost 5 % of a core for
-/// the first seconds and under 1 % from then on; a bin that answers in a millisecond is asked
-/// again 20 ms later.
-fn rest_after_ask(took: std::time::Duration, earlier: u32) -> std::time::Duration {
-    (took * (20 << earlier.min(3))).min(std::time::Duration::from_secs(60))
+/// long, twice that for each ask in a row after the first that brought the answer of the one
+/// before (`unchanged` counts them all, up to 160 times), a minute at most. GitHub #270: on
+/// one machine a shell notice came every 0.6 s, each one had the bin asked again, and
+/// counting its items (0.17 s for 2,000 of them) kept a quarter of a core busy all day.
+/// With the rest such notices cost under 2 % of a core in the first minute and under 1 %
+/// from then on; a bin that answers in a millisecond is asked again 20 ms later.
+fn rest_after_ask(took: std::time::Duration, unchanged: u32) -> std::time::Duration {
+    (took * (20 << unchanged.saturating_sub(1).min(3))).min(std::time::Duration::from_secs(60))
+}
+
+/// Whether the worker's rest is over before its time. `now`: PecoFence's own change, always.
+/// A notice (`stale`): after an ask whose answer changed and after the first unchanged one
+/// (the first notice after a quiet time is not followed by a rest that a second one has to
+/// wait out). Notices that keep coming and change nothing wait from the second unchanged
+/// ask on.
+fn rest_ends(now: bool, stale: bool, unchanged: u32) -> bool {
+    now || (stale && unchanged <= 1)
 }
 
 /// Whether the Recycle Bin holds anything (decides between the full and empty icon), as last
@@ -372,26 +434,24 @@ pub fn recycle_bin_has_items() -> bool {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(600));
-    if due && !RECYCLE_BIN_ASKING.swap(true, Ordering::AcqRel) {
-        let spawned = std::thread::Builder::new()
-            .name("recycle bin".into())
-            .spawn(ask_recycle_bin);
-        if spawned.is_err() {
-            RECYCLE_BIN_ASKING.store(false, Ordering::Release);
-        }
+    if due {
+        start_recycle_bin_worker();
     }
     RECYCLE_BIN_FULL.load(Ordering::Relaxed)
 }
 
-/// Asks the Recycle Bin afresh and waits up to `wait` for the answer; `None` when it takes
-/// longer (a bin with tens of thousands of items, or the worker resting after its last ask).
-/// A different answer is posted as usual.
+/// Asks the Recycle Bin afresh, also while the worker rests, and waits up to `wait` for the
+/// answer; `None` when it takes longer (a bin with tens of thousands of items). A different
+/// answer is posted as usual.
 pub fn recycle_bin_has_items_now(wait: std::time::Duration) -> Option<bool> {
-    recycle_bin_changed();
+    let answers = RECYCLE_BIN_ANSWERS.load(Ordering::Acquire);
+    recycle_bin_changed_by_us();
     let started = std::time::Instant::now();
-    let _ = recycle_bin_has_items();
     while started.elapsed() < wait {
-        if !RECYCLE_BIN_ASKING.load(Ordering::Acquire) && !RECYCLE_BIN_STALE.load(Ordering::Relaxed)
+        // An ask that began after this call has answered (one that was under way leaves the
+        // bin stale, and the worker asks again at once).
+        if RECYCLE_BIN_ANSWERS.load(Ordering::Acquire) != answers
+            && !RECYCLE_BIN_STALE.load(Ordering::Relaxed)
         {
             return Some(RECYCLE_BIN_FULL.load(Ordering::Relaxed));
         }
@@ -412,10 +472,11 @@ pub fn empty_recycle_bin(owner: Option<HWND>) -> Result<bool> {
 /// came in meanwhile. A different answer is posted right after its ask.
 fn ask_recycle_bin() {
     let _com = crate::com::MtaGuard::init();
-    // Asks in a row since the answer last changed.
-    let mut in_a_row = 0u32;
+    // Asks in a row that brought the answer of the one before.
+    let mut unchanged = 0u32;
     loop {
         RECYCLE_BIN_STALE.store(false, Ordering::Relaxed);
+        RECYCLE_BIN_NOW.store(false, Ordering::Relaxed);
         let started = std::time::Instant::now();
         *RECYCLE_BIN_ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(started);
         let before = RECYCLE_BIN_FULL.load(Ordering::Relaxed);
@@ -434,20 +495,45 @@ fn ask_recycle_bin() {
                 }
             }
         }
-        if answer.is_some_and(|full| full != before) {
-            in_a_row = 0;
-        }
-        let rest = rest_after_ask(took, in_a_row);
-        in_a_row += 1;
+        RECYCLE_BIN_ANSWERS.fetch_add(1, Ordering::AcqRel);
+        unchanged = if answer.is_some_and(|full| full != before) {
+            0
+        } else {
+            unchanged + 1
+        };
+        let rest = rest_after_ask(took, unchanged);
         tracing::debug!(
             ?answer,
             before,
-            in_a_row,
+            unchanged,
             took_ms = took.as_secs_f32() * 1000.0,
             rest_ms = rest.as_millis() as u64,
             "recycle bin asked; the worker rests before it asks again"
         );
-        std::thread::sleep(rest);
+        let rested = std::time::Instant::now();
+        let over = || {
+            rest_ends(
+                RECYCLE_BIN_NOW.load(Ordering::Relaxed),
+                RECYCLE_BIN_STALE.load(Ordering::Relaxed),
+                unchanged,
+            )
+        };
+        let guard = RECYCLE_BIN_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+        drop(
+            RECYCLE_BIN_WAKE
+                .1
+                .wait_timeout_while(guard, rest, |_| !over())
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        if rested.elapsed() + std::time::Duration::from_millis(50) < rest {
+            tracing::debug!(
+                rest_ms = rest.as_millis() as u64,
+                rested_ms = rested.elapsed().as_millis() as u64,
+                own_change = RECYCLE_BIN_NOW.load(Ordering::Relaxed),
+                unchanged,
+                "recycle bin: the worker's rest ended early (PecoFence's own change, or a notice after the first ask in a row)"
+            );
+        }
         RECYCLE_BIN_ASKING.store(false, Ordering::Release);
         // A change that came in while asking or resting: ask again, unless a new worker took
         // over.
@@ -2828,15 +2914,32 @@ mod namespace_tests {
     fn the_recycle_bin_worker_rests_longer_the_longer_its_ask_took() {
         let ms = std::time::Duration::from_millis;
         assert_eq!(rest_after_ask(ms(0), 0), ms(0));
+        // An answer that changed (0) and the first unchanged one (1): 20 times the ask.
         assert_eq!(rest_after_ask(ms(1), 0), ms(20));
         // GitHub #270: 2,000 items took 0.17 s to count, so at most one ask in 3.6 s.
         assert_eq!(rest_after_ask(ms(170), 0), ms(3400));
-        // Asks in a row since the answer last changed (notices that changed nothing): twice
-        // as long each time, up to 160 times the ask.
-        assert_eq!(rest_after_ask(ms(170), 1), ms(6800));
-        assert_eq!(rest_after_ask(ms(170), 3), ms(27_200));
+        assert_eq!(rest_after_ask(ms(170), 1), ms(3400));
+        // More asks in a row that changed nothing (notices that keep coming): twice as long
+        // each time, up to 160 times the ask.
+        assert_eq!(rest_after_ask(ms(170), 2), ms(6800));
+        assert_eq!(rest_after_ask(ms(170), 4), ms(27_200));
         assert_eq!(rest_after_ask(ms(170), 9), ms(27_200));
         assert_eq!(rest_after_ask(ms(5000), 0), ms(60_000), "a minute at most");
+    }
+
+    #[test]
+    fn the_rest_ends_for_an_own_change_and_for_a_notice_after_the_first_ask_in_a_row() {
+        // PecoFence's own change (清空回收站 from its menu): at once, however long the row.
+        assert!(rest_ends(true, true, 9));
+        // A notice after an answer that changed, and after the first unchanged ask (the
+        // first notice after a quiet time): at once.
+        assert!(rest_ends(false, true, 0));
+        assert!(rest_ends(false, true, 1));
+        // Notices that keep coming and change nothing (GitHub #270) wait out the rest.
+        assert!(!rest_ends(false, true, 2));
+        assert!(!rest_ends(false, true, 9));
+        // Nothing came in: the rest runs its time.
+        assert!(!rest_ends(false, false, 0));
     }
 
     /// The bin's full and empty icons come from its own DefaultIcon entries, not from whatever

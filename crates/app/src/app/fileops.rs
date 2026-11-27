@@ -475,6 +475,10 @@ impl App {
                 for w in self.fences.values() {
                     w.settle_user_delete(gone);
                 }
+                if gone {
+                    // An empty bin's icon turns full at once, also while its worker rests.
+                    shell::recycle_bin_took_items();
+                }
                 let count = paths.len();
                 let ms = crate::share_log::millis(started.elapsed());
                 match &result {
@@ -490,14 +494,14 @@ impl App {
                     Ok(done) => tracing::info!(done, "new items moved to the Recycle Bin"),
                     Err(e) => tracing::warn!(error = %e, "undo of new items failed"),
                 }
-                shell::recycle_bin_changed();
+                shell::recycle_bin_took_items();
             }
             FileOpThen::EmptyBin => {
                 match &result {
                     Ok(_) => tracing::info!("Recycle Bin emptied"),
                     Err(e) => tracing::warn!(error = %e, "emptying the Recycle Bin failed"),
                 }
-                shell::recycle_bin_changed();
+                shell::recycle_bin_changed_by_us();
                 window::post_message(self.control.hwnd(), WM_APP_FS_CHANGED, 1, 0);
             }
             FileOpThen::Rename => match &result {

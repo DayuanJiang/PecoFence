@@ -4,7 +4,10 @@
 # take 0.15 s to count; every notice had the bin counted again, on a worker that ended before
 # the minute's check. The steps put 2,000 files into the Recycle Bin, send the shell a notice
 # "the Recycle Bin changed" every 0.57 s for two minutes and read PecoFence's processor time
-# and the line of the minute. 0.5.1: about 25 % of a core, `threads=` empty. About 4 minutes.
+# and the line of the minute. 0.5.1: about 25 % of a core, `threads=` empty. Then, with the
+# notices still coming, the bin is emptied from its own menu in PecoFence: the worker that
+# counts the bin rests between counts, and PecoFence's own change must end that rest.
+# About 4 minutes.
 Add-Type @'
 using System; using System.Text; using System.Diagnostics; using System.Runtime.InteropServices;
 public static class Pf270 {
@@ -73,13 +76,41 @@ if ($line -match 'threads=(.*?) ended_threads_percent=|threads=(.*?) ui_thread_h
 }
 Check 'the line names the threads that took the time (two thirds of it or more, from 2 % of a core)' ($used -ge 0 -and ($used -lt 2 -or $named -ge $used * 0.66)) "used=$used % named=$named %"
 Check 'the line says how often the Recycle Bin was asked and which notices came' ($line -match 'recycle_bin_asks=[1-9]\d* ' -and $line -match 'recycle_bin_ask_ms=\d+' -and $line -match 'shell_notices="?0x2000 \d+') "$line"
-# The bin's state is still followed while the notices come: emptied now, PecoFence knows within
-# the worker's rest (up to 160 times the last count).
-$before = @(PfLogAll | Where-Object { $_ -match 'recycle bin asked.*answer=Some\(false\)' }).Count
-$rc = [Pf270]::EmptyBin()
+# 清空回收站 from the bin's own menu while the notices come and the worker rests (27 s after each
+# count by now): the menu offers it, and the empty bin is known as soon as Windows has emptied
+# it (before: at the end of the rest, half a minute with 20,000 files).
+function BinAnswers($re) { return @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match "recycle bin asked.*$re" }).Count }
+$inbox = (@(PfJson fence list) | Where-Object { $_ -and $_.kind -eq 'inbox' } | Select-Object -First 1).title
+$pt = ItemPt $inbox 'Recycle Bin'
+$before = BinAnswers 'answer=Some\(false\)'
+[G]::RClick($pt[0], $pt[1])
+$m = MenuWin 8
+$texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
+Check 'the menu of the full bin offers Empty Recycle Bin' ($texts -match 'Empty Recycle Bin' -and $texts -notmatch 'Empty Recycle Bin \(off\)') $texts
+$picked = MenuPick '^Empty Recycle Bin'
+$yes = $null
+for ($k = 0; $k -lt 25 -and -not $yes; $k++) {
+  Start-Sleep -Milliseconds 300
+  foreach ($w in @([W]::Tops('#32770'))) { $t = ClickButton $w '^Yes$'; if ($t) { $yes = "$([W]::ProcOf($w)) '$([W]::Title($w))'"; break } }
+}
+ParkMouse
+$done = PfWaitLog 'Recycle Bin emptied' 60
+$sw = [Diagnostics.Stopwatch]::StartNew()
 $known = $false
-for ($i = 0; $i -lt 90 -and -not $known; $i++) { Start-Sleep -Milliseconds 500; $known = @(PfLogAll | Where-Object { $_ -match 'recycle bin asked.*answer=Some\(false\)' }).Count -gt $before }
-Check 'the emptied bin is known within 45 s while the notices come' $known "rc=$rc waited_ms=$($i * 500)"
+for ($i = 0; $i -lt 15 -and -not $known; $i++) { $known = (BinAnswers 'answer=Some\(false\)') -gt $before; if (-not $known) { Start-Sleep -Milliseconds 200 } }
+Check 'the bin emptied from its menu is known within 3 s while the notices come' ($picked -and $done -and $known) "picked '$picked', confirm $yes, emptied: $([bool]$done), known after $($sw.ElapsedMilliseconds) ms"
+Start-Sleep -Seconds 2
+[G]::RClick($pt[0], $pt[1])
+$m = MenuWin 8
+$texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
+[G]::Press(0x1B); Start-Sleep -Milliseconds 400
+Check 'the menu of the empty bin has Empty Recycle Bin greyed' ($texts -match 'Empty Recycle Bin \(off\)') $texts
+# A change another program makes is still followed while the notices come: one file recycled.
+$before = BinAnswers 'answer=Some\(true\) before=false'
+$rc = [Pf270]::RecycleMany("$PfRun\bin270", 1)
+$known = $false
+for ($i = 0; $i -lt 25 -and -not $known; $i++) { Start-Sleep -Milliseconds 200; $known = (BinAnswers 'answer=Some\(true\) before=false') -gt $before }
+Check 'a file recycled by another program is known within 5 s while the notices come' $known "rc=$rc waited_ms=$($i * 200)"
 [Pf270]::StopNotices()
 PfQuit
 [Pf270]::EmptyBin() | Out-Null

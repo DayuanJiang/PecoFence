@@ -489,7 +489,8 @@ impl App {
             }
             self.ensure_portal_watchers();
         } else {
-            shell::recycle_bin_changed();
+            // The user asks: the bin is asked at once, also while its worker rests.
+            shell::recycle_bin_changed_by_us();
             let report = self.sync_desktop_if_available("manual refresh");
             self.route_pending_creation();
             if report.changed() {
