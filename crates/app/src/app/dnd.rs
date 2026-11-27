@@ -183,7 +183,7 @@ impl App {
             fence = %to,
             files = expected.len(),
             routed = routed.len(),
-            at = ?place.and_then(|p| p.at),
+            index = place.and_then(|p| p.at).map_or(-1, |i| i as i64),
             anchor = before.is_some(),
             glide = from.is_some(),
             "dropped files: selected when they show, placed where they were let go"

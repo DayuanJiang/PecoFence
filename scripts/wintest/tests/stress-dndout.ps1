@@ -293,7 +293,7 @@ function P02() {
   Check 'dndout-02 the file lands where it was let go (second place)' ($i -eq 1) "index $i of $($o.Count)"
   Check 'dndout-02 the dropped file is selected' ((DumpNum 'Docs' 'selected') -eq 1) (DumpText 'Docs')
   $at = @(LogSince $pos 'files of another program let go on a fence') | Select-Object -Last 1
-  Check 'dndout-02 the insertion place was shown and logged' ("$at" -match 'at=Some\(1\)') "$at"
+  Check 'dndout-02 the insertion place was shown and logged' ("$at" -match 'index=1 ') "$at"
   $glide = @(LogSince $pos 'routed icon lands where it was let go') | Select-Object -Last 1
   Check 'dndout-13 the icon glides in from the pointer' ("$glide" -match 'glide=true') "$glide"
 

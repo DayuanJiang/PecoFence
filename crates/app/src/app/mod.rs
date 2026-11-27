@@ -828,6 +828,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::GlideEnded(_)
             | Command::DesktopCellsPlaced { .. }
             | Command::DesktopIconsAtRest
+            | Command::NewDesktopIconsAt(_)
             | Command::BeginFenceRename(_)
             | Command::EndItemRename { .. }
             | Command::RenameItemEnter { .. }

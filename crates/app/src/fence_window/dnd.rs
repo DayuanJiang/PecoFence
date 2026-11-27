@@ -1423,7 +1423,7 @@ impl DropHandler for FenceDropHandler {
                             tracing::info!(
                                 files = paths.len(),
                                 ?mode,
-                                at = ?place.at,
+                                index = place.at.map_or(-1, |i| i as i64),
                                 glide = place.from.is_some(),
                                 "files of another program let go on a fence"
                             );
