@@ -18,6 +18,10 @@ use std::path::{Path, PathBuf};
 const ORPHAN_GC_SECS: i64 = 7 * 24 * 3600;
 /// At most this many such records are kept; the oldest go first.
 const MAX_ORPHANS: usize = 200;
+/// Records younger than this do not count for `MAX_ORPHANS`: what was deleted in one go comes
+/// back to its fences with Ctrl+Z however many files it was (300 icons dragged onto the
+/// Recycle Bin and undone left 100 of them loose on the desktop).
+const ORPHAN_UNDO_SECS: i64 = 600;
 /// Desktop items routed in one sync pass that get a log line each (`AppState::log_route`).
 const ROUTE_LOG_MAX: usize = 20;
 
@@ -1801,7 +1805,12 @@ impl AppState {
                 kept.push((since, *id));
             }
         }
-        let over = kept.len().saturating_sub(MAX_ORPHANS);
+        // The limit is for records that pile up over days; the last minutes' are all kept.
+        let recent = kept
+            .iter()
+            .filter(|(since, _)| now - since <= ORPHAN_UNDO_SECS)
+            .count();
+        let over = (kept.len() - recent).saturating_sub(MAX_ORPHANS);
         if over > 0 {
             kept.sort();
             to_remove.extend(kept.drain(..over).map(|(_, id)| id));
@@ -1812,6 +1821,7 @@ impl AppState {
                 older_than_7_days = aged,
                 over_limit = over,
                 kept = kept.len(),
+                kept_recent = recent,
                 "records of deleted desktop items dropped"
             );
         }
@@ -5355,6 +5365,53 @@ mod tests {
         state.set_free_placement(inbox, false);
         state.sync_desktop(&both[..1]);
         assert!(!state.config.items.contains_key(&stays));
+    }
+
+    /// More hand-placed files deleted in one go than `MAX_ORPHANS`: every record stays for the
+    /// Ctrl+Z that may follow, and the limit takes the oldest once they are no longer recent.
+    #[test]
+    fn files_deleted_in_one_go_all_keep_their_records_for_an_undo() {
+        let mut state = test_state();
+        let names: Vec<String> = (0..MAX_ORPHANS + 100).map(|i| format!("g{i}.txt")).collect();
+        let entries: Vec<DesktopEntry> = names.iter().map(|n| desktop_entry(n)).collect();
+        state.sync_desktop(&entries);
+        let ids: Vec<ItemId> = names
+            .iter()
+            .map(|n| {
+                state
+                    .item_id_for_path(&PathBuf::from(format!("C:/Users/Me/Desktop/{n}")))
+                    .unwrap()
+            })
+            .collect();
+        let routed_to = state.config.fence_of_item(0, ids[0]);
+        let other = state
+            .fences()
+            .iter()
+            .find(|f| Some(f.id) != routed_to && f.holds_items())
+            .unwrap()
+            .id;
+        state.move_items(&ids, other);
+        // All 300 go to the Recycle Bin at once.
+        state.sync_desktop(&[]);
+        assert!(ids.iter().all(|id| state.config.items.contains_key(id)));
+        // Ctrl+Z: every one is back in the fence it was put in.
+        state.sync_desktop(&entries);
+        assert!(
+            ids.iter()
+                .all(|id| state.config.fence_of_item(0, *id) == Some(other))
+        );
+        // Deleted again and left alone: after the grace time the oldest go.
+        state.sync_desktop(&[]);
+        let old = pecofence_core::now_unix() - ORPHAN_UNDO_SECS - 60;
+        for id in &ids {
+            state.config.items.get_mut(id).unwrap().orphaned_since = Some(old);
+        }
+        state.sync_desktop(&[]);
+        let left = ids
+            .iter()
+            .filter(|id| state.config.items.contains_key(id))
+            .count();
+        assert_eq!(left, MAX_ORPHANS);
     }
 
     /// Fence review S13: deleting many files a rule or the default placed must not grow the
