@@ -948,6 +948,9 @@ impl DesktopAnchor {
                 for w in s.all_windows() {
                     let _ = desktop::send_to_bottom(w);
                 }
+                if let Some(shield) = drag_shield() {
+                    let _ = desktop::send_to_bottom(shield);
+                }
             });
             return;
         };
@@ -977,6 +980,10 @@ impl DesktopAnchor {
                 if let Some(sh) = shadow {
                     let _ = desktop::insert_after(sh, f);
                 }
+            }
+            // The drag shield stays under the fences: placed last, it is the lowest.
+            if let Some(shield) = drag_shield() {
+                let _ = place(shield);
             }
         });
         self.note_refusal(host.host, refused, failed);
@@ -2409,6 +2416,24 @@ impl DesktopAnchor {
             host: self.host.map(|h| h.kind),
         }
     }
+}
+
+thread_local! {
+    /// The drag shield's window while it is up (0: none), see `set_drag_shield`.
+    static DRAG_SHIELD: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+/// The window that stands in for the desktop while many icons are dragged out of a fence
+/// (`DragShield` in the fence's mouse handler), or None when that drag is over. A pass of
+/// `reanchor` puts the fences directly above the desktop, which is under the shield: the pass
+/// places the shield after them, so a fence the drag hovers over still gets the drop.
+pub fn set_drag_shield(hwnd: Option<HWND>) {
+    DRAG_SHIELD.with(|s| s.set(hwnd.map_or(0, |h| h.0 as isize)));
+}
+
+fn drag_shield() -> Option<HWND> {
+    let raw = DRAG_SHIELD.with(|s| s.get());
+    (raw != 0).then_some(HWND(raw as *mut core::ffi::c_void))
 }
 
 /// Registers the sentinel window class.

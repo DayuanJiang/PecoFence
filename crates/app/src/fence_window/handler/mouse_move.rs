@@ -421,8 +421,14 @@ pub(super) fn on_mousemove(
                 // Nested message loop until the button is released.
                 crate::peek::set_drag_click_through(true);
                 queue.push(Command::PeekDragStarted);
+                // Many desktop icons on their way out of a fence: Windows' desktop must not see
+                // the drag (see `DragShield`).
+                let shield = (!from_portal && !right_drag && paths.len() >= SHIELD_FROM)
+                    .then(DragShield::raise)
+                    .flatten();
                 let mut outcome =
                     dragdrop::do_drag_drop(hwnd, &obj, dragdrop::ALL_EFFECTS, skip_drop, describe);
+                drop(shield);
                 if outcome.dropped
                     && outcome.effect == DropEffect::None
                     && dragdrop::background_started(&obj)
@@ -829,9 +835,137 @@ fn window_under_cursor() -> (HWND, String, bool) {
     let class = desktop::class_name(desktop::root_ancestor(hit));
     let on_desktop = matches!(
         class.as_str(),
-        "Progman" | "WorkerW" | "SHELLDLL_DefView" | "SysListView32"
+        "Progman" | "WorkerW" | "SHELLDLL_DefView" | "SysListView32" | SHIELD_CLASS
     );
     (hit, class, on_desktop)
+}
+
+/// The class of the drag shield's window: under the pointer it counts as the desktop.
+const SHIELD_CLASS: &str = "PecoFence.DragShield";
+/// From this many dragged icons on the shield is up; fewer go on as before.
+const SHIELD_FROM: usize = 20;
+
+/// An unseen window over all monitors and under every other window, up while many desktop
+/// icons are dragged out of a fence. Windows' desktop looks at every dragged file when the
+/// drag comes over it, and for files that already are on the desktop that took 15 to 70 s
+/// with 2,000 icons (1.5 to 16 s with 1,000): the icons stayed in their fence that long after
+/// the button was up. The release over the bare desktop ends in the drop source anyway
+/// (`skip_drop`), so nothing is lost when the drag meets this window there instead. Only
+/// while PecoFence shows the desktop's icons (Windows' own hidden): shown, one of them may
+/// be what the drop is for.
+struct DragShield {
+    // Revoked before the window goes.
+    _target: dragdrop::DropTargetRegistration,
+    _window: pecofence_platform::window::Window,
+}
+
+struct ShieldTarget;
+
+impl dragdrop::DropHandler for ShieldTarget {
+    fn drag_enter(
+        &mut self,
+        _data: &pecofence_platform::dragdrop::IDataObject,
+        _key_state: u32,
+        _pt: dragdrop::DragPoint,
+        _allowed: u32,
+    ) -> DropEffect {
+        DropEffect::Move
+    }
+
+    fn drag_over(
+        &mut self,
+        _key_state: u32,
+        _pt: dragdrop::DragPoint,
+        _allowed: u32,
+    ) -> DropEffect {
+        DropEffect::Move
+    }
+
+    fn drag_leave(&mut self) {}
+
+    /// The release ends in the drop source before it gets here; one that still comes (Ctrl or
+    /// Alt held: a copy or a shortcut is asked for) writes nothing.
+    fn drop(
+        &mut self,
+        _data: &pecofence_platform::dragdrop::IDataObject,
+        _key_state: u32,
+        _pt: dragdrop::DragPoint,
+        _allowed: u32,
+    ) -> DropEffect {
+        tracing::info!("drag shield: a drop came to it, nothing done");
+        DropEffect::None
+    }
+}
+
+impl DragShield {
+    fn raise() -> Option<Self> {
+        use pecofence_platform::window::{
+            ClassOptions, WindowBuilder, WindowClass, ZOrder, style, swp,
+        };
+        thread_local! {
+            static CLASS: std::cell::OnceCell<Option<WindowClass>> =
+                const { std::cell::OnceCell::new() };
+        }
+        if !pecofence_platform::shell_icons::desktop_icons_hidden() {
+            tracing::debug!("drag shield not raised: Windows shows its own desktop icons");
+            return None;
+        }
+        let monitors = pecofence_platform::monitors::enumerate();
+        let left = monitors.iter().map(|m| m.bounds.left).min()?;
+        let top = monitors.iter().map(|m| m.bounds.top).min()?;
+        let right = monitors.iter().map(|m| m.bounds.right).max()?;
+        let bottom = monitors.iter().map(|m| m.bounds.bottom).max()?;
+        let made = CLASS.with(|c| {
+            let class = c
+                .get_or_init(|| WindowClass::register(SHIELD_CLASS, ClassOptions::default()).ok())
+                .as_ref()?;
+            WindowBuilder::new(class)
+                .title("PecoFence drag shield")
+                .style(style::POPUP)
+                .ex_style(
+                    style::EX_NOREDIRECTIONBITMAP | style::EX_NOACTIVATE | style::EX_TOOLWINDOW,
+                )
+                .bounds(left, top, right - left, bottom - top)
+                .create(Box::new(|_hwnd, message, _wparam, _lparam| match message {
+                    msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
+                    _ => None,
+                }))
+                .ok()
+        });
+        let window = made?;
+        let target =
+            dragdrop::DropTargetRegistration::register(window.hwnd(), Box::new(ShieldTarget))
+                .ok()?;
+        // Under every window there is: the fences and other programs' windows get the drag as
+        // before, the shield only where the bare desktop would.
+        let shown = window.set_bounds_z(
+            left,
+            top,
+            right - left,
+            bottom - top,
+            ZOrder::Bottom,
+            swp::SHOWWINDOW,
+        );
+        tracing::debug!(
+            left,
+            top,
+            width = right - left,
+            height = bottom - top,
+            shown = shown.is_ok(),
+            "drag shield raised: Windows' desktop does not see this drag"
+        );
+        crate::anchor::set_drag_shield(Some(window.hwnd()));
+        Some(Self {
+            _target: target,
+            _window: window,
+        })
+    }
+}
+
+impl Drop for DragShield {
+    fn drop(&mut self) {
+        crate::anchor::set_drag_shield(None);
+    }
 }
 
 /// Drags out what a plugin row carries: its data file (a copy, never a move: the file stays

@@ -12,6 +12,8 @@
 #      a debug build makes every read of a target last 60 ms (--var Slow=...)
 #   A  N=2000 files appear on the desktop at once while the app runs (another program copies them)
 #   C  N=2000 icons selected in a fence and cut with Ctrl+X
+#   H  N=60 icons dragged to another fence, then into an Explorer window: the drag shield (up
+#      from 20 icons, so that Windows' desktop does not see the drag) takes neither drop
 #   T  N=30 folders shown in fences: each fence hears of a new file, and the app has a few
 #      watcher threads, not one per folder
 # Every check states the fixed behaviour. On df3bcdc6: D never answered within 80 s and took
@@ -174,6 +176,8 @@ if ($Part -eq 'G') {
   if (-not $N) { $N = 2000 }
   $N = [int]$N
   Case "G: $N icons dragged from a fence to the bare desktop"
+  # --var Rec=before|after: the screen is recorded from the drag on (agents' before / after clips).
+  if ($Rec) { . C:\pf\kit\rec.ps1 }
   CloseWindows
   SpClean
   [G]::SystemParametersInfoW(0x25, 1, [NullString]::Value, 3) | Out-Null
@@ -187,16 +191,25 @@ if ($Part -eq 'G') {
   [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
   [G]::KeyDown(0x11); Start-Sleep -Milliseconds 30; [G]::Press(0x41); Start-Sleep -Milliseconds 30; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 600
   $to = FreeSpot 1320 700
+  # Windows' desktop may be busy with the 2,000 files that just passed over it (its window is
+  # then a ghost, not the desktop): wait for it.
+  for ($k = 0; $k -lt 90 -and -not $to; $k++) { Start-Sleep -Seconds 1; $to = FreeSpot 1320 700 }
   $pos = SpLogLen
+  if ($Rec) { RecStart "G-$Rec" -X 0 -Y 0 -W 1600 -H 900 -Fps 6; RecMark "全选 $N 个图标，拖到桌面空白处" }
   [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 200
   MDown; Start-Sleep -Milliseconds 200
   Glide $p[0] $p[1] ($p[0] + 14) ($p[1] + 14) 3 30
-  Glide ($p[0] + 14) ($p[1] + 14) $to[0] $to[1] 14 35
+  if (-not $Steps) { $Steps = 14 }
+  Glide ($p[0] + 14) ($p[1] + 14) $to[0] $to[1] ([int]$Steps) 35
   Start-Sleep -Milliseconds 400
   MUp
-  # The drag ends when Windows' desktop has taken the drop (it needs seconds for a thousand
-  # files); what PecoFence then does with the icons is what this part is about.
+  if ($Rec) { RecMark '松开鼠标，等图标落到桌面上' }
+  # The drag ends once the release has been handled (it used to wait for Windows' desktop,
+  # seconds for a thousand files).
+  $swd = [Diagnostics.Stopwatch]::StartNew()
   $ended = PfWaitLog 'drag-out finished' 120
+  $dragEnd = $swd.ElapsedMilliseconds
+  if ($Rec) { Start-Sleep -Seconds 3; RecMetric ([math]::Round($dragEnd / 1000.0, 1)); RecStop }
   $r = SpWatch { $true } 60000
   $t = SpLogFrom $pos
   # From the line after the drag's own window message on (the whole drag runs inside one).
@@ -205,10 +218,12 @@ if ($Part -eq 'G') {
   $s = SpStallsOf $(if ($cut -ge 0) { $t.Substring($cut) } else { $t })
   $left = SpInFence 'SP 大'
   Shot "G-$N"
-  $d = "the drag ended: $([bool]$ended); after it the UI thread's longest answer $($r.worst) ms (watched $($r.total) ms); the app's longest window message $($s.msg) ms; hang watch lines $($s.hang); private memory at the peak $($r.peak) MB; icons left in the fence: $left"
+  $d = "the drag ended: $([bool]$ended), $dragEnd ms after the release ($Steps moves over the desktop); after it the UI thread's longest answer $($r.worst) ms (watched $($r.total) ms); the app's longest window message $($s.msg) ms; hang watch lines $($s.hang); private memory at the peak $($r.peak) MB; icons left in the fence: $left"
   Check "G1 the icons left the fence" ($left -eq 0) $d
   Check "G2 once the drop is taken the fences answer within half a second (before: 3.9 s and then no end with 2,000 icons)" ($ended -and $r.worst -lt 500 -and $s.msg -lt 500 -and $s.hang -eq 0) $d
   Check "G3 private memory stays under 300 MB" ($r.peak -lt 300) $d
+  $shield = [regex]::Matches($t, 'drag shield raised').Count
+  Check "G4 the drag ends within 3 s of the release (before: Windows' desktop looked at every file first, 15 to 70 s)" ($ended -and $dragEnd -lt 3000) "the drag ended $dragEnd ms after the release; drag shield raised: $shield"
   PfQuit
   SpClean
 }
@@ -537,5 +552,65 @@ if ($Part -eq 'C') {
   Check "C1 all $N files are on the clipboard" ($have -eq $N -and $clip -eq $N) $d
   Check "C2 the fences answer within half a second after Ctrl+X (before: 1.6 s)" ($r.worst -lt 500 -and $s.msg -lt 500 -and $s.hang -eq 0) $d
   PfQuit
+  SpClean
+}
+
+if ($Part -eq 'H') {
+  if (-not $N) { $N = 60 }
+  $N = [int]$N
+  Case "H: $N icons dragged to another fence and into an Explorer window (the drag shield is up)"
+  CloseWindows
+  SpClean
+  [G]::SystemParametersInfoW(0x25, 1, [NullString]::Value, 3) | Out-Null
+  $dst = "$PfRun\sph"
+  if (Test-Path $dst) { Get-ChildItem -LiteralPath $dst -File | Remove-Item -Force -ErrorAction SilentlyContinue }
+  New-Item -ItemType Directory -Force $dst | Out-Null
+  PfStart
+  Start-Sleep -Seconds 2
+  $null = ClearFences
+  Pf settings set featureTips false | Out-Null
+  $have = SpFill 'SP 甲' '40,140,420,400' 'sph' $N
+  Pf fence create --title 'SP 乙' --rect '480,140,300,400' | Out-Null
+  Start-Process explorer.exe ('"' + $dst + '"')
+  $hw = [IntPtr]::Zero
+  for ($i = 0; $i -lt 60 -and $hw -eq [IntPtr]::Zero; $i++) {
+    foreach ($win in @((New-Object -ComObject Shell.Application).Windows())) { $pp = try { $win.Document.Folder.Self.Path } catch { '' }; if ($pp -eq $dst) { $hw = [IntPtr]$win.HWND } }
+    Start-Sleep -Milliseconds 250
+  }
+  [L]::MoveWindow($hw, 900, 120, 640, 520, $true) | Out-Null
+  Start-Sleep -Milliseconds 1500
+  $drag = {
+    param($fence, $tx, $ty)
+    $p = CellPt $fence 1
+    [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+    [G]::KeyDown(0x11); Start-Sleep -Milliseconds 30; [G]::Press(0x41); Start-Sleep -Milliseconds 30; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 600
+    [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 200
+    MDown; Start-Sleep -Milliseconds 200
+    Glide $p[0] $p[1] ($p[0] + 14) ($p[1] + 14) 3 30
+    Glide ($p[0] + 14) ($p[1] + 14) $tx $ty 14 35
+    Start-Sleep -Milliseconds 500
+    MUp
+  }
+  $pos = SpLogLen
+  # To the other fence.
+  $w = (FenceGet 'SP 乙').windowRect
+  & $drag 'SP 甲' ($w.x + 150) ($w.y + 250)
+  $r1 = SpWatch { (SpInFence 'SP 乙') -ge $N } 20000
+  $inB = SpInFence 'SP 乙'
+  # From there into the Explorer window.
+  & $drag 'SP 乙' 1220 520
+  $r2 = SpWatch { @(Get-ChildItem -LiteralPath $dst -Filter 'sph-*').Count -ge $N } 30000
+  $inDst = @(Get-ChildItem -LiteralPath $dst -Filter 'sph-*').Count
+  $t = SpLogFrom $pos
+  $shield = [regex]::Matches($t, 'drag shield raised').Count
+  $toShield = [regex]::Matches($t, 'drag shield: a drop came to it').Count
+  Shot "H-$N"
+  $d = "icons at the start: $have; in the other fence after the first drag: $inB; files in the Explorer window's folder after the second: $inDst; drag shield raised: $shield times, drops that came to it: $toShield"
+  Check "H1 the icons dragged to another fence are in it" ($have -eq $N -and $inB -eq $N) $d
+  Check "H2 the icons dragged into the Explorer window are in its folder" ($inDst -eq $N) $d
+  Check "H3 the shield was up for both drags and took no drop" ($shield -eq 2 -and $toShield -eq 0) $d
+  foreach ($win in @((New-Object -ComObject Shell.Application).Windows())) { $pp = try { $win.Document.Folder.Self.Path } catch { '' }; if ($pp -eq $dst) { try { $win.Quit() } catch { } } }
+  PfQuit
+  Get-ChildItem -LiteralPath $dst -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
   SpClean
 }
