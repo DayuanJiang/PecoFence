@@ -197,6 +197,7 @@
   .group > .card:last-child, .rows > .card:last-child { border-bottom-left-radius: var(--r-card); border-bottom-right-radius: var(--r-card); }
   .rows { display: flex; flex-direction: column; gap: 1px; }
   .card.child, .rows > .card { min-height: 52px; padding-left: 57px; }
+  #desktopIconsPic { flex: none; }
   .stack { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 12px; }
   .stack > .l { flex: none; }
 
@@ -766,7 +767,8 @@
       </div>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE8A9;</span><div><div class="t" id="desktopIconsTitle">Windows 桌面图标</div><div class="s" id="desktopIconsHelp"></div></div></div>
-          <select id="desktopIcons" aria-labelledby="desktopIconsTitle" aria-describedby="desktopIconsHelp"><option value="hide">隐藏，项目放在栅栏里</option><option value="showWithInbox">显示，也显示“桌面”栅栏</option><option value="showNoInbox">显示，不显示“桌面”栅栏</option></select></div>
+          <select id="desktopIcons" aria-labelledby="desktopIconsTitle" aria-describedby="desktopIconsHelp"><option value="hide">隐藏（推荐）</option><option value="showWithInbox">显示，也显示“桌面”栅栏</option><option value="showNoInbox">显示，不显示“桌面”栅栏</option></select></div>
+        <div class="card child" id="desktopIconsPicCard"><div class="l"><div id="desktopIconsPic" aria-hidden="true"></div><div><div class="t" id="desktopIconsPicTitle"></div><div class="s" id="desktopIconsPicHelp"></div></div></div></div>
         <div class="card child" id="keepIconsCard"><div class="l"><div><div class="t">退出 PecoFence 时保持 Windows 桌面图标隐藏</div><div class="s">打开后，下次登录时桌面图标不会闪现。PecoFence 没有运行时桌面上没有图标；要恢复，右键桌面选“查看”→“显示桌面图标”</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="keepIconsHidden"></div></div>
       </div>
       <div class="card"><div class="l"><span class="ic">&#xE8B3;</span><div><div class="t">在桌面空白处拖出矩形时显示“新建栅栏”按钮</div><div class="s">在矩形右下角显示“新建栅栏”和“在此显示文件夹…”，几秒后消失。关闭后拖出矩形只用来框选</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="offerNewFence"></div></div>
@@ -3277,6 +3279,21 @@
   // A 「桌面」 fence arranged like the desktop (像桌面一样排列) never shows beside the Windows
   // icons (its icons would be there twice, see State::hidden_fences): 「显示，也显示“桌面”栅栏」
   // is greyed and the help line says why.
+  // The small picture of the choice: coloured squares are files in a fence, the grey one a
+  // file in no fence. With the Windows icons shown every file of a fence stands on the
+  // desktop too, joined to its twin in the fence by a dashed line.
+  function desktopIconsPicture(shown, inboxFence) {
+    const colors = ['#4f9cf9', '#36b37e', '#f5a623'], grey = 'var(--text3)', rows = [13, 28, 43], last = 69;
+    const sq = (x, y, fill) => `<rect x="${x}" y="${y}" width="13" height="13" rx="3" fill="${fill}"/>`;
+    const fence = (y, h) => `<rect x="120.5" y="${y}.5" width="44" height="${h}" rx="5" fill="var(--card)" stroke="var(--control-strong)"/>`;
+    const same = (y) => `<line x1="27" y1="${y + 6.5}" x2="132" y2="${y + 6.5}" stroke="var(--accent)" stroke-dasharray="3 2"/>`;
+    let s = '<rect x="0.5" y="0.5" width="175" height="99" rx="6" fill="var(--accent)" fill-opacity=".14" stroke="var(--control-strong)"/><rect x="1" y="88" width="174" height="11" fill="var(--text3)" fill-opacity=".3"/>';
+    s += fence(3, 57) + '<rect x="127" y="7" width="20" height="3" rx="1.5" fill="var(--text3)"/>' + rows.map((y, i) => sq(136, y, colors[i])).join('');
+    if (inboxFence) s += fence(64, 22) + sq(136, last, grey);
+    if (shown) s += rows.map((y, i) => same(y) + sq(10, y, colors[i])).join('') + (inboxFence ? same(last) : '');
+    if (shown || !inboxFence) s += sq(10, last, grey);
+    return `<svg width="176" height="100" viewBox="0 0 176 100" style="display:block">${s}</svg>`;
+  }
   function bindDesktopIcons() {
     const s = state.settings, select = document.getElementById('desktopIcons');
     const arranged = (state.fences || []).some(f => f.kind === 'inbox' && f.desktopLayout);
@@ -3284,11 +3301,20 @@
     select.querySelector('option[value=showWithInbox]').disabled = arranged;
     select.value = value;
     document.getElementById('desktopIconsHelp').textContent = {
-      hide: t("桌面项目只显示在栅栏里，没有归类的放进“桌面”栅栏；回收站等系统图标也在“桌面”栅栏里"),
-      showWithInbox: t("Windows 桌面照常显示所有图标，栅栏里的项目在桌面上也看得到；没有归类的项目同时出现在“桌面”栅栏里"),
+      hide: t("Windows 自己的图标不显示，桌面上的文件都由 PecoFence 显示"),
+      showWithInbox: t("Windows 照常显示桌面上的所有文件，PecoFence 的栅栏也显示它们"),
+      showNoInbox: t("Windows 照常显示桌面上的所有文件，PecoFence 的栅栏也显示它们"),
+    }[value];
+    document.getElementById('desktopIconsPic').innerHTML = desktopIconsPicture(value !== 'hide', value === 'showWithInbox' || (value === 'hide' && !arranged));
+    document.getElementById('desktopIconsPicTitle').textContent = value === 'hide' ? t("每个文件只显示一次") : t("栅栏里的文件会显示两次");
+    document.getElementById('desktopIconsPicHelp').textContent = {
+      hide: arranged
+        ? t("归了类的在栅栏里，其他的在桌面上。回收站等系统图标也由 PecoFence 显示")
+        : t("归了类的在栅栏里，其他的在“桌面”栅栏里。回收站等系统图标也在“桌面”栅栏里"),
+      showWithInbox: t("栅栏里一个图标，Windows 桌面上还有一个，两个图标是同一个文件。没有归类的文件也在“桌面”栅栏里再显示一次"),
       showNoInbox: arranged
-        ? t("“桌面”栅栏像桌面一样排列时，它的图标已经在 Windows 桌面上，所以不显示它；要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”")
-        : t("Windows 桌面照常显示所有图标，栅栏里的项目在桌面上也看得到；不显示“桌面”栅栏"),
+        ? t("栅栏里一个图标，Windows 桌面上还有一个，两个图标是同一个文件。“桌面”栅栏像桌面一样排列时不显示。要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”")
+        : t("栅栏里一个图标，Windows 桌面上还有一个，两个图标是同一个文件。不显示“桌面”栅栏"),
     }[value];
     reveal(document.getElementById('keepIconsCard'), value === 'hide');
     select.onchange = () => {
