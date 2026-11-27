@@ -1502,21 +1502,14 @@ pub fn transfer_to_folder(
 
 /// Moves `path` to the Recycle Bin silently and without a record in Windows' undo list
 /// (`FOFX_RECYCLEONDELETE` alone, neither `FOF_ALLOWUNDO` nor `FOFX_ADDUNDORECORD`): for a
-/// delete that is itself the undo of something. Blocks like [`transfer_to_folder`]; false when
-/// the operation was aborted.
+/// delete that is itself the undo of something. Never deletes for good, as [`recycle_quietly`]:
+/// an item the bin cannot take stays where it is, and the error says so. Blocks like
+/// [`transfer_to_folder`]; false when the operation was aborted.
 pub fn recycle_unrecorded(path: &Path) -> Result<bool> {
-    const FOFX_RECYCLEONDELETE: u32 = 0x0008_0000;
-    const FOF_NOERRORUI: u32 = 0x0400;
-    // SAFETY: COM calls on objects created here; the caller's thread has COM initialized.
-    unsafe {
-        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL as u32)?;
-        op.SetOperationFlags(
-            FOFX_RECYCLEONDELETE | FOF_NOERRORUI | (FOF_NOCONFIRMATION | FOF_SILENT) as u32,
-        )
-        .ok()?;
-        op.DeleteItem(&shell_item(path)?, None).ok()?;
-        op.PerformOperations().ok()?;
-        Ok(!op.GetAnyOperationsAborted().is_ok_and(|b| b.as_bool()))
+    match recycle_only(path, false) {
+        Ok(()) => Ok(true),
+        Err(e) if e.code() == E_CANCELLED => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -1525,9 +1518,18 @@ pub fn recycle_unrecorded(path: &Path) -> Result<bool> {
 /// (a network folder, a USB stick, one too large for the bin, a drive whose bin is switched
 /// off) is left where it is, and the error says so. Blocks like [`transfer_to_folder`].
 pub fn recycle_quietly(path: &Path) -> Result<()> {
+    recycle_only(path, true)
+}
+
+/// [`recycle_quietly`] and [`recycle_unrecorded`]: `record_undo` puts the delete into Windows'
+/// undo list (`FOF_ALLOWUNDO`).
+fn recycle_only(path: &Path, record_undo: bool) -> Result<()> {
     const FOFX_RECYCLEONDELETE: u32 = 0x0008_0000;
     const FOF_NOERRORUI: u32 = 0x0400;
-    let flags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT) as u32;
+    let mut flags = (FOF_NOCONFIRMATION | FOF_SILENT) as u32;
+    if record_undo {
+        flags |= FOF_ALLOWUNDO as u32;
+    }
     let nuke = std::sync::Arc::new(AtomicBool::new(false));
     // An item larger than the whole bin is deleted for good, though the shell's sink is told
     // it would be recycled.

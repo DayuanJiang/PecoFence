@@ -331,8 +331,6 @@ struct PasteDup {
     known: HashSet<PathBuf>,
     /// The files being copied.
     sources: Vec<PathBuf>,
-    /// The copies claimed so far: the step Ctrl+Z takes back (`UndoStep::Created`).
-    made: Vec<PathBuf>,
 }
 
 /// Runtime-only: the files the last paste put, or is still putting, into `fence`. They are

@@ -1169,5 +1169,6 @@
   "Windows 桌面照常显示所有图标，栅栏里的项目在桌面上也看得到；不显示“桌面”栅栏": "A área de trabalho do Windows mostra todos os ícones como sempre, inclusive os dos grupos; o grupo “Área de trabalho” não aparece",
   "“桌面”栅栏像桌面一样排列时，它的图标已经在 Windows 桌面上，所以不显示它；要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”": "Enquanto o grupo “Área de trabalho” estiver organizado como a área de trabalho, os ícones dele já estão na área de trabalho do Windows, então ele não aparece; para mostrá-lo também, desative antes o “Organizar como a área de trabalho” dele na página “Grupos”",
   "删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。关闭后不再显示，在栅栏上按 Ctrl+Z 照样能撤销": "Depois de excluir um grupo, organizar por regras ou enviar um grupo para outra área de trabalho virtual, um aviso com Desfazer aparece no canto por 10 segundos. Desativado, nenhum aparece; Ctrl+Z em um grupo continua desfazendo",
-  "要打开这 {0} 个项目吗？": "Abrir estes {0} itens?"
+  "要打开这 {0} 个项目吗？": "Abrir estes {0} itens?",
+  "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Ao desfazer, um arquivo ficou onde estava: ele não pôde ir para a Lixeira, por isso não foi excluído. Você pode excluí-lo manualmente."
 }

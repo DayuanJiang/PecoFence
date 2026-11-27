@@ -122,8 +122,9 @@ pub(super) enum FileOpThen {
         same_name: Vec<PathBuf>,
         made: MadePaths,
     },
-    /// Paste into the folder the files already live in ("xxx - 副本").
-    Duplicate,
+    /// Paste into the folder the files already live in ("xxx - 副本"). `made`: the copies, as
+    /// the shell reported each one it made: what Ctrl+Z takes back.
+    Duplicate { made: MadePaths },
     /// A rename the filesystem refused, retried through the shell for its permission prompt.
     /// The folder watcher pairs the rename, so the item keeps its fence.
     Rename,
@@ -171,11 +172,11 @@ impl App {
         // so Windows' undo list gets no record of them: its own undo of one copy keeps Explorer
         // busy for 22 to 136 s on a desktop of 2,000 files (1 s with 300), and the copy stays
         // that long.
-        let recorded = !matches!(then, FileOpThen::Duplicate);
+        let recorded = !matches!(then, FileOpThen::Duplicate { .. });
         let made = match &then {
-            FileOpThen::IntoFolder { made, .. } | FileOpThen::ToDesktop { made, .. } => {
-                Some(made.clone())
-            }
+            FileOpThen::IntoFolder { made, .. }
+            | FileOpThen::ToDesktop { made, .. }
+            | FileOpThen::Duplicate { made } => Some(made.clone()),
             _ => None,
         };
         self.run_fileop(owner, then, move |owner| {
@@ -250,13 +251,15 @@ impl App {
     /// Ctrl+Z of items made from a fence: each goes to the Recycle Bin on a worker thread,
     /// without a record in Windows' undo list and without a dialog. One that is gone already
     /// is left out, and so is a path that holds another item now (`born`: the creation time
-    /// of the item that was made).
+    /// of the item that was made). One the bin cannot take (a network folder, a USB stick, too
+    /// large) stays where it is, never deleted for good, and the user is told.
     pub(super) fn start_undo_created(
         &mut self,
         items: Vec<(PathBuf, Option<std::time::SystemTime>)>,
     ) {
         self.run_fileop(None, FileOpThen::UndoCreated, move |_| {
             let mut any = false;
+            let mut left = None;
             for (path, born) in &items {
                 let now = std::fs::metadata(path).and_then(|m| m.created()).ok();
                 if born.is_none() || now != *born {
@@ -271,11 +274,15 @@ impl App {
                 match shell::recycle_unrecorded(path) {
                     Ok(done) => any |= done,
                     Err(error) => {
-                        tracing::info!(%error, path = %path.display(), "new item not recycled")
+                        tracing::info!(%error, path = %path.display(), "new item not recycled: it stays where it is");
+                        left = Some(error);
                     }
                 }
             }
-            Ok(any)
+            match left {
+                Some(error) => Err(error),
+                None => Ok(any),
+            }
         });
     }
 
@@ -439,7 +446,7 @@ impl App {
                 }
                 // Not in Windows' list (`start_fileop`): the copies are noted below, once the
                 // last of them is claimed.
-                FileOpThen::Duplicate => {}
+                FileOpThen::Duplicate { .. } => {}
                 FileOpThen::Rename => self.note_fileop_for_undo("rename through the shell", true),
                 // Shift+Delete, and a delete that put nothing into the Recycle Bin (a drive
                 // without one, the bin switched off, a delete inside the bin), leave nothing
@@ -550,7 +557,7 @@ impl App {
                     }
                 }
             }
-            FileOpThen::Duplicate => {
+            FileOpThen::Duplicate { made } => {
                 match &result {
                     Ok(true) => tracing::info!("pasted duplicates"),
                     Ok(false) => tracing::info!("paste cancelled by user"),
@@ -566,12 +573,27 @@ impl App {
                 // into: routes for the desktop ones, taken at once so they never show where
                 // the rules would put them.
                 let routes = self.pending_routes.len();
-                let made = self.claim_pasted_duplicates(Some(serial));
-                // Ctrl+Z takes these copies away again, to the Recycle Bin, as it does with a
-                // file 新建 made (also the copies of a paste that was cancelled halfway).
+                let dir = (self.paste_dups.iter())
+                    .find(|d| d.serial == serial)
+                    .map(|d| d.dir.clone());
+                self.claim_pasted_duplicates(Some(serial));
+                // Ctrl+Z takes the copies away again, to the Recycle Bin, as it does with a
+                // file 新建 made (also the copies of a paste that was cancelled halfway): the
+                // ones the shell reported for this operation, never files found by their
+                // names (another program's 「报告 final.txt」 beside a copied 「报告.txt」).
+                let mut made = made
+                    .lock()
+                    .map(|mut m| std::mem::take(&mut *m))
+                    .unwrap_or_default();
+                // Whatever the shell reports of what a copied folder holds is no copy of its
+                // own: only the items in the paste's folder itself count.
+                made.retain(|p| {
+                    (p.parent().zip(dir.as_deref())).is_some_and(|(at, dir)| same_file(at, dir))
+                });
                 tracing::info!(
                     copies = made.len(),
-                    "paste: its copies are the step Ctrl+Z takes back (not in Windows' undo list)"
+                    first = ?made.first(),
+                    "paste: the copies the shell made are the step Ctrl+Z takes back (not in Windows' undo list)"
                 );
                 self.note_created_for_undo(made);
                 if self.pending_routes.len() > routes {
@@ -629,7 +651,15 @@ impl App {
             FileOpThen::UndoCreated => {
                 match &result {
                     Ok(done) => tracing::info!(done, "new items moved to the Recycle Bin"),
-                    Err(e) => tracing::warn!(error = %e, "undo of new items failed"),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "undo of new items: one could not go to the Recycle Bin and was left");
+                        self.toast(
+                            pecofence_core::i18n::text(
+                                "撤销时有文件进不了回收站，没有删除，可以手动删除。",
+                            )
+                            .to_string(),
+                        );
+                    }
                 }
                 shell::recycle_bin_took_items();
             }

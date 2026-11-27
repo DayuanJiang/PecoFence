@@ -21,8 +21,12 @@
 #   U  fileops-20: Ctrl+Z after Ctrl+C, Ctrl+V takes the copy away at once, into the Recycle Bin
 #      (handed to Windows it took Explorer 17 s with 1,000 files on the desktop, 22 to 136 s
 #      with 2,000), and the step before the paste is still the next one
+#   V  review R1: Ctrl+Z after a paste takes back the copies the shell reported for that paste,
+#      not a file another program made beside them under a like name while it ran
+#   W  review R1b: with the Recycle Bin switched off for the drive, Ctrl+Z after a paste leaves the
+#      copy where it is and says so (it was deleted for good); restarts PecoFence
 # Default: all parts.
-if (-not $Part) { $Part = 'ABCDEGHIMKJFPU' }
+if (-not $Part) { $Part = 'ABCDEGHIMKJFPUVW' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\rec.ps1
 function SfClean() {
@@ -481,6 +485,75 @@ if ($Part -match 'U') {
   Check 'U2 the next Ctrl+Z brings back the file deleted before the paste' ($deleted -and (Test-Path -LiteralPath (Join-Path $PfDesk 'z1 粘贴.txt'))) "deleted before the paste: $deleted; back: $(Test-Path -LiteralPath (Join-Path $PfDesk 'z1 粘贴.txt')) after $([int]$t.ElapsedMilliseconds) ms; z2 and z3 there: $(SfCount '^z[23] 粘贴\.txt$')"
   Pf fence delete Undo | Out-Null
   Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+}
+
+if ($Part -match 'V') {
+  Case 'V review R1: Ctrl+Z after a paste takes back only what the paste made'
+  Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+  $vd = Join-Path $PfDesk 'v 资料'; New-Item -ItemType Directory -Force $vd | Out-Null
+  $bytes = [byte[]](1..1024 | ForEach-Object { 65 })
+  foreach ($k in 1..3000) { [IO.File]::WriteAllBytes("$vd\f$k.bin", $bytes) }
+  Start-Sleep -Seconds 2
+  SfMk 'Dup' '1100,440,340,200' '^v 资料$'
+  ParkMouse; Start-Sleep -Seconds 2
+  $p = ItemAt 'Dup' 'v 资料'
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  Chord 0x11 0x43; Start-Sleep -Milliseconds 400
+  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
+  Chord 0x11 0x56
+  Start-Sleep -Milliseconds 600
+  # Another program puts a file with a like name into the folder while the copy still runs.
+  $other = Join-Path $PfDesk 'v 资料 备注.txt'; Set-Content -LiteralPath $other -Value 'not a copy' -Encoding ASCII
+  $running = -not (@(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0) -match 'pasted duplicates')
+  $t = [Diagnostics.Stopwatch]::StartNew()
+  while (-not (@(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0) -match 'pasted duplicates') -and $t.ElapsedMilliseconds -lt 90000) { Start-Sleep -Milliseconds 300 }
+  $made = SfCount '^v 资料 - Copy'
+  Start-Sleep -Milliseconds 1500
+  $r = (FenceGet 'Dup').windowRect; [G]::Click([int]($r.x + $r.w - 30), [int]($r.y + $r.h - 30)); Start-Sleep -Milliseconds 400
+  Chord 0x11 0x5A
+  $t = [Diagnostics.Stopwatch]::StartNew(); while ((SfCount '^v 资料 - Copy') -gt 0 -and $t.ElapsedMilliseconds -lt 60000) { Start-Sleep -Milliseconds 300 }
+  Start-Sleep -Seconds 2
+  Check 'V1 a file another program made beside the copy while the paste ran stays; the copy goes' ($running -and $made -eq 1 -and (SfCount '^v 资料 - Copy') -eq 0 -and (Test-Path -LiteralPath $other)) "the paste still ran when the other file was written: $running; copies made: $made, left: $(SfCount '^v 资料 - Copy'); the other program's file is there: $(Test-Path -LiteralPath $other); the original is there: $(Test-Path -LiteralPath $vd)"
+  Pf fence delete Dup | Out-Null
+  Remove-Item -LiteralPath $vd -Recurse -Force -ErrorAction SilentlyContinue
+  Get-ChildItem -LiteralPath $PfDesk -Filter 'v 资料*' | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+  Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+}
+
+if ($Part -match 'W') {
+  Case 'W review R1b: Ctrl+Z after a paste never deletes for good'
+  # 「不将文件移到回收站」 for the drive, as a user can set it: read when a program first uses the bin.
+  PfQuit
+  $bb = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume'
+  $was = @{}
+  foreach ($k in @(Get-ChildItem $bb -ErrorAction SilentlyContinue)) {
+    $was[$k.PSPath] = (Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue).NukeOnDelete
+    Set-ItemProperty $k.PSPath -Name NukeOnDelete -Value 1 -Type DWord
+  }
+  DeskFile 'w1 留下.txt' | Out-Null
+  PfStart -Script @('sleep 3600000') -Lang 'zh-CN'
+  Start-Sleep -Seconds 4
+  SfMk 'Nuke' '1100,440,340,200' '^w1 留下'
+  ParkMouse; Start-Sleep -Seconds 2
+  $p = ItemAt 'Nuke' (@(SfNames 'Nuke' | Where-Object { $_ -match '^w1' })[0])
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  Chord 0x11 0x43; Start-Sleep -Milliseconds 400
+  Chord 0x11 0x56
+  $t = [Diagnostics.Stopwatch]::StartNew(); while ((SfCount '^w1.* - Copy') -eq 0 -and $t.ElapsedMilliseconds -lt 8000) { Start-Sleep -Milliseconds 100 }
+  $made = SfCount '^w1.* - Copy'
+  Start-Sleep -Milliseconds 1200
+  ClearPfNotices
+  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
+  Chord 0x11 0x5A
+  $toast = ToastOcr 'PecoFence' 8
+  Start-Sleep -Seconds 2
+  $left = SfCount '^w1.* - Copy'
+  $said = [bool](@(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0) -match 'could not go to the Recycle Bin and was left')
+  Check 'W1 with the Recycle Bin switched off for the drive the copy stays where it is, and a notice says so' ($made -eq 1 -and $left -eq 1 -and $said -and "$toast" -match 'PecoFence') "bin switched off for $($was.Count) volume(s); copies made: $made, left after Ctrl+Z: $left; the log says it was left: $said; notice: [$toast]"
+  foreach ($k in $was.Keys) { if ($null -eq $was[$k]) { Remove-ItemProperty $k -Name NukeOnDelete -ErrorAction SilentlyContinue } else { Set-ItemProperty $k -Name NukeOnDelete -Value $was[$k] -Type DWord } }
+  ClearPfNotices
+  Pf fence delete Nuke | Out-Null
+  Get-ChildItem -LiteralPath $PfDesk -Filter 'w1 *' | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
 if ($Part -match 'F') {

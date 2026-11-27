@@ -1305,7 +1305,9 @@ impl App {
                     copy: true,
                     rename_on_collision: true,
                     owner,
-                    then: FileOpThen::Duplicate,
+                    then: FileOpThen::Duplicate {
+                        made: Default::default(),
+                    },
                 });
                 if self.fileops_running > running {
                     // The copies go into the fence pasted into, whatever the rules say (as a
@@ -1317,7 +1319,6 @@ impl App {
                         dir: dest.clone(),
                         known,
                         sources: paths,
-                        made: Vec::new(),
                     });
                     self.pasted = Some(self.paste_started(fence, Vec::new()));
                 }
@@ -1548,9 +1549,10 @@ impl App {
     /// Copies that pastes still running have made so far go into the fence pasted into: a
     /// route for each (it bypasses the rules) and a place in the selection to come. Called
     /// before a desktop sync, so a copy never shows in the fence the rules would pick, and
-    /// when the paste `done` has finished, which forgets that paste: all the copies it made
-    /// are returned then.
-    pub(super) fn claim_pasted_duplicates(&mut self, done: Option<u64>) -> Vec<PathBuf> {
+    /// when the paste `done` has finished, which forgets that paste. The copies are found by
+    /// their names here (`pasted_duplicates`): good enough for where an icon shows, never for
+    /// what Ctrl+Z deletes (`FileOpThen::Duplicate`).
+    pub(super) fn claim_pasted_duplicates(&mut self, done: Option<u64>) {
         let mut dups = std::mem::take(&mut self.paste_dups);
         for d in &mut dups {
             let landed = pasted_duplicates(&d.known, &dir_entries(&d.dir), &d.sources);
@@ -1562,7 +1564,6 @@ impl App {
             tracing::info!(%fence, copies = landed.len(), virtual_fence, "pasted copies found");
             for path in landed {
                 d.known.insert(path.clone());
-                d.made.push(path.clone());
                 if virtual_fence && !self.pending_routes.iter().any(|r| r.path == path) {
                     self.pending_routes.push(PendingRoute {
                         fence,
@@ -1576,12 +1577,10 @@ impl App {
                 }
             }
         }
-        let made = done
-            .and_then(|serial| dups.iter().position(|d| d.serial == serial))
-            .map(|i| dups.remove(i).made)
-            .unwrap_or_default();
+        if let Some(serial) = done {
+            dups.retain(|d| d.serial != serial);
+        }
         self.paste_dups = dups;
-        made
     }
 
     /// The record of a paste into `fence` that starts now and will bring `paths`: it notes

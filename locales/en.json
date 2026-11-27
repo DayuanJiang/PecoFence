@@ -1169,5 +1169,6 @@
   "Windows 桌面照常显示所有图标，栅栏里的项目在桌面上也看得到；不显示“桌面”栅栏": "The Windows desktop shows all its icons as usual, so items in fences show on the desktop too; the Desktop fence is not shown",
   "“桌面”栅栏像桌面一样排列时，它的图标已经在 Windows 桌面上，所以不显示它；要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”": "While the Desktop fence is arranged like the desktop, its icons are already on the Windows desktop, so it is not shown; to show it as well, first turn off its “Arrange like the desktop” on the Fences page",
   "删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。关闭后不再显示，在栅栏上按 Ctrl+Z 照样能撤销": "After you delete a fence, sort items by the rules or send a fence to another virtual desktop, a notice with Undo shows in the corner for 10 seconds. Turned off, none shows; Ctrl+Z on a fence still undoes",
-  "要打开这 {0} 个项目吗？": "Open these {0} items?"
+  "要打开这 {0} 个项目吗？": "Open these {0} items?",
+  "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Undo left a file in place: it could not go to the Recycle Bin, so it was not deleted. You can delete it yourself."
 }

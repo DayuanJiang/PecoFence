@@ -1169,5 +1169,6 @@
   "Windows 桌面照常显示所有图标，栅栏里的项目在桌面上也看得到；不显示“桌面”栅栏": "Le Bureau Windows affiche toutes ses icônes comme d’habitude, y compris celles des groupes ; le groupe « Bureau » n’est pas affiché",
   "“桌面”栅栏像桌面一样排列时，它的图标已经在 Windows 桌面上，所以不显示它；要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”": "Tant que le groupe « Bureau » est disposé comme le Bureau, ses icônes sont déjà sur le Bureau Windows, il n’est donc pas affiché ; pour l’afficher aussi, désactivez d’abord son option « Disposer comme le Bureau » dans la page « Groupes »",
   "删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。关闭后不再显示，在栅栏上按 Ctrl+Z 照样能撤销": "Après la suppression d’un groupe, un classement par les règles ou l’envoi d’un groupe sur un autre bureau virtuel, une notification avec Annuler s’affiche dans le coin pendant 10 secondes. Désactivé, rien ne s’affiche ; Ctrl+Z dans un groupe annule toujours",
-  "要打开这 {0} 个项目吗？": "Ouvrir ces {0} éléments ?"
+  "要打开这 {0} 个项目吗？": "Ouvrir ces {0} éléments ?",
+  "撤销时有文件进不了回收站，没有删除，可以手动删除。": "L'annulation a laissé un fichier en place : il ne pouvait pas aller dans la Corbeille, il n'a donc pas été supprimé. Vous pouvez le supprimer vous-même."
 }
