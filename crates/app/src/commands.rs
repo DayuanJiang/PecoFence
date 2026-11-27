@@ -363,9 +363,12 @@ pub enum Command {
     /// Enter in the rename popup with a name holding a reserved character: the editor stays
     /// open, the App says why.
     RenameItemInvalid,
-    /// Enter in an icon's name box with a name another file of the folder has: the box stays
-    /// open and says so.
-    RenameItemTaken,
+    /// Enter in the rename popup of an item with any other name: the App closes the popup
+    /// (which commits), or keeps it open and says why under it (another file has the name).
+    RenameItemEnter {
+        item: ItemId,
+        name: String,
+    },
     /// Close the open inline rename popup (the view scrolled under it): commit or cancel.
     EndItemRename {
         commit: bool,

@@ -803,6 +803,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::DesktopIconsAtRest
             | Command::BeginFenceRename(_)
             | Command::EndItemRename { .. }
+            | Command::RenameItemEnter { .. }
             | Command::ItemRenameCancelled { .. }
             | Command::FocusFence(_)
             | Command::RaiseFence(_)
@@ -3482,14 +3483,17 @@ impl App {
                     self.invalid_name_toast();
                 }
             }
-            Command::RenameItemTaken => {
-                let why = pecofence_core::i18n::text("此文件夹中已有同名项目。");
-                if !crate::rename::show_hint(why)
-                    && let Some(t) = &self.tray
-                {
-                    t.show_info("PecoFence", why, true);
+            // Enter in an icon's name box: a name that cannot be taken keeps the box open, with
+            // the reason under it where the user is looking; any other closes and commits.
+            Command::RenameItemEnter { item, name } => match self.name_box_problem(item, &name) {
+                Some(why) => {
+                    tracing::info!(%item, "name box stays open after Enter: the name cannot be taken");
+                    if !crate::rename::show_hint(&why) {
+                        self.toast(why);
+                    }
                 }
-            }
+                None => crate::rename::end_active(true),
+            },
             Command::EndItemRename { commit } => crate::rename::end_active(commit),
             Command::DeleteItems {
                 fence,

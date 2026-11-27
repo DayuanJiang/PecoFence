@@ -170,7 +170,7 @@ from a few central places of the program:
   `reorder_tab`, `move_items_to_inbox`, `external_drop`, `external_url_drop`, `shell_drop`,
   `header_menu`, `fence_menu`, `item_menu` (a menu was opened), `clipboard_verb`, `paste`,
   `new_folder`, `step_icon_size`, `item_properties`, `refresh_fence`, `rename_fence`,
-  `edit_fence_name`, `rename_item`, `rename_item_commit`, `rename_item_invalid`, `rename_item_taken`,
+  `edit_fence_name`, `rename_item`, `rename_item_commit`, `rename_item_invalid`,
   `delete_items`, `delete_fence`, `new_fence`, `new_note`, `new_clock`, `new_script`,
   `open_smart_editor`, `open_fence_filter`, `fence_filter_closed`,
   `clear_fence_filter`, `edit_note`, `note_edited`, `toggle_note_line`, `move_note_line`,

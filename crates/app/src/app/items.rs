@@ -556,24 +556,6 @@ impl App {
             // The Recycle Bin and friends have no file to rename.
             return;
         }
-        // Enter with a name another file of the folder has keeps the box open with a line
-        // under it, as for a name no file can have (Explorer asks whether 「名称 (2)」 will
-        // do). The box closed and a Windows notification in the corner said why.
-        let taken_check = it.path().map(PathBuf::from).and_then(|old| {
-            let parent = old.parent()?.to_path_buf();
-            let file_name = old.file_name()?.to_string_lossy().to_string();
-            let suffix =
-                crate::rename::rename_hidden_suffix(&it.display_name, &file_name, it.is_folder)
-                    .to_string();
-            Some(move |name: &str| {
-                let name = name.trim();
-                let new = parent.join(format!("{name}{suffix}").trim_end_matches(['.', ' ']));
-                !name.is_empty()
-                    && ItemKey::from_path(&new.to_string_lossy())
-                        != ItemKey::from_path(&old.to_string_lossy())
-                    && new.exists()
-            })
-        });
         let current = it.display_name.clone();
         let select_end = crate::rename::rename_select_len(
             &current,
@@ -605,9 +587,6 @@ impl App {
             self.queue.clone(),
             ink,
         );
-        if let Some(taken) = taken_check {
-            crate::rename::set_name_taken_check(item, Box::new(taken));
-        }
         // After the box is up and painted: the fence then draws the icon without its name.
         // The other way round the name was gone for a frame before the box showed.
         w.set_renaming(Some(item));
@@ -739,6 +718,31 @@ impl App {
         if let (Some(text), Some(t)) = (toast, &self.tray) {
             t.show_info("PecoFence", &text, true);
         }
+    }
+
+    /// Why Enter in the name box of `item` cannot take `name` as typed, in the user's words;
+    /// None when the rename can go ahead (or changes nothing). Checked before the box closes,
+    /// so the typed name is not lost: it used to close, keep the old name and say so in a
+    /// Windows notification at the other end of the screen.
+    pub(super) fn name_box_problem(&self, item: ItemId, name: &str) -> Option<String> {
+        let it = self.state.item(item)?;
+        let name = name.trim();
+        if it.is_namespace() || name.is_empty() || name == it.display_name {
+            return None;
+        }
+        let old = PathBuf::from(it.path()?);
+        let file_name = old.file_name()?.to_string_lossy().into_owned();
+        let suffix =
+            crate::rename::rename_hidden_suffix(&it.display_name, &file_name, it.is_folder);
+        let new_name = format!("{name}{suffix}");
+        let new = old
+            .parent()?
+            .join(new_name.trim().trim_end_matches(['.', ' ']));
+        // The same file in another spelling (case, trailing dots) is no other file.
+        let same = ItemKey::from_path(&new.to_string_lossy())
+            == ItemKey::from_path(&old.to_string_lossy());
+        (!same && new.exists())
+            .then(|| pecofence_core::i18n::text("此文件夹中已有同名项目。").to_string())
     }
 
     /// The toast for a name no file can have (the inline editor's Enter and commit paths).
