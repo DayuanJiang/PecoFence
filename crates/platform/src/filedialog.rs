@@ -133,6 +133,39 @@ pub fn pick_file(owner: Option<HWND>, title: &str, programs: bool) -> Result<Opt
     }
 }
 
+/// [`pick_folder`] with the picker's top-left corner at (`x`, `y`) of the screen, moved in by
+/// Windows where it would not fit on that monitor. Windows opens a common dialog at the top-left
+/// corner of its owner and, without an owner, at the corner of the screen: the owner here is a
+/// hidden window at that point (stress round marquee-13).
+pub fn pick_folder_at(x: i32, y: i32, title: &str) -> Result<Option<PathBuf>> {
+    let class = to_wide("STATIC");
+    // SAFETY: a hidden window of a system class, destroyed below on the thread that made it.
+    let owner = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW as u32,
+            PCWSTR(class.as_ptr()),
+            PCWSTR::null(),
+            WS_POPUP,
+            x,
+            y,
+            1,
+            1,
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    let picked = pick_folder((!owner.0.is_null()).then_some(owner), title);
+    if !owner.0.is_null() {
+        // SAFETY: the window made above.
+        unsafe {
+            let _ = DestroyWindow(owner);
+        }
+    }
+    picked
+}
+
 /// "Select folder" picker. `None` when the user cancelled.
 pub fn pick_folder(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> {
     let title_w = to_wide(title);

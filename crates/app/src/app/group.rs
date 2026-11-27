@@ -187,11 +187,10 @@ impl App {
         // (it stood to the end of their fade and went in one frame), unless a new rectangle
         // is being drawn already.
         if let OfferEvent::Fading(opacity) = event {
-            // The rectangle of the buttons that leave by themselves, or of 「新建栅栏」 just
+            // The rectangle of the buttons that leave by themselves, or of the button just
             // clicked: it went in the frame of the click, while the buttons took 167 ms.
             let rect = match (&self.marquee_offer, &self.marquee_offer_leaving) {
-                (Some((_, rect)), _) => Some(*rect),
-                (None, Some((_, rect))) => *rect,
+                (Some((_, rect)), _) | (None, Some((_, rect))) => Some(*rect),
                 (None, None) => None,
             };
             if self.marquee_base.is_none()
@@ -213,17 +212,15 @@ impl App {
         };
         // After a click the buttons fade out by themselves while the fence fades in: they
         // stay alive until the next rectangle's buttons take their place (`offer_new_fence`).
-        if !matches!(event, OfferEvent::Dismissed(_)) {
-            // Only the rectangle of a new fence fades (see below).
-            let fades = (event == OfferEvent::NewFence).then_some(rect);
-            self.marquee_offer_leaving = Some((offer, fades));
-        }
         // The rectangle that stayed with the buttons goes with them, unless a new rectangle
-        // is being drawn already (its band is on screen now). After 「新建栅栏」 it fades with
-        // the buttons while the fence fades in (`OfferEvent::Fading`); the folder picker of
-        // 「在此显示文件夹…」 holds the queue, so there it goes at once.
-        if self.marquee_base.is_none() && event != OfferEvent::NewFence {
-            self.hide_marquee_band();
+        // is being drawn already (its band is on screen now). After a click it fades with the
+        // buttons while the fence fades in or the folder picker opens (`OfferEvent::Fading`).
+        if matches!(event, OfferEvent::Dismissed(_)) {
+            if self.marquee_base.is_none() {
+                self.hide_marquee_band();
+            }
+        } else {
+            self.marquee_offer_leaving = Some((offer, rect));
         }
         tracing::info!(?event, ?rect, "marquee offer answered");
         // Drawn beside another fence: the same gap as a fence dragged there.
@@ -233,14 +230,12 @@ impl App {
         };
         match event {
             OfferEvent::NewFence => self.create_fence_with_rename(rect),
-            OfferEvent::ShowFolder => match pecofence_platform::filedialog::pick_folder(
-                None,
-                pecofence_core::i18n::text("选择要在桌面显示的文件夹"),
-            ) {
-                Ok(Some(folder)) => self.create_portal_in(folder, rect),
-                Ok(None) => tracing::info!("show folder here: no folder picked"),
-                Err(e) => tracing::warn!(error = %e, "folder picker failed"),
-            },
+            // The picker opens where the rectangle was.
+            OfferEvent::ShowFolder => {
+                self.pick_folder_then(rect.left, rect.top, move |app, folder| {
+                    app.create_portal_in(folder, rect)
+                })
+            }
             OfferEvent::Dismissed(_) | OfferEvent::Fading(_) => {}
         }
     }
