@@ -9,8 +9,11 @@
 #   Q  a new file filed into a fence does not scroll it under a held icon (dndin-15)
 #   X  a sorted fence says why its icons cannot be put in another order (dndin-02)
 #   W  the wheel scrolls the fence under a dragged icon (dndin-08)
+#   V  a row dragged in 列表 shows the row itself, not a large white card (dndin-09)
+#   F  a folder fence's file let go on the desktop lands there, whatever the rules say, and
+#      Ctrl+Z brings it back (dndin-11, dndin-12)
 # Parts with run.sh --var Part=...; default all. 1600x900 at 100 %.
-if (-not $Part) { $Part = 'USGPTQXW' }
+if (-not $Part) { $Part = 'USGPTQXWVF' }
 trap { PfTrap $_; continue }
 
 function Names($t) { return @(@(PfJson item list --fence $t) | Where-Object { $_ -and $_.name } | ForEach-Object { $_.name -replace '\.(txt|lnk)$', '' }) }
@@ -229,4 +232,55 @@ if ($Part -match 'W') {
   Check 'W1 the icon lands between the icons shown under the pointer after the scroll' ((Idx 'Charlie' 'aa01') -eq ($rows * 4 + 2)) "aa01 at $(Idx 'Charlie' 'aa01'), scrolled $rows rows"
   CtrlZ
   ResetAlpha
+}
+
+if ($Part -match 'V') {
+  Case 'V the picture of a dragged row (dndin-09)'
+  ResetAlpha
+  Pf fence set Alpha layout list | Out-Null; Start-Sleep -Milliseconds 1200
+  $r = FR 'Alpha'
+  $x = $r.x + 60; $y0 = $r.y + 36 + 14; $y5 = $r.y + 36 + 5 * 28 + 2
+  Hold $x $y0 $x $y5 900
+  # the shell's card is a white square of 96 px above the pointer; the row's own picture is one row high
+  $b = [Px]::Grab($x - 30, $y5 - 80, 60, 50); $b.Save("$PfShots\V-above-the-pointer.png")
+  $white = 0; for ($i = 0; $i -lt 60; $i += 3) { for ($j = 0; $j -lt 50; $j += 3) { $c = $b.GetPixel($i, $j); if ($c.R -ge 250 -and $c.G -ge 250 -and $c.B -ge 250) { $white++ } } }
+  $b.Dispose()
+  Shot 'V-hold-row'
+  Drop 900
+  Check 'V1 no white card covers the rows above the pointer while a row is dragged' ($white -lt 60) "white samples above the pointer: $white of 340"
+  Check 'V1 the row lands before the sixth row' ((Idx 'Alpha' 'aa01') -eq 4) (Short 'Alpha')
+  CtrlZ
+  Pf fence set Alpha layout icons | Out-Null; Start-Sleep -Milliseconds 800
+  ResetAlpha
+}
+
+if ($Part -match 'F') {
+  Case 'F a file of a folder fence let go on the desktop (dndin-11, dndin-12)'
+  ResetAlpha
+  $dir = "$PfRun\sd-folder"
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  foreach ($n in 'n1 合同.txt', 'n2 名单.md') { [IO.File]::WriteAllText((Join-Path $dir $n), 'p') }
+  Pf fence delete Hotel | Out-Null
+  NewFence 'RuleMd' '1140,288,300,220'
+  Pf rule add --name 'md to RuleMd' --ext md --to RuleMd | Out-Null
+  Pf fence create --portal $dir --rect '860,440,300,300' | Out-Null; Start-Sleep -Seconds 2
+  $pt = 'sd-folder'
+  $fs = FreeSpot 200 650
+  $want = "$([math]::Floor(($fs[0] - 4) / 80)),$([math]::Floor(($fs[1] - 4) / 96))"
+  $p0 = CellPt $pt 0
+  Hold $p0[0] $p0[1] $fs[0] $fs[1] 700; Drop 2500
+  $f = FenceGet 'inbox'; $it = @(@(PfJson item list --fence inbox) | Where-Object { $_.name -like 'n1*' })[0]
+  $cell = if ($it) { ($f.desktopCells."$($it.id)") -join ',' } else { 'not on the desktop' }
+  Check 'F1 the file is on the desktop in the cell it was let go in' ($cell -eq $want -and -not (Test-Path -LiteralPath (Join-Path $dir 'n1 合同.txt'))) "cell $cell, let go over cell $want"
+  CtrlZ; Start-Sleep -Milliseconds 1500
+  Check 'F1 Ctrl+Z puts the file back into its folder' ((Test-Path -LiteralPath (Join-Path $dir 'n1 合同.txt')) -and -not (Test-Path -LiteralPath (Join-Path $PfDesk 'n1 合同.txt'))) "in the folder: $(Test-Path -LiteralPath (Join-Path $dir 'n1 合同.txt')); on the desktop: $(Test-Path -LiteralPath (Join-Path $PfDesk 'n1 合同.txt'))"
+  # a file a rule would file: it stays where it was let go
+  Start-Sleep -Milliseconds 800
+  $names = @(Names $pt); $mi = [array]::IndexOf($names, ($names | Where-Object { $_ -like 'n2*' } | Select-Object -First 1))
+  $p1 = CellPt $pt $mi
+  Hold $p1[0] $p1[1] $fs[0] $fs[1] 700; Drop 2500
+  Check 'F2 a file that a rule would put into a fence stays on the desktop where it was let go' ((Idx 'inbox' 'n2') -ge 0 -and (Count 'RuleMd') -eq 0) "桌面 [$(Short 'inbox')] RuleMd [$(Short 'RuleMd')]"
+  CtrlZ; Start-Sleep -Milliseconds 1500
+  Pf fence delete $pt | Out-Null
+  Pf rule remove 'md to RuleMd' | Out-Null
 }
