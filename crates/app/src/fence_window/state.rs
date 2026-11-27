@@ -754,6 +754,9 @@ pub struct FenceViewState {
     /// on the fence: a hover peek must not open it again under that resting pointer. Lifted
     /// when the pointer leaves the fence, and by any expand.
     pub(super) peek_blocked: bool,
+    /// 收起时缩到标题的宽度: rolled up by a press on its title row, the row keeps the fence's
+    /// width until the pointer has left it (`lift_peek_block`), then narrows.
+    pub(super) compact_hold: bool,
     /// Open, but only as tall as the fences below leave room for (`rollUp.pushNeighbors`:
     /// they slide down, at most to the bottom of the work area): the window's height now.
     /// `expanded_h_px` keeps the full height, which is what is saved and what the fence opens

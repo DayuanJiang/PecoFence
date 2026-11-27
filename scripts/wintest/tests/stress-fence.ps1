@@ -3,6 +3,8 @@
 # round (run.sh --bin <df3bcdc6's build>) a FAIL is the finding showing.
 #   c01  a hover-expanded fence's arrow keeps the glyph of a rolled fence and turns when a click
 #        keeps the fence open (the click changed nothing on screen)
+#   c02  收起时缩到标题的宽度: rolled up by a click on its title row, the row keeps its width
+#        until the pointer leaves, so the second click at the same place opens it again
 #   c04  Ctrl+Z after a title drag: the fence travels back to its place (167 ms), it does not jump
 #   c05  a column of rolled fences opened one after another by their arrows: no open fence
 #        covers the title row of the next, every arrow can be clicked
@@ -19,7 +21,7 @@
 #   c13  one Esc ends a Peek also after a fence's title was clicked, dragged or double-clicked
 #   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
 # Default: every c part. 1600 x 900 at 100 %.
-if (-not $Part) { $Part = 'c01 c04 c05 c07 c08 c09 c10 c11 c12 c13' }
+if (-not $Part) { $Part = 'c01 c02 c04 c05 c07 c08 c09 c10 c11 c12 c13' }
 if (-not $Tag) { $Tag = 'after' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\pixels.ps1
@@ -160,6 +162,54 @@ if ($Part -match 'r01') {
   Park
 }
 if ($Part -match 'c01|r01') { Pf fence delete 资料 | Out-Null; Start-Sleep -Milliseconds 600 }
+
+
+if ($Part -match 'c02|r02') {
+  Pf fence create --title 资料夹 --rect '300,160,320,300' | Out-Null
+  Pf item move "$PfDesk\预算表.xlsx" "$PfDesk\发票.pdf" "$PfDesk\a.txt" --to 资料夹 | Out-Null
+  Pf settings set rollUp.compactRolled true | Out-Null
+  Start-Sleep -Seconds 1; Park
+}
+if ($Part -match 'c02') {
+  Case '02 收起时缩到标题的宽度: rolled up by a click on the arrow'
+  foreach ($k in 1, 2) {
+    $c = ChevronPt 资料夹; [G]::MoveTo($c[0] - 30, $c[1]); Start-Sleep -Milliseconds 400
+    [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1000
+    $rolled = WinS 资料夹
+    Check "02 rolled up by its arrow ($k): the row keeps its width while the pointer rests on it" ($rolled -eq '300,160,320,36' -and (FenceGet 资料夹).rolledUp) "window $rolled"
+    # the second click at the same place opens it again
+    [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1000
+    Check "02 a second click at the same place ($k) opens the fence" ((WinS 资料夹) -eq '300,160,320,300' -and -not (FenceGet 资料夹).rolledUp) "window $(WinS 资料夹)"
+    # rolled up again, the pointer leaves: now the row narrows
+    [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 800
+    [G]::MoveTo($c[0], $c[1] - 80); Start-Sleep -Milliseconds 700
+    $r = Win 资料夹
+    Check "02 the pointer leaves ($k): the rolled row narrows to its title" (($r.R - $r.L) -lt 260 -and ($r.B - $r.T) -eq 36 -and $r.L -eq 300) "window $(WinS 资料夹)"
+    Pf fence unroll 资料夹 | Out-Null; Start-Sleep -Milliseconds 900; Park
+  }
+  # the pointer leaves while it still rolls up
+  $c = ChevronPt 资料夹; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 40; [G]::MoveTo($c[0], $c[1] - 80); Start-Sleep -Milliseconds 900
+  $r = Win 资料夹
+  Check '02 the pointer leaves during the roll-up: narrow when it has landed' (($r.R - $r.L) -lt 260 -and ($r.B - $r.T) -eq 36) "window $(WinS 资料夹)"
+  Pf fence unroll 资料夹 | Out-Null; Start-Sleep -Milliseconds 900; Park
+  # rolled by the command line with the pointer away: narrow at once, as before
+  Pf fence roll 资料夹 | Out-Null; Start-Sleep -Milliseconds 900
+  $r = Win 资料夹
+  Check '02 rolled by the command line: narrow' (($r.R - $r.L) -lt 260) "window $(WinS 资料夹)"
+  Pf fence unroll 资料夹 | Out-Null; Start-Sleep -Milliseconds 900
+}
+if ($Part -match 'r02') {
+  RecStart "02-$Tag" -X 280 -Y 130 -W 400 -H 360 -Fps 25
+  $r = Win 资料夹; $c = @(($r.R - 9), ($r.T + 30))
+  RecMark '点箭头收起'
+  [G]::MoveTo($c[0] - 30, $c[1]); Start-Sleep -Milliseconds 400; [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 300
+  [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1400
+  RecMark '鼠标不动，再点一下'
+  [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1500
+  RecStop
+  Park
+}
+if ($Part -match 'c02|r02') { Pf settings set rollUp.compactRolled false | Out-Null; Pf fence delete 资料夹 | Out-Null; Start-Sleep -Milliseconds 600 }
 
 
 if ($Part -match 'c04|r04') {

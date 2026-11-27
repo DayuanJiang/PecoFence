@@ -799,6 +799,12 @@ impl FenceViewState {
         if std::mem::take(&mut self.peek_blocked) {
             tracing::debug!(fence = %self.fence_id, reason, "hover peek allowed again");
         }
+        // The row that kept its width under the pointer narrows now (at once, as when its
+        // name changes; a roll still in flight does it when it lands).
+        if std::mem::take(&mut self.compact_hold) && self.compacts() {
+            tracing::debug!(fence = %self.fence_id, reason, "rolled row narrows to its title");
+            self.queue.push(Command::RolledWidthStale(self.fence_id));
+        }
     }
 
     pub(super) fn start_roll_anim(&mut self, rolled: bool) {

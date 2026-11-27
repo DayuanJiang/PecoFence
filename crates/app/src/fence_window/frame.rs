@@ -344,6 +344,10 @@ impl FrameHandle {
                 if rolled && v.peek_blocked && !v.pointer_in_rect() {
                     v.lift_peek_block("the rolled fence is not under the pointer");
                 }
+                // The pointer left while it rolled up at its full width (`compact_hold`).
+                if rolled && !v.compact_hold && v.compacts() && !v.compact_collapsed {
+                    v.queue.push(Command::RolledWidthStale(v.fence_id));
+                }
             }
             // The resting window gets a crop cut for its final rect (one crop + upload per
             // animation, in the pass that redraws everything anyway).

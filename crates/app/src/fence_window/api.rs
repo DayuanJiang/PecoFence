@@ -322,6 +322,7 @@ impl FenceWindow {
             tip_anchor: (0, 0),
             tip_armed: false,
             lock_tip: false,
+            compact_hold: false,
             merge_tip: false,
             tip_move_at: None,
             hand_moved: Vec::new(),
@@ -2369,11 +2370,27 @@ impl FenceWindow {
             // resting pointer as a move on it. That must not start a hover peek.
             if rolled {
                 v.peek_blocked = v.pointer_in_rect();
+                // 收起时缩到标题的宽度, rolled up by a press on the title row (the arrow, a
+                // double-click): the row keeps its width until the pointer leaves it. Narrowed
+                // at once, the arrow went from under the pointer, and the click that should
+                // open the fence again went to the desktop.
+                let pt = window::cursor_pos();
+                let r = window::window_rect(v.hwnd);
+                let row_top = if v.row_bottom {
+                    r.bottom - v.title_h_px()
+                } else {
+                    r.top
+                };
+                let on_row = pt.y >= row_top && pt.y < row_top + v.title_h_px();
+                v.compact_hold = v.peek_blocked && on_row && v.compacts();
                 tracing::debug!(
                     fence = %v.fence_id,
                     blocked = v.peek_blocked,
+                    keeps_width = v.compact_hold,
                     "rolled up on request: hover peek waits until the pointer has left"
                 );
+            } else {
+                v.compact_hold = false;
             }
             v.start_roll_anim(rolled);
         });

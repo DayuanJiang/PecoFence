@@ -830,7 +830,7 @@ impl FenceViewState {
     /// `rollUp.compactRolled` applies: rolled up, the title row (no left tab column) is only as
     /// wide as it needs (GitHub #242).
     pub(super) fn compacts(&self) -> bool {
-        self.behavior.compact_rolled.get() && !self.tabs_on_rail()
+        self.behavior.compact_rolled.get() && !self.tabs_on_rail() && !self.compact_hold
     }
 
     /// Width (device px) of a rolled title row that shows all of it: the name (or the time of a
