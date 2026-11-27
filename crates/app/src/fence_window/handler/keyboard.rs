@@ -298,6 +298,16 @@ pub(super) fn on_keydown(
         k if k == msg::VK_DELETE || (k == VK_D && ctrl && !shift) => {
             if lparam & (1 << 30) != 0 {
                 tracing::debug!("delete key repeat ignored");
+            } else if v.user_delete.as_ref().is_some_and(|d| {
+                !d.expired(Instant::now()) && ids.iter().all(|id| d.ids.contains(id))
+            }) {
+                // The icons of the last Delete are still here (Windows is deleting them, or
+                // the fence has not heard yet): asking again failed, and the failure took
+                // the selection from the neighbour that was to get it.
+                tracing::debug!(
+                    items = ids.len(),
+                    "Delete while the same icons are still leaving: this press does nothing"
+                );
             } else if !ids.is_empty() {
                 // From the keyboard: the neighbour that takes the focus shows the focus ring.
                 v.user_delete = Some(UserDelete::new(ids.iter().copied().collect(), true));

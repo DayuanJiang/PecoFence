@@ -491,6 +491,15 @@ impl App {
                 if gone {
                     // An empty bin's icon turns full at once, also while its worker rests.
                     shell::recycle_bin_took_items();
+                    // The icons leave now, not with the folder watcher's next batch: from the
+                    // third change in a row that batch waits 0.4 s, and a Delete pressed
+                    // meanwhile found the deleted icon still selected (Delete, Delete, Delete
+                    // down a fence stopped after two or three).
+                    tracing::debug!(
+                        count = paths.len(),
+                        "our delete is done: the fences are read now"
+                    );
+                    self.on_fs_changed(true);
                 }
                 let count = paths.len();
                 let ms = crate::share_log::millis(started.elapsed());
