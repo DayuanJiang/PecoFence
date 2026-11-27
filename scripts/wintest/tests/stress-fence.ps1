@@ -885,14 +885,17 @@ if ($Part -match 'c15') {
     Park
   }
   [Anim]::Set($true); Start-Sleep -Milliseconds 700
-  # an icon the user put elsewhere by hand after the fence had sent it away, and Ctrl+Z after that
+  # an icon the user put elsewhere by hand after the fence had sent it away: that move is the
+  # newest step, so the first Ctrl+Z takes it back and the second one the fence's move
   $p = TitlePt 搬家; DragTo $p[0] $p[1] 800 398 20; Start-Sleep -Milliseconds 1500
   $zd = CellOf $zid
   $z = CellPx $zd; DragTo $z[0] $z[1] 1244 716 20; Start-Sleep -Milliseconds 800
   $zh = CellOf $zid
   $p = TitlePt 搬家; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
   Chord 0x11 0x5A; Start-Sleep -Milliseconds 1800
-  Check '15 an icon moved by hand since then stays where the user put it; the fence and the other icon go back' ((WinS 搬家) -eq '300,200,300,260' -and $zh -eq '15,7' -and (CellOf $zid) -eq $zh -and (CellOf $oid) -eq $o1) "fence $(WinS 搬家); zeta sent to $zd, by hand to $zh, now $(CellOf $zid); omega now $(CellOf $oid) (was $o1)"
+  $one = "fence $(WinS 搬家), zeta $(CellOf $zid), omega $(CellOf $oid)"
+  Chord 0x11 0x5A; Start-Sleep -Milliseconds 1800
+  Check '15 an icon moved by hand since then: Ctrl+Z takes that move back first, the next one the fence with both icons' ($zh -eq '15,7' -and $one -eq "fence 700,380,300,260, zeta $zd, omega 13,5" -and (WinS 搬家) -eq '300,200,300,260' -and (CellOf $zid) -eq $z1 -and (CellOf $oid) -eq $o1) "zeta sent to $zd, by hand to $zh; after one Ctrl+Z: $one; after two: fence $(WinS 搬家), zeta $(CellOf $zid) (was $z1), omega $(CellOf $oid) (was $o1)"
   Park
 }
 if ($Part -match 'r15') {
