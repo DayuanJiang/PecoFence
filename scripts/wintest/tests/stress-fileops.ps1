@@ -10,9 +10,11 @@
 #   H  fileops-10: Tab takes the name
 #   F  fileops-18: an Enter that changes the extension is held back once (restarts PecoFence with
 #      Explorer set to show extensions; keep it last)
+#   I  fileops-08: a cut icon gets its full look back when another program copies something
+#   J  fileops-09: the names follow Explorer's 文件扩展名 setting
 #   P  numbers only: how long after Ctrl+V the folder's change is taken up, six pastes in a row
 # Default: all parts.
-if (-not $Part) { $Part = 'ABCDEGHFP' }
+if (-not $Part) { $Part = 'ABCDEGHIJFP' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\rec.ps1
 function SfClean() {
@@ -40,6 +42,21 @@ function SfMk($title, $rect, $pattern) {
 function SfCodes($s) { return (($s.ToCharArray() | ForEach-Object { '{0:X2}' -f [int]$_ }) -join ' ') }
 # What F2 would rename now: the icon that has the selection and the keyboard ('' when none).
 function SfFocusName() { [G]::Press(0x71); $b = SfWaitRename 1200; Start-Sleep -Milliseconds 150; $t = SfBoxText; SfEsc; if ($null -eq $t) { return '' }; return $t }
+
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class SfShell {
+  [DllImport("shell32.dll")] static extern void SHGetSetSettings(byte[] s, uint mask, bool set);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, string l, uint f, uint t, out IntPtr r);
+  public static bool ShowExt() { var s = new byte[64]; SHGetSetSettings(s, 0x2, false); return (s[0] & 0x02) != 0; }
+  public static void SetShowExt(bool on) {
+    var s = new byte[64]; SHGetSetSettings(s, 0x2, false);
+    s[0] = on ? (byte)(s[0] | 0x02) : (byte)(s[0] & ~0x02);
+    SHGetSetSettings(s, 0x2, true);
+    IntPtr r; SendMessageTimeoutW((IntPtr)0xFFFF, 0x1A, IntPtr.Zero, "ShellState", 2, 3000, out r);
+  }
+}
+'@
 
 Case 'setup'
 CloseWindows
@@ -253,6 +270,49 @@ if ($Part -match 'H') {
   SfEsc; DeskClick | Out-Null
 }
 
+if ($Part -match 'I') {
+  Case 'I fileops-08 a cut icon after another program copies'
+  $n = @(SfNames 'Files' | Where-Object { $_ -match '^f14' })[0]
+  $p = ItemAt 'Files' $n
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; ParkMouse; Start-Sleep -Milliseconds 400
+  $whole = [Px]::Grab($p[0] - 30, $p[1] - 28, 60, 80)
+  RecStart 'fileops-08' -X $RX -Y $RY -W $RW -H 330 -Fps 20
+  Start-Sleep -Milliseconds 300
+  RecMark '按 Ctrl+X 剪切，图标变淡'
+  [G]::KeyDown(0x11); [G]::Press(0x58); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 1200
+  $cut = [Px]::Grab($p[0] - 30, $p[1] - 28, 60, 80)
+  RecMark '别的程序复制了一段文字'
+  Set-Clipboard -Value '别的程序复制的文字'; Start-Sleep -Milliseconds 2000
+  $later = [Px]::Grab($p[0] - 30, $p[1] - 28, 60, 80)
+  RecStop
+  $dCut = [math]::Round([Px]::Diff($whole, $cut, 0, 59, 0, 79), 1); $dLater = [math]::Round([Px]::Diff($whole, $later, 0, 59, 0, 79), 1)
+  Check 'I1 the cut icon looks as before two seconds after another program copied text' ($dCut -gt 3 -and $dLater -lt 1) "difference from the uncut icon: $dCut while cut, $dLater after the other copy (0 = as before)"
+  [G]::Press(0x1B); DeskClick | Out-Null
+}
+
+if ($Part -match 'J') {
+  Case 'J fileops-09 names follow the extensions setting'
+  $was = [SfShell]::ShowExt()
+  [SfShell]::SetShowExt($false); Start-Sleep -Seconds 3
+  $n0 = @(SfNames 'Files')
+  RecStart 'fileops-09' -X $RX -Y $RY -W $RW -H 330 -Fps 12
+  Start-Sleep -Milliseconds 500
+  RecMark '在资源管理器里打开「文件扩展名」'
+  [SfShell]::SetShowExt($true); Start-Sleep -Seconds 3
+  $n1 = @(SfNames 'Files')
+  RecMark '桌面上来了一个新文件'
+  DeskFile 'f99 新来的.txt' | Out-Null; Start-Sleep -Seconds 2
+  Pf item move (Join-Path $PfDesk 'f99 新来的.txt') --to Files | Out-Null; Start-Sleep -Seconds 2
+  RecStop
+  $withExt = @($n1 | Where-Object { $_ -match '\.txt$' }).Count
+  Check 'J1 every name shows its extension three seconds after the switch' ($n1.Count -gt 0 -and $withExt -eq $n1.Count -and @($n0 | Where-Object { $_ -match '\.txt$' }).Count -eq 0) "names with .txt: $withExt of $($n1.Count); before the switch: $(($n0 | Select-Object -First 3) -join ', '); after: $(($n1 | Select-Object -First 3) -join ', ')"
+  [SfShell]::SetShowExt($false); Start-Sleep -Seconds 3
+  $n2 = @(SfNames 'Files')
+  Check 'J2 switched off again, no name shows it' (@($n2 | Where-Object { $_ -match '\.txt$' }).Count -eq 0) "names: $(($n2 | Select-Object -First 4) -join ', ')"
+  [SfShell]::SetShowExt($was)
+  Remove-Item -LiteralPath (Join-Path $PfDesk 'f99 新来的.txt') -Force -ErrorAction SilentlyContinue
+}
+
 if ($Part -match 'P') {
   Case 'P how soon a paste is taken up'
   $n = @(SfNames 'Files' | Where-Object { $_ -match '^f13' })[0]
@@ -275,20 +335,6 @@ if ($Part -match 'P') {
 
 if ($Part -match 'F') {
   Case 'F fileops-18 an Enter that changes the extension'
-  Add-Type @'
-using System; using System.Runtime.InteropServices;
-public static class SfShell {
-  [DllImport("shell32.dll")] static extern void SHGetSetSettings(byte[] s, uint mask, bool set);
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, string l, uint f, uint t, out IntPtr r);
-  public static bool ShowExt() { var s = new byte[64]; SHGetSetSettings(s, 0x2, false); return (s[0] & 0x02) != 0; }
-  public static void SetShowExt(bool on) {
-    var s = new byte[64]; SHGetSetSettings(s, 0x2, false);
-    s[0] = on ? (byte)(s[0] | 0x02) : (byte)(s[0] & ~0x02);
-    SHGetSetSettings(s, 0x2, true);
-    IntPtr r; SendMessageTimeoutW((IntPtr)0xFFFF, 0x1A, IntPtr.Zero, "ShellState", 2, 3000, out r);
-  }
-}
-'@
   PfQuit
   $extWas = [SfShell]::ShowExt()
   [SfShell]::SetShowExt($true); Start-Sleep -Seconds 2
