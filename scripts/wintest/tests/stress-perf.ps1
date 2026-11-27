@@ -489,9 +489,10 @@ if ($Part -eq 'A') {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   SpFiles 'spa' 1 $N $PfDesk
   $made = $sw.ElapsedMilliseconds
-  $r = SpWatch { (SpInFence 'inbox') -ge $N } 120000
+  # The command line gets no answer while the app stands still: that counts as not there yet.
+  $r = SpWatch { try { (SpInFence 'inbox') -ge $N } catch { $false } } 120000
   $s = SpLogStalls $pos
-  $in = SpInFence 'inbox'
+  $in = -1; try { $in = SpInFence 'inbox' } catch { }
   Shot "A-$N"
   $d = "$N files written in $made ms; all in 「桌面」 after $($r.doneAt) ms; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; hang watch lines $($s.hang); private memory $mb0 MB before, $($r.peak) MB at the peak; in 「桌面」: $in"
   Check "A1 every file is in 「桌面」 and the fences answered within a second all the time (before: no answer for two and a half minutes)" ($in -ge $N -and $r.worst -lt 1000 -and $s.msg -lt 1000 -and $s.hang -eq 0) $d

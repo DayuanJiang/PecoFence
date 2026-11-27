@@ -519,6 +519,21 @@ impl FenceViewState {
         }
         if !animate {
             self.snap_item_motion();
+            // 像桌面一样排列: the cells of the new list are placed here too. Without it the next
+            // draw still had the old list's cells, laid the icons beyond them out as a plain
+            // grid inside the window and drew every one of them: 1,000 files that came to the
+            // desktop at once stopped the fences for most of a second and took 600 MB.
+            if self.desktop.is_some()
+                && let Some((_, moved)) = self.arrange_desktop()
+            {
+                tracing::debug!(
+                    fence = %self.fence_id,
+                    moved,
+                    items = self.items.len(),
+                    "desktop cells placed for the new item list (no glide)"
+                );
+                self.desktop_slots_moved |= moved;
+            }
             // A whole new list from the filter box: the old page fades out under the new one
             // (the tab switch's cross-fade without its slide) instead of a cut.
             if fade_refill
