@@ -1011,6 +1011,43 @@ pub fn data_object_for_paths(paths: &[&Path]) -> Result<IDataObject> {
     bound
 }
 
+/// Lets a drop target do its file operation in the background
+/// (`IDataObjectAsyncCapability::SetAsyncMode`), as the data objects of Explorer's own drags
+/// do: File Explorer then returns from `Drop` at once and copies, moves and asks "replace or
+/// skip" on a thread of its own. Without it `SHDoDragDrop` returns only when the target is
+/// done, and while a question of the target is open no fence takes a click.
+pub fn allow_async_drop(data: &IDataObject) {
+    const IID_ASYNC: GUID = GUID::from_u128(0x3d8b0590_f691_11d2_8ea9_006097df5bd4);
+    #[repr(C)]
+    struct AsyncVtbl {
+        base: windows_core::IUnknown_Vtbl,
+        set_async_mode:
+            unsafe extern "system" fn(*mut core::ffi::c_void, windows_core::BOOL) -> HRESULT,
+    }
+    let mut raw = core::ptr::null_mut();
+    // SAFETY: QueryInterface on a live object; `raw` holds one reference when it succeeds.
+    let found = unsafe { data.query(&IID_ASYNC, &mut raw) };
+    if found.is_err() || raw.is_null() {
+        tracing::debug!(
+            hresult = found.0,
+            "drag out: the data object has no async mode, the target works before it returns"
+        );
+        return;
+    }
+    // SAFETY: `raw` is an IDataObjectAsyncCapability (IUnknown's three methods, then
+    // SetAsyncMode); the reference it holds goes with the IUnknown wrapper.
+    let set = unsafe {
+        let vtbl = *(raw as *const *const AsyncVtbl);
+        let hr = ((*vtbl).set_async_mode)(raw, windows_core::BOOL(1));
+        drop(windows_core::IUnknown::from_raw(raw));
+        hr
+    };
+    tracing::debug!(
+        hresult = set.0,
+        "drag out: the target may do its file operation in the background (async mode)"
+    );
+}
+
 /// A data object of `text` alone (`CF_UNICODETEXT`), with `url` also as a browser link
 /// (`UniformResourceLocatorW`): what a drag of a plugin row's text or link carries out.
 pub fn data_object_for_text(text: &str, url: bool) -> Result<IDataObject> {
