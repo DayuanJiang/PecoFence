@@ -14,10 +14,11 @@
 #      fence, none goes off the screen (dndin-06)
 #   I  Windows shows its own icons: an icon dragged out of a fence stands where it was let
 #      go (dndin-07)
+#   M  after a drop the other icons are at rest as soon as the dropped one (perf-08)
 #   F  a folder fence's file let go on the desktop lands there, whatever the rules say, and
 #      Ctrl+Z brings it back (dndin-11, dndin-12)
 # Parts with run.sh --var Part=...; default all. 1600x900 at 100 %.
-if (-not $Part) { $Part = 'USGPTQXWVFOI' }
+if (-not $Part) { $Part = 'USGPTQXWVFOIM' }
 trap { PfTrap $_; continue }
 
 function Names($t) { return @(@(PfJson item list --fence $t) | Where-Object { $_ -and $_.name } | ForEach-Object { $_.name -replace '\.(txt|lnk)$', '' }) }
@@ -332,4 +333,18 @@ if ($Part -match 'I') {
   CtrlZ
   Check 'I1 Ctrl+Z puts it back into its fence' ((Short 'Alpha') -eq $AlphaStart) (Short 'Alpha')
   Pf settings set hideRealIcons true | Out-Null; Start-Sleep -Seconds 2
+}
+
+if ($Part -match 'M') {
+  Case 'M how long the icons take to settle after a drop (perf-08)'
+  ResetAlpha
+  ParkMouse 1300 800; Start-Sleep -Milliseconds 800
+  $c0 = CellPt 'Alpha' 0; $c1 = CellPt 'Alpha' 1; $c5 = CellPt 'Alpha' 5; $pitch = $c1[0] - $c0[0]
+  $pos = LogPos
+  Hold $c0[0] $c0[1] ($c5[0] - [int]($pitch / 2)) $c5[1] 300; Drop 1200
+  $drop = @(LogSince $pos 'drag-out finished') | Select-Object -Last 1
+  $rest = @(LogSince $pos 'layout motion ended') | Select-Object -Last 1
+  $ms = if ($drop -and $rest) { [int]((LogTime $rest) - (LogTime $drop)).TotalMilliseconds } else { -1 }
+  Check 'M1 after a reorder every icon is at rest within 220 ms of the release (it was about 260)' ($ms -ge 0 -and $ms -le 220) "at rest $ms ms after the release; $((LogSince $pos 'after the user.s own drop') | Select-Object -Last 1)"
+  ResetAlpha
 }

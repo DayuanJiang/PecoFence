@@ -399,6 +399,9 @@ pub(super) fn on_mousemove(
             return Some(0);
         };
         v.ole_drag = false;
+        if effect.as_ref().is_some_and(|r| r.dropped) {
+            v.dragged_out = Some(Instant::now());
+        }
         v.drag_scroll = None;
         if v.snap_scroll() {
             let _ = v.redraw_content();

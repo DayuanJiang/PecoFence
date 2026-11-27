@@ -179,6 +179,7 @@ impl FenceWindow {
             leaving: Vec::new(),
             fade_next_refill: false,
             drop_landing: None,
+            dragged_out: None,
             content_busy: false,
             chrome_busy: false,
             mouse_inside: false,

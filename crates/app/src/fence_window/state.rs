@@ -266,6 +266,9 @@ pub struct FenceViewState {
     /// Icons of our own just let go on this fence: when, and where the centre of each one's
     /// drag picture was (unscrolled content DIPs). The next list refresh starts them there.
     pub(super) drop_landing: Option<(Instant, HashMap<ItemId, (f32, f32)>)>,
+    /// When a drag out of this fence ended in a drop: the list change that follows within
+    /// `DROP_LANDING_MAX` is the user's own (its icons left for where they were let go).
+    pub(super) dragged_out: Option<Instant>,
     /// A fade was still running when the surface was last drawn: `tick` redraws it.
     pub(super) content_busy: bool,
     pub(super) chrome_busy: bool,

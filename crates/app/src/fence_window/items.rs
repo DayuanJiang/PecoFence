@@ -469,6 +469,20 @@ impl FenceViewState {
             .filter(|(at, _)| animate && at.elapsed() < DROP_LANDING_MAX)
             .map(|(_, from)| from)
             .unwrap_or_default();
+        // The user's own drop (icons let go here, or dragged out of here a moment ago): the
+        // other icons make room or close up in the time the dropped ones take to arrive
+        // (167 ms), so the whole fence is at rest when they are. A change that came by itself
+        // (a new file, a rule, a sort) keeps the calmer 250 ms.
+        let dragged_out = self
+            .dragged_out
+            .take()
+            .is_some_and(|at| at.elapsed() < DROP_LANDING_MAX);
+        let own_drop = !landing.is_empty() || dragged_out;
+        let slide = if own_drop {
+            motion::FAST
+        } else {
+            motion::NORMAL
+        };
         let added = self
             .items
             .iter()
@@ -654,20 +668,8 @@ impl FenceViewState {
                         motion.insert(
                             n.id,
                             ItemMotion {
-                                x: self.motion.tween(
-                                    fx,
-                                    c.x,
-                                    motion::NORMAL,
-                                    Curve::PointToPoint,
-                                    now,
-                                ),
-                                y: self.motion.tween(
-                                    fy,
-                                    c.y,
-                                    motion::NORMAL,
-                                    Curve::PointToPoint,
-                                    now,
-                                ),
+                                x: self.motion.tween(fx, c.x, slide, Curve::PointToPoint, now),
+                                y: self.motion.tween(fy, c.y, slide, Curve::PointToPoint, now),
                                 alpha,
                             },
                         );
@@ -705,6 +707,14 @@ impl FenceViewState {
                 landed,
                 waited,
                 "layout motion: icons arriving from a drop, new icons fading in 83 ms later"
+            );
+        }
+        if own_drop {
+            tracing::debug!(
+                landed,
+                dragged_out,
+                slide_ms = slide.as_millis() as u64,
+                "layout motion after the user's own drop: the other icons move as fast as the dropped ones"
             );
         }
         if far > 0 {
