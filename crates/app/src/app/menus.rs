@@ -519,6 +519,7 @@ impl App {
         }
         drop(shell_menu);
         match cmd {
+            CMD_ITEM_OPEN if !self.confirm_many_opens(fence, items.len()) => {}
             CMD_ITEM_OPEN => {
                 // Several folders cannot all open inside the fence: Explorer gets each.
                 let inside = items.len() == 1;

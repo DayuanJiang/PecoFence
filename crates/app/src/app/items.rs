@@ -1475,6 +1475,40 @@ impl App {
         self.push_cut_items();
     }
 
+    /// Before many items open at once (Enter on a selection, the item menu's 打开): up to
+    /// [`MANY_OPENS`] open without a question, as in File Explorer; beyond that Explorer opens
+    /// nothing, and the fences opened every one (179 programs within 3.7 s in a test, a slip of
+    /// Ctrl+A and Enter). They ask now, with 否 as the default button. True: open them.
+    pub(super) fn confirm_many_opens(&mut self, from: FenceId, count: usize) -> bool {
+        if count <= crate::commands::MANY_OPENS {
+            return true;
+        }
+        let owner = self
+            .window_for(from)
+            .map(|w| w.hwnd())
+            .unwrap_or(self.control.hwnd());
+        let prompt = pecofence_core::i18n::format("要打开这 {0} 个项目吗？", &[count.to_string()]);
+        let yes = window::confirm(owner, &prompt, pecofence_core::i18n::text("打开"));
+        tracing::info!(count, yes, "many items opened at once: asked first");
+        yes
+    }
+
+    /// Enter on more than [`MANY_OPENS`] selected items of `from`: asked, then each opens as
+    /// one of several does (a folder in Explorer), through the queue so that each open counts
+    /// as before.
+    pub(super) fn launch_many(&mut self, items: Vec<ItemId>, from: FenceId) {
+        if !self.confirm_many_opens(from, items.len()) {
+            return;
+        }
+        for item in items {
+            self.queue.push(Command::LaunchItem {
+                item,
+                from,
+                inside: false,
+            });
+        }
+    }
+
     /// Opens `item`, which the user picked in fence `from`. `inside`: a folder may open inside
     /// the fence; false opens it in Explorer (one of several items opened at once, a Peek search
     /// match).

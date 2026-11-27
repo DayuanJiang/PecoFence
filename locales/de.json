@@ -1159,5 +1159,12 @@
   "栅栏里的文件在桌面上也有图标": "Dateien in Bereichen haben auch auf dem Desktop ein Symbol",
   "Windows 桌面图标现在是显示的，所以栅栏里的每个文件在桌面上还有一个图标。两个图标是同一个文件，没有多出一份。想让文件只显示在栅栏里，就隐藏 Windows 桌面图标。": "Die Windows-Desktopsymbole werden gerade angezeigt. Deshalb hat jede Datei in einem Bereich noch ein Symbol auf dem Desktop. Beide Symbole sind dieselbe Datei, es gibt keine zweite Kopie. Sollen Dateien nur in Bereichen stehen, blende die Windows-Desktopsymbole aus.",
   "隐藏 Windows 桌面图标": "Symbole ausblenden",
-  "保持显示": "Weiter anzeigen"
+  "保持显示": "Weiter anzeigen",
+  "隐藏，项目放在栅栏里": "Ausgeblendet, Elemente in Bereichen",
+  "桌面项目只显示在栅栏里，没有归类的放进“桌面”栅栏；回收站等系统图标也在“桌面”栅栏里": "Desktop-Elemente nur in Bereichen anzeigen; Unsortiertes landet im Bereich „Desktop“, ebenso Systemsymbole wie der Papierkorb",
+  "Windows 桌面照常显示所有图标，栅栏里的项目在桌面上也看得到；没有归类的项目同时出现在“桌面”栅栏里": "Der Windows-Desktop zeigt alle Symbole wie gewohnt, also auch die Elemente in Bereichen, und Unsortiertes erscheint zusätzlich im Bereich „Desktop“",
+  "Windows 桌面照常显示所有图标，栅栏里的项目在桌面上也看得到；不显示“桌面”栅栏": "Der Windows-Desktop zeigt alle Symbole wie gewohnt, also auch die Elemente in Bereichen; der Bereich „Desktop“ wird nicht angezeigt",
+  "“桌面”栅栏像桌面一样排列时，它的图标已经在 Windows 桌面上，所以不显示它；要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”": "Solange der Bereich „Desktop“ wie der Desktop angeordnet ist, liegen seine Symbole schon auf dem Windows-Desktop, daher wird er nicht angezeigt; um ihn auch anzuzeigen, schalte zuerst auf der Seite „Bereiche“ sein „Wie den Desktop anordnen“ aus",
+  "删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。关闭后不再显示，在栅栏上按 Ctrl+Z 照样能撤销": "Nach dem Löschen eines Bereichs, dem Einsortieren nach Regeln oder dem Verschieben auf einen anderen virtuellen Desktop zeigt die Ecke 10 Sekunden lang einen Hinweis mit „Rückgängig“. Aus: kein Hinweis; Strg+Z in einem Bereich macht es weiterhin rückgängig",
+  "要打开这 {0} 个项目吗？": "Diese {0} Elemente öffnen?"
 }

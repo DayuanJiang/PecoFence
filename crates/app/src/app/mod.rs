@@ -811,6 +811,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::ZoomEnded(_)
             | Command::PortalPointerIn(_)
             | Command::PointerLeftFence(_)
+            | Command::LaunchItems { .. }
             | Command::EndItemSelection { .. }
             | Command::EndNoteEdit
             | Command::CardKeysBack
@@ -2951,6 +2952,7 @@ impl App {
                 self.arrange_desktop_fence();
             }
             Command::LaunchItem { item, from, inside } => self.launch(item, from, inside),
+            Command::LaunchItems { items, from } => self.launch_many(items, from),
             Command::RunAsAdmin { fence, items } => self.run_as_admin(fence, &items),
             Command::MoveItems { items, to, at } => self.move_items_at(&items, to, at),
             Command::ReorderItems {

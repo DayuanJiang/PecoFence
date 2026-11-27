@@ -1159,5 +1159,12 @@
   "栅栏里的文件在桌面上也有图标": "Los archivos de los grupos también tienen un icono en el escritorio",
   "Windows 桌面图标现在是显示的，所以栅栏里的每个文件在桌面上还有一个图标。两个图标是同一个文件，没有多出一份。想让文件只显示在栅栏里，就隐藏 Windows 桌面图标。": "Los iconos del escritorio de Windows están visibles ahora, así que cada archivo de un grupo tiene otro icono en el escritorio. Los dos iconos son el mismo archivo, no hay una copia. Si quieres ver los archivos solo en los grupos, oculta los iconos del escritorio de Windows.",
   "隐藏 Windows 桌面图标": "Ocultar iconos",
-  "保持显示": "Dejarlos visibles"
+  "保持显示": "Dejarlos visibles",
+  "隐藏，项目放在栅栏里": "Ocultos, elementos en los grupos",
+  "桌面项目只显示在栅栏里，没有归类的放进“桌面”栅栏；回收站等系统图标也在“桌面”栅栏里": "Los elementos del escritorio se muestran solo en grupos; los no clasificados van al grupo «Escritorio», igual que iconos del sistema como la Papelera de reciclaje",
+  "Windows 桌面照常显示所有图标，栅栏里的项目在桌面上也看得到；没有归类的项目同时出现在“桌面”栅栏里": "El escritorio de Windows muestra todos sus iconos como siempre, también los de los grupos, y los elementos no clasificados también aparecen en el grupo «Escritorio»",
+  "Windows 桌面照常显示所有图标，栅栏里的项目在桌面上也看得到；不显示“桌面”栅栏": "El escritorio de Windows muestra todos sus iconos como siempre, también los de los grupos; el grupo «Escritorio» no se muestra",
+  "“桌面”栅栏像桌面一样排列时，它的图标已经在 Windows 桌面上，所以不显示它；要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”": "Mientras el grupo «Escritorio» se organiza como el escritorio, sus iconos ya están en el escritorio de Windows, así que no se muestra; para mostrarlo también, desactiva primero su «Organizar como el escritorio» en la página «Grupos»",
+  "删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。关闭后不再显示，在栅栏上按 Ctrl+Z 照样能撤销": "Después de eliminar un grupo, organizar por reglas o enviar un grupo a otro escritorio virtual, se muestra en la esquina un aviso con Deshacer durante 10 segundos. Desactivado, no se muestra; Ctrl+Z en un grupo sigue deshaciendo",
+  "要打开这 {0} 个项目吗？": "¿Abrir estos {0} elementos?"
 }

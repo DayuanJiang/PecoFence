@@ -10,6 +10,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 pub const WM_APP_COMMAND: u32 = msg::WM_APP + 1;
+/// File Explorer opens up to this many selected files with Enter and none beyond that; the
+/// fences ask before they open more (`Command::LaunchItems`, the item menu's 打开).
+pub const MANY_OPENS: usize = 15;
 /// A folder watcher queued events; `wparam != 0` asks for a desktop sync whatever the batch
 /// holds (a menu verb that changed a namespace item).
 pub const WM_APP_FS_CHANGED: u32 = msg::WM_APP + 2;
@@ -115,6 +118,12 @@ pub enum Command {
         item: ItemId,
         from: FenceId,
         inside: bool,
+    },
+    /// Open more than [`MANY_OPENS`] selected items of `from` at once (Enter): the app asks
+    /// first, then opens each as `LaunchItem` does.
+    LaunchItems {
+        items: Vec<ItemId>,
+        from: FenceId,
     },
     /// 以管理员身份运行 (Ctrl+Shift+Enter) on a selection: the single program, batch file or
     /// shortcut to one starts through Windows' UAC prompt; anything else is ignored.

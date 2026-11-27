@@ -96,6 +96,10 @@ pub(super) fn open_items(v: &FenceViewState, queue: &CommandQueue, ids: Vec<Item
             fence: v.active,
             path,
         }),
+        None if ids.len() > crate::commands::MANY_OPENS => queue.push(Command::LaunchItems {
+            items: ids,
+            from: v.active,
+        }),
         None => {
             // Several folders cannot all open inside the fence: Explorer gets each.
             let inside = ids.len() == 1;

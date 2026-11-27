@@ -271,12 +271,19 @@ pub(super) fn on_keydown(
         // would sit behind the windows the Peek uncovered).
         k if k == msg::VK_RETURN && h.behavior.floating.get() && !ids.is_empty() => {
             queue.push(Command::EndPeek("items opened with Enter"));
-            for item in ids {
-                queue.push(Command::LaunchItem {
-                    item,
+            if ids.len() > crate::commands::MANY_OPENS {
+                queue.push(Command::LaunchItems {
+                    items: ids,
                     from: v.active,
-                    inside: false,
                 });
+            } else {
+                for item in ids {
+                    queue.push(Command::LaunchItem {
+                        item,
+                        from: v.active,
+                        inside: false,
+                    });
+                }
             }
         }
         k if k == msg::VK_RETURN => open_items(v, queue, ids),

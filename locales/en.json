@@ -1159,5 +1159,12 @@
   "栅栏里的文件在桌面上也有图标": "Files in fences have an icon on the desktop too",
   "Windows 桌面图标现在是显示的，所以栅栏里的每个文件在桌面上还有一个图标。两个图标是同一个文件，没有多出一份。想让文件只显示在栅栏里，就隐藏 Windows 桌面图标。": "Windows desktop icons are shown now, so every file in a fence has one more icon on the desktop. Both icons are the same file, there is no second copy. To see files only in fences, hide the Windows desktop icons.",
   "隐藏 Windows 桌面图标": "Hide Windows desktop icons",
-  "保持显示": "Keep shown"
+  "保持显示": "Keep shown",
+  "隐藏，项目放在栅栏里": "Hidden, items in fences",
+  "桌面项目只显示在栅栏里，没有归类的放进“桌面”栅栏；回收站等系统图标也在“桌面”栅栏里": "Desktop items show only in fences; unassigned items go to the Desktop fence, and system icons such as the Recycle Bin appear there too",
+  "Windows 桌面照常显示所有图标，栅栏里的项目在桌面上也看得到；没有归类的项目同时出现在“桌面”栅栏里": "The Windows desktop shows all its icons as usual, so items in fences show on the desktop too, and unassigned items also appear in the Desktop fence",
+  "Windows 桌面照常显示所有图标，栅栏里的项目在桌面上也看得到；不显示“桌面”栅栏": "The Windows desktop shows all its icons as usual, so items in fences show on the desktop too; the Desktop fence is not shown",
+  "“桌面”栅栏像桌面一样排列时，它的图标已经在 Windows 桌面上，所以不显示它；要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”": "While the Desktop fence is arranged like the desktop, its icons are already on the Windows desktop, so it is not shown; to show it as well, first turn off its “Arrange like the desktop” on the Fences page",
+  "删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。关闭后不再显示，在栅栏上按 Ctrl+Z 照样能撤销": "After you delete a fence, sort items by the rules or send a fence to another virtual desktop, a notice with Undo shows in the corner for 10 seconds. Turned off, none shows; Ctrl+Z on a fence still undoes",
+  "要打开这 {0} 个项目吗？": "Open these {0} items?"
 }

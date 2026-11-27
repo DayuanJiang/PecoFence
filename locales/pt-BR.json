@@ -1159,5 +1159,12 @@
   "栅栏里的文件在桌面上也有图标": "Os arquivos dos grupos também têm um ícone na área de trabalho",
   "Windows 桌面图标现在是显示的，所以栅栏里的每个文件在桌面上还有一个图标。两个图标是同一个文件，没有多出一份。想让文件只显示在栅栏里，就隐藏 Windows 桌面图标。": "Os ícones da área de trabalho do Windows estão visíveis agora, então cada arquivo de um grupo tem mais um ícone na área de trabalho. Os dois ícones são o mesmo arquivo, não existe uma cópia. Para ver os arquivos só nos grupos, oculte os ícones da área de trabalho do Windows.",
   "隐藏 Windows 桌面图标": "Ocultar ícones",
-  "保持显示": "Manter visíveis"
+  "保持显示": "Manter visíveis",
+  "隐藏，项目放在栅栏里": "Ocultos, itens nos grupos",
+  "桌面项目只显示在栅栏里，没有归类的放进“桌面”栅栏；回收站等系统图标也在“桌面”栅栏里": "Os itens da área de trabalho aparecem só nos grupos; os não classificados vão para o grupo “Área de trabalho”, assim como ícones do sistema como a Lixeira",
+  "Windows 桌面照常显示所有图标，栅栏里的项目在桌面上也看得到；没有归类的项目同时出现在“桌面”栅栏里": "A área de trabalho do Windows mostra todos os ícones como sempre, inclusive os dos grupos, e os itens não classificados também aparecem no grupo “Área de trabalho”",
+  "Windows 桌面照常显示所有图标，栅栏里的项目在桌面上也看得到；不显示“桌面”栅栏": "A área de trabalho do Windows mostra todos os ícones como sempre, inclusive os dos grupos; o grupo “Área de trabalho” não aparece",
+  "“桌面”栅栏像桌面一样排列时，它的图标已经在 Windows 桌面上，所以不显示它；要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”": "Enquanto o grupo “Área de trabalho” estiver organizado como a área de trabalho, os ícones dele já estão na área de trabalho do Windows, então ele não aparece; para mostrá-lo também, desative antes o “Organizar como a área de trabalho” dele na página “Grupos”",
+  "删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。关闭后不再显示，在栅栏上按 Ctrl+Z 照样能撤销": "Depois de excluir um grupo, organizar por regras ou enviar um grupo para outra área de trabalho virtual, um aviso com Desfazer aparece no canto por 10 segundos. Desativado, nenhum aparece; Ctrl+Z em um grupo continua desfazendo",
+  "要打开这 {0} 个项目吗？": "Abrir estes {0} itens?"
 }
