@@ -817,7 +817,7 @@ function PartP() {
     Start-Sleep -Milliseconds 900
     if ((SettingsWin) -ne [IntPtr]::Zero) { $left += $d; CloseSettings; Start-Sleep -Milliseconds 400 }
   }
-  Check 'P Alt+F4 pressed 150 to 370 ms after the window shows closes it (18 of 20 times at least)' ($left.Count -le 2 -and (PfAlive)) "20 openings; still open after Alt+F4 at [$($left -join ', ')] ms"
+  Check 'P Alt+F4 pressed 150 to 370 ms after the window shows closes it every time' ($left.Count -eq 0 -and (PfAlive)) "20 openings; still open after Alt+F4 at [$($left -join ', ')] ms"
   # once the page is in, Alt+F4 still closes it, and another program's window in front keeps its own Alt+F4
   Pf settings open-ui | Out-Null; WaitWin 'PecoFence.Settings' 15 | Out-Null; Start-Sleep -Seconds 3
   [G]::SetForegroundWindow((SettingsWin)) | Out-Null; Start-Sleep -Milliseconds 300

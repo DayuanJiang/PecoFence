@@ -110,7 +110,6 @@ impl WebEnvironment {
         Ok(Self { env })
     }
 }
-
 struct HostState {
     controller: Option<Controller>,
     webview: Option<WebView>,
@@ -154,18 +153,7 @@ const CLOSE_TIMER: usize = 3;
 const CLOSE_AFTER_MS: u32 = 150;
 /// How long the title bar waits for the page before it changes anyway.
 const THEME_FALLBACK_MS: u32 = 250;
-/// `WM_TIMER` id of the host window: looks for Alt+F4 from the moment the frame shows until
-/// the page is in it. About 0.2 s after the frame shows WebView2 gives the keyboard to its own
-/// window, and only once its controller is ready, about 0.1 s later, a key pressed there
-/// comes to this window: Alt+F4 pressed in between closed nothing, about every second time
-/// (stress round marquee-17). Windows refuses Alt+F4 as a hotkey, and this window is not told
-/// when the browser's takes the keyboard, so the keys are read with `key_pressed_async`.
-const CLOSE_KEY_TIMER: usize = 4;
-const CLOSE_KEY_POLL_MS: u32 = 30;
-/// F4 counts as Alt+F4 when Alt was seen down at most this long before (the thread reads
-/// nothing for up to 0.3 s while the controller is made).
-const CLOSE_KEY_ALT_HELD: std::time::Duration = std::time::Duration::from_millis(500);
-const VK_F4: u32 = 0x73;
+
 
 pub struct SettingsHost {
     window: Window,
@@ -267,8 +255,6 @@ impl SettingsHost {
         let handler: MessageHandler = {
             let state = state.clone();
             let queue = queue.clone();
-            // When `CLOSE_KEY_TIMER` last saw Alt down.
-            let alt_seen = std::cell::Cell::new(None::<std::time::Instant>);
             Box::new(
                 move |hwnd: HWND, message: u32, wparam: usize, lparam: isize| -> Option<isize> {
                     match message {
@@ -391,35 +377,6 @@ impl SettingsHost {
                                 }
                             }
                         }
-                        msg::WM_TIMER if wparam == CLOSE_KEY_TIMER => {
-                            let f4 = window::key_pressed_async(VK_F4);
-                            // Alt goes down before F4, and a look that found Alt alone used
-                            // up what Windows remembers of that press.
-                            let now = std::time::Instant::now();
-                            if window::key_pressed_async(msg::VK_MENU) {
-                                alt_seen.set(Some(now));
-                            }
-                            let alt = alt_seen
-                                .get()
-                                .is_some_and(|at| now.duration_since(at) < CLOSE_KEY_ALT_HELD);
-                            let front = desktop::root_ancestor(desktop::foreground_window());
-                            if f4 {
-                                tracing::debug!(
-                                    alt,
-                                    ours = front == hwnd,
-                                    "settings: F4 while the browser starts"
-                                );
-                            }
-                            if f4 && alt && front == hwnd {
-                                window::kill_timer(hwnd, CLOSE_KEY_TIMER);
-                                tracing::info!(
-                                    ?kind,
-                                    "settings: Alt+F4 while the browser starts, the window closes"
-                                );
-                                window::post_message(hwnd, msg::WM_CLOSE, 0, 0);
-                            }
-                            Some(0)
-                        }
                         msg::WM_TIMER if wparam == CLOSE_TIMER => {
                             window::kill_timer(hwnd, CLOSE_TIMER);
                             // Opened again meanwhile (the tray icon, a menu): it stays.
@@ -437,6 +394,7 @@ impl SettingsHost {
                             None
                         }
                         msg::WM_DESTROY => {
+                            crate::double_ctrl::watch_close_key(hwnd, false);
                             // Where the window stood, for the next open. A maximized or
                             // minimized window has no place of its own to keep.
                             const WS_MAXIMIZE: u32 = 0x0100_0000;
@@ -521,10 +479,12 @@ impl SettingsHost {
         // Also when the command line asked for it while another program is in front.
         let front = window::claim_foreground(hwnd);
         paint::update_now(hwnd);
-        // Presses from before the window showed do not count.
-        window::key_pressed_async(VK_F4);
-        window::key_pressed_async(msg::VK_MENU);
-        window::set_timer(hwnd, CLOSE_KEY_TIMER, CLOSE_KEY_POLL_MS);
+        // About 0.2 s from now WebView2 gives the keyboard to its own window, and only once
+        // its controller is ready, about 0.1 s later, a key pressed there comes to this
+        // window; this thread reads no keys while the controller is made. Alt+F4 pressed in
+        // that time closed nothing, about every second time (stress round marquee-17).
+        // Until the page is in, Alt+F4 is read from the keyboard's raw input.
+        crate::double_ctrl::watch_close_key(hwnd, true);
         let ms = self.opened.elapsed().as_millis() as u64;
         tracing::info!(kind = ?self.kind, ms, front, "settings: window frame shown, the page follows");
     }
@@ -872,7 +832,7 @@ fn reveal(hwnd: HWND, state: &Rc<RefCell<HostState>>) {
     };
     window::kill_timer(hwnd, REVEAL_TIMER);
     // From here on the page has the keyboard and WebView2 hands Alt+F4 to the window.
-    window::kill_timer(hwnd, CLOSE_KEY_TIMER);
+    crate::double_ctrl::watch_close_key(hwnd, false);
     if !std::mem::take(&mut s.parked) {
         return;
     }
