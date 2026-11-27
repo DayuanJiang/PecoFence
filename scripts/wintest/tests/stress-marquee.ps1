@@ -11,10 +11,11 @@
 #   H  marquee-16  the settings window closed by a sent message while it loads: no crash
 #   I  marquee-18  a fence name typed in Settings and the window closed: the name is kept
 #   J  marquee-20  after a click on 「新建栅栏」 the rectangle fades with the buttons
+#   K  marquee-09  the buttons come beside the corner where the mouse was released
 #   run.sh tests/stress-marquee.ps1                       all parts, about 5 minutes, release build
 #   run.sh --var Part=ACD --var Rec=after tests/...       some parts; Rec records rec-<part>-<Rec>
 #                                                         for the before / after animations
-if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHIJ' }
+if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHIJK' }
 if (-not (Get-Variable Rec -ErrorAction SilentlyContinue)) { $Rec = '' }
 . C:\pf\kit\rec.ps1
 Add-Type @'
@@ -465,6 +466,36 @@ function PartJ() {
   [Anim]::Set($true)
 }
 if ($Part -match 'J') { PartJ }
+
+function PartK() {
+  trap { PfTrap $_; continue }
+  Case 'K marquee-09: the buttons come beside the corner where the mouse was released'
+  [Anim]::Set($true)
+  DeskClick $X0 $Y0 | Out-Null
+  $kx0 = $X0 + 20; $ky0 = $Y0 + 30; $kx1 = $X0 + 420; $ky1 = $Y0 + 290
+  $far = @()
+  foreach ($d in @(@('down-right', $kx0, $ky0, $kx1, $ky1), @('down-left', $kx1, $ky0, $kx0, $ky1), @('up-right', $kx0, $ky1, $kx1, $ky0), @('up-left', $kx1, $ky1, $kx0, $ky0))) {
+    if ($d[0] -eq 'up-left') { RecOn 'K' $fq[0] $fq[1] 520 400; RecStep '从右下往左上拖出矩形' }
+    Marq $d[1] $d[2] $d[3] $d[4] 400
+    $shown = [Mq]::WaitVis($OFFER, 1500); $or = OfferRect
+    if ($d[0] -eq 'up-left') { RecStep '松开鼠标，看按钮出现在哪里'; Start-Sleep -Milliseconds 1500; RecOff }
+    $cx = ($or.L + $or.R) / 2; $cy = ($or.T + $or.B) / 2
+    $dist = [int][math]::Sqrt(($cx - $d[3]) * ($cx - $d[3]) + ($cy - $d[4]) * ($cy - $d[4]))
+    $far += "$($d[0]):$dist"
+    Check "K dragged $($d[0]): the buttons are within 200 px of the pointer" ($shown -ge 0 -and $dist -le 200) "buttons $(RS $or), pointer $($d[3]),$($d[4]): $dist px"
+    $inside = ($or.L -lt $d[1] -or $or.L -lt $d[3]) -and ($or.B -le [math]::Min($d[2], $d[4]) -or $or.T -ge [math]::Max($d[2], $d[4]))
+    Check "K dragged $($d[0]): they stand over or under the rectangle, not on it" $inside "buttons $(RS $or), rectangle $($d[1]),$($d[2]) to $($d[3]),$($d[4])"
+    EscOffer
+  }
+  # released at the top edge of the screen: no room over the rectangle, they go inside it
+  $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  $ft = FreeRect 320 260 500 ($wa.Top + 4)
+  Marq ($ft[2] - 10) ($ft[3] - 10) ($ft[0] + 10) ($wa.Top + 3) 300
+  $shown = [Mq]::WaitVis($OFFER, 1500); $or = OfferRect
+  EscOffer
+  Check 'K released at the top edge of the screen: the buttons are on the screen, inside the rectangle' ($shown -ge 0 -and $or.T -ge $wa.Top -and $or.T -le $wa.Top + 30) "buttons $(RS $or), work area top $($wa.Top)"
+}
+if ($Part -match 'K') { PartK }
 
 Case 'cleanup'
 PfQuit

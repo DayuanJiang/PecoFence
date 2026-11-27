@@ -1,4 +1,6 @@
-//! After a rectangle on the empty desktop: two small buttons at its bottom-right corner,
+//! After a rectangle on the empty desktop: two small buttons beside the corner where the
+//! mouse button was released (they were always at the bottom-right corner: after a drag up
+//! and to the left that was 400 px and more from the pointer),
 //! 「在此显示文件夹…」 and 「＋ 新建栅栏」 (`pecofence_render::marquee_offer`). They take neither the
 //! foreground nor the keyboard, so Delete, Esc and a new drag keep working on the desktop;
 //! they fade out after [`SHOW_FOR_MS`] unless the pointer rests on them, and go at once on Esc
@@ -106,9 +108,10 @@ pub struct MarqueeOffer {
 }
 
 impl MarqueeOffer {
-    /// Shows the buttons under `rect`'s bottom-right corner (screen px), right edges lined up;
-    /// above the corner, inside the rectangle, when there is no room under it.
-    pub fn show(ctx: &FenceContext, rect: RECT) -> Result<Self> {
+    /// Shows the buttons beside the corner of `rect` (screen px) that `near`, the pointer at the
+    /// release, is at: under the rectangle at a bottom corner and over it at a top corner, the
+    /// edges on the pointer's side lined up; inside the rectangle when there is no room.
+    pub fn show(ctx: &FenceContext, rect: RECT, near: pecofence_platform::POINT) -> Result<Self> {
         let monitor = monitors::query(monitors::monitor_from_point(
             rect.right - 1,
             rect.bottom - 1,
@@ -126,11 +129,20 @@ impl MarqueeOffer {
         );
         let gap = (GAP * scale).round() as i32;
         let work = monitor.work_area;
-        let mut y = rect.bottom + gap;
-        if y + h > work.bottom {
+        let at_left = near.x - rect.left < rect.right - near.x;
+        let at_top = near.y - rect.top < rect.bottom - near.y;
+        let mut y = if at_top {
+            rect.top - gap - h
+        } else {
+            rect.bottom + gap
+        };
+        if at_top && y < work.top {
+            y = rect.top + gap;
+        } else if !at_top && y + h > work.bottom {
             y = rect.bottom - gap - h;
         }
-        let x = (rect.right - w).clamp(work.left, (work.right - w).max(work.left));
+        let x = if at_left { rect.left } else { rect.right - w };
+        let x = x.clamp(work.left, (work.right - w).max(work.left));
         let y = y.clamp(work.top, (work.bottom - h).max(work.top));
 
         let class = WindowClass::register(OFFER_CLASS, ClassOptions::default())?;

@@ -1,6 +1,6 @@
-//! The two small buttons a rectangle dragged on the empty desktop offers at its bottom-right
-//! corner (the app's `marquee_offer.rs` owns the window): 「在此显示文件夹…」 in the subtle
-//! style, then 「＋ 新建栅栏」 in the accent colour at the corner. Fluent buttons have 4 DIP
+//! The two small buttons a rectangle dragged on the empty desktop offers beside the corner
+//! where the mouse was released (the app's `marquee_offer.rs` owns the window): 「在此显示文件夹…」
+//! in the subtle style, then 「＋ 新建栅栏」 in the accent colour. Fluent buttons have 4 DIP
 //! corners, Liquid Glass ones are pills.
 
 use crate::theme::{Theme, font_icons, font_text, with_alpha};

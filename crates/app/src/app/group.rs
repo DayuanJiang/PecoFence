@@ -167,14 +167,14 @@ impl App {
         }
     }
 
-    /// A marquee on the empty desktop that touched nothing: two small buttons at its
-    /// bottom-right corner offer a fence or a folder fence there. They take neither the
+    /// A marquee on the empty desktop that touched nothing: two small buttons beside the
+    /// corner where the pointer is now offer a fence or a folder fence there. They take neither the
     /// foreground nor the keyboard (the menu that came before took both, so Delete and a new
     /// drag did nothing until it was closed).
     pub(super) fn offer_new_fence(&mut self, rect: RECT) {
         self.marquee_offer = None;
         self.marquee_offer_leaving = None;
-        match crate::marquee_offer::MarqueeOffer::show(&self.ctx, rect) {
+        match crate::marquee_offer::MarqueeOffer::show(&self.ctx, rect, window::cursor_pos()) {
             Ok(offer) => self.marquee_offer = Some((offer, rect)),
             Err(e) => tracing::warn!(error = %e, "marquee offer not shown"),
         }
