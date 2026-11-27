@@ -1129,8 +1129,16 @@ pub fn do_drag_drop(
     windows_core::link!("shell32.dll" "system" fn SHDoDragDrop(hwnd: HWND, pdata: *mut core::ffi::c_void, pdsrc: *mut core::ffi::c_void, dweffect: u32, pdweffect: *mut u32) -> windows_core::HRESULT);
     allow_drop_description_text(data);
     let source = skip_drop.map(|skip| new_drop_source(data, skip));
-    // The wheel scrolls the fence under the dragged icons, as Explorer's list does.
-    let _wheel = crate::rawinput::DragWheel::start();
+    // The wheel scrolls the fence under the dragged icons, as Explorer's list does. Only
+    // while the button is down: `source_query_continue_drag` takes the hook away at the
+    // release, before the drop, where this thread may wait for the target (a question of
+    // Explorer's, its menu after a right-button drag) and a low-level hook of a waiting
+    // thread holds up every mouse move. A drag without our own drop source gets no hook.
+    DRAG_WHEEL.with(|w| {
+        *w.borrow_mut() = source
+            .as_ref()
+            .and_then(|_| crate::rawinput::DragWheel::start());
+    });
     let mut effect: u32 = 0;
     // SAFETY: valid HWND and interfaces; a null IDropSource asks the shell for its default one.
     let hr = unsafe {
@@ -1144,6 +1152,7 @@ pub fn do_drag_drop(
             &mut effect,
         )
     };
+    DRAG_WHEEL.with(|w| w.borrow_mut().take());
     if hr.is_err() {
         tracing::warn!(error = %windows_core::Error::from_hresult(hr), "SHDoDragDrop failed");
     }
@@ -1155,6 +1164,12 @@ pub fn do_drag_drop(
         dropped: hr.0 == DRAGDROP_S_DROP || skipped,
         effect: DropEffect::from_raw(effect),
     }
+}
+
+thread_local! {
+    /// The wheel hook of the drag out of our windows that is going on (`do_drag_drop`).
+    static DRAG_WHEEL: std::cell::RefCell<Option<crate::rawinput::DragWheel>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 static DRAG_SOURCE_HELPER_FLAGS_FORMAT: OnceLock<u16> = OnceLock::new();
@@ -1336,7 +1351,13 @@ unsafe extern "system" fn source_query_continue_drag(
         );
         obj.button.set(button);
     }
-    match drag_goes_on(obj.button.get(), escape.as_bool(), key_state) {
+    let goes_on = drag_goes_on(obj.button.get(), escape.as_bool(), key_state);
+    if goes_on != Some(true) {
+        // The drag ends here (a drop or a cancel): the wheel hook goes before the target is
+        // called, see `do_drag_drop`.
+        DRAG_WHEEL.with(|w| w.borrow_mut().take());
+    }
+    match goes_on {
         Some(true) => S_OK,
         Some(false) => DRAGDROP_S_CANCEL,
         None if (obj.skip_drop)(key_state) => {
