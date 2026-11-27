@@ -385,7 +385,7 @@ pub(super) fn on_nclbuttondown(
     behavior.roll_quick.set(false);
     if let Some(v) = view.borrow_mut().as_mut() {
         v.suppress_dblclk = false;
-        v.hide_tip();
+        v.hide_tip_now("press on the title row");
         v.cancel_pending_rename();
     }
     queue.push(Command::RaiseFence(hwnd));

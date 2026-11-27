@@ -15,13 +15,19 @@ pub(super) fn on_activate(
 ) -> Option<isize> {
     let HandlerCtx { view, .. } = h;
     let inactive = wparam & 0xFFFF == 0;
-    let mut stays = inactive && {
-        let other = HWND(lparam as *mut core::ffi::c_void);
-        !other.0.is_null() && {
-            let cls = desktop::class_name(desktop::root_ancestor(other));
-            cls == "PecoFence.Rename" || cls == "#32768"
-        }
+    let other = HWND(lparam as *mut core::ffi::c_void);
+    let other_class = if other.0.is_null() {
+        String::new()
+    } else {
+        desktop::class_name(desktop::root_ancestor(other))
     };
+    tracing::debug!(
+        fence = %h.fence_id,
+        inactive,
+        other = %other_class,
+        "fence activation message: the window on the other side"
+    );
+    let mut stays = inactive && (other_class == "PecoFence.Rename" || other_class == "#32768");
     // A paste, a delete or a move of our own is running: the shell takes the activation for
     // its length and gives it back. The selection keeps its colour; a timer reads the real
     // state when the operation is over (the user may have gone to another program meanwhile).
@@ -79,7 +85,7 @@ pub(super) fn on_keydown(
         return Some(0);
     };
     v.cancel_pending_rename();
-    v.hide_tip();
+    v.hide_tip_now("key");
     let ids = v.selected_ids();
     let mut release = false;
     let shift = window::key_down(msg::VK_SHIFT);

@@ -121,6 +121,24 @@ impl FenceViewState {
         self.tip_armed = false;
     }
 
+    /// [`Self::hide_tip`] without the fade: a press, a wheel notch or a key takes the tip away
+    /// in that frame, as Explorer does. Its 250 ms fade lay over the icon while it was
+    /// selected, over the picture of a drag that began and over icons the wheel scrolled.
+    pub(super) fn hide_tip_now(&mut self, why: &'static str) {
+        window::kill_timer(self.hwnd, TIMER_TIP);
+        window::kill_timer(self.hwnd, TIMER_TIP_HIDE);
+        if let Some(t) = self.tip.as_mut() {
+            t.hide_now();
+        }
+        if self.tip_shown {
+            tracing::debug!(fence = %self.fence_id, why, "infotip taken down at once");
+            self.tip_shown = false;
+            self.tip_hidden_at = Some(Instant::now());
+        }
+        self.tip_target = None;
+        self.tip_armed = false;
+    }
+
     /// Auto-pop (TIMER_TIP_HIDE): the tip goes away but the target stays, so it does not come
     /// back until the pointer moves onto something else (comctl32 after TTDT_AUTOPOP).
     pub(super) fn autopop_tip(&mut self) {

@@ -195,7 +195,7 @@ pub(super) fn on_lbuttondown(
         v.cancel_pending_rename();
         v.suppress_dblclk = false;
         v.dblclk_blank = v.hit_item(x, y).is_none();
-        v.hide_tip();
+        v.hide_tip_now("press");
         // A press ends the short wait of hover switches that follow each other, and of rolled
         // fences that expand one after the other.
         v.tab_hover_quick = false;
@@ -864,7 +864,7 @@ pub(super) fn on_lbuttondblclk(
     if let Some(v) = guard.as_mut() {
         // A real double-click launches; it never renames.
         v.cancel_pending_rename();
-        v.hide_tip();
+        v.hide_tip_now("double-click");
         v.end_focus_mark();
         if let Some(col) = v.divider_hit(x, y) {
             // Explorer: double-clicking a divider sizes the column to fit.
@@ -1069,7 +1069,7 @@ pub(super) fn on_rbuttonup(
     };
     let pt = window::cursor_pos();
     v.cancel_pending_rename();
-    v.hide_tip();
+    v.hide_tip_now("right-click");
     if v.header_band_hit(x, y) {
         // Explorer: right-click on the column header = column chooser.
         queue.push(Command::HeaderMenu {
@@ -1287,7 +1287,7 @@ pub(super) fn on_mousewheel(
     let ctrl = wparam & msg::MK_CONTROL as usize != 0;
     let mut guard = view.borrow_mut();
     if let Some(v) = guard.as_mut() {
-        v.hide_tip();
+        v.hide_tip_now("wheel");
         if v.scrollbar_pressed() {
             // The thumb drag / track or arrow repeat owns the offset (Win32
             // SB_THUMBTRACK ignores the wheel): a notch would start a glide
