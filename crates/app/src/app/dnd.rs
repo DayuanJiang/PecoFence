@@ -308,11 +308,10 @@ impl App {
         pasted.held = held;
         self.pasted = Some(pasted);
         // The fence takes the keyboard, as Windows' desktop does when files are dropped on
-        // it: Delete, F2 and Ctrl+Z then reach what was just dropped. During a Peek the keys
-        // stay with the dimmer, as for icons of our own dropped there (`show_dropped`).
-        if self.peek.is_none() {
-            self.give_keyboard(to, "files dropped from another program");
-        }
+        // it: Delete, F2 and Ctrl+Z then reach what was just dropped. During a Peek the dimmer
+        // keeps the keyboard and hands the keys to this fence from now on. The same as for
+        // icons of our own dropped there (`keys_to_dropped`).
+        self.keys_to_dropped(to);
     }
 
     /// The shell's folder drop target took a drop onto `to` (Outlook mail, a Start-menu app): a

@@ -341,6 +341,34 @@ function P02() {
   LetGo
   Start-Sleep -Milliseconds 500
   Check 'dndout-02 three wheel notches scroll the fence while a file of File Explorer is held over it' ($up -eq 0 -and $down -ge 96) "scroll after six notches up $up, after three notches down $down"
+
+  Case '02 a file of File Explorer dropped into a fence during a Peek: the keys go to that fence (review, as R10)'
+  # The Peek key is pressed while the file is held: the fences come over the windows, and the
+  # dimmer, which has the keyboard, has been told of no fence yet.
+  Pf fence create --title Peeked --rect '1050,400,340,300' | Out-Null
+  Fill 'Peeked' 'p' 3
+  Set-Content -LiteralPath "$Dn\src\k1 速览.txt" 'x'
+  Start-Sleep -Seconds 2
+  $f = FR 'Peeked'
+  $p = ExSelect $script:ExSrc @('k1 速览.txt')
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 200
+  [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 220
+  Glide $p[0] $p[1] ($p[0] + 60) ($p[1] + 60) 8 25
+  Start-Sleep -Milliseconds 300
+  PeekKey; Start-Sleep -Milliseconds 1200
+  $dim = [G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value)
+  $peek = [G]::IsWindowVisible($dim)
+  Glide ($p[0] + 60) ($p[1] + 60) ($f.x + 170) ($f.y + 200) 14 25
+  Start-Sleep -Milliseconds 700
+  [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Seconds 3
+  $one = DumpNum 'Peeked' 'selected'
+  $fg = Fg
+  Chord 0x11 0x41; Start-Sleep -Milliseconds 800
+  $all = DumpNum 'Peeked' 'selected'
+  $still = [G]::IsWindowVisible($dim)
+  if ($still) { [G]::Press(0x1B); Start-Sleep -Milliseconds 800 }
+  Check 'R10 for a file of File Explorer: Ctrl+A right after the drop selects every icon of the fence it was dropped into' ($peek -and (ItemFence 'k1 速览.txt') -eq 'Peeked' -and $one -eq 1 -and $all -eq 4) "Peek on at the drop $peek, still on after it $still; foreground $fg; selected after the drop $one, after Ctrl+A $all of 4"
   [Anim]::Set($false)
 }
 

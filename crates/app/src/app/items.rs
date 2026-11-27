@@ -2382,8 +2382,8 @@ impl App {
     /// The fence icons were just dropped into takes the keys: F2, Delete or Enter go on with
     /// what was dropped. During a Peek the dimmer keeps the keyboard and hands the keys to the
     /// fence clicked last, which is the one the icons were dragged out of: from now on to
-    /// this one.
-    fn keys_to_dropped(&mut self, to: FenceId) {
+    /// this one. Also for what another program dropped (`dropped_files_expected`).
+    pub(super) fn keys_to_dropped(&mut self, to: FenceId) {
         let host = self.state.host_of(to);
         if self.peek.is_some() {
             if let Some(w) = self.fences.get(&host) {
