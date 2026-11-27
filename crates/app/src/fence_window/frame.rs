@@ -308,7 +308,7 @@ impl FrameHandle {
     pub fn land(&self, rolled_at_end: Option<bool>) {
         let hwnd = self.hwnd();
         // Phase 3: final geometry — lay the frozen content out once and rasterise everything.
-        let (queue, behavior) = {
+        let (queue, behavior, own_drag) = {
             let mut guard = self.view.borrow_mut();
             let Some(v) = guard.as_mut() else {
                 return;
@@ -380,7 +380,11 @@ impl FrameHandle {
                 "height animation landed"
             );
             v.anim_upward = v.row_bottom;
-            (v.queue.clone(), v.behavior.clone())
+            // A title drag the fence moves itself (Liquid Glass: no system move loop).
+            let own_drag = v.remote_drag.as_ref().is_some_and(|d| {
+                d.hwnd == hwnd && matches!(d.origin, super::tabs::WindowDragOrigin::Caption { .. })
+            });
+            (v.queue.clone(), v.behavior.clone(), own_drag)
         };
         // Landed while its title is being dragged: the drag's end records where the fence
         // rests. Recorded here, the place it was passing became a step of Ctrl+Z, also for a
@@ -389,7 +393,8 @@ impl FrameHandle {
             .size_move
             .borrow()
             .as_ref()
-            .is_some_and(|m| m.moving && m.hwnd == hwnd);
+            .is_some_and(|m| m.moving && m.hwnd == hwnd)
+            || own_drag;
         if dragged {
             tracing::debug!(fence = %self.id, "roll landed during a title drag: bounds wait for its end");
             return;

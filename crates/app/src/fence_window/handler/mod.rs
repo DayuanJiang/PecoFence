@@ -145,7 +145,33 @@ pub(super) fn finish_drag_cancel(
             group,
         } => {
             clear_hint(hinted);
-            put_back(view, hwnd, rect);
+            // A roll that landed during the drag has given the fence its size: the place goes
+            // back, the size stays (the bottom edge where the roll kept that one still). Put
+            // back whole, a fence grabbed while it opened kept the passing height for good.
+            let now = window::window_rect(hwnd);
+            let (w, height) = (now.right - now.left, now.bottom - now.top);
+            let keeps_bottom = view
+                .try_borrow()
+                .is_ok_and(|g| g.as_ref().is_some_and(|v| v.anim_upward));
+            let top = if keeps_bottom {
+                rect.bottom - height
+            } else {
+                rect.top
+            };
+            let back = RECT {
+                left: rect.left,
+                top,
+                right: rect.left + w,
+                bottom: top + height,
+            };
+            if back != rect {
+                tracing::info!(
+                    at_press = ?(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top),
+                    back = ?(back.left, back.top, w, height),
+                    "title drag cancelled: the fence goes back with the size a roll gave it meanwhile"
+                );
+            }
+            put_back(view, hwnd, back);
             restore_members(&group);
             leave_if_pointer_gone(hwnd);
         }
