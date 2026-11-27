@@ -292,21 +292,21 @@ impl App {
         }
         self.route_places
             .retain(|p, _| self.pending_routes.iter().any(|r| r.path == *p));
+        // The files of one drop or paste that landed together go to their fence in one move
+        // (the same fence and the same place between its icons), so the fence they leave and
+        // the one they come to are laid out and drawn once. One move per file did that for
+        // every file: 200 pasted files kept the fences busy for 2 s, 500 for over 20 s.
+        let mut runs: Vec<(FenceId, Option<ItemId>, bool, Vec<ItemId>)> = Vec::new();
         for (id, fence, rename) in landed {
             // Let go between the icons of the fence: in front of the icon the line stood
             // before, wherever that icon is by now (after the others when it is gone), and
             // gliding in from where it was let go.
             let place = places.remove(&id);
-            let at = place.as_ref().and_then(|p| p.before).and_then(|anchor| {
-                self.state
-                    .fence(fence)
-                    .and_then(|f| self.state.items_of(f).iter().position(|it| it.id == anchor))
-            });
+            let anchor = place.as_ref().and_then(|p| p.before);
             if let Some(place) = &place {
                 tracing::debug!(
                     %fence,
-                    anchor = place.before.is_some(),
-                    at = ?at,
+                    anchor = anchor.is_some(),
                     glide = place.from.is_some(),
                     "routed icon lands where it was let go"
                 );
@@ -314,12 +314,26 @@ impl App {
                     w.set_drop_landing(id, from);
                 }
             }
-            let moved = self.move_items_placed(&[id], fence, at);
+            match runs.last_mut() {
+                Some((f, a, r, ids)) if *f == fence && *a == anchor && !*r && !rename => {
+                    ids.push(id)
+                }
+                _ => runs.push((fence, anchor, rename, vec![id])),
+            }
+        }
+        for (fence, anchor, rename, ids) in runs {
+            let at = anchor.and_then(|anchor| {
+                self.state
+                    .fence(fence)
+                    .and_then(|f| self.state.items_of(f).iter().position(|it| it.id == anchor))
+            });
+            let moved = self.move_items_placed(&ids, fence, at);
+            tracing::debug!(%fence, files = ids.len(), moved, at = ?at, "landed files routed to their fence in one move");
             // Already in this fence when it came back (the rules filed it here, or the fence
             // still knew it from before): nothing moved, only its place changes.
             if moved == 0
                 && let Some(index) = at
-                && self.state.reorder_items(fence, &[id], index)
+                && self.state.reorder_items(fence, &ids, index)
             {
                 self.refresh_fence(fence);
                 self.schedule_save();
@@ -328,7 +342,7 @@ impl App {
                 // The rules may have filed the item here already: then nothing moved, the
                 // window does not list it yet, and the label the edit box needs has no rect.
                 self.refresh_fence(fence);
-                self.begin_item_rename(fence, id);
+                self.begin_item_rename(fence, ids[0]);
             }
         }
     }
