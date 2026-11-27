@@ -972,7 +972,7 @@ pub(super) fn on_exitsizemove(
 
 pub(super) fn on_syscommand(
     h: &HandlerCtx,
-    _hwnd: HWND,
+    hwnd: HWND,
     wparam: usize,
     lparam: isize,
 ) -> Option<isize> {
@@ -995,6 +995,12 @@ pub(super) fn on_syscommand(
     // An edge hit just before the animation started may already have queued SC_SIZE.
     if cmd == msg::SC_SIZE && rolling {
         return Some(0);
+    }
+    // The system move loop keeps the size the window has when it begins: the roll ends first,
+    // so a title drag takes the fence at the size it was rolling to (`finish_roll_now`).
+    if cmd == msg::SC_MOVE && rolling {
+        FrameHandle::of(h.fence_id, hwnd, view.clone())
+            .finish_roll_now("a title drag starts while the fence rolls");
     }
     if cmd == msg::SC_MOVE || cmd == msg::SC_SIZE {
         h.move_start

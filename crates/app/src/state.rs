@@ -2813,6 +2813,15 @@ impl AppState {
             return bottom_anchored;
         };
         let geo = geometry::normalize(px, &work);
+        // The saved rect is kept inside the work area, so a window recorded outside it reads
+        // back at another place: where a restart or `fence move` puts it (#262: a rolled title
+        // row that landed under the taskbar while its saved rect looked right).
+        let kept = geometry::denormalize(&geo, &work);
+        let off = (kept.left - px.left)
+            .abs()
+            .max((kept.top - px.top).abs())
+            .max((kept.right - px.right).abs())
+            .max((kept.bottom - px.bottom).abs());
         let expanded_h = if rolled {
             full as f32 / work.scale()
         } else {
@@ -2829,6 +2838,18 @@ impl AppState {
             f.rolled_up = rolled;
             f.bottom_anchored = bottom_anchored;
             self.dirty = true;
+            if off > 1 {
+                tracing::info!(
+                    %id,
+                    rolled,
+                    bottom_anchored,
+                    window = ?(rect.left, rect.top, rect.right, rect.bottom),
+                    recorded = ?(px.left, px.top, px.right, px.bottom),
+                    kept = ?(kept.left, kept.top, kept.right, kept.bottom),
+                    work = ?(work.left, work.top, work.right, work.bottom),
+                    "fence recorded outside its work area: the saved rect is kept inside it"
+                );
+            }
         }
         bottom_anchored
     }

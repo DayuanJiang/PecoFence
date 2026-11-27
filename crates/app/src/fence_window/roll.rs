@@ -889,6 +889,22 @@ impl FenceViewState {
             h
         };
         let mid_roll = self.roll_anim.is_some();
+        // Where the roll starts, where it goes and what decided that (#262: a hover peek opened
+        // 94 px too low and nothing in the log said from where or how tall).
+        tracing::debug!(
+            fence = %self.fence_id,
+            rolled,
+            peeking = self.peeking,
+            from = ?(cur.left, cur.top, cur_w, cur_h),
+            to_h,
+            to_w = ?to_w,
+            upward = self.anim_upward,
+            side = ?side,
+            rooms = ?self.expand_rooms_px(),
+            expanded_h = self.expanded_h_px,
+            mid_roll,
+            "roll starts"
+        );
         if rolled {
             // WinUI Expander: the content cross-fades out (83 ms linear) while the height
             // collapses; the surface stays at its expanded size and the shrinking HWND
