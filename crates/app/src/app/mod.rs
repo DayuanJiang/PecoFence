@@ -125,6 +125,10 @@ const TIMER_FS: usize = 41;
 const FS_DEBOUNCE_MS: u64 = 60;
 /// Minimum spacing between batches while changes keep streaming in (large copies).
 const FS_STORM_MS: u64 = 400;
+/// The first change after a quiet time while a file operation of our own runs (a paste, a drop
+/// into a fence, a delete) is taken up after one frame: the pasted icon came 0.1 s after the
+/// key, on Windows' desktop it is there after 0.05 s.
+const FS_OWN_MS: u64 = 15;
 const TIMER_HOUSEKEEPING: usize = 42;
 const TIMER_ICONS: usize = 43;
 const TIMER_WALLPAPER: usize = 44;
@@ -1034,6 +1038,10 @@ impl App {
             let fs_flushed: Cell<Option<Instant>> = Cell::new(None);
             // How many batches in a row began within FS_STORM_MS of the one before.
             let fs_run: Cell<u32> = Cell::new(0);
+            // The batch that is armed is the early one of our own file operation (`FS_OWN_MS`),
+            // and when the last such batch was taken: one per run of changes.
+            let fs_own = Cell::new(false);
+            let fs_own_at: Cell<Option<Instant>> = Cell::new(None);
             // The pending batch must sync the desktop even if its events all lie in portal
             // folders: a shell notice or a menu asked for it.
             let fs_desktop = Cell::new(false);
@@ -1144,12 +1152,25 @@ impl App {
                                 });
                                 let run = if soon { fs_run.get() + 1 } else { 0 };
                                 fs_run.set(run);
-                                let delay = if run >= 2 {
+                                // Our own operation's first files: no wait for more of them.
+                                // This batch is one more, ahead of the usual ones, which
+                                // gather a paste of many files as before.
+                                let own = !soon
+                                    && fs_own_at.get().is_none_or(|t| {
+                                        t.elapsed() > Duration::from_millis(FS_STORM_MS)
+                                    })
+                                    && cell.try_borrow().ok().is_some_and(|g| {
+                                        g.as_ref().is_some_and(|a| a.fileops_running > 0)
+                                    });
+                                fs_own.set(own);
+                                let delay = if own {
+                                    FS_OWN_MS
+                                } else if run >= 2 {
                                     FS_STORM_MS
                                 } else {
                                     FS_DEBOUNCE_MS
                                 };
-                                tracing::debug!(run, delay, "fs change batch armed");
+                                tracing::debug!(run, delay, own, "fs change batch armed");
                                 window::set_timer(hwnd, TIMER_FS, delay as u32);
                             }
                             Some(0)
@@ -1361,7 +1382,11 @@ impl App {
                                         window::kill_timer(hwnd, TIMER_FS);
                                         fs_armed.set(false);
                                         app.on_fs_changed(fs_desktop.take());
-                                        fs_flushed.set(Some(Instant::now()));
+                                        if fs_own.take() {
+                                            fs_own_at.set(Some(Instant::now()));
+                                        } else {
+                                            fs_flushed.set(Some(Instant::now()));
+                                        }
                                     } else {
                                         // Busy (modal loop): retry shortly; stays armed.
                                         window::set_timer(hwnd, TIMER_FS, FS_STORM_MS as u32);

@@ -15,7 +15,8 @@
 #   K  fileops-17: the name box closes when another program deletes its file
 #   L  fileops-12: Ctrl+Z after a delete Windows keeps no record of (2,000 files) says where the
 #      files are (about a minute; not in the default parts)
-#   P  numbers only: how long after Ctrl+V the folder's change is taken up, six pastes in a row
+#   P  fileops-13: a pasted copy is put into the fence within 75 ms of Ctrl+V (it waited 60 ms
+#      for more changes of the folder; Windows' desktop lists the copy after 50 to 58 ms)
 # Default: all parts.
 if (-not $Part) { $Part = 'ABCDEGHIKJFP' }
 trap { PfTrap $_; continue }
@@ -376,11 +377,11 @@ if ($Part -match 'L') {
 }
 
 if ($Part -match 'P') {
-  Case 'P how soon a paste is taken up'
+  Case 'P fileops-13 how soon a pasted copy is put into the fence'
   $n = @(SfNames 'Files' | Where-Object { $_ -match '^f13' })[0]
   $p = ItemAt 'Files' $n
   $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
-  foreach ($k in 1..6) {
+  foreach ($k in 1..7) {
     [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 300
     [G]::KeyDown(0x11); [G]::Press(0x43); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 300
     [G]::KeyDown(0x11); [G]::Press(0x56); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 1800
@@ -389,9 +390,12 @@ if ($Part -match 'P') {
   $ms = @(); $t0 = $null
   foreach ($l in $new) {
     if ($l -match '^(\S+Z)\s.*paste copies files within their folder') { $t0 = [DateTimeOffset]::Parse($Matches[1]) }
-    elseif ($t0 -and $l -match '^(\S+Z)\s.*fs change batch armed') { $ms += [int]([DateTimeOffset]::Parse($Matches[1]) - $t0).TotalMilliseconds; $t0 = $null }
+    elseif ($t0 -and $l -match '^(\S+Z)\s.*desktop change batch') { $ms += [int]([DateTimeOffset]::Parse($Matches[1]) - $t0).TotalMilliseconds; $t0 = $null }
   }
-  Check 'P ms from Ctrl+V to the folder change being taken up, six pastes in a row (numbers only)' $true "animations on: $($ms -join ', ')"
+  # The first paste of a run pays for Windows' progress window once: the six after it count.
+  $rest = @($ms | Select-Object -Skip 1 | Sort-Object)
+  $median = if ($rest.Count) { $rest[[int](($rest.Count - 1) / 2)] } else { -1 }
+  Check 'P1 the copy is put into the fence within 75 ms of Ctrl+V (median of six pastes)' ($rest.Count -ge 5 -and $median -ge 0 -and $median -le 75) "ms from Ctrl+V to the fence taking the new file: first paste $($ms | Select-Object -First 1), then $($rest -join ', '); median $median"
   Get-ChildItem -LiteralPath $PfDesk -Filter '* - Copy*' | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
