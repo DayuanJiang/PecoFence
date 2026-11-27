@@ -5,6 +5,8 @@
 #                  order; dndout-05 a replaced file shows in the fence dropped on
 #   --var Part=B   dndout-10 a picture dragged out of Edge is the picture; dndout-08 a link from a
 #                  copy-and-move source hears Copy; dndout-15 Ctrl+Z after 300 files were deleted
+#   --var Part=C   dndout-06 (part) a copy or a shortcut dragged out of a fence onto the bare desktop
+#                  lands in the cell where it was let go
 #   --var Only=02,05   only these findings; --var Rec=before|after records the clips' frames
 # 1600x900 at 100 %, English Windows (the badge texts are read by OCR).
 
@@ -551,7 +553,48 @@ function P15() {
   Log "orphans: $kept"
 }
 
-if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'AB' }
+
+function P06() {
+  trap { PfTrap $_; continue }
+  Case '06 a copy dragged out of a fence onto the bare desktop'
+  Setup0
+  Pf fence create --title Work --rect '900,60,420,300' | Out-Null
+  foreach ($n in 'k1 复制.txt', 'k2 链接.txt') { Set-Content -LiteralPath (Join-Path $PfDesk $n) 'x' }
+  Start-Sleep -Seconds 3
+  Pf item move (Join-Path $PfDesk 'k1 复制.txt') (Join-Path $PfDesk 'k2 链接.txt') --to Work | Out-Null
+  Pf fence set Work sort name | Out-Null
+  Start-Sleep -Seconds 1
+  function CellOf($file) {
+    $g = FenceGet inbox
+    $id = (@(PfJson item list --fence inbox) | Where-Object { $_.fileName -eq $file } | Select-Object -First 1).id
+    if ($id -and $g.desktopCells) { return (($g.desktopCells."$id") -join ',') }
+    return "not in the desktop fence ('$(ItemFence $file)')"
+  }
+  $spot = FreeSpot 500 500
+  $want = "$([math]::Floor(($spot[0] - 4) / 80)),$([math]::Floor(($spot[1] - 4) / 96))"
+  $p = ItemPt 'Work' 'k1 复制'
+  RecGo 'dndout-06' 0 0 1340 640 12
+  RecM '按住 Ctrl 把图标从栅栏拖到桌面空白处'
+  Carry $p[0] $p[1] $spot[0] $spot[1] @(0x11)
+  RecM '松开鼠标'
+  LetGo @(0x11)
+  Start-Sleep -Seconds 3
+  RecM '结果：副本出现的位置'
+  Start-Sleep -Milliseconds 1500
+  RecEnd
+  $cell = CellOf 'k1 复制 - Copy.txt'
+  Check 'dndout-06 the copy made with Ctrl lands in the cell where it was let go' ($cell -eq $want) "let go at $($spot -join ','), cell $want; the copy is in cell $cell"
+  $spot2 = FreeSpot 500 300
+  $want2 = "$([math]::Floor(($spot2[0] - 4) / 80)),$([math]::Floor(($spot2[1] - 4) / 96))"
+  $p = ItemPt 'Work' 'k2 链接'
+  Carry $p[0] $p[1] $spot2[0] $spot2[1] @(0x12)
+  LetGo @(0x12)
+  Start-Sleep -Seconds 3
+  $cell = CellOf 'k2 链接 - Shortcut.lnk'
+  Check 'dndout-06 the shortcut made with Alt lands in the cell where it was let go' ($cell -eq $want2) "let go at $($spot2 -join ','), cell $want2; the shortcut is in cell $cell"
+}
+
+if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABC' }
 if (-not (Get-Variable Only -ErrorAction SilentlyContinue)) { $Only = '' }
 function Wanted($id) { return (-not $Only) -or (($Only -split ',') -contains $id) }
 if ($Part -match 'A') {
@@ -564,6 +607,9 @@ if ($Part -match 'B') {
   if (Wanted '10') { P10 }
   if (Wanted '08') { P08 }
   if (Wanted '15') { P15 }
+}
+if ($Part -match 'C') {
+  if (Wanted '06') { P06 }
 }
 Case 'cleanup'
 CloseMenus
