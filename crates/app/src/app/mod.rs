@@ -1225,6 +1225,8 @@ impl App {
                             {
                                 pecofence_core::usage::event_with("hotkey", "peek");
                                 app.toggle_peek();
+                            } else {
+                                menu_frames::hotkey_in_menu(wparam, lparam);
                             }
                             Some(0)
                         }
@@ -1267,6 +1269,8 @@ impl App {
                             {
                                 pecofence_core::usage::event_with("hotkey", "plugin");
                                 app.plugin_key_pressed(wparam as i32);
+                            } else {
+                                menu_frames::hotkey_in_menu(wparam, lparam);
                             }
                             Some(0)
                         }
@@ -1276,6 +1280,8 @@ impl App {
                             {
                                 pecofence_core::usage::event_with("hotkey", "windows_desktop");
                                 app.set_windows_desktop(!app.windows_desktop, "hotkey");
+                            } else {
+                                menu_frames::hotkey_in_menu(wparam, lparam);
                             }
                             Some(0)
                         }
