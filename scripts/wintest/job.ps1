@@ -40,6 +40,22 @@ if ($onEc2 -or (Test-Path -LiteralPath (Join-Path $PfDesk 'EC2 Feedback.url'))) 
       Set-ItemProperty -Path $themeKey -Name $mode -Value 1 -Type DWord
     }
   }
+  # And for the places of Windows' own desktop icons: steps that place them (free-placement,
+  # stress-dndin) can leave one in the middle of the desktop. It is hidden while PecoFence runs,
+  # but a press where it stands does not bring the desktop to the front (Explorer takes it for a
+  # press on the icon), so a rectangle FreeRect puts there is never drawn (2026-11-28: the Recycle
+  # Bin stood at 364,520 on ec2-36 and polish-paste B8 made no fence). Windows packs them into
+  # their columns again when 自动排列图标 is switched on for a moment.
+  try {
+    . C:\pf\kit\deskicons.ps1
+    $cx = [int](([DeskIcons]::Spacing() -split ',')[0])
+    $far = @([DeskIcons]::List() | Where-Object { [int](($_ -split '\|')[1]) -ge $cx })
+    if ($far.Count -and -not ([DeskIcons]::Flags() -band 1)) {
+      Log "desktop: Windows' icons an earlier job left out of the first column are packed again: $(($far | ForEach-Object { ($_ -split '\|')[3] }) -join ', ')"
+      [DeskIcons]::SetFlags(1, 1) | Out-Null; Start-Sleep -Milliseconds 700
+      [DeskIcons]::SetFlags(1, 0) | Out-Null; Start-Sleep -Milliseconds 300
+    }
+  } catch { Log "desktop: Windows' icon places unreadable: $_" }
 }
 . $PfSteps
 Case 'end'
