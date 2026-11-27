@@ -3432,20 +3432,11 @@ impl App {
                 restore_focus,
             } => {
                 self.end_item_rename_visuals();
-                match self.rename_item_file(item, &name) {
-                    items::ItemRenameOutcome::Finished(final_item) => {
-                        if let Some(fence) = restore_focus {
-                            self.give_keyboard_after_item_rename(
-                                fence,
-                                final_item,
-                                "item name box committed",
-                            );
-                        } else {
-                            self.reconcile_fence_activation();
-                        }
-                    }
-                    items::ItemRenameOutcome::ShellPrompt => {}
-                }
+                // Where the icon is before it gets its new name: in a folder fence the
+                // renamed file is another item.
+                let keyboard = restore_focus.map(|fence| (fence, self.item_probe(fence, item)));
+                self.rename_item_file(item, &name);
+                self.after_item_name_box(keyboard, "item name box committed");
             }
             Command::ItemRenameCancelled {
                 fence,
@@ -3457,11 +3448,8 @@ impl App {
                     w.redraw();
                 }
                 self.roll_tip_after_name_box();
-                if restore_focus {
-                    self.give_keyboard_after_item_rename(fence, item, "item name box cancelled");
-                } else {
-                    self.reconcile_fence_activation();
-                }
+                let keyboard = restore_focus.then(|| (fence, self.item_probe(fence, item)));
+                self.after_item_name_box(keyboard, "item name box cancelled");
             }
             // Under the name box, which stays open; a Windows notification if it is gone.
             Command::RenameItemInvalid => {

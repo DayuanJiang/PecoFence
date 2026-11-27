@@ -330,15 +330,15 @@ pub enum Command {
         item: ItemId,
     },
     /// The rename popup committed a new display name for an item (file gets renamed).
-    /// `restore_focus` holds the owning fence when Enter closed the popup while it had the
-    /// keyboard.
+    /// `restore_focus` holds the fence of the item when the popup had the keyboard as it
+    /// closed (Enter, or the view scrolling under it), else None (a click elsewhere).
     RenameItemCommit {
         item: ItemId,
         name: String,
         restore_focus: Option<FenceId>,
     },
-    /// The item rename popup closed without committing (Esc, replacement or scroll).
-    /// `restore_focus` is true only when Esc closed it while it had the keyboard.
+    /// The item rename popup closed without committing (Esc, another name box opening).
+    /// `restore_focus`: it had the keyboard as it closed.
     ItemRenameCancelled {
         fence: FenceId,
         item: ItemId,

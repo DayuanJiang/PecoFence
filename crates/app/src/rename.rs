@@ -29,19 +29,6 @@ pub enum RenameTarget {
     PluginLine(FenceId, usize),
 }
 
-/// Why an active rename session closed. Only a keyboard close (`Enter` or `Esc` in the box)
-/// while the popup still owned the foreground returns keyboard focus to the fence behind it;
-/// clicking another window, opening a replacement box or programmatic closes never steal focus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CloseReason {
-    Keyboard,
-    External,
-}
-
-fn should_restore_focus(reason: CloseReason, had_keyboard: bool) -> bool {
-    reason == CloseReason::Keyboard && had_keyboard
-}
-
 struct RenameSession {
     /// The tip under the box that says why Enter did not take the name (`show_hint`); made
     /// when first needed. Before `window`: it goes first.
@@ -585,7 +572,7 @@ fn begin_rename_at(
     // title's.
     let font = item_box.map(|(_, face, weight)| (face, weight));
     let item_box = item_box.map(|(b, _, _)| b);
-    end_active_with(false, CloseReason::External);
+    end_active(false);
     CLASS.with(|c| {
         if c.borrow().is_none() {
             *c.borrow_mut() = WindowClass::register(RENAME_CLASS, ClassOptions::default()).ok();
@@ -605,7 +592,7 @@ fn begin_rename_at(
         move |hwnd: HWND, message: u32, wparam: usize, _lparam: isize| -> Option<isize> {
             match message {
                 msg::WM_COMMAND if msg::hi_u16(wparam) == edit::EN_KILLFOCUS => {
-                    end_active_with(true, CloseReason::External);
+                    end_active(true);
                     Some(0)
                 }
                 // The text changed: an icon's name box follows its lines, and the hint about
@@ -791,7 +778,7 @@ fn on_key(vk: u32) -> bool {
                     s.submit = vk == msg::VK_RETURN;
                 }
             });
-            end_active_with(true, CloseReason::Keyboard);
+            end_active(true);
         }
         return ends;
     }
@@ -811,12 +798,12 @@ fn on_key(vk: u32) -> bool {
                 false
             });
             if !kept {
-                end_active_with(true, CloseReason::Keyboard);
+                end_active(true);
             }
             true
         }
         k if k == msg::VK_ESCAPE => {
-            end_active_with(false, CloseReason::Keyboard);
+            end_active(false);
             true
         }
         _ => false,
@@ -863,10 +850,6 @@ pub fn active_fence() -> Option<FenceId> {
 
 /// Finishes the active session (if any). `commit` pushes the new title or item name.
 pub fn end_active(commit: bool) {
-    end_active_with(commit, CloseReason::External);
-}
-
-fn end_active_with(commit: bool, reason: CloseReason) {
     // `try_with`: when the app quits with a name box open, the box is destroyed while the
     // thread-local is torn down, and its EN_KILLFOCUS comes back here (a panic at exit before).
     let session = ACTIVE.try_with(|a| a.borrow_mut().take()).ok().flatten();
@@ -874,7 +857,6 @@ fn end_active_with(commit: bool, reason: CloseReason) {
         // Closed by its own keys (Enter, Esc), not by a click elsewhere: the keyboard is still
         // here and goes on to the fence below. Read before the popup is destroyed.
         let had_keyboard = desktop::foreground_window() == s.window.hwnd();
-        let restore_focus = should_restore_focus(reason, had_keyboard);
         if commit && !s.committed {
             s.committed = true;
             let text = s.edit.text();
@@ -889,7 +871,7 @@ fn end_active_with(commit: bool, reason: CloseReason) {
                     s.queue.push(Command::RenameItemCommit {
                         item,
                         name,
-                        restore_focus: restore_focus.then_some(s.fence),
+                        restore_focus: had_keyboard.then_some(s.fence),
                     })
                 }
                 RenameTarget::PluginLine(fence, row) => {
@@ -911,7 +893,7 @@ fn end_active_with(commit: bool, reason: CloseReason) {
                     s.queue.push(Command::ItemRenameCancelled {
                         fence: s.fence,
                         item,
-                        restore_focus,
+                        restore_focus: had_keyboard,
                     });
                 }
                 RenameTarget::PluginLine(fence, row) => {
@@ -930,15 +912,8 @@ fn end_active_with(commit: bool, reason: CloseReason) {
         }
         match s.target {
             RenameTarget::Fence(fence) | RenameTarget::PluginLine(fence, _) => {
-                tracing::debug!(
-                    %fence,
-                    commit,
-                    ?reason,
-                    had_keyboard,
-                    restore_focus,
-                    "fence name box closed"
-                );
-                if restore_focus {
+                tracing::debug!(%fence, commit, had_keyboard, "fence name box closed");
+                if had_keyboard {
                     s.queue.push(Command::FocusFence(fence));
                 }
             }
@@ -947,9 +922,7 @@ fn end_active_with(commit: bool, reason: CloseReason) {
                     fence = %s.fence,
                     %item,
                     commit,
-                    ?reason,
                     had_keyboard,
-                    restore_focus,
                     "item name box closed"
                 );
             }
@@ -962,9 +935,8 @@ fn end_active_with(commit: bool, reason: CloseReason) {
 #[cfg(test)]
 mod tests {
     use super::{
-        CloseReason, ITEM_BOX_MAX_LINES, TitlePlace, box_colors, has_reserved_char,
-        invalid_file_name, item_box_place, rename_hidden_suffix, rename_select_len,
-        should_restore_focus, title_box_place,
+        ITEM_BOX_MAX_LINES, TitlePlace, box_colors, has_reserved_char, invalid_file_name,
+        item_box_place, rename_hidden_suffix, rename_select_len, title_box_place,
     };
     use pecofence_core::TitleAlign;
     use pecofence_platform::RECT;
@@ -1219,13 +1191,5 @@ mod tests {
             rename_select_len("报告.docx", r"C:\d\报告.docx", false),
             Some(2)
         );
-    }
-
-    #[test]
-    fn rename_only_restores_focus_after_keyboard_close_with_foreground() {
-        assert!(should_restore_focus(CloseReason::Keyboard, true));
-        assert!(!should_restore_focus(CloseReason::Keyboard, false));
-        assert!(!should_restore_focus(CloseReason::External, true));
-        assert!(!should_restore_focus(CloseReason::External, false));
     }
 }
