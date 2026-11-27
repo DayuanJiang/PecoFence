@@ -52,6 +52,8 @@ use pecofence_platform::winevent::{SYSTEM_MENUPOPUPEND, SYSTEM_MENUPOPUPSTART};
 pub(super) const DROP_PLACE_FOR: Duration = Duration::from_secs(3);
 /// A menu that opens this close to such a release is the one a right-button drag ends in.
 const DROP_MENU_WITHIN: Duration = Duration::from_secs(1);
+/// No menu stays open this long: a count of open menus older than this is a lost one.
+const DROP_MENU_STALE: Duration = Duration::from_secs(600);
 
 /// Files dragged out of another program onto the bare desktop are taken by Explorer's desktop:
 /// PecoFence only sees new files there, and put their icons into the first free cell, far
@@ -79,6 +81,11 @@ pub(super) fn watch_desktop_drops(
         Box::new(move |event, captured| {
             match event {
                 SYSTEM_MENUPOPUPSTART => {
+                    // A count that never came back to zero (a program ended with its menu
+                    // open) starts again.
+                    if menu_since.is_none_or(|t| t.elapsed() > DROP_MENU_STALE) {
+                        menus = 0;
+                    }
                     if menus == 0 {
                         menu_since = Some(Instant::now());
                     }
