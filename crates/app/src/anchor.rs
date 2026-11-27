@@ -236,8 +236,9 @@ impl QuickHide {
     }
 }
 
-/// Smallest marquee (device pixels, either axis) that counts as "draw a fence here".
-pub const MARQUEE_MIN_PX: i32 = 48;
+/// A marquee at least this large (device pixels, either axis) that began with the second click
+/// of a double-click is a drag, not a quick hide.
+const MARQUEE_MIN_PX: i32 = 48;
 
 /// A drag on the bare desktop as it happens (Explorer's own marquee selects nothing while the
 /// icons are hidden): the fences it touches are selected, and one that touches no fence offers

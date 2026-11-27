@@ -7,7 +7,42 @@
 //! `marquee_offer.rs`), unless 「在桌面空白处拖出矩形时显示「新建栅栏」按钮」 is off.
 
 use super::*;
-use crate::anchor::{MARQUEE_MIN_PX, MarqueeEvent};
+use crate::anchor::MarqueeEvent;
+
+/// Smallest rectangle (DIPs) that offers a new fence: a title with two icons side by side
+/// under it. It was 48 device pixels each way: a small drag by habit brought the buttons up,
+/// and the fence made from it (64 x 50) held neither an icon nor its own name box.
+const OFFER_MIN_W: f32 = 160.0;
+const OFFER_MIN_H: f32 = 128.0;
+
+/// [`OFFER_MIN_W`] x [`OFFER_MIN_H`] in device pixels at `dpi`.
+fn offer_min_px(dpi: u32) -> (i32, i32) {
+    let scale = dpi.max(96) as f32 / 96.0;
+    (
+        (OFFER_MIN_W * scale).round() as i32,
+        (OFFER_MIN_H * scale).round() as i32,
+    )
+}
+
+/// A rectangle drawn on the empty desktop (screen px) has room for a fence one can use, at
+/// the scale of the monitor it was drawn on.
+fn large_enough_for_a_fence(rect: RECT) -> bool {
+    let dpi = monitors::query(monitors::monitor_from_point(rect.left, rect.top))
+        .map_or(monitors::system_dpi(), |m| m.dpi);
+    let (min_w, min_h) = offer_min_px(dpi);
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    let fits = w >= min_w && h >= min_h;
+    tracing::debug!(
+        w,
+        h,
+        min_w,
+        min_h,
+        dpi,
+        fits,
+        "desktop marquee touched nothing: room for a fence?"
+    );
+    fits
+}
 
 impl App {
     pub(super) fn on_desktop_marquee(&mut self, event: MarqueeEvent) {
@@ -64,9 +99,7 @@ impl App {
                 self.set_fence_selection(selection);
                 if touched {
                     tracing::info!(count, "fences selected on the desktop");
-                } else if rect.right - rect.left >= MARQUEE_MIN_PX
-                    && rect.bottom - rect.top >= MARQUEE_MIN_PX
-                {
+                } else if large_enough_for_a_fence(rect) {
                     if !self.state.config.settings.offer_new_fence {
                         tracing::info!("desktop marquee touched no fence; new fence offer is off");
                     } else if !self.desktop_icons_selected() {
@@ -330,5 +363,21 @@ impl App {
         if let Some(base) = self.marquee_base.as_mut() {
             base.retain(|(h, _)| *h != hwnd);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::offer_min_px;
+
+    /// The smallest rectangle that offers a new fence grows with the scale (it was 48 device
+    /// pixels at every scale: 24 DIPs on a 200 % screen).
+    #[test]
+    fn the_smallest_offered_rectangle_follows_the_scale() {
+        assert_eq!(offer_min_px(96), (160, 128));
+        assert_eq!(offer_min_px(144), (240, 192));
+        assert_eq!(offer_min_px(192), (320, 256));
+        // A monitor that reports no scale counts as 100 %.
+        assert_eq!(offer_min_px(0), (160, 128));
     }
 }
