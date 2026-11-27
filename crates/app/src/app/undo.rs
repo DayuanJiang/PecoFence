@@ -654,7 +654,7 @@ impl App {
     /// undo offer takes the new texts; beside another kind of card (a tip, the update card) it
     /// shows at the nearest free place.
     pub(super) fn offer_undo_delete(&mut self, fence: FenceId, title: &str) {
-        if !self.undo_notices_on("fence deleted") {
+        if !self.undo_notice_due("fence deleted") {
             return;
         }
         let title = pecofence_core::i18n::format("已删除栅栏“{0}”", &[title.to_string()]);
@@ -684,7 +684,7 @@ impl App {
     /// card of an earlier undo offer takes the new texts; beside another kind of card it shows
     /// at the nearest free place. Returns whether it is shown.
     pub(super) fn offer_undo_refiled(&mut self, id: u64, moved: usize) -> bool {
-        if !self.undo_notices_on("rules applied") {
+        if !self.undo_notice_due("rules applied") {
             return false;
         }
         let title = pecofence_core::i18n::format("已按规则整理 {0} 个项目", &[moved.to_string()]);
@@ -722,12 +722,10 @@ impl App {
     }
 
     /// After a fence was sent to another virtual desktop from its menu or Settings: 「“X”现在
-    /// 只在“Y”上显示」 with 撤销, unless another notice is up (Ctrl+Z still undoes it then).
+    /// 只在“Y”上显示」 with 撤销, unless another notice is up (Ctrl+Z still undoes it then). The
+    /// caller asks `undo_notice_due` first.
     /// Returns whether it is shown.
     pub(super) fn offer_undo_desktops(&mut self, fence: FenceId, title: &str, on: &str) -> bool {
-        if !self.undo_notices_on("fence sent to another desktop") {
-            return false;
-        }
         if self.notice_showing() {
             tracing::info!("undo notice not shown: another notice is up");
             return false;
@@ -758,14 +756,25 @@ impl App {
         }
     }
 
-    /// 撤销提示 (Settings › 常规, `undoNotices`) is on. Off: no card after `what`, said in the
-    /// log; Ctrl+Z on a fence still undoes it.
-    pub(super) fn undo_notices_on(&self, what: &str) -> bool {
-        let on = self.state.config.settings.undo_notices;
-        if !on {
+    /// The undo card after `what` is due: 撤销提示 (Settings › 常规, `undoNotices`) is on and
+    /// no card of this kind was shown before (each kind shows once ever, `notices.json`; with
+    /// the switch off none is used up). Otherwise no card, said in the log; Ctrl+Z on a fence
+    /// still undoes it.
+    pub(super) fn undo_notice_due(&self, what: &str) -> bool {
+        if !self.state.config.settings.undo_notices {
             tracing::info!(what, "undo notice not shown: 撤销提示 is off");
+            return false;
         }
-        on
+        let first = self.first_undo_card(what);
+        if first {
+            tracing::info!(what, "undo notice due: the first of its kind");
+        } else {
+            tracing::info!(
+                what,
+                "undo notice not shown: one of its kind was shown before; Ctrl+Z still undoes"
+            );
+        }
+        first
     }
 
     /// The undo notice was clicked, closed or timed out.

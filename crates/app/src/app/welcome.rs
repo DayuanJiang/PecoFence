@@ -69,6 +69,10 @@ struct Saved {
     live_wallpaper_told: Vec<String>,
     /// The card that says the fences' files show on the Windows desktop too was shown.
     icons_twice_shown: bool,
+    /// The undo cards that were shown (`first_undo_card`): each kind shows once.
+    undo_delete_shown: bool,
+    undo_rules_shown: bool,
+    undo_desktops_shown: bool,
 }
 
 /// What the update card did for which version (kept in `notices.json`; the app keeps a copy
@@ -236,6 +240,23 @@ impl App {
         {
             tracing::warn!(%error, "notice state not saved");
         }
+    }
+
+    /// The undo cards (`undo.rs`) show once ever, each kind by itself: whether the card after
+    /// `what` (as `undo_notice_due` names it) is the first of its kind. It counts as shown
+    /// from this call on.
+    pub(super) fn first_undo_card(&self, what: &str) -> bool {
+        let mut saved = self.load_notices();
+        let shown = match what {
+            "fence deleted" => &mut saved.undo_delete_shown,
+            "rules applied" => &mut saved.undo_rules_shown,
+            _ => &mut saved.undo_desktops_shown,
+        };
+        let first = !std::mem::replace(shown, true);
+        if first {
+            self.save_notices(&saved);
+        }
+        first
     }
 
     /// At startup: the tips on a first start, else the what's-new notice if this build has one
