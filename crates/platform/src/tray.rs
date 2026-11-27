@@ -12,6 +12,7 @@ windows_core::link!("user32.dll" "system" fn GetMenuStringW(hmenu: HMENU, uidite
 windows_core::link!("user32.dll" "system" fn EndMenu() -> windows_core::BOOL);
 /// `MFT_RADIOCHECK`: a checked item shows a bullet, as Windows marks one choice of several.
 const MFT_RADIOCHECK: u32 = 0x200;
+windows_core::link!("user32.dll" "system" fn GetSubMenu(hmenu: HMENU, npos: i32) -> HMENU);
 windows_core::link!("user32.dll" "system" fn InsertMenuW(hmenu: HMENU, uposition: u32, uflags: u32, uidnewitem: usize, lpnewitem: PCWSTR) -> windows_core::BOOL);
 
 /// Microseconds spent in [`PopupMenu`]s so far (`TrackPopupMenuEx` waits for the user).
@@ -444,6 +445,8 @@ pub struct PopupMenu {
     bitmaps: RefCell<Vec<HBITMAP>>,
     /// Item tooltips from `tip`: the item id and its text.
     tips: RefCell<Vec<(u32, String)>>,
+    /// Access keys from `key`: the letter, and the item's command id or its submenu.
+    keys: RefCell<Vec<(char, MenuKey)>>,
     /// Where the next item goes (`insert_from`); None appends.
     at: Cell<Option<u32>>,
     /// The position of the item added last, for `icon`, `tip` and `radio`.
@@ -459,6 +462,52 @@ struct MenuTips {
 
 thread_local! {
     static MENU_TIPS: RefCell<Option<MenuTips>> = const { RefCell::new(None) };
+    /// The access keys of the menu shown now (`PopupMenu::key`), for [`menu_char`].
+    static MENU_KEYS: RefCell<Vec<(char, MenuKey)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What an access key of [`PopupMenu::key`] stands for.
+#[derive(Clone, Copy, PartialEq)]
+enum MenuKey {
+    Command(u32),
+    /// A submenu's handle.
+    Submenu(usize),
+}
+
+/// `WM_MENUCHAR` of the open menu: a letter was pressed that no entry has as its access key.
+/// When it is the letter of one of our own entries in that menu (`PopupMenu::key`), the
+/// answer chooses the entry (`MNC_EXECUTE` with its position), as the letter would with an
+/// underlined access key: after a right-click, M renames and D deletes, as in Explorer.
+/// None for any other letter and for a greyed entry.
+pub fn menu_char(wparam: usize, lparam: isize) -> Option<isize> {
+    const MNC_EXECUTE: isize = 2;
+    let pressed = char::from_u32((wparam & 0xFFFF) as u32)?
+        .to_uppercase()
+        .next()?;
+    let hmenu = HMENU(lparam as *mut core::ffi::c_void);
+    let keys = MENU_KEYS.with(|k| k.try_borrow().map(|k| k.clone()).unwrap_or_default());
+    // SAFETY: plain FFI calls on the menu Windows names in the message.
+    unsafe {
+        let count = GetMenuItemCount(Some(hmenu)).max(0);
+        for pos in 0..count {
+            let here = if GetSubMenu(hmenu, pos).0.is_null() {
+                MenuKey::Command(GetMenuItemID(hmenu, pos))
+            } else {
+                MenuKey::Submenu(GetSubMenu(hmenu, pos).0 as usize)
+            };
+            if !keys.iter().any(|(c, key)| *c == pressed && *key == here) {
+                continue;
+            }
+            let greyed =
+                GetMenuState(hmenu, pos as u32, MF_BYPOSITION as u32) & MF_GRAYED as u32 != 0;
+            tracing::debug!(key = %pressed, pos, greyed, "popup menu: an access key of our own entry");
+            if greyed {
+                return None;
+            }
+            return Some((MNC_EXECUTE << 16) | pos as isize);
+        }
+    }
+    None
 }
 
 /// `WH_CALLWNDPROC` while a menu with tooltips is open: `WM_MENUSELECT` (sent to the menu's
@@ -525,6 +574,7 @@ impl PopupMenu {
             hmenu: unsafe { CreatePopupMenu() },
             bitmaps: RefCell::default(),
             tips: RefCell::default(),
+            keys: RefCell::default(),
             at: Cell::new(None),
             last: Cell::new(None),
         }
@@ -576,6 +626,27 @@ impl PopupMenu {
             flags |= (MF_GRAYED | MF_DISABLED) as u32;
         }
         self.add(flags, id as usize, PCWSTR(w.as_ptr()));
+        self
+    }
+
+    /// Gives the item added last an access key that does not show: the letter chooses the
+    /// entry while this menu is open ([`menu_char`]), as the underlined letter of Explorer's
+    /// entry of the same name does. Windows' own entries keep their letters: the system asks
+    /// for ours only when no entry of the menu has the letter.
+    pub fn key(&self, letter: char) -> &Self {
+        let Some(pos) = self.last.get() else {
+            return self;
+        };
+        // SAFETY: plain FFI calls on a menu we own.
+        let key = unsafe {
+            let sub = GetSubMenu(self.hmenu, pos as i32);
+            if sub.0.is_null() {
+                MenuKey::Command(GetMenuItemID(self.hmenu, pos as i32))
+            } else {
+                MenuKey::Submenu(sub.0 as usize)
+            }
+        };
+        self.keys.borrow_mut().push((letter.to_ascii_uppercase(), key));
         self
     }
 
@@ -677,6 +748,7 @@ impl PopupMenu {
         self.bitmaps.borrow_mut().extend(sub.bitmaps.take());
         // The hook of the menu shown looks a highlighted item's tip up by id, submenus' too.
         self.tips.borrow_mut().extend(sub.tips.take());
+        self.keys.borrow_mut().extend(sub.keys.take());
         std::mem::forget(sub);
         // The submenu handle is now owned by the parent.
         self.add(
@@ -829,6 +901,7 @@ impl PopupMenu {
         );
         // Items with tooltips: a hook on this thread sees the highlight move for as long as
         // the menu is open.
+        MENU_KEYS.with(|k| *k.borrow_mut() = self.keys.borrow().clone());
         let tips = self.tips.borrow().clone();
         let hook = if tips.is_empty() {
             None
@@ -896,6 +969,7 @@ impl PopupMenu {
         }
         // The tip window goes with the state.
         MENU_TIPS.with(|t| t.borrow_mut().take());
+        MENU_KEYS.with(|k| k.borrow_mut().clear());
         cmd
     }
 }

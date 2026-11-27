@@ -753,6 +753,9 @@ impl App {
             false,
         )
         .icon(glyph::OPEN)
+        // The letters of Explorer's 打开(O), 重命名(M) and 删除(D): they do not show, and
+        // work as there (right-click, then M).
+        .key('O')
         .default_item(CMD_ITEM_OPEN);
         if admin {
             menu.item(
@@ -797,7 +800,8 @@ impl App {
                 false,
                 false,
             )
-            .icon(glyph::RENAME);
+            .icon(glyph::RENAME)
+            .key('M');
         }
         if !single_namespace {
             menu.item(
@@ -806,7 +810,8 @@ impl App {
                 false,
                 false,
             )
-            .icon(glyph::DELETE);
+            .icon(glyph::DELETE)
+            .key('D');
         }
         menu.separator();
         if self.single_folder_of(items).is_some() {
@@ -918,19 +923,22 @@ impl App {
                 false,
                 no_files,
             )
+            .key('T')
             .item(
                 CMD_ITEM_COPY,
                 pecofence_core::i18n::text("复制\tCtrl+C"),
                 false,
                 no_files,
             )
+            .key('C')
             .separator();
             menu.item(
                 CMD_ITEM_PROPERTIES,
                 pecofence_core::i18n::text("属性\tAlt+Enter"),
                 false,
                 false,
-            );
+            )
+            .key('R');
         }
         menu.tidy_separators();
         if populated {
@@ -1275,8 +1283,10 @@ impl App {
                     .item(cmd, name, f.view.icon_size == size, false)
                     .radio();
             }
+            // The letters of Explorer's 查看(V), 排序方式(O), 新建(W), 粘贴(P) and 撤消(U).
             menu.submenu(pecofence_core::i18n::text("视图"), view_menu)
-                .icon(glyph::VIEW_ALL);
+                .icon(glyph::VIEW_ALL)
+                .key('V');
             let sort_menu = PopupMenu::new();
             sort_menu
                 .item(
@@ -1342,7 +1352,8 @@ impl App {
                     false,
                 );
             menu.submenu(pecofence_core::i18n::text("排序方式"), sort_menu)
-                .icon(glyph::SORT);
+                .icon(glyph::SORT)
+                .key('O');
             let new_menu = PopupMenu::new();
             new_menu
                 .item(
@@ -1370,13 +1381,15 @@ impl App {
             if f.smart.is_none() {
                 menu.submenu(pecofence_core::i18n::text("新建"), new_menu)
                     .icon(glyph::ADD)
+                    .key('W')
                     .item(
                         CMD_FENCE_PASTE,
                         pecofence_core::i18n::text("粘贴\tCtrl+V"),
                         false,
                         !clipboard::has_file_list(),
                     )
-                    .icon(glyph::PASTE);
+                    .icon(glyph::PASTE)
+                    .key('P');
             }
             // What Ctrl+Z would undo now (a delete, a move, a rename, …): Explorer has the
             // entry in this place, for whoever looks for it with the mouse.
@@ -1387,7 +1400,8 @@ impl App {
                     false,
                     false,
                 )
-                .icon(glyph::UNDO);
+                .icon(glyph::UNDO)
+                .key('U');
             }
             // Tabbed fences (Fences 6): split a tab out, move it along the strip, or merge this
             // fence into another window. Hidden when none of that applies.

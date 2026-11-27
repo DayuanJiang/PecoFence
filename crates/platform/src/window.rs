@@ -1105,6 +1105,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // The menu's handlers ran: the loop of TrackPopupMenuEx may return to our code next.
             crate::fpu::restore("menu message");
         }
+        // A letter that is no entry's access key in the open menu, and that Windows' part did
+        // not take either: one of our own entries may answer to it (`PopupMenu::key`).
+        const WM_MENUCHAR: u32 = 0x0120;
+        if msg == WM_MENUCHAR
+            && forwarded.is_none_or(|r| (r >> 16) & 0xFFFF == 0)
+            && let Some(result) = crate::tray::menu_char(wparam.0, lparam.0)
+        {
+            return LRESULT(result);
+        }
         if let Some(result) = forwarded {
             return LRESULT(result);
         }
