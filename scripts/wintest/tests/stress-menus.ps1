@@ -13,8 +13,9 @@
 #   A  menus-03  M, D and O after a right-click choose 重命名, 删除 and 打开, as in Explorer
 #   K  menus-12  the Peek shortcut pressed while a menu is open opens Peek
 #   W  menus-01  thirty item menus leave no thread behind (Windows' Work Folders menu extension)
+#   Z  menus-08  the menu of 500 selected files is built fast, and its Copy takes them all
 # run.sh [--bin <build>] scripts/wintest/tests/stress-menus.ps1 [--var Part=OL...]   (default: all, about 4 minutes)
-if (-not $Part) { $Part = 'OLBNRUTGEAKWS' }
+if (-not $Part) { $Part = 'OLBNRUTGEAKWSZ' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 $SmF = '常用'
@@ -401,6 +402,32 @@ if (SmOn 'S') {
   Check 'S the row''s menu opens with its three own entries first' ($pf.Count -ge 8 -and $pf[0] -eq '打开' -and $pf[2] -eq '复制路径') "rows: $($pf -join ' | ')"
   Check 'S the entries both menus have stand in the same order' ($pfCommon.Count -ge 8 -and ($pfCommon -join ' | ') -eq ($eCommon -join ' | ')) "PecoFence: $($pfCommon -join ' | ') ### Explorer: $($eCommon -join ' | ')"
   Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+}
+
+if (SmOn 'Z') {
+  Case 'Z five hundred files selected: the menu comes fast and its Copy takes them all (menus-08)'
+  $dir = "$PfRun\many"; New-Item -ItemType Directory -Force $dir | Out-Null
+  foreach ($i in 1..500) { Set-Content -LiteralPath (Join-Path $dir ("{0:D3} 报告.txt" -f $i)) -Value 'x' -Encoding ASCII }
+  Pf fence create --portal $dir --title 'Many' --rect '300,420,420,330' | Out-Null
+  Start-Sleep -Seconds 5
+  $p = CellPt 'Many' 0
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 300; Chord 0x11 0x41; Start-Sleep -Milliseconds 900
+  $built = @()
+  foreach ($k in 1..3) {
+    [G]::RClick($p[0], $p[1]); $m = MenuWin 20; Start-Sleep -Milliseconds 500
+    $line = @(PfLogAll | Where-Object { $_ -match 'item menu built.* items=500 ' }) | Select-Object -Last 1
+    if ($line -match '\bms=(\d+)') { $built += [int]$Matches[1] }
+    if ($k -lt 3) { SmEsc; Start-Sleep -Milliseconds 300 }
+  }
+  $sorted = @($built | Sort-Object); $med = if ($sorted.Count) { $sorted[[int][math]::Floor(($sorted.Count - 1) / 2)] } else { -1 }
+  Log "menus-08: 500 selected, menu built in $($built -join ' ') ms"
+  Check 'Z the menu of 500 selected files is built in under 150 ms' ($med -ge 0 -and $med -lt 150) "built ms: $($built -join ' ')"
+  [Windows.Forms.Clipboard]::Clear()
+  $t = MenuPick '^(Copy|复制)$' $m; Start-Sleep -Milliseconds 2000
+  $n = @(ClipFiles).Count
+  Check 'Z Copy from that menu puts all 500 on the clipboard' ($n -eq 500) "picked '$t', files on the clipboard: $n"
+  SmEsc; $null = DeskClick 1300 300
+  Pf fence delete 'Many' | Out-Null; Start-Sleep -Seconds 1
 }
 
 Case 'end'

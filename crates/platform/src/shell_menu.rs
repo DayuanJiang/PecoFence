@@ -546,6 +546,16 @@ fn id_lists_for(paths: &[&Path]) -> Vec<LPCITEMIDLIST> {
     {
         return children;
     }
+    // Many items of one folder: the folder is found once and each item by its name in it.
+    // Parsing a full path walks down from the desktop every time: for 2,000 selected files
+    // that was 1.0 of the 1.1 seconds the menu took, by name it is 0.07 s (stress round
+    // 2026-11-27, menus-08). A small selection goes the old way.
+    if paths.len() >= MANY_ITEMS
+        && paths.iter().all(|p| parent(p) == parent(paths[0]))
+        && let Some(children) = folder_children(paths)
+    {
+        return children;
+    }
     let mut pidls: Vec<LPCITEMIDLIST> = Vec::with_capacity(paths.len());
     for p in paths {
         let w = to_wide(&p.to_string_lossy());
@@ -558,6 +568,70 @@ fn id_lists_for(paths: &[&Path]) -> Vec<LPCITEMIDLIST> {
         }
     }
     pidls
+}
+
+/// From this many items of one folder on, their id lists are made by name in the folder
+/// ([`folder_children`]).
+const MANY_ITEMS: usize = 16;
+
+/// `paths`, all in one folder, as full id lists made of the folder's own and each item's
+/// name in it, in their order; `None` when the folder cannot be bound or an item is not
+/// found by its name (the caller parses the full paths then). Free each with `ILFree`.
+fn folder_children(paths: &[&Path]) -> Option<Vec<LPCITEMIDLIST>> {
+    windows_core::link!("shell32.dll" "system" fn ILCombine(pidl1: *const ITEMIDLIST, pidl2: *const ITEMIDLIST) -> LPITEMIDLIST);
+    let started = Instant::now();
+    let dir = to_wide(&paths.first()?.parent()?.to_string_lossy());
+    let mut parent: LPITEMIDLIST = std::ptr::null_mut();
+    // SAFETY: plain COM calls; every id list made here is handed out, or freed before leaving.
+    unsafe {
+        if SHParseDisplayName(PCWSTR(dir.as_ptr()), None, &mut parent, SFGAOF(0), None).is_err()
+            || parent.is_null()
+        {
+            return None;
+        }
+        let mut found: Vec<LPCITEMIDLIST> = Vec::with_capacity(paths.len());
+        let all = (|| {
+            let folder: IShellFolder =
+                SHGetDesktopFolder().ok()?.BindToObject(parent, None).ok()?;
+            for p in paths {
+                let name = to_wide(&p.file_name()?.to_string_lossy());
+                let mut child: LPITEMIDLIST = std::ptr::null_mut();
+                let mut attributes = 0u32;
+                let hr = folder.ParseDisplayName(
+                    HWND::default(),
+                    None,
+                    PCWSTR(name.as_ptr()),
+                    None,
+                    &mut child,
+                    &mut attributes,
+                );
+                if hr.is_err() || child.is_null() {
+                    return None;
+                }
+                let full = ILCombine(parent, child);
+                ILFree(Some(child));
+                if full.is_null() {
+                    return None;
+                }
+                found.push(full as LPCITEMIDLIST);
+            }
+            Some(())
+        })();
+        ILFree(Some(parent));
+        tracing::debug!(
+            items = paths.len(),
+            by_name = all.is_some(),
+            us = started.elapsed().as_micros() as u64,
+            "shell id lists of many items of one folder"
+        );
+        if all.is_none() {
+            for p in found {
+                ILFree(Some(p));
+            }
+            return None;
+        }
+        Some(found)
+    }
 }
 
 /// `paths` as items of the desktop root, in their order; `None` unless the desktop lists all.
@@ -845,6 +919,43 @@ impl Drop for WorkFoldersOut {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Many items of one folder get the id lists their full paths give (menus-08).
+    #[test]
+    fn items_found_by_name_have_the_id_lists_of_their_full_paths() {
+        windows_core::link!("shell32.dll" "system" fn ILIsEqual(pidl1: *const ITEMIDLIST, pidl2: *const ITEMIDLIST) -> windows_core::BOOL);
+        let _sta = crate::com::OleGuard::init();
+        let dir = std::env::temp_dir().join(format!("pf-id-lists-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<std::path::PathBuf> = (0..20)
+            .map(|i| {
+                let p = dir.join(format!("文件 {i} & more.txt"));
+                std::fs::write(&p, b"x").unwrap();
+                p
+            })
+            .collect();
+        let paths: Vec<&Path> = files.iter().map(|p| p.as_path()).collect();
+        let by_name = folder_children(&paths).expect("found by name");
+        assert_eq!(by_name.len(), paths.len());
+        for (p, pidl) in paths.iter().zip(&by_name) {
+            let w = to_wide(&p.to_string_lossy());
+            let mut full: LPITEMIDLIST = std::ptr::null_mut();
+            // SAFETY: the string outlives the call; both id lists are freed below.
+            unsafe {
+                let hr = SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut full, SFGAOF(0), None);
+                assert!(hr.is_ok() && !full.is_null());
+                assert!(ILIsEqual(*pidl, full).as_bool(), "{}", p.display());
+                ILFree(Some(full));
+                ILFree(Some(*pidl));
+            }
+        }
+        // A name that is not there: nothing, so the caller goes the old way.
+        let missing = dir.join("not there.txt");
+        let mut with_missing = paths.clone();
+        with_missing.push(missing.as_path());
+        assert!(folder_children(&with_missing).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Binds Explorer's menu for a real file and merges it into a fresh popup menu.
     #[test]
