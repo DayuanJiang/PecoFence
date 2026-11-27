@@ -566,9 +566,12 @@ impl App {
                     }
                     Err(e) => tracing::warn!(error = %e, count, ms, "shell delete failed"),
                 }
-                // The folder changes held back while the delete ran (`holds_for_own_delete`):
-                // the fences show them now, all the icons leaving together.
-                self.on_fs_changed(true);
+                // Folder changes held back while the delete ran (`holds_for_own_delete`) are
+                // shown by the call above when files went; a delete that failed part way may
+                // have taken some too.
+                if !gone {
+                    self.on_fs_changed(true);
+                }
             }
             FileOpThen::UndoCreated => {
                 match &result {
