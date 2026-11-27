@@ -234,6 +234,13 @@ const TIMER_START_ICONS: usize = 75;
 /// 退出: the fences start to fade out once File Explorer's icons are about to show (one shot;
 /// it stays armed while the App is borrowed). See `Command::Quit`.
 const TIMER_QUIT_FADE: usize = 86;
+/// After Ctrl+Z was passed on to Windows for a delete: a look at whether its files came back
+/// (`check_undone_delete`).
+const TIMER_UNDO_DELETE_CHECK: usize = 91;
+/// Windows needs two to four seconds to bring 500 files back; the first ones are there at once.
+const UNDO_DELETE_CHECK_MS: u32 = 6000;
+/// How many files of a delete are remembered for that look.
+const UNDO_DELETE_SAMPLE: usize = 20;
 /// 「临时显示 Windows 桌面」: the same wait before the fences fade out (one shot; it stays
 /// armed while the App is borrowed). See `set_windows_desktop`.
 const TIMER_WINDOWS_DESKTOP_FADE: usize = 87;
@@ -661,6 +668,8 @@ pub struct App {
     /// extension (`name_box_problem`): the same Enter again goes ahead. Forgotten when the box
     /// closes.
     ext_change_asked: Option<(ItemId, String)>,
+    /// Files of the delete whose undo was just passed on to Windows (`check_undone_delete`).
+    undone_delete: Option<Vec<PathBuf>>,
     /// Explorer's 「文件扩展名」 as last seen: when it changes, the icons' names are asked again
     /// (`follow_extensions_setting`).
     show_extensions: bool,
@@ -1372,6 +1381,14 @@ impl App {
                                     {
                                         window::kill_timer(hwnd, TIMER_START_ICONS);
                                         app.hide_icons_after_start();
+                                    }
+                                }
+                                TIMER_UNDO_DELETE_CHECK => {
+                                    if let Ok(mut guard) = cell.try_borrow_mut()
+                                        && let Some(app) = guard.as_mut()
+                                    {
+                                        window::kill_timer(hwnd, TIMER_UNDO_DELETE_CHECK);
+                                        app.check_undone_delete();
                                     }
                                 }
                                 TIMER_QUIT_FADE => {
@@ -2297,6 +2314,7 @@ impl App {
             busy: busy::BusyWatch::default(),
             cut_items: HashSet::new(),
             ext_change_asked: None,
+            undone_delete: None,
             show_extensions: pecofence_platform::shell_icons::show_extensions(),
             names_asked_again: false,
             cut_clip_seq: 0,

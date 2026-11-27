@@ -573,6 +573,7 @@
   "点“撤销”，或在栅栏上按 Ctrl+Z，就能把它找回来。": "Click Undo, or press Ctrl+Z on a fence, to get it back.",
   "点“撤销”，或在栅栏上按 Ctrl+Z，就能把它们放回原处。": "Click Undo, or press Ctrl+Z on a fence, to put them back.",
   "永久删除的文件无法撤销。": "A permanent delete cannot be undone.",
+  "这次删除无法用 Ctrl+Z 撤销。文件还在回收站里，可以到回收站里还原。": "Ctrl+Z could not undo this delete. The files are still in the Recycle Bin and can be restored from there.",
   "这次粘贴无法撤销，可以手动删除粘贴进来的文件。": "This paste cannot be undone. You can delete the pasted files yourself.",
   "撤销": "Undo",
   "其中的 {0} 个图标会回到“{1}”栅栏，文件本身不受影响。": "Icons in this fence: {0}. They'll go back to the “{1}” fence; the files themselves won't be affected.",

@@ -72,7 +72,12 @@ pub(super) enum UndoStep {
     /// A file operation the shell recorded in Windows' undo list: Ctrl+Z passes the undo on.
     /// Windows undoes the newest operation of its list, which is this one unless another
     /// program's came after it, exactly as Ctrl+Z on the desktop would.
-    Shell { what: &'static str },
+    /// `paths`: the first files of a delete, to see afterwards whether Windows brought them
+    /// back (it keeps no record of a very large delete, and its undo then does nothing).
+    Shell {
+        what: &'static str,
+        paths: Vec<PathBuf>,
+    },
     /// A file operation nothing can undo (a permanent delete): Ctrl+Z says so and stops there,
     /// rather than put back an older step the user did not mean.
     Permanent { what: &'static str },
@@ -119,7 +124,7 @@ impl UndoStep {
             Self::Renamed { .. } => "rename",
             Self::NoteLine { what, .. } => what,
             Self::Created { .. } => "new item",
-            Self::Shell { what } | Self::Permanent { what } => what,
+            Self::Shell { what, .. } | Self::Permanent { what } => what,
             Self::Merged { .. } => "merge into tabs",
             Self::Split { .. } => "tab split out",
         }
@@ -315,10 +320,46 @@ impl App {
     /// shell put it in Windows' undo list; false for one nothing can undo.
     pub(super) fn note_fileop_for_undo(&mut self, what: &'static str, recorded: bool) {
         self.push_undo(if recorded {
-            UndoStep::Shell { what }
+            UndoStep::Shell {
+                what,
+                paths: Vec::new(),
+            }
         } else {
             UndoStep::Permanent { what }
         });
+    }
+
+    /// A delete into the Recycle Bin that the user started in a fence has finished: a step of
+    /// Ctrl+Z that also remembers some of its files (`check_undone_delete`).
+    pub(super) fn note_delete_for_undo(&mut self, paths: &[PathBuf]) {
+        self.push_undo(UndoStep::Shell {
+            what: "delete",
+            paths: paths.iter().take(UNDO_DELETE_SAMPLE).cloned().collect(),
+        });
+    }
+
+    /// Some seconds after Ctrl+Z was passed on to Windows for a delete: when none of the
+    /// remembered files is back, Windows had no record of that delete (2,000 files were too
+    /// many in the tests, 500 came back) and the user is told where the files are. It did
+    /// nothing and said nothing.
+    pub(super) fn check_undone_delete(&mut self) {
+        let Some(paths) = self.undone_delete.take() else {
+            return;
+        };
+        let back = paths.iter().filter(|p| p.exists()).count();
+        tracing::info!(
+            looked_at = paths.len(),
+            back,
+            "undo of a delete: are the files back"
+        );
+        if back == 0 {
+            self.toast(
+                pecofence_core::i18n::text(
+                    "这次删除无法用 Ctrl+Z 撤销。文件还在回收站里，可以到回收站里还原。",
+                )
+                .to_string(),
+            );
+        }
     }
 
     /// The item whose file is at `path` now: on the desktop or in a folder a fence shows.
@@ -565,7 +606,18 @@ impl App {
                 self.start_undo_created(items);
                 count
             }
-            UndoStep::Shell { .. } => usize::from(self.ask_windows_to_undo()),
+            UndoStep::Shell { paths, .. } => {
+                let asked = self.ask_windows_to_undo();
+                if asked && !paths.is_empty() {
+                    self.undone_delete = Some(paths);
+                    window::set_timer(
+                        self.control.hwnd(),
+                        TIMER_UNDO_DELETE_CHECK,
+                        UNDO_DELETE_CHECK_MS,
+                    );
+                }
+                usize::from(asked)
+            }
             UndoStep::Permanent { what } => {
                 let text = if what == SHELL_PASTE_STEP {
                     pecofence_core::i18n::text("这次粘贴无法撤销，可以手动删除粘贴进来的文件。")

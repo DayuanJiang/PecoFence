@@ -13,6 +13,8 @@
 #   I  fileops-08: a cut icon gets its full look back when another program copies something
 #   J  fileops-09: the names follow Explorer's 文件扩展名 setting
 #   K  fileops-17: the name box closes when another program deletes its file
+#   L  fileops-12: Ctrl+Z after a delete Windows keeps no record of (2,000 files) says where the
+#      files are (about a minute; not in the default parts)
 #   P  numbers only: how long after Ctrl+V the folder's change is taken up, six pastes in a row
 # Default: all parts.
 if (-not $Part) { $Part = 'ABCDEGHIKJFP' }
@@ -331,6 +333,46 @@ if ($Part -match 'J') {
   Check 'J2 switched off again, no name shows it' (@($n2 | Where-Object { $_ -match '\.txt$' }).Count -eq 0) "names: $(($n2 | Select-Object -First 4) -join ', ')"
   [SfShell]::SetShowExt($was)
   Remove-Item -LiteralPath (Join-Path $PfDesk 'f99 新来的.txt') -Force -ErrorAction SilentlyContinue
+}
+
+if ($Part -match 'L') {
+  Case 'L fileops-12 Ctrl+Z after deleting 2,000 files'
+  # A delete Windows can undo: the files come back and no notice follows.
+  foreach ($k in 1..3) { DeskFile "u$k 撤销.txt" | Out-Null }
+  Start-Sleep -Seconds 2
+  SfMk 'Few' '1100,440,340,200' '^u\d 撤销'
+  ParkMouse; Start-Sleep -Seconds 2
+  $p = CellPt 'Few' 0; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 300
+  [G]::KeyDown(0x11); [G]::Press(0x41); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 400; ParkMouse
+  [G]::Press(0x2E); Start-Sleep -Milliseconds 2000
+  $gone = 3 - (SfCount '^u\d 撤销')
+  ClearPfNotices
+  [G]::KeyDown(0x11); [G]::Press(0x5A); [G]::KeyUp(0x11)
+  $quiet = ToastOcr 'PecoFence' 9
+  Check 'L0 three files deleted and undone: they are back and no notice comes' ($gone -eq 3 -and (SfCount '^u\d 撤销') -eq 3 -and -not "$quiet") "deleted: $gone; back: $(SfCount '^u\d 撤销'); notice: [$quiet]"
+  Pf fence delete Few | Out-Null
+  Pf fence create --title Many --rect '420,440,660,300' | Out-Null
+  Pf rule add --name many --ext dat --to Many | Out-Null; Start-Sleep -Seconds 1
+  foreach ($k in 1..2000) { [IO.File]::WriteAllText((Join-Path $PfDesk ('m{0:D4} 多.dat' -f $k)), "file $k") }
+  $t = [Diagnostics.Stopwatch]::StartNew(); while (@(SfNames 'Many').Count -lt 2000 -and $t.ElapsedMilliseconds -lt 60000) { Start-Sleep -Milliseconds 800 }
+  Start-Sleep -Seconds 2
+  $p = CellPt 'Many' 1; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 300
+  [G]::KeyDown(0x11); [G]::Press(0x41); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 600; ParkMouse
+  [G]::Press(0x2E)
+  $t = [Diagnostics.Stopwatch]::StartNew(); while ((SfCount '\.dat$') -gt 0 -and $t.ElapsedMilliseconds -lt 120000) { Start-Sleep -Milliseconds 300 }
+  Start-Sleep -Seconds 2
+  ClearPfNotices
+  RecStart 'fileops-12' -X 420 -Y 440 -W 1180 -H 420 -Fps 6
+  Start-Sleep -Milliseconds 500
+  RecMark '2000 个文件删进回收站以后，按 Ctrl+Z'
+  [G]::KeyDown(0x11); [G]::Press(0x5A); [G]::KeyUp(0x11)
+  $toast = ToastOcr 'PecoFence' 14
+  Start-Sleep -Seconds 2
+  RecStop
+  $back = SfCount '\.dat$'
+  Check 'L1 Windows brings nothing back, and a notice says where the files are' ($back -eq 0 -and "$toast" -match 'Ctrl|回收站|Recycle') "files back: $back of 2000; notice: [$toast]"
+  ClearPfNotices
+  Clear-RecycleBin -Force -ErrorAction SilentlyContinue
 }
 
 if ($Part -match 'P') {

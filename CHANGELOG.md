@@ -79,6 +79,7 @@
 - A cut icon gets its full look back as soon as another program copies something. It stayed half transparent until the next click or key in a fence, although nothing could paste it any more; Windows' desktop restores it at once. PecoFence now hears the clipboard change itself.
 - The icons' names follow Explorer's 「文件扩展名」 setting. A name was asked from Windows once, when its file first showed: after the setting was switched, the icons already in the fences kept their old spelling beside new files in the new one, after a restart of PecoFence too, and renaming an old icon to 「报告.pdf」 gave 「报告.pdf.txt」. When the setting changes, and once in every run, all names are asked again. The log says `Explorer's file name extensions setting was read: the icons' names are asked again`.
 - A name box closes when another program deletes or moves its file. The box stayed open over the place where the icon had been, and Enter then showed 「重命名失败：The system cannot find the file specified. (os error 2)」. Nothing is renamed and no notice comes.
+- Ctrl+Z after a delete that Windows cannot undo says so. Windows keeps no record of a very large delete (2,000 files in the tests; 500 came back), in File Explorer too: Ctrl+Z in the fence did nothing and said nothing, and the step was gone from the list. Six seconds after the undo PecoFence looks whether the files are back, and when none is it says 「这次删除无法用 Ctrl+Z 撤销。文件还在回收站里，可以到回收站里还原。」. The log says `undo of a delete: are the files back`.
 
 ## 0.5.1
 

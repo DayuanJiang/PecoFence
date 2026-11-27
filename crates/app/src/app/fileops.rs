@@ -374,6 +374,7 @@ impl App {
                 // without one, the bin switched off, a delete inside the bin), leave nothing
                 // to undo.
                 FileOpThen::Delete {
+                    paths,
                     permanent,
                     recycled,
                     ..
@@ -382,7 +383,7 @@ impl App {
                     if lost {
                         self.note_fileop_for_undo("permanent delete", false);
                     } else {
-                        self.note_fileop_for_undo("delete", true);
+                        self.note_delete_for_undo(paths);
                     }
                 }
                 FileOpThen::EmptyBin | FileOpThen::UndoCreated => {}
