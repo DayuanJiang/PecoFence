@@ -1484,6 +1484,7 @@ impl App {
                                 | TIMER_SMART_FS
                                 | TIMER_SMART_WAIT
                                 | lnk_targets::TIMER_LNK_TARGETS
+                                | lnk_targets::TIMER_LNK_HELD
                                 | updates::TIMER_UPDATE_CHECK
                                 | updates::TIMER_UPDATE_CARD
                                 | updates::TIMER_UPDATE_RESUME
@@ -1528,9 +1529,8 @@ impl App {
                                             TIMER_SMART_READ => app.drain_smart_reads(),
                                             TIMER_SMART_FS => app.smart_watchers_fired(),
                                             TIMER_SMART_WAIT => app.look_for_everything(),
-                                            lnk_targets::TIMER_LNK_TARGETS => {
-                                                app.lnk_targets_read()
-                                            }
+                                            lnk_targets::TIMER_LNK_TARGETS
+                                            | lnk_targets::TIMER_LNK_HELD => app.lnk_targets_read(),
                                             updates::TIMER_UPDATE_CHECK => app.auto_check_updates(),
                                             updates::TIMER_UPDATE_CARD => app.show_update_card(),
                                             plugins::TIMER_PLUGINS_CHECK => {

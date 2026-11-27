@@ -4,7 +4,7 @@ use super::*;
 
 /// How long a new shortcut stays out of the desktop syncs for its target to be read off the UI
 /// thread (`hold_unread_shortcuts`).
-pub(super) const LNK_HOLD_MAX: Duration = Duration::from_secs(5);
+const LNK_HOLD_MAX: Duration = Duration::from_secs(5);
 
 /// How often a gone folder shown in a fence is looked for (`check_missing_portals`).
 const PORTAL_BACK_MS: u32 = 1500;
@@ -578,7 +578,7 @@ impl App {
             // them itself.
             window::set_timer(
                 self.control.hwnd(),
-                lnk_targets::TIMER_LNK_TARGETS,
+                lnk_targets::TIMER_LNK_HELD,
                 LNK_HOLD_MAX.as_millis() as u32 + 200,
             );
         }

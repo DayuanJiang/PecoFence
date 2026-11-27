@@ -19,6 +19,10 @@ use std::time::Instant;
 pub(super) const WM_APP_LNK_TARGETS: u32 = pecofence_platform::msg::WM_APP + 35;
 /// `WM_APP_LNK_TARGETS` handled; retried while the App is borrowed.
 pub(super) const TIMER_LNK_TARGETS: usize = 96;
+/// The longest wait of new desktop shortcuts for their targets is over (`hold_unread_shortcuts`).
+/// A timer of its own: armed on `TIMER_LNK_TARGETS` it put off a notice that was on its way,
+/// and the readers post no second one before the first is taken.
+pub(super) const TIMER_LNK_HELD: usize = 102;
 /// The cache starts over here (a folder of shortcuts is a few hundred).
 const CACHE_MAX: usize = 4096;
 

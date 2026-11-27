@@ -99,13 +99,6 @@ impl App {
                 pending.extend(self.lnk_held.keys().cloned().map(FsEvent::Added));
             }
             self.on_fs_changed(true);
-        } else if !self.lnk_held.is_empty() {
-            // Not filed this time: should no further answer come, the longest wait ends it.
-            window::set_timer(
-                self.control.hwnd(),
-                super::lnk_targets::TIMER_LNK_TARGETS,
-                super::sync::LNK_HOLD_MAX.as_millis() as u32 + 200,
-            );
         }
         if !read {
             return;
