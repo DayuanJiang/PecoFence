@@ -2512,6 +2512,39 @@ impl AppState {
             .any(|r| r.item_id == id && r.assigned_by == AssignedBy::User)
     }
 
+    /// Asks the shell again for the name of every desktop item (one listing per folder) and
+    /// takes the ones that changed; returns how many. A name is otherwise asked once, when its
+    /// file first shows: after Explorer's 「文件扩展名」 was switched, the icons already there
+    /// kept their old spelling beside new files in the new one, across restarts too.
+    pub fn refresh_display_names(&mut self) -> usize {
+        let mut listed: HashMap<PathBuf, HashMap<String, String>> = HashMap::new();
+        let mut changed = 0;
+        for item in self.config.items.values_mut() {
+            if item.is_namespace() {
+                continue;
+            }
+            let Some(path) = item.path.as_deref().map(PathBuf::from) else {
+                continue;
+            };
+            let (Some(dir), Some(file)) = (path.parent(), path.file_name()) else {
+                continue;
+            };
+            let names = listed
+                .entry(dir.to_path_buf())
+                .or_insert_with(|| shell::display_names_in(dir));
+            if let Some(name) = names.get(&file.to_string_lossy().to_lowercase())
+                && *name != item.display_name
+            {
+                item.display_name = name.clone();
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.dirty = true;
+        }
+        changed
+    }
+
     /// Re-keys an item after a rename so it stays in its fence. Returns false if unknown.
     pub fn rename_item(&mut self, old: &Path, new: &Path) -> bool {
         let old_key = ItemKey::from_path(&old.to_string_lossy());

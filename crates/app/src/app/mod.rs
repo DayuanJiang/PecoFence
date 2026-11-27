@@ -661,6 +661,11 @@ pub struct App {
     /// extension (`name_box_problem`): the same Enter again goes ahead. Forgotten when the box
     /// closes.
     ext_change_asked: Option<(ItemId, String)>,
+    /// Explorer's 「文件扩展名」 as last seen: when it changes, the icons' names are asked again
+    /// (`follow_extensions_setting`).
+    show_extensions: bool,
+    /// The names were asked again once in this run (at the first housekeeping).
+    names_asked_again: bool,
     cut_clip_seq: u32,
     /// A paste of cut files is still being moved by a worker thread: the serial of that file
     /// operation and the clipboard sequence number at the paste. The clipboard is emptied when
@@ -2292,6 +2297,8 @@ impl App {
             busy: busy::BusyWatch::default(),
             cut_items: HashSet::new(),
             ext_change_asked: None,
+            show_extensions: pecofence_platform::shell_icons::show_extensions(),
+            names_asked_again: false,
             cut_clip_seq: 0,
             cut_paste: None,
             windows_places: desktop_import::WindowsPlaces::default(),
@@ -2700,6 +2707,10 @@ impl App {
     fn housekeeping(&mut self) {
         self.check_busy();
         self.check_cut_clipboard();
+        // Once in a run, off the start-up path: names kept from a run before the setting changed.
+        if !std::mem::replace(&mut self.names_asked_again, true) {
+            self.follow_extensions_setting(true);
+        }
         self.run_due_scripts();
         // 智能栅栏: files age out of a time window, Everything may have started or stopped,
         // and a folder without a watcher changes unseen.

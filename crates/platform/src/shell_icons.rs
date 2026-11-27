@@ -13,6 +13,8 @@ const DOUBLE_CLICK_BIT: u32 = 1 << 5; // SHELLSTATE::fDoubleClickInWebView
 const SSF_DOUBLECLICKINWEBVIEW: u32 = 0x80;
 const SHOW_INFO_TIP_BIT: u32 = 1 << 11; // SHELLSTATE::fShowInfoTip
 const SSF_SHOWINFOTIP: u32 = 0x2000;
+const SHOW_EXTENSIONS_BIT: u32 = 1 << 1; // SHELLSTATE::fShowExtensions
+const SSF_SHOWEXTENSIONS: u32 = 0x2;
 const CMD_TOGGLE_DESKTOP_ICONS: usize = 0x7402;
 /// The desktop view's Edit › Undo (`SFVIDM_EDIT_UNDO`).
 const CMD_UNDO: usize = 0x701B;
@@ -47,6 +49,12 @@ pub fn single_click_open() -> bool {
 /// "Show pop-up description for folder and desktop items", on by default).
 pub fn show_info_tips() -> bool {
     shell_flags(SSF_SHOWINFOTIP) & SHOW_INFO_TIP_BIT != 0
+}
+
+/// True when Explorer shows the extensions of known file types (View › Show › File name
+/// extensions): the names the shell gives for files then carry them.
+pub fn show_extensions() -> bool {
+    shell_flags(SSF_SHOWEXTENSIONS) & SHOW_EXTENSIONS_BIT != 0
 }
 
 /// Sends the toggle command to the desktop view (falls back to `Progman` when `def_view` is

@@ -1395,6 +1395,29 @@ impl App {
         true
     }
 
+    /// Explorer's 「文件扩展名」 setting: when it is not what was seen last (or `anyway`, once
+    /// in a run), every icon's name is asked from the shell again, so all names are written
+    /// the same way, as on Windows' desktop.
+    pub(super) fn follow_extensions_setting(&mut self, anyway: bool) {
+        let show = pecofence_platform::shell_icons::show_extensions();
+        let switched = std::mem::replace(&mut self.show_extensions, show) != show;
+        if !switched && !anyway {
+            return;
+        }
+        let renamed = self.state.refresh_display_names();
+        tracing::info!(
+            show_extensions = show,
+            switched,
+            renamed,
+            "Explorer's file name extensions setting was read: the icons' names are asked again"
+        );
+        if renamed > 0 {
+            self.refresh_portals();
+            self.refresh_all();
+            self.schedule_save();
+        }
+    }
+
     pub(super) fn on_system_settings_changed(&mut self) {
         self.refresh_language();
         // The region's time and date formats (12 or 24 hours) may be what changed.
@@ -1414,6 +1437,7 @@ impl App {
         if self.ctx.behavior.info_tips.replace(info_tips) != info_tips {
             tracing::info!(info_tips, "Explorer's pop-up description setting changed");
         }
+        self.follow_extensions_setting(false);
         self.apply_fonts();
         // Any broadcast that reaches us after the work area moved (taskbar, DPI, resolution
         // races) must re-layout, or every later set_fence_bounds normalizes against a stale
