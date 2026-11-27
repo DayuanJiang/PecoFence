@@ -211,6 +211,7 @@ impl App {
             self.refresh_portals();
             return;
         }
+        self.dropped_files_expected(to, landed.clone(), &[], None);
         for path in landed {
             self.pending_routes.push(PendingRoute {
                 fence: to,

@@ -83,6 +83,16 @@ pub(super) fn classify_drop(
     }
 }
 
+/// A drag that carries an address: is it only a link? A browser gives a link with a virtual
+/// file named `<page title>.url`; a picture dragged off a page carries its address too, next
+/// to the picture itself (`photo.png` with its contents). That one is a file: the Windows
+/// desktop saves the picture, and so does the shell's drop target a fence hands it to.
+pub(super) fn link_only(virtual_names: &[String]) -> bool {
+    virtual_names
+        .iter()
+        .all(|n| n.to_ascii_lowercase().ends_with(".url"))
+}
+
 /// The effect to show for a shell drop: Explorer's modifiers for a copy from elsewhere (plain
 /// = Copy, Shift = Move, Alt = Link), clipped to the source (the Start menu offers Link only).
 /// The shell's own target decides the effect at the drop.
@@ -907,7 +917,19 @@ impl DropHandler for FenceDropHandler {
         self.kind = classify_drop(
             internal,
             hdrop.as_deref(),
-            || dragdrop::has_inet_url(data),
+            || {
+                dragdrop::has_inet_url(data) && {
+                    let names = dragdrop::file_group_descriptor_names(data);
+                    let link = link_only(&names);
+                    if !link {
+                        tracing::info!(
+                            files = names.len(),
+                            "a drag with an address and a file's contents (a picture of a web page): taken as the file"
+                        );
+                    }
+                    link
+                }
+            },
             || dragdrop::has_shell_items(data),
         );
         self.path_drag =
