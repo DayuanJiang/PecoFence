@@ -755,6 +755,11 @@ pub struct FenceViewState {
     /// on the fence: a hover peek must not open it again under that resting pointer. Lifted
     /// when the pointer leaves the fence, and by any expand.
     pub(super) peek_blocked: bool,
+    /// A hover expansion began with the pointer resting on the roll arrow: where (screen px)
+    /// and when. The expansion can take the title row away from under the pointer (a fence at
+    /// the bottom of the screen, 向上展开), and the click the pointer rested there for still
+    /// counts as the arrow's (`rested_on_arrow`).
+    pub(super) peek_arrow_at: Option<((i32, i32), Instant)>,
     /// 收起时缩到标题的宽度: rolled up by a press on its title row, the row keeps the fence's
     /// width until the pointer has left it (`lift_peek_block`), then narrows.
     pub(super) compact_hold: bool,

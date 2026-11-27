@@ -402,6 +402,7 @@ impl FenceWindow {
             peeking: false,
             hover_raised: false,
             peek_blocked: false,
+            peek_arrow_at: None,
             capped_h_px: None,
             glide: None,
             defer_place: false,

@@ -247,6 +247,17 @@ pub(super) fn on_lbuttondown(
             queue.push(Command::ClearFenceFilter(fence));
             return Some(0);
         }
+        // A hover expansion took the arrow away from under the resting pointer, and the click
+        // meant for it lands here: the fence is kept open, as by the arrow.
+        if v.rested_on_arrow(x, y) {
+            tracing::info!(fence = %fence_id, "click where the arrow was before the hover expansion moved it: the fence is kept open");
+            v.peek_arrow_at = None;
+            v.peeking = false;
+            drop(guard);
+            queue.push(Command::CommitExpanded(fence_id));
+            queue.push(Command::RaiseFence(hwnd));
+            return Some(0);
+        }
         // Up button / chevron: pressed look now, action on release inside. In a title-row tab
         // strip the up button is the shown tab's folder glyph, pressed as part of its tab below.
         let up = v.up_button_at(x, y);

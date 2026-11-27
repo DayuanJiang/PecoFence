@@ -813,6 +813,36 @@ impl FenceViewState {
         pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
     }
 
+    /// How long after a hover expansion began a click where the pointer rested on the arrow
+    /// still counts as the arrow's: the click was on its way before the row moved.
+    const ARROW_REST_FOR: Duration = Duration::from_millis(1000);
+
+    /// The press at client px (`x`, `y`) is the one a pointer resting on the roll arrow was
+    /// there for: a hover expansion began under it less than a second ago, took the title row
+    /// away (the fence had no room below, or opens upward), and the pointer has not moved
+    /// since. It keeps the fence open, as a click on the arrow of a hover-expanded fence does.
+    pub(super) fn rested_on_arrow(&self, x: i32, y: i32) -> bool {
+        let Some(((ax, ay), at)) = self.peek_arrow_at else {
+            return false;
+        };
+        if !self.peeking || self.chevron_at(x, y) {
+            return false;
+        }
+        let pt = window::client_to_screen(self.hwnd, pecofence_platform::POINT { x, y });
+        let (dx, dy) = window::drag_threshold();
+        let rested = (pt.x - ax).abs() <= dx && (pt.y - ay).abs() <= dy;
+        let waited = at.elapsed();
+        let counts = rested && waited < Self::ARROW_REST_FOR;
+        tracing::debug!(
+            fence = %self.fence_id,
+            rested,
+            waited_ms = waited.as_millis() as u64,
+            counts,
+            "press in a hover-expanded fence whose arrow left the resting pointer"
+        );
+        counts
+    }
+
     /// The pointer has left the fence (or the fence opens): a hover peek may start again.
     pub(super) fn lift_peek_block(&mut self, reason: &'static str) {
         if std::mem::take(&mut self.peek_blocked) {
