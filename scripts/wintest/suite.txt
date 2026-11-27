@@ -85,8 +85,8 @@ type-filter        4   ec2    release type-filter.ps1
 peek-cold-icons    3   ec2    debug   peek-cold-icons.ps1
 peek-chinese       4   ec2    debug   peek-chinese-input.ps1
 update-check       6   ec2    debug   update-check.ps1
-# The ZIP edition updates itself from the release's portable zip (a local feed serves a zip of the build under test): the card, the tray item, Settings > About; what stays and what is replaced; downloads that fail, a folder that cannot be written, a file another program holds, a start after a swap that stopped half-way.
-update-zip         9   ec2    debug   update-zip.ps1
+# The ZIP edition updates itself from the release's portable zip (a local feed serves a zip of the build under test): the card, the tray item, Settings > About; what stays and what is replaced; downloads that fail, a folder that cannot be written, a file another program holds, a start after a swap that stopped half-way, a file that cannot be put back, a zip with a file named Config or like a folder of the user's, a junction on a file's way, a new version that does not get through its first minute; with --var FatDir (a FAT volume, the steps file's header says how) a drive without hard links.
+update-zip         6   ec2    debug   update-zip.ps1
 plugins            2   ec2    debug   plugins.ps1
 # The plugin store out of reach (feedback #237, #233, #214): what 设置 › 小工具 says above the list, 重试, a failed install, and the address and reason in the log.
 store-unreachable  2   ec2    debug   store-unreachable.ps1

@@ -10,9 +10,18 @@
 # with Chinese characters in its name; a winget copy (the release page, as before); downloads
 # that fail (404, a transfer that breaks, fewer bytes than the release lists, the listed bytes
 # that are no zip, a zip without pecofence.exe); a program folder that cannot be written; a file
-# another program holds; a start after a swap that stopped half-way. In every failing case the
-# program's files are the same bytes as before, the same process runs, the release page opens
-# and, except for the folder that cannot be written, a card says so.
+# another program holds; a start after a swap that stopped half-way; a file that cannot be put
+# back (its backup stays, no new update, the next start puts it back); a zip with a file named
+# Config or named like a folder of the user's; a junction on a file's way; a new version that
+# does not get through its first minute (the second start puts the old one back). In every
+# failing case the program's files are the same bytes as before, the same process runs, the
+# release page opens and, except for a folder that does not update itself, a card says so.
+# With --var FatDir=C:\pf\fatvol also a folder on a FAT32 volume (no hard links: the download
+# page, as before). The volume is a VHD mounted in that folder, made and removed as
+# Administrator around the run (box.sh ssh):
+#   diskpart: create vdisk file=C:\pf\fat.vhd maximum=300 type=expandable / attach vdisk /
+#   create partition primary / format fs=fat32 quick / assign mount=C:\pf\fatvol;
+#   afterwards: select vdisk file=C:\pf\fat.vhd / detach vdisk, then delete the file and folder.
 # English UI (the cards are read by OCR). Debug build (test delays, the settings page over CDP).
 function NoticeWin() { $n = [G]::FindWindowW('PecoFence.Notice', [NullString]::Value); if ($n -ne [IntPtr]::Zero -and [G]::IsWindowVisible($n)) { return $n }; return [IntPtr]::Zero }
 function Lines($re) { return @(PfLogAll | Where-Object { $_ -match $re -and $_ -notmatch 'omitted' } | Sort-Object -Unique) }
@@ -23,23 +32,34 @@ function ZipHits() { return @(Get-Content "$PfRun\feed.log" -ErrorAction Silentl
 function AppPid() { $p = @(Get-Process pecofence -ErrorAction SilentlyContinue); if ($p.Count -eq 1) { return $p[0].Id }; return "$($p.Count) processes" }
 # The program's files with their hashes (the configuration and the update's own folders left out).
 function Hashes() {
-  return ((Get-ChildItem -LiteralPath $PfApp -File | Sort-Object Name | ForEach-Object { "$($_.Name)=$("$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA1 -ErrorAction SilentlyContinue).Hash)0000000000".Substring(0, 10))" }) -join ' ')
+  return ((Get-ChildItem -LiteralPath $PfApp -File | Where-Object { $_.Name -notlike '.update-*' } | Sort-Object Name | ForEach-Object { "$($_.Name)=$("$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA1 -ErrorAction SilentlyContinue).Hash)0000000000".Substring(0, 10))" }) -join ' ')
 }
-function UpdateFolders() { return ((Get-ChildItem -LiteralPath $PfApp -Directory -Force | Where-Object { $_.Name -like '.update-*' } | ForEach-Object { $_.Name }) -join ' ') }
+function UpdateFolders() { return ((Get-ChildItem -LiteralPath $PfApp -Force | Where-Object { $_.Name -like '.update-*' } | ForEach-Object { $_.Name }) -join ' ') }
+# A zip of every file under $from (names with /) plus the entries of $more (name = text), which
+# may be names a folder could not hold beside the others.
+function NewZip([string]$zip, [string]$from, [hashtable]$more = @{}) {
+  Remove-Item -LiteralPath $zip -ErrorAction SilentlyContinue
+  $z = [IO.Compression.ZipFile]::Open($zip, 'Create')
+  if ($from) { foreach ($f in Get-ChildItem -LiteralPath $from -Recurse -File) { [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, $f.FullName, $f.FullName.Substring($from.Length + 1).Replace('\', '/')) | Out-Null } }
+  foreach ($name in $more.Keys) { $w = New-Object IO.StreamWriter($z.CreateEntry($name).Open()); $w.Write($more[$name]); $w.Dispose() }
+  $z.Dispose()
+}
 # A fresh program folder with the build under test, the feed's zip and its mode, a clean notice
 # record, and PecoFence started; the first check comes 4 s after the start.
-function Again([string]$Mode = 'ok', [string]$Zip = '') {
+function Again([string]$Mode = 'ok', [string]$Zip = '', [int]$Confirm = 12000) {
   PfQuit
   Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force $PfApp | Out-Null
   Get-ChildItem -LiteralPath $PfApp -Force | Where-Object { $_.Name -ne 'config' } | Remove-Item -Recurse -Force
   Copy-Item "$PfBin\*" $PfApp -Force
   Set-Content -LiteralPath "$PfApp\README.md" 'this version'
+  Set-Content -LiteralPath "$PfApp\LICENSE" 'this version'
   Remove-Item -LiteralPath "$PfApp\config\notices.json" -ErrorAction SilentlyContinue
   if (-not $Zip) { $Zip = $script:NextZip }
   Set-Content "$PfRun\feed-zip.txt" "$Mode $Zip"
   $env:PECOFENCE_UPDATE_URL = 'http://127.0.0.1:8721/repos/DayuanJiang/PecoFence/releases/latest'
-  $env:PECOFENCE_TEST_UPDATE_MS = '4000,600000,600000,600000'
+  # The first check 4 s after the start; the new version is confirmed after $Confirm ms.
+  $env:PECOFENCE_TEST_UPDATE_MS = "4000,600000,600000,600000,$Confirm"
   $env:PECOFENCE_WEBVIEW_ARGS = '--remote-debugging-port=9352'
   $script:Since = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.ffffff') + 'Z'
   PfStart
@@ -60,14 +80,16 @@ function WaitNew($sec = 60) {
   return $false
 }
 function IsNext() { return ("$(Get-Content -LiteralPath "$PfApp\README.md" -ErrorAction SilentlyContinue)" -eq 'next') }
+# The new version has run its (shortened) minute: the old version's files and the lock are gone.
+function Confirmed() { $l = WaitLine 'update: this version is confirmed' 25; Start-Sleep -Milliseconds 300; return ($l -and -not (UpdateFolders)) }
 # A failed update: the same process, the same files, no update folders, the release page, the card.
 function CheckUntouched([string]$what, [string]$reason, [switch]$NoCard) {
-  $failed = if ($reason) { WaitLine "update failed.*$reason" 40 } else { WaitLine 'update failed|cannot be written' 40 }
+  $failed = if ($reason) { WaitLine "(update failed|does not update itself).*$reason" 40 } else { WaitLine 'update failed|does not update itself' 40 }
   $page = WaitLine 'update: release page opened' 10
   Start-Sleep -Milliseconds 1200
   $t = CardText "failed-$($script:PfCase.Substring(0, 1))"
   Shot "failed-$($script:PfCase.Substring(0, 1))"
-  Check "$($what): the log says why" ([bool]$failed) "$(Since 'update failed|cannot be written')"
+  Check "$($what): the log says why" ([bool]$failed) "$(Since 'update failed|does not update itself')"
   $now = Hashes
   Check "$($what): the old version keeps running with the same files and no update folders" ((AppPid) -eq $script:OldPid -and $now -eq $script:Before -and -not (UpdateFolders)) "pid $($script:OldPid) -> $(AppPid) | folders: $(UpdateFolders) | $(if ($now -ne $script:Before) { "before: $($script:Before) | now: $now" })"
   Check "$($what): the release page opens" ([bool]$page) "$page"
@@ -88,16 +110,23 @@ $script:NextRe = [regex]::Escape($script:Next)
 # The next version's zip: a second build when the run brought one, else this build again.
 $script:NextBuild = [bool]$NextDir -and (Test-Path "$PfExtra\$NextDir\pecofence.exe")
 $from = if ($script:NextBuild) { "$PfExtra\$NextDir" } else { $PfBin }
-New-Item -ItemType Directory -Force "$PfRun\zip\next\docs", "$PfRun\zip\noexe", "$PfRun\zip\next\config" | Out-Null
+New-Item -ItemType Directory -Force "$PfRun\zip\next\docs", "$PfRun\zip\next\config" | Out-Null
 Copy-Item "$from\*" "$PfRun\zip\next" -Force
 Set-Content "$PfRun\zip\next\README.md" 'next'
+Set-Content "$PfRun\zip\next\LICENSE" 'next'
 Set-Content "$PfRun\zip\next\docs\new.md" 'a file in a folder'
 Set-Content "$PfRun\zip\next\config\config.json" 'a configuration a zip must never bring'
-Set-Content "$PfRun\zip\noexe\README.md" 'next'
 $script:NextZip = "$PfRun\next.zip"; $script:NoExeZip = "$PfRun\noexe.zip"
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[IO.Compression.ZipFile]::CreateFromDirectory("$PfRun\zip\next", $script:NextZip)
-[IO.Compression.ZipFile]::CreateFromDirectory("$PfRun\zip\noexe", $script:NoExeZip)
+# The program with a FILE named Config, and with a file named like a folder of the user's.
+$script:ConfigFileZip = "$PfRun\configfile.zip"; $script:KindZip = "$PfRun\kind.zip"
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+NewZip $script:NextZip "$PfRun\zip\next"
+NewZip $script:NoExeZip '' @{ 'README.md' = 'next' }
+Remove-Item -Recurse -Force "$PfRun\zip\next\config"
+NewZip $script:ConfigFileZip "$PfRun\zip\next" @{ 'Config' = 'a file where the configuration folder is' }
+NewZip $script:KindZip "$PfRun\zip\next" @{ 'keep' = 'a file where the user has a folder' }
+New-Item -ItemType Directory -Force "$PfRun\zip\next\config" | Out-Null
+Set-Content "$PfRun\zip\next\config\config.json" 'a configuration a zip must never bring'
 Set-Content "$PfRun\feed-zip.txt" "ok $script:NextZip"
 $feed = Start-Process powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\pf\kit\assets\serve-update.ps1', '-Port', '8721', '-Tag', "v$script:Next", '-ZipList', "$PfRun\feed-zip.txt" -WindowStyle Hidden -PassThru
 Start-Sleep -Seconds 2
@@ -124,6 +153,9 @@ CardButton | Out-Null
 $toast = ToastOcr 'Downloading' 4
 $new = WaitNew
 $sec = [Math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
+# The old version stays in .update-old until the new one has run for a minute (12 s here).
+$kept = "$(Get-Content -LiteralPath "$PfApp\.update-old\README.md" -ErrorAction SilentlyContinue)"
+$keptExe = Test-Path -LiteralPath "$PfApp\.update-old\pecofence.exe"
 Shot 'a2-new-version-runs'
 CloseToast
 Check 'a click on Update: the new version runs a few seconds later' ($new -and $sec -lt 40) "after $sec s: pid $($script:OldPid) -> $(AppPid)"
@@ -140,8 +172,9 @@ $cfg = Get-Content "$PfApp\config\config.json" -Raw
 Check 'the portable configuration, its plugin and theme and the user''s file are as they were' ($st.configPath -like "$PfApp\config\*" -and $cfg -match 'featureTips' -and $cfg -notmatch 'never bring' -and "$(Get-Content "$PfApp\config\plugins\mine\main.js")" -eq 'my plugin' -and "$(Get-Content "$PfApp\config\themes\mine.json")" -eq '{ "my": "theme" }' -and "$(Get-Content "$PfApp\my notes.txt")" -eq 'mine') "config at $($st.configPath), $($cfg.Length) chars"
 $dog = @(Get-Process pecofence-watchdog -ErrorAction SilentlyContinue)
 Check 'the new version runs with the new watchdog, the old one is gone' ($dog.Count -ge 1 -and @($dog | Where-Object { $oldDog -contains $_.Id }).Count -eq 0 -and @($dog | Where-Object { $_.Path -and $_.Path -ne "$PfApp\pecofence-watchdog.exe" }).Count -eq 0) "old: $($oldDog -join ',') now: $(($dog | ForEach-Object { "$($_.Id) $($_.Path)" }) -join ' | ')"
-$gone = WaitLine 'update: the last update.s folders are removed' 20
-Check 'the old files are removed at the new version''s start' ($gone -and -not (UpdateFolders) -and (Since 'update: removing what the last update left replaced=true').Count -ge 1) "folders: $(UpdateFolders) | $gone"
+$stay = WaitLine 'update: the old version.s files stay until this one is confirmed' 10
+Check 'the old version''s files stay while the new version has not run for its minute' ($stay -and $kept -eq 'this version' -and $keptExe) "$stay | .update-old\README.md: $kept"
+Check 'after that minute they are removed, with the lock file' (Confirmed) "left: $(UpdateFolders) | $(Since 'this version is confirmed')"
 Check 'no browser opened and nothing failed' ((Since 'release page opened|update failed').Count -eq 0 -and -not (Get-Process msedge -ErrorAction SilentlyContinue)) ((Since 'release page opened|update failed') -join ' | ')
 if ($script:NextBuild) {
   $up = WaitLine 'update: up to date' 25
@@ -176,19 +209,20 @@ Check 'the button there: the new version runs with the zip''s files' ($new -and 
 Case 'D: a folder with Chinese characters in its name'
 PfQuit
 $keep = $PfApp
-# "Portable edition" in Chinese and a letter outside the box's code page.
-$PfApp = "$PfRun\" + [char]0x4FBF + [char]0x643A + [char]0x7248 + ' ' + [char]0x0100 + 'pp'
+# "Portable edition" in Chinese and a letter outside the box's code page, in a folder that is
+# only called WinGet (winget's own folders are under %LOCALAPPDATA%\Microsoft\WinGet).
+$PfApp = "$PfRun\WinGet\" + [char]0x4FBF + [char]0x643A + [char]0x7248 + ' ' + [char]0x0100 + 'pp'
 Again
 $card = WaitLine 'update card shown' 25
 Start-Sleep -Milliseconds 800
 CardButton | Out-Null
 $new = WaitNew
-Check 'the update works in a folder whose name Windows'' tar could not be given' ($new -and (IsNext) -and -not (UpdateFolders)) "pid $($script:OldPid) -> $(AppPid) | $(Since 'update failed')"
+Check 'the update works in a folder whose name Windows'' tar could not be given, under a folder called WinGet' ($new -and (IsNext) -and (Confirmed)) "pid $($script:OldPid) -> $(AppPid) | left: $(UpdateFolders) | $(Since 'update failed')"
 PfQuit
 $PfApp = $keep
 
 Case 'E: a winget copy is left to winget'
-$PfApp = "$PfRun\WinGet\Packages\PecoFence"
+$PfApp = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\PecoFence.Test_wintest"
 Again
 $card = WaitLine 'update card shown' 25
 Start-Sleep -Milliseconds 800
@@ -196,8 +230,9 @@ $t = CardText 'card-winget'
 $hits = ZipHits
 CardButton | Out-Null
 $page = WaitLine 'update: release page opened' 10
-Check 'in a winget folder the card has Download, which opens the release page, and nothing is downloaded' ($card -match 'installs=false' -and $t -match 'Download' -and $page -and (ZipHits) -eq $hits -and (AppPid) -eq $script:OldPid -and (Hashes) -eq $script:Before) "ocr: $t | $card | zip requests $hits -> $(ZipHits)"
+Check 'in winget''s folder the card has Download, which opens the release page, and nothing is downloaded' ($card -match 'installs=false' -and $t -match 'Download' -and $page -and (ZipHits) -eq $hits -and (AppPid) -eq $script:OldPid -and (Hashes) -eq $script:Before) "ocr: $t | $card | zip requests $hits -> $(ZipHits)"
 PfQuit
+Remove-Item -LiteralPath $PfApp -Recurse -Force -ErrorAction SilentlyContinue
 $PfApp = $keep
 
 Case 'F: the zip answers 404'
@@ -238,7 +273,7 @@ $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 icacls $PfApp /deny "$($me):(WD,AD)" | Out-Null
 $hits = ZipHits
 CardButton | Out-Null
-$why = WaitLine 'update: the program folder cannot be written' 10
+$why = WaitLine 'update: this folder does not update itself' 10
 CheckUntouched 'a folder that cannot be written' '' -NoCard
 Check 'the log says that the folder cannot be written, and nothing was downloaded' ($why -and (ZipHits) -eq $hits) "$why | zip requests $hits -> $(ZipHits)"
 icacls $PfApp /remove:d "$me" | Out-Null
@@ -247,11 +282,12 @@ Case 'L: a file another program holds'
 Again
 WaitLine 'update card shown' 25 | Out-Null; Start-Sleep -Milliseconds 800
 # Opened without sharing, as a viewer or a scanner may hold it.
-$held = [IO.File]::Open("$PfApp\README.md", 'Open', 'Read', 'None')
+$held = [IO.File]::Open("$PfApp\pecofence-cli.exe", 'Open', 'Read', 'None')
 CardButton | Out-Null
 WaitLine 'update failed' 40 | Out-Null
 $held.Close()
-CheckUntouched 'a file held by another program' 'README\.md.*put back, 0 not'
+CheckUntouched 'a file held by another program' 'pecofence-cli\.exe.*put back, 0 not'
+Check 'the file in a new folder that the zip brought is gone again' (-not (Test-Path -LiteralPath "$PfApp\docs")) "docs: $((Get-ChildItem -LiteralPath "$PfApp\docs" -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ' ')"
 Check 'the files swapped before it went back (the log says how many)' ("$(Since 'update failed')" -match '[1-9]\d* files put back, 0 not') "$(Since 'update failed')"
 
 Case 'M: a start after a swap that stopped half-way'
@@ -259,7 +295,9 @@ Again
 PfQuit
 # As a power cut leaves it after two files were swapped: the new README.md and loader in place,
 # the old ones in .update-old, the new exe still waiting in .update-new.
+# The lock file holds the list of the swap.
 New-Item -ItemType Directory -Force "$PfApp\.update-old", "$PfApp\.update-new" | Out-Null
+[IO.File]::WriteAllText("$PfApp\.update-lock", "=README.md`n=WebView2Loader.dll`n=pecofence.exe`n")
 Move-Item -LiteralPath "$PfApp\README.md" "$PfApp\.update-old\README.md"
 Set-Content -LiteralPath "$PfApp\README.md" 'next'
 Copy-Item -LiteralPath "$PfApp\WebView2Loader.dll" "$PfApp\.update-old\WebView2Loader.dll"
@@ -271,12 +309,110 @@ Check 'the start puts the old files back (also the loader it has loaded) and run
 # The new loader went back to .update-new while this process has it loaded: that folder goes at
 # the following start.
 $later = WaitLine 'update: the last update.s folders are still in use; next start' 20
-$left = "$((Get-ChildItem -LiteralPath $PfApp -Recurse -Force -File | Where-Object { $_.FullName -like '*\.update-*' } | ForEach-Object { $_.FullName.Substring($PfApp.Length + 1) }) -join ' ')"
-Check 'the loader in use waits in .update-new, everything else of the update is removed' ($later -and $left -eq '.update-new\WebView2Loader.dll') "left: $left | $later"
+$left = "$((Get-ChildItem -LiteralPath $PfApp -Recurse -Force -File | Where-Object { $_.FullName -like '*\.update-*' } | ForEach-Object { $_.FullName.Substring($PfApp.Length + 1) } | Sort-Object) -join ' ')"
+Check 'the loader in use waits in .update-new beside the lock file, everything else of the update is removed' ($later -and $left -eq '.update-lock .update-new\WebView2Loader.dll') "left: $left | $later"
 $script:Since = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.ffffff') + 'Z'
 PfStart
 $gone = WaitLine 'update: the last update.s folders are removed' 20
 Check 'the following start removes it and puts nothing back' ($gone -and -not (UpdateFolders) -and (Since 'stopped half-way').Count -eq 0 -and "$(Get-Content -LiteralPath "$PfApp\README.md")" -eq 'this version') "folders: $(UpdateFolders) | $gone"
+
+Case 'N: a file that cannot be put back keeps its backup'
+Again
+WaitLine 'update card shown' 25 | Out-Null; Start-Sleep -Milliseconds 800
+# The CLI cannot be swapped (held), so the files before it go back; LICENSE, the first of them,
+# is held from the moment it was swapped and cannot.
+$held = [IO.File]::Open("$PfApp\pecofence-cli.exe", 'Open', 'Read', 'None')
+CardButton | Out-Null
+for ($i = 0; $i -lt 3000 -and -not ((Test-Path -LiteralPath "$PfApp\.update-old\LICENSE") -and -not (Test-Path -LiteralPath "$PfApp\.update-new\LICENSE")); $i++) { Start-Sleep -Milliseconds 10 }
+$held2 = [IO.File]::Open("$PfApp\LICENSE", 'Open', 'Read', 'None')
+$failed = WaitLine 'update failed.*files put back, 1 not' 40
+$kept = WaitLine 'update: files of the old version could not be put back' 5
+$held.Close(); $held2.Close()
+Start-Sleep -Milliseconds 1200
+$t = CardText 'card-not-back'
+$backup = "$(Get-Content -LiteralPath "$PfApp\.update-old\LICENSE" -ErrorAction SilentlyContinue)"
+Check 'the log says that one file was not put back and that its backup stays' ($failed -and $kept -match 'not_back=1') "$failed | $kept"
+Check 'the backup and the update''s folders are still there, and the card shows' ($backup -eq 'this version' -and "$(Get-Content -LiteralPath "$PfApp\LICENSE")" -eq 'next' -and (UpdateFolders) -match '\.update-lock' -and (UpdateFolders) -match '\.update-new' -and $t -match 'installed automatically') "backup: '$backup' in place: '$(Get-Content -LiteralPath "$PfApp\LICENSE")' left: $(UpdateFolders) | ocr: $t"
+CloseNotice | Out-Null
+Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+$hits = ZipHits
+TrayPick "^Update to $script:NextRe" | Out-Null
+$no = WaitLine 'update: this folder does not update itself.*not undone yet' 10
+Check 'no new update starts while that is open: the release page, and the backup is untouched' ($no -and (ZipHits) -eq $hits -and "$(Get-Content -LiteralPath "$PfApp\.update-old\LICENSE" -ErrorAction SilentlyContinue)" -eq 'this version') "$no | zip requests $hits -> $(ZipHits)"
+$script:Since = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.ffffff') + 'Z'
+PfStart
+$back = WaitLine 'update: the last update stopped half-way; the old files are back' 15
+$gone = WaitLine 'update: the last update.s folders are removed' 20
+Check 'the next start puts the file back, and the program is the old version whole' ($back -match 'back=1 failed=0' -and (Hashes) -eq $script:Before) "$back | $(if ((Hashes) -ne $script:Before) { "before: $($script:Before) | now: $(Hashes)" })"
+Check 'and then removes the update''s folders and the lock file' ($gone -and -not (UpdateFolders)) "left: $(UpdateFolders) | $gone"
+
+Case 'O: a zip with a file named Config, and one with a file named like a folder of the user''s'
+Again 'ok' $script:ConfigFileZip
+WaitLine 'update card shown' 25 | Out-Null; Start-Sleep -Milliseconds 800
+CardButton | Out-Null
+$new = WaitNew
+$st = PfJson status
+Check 'a file named Config in the zip is left out: the update goes through and the configuration folder is as it was' ($new -and (IsNext) -and (Test-Path -LiteralPath "$PfApp\config" -PathType Container) -and (Test-Path -LiteralPath "$PfApp\config\config.json") -and $st.configPath -like "$PfApp\config\*" -and -not (Test-Path -LiteralPath "$PfApp\.update-old\config")) "pid $($script:OldPid) -> $(AppPid) | config is a folder: $(Test-Path -LiteralPath "$PfApp\config" -PathType Container) | $(Since 'update failed')"
+Again 'ok' $script:KindZip
+New-Item -ItemType Directory -Force "$PfApp\keep" | Out-Null
+Set-Content -LiteralPath "$PfApp\keep\mine.txt" 'mine'
+WaitLine 'update card shown' 25 | Out-Null; Start-Sleep -Milliseconds 800
+CardButton | Out-Null
+CheckUntouched 'a file of the zip where the user has a folder' 'keep: a folder or a link stands in its place'
+Check 'the user''s folder and its file are as they were' ("$(Get-Content -LiteralPath "$PfApp\keep\mine.txt" -ErrorAction SilentlyContinue)" -eq 'mine') "keep: $((Get-ChildItem -LiteralPath "$PfApp\keep" -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ' ')"
+
+Case 'P: a junction on a file''s way'
+Again
+New-Item -ItemType Directory -Force "$PfRun\outside" | Out-Null
+cmd /c mklink /J "$PfApp\docs" "$PfRun\outside" | Out-Null
+WaitLine 'update card shown' 25 | Out-Null; Start-Sleep -Milliseconds 800
+CardButton | Out-Null
+CheckUntouched 'a junction where the zip has a folder' 'a folder on its way is a file or a link'
+Check 'nothing was written through the junction' (-not (Test-Path -LiteralPath "$PfRun\outside\new.md")) "outside: $((Get-ChildItem -LiteralPath "$PfRun\outside" | ForEach-Object { $_.Name }) -join ' ')"
+PfQuit
+[IO.Directory]::Delete("$PfApp\docs")
+
+Case 'Q: a new version that does not get through its first minute'
+Again -Confirm 600000
+WaitLine 'update card shown' 25 | Out-Null; Start-Sleep -Milliseconds 800
+CardButton | Out-Null
+$new = WaitNew
+# The new version ends without a word before its minute is over (its watchdog too, which would
+# start it again), and is started again.
+Get-Process pecofence, pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Seconds 1
+Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+$script:Since = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.ffffff') + 'Z'
+PfStart
+$back = WaitLine 'update: the new version did not get through its first minute twice; the old version is back' 15
+$page = WaitLine 'update: release page opened' 15
+Start-Sleep -Milliseconds 1500
+$t = CardText 'card-stepped-back'
+Shot 'q1-stepped-back'
+Check 'the second start before the minute puts the old version back' ($new -and $back -match 'failed=0' -and (Hashes) -eq $script:Before -and -not (Test-Path -LiteralPath "$PfApp\docs")) "$back | $(if ((Hashes) -ne $script:Before) { "before: $($script:Before) | now: $(Hashes)" })"
+Check 'the download page opens and the card says that the update was not installed' ($page -and $t -match 'installed automatically') "$page | ocr: $t"
+CloseNotice | Out-Null
+$script:Since = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.ffffff') + 'Z'
+PfStart
+$gone = WaitLine 'update: the last update.s folders are removed' 20
+Check 'the start after that is the old version and removes the update''s folders' ($gone -and -not (UpdateFolders) -and (Hashes) -eq $script:Before) "left: $(UpdateFolders) | $gone"
+
+if ($FatDir) {
+  Case 'R: a drive without hard links'
+  PfQuit
+  $PfApp = "$FatDir\app"
+  Again
+  $fs = "$((Get-Volume -FilePath "$FatDir\" -ErrorAction SilentlyContinue).FileSystem)"
+  WaitLine 'update card shown' 25 | Out-Null; Start-Sleep -Milliseconds 800
+  $hits = ZipHits
+  CardButton | Out-Null
+  $why = WaitLine 'update: this folder does not update itself.*no second name' 10
+  CheckUntouched "a folder on a $fs volume" 'no second name' -NoCard
+  Check 'the log says that files get no second name there, and nothing was downloaded' ($fs -match 'FAT' -and $why -and (ZipHits) -eq $hits) "file system: $fs | $why | zip requests $hits -> $(ZipHits)"
+  PfQuit
+  Remove-Item -LiteralPath $PfApp -Recurse -Force -ErrorAction SilentlyContinue
+  $PfApp = $keep
+} else { Log 'case R (a drive without hard links) needs --var FatDir: see the header' }
 
 Case 'cleanup'
 PfQuit
