@@ -640,6 +640,11 @@ impl FenceDropHandler {
             return none;
         };
         let Some(pt) = pt else {
+            // The drag left: so did the pointer, unless it is still inside the window.
+            let (c, r) = (window::cursor_pos(), window::window_rect(v.hwnd));
+            if !(c.x >= r.left && c.x < r.right && c.y >= r.top && c.y < r.bottom) {
+                v.set_mouse_inside(false);
+            }
             v.drag_scroll = None;
             if v.snap_scroll() {
                 let _ = v.redraw_content();
@@ -655,6 +660,14 @@ impl FenceDropHandler {
                 ..none
             };
         };
+        // A drag over the fence is the pointer on it, and no mouse message says so while the
+        // drag goes on: a title row that shows only under the pointer comes out (its tabs can
+        // be aimed at), and a new file that arrives does not scroll the fence away under the
+        // dragged icons (`reveal_arrived`).
+        if !v.mouse_inside {
+            tracing::debug!(fence = %v.fence_id, "a drag came over the fence: the pointer counts as on it");
+            v.set_mouse_inside(true);
+        }
         if v.plugin_drop.is_some() && !over_other_tab(v, pt.x, pt.y) {
             let effect = plugin_effect(self.kind, allowed);
             let title = v.title.clone();
