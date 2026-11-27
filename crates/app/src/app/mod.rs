@@ -3367,6 +3367,13 @@ impl App {
                     }
                 }
             }
+            Command::NewDesktopIconsAt(pt) => {
+                tracing::debug!(
+                    ?pt,
+                    "a copy or a shortcut dragged onto the bare desktop: the new icon goes where it was let go"
+                );
+                self.desktop_menu_at = Some((Instant::now(), pt));
+            }
             Command::ExternalUrlDrop {
                 url,
                 name,
