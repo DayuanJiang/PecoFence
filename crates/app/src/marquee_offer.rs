@@ -59,6 +59,8 @@ struct View {
     motion: Rc<Motion>,
     fade: Option<Tween>,
     shown_at: Instant,
+    /// The window that was in front when the buttons came (the desktop, as a rule).
+    front_at_show: HWND,
     /// Fading out: the buttons no longer react.
     closing: bool,
     /// Sent to the app when the fade-out lands.
@@ -171,6 +173,7 @@ impl MarqueeOffer {
             motion: ctx.motion.clone(),
             fade: Some(Tween::at(0.0, Instant::now())),
             shown_at: Instant::now(),
+            front_at_show: desktop::foreground_window(),
             closing: false,
             outcome: None,
         }));
@@ -198,6 +201,14 @@ impl Drop for MarqueeOffer {
     fn drop(&mut self) {
         self.window.hide();
     }
+}
+
+/// The desktop (Progman or a WorkerW of the shell) or a window of PecoFence itself is in
+/// front: the buttons stay.
+fn desktop_or_ours(front: HWND) -> bool {
+    let root = desktop::root_ancestor(front);
+    let cls = desktop::class_name(root);
+    cls == "Progman" || cls == "WorkerW" || desktop::window_pid(root) == std::process::id()
 }
 
 /// Fades out; the app hears `outcome` once the fade lands (a click is sent at once instead,
@@ -273,13 +284,18 @@ fn handle(
             Some(0)
         }
         msg::WM_TIMER if wparam == TIMER_POLL => {
-            let (over, age) = {
+            let (over, age, front_at_show) = {
                 let v = view.borrow();
                 let p = window::cursor_pos();
                 let r = window::window_rect(hwnd);
                 let over = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
-                (over, v.shown_at.elapsed().as_millis())
+                (over, v.shown_at.elapsed().as_millis(), v.front_at_show)
             };
+            // Another program's window came to the front without a press (Alt+Tab, a window
+            // that opened by itself): the buttons are topmost and went on floating over it.
+            let front = desktop::foreground_window();
+            let elsewhere =
+                front != front_at_show && !front.0.is_null() && !desktop_or_ours(front);
             let esc = window::key_pressed_async(VK_ESCAPE);
             let pressed = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
                 .into_iter()
@@ -288,6 +304,16 @@ fn handle(
                 close(hwnd, view, Some(OfferEvent::Dismissed("Esc")));
             } else if pressed && !over {
                 close(hwnd, view, Some(OfferEvent::Dismissed("press elsewhere")));
+            } else if elsewhere {
+                tracing::info!(
+                    front = %desktop::class_name(front),
+                    "marquee offer: another window came to the front"
+                );
+                close(
+                    hwnd,
+                    view,
+                    Some(OfferEvent::Dismissed("another window in front")),
+                );
             } else if age >= SHOW_FOR_MS && !over {
                 close(hwnd, view, Some(OfferEvent::Dismissed("timeout")));
             }
