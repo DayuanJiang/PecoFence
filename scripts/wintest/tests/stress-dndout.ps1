@@ -867,6 +867,57 @@ function P06() {
   Start-Sleep -Seconds 4
   $in2 = ItemFence 'k2 链接 - Copy.txt'
   Check 'dndout-06 a copy dragged out of a fence with Ctrl and let go 4 px beside a fence goes into that fence' ($in2 -eq 'Work' -and (ItemFence 'k2 链接.txt') -eq 'Work') "the copy is in '$in2'; the original in '$(ItemFence 'k2 链接.txt')'"
+
+  Case '06 a drop of several files: the ones that come later belong to it too (review R6)'
+  # A copy writes its files one after another: the second one is made here 1.5 s after the drop.
+  Set-Content -LiteralPath "$Dn\src\e7 一批.png" 'x'
+  Start-Sleep -Seconds 2
+  $p = ExSelect $script:ExSrc @('e7 一批.png')
+  Carry $p[0] $p[1] $gx ($gy + 80)
+  LetGo
+  [G]::MoveTo($gx - 120, $gy + 330)
+  Start-Sleep -Milliseconds 1500
+  Set-Content -LiteralPath (Join-Path $PfDesk 'e8 一批.png') 'x'
+  Start-Sleep -Seconds 4
+  Check 'R6 beside a fence: the file that comes 1.5 s after the first goes into the fence too, both selected' ((ItemFence 'e7 一批.png') -eq 'Work' -and (ItemFence 'e8 一批.png') -eq 'Work' -and (DumpNum 'Work' 'selected') -eq 2) "first in '$(ItemFence 'e7 一批.png')', second in '$(ItemFence 'e8 一批.png')'; $(DumpText 'Work')"
+  Set-Content -LiteralPath "$Dn\src\e9 一批.png" 'x'
+  Start-Sleep -Seconds 2
+  $spot6 = FreeSpot 300 560
+  $c6 = @([math]::Floor(($spot6[0] - 4) / 80), [math]::Floor(($spot6[1] - 4) / 96))
+  $p = ExSelect $script:ExSrc @('e9 一批.png')
+  Carry $p[0] $p[1] $spot6[0] $spot6[1]
+  LetGo
+  [G]::MoveTo($spot6[0] + 200, $spot6[1] - 100)
+  Start-Sleep -Milliseconds 1500
+  Set-Content -LiteralPath (Join-Path $PfDesk 'e10 一批.png') 'x'
+  Start-Sleep -Seconds 4
+  $cells = @('e9 一批.png', 'e10 一批.png' | ForEach-Object { CellOf $_ })
+  $near = @($cells | Where-Object { $xy = $_ -split ','; $xy.Count -eq 2 -and [math]::Abs([int]$xy[0] - $c6[0]) -le 1 -and [math]::Abs([int]$xy[1] - $c6[1]) -le 1 }).Count
+  Check 'R6 on the bare desktop: the file that comes 1.5 s after the first lands beside it' ($near -eq 2) "let go at cell $($c6 -join ','); the files are in cells $($cells -join ' ')"
+
+  Case '06 a release that is no drag places nothing (review R5)'
+  Start-Sleep -Seconds 4
+  Set-Content -LiteralPath "$Dn\note.txt" (@('line of text') * 30)
+  $np = Start-Process notepad.exe "$Dn\note.txt" -PassThru
+  Start-Sleep -Seconds 3
+  $h = [W]::Tops('Notepad') | Select-Object -First 1
+  if ($h) { [L]::MoveWindow($h, 60, 460, 420, 300, $true) | Out-Null }
+  Start-Sleep -Seconds 1
+  $spot7 = FreeSpot 700 520
+  $pos = LogPos
+  [G]::MoveTo(200, 600); Start-Sleep -Milliseconds 200
+  [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
+  Glide 200 600 $spot7[0] $spot7[1] 12 30
+  $under = [W]::RootClassAt($spot7[0], $spot7[1])
+  [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 600
+  Set-Content -LiteralPath (Join-Path $PfDesk 'n2 无关.png') 'x'
+  Start-Sleep -Seconds 3
+  $cell = CellOf 'n2 无关.png'
+  $at = "$([math]::Floor(($spot7[0] - 4) / 80)),$([math]::Floor(($spot7[1] - 4) / 96))"
+  $heard = @(LogSince $pos 'ended over the bare desktop|let go of the mouse over the bare desktop').Count
+  Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
+  Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Check 'R5 a text selection that ends over the bare desktop is no drop: a file that is new right after goes to the first free cell' ($under -match 'Progman|WorkerW' -and $heard -eq 0 -and $cell -ne $at -and $cell -match '^[0-2],') "released over $under at cell $at; taken for a drop $heard times; the new file is in cell $cell"
 }
 
 if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCD' }

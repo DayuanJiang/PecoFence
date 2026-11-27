@@ -545,7 +545,11 @@ pub struct App {
     /// as a copy or shortcut dragged out of a fence), and when: the first desktop change
     /// batch within `dnd::DROP_PLACE_FOR` that adds files puts them into it, see
     /// `Command::NewDesktopIconsAt` and `on_fs_changed`.
-    beside_drop: Option<(FenceId, Instant)>,
+    beside_drop: Option<(FenceId, Instant, Vec<PathBuf>)>,
+    /// Where files were let go on the bare desktop (`Command::NewDesktopIconsAt`), and when
+    /// the last of their icons took its cell: a copy of several files brings them one after
+    /// another, and each arrival makes the place stand for the next (`dnd::DROP_PLACE_FOR`).
+    desktop_drop_at: Option<(Instant, POINT)>,
     /// Pastes still copying files within their own folder, see `PasteDup`.
     paste_dups: Vec<PasteDup>,
     /// What the last paste put into its fence, until it is selected there, see `Pasted`.
@@ -2300,6 +2304,7 @@ impl App {
             route_places: HashMap::new(),
             shell_drop_claim: None,
             beside_drop: None,
+            desktop_drop_at: None,
             paste_dups: Vec::new(),
             pasted: None,
             hide_icons_at_frame: false,
@@ -3217,9 +3222,27 @@ impl App {
                     // New icons took their cells: a right-click before them was for them, the
                     // next new ones take the first free cells again.
                     if cells.iter().any(|(id, _)| !from.contains_key(id))
-                        && self.desktop_menu_at.take().is_some()
+                        && let Some((_, used)) = self.desktop_menu_at.take()
                     {
                         tracing::debug!("desktop menu's click used by the new icons");
+                        // A drop of several files (a copy writes them one after another):
+                        // the place stands for the ones still to come.
+                        if let Some((at, pt)) = self.desktop_drop_at.take()
+                            && (pt.x, pt.y) == (used.x, used.y)
+                            && at.elapsed() <= dnd::DROP_PLACE_FOR
+                        {
+                            tracing::debug!(
+                                ?pt,
+                                "files let go on the bare desktop: the place stands for the next ones of the drop"
+                            );
+                            self.desktop_drop_at = Some((Instant::now(), pt));
+                            self.desktop_menu_at = Some((
+                                Instant::now()
+                                    .checked_sub(fences::MENU_PLACE_FOR - dnd::DROP_PLACE_FOR)
+                                    .unwrap_or_else(Instant::now),
+                                pt,
+                            ));
+                        }
                     }
                     self.schedule_save();
                     // The window's copy of the saved cells catches up (it placed them so).
@@ -3417,7 +3440,7 @@ impl App {
                         fence = %to,
                         "files let go on the bare desktop beside a fence: the new files of the next seconds go into it"
                     );
-                    self.beside_drop = Some((to, Instant::now()));
+                    self.beside_drop = Some((to, Instant::now(), Vec::new()));
                 } else {
                     tracing::debug!(
                         ?pt,
@@ -3434,6 +3457,7 @@ impl App {
                         Instant::now()
                     };
                     self.desktop_menu_at = Some((since, pt));
+                    self.desktop_drop_at = Some((Instant::now(), pt));
                 }
             }
             Command::ExternalUrlDrop {

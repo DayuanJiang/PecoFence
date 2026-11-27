@@ -318,12 +318,14 @@ impl App {
         }
         // Files let go on the bare desktop a few pixels beside a fence were meant for that fence
         // (`Command::NewDesktopIconsAt`): Explorer's desktop took the drop, so the files that
-        // are new in the first batch that has any go into the fence, selected when they show,
-        // as files dropped on the fence itself.
-        if let Some((fence, since)) = self.beside_drop {
-            if since.elapsed() > super::dnd::DROP_PLACE_FOR {
-                self.beside_drop = None;
-            } else if let Some(desktop) = shell::user_desktop() {
+        // are new on the desktop go into the fence, selected when they show, as files dropped
+        // on the fence itself. A copy of several files writes them one after another: each
+        // batch that brings some makes the claim stand for the next (`dnd::DROP_PLACE_FOR`
+        // after the last one), and all of them are selected together.
+        if let Some((fence, since, mut claimed)) = self.beside_drop.take() {
+            if since.elapsed() <= super::dnd::DROP_PLACE_FOR
+                && let Some(desktop) = shell::user_desktop()
+            {
                 let new: Vec<PathBuf> = events
                     .iter()
                     .filter_map(|ev| match ev {
@@ -336,11 +338,13 @@ impl App {
                         _ => None,
                     })
                     .collect();
-                if !new.is_empty() {
-                    self.beside_drop = None;
+                if new.is_empty() {
+                    self.beside_drop = Some((fence, since, claimed));
+                } else {
                     tracing::info!(
                         %fence,
                         files = new.len(),
+                        before = claimed.len(),
                         "new desktop files after a drop beside a fence: they go into it"
                     );
                     for path in &new {
@@ -351,7 +355,9 @@ impl App {
                             rename: false,
                         });
                     }
-                    self.dropped_files_expected(fence, new, Vec::new(), &[], None);
+                    claimed.extend(new);
+                    self.dropped_files_expected(fence, claimed.clone(), Vec::new(), &[], None);
+                    self.beside_drop = Some((fence, Instant::now(), claimed));
                 }
             }
         }

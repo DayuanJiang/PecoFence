@@ -46,6 +46,10 @@ pub fn url_shortcut_base_name(name: Option<&str>, url: &str) -> String {
 
 /// `EVENT_SYSTEM_CAPTUREEND`: a window let go of the mouse.
 const SYSTEM_CAPTUREEND: u32 = 0x0009;
+/// The class of the hidden window `DoDragDrop` captures the mouse with for the length of a
+/// drag (OLE's clipboard window of the dragging thread): File Explorer, browsers and every
+/// program that drags through OLE end their drags with a release by it.
+const DRAG_CAPTURE_CLASS: &str = "CLIPBRDWNDCLASS";
 use pecofence_platform::winevent::{SYSTEM_MENUPOPUPEND, SYSTEM_MENUPOPUPSTART};
 /// How long a mouse release over the bare desktop stands for a drop there
 /// (`watch_desktop_drops`): the dropped files show on the desktop well within it.
@@ -58,11 +62,13 @@ const DROP_MENU_STALE: Duration = Duration::from_secs(600);
 /// Files dragged out of another program onto the bare desktop are taken by Explorer's desktop:
 /// PecoFence only sees new files there, and put their icons into the first free cell, far
 /// from where they were let go (the Windows desktop leaves them there). This hook hears every
-/// window of another program let go of the mouse. With the left button up and the pointer
-/// over the bare desktop, that was a drag that ended there, and the icons that are new in the
-/// next seconds go to that place (`Command::NewDesktopIconsAt`, guessed). The desktop's own
-/// captures (a click, a rectangle drawn on it) do not count; a drag ended with Esc has the
-/// button still down.
+/// window of another program let go of the mouse. When that window is the one Windows' drag
+/// and drop holds the mouse with (`DRAG_CAPTURE_CLASS`), the left button is up and the pointer
+/// is over the bare desktop, a drag ended there, and the icons that are new in the next
+/// seconds go to that place (`Command::NewDesktopIconsAt`, guessed). Any other release there
+/// (a text selection or a window resize that ends over the desktop) is no drop and changes
+/// nothing. The desktop's own drags do not count; a drag ended with Esc has the button still
+/// down.
 ///
 /// A right-button drag ends in the desktop's menu (复制到当前位置, 移动到当前位置 ...), and the
 /// files come only when a row is picked, however long the menu stood: a menu that opened with
@@ -117,7 +123,9 @@ pub(super) fn watch_desktop_drops(
                 SYSTEM_CAPTUREEND => {}
                 _ => return,
             }
-            if window::key_down_async(msg::VK_LBUTTON) {
+            if window::key_down_async(msg::VK_LBUTTON)
+                || desktop::class_name(captured) != DRAG_CAPTURE_CLASS
+            {
                 return;
             }
             let pt = window::cursor_pos();
@@ -136,7 +144,7 @@ pub(super) fn watch_desktop_drops(
             tracing::debug!(
                 x = pt.x,
                 y = pt.y,
-                "another program let go of the mouse over the bare desktop: new icons of the next seconds go there"
+                "a drag of another program ended over the bare desktop: new icons of the next seconds go there"
             );
             let_go = Some((Instant::now(), pt));
             queue.push(Command::NewDesktopIconsAt { pt, guessed: true });
