@@ -1424,9 +1424,10 @@ pub(super) fn on_mousewheel(
             }
             tracing::debug!(fence = %v.active, from = v.scroll_target(), step, to = target, "wheel over a tool fence's text: to a line's top");
         }
+        let was_gliding = v.scroll_anim.is_some();
         v.scroll_to_by_wheel(target, cap);
         // The hover does not wait for the glide's end.
-        let _ = v.hover_follows_wheel(pt.x, pt.y);
+        let _ = v.hover_follows_wheel(pt.x, pt.y, was_gliding);
         if v.scroll_anim.is_none() {
             // Animations off: the offset snapped, draw it now.
             if v.marquee.is_some() {

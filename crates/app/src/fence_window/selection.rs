@@ -466,10 +466,19 @@ impl FenceViewState {
     /// the icon the glide brings under the pointer (the one under it where the glide ends), as
     /// Explorer highlights the row under the pointer in the frame of the scroll. It stayed on
     /// the icon that scrolls away for the whole glide and moved over only when the glide had
-    /// ended (`request_hover_refresh`), about a third of a second after the notch. True when
-    /// the hover changed.
-    pub(super) fn hover_follows_wheel(&mut self, x_px: i32, y_px: i32) -> bool {
-        let to = self.hit_item_at(x_px, y_px, self.scroll_target(), false);
+    /// ended (`request_hover_refresh`), about a third of a second after the notch.
+    /// A notch that comes while the content still glides (`was_gliding`: the wheel keeps
+    /// turning) takes the hover away instead; the glide's end gives it to the icon under the
+    /// pointer. A hover that hopped ahead with every notch would fade at every frame, and a
+    /// frame with a fade in it draws every icon again where a plain scroll frame moves the
+    /// picture it has (perf-09: 2.4 ms against 0.8 ms a frame with 500 files on the test box).
+    /// True when the hover changed.
+    pub(super) fn hover_follows_wheel(&mut self, x_px: i32, y_px: i32, was_gliding: bool) -> bool {
+        let to = if was_gliding {
+            None
+        } else {
+            self.hit_item_at(x_px, y_px, self.scroll_target(), false)
+        };
         self.hover_goes_ahead(x_px, y_px, to, "wheel")
     }
 
