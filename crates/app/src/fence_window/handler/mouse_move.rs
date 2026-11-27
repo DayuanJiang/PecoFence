@@ -354,9 +354,6 @@ pub(super) fn on_mousemove(
         let mut drag_returned: Option<Instant> = None;
         let effect = match dragdrop::data_object_for_paths(&refs) {
             Ok(obj) => {
-                // File Explorer copies, moves and asks its questions on its own thread, as for
-                // a drag out of one of its windows: the fences stay usable meanwhile.
-                dragdrop::allow_async_drop(&obj);
                 INTERNAL_DRAG.with(|s| {
                     *s.borrow_mut() = Some(InternalDrag {
                         from,
