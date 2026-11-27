@@ -3733,15 +3733,30 @@ impl App {
             }
             // Enter in an icon's name box: a name that cannot be taken keeps the box open, with
             // the reason under it where the user is looking; any other closes and commits.
-            Command::RenameItemEnter { item, name } => match self.name_box_problem(item, &name) {
-                Some(why) => {
-                    tracing::info!(%item, "name box stays open after Enter: the name cannot be taken");
-                    if !crate::rename::show_hint(&why) {
-                        self.toast(why);
+            // The command can wait while the App is busy: what is checked and then taken is the
+            // text of that icon's box as it is now, and an Enter whose box has closed meanwhile
+            // (or was replaced by another icon's) takes nothing.
+            Command::RenameItemEnter { item, name } => {
+                match crate::rename::active_item_text(item) {
+                    None => {
+                        tracing::info!(%item, "Enter of a name box that is no longer the open one: nothing is taken");
+                    }
+                    Some(text) => {
+                        if text != name {
+                            tracing::info!(%item, "name box: its text changed since Enter, the text it holds now is checked");
+                        }
+                        match self.name_box_problem(item, &text) {
+                            Some(why) => {
+                                tracing::info!(%item, "name box stays open after Enter: the name cannot be taken");
+                                if !crate::rename::show_hint(&why) {
+                                    self.toast(why);
+                                }
+                            }
+                            None => crate::rename::end_active(true),
+                        }
                     }
                 }
-                None => crate::rename::end_active(true),
-            },
+            }
             Command::EndItemRename { commit } => crate::rename::end_active(commit),
             Command::DeleteItems {
                 fence,

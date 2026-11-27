@@ -915,6 +915,17 @@ pub fn limit_active(units: usize) {
     });
 }
 
+/// The text in the open name box of `item` now, without line breaks; None when that icon's
+/// name box is not the one that is open.
+pub fn active_item_text(item: ItemId) -> Option<String> {
+    ACTIVE.with(|a| {
+        let a = a.borrow();
+        let s = a.as_ref()?;
+        matches!(s.target, RenameTarget::Item(i) if i == item)
+            .then(|| s.edit.text().replace(['\r', '\n'], ""))
+    })
+}
+
 /// What the open rename popup targets, if one is open.
 pub fn active_target() -> Option<RenameTarget> {
     ACTIVE.with(|a| a.borrow().as_ref().map(|s| s.target))
