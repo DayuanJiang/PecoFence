@@ -324,6 +324,19 @@ if ($Part -match 'M') {
   $text = SfBoxText
   if ($null -ne $text) { [G]::Press(0x08); [G]::Press(0x08); [G]::Type(' 改好了'); Start-Sleep -Milliseconds 200; [G]::Press(0x0D); Start-Sleep -Milliseconds 1500 }
   Check 'M3 a name with a refused character comes back too, and the corrected name is taken' ($text -eq 'a:b' -and (Test-Path -LiteralPath (Join-Path $PfDesk 'a 改好了.txt'))) "box text [$text]; a 改好了.txt there: $(Test-Path -LiteralPath (Join-Path $PfDesk 'a 改好了.txt'))"
+  # Esc gives the name up. Typed again in a new name box, it comes back again: "once per name" ends with the box.
+  SfEsc; ClearPfNotices
+  $names = @(SfNames 'Files'); $d = @($names | Where-Object { $_ -match '^f05' })[0]; $e = @($names | Where-Object { $_ -match '^f06' })[0]
+  $pd = ItemAt 'Files' $d; $q = ItemAt 'Files' (@($names | Where-Object { $_ -match '^f04' })[0])
+  $again = @()
+  foreach ($round in 1, 2) {
+    [G]::Click($pd[0], $pd[1]); Start-Sleep -Milliseconds 500; [G]::Press(0x71); SfWaitRename 2000 | Out-Null; Start-Sleep -Milliseconds 300
+    [G]::Type($e); Start-Sleep -Milliseconds 300
+    [G]::Click($q[0], $q[1]); Start-Sleep -Milliseconds 1500
+    $again += "$(SfBoxText)"
+    SfEsc; Start-Sleep -Milliseconds 300
+  }
+  Check 'M4 given up with Esc and typed again in a new name box, the refused name comes back again' ($again[0] -eq $e -and $again[1] -eq $e) "box text after the click elsewhere, first and second time: [$($again -join '] [')]"
   SfEsc; ClearPfNotices; DeskClick | Out-Null
 }
 

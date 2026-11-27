@@ -3640,6 +3640,11 @@ impl App {
                 restore_focus,
             } => {
                 self.ext_change_asked = None;
+                if restore_focus.is_some() {
+                    // Enter took a name: "once per name" (`reopen_refused_name`) ended with
+                    // this box.
+                    self.refused_reopened = None;
+                }
                 self.end_item_rename_visuals();
                 // Where the icon is before it gets its new name: in a folder fence the
                 // renamed file is another item.
@@ -3657,6 +3662,10 @@ impl App {
                 restore_focus,
             } => {
                 self.ext_change_asked = None;
+                // Esc gave the name up: typed again in a later name box, a refused name comes
+                // back again after a click elsewhere (it was remembered as "came back once
+                // already", and the later box dropped it with a notification).
+                self.refused_reopened = None;
                 self.end_item_rename_visuals();
                 for w in self.fences.values() {
                     w.redraw();
