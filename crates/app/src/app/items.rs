@@ -1672,6 +1672,8 @@ impl App {
                 (None, Some((item, from)), None) => {
                     self.note_opened(item);
                     self.folder_opened(item, from, &path, is_folder);
+                    // After the folder tip, which shows at the same moment when it is due.
+                    self.offer_rating_after_open();
                 }
                 (None, None, _) => {}
             }

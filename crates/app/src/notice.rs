@@ -116,6 +116,8 @@ struct View {
     held: bool,
     /// How long the card stays when the pointer leaves it alone, in ms.
     show_for_ms: u32,
+    /// Nobody touched the card and its time ran out ([`Notice::timed_out`]).
+    timed_out: bool,
 }
 
 impl View {
@@ -327,6 +329,7 @@ impl Notice {
             left: false,
             held: false,
             show_for_ms: SHOW_FOR_MS,
+            timed_out: false,
         }));
         shared.borrow_mut().redraw();
         *view.borrow_mut() = Some(shared.clone());
@@ -452,6 +455,12 @@ impl Notice {
             KEY_CARD.set(0);
         }
         got
+    }
+
+    /// The card left by itself when its time ran out; false after × or Esc, which report
+    /// [`NoticeEvent::Dismissed`] too.
+    pub fn timed_out(&self) -> bool {
+        self.view.borrow().timed_out
     }
 
     /// A button or × of this card has the keyboard.
@@ -704,6 +713,7 @@ fn handle(
                 window::set_timer(hwnd, TIMER_DISMISS, HOVER_RECHECK_MS);
             } else {
                 window::kill_timer(hwnd, TIMER_DISMISS);
+                view.borrow_mut().timed_out = true;
                 fade_out(hwnd, view);
             }
             Some(0)

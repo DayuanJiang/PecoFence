@@ -3,7 +3,7 @@
 //!   tabs); 「下一条」 shows the next, the last one's button opens the online manual (also on
 //!   Settings › 「关于」), × or the timeout ends them;
 //! - a start after an update to a release with a what's-new notice shows that once; its button
-//!   opens Settings › 「小工具」 at the 对话框跳转 demo;
+//!   opens Settings › 「小工具」 at the list of plugins;
 //! - while 对话框跳转 is off, the first file dialog that comes up while File Explorer shows
 //!   another folder is offered a jump there (`dialog_jump::set_offering`), once; taking it jumps
 //!   the dialog and switches the tool on;
@@ -29,9 +29,18 @@ use super::*;
 /// Kept beside config.json, so each test instance has its own.
 const FILE: &str = "notices.json";
 /// The what's-new notice of this build: bumped when a release brings one of its own
-/// (1: 0.3.0). A first start records it as seen, so new users get the tips instead.
-const WHATS_NEW: u32 = 1;
-/// The settings page element the what's-new and 对话框跳转 notices scroll to.
+/// (1: 0.3.0, 2: 0.5.2). A first start records it as seen, so new users get the tips instead.
+const WHATS_NEW: u32 = 2;
+/// The release the what's-new notice is about, as its title names it: major.minor, since
+/// people come to it from several versions (0.4.0, 0.5.0, 0.5.1). The test
+/// `the_whats_new_card_is_about_this_release` fails once the workspace version is past it.
+const WHATS_NEW_RELEASE: &str = "0.5";
+/// The what's-new notice's lines (at most three, the most useful first) and its button.
+const WHATS_NEW_LINES: &str = "· 小工具现在从插件商店安装：便签、时钟、天气、待办等，也可以自己写\n· 图标的右键菜单里多了“以管理员身份运行”\n· “电脑状态”现在也显示显卡";
+const WHATS_NEW_BUTTON: &str = "看看小工具";
+/// The settings page element the what's-new notice scrolls to: the heading of the plugin list.
+const PLUGIN_LIST: &str = "plugins";
+/// The settings page element the 对话框跳转 notice scrolls to.
 const DIALOG_JUMP_DEMO: &str = "dialogJumpDemo";
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -297,12 +306,9 @@ impl App {
         use pecofence_core::i18n::{format, text};
         Some(match which {
             Welcome::WhatsNew => (
-                format("PecoFence {0} 的新功能", &["0.3.0".to_string()]),
-                text(
-                    "· 速览时直接打字搜索，支持拼音\n· “打开/保存”对话框能跳到资源管理器里正开着的文件夹\n· 小工具：便签和待办、时钟、脚本栅栏\n对话框跳转要在设置里开启。",
-                )
-                .to_string(),
-                text("打开设置"),
+                format("PecoFence {0} 的新功能", &[WHATS_NEW_RELEASE.to_string()]),
+                text(WHATS_NEW_LINES).to_string(),
+                text(WHATS_NEW_BUTTON),
             ),
             Welcome::DialogJump { dir, .. } => {
                 let name = dir.file_name().map_or_else(
@@ -597,9 +603,8 @@ impl App {
         match which {
             Welcome::Tip(i) if i + 1 < self.tips().len() => self.show_welcome(Welcome::Tip(i + 1)),
             Welcome::Tip(_) => self.open_manual(),
-            Welcome::WhatsNew | Welcome::DialogJumpOn => {
-                self.open_settings_page("peek", Some(DIALOG_JUMP_DEMO))
-            }
+            Welcome::WhatsNew => self.open_settings_page("tools", Some(PLUGIN_LIST)),
+            Welcome::DialogJumpOn => self.open_settings_page("peek", Some(DIALOG_JUMP_DEMO)),
             Welcome::RuleAdded { .. } => self.open_settings_page("rules", None),
             Welcome::DialogJump { dialog, dir } => {
                 let mut new = self.state.config.settings.clone();
@@ -947,8 +952,41 @@ fn welcome_kind(which: &Welcome) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::rule_added_while_off;
+    use super::{WHATS_NEW_BUTTON, WHATS_NEW_LINES, WHATS_NEW_RELEASE, rule_added_while_off};
     use pecofence_core::i18n::{Language, SUPPORTED, catalog};
+
+    /// A release with a new minor version (0.6.0) brings new features, and the people who
+    /// update to it should hear of them once. When this fails, write that release's card in
+    /// this file: `WHATS_NEW_LINES` (the most useful first, short plain Chinese) and
+    /// `WHATS_NEW_BUTTON` with their translations in the locale files, where the button goes
+    /// in `on_welcome_notice`, `WHATS_NEW_RELEASE`, and `WHATS_NEW` plus one so that the card
+    /// shows. A release without anything to tell only moves `WHATS_NEW_RELEASE`.
+    #[test]
+    fn the_whats_new_card_is_about_this_release() {
+        let version = env!("CARGO_PKG_VERSION");
+        let release = version
+            .rsplit_once('.')
+            .map_or(version, |(release, _patch)| release);
+        assert_eq!(
+            release, WHATS_NEW_RELEASE,
+            "the what's-new card still tells of {WHATS_NEW_RELEASE}"
+        );
+        // The card's texts in every language (the locale check does not read this file), three
+        // lines at most.
+        assert!(WHATS_NEW_LINES.lines().count() <= 3);
+        for &language in SUPPORTED {
+            if language == Language::SimplifiedChinese {
+                continue;
+            }
+            let texts = catalog(language);
+            for key in [WHATS_NEW_LINES, WHATS_NEW_BUTTON] {
+                let text = texts
+                    .get(key)
+                    .unwrap_or_else(|| panic!("{}: {key}", language.tag()));
+                assert!(text.lines().count() <= 3, "{}: {text}", language.tag());
+            }
+        }
+    }
 
     /// With 「显示托盘图标」 off there is no tray menu to choose from: the card names the
     /// button of the 整理规则 page, in every language (a text without a translation would show

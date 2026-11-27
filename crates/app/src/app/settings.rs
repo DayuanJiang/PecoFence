@@ -699,7 +699,7 @@ impl App {
                 .collect::<Vec<_>>(),
             "pickedColors": self.picked_colors,
             "version": env!("CARGO_PKG_VERSION"),
-            "storeEdition": pecofence_platform::process::is_packaged(),
+            "storeEdition": super::rating::store_edition(),
             // Store edition: Windows' state of the startup switch (`StartupState` names).
             "startupState": self.store_startup_state.map(|s| format!("{s:?}")),
             "cliCommand": cli_command(),

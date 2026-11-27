@@ -2732,7 +2732,6 @@ impl App {
                 }
             }
         }
-        self.offer_rating_if_due();
         self.log_memory();
         self.usage_minute();
     }
