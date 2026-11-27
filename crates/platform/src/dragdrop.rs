@@ -983,6 +983,102 @@ pub fn unmarshal_data_object(bytes: &[u8]) -> Result<IDataObject> {
     }
 }
 
+/// The shell's id list of `path`, parsed from the root (the caller frees it with `ILFree`).
+fn id_list_of(path: &Path) -> Option<LPITEMIDLIST> {
+    let w = to_wide(&path.to_string_lossy());
+    let mut pidl: LPITEMIDLIST = std::ptr::null_mut();
+    // SAFETY: string outlives the call; the caller frees the id list.
+    let hr = unsafe { SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut pidl, SFGAOF(0), None) };
+    (hr.is_ok() && !pidl.is_null()).then_some(pidl)
+}
+
+/// The shell's id lists of `paths` (the caller frees each with `ILFree`); unknown paths are
+/// skipped. Each folder is parsed and bound once, and its files are parsed by their names in
+/// it: parsing every path from the root took 0.8 ms a file, so a cut, a copy or the start of
+/// a drag of 2,000 icons stopped the fences for 1.6 s.
+fn id_lists_of(paths: &[&Path]) -> Vec<LPCITEMIDLIST> {
+    windows_core::link!("shell32.dll" "system" fn ILCombine(pidl1: *const ITEMIDLIST, pidl2: *const ITEMIDLIST) -> LPITEMIDLIST);
+    let started = std::time::Instant::now();
+    // SAFETY: plain call; the desktop folder is the root every folder is bound from.
+    let desktop = unsafe { SHGetDesktopFolder() }.ok();
+    // Folder path → its id list and its shell folder; None when it cannot be bound.
+    let mut folders: std::collections::HashMap<&Path, Option<(LPITEMIDLIST, IShellFolder)>> =
+        std::collections::HashMap::new();
+    let mut pidls: Vec<LPCITEMIDLIST> = Vec::with_capacity(paths.len());
+    let mut by_name = 0usize;
+    for p in paths {
+        let in_folder = p.parent().zip(p.file_name()).and_then(|(dir, name)| {
+            let (folder_pidl, folder) = folders
+                .entry(dir)
+                .or_insert_with(|| {
+                    let pidl = id_list_of(dir)?;
+                    // SAFETY: the id list was just parsed; freed when the bind fails.
+                    let bound: Result<IShellFolder> =
+                        unsafe { desktop.as_ref()?.BindToObject(pidl, None) };
+                    match bound {
+                        Ok(folder) => Some((pidl, folder)),
+                        Err(_) => {
+                            // SAFETY: the id list came from SHParseDisplayName.
+                            unsafe { ILFree(Some(pidl)) };
+                            None
+                        }
+                    }
+                })
+                .as_ref()?;
+            let name = to_wide(&name.to_string_lossy());
+            let mut child: LPITEMIDLIST = std::ptr::null_mut();
+            // SAFETY: the name outlives the call; the child id list is freed below.
+            let hr = unsafe {
+                folder.ParseDisplayName(
+                    HWND(std::ptr::null_mut()),
+                    None,
+                    PCWSTR(name.as_ptr()),
+                    None,
+                    &mut child,
+                    std::ptr::null_mut(),
+                )
+            };
+            if hr.is_err() || child.is_null() {
+                return None;
+            }
+            // SAFETY: both id lists are valid; ILCombine copies them, the child is freed.
+            let whole = unsafe {
+                let whole = ILCombine(*folder_pidl, child);
+                ILFree(Some(child));
+                whole
+            };
+            (!whole.is_null()).then_some(whole)
+        });
+        match in_folder {
+            Some(pidl) => {
+                by_name += 1;
+                pidls.push(pidl as LPCITEMIDLIST);
+            }
+            // A drive's root, a folder that cannot be bound, a name it does not take: from
+            // the root, as before.
+            None => {
+                if let Some(pidl) = id_list_of(p) {
+                    pidls.push(pidl as LPCITEMIDLIST);
+                }
+            }
+        }
+    }
+    for (pidl, _) in folders.into_values().flatten() {
+        // SAFETY: each folder's id list came from SHParseDisplayName.
+        unsafe { ILFree(Some(pidl)) };
+    }
+    if paths.len() >= 100 {
+        tracing::debug!(
+            paths = paths.len(),
+            found = pidls.len(),
+            by_name,
+            ms = started.elapsed().as_secs_f32() * 1000.0,
+            "shell id lists of many files"
+        );
+    }
+    pidls
+}
+
 /// The shell's own data object for a set of file-system paths (`CF_HDROP`, shell id lists,
 /// `IShellItemArray` ...) - the same object Explorer hands out when its icons are dragged, so
 /// every drop target (Explorer, Recycle Bin, browsers, mail clients) treats the items as real
@@ -991,17 +1087,7 @@ pub fn data_object_for_paths(paths: &[&Path]) -> Result<IDataObject> {
     if paths.is_empty() {
         return Err(windows_core::Error::from_hresult(E_INVALIDARG));
     }
-    let mut pidls: Vec<LPCITEMIDLIST> = Vec::with_capacity(paths.len());
-    for p in paths {
-        let w = to_wide(&p.to_string_lossy());
-        let mut pidl: LPITEMIDLIST = std::ptr::null_mut();
-        // SAFETY: string outlives the call; pidl is freed below.
-        let hr =
-            unsafe { SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut pidl, SFGAOF(0), None) };
-        if hr.is_ok() && !pidl.is_null() {
-            pidls.push(pidl as LPCITEMIDLIST);
-        }
-    }
+    let pidls = id_lists_of(paths);
     let bound = (|| -> Result<IDataObject> {
         if pidls.is_empty() {
             return Err(windows_core::Error::from_hresult(E_FAIL));
@@ -2244,5 +2330,44 @@ mod effect_tests {
         assert_eq!(DropImage::for_effect(DropEffect::Move), DropImage::Move);
         assert_eq!(DropImage::for_effect(DropEffect::None), DropImage::None);
         assert_eq!(size_of::<DROPDESCRIPTION>(), 4 + 2 * 260 * 2);
+    }
+
+    /// `id_lists_of` parses each folder once and its files by name: the id lists are the ones
+    /// a parse of every path from the root gives, in the order asked, without the unknown.
+    #[test]
+    fn id_lists_by_folder_are_the_ones_parsed_from_the_root() {
+        windows_core::link!("shell32.dll" "system" fn ILIsEqual(pidl1: *const ITEMIDLIST, pidl2: *const ITEMIDLIST) -> windows_core::BOOL);
+        let _sta = crate::com::StaGuard::init();
+        let dir = std::env::temp_dir().join(format!("pecofence-idl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub 夹")).unwrap();
+        let mut paths: Vec<std::path::PathBuf> =
+            (0..40).map(|i| dir.join(format!("文件 {i}.txt"))).collect();
+        paths.push(dir.join("sub 夹").join("inner.txt"));
+        for p in &paths {
+            std::fs::write(p, "x").unwrap();
+        }
+        paths.push(dir.join("sub 夹"));
+        let missing = dir.join("not there.txt");
+        let mut asked: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+        asked.insert(3, &missing);
+        let lists = id_lists_of(&asked);
+        assert_eq!(lists.len(), paths.len());
+        for (p, got) in paths.iter().zip(&lists) {
+            let want = id_list_of(p).unwrap();
+            // SAFETY: both id lists are valid until freed below.
+            assert!(
+                unsafe { ILIsEqual(*got, want) }.as_bool(),
+                "{}",
+                p.display()
+            );
+            // SAFETY: parsed above.
+            unsafe { ILFree(Some(want)) };
+        }
+        for l in lists {
+            // SAFETY: each came from `id_lists_of`.
+            unsafe { ILFree(Some(l)) };
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

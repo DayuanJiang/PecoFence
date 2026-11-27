@@ -11,6 +11,7 @@
 #   B  N=40 new shortcuts to programs appear on the desktop at once (a setup, an unpacked archive);
 #      a debug build makes every read of a target last 60 ms (--var Slow=...)
 #   A  N=2000 files appear on the desktop at once while the app runs (another program copies them)
+#   C  N=2000 icons selected in a fence and cut with Ctrl+X
 #   T  N=30 folders shown in fences: each fence hears of a new file, and the app has a few
 #      watcher threads, not one per folder
 # Every check states the fixed behaviour. On df3bcdc6: D never answered within 80 s and took
@@ -497,6 +498,36 @@ if ($Part -eq 'A') {
   $d = "$N files written in $made ms; all in 「桌面」 after $($r.doneAt) ms; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; hang watch lines $($s.hang); private memory $mb0 MB before, $($r.peak) MB at the peak; in 「桌面」: $in"
   Check "A1 every file is in 「桌面」 and the fences answered within a second all the time (before: no answer for two and a half minutes)" ($in -ge $N -and $r.worst -lt 1000 -and $s.msg -lt 1000 -and $s.hang -eq 0) $d
   Check "A2 private memory stays under 600 MB (before: 3.7 GB)" ($r.peak -lt 600) $d
+  PfQuit
+  SpClean
+}
+
+if ($Part -eq 'C') {
+  if (-not $N) { $N = 2000 }
+  $N = [int]$N
+  Case "C: $N icons selected in a fence, then Ctrl+X"
+  CloseWindows
+  SpClean
+  PfStart
+  Start-Sleep -Seconds 2
+  $null = ClearFences
+  Pf settings set featureTips false | Out-Null
+  $have = SpFill 'SP 剪' '300,140,880,500' 'spc' $N
+  [G]::Click(700, 600); Start-Sleep -Milliseconds 500
+  [G]::KeyDown(0x11); Start-Sleep -Milliseconds 30; [G]::Press(0x41); Start-Sleep -Milliseconds 30; [G]::KeyUp(0x11)
+  Start-Sleep -Milliseconds 800
+  $pos = SpLogLen
+  [G]::KeyDown(0x11); Start-Sleep -Milliseconds 30; [G]::Press(0x58); Start-Sleep -Milliseconds 30; [G]::KeyUp(0x11)
+  $r = SpWatch { $true } 30000
+  $s = SpLogStalls $pos
+  $clip = -1; try { $clip = [Windows.Forms.Clipboard]::GetFileDropList().Count } catch { }
+  $took = [regex]::Match((SpLogFrom $pos), 'shell id lists of many files paths=(\d+) found=(\d+) by_name=(\d+) ms=([\d.]+)')
+  # Esc takes the cut back, so nothing is moved by a later paste.
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 300
+  [Windows.Forms.Clipboard]::Clear()
+  $d = "icons in the fence: $have; files on the clipboard: $clip; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; hang watch lines $($s.hang); id lists: $($took.Value)"
+  Check "C1 all $N files are on the clipboard" ($have -eq $N -and $clip -eq $N) $d
+  Check "C2 the fences answer within half a second after Ctrl+X (before: 1.6 s)" ($r.worst -lt 500 -and $s.msg -lt 500 -and $s.hang -eq 0) $d
   PfQuit
   SpClean
 }

@@ -462,3 +462,5 @@ stress-perf-B      1   ec2    debug   stress-perf.ps1                --var Part=
 stress-perf-T      1   ec2    release stress-perf.ps1                --var Part=T
 # Stress round 2026-11-27: 2,000 files appear on the desktop at once while the app runs: every file is in 「桌面」, the fences answer within a second all the time and the memory stays under 600 MB (on df3bcdc6: no answer, 3.7 GB).
 stress-perf-A      1   ec2    release stress-perf.ps1                --var Part=A
+# Stress round 2026-11-27: 2,000 icons selected in a fence and cut with Ctrl+X: all are on the clipboard and the fences answer within half a second (on df3bcdc6: 1.9 s).
+stress-perf-C      2   ec2    release stress-perf.ps1                --var Part=C
