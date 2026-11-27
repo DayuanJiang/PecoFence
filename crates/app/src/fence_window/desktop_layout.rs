@@ -922,11 +922,17 @@ mod tests {
             crate::fence_window::hit::band_on_icon_or_label(&m, &cell, &CellRect { x, y, w, h })
         };
         // The icon is 48 wide in the middle of 80: with its 4 of slack, 12 are empty beside it.
-        assert!(!touched(77.0, 20.0, 40.0, 20.0), "7 into the cell, beside the icon");
+        assert!(
+            !touched(77.0, 20.0, 40.0, 20.0),
+            "7 into the cell, beside the icon"
+        );
         assert!(touched(60.0, 20.0, 40.0, 20.0), "reaches the icon");
         // The name's box is as wide as the cell, as for a press.
         let name = m.label_rect(cell);
-        assert!(touched(77.0, name.y + 2.0, 40.0, 6.0), "7 into the cell, in the name's rows");
+        assert!(
+            touched(77.0, name.y + 2.0, 40.0, 6.0),
+            "7 into the cell, in the name's rows"
+        );
         assert!(!touched(90.0, 20.0, 40.0, 60.0), "outside the cell");
     }
 

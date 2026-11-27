@@ -183,12 +183,9 @@ impl GrabEdges {
             self.frame.hide();
             return;
         }
-        let _ = self.frame.set_bounds(
-            s.left + pad - g,
-            s.top + pad - g,
-            w + 2 * g,
-            h + 2 * g,
-        );
+        let _ = self
+            .frame
+            .set_bounds(s.left + pad - g, s.top + pad - g, w + 2 * g, h + 2 * g);
         window::set_window_region(self.frame.hwnd(), Some(&strips));
         // Hidden, it does not follow its owner when the windows are put in order again (a
         // click on the desktop does that): shown where it was left, it stood under the
@@ -556,8 +553,8 @@ impl ShadowWindow {
         // As `window::create_click_through`, and the grab frame follows the window.
         let grab: Rc<RefCell<Option<GrabEdges>>> = Rc::new(RefCell::new(None));
         let strips = grab.clone();
-        let handler: MessageHandler = Box::new(move |hwnd, message, _wparam, _lparam| {
-            match message {
+        let handler: MessageHandler =
+            Box::new(move |hwnd, message, _wparam, _lparam| match message {
                 msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
                 msg::WM_NCHITTEST => Some(msg::HTTRANSPARENT),
                 msg::WM_DESTROY => Some(0),
@@ -578,8 +575,7 @@ impl ShadowWindow {
                     Some(0)
                 }
                 _ => None,
-            }
-        });
+            });
         let window = WindowBuilder::new(class)
             .title("shadow")
             .style(style::POPUP)
