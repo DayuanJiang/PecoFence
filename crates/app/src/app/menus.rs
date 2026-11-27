@@ -1943,7 +1943,10 @@ mod tests {
         let cut = super::menu_label(&"季".repeat(25));
         assert_eq!(cut, format!("{}…", "季".repeat(24)));
         assert_eq!(super::menu_label(&"季".repeat(24)), "季".repeat(24));
-        assert_eq!(super::menu_label(&"a".repeat(49)), format!("{}…", "a".repeat(48)));
+        assert_eq!(
+            super::menu_label(&"a".repeat(49)),
+            format!("{}…", "a".repeat(48))
+        );
     }
 
     #[test]

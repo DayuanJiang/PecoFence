@@ -646,7 +646,9 @@ impl PopupMenu {
                 MenuKey::Submenu(sub.0 as usize)
             }
         };
-        self.keys.borrow_mut().push((letter.to_ascii_uppercase(), key));
+        self.keys
+            .borrow_mut()
+            .push((letter.to_ascii_uppercase(), key));
         self
     }
 

@@ -725,7 +725,10 @@ unsafe extern "system" fn refusing_create(
     REFUSED.fetch_add(1, Ordering::Relaxed);
     windows_core::HRESULT(0x80040111_u32 as i32) // CLASS_E_CLASSNOTAVAILABLE
 }
-unsafe extern "system" fn refusing_lock(_: *mut core::ffi::c_void, _: i32) -> windows_core::HRESULT {
+unsafe extern "system" fn refusing_lock(
+    _: *mut core::ffi::c_void,
+    _: i32,
+) -> windows_core::HRESULT {
     windows_core::HRESULT(0)
 }
 
