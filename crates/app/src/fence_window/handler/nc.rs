@@ -629,7 +629,14 @@ pub(super) fn on_ncrbuttonup(
     if !h.ncrbutton_press.replace(false) {
         return Some(0);
     }
-    if wparam as isize == msg::HTCAPTION {
+    // The ring that sizes the fence (6 DIPs wide, the top of the title row too) opens the
+    // fence menu like the title: a right-click there did nothing.
+    let hit = wparam as isize;
+    let border = (msg::HTLEFT..=msg::HTBOTTOMRIGHT).contains(&hit);
+    if border {
+        tracing::debug!(hit, "fence menu from a right-click on the sizing border");
+    }
+    if hit == msg::HTCAPTION || border {
         // The peek must not open under the TrackPopupMenuEx loop.
         window::kill_timer(hwnd, TIMER_PEEK_OPEN);
         peek_armed.set(false);
