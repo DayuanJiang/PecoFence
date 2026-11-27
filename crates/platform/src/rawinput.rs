@@ -216,13 +216,24 @@ impl Drop for DragWheel {
 }
 
 unsafe extern "system" fn drag_wheel_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // A message taken off the queue (not only looked at).
-    if code >= 0 && wparam.0 as i32 == PM_REMOVE {
+    // A message taken off the queue (not only looked at): wParam holds PeekMessage's flags,
+    // PM_REMOVE among others (PM_NOYIELD, the queue-status bits).
+    if code >= 0 && (wparam.0 as u32 & PM_REMOVE as u32) != 0 {
         // SAFETY: for WH_GETMESSAGE, lParam points to the MSG; plain FFI calls. The window is
         // one of this thread, so SendMessage is a direct call of its procedure.
         unsafe {
             let msg = &*(lparam.0 as *const MSG);
-            if msg.message == WM_MOUSEWHEEL as u32 {
+            // Only while a button still carries the drag. After the release the drop goes on
+            // on this thread (a right-button drag asks what to do in a menu): the wheel then
+            // is the menu's, and the fence behind it stays where the icons were let go.
+            let held = crate::window::key_down_async(VK_LBUTTON as u32)
+                || crate::window::key_down_async(VK_RBUTTON as u32);
+            if msg.message == WM_MOUSEWHEEL as u32 && !held {
+                tracing::debug!(
+                    "wheel after the release of a drag: left to the drop's own windows"
+                );
+            }
+            if msg.message == WM_MOUSEWHEEL as u32 && held {
                 let under = GetAncestor(WindowFromPoint(msg.pt), GA_ROOT as u32);
                 let ours = !under.0.is_null()
                     && GetWindowThreadProcessId(under, None) == GetCurrentThreadId();
