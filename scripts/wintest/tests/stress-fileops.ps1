@@ -397,7 +397,8 @@ if ($Part -match 'L') {
   Start-Sleep -Milliseconds 500
   RecMark '2000 个文件删进回收站以后，按 Ctrl+Z'
   [G]::KeyDown(0x11); [G]::Press(0x5A); [G]::KeyUp(0x11)
-  $toast = ToastOcr 'PecoFence' 14
+  # Read until the notice's own line shows: the first frames of a notice that slides in hold its title only.
+  $toast = ToastOcr 'Ctrl|回收站|Recycle' 14
   Start-Sleep -Seconds 2
   RecStop
   $back = SfCount '\.dat$'
