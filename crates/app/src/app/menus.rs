@@ -986,7 +986,7 @@ impl App {
         })
         .item(
             CMD_FENCE_RENAME,
-            pecofence_core::i18n::text("重命名…"),
+            pecofence_core::i18n::text("重命名"),
             false,
             false,
         )
