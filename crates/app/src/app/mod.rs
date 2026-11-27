@@ -508,8 +508,9 @@ pub struct App {
     undo_waiting: bool,
     /// The 「新建栅栏」 / 「在此显示文件夹…」 buttons after a desktop marquee, with its rectangle.
     marquee_offer: Option<(crate::marquee_offer::MarqueeOffer, RECT)>,
-    /// The buttons that were clicked, fading out (their window hides itself at the end).
-    marquee_offer_leaving: Option<crate::marquee_offer::MarqueeOffer>,
+    /// The buttons that were clicked, fading out (their window hides itself at the end), and
+    /// after 「新建栅栏」 the rectangle that fades with them.
+    marquee_offer_leaving: Option<(crate::marquee_offer::MarqueeOffer, Option<RECT>)>,
     /// The welcome, what's-new and 对话框跳转 notices may show (not under a test script or
     /// `--exit-after`).
     notices: bool,

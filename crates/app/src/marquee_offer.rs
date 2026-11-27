@@ -327,8 +327,8 @@ fn handle(
             };
             let opacity = fade.value_at(now);
             v.root.set_opacity(opacity);
-            // Leaving by themselves (not after a click, which hid them at once).
-            if v.closing && v.outcome.is_some() {
+            // Leaving, by themselves or after a click: the rectangle fades with them.
+            if v.closing {
                 let step = OfferEvent::Fading((opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
                 queue.push(Command::MarqueeOffer(step));
             }

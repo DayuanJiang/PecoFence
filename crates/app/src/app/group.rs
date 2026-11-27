@@ -187,13 +187,24 @@ impl App {
         // (it stood to the end of their fade and went in one frame), unless a new rectangle
         // is being drawn already.
         if let OfferEvent::Fading(opacity) = event {
+            // The rectangle of the buttons that leave by themselves, or of 「新建栅栏」 just
+            // clicked: it went in the frame of the click, while the buttons took 167 ms.
+            let rect = match (&self.marquee_offer, &self.marquee_offer_leaving) {
+                (Some((_, rect)), _) => Some(*rect),
+                (None, Some((_, rect))) => *rect,
+                (None, None) => None,
+            };
             if self.marquee_base.is_none()
                 && self.marquee_draws_band
-                && let Some((_, rect)) = self.marquee_offer.as_ref()
+                && let Some(rect) = rect
             {
-                let rect = *rect;
-                let strength = (crate::marquee_band::OFFERED as u32 * opacity as u32 / 255) as u8;
-                self.show_marquee_band(rect, strength);
+                if opacity == 0 {
+                    self.hide_marquee_band();
+                } else {
+                    let strength =
+                        (crate::marquee_band::OFFERED as u32 * opacity as u32 / 255) as u8;
+                    self.show_marquee_band(rect, strength);
+                }
             }
             return;
         }
@@ -203,11 +214,15 @@ impl App {
         // After a click the buttons fade out by themselves while the fence fades in: they
         // stay alive until the next rectangle's buttons take their place (`offer_new_fence`).
         if !matches!(event, OfferEvent::Dismissed(_)) {
-            self.marquee_offer_leaving = Some(offer);
+            // Only the rectangle of a new fence fades (see below).
+            let fades = (event == OfferEvent::NewFence).then_some(rect);
+            self.marquee_offer_leaving = Some((offer, fades));
         }
         // The rectangle that stayed with the buttons goes with them, unless a new rectangle
-        // is being drawn already (its band is on screen now).
-        if self.marquee_base.is_none() {
+        // is being drawn already (its band is on screen now). After 「新建栅栏」 it fades with
+        // the buttons while the fence fades in (`OfferEvent::Fading`); the folder picker of
+        // 「在此显示文件夹…」 holds the queue, so there it goes at once.
+        if self.marquee_base.is_none() && event != OfferEvent::NewFence {
             self.hide_marquee_band();
         }
         tracing::info!(?event, ?rect, "marquee offer answered");

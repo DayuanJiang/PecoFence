@@ -10,10 +10,11 @@
 #   G  marquee-07  a 1000 Hz mouse: CPU of a 3.2 s drag
 #   H  marquee-16  the settings window closed by a sent message while it loads: no crash
 #   I  marquee-18  a fence name typed in Settings and the window closed: the name is kept
+#   J  marquee-20  after a click on 「新建栅栏」 the rectangle fades with the buttons
 #   run.sh tests/stress-marquee.ps1                       all parts, about 5 minutes, release build
 #   run.sh --var Part=ACD --var Rec=after tests/...       some parts; Rec records rec-<part>-<Rec>
 #                                                         for the before / after animations
-if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHI' }
+if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHIJ' }
 if (-not (Get-Variable Rec -ErrorAction SilentlyContinue)) { $Rec = '' }
 . C:\pf\kit\rec.ps1
 Add-Type @'
@@ -429,6 +430,41 @@ function PartI() {
   CloseSettings
 }
 if ($Part -match 'I') { PartI }
+
+function PartJ() {
+  trap { PfTrap $_; continue }
+  Case 'J the rectangle fades with the buttons after a click on new fence'
+  $seen = @()
+  foreach ($anim in @($true, $false)) {
+    [Anim]::Set($anim); Start-Sleep -Milliseconds 600
+    DeskClick $X0 $Y0 | Out-Null
+    Marq $X0 $Y0 ($X0 + 300) ($Y0 + 200) 250
+    $shown = [Mq]::WaitVis($OFFER, 1500); $or = OfferRect
+    Start-Sleep -Milliseconds 500
+    if ($anim) { RecOn 'J' $fq[0] $fq[1] 520 400; RecStep '矩形和两个按钮还在' }
+    [Mq]::MoveTo($or.R - 40, [int](($or.T + $or.B) / 2)); Start-Sleep -Milliseconds 600
+    if ($anim) { RecStep '点「新建栅栏」' }
+    MDown; Start-Sleep -Milliseconds 20; MUp
+    Start-Sleep -Milliseconds 60
+    $at60 = ([Mq]::Vis('PecoFence.MarqueeBand') -ne [IntPtr]::Zero)
+    $gone = [Mq]::WaitGone('PecoFence.MarqueeBand', 1500)
+    [Mq]::WaitVis('PecoFence.Rename', 2500) | Out-Null; Start-Sleep -Milliseconds 800
+    if ($anim) { RecOff }
+    [G]::Press(0x1B); Start-Sleep -Milliseconds 500
+    $new = @(PfJson fence list) | Where-Object { $_ -and $_.title -eq '新栅栏' } | Select-Object -First 1
+    if ($new) { Pf fence delete $new.id | Out-Null }
+    Start-Sleep -Milliseconds 700
+    $seen += "animations=$($anim): there 60 ms after the click=$at60, gone $gone ms later"
+    if ($anim) {
+      Check 'J 60 ms after the click the rectangle is still there, fading with the buttons' $at60 "$($seen[-1])"
+      Check 'J it is gone within 0.3 s' ($gone -ge 0 -and $gone -le 300) "$($seen[-1])"
+    } else {
+      Check 'J with the animations of Windows off it goes at once' (-not $at60) "$($seen[-1])"
+    }
+  }
+  [Anim]::Set($true)
+}
+if ($Part -match 'J') { PartJ }
 
 Case 'cleanup'
 PfQuit
