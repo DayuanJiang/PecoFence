@@ -18,14 +18,24 @@ use std::time::{Duration, Instant};
 pub const WM_APP_ICON_READY: u32 = pecofence_platform::msg::WM_APP + 4;
 const WORKERS: usize = 2;
 
-/// Global icon post-processing (Fences Icon Tint / Chameleon, Windows' shortcut arrows); part
-/// of the cache key.
+/// 图标融入背景: how much of its colour a resting icon loses and how much of its opacity it keeps
+/// (`Image::fade`). Up to 0.5.1 this was 0.55 and 0.72, and the icons looked disabled.
+const CALM_ICON: (f32, f32) = (0.3, 0.9);
+
+/// The calm copy of an icon (图标融入背景), which fences draw while the pointer is elsewhere.
+fn calm_copy(img: &Image) -> Image {
+    let mut calm = img.clone();
+    calm.fade(CALM_ICON.0, CALM_ICON.1);
+    calm
+}
+
+/// Global icon post-processing (Fences Icon Tint, Windows' shortcut arrows); part of the cache
+/// key. 图标融入背景 is no part of it: it changes no cached picture (see `IconCache::set_calm`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IconVariant {
     pub tint: Option<[u8; 3]>,
     /// 0..=100 percent.
     pub tint_strength: u8,
-    pub chameleon: bool,
     pub shortcut_arrows: bool,
 }
 
@@ -40,23 +50,17 @@ impl IconVariant {
             } else {
                 0
             },
-            chameleon: self.chameleon,
             shortcut_arrows: self.shortcut_arrows,
         }
     }
 
     fn suffix(&self) -> String {
-        let mut s = match (self.tint, self.chameleon) {
-            (None, false) => String::new(),
-            (Some(t), c) => format!(
-                "#t{:02x}{:02x}{:02x}{}{}",
-                t[0],
-                t[1],
-                t[2],
-                self.tint_strength,
-                if c { "c" } else { "" }
+        let mut s = match self.tint {
+            None => String::new(),
+            Some(t) => format!(
+                "#t{:02x}{:02x}{:02x}{}",
+                t[0], t[1], t[2], self.tint_strength
             ),
-            (None, true) => "#c".to_string(),
         };
         if self.shortcut_arrows {
             s.push_str("#a");
@@ -68,8 +72,6 @@ impl IconVariant {
         if let Some(t) = self.tint {
             img.colorize(t, self.tint_strength as f32 / 100.0);
         }
-        // 图标融入背景 is applied when an icon is drawn (`ContentDraw::calm_icons`): the fence
-        // under the pointer shows the same picture as it is.
     }
 }
 
@@ -80,6 +82,8 @@ struct Request {
     size_px: u32,
     icon_only: bool,
     variant: IconVariant,
+    /// 图标融入背景 is on: the worker makes the calm copy too.
+    calm: bool,
     /// Tells a result apart from one of an earlier request for the same key that
     /// `set_variant` or `invalidate` dropped while it was in flight.
     id: u64,
@@ -234,6 +238,8 @@ struct Ready {
     size_px: u32,
     id: u64,
     image: Option<Image>,
+    /// The calm copy of `image`, when the request asked for one.
+    calm: Option<Image>,
     /// HRESULT of a failed extraction.
     error: Option<i32>,
     /// After a failure: the file (or namespace item) is still there, so a retry makes sense.
@@ -264,6 +270,11 @@ pub enum Lookup {
 
 pub struct IconCache {
     map: HashMap<(String, u32), Option<Rc<Image>>>,
+    /// 图标融入背景 is on, and the calm copy of every icon in `map` by its `draw_key`. Made by
+    /// the worker that loads the icon (and here for the icons cached when the switch goes
+    /// on), so a draw only uploads it, as it does the icon itself.
+    calm: bool,
+    calm_map: HashMap<String, Rc<Image>>,
     pending: HashMap<(String, u32), InFlight>,
     /// Failed extractions waiting to be re-queued (`due`, key); `flush_retries` sends them.
     retry: Vec<(Instant, (String, u32))>,
@@ -379,6 +390,7 @@ impl IconCache {
                             }
                             Err(e) => (None, Some(e.code().0)),
                         };
+                        let calm = image.as_ref().filter(|_| req.calm).map(calm_copy);
                         let still_there = image.is_none()
                             && (req.path.exists() || shell::is_namespace_path(&req.path));
                         if done_tx
@@ -387,6 +399,7 @@ impl IconCache {
                                 size_px: req.size_px,
                                 id: req.id,
                                 image,
+                                calm,
                                 error,
                                 still_there,
                             })
@@ -405,6 +418,8 @@ impl IconCache {
         }
         Self {
             map: HashMap::new(),
+            calm: false,
+            calm_map: HashMap::new(),
             pending: HashMap::new(),
             retry: Vec::new(),
             recheck_at: Vec::new(),
@@ -420,8 +435,8 @@ impl IconCache {
         }
     }
 
-    /// Changes the global tint / chameleon processing; drops everything cached (callers must
-    /// also drop the per-window icon references).
+    /// Changes the global tint / shortcut arrow processing; drops everything cached (callers
+    /// must also drop the per-window icon references).
     pub fn set_variant(&mut self, variant: IconVariant) -> bool {
         let variant = variant.normalized();
         if self.variant == variant {
@@ -429,6 +444,7 @@ impl IconCache {
         }
         self.variant = variant;
         self.map.clear();
+        self.calm_map.clear();
         self.pending.clear();
         self.live_lock().clear();
         self.retry.clear();
@@ -495,6 +511,7 @@ impl IconCache {
                 size_px,
                 icon_only,
                 variant: self.variant,
+                calm: self.calm,
                 id: self.next_id,
                 recycle_bin_full,
                 link_arrow: (self.variant.shortcut_arrows
@@ -523,7 +540,34 @@ impl IconCache {
 
     /// 图标融入背景 is on: fences draw their icons calm unless the pointer is in them.
     pub fn calm(&self) -> bool {
-        self.variant.chameleon
+        self.calm
+    }
+
+    /// 图标融入背景 switched. The cached icons stay (nothing is extracted again): on makes the
+    /// calm copy of each, off drops the copies. Returns how many copies were made or dropped,
+    /// `None` when the switch did not change.
+    pub fn set_calm(&mut self, on: bool) -> Option<usize> {
+        if self.calm == on {
+            return None;
+        }
+        self.calm = on;
+        let dropped = self.calm_map.len();
+        self.calm_map.clear();
+        if !on {
+            return Some(dropped);
+        }
+        for ((k, px), img) in &self.map {
+            if let Some(img) = img {
+                self.calm_map
+                    .insert(format!("{k}@{px}"), Rc::new(calm_copy(img)));
+            }
+        }
+        Some(self.calm_map.len())
+    }
+
+    /// The calm copy of the icon with this `draw_key`, while 图标融入背景 is on.
+    pub fn calm_image(&self, draw_key: &str) -> Option<Rc<Image>> {
+        self.calm_map.get(draw_key).cloned()
     }
 
     /// Bitmap-cache key for an icon as currently processed (variant suffix included).
@@ -540,7 +584,7 @@ impl IconCache {
     pub fn drain_results(&mut self) -> usize {
         let mut n = 0;
         let now = Instant::now();
-        while let Ok(r) = self.rx.try_recv() {
+        while let Ok(mut r) = self.rx.try_recv() {
             self.live_lock().remove(&r.id);
             let k = (r.key, r.size_px);
             let Some(f) = self.pending.get_mut(&k).filter(|f| f.req.id == r.id) else {
@@ -591,6 +635,14 @@ impl IconCache {
                 self.recheck.push(f.req.clone());
             }
             self.pending.remove(&k);
+            if self.calm
+                && let Some(img) = &r.image
+            {
+                // Asked for before the switch went on: the copy is made here.
+                let calm = r.calm.take().unwrap_or_else(|| calm_copy(img));
+                self.calm_map
+                    .insert(format!("{}@{}", k.0, k.1), Rc::new(calm));
+            }
             self.map.insert(k, r.image.map(Rc::new));
             n += 1;
         }
@@ -610,6 +662,10 @@ impl IconCache {
                 (s.width, s.height) != (img.width, img.height) || s.bgra != img.bgra
             })
         {
+            if self.calm {
+                self.calm_map
+                    .insert(format!("{}@{}", k.0, k.1), Rc::new(calm_copy(&img)));
+            }
             *shown = Some(Rc::new(img));
             self.stats.replaced += 1;
             self.replaced.push(k);
@@ -720,6 +776,8 @@ impl IconCache {
             (k.starts_with(&prefix) && k[prefix.len()..].starts_with(['#'])) || k == prefix
         };
         self.map.retain(|(k, _), _| !hit(k));
+        self.calm_map
+            .retain(|k, _| !hit(k.rsplit_once('@').map_or(k.as_str(), |(k, _)| k)));
         self.drop_pending(|(k, _)| !hit(k));
         self.retry.retain(|(_, (k, _))| !hit(k));
     }
@@ -733,6 +791,7 @@ impl IconCache {
         let before = self.map.len();
         self.map
             .retain(|(k, px), _| needed.contains(&format!("{k}@{px}")));
+        self.calm_map.retain(|k, _| needed.contains(k));
         self.drop_unneeded_requests(needed);
         before - self.map.len()
     }
@@ -884,7 +943,7 @@ mod tests {
     fn retain_needed_keeps_only_the_needed_sizes_and_items() {
         let mut cache = IconCache::new(HWND::default());
         cache.set_variant(IconVariant {
-            chameleon: true,
+            shortcut_arrows: true,
             ..IconVariant::default()
         });
         let file = |path: &str, mtime| IconKey::ByContent {
@@ -941,6 +1000,66 @@ mod tests {
         assert!(!IconCache::is_draw_key("backdrop:1a2b3c"));
     }
 
+    /// 图标融入背景 changes no cached picture: switching it extracts nothing again. On makes a
+    /// calm copy of every cached icon and of every icon that arrives (the worker's, or one made
+    /// here for a request from before the switch); off drops the copies and keeps the icons.
+    #[test]
+    fn calm_switch_keeps_the_icons_and_makes_or_drops_the_copies() {
+        let mut cache = IconCache::new(HWND::default());
+        let (done, rx) = channel();
+        cache.rx = rx;
+        let path = Path::new("C:\\pf-test.pf-calm");
+        let (a, b) = (
+            IconKey::ByExt(".pf-calm-a".into()),
+            IconKey::ByExt(".pf-calm-b".into()),
+        );
+        let red = Image::solid(2, 2, [200, 0, 0]);
+        cache
+            .map
+            .insert(("ext:.pf-calm-a".into(), 48), Some(Rc::new(red.clone())));
+        assert_eq!(cache.set_calm(true), Some(1));
+        assert_eq!(cache.set_calm(true), None);
+        assert!(cache.calm());
+        // The icon is still there under the same key, and nothing was asked of the workers.
+        assert_eq!(cache.draw_key(&a, 48), "ext:.pf-calm-a@48");
+        assert!(matches!(
+            cache.get(&a, path, 48, 96, true),
+            Lookup::Ready(Some(_))
+        ));
+        assert!(cache.pending.is_empty());
+        let calm = cache.calm_image(&cache.draw_key(&a, 48)).unwrap();
+        assert_eq!(&calm.bgra[..4], &calm_copy(&red).bgra[..4]);
+        assert_ne!(calm.bgra, red.bgra);
+        // An icon that arrives while the switch is on: asked for with the copy.
+        assert!(matches!(cache.get(&b, path, 48, 96, true), Lookup::Pending));
+        let asked = cache.pending.values().next().unwrap().req.clone();
+        assert!(asked.calm);
+        done.send(Ready {
+            key: asked.key,
+            size_px: 48,
+            id: asked.id,
+            image: Some(red.clone()),
+            calm: None,
+            error: None,
+            still_there: false,
+        })
+        .unwrap();
+        assert_eq!(cache.drain_results(), 1);
+        assert!(cache.calm_image(&cache.draw_key(&b, 48)).is_some());
+        // An icon no window needs any more takes its copy along.
+        let needed: HashSet<String> = [cache.draw_key(&a, 48)].into_iter().collect();
+        cache.retain_needed(&needed);
+        assert!(cache.calm_image(&cache.draw_key(&b, 48)).is_none());
+        // Off: the copy goes, the icon stays.
+        assert_eq!(cache.set_calm(false), Some(1));
+        assert!(cache.calm_image(&cache.draw_key(&a, 48)).is_none());
+        assert!(matches!(
+            cache.get(&a, path, 48, 96, true),
+            Lookup::Ready(Some(_))
+        ));
+        assert_eq!(cache.len(), 1);
+    }
+
     #[test]
     fn results_of_dropped_requests_are_not_cached() {
         let mut cache = IconCache::new(HWND::default());
@@ -953,6 +1072,7 @@ mod tests {
             size_px: 96,
             id,
             image: Some(Image::solid(1, 1, [0; 3])),
+            calm: None,
             error: None,
             still_there: false,
         };
@@ -984,7 +1104,7 @@ mod tests {
             Lookup::Pending
         ));
         cache.set_variant(IconVariant {
-            chameleon: true,
+            shortcut_arrows: true,
             ..IconVariant::default()
         });
         done.send(ready(3, "ext:.pf-other")).unwrap();
@@ -1041,7 +1161,7 @@ mod tests {
             Lookup::Pending
         ));
         cache.set_variant(IconVariant {
-            chameleon: true,
+            shortcut_arrows: true,
             ..IconVariant::default()
         });
         assert!(cache.live_lock().is_empty());
@@ -1065,6 +1185,7 @@ mod tests {
             size_px: 48,
             id: 1,
             image: None,
+            calm: None,
             error: Some(0x8000_000Au32 as i32),
             still_there: true,
         })
@@ -1100,6 +1221,7 @@ mod tests {
                 size_px: 48,
                 id,
                 image: None,
+                calm: None,
                 error: Some(ERROR_SHARING_VIOLATION),
                 still_there: true,
             })
@@ -1143,6 +1265,7 @@ mod tests {
                 size_px: 48,
                 id,
                 image: image.map(|v| Image::solid(1, 1, [v; 3])),
+                calm: None,
                 error: None,
                 still_there: false,
             })
@@ -1197,18 +1320,9 @@ mod tests {
         let tinted = IconVariant {
             tint: Some([1, 2, 3]),
             tint_strength: 60,
-            chameleon: true,
             shortcut_arrows: false,
         };
-        assert_eq!(tinted.suffix(), "#t01020360c");
-        assert_eq!(
-            IconVariant {
-                chameleon: true,
-                ..off
-            }
-            .suffix(),
-            "#c"
-        );
+        assert_eq!(tinted.suffix(), "#t01020360");
         // Turning the shortcut arrows on or off gives every icon another key.
         let arrows = IconVariant {
             shortcut_arrows: true,

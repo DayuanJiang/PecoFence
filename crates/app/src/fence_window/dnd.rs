@@ -1916,7 +1916,6 @@ impl FenceViewState {
                     insert_caret: None,
                     insert_caret_alpha: 0.0,
                     selection_inactive: 0.0,
-                    calm_icons: false,
                     items_bottom: f32::INFINITY,
                     plates_right: f32::INFINITY,
                 };
@@ -1987,7 +1986,6 @@ impl FenceViewState {
                     insert_caret: None,
                     insert_caret_alpha: 0.0,
                     selection_inactive: 0.0,
-                    calm_icons: false,
                     // No glass behind a drag image.
                     origin_x: 0.0,
                     origin_y: 0.0,

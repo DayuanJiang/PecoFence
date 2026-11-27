@@ -11,6 +11,8 @@ function Chroma($fence, $name) {
 }
 function Away() { [G]::MoveTo(1500, 820); Start-Sleep -Milliseconds 700 }
 function Near($a, $b, $tol) { return [Math]::Abs($a - $b) -le $tol }
+# Bursts of icon extraction so far ("icons extracted" in the log): the switch must add none.
+function Extractions() { return @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'icons extracted' }).Count }
 
 Case 'calm icons and the pointer'
 GreyWallpaper
@@ -30,9 +32,12 @@ Away
 $offA = Chroma CalmA 'bl-edge'; $offB = Chroma CalmB 'bl-regedit'
 Check 'switch off: the icons have colour to lose' ($offA -gt 30 -and $offB -gt 30) "edge=$offA regedit=$offB"
 
+$x0 = Extractions
 Pf settings set icons.chameleon true | Out-Null
 Start-Sleep -Seconds 3
 Away
+$swOn = PfWaitLog 'calm icons switched.* on=true ' 5
+Check 'switch on: the cached icons stay, none is extracted again (new)' ((Extractions) -eq $x0 -and $swOn -match 'copies=[1-9].* reload=false') "extractions $x0 -> $(Extractions); $swOn"
 $onA = Chroma CalmA 'bl-edge'; $onB = Chroma CalmB 'bl-regedit'
 Shot 'calm-on'
 Check 'switch on: an icon keeps more than half of its colour (new)' ($onA / $offA -gt 0.5 -and $onB / $offB -gt 0.5) "edge $onA of $offA, regedit $onB of $offB"
@@ -59,9 +64,19 @@ Away
 $endA = Chroma CalmA 'bl-edge'; $endB = Chroma CalmB 'bl-regedit'
 Check 'pointer away: both fences are calm' ((Near $endA $onA 2) -and (Near $endB $onB 2)) "edge $endA, regedit $endB"
 
+# A start with the switch on.
+PfStart -Lang 'zh-CN'
+Start-Sleep -Seconds 4
+Away
+$startA = Chroma CalmA 'bl-edge'; $startB = Chroma CalmB 'bl-regedit'
+Check 'a start with the switch on: the icons are calm' ((Near $startA $onA 2) -and (Near $startB $onB 2)) "edge $startA, regedit $startB, calm $onA and $onB"
+$x0 = Extractions
+
 Pf settings set icons.chameleon false | Out-Null
 Start-Sleep -Seconds 3
 Away
+$swOff = PfWaitLog 'calm icons switched.* on=false ' 5
+Check 'switch off: the calm copies and their uploads go, no icon is extracted again (new)' ((Extractions) -eq $x0 -and $swOff -match 'copies=[1-9].* uploads_dropped=[1-9].* reload=false') "extractions $x0 -> $(Extractions); $swOff"
 $offA2 = Chroma CalmA 'bl-edge'
 Check 'switch off again: the full colour is back' (Near $offA2 $offA 2) "edge $offA2, off $offA"
 PfQuit

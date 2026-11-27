@@ -720,6 +720,7 @@ impl FenceViewState {
         // Removed items fade out from where they are drawn — the mid-glide position and the
         // current alpha, not the layout cell (WinUI AddDeleteThemeTransition fades in place);
         // a removal mid fade-out just keeps fading.
+        let calm = self.calm_icons();
         let icons = self.icons.borrow();
         for (id, o) in old {
             let Some(c) = old_pos.get(&id) else {
@@ -732,13 +733,14 @@ impl FenceViewState {
             if a0 <= 0.01 || !near(y, c.h) {
                 continue;
             }
+            let (icon_key, icon) = o.drawn_icon(&icons, calm);
             self.leaving.push(LeavingItem {
                 x,
                 y,
                 w: c.w,
                 h: c.h,
-                icon_key: o.draw_key(&icons),
-                icon: o.icon,
+                icon_key,
+                icon,
                 label_wide: o.label.is_some() && o.label_wide,
                 label: o.label.unwrap_or(o.name),
                 date: o.date_label.unwrap_or_default(),

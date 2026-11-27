@@ -1994,6 +1994,7 @@ impl App {
             icons: Rc::new(RefCell::new({
                 let mut c = IconCache::new(control.hwnd());
                 c.set_variant(icon_variant_for(&state.config.settings.icons));
+                c.set_calm(state.config.settings.icons.chameleon);
                 // Started at sign-in (or before Explorer): the shell's first answers may be
                 // placeholders.
                 if after_explorer_s.is_none_or(|s| s < 300.0) {

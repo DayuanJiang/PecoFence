@@ -145,17 +145,20 @@ impl Image {
     }
 
     /// Chameleon: desaturate by `desat` (0..1) and multiply the opacity by `alpha`, so icons
-    /// recede into the glass instead of shouting from it.
+    /// recede into the glass instead of shouting from it. Premultiplied BGRA in, same out.
+    /// Whole numbers in steps of 1/256: with `f32::round`, a library call for every channel,
+    /// a 128 px icon took 1.2 ms, and the copies of a fence full of icons are made in one go.
     pub fn fade(&mut self, desat: f32, alpha: f32) {
-        let d = desat.clamp(0.0, 1.0);
-        let a = alpha.clamp(0.0, 1.0);
+        let d = (desat.clamp(0.0, 1.0) * 256.0).round() as u32;
+        let a = (alpha.clamp(0.0, 1.0) * 256.0).round() as u32;
         for px in self.bgra.as_chunks_mut::<4>().0 {
-            let (b, g, r) = (px[0] as f32, px[1] as f32, px[2] as f32);
-            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            px[2] = ((r + (lum - r) * d) * a).round().clamp(0.0, 255.0) as u8;
-            px[1] = ((g + (lum - g) * d) * a).round().clamp(0.0, 255.0) as u8;
-            px[0] = ((b + (lum - b) * d) * a).round().clamp(0.0, 255.0) as u8;
-            px[3] = (px[3] as f32 * a).round().clamp(0.0, 255.0) as u8;
+            let (b, g, r) = (px[0] as u32, px[1] as u32, px[2] as u32);
+            let lum = (54 * r + 183 * g + 19 * b) >> 8;
+            let mix = |c: u32| ((((c * (256 - d) + lum * d) >> 8) * a + 128) >> 8) as u8;
+            px[2] = mix(r);
+            px[1] = mix(g);
+            px[0] = mix(b);
+            px[3] = ((px[3] as u32 * a + 128) >> 8) as u8;
         }
     }
 
@@ -790,6 +793,38 @@ pub fn noise_tile() -> &'static Image {
 #[cfg(test)]
 mod pixel_regressions {
     use super::*;
+
+    /// 图标融入背景: the whole-number fade stays within one level of the exact value, leaves a
+    /// picture alone at (0, 1), and keeps every colour at or under its alpha (premultiplied).
+    #[test]
+    fn fade_matches_the_exact_values() {
+        let px = [
+            [10u8, 200, 90, 255],
+            [0, 0, 0, 0],
+            [40, 30, 20, 60],
+            [255, 255, 255, 255],
+        ];
+        let img = Image {
+            width: 4,
+            height: 1,
+            bgra: px.concat(),
+        };
+        let mut same = img.clone();
+        same.fade(0.0, 1.0);
+        assert_eq!(same.bgra, img.bgra);
+        let mut calm = img.clone();
+        calm.fade(0.3, 0.9);
+        for (p, c) in px.iter().zip(calm.bgra.as_chunks::<4>().0) {
+            let (b, g, r) = (p[0] as f32, p[1] as f32, p[2] as f32);
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let exact = [b, g, r].map(|v| (v + (lum - v) * 0.3) * 0.9);
+            for i in 0..3 {
+                assert!((c[i] as f32 - exact[i]).abs() <= 1.5, "{p:?} -> {c:?}");
+                assert!(c[i] <= c[3], "{p:?} -> {c:?}");
+            }
+            assert!((c[3] as f32 - p[3] as f32 * 0.9).abs() <= 1.0);
+        }
+    }
 
     #[test]
     fn one_to_one_resample_and_clear_tint_keep_every_pixel() {

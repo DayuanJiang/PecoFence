@@ -536,6 +536,20 @@ impl ItemView {
         }
     }
 
+    /// The picture to draw and its bitmap-cache key. `calm` (图标融入背景, the pointer
+    /// elsewhere): the calm copy the icon cache made when the icon was loaded, under the key
+    /// plus `~`; an icon the cache has no copy of (a stand-in) shows as it is.
+    fn drawn_icon(&self, icons: &IconCache, calm: bool) -> (String, Option<Rc<Image>>) {
+        let mut key = self.draw_key(icons);
+        match calm.then(|| icons.calm_image(&key)).flatten() {
+            Some(img) => {
+                key.push('~');
+                (key, Some(img))
+            }
+            None => (key, self.icon.clone()),
+        }
+    }
+
     /// Details "大小" text; namespace items have none.
     fn size_text(&self) -> String {
         if pecofence_platform::shell::is_namespace_path(&self.path) {

@@ -915,7 +915,6 @@ pub(super) fn icon_variant_for(s: &pecofence_core::IconSettings) -> IconVariant 
     IconVariant {
         tint: s.tint_rgb,
         tint_strength: (s.tint_strength.clamp(0.0, 1.0) * 100.0).round() as u8,
-        chameleon: s.chameleon,
         shortcut_arrows: s.shortcut_arrows,
     }
 }
@@ -1649,14 +1648,44 @@ impl App {
         self.retire_live_wallpaper_card();
     }
 
-    /// Global icon tint / chameleon / shortcut arrows changed: flush the caches and let icons
-    /// reload processed.
+    /// Global icon tint / shortcut arrows changed: flush the caches and let icons reload
+    /// processed. 图标融入背景 alone changed: the icons stay, the fences are drawn again, and
+    /// off also drops the uploads of the calm copies (their keys end in `~`).
     pub(super) fn apply_icon_variant(&mut self) {
-        let variant = icon_variant_for(&self.state.config.settings.icons);
-        if self.ctx.icons.borrow_mut().set_variant(variant) {
+        let settings = &self.state.config.settings.icons;
+        let (variant, calm) = (icon_variant_for(settings), settings.chameleon);
+        let started = std::time::Instant::now();
+        let (reload, copies) = {
+            let mut icons = self.ctx.icons.borrow_mut();
+            (icons.set_variant(variant), icons.set_calm(calm))
+        };
+        if reload {
             self.ctx.bitmaps.borrow_mut().clear_keyed();
             for w in self.fences.values() {
                 w.drop_icons();
+            }
+        }
+        let Some(copies) = copies else {
+            return;
+        };
+        let mut bitmaps = self.ctx.bitmaps.borrow_mut();
+        let before = bitmaps.len();
+        if !calm {
+            bitmaps.retain(|key| !key.ends_with('~'));
+        }
+        let uploads_dropped = before - bitmaps.len();
+        drop(bitmaps);
+        tracing::info!(
+            on = calm,
+            copies,
+            uploads_dropped,
+            reload,
+            ms = (started.elapsed().as_secs_f64() * 100_000.0).round() / 100.0,
+            "calm icons switched: the cached icons stay, their calm copies are made or dropped"
+        );
+        if !reload {
+            for w in self.fences.values() {
+                w.redraw();
             }
         }
     }

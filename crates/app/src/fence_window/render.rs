@@ -2511,11 +2511,12 @@ impl FenceViewState {
                 .filter(|c| c.id == id)
                 .map(|c| (c.text.as_str(), c.lines))
         });
-        let keys: Vec<String> = {
+        let calm = self.calm_icons();
+        let keys: Vec<_> = {
             let icons = self.icons.borrow();
             placed
                 .iter()
-                .map(|&(i, ..)| self.items[i].draw_key(&icons))
+                .map(|&(i, ..)| self.items[i].drawn_icon(&icons, calm))
                 .collect()
         };
         // Removed items fade out beneath everything else (painted first).
@@ -2552,8 +2553,8 @@ impl FenceViewState {
                 y,
                 w: c.w,
                 h: c.h,
-                icon_key: key,
-                icon: item.icon.as_deref(),
+                icon_key: &key.0,
+                icon: key.1.as_deref(),
                 // The name under an open rename box is not drawn: the box holds it.
                 label: if self.renaming == Some(item.id) {
                     ""
@@ -2592,7 +2593,6 @@ impl FenceViewState {
             insert_caret: self.insert_caret_dip(0.0),
             insert_caret_alpha: self.caret_alpha.value_at(now),
             selection_inactive: self.selection_inactive_now(now),
-            calm_icons: self.calm_icons(),
             items_bottom: view_h,
             plates_right: plates_right(width_dip, scrolls),
         };
@@ -2741,11 +2741,12 @@ impl FenceViewState {
             self.header_fades.clear();
             Vec::new()
         };
-        let keys: Vec<String> = {
+        let calm = self.calm_icons();
+        let keys: Vec<_> = {
             let icons = self.icons.borrow();
             placed
                 .iter()
-                .map(|&(i, ..)| self.items[i].draw_key(&icons))
+                .map(|&(i, ..)| self.items[i].drawn_icon(&icons, calm))
                 .collect()
         };
         // Removed rows fade out beneath everything else (painted first).
@@ -2779,8 +2780,8 @@ impl FenceViewState {
             RowCell {
                 y,
                 h: c.h,
-                icon_key: key,
-                icon: item.icon.as_deref(),
+                icon_key: &key.0,
+                icon: key.1.as_deref(),
                 name: item.label.as_deref().unwrap_or(&item.name),
                 date: item.date_label.as_deref().unwrap_or(""),
                 type_name: item.type_label.as_deref().unwrap_or(""),
@@ -2830,7 +2831,6 @@ impl FenceViewState {
             insert_caret: self.insert_caret_dip(metrics.header_h),
             insert_caret_alpha: self.caret_alpha.value_at(now),
             selection_inactive: self.selection_inactive_now(now),
-            calm_icons: self.calm_icons(),
             origin_x: self.content_x as f32 / self.scale(),
             origin_y: self.content_y as f32 / self.scale(),
             rows_bottom: metrics.header_h + view_h,
