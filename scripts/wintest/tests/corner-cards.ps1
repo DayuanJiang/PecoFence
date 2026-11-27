@@ -15,7 +15,8 @@
 #                            the card right after an item was opened from a fence; left alone
 #                            it comes again three days later, three cards in all; × or the
 #                            button end it; a record of 0.5.1 counts as one card; not in the
-#                            first week; not while another card is up.
+#                            first week; not while another card is up; a full-screen
+#                            program takes the card away and it comes again later.
 #   run.sh --var Part=A ...  Settings › 关于: the row 「给 PecoFence 评分」 in the Store edition
 #                            only, and its button (a debug build: the page over CDP).
 # Without --var: W and R, and A on a debug build.
@@ -273,6 +274,18 @@ function PartR() {
   WaitNoNotice 4 | Out-Null
   $opened = OpenItem; $n = WaitNotice 6; CloseOpened
   Check 'the next item opened after that card went brings it' ($opened -and (NoticeTitle) -eq $TRate) "title='$(NoticeTitle)'"
+
+  # The rating card is up. A window that fills the screen comes to the front (as update-check
+  # makes one): Windows stops accepting notifications, and the card goes within a second or two.
+  Case 'rating: a full-screen program'
+  $fs = Start-Process powershell.exe -ArgumentList '-NoProfile', '-Command', "Add-Type -AssemblyName System.Windows.Forms; `$f = New-Object Windows.Forms.Form; `$f.FormBorderStyle = 'None'; `$f.WindowState = 'Maximized'; `$f.TopMost = `$true; `$f.BackColor = 'Black'; [Windows.Forms.Application]::Run(`$f)" -PassThru
+  $t0 = Get-Date
+  $gone = WaitNoNotice 12
+  $after = [int]((Get-Date) - $t0).TotalMilliseconds
+  $line = PfWaitLog 'rating card taken away' 3
+  Stop-Process -Id $fs.Id -Force -ErrorAction SilentlyContinue
+  $j = ReadJson 'rating.json'
+  Check 'a full-screen program takes the card away at once, and it is not answered' ($gone -and $line -and $j.shown -eq 1 -and -not $j.answered) "gone=$gone $after ms after the program started; $line | $(JsonText 'rating.json')"
 
   Remove-Item Env:\PECOFENCE_RATING_PROMPT -ErrorAction SilentlyContinue
   Log "TIMES: $($times -join ' || ')"

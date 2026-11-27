@@ -97,9 +97,9 @@ from a few central places of the program:
   `rule_tip`, `rule_added`, `live_wallpaper`, `update`, `update_failed` (the card after the
   ZIP edition could not update itself) or `rating`, then `.action` (clicked),
   `.dismissed` (closed, or left until it went) or `.declined` (its 「不用」 button); for
-  example `update.action`. A rating card that was left until it went is `rating.timeout`
-  from 0.5.2 (it comes again later; `rating.dismissed` is then its × alone). Version 0.4.0
-  records `notice` alone.
+  example `update.action`. A rating card that was left until it went, or that a full-screen
+  program took away, is `rating.timeout` from 0.5.2 (it comes again later; `rating.dismissed`
+  is then its × alone). Version 0.4.0 records `notice` alone.
 - **`tray`** with `click` (the icon) or `menu` (its menu was opened).
 - **`menu`**, when an entry of a menu was chosen, with `tray`, `fence`, `item`, `columns`,
   `search_row` or `right_drag`.
