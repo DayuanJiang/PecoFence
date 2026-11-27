@@ -3172,3 +3172,39 @@ mod unreadable_pane_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod scroll_part_tests {
+    use super::ScrollPart;
+
+    #[test]
+    fn the_strip_is_what_came_into_view() {
+        // 1280 x 760 px surface, the rows show in the upper 720 px, 100 %.
+        let down = ScrollPart::new(96, (1280, 760), 720, 1.0, true);
+        assert_eq!(down.moved, [0, 0, 1280, 720]);
+        assert_eq!(down.strip, Some([0, 624, 1280, 720]));
+        let up = ScrollPart::new(-40, (1280, 760), 720, 1.0, true);
+        assert_eq!(up.strip, Some([0, 0, 1280, 40]));
+        // The same pixel: nothing moves, only the scrollbar's strip is drawn.
+        assert_eq!(ScrollPart::new(0, (1280, 760), 720, 1.0, true).strip, None);
+    }
+
+    #[test]
+    fn the_bar_strip_is_wider_for_the_widened_thumb() {
+        let thin = ScrollPart::new(10, (1280, 760), 760, 1.5, true);
+        assert_eq!(thin.bar, [1268, 0, 1280, 760]);
+        let wide = ScrollPart::new(10, (1280, 760), 760, 1.5, false);
+        assert_eq!(wide.bar, [1256, 0, 1280, 760]);
+    }
+
+    #[test]
+    fn cells_on_the_strip_or_under_the_bar_are_drawn() {
+        let p = ScrollPart::new(96, (1280, 760), 720, 1.0, false);
+        // A row that came in at the bottom, a row above it, the last column under the wide bar.
+        assert!(p.touches(0.0, 640.0, 80.0, 96.0));
+        assert!(!p.touches(0.0, 500.0, 80.0, 96.0));
+        assert!(p.touches(1190.0, 100.0, 80.0, 96.0));
+        let thin = ScrollPart::new(96, (1280, 760), 720, 1.0, true);
+        assert!(!thin.touches(1190.0, 100.0, 80.0, 96.0));
+    }
+}
