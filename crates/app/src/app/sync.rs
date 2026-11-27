@@ -331,6 +331,8 @@ impl App {
             crate::state::SyncReport::default()
         };
         let t_sync = t0.elapsed();
+        // Taken at each sync of this batch, so nothing an earlier sync left is shown later.
+        let arrived = self.state.take_arrived();
         self.route_pending_creation();
         let added: Vec<PathBuf> = events
             .iter()
@@ -381,6 +383,19 @@ impl App {
             // folder kept its loading tile for as long as its name box was open.)
             for w in self.fences.values() {
                 w.redraw_if_pending_icons();
+            }
+            // A new file that came after the others in a fence too short for all its icons
+            // stood below its edge and looked as if it never came (feedback #230): the fence
+            // scrolls to the last one that came.
+            if touches_desktop {
+                let mut seen = HashSet::new();
+                for (fence, item) in arrived.iter().rev() {
+                    if seen.insert(*fence)
+                        && let Some(w) = self.window_for(*fence)
+                    {
+                        w.reveal_arrived(*item);
+                    }
+                }
             }
             tracing::debug!(
                 refresh_all_ms = t1.elapsed().as_secs_f32() * 1000.0,

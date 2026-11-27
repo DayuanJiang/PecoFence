@@ -1159,6 +1159,34 @@ impl FenceWindow {
         });
     }
 
+    /// A new desktop file just came into this fence, after its other icons: the scroll glides
+    /// so that its icon shows. A rolled-up fence stays as it is, and so does one the pointer
+    /// is on (nothing moves under the user's hand) or one that shows another tab.
+    pub fn reveal_arrived(&self, item: ItemId) {
+        self.with_view(|v| {
+            let Some(i) = v.items.iter().position(|it| it.id == item) else {
+                tracing::debug!("new icon in a fence: its tab is not on screen, no scroll");
+                return;
+            };
+            let before = v.scroll_target();
+            if !v.rolled_up && !v.mouse_inside {
+                v.scroll_into_view(i, true);
+            }
+            let to = v.scroll_target();
+            if to != before || v.rolled_up || v.mouse_inside {
+                tracing::info!(
+                    index = i,
+                    items = v.items.len(),
+                    rolled = v.rolled_up,
+                    pointer_on_fence = v.mouse_inside,
+                    from = before,
+                    to,
+                    "new icon in a fence: scrolled into view unless the fence is rolled up or under the pointer"
+                );
+            }
+        });
+    }
+
     /// Items on the clipboard via 剪切: drawn at half alpha until the clipboard changes.
     pub fn set_cut_items(&self, cut: &HashSet<ItemId>) {
         self.with_view(|v| {

@@ -53,6 +53,9 @@ pub struct AppState {
     /// When the youngest `.tmp` the rules skipped as too new has lasted `TMP_SETTLE_SECS`
     /// (Unix seconds): the App syncs the desktop again then (`take_tmp_settle_at`).
     tmp_settle_at: std::cell::Cell<Option<i64>>,
+    /// The desktop files the last sync put into fences that already showed icons, with the
+    /// fence each went to (`take_arrived`).
+    arrived: Vec<(FenceId, ItemId)>,
     pub work_areas: Vec<WorkArea>,
     /// Fences with no spot saved on the current monitors (see [`Self::ensure_layout`]): they
     /// sit where their spot elsewhere puts them until the App moves them out of the others' way.
@@ -296,6 +299,7 @@ impl AppState {
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
             tmp_settle_at: std::cell::Cell::new(None),
+            arrived: Vec::new(),
             work_areas,
             unplaced: Vec::new(),
             first_run,
@@ -636,6 +640,7 @@ impl AppState {
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
             tmp_settle_at: std::cell::Cell::new(None),
+            arrived: Vec::new(),
             work_areas: self.work_areas.clone(),
             unplaced: Vec::new(),
             first_run: false,
@@ -1487,6 +1492,12 @@ impl AppState {
         self.tmp_settle_at.take()
     }
 
+    /// The desktop files the last sync put into fences that already showed icons, once: their
+    /// fences scroll to show them (`FenceWindow::reveal_arrived`).
+    pub fn take_arrived(&mut self) -> Vec<(FenceId, ItemId)> {
+        std::mem::take(&mut self.arrived)
+    }
+
     /// Reconciles the item table with the current desktop contents. New items are routed by the
     /// rule set; missing items are marked orphaned (membership kept) and garbage-collected
     /// after seven days.
@@ -1722,6 +1733,7 @@ impl AppState {
         }
         report.unread = unread.len();
         self.place_last(&arrived);
+        self.arrived = arrived;
 
         // Orphans.
         let unread: Vec<Origin> = unread
@@ -3822,6 +3834,7 @@ mod tests {
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
             tmp_settle_at: std::cell::Cell::new(None),
+            arrived: Vec::new(),
             work_areas,
             unplaced: Vec::new(),
             first_run: true,

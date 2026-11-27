@@ -381,3 +381,7 @@ rename-focus-2     3   ec2    release pr257-rename-focus.ps1         --var Click
 fb213-delete       3   ec2    release fb213-delete-latency.ps1       --var Part=PF
 # Feedback #226: an online-only cloud file (OneDrive) opened from a folder fence: showing the folder downloads nothing, and the other fences go on working while Windows downloads the file (a cloud folder of the test's own, Cloud Files API).
 fb226-cloud        2   ec2    release fb226-cloud-launch.ps1
+# GitHub #180 (comment of 2026-11-22): Ctrl+V pastes on the desktop by every way the keyboard gets there (a click on the desktop, on a fence, on an icon of 「桌面」, Win+D), Windows icons hidden and shown, 「桌面」 arranged like the desktop and plain.
+gh180-paste        2   ec2    release gh180-desktop-paste.ps1
+# Feedback #230: a new shortcut on the desktop shows in the fence the rules send it to (the fence scrolls to it).
+fb230-shortcut     1   ec2    release fb230-new-shortcut-shows.ps1
