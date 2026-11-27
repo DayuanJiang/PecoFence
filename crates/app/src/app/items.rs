@@ -557,6 +557,13 @@ impl App {
             return;
         }
         let current = it.display_name.clone();
+        // The longest name the box takes, as Explorer's does: what a file name may hold and
+        // what the folder's path leaves of 259 characters, less the extension that is not shown.
+        let max_len = it.path().map(|p| {
+            let (folder, file) = p.rsplit_once('\\').unwrap_or(("", p));
+            let hidden = crate::rename::rename_hidden_suffix(&current, file, it.is_folder);
+            crate::rename::name_limit(folder.encode_utf16().count(), hidden.encode_utf16().count())
+        });
         let select_end = crate::rename::rename_select_len(
             &current,
             it.key.as_path().unwrap_or(""),
@@ -587,6 +594,9 @@ impl App {
             self.queue.clone(),
             ink,
         );
+        if let Some(units) = max_len {
+            crate::rename::limit_active(units);
+        }
         // After the box is up and painted: the fence then draws the icon without its name.
         // The other way round the name was gone for a frame before the box showed.
         w.set_renaming(Some(item));

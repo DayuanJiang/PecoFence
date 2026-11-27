@@ -873,6 +873,27 @@ pub fn show_hint(text: &str) -> bool {
     })
 }
 
+/// The most UTF-16 units the name box of a file in a folder whose path is `folder_len` units
+/// long may take, with `hidden_len` units of an extension that is not shown: 255 for the file
+/// name and 259 for the whole path, as Explorer's name box stops (a longer name failed at Enter
+/// with the system's error text, and the typed name was lost).
+pub fn name_limit(folder_len: usize, hidden_len: usize) -> usize {
+    255usize
+        .min(259usize.saturating_sub(folder_len + 1))
+        .saturating_sub(hidden_len)
+        .max(1)
+}
+
+/// The open name box takes at most `units` UTF-16 units from here on (typing and pasting).
+pub fn limit_active(units: usize) {
+    ACTIVE.with(|a| {
+        if let Some(s) = a.borrow().as_ref() {
+            s.edit.set_limit(units);
+            tracing::debug!(units, "name box: longest name it takes");
+        }
+    });
+}
+
 /// What the open rename popup targets, if one is open.
 pub fn active_target() -> Option<RenameTarget> {
     ACTIVE.with(|a| a.borrow().as_ref().map(|s| s.target))
@@ -1167,6 +1188,17 @@ mod tests {
         };
         let (r, _) = item_box_place(narrow, 96, 12.0, 1.0, None);
         assert_eq!((r.left, r.right), (372, 468));
+    }
+
+    #[test]
+    fn the_name_box_stops_where_the_path_is_full() {
+        // A file on the desktop (C:\Users\pf\Desktop, 19) with a hidden .txt: 259 - 20 - 4.
+        assert_eq!(super::name_limit(19, 4), 235);
+        // A short folder: the file name's own 255, less the hidden extension.
+        assert_eq!(super::name_limit(2, 4), 251);
+        assert_eq!(super::name_limit(2, 0), 255);
+        // A folder that is too deep already still lets one character be typed.
+        assert_eq!(super::name_limit(300, 4), 1);
     }
 
     #[test]
