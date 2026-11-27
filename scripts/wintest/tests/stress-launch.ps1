@@ -7,6 +7,7 @@
 #   --var Part=E  four presses on a folder that opens inside its fence start nothing in it (launch-07)
 #   --var Part=F  the pointer over the fences while a shortcut to a computer that does not answer opens (launch-04; 2 minutes)
 #   --var Part=G  a box Windows shows for an open has no taskbar button of its own (launch-08)
+#   --var UiScale=1.5 for parts A, B, D, E, G on a box at 150 %
 #   --var Rec=before|after records the clip of parts B, C, D and E (shots\rec-<part>-<Rec>).
 # The opens are counted by a small test program the steps compile (C:\pf\run\probe.exe): it writes its
 # start (QPC ticks), folder and arguments to C:\pf\run\probe.log, and shows a window with its arguments
@@ -165,6 +166,16 @@ function LPt($fence, $name) {
   $i = -1; for ($k = 0; $k -lt $items.Count; $k++) { if ($items[$k].fileName -eq $name) { $i = $k; break } }
   if ($i -lt 0) { Log "LPt: '$name' not in '$fence'"; return $null }
   return (CellPt $fence $i)
+}
+# Another desktop scale (--var UiScale=1.5, a box started with WINTEST_SCALE=150): the kit's CellPt
+# assumes 100 %. Parts A, B, D, E and G run at 150 % with it.
+if ($UiScale) {
+  function CellPt($fence, $i) {
+    $s = [double]$UiScale; $f = FenceGet $fence; $wr = $f.windowRect
+    $cols = if ($f.fit -and $f.fit.columns) { [int]$f.fit.columns } else { [math]::Max(1, [math]::Floor($wr.w / (80 * $s))) }
+    $pitch = $wr.w / $cols
+    return @([int]($wr.x + ($i % $cols) * $pitch + $pitch / 2), [int]($wr.y + (36 + 8) * $s + [math]::Floor($i / $cols) * 96 * $s + 32 * $s))
+  }
 }
 function Boxes() { return @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -eq 'pecofence' }) }
 function CloseBoxes() { foreach ($d in @([W]::Tops('#32770'))) { [LW]::PostMessageW($d, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null } }
