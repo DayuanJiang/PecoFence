@@ -699,7 +699,21 @@ impl App {
             first_cell = ?cells.first().map(|c| c.1),
             "free placement: icons dropped"
         );
-        self.state.set_desktop_cells(inbox, &cells);
+        // Its own icons moved by hand: the cells they stood in, for Ctrl+Z.
+        let before: Vec<(ItemId, [u16; 2])> = self
+            .state
+            .fence(inbox)
+            .filter(|_| own)
+            .map(|f| {
+                items
+                    .iter()
+                    .filter_map(|i| f.desktop_cells.get(i).map(|c| (*i, *c)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if self.state.set_desktop_cells(inbox, &cells) {
+            self.note_order_for_undo(inbox, Vec::new(), before);
+        }
         if own && let Some(w) = self.fences.get(&inbox) {
             w.note_hand_move(at);
         }

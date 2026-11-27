@@ -27,6 +27,14 @@ pub(super) enum UndoStep {
         to: FenceId,
         places: Vec<(FenceId, pecofence_core::ItemRef)>,
     },
+    /// Icons dragged to another place of their own fence: the 手动 place every icon of the
+    /// fence had before, and, on a 「桌面」 that places its icons freely, the grid cells the
+    /// moved ones stood in.
+    Order {
+        fence: FenceId,
+        places: Vec<(ItemId, Option<u32>)>,
+        cells: Vec<(ItemId, [u16; 2])>,
+    },
     /// A fence deleted from its menu.
     Deleted(Box<DeletedFence>),
     /// A fence sent away from the current virtual desktop (its menu, Settings): the desktops
@@ -103,6 +111,7 @@ impl UndoStep {
         match self {
             Self::Bounds { .. } => "bounds",
             Self::Items { .. } => "items",
+            Self::Order { .. } => "icon order",
             Self::Deleted(_) => "deleted fence",
             Self::Desktops { .. } => "virtual desktops",
             Self::NewFence(_) => "new fence",
@@ -255,6 +264,24 @@ impl App {
         }
     }
 
+    /// The user dragged icons of `fence` to another place in it: `places` is the 手动 order
+    /// it had (`AppState::manual_places`), `cells` the grid cells the moved icons of a freely
+    /// placed 「桌面」 stood in. One step of Ctrl+Z, like a move to another fence.
+    pub(super) fn note_order_for_undo(
+        &mut self,
+        fence: FenceId,
+        places: Vec<(ItemId, Option<u32>)>,
+        cells: Vec<(ItemId, [u16; 2])>,
+    ) {
+        if !places.is_empty() || !cells.is_empty() {
+            self.push_undo(UndoStep::Order {
+                fence,
+                places,
+                cells,
+            });
+        }
+    }
+
     pub(super) fn note_deleted_for_undo(&mut self, deleted: DeletedFence) {
         self.push_undo(UndoStep::Deleted(Box::new(deleted)));
     }
@@ -394,6 +421,29 @@ impl App {
                     }
                 }
                 moved
+            }
+            UndoStep::Order {
+                fence,
+                places,
+                cells,
+            } => {
+                let order = self.state.restore_manual_places(fence, &places);
+                let moved = !cells.is_empty() && self.state.set_desktop_cells(fence, &cells);
+                tracing::debug!(
+                    %fence,
+                    icons = places.len(),
+                    order,
+                    cells = cells.len(),
+                    moved,
+                    "undo: icons back at their places in the fence"
+                );
+                if moved {
+                    self.arrange_desktop_fence();
+                }
+                if order || moved {
+                    self.refresh_fence(fence);
+                }
+                usize::from(order || moved)
             }
             UndoStep::Deleted(d) => {
                 let id = d.fence.id;

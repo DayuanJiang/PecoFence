@@ -2651,6 +2651,43 @@ impl AppState {
         true
     }
 
+    /// The 手动 place of every icon of `fence` as saved now, for putting a reorder back
+    /// ([`Self::restore_manual_places`]).
+    pub fn manual_places(&self, fence: FenceId) -> Vec<(ItemId, Option<u32>)> {
+        self.fence(fence)
+            .map(|f| {
+                f.items
+                    .iter()
+                    .map(|r| (r.item_id, r.manual_index))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Gives the icons of `fence` the 手动 places [`Self::manual_places`] noted; icons that
+    /// have left the fence since are skipped, icons that came since keep theirs. True when a
+    /// place changed.
+    pub fn restore_manual_places(
+        &mut self,
+        fence: FenceId,
+        places: &[(ItemId, Option<u32>)],
+    ) -> bool {
+        let Some(f) = self.fence_mut(fence) else {
+            return false;
+        };
+        let mut changed = false;
+        for (id, index) in places {
+            if let Some(r) = f.items.iter_mut().find(|r| r.item_id == *id)
+                && r.manual_index != *index
+            {
+                r.manual_index = *index;
+                changed = true;
+            }
+        }
+        self.dirty |= changed;
+        changed
+    }
+
     /// 「立即应用」: re-runs the rules over every item. Icons the user put into a fence stay;
     /// those on the desktop (「桌面」) are sorted, also the ones dragged there. Returns where the
     /// moved icons were, so the step can be undone.
@@ -4710,6 +4747,30 @@ mod tests {
         assert!(state.reorder_items(to, &[a1, a2], 0));
         assert_eq!(names(&state, to), ["a1", "a2", "b1", "b2", "b3"]);
         assert!(names(&state, from).is_empty());
+    }
+
+    /// Ctrl+Z of a reorder: the places noted before it come back; an icon that left the fence
+    /// since is skipped and one that came since stays after the others.
+    #[test]
+    fn manual_places_put_a_reorder_back() {
+        let mut state = test_state();
+        let (fence, other) = (state.fences()[0].id, state.fences()[1].id);
+        let a = add_item(&mut state, fence, "a");
+        add_item(&mut state, fence, "b");
+        let c = add_item(&mut state, fence, "c");
+        let before = state.manual_places(fence);
+        assert!(state.reorder_items(fence, &[c], 0));
+        assert_eq!(names(&state, fence), ["c", "a", "b"]);
+        assert!(state.restore_manual_places(fence, &before));
+        assert_eq!(names(&state, fence), ["a", "b", "c"]);
+        // Nothing to put back the second time.
+        assert!(!state.restore_manual_places(fence, &before));
+        // Reordered, then one icon moved away and a new one arrived.
+        assert!(state.reorder_items(fence, &[c], 0));
+        assert_eq!(state.move_items(&[a], other), 1);
+        add_item(&mut state, fence, "d");
+        assert!(state.restore_manual_places(fence, &before));
+        assert_eq!(names(&state, fence), ["b", "c", "d"]);
     }
 
     /// 手动 order (feedback #125): a file that appears while its fence shows icons goes after

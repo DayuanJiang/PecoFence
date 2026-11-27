@@ -2965,12 +2965,7 @@ impl App {
                 fence,
                 items,
                 index,
-            } => {
-                if self.state.reorder_items(fence, &items, index) {
-                    self.refresh_fence(fence);
-                    self.schedule_save();
-                }
-            }
+            } => self.reorder_items(fence, &items, index),
             Command::DropIntoFolder {
                 paths,
                 folder,
@@ -3134,10 +3129,7 @@ impl App {
                         .fence(inbox)
                         .filter(|f| items.iter().all(|i| f.contains_item(*i)));
                     if let Some(end) = own.filter(|_| arranged).map(|f| f.items.len()) {
-                        if self.state.reorder_items(inbox, &items, end) {
-                            self.refresh_fence(inbox);
-                            self.schedule_save();
-                        }
+                        self.reorder_items(inbox, &items, end);
                     } else {
                         tracing::debug!(items = items.len(), "dropped on the desktop: inbox");
                         self.move_items(&items, inbox);

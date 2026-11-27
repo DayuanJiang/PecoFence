@@ -1892,6 +1892,17 @@ impl App {
         }
     }
 
+    /// The user dragged `items` to display index `index` of their own fence (手动 order):
+    /// one step of Ctrl+Z, which puts the order back.
+    pub(super) fn reorder_items(&mut self, fence: FenceId, items: &[ItemId], index: usize) {
+        let before = self.state.manual_places(fence);
+        if self.state.reorder_items(fence, items, index) {
+            self.note_order_for_undo(fence, before, Vec::new());
+            self.refresh_fence(fence);
+            self.schedule_save();
+        }
+    }
+
     /// [`Self::move_items`] without the undo step; returns how many fence entries moved.
     pub(super) fn move_items_unrecorded(&mut self, items: &[ItemId], to: FenceId) -> usize {
         self.move_items_placed(items, to, None)
