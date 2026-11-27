@@ -1642,7 +1642,13 @@ pub fn delete_items(paths: &[PathBuf], owner: Option<HWND>, permanent: bool) -> 
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL as u32)?;
         let mut flags = FOF_WANTNUKEWARNING;
         if !permanent {
-            flags |= FOFX_RECYCLEONDELETE | (FOF_ALLOWUNDO | FOFX_ADDUNDORECORD) as u32;
+            // No progress window for a move to the Recycle Bin (Windows' questions and error
+            // boxes still come). Windows makes that window as the operation starts, hidden, and
+            // it has the foreground for about a quarter of a second: a key pressed right after
+            // Delete went to it, and Esc there ended PecoFence with an access violation inside
+            // Windows' DUI70.dll (build 26100, tests/delete-then-key.ps1).
+            flags |=
+                FOFX_RECYCLEONDELETE | (FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOF_SILENT) as u32;
         }
         op.SetOperationFlags(flags).ok()?;
         if let Some(h) = owner {
