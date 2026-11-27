@@ -329,6 +329,8 @@ pub struct RowsDraw<'a> {
     pub insert_caret_alpha: f32,
     /// 0 = accent selection (active window), 1 = neutral grey (another window is active).
     pub selection_inactive: f32,
+    /// 图标融入背景 at rest (see `ContentDraw`).
+    pub calm_icons: bool,
     /// Window position (DIPs) of the surface's top-left corner: the left tab column's width
     /// and the title row's height (0 beside a left tab column). The glass behind the text is
     /// sampled in window coordinates.
@@ -1569,6 +1571,9 @@ pub struct ContentDraw<'a> {
     pub insert_caret_alpha: f32,
     /// 0 = accent selection (active window), 1 = neutral grey (another window is active).
     pub selection_inactive: f32,
+    /// 图标融入背景 at rest: the icons are drawn with [`CALM_ICON`]. False while the pointer is
+    /// in the fence, which then shows them as they are.
+    pub calm_icons: bool,
     /// The items end here (surface DIPs): 「调整大小时按整行整列对齐」 leaves the height under
     /// the whole rows empty. `f32::INFINITY` = the surface's bottom.
     pub items_bottom: f32,
@@ -1780,6 +1785,10 @@ fn draw_insert_caret(
     }
 }
 
+/// 图标融入背景: how much of its colour a resting icon loses and how much of its opacity it keeps
+/// (`Image::fade`). Up to 0.5.1 this was 0.55 and 0.72, and the icons looked disabled.
+const CALM_ICON: (f32, f32) = (0.3, 0.9);
+
 /// Icon box of an item: the bitmap (aspect-preserved inside `size`), cross-faded over the
 /// loading tile while `icon_alpha` < 1; a generic document glyph when extraction failed;
 /// the tile alone while the icon is still pending. `alpha` fades the whole thing.
@@ -1791,6 +1800,7 @@ fn draw_item_icon(
     bitmaps: &mut BitmapCache,
     icon_key: &str,
     icon: Option<&Image>,
+    calm: bool,
     failed: bool,
     dimmed: bool,
     alpha: f32,
@@ -1814,7 +1824,21 @@ fn draw_item_icon(
         if icon_alpha < 1.0 && !failed {
             tile(alpha * (1.0 - icon_alpha));
         }
-        let bmp = bitmaps.get_or_upload(session, icon_key, img)?;
+        let bmp = if calm {
+            // The calm picture is made from the full one when it is first drawn and kept under
+            // a key of its own, so the full one shows the moment the pointer comes.
+            let key = format!("{icon_key}~");
+            match bitmaps.get(&key) {
+                Some(bmp) => bmp,
+                None => {
+                    let mut faded = img.clone();
+                    faded.fade(CALM_ICON.0, CALM_ICON.1);
+                    bitmaps.get_or_upload(session, &key, &faded)?
+                }
+            }
+        } else {
+            bitmaps.get_or_upload(session, icon_key, img)?
+        };
         // Preserve aspect ratio inside the icon box (thumbnails are not square).
         let (iw, ih) = (img.width as f32, img.height as f32);
         let k = (size / iw).min(size / ih);
@@ -4237,6 +4261,7 @@ impl FenceChrome {
                     bitmaps,
                     row.icon_key,
                     row.icon,
+                    rows.calm_icons,
                     row.failed,
                     row.dimmed,
                     alpha,
@@ -6884,6 +6909,7 @@ impl FenceChrome {
             bitmaps,
             cell.icon_key,
             cell.icon,
+            content.calm_icons,
             cell.failed,
             cell.dimmed,
             alpha,

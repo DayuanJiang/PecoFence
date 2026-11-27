@@ -393,3 +393,5 @@ fileop-key-long    1   ec2    release fileop-then-key.ps1            --var Op=lo
 # A delete of 3,000 files to the Recycle Bin shows the progress window, Esc and its ✕ stop it; the hidden progress window gives the foreground back to the window that had it (File Explorer after a drop, Notepad clicked right after a paste).
 fileop-long-delete 1   ec2    release fileop-then-key.ps1            --var Op=long-delete
 fileop-key-away    2   ec2    release fileop-then-key.ps1            --var Op=away
+# 图标融入背景 (usage statistics, feedback #90): how much colour a calm icon keeps, and the full colours of the fence the pointer is in, of the other fence, after the pointer leaves and with the switch off again.
+usage-blend        1   ec2    release usage-blend.ps1

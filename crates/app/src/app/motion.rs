@@ -142,7 +142,10 @@ impl App {
         let icons = self.ctx.icons.borrow_mut().retain_needed(&needed);
         let mut bitmaps = self.ctx.bitmaps.borrow_mut();
         let before = bitmaps.len();
-        bitmaps.retain(|key| !IconCache::is_draw_key(key) || needed.contains(key));
+        // A calm copy (图标融入背景) has its icon's key plus `~`.
+        bitmaps.retain(|key| {
+            !IconCache::is_draw_key(key) || needed.contains(key.trim_end_matches('~'))
+        });
         let uploads = before - bitmaps.len();
         if icons + uploads > 0 {
             tracing::debug!(
@@ -295,7 +298,7 @@ impl App {
             self.ctx
                 .bitmaps
                 .borrow_mut()
-                .retain(|key| !replaced.contains(key));
+                .retain(|key| !replaced.contains(key.trim_end_matches('~')));
             for w in self.fences.values() {
                 w.reload_icons(&replaced);
             }

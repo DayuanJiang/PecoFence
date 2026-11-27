@@ -90,7 +90,7 @@
         const strength = SM.card(g, { t: '图标着色强度', h: 32, indent: 22, textW: 120 });
         SM.select(strength, '中', sw);
         strength.n.style.opacity = .55;
-        toggleCard(g, { ic: '\uE793', t: '图标融入背景', s: '降低图标饱和度和不透明度，让桌面看起来更清爽', on: false });
+        toggleCard(g, { ic: '\uE793', t: '图标融入背景', s: '图标颜色淡一点，桌面更清爽。鼠标移进栅栏时，里面的图标恢复原色', on: false });
         toggleCard(g, { ic: '\uE71B', t: '显示快捷方式箭头', s: '和 Windows 桌面一样，在快捷方式图标的左下角显示小箭头', on: true });
 
         SM.h3(g, '桌面与启动');

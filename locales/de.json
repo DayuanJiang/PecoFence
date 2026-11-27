@@ -370,7 +370,7 @@
   "{0} 个栅栏 · {1} 个项目": "Bereiche: {0} · Elemente: {1}",
   "内存占用 {0} MB · {1} 个栅栏 · {2} 个项目": "Speicher: {0} MB · Bereiche: {1} · Elemente: {2}",
   "新建栅栏时使用，每个栅栏可在“栅栏”页或右键菜单中单独设置": "Gilt für neue Bereiche; pro Bereich auf der Seite „Bereiche“ oder im Kontextmenü änderbar",
-  "降低图标饱和度和不透明度，让桌面看起来更清爽": "Sättigung und Deckkraft der Symbole senken, damit der Desktop ruhiger wirkt",
+  "图标颜色淡一点，桌面更清爽。鼠标移进栅栏时，里面的图标恢复原色": "Farben der Symbole leicht abschwächen, damit der Desktop ruhiger wirkt. Mit dem Mauszeiger auf einem Bereich zeigen dessen Symbole wieder ihre vollen Farben",
   "和 Windows 桌面一样，在快捷方式图标的左下角显示小箭头": "Zeigt wie auf dem Windows-Desktop den kleinen Pfeil unten links auf Verknüpfungssymbolen",
   "立即切换界面语言；你的文件和自定义名称保持不变": "Sprache sofort wechseln; deine Dateien und eigenen Namen bleiben unverändert",
   "收起后它们会回到原位": "Sie rücken zurück, sobald der Bereich wieder eingeklappt wird",

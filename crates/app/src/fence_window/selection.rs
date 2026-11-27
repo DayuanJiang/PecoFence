@@ -653,6 +653,11 @@ impl FenceViewState {
         if self.title_on_hover() || self.is_clear() || self.locked {
             let _ = self.redraw_chrome_only();
         }
+        // 图标融入背景: the icons of the fence the pointer is in show as they are.
+        if !self.items.is_empty() && self.icons.borrow().calm() {
+            tracing::debug!(fence = %self.fence_id, inside, "calm icons follow the pointer");
+            let _ = self.redraw_content();
+        }
         if self.behavior.hide_inactive_scrollbar.get() {
             if inside {
                 self.sync_scrollbar_alpha();
@@ -662,6 +667,11 @@ impl FenceViewState {
                 self.note_scroll_activity();
             }
         }
+    }
+
+    /// 图标融入背景 shows on this fence now: the switch is on and the pointer is elsewhere.
+    pub(super) fn calm_icons(&self) -> bool {
+        !self.mouse_inside && self.icons.borrow().calm()
     }
 
     /// Marquee rectangle in content-local DIPs (visual coordinates, already scrolled).

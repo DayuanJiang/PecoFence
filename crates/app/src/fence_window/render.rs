@@ -2592,6 +2592,7 @@ impl FenceViewState {
             insert_caret: self.insert_caret_dip(0.0),
             insert_caret_alpha: self.caret_alpha.value_at(now),
             selection_inactive: self.selection_inactive_now(now),
+            calm_icons: self.calm_icons(),
             items_bottom: view_h,
             plates_right: plates_right(width_dip, scrolls),
         };
@@ -2829,6 +2830,7 @@ impl FenceViewState {
             insert_caret: self.insert_caret_dip(metrics.header_h),
             insert_caret_alpha: self.caret_alpha.value_at(now),
             selection_inactive: self.selection_inactive_now(now),
+            calm_icons: self.calm_icons(),
             origin_x: self.content_x as f32 / self.scale(),
             origin_y: self.content_y as f32 / self.scale(),
             rows_bottom: metrics.header_h + view_h,

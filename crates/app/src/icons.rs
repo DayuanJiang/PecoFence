@@ -68,9 +68,8 @@ impl IconVariant {
         if let Some(t) = self.tint {
             img.colorize(t, self.tint_strength as f32 / 100.0);
         }
-        if self.chameleon {
-            img.fade(0.55, 0.72);
-        }
+        // 图标融入背景 is applied when an icon is drawn (`ContentDraw::calm_icons`): the fence
+        // under the pointer shows the same picture as it is.
     }
 }
 
@@ -520,6 +519,11 @@ impl IconCache {
             );
         }
         Lookup::Pending
+    }
+
+    /// 图标融入背景 is on: fences draw their icons calm unless the pointer is in them.
+    pub fn calm(&self) -> bool {
+        self.variant.chameleon
     }
 
     /// Bitmap-cache key for an icon as currently processed (variant suffix included).

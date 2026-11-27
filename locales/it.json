@@ -393,7 +393,7 @@
   "{0} 个栅栏 · {1} 个项目": "Riquadri: {0} · Elementi: {1}",
   "内存占用 {0} MB · {1} 个栅栏 · {2} 个项目": "Memoria: {0} MB · Riquadri: {1} · Elementi: {2}",
   "新建栅栏时使用，每个栅栏可在“栅栏”页或右键菜单中单独设置": "Usato per i nuovi riquadri. Puoi modificarlo per ogni riquadro nella pagina «Riquadri» o dal menu contestuale",
-  "降低图标饱和度和不透明度，让桌面看起来更清爽": "Riduce la saturazione e l’opacità delle icone per rendere il desktop più ordinato",
+  "图标颜色淡一点，桌面更清爽。鼠标移进栅栏时，里面的图标恢复原色": "Attenua leggermente i colori delle icone per rendere il desktop più ordinato. Con il puntatore su un riquadro, le sue icone tornano ai colori originali",
   "和 Windows 桌面一样，在快捷方式图标的左下角显示小箭头": "Mostra la piccola freccia in basso a sinistra delle icone dei collegamenti, come sul desktop di Windows",
   "立即切换界面语言；你的文件和自定义名称保持不变": "La lingua dell’interfaccia cambia subito; i nomi dei file e quelli personalizzati restano invariati",
   "收起后它们会回到原位": "Quando il riquadro si comprime, tornano alla posizione originale",

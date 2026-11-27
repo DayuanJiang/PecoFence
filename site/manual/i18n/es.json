@@ -1003,7 +1003,7 @@
   "图标着色强度": "Intensidad del tinte",
   "中": "Media",
   "图标融入背景": "Integrar iconos en el fondo",
-  "降低图标饱和度和不透明度，让桌面看起来更清爽": "Reducir la saturación y la opacidad de los iconos para un escritorio más despejado",
+  "图标颜色淡一点，桌面更清爽。鼠标移进栅栏时，里面的图标恢复原色": "Suavizar un poco los colores de los iconos para un escritorio más despejado. Con el cursor sobre un grupo, sus iconos recuperan sus colores",
   "显示快捷方式箭头": "Mostrar flechas de acceso directo",
   "和 Windows 桌面一样，在快捷方式图标的左下角显示小箭头": "Muestra la pequeña flecha en la esquina inferior izquierda de los iconos de acceso directo, como en el escritorio de Windows",
   "桌面与启动": "Escritorio e inicio",
