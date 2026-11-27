@@ -1,14 +1,16 @@
 # Stress round 2026-11-27, icons dragged inside PecoFence (st-dndin): one case per fix.
 #   U  Ctrl+Z after a reorder puts the order back, and leaves an earlier move alone (dndin-01)
 #   S  icons dropped into another fence or on the desktop are selected there, the fence
-#      scrolls to them and takes the keyboard (dndin-10, dndin-04)
+#      scrolls to them and takes the keyboard (dndin-10, dndin-04); during a Peek the keys go
+#      to that fence (review R10)
 #   G  an icon let go in the strip between two fences, or 2 px past an edge, lands in the
 #      fence beside it (dndin-03)
 #   P  in a fence sorted by name only a program's icon opens the file (dndin-16)
 #   T  a title row that shows on hover comes out under a dragged icon (dndin-17)
 #   Q  a new file filed into a fence does not scroll it under a held icon (dndin-15)
 #   X  a sorted fence says why its icons cannot be put in another order (dndin-02)
-#   W  the wheel scrolls the fence under a dragged icon (dndin-08)
+#   W  the wheel scrolls the fence under a dragged icon (dndin-08), and no longer once the
+#      button is up and the menu of a right-button drag is open (review R14)
 #   V  a row dragged in 列表 shows the row itself, not a large white card (dndin-09)
 #   O  icons let go on a desktop without free cells: the ones without a cell stay in their
 #      fence, none goes off the screen (dndin-06)
@@ -16,7 +18,8 @@
 #      go (dndin-07)
 #   M  after a drop the other icons are at rest as soon as the dropped one (perf-08)
 #   F  a folder fence's file let go on the desktop lands there, whatever the rules say, and
-#      Ctrl+Z brings it back (dndin-11, dndin-12)
+#      Ctrl+Z brings it back (dndin-11, dndin-12); let go on another fence it is selected
+#      there when it shows (review R11)
 # Parts with run.sh --var Part=...; default all. 1600x900 at 100 %.
 if (-not $Part) { $Part = 'USGPTQXWVFOIM' }
 trap { PfTrap $_; continue }
@@ -137,6 +140,19 @@ if ($Part -match 'S') {
   Shot 'S2-after-desktop-drop'
   CtrlZ
   ResetAlpha
+  # During a Peek the dimmer has the keyboard and hands the keys to one fence: after a drop
+  # that is the fence the icon went to (review R10).
+  FocusIn 'Alpha'; [G]::Press(0x1B); Start-Sleep -Milliseconds 300
+  PeekKey; Start-Sleep -Milliseconds 1800
+  $c0 = CellPt 'Alpha' 0; $g = FR 'Golf'
+  Hold $c0[0] $c0[1] ($g.x + 150) ($g.y + 150); Drop 1500
+  Chord 0x11 0x41; Start-Sleep -Milliseconds 700
+  $gs = DumpVal (DumpOf 'Golf') 'selected'; $as = DumpVal (DumpOf 'Alpha') 'selected'
+  Shot 'S3-peek-after-ctrl-a'
+  Check 'S3 during a Peek, Ctrl+A right after the drop selects in the fence the icon went to' ((Idx 'Golf' 'aa01') -ge 0 -and $gs -eq '4' -and $as -eq '0') "Golf selected $gs of $(Count 'Golf'), Alpha selected $as of $(Count 'Alpha')"
+  PeekKey; Start-Sleep -Milliseconds 1200
+  FocusIn 'Golf'; CtrlZ
+  ResetAlpha
 }
 
 if ($Part -match 'G') {
@@ -251,6 +267,30 @@ if ($Part -match 'W') {
   Check 'W1 the icon lands between the icons shown under the pointer after the scroll' ((Idx 'Charlie' 'aa01') -eq ($rows * 4 + 2)) "aa01 at $(Idx 'Charlie' 'aa01'), scrolled $rows rows"
   CtrlZ
   ResetAlpha
+  # A right-button drag into a folder fence ends in a menu: with the menu open the wheel
+  # does not scroll the fence behind it (review R14).
+  $dirM = "$PfRun\sd-many"
+  New-Item -ItemType Directory -Force $dirM | Out-Null
+  foreach ($i in 1..40) { [IO.File]::WriteAllText((Join-Path $dirM ("m{0:D2} 文件.txt" -f $i)), 'm') }
+  Pf fence create --portal $dirM --rect '860,440,300,300' | Out-Null; Start-Sleep -Seconds 2
+  $m = FR 'sd-many'
+  $s0 = [double](DumpVal (DumpOf 'sd-many') 'scroll')
+  [G]::MoveTo($c0[0], $c0[1]); Start-Sleep -Milliseconds 200
+  [G]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 250
+  Glide $c0[0] $c0[1] ($m.x + 150) ($m.y + 120) 16 30; Start-Sleep -Milliseconds 500
+  [G]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero)
+  $menu = MenuWin 4
+  [G]::MoveTo($m.x + 60, $m.y + 70); Start-Sleep -Milliseconds 300
+  [CW]::Wheel(-3); Start-Sleep -Milliseconds 1200
+  $s1 = [double](DumpVal (DumpOf 'sd-many') 'scroll')
+  Shot 'W2-menu-and-wheel'
+  CloseMenus
+  Start-Sleep -Milliseconds 600
+  Check 'W2 with the menu of a right-button drag open, the wheel leaves the fence behind it where it is' ($menu -ne [IntPtr]::Zero -and $s1 -eq $s0) "menu open: $($menu -ne [IntPtr]::Zero); scroll before $s0, after the wheel $s1"
+  Check 'W2 the menu was closed without a choice: the icon is still in its fence' ((Short 'Alpha') -eq $AlphaStart -and @(Get-ChildItem -LiteralPath $dirM).Count -eq 40) "Alpha [$(Short 'Alpha')], files in the folder $(@(Get-ChildItem -LiteralPath $dirM).Count)"
+  Pf fence delete 'sd-many' | Out-Null
+  Remove-Item -LiteralPath $dirM -Recurse -Force -ErrorAction SilentlyContinue
+  ResetAlpha
 }
 
 if ($Part -match 'V') {
@@ -300,6 +340,16 @@ if ($Part -match 'F') {
   Hold $p1[0] $p1[1] $fs[0] $fs[1] 700; Drop 2500
   Check 'F2 a file that a rule would put into a fence stays on the desktop where it was let go' ((Idx 'inbox' 'n2') -ge 0 -and (Count 'RuleMd') -eq 0) "桌面 [$(Short 'inbox')] RuleMd [$(Short 'RuleMd')]"
   CtrlZ; Start-Sleep -Milliseconds 1500
+  # Into another fence: the file travels to the desktop first and shows there as a new icon.
+  # It is selected when it shows, and that fence has the keyboard (review R11).
+  FocusIn 'Alpha'; [G]::Press(0x1B); Start-Sleep -Milliseconds 300
+  $names = @(Names $pt); $ni = [array]::IndexOf($names, ($names | Where-Object { $_ -like 'n1*' } | Select-Object -First 1))
+  $p1 = CellPt $pt $ni; $g = FR 'Golf'
+  Hold $p1[0] $p1[1] ($g.x + 150) ($g.y + 150) 700; Drop 3000
+  Check 'F3 a folder fence''s file let go on another fence is selected there when it shows' ((Idx 'Golf' 'n1') -ge 0 -and (DumpVal (DumpOf 'Golf') 'selected') -eq '1') "Golf [$(Short 'Golf')] $(Sel 'Golf')"
+  Check 'F3 that fence has the keyboard' ((Fg) -match "'Golf'") (Fg)
+  CtrlZ; Start-Sleep -Milliseconds 1500
+  Check 'F3 Ctrl+Z puts the file back into its folder' (Test-Path -LiteralPath (Join-Path $dir 'n1 合同.txt')) "Golf [$(Short 'Golf')]"
   Pf fence delete $pt | Out-Null
   Pf rule remove 'md to RuleMd' | Out-Null
 }

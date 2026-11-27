@@ -2272,21 +2272,95 @@ impl App {
     /// it to the front. The user sees where they landed (a sorted fence puts them by name, a
     /// long one after its last icon), and F2, Delete or Enter go on with them. During a Peek
     /// the keys stay with the dimmer.
-    pub(super) fn show_dropped(&mut self, items: &[ItemId], to: FenceId) {
+    pub(super) fn show_dropped(&mut self, items: &[ItemId], to: FenceId) -> Vec<ItemId> {
         let host = self.state.host_of(to);
         let selected = self
             .fences
             .get(&host)
-            .map_or(0, |w| w.select_items(items).len());
-        let peek = self.peek.is_some();
+            .map(|w| w.select_items(items))
+            .unwrap_or_default();
         tracing::debug!(
             fence = %to,
             dropped = items.len(),
-            selected,
-            peek,
+            selected = selected.len(),
+            peek = self.peek.is_some(),
             "icons dropped into a fence: selected there, the fence takes the keyboard"
         );
-        if selected == 0 || peek {
+        if !selected.is_empty() {
+            self.keys_to_dropped(to);
+        }
+        selected
+    }
+
+    /// Files dragged out of a folder fence into `to`, or out of any fence into a folder
+    /// fence, are carried there by a file operation and show later, as new icons
+    /// (`show_dropped` finds none of the dragged ones there). They are selected when they
+    /// show, as files dropped by another program are (`dropped_files_expected`), and `to`
+    /// takes the keys now. `selected`: the dragged icons that are there already.
+    pub(super) fn dropped_files_coming(
+        &mut self,
+        to: FenceId,
+        coming: Vec<PathBuf>,
+        selected: Vec<ItemId>,
+    ) {
+        if coming.is_empty() {
+            return;
+        }
+        if selected.is_empty() {
+            // What was selected there before is not what the keys are meant for.
+            if let Some(w) = self.window_for(to) {
+                w.end_item_selection();
+            }
+        }
+        tracing::info!(
+            fence = %to,
+            files = coming.len(),
+            there_already = selected.len(),
+            "icons dropped into a fence travel as files: selected when they show, the fence takes the keyboard"
+        );
+        let mut record = self.paste_started(to, coming);
+        record.chosen = selected;
+        self.pasted = Some(record);
+        self.keys_to_dropped(to);
+    }
+
+    /// Where the files of `items` will be once a drop into `to` has carried them there: in the
+    /// folder a folder fence shows, or on the desktop for the files of a folder fence dropped
+    /// into another fence. Without the names that are taken there already (the file that is
+    /// there may stay, when the user answers "skip"), and without the icons that only change
+    /// their fence.
+    pub(super) fn dropped_files_paths(&self, items: &[ItemId], to: FenceId) -> Vec<PathBuf> {
+        let folder = self.state.move_target_folder(to);
+        let into = match &folder {
+            Some(folder) => Some(folder.clone()),
+            None if self.state.fence(to).is_some_and(|f| f.holds_items()) => shell::user_desktop(),
+            None => None,
+        };
+        let Some(into) = into else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter(|id| folder.is_some() || self.state.is_portal_item(**id))
+            .filter_map(|id| self.state.item(*id))
+            .filter(|it| !it.is_namespace())
+            .filter_map(|it| it.path().map(PathBuf::from))
+            .filter(|p| p.parent() != Some(into.as_path()))
+            .filter_map(|p| p.file_name().map(|n| into.join(n)))
+            .filter(|p| !p.exists())
+            .collect()
+    }
+
+    /// The fence icons were just dropped into takes the keys: F2, Delete or Enter go on with
+    /// what was dropped. During a Peek the dimmer keeps the keyboard and hands the keys to the
+    /// fence clicked last, which is the one the icons were dragged out of: from now on to
+    /// this one.
+    fn keys_to_dropped(&mut self, to: FenceId) {
+        let host = self.state.host_of(to);
+        if self.peek.is_some() {
+            if let Some(w) = self.fences.get(&host) {
+                crate::peek::set_key_fence(w.hwnd());
+            }
             return;
         }
         // 「桌面」 arranged like the desktop has no title row for `give_keyboard` to see it at:

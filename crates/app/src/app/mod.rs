@@ -3058,8 +3058,10 @@ impl App {
             Command::LaunchItems { items, from } => self.launch_many(items, from),
             Command::RunAsAdmin { fence, items } => self.run_as_admin(fence, &items),
             Command::MoveItems { items, to, at } => {
+                let coming = self.dropped_files_paths(&items, to);
                 self.move_items_at(&items, to, at);
-                self.show_dropped(&items, to);
+                let selected = self.show_dropped(&items, to);
+                self.dropped_files_coming(to, coming, selected);
             }
             Command::ReorderItems {
                 fence,
