@@ -1410,7 +1410,7 @@ impl DesktopAnchor {
             } else if back_to.is_none() {
                 self.emit_marquee(MarqueeEvent::Pressed {
                     additive: additive_modifier(),
-                invert: invert_modifier(),
+                    invert: invert_modifier(),
                 });
             }
         } else {

@@ -381,11 +381,8 @@ impl SettingsHost {
                             window::kill_timer(hwnd, CLOSE_TIMER);
                             // Opened again meanwhile (the tray icon, a menu): it stays.
                             let reopened = desktop::is_visible(hwnd);
-                            state.borrow_mut().closing = if reopened {
-                                Closing::No
-                            } else {
-                                Closing::Now
-                            };
+                            state.borrow_mut().closing =
+                                if reopened { Closing::No } else { Closing::Now };
                             tracing::info!(reopened, "settings: the wait for the page is over");
                             if !reopened {
                                 window::send_message(hwnd, msg::WM_CLOSE, 0, 0);

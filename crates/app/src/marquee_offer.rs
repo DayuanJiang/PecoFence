@@ -294,8 +294,7 @@ fn handle(
             // Another program's window came to the front without a press (Alt+Tab, a window
             // that opened by itself): the buttons are topmost and went on floating over it.
             let front = desktop::foreground_window();
-            let elsewhere =
-                front != front_at_show && !front.0.is_null() && !desktop_or_ours(front);
+            let elsewhere = front != front_at_show && !front.0.is_null() && !desktop_or_ours(front);
             let esc = window::key_pressed_async(VK_ESCAPE);
             let pressed = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
                 .into_iter()
