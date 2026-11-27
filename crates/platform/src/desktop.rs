@@ -200,12 +200,22 @@ pub fn windows_of_class(class: &str) -> Vec<HWND> {
     out
 }
 
-/// True when thread `thread_id` shows a top-level window: a box Windows put up inside a call
-/// that thread made (a shortcut whose target is gone, a file no program opens).
-pub fn thread_shows_window(thread_id: u32) -> bool {
+/// True when this process shows a dialog box (`#32770`) that another thread than the calling
+/// one made: a box Windows put up for an open that runs on a thread of its own (a shortcut
+/// whose target is gone, a program that cannot be found). Windows makes such a box on a
+/// thread of its choice, not always the one that asked.
+pub fn box_of_another_thread_shows() -> bool {
+    // SAFETY: plain FFI calls; a window handle that is gone by now answers no.
+    let (process, thread) = unsafe { (GetCurrentProcessId(), GetCurrentThreadId()) };
     top_level_windows().into_iter().any(|h| {
-        // SAFETY: plain FFI calls on a window handle that may be gone by now (both then say no).
-        unsafe { GetWindowThreadProcessId(h, None) == thread_id && IsWindowVisible(h).as_bool() }
+        let mut pid = 0u32;
+        // SAFETY: as above; `pid` is a local out value.
+        let owner = unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        pid == process
+            && owner != thread
+            // SAFETY: as above.
+            && unsafe { IsWindowVisible(h).as_bool() }
+            && class_name(h) == "#32770"
     })
 }
 

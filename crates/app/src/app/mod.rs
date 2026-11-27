@@ -2066,7 +2066,6 @@ impl App {
                 roll_quick: std::cell::Cell::new(false),
                 roll_title_left: std::cell::Cell::new(None),
                 opening: std::cell::Cell::new(0),
-                opening_threads: Arc::new(Mutex::new(Vec::new())),
                 frame_landings: std::cell::RefCell::new(Vec::new()),
             }),
         });

@@ -1609,14 +1609,9 @@ impl App {
         let done = self.launches_done.clone();
         let control = self.control.hwnd().0 as isize;
         let owner = owner.map(|h| h.0 as isize);
-        let opening_threads = self.ctx.behavior.opening_threads.clone();
         let spawned = std::thread::Builder::new()
             .name("pecofence-launch".into())
             .spawn(move || {
-                let thread = pecofence_platform::busy::current_thread_id();
-                if let Ok(mut t) = opening_threads.lock() {
-                    t.push(thread);
-                }
                 // The shell's verbs and the programs' own handlers want an STA.
                 let _sta = pecofence_platform::com::OleGuard::init();
                 let _loads = pecofence_platform::shell_menu::LoadWatch::new("Launch");
@@ -1656,9 +1651,6 @@ impl App {
                         place = shell::path_place(&path),
                         "launch: the shell took long to open the item (online_only: Windows downloaded the file first; a target on a computer that does not answer and a box of Windows left open take as long)"
                     );
-                }
-                if let Ok(mut t) = opening_threads.lock() {
-                    t.retain(|id| *id != thread);
                 }
                 if let Ok(mut d) = done.lock() {
                     d.push(Launched {

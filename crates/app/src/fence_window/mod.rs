@@ -222,11 +222,10 @@ pub struct Behavior {
     /// When the pointer left the title of a rolled or hover-expanded fence while `roll_quick`
     /// (`TAB_HOVER_NEXT_KEEP` later the full wait is back).
     pub roll_title_left: std::cell::Cell<Option<Instant>>,
-    /// Opens under way on threads of their own (`App::start_launch`), and the Windows ids of
-    /// those threads. While one runs and none of them shows a box of Windows that waits for
-    /// an answer, the pointer over a fence is Windows' "working in background" arrow.
+    /// Opens under way on threads of their own (`App::start_launch`). While one runs and no
+    /// box of Windows waits for an answer about it, the pointer over a fence is Windows'
+    /// "working in background" arrow.
     pub opening: std::cell::Cell<u32>,
-    pub opening_threads: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
 }
 
 /// A fence window the push pass moved down (or up, out of the way of a fence that expands
@@ -262,12 +261,7 @@ impl Behavior {
     /// fences. A box Windows put up for that open (the target is gone, the file has no
     /// program) is the user's turn: the plain arrow.
     pub fn opening_in_background(&self) -> bool {
-        self.opening.get() > 0
-            && !self.opening_threads.lock().is_ok_and(|threads| {
-                threads
-                    .iter()
-                    .any(|t| pecofence_platform::desktop::thread_shows_window(*t))
-            })
+        self.opening.get() > 0 && !pecofence_platform::desktop::box_of_another_thread_shows()
     }
 
     /// One frame of the drag feedback's fades (the alignment guides and the landing outline
