@@ -339,14 +339,24 @@ impl SettingsHost {
                             // Taken out of the state first: closing the browser may let a
                             // message sent by another thread in, whose handling reads the
                             // state (GitHub #166).
-                            let (webview, controller) = {
-                                let mut s = state.borrow_mut();
+                            // The window can go inside a call to the browser that holds the
+                            // state (such a call lets sent messages in): the browser then
+                            // goes with the host, when the App hears `WindowGone`.
+                            let taken = state.try_borrow_mut().ok().map(|mut s| {
                                 s.closed_at = closed_at;
                                 (s.webview.take(), s.controller.take())
-                            };
-                            drop(webview);
-                            if let Some(c) = controller {
-                                let _ = c.close();
+                            });
+                            match taken {
+                                Some((webview, controller)) => {
+                                    drop(webview);
+                                    if let Some(c) = controller {
+                                        let _ = c.close();
+                                    }
+                                }
+                                None => tracing::warn!(
+                                    ?kind,
+                                    "settings: window destroyed inside a call to its browser; the browser goes with the host"
+                                ),
                             }
                             queue.push(Command::WindowGone(hwnd));
                             Some(0)
@@ -547,6 +557,22 @@ impl SettingsHost {
         let ms = self.opened.elapsed().as_millis() as u64;
         tracing::debug!(ms, "settings: page navigation submitted");
 
+        // The browser's window stays invisible until told. These two calls let in messages
+        // that other programs send: a WM_CLOSE among them destroys the window, and WM_DESTROY
+        // takes the state. Made with the state borrowed, they ended PecoFence with "RefCell
+        // already borrowed" (2 of 33 closes about 0.3 s after the window showed), so the
+        // state gets the browser after them.
+        let _ = controller.set_visible(true);
+        // The window took the keyboard when its frame was shown, before there was a page
+        // to hand it to (`WM_SETFOCUS`).
+        if desktop::foreground_window() == hwnd {
+            let _ = controller.move_focus(windows_webview::MoveFocusReason::Programmatic);
+        }
+        if !desktop::is_window(hwnd) {
+            tracing::info!(?kind, "settings: window closed while its page was shown");
+            let _ = controller.close();
+            return Ok(false);
+        }
         {
             let mut s = self.state.borrow_mut();
             s.controller = Some(controller);
@@ -554,15 +580,6 @@ impl SettingsHost {
         }
         self._registrations = registrations;
         window::set_timer(hwnd, REVEAL_TIMER, REVEAL_FALLBACK_MS);
-        // The browser's window stays invisible until told.
-        if let Some(c) = self.state.borrow().controller.as_ref() {
-            let _ = c.set_visible(true);
-            // The window took the keyboard when its frame was shown, before there was a page
-            // to hand it to (`WM_SETFOCUS`).
-            if desktop::foreground_window() == hwnd {
-                let _ = c.move_focus(windows_webview::MoveFocusReason::Programmatic);
-            }
-        }
         Ok(true)
     }
 

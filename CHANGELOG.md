@@ -136,6 +136,7 @@
 - Ctrl with a rectangle on the desktop takes loose icons of 「桌面」 out of the selection again, as on Windows' own desktop and inside a fence: the icons the rectangle touches leave the selection when they were in it and join it when they were not. Ctrl only added, like Shift.
 - 「＋ 新建栅栏」 and 「在此显示文件夹…」 leave when another program's window comes to the front. They are above every window and went away only at a press, Esc or after three seconds: after Alt+Tab, or when a window opened by itself, they floated over that window for up to three seconds.
 - 「＋ 新建栅栏」 answers the pointer: it turns lighter under the pointer and lighter still while pressed (darker in dark mode), as an accent button in Windows' Settings does, and the label of 「在此显示文件夹…」 dims while pressed. The button changed its colour by 2 to 5 levels of 255 under the pointer, which nobody could see.
+- PecoFence no longer ends when the settings window is closed by another program while its page loads (a window manager, a script, Task Manager's end task). About 0.3 seconds after the window showed, such a close message arrived inside a call to the browser, and PecoFence stopped with an internal error: every fence was gone until the watchdog brought it back (2 of 33 closes in the stress round). A click on the close button and Alt+F4 never did this.
 
 ## 0.5.1
 
