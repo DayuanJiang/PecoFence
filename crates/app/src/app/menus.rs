@@ -1161,12 +1161,14 @@ impl App {
                     } else {
                         pecofence_core::i18n::format("{0} 小时", &[(minutes / 60).to_string()])
                     };
-                    interval_menu.item(
-                        CMD_FENCE_SCRIPT_INTERVAL_BASE + i as u32,
-                        &label,
-                        interval == minutes,
-                        false,
-                    );
+                    interval_menu
+                        .item(
+                            CMD_FENCE_SCRIPT_INTERVAL_BASE + i as u32,
+                            &label,
+                            interval == minutes,
+                            false,
+                        )
+                        .radio();
                 }
                 menu.item(
                     CMD_FENCE_SCRIPT_RUN,
@@ -1210,6 +1212,8 @@ impl App {
             menu.item(CMD_FENCE_CLOCK_SECONDS, label, false, false)
                 .icon(glyph::CLOCK);
         } else {
+            // One choice of several shows a bullet when it is the chosen one, a switch a check
+            // mark, as in Explorer's 查看 and 排序方式.
             let view_menu = PopupMenu::new();
             view_menu
                 .item(
@@ -1218,18 +1222,21 @@ impl App {
                     f.view.layout == ViewLayout::Icons,
                     false,
                 )
+                .radio()
                 .item(
                     CMD_FENCE_VIEW_LIST,
                     pecofence_core::i18n::text("列表"),
                     f.view.layout == ViewLayout::List,
                     false,
                 )
+                .radio()
                 .item(
                     CMD_FENCE_VIEW_DETAILS,
                     pecofence_core::i18n::text("详细信息"),
                     f.view.layout == ViewLayout::Details,
                     false,
                 )
+                .radio()
                 .separator();
             // A size between the presets (the settings slider) checks none of them.
             let names = [
@@ -1241,7 +1248,9 @@ impl App {
             for (cmd, (size, name)) in
                 (CMD_FENCE_ICON_FIRST..).zip(ICON_SIZE_PRESETS.into_iter().zip(names))
             {
-                view_menu.item(cmd, name, f.view.icon_size == size, false);
+                view_menu
+                    .item(cmd, name, f.view.icon_size == size, false)
+                    .radio();
             }
             menu.submenu(pecofence_core::i18n::text("视图"), view_menu)
                 .icon(glyph::VIEW_ALL);
@@ -1253,36 +1262,42 @@ impl App {
                     f.view.sort == SortMode::Manual,
                     false,
                 )
+                .radio()
                 .item(
                     CMD_FENCE_SORT_NAME,
                     pecofence_core::i18n::text("按名称"),
                     f.view.sort == SortMode::Name,
                     false,
                 )
+                .radio()
                 .item(
                     CMD_FENCE_SORT_TYPE,
                     pecofence_core::i18n::text("按类型"),
                     f.view.sort == SortMode::Type,
                     false,
                 )
+                .radio()
                 .item(
                     CMD_FENCE_SORT_DATE,
                     pecofence_core::i18n::text("按修改日期"),
                     f.view.sort == SortMode::Date,
                     false,
                 )
+                .radio()
                 .item(
                     CMD_FENCE_SORT_SIZE,
                     pecofence_core::i18n::text("按大小"),
                     f.view.sort == SortMode::Size,
                     false,
                 )
+                .radio()
                 .item(
                     CMD_FENCE_SORT_OPENED,
                     pecofence_core::i18n::text("按打开次数"),
                     f.view.sort == SortMode::OpenCount,
                     false,
                 )
+                .radio()
                 .separator()
                 .item(
                     CMD_FENCE_SORT_REVERSE,

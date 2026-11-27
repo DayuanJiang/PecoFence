@@ -10,6 +10,8 @@ use windows_core::{Error, PCSTR, PCWSTR, Result};
 windows_core::link!("user32.dll" "system" fn GetMenuState(hmenu: HMENU, uid: u32, uflags: u32) -> u32);
 windows_core::link!("user32.dll" "system" fn GetMenuStringW(hmenu: HMENU, uiditem: u32, lpstring: windows_core::PWSTR, cchmax: i32, flags: u32) -> i32);
 windows_core::link!("user32.dll" "system" fn EndMenu() -> windows_core::BOOL);
+/// `MFT_RADIOCHECK`: a checked item shows a bullet, as Windows marks one choice of several.
+const MFT_RADIOCHECK: u32 = 0x200;
 windows_core::link!("user32.dll" "system" fn InsertMenuW(hmenu: HMENU, uposition: u32, uflags: u32, uidnewitem: usize, lpnewitem: PCWSTR) -> windows_core::BOOL);
 
 /// Microseconds spent in [`PopupMenu`]s so far (`TrackPopupMenuEx` waits for the user).
@@ -444,7 +446,7 @@ pub struct PopupMenu {
     tips: RefCell<Vec<(u32, String)>>,
     /// Where the next item goes (`insert_from`); None appends.
     at: Cell<Option<u32>>,
-    /// The position of the item added last, for `icon` and `tip`.
+    /// The position of the item added last, for `icon`, `tip` and `radio`.
     last: Cell<Option<u32>>,
 }
 
@@ -574,6 +576,25 @@ impl PopupMenu {
             flags |= (MF_GRAYED | MF_DISABLED) as u32;
         }
         self.add(flags, id as usize, PCWSTR(w.as_ptr()));
+        self
+    }
+
+    /// Marks the item added last as one choice of several: checked, it shows a bullet instead
+    /// of a check mark, as Explorer's 查看 and 排序方式 do.
+    pub fn radio(&self) -> &Self {
+        let Some(pos) = self.last.get() else {
+            return self;
+        };
+        let info = MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_FTYPE as u32,
+            fType: MFT_RADIOCHECK,
+            ..Default::default()
+        };
+        // SAFETY: plain FFI call on a menu we own.
+        unsafe {
+            let _ = SetMenuItemInfoW(self.hmenu, pos, true, &info);
+        }
         self
     }
 
