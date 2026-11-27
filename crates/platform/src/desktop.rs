@@ -98,6 +98,12 @@ pub fn owner_window(hwnd: HWND) -> HWND {
     unsafe { GetWindow(hwnd, OWNER) }
 }
 
+/// Whether `hwnd` takes input (a window that a modal dialog of its program holds does not).
+pub fn is_enabled(hwnd: HWND) -> bool {
+    // SAFETY: plain FFI call.
+    unsafe { IsWindowEnabled(hwnd).as_bool() }
+}
+
 pub fn is_visible(hwnd: HWND) -> bool {
     // SAFETY: plain FFI call.
     unsafe { IsWindowVisible(hwnd).as_bool() }

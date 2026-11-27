@@ -460,6 +460,23 @@ fn is_shell_popup(class: &str) -> bool {
     class == "XamlExplorerHostIslandWindow"
 }
 
+thread_local! {
+    /// The window that came to the front last, of any program (`note_front`).
+    static FRONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+/// A window came to the front: another program's (the anchor's foreground hook) or one of
+/// ours (the hook of `app::fileops`, which leaves Windows' hidden progress windows out). Both
+/// hooks report on the UI thread, in the order the changes happened.
+pub fn note_front(hwnd: HWND) {
+    FRONT.with(|f| f.set(hwnd.0 as isize));
+}
+
+/// The window that came to the front last (null: none yet).
+pub fn front_before() -> HWND {
+    HWND(FRONT.with(|f| f.get()) as *mut core::ffi::c_void)
+}
+
 impl DesktopAnchor {
     /// Creates the anchor state, its sentinel window and the foreground hook. Returns the shared
     /// cell so window handlers can reach it.
@@ -519,6 +536,7 @@ impl DesktopAnchor {
                 winevent::SYSTEM_FOREGROUND,
                 winevent::SYSTEM_FOREGROUND,
                 Box::new(move |_event, hwnd| {
+                    note_front(hwnd);
                     if let Ok(mut guard) = cell.try_borrow_mut()
                         && let Some(anchor) = guard.as_mut()
                     {

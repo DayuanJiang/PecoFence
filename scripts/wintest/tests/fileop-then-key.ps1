@@ -14,8 +14,14 @@
 #   empty-bin    清空回收站 in the bin's menu, 是, then the key
 #   long         a folder of 20,000 small files pasted: the progress window shows and is in
 #                front, Esc stops the copy; again, and the window's own ✕ stops it
-# run.sh --var Op=paste-copy,paste-move ... picks some (default: all but long); --var Keys=esc
-# and --var Delays=100 pick keys and delays.
+#   long-delete  3,000 files of a folder fence selected and deleted to the Recycle Bin: the
+#                progress window shows and is in front, Esc stops the delete; again with its ✕
+#   away         the hidden progress window gives the foreground back to the window that had it,
+#                also another program's: after a drop from File Explorer that window is in front
+#                (not the desktop or a fence); a paste and a click on Notepad at once, short and
+#                long, leave Notepad in front
+# run.sh --var Op=paste-copy,paste-move ... picks some (default: the nine operations with keys);
+# --var Keys=esc and --var Delays=100 pick keys and delays.
 if (-not $Op) { $Op = 'paste-copy,paste-move,peek-paste,drop-in,into-folder,drag-out,shift-del,recycle-ask,empty-bin' }
 if (-not $Keys) { $Keys = 'esc,enter,space' }
 if (-not $Delays) { $Delays = '100,200,300' }
@@ -123,6 +129,23 @@ function Tidy() {
   }
   Get-Process notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -notlike 'Untitled*' } | Stop-Process -Force
 }
+# A folder of $count files of 1 KB.
+function MakeMany($dir, $count) {
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  $bytes = [byte[]](1..1024 | ForEach-Object { 65 })
+  for ($i = 0; $i -lt $count; $i++) { [IO.File]::WriteAllBytes("$dir\f$i.bin", $bytes) }
+}
+# The foreground window's class every 50 ms for $ms: the classes in the order they came, each once in a row.
+function FrontTrail($ms) {
+  $trail = @(); $end = (Get-Date).AddMilliseconds($ms)
+  while ((Get-Date) -lt $end) {
+    $h = [L]::GetForegroundWindow(); $c = [L]::Cls($h)
+    if ($c -eq 'OperationStatusWindow' -and -not [G]::IsWindowVisible($h)) { $c = 'OperationStatusWindow(hidden)' }
+    if (-not $trail.Count -or $trail[-1] -ne $c) { $trail += $c }
+    Start-Sleep -Milliseconds 50
+  }
+  return $trail
+}
 # Starts operation $op with the file numbered $n; true when it was started.
 function StartOp($op, $n) {
   switch ($op) {
@@ -181,11 +204,11 @@ if ($ops -contains 'into-folder') { New-Item -ItemType Directory -Force "$PfDesk
 foreach ($f in $desk) { if ($f -notlike '*kfolder') { Set-Content $f 'x' } }
 if ($desk) { Start-Sleep -Seconds 2; ToKeys $desk }
 $script:Ex = [IntPtr]::Zero
-if ($ops -contains 'drop-in' -or $ops -contains 'drag-out') { $script:Ex = ExOpen $Src 110 60 540 520 }
+if ($ops -contains 'drop-in' -or $ops -contains 'drag-out' -or $ops -contains 'away') { $script:Ex = ExOpen $Src 110 60 540 520 }
 Check 'the fence and its files are there' ([bool](KeysFence) -and @(PfJson item list --fence Keys | Where-Object { $_ }).Count -eq $desk.Count) "items=$(@(PfJson item list --fence Keys | Where-Object { $_ }).Count) of $($desk.Count) inbox='$script:Inbox' explorer=$($script:Ex -ne [IntPtr]::Zero)"
 
 foreach ($o in $ops) {
-  if ($o -eq 'long') { continue }
+  if ($o -in 'long', 'long-delete', 'away') { continue }
   Case "$o, then a key"
   $n = 0
   foreach ($k in @($Keys -split '[ ,]+' | Where-Object { $_ })) {
@@ -213,9 +236,7 @@ if ($ops -contains 'long') {
   # A folder of 20,000 small files: the copy takes half a minute or more (one big file that
   # was just written is copied from memory in a second or two).
   $many = 20000
-  New-Item -ItemType Directory -Force "$Src\many" | Out-Null
-  $bytes = [byte[]](1..1024 | ForEach-Object { 65 })
-  for ($i = 0; $i -lt $many; $i++) { [IO.File]::WriteAllBytes("$Src\many\f$i.bin", $bytes) }
+  MakeMany "$Src\many" $many
   foreach ($how in 'esc', 'cancel') {
     ClipFilesSet "$Src\many" $false
     $p = BlankPt; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; Chord 0x11 0x56
@@ -242,6 +263,83 @@ if ($ops -contains 'long') {
     Start-Sleep -Seconds 2
   }
   [IO.Directory]::Delete("$Src\many", $true)
+}
+
+if ($ops -contains 'long-delete') {
+  Case 'a long delete to the Recycle Bin: the progress window shows, Esc and ✕ work'
+  EnsurePf
+  $del = 3000
+  MakeMany "$PfRun\manydel" $del
+  Pf fence create --title Many --portal "$PfRun\manydel" --rect '660,470,900,360' | Out-Null
+  for ($i = 0; $i -lt 40 -and @(PfJson item list --fence Many | Where-Object { $_ }).Count -lt $del; $i++) { Start-Sleep -Milliseconds 500 }
+  $r = (FenceGet 'Many').windowRect
+  foreach ($how in 'esc', 'cancel') {
+    $had = @([IO.Directory]::GetFiles("$PfRun\manydel")).Count
+    [G]::Click([int]($r.x + $r.w / 2), [int]($r.y + 120)); Start-Sleep -Milliseconds 500
+    Chord 0x11 0x41; Start-Sleep -Milliseconds 500; [G]::Press(0x2E)
+    Start-Sleep -Milliseconds 150; $early = Front
+    $win = [IntPtr]::Zero
+    for ($i = 0; $i -lt 150 -and $win -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $w = @(StatusWins); if ($w.Count) { $win = $w[0] } }
+    Start-Sleep -Milliseconds 800
+    $shown = Front
+    Shot "long-delete-$how"
+    Check "long delete ($how): Windows' progress window shows and is in front" ($win -ne [IntPtr]::Zero -and $shown -match '^OperationStatusWindow visible=True ours=True') "window=$($win -ne [IntPtr]::Zero); in front $shown; 150 ms after Delete: $early"
+    if ($how -eq 'esc') { [G]::Press(0x1B) } elseif ($win -ne [IntPtr]::Zero) { $wr = Rect $win; [G]::Click($wr.R - 35, $wr.T + 72) }
+    $gone = $false
+    for ($i = 0; $i -lt 60 -and -not $gone; $i++) { Start-Sleep -Milliseconds 250; $gone = @(StatusWins).Count -eq 0 }
+    Start-Sleep -Seconds 2
+    $n1 = @([IO.Directory]::GetFiles("$PfRun\manydel")).Count
+    Start-Sleep -Seconds 2
+    $n2 = @([IO.Directory]::GetFiles("$PfRun\manydel")).Count
+    Check "long delete ($how): the delete stops, the window goes and PecoFence still runs" ($gone -and $n2 -gt 0 -and $n2 -lt $had -and $n2 -eq $n1 -and (Running)) "window gone within 15 s=$gone; files before $had, after the key $n1, 2 s later $n2; running=$(Running)"
+    Tidy
+    Start-Sleep -Seconds 2
+  }
+  Pf fence delete Many | Out-Null
+  Start-Sleep -Seconds 1
+  [IO.Directory]::Delete("$PfRun\manydel", $true)
+}
+
+if ($ops -contains 'away') {
+  Case 'the foreground goes back to the window that had it, another program''s too'
+  EnsurePf
+  # A drop from File Explorer: Explorer is in front before and after (0.5.1: so it was unless
+  # the hidden window took the foreground).
+  foreach ($n in 1..3) {
+    Set-Content "$Src\aw-$n.txt" 'x'; Start-Sleep -Milliseconds 800
+    $a = ExPick $script:Ex "aw-$n.txt"; $p = BlankPt
+    if ($a) { Drag $a[0] $a[1] $p[0] $p[1] }
+    $trail = @(FrontTrail 1500)
+    $ok = [bool]$a -and $trail[-1] -eq 'CabinetWClass' -and -not ($trail | Where-Object { $_ -notin 'CabinetWClass', 'OperationStatusWindow(hidden)' })
+    Check "a file dropped from File Explorer ($n): Explorer stays in front, the file is in the fence" ($ok -and (Test-Path "$PfDesk\aw-$n.txt")) "in front after the drop: $($trail -join ' > '); file there=$(Test-Path "$PfDesk\aw-$n.txt")"
+  }
+  # A paste, and a click on another program at once.
+  Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Process notepad.exe -WorkingDirectory C:\pf; Start-Sleep -Seconds 2
+  $np = [G]::FindWindowW('Notepad', [NullString]::Value)
+  [L]::MoveWindow($np, 120, 600, 500, 240, $true) | Out-Null; Start-Sleep -Milliseconds 500
+  $nr = Rect $np
+  Set-Content "$Src\aw-short.txt" 'x'; ClipFilesSet "$Src\aw-short.txt" $false
+  $p = BlankPt; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; Chord 0x11 0x56
+  [G]::Click($nr.L + 260, $nr.T + 14)
+  $trail = @(FrontTrail 2000)
+  Check 'a short paste, then Notepad clicked at once: Notepad stays in front' ($trail[-1] -eq 'Notepad' -and -not ($trail | Where-Object { $_ -like 'PecoFence.*' -or $_ -eq 'Progman' })) "in front: $($trail -join ' > ')"
+  $many = 20000
+  MakeMany "$Src\many" $many
+  ClipFilesSet "$Src\many" $false
+  $p = BlankPt; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; Chord 0x11 0x56
+  [G]::Click($nr.L + 260, $nr.T + 14)
+  $trail = @(FrontTrail 5000)
+  $w = @(StatusWins)
+  Shot 'away-long-paste'
+  # Notepad, or the progress window once it shows (as Windows decides); never a fence or the desktop.
+  Check 'a long paste, then Notepad clicked at once: no fence and no desktop comes in front' ($w.Count -gt 0 -and ($trail -contains 'Notepad') -and -not ($trail | Where-Object { $_ -like 'PecoFence.*' -or $_ -eq 'Progman' -or $_ -eq 'OperationStatusWindow(hidden)' })) "progress window shows=$($w.Count -gt 0); in front: $($trail -join ' > ')"
+  if ($w.Count) { $wr = Rect $w[0]; [G]::Click($wr.R - 35, $wr.T + 72) }
+  for ($i = 0; $i -lt 60 -and @(StatusWins).Count; $i++) { Start-Sleep -Milliseconds 250 }
+  Start-Sleep -Seconds 2
+  if (Test-Path "$PfDesk\many") { [IO.Directory]::Delete("$PfDesk\many", $true) }
+  [IO.Directory]::Delete("$Src\many", $true)
+  Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
 }
 
 Case 'end'

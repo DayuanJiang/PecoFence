@@ -13,25 +13,23 @@ use pecofence_platform::winevent::{self, WinEventHook};
 /// The window in which Windows shows the progress of a file operation.
 const PROGRESS_CLASS: &str = "OperationStatusWindow";
 
-thread_local! {
-    /// The window of this process that was in front last, a progress window left out.
-    static OWN_FRONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
-}
-
 /// Windows makes the progress window of a file operation as the operation starts, hidden, and
 /// puts it in front of the fence that had the foreground. It shows itself only when the
 /// operation takes long; a short one ends about a third of a second later. Until then a key
 /// went to the hidden window: Esc there ended PecoFence with an access violation inside
 /// Windows' DUI70.dll (0.5.1, build 26100: a paste, an icon dropped on a folder, Delete), any
 /// other key was lost. This hook hears every foreground change inside this process and gives
-/// the foreground back to the window of ours that had it, for every file operation Windows
-/// runs here, whoever started it. A progress window that shows keeps the foreground.
+/// the foreground back to the window that had it (`on_own_foreground`), for every file
+/// operation Windows runs here, whoever started it. A progress window that shows keeps the
+/// foreground.
 pub(super) fn watch_progress_windows() -> Option<WinEventHook> {
     let hook = WinEventHook::install_own(
         winevent::SYSTEM_FOREGROUND,
         winevent::SYSTEM_FOREGROUND,
         Box::new(|_event, front| on_own_foreground(front)),
     );
+    // The window in front now, until the first change is heard.
+    crate::anchor::note_front(desktop::foreground_window());
     if let Err(error) = &hook {
         tracing::warn!(%error, "hidden progress windows are not watched: the hook failed");
     }
@@ -39,19 +37,25 @@ pub(super) fn watch_progress_windows() -> Option<WinEventHook> {
 }
 
 /// A window of this process came to the front (`watch_progress_windows`). A hidden progress
-/// window gives the foreground to the window of ours that had it, else to the window that
-/// owns the operation, else to the desktop.
+/// window gives the foreground to the window that was in front right before it, ours or
+/// another program's (a file dropped from File Explorer leaves Explorer in front), if that
+/// window still shows and takes input; else to the window that owns the operation, else to the
+/// desktop.
 fn on_own_foreground(front: HWND) {
     if desktop::class_name(front) != PROGRESS_CLASS {
-        OWN_FRONT.with(|f| f.set(front.0 as isize));
+        crate::anchor::note_front(front);
         return;
     }
     let shows = desktop::is_visible(front);
     let still_front = desktop::foreground_window() == front;
-    let before = HWND(OWN_FRONT.with(|f| f.get()) as *mut core::ffi::c_void);
-    let there = |w: &HWND| !w.0.is_null() && desktop::is_window(*w) && desktop::is_visible(*w);
+    let there = |w: &HWND| {
+        !w.0.is_null()
+            && desktop::is_window(*w)
+            && desktop::is_visible(*w)
+            && desktop::is_enabled(*w)
+    };
     let candidates = [
-        before,
+        crate::anchor::front_before(),
         desktop::owner_window(front),
         desktop::shell_window(),
     ];
@@ -61,8 +65,9 @@ fn on_own_foreground(front: HWND) {
     tracing::info!(
         shows,
         still_front,
-        // 0: the window of ours in front before, 1: the operation's owner, 2: the desktop.
+        // 0: the window in front before, 1: the operation's owner, 2: the desktop.
         to = ?to,
+        ours = to.is_some_and(|i| desktop::window_pid(candidates[i]) == std::process::id()),
         given,
         "a file operation's progress window came to the front; a hidden one gives the foreground back"
     );
