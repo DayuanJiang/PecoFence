@@ -154,6 +154,43 @@ impl App {
         self.start_shell_delete(paths, owner, permanent);
     }
 
+    /// Files of another program were let go on `to` and will show at `expected` (the desktop,
+    /// or a folder fence's folder): they are selected there once they show and the first is
+    /// scrolled into view, as File Explorer does with what is dropped into a window (the
+    /// record a paste keeps, `select_pasted`). Those of `routed` (on their way to the desktop
+    /// for a virtual fence) also land where they were let go: in front of the icon the
+    /// insertion line stood before, gliding in from the pointer (`RoutePlace`).
+    pub(super) fn dropped_files_expected(
+        &mut self,
+        to: FenceId,
+        expected: Vec<PathBuf>,
+        routed: &[PathBuf],
+        place: Option<crate::commands::DropPlace>,
+    ) {
+        let before = place.and_then(|p| p.at).and_then(|i| {
+            self.state
+                .fence(to)
+                .and_then(|f| self.state.items_of(f).get(i).map(|it| it.id))
+        });
+        let from = place.and_then(|p| p.from);
+        if before.is_some() || from.is_some() {
+            for path in routed {
+                self.route_places
+                    .insert(path.clone(), RoutePlace { before, from });
+            }
+        }
+        tracing::info!(
+            fence = %to,
+            files = expected.len(),
+            routed = routed.len(),
+            at = ?place.and_then(|p| p.at),
+            anchor = before.is_some(),
+            glide = from.is_some(),
+            "dropped files: selected when they show, placed where they were let go"
+        );
+        self.pasted = Some(self.paste_started(to, expected));
+    }
+
     /// The shell's folder drop target took a drop onto `to` (Outlook mail, a Start-menu app): a
     /// portal or folder target only needs its listing refreshed; for a virtual fence what the
     /// shell put on the desktop (`landed`) goes straight into `to` (a PendingRoute bypasses the

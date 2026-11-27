@@ -93,6 +93,18 @@ pub struct DesktopDrop {
     pub bare: bool,
 }
 
+/// Where files of another program were let go on a fence (a real drop, not a paste): they are
+/// selected there once they show, as File Explorer selects what was dropped into a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropPlace {
+    /// Let go between the icons of a 手动 fence: the display index of the icon the insertion
+    /// line stood before. None = after the others.
+    pub at: Option<usize>,
+    /// The pointer at the release (unscrolled content DIPs of the fence's window): the icons
+    /// glide in from there. None with Windows' animations off, or on another tab's pill.
+    pub from: Option<(f32, f32)>,
+}
+
 #[derive(Debug)]
 pub enum Command {
     /// A fence window finished a move/resize; persist its geometry.
@@ -246,6 +258,8 @@ pub enum Command {
         paths: Vec<PathBuf>,
         to: FenceId,
         mode: TransferMode,
+        /// Some for files let go on the fence with the mouse (`DropPlace`); None for a paste.
+        place: Option<DropPlace>,
     },
     /// A link dragged from a browser onto a fence: create an Internet Shortcut (.url) like
     /// Explorer does, and file it into `to` (or write it into `folder`, the folder item it was

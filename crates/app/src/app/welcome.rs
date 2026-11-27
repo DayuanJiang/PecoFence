@@ -950,7 +950,9 @@ impl App {
                     .filter_map(|it| it.path().and_then(|p| file_name(Path::new(p))))
                     .collect(),
             )),
-            Command::ExternalDrop { paths, to, mode } if *mode != TransferMode::Link => Some((
+            Command::ExternalDrop {
+                paths, to, mode, ..
+            } if *mode != TransferMode::Link => Some((
                 *to,
                 paths
                     .iter()

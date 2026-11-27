@@ -699,7 +699,11 @@ impl FenceDropHandler {
             };
         }
         let internal = Self::internal();
-        let spot = v.drop_spot_at(pt.x, pt.y, internal.as_ref());
+        let mut spot = v.drop_spot_at(pt.x, pt.y, internal.as_ref());
+        if internal.is_none() && self.kind == DropKind::Files {
+            // Files of another program land where they are let go, as our own icons do.
+            spot.insert = v.external_insertion(&spot, pt.x, pt.y);
+        }
         v.apply_drop_feedback(Some(spot));
         v.update_drag_dwell(self.behavior.hover_peek.get());
         v.update_drag_scroll(pt);
@@ -1084,7 +1088,10 @@ impl DropHandler for FenceDropHandler {
         // Resolve the target and clear the highlights under one borrow.
         let resolved = self.view.try_borrow_mut().ok().and_then(|mut g| {
             g.as_mut().filter(|v| !v.takes_no_drops()).map(|v| {
-                let spot = v.drop_spot_at(pt.x, pt.y, internal.as_ref());
+                let mut spot = v.drop_spot_at(pt.x, pt.y, internal.as_ref());
+                if internal.is_none() && kind == DropKind::Files {
+                    spot.insert = v.external_insertion(&spot, pt.x, pt.y);
+                }
                 if let Some(at) = spot.insert {
                     let r = window::window_rect(v.hwnd);
                     let beside = v.hit_item(pt.x - r.left, pt.y - r.top);
@@ -1103,7 +1110,10 @@ impl DropHandler for FenceDropHandler {
                 }
                 v.apply_drop_feedback(None);
                 let free = v.places_freely();
-                (spot, v.active, tab_fence, folder, v.hwnd, dest, free)
+                let let_go = v.drop_point_dip(pt.x, pt.y);
+                (
+                    spot, v.active, tab_fence, folder, v.hwnd, dest, free, let_go,
+                )
             })
         });
         self.forget_data(false);
@@ -1121,7 +1131,7 @@ impl DropHandler for FenceDropHandler {
             }
         };
         let effect = 'resolve: {
-            let Some((spot, active, tab_fence, folder, hwnd, dest, free)) = resolved else {
+            let Some((spot, active, tab_fence, folder, hwnd, dest, free, let_go)) = resolved else {
                 break 'resolve DropEffect::None;
             };
             // No folder from the view: a virtual fence, whose files live on the desktop.
@@ -1357,7 +1367,28 @@ impl DropHandler for FenceDropHandler {
                             fence: active,
                             mode,
                         }),
-                        _ => self.queue.push(Command::ExternalDrop { paths, to, mode }),
+                        _ => {
+                            // On the fence shown: the place in its order and where the
+                            // pointer was. On another tab's pill: after that tab's icons.
+                            let shown = to == active;
+                            let place = DropPlace {
+                                at: spot.insert.filter(|_| shown),
+                                from: let_go.filter(|_| shown),
+                            };
+                            tracing::info!(
+                                files = paths.len(),
+                                ?mode,
+                                at = ?place.at,
+                                glide = place.from.is_some(),
+                                "files of another program let go on a fence"
+                            );
+                            self.queue.push(Command::ExternalDrop {
+                                paths,
+                                to,
+                                mode,
+                                place: Some(place),
+                            })
+                        }
                     }
                     effect
                 }
@@ -1477,6 +1508,35 @@ impl FenceViewState {
             "drop landing noted: the icons start where they were let go"
         );
         self.drop_landing = Some((Instant::now(), from));
+    }
+
+    /// Files of another program over the icons of this fence at screen point (sx, sy): the
+    /// place in the 手动 order they would take, as icons of another fence do (the caret shows
+    /// it). None on a tab pill, on a folder or program that takes them, in a sorted or folder
+    /// fence and on a 「桌面」 that places its icons freely: there they go after the others.
+    pub(super) fn external_insertion(&self, spot: &DropSpot, sx: i32, sy: i32) -> Option<usize> {
+        if spot.tab.is_some() || spot.folder.is_some() || spot.self_drop || self.places_freely() {
+            return None;
+        }
+        let r = window::window_rect(self.hwnd);
+        self.insertion_at(sx - r.left, sy - r.top)
+    }
+
+    /// Screen point (sx, sy) in unscrolled content DIPs, as `note_drop_landing` keeps the
+    /// places of our own icons: where files of another program were let go, so that their
+    /// icons arrive from the pointer once the files are on the desktop. None when nothing
+    /// glides (Windows' animations off, a rolled-up fence).
+    pub(super) fn drop_point_dip(&self, sx: i32, sy: i32) -> Option<(f32, f32)> {
+        if !self.motion.enabled() || self.rolled_up {
+            return None;
+        }
+        let r = window::window_rect(self.hwnd);
+        let scale = self.scale();
+        let (cw, _) = self.content_size_px();
+        let fixed = self.layout(cw as f32 / scale).fixed_top();
+        let x = (sx - r.left - self.content_x) as f32 / scale;
+        let y = (sy - r.top - self.content_y) as f32 / scale - fixed + self.scroll_y;
+        Some((x, y))
     }
 
     /// 自由摆放: icons of another fence were let go on the bare desktop beside this 「桌面」. The

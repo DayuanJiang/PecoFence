@@ -3216,13 +3216,30 @@ impl App {
             {
                 tracing::info!(fence = %to, "drop refused: the fence holds no items");
             }
-            Command::ExternalDrop { paths, to, mode } if self.state.portal_path(to).is_some() => {
+            Command::ExternalDrop {
+                paths,
+                to,
+                mode,
+                place,
+            } if self.state.portal_path(to).is_some() => {
+                if place.is_some()
+                    && let Some(dir) = self.state.portal_path(to)
+                {
+                    // Explorer selects what was dropped into a folder window: the folder
+                    // fence selects it too, and scrolls to it.
+                    let expected: Vec<PathBuf> = paths
+                        .iter()
+                        .filter_map(|p| shell::transferred_name(p).map(|n| dir.join(n)))
+                        .collect();
+                    self.dropped_files_expected(to, expected, &[], None);
+                }
                 self.transfer_files_into_portal(paths, to, mode);
             }
             Command::ExternalDrop {
                 paths,
                 to,
                 mode: TransferMode::Link,
+                place,
             } => {
                 // Create shortcut: the .lnk lands on the desktop and goes straight into `to`
                 // (a PendingRoute bypasses the rules), the originals stay where they are.
@@ -3230,6 +3247,9 @@ impl App {
                     let made = self.create_shortcuts_in(&paths, &desktop);
                     // One step of Ctrl+Z, like a new folder: the shortcuts go again.
                     self.note_created_for_undo(made.clone());
+                    if place.is_some() {
+                        self.dropped_files_expected(to, made.clone(), &made, place);
+                    }
                     for path in made {
                         self.pending_routes.push(PendingRoute {
                             fence: to,
@@ -3246,7 +3266,12 @@ impl App {
                     }
                 }
             }
-            Command::ExternalDrop { paths, to, mode } => {
+            Command::ExternalDrop {
+                paths,
+                to,
+                mode,
+                place,
+            } => {
                 let copy = mode == TransferMode::Copy;
                 let desktop_dirs: Vec<PathBuf> = [shell::user_desktop(), shell::public_desktop()]
                     .into_iter()
@@ -3254,8 +3279,11 @@ impl App {
                     .collect();
                 let mut ids = Vec::new();
                 let mut foreign = Vec::new();
+                // The desktop files among them: selected too when a drop brought them.
+                let mut here = Vec::new();
                 for p in paths {
                     if let Some(id) = self.state.item_by_path(&p) {
+                        here.push(p);
                         ids.push(id);
                     } else if p
                         .parent()
@@ -3291,6 +3319,10 @@ impl App {
                                 rename: false,
                             });
                         }
+                        if place.is_some() {
+                            let expected = routed.iter().chain(&here).cloned().collect();
+                            self.dropped_files_expected(to, expected, &routed, place);
+                        }
                         let owner = self.window_for(to).map(|w| w.hwnd());
                         self.start_fileop(FileOp {
                             paths: foreign,
@@ -3308,8 +3340,16 @@ impl App {
                 }
                 if !ids.is_empty() {
                     // Desktop icons pasted (after a cut) or dropped into `to`: a step of
-                    // Ctrl+Z, like icons dragged between fences.
-                    self.move_items(&ids, to);
+                    // Ctrl+Z, like icons dragged between fences. Dropped between the icons of
+                    // a 手动 fence (dragged out of a window of the Desktop folder), they go
+                    // to that place.
+                    if place.is_some() && self.pasted.as_ref().is_none_or(|p| p.fence != to) {
+                        self.dropped_files_expected(to, here, &[], None);
+                    }
+                    self.move_items_at(&ids, to, place.and_then(|p| p.at));
+                    if place.is_some() {
+                        self.select_pasted();
+                    }
                 }
             }
             Command::ExternalUrlDrop {

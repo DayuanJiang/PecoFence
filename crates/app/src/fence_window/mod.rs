@@ -5,8 +5,8 @@
 
 use crate::anchor::{self, AnchorCell};
 use crate::commands::{
-    Command, CommandQueue, DesktopDrop, TransferMode, WM_APP_DESKTOP_SHAPE, WM_APP_FADE_DONE,
-    WM_APP_SET_VISIBLE, WM_APP_TAB_RAIL, WM_APP_TAB_SWAP_DONE, WM_APP_ZOOM_PRESS,
+    Command, CommandQueue, DesktopDrop, DropPlace, TransferMode, WM_APP_DESKTOP_SHAPE,
+    WM_APP_FADE_DONE, WM_APP_SET_VISIBLE, WM_APP_TAB_RAIL, WM_APP_TAB_SWAP_DONE, WM_APP_ZOOM_PRESS,
 };
 use crate::icons::{IconCache, Lookup};
 use crate::layout::{

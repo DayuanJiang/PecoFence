@@ -1332,6 +1332,7 @@ impl App {
             } else {
                 TransferMode::Copy
             },
+            place: None,
         });
         self.select_pasted();
         if cut {
@@ -1555,7 +1556,7 @@ impl App {
     /// The record of a paste into `fence` that starts now and will bring `paths`: it notes
     /// what the fence has selected, so `select_pasted` can tell whether the user selected
     /// something else since.
-    fn paste_started(&self, fence: FenceId, paths: Vec<PathBuf>) -> Pasted {
+    pub(super) fn paste_started(&self, fence: FenceId, paths: Vec<PathBuf>) -> Pasted {
         let left = self
             .window_for(fence)
             .filter(|w| w.active_fence() == fence)
