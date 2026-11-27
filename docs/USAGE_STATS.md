@@ -137,7 +137,7 @@ from a few central places of the program:
   `backups.restore`.
 - **A command of the program**, one name for each thing a click, a key or a drop asks it to do:
   `fence_dropped` (a fence was moved), `toggle_roll_up`, `fit_to_content`, `commit_expanded`,
-  `launch_item`, `move_items`, `reorder_items`, `drop_into_folder`, `drag_out_finished`,
+  `launch_item`, `run_as_admin`, `move_items`, `reorder_items`, `drop_into_folder`, `drag_out_finished`,
   `portal_enter`, `portal_up`, `portal_forward`, `open_portal_folder`, `focus_next_fence`,
   `merge_fence`, `set_column_widths`, `switch_tab`, `detach_tab`, `cancel_detach`,
   `reorder_tab`, `move_items_to_inbox`, `external_drop`, `external_url_drop`, `shell_drop`,
