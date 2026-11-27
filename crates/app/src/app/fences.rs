@@ -1234,11 +1234,20 @@ impl App {
         let Some(w) = self.window_for(fence) else {
             return;
         };
-        if !fence_in_sight(w) {
+        // A fence of ours on its way out over it is no other program in the way: the window
+        // that has just merged into this one fades out where it was dropped. Let go right
+        // over the target, it kept the keyboard from it, and the Ctrl+Z that takes the merge
+        // back went to Windows' desktop.
+        let over = window_over_title(w);
+        let leaving = self.dying.iter().any(|d| d.hwnd() == over);
+        if over != w.hwnd() && !leaving {
             tracing::debug!(%fence, why, "keyboard stays: another window covers the fence");
             return;
         }
         let got = w.take_keyboard();
+        if leaving {
+            tracing::info!(%fence, why, got, "fence takes the keyboard under a fence that is leaving");
+        }
         tracing::debug!(%fence, why, got, "fence takes the keyboard");
     }
 
@@ -1846,10 +1855,16 @@ pub(super) fn fence_limit_text() -> String {
 /// settings page while a program covers the desktop). The fence under it stays out of the
 /// keyboard's way: taking the foreground would bring it up over that program.
 fn fence_in_sight(w: &FenceWindow) -> bool {
+    window_over_title(w) == w.hwnd()
+}
+
+/// The top-level window at the middle of the fence's title row: the fence itself when it shows
+/// there.
+fn window_over_title(w: &FenceWindow) -> HWND {
     let r = w.rect();
     let dpi = monitors::dpi_for_window(w.hwnd()).max(96) as i32;
     let at = desktop::window_from_point((r.left + r.right) / 2, r.top + 12 * dpi / 96);
-    desktop::root_ancestor(at) == w.hwnd()
+    desktop::root_ancestor(at)
 }
 
 /// Midpoint of `cell` clipped to `bounds`, or `None` when the intersection is empty.

@@ -4,13 +4,15 @@
 #   c01  a hover-expanded fence's arrow keeps the glyph of a rolled fence and turns when a click
 #        keeps the fence open (the click changed nothing on screen)
 #   c04  Ctrl+Z after a title drag: the fence travels back to its place (167 ms), it does not jump
+#   c07  a fence let go right over another one's title (a merge): the fence it joined has the
+#        keyboard, so Ctrl+Z takes the merge back at once
 #   c08  a title drag begun while the fence opens and cancelled (Esc, right button) after it has
 #        opened: the fence is back with its own height, and the drag left no step for Ctrl+Z
 #   c09  a hover expansion that pushes a fence over hand-placed desktop icons leaves them in
 #        their cells
 #   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
 # Default: every c part. 1600 x 900 at 100 %.
-if (-not $Part) { $Part = 'c01 c04 c08 c09' }
+if (-not $Part) { $Part = 'c01 c04 c07 c08 c09' }
 if (-not $Tag) { $Tag = 'after' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\pixels.ps1
@@ -203,6 +205,50 @@ if ($Part -match 'r04') {
   RecStop
 }
 if ($Part -match 'c04|r04') { Pf fence delete 撤销 | Out-Null; Start-Sleep -Milliseconds 600 }
+
+
+function MergePair() {
+  foreach ($t in '合并甲', '合并乙') { Pf fence delete $t | Out-Null }
+  Start-Sleep -Milliseconds 500
+  Pf fence create --title 合并甲 --rect '300,200,300,260' | Out-Null
+  Pf fence create --title 合并乙 --rect '900,300,300,260' | Out-Null
+  Pf item move "$PfDesk\预算表.xlsx" "$PfDesk\发票.pdf" --to 合并甲 | Out-Null
+  Pf item move "$PfDesk\读书笔记.md" --to 合并乙 | Out-Null
+  Start-Sleep -Seconds 1; Park
+}
+# 合并甲 dragged by its title and let go right over 合并乙 (same place and size), the pointer on its title.
+function MergeOver() {
+  $p = TitlePt 合并甲; $q = TitlePt 合并乙
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300; MDown; Start-Sleep -Milliseconds 200
+  Glide $p[0] $p[1] $q[0] $q[1] 30 16
+  Start-Sleep -Milliseconds 500; MUp; Start-Sleep -Milliseconds 1200
+}
+if ($Part -match 'c07') {
+  Case '07 merged by a drop on a title: the keyboard and Ctrl+Z'
+  foreach ($k in 1, 2, 3) {
+    MergePair
+    # the desktop in front, as after a start: neither fence was clicked before
+    DeskClick 700 760 | Out-Null
+    MergeOver
+    $merged = -not (FenceGet 合并甲).windowRect.w
+    $fg = Fg
+    Check "07 merge $($k): the fence it merged into has the keyboard" ($merged -and $fg -match 'PecoFence\.Fence') "merged=$merged, foreground $fg"
+    Chord 0x11 0x5A; Start-Sleep -Milliseconds 1200
+    Check "07 merge $($k): Ctrl+Z right away takes the merge back" ((WinS 合并甲) -eq '300,200,300,260') "$(Saved 合并甲); foreground $(Fg)"
+  }
+}
+if ($Part -match 'r07') {
+  MergePair
+  DeskClick 700 760 | Out-Null
+  RecStart "07-$Tag" -X 250 -Y 150 -W 1000 -H 480 -Fps 25
+  RecMark '把一个栅栏拖到另一个栅栏的标题上松手，合并成标签页'
+  MergeOver
+  [G]::MoveTo(760, 600); Start-Sleep -Milliseconds 400
+  RecMark '马上按 Ctrl+Z'
+  Chord 0x11 0x5A; Start-Sleep -Milliseconds 1600
+  RecStop
+}
+if ($Part -match 'c07|r07') { foreach ($t in '合并甲', '合并乙') { Pf fence delete $t | Out-Null }; Start-Sleep -Milliseconds 600 }
 
 
 if ($Part -match 'c08|r08') {
