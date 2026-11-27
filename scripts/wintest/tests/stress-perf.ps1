@@ -1,0 +1,257 @@
+# Stress round 2026-11-27 (perf): many files at once must not stop the fences.
+# One part per job (run.sh --var Part=D|P|R|G [--var N=...]):
+#   D  「桌面」 holds more icons than the screen has cells (N=1200 files no rule files, then the start)
+#   P  N=300 files copied in a folder and pasted into a plain fence (Ctrl+V)
+#   R  a fence of N=1000 icons is deleted: its icons go back to 「桌面」
+#   G  N=2000 icons selected in a fence and dragged to the bare desktop
+#   X  N=300 files selected in an Explorer window and dragged into a plain fence
+# Every check states the fixed behaviour. On df3bcdc6: D never answered within 80 s and took
+# 3.3 GB; P kept the fences busy for 2 s with 200 files and 20 s with 500; R took 3 GB and 6 s
+# to minutes; G 2.4 s with 1,000 icons and no end with 2,000.
+if (-not $Part) { $Part = 'D' }
+function SpFiles($pre, $from, $to, $dir) { for ($i = $from; $i -le $to; $i++) { [IO.File]::WriteAllText(("$dir\$pre-{0:D4}.zzq" -f $i), 'x') } }
+function SpClean() { Get-ChildItem -LiteralPath $PfDesk -Filter 'sp?-*.zzq' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue }
+function SpPrivMb() { $p = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1; if (-not $p) { return -1 }; $p.Refresh(); return [int]($p.PrivateMemorySize64 / 1MB) }
+function SpLogLen() { $p = PfLogPath; if (-not (Test-Path $p)) { return 0 }; $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite'); $n = $fs.Length; $fs.Close(); return $n }
+function SpLogFrom($pos) {
+  $p = PfLogPath; if (-not (Test-Path $p)) { return '' }
+  $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite')
+  try { if ($pos -gt 0 -and $pos -le $fs.Length) { $fs.Position = $pos }; return (New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $fs.Close() }
+}
+# The longest window message and the longest draw of a fence the app logged from $pos on, and
+# its hang watch lines.
+function SpLogStalls($pos) { return (SpStallsOf (SpLogFrom $pos)) }
+function SpStallsOf($t) {
+  $msg = 0.0; foreach ($m in [regex]::Matches($t, 'slow message ms=([\d.]+)')) { $v = [double]$m.Groups[1].Value; if ($v -gt $msg) { $msg = $v } }
+  # The draws of the fence with the most icons: the middle one's time, the most icons in one.
+  $draws = @(); $drawn = 0; $most = 0
+  $all = [regex]::Matches($t, 'content draw fence=\S+ items=(\d+) drawn=(\d+) scroll=-?[\d.]+ ms=([\d.]+)')
+  foreach ($m in $all) { if ([int]$m.Groups[1].Value -gt $most) { $most = [int]$m.Groups[1].Value } }
+  foreach ($m in $all) { if ([int]$m.Groups[1].Value -eq $most) { $draws += [double]$m.Groups[3].Value; if ([int]$m.Groups[2].Value -gt $drawn) { $drawn = [int]$m.Groups[2].Value } } }
+  $draws = @($draws | Sort-Object); $draw = 0.0; if ($draws.Count) { $draw = $draws[[int][math]::Floor(($draws.Count - 1) / 2)] }
+  $hang = [regex]::Matches($t, 'UI thread (still )?not responding').Count
+  $moves = [regex]::Matches($t, 'replace_items ').Count
+  return @{ msg = [int]$msg; draw = [math]::Round($draw, 1); drawn = $drawn; hang = $hang; lists = $moves }
+}
+# Asks the app's UI thread again and again until $done holds and it has answered quickly for
+# 1.5 s: the longest it took to answer, when $done first held, the highest private memory.
+function SpWatch([scriptblock]$done, [int]$max = 60000) {
+  $ctl = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
+  $sw = [Diagnostics.Stopwatch]::StartNew(); $worst = 0; $calm = 0; $doneAt = -1; $peak = 0
+  while ($sw.ElapsedMilliseconds -lt $max) {
+    $p = [Th]::MaxPing($ctl, 300); if ($p -gt $worst) { $worst = $p }
+    $mb = SpPrivMb; if ($mb -gt $peak) { $peak = $mb }
+    if ($doneAt -lt 0 -and (& $done)) { $doneAt = [int]$sw.ElapsedMilliseconds }
+    if ($doneAt -ge 0 -and $p -lt 60) { $calm++ } else { $calm = 0 }
+    if ($calm -ge 5) { break }
+  }
+  return @{ worst = $worst; total = [int]$sw.ElapsedMilliseconds; doneAt = $doneAt; peak = $peak }
+}
+function SpInFence($title) { return @(@(PfJson item list --fence $title) | Where-Object { $_ -and $_.id }).Count }
+# A plain fence with $n icons: the files come to the desktop a hundred at a time and go on into
+# the fence, so 「桌面」 never holds more than a hundred of them.
+function SpFill($title, $rect, $pre, $n) {
+  Pf fence create --title $title --rect $rect | Out-Null
+  for ($a = 1; $a -le $n; $a += 100) {
+    $b = [math]::Min($a + 99, $n)
+    SpFiles $pre $a $b $PfDesk
+    for ($w = 0; $w -lt 40 -and @(PfJson item list | Where-Object { $_ -and $_.fileName -like "$pre-*" }).Count -lt $b; $w++) { Start-Sleep -Milliseconds 250 }
+    $files = @($a..$b | ForEach-Object { "$PfDesk\$pre-{0:D4}.zzq" -f $_ })
+    for ($i = 0; $i -lt $files.Count; $i += 50) { Pf item move @($files[$i..([math]::Min($i + 49, $files.Count - 1))]) --to $title | Out-Null }
+  }
+  Start-Sleep -Seconds 2
+  return (SpInFence $title)
+}
+function SpClipCopy([string[]]$paths) {
+  $d = New-Object Windows.Forms.DataObject
+  $sc = New-Object Collections.Specialized.StringCollection; $sc.AddRange([string[]]$paths)
+  $d.SetFileDropList($sc)
+  $ms = New-Object IO.MemoryStream(, [byte[]](5, 0, 0, 0)); $d.SetData('Preferred DropEffect', $ms)
+  [Windows.Forms.Clipboard]::SetDataObject($d, $true)
+}
+
+if ($Part -eq 'D') {
+  if (-not $N) { $N = 1200 }
+  $N = [int]$N
+  Case "D: 桌面 with $N icons, more than the screen has cells"
+  CloseWindows
+  SpClean
+  SpFiles 'spd' 1 $N $PfDesk
+  # Started without the kit's waits: on a build that stands still the command line never answers.
+  if (-not (Test-Path "$PfApp\pecofence.exe")) { Copy-Item "$PfBin\*" $PfApp -Force }
+  $env:PECOFENCE_INSTANCE = $PfInst
+  $env:RUST_LOG = 'pecofence=debug'
+  [IO.File]::WriteAllLines("$PfRun\script.txt", @('sleep 3600000'), (New-Object Text.UTF8Encoding($false)))
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  Start-Process "$PfApp\pecofence.exe" -ArgumentList '--portable', '--test-script', "$PfRun\script.txt" -WorkingDirectory $PfApp
+  $ctl = WaitWin 'PecoFence.Control' 30 -Hidden
+  $shown = -1
+  while ($sw.ElapsedMilliseconds -lt 40000) { if ((VisFences) -gt 0) { $shown = [int]$sw.ElapsedMilliseconds; break }; Start-Sleep -Milliseconds 50 }
+  $r = SpWatch { $true } 20000
+  Start-Sleep -Seconds 3
+  $mb = SpPrivMb
+  $s = SpLogStalls 0
+  Shot "D-$N"
+  $d = "first fence after $shown ms; the UI thread's longest answer in the next $($r.total) ms: $($r.worst) ms; private memory $mb MB (peak $($r.peak) MB); the middle draw of 桌面 $($s.draw) ms, most icons in one draw $($s.drawn); hang watch lines $($s.hang)"
+  Check "D1 the fences are on screen within 10 s of the start and answer (before: no answer in 80 s)" ($shown -ge 0 -and $shown -lt 10000 -and $r.worst -lt 1000 -and $s.hang -eq 0) $d
+  Check "D2 private memory stays under 300 MB (before: 3.3 GB)" ($mb -ge 0 -and $mb -lt 300 -and $r.peak -lt 300) $d
+  Check "D3 a draw of 「桌面」 draws the icons on the screen only, in under 50 ms (before: all $N in 0.6 s)" ($s.drawn -gt 0 -and $s.drawn -lt 400 -and $s.draw -lt 50) $d
+  $inbox = @(PfJson fence list) | ForEach-Object { $_ } | Where-Object { $_ -and $_.kind -eq 'inbox' } | Select-Object -First 1
+  $wr = (FenceGet $inbox.id).windowRect
+  $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  Check "D4 the window of 「桌面」 ends at the screen's edge (before: 12,000 px wide)" ($wr -and $wr.w -le $wa.Width + 8 -and $inbox.itemCount -ge $N) "window $($wr.x),$($wr.y),$($wr.w),$($wr.h); work area $($wa.Width)x$($wa.Height); icons $($inbox.itemCount)"
+  PfQuit
+  SpClean
+}
+
+if ($Part -eq 'P') {
+  if (-not $N) { $N = 300 }
+  $N = [int]$N
+  Case "P: $N files pasted into a fence"
+  CloseWindows
+  SpClean
+  $src = "$PfRun\spsrc"; New-Item -ItemType Directory -Force $src | Out-Null
+  SpFiles 'spp' 1 $N $src
+  PfStart
+  Start-Sleep -Seconds 2
+  $null = ClearFences
+  Pf settings set featureTips false | Out-Null
+  Pf fence create --title 'SP 粘贴' --rect '300,140,880,500' | Out-Null
+  Start-Sleep -Seconds 1
+  $w = (FenceGet 'SP 粘贴').windowRect
+  SpClipCopy @(Get-ChildItem -LiteralPath $src -Filter 'spp-*' | ForEach-Object { $_.FullName })
+  [G]::Click($w.x + $w.w - 40, $w.y + $w.h - 30); Start-Sleep -Milliseconds 500
+  $pos = SpLogLen
+  [G]::KeyDown(0x11); Start-Sleep -Milliseconds 30; [G]::Press(0x56); Start-Sleep -Milliseconds 30; [G]::KeyUp(0x11)
+  $r = SpWatch { @(Get-ChildItem -LiteralPath $PfDesk -Filter 'spp-*').Count -eq $N } 90000
+  $s = SpLogStalls $pos
+  $in = SpInFence 'SP 粘贴'
+  Shot "P-$N"
+  $d = "files on the desktop after $($r.doneAt) ms, calm after $($r.total) ms; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; the fences' lists changed $($s.lists) times; private memory at the peak $($r.peak) MB; in the fence: $in"
+  Check "P1 all $N pasted files are in the fence" ($in -eq $N) $d
+  Check "P2 the fences never stand still for more than 500 ms during the paste (before: 2 s with 200 files, 20 s with 500)" ($r.worst -lt 500 -and $s.msg -lt 500 -and $s.hang -eq 0) $d
+  Check "P3 the pasted files go to the fence in a few moves, not one by one (before: two lists changed per file)" ($s.lists -lt $N / 2) $d
+  Check "P4 private memory stays under 300 MB (before: up to 3 GB)" ($r.peak -lt 300) $d
+  PfQuit
+  SpClean
+}
+
+if ($Part -eq 'R') {
+  if (-not $N) { $N = 1000 }
+  $N = [int]$N
+  Case "R: a fence of $N icons deleted, its icons go back to 桌面"
+  CloseWindows
+  SpClean
+  PfStart
+  Start-Sleep -Seconds 2
+  $null = ClearFences
+  Pf settings set featureTips false | Out-Null
+  $have = SpFill 'SP 大' '300,140,880,500' 'spr' $N
+  Check "R setup: the fence holds $N icons" ($have -eq $N) "icons: $have"
+  $pos = SpLogLen
+  $mb0 = SpPrivMb
+  $o = Pf fence delete 'SP 大'
+  $r = SpWatch { $true } 60000
+  $s = SpLogStalls $pos
+  Shot "R-$N"
+  $d = "the UI thread's longest answer $($r.worst) ms (watched $($r.total) ms); the app's longest window message $($s.msg) ms; middle draw $($s.draw) ms; hang watch lines $($s.hang); private memory $mb0 MB before, $($r.peak) MB at the peak"
+  Check "R1 the fences answer within a second after the delete (before: 6 s, or not at all)" ($r.worst -lt 1000 -and $s.msg -lt 1000 -and $s.hang -eq 0) $d
+  Check "R2 private memory stays under 300 MB (before: 3.1 GB)" ($r.peak -lt 300) $d
+  PfQuit
+  SpClean
+}
+
+if ($Part -eq 'G') {
+  if (-not $N) { $N = 2000 }
+  $N = [int]$N
+  Case "G: $N icons dragged from a fence to the bare desktop"
+  CloseWindows
+  SpClean
+  [G]::SystemParametersInfoW(0x25, 1, [NullString]::Value, 3) | Out-Null
+  PfStart
+  Start-Sleep -Seconds 2
+  $null = ClearFences
+  Pf settings set featureTips false | Out-Null
+  $have = SpFill 'SP 大' '300,140,880,500' 'spg' $N
+  Check "G setup: the fence holds $N icons" ($have -eq $N) "icons: $have"
+  $p = CellPt 'SP 大' 1
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  [G]::KeyDown(0x11); Start-Sleep -Milliseconds 30; [G]::Press(0x41); Start-Sleep -Milliseconds 30; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 600
+  $to = FreeSpot 1320 700
+  $pos = SpLogLen
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 200
+  MDown; Start-Sleep -Milliseconds 200
+  Glide $p[0] $p[1] ($p[0] + 14) ($p[1] + 14) 3 30
+  Glide ($p[0] + 14) ($p[1] + 14) $to[0] $to[1] 14 35
+  Start-Sleep -Milliseconds 400
+  MUp
+  # The drag ends when Windows' desktop has taken the drop (it needs seconds for a thousand
+  # files); what PecoFence then does with the icons is what this part is about.
+  $ended = PfWaitLog 'drag-out finished' 120
+  $r = SpWatch { $true } 60000
+  $t = SpLogFrom $pos
+  # From the line after the drag's own window message on (the whole drag runs inside one).
+  $cut = $t.IndexOf('drag-out finished')
+  if ($cut -ge 0) { $own = $t.IndexOf('msg=0x0200', $cut); if ($own -ge 0) { $cut = $own } }
+  $s = SpStallsOf $(if ($cut -ge 0) { $t.Substring($cut) } else { $t })
+  $left = SpInFence 'SP 大'
+  Shot "G-$N"
+  $d = "the drag ended: $([bool]$ended); after it the UI thread's longest answer $($r.worst) ms (watched $($r.total) ms); the app's longest window message $($s.msg) ms; hang watch lines $($s.hang); private memory at the peak $($r.peak) MB; icons left in the fence: $left"
+  Check "G1 the icons left the fence" ($left -eq 0) $d
+  Check "G2 once the drop is taken the fences answer within half a second (before: 3.9 s and then no end with 2,000 icons)" ($ended -and $r.worst -lt 500 -and $s.msg -lt 500 -and $s.hang -eq 0) $d
+  Check "G3 private memory stays under 300 MB" ($r.peak -lt 300) $d
+  PfQuit
+  SpClean
+}
+
+if ($Part -eq 'X') {
+  if (-not $N) { $N = 300 }
+  $N = [int]$N
+  Case "X: $N files dragged from an Explorer window into a fence"
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  CloseWindows
+  SpClean
+  [G]::SystemParametersInfoW(0x25, 1, [NullString]::Value, 3) | Out-Null
+  $src = "$PfRun\spsrc"; New-Item -ItemType Directory -Force $src | Out-Null
+  SpFiles 'spx' 1 $N $src
+  PfStart
+  Start-Sleep -Seconds 2
+  $null = ClearFences
+  Pf settings set featureTips false | Out-Null
+  Pf fence create --title 'SP 拖入' --rect '40,140,700,500' | Out-Null
+  Start-Process explorer.exe ('"' + $src + '"')
+  $hw = [IntPtr]::Zero
+  for ($i = 0; $i -lt 60 -and $hw -eq [IntPtr]::Zero; $i++) {
+    foreach ($win in @((New-Object -ComObject Shell.Application).Windows())) { $pp = try { $win.Document.Folder.Self.Path } catch { '' }; if ($pp -eq $src) { $hw = [IntPtr]$win.HWND } }
+    Start-Sleep -Milliseconds 250
+  }
+  [L]::MoveWindow($hw, 800, 120, 640, 520, $true) | Out-Null
+  Start-Sleep -Milliseconds 1500
+  $isItem = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)
+  $el = $null
+  for ($k = 0; $k -lt 12 -and -not $el; $k++) { $el = [Windows.Automation.AutomationElement]::FromHandle($hw).FindFirst([Windows.Automation.TreeScope]::Descendants, $isItem); if (-not $el) { Start-Sleep -Milliseconds 250 } }
+  $b = $el.Current.BoundingRectangle
+  $p = @([int]($b.Left + 40), [int](($b.Top + $b.Bottom) / 2))
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  [G]::KeyDown(0x11); Start-Sleep -Milliseconds 30; [G]::Press(0x41); Start-Sleep -Milliseconds 30; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 700
+  $w = (FenceGet 'SP 拖入').windowRect
+  $to = @(($w.x + 350), ($w.y + 300))
+  $pos = SpLogLen
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 200
+  MDown; Start-Sleep -Milliseconds 200
+  Glide $p[0] $p[1] ($p[0] + 14) ($p[1] + 14) 3 30
+  Glide ($p[0] + 14) ($p[1] + 14) $to[0] $to[1] 14 35
+  Start-Sleep -Milliseconds 500
+  MUp
+  $r = SpWatch { @(Get-ChildItem -LiteralPath $PfDesk -Filter 'spx-*').Count -eq $N } 90000
+  $s = SpLogStalls $pos
+  $in = SpInFence 'SP 拖入'
+  Shot "X-$N"
+  $d = "files on the desktop after $($r.doneAt) ms, calm after $($r.total) ms; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; the fences' lists changed $($s.lists) times; hang watch lines $($s.hang); private memory at the peak $($r.peak) MB; in the fence: $in"
+  Check "X1 all $N dragged files are in the fence" ($in -eq $N) $d
+  Check "X2 the fences never stand still for more than 500 ms (before: 5.8 s with 200 files, 19 s and 22 s with 500)" ($r.worst -lt 500 -and $s.msg -lt 500 -and $s.hang -eq 0) $d
+  Check "X3 private memory stays under 300 MB (before: 3.2 GB with 500 files)" ($r.peak -lt 300) $d
+  foreach ($win in @((New-Object -ComObject Shell.Application).Windows())) { $pp = try { $win.Document.Folder.Self.Path } catch { '' }; if ($pp -eq $src) { try { $win.Quit() } catch { } } }
+  PfQuit
+  SpClean
+}

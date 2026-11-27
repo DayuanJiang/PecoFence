@@ -164,28 +164,40 @@ impl FreeGrid {
     /// Takes a cell for one icon: `want` (moved into the grid) when it is free, else the free
     /// cell nearest to it; without `want` the first free cell down the columns. When the grid
     /// is full, the first free cell in the columns past its right edge.
+    /// `full_to` is the caller's note for one run of claims on the same `taken` (start it at
+    /// 0): the cells before it, counted down the columns, are known to be taken or blocked, so
+    /// a very full 「桌面」 does not walk the same taken cells again for every icon (2,000 icons
+    /// looked at two million cells per placing).
     pub(super) fn claim(
         &self,
         taken: &mut HashSet<(i32, i32)>,
         want: Option<(i32, i32)>,
+        full_to: &mut i32,
     ) -> (i32, i32) {
         let free = |c: (i32, i32)| !self.blocked(c) && !taken.contains(&c);
-        let all = || (0..self.cols).flat_map(|c| (0..self.rows).map(move |r| (c, r)));
-        let picked = match want.map(|w| self.clamp(w)) {
-            Some(w) if free(w) => Some(w),
-            Some(w) => all().filter(|c| free(*c)).min_by_key(|&(c, r)| {
-                let dx = i64::from((c - w.0) * self.cell.0);
-                let dy = i64::from((r - w.1) * self.cell.1);
-                dx * dx + dy * dy
-            }),
-            None => all().find(|c| free(*c)),
+        let rows = self.rows;
+        let from = |i: i32, end: i32| (i..end * rows).map(move |i| (i / rows, i % rows));
+        let wanted = want.map(|w| self.clamp(w));
+        let cell = match wanted {
+            Some(w) if free(w) => w,
+            _ => {
+                // The first free cell down the columns from the note on, then past the edge.
+                let first = from(*full_to, self.cols + MAX_COLUMNS).find(|c| free(*c));
+                *full_to = first.map_or((self.cols + MAX_COLUMNS) * rows, |c| c.0 * rows + c.1);
+                let nearest = wanted
+                    .filter(|_| first.is_some_and(|c| self.inside(c)))
+                    .and_then(|w| {
+                        from(*full_to, self.cols)
+                            .filter(|c| free(*c))
+                            .min_by_key(|&(c, r)| {
+                                let dx = i64::from((c - w.0) * self.cell.0);
+                                let dy = i64::from((r - w.1) * self.cell.1);
+                                dx * dx + dy * dy
+                            })
+                    });
+                nearest.or(first).unwrap_or((self.cols, 0))
+            }
         };
-        let cell = picked.unwrap_or_else(|| {
-            (self.cols..self.cols + MAX_COLUMNS)
-                .flat_map(|c| (0..self.rows).map(move |r| (c, r)))
-                .find(|c| free(*c))
-                .unwrap_or((self.cols, 0))
-        });
         taken.insert(cell);
         cell
     }
@@ -204,10 +216,11 @@ impl FreeGrid {
             let (dx, dy) = (i64::from(x - cursor.0), i64::from(y - cursor.1));
             dx * dx + dy * dy
         });
+        let mut full_to = 0;
         order
             .into_iter()
             .map(|(id, (x, y))| {
-                let c = self.claim(&mut taken, Some(self.cell_at(*x, *y)));
+                let c = self.claim(&mut taken, Some(self.cell_at(*x, *y)), &mut full_to);
                 (*id, [c.0.max(0) as u16, c.1.max(0) as u16])
             })
             .collect()
@@ -232,6 +245,7 @@ impl FreeGrid {
             .collect();
         // Moved ones (cell taken, under a fence, off the grid), then the other monitors' ones,
         // then the new ones.
+        let mut full_to = 0;
         for pass in 0..3 {
             for (i, w) in wanted.iter().enumerate() {
                 let this_pass = match (w, near(i)) {
@@ -240,7 +254,7 @@ impl FreeGrid {
                     (Some(_), false) => 0,
                 };
                 if cells[i].is_none() && this_pass == pass {
-                    cells[i] = Some(self.claim(&mut taken, *w));
+                    cells[i] = Some(self.claim(&mut taken, *w, &mut full_to));
                 }
             }
         }
@@ -303,10 +317,11 @@ impl FenceViewState {
         // (up to `MAX_UNFOLD_LINES` lines), which would be cut off at the cell's bottom edge.
         let unfold = self.desktop_unfold_px();
         let icons = &cells[..n.min(cells.len())];
+        let tops: HashSet<(i32, i32)> = icons.iter().map(|r| (r.left, r.top)).collect();
         let shapes: Vec<RECT> = icons
             .iter()
             .map(|r| {
-                let below = icons.iter().any(|o| o.left == r.left && o.top == r.bottom);
+                let below = tops.contains(&(r.left, r.bottom));
                 RECT {
                     bottom: if below { r.bottom } else { r.bottom + unfold },
                     ..*r
@@ -324,6 +339,23 @@ impl FenceViewState {
             right: used.iter().map(|r| r.right).max()? + edge,
             bottom: used.iter().map(|r| r.bottom).max()? + edge,
         };
+        // A 「桌面」 with more icons than cells: the rest stand in columns past the right edge
+        // of the screen, where nobody sees them. The window ends at the work area. It used to
+        // reach to the last of those columns (12,000 px for 1,200 icons) and drew every icon
+        // on a surface that wide: 3 GB of memory and fences that no longer answered.
+        let reach = rect.right;
+        rect.right = rect.right.min(area.work.right + edge);
+        if reach > rect.right {
+            let past = icons.iter().filter(|r| r.left >= area.work.right).count();
+            tracing::debug!(
+                fence = %self.fence_id,
+                icons = n,
+                past_the_edge = past,
+                reach_px = reach - area.work.left,
+                width_px = rect.right - rect.left,
+                "desktop cells past the screen's edge: the window ends at the work area"
+            );
+        }
         // Icons on their way and icons fading out are drawn outside the cells of the list (an
         // icon that leaves the last column, say): the window reaches to them until they are
         // at rest. It shrank to the cells at once, which cut such an icon off in one frame.
@@ -495,7 +527,7 @@ impl FenceViewState {
             );
         }
         let mut taken: HashSet<(i32, i32)> = placed.iter().copied().collect();
-        let spare = grid.claim(&mut taken, None);
+        let spare = grid.claim(&mut taken, None, &mut 0);
         let rects = placed
             .iter()
             .chain(std::iter::once(&spare))
@@ -730,11 +762,18 @@ impl FenceViewState {
         let px = |v: f32| (v * scale).round() as i32;
         let unfolded = self.desktop_unfolded();
         let line_h = self.grid_metrics().line_h;
+        // Cells past the right edge of the work area (a 「桌面」 with more icons than cells) are
+        // outside the window: they take no part in its shape.
+        let width = self
+            .desktop
+            .as_ref()
+            .map_or(i32::MAX, |d| d.work.right - d.work.left);
         let mut shape: Vec<RECT> = self
             .desktop_slots
             .iter()
             .take(self.items.len())
             .enumerate()
+            .filter(|(_, c)| px(c.x) < width)
             .map(|(i, c)| {
                 let room = match unfolded {
                     Some((a, extra)) if a == i => px(extra as f32 * line_h),
@@ -1026,6 +1065,33 @@ mod tests {
         );
         assert_eq!(placed[2], (3, 2), "the bottom row of its column");
         assert_eq!(placed[3], (11, 2));
+    }
+
+    #[test]
+    fn far_more_icons_than_cells_each_get_a_cell_of_their_own() {
+        let g = free_grid(&[]);
+        assert_eq!((g.cols, g.rows), (12, 3));
+        // 700 new icons and one that saved a cell in the middle of the grid.
+        let mut wanted = vec![None; 700];
+        wanted.push(Some((5, 1)));
+        let placed = g.place(&wanted, &[]);
+        assert_eq!(placed.len(), 701);
+        assert_eq!(placed[700], (5, 1), "the saved cell is kept");
+        let distinct: HashSet<(i32, i32)> = placed.iter().copied().collect();
+        assert_eq!(distinct.len(), 701, "no two icons share a cell");
+        // The grid's own cells down the columns, then the columns past its right edge.
+        assert_eq!(&placed[..4], &[(0, 0), (0, 1), (0, 2), (1, 0)]);
+        assert_eq!(placed[34], (11, 2), "the last free cell of the grid");
+        assert_eq!(
+            placed[35],
+            (12, 0),
+            "the next icon is the first past the edge"
+        );
+        assert_eq!(placed[699], (233, 1));
+        // An icon whose saved cell is taken, on a full grid: the first cell past the edge.
+        let mut wanted: Vec<Option<(i32, i32)>> = (0..36).map(|i| Some((i / 3, i % 3))).collect();
+        wanted.push(Some((4, 2)));
+        assert_eq!(g.place(&wanted, &[])[36], (12, 0));
     }
 
     #[test]

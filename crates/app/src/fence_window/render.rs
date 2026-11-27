@@ -2525,7 +2525,8 @@ impl FenceViewState {
         let draw_started = Instant::now();
         self.ensure_icons_and_labels(label_w, wide_w, [here, there], |i| {
             let c = grid.cell(i);
-            near(c.y, c.h, scroll) || near(c.y, c.h, target)
+            // Not for a cell right of the content (a 「桌面」 with more icons than cells).
+            c.x < width_dip && (near(c.y, c.h, scroll) || near(c.y, c.h, target))
         });
         let labels_spent = draw_started.elapsed();
 
@@ -2545,7 +2546,10 @@ impl FenceViewState {
                     None => (c.x, c.y, 1.0),
                 };
                 let y = y - scroll;
-                (y + c.h >= 0.0 && y <= view_h).then_some((i, x, y, alpha))
+                // In view from top to bottom and, for the cells of a 「桌面」 with more icons
+                // than its screen has cells, from left to right: the ones past the right edge
+                // were all drawn (1,200 icons: 0.6 s a draw).
+                (y + c.h >= 0.0 && y <= view_h && x < width_dip).then_some((i, x, y, alpha))
             })
             .collect();
         // A frame of a scroll glide with nothing else going on: the picture of the last draw
