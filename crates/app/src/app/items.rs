@@ -1903,6 +1903,31 @@ impl App {
         }
     }
 
+    /// Icons the user dragged into `to` from another fence, or onto the desktop: they are
+    /// selected there with the first one scrolled into view, and that fence takes the
+    /// keyboard, as File Explorer selects the files dropped into a folder window and brings
+    /// it to the front. The user sees where they landed (a sorted fence puts them by name, a
+    /// long one after its last icon), and F2, Delete or Enter go on with them. During a Peek
+    /// the keys stay with the dimmer.
+    pub(super) fn show_dropped(&mut self, items: &[ItemId], to: FenceId) {
+        let host = self.state.host_of(to);
+        let selected = self
+            .fences
+            .get(&host)
+            .map_or(0, |w| w.select_items(items).len());
+        let peek = self.peek.is_some();
+        tracing::debug!(
+            fence = %to,
+            dropped = items.len(),
+            selected,
+            peek,
+            "icons dropped into a fence: selected there, the fence takes the keyboard"
+        );
+        if selected > 0 && !peek {
+            self.give_keyboard(host, "icons dropped into it");
+        }
+    }
+
     /// [`Self::move_items`] without the undo step; returns how many fence entries moved.
     pub(super) fn move_items_unrecorded(&mut self, items: &[ItemId], to: FenceId) -> usize {
         self.move_items_placed(items, to, None)

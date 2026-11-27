@@ -2960,7 +2960,10 @@ impl App {
             Command::LaunchItem { item, from, inside } => self.launch(item, from, inside),
             Command::LaunchItems { items, from } => self.launch_many(items, from),
             Command::RunAsAdmin { fence, items } => self.run_as_admin(fence, &items),
-            Command::MoveItems { items, to, at } => self.move_items_at(&items, to, at),
+            Command::MoveItems { items, to, at } => {
+                self.move_items_at(&items, to, at);
+                self.show_dropped(&items, to);
+            }
             Command::ReorderItems {
                 fence,
                 items,
@@ -3134,6 +3137,9 @@ impl App {
                         tracing::debug!(items = items.len(), "dropped on the desktop: inbox");
                         self.move_items(&items, inbox);
                     }
+                }
+                if let Some(inbox) = self.state.inbox_id() {
+                    self.show_dropped(&items, inbox);
                 }
             }
             // Dropped on a smart fence's tab (its window refuses drops already): no file is moved
