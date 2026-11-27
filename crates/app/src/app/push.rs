@@ -842,8 +842,10 @@ mod tests {
             f.work = Some((0, 0, 852));
         }
         assert_eq!(room_below(&s, 1), Some(124));
-        // The fence at the bottom of the stack has no fence under it: no limit is kept.
-        assert_eq!(room_below(&s, 2), None);
+        // The fence at the bottom of the stack has no fence under it: its room ends at the work
+        // area, from where the open fence above lets it rise to (that one keeps 76 px): more
+        // than its 280, so it is not held short.
+        assert_eq!(room_below(&s, 2), Some(852 - (440 + 76 + 8)));
         // Open to that room, the push fits.
         get(&mut s, 1).h = 124;
         stack(&mut s, true);
@@ -1121,7 +1123,7 @@ mod tests {
         }
         stack(&mut s, true);
         assert_eq!(ys(&s, &[1, 2, 3, 4]), vec![408, 492, 576, 816]);
-        // Rolled fences above take nothing off: the room is measured from the resting top.
+        // A rolled fence above takes nothing off: the room is measured from the resting top.
         let mut s = vec![
             slot(1, 0, 408, TITLE, TITLE),
             slot(2, 0, 452, 260, 260),
@@ -1130,7 +1132,8 @@ mod tests {
         for f in &mut s {
             f.work = Some((0, 0, 700));
         }
-        assert_eq!(highest_tops(&s), vec![408, 452, 496]);
+        // (The open one keeps 76 px, so the rolled one under it can rise to 536.)
+        assert_eq!(highest_tops(&s), vec![408, 452, 536]);
         assert_eq!(room_below(&s, 2), Some(700 - 36 - 8 - 452));
     }
 
