@@ -1900,7 +1900,7 @@
     // Plain buttons in the list: blue only for 更新插件, which waits for the user.
     const asks = p.state === 'install' || p.state === 'confirm', b = plEl('button', p.state === 'confirm' && !state.plugins.held ? 'accent' : '');
     const [text, act] = {
-      install: [t("安装"), () => plConfirm(p)], confirm: [t("更新插件"), () => plConfirm(p)],
+      install: [t("安装"), () => plAsked(p)], confirm: [t("更新插件"), () => plAsked(p)],
       add: [t("添加到桌面"), () => send({ type: 'action', name: 'pluginAdd', id: p.id })],
       disabled: [t("卸载"), () => plAskUninstall(p)],
       busy: [t("正在下载…"), null], newer: [t("需要更新 PecoFence"), null], installed: [t("已在桌面上"), null],
@@ -2090,6 +2090,8 @@
     document.getElementById('plBack').hidden = false;
     document.getElementById('plCancel').focus();
   }
+  // Usage statistics: the button was clicked, and (plClose) the warning closed without its OK.
+  function plAsked(p) { send({ type: 'action', name: 'pluginAsked', id: p.id }); plConfirm(p); }
   // 安装 and a 更新 that asks for more: the warning first.
   function plConfirm(p, changed) {
     plAsk = p; plDrop = null;
@@ -2119,6 +2121,7 @@
     document.getElementById('plBack').hidden = true;
     if (install && plAsk) send({ type: 'action', name: 'pluginInstall', id: plAsk.id, shown: plAsk.shown });
     if (install && plDrop) send({ type: 'action', name: 'pluginUninstall', id: plDrop.id, confirmed: true, notes: plDrop.notes || 0 });
+    if (!install && plAsk) send({ type: 'action', name: 'pluginDeclined', id: plAsk.id });
     plAsk = null; plDrop = null;
   }
   document.getElementById('plCancel').onclick = () => plClose(false);

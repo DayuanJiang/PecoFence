@@ -128,6 +128,25 @@ from a few central places of the program:
   `smart_conditions`, `smart_name`, `smart_everything`, `smart_limit`, `virtual_desktops`,
   `dock_top`, and `apply_to_all` or `apply_to_all_undo` when 「应用到所有栅栏」 or its 撤销 set
   options of several fences.
+- **`plugin_install`**, for an install or an update of a plugin that was asked for on
+  Settings › 小工具, with the plugin and how far it got: `<plugin>.started` (安装 or 更新插件
+  was clicked and the warning opened), then `<plugin>.done`, or `<plugin>.failed.` and why:
+  `refused` (the warning was closed without its OK), `network` (a file did not come),
+  `check` (a file was not the reviewed one) or `other`; for example `notes.started`,
+  `notes.failed.network`. A start with nothing after it: the settings window was closed at
+  the warning, or the plugin was uninstalled or taken down during the download.
+- **`plugin_update`** with the plugin, when an update installed by itself;
+  **`plugin_uninstall`** with the plugin; **`plugin_fence`**, when a fence of an installed
+  plugin was added, with `<plugin>.menu` (新建便签, 新建小工具) or `<plugin>.page`
+  (添加到桌面 on Settings › 小工具; the fence an install adds itself is part of `done`).
+- **`plugin_store`**, when the store's list could not be read while the settings window was
+  open, with `offline` (no address answered with it) or `unverified` (it came and did not
+  pass its check). Recorded once per start.
+
+  In these five (from version 0.5.2) a plugin is named by its id in the store, such as
+  `notes`, `clock` or `todo`, with `-` written `_`. A plugin the store's signed list
+  does not have (one put into the plugins folder by hand) is recorded as `unlisted`. No file
+  name and no error text is recorded.
 - **`cli`**, for a request of `pecofence-cli` that changed something, with the method:
   `fences.create`, `fences.delete`, `fences.rename`, `fences.refresh`, `fences.set_bounds`,
   `fences.move_to_monitor`, `fences.set_option`, `fences.fit`, `fences.roll`, `fences.dock_top`,

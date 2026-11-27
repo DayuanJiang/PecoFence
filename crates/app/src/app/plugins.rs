@@ -81,6 +81,10 @@ pub(super) struct Plugins {
     /// The plugin whose install warning the page shows again (the index changed what it may do
     /// while the warning was open): in the one state sent right after the refused 安装.
     ask: Option<String>,
+    /// Usage statistics: the settings window was open when the index was last asked for.
+    asked_open: bool,
+    /// Usage statistics: `plugin_store` was recorded in this run (once is enough).
+    told_unread: bool,
     done: Arc<Mutex<Vec<Done>>>,
 }
 
@@ -547,8 +551,22 @@ impl App {
         self.migrate_tools(true);
     }
 
+    /// Usage statistics: `name` with plugin `id` and a fixed `word` after it ("" for none).
+    /// Only an id the store's index lists is recorded, its `-` written `_`; any other plugin
+    /// (one put into the folder by hand) counts as `unlisted`.
+    fn count_plugin(&self, name: &'static str, id: &str, word: &'static str) {
+        let index = self.plugins.index.as_ref();
+        let id = match index.is_some_and(|i| i.get(id).is_some()) {
+            true => id.replace('-', "_"),
+            false => "unlisted".to_string(),
+        };
+        let dot = if word.is_empty() { "" } else { "." };
+        pecofence_core::usage::event_named(name, &format!("{id}{dot}{word}"));
+    }
+
     /// Asks for the plugin index (also each time 设置 › 小工具 is shown).
     pub(super) fn fetch_plugins(&mut self) {
+        self.plugins.asked_open |= self.settings.is_some();
         if self.plugins.status == Status::Loading {
             return;
         }
@@ -602,6 +620,7 @@ impl App {
                     }
                     self.plugins.index = Some(index);
                     self.plugins.status = Status::Ready;
+                    self.plugins.asked_open = false;
                     self.apply_plugin_index();
                     self.migrate_tools(true);
                 }
@@ -612,6 +631,12 @@ impl App {
                     } else {
                         Status::Offline
                     };
+                    // Usage statistics: the user looked at the list and the store gave none.
+                    if std::mem::take(&mut self.plugins.asked_open) && !self.plugins.told_unread {
+                        self.plugins.told_unread = true;
+                        let word = if came { "unverified" } else { "offline" };
+                        pecofence_core::usage::event_with("plugin_store", word);
+                    }
                 }
                 Done::Downloaded(id, n, by_user, result) => {
                     self.plugin_downloaded(&id, n, by_user, result);
@@ -774,6 +799,22 @@ impl App {
             result.and_then(|version| self.switch_plugin(id, &temp, &version, before.as_deref()));
         let _ = std::fs::remove_dir_all(&temp);
         let fences = self.plugin_fences(id);
+        // Usage statistics: how an install the user asked for ended, and an update by itself.
+        match &result {
+            Ok(()) if by_user => self.count_plugin("plugin_install", id, "done"),
+            Ok(()) if before.is_some() => self.count_plugin("plugin_update", id, ""),
+            Err((true, _)) if by_user => self.count_plugin("plugin_install", id, "failed.check"),
+            Err((_, why)) if by_user => {
+                let word = match failure(why) {
+                    "no answer in time" | "another status than 200" | "no connection" => {
+                        "failed.network"
+                    }
+                    _ => "failed.other",
+                };
+                self.count_plugin("plugin_install", id, word);
+            }
+            _ => {}
+        }
         match result {
             Err((refused, why)) => {
                 tracing::warn!(
@@ -1029,6 +1070,7 @@ impl App {
         if !ready {
             return self.show_plugin(id, None);
         }
+        self.count_plugin("plugin_fence", id, "menu");
         self.plugin_fence_at(id, x, y);
     }
 
@@ -1072,6 +1114,7 @@ impl App {
         }
         let cancelled = self.plugins.busy.remove(id);
         tracing::info!(id, fences = fences.len(), ?cancelled, "plugins: uninstall");
+        self.count_plugin("plugin_uninstall", id, "");
         self.plugins.trial.remove(id);
         for fence in fences {
             self.close_plugin_input(fence);
@@ -1233,6 +1276,15 @@ impl App {
             .and_then(|i| i.as_str())
             .filter(|i| list::valid_id(i));
         tracing::info!(action = name, id, "plugins: page action");
+        // Usage statistics: 安装 or 更新插件 was clicked (its warning opens), and the warning was
+        // closed without its OK.
+        if let ("pluginAsked" | "pluginDeclined", Some(id)) = (name, id) {
+            let word = match name {
+                "pluginAsked" => "started",
+                _ => "failed.refused",
+            };
+            return self.count_plugin("plugin_install", id, word);
+        }
         match (name, id) {
             ("pluginsRefresh", _) => self.fetch_plugins(),
             ("pluginInstall", Some(_)) if self.held_scripts_wait() => {
@@ -1258,7 +1310,10 @@ impl App {
                     self.start_plugin_download(id, true);
                 }
             }
-            ("pluginAdd", Some(id)) if self.plugin(id).is_some() => self.add_plugin_fence(id),
+            ("pluginAdd", Some(id)) if self.plugin(id).is_some() => {
+                self.count_plugin("plugin_fence", id, "page");
+                self.add_plugin_fence(id)
+            }
             ("pluginUninstall", Some(id)) => {
                 // The page's dialog asked, unless it named fewer notes than there are now.
                 let shown = v["notes"].as_u64().unwrap_or(0) as usize;

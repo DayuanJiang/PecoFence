@@ -1357,7 +1357,8 @@ impl App {
                 Some("scriptGuide") => self.open_manual_at("#write-scripts"),
                 Some(
                     name @ ("pluginsRefresh" | "pluginInstall" | "pluginAdd" | "pluginUninstall"
-                    | "pluginPage" | "pluginSetting" | "pluginKey" | "pluginItemRemove"),
+                    | "pluginPage" | "pluginSetting" | "pluginKey" | "pluginItemRemove"
+                    | "pluginAsked" | "pluginDeclined"),
                 ) => self.on_plugin_action(name, &v),
                 Some("openRepository") => {
                     let url = pecofence_core::brand::REPOSITORY_URL;
