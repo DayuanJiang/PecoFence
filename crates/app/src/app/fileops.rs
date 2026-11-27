@@ -86,6 +86,15 @@ pub(super) fn foreground_after_progress(states: [(bool, bool); 3]) -> Option<usi
     (to < 2 || !question_coming).then_some(to)
 }
 
+/// Size and last write time of a file: what tells a file that was replaced from one that was
+/// left alone (`FileOpThen::ToDesktop`). None when it cannot be read.
+pub(super) type FileStamp = Option<(u64, Option<std::time::SystemTime>)>;
+
+pub(super) fn file_stamp(path: &Path) -> FileStamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
 /// What to do on the UI thread once the operation has finished.
 pub(super) enum FileOpThen {
     /// Files placed into a portal's folder or a folder item (drop / 移动到栅栏): re-read the
@@ -101,6 +110,13 @@ pub(super) enum FileOpThen {
         routed: Vec<PathBuf>,
         copy: bool,
         what: &'static str,
+        /// The fence the files were dropped on, and the desktop files that already had the
+        /// name of one of them, with their size and time before (`file_stamp`). No route
+        /// leads those into the fence: until the user answers Windows' question each is
+        /// another file. One that was replaced is the dropped file from then on and goes
+        /// into the fence; one that was skipped stays where it is.
+        to: FenceId,
+        same_name: Vec<(PathBuf, FileStamp)>,
     },
     /// Paste into the folder the files already live in ("xxx - 副本").
     Duplicate,
@@ -421,11 +437,36 @@ impl App {
                 }
                 self.refresh_portals_in(&dirs);
             }
-            FileOpThen::ToDesktop { routed, copy, what } => {
+            FileOpThen::ToDesktop {
+                routed,
+                copy,
+                what,
+                to,
+                same_name,
+            } => {
                 self.settle_cut_paste(serial, matches!(result, Ok(true)));
                 match result {
                     Ok(true) => {
                         tracing::info!(count = routed.len(), copy, what, "files transferred");
+                        let replaced: Vec<ItemId> = same_name
+                            .iter()
+                            .filter(|(p, before)| {
+                                let now = file_stamp(p);
+                                now.is_some() && now != *before
+                            })
+                            .filter_map(|(p, _)| self.state.item_by_path(p))
+                            .collect();
+                        if !same_name.is_empty() {
+                            tracing::info!(
+                                fence = %to,
+                                same_name = same_name.len(),
+                                replaced = replaced.len(),
+                                "desktop files with the name of a dropped file: the replaced ones go into the fence dropped on"
+                            );
+                        }
+                        if !replaced.is_empty() {
+                            self.move_items_placed(&replaced, to, None);
+                        }
                         // The expiry counts from the end of the copy for files still to appear.
                         for r in self.pending_routes.iter_mut() {
                             if routed.contains(&r.path) {

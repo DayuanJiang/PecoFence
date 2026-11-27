@@ -3306,10 +3306,18 @@ impl App {
                         // A desktop file of the same name is not the one being dropped: a
                         // route would move it into `to` as soon as any watcher batch arrives,
                         // before the conflict dialog is even answered.
-                        let routed: Vec<PathBuf> = foreign
+                        let (same_name, routed): (Vec<PathBuf>, Vec<PathBuf>) = foreign
                             .iter()
                             .filter_map(|p| shell::transferred_name(p).map(|n| desktop.join(n)))
-                            .filter(|p| self.state.live_item_by_path(p).is_none())
+                            .partition(|p| self.state.live_item_by_path(p).is_some());
+                        // One of those that the user lets Windows replace is the dropped file
+                        // from then on: it follows into `to` when the operation is done.
+                        let same_name: Vec<(PathBuf, fileops::FileStamp)> = same_name
+                            .into_iter()
+                            .map(|p| {
+                                let stamp = fileops::file_stamp(&p);
+                                (p, stamp)
+                            })
                             .collect();
                         for path in &routed {
                             self.pending_routes.push(PendingRoute {
@@ -3320,7 +3328,12 @@ impl App {
                             });
                         }
                         if place.is_some() {
-                            let expected = routed.iter().chain(&here).cloned().collect();
+                            let expected = routed
+                                .iter()
+                                .chain(same_name.iter().map(|(p, _)| p))
+                                .chain(&here)
+                                .cloned()
+                                .collect();
                             self.dropped_files_expected(to, expected, &routed, place);
                         }
                         let owner = self.window_for(to).map(|w| w.hwnd());
@@ -3334,6 +3347,8 @@ impl App {
                                 routed,
                                 copy,
                                 what: "dropped files placed on the desktop",
+                                to,
+                                same_name,
                             },
                         });
                     }

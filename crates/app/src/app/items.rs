@@ -526,6 +526,8 @@ impl App {
                 routed,
                 copy: false,
                 what: "moved out of portal to the desktop",
+                to,
+                same_name: Vec::new(),
             },
         });
         self.refresh_portals();
@@ -2293,7 +2295,12 @@ impl App {
     }
 
     /// [`Self::move_items_at`] without the undo step; returns how many fence entries moved.
-    fn move_items_placed(&mut self, items: &[ItemId], to: FenceId, at: Option<usize>) -> usize {
+    pub(super) fn move_items_placed(
+        &mut self,
+        items: &[ItemId],
+        to: FenceId,
+        at: Option<usize>,
+    ) -> usize {
         // A smart or tool fence takes nothing: refused before a folder fence's file is moved
         // out to the desktop on its way there.
         if self.state.move_target_folder(to).is_none()
