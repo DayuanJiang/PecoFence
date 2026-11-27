@@ -33,12 +33,37 @@ minutes after the start.
 | `windows`, `language` | The Windows build and PecoFence's display language. |
 | `settings` | The settings that are a switch, a choice from a list or a number, under their names in `config.json`. A setting that holds text (a custom theme, a font, a shortcut, a tint colour) appears only as `"set"` or `"unset"`. |
 | `state` | How many fences, tabs, folder fences, smart fences, tool fences, rules and items there are. |
-| `health` | How long the last start took, the most memory the program held that day, and whether the run before a start of that day crashed (`crashed`: its log says so, or the watchdog had to start PecoFence again) or was cut off: it hung and was ended, was ended from Task Manager, or the power went (`cutOff`). Version 0.4.0 counts both as `crashed`. |
+| `health` | The most memory the program held that day. On a day PecoFence was started also how long the last start took, and whether the run before a start of that day crashed (`crashed`: its log says so, or the watchdog had to start PecoFence again) or was cut off: it hung and was ended, was ended from Task Manager, or the power went (`cutOff`). After such a run, [three words](#how-a-run-ended) say how it ended. Version 0.4.0 counts both as `crashed`. |
 | `events` | What was used that day, in order: the second of the day, a name from the list below, and for some names a second word. At most 2,000 a day. |
 
 Between uploads the reports wait in `usage.json`, in `%LOCALAPPDATA%\PecoFence` (beside the
 configuration for the portable edition). The file is written when PecoFence exits and at most
 every five minutes while it runs.
+
+## How a run ended
+
+When a start finds that the run before it crashed or was cut off, `health` gets up to three
+words about that run, read from its diagnostic log (from version 0.5.2). Each is one of the
+words listed here: never the name of a module, a path or a line of the log. When several
+starts of a day find such a run, the words are those of the last one.
+
+- `crashKind`: `panic` (PecoFence stopped at an error in its own code), `exception` (Windows
+  ended it, after an access violation for example) or `hang` (it had stopped answering inside
+  another program's module and ended itself to start again). Left out when only the exit code
+  told of the crash.
+- `crashIn`, whose code the crash was in: `pecofence`, `windows`, or `other` for a module of
+  another program that loads into PecoFence (a menu extension, an input method).
+- `stoppedIn`, where the log stops, the first of these that applies: `session_end` (Windows
+  had announced the end of the session), `exiting` (PecoFence had begun to quit), `startup`
+  (the start was not done), `shell_menu` (while Windows' menu for a file was built),
+  `command` (inside another action of the program), `not_responding` (the program had
+  stopped answering outside such an action), `asleep` (the PC had gone to sleep and the log
+  has nothing after that), else `running`.
+
+`startupMs`, `crashed`, `cutOff` and these words are only in the report of a day on which
+PecoFence was started. Up to version 0.5.1 a run that went on past midnight repeated the day
+before in every later report, and the report of the day of an update could keep what the
+older version had written.
 
 ## What is never sent
 

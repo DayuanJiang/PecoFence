@@ -85,3 +85,19 @@ FROM (
 )
 GROUP BY theme
 ORDER BY installations DESC;
+
+
+-- 7. How the runs ended that a start found crashed or cut off, in the last 7 days (the three
+--    words are sent from version 0.5.2; a day's report has those of the last such run).
+SELECT app,
+       json_extract_scalar(health, '$.crashed') AS crashed,
+       json_extract_scalar(health, '$.crashKind') AS kind,
+       json_extract_scalar(health, '$.crashIn') AS code_of,
+       json_extract_scalar(health, '$.stoppedIn') AS stopped_in,
+       count(*) AS reports,
+       count(DISTINCT id) AS installations
+FROM pecofence_usage.reports
+WHERE day >= date_format(current_date - interval '7' day, '%Y-%m-%d')
+  AND json_extract_scalar(health, '$.stoppedIn') IS NOT NULL
+GROUP BY 1, 2, 3, 4, 5
+ORDER BY reports DESC;
