@@ -556,6 +556,24 @@ impl App {
             // The Recycle Bin and friends have no file to rename.
             return;
         }
+        // Enter with a name another file of the folder has keeps the box open with a line
+        // under it, as for a name no file can have (Explorer asks whether 「名称 (2)」 will
+        // do). The box closed and a Windows notification in the corner said why.
+        let taken_check = it.path().map(PathBuf::from).and_then(|old| {
+            let parent = old.parent()?.to_path_buf();
+            let file_name = old.file_name()?.to_string_lossy().to_string();
+            let suffix =
+                crate::rename::rename_hidden_suffix(&it.display_name, &file_name, it.is_folder)
+                    .to_string();
+            Some(move |name: &str| {
+                let name = name.trim();
+                let new = parent.join(format!("{name}{suffix}").trim_end_matches(['.', ' ']));
+                !name.is_empty()
+                    && ItemKey::from_path(&new.to_string_lossy())
+                        != ItemKey::from_path(&old.to_string_lossy())
+                    && new.exists()
+            })
+        });
         let current = it.display_name.clone();
         let select_end = crate::rename::rename_select_len(
             &current,
@@ -587,6 +605,9 @@ impl App {
             self.queue.clone(),
             ink,
         );
+        if let Some(taken) = taken_check {
+            crate::rename::set_name_taken_check(item, Box::new(taken));
+        }
         // After the box is up and painted: the fence then draws the icon without its name.
         // The other way round the name was gone for a frame before the box showed.
         w.set_renaming(Some(item));

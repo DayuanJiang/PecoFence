@@ -3502,6 +3502,14 @@ impl App {
                     self.invalid_name_toast();
                 }
             }
+            Command::RenameItemTaken => {
+                let why = pecofence_core::i18n::text("此文件夹中已有同名项目。");
+                if !crate::rename::show_hint(why)
+                    && let Some(t) = &self.tray
+                {
+                    t.show_info("PecoFence", why, true);
+                }
+            }
             Command::EndItemRename { commit } => crate::rename::end_active(commit),
             Command::DeleteItems {
                 fence,

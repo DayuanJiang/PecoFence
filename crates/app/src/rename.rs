@@ -760,6 +760,20 @@ fn begin_rename_at(
     }
 }
 
+/// Whether a name typed into an icon's name box is that of another file in its folder.
+type NameTaken = Box<dyn Fn(&str) -> bool>;
+
+thread_local! {
+    /// The check for the icon whose name box is open (`set_name_taken_check`).
+    static NAME_TAKEN: RefCell<Option<(ItemId, NameTaken)>> = const { RefCell::new(None) };
+}
+
+/// Called right after an icon's name box opened: `taken` says whether a typed name belongs to
+/// another file of the folder (it asks the disk). Enter then keeps the box open.
+pub fn set_name_taken_check(item: ItemId, taken: NameTaken) {
+    NAME_TAKEN.with(|t| *t.borrow_mut() = Some((item, taken)));
+}
+
 fn on_key(vk: u32) -> bool {
     // A plugin's box of several lines: Enter is a new line, Ctrl+Enter and Esc end it as the
     // note editor's do.
@@ -794,6 +808,22 @@ fn on_key(vk: u32) -> bool {
                 if matches!(s.target, RenameTarget::Item(_)) && has_reserved_char(&s.edit.text()) {
                     s.queue.push(Command::RenameItemInvalid);
                     return true;
+                }
+                // A name another file of the folder has: the box stays open too.
+                if let RenameTarget::Item(item) = s.target {
+                    let text = s.edit.text();
+                    let taken = NAME_TAKEN.with(|t| {
+                        t.borrow()
+                            .as_ref()
+                            .is_some_and(|(of, taken)| *of == item && taken(&text))
+                    });
+                    if taken {
+                        tracing::info!(
+                            "name box: Enter with a name another file has, the box stays open"
+                        );
+                        s.queue.push(Command::RenameItemTaken);
+                        return true;
+                    }
                 }
                 false
             });

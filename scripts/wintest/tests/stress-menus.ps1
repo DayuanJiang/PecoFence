@@ -15,9 +15,10 @@
 #   W  menus-01  thirty item menus leave no thread behind (Windows' Work Folders menu extension)
 #   Z  menus-08  the menu of 500 selected files is built fast, and its Copy takes them all
 #   X  menus-13  the fence menu's 新建 has the kinds of files Explorer's 新建 makes
+#   H  menus-21  a name another file has keeps the name box open with a line under it
 #   P  menus-14  the first right-click on a picture or an archive after a start is as fast as the later ones
 # run.sh [--bin <build>] scripts/wintest/tests/stress-menus.ps1 [--var Part=OL...]   (default: all, about 4 minutes)
-if (-not $Part) { $Part = 'OLBNRUTGEAKWSZXP' }
+if (-not $Part) { $Part = 'OLBNRUTGEAKWSZXHP' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 $SmF = '常用'
@@ -488,6 +489,31 @@ if (SmOn 'X') {
   $ok = ($made -and (Test-Path -LiteralPath $made))
   Check 'X the archive is made with its starting bytes, gets its name from the name box and is in this fence' ($ok -and $boxOn -and (Get-Item -LiteralPath $made).Length -eq 22 -and (ItemFence 'newkind.zip') -eq $SmF) "name box: $boxOn, file: $ok, bytes: $(if ($ok) { (Get-Item -LiteralPath $made).Length }), fence: $(ItemFence 'newkind.zip')"
   if ($ok) { Remove-Item -LiteralPath $made -Force }
+  $null = DeskClick 1300 600
+}
+
+if (SmOn 'H') {
+  Case 'H a name another file has: the name box stays open and says so (menus-21)'
+  foreach ($n in '已有.txt', '改我.txt') { Set-Content -LiteralPath (Join-Path $PfDesk $n) -Value 'x' -Encoding ASCII }
+  Start-Sleep -Seconds 2
+  $a = @('已有.txt', '改我.txt' | ForEach-Object { Join-Path $PfDesk $_ }); Pf item move @a --to $SmF | Out-Null
+  Start-Sleep -Seconds 2
+  $p = SmPt $SmF '改我.txt'
+  RecStart 'menus-21' -X 280 -Y 120 -W 800 -H 640 -Fps 12
+  RecMark '选中“改我”，按 F2，输入已经有的名字“已有”'
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; [G]::Press(0x71); Start-Sleep -Milliseconds 900
+  [G]::Type('已有'); Start-Sleep -Milliseconds 900
+  RecMark '按回车'
+  [G]::Press(0x0D); Start-Sleep -Milliseconds 2500
+  $box = [G]::FindWindowW('PecoFence.Rename', [NullString]::Value)
+  $open = ($box -ne [IntPtr]::Zero -and [G]::IsWindowVisible($box))
+  $tip = @([W]::Tops('tooltips_class32') | Where-Object { [W]::ProcOf($_) -eq 'pecofence' }).Count
+  RecStop
+  Check 'H Enter with a name that is taken keeps the name box open with a line under it' ($open -and $tip -ge 1 -and (Test-Path -LiteralPath (Join-Path $PfDesk '改我.txt'))) "name box open: $open, hint windows: $tip"
+  if ($open) { Chord 0x11 0x41; [G]::Type('没人用'); Start-Sleep -Milliseconds 400; [G]::Press(0x0D); Start-Sleep -Milliseconds 1500 }
+  $box = [G]::FindWindowW('PecoFence.Rename', [NullString]::Value)
+  Check 'H another name is taken at the next Enter' ((Test-Path -LiteralPath (Join-Path $PfDesk '没人用.txt')) -and -not ($box -ne [IntPtr]::Zero -and [G]::IsWindowVisible($box))) "files: $(@(Get-ChildItem -LiteralPath $PfDesk -Filter '*.txt' | ForEach-Object { $_.Name }) -join ', ')"
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 300
   $null = DeskClick 1300 600
 }
 
