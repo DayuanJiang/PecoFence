@@ -724,7 +724,7 @@ impl App {
     /// None when the rename can go ahead (or changes nothing). Checked before the box closes,
     /// so the typed name is not lost: it used to close, keep the old name and say so in a
     /// Windows notification at the other end of the screen.
-    pub(super) fn name_box_problem(&self, item: ItemId, name: &str) -> Option<String> {
+    pub(super) fn name_box_problem(&mut self, item: ItemId, name: &str) -> Option<String> {
         let it = self.state.item(item)?;
         let name = name.trim();
         if it.is_namespace() || name.is_empty() || name == it.display_name {
@@ -741,8 +741,36 @@ impl App {
         // The same file in another spelling (case, trailing dots) is no other file.
         let same = ItemKey::from_path(&new.to_string_lossy())
             == ItemKey::from_path(&old.to_string_lossy());
-        (!same && new.exists())
-            .then(|| pecofence_core::i18n::text("此文件夹中已有同名项目。").to_string())
+        if !same && new.exists() {
+            return Some(pecofence_core::i18n::text("此文件夹中已有同名项目。").to_string());
+        }
+        // A changed or dropped extension (only where the name shows it): the file may not
+        // open any more. Explorer asks in a dialog; here the first Enter says so under the
+        // box and the second one, with the same name, goes ahead.
+        let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
+        let (from, to) = (ext(&old), ext(&new));
+        if it.is_folder || !suffix.is_empty() || from.is_none() || from == to {
+            return None;
+        }
+        let asked = (item, name.to_string());
+        if self.ext_change_asked.as_ref() == Some(&asked) {
+            tracing::info!(
+                ?from,
+                ?to,
+                "name box: the changed extension was confirmed by a second Enter"
+            );
+            return None;
+        }
+        tracing::info!(
+            ?from,
+            ?to,
+            "name box: Enter changes the extension, asked once under the box"
+        );
+        self.ext_change_asked = Some(asked);
+        Some(
+            pecofence_core::i18n::text("改变扩展名可能让文件打不开。再按一次 Enter 就照这样改。")
+                .to_string(),
+        )
     }
 
     /// The toast for a name no file can have (the inline editor's Enter and commit paths).

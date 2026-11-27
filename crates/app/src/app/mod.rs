@@ -655,6 +655,10 @@ pub struct App {
     /// that moment: any later clipboard change (Explorer pasted, something else was copied)
     /// clears the dimming.
     cut_items: HashSet<ItemId>,
+    /// The item and the name of the last Enter in a name box that was held back for a changed
+    /// extension (`name_box_problem`): the same Enter again goes ahead. Forgotten when the box
+    /// closes.
+    ext_change_asked: Option<(ItemId, String)>,
     cut_clip_seq: u32,
     /// A paste of cut files is still being moved by a worker thread: the serial of that file
     /// operation and the clipboard sequence number at the paste. The clipboard is emptied when
@@ -2269,6 +2273,7 @@ impl App {
             activity: Activity::default(),
             busy: busy::BusyWatch::default(),
             cut_items: HashSet::new(),
+            ext_change_asked: None,
             cut_clip_seq: 0,
             cut_paste: None,
             windows_places: desktop_import::WindowsPlaces::default(),
@@ -3455,6 +3460,7 @@ impl App {
                 name,
                 restore_focus,
             } => {
+                self.ext_change_asked = None;
                 self.end_item_rename_visuals();
                 // Where the icon is before it gets its new name: in a folder fence the
                 // renamed file is another item.
@@ -3467,6 +3473,7 @@ impl App {
                 item,
                 restore_focus,
             } => {
+                self.ext_change_asked = None;
                 self.end_item_rename_visuals();
                 for w in self.fences.values() {
                     w.redraw();

@@ -451,6 +451,7 @@
   "检测到桌面文件夹已移动，已迁移 {0} 个项目的记录。": "Desktop-Ordner verschoben. Aktualisierte Einträge: {0}.",
   "名称不能为空，也不能包含 \\ / : * ? \" < > |": "Name darf nicht leer sein und \\ / : * ? \" < > | nicht enthalten",
   "此文件夹中已有同名项目。": "In diesem Ordner existiert bereits ein Element mit diesem Namen.",
+  "改变扩展名可能让文件打不开。再按一次 Enter 就照这样改。": "Wenn Sie die Erweiterung ändern, lässt sich die Datei vielleicht nicht mehr öffnen. Drücken Sie noch einmal die Eingabetaste, um sie trotzdem so zu benennen.",
   "重命名失败：{0}": "Umbenennen fehlgeschlagen: {0}",
   "导出失败：{0}": "Export fehlgeschlagen: {0}",
   "无法使用此文件：{0}": "Diese Datei kann nicht verwendet werden: {0}",

@@ -451,6 +451,7 @@
   "检测到桌面文件夹已移动，已迁移 {0} 个项目的记录。": "Pasta da área de trabalho movida. Registros atualizados: {0}.",
   "名称不能为空，也不能包含 \\ / : * ? \" < > |": "O nome não pode estar vazio nem conter \\ / : * ? \" < > |",
   "此文件夹中已有同名项目。": "Já existe um item com esse nome nesta pasta.",
+  "改变扩展名可能让文件打不开。再按一次 Enter 就照这样改。": "Se você mudar a extensão, o arquivo pode não abrir mais. Pressione Enter de novo para renomear assim mesmo.",
   "重命名失败：{0}": "Falha ao renomear: {0}",
   "导出失败：{0}": "Falha ao exportar: {0}",
   "无法使用此文件：{0}": "Não é possível usar este arquivo: {0}",

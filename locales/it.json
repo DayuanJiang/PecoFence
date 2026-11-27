@@ -474,6 +474,7 @@
   "检测到桌面文件夹已移动，已迁移 {0} 个项目的记录。": "La cartella Desktop è stata spostata. Elementi aggiornati: {0}.",
   "名称不能为空，也不能包含 \\ / : * ? \" < > |": "Il nome non può essere vuoto né contenere questi caratteri: \\ / : * ? \" < > |",
   "此文件夹中已有同名项目。": "In questa cartella esiste già un elemento con questo nome.",
+  "改变扩展名可能让文件打不开。再按一次 Enter 就照这样改。": "Se cambi l'estensione, il file potrebbe non aprirsi più. Premi di nuovo Invio per rinominarlo comunque.",
   "重命名失败：{0}": "Impossibile rinominare: {0}",
   "导出失败：{0}": "Impossibile esportare: {0}",
   "无法使用此文件：{0}": "Impossibile usare questo file: {0}",

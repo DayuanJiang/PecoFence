@@ -475,6 +475,7 @@
   "检测到桌面文件夹已移动，已迁移 {0} 个项目的记录。": "Your Desktop folder has moved. Items updated: {0}.",
   "名称不能为空，也不能包含 \\ / : * ? \" < > |": "A name can't be empty or contain any of these characters: \\ / : * ? \" < > |",
   "此文件夹中已有同名项目。": "An item with this name already exists in this folder.",
+  "改变扩展名可能让文件打不开。再按一次 Enter 就照这样改。": "Changing the extension may make the file unusable. Press Enter again to rename it anyway.",
   "重命名失败：{0}": "Couldn't rename: {0}",
   "导出失败：{0}": "Couldn't export: {0}",
   "无法使用此文件：{0}": "Can't use this file: {0}",

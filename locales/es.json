@@ -451,6 +451,7 @@
   "检测到桌面文件夹已移动，已迁移 {0} 个项目的记录。": "La carpeta Escritorio cambió de ubicación. Registros de elementos actualizados: {0}.",
   "名称不能为空，也不能包含 \\ / : * ? \" < > |": "El nombre no puede estar vacío ni contener \\ / : * ? \" < > |",
   "此文件夹中已有同名项目。": "Ya existe un elemento con este nombre en la carpeta.",
+  "改变扩展名可能让文件打不开。再按一次 Enter 就照这样改。": "Si cambia la extensión, es posible que el archivo no se pueda abrir. Pulse Intro otra vez para cambiarla de todos modos.",
   "重命名失败：{0}": "Error al cambiar el nombre: {0}",
   "导出失败：{0}": "Error al exportar: {0}",
   "无法使用此文件：{0}": "No se puede usar este archivo: {0}",
