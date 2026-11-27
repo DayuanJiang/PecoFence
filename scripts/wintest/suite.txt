@@ -28,6 +28,8 @@ tools-030          2   ec2    debug   030-tools.ps1
 everything-15      2   manual release 030-everything15.ps1
 tabs               4   ec2    release holdout-tabs.ps1
 tabs-compact       2   ec2    release tabs-column-compact.ps1
+# Feedback #221: a rolled strip that scrolls takes the item count's room; tabs that fit keep it.
+fb221-rolled-tabs  1   ec2    release fb221-rolled-tabs.ps1
 users-day          4   signed release holdout-day.ps1                --extra @installers
 rules              2   ec2    debug   holdout-rules.ps1
 fixes-024-A        3   ec2    release holdout2-fixes.ps1             --var Part=A
@@ -64,6 +66,8 @@ rolled-AB          4   ec2    release rolled-fences.ps1              --var Part=
 rolled-CD          3   ec2    release rolled-fences.ps1              --var Part=CD
 # Native resize hit tests stay off during expansion and return when the fence lands.
 roll-resize-hit    1   ec2    release roll-resize-hit.ps1
+# The real mouse: a hover peek after its top edge was dragged (#262), a press while it opens.
+roll-peek-resize   2   ec2    release roll-peek-resize.ps1
 issues-hover-G     3   ec2    release issues-hover.ps1               --var Part=G
 issues-hover-H     4   ec2    release issues-hover.ps1               --var Part=H
 issues-hover-MX    3   ec2    release issues-hover.ps1               --var Part=MX
