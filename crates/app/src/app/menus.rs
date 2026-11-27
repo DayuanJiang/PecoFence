@@ -287,12 +287,16 @@ pub(super) mod glyph {
 /// A fence's or a virtual desktop's name as a menu label. A menu takes a single `&` for an
 /// access key and drops it (「A&B」 read 「AB」), puts what follows a tab into the shortcut
 /// column, and grows as wide as its longest row: `&` is doubled, a tab or line break
-/// becomes a space, and a name of more than 40 characters ends in an ellipsis.
+/// becomes a space, and a name wider than 24 Chinese characters (48 Latin letters) ends in
+/// an ellipsis.
 fn menu_label(name: &str) -> String {
-    const MAX: usize = 40;
+    const MAX_WIDTH: usize = 48;
     let mut out = String::with_capacity(name.len() + 2);
-    for (i, c) in name.chars().enumerate() {
-        if i == MAX {
+    let mut width = 0;
+    for c in name.chars() {
+        // Chinese, Japanese, Korean and emoji are about twice as wide as a Latin letter.
+        width += if c as u32 >= 0x1100 { 2 } else { 1 };
+        if width > MAX_WIDTH {
             out.push('…');
             break;
         }
@@ -1922,11 +1926,10 @@ mod tests {
         assert_eq!(super::menu_label("A&B 文件 & 资料"), "A&&B 文件 && 资料");
         assert_eq!(super::menu_label("制表\t符"), "制表 符");
         assert_eq!(super::menu_label("工作"), "工作");
-        let long = "季".repeat(41);
-        let cut = super::menu_label(&long);
-        assert_eq!(cut.chars().count(), 41);
-        assert!(cut.ends_with('…'));
-        assert_eq!(super::menu_label(&"季".repeat(40)), "季".repeat(40));
+        let cut = super::menu_label(&"季".repeat(25));
+        assert_eq!(cut, format!("{}…", "季".repeat(24)));
+        assert_eq!(super::menu_label(&"季".repeat(24)), "季".repeat(24));
+        assert_eq!(super::menu_label(&"a".repeat(49)), format!("{}…", "a".repeat(48)));
     }
 
     #[test]
