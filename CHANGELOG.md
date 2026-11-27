@@ -76,6 +76,7 @@
 - A rename that changes or drops a file's extension asks first. Where Windows shows extensions, typing over 「文档.txt」 with 「文档.pdf」, or with a name without an extension, renamed the file at once and it no longer opened with its program; File Explorer asks before that. The first Enter now keeps the name box open and says under it 「改变扩展名可能让文件打不开。再按一次 Enter 就照这样改。」; a second Enter renames. A click elsewhere takes the name as before, and Ctrl+Z puts the old name back.
 - The name box stops at the longest name Windows can take (255 characters for the name and 259 for the whole path, less a hidden extension), as File Explorer's does. It took any length; Enter then failed with 「重命名失败：The filename, directory name, or volume label syntax is incorrect. (os error 123)」 and the typed name was gone.
 - Tab in a name box takes the name, as Enter does and as on Windows' desktop. The key did nothing.
+- A cut icon gets its full look back as soon as another program copies something. It stayed half transparent until the next click or key in a fence, although nothing could paste it any more; Windows' desktop restores it at once. PecoFence now hears the clipboard change itself.
 
 ## 0.5.1
 

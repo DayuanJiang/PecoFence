@@ -1131,6 +1131,10 @@ impl App {
     /// The clipboard changed since our cut (Explorer pasted, another copy happened): undim.
     pub(super) fn check_cut_clipboard(&mut self) {
         if !self.cut_items.is_empty() && clipboard::sequence() != self.cut_clip_seq {
+            tracing::debug!(
+                items = self.cut_items.len(),
+                "the clipboard no longer holds our cut: the icons get their full look back"
+            );
             self.cut_items.clear();
             self.push_cut_items();
         }

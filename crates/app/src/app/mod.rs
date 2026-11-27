@@ -251,6 +251,8 @@ const SPI_SETWORKAREA: usize = 0x002F;
 const WM_POWERBROADCAST: u32 = 0x0218;
 /// The system time or the time zone changed.
 const WM_TIMECHANGE: u32 = 0x001E;
+/// Sent to a clipboard format listener (`clipboard::listen`) after every change.
+const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 const PBT_APMSUSPEND: usize = 0x0004;
 const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
@@ -1790,6 +1792,17 @@ impl App {
                             }
                             None
                         }
+                        // The clipboard changed (another program copied something): icons cut
+                        // here go back to their full look now. They stayed dim until the next
+                        // click or key in a fence, while nothing could paste them any more.
+                        WM_CLIPBOARDUPDATE => {
+                            if let Ok(mut guard) = cell.try_borrow_mut()
+                                && let Some(app) = guard.as_mut()
+                            {
+                                app.check_cut_clipboard();
+                            }
+                            Some(0)
+                        }
                         WM_TIMECHANGE => {
                             // While a menu or dialog runs, the clocks' own next tick takes
                             // the new time.
@@ -1941,6 +1954,11 @@ impl App {
             tracing::warn!("session change notifications unavailable");
         }
         queue.attach(&control);
+        if !clipboard::listen(control.hwnd()) {
+            tracing::warn!(
+                "clipboard changes are not heard: cut icons stay dim until the next command"
+            );
+        }
         lnk_targets::init(control.hwnd());
         std::mem::forget(control_class); // class lives for the process
         // The Recycle Bin is asked on a worker; a new answer means listing the desktop again.
