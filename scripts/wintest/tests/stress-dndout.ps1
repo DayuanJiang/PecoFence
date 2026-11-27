@@ -1,0 +1,572 @@
+# Stress round 2026-11-27, drags between PecoFence and other programs (findings dndout-NN in the
+# round's report): one check per fix that fails on df3bcdc6 and passes with the fix.
+#   --var Part=A   dndout-02 / 13 files from Explorer land where they are let go, selected, in view;
+#                  dndout-03 Shift on the Recycle Bin says Delete; dndout-07 the right-drag menu's
+#                  order; dndout-05 a replaced file shows in the fence dropped on
+#   --var Part=B   dndout-10 a picture dragged out of Edge is the picture; dndout-08 a link from a
+#                  copy-and-move source hears Copy; dndout-15 Ctrl+Z after 300 files were deleted
+#   --var Only=02,05   only these findings; --var Rec=before|after records the clips' frames
+# 1600x900 at 100 %, English Windows (the badge texts are read by OCR).
+
+# ---- dndout common helpers (stress round 2026-11-27)
+$Dn = "$PfRun\dn"
+$Recv = "$Dn\recv.txt"
+function Row { ($args -join "`t") | Add-Content "$PfRun\rows.tsv" -Encoding UTF8; Log ("ROW " + ($args -join ' | ')) }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices;
+public static class Cur {
+  [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+  [StructLayout(LayoutKind.Sequential)] struct CURSORINFO { public int cbSize, flags; public IntPtr hCursor; public POINT pt; }
+  [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSORINFO ci);
+  [DllImport("user32.dll")] static extern bool DrawIconEx(IntPtr hdc, int x, int y, IntPtr h, int cx, int cy, int step, IntPtr br, int flags);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadCursorW(IntPtr hinst, IntPtr name);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadLibraryW(string n);
+  [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr hProcess, uint flags);
+  static Dictionary<string, string> known;
+  static Bitmap Render(IntPtr h) {
+    var b = new Bitmap(48, 48, PixelFormat.Format32bppArgb);
+    using (var g = Graphics.FromImage(b)) { g.Clear(Color.FromArgb(255, 150, 150, 150)); var dc = g.GetHdc(); DrawIconEx(dc, 0, 0, h, 0, 0, 0, IntPtr.Zero, 3); g.ReleaseHdc(dc); }
+    return b;
+  }
+  static string Sig(Bitmap b) {
+    unchecked { ulong hsh = 1469598103934665603UL; for (int y = 0; y < b.Height; y++) for (int x = 0; x < b.Width; x++) { hsh ^= (uint)b.GetPixel(x, y).ToArgb(); hsh *= 1099511628211UL; } return hsh.ToString("X16"); }
+  }
+  static void Init(string dir) {
+    known = new Dictionary<string, string>();
+    var ole = LoadLibraryW("ole32.dll");
+    string[] on = { "", "ole-nodrop", "ole-move", "ole-copy", "ole-link" };
+    for (int i = 1; i <= 4; i++) { var h = LoadCursorW(ole, (IntPtr)i); if (h == IntPtr.Zero) continue; var b = Render(h); if (!string.IsNullOrEmpty(dir)) b.Save(dir + "\\known-" + on[i] + ".png"); known[Sig(b)] = on[i]; }
+    int[] ids = { 32512, 32513, 32514, 32515, 32648, 32649, 32646 }; string[] nm = { "arrow", "ibeam", "wait", "cross", "no", "hand", "sizeall" };
+    for (int i = 0; i < ids.Length; i++) { var h = LoadCursorW(IntPtr.Zero, (IntPtr)ids[i]); if (h == IntPtr.Zero) continue; var b = Render(h); var s = Sig(b); if (!known.ContainsKey(s)) known[s] = nm[i]; }
+  }
+  public static string Kind(string save, string dir) {
+    if (known == null) Init(dir);
+    var ci = new CURSORINFO(); ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
+    if (!GetCursorInfo(ref ci)) return "?";
+    if ((ci.flags & 1) == 0) return "hidden";
+    var bmp = Render(ci.hCursor); if (!string.IsNullOrEmpty(save)) bmp.Save(save);
+    string sig = Sig(bmp); string k; return known.TryGetValue(sig, out k) ? k : "other:" + sig.Substring(0, 6);
+  }
+}
+'@
+function MakeCap($path) {
+  $cs = @"
+using System; using System.IO; using System.Text;
+public static class DnCap {
+  public static void Main(string[] args) {
+    var sb = new StringBuilder();
+    foreach (var a in args) sb.Append("arg=" + a + "\n");
+    File.AppendAllText(@"$Recv", sb.ToString() + "--\n", new UTF8Encoding(false));
+  }
+}
+"@
+  Add-Type -TypeDefinition $cs -OutputAssembly $path -OutputType WindowsApplication
+}
+function NewLink($path, $target, $arguments = '') {
+  $s = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
+  $s.TargetPath = $target
+  if ($arguments) { $s.Arguments = $arguments }
+  $s.Save()
+}
+function ExOpen($path, $x, $y, $w, $h, [switch]$Icons) {
+  Start-Process explorer.exe "`"$path`""
+  for ($i = 0; $i -lt 60; $i++) {
+    foreach ($win in @((New-Object -ComObject Shell.Application).Windows())) {
+      $p = try { $win.Document.Folder.Self.Path } catch { '' }
+      if ($p -eq $path) {
+        $hw = [IntPtr]$win.HWND
+        [L]::MoveWindow($hw, $x, $y, $w, $h, $true) | Out-Null
+        if ($Icons) { try { $win.Document.CurrentViewMode = 1; $win.Document.IconSize = 48 } catch { Log "ExOpen: view mode: $_" } }
+        Start-Sleep -Milliseconds 1200
+        return $hw
+      }
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  Log "ExOpen: no window for $path"
+  return [IntPtr]::Zero
+}
+function ExItem($hw, $leaf, $tries = 20) {
+  $root = [Windows.Automation.AutomationElement]::FromHandle($hw)
+  $isItem = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)
+  for ($k = 0; $k -lt $tries; $k++) {
+    foreach ($n in @($leaf, [IO.Path]::GetFileNameWithoutExtension($leaf))) {
+      $byName = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, $n)
+      $el = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, (New-Object Windows.Automation.AndCondition($isItem, $byName)))
+      if ($el) { return $el }
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  Log "ExItem: '$leaf' not in the window"
+  return $null
+}
+function ExPt($el) { $r = $el.Current.BoundingRectangle; return @([int]($r.Left + 40), [int](($r.Top + $r.Bottom) / 2)) }
+function ExSelect($hw, $leaves) {
+  $first = $null
+  foreach ($leaf in $leaves) {
+    $el = ExItem $hw $leaf
+    if (-not $el) { return $null }
+    $sel = $el.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+    if (-not $first) { $sel.Select(); $first = $el } else { $sel.AddToSelection() }
+    Start-Sleep -Milliseconds 120
+  }
+  return (ExPt $first)
+}
+# Any element of a window by name and control type name ('TreeItem', '' = any), as a point.
+function ExNamed($hw, $name, $type = '', $maxTop = 0) {
+  $root = [Windows.Automation.AutomationElement]::FromHandle($hw)
+  $byName = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, $name)
+  $wr = Rect $hw
+  foreach ($el in @($root.FindAll([Windows.Automation.TreeScope]::Descendants, $byName))) {
+    $ct = $el.Current.ControlType.ProgrammaticName
+    $r = $el.Current.BoundingRectangle
+    if ($r.Width -le 0) { continue }
+    if ($type -and $ct -notlike "*$type") { continue }
+    if ($maxTop -gt 0 -and ($r.Top - $wr.T) -gt $maxTop) { continue }
+    Log "ExNamed '$name' $ct at $([int]$r.Left),$([int]$r.Top) $([int]$r.Width)x$([int]$r.Height)"
+    return @([int]($r.Left + [math]::Min(30, $r.Width / 2)), [int](($r.Top + $r.Bottom) / 2))
+  }
+  Log "ExNamed: '$name' ($type) not found"
+  return $null
+}
+function Dialogs() {
+  $o = @()
+  foreach ($c in '#32770', 'OperationStatusWindow') { foreach ($h in @([W]::Tops($c))) { $o += "$c $([W]::Info($h)) [$([W]::Buttons($h))] {$(([W]::Statics($h) -replace '\s+', ' '))}" } }
+  return ($o -join ' || ')
+}
+function CloseDialogs() {
+  for ($i = 0; $i -lt 4; $i++) {
+    $any = $false
+    foreach ($h in @([W]::Tops('OperationStatusWindow'))) { $any = $true; [void][WinMsg]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Milliseconds 500 }
+    foreach ($h in @([W]::Tops('#32770'))) {
+      $any = $true
+      $t = [W]::Title($h)
+      $btns = [W]::Buttons($h)
+      $want = if ($t -match 'cancel all transfers') { 'Yes' } elseif ($btns -match "`tNo`t") { 'No' } elseif ($btns -match "`tCancel`t") { 'Cancel' } else { 'OK' }
+      $line = @($btns -split "`n" | Where-Object { $_ -match "`t$want`t" })[0]
+      if ($line) { $rc = ($line -split "`t")[3] -split ','; [G]::Click([int](([int]$rc[0] + [int]$rc[2]) / 2), [int](([int]$rc[1] + [int]$rc[3]) / 2)) } else { [G]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 150; [G]::Press(0x1B) }
+      Start-Sleep -Milliseconds 500
+    }
+    if (-not $any) { return }
+  }
+}
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class WinMsg {
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+}
+'@
+$Mods = [ordered]@{ 'plain' = @(); 'Ctrl' = @(0x11); 'Shift' = @(0x10); 'Alt' = @(0x12); 'Ctrl+Shift' = @(0x11, 0x10) }
+# A drag from one point to another; holds at the end, reads the cursor and the badge text, then
+# drops ('drop'), presses Esc ('esc') or keeps the button down ('hold').
+function DragProbe($x1, $y1, $x2, $y2, $keys = @(), [switch]$Right, $name = '', $end = 'drop', $hold = 600, $steps = 16) {
+  $down = 2; $up = 4
+  if ($Right) { $down = 8; $up = 0x10 }
+  [G]::MoveTo($x1, $y1); Start-Sleep -Milliseconds 200
+  [G]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 220
+  Glide $x1 $y1 ($x1 + 14) ($y1 + 14) 3 30
+  foreach ($k in $keys) { [G]::KeyDown($k); Start-Sleep -Milliseconds 40 }
+  Glide ($x1 + 14) ($y1 + 14) $x2 $y2 $steps 30
+  Start-Sleep -Milliseconds 250
+  [G]::MoveTo($x2 + 1, $y2 + 1); Start-Sleep -Milliseconds $hold
+  $r = @{ badge = ''; cursor = '' }
+  $save = ''; if ($name) { $save = "$PfShots\$name-cur.png" }
+  $r.cursor = [Cur]::Kind($save, $PfShots)
+  if ($name) { $r.badge = ((OcrText ([math]::Max(0, $x2 - 60)) ([math]::Max(0, $y2 - 30)) 460 170 $name) -replace '\s+', ' ').Trim() }
+  if ($end -eq 'esc') { [G]::Press(0x1B); Start-Sleep -Milliseconds 350; [G]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero) }
+  elseif ($end -eq 'drop') { [G]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero) }
+  Start-Sleep -Milliseconds 300
+  if ($end -ne 'hold') { foreach ($k in $keys) { [G]::KeyUp($k); Start-Sleep -Milliseconds 30 } }
+  Start-Sleep -Milliseconds 500
+  return $r
+}
+function LogPos() { $p = PfLogPath; if (-not (Test-Path $p)) { return 0 }; $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite'); $n = $fs.Length; $fs.Close(); return $n }
+function LogSince($pos, $regex) {
+  $p = PfLogPath; if (-not (Test-Path $p)) { return @() }
+  $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite'); $fs.Position = $pos
+  $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8); $buf = $sr.ReadToEnd(); $sr.Close()
+  return @($buf -split "`n" | Where-Object { $_ -match $regex })
+}
+# Process numbers of the instance under test: handles, GDI, USER, threads, private MB.
+function PfNums() {
+  $p = Get-Process pecofence -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -Last 1
+  if (-not $p) { return 'no process' }
+  $p.Refresh()
+  return "handles=$($p.HandleCount) gdi=$([Cur]::GetGuiResources($p.Handle, 0)) user=$([Cur]::GetGuiResources($p.Handle, 1)) threads=$($p.Threads.Count) privateMB=$([math]::Round($p.PrivateMemorySize64 / 1MB, 1))"
+}
+
+# Closes a popup menu by its Cancel row (Esc goes to the foreground window, which may be another one).
+function MenuCancel($m) {
+  $row = @(MenuRows $m) | Where-Object { $_.text -match '^(Cancel|取消)$' } | Select-Object -First 1
+  if ($row) { [G]::Click([int](($row.L + $row.R) / 2), [int](($row.T + $row.B) / 2)) } else { [G]::Press(0x1B) }
+  Start-Sleep -Milliseconds 500
+  CloseMenus
+}
+
+# Closes a popup menu by its Cancel row (Esc goes to the foreground window, which may be another one).
+function MenuCancel($m) {
+  $row = @(MenuRows $m) | Where-Object { $_.text -match '^(Cancel|取消)$' } | Select-Object -First 1
+  if ($row) { [G]::Click([int](($row.L + $row.R) / 2), [int](($row.T + $row.B) / 2)) } else { [G]::Press(0x1B) }
+  Start-Sleep -Milliseconds 500
+  CloseMenus
+}
+
+
+# ---- the checks of the stress round 2026-11-27, drags between PecoFence and other programs
+function Order($t) { return @(@(PfJson item list --fence $t) | Where-Object { $_ -and $_.name } | ForEach-Object { $_.name }) }
+function FR($t) { return (FenceGet $t).windowRect }
+function DumpText($t) { $w = DumpOf $t 4; if (-not $w) { return 'no dump' }; return "items=$(DumpVal $w 'items') selected=$(DumpVal $w 'selected') focused=$(DumpVal $w 'focused') scroll=$(DumpVal $w 'scroll')" }
+function DumpNum($t, $name) { $w = DumpOf $t 4; if (-not $w) { return -1 }; return [double](DumpVal $w $name) }
+function Setup0([string[]]$Script = @('sleep 3600000')) {
+  CloseMenus; CloseDialogs; CloseWindows
+  Start-Sleep -Milliseconds 800
+  Remove-Item -Recurse -Force $Dn -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force "$Dn\src" | Out-Null
+  [G]::SystemParametersInfoW(0x25, 1, [NullString]::Value, 3) | Out-Null
+  PfStart -Script $Script
+  ClearFences | Out-Null
+}
+function Fill($title, $prefix, $n) {
+  for ($i = 1; $i -le $n; $i++) { [IO.File]::WriteAllText((Join-Path $PfDesk ('{0}{1:D3} 文件.txt' -f $prefix, $i)), "x $i") }
+  Start-Sleep -Seconds $(if ($n -gt 100) { 6 } else { 3 })
+  Pf item move --glob "$prefix*" --to $title | Out-Null
+  Start-Sleep -Seconds 1
+}
+# Recordings for the before / after clips: only with --var Rec=before or after.
+. C:\pf\kit\rec.ps1
+if (-not (Get-Variable Rec -ErrorAction SilentlyContinue)) { $Rec = '' }
+function RecGo($id, $x, $y, $w, $h, $fps = 15) { if ($Rec) { RecStart "$id-$Rec" -X $x -Y $y -W $w -H $h -Fps $fps; Start-Sleep -Milliseconds 400 } }
+function RecM($text) { if ($Rec) { RecMark $text } }
+function RecEnd() { if ($Rec) { Start-Sleep -Milliseconds 600; RecStop } }
+# Press on a point, glide to another and rest there with the button down.
+function Carry($x1, $y1, $x2, $y2, $keys = @(), [switch]$Right, $rest = 900) {
+  $down = 2; if ($Right) { $down = 8 }
+  [G]::MoveTo($x1, $y1); Start-Sleep -Milliseconds 250
+  [G]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 220
+  Glide $x1 $y1 ($x1 + 14) ($y1 + 14) 3 30
+  foreach ($k in $keys) { [G]::KeyDown($k); Start-Sleep -Milliseconds 40 }
+  Glide ($x1 + 14) ($y1 + 14) $x2 $y2 26 30
+  [G]::MoveTo($x2 + 1, $y2 + 1); Start-Sleep -Milliseconds $rest
+}
+function LetGo($keys = @(), [switch]$Right) {
+  $up = 4; if ($Right) { $up = 0x10 }
+  [G]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 300
+  foreach ($k in $keys) { [G]::KeyUp($k); Start-Sleep -Milliseconds 30 }
+}
+
+function P02() {
+  trap { PfTrap $_; continue }
+  Case '02 setup'
+  Setup0 (DumpScript 250 12)
+  [Anim]::Set($true)
+  Pf fence create --title Docs --rect '700,60,340,300' | Out-Null
+  Pf fence create --title Sorted --rect '1050,60,340,300' | Out-Null
+  Fill 'Docs' 'a' 30
+  Fill 'Sorted' 'b' 30
+  Pf fence set Sorted sort name | Out-Null
+  New-Item -ItemType Directory -Force "$Dn\portal" | Out-Null
+  for ($i = 1; $i -le 30; $i++) { [IO.File]::WriteAllText("$Dn\portal\" + ('c{0:D3} 文件.txt' -f $i), 'x') }
+  Pf fence create --portal "$Dn\portal" --rect '700,400,340,300' | Out-Null
+  $script:ExSrc = ExOpen "$Dn\src" 10 60 640 420 -Icons
+  foreach ($n in 'm1 新文件.txt', 'n1 三个.txt', 'n2 三个.txt', 'n3 三个.txt', 'zz 末尾.txt', 'zy 末尾.txt') { Set-Content -LiteralPath "$Dn\src\$n" 'x' }
+  Start-Sleep -Seconds 2
+
+  Case '02 one file from Explorer let go between the first two icons of a 手动 fence'
+  $c1 = CellPt 'Docs' 1
+  $pos = LogPos
+  $p = ExSelect $script:ExSrc @('m1 新文件.txt')
+  RecGo 'dndout-02' 0 30 1060 470
+  RecM '从资源管理器把文件拖到栅栏第一、二个图标之间'
+  Carry $p[0] $p[1] ($c1[0] - 40) $c1[1]
+  Shot '02-hover'
+  RecM '松开鼠标'
+  LetGo
+  Start-Sleep -Seconds 2
+  RecM '结果'
+  Start-Sleep -Milliseconds 1500
+  RecEnd
+  $o = Order 'Docs'
+  $i = [array]::IndexOf($o, 'm1 新文件')
+  Check 'dndout-02 the file lands where it was let go (second place)' ($i -eq 1) "index $i of $($o.Count)"
+  Check 'dndout-02 the dropped file is selected' ((DumpNum 'Docs' 'selected') -eq 1) (DumpText 'Docs')
+  $at = @(LogSince $pos 'files of another program let go on a fence') | Select-Object -Last 1
+  Check 'dndout-02 the insertion place was shown and logged' ("$at" -match 'at=Some\(1\)') "$at"
+  $glide = @(LogSince $pos 'routed icon lands where it was let go') | Select-Object -Last 1
+  Check 'dndout-13 the icon glides in from the pointer' ("$glide" -match 'glide=true') "$glide"
+
+  Case '02 three files between the icons'
+  $c1 = CellPt 'Docs' 5
+  $p = ExSelect $script:ExSrc @('n1 三个.txt', 'n2 三个.txt', 'n3 三个.txt')
+  Carry $p[0] $p[1] ($c1[0] - 40) $c1[1]
+  LetGo
+  Start-Sleep -Seconds 3
+  $o = Order 'Docs'
+  $ix = @('n1 三个', 'n2 三个', 'n3 三个' | ForEach-Object { [array]::IndexOf($o, $_) })
+  Check 'dndout-02 three files take three places in a row there' ((($ix | Sort-Object) -join ',') -eq '5,6,7') "indices $($ix -join ',') of $($o.Count)"
+  Check 'dndout-02 all three are selected' ((DumpNum 'Docs' 'selected') -eq 3) (DumpText 'Docs')
+
+  Case '02 a file that sorts last in a sorted fence'
+  $f = FR 'Sorted'
+  $p = ExSelect $script:ExSrc @('zz 末尾.txt')
+  Carry $p[0] $p[1] ($f.x + 170) ($f.y + 150)
+  LetGo
+  Start-Sleep -Seconds 3
+  Shot '02-sorted-after'
+  Check 'dndout-02 a sorted fence scrolls to the dropped file and selects it' ((DumpNum 'Sorted' 'scroll') -gt 0 -and (DumpNum 'Sorted' 'selected') -eq 1) (DumpText 'Sorted')
+
+  Case '02 a file that sorts last in a folder fence'
+  $f = FR 'portal'
+  $p = ExSelect $script:ExSrc @('zy 末尾.txt')
+  Carry $p[0] $p[1] ($f.x + 170) ($f.y + 150)
+  LetGo
+  Start-Sleep -Seconds 3
+  Check 'dndout-02 a folder fence scrolls to the dropped file and selects it' ((DumpNum 'portal' 'scroll') -gt 0 -and (DumpNum 'portal' 'selected') -eq 1) (DumpText 'portal')
+  [Anim]::Set($false)
+}
+
+function P03() {
+  trap { PfTrap $_; continue }
+  Case '03 Shift on the Recycle Bin'
+  Setup0
+  Pf fence create --title Src --rect '260,60,300,200' | Out-Null
+  Set-Content -LiteralPath (Join-Path $PfDesk 's1 删除.txt') 'x'; Start-Sleep -Seconds 3
+  Pf item move (Join-Path $PfDesk 's1 删除.txt') --to Src | Out-Null; Start-Sleep -Seconds 1
+  $bin = ItemPt inbox 'Recycle Bin'
+  $p = CellPt 'Src' 0
+  RecGo 'dndout-03' 0 0 600 300
+  RecM '按住 Shift 把文件拖到回收站上'
+  Carry $p[0] $p[1] ($bin[0] + 6) ($bin[1] + 6) @(0x10)
+  RecM '看指针旁的文字'
+  Start-Sleep -Milliseconds 1200
+  $badge = ((OcrText 0 0 420 200 '03-badge') -replace '\s+', ' ').Trim()
+  RecEnd
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 300
+  LetGo @(0x10)
+  Start-Sleep -Milliseconds 600
+  CloseDialogs
+  Check 'dndout-03 with Shift the badge on the Recycle Bin says Delete' ($badge -match 'Delete' -and $badge -notmatch 'Move to') "badge '$badge'"
+}
+
+function P07() {
+  trap { PfTrap $_; continue }
+  Case '07 the right-button drag menu'
+  Setup0
+  Pf fence create --title Menu --rect '700,60,320,260' | Out-Null
+  $script:ExSrc = ExOpen "$Dn\src" 10 60 640 420 -Icons
+  Set-Content -LiteralPath "$Dn\src\r1 右键.txt" 'x'; Start-Sleep -Seconds 2
+  $f = FR 'Menu'
+  $p = ExSelect $script:ExSrc @('r1 右键.txt')
+  RecGo 'dndout-07' 560 40 620 380
+  RecM '用右键把文件从资源管理器拖进栅栏'
+  Carry $p[0] $p[1] ($f.x + 110) ($f.y + 110) -Right
+  RecM '松开，看菜单的顺序'
+  LetGo -Right
+  $m = MenuWin 3
+  $texts = if ($m -ne [IntPtr]::Zero) { ((@(MenuRows $m) | Where-Object { $_.text } | ForEach-Object { $_.text }) -join ' | ') } else { 'no menu' }
+  Start-Sleep -Milliseconds 1800
+  RecEnd
+  if ($m -ne [IntPtr]::Zero) { MenuCancel $m }
+  Check 'dndout-07 the menu rows come in File Explorer''s order' ($texts -eq 'Copy here | Move here | Create shortcuts here | Cancel') $texts
+}
+
+function P05() {
+  trap { PfTrap $_; continue }
+  Case '05 a dropped file replaces one of its name in another fence'
+  Setup0
+  Pf fence create --title Docs --rect '700,60,300,260' | Out-Null
+  Pf fence create --title Other --rect '1020,60,300,260' | Out-Null
+  $script:ExSrc = ExOpen "$Dn\src" 10 60 640 420 -Icons
+  $leaf = 'dup 报告.txt'
+  Set-Content -LiteralPath (Join-Path $PfDesk $leaf) 'old on the desktop'
+  Start-Sleep -Seconds 3
+  Pf item move (Join-Path $PfDesk $leaf) --to Other | Out-Null
+  Set-Content -LiteralPath "$Dn\src\$leaf" 'new from the folder, longer'
+  Start-Sleep -Seconds 1
+  $f = FR 'Docs'
+  $p = ExSelect $script:ExSrc @($leaf)
+  RecGo 'dndout-05' 0 30 1340 500 12
+  RecM '另一个栅栏里已有同名文件，把文件拖进左边的栅栏'
+  Carry $p[0] $p[1] ($f.x + 150) ($f.y + 150)
+  LetGo
+  Start-Sleep -Seconds 2
+  RecM '选“替换目标中的文件”'
+  $ok = OcrClick '^Replace the file'
+  Start-Sleep -Seconds 3
+  RecM '结果'
+  Start-Sleep -Milliseconds 1500
+  RecEnd
+  CloseDialogs
+  $now = ItemFence $leaf
+  Check 'dndout-05 the replaced file shows in the fence it was dropped on' ($ok -and $now -eq 'Docs') "clicked Replace $ok; the file is in '$now'; content '$(Get-Content -LiteralPath (Join-Path $PfDesk $leaf) -ErrorAction SilentlyContinue)'"
+  Case '05 a skipped file stays where it is'
+  $leaf = 'dup 跳过.txt'
+  Set-Content -LiteralPath (Join-Path $PfDesk $leaf) 'old on the desktop'
+  Start-Sleep -Seconds 3
+  Pf item move (Join-Path $PfDesk $leaf) --to Other | Out-Null
+  Set-Content -LiteralPath "$Dn\src\$leaf" 'new from the folder, longer'
+  Start-Sleep -Seconds 1
+  $p = ExSelect $script:ExSrc @($leaf)
+  Carry $p[0] $p[1] ($f.x + 150) ($f.y + 150)
+  LetGo
+  Start-Sleep -Seconds 2
+  $ok = OcrClick '^Skip this file'
+  Start-Sleep -Seconds 3
+  CloseDialogs
+  Check 'dndout-05 a file the user skips stays in its own fence' ((ItemFence $leaf) -eq 'Other' -and (Test-Path -LiteralPath "$Dn\src\$leaf")) "clicked Skip $ok; the file is in '$(ItemFence $leaf)'"
+}
+
+function P10() {
+  trap { PfTrap $_; continue }
+  Case '10 a picture dragged out of Edge'
+  Setup0
+  Pf fence create --title Web --rect '700,60,420,300' | Out-Null
+  $bmp = New-Object Drawing.Bitmap 160, 120; $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::OrangeRed); $g.FillEllipse([Drawing.Brushes]::White, 40, 20, 80, 80); $g.Dispose()
+  $bmp.Save("$Dn\pic.png", [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+  $html = '<!doctype html><html><head><meta charset="utf-8"><title>DNPAGE ready</title><style>body{margin:0;font-family:Segoe UI}a{font-size:44px;display:inline-block;margin:10px 20px}img{margin:6px 20px;width:160px;height:120px}</style></head><body><a href="https://example.com/some/page?x=1">LINKHERE</a><br><img id="pic" src="pic.png" alt="pic"></body></html>'
+  [IO.File]::WriteAllText("$Dn\page.html", $html, (New-Object Text.UTF8Encoding($false)))
+  $edge = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft\Edge\Application\msedge.exe'
+  Start-Process $edge -ArgumentList '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble', "--user-data-dir=$Dn\edgeprofile", '--new-window', "file:///$(("$Dn\page.html") -replace '\\', '/')"
+  $ew = [IntPtr]::Zero
+  for ($i = 0; $i -lt 60; $i++) { foreach ($h in @([W]::Tops('Chrome_WidgetWin_1'))) { if ([W]::Title($h) -match 'DNPAGE') { $ew = $h } }; if ($ew -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 500 }
+  [L]::MoveWindow($ew, 10, 60, 640, 520, $true) | Out-Null
+  [G]::MoveTo(1300, 760); Start-Sleep -Seconds 3
+  $er = Rect $ew
+  $link = OcrFind 'LINKHERE' $er.L $er.T ($er.R - $er.L) ($er.B - $er.T)
+  if (-not $link) { Check 'dndout-10 the page shows' $false "window $ew '$([W]::Title($ew))'"; return }
+  $pic = @(($link[0]), ($link[1] + 110))
+  $f = FR 'Web'
+  $before = @(Get-ChildItem -LiteralPath $PfDesk | ForEach-Object { $_.Name })
+  RecGo 'dndout-10' 0 30 1140 560 12
+  RecM '把网页里的图片拖进栅栏'
+  Carry $pic[0] $pic[1] ($f.x + 120) ($f.y + 130)
+  RecM '松开鼠标'
+  LetGo
+  Start-Sleep -Seconds 3
+  RecM '结果：栅栏里多出的文件'
+  Start-Sleep -Milliseconds 1500
+  RecEnd
+  $new = @(Get-ChildItem -LiteralPath $PfDesk | Where-Object { $before -notcontains $_.Name })
+  $desc = ($new | ForEach-Object { "$($_.Name) ($($_.Length) bytes) in '$(ItemFence $_.Name)'" }) -join '; '
+  Check 'dndout-10 the picture arrives as the picture, in the fence' ($new.Count -eq 1 -and $new[0].Name -eq 'pic.png' -and $new[0].Length -gt 500 -and (ItemFence 'pic.png') -eq 'Web') $desc
+  foreach ($n in $new) { Remove-Item -LiteralPath $n.FullName -Force -ErrorAction SilentlyContinue }
+  Start-Sleep -Seconds 1
+  $before = @(Get-ChildItem -LiteralPath $PfDesk | ForEach-Object { $_.Name })
+  Carry $link[0] $link[1] ($f.x + 120) ($f.y + 130)
+  LetGo
+  Start-Sleep -Seconds 3
+  $new = @(Get-ChildItem -LiteralPath $PfDesk | Where-Object { $before -notcontains $_.Name })
+  Check 'dndout-10 a link of the page is still an Internet shortcut' ($new.Count -eq 1 -and $new[0].Name -eq 'LINKHERE.url') (($new | ForEach-Object { $_.Name }) -join '; ')
+  Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.StartTime -ge $PfJobStart } | Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
+function P08() {
+  trap { PfTrap $_; continue }
+  Case '08 a link from a source that offers copy and move'
+  Setup0
+  $src = @'
+param([int]$x, [int]$y, $text)
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class DsShow { [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd); }
+"@
+$f = New-Object Windows.Forms.Form
+$f.Text = 'dragsrc url'; $f.StartPosition = 'Manual'; $f.Location = New-Object Drawing.Point($x, $y); $f.Size = New-Object Drawing.Size(240, 120)
+$l = New-Object Windows.Forms.Label; $l.Dock = 'Fill'; $l.Text = "link $text"; $f.Controls.Add($l)
+$l.Add_MouseDown({
+  $d = New-Object Windows.Forms.DataObject
+  $ms = New-Object IO.MemoryStream; $b = [Text.Encoding]::Unicode.GetBytes($text + [char]0); $ms.Write($b, 0, $b.Length); $d.SetData('UniformResourceLocatorW', $ms)
+  $d.SetData([Windows.Forms.DataFormats]::UnicodeText, $text)
+  # DragDropEffects.All is Copy | Move | Scroll: no Link.
+  $eff = $l.DoDragDrop($d, [Windows.Forms.DragDropEffects]::All)
+  Add-Content "$PSScriptRoot\dragsrc.log" "effect=$eff"
+})
+$f.Show()
+[void][DsShow]::ShowWindow($f.Handle, 1)
+[void][DsShow]::ShowWindow($f.Handle, 5)
+$f.TopMost = $true
+[Windows.Forms.Application]::Run($f)
+'@
+  [IO.File]::WriteAllText("$PfRun\dragsrc.ps1", $src, (New-Object Text.UTF8Encoding($true)))
+  Pf fence create --title Links --rect '700,60,420,300' | Out-Null
+  Start-Sleep -Seconds 1
+  $proc = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PfRun\dragsrc.ps1", '-x', '60', '-y', '500', '-text', 'https://example.com/docs' -WindowStyle Hidden -PassThru
+  for ($i = 0; $i -lt 50; $i++) { if ([G]::FindWindowW([NullString]::Value, 'dragsrc url') -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 200 }
+  Start-Sleep -Milliseconds 800
+  $f = FR 'Links'
+  $before = @(Get-ChildItem -LiteralPath $PfDesk | ForEach-Object { $_.Name })
+  Carry 150 570 ($f.x + 200) ($f.y + 150)
+  LetGo
+  Start-Sleep -Seconds 2
+  $said = "$(Get-Content "$PfRun\dragsrc.log" -Tail 1 -ErrorAction SilentlyContinue)"
+  $made = @(Get-ChildItem -LiteralPath $PfDesk -Filter '*.url' | Where-Object { $before -notcontains $_.Name })
+  Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+  Check 'dndout-08 the source of the link hears Copy, the .url is made' ($said -eq 'effect=Copy' -and $made.Count -eq 1) "source: '$said'; made: $(($made | ForEach-Object { $_.Name }) -join ', ')"
+  $made | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
+function P15() {
+  trap { PfTrap $_; continue }
+  Case '15 Ctrl+Z after 300 icons went to the Recycle Bin'
+  Setup0
+  Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+  Pf fence create --title Many --rect '700,40,880,500' | Out-Null
+  Fill 'Many' 'y' 300
+  Start-Sleep -Seconds 2
+  $inbox0 = @(PfJson item list --fence inbox).Count
+  $bin = ItemPt inbox 'Recycle Bin'
+  $f = FR 'Many'
+  $c0 = CellPt 'Many' 0
+  RecGo 'dndout-15' 0 0 1600 860 6
+  RecM '全选栅栏里的 300 个文件，拖进回收站'
+  [G]::Click($c0[0], $c0[1]); Start-Sleep -Milliseconds 300
+  Chord 0x11 0x41; Start-Sleep -Milliseconds 600
+  Carry $c0[0] $c0[1] ($bin[0] + 6) ($bin[1] + 6)
+  LetGo
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  while ($sw.Elapsed.TotalSeconds -lt 60) { $c = -1; try { $c = (FenceGet 'Many').itemCount } catch { }; if ($c -eq 0) { break }; Start-Sleep -Milliseconds 300 }
+  Start-Sleep -Seconds 2
+  CloseDialogs
+  RecM '点一下栅栏，按 Ctrl+Z'
+  [G]::Click($f.x + 300, $f.y + 14); Start-Sleep -Milliseconds 400
+  Chord 0x11 0x5A
+  $sw = [Diagnostics.Stopwatch]::StartNew(); $last = -1; $same = 0
+  while ($sw.Elapsed.TotalSeconds -lt 60) {
+    $c = -1; try { $c = (FenceGet 'Many').itemCount } catch { }
+    if ($c -ge 300) { break }
+    if ($c -eq $last -and $c -gt 0) { $same++ } else { $same = 0 }
+    if ($same -ge 20) { break }
+    $last = $c; Start-Sleep -Milliseconds 300
+  }
+  Start-Sleep -Seconds 2
+  RecM '结果'
+  Start-Sleep -Seconds 2
+  RecEnd
+  Shot '15-after'
+  $inFence = (FenceGet 'Many').itemCount
+  $loose = @(PfJson item list --fence inbox).Count - $inbox0
+  Check 'dndout-15 all 300 files are back in their fence, none loose on the desktop' ($inFence -eq 300 -and $loose -eq 0) "in the fence $inFence, loose in 「桌面」 $loose, on the desktop $(@(Get-ChildItem -LiteralPath $PfDesk -Filter 'y*').Count)"
+  $kept = @(PfLogAll | Where-Object { $_ -match 'records of deleted desktop items dropped' }) | Select-Object -Last 1
+  Log "orphans: $kept"
+}
+
+if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'AB' }
+if (-not (Get-Variable Only -ErrorAction SilentlyContinue)) { $Only = '' }
+function Wanted($id) { return (-not $Only) -or (($Only -split ',') -contains $id) }
+if ($Part -match 'A') {
+  if (Wanted '02') { P02 }
+  if (Wanted '03') { P03 }
+  if (Wanted '07') { P07 }
+  if (Wanted '05') { P05 }
+}
+if ($Part -match 'B') {
+  if (Wanted '10') { P10 }
+  if (Wanted '08') { P08 }
+  if (Wanted '15') { P15 }
+}
+Case 'cleanup'
+CloseMenus
+CloseDialogs
+CloseWindows
+Clear-RecycleBin -Force -ErrorAction SilentlyContinue
