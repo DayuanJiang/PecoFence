@@ -784,6 +784,14 @@ impl FenceDropHandler {
                 pecofence_core::i18n::text("已%1排序，不能调整顺序"),
                 sort_label(v.sort).to_string(),
             )
+        } else if on_bin && effect != DropEffect::None && key_state & dragdrop::MK_SHIFT != 0 {
+            // Shift on the Recycle Bin deletes for good (the drop asks first): the badge says
+            // so before the release, with File Explorer's warning sign and word.
+            (
+                DropImage::Warning,
+                pecofence_core::i18n::text("删除"),
+                String::new(),
+            )
         } else {
             drop_description(effect, insert)
         };
