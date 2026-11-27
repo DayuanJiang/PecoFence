@@ -2279,8 +2279,16 @@ fn a_names_text_box_is_as_wide_as_the_text_and_as_tall_as_its_lines() {
     };
     // 「ab」: 14 px wide, one line of 16 px.
     let r = hit::label_text_box(label, 14, 16, 3);
-    assert_eq!((r.left, r.right), (126, 146), "14 px around the centre 136, 3 beside");
-    assert_eq!((r.top, r.bottom), (200, 216), "one line, not the label's two");
+    assert_eq!(
+        (r.left, r.right),
+        (126, 146),
+        "14 px around the centre 136, 3 beside"
+    );
+    assert_eq!(
+        (r.top, r.bottom),
+        (200, 216),
+        "one line, not the label's two"
+    );
     // A name that fills the label: the box is the label's width, never more.
     let r = hit::label_text_box(label, 80, 32, 3);
     assert_eq!((r.left, r.right), (100, 172));

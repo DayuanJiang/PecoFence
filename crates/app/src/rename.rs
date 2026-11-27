@@ -382,10 +382,11 @@ pub fn rename_hidden_suffix(display_name: &str, file_name: &str, is_folder: bool
 
 /// A name no file can have: empty once Win32 drops trailing dots and spaces, or holding a
 /// reserved character or one of the 32 control characters Windows refuses (a NUL would end
-/// the name early in the rename call).
+/// the name early in the rename call). The DEL character (what Ctrl+Backspace typed into an
+/// EDIT control) is refused as well: Windows would take it, and no one could see or type it.
 pub fn invalid_file_name(name: &str) -> bool {
     let name = name.trim().trim_end_matches(['.', ' ']);
-    name.is_empty() || has_reserved_char(name) || name.chars().any(|c| c < ' ')
+    name.is_empty() || has_reserved_char(name) || name.chars().any(|c| c < ' ' || c == '\u{7f}')
 }
 
 /// The characters Explorer refuses in a file name.
@@ -1201,6 +1202,7 @@ mod tests {
         assert!(invalid_file_name("what?"));
         assert!(invalid_file_name("note.txt\0junk"));
         assert!(invalid_file_name("a\tb"));
+        assert!(invalid_file_name("abc def\u{7f}"));
         assert!(!invalid_file_name("note"));
         assert!(!invalid_file_name("report.txt"));
         // Trailing dots and spaces are dropped by Win32, not refused.
