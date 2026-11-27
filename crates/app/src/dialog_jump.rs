@@ -11,9 +11,10 @@
 //!   dialog is in front, so Ctrl+G stays free in every other window.
 //! - While Listary runs, coming back from Explorer leaves the jump to Listary's own Quick
 //!   Switch (see `listary_running`); Ctrl+G and folder fences still jump.
-//! - An old-style dialog (Explorer's file list and a file name box but no address bar: 3ds
-//!   Max's and AutoCAD's, #263) jumps in all these ways too; the folder goes through its file
-//!   name box (`dialogs::jump`).
+//! - The old-style Windows dialog (Explorer's file list, the standard file name box and OK
+//!   button, no address bar: 3ds Max's, #263) jumps in all these ways too; the folder goes
+//!   through its file name box (`dialogs::jump`). A program's own dialog around a file list
+//!   (AutoCAD's) is not taken for a file dialog; the log lists its controls.
 //!
 //! While the tool is off and has never been offered, a file dialog that comes to the front
 //! while an Explorer window shows another folder is offered a jump there (`set_offering`); the
