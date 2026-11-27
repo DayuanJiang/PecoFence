@@ -326,7 +326,7 @@ pub(super) fn on_mousemove(
         let released_over: std::rc::Rc<std::cell::RefCell<Option<(String, bool)>>> =
             std::rc::Rc::default();
         let peeking = behavior.floating.get();
-        let skip_drop = (!from_portal || peeking).then(|| -> dragdrop::SkipDrop {
+        let skip_drop = (!from_portal || peeking || !right_drag).then(|| -> dragdrop::SkipDrop {
             let skipped = skipped.clone();
             let released_over = released_over.clone();
             let behavior = behavior.clone();
@@ -334,7 +334,12 @@ pub(super) fn on_mousemove(
             Box::new(move |keys| {
                 let (hit, class, on_desktop) = window_under_cursor();
                 *released_over.borrow_mut() = Some((class.clone(), on_desktop));
-                let skip = !from_portal
+                // A folder fence's files let go on the bare desktop with the left button end
+                // here too: PecoFence moves them itself, so they land where they were let go
+                // and Ctrl+Z brings them back (Explorer's own drop put them in the first free
+                // cell, filed them by the rules, and left nothing to undo). A right-button
+                // drag from a folder fence still gets Explorer's menu.
+                let skip = (!from_portal || !right_drag)
                     && on_desktop
                     && dragdrop::modifier_effect(keys, true) == DropEffect::Move
                     && !pecofence_platform::shell_icons::desktop_icon_drop_target(hit);
@@ -416,13 +421,15 @@ pub(super) fn on_mousemove(
             // Bare desktop (`skip_drop` ended the drag there, or a hidden
             // ListView accepted nothing, so the effect is None): keep
             // "back to the inbox". A Ctrl / Alt drop
-            // means duplicate, not relocate. A portal's files really moved
-            // there; the desktop watcher files them. A right-button drop on one of Windows'
+            // means duplicate, not relocate. A portal's files let go there with the left
+            // button go the same way (the App moves the files to the desktop); with Ctrl,
+            // Alt or the right button Explorer took them, and the desktop watcher files
+            // them. A right-button drop on one of Windows'
             // own desktop icons ended in Explorer's menu: 取消 there (effect None) leaves the
             // icons in their fence.
             Some(r)
                 if on_desktop
-                    && !from_portal
+                    && (!from_portal || skipped.get())
                     && matches!(r.effect, DropEffect::None | DropEffect::Move)
                     && (!right_drag || skipped.get()) =>
             {

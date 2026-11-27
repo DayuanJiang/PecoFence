@@ -1912,6 +1912,25 @@ impl App {
         items: &[ItemId],
         at: Option<crate::commands::DesktopDrop>,
     ) {
+        // Files of a folder fence let go on the bare desktop: they are moved to the desktop
+        // and become new icons of 「桌面」 a moment later. They land where they were let go,
+        // as the new icons of a right-click on the desktop do (`desktop_menu_at`).
+        if let Some(at) = at.as_ref().filter(|at| at.bare)
+            && items.iter().any(|id| self.state.is_portal_item(*id))
+        {
+            tracing::info!(
+                cursor = ?at.cursor,
+                items = items.len(),
+                "files of a folder fence let go on the desktop: their icons will land at that point"
+            );
+            self.desktop_menu_at = Some((
+                Instant::now(),
+                POINT {
+                    x: at.cursor.0,
+                    y: at.cursor.1,
+                },
+            ));
+        }
         let placed = self
             .state
             .inbox_id()
