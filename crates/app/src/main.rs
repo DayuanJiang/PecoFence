@@ -96,6 +96,10 @@ pub(crate) fn log_dir() -> Option<std::path::PathBuf> {
     Some(dir)
 }
 
+/// The size at which a log file is put aside as the previous one while the app runs (every
+/// roll of a fence, every menu writes a line or two: about 1 MB for 2,500 of them).
+const LOG_MAX_BYTES: u64 = 16 << 20;
+
 /// Starts this run's `current` log file, keeping the last run's as `previous` (a crash report
 /// needs the log of the run that crashed). A second instance (PECOFENCE_INSTANCE) keeps its own
 /// files.
@@ -144,15 +148,20 @@ fn init_logging(instance: Option<&str>) {
     let dir = log_dir();
     // Both files are written on threads of their own: a line never waits for the disk on
     // the thread that logs it (`pecofence_core::log_file`).
-    let file = dir
-        .as_deref()
-        .and_then(|d| start_log(d, instance, brand::LOG, brand::PREVIOUS_LOG))
-        .map(log_file::background);
-    let share = dir
-        .as_deref()
-        .and_then(|d| start_log(d, instance, brand::SHARE_LOG, brand::PREVIOUS_SHARE_LOG))
-        .map(log_file::background)
-        .map(share_log::ShareLayer::new);
+    // A file that reached `LOG_MAX_BYTES` becomes the previous log, as at a start, and the
+    // run goes on in a new one: a PC that is never switched off wrote one file for weeks.
+    let capped = |current: &'static str, previous: &'static str| {
+        let d = dir.clone()?;
+        let instance = instance.map(str::to_owned);
+        let file = start_log(&d, instance.as_deref(), current, previous)?;
+        Some(log_file::background_capped(
+            file,
+            LOG_MAX_BYTES,
+            move || start_log(&d, instance.as_deref(), current, previous),
+        ))
+    };
+    let file = capped(brand::LOG, brand::PREVIOUS_LOG);
+    let share = capped(brand::SHARE_LOG, brand::PREVIOUS_SHARE_LOG).map(share_log::ShareLayer::new);
     match file {
         Some(file) => {
             let file = std::sync::Mutex::new(file);
