@@ -662,6 +662,45 @@ function P06() {
   Start-Sleep -Seconds 3
   $cell = CellOf 'k2 链接 - Shortcut.lnk'
   Check 'dndout-06 the shortcut made with Alt lands in the cell where it was let go' ($cell -eq $want2) "let go at $($spot2 -join ','), cell $want2; the shortcut is in cell $cell"
+
+  Case '06 files dragged from File Explorer onto the bare desktop'
+  $script:ExSrc = ExOpen "$Dn\src" 10 60 640 380 -Icons
+  foreach ($n in 'e1 图片.png', 'e2 图片.png', 'e3 图片.png', 'e4 图片.png') { Set-Content -LiteralPath "$Dn\src\$n" 'x' }
+  Start-Sleep -Seconds 2
+  $spot3 = FreeSpot 700 640
+  $want3 = "$([math]::Floor(($spot3[0] - 4) / 80)),$([math]::Floor(($spot3[1] - 4) / 96))"
+  $p = ExSelect $script:ExSrc @('e1 图片.png')
+  RecGo 'dndout-06b' 0 0 1340 860 12
+  RecM '把文件从资源管理器拖到桌面空白处'
+  Carry $p[0] $p[1] $spot3[0] $spot3[1]
+  RecM '松开鼠标'
+  LetGo
+  [G]::MoveTo($spot3[0] + 200, $spot3[1] - 140)
+  Start-Sleep -Seconds 3
+  RecM '结果：文件出现的位置'
+  Start-Sleep -Milliseconds 1500
+  RecEnd
+  $cell = CellOf 'e1 图片.png'
+  Check 'dndout-06 a file dragged from File Explorer onto the bare desktop lands in the cell where it was let go' ($cell -eq $want3) "let go at $($spot3 -join ','), cell $want3; the file is in cell $cell"
+  $spot4 = FreeSpot 760 520
+  $c4 = @([math]::Floor(($spot4[0] - 4) / 80), [math]::Floor(($spot4[1] - 4) / 96))
+  $p = ExSelect $script:ExSrc @('e2 图片.png', 'e3 图片.png', 'e4 图片.png')
+  Carry $p[0] $p[1] $spot4[0] $spot4[1]
+  LetGo
+  [G]::MoveTo($spot4[0] + 200, $spot4[1] - 140)
+  Start-Sleep -Seconds 4
+  $cells = @('e2 图片.png', 'e3 图片.png', 'e4 图片.png' | ForEach-Object { CellOf $_ })
+  $near = @($cells | Where-Object { $xy = $_ -split ','; $xy.Count -eq 2 -and [math]::Abs([int]$xy[0] - $c4[0]) -le 2 -and [math]::Abs([int]$xy[1] - $c4[1]) -le 2 }).Count
+  Check 'dndout-06 three files dragged there land around that place' ($near -eq 3) "let go at cell $($c4 -join ','); the files are in cells $($cells -join ' ')"
+  # no drag: a new file while the pointer rests on the bare desktop goes to the first free cell
+  Start-Sleep -Seconds 2
+  $rest = FreeSpot 600 760
+  [G]::MoveTo($rest[0], $rest[1]); Start-Sleep -Seconds 1
+  Set-Content -LiteralPath (Join-Path $PfDesk 'n1 新文件.png') 'x'
+  Start-Sleep -Seconds 3
+  $cell = CellOf 'n1 新文件.png'
+  $under = "$([math]::Floor(($rest[0] - 4) / 80)),$([math]::Floor(($rest[1] - 4) / 96))"
+  Check 'dndout-06 a file that appears without a drag still goes to the first free cell' ($cell -match '^[01],' -and $cell -ne $under) "pointer at cell $under; the new file is in cell $cell"
 }
 
 if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABC' }

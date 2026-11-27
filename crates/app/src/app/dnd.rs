@@ -44,6 +44,57 @@ pub fn url_shortcut_base_name(name: Option<&str>, url: &str) -> String {
     }
 }
 
+/// `EVENT_SYSTEM_CAPTUREEND`: a window let go of the mouse.
+const SYSTEM_CAPTUREEND: u32 = 0x0009;
+/// How long a mouse release over the bare desktop stands for a drop there
+/// (`watch_desktop_drops`): the dropped files show on the desktop well within it.
+pub(super) const DROP_PLACE_FOR: Duration = Duration::from_secs(3);
+
+/// Files dragged out of another program onto the bare desktop are taken by Explorer's desktop:
+/// PecoFence only sees new files there, and put their icons into the first free cell, far
+/// from where they were let go (the Windows desktop leaves them there). This hook hears every
+/// window of another program let go of the mouse. With the left button up and the pointer
+/// over the bare desktop, that was a drag that ended there, and the icons that are new in the
+/// next seconds go to that place (`Command::NewDesktopIconsAt`, guessed). The desktop's own
+/// captures (a click, a rectangle drawn on it) do not count; a drag ended with Esc has the
+/// button still down.
+pub(super) fn watch_desktop_drops(
+    queue: CommandQueue,
+) -> Option<pecofence_platform::winevent::WinEventHook> {
+    let hook = pecofence_platform::winevent::WinEventHook::install(
+        SYSTEM_CAPTUREEND,
+        SYSTEM_CAPTUREEND,
+        Box::new(move |_event, captured| {
+            if window::key_down_async(msg::VK_LBUTTON) {
+                return;
+            }
+            let pt = window::cursor_pos();
+            let under = desktop::class_name(desktop::root_ancestor(desktop::window_from_point(
+                pt.x, pt.y,
+            )));
+            if !matches!(
+                under.as_str(),
+                "Progman" | "WorkerW" | "SHELLDLL_DefView" | "SysListView32"
+            ) {
+                return;
+            }
+            if desktop::window_thread(captured) == desktop::window_thread(desktop::shell_window()) {
+                return;
+            }
+            tracing::debug!(
+                x = pt.x,
+                y = pt.y,
+                "another program let go of the mouse over the bare desktop: new icons of the next seconds go there"
+            );
+            queue.push(Command::NewDesktopIconsAt { pt, guessed: true });
+        }),
+    );
+    if let Err(error) = &hook {
+        tracing::warn!(%error, "drops on the bare desktop are not heard: the hook failed");
+    }
+    hook.ok()
+}
+
 impl App {
     /// Moves real files into a portal's folder (drop from Explorer, drag from another fence,
     /// menu "移动到栅栏"). Uses the shell so collisions/undo behave like Explorer.

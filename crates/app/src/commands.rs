@@ -252,10 +252,16 @@ pub enum Command {
     /// 像桌面一样排列: the icons of 「桌面」 that glided or faded out are at rest; its window,
     /// which reached to them meanwhile, fits its cells again.
     DesktopIconsAtRest,
-    /// A drag out of a fence ended on the bare desktop with a copy or a shortcut (Ctrl, Alt):
-    /// Explorer makes the new file there, and its icon goes to the cell where it was let go
-    /// (screen px), as what the desktop's menu makes goes under the right-click.
-    NewDesktopIconsAt(pecofence_platform::POINT),
+    /// Files are about to appear on the desktop that were let go at `pt` of the bare desktop
+    /// (screen px): their icons go to the cell there, as what the desktop's menu makes goes
+    /// under the right-click. Known for a drag out of a fence that ended there with a copy or
+    /// a shortcut (Ctrl, Alt: Explorer makes the new file); `guessed` for a drag out of
+    /// another program, which is only heard as a mouse release over the bare desktop
+    /// (`watch_desktop_drops`) and stands for a few seconds.
+    NewDesktopIconsAt {
+        pt: pecofence_platform::POINT,
+        guessed: bool,
+    },
     /// Files dropped from Explorer onto a fence with the effect the drop reported (Explorer's
     /// modifier table: Ctrl copy, Alt / Ctrl+Shift shortcut, otherwise move).
     ExternalDrop {

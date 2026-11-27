@@ -477,13 +477,19 @@ pub(super) fn on_mousemove(
                     && class != anchor::FENCE_CLASS =>
             {
                 if on_desktop && r.effect == DropEffect::Copy {
-                    queue.push(Command::NewDesktopIconsAt(window::cursor_pos()));
+                    queue.push(Command::NewDesktopIconsAt {
+                        pt: window::cursor_pos(),
+                        guessed: false,
+                    });
                 }
                 queue.push(Command::DragOutFinished);
             }
             // Alt on the bare desktop: Explorer makes a shortcut there.
             Some(r) if on_desktop && r.effect == DropEffect::Link => {
-                queue.push(Command::NewDesktopIconsAt(window::cursor_pos()));
+                queue.push(Command::NewDesktopIconsAt {
+                    pt: window::cursor_pos(),
+                    guessed: false,
+                });
             }
             _ => {}
         }

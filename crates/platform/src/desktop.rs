@@ -72,6 +72,12 @@ pub fn window_pid(hwnd: HWND) -> u32 {
     pid
 }
 
+/// The thread a window belongs to (0 when the window is gone).
+pub fn window_thread(hwnd: HWND) -> u32 {
+    // SAFETY: plain FFI call.
+    unsafe { GetWindowThreadProcessId(hwnd, None) }
+}
+
 pub fn style(hwnd: HWND) -> u32 {
     // SAFETY: plain FFI call.
     unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 }

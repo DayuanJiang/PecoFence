@@ -448,6 +448,8 @@ pub struct App {
     /// Gives the foreground back when a hidden progress window of Windows takes it
     /// (`fileops::watch_progress_windows`).
     _progress_watch: Option<pecofence_platform::winevent::WinEventHook>,
+    /// Hears drags of other programs that end on the bare desktop (`dnd::watch_desktop_drops`).
+    _desktop_drop_watch: Option<pecofence_platform::winevent::WinEventHook>,
     /// Files a shell delete is running for; another Delete leaves them out (`start_shell_delete`).
     deleting: HashSet<PathBuf>,
     /// CLI requests waiting for the UI thread (see `ipc_server.rs` / `ipc.rs`).
@@ -828,7 +830,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::GlideEnded(_)
             | Command::DesktopCellsPlaced { .. }
             | Command::DesktopIconsAtRest
-            | Command::NewDesktopIconsAt(_)
+            | Command::NewDesktopIconsAt { .. }
             | Command::BeginFenceRename(_)
             | Command::EndItemRename { .. }
             | Command::RenameItemEnter { .. }
@@ -2231,6 +2233,7 @@ impl App {
             fileops_running: 0,
             fileop_serial: 0,
             _progress_watch: fileops::watch_progress_windows(),
+            _desktop_drop_watch: None,
             deleting: HashSet::new(),
             ipc_pending,
             _ipc: ipc,
@@ -2364,6 +2367,7 @@ impl App {
             live_told_page: None,
         };
         app.state.current_desktop = App::read_current_desktop();
+        app._desktop_drop_watch = dnd::watch_desktop_drops(app.queue.clone());
         app.drop_plain_secrets();
         // Watch the wallpaper settings, virtual-desktop state and Explorer's copies of the
         // picture; any signal starts a bounded burst of fast reads, because the image may arrive
@@ -3368,12 +3372,22 @@ impl App {
                     }
                 }
             }
-            Command::NewDesktopIconsAt(pt) => {
+            Command::NewDesktopIconsAt { pt, guessed } => {
                 tracing::debug!(
                     ?pt,
-                    "a copy or a shortcut dragged onto the bare desktop: the new icon goes where it was let go"
+                    guessed,
+                    "files let go on the bare desktop: their new icons go where they were let go"
                 );
-                self.desktop_menu_at = Some((Instant::now(), pt));
+                // A guess is good for the drop it was made for: a few seconds, where the
+                // desktop menu's click stands for half a minute.
+                let since = if guessed {
+                    Instant::now()
+                        .checked_sub(fences::MENU_PLACE_FOR - dnd::DROP_PLACE_FOR)
+                        .unwrap_or_else(Instant::now)
+                } else {
+                    Instant::now()
+                };
+                self.desktop_menu_at = Some((since, pt));
             }
             Command::ExternalUrlDrop {
                 url,
