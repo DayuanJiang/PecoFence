@@ -433,12 +433,17 @@ impl FenceViewState {
     /// the pointer, as those branches track the offset themselves, and while Windows' size or
     /// move loop runs: that loop reads a posted WM_MOUSEMOVE as a pointer position on the
     /// screen, so a refresh posted when icons finished gliding after a column change made the
-    /// held edge jump to another width and back, about five times a second.
+    /// held edge jump to another width and back, about five times a second. Skipped too while
+    /// something is dragged over the fence (a drag counts as the pointer on it): OLE's drag
+    /// loop, which runs on this thread for a drag out of our own fences, reads the posted
+    /// message as "the button is up" and ends the drag at once, as a drop on another window.
     pub(super) fn request_hover_refresh(&self) {
         if !self.mouse_inside
             || self.marquee.is_some()
             || self.drag.is_some()
             || self.ole_drag
+            || super::dnd::FenceDropHandler::internal().is_some()
+            || window::key_down_async(msg::VK_LBUTTON)
             || self.scrollbar_pressed()
             || self
                 .behavior
