@@ -2380,7 +2380,7 @@ async function runTests() {
     assert(card.hidden, 'Update card shown without update info (Store edition)');
     assert(autoCard.hidden, 'The automatic check switch shown in the Store edition');
     const show = async update => { current().update = update; frame.contentWindow.testUpdate(update); await settle(); };
-    const installer = { edition: 'installer', version: '0.1.4', hasSetup: true };
+    const installer = { edition: 'installer', version: '0.1.4', installs: true };
     await show({ ...installer, state: 'idle', version: null });
     assert(!card.hidden && button.textContent === '检查更新' && !button.disabled && !button.classList.contains('accent') && status.textContent === '', 'Idle card wrong');
     assert(!autoCard.hidden && autoSwitch.getAttribute('aria-checked') === 'true', 'The automatic check switch not shown on');
@@ -2401,10 +2401,15 @@ async function runTests() {
     button.click(); assert(lastAction() === 'installUpdate', 'Install not requested');
     await show({ ...installer, state: 'downloading' });
     assert(button.disabled && button.textContent === '下载并安装' && status.textContent === '正在下载新版本…', 'Downloading state wrong');
-    await show({ ...installer, state: 'available', hasSetup: false });
+    await show({ ...installer, state: 'available', installs: false });
     assert(button.textContent === '打开下载页', 'A release without setup offered an install');
+    // The ZIP edition replaces its own files with the release's zip; a winget copy, or a
+    // release without the zip, opens the release page.
     await show({ ...installer, edition: 'zip', state: 'available' });
-    assert(status.textContent === '有新版本 0.1.4' && button.textContent === '打开下载页', 'ZIP card wrong: ' + status.textContent);
+    assert(status.textContent.startsWith('有新版本 0.1.4。') && button.textContent === '下载并安装', 'ZIP card wrong: ' + status.textContent);
+    button.click(); assert(lastAction() === 'installUpdate', 'The ZIP edition did not ask for the update');
+    await show({ ...installer, edition: 'zip', state: 'available', installs: false });
+    assert(status.textContent === '有新版本 0.1.4' && button.textContent === '打开下载页', 'ZIP card without a zip wrong: ' + status.textContent);
     button.click(); assert(lastAction() === 'openReleasePage', 'Release page not requested');
     await show({ ...installer, state: 'downloadFailed', version: null });
     assert(status.textContent === '请稍后再试，或到 pecofence.jiang.jp 下载最新版本：没能下载新版本。' && button.textContent === '检查更新', 'Download failure wrong');

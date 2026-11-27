@@ -97,6 +97,7 @@ mod testscript;
 mod tools;
 mod undo;
 mod updates;
+pub(crate) use updates::finish_zip_update;
 mod usage;
 mod vdesktops;
 mod view;

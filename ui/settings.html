@@ -3211,7 +3211,8 @@
   document.getElementById('repairIcons').onclick = () => send({ type: 'action', name: 'repairIcons' });
   document.getElementById('quitApp').onclick = () => send({ type: 'action', name: 'quit' });
 
-  // 关于 → 更新: an installed copy downloads and runs the new setup, a ZIP opens the release page
+  // 关于 → 更新: an installed copy downloads and runs the new setup, a ZIP copy replaces its own
+  // files with the release's zip (`installs`); a copy that does neither opens the release page
   // (the site's download section when the release was read from the site's copy).
   let update = null;
   const renderUpdate = () => {
@@ -3221,7 +3222,7 @@
     document.getElementById('updateAutoCard').hidden = !update;
     if (!update) return;
     const s = update.state, version = update.version;
-    const install = update.edition === 'installer' && update.hasSetup;
+    const install = update.installs;
     const status = document.getElementById('updateStatus');
     status.textContent =
       s === 'checking' ? t("正在检查更新…")

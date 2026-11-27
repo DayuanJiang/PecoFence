@@ -99,12 +99,14 @@ def latest_release(repository, languages, origin):
     in crates/core/src/updates.rs). It is built from the latest *published* release, read from
     GitHub now, never from this checkout's version: a version shows up here only once its
     installers exist. `notes` holds the first point of that tag's Store notes per language (the
-    line of the app's update card); the app builds the setup's address and the page itself."""
+    line of the app's update card); the app builds the setup's address and the page itself.
+    `zip` is the size of the portable ZIP in bytes: the ZIP edition replaces its own files with
+    that file and takes no download of another size."""
     name = repository.removeprefix("https://github.com/")
     release = json.loads(fetch(f"https://api.github.com/repos/{name}/releases/latest"))
     tag = release["tag_name"]
     version = tag.removeprefix("v")
-    assets = {asset["name"] for asset in release["assets"]}
+    assets = {asset["name"]: asset["size"] for asset in release["assets"]}
     if f"pecofence-v{version}-x64-portable.zip" not in assets:
         raise ValueError(f"release {tag} has no portable ZIP")
     notes = {}
@@ -125,6 +127,7 @@ def latest_release(repository, languages, origin):
         if line:
             notes[code] = line
     return {"version": version, "setup": f"pecofence-v{version}-x64-setup.exe" in assets,
+            "zip": assets[f"pecofence-v{version}-x64-portable.zip"],
             "page": f"{origin}/#download", "notes": notes}
 
 

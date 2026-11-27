@@ -619,6 +619,7 @@
   "正在下载新版本…": "Neue Version wird heruntergeladen…",
   "请稍后再试，或到 pecofence.jiang.jp 下载最新版本：没能连上 GitHub 和 PecoFence 网站，检查不了更新。": "Versuche es später noch einmal oder lade die neueste Version von pecofence.jiang.jp herunter: GitHub und die PecoFence-Website sind nicht erreichbar, daher konnte nicht nach Updates gesucht werden.",
   "请稍后再试，或到 pecofence.jiang.jp 下载最新版本：没能下载新版本。": "Versuche es später noch einmal oder lade die neueste Version von pecofence.jiang.jp herunter: Das Update konnte nicht heruntergeladen werden.",
+  "没能自动更新，请在打开的页面下载新版本。": "Das Update ließ sich nicht automatisch installieren. Lade die neue Version von der geöffneten Seite herunter.",
   "为空时自动隐藏": "Ausblenden, wenn leer",
   "像桌面一样排列": "Wie den Desktop anordnen",
   "图标像 Windows 桌面上一样从屏幕左上角一列一列往下排，绕开其他栅栏。关闭后“桌面”变回普通栅栏，可以移动和调整大小": "Die Symbole stehen wie auf dem Windows-Desktop in Spalten ab der oberen linken Bildschirmecke, um die anderen Bereiche herum. Ausgeschaltet ist „Desktop“ wieder ein normaler Bereich, den du verschieben und in der Größe ändern kannst",

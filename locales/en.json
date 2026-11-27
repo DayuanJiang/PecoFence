@@ -619,6 +619,7 @@
   "正在下载新版本…": "Downloading the new version…",
   "请稍后再试，或到 pecofence.jiang.jp 下载最新版本：没能连上 GitHub 和 PecoFence 网站，检查不了更新。": "Try again later, or get the latest version from pecofence.jiang.jp: couldn't reach GitHub or the PecoFence website to check for updates.",
   "请稍后再试，或到 pecofence.jiang.jp 下载最新版本：没能下载新版本。": "Try again later, or get the latest version from pecofence.jiang.jp: couldn't download the update.",
+  "没能自动更新，请在打开的页面下载新版本。": "The update couldn't be installed automatically. Download the new version from the page that just opened.",
   "为空时自动隐藏": "Hide when empty",
   "像桌面一样排列": "Arrange like the desktop",
   "图标像 Windows 桌面上一样从屏幕左上角一列一列往下排，绕开其他栅栏。关闭后“桌面”变回普通栅栏，可以移动和调整大小": "The icons stand down columns from the top-left corner of the screen, as on the Windows desktop, around the other fences. Turn it off to make the Desktop fence a normal fence you can move and resize",

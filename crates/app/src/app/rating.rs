@@ -215,7 +215,13 @@ impl App {
             return;
         }
         if self.update_notice().is_some_and(is) {
-            record_notice("update", event);
+            // The card after a ZIP update that failed counts apart from the update card.
+            let card = if self.update_failure_card() {
+                "update_failed"
+            } else {
+                "update"
+            };
+            record_notice(card, event);
             self.on_update_notice(event);
             return;
         }

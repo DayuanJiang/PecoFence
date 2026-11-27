@@ -249,9 +249,10 @@ impl TrayIcon {
 
     /// Shows a toast/balloon notification. Windows shows one only for an icon that is in the
     /// notification area, so an unwanted icon is added for as long as the notification shows:
-    /// until [`Self::balloon_gone`] or [`Self::end_loan`].
+    /// until [`Self::balloon_gone`] or [`Self::end_loan`]. An empty `text` takes the
+    /// notification on screen away.
     pub fn show_info(&self, title: &str, text: &str, warning: bool) {
-        if !self.wanted.get() {
+        if !self.wanted.get() && !text.is_empty() {
             if let Err(e) = self.add() {
                 tracing::debug!(error = %e, "hidden tray icon not added for a notification");
             }

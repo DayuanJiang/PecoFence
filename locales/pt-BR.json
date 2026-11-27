@@ -619,6 +619,7 @@
   "正在下载新版本…": "Baixando a nova versão…",
   "请稍后再试，或到 pecofence.jiang.jp 下载最新版本：没能连上 GitHub 和 PecoFence 网站，检查不了更新。": "Tente novamente mais tarde ou baixe a versão mais recente em pecofence.jiang.jp: não foi possível conectar ao GitHub nem ao site do PecoFence para verificar atualizações.",
   "请稍后再试，或到 pecofence.jiang.jp 下载最新版本：没能下载新版本。": "Tente novamente mais tarde ou baixe a versão mais recente em pecofence.jiang.jp: não foi possível baixar a atualização.",
+  "没能自动更新，请在打开的页面下载新版本。": "Não foi possível atualizar automaticamente. Baixe a nova versão na página que foi aberta.",
   "为空时自动隐藏": "Ocultar quando estiver vazio",
   "像桌面一样排列": "Organizar como a área de trabalho",
   "图标像 Windows 桌面上一样从屏幕左上角一列一列往下排，绕开其他栅栏。关闭后“桌面”变回普通栅栏，可以移动和调整大小": "Os ícones ficam em colunas a partir do canto superior esquerdo da tela, como na área de trabalho do Windows, em volta dos outros grupos. Desativado, “Área de trabalho” volta a ser um grupo normal que você pode mover e redimensionar",

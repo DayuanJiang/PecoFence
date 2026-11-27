@@ -619,6 +619,7 @@
   "正在下载新版本…": "Téléchargement de la nouvelle version…",
   "请稍后再试，或到 pecofence.jiang.jp 下载最新版本：没能连上 GitHub 和 PecoFence 网站，检查不了更新。": "Réessayez plus tard, ou téléchargez la dernière version sur pecofence.jiang.jp : impossible de joindre GitHub et le site de PecoFence pour rechercher les mises à jour.",
   "请稍后再试，或到 pecofence.jiang.jp 下载最新版本：没能下载新版本。": "Réessayez plus tard, ou téléchargez la dernière version sur pecofence.jiang.jp : impossible de télécharger la mise à jour.",
+  "没能自动更新，请在打开的页面下载新版本。": "La mise à jour automatique a échoué. Téléchargez la nouvelle version sur la page qui vient de s’ouvrir.",
   "为空时自动隐藏": "Masquer quand il est vide",
   "像桌面一样排列": "Disposer comme le Bureau",
   "图标像 Windows 桌面上一样从屏幕左上角一列一列往下排，绕开其他栅栏。关闭后“桌面”变回普通栅栏，可以移动和调整大小": "Les icônes se rangent en colonnes depuis le coin supérieur gauche de l’écran, comme sur le Bureau Windows, autour des autres groupes. Désactivé, « Bureau » redevient un groupe normal, que vous pouvez déplacer et redimensionner",

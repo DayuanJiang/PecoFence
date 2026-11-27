@@ -94,7 +94,8 @@ from a few central places of the program:
   taken). Version 0.4.0 records only Ctrl+G, as `hotkey`.
 - **`notice`**, when a card in the corner was clicked or went away, with the card and how:
   `undo`, `tip`, `whats_new`, `dialog_jump_offer`, `dialog_jump_on`, `roll_tip`, `folder_tip`,
-  `rule_tip`, `rule_added`, `live_wallpaper`, `update` or `rating`, then `.action` (clicked),
+  `rule_tip`, `rule_added`, `live_wallpaper`, `update`, `update_failed` (the card after the
+  ZIP edition could not update itself) or `rating`, then `.action` (clicked),
   `.dismissed` (closed, or left until it went) or `.declined` (its 「不用」 button); for
   example `update.action`. A rating card that was left until it went is `rating.timeout`
   from 0.5.2 (it comes again later; `rating.dismissed` is then its × alone). Version 0.4.0
