@@ -1585,13 +1585,16 @@ impl FenceViewState {
     }
 
     /// The item a drag let go at a client-pixel point drops onto (a folder, a program), as
-    /// `hit_item`. Where the drag can also reorder (icons of our fences over a 手动 fence), only
-    /// the icon itself takes them; its name and the room beside it put the icons at that place in
-    /// the order. With the whole cell taking them, a fence of program shortcuts could hardly be
-    /// reordered: every drop opened the dragged file with the program under it (feedback #162).
+    /// `hit_item`. For icons of our fences over a fence that keeps icons (手动 or sorted), only
+    /// the icon itself takes them; its name and the room beside it put the icons at that place
+    /// in the order (手动), or into the fence where its sorting puts them. With the whole cell
+    /// taking them, a fence of program shortcuts could hardly be reordered, and nothing could
+    /// be moved into a full sorted one: every drop opened the dragged file with the program
+    /// under it (feedback #162, then the same for sorted fences). A folder fence and the
+    /// freely placed 「桌面」 keep the whole cell.
     pub(super) fn drop_onto_item(&self, x_px: i32, y_px: i32, internal: bool) -> Option<usize> {
         let i = self.hit_item(x_px, y_px)?;
-        if !internal || self.places_freely() || self.insertion_at(x_px, y_px).is_none() {
+        if !internal || self.places_freely() || self.is_portal {
             return Some(i);
         }
         self.on_item_icon(i, x_px, y_px).then_some(i)
