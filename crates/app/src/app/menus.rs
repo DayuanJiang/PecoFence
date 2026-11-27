@@ -357,6 +357,8 @@ impl App {
             false,
         )
         .icon(glyph::MONITOR)
+        // Three groups: what shows, what is made new, what acts on all fences.
+        .separator()
         .item(
             CMD_NEW_FENCE,
             pecofence_core::i18n::text("新建栅栏"),
@@ -390,6 +392,7 @@ impl App {
             false,
         )
         .icon(glyph::SEARCH)
+        .separator()
         .item(
             CMD_PEEK,
             &match self.peek_hotkey {
