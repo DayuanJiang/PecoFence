@@ -1538,11 +1538,12 @@ impl App {
                     .map(|e| e.to_string());
                 let ms = crate::share_log::millis(started.elapsed());
                 if ms >= 1000.0 {
+                    let ext = shell::log_ext(&path);
                     tracing::info!(
                         ms,
                         ok = error.is_none(),
                         online_only,
-                        file_ext = shell::log_ext(&path),
+                        file_ext = ext.as_str(),
                         place = shell::path_place(&path),
                         "launch: the shell took long to open the item (it waits while Windows downloads an online-only file)"
                     );
@@ -1576,13 +1577,19 @@ impl App {
             .map(|mut d| d.drain(..).collect())
             .unwrap_or_default();
         for l in done {
-            match (l.error, l.item) {
+            let Launched {
+                item,
+                path,
+                is_folder,
+                error,
+            } = l;
+            match (error, item) {
                 (Some(error), _) => {
-                    tracing::warn!(path = %l.path.display(), place = shell::path_place(&l.path), %error, "launch failed")
+                    tracing::warn!(path = %path.display(), place = shell::path_place(&path), %error, "launch failed")
                 }
                 (None, Some((item, from))) => {
                     self.note_opened(item);
-                    self.folder_opened(item, from, &l.path, l.is_folder);
+                    self.folder_opened(item, from, &path, is_folder);
                 }
                 (None, None) => {}
             }
