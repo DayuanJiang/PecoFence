@@ -374,3 +374,6 @@ marquee-fill       1   ec2    release fb216-marquee-fill.ps1
 sort-chevron       2   ec2    release fb217-sort-chevron.ps1
 # List and details views: a click and a drag on the icon, the name, another column's text and the empty parts of a row (feedback #218).
 row-blank          2   ec2    release fb218-row-blank.ps1
+# An icon's name box: every way it ends (Enter, Esc, a click on the desktop, a click in another fence, Alt+Tab to Notepad) in an ordinary fence, the desktop fence, a folder fence and a tab (#184, PR #257).
+rename-focus-1     4   ec2    release pr257-rename-focus.ps1         --var Click=single
+rename-focus-2     3   ec2    release pr257-rename-focus.ps1         --var Click=double
