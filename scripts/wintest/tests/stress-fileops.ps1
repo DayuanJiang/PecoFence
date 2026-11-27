@@ -257,7 +257,7 @@ if ($Part -match 'H') {
   Case 'H fileops-10 Tab takes the name'
   $p = ItemAt 'Files' 'f12 文件'
   [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; ParkMouse
-  RecStart 'fileops-10' -X $RX -Y $RY -W $RW -H 200 -Fps 20
+  RecStart 'fileops-10' -X $RX -Y $RY -W $RW -H 330 -Fps 20
   Start-Sleep -Milliseconds 300
   RecMark '按 F2，输入新名称'
   [G]::Press(0x71); SfWaitRename 2000 | Out-Null; Start-Sleep -Milliseconds 300
