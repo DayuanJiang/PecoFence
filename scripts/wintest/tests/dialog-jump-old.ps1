@@ -25,6 +25,12 @@ function WaitLookIn($dlg, $want) {
 }
 function OldDialog($mode, $dir, $name, $out, [string[]]$more = @()) {
   Remove-Item $out -ErrorAction SilentlyContinue
+  # Windows opens a program's file dialog in the folder its last dialog ended in, whatever --dir
+  # says, once the program has used one: what an earlier run left in the registry is cleared, so
+  # that the dialog starts in --dir on every box.
+  foreach ($k in 'LastVisitedPidlMRU', 'LastVisitedPidlMRULegacy') {
+    Remove-Item "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\ComDlg32\$k" -Recurse -ErrorAction SilentlyContinue
+  }
   Start-Process "$PfExtra\pf_old_dialog.exe" -ArgumentList (@($mode, '--dir', "`"$dir`"", '--name', "`"$name`"", '--out', $out) + $more)
   $title = if ($mode -eq 'save') { 'Old Save' } else { 'Old Open' }
   for ($i = 0; $i -lt 50; $i++) { $h = [G]::FindWindowW('#32770', $title); if ($h -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 100 }
