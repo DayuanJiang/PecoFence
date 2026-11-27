@@ -420,13 +420,23 @@ if ($Part -match 'L') {
   RecStart 'fileops-12' -X 420 -Y 440 -W 1180 -H 420 -Fps 6
   Start-Sleep -Milliseconds 500
   RecMark '2000 个文件删进回收站以后，按 Ctrl+Z'
-  [G]::KeyDown(0x11); [G]::Press(0x5A); [G]::KeyUp(0x11)
+  Chord 0x11 0x5A
+  # The look at the files is put off while Explorer's desktop does not answer (it is at times busy for
+  # a while after so large a delete): the notice comes with the first look that is not put off.
+  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count - 3
+  $t = [Diagnostics.Stopwatch]::StartNew(); $looked = $false
+  while (-not $looked -and $t.ElapsedMilliseconds -lt 150000) {
+    Start-Sleep -Milliseconds 500
+    $looked = [bool](@(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0 | Where-Object { $_ -match 'undo of a delete: are the files back' -and $_ -notmatch 'at_work=true' }).Count)
+  }
+  $lookMs = [int]$t.ElapsedMilliseconds
+  $putOff = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0 | Where-Object { $_ -match 'undo of a delete: are the files back' -and $_ -match 'at_work=true' }).Count
   # Read until the notice's own line shows: the first frames of a notice that slides in hold its title only.
-  $toast = ToastOcr 'Ctrl|回收站|Recycle' 14
+  $toast = ToastOcr 'Ctrl|回收站|Recycle' 8
   Start-Sleep -Seconds 2
   RecStop
   $back = SfCount '\.dat$'
-  Check 'L1 Windows brings nothing back, and a notice says where the files are' ($back -eq 0 -and "$toast" -match 'Ctrl|回收站|Recycle') "files back: $back of 2000; notice: [$toast]"
+  Check 'L1 Windows brings nothing back, and a notice says where the files are' ($back -eq 0 -and "$toast" -match 'Ctrl|回收站|Recycle') "files back: $back of 2000; notice: [$toast]; the look came $lookMs ms after Ctrl+Z, put off $putOff times before because Explorer did not answer"
   ClearPfNotices
   Clear-RecycleBin -Force -ErrorAction SilentlyContinue
 }
@@ -439,20 +449,29 @@ if ($Part -match 'N') {
   foreach ($k in 1..2000) { [IO.File]::WriteAllText((Join-Path $PfDesk ('m{0:D4} 多.dat' -f $k)), "file $k") }
   $t = [Diagnostics.Stopwatch]::StartNew(); while (@(SfNames 'Many').Count -lt 2000 -and $t.ElapsedMilliseconds -lt 60000) { Start-Sleep -Milliseconds 800 }
   ParkMouse; Start-Sleep -Seconds 5
-  $p = CellPt 'Many' 3; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
-  [G]::Press(0x2E)
-  $t = [Diagnostics.Stopwatch]::StartNew(); while ((SfCount '\.dat$') -ge 2000 -and $t.ElapsedMilliseconds -lt 30000) { Start-Sleep -Milliseconds 200 }
-  $deleted = (SfCount '\.dat$') -eq 1999
-  Start-Sleep -Milliseconds 2500
-  ClearPfNotices
-  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
-  Chord 0x11 0x5A
-  # Windows' own undo takes 10 to 60 s here; Explorer's desktop answers nothing meanwhile.
-  $t = [Diagnostics.Stopwatch]::StartNew(); while ((SfCount '\.dat$') -lt 2000 -and $t.ElapsedMilliseconds -lt 150000) { Start-Sleep -Milliseconds 700 }
-  $ms = [int]$t.ElapsedMilliseconds; $back = (SfCount '\.dat$') -ge 2000
-  $looks = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0 | Where-Object { $_ -match 'undo of a delete: are the files back' })
-  $said = @($looks | Where-Object { $_ -match 'back=0' -and $_ -notmatch 'at_work=true' }).Count
-  Check 'N1 the file comes back, and no notice said meanwhile that this delete cannot be undone' ($deleted -and $back -and $said -eq 0) "deleted: $deleted; back: $back after $ms ms; looks at the files meanwhile: $($looks.Count), of them with the notice: $said"
+  # Three rounds: Windows' undo is quick at times (under a second) and takes 10 to 60 s at others,
+  # mostly from the second one on; Explorer's desktop answers nothing meanwhile.
+  $rounds = @(); $said = 0; $waited = 0; $allBack = $true
+  foreach ($round in 1..3) {
+    $p = CellPt 'Many' (2 + $round); [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+    [G]::Press(0x2E)
+    $t = [Diagnostics.Stopwatch]::StartNew(); while ((SfCount '\.dat$') -ge 2000 -and $t.ElapsedMilliseconds -lt 60000) { Start-Sleep -Milliseconds 200 }
+    $deleted = (SfCount '\.dat$') -eq 1999
+    Start-Sleep -Milliseconds 2500
+    ClearPfNotices
+    $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
+    Chord 0x11 0x5A
+    $t = [Diagnostics.Stopwatch]::StartNew(); while ((SfCount '\.dat$') -lt 2000 -and $t.ElapsedMilliseconds -lt 150000) { Start-Sleep -Milliseconds 700 }
+    $ms = [int]$t.ElapsedMilliseconds; $back = (SfCount '\.dat$') -ge 2000
+    Start-Sleep -Milliseconds 6500
+    $looks = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0 | Where-Object { $_ -match 'undo of a delete: are the files back' })
+    $saidNow = @($looks | Where-Object { $_ -match 'back=0' -and $_ -notmatch 'at_work=true' }).Count
+    $waitedNow = @($looks | Where-Object { $_ -match 'at_work=true' }).Count
+    $said += $saidNow; $waited += $waitedNow; $allBack = $allBack -and $deleted -and $back
+    $rounds += "round $($round): deleted $deleted, back $back after $ms ms, looks $($looks.Count), put off $waitedNow, notice $saidNow"
+    ClearPfNotices
+  }
+  Check 'N1 every file comes back, and no notice said meanwhile that this delete cannot be undone' ($allBack -and $said -eq 0) "$($rounds -join '; '); looks put off because Explorer was still at work: $waited"
   ClearPfNotices
   Pf fence delete Many | Out-Null
   Get-ChildItem -LiteralPath $PfDesk -Filter '*.dat' | Remove-Item -Force -ErrorAction SilentlyContinue
