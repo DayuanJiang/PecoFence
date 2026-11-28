@@ -889,7 +889,7 @@ function ContentDraws($id, $since) {
     $at = LogTime $l
     if ($null -eq $at -or $at -lt $since) { continue }
     if ($l -match ' ms=([0-9.]+)') { $ms += [double]$Matches[1] }
-    if ($l -match 'parts=Some') { $parts++; $last = 'parts' } else { $whole++; $last = 'whole' }
+    if ($l -match 'part="?cells') { $parts++; $last = 'parts' } else { $whole++; $last = 'whole' }
   }
   return @($parts, $whole, [math]::Round($ms, 1), $last)
 }
