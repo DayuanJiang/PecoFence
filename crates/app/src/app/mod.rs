@@ -1894,7 +1894,16 @@ impl App {
                             if let Ok(mut guard) = cell.try_borrow_mut()
                                 && let Some(app) = guard.as_mut()
                             {
+                                // The next frame an animation asks for waits until this
+                                // frame's drawing is on its way to the screen
+                                // (`FrameClock::request`). Not inside a menu's or a drag's
+                                // loop: the thread's own loop is not there to say when.
+                                let frames = app.ctx.frames.clone();
+                                if window::outermost_message() {
+                                    frames.frame_begins();
+                                }
                                 app.on_frame();
+                                frames.frame_ends();
                             } else if !menu_frames::menu_frame() {
                                 // A modal loop holds the App (a popup menu's loop ticks the
                                 // fences itself, a dialog's gets the frame again shortly).
@@ -2211,6 +2220,10 @@ impl App {
                 );
             }))
         };
+        {
+            let frames = frames.clone();
+            window::set_queue_idle_hook(move || frames.queue_idle());
+        }
         // The drag feedback's fades run on the frame clock too.
         let feedback_frames = frames.clone();
         let ctx = Rc::new(FenceContext {
