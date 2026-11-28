@@ -875,6 +875,10 @@ fn window_under_cursor() -> (HWND, String, bool) {
 const SHIELD_CLASS: &str = "PecoFence.DragShield";
 /// From this many dragged icons on the shield is up; fewer go on as before.
 const SHIELD_FROM: usize = 20;
+/// The shield's own timer while it is out of the way for Ctrl or Alt: it looks this often
+/// whether both keys are up again (`ShieldTarget::steps_aside`).
+const TIMER_SHIELD_BACK: usize = 1;
+const SHIELD_BACK_MS: u32 = 50;
 
 /// An unseen window over all monitors and under every other window, up while many desktop
 /// icons are dragged out of a fence. Windows' desktop looks at every dragged file when the
@@ -901,8 +905,10 @@ struct ShieldTarget {
 
 impl ShieldTarget {
     /// The keys ask for a copy or a shortcut: that is Windows' desktop's to make (copies with
-    /// its own names, "- Shortcut" links). The shield goes out of the way for the rest of
-    /// this drag, and the desktop under it meets the drag as it does with fewer icons.
+    /// its own names, "- Shortcut" links). The shield goes out of the way while a key is
+    /// held, and the desktop under it meets the drag as it does with fewer icons. Its timer
+    /// brings it back when both keys are up: a Ctrl touched once left the rest of the drag
+    /// to Windows' desktop, and a plain move of 2,000 icons waited its ten seconds again.
     fn steps_aside(&self, key_state: u32) -> bool {
         if dragdrop::modifier_effect(key_state, true) == DropEffect::Move {
             return false;
@@ -912,6 +918,7 @@ impl ShieldTarget {
             "drag shield: Ctrl or Alt is held, it goes out of the way and Windows' desktop takes the drag"
         );
         self.window.hide();
+        self.window.set_timer(TIMER_SHIELD_BACK, SHIELD_BACK_MS);
         true
     }
 }
@@ -985,8 +992,21 @@ impl DragShield {
                     style::EX_NOREDIRECTIONBITMAP | style::EX_NOACTIVATE | style::EX_TOOLWINDOW,
                 )
                 .bounds(left, top, right - left, bottom - top)
-                .create(Box::new(|_hwnd, message, _wparam, _lparam| match message {
+                .create(Box::new(|hwnd, message, wparam, _lparam| match message {
                     msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
+                    msg::WM_TIMER if wparam == TIMER_SHIELD_BACK => {
+                        if !window::key_down_async(msg::VK_CONTROL)
+                            && !window::key_down_async(msg::VK_MENU)
+                        {
+                            window::kill_timer(hwnd, TIMER_SHIELD_BACK);
+                            let _ = desktop::send_to_bottom(hwnd);
+                            desktop::show_no_activate(hwnd);
+                            tracing::info!(
+                                "drag shield: Ctrl and Alt are up, it is back under the drag"
+                            );
+                        }
+                        Some(0)
+                    }
                     _ => None,
                 }))
                 .ok()

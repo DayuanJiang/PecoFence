@@ -19,7 +19,8 @@
 #      places on: the other icons glide each time (frames from the log; --var Scale=150 on a
 #      2400x1350 session at 150 %)
 #   H  N=60 icons dragged to another fence, then into an Explorer window: the drag shield (up
-#      from 20 icons, so that Windows' desktop does not see the drag) takes neither drop
+#      from 20 icons, so that Windows' desktop does not see the drag) takes neither drop; with
+#      Ctrl held it is out of the way, and back when Ctrl is let go
 #   T  N=30 folders shown in fences: each fence hears of a new file, and the app has a few
 #      watcher threads, not one per folder
 # Every check states the fixed behaviour. On df3bcdc6: D never answered within 80 s and took
@@ -646,6 +647,34 @@ if ($Part -eq 'H') {
   Check "H1 the icons dragged to another fence are in it" ($have -eq $N -and $inB -eq $N) $d
   Check "H2 the icons dragged into the Explorer window are in its folder" ($inDst -eq $N) $d
   Check "H3 the shield was up for both drags and took no drop" ($shield -eq 2 -and $toShield -eq 0) $d
+  # Ctrl touched and let go while the icons are over the bare desktop: the shield goes out of
+  # the way and comes back, and the release is PecoFence's own move of the icons.
+  $have4 = SpFill 'SP 丙' '40,560,420,280' 'spi' 30
+  $spot = FreeSpot 1250 760
+  for ($k = 0; $k -lt 30 -and -not $spot; $k++) { Start-Sleep -Seconds 1; $spot = FreeSpot 1250 760 }
+  $p = CellPt 'SP 丙' 1
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  [G]::KeyDown(0x11); Start-Sleep -Milliseconds 30; [G]::Press(0x41); Start-Sleep -Milliseconds 30; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 600
+  $pos = SpLogLen
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 200
+  MDown; Start-Sleep -Milliseconds 200
+  Glide $p[0] $p[1] ($p[0] + 14) ($p[1] + 14) 3 30
+  Glide ($p[0] + 14) ($p[1] + 14) $spot[0] $spot[1] 14 35
+  Start-Sleep -Milliseconds 400
+  [G]::KeyDown(0x11); Start-Sleep -Milliseconds 100
+  Glide $spot[0] $spot[1] ($spot[0] + 6) ($spot[1] + 4) 3 40
+  Start-Sleep -Milliseconds 300
+  [G]::KeyUp(0x11); Start-Sleep -Milliseconds 500
+  Glide ($spot[0] + 6) ($spot[1] + 4) ($spot[0] + 20) ($spot[1] + 10) 4 40
+  Start-Sleep -Milliseconds 400
+  MUp
+  $r4 = SpWatch { (SpInFence 'SP 丙') -lt $have4 } 15000
+  $t = SpLogFrom $pos
+  $aside = [regex]::Matches($t, 'it goes out of the way').Count
+  $back = [regex]::Matches($t, 'it is back under the drag').Count
+  $ours = $t -match 'drag-out finished[^\r\n]*on_desktop=true[^\r\n]*class=PecoFence\.DragShield'
+  $left4 = SpInFence 'SP 丙'
+  Check "H4 Ctrl touched and let go during the drag: the shield is back and the release is PecoFence's own move (it stayed away for the rest of the drag: Windows' desktop took the drop)" ($have4 -eq 30 -and $aside -ge 1 -and $back -ge 1 -and $ours) "icons at the start: $have4, in the fence after the drop: $left4; the shield went out of the way $aside times and came back $back times; the release came to the shield: $ours"
   foreach ($win in @((New-Object -ComObject Shell.Application).Windows())) { $pp = try { $win.Document.Folder.Self.Path } catch { '' }; if ($pp -eq $dst) { try { $win.Quit() } catch { } } }
   PfQuit
   Get-ChildItem -LiteralPath $dst -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
