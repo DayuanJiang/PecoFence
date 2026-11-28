@@ -954,6 +954,13 @@ impl App {
             }
             // The page has drawn the state (and the page or fence it was asked for) in the
             // window, which stood in the page's background colour until now.
+            // The page finished what a close asked of it (a name being typed is saved by
+            // the message before this one): the hidden window goes.
+            Some("closed") => {
+                if let Some(h) = &self.settings {
+                    h.page_closed();
+                }
+            }
             Some("drawn") => {
                 if let Some(h) = self.settings.as_mut().filter(|h| !h.drawn) {
                     h.drawn = true;

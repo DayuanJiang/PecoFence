@@ -4050,8 +4050,8 @@
     else if (m.type === 'showFeedback') showFeedback(!!m.crash);
     else if (m.type === 'toast') toast(m.text, !!m.error, m.undo ? () => send({ type: 'action', name: m.undo }) : null);
     // The window is closing: a box that is being typed in (栅栏名称) saves as it does when it
-    // loses the keyboard. The host waits a moment for what this sends.
-    else if (m.type === 'closing') { const a = document.activeElement; if (a && a !== document.body && a.blur) a.blur(); }
+    // loses the keyboard. The host waits for `closed`, which comes after what the box sent.
+    else if (m.type === 'closing') { const a = document.activeElement; if (a && a !== document.body && a.blur) a.blur(); send({ type: 'closed' }); }
     else if (m.type === 'pickedColor') pickedColor(m.target, m.hex);
     else if (m.type === 'update') { update = m.update; renderUpdate(); }
     else if (m.type === 'peekHotkeyResult') { peekRecorder.result(m); renderPeekHotkey(); }

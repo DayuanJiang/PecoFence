@@ -148,11 +148,18 @@ const REVEAL_FALLBACK_MS: u32 = 3000;
 const THEME_TIMER: usize = 2;
 /// `WM_TIMER` id of the host window: a settings window asked to close is destroyed.
 const CLOSE_TIMER: usize = 3;
-/// How long the hidden window waits for what the page still has to say (a name typed into a
-/// box is sent when the box loses the keyboard; the answer takes a few milliseconds).
-const CLOSE_AFTER_MS: u32 = 150;
+/// How long the hidden window waits at most for the page to say it has finished (`closed`,
+/// after what a name typed into a box sends when the box loses the keyboard). The page
+/// answers in a few milliseconds; a fixed 150 ms without an answer lost the name when the
+/// page was busy.
+const CLOSE_AFTER_MS: u32 = 1000;
 /// How long the title bar waits for the page before it changes anyway.
 const THEME_FALLBACK_MS: u32 = 250;
+/// `WM_TIMER` id of the host window: a close that came while the state was in use is asked
+/// again. A call to the browser (bounds, focus, a posted message) lets messages sent by other
+/// programs in while a handler holds the state, a `WM_CLOSE` among them.
+const CLOSE_AGAIN_TIMER: usize = 4;
+const CLOSE_AGAIN_MS: u32 = 15;
 
 pub struct SettingsHost {
     window: Window,
@@ -327,8 +334,14 @@ impl SettingsHost {
                             Some(0)
                         }
                         msg::WM_TIMER if wparam == THEME_TIMER => {
+                            // The state in use by a message being handled: the timer comes
+                            // again.
+                            let Ok(mut s) = state.try_borrow_mut() else {
+                                return Some(0);
+                            };
                             window::kill_timer(hwnd, THEME_TIMER);
-                            let pending = state.borrow_mut().pending_theme.take();
+                            let pending = s.pending_theme.take();
+                            drop(s);
                             if let Some((mode, mica)) = pending {
                                 tracing::debug!(
                                     ?kind,
@@ -344,14 +357,23 @@ impl SettingsHost {
                         // page is told to finish its edit, the window hides at once and goes
                         // when the page's answer had time to arrive.
                         msg::WM_CLOSE if kind == HostKind::Settings => {
-                            let (closing, page) = {
-                                let mut s = state.borrow_mut();
-                                let page = match s.closing {
-                                    Closing::No => s.webview.take(),
-                                    _ => None,
-                                };
-                                (s.closing, page)
+                            // A close sent by another program can arrive inside a call to
+                            // the browser that a handler makes with the state in hand (a
+                            // resize, the focus): taking the state here ended PecoFence
+                            // ("already borrowed"). It is asked again once that call is over.
+                            let Ok(mut s) = state.try_borrow_mut() else {
+                                window::set_timer(hwnd, CLOSE_AGAIN_TIMER, CLOSE_AGAIN_MS);
+                                tracing::info!(
+                                    "settings: close asked inside a call to the browser, asked again in a moment"
+                                );
+                                return Some(0);
                             };
+                            let page = match s.closing {
+                                Closing::No => s.webview.take(),
+                                _ => None,
+                            };
+                            let closing = s.closing;
+                            drop(s);
                             match (closing, page) {
                                 // The timer's: Windows destroys the window.
                                 (Closing::Now, _) => None,
@@ -376,12 +398,22 @@ impl SettingsHost {
                                 }
                             }
                         }
+                        msg::WM_TIMER if wparam == CLOSE_AGAIN_TIMER => {
+                            window::kill_timer(hwnd, CLOSE_AGAIN_TIMER);
+                            window::send_message(hwnd, msg::WM_CLOSE, 0, 0);
+                            Some(0)
+                        }
                         msg::WM_TIMER if wparam == CLOSE_TIMER => {
+                            // The state in use by a message being handled: the timer comes
+                            // again.
+                            let Ok(mut s) = state.try_borrow_mut() else {
+                                return Some(0);
+                            };
                             window::kill_timer(hwnd, CLOSE_TIMER);
                             // Opened again meanwhile (the tray icon, a menu): it stays.
                             let reopened = desktop::is_visible(hwnd);
-                            state.borrow_mut().closing =
-                                if reopened { Closing::No } else { Closing::Now };
+                            s.closing = if reopened { Closing::No } else { Closing::Now };
+                            drop(s);
                             tracing::info!(reopened, "settings: the wait for the page is over");
                             if !reopened {
                                 window::send_message(hwnd, msg::WM_CLOSE, 0, 0);
@@ -750,6 +782,19 @@ impl SettingsHost {
                 "settings: the page draws the new colour mode, title bar changed"
             );
             apply_theme(hwnd, &self.state, mode, mica);
+        }
+    }
+
+    /// The page says it has finished what the close asked of it (`closed`): the hidden
+    /// window goes now, without the rest of its wait.
+    pub fn page_closed(&self) {
+        let asked = self
+            .state
+            .try_borrow()
+            .is_ok_and(|s| s.closing == Closing::Asked);
+        tracing::debug!(asked, "settings: the page finished its edit");
+        if asked {
+            window::set_timer(self.window.hwnd(), CLOSE_TIMER, 1);
         }
     }
 
