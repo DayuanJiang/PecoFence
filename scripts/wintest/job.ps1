@@ -19,9 +19,17 @@ foreach ($vk in 0x10, 0x11, 0x12) { [G]::KeyUp($vk) }
 # started that way, a press on a fence then did not give it the keyboard, and 17 checks of
 # stress-dndin and the setup of stress-fileops-L failed (2026-11-28). A click on the bare desktop
 # gives the foreground to the desktop.
+# The notice itself can still be on screen then, and that window shows: Windows counts a notice's
+# seconds only while the PC is used, so one of polish-undo-D stayed 95 s on ec2-31, and the next
+# job, runas-menu, pressed Ctrl+Shift+Enter on a fence that never got the keyboard (2026-11-28).
+# So the notifications' window in front counts too, whether it shows or not, and PecoFence's
+# notice is taken off the screen first.
 $front = [L]::GetForegroundWindow()
-if ($front -ne [IntPtr]::Zero -and -not [W]::Shows($front)) {
-  Log "foreground: a window that does not show had it ($([L]::Cls($front)) '$([L]::Text($front))'): the bare desktop is clicked"
+$frontShows = [W]::Shows($front)
+$frontNotice = [L]::Cls($front) -eq 'Windows.UI.Core.CoreWindow'
+if ($front -ne [IntPtr]::Zero -and ($frontNotice -or -not $frontShows)) {
+  Log "foreground: $([L]::Cls($front)) '$([L]::Text($front))' had it (on screen: $frontShows): the bare desktop is clicked"
+  if ($frontNotice -and $frontShows) { ClearPfNotices; Start-Sleep -Milliseconds 500 }
   DeskClick | Out-Null
 }
 # An EC2 box's desktop starts every job with only the two shortcuts the box came with. What an
