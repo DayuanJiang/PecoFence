@@ -38,6 +38,8 @@ pub struct MarqueeBand {
     edges: [Window; 4],
     /// The band's rect while it is on screen.
     shown: Option<RECT>,
+    /// The strength the wash window was last given.
+    strength: Option<u8>,
     _class: WindowClass,
 }
 
@@ -68,6 +70,7 @@ impl MarqueeBand {
             fill,
             edges: [make()?, make()?, make()?, make()?],
             shown: None,
+            strength: None,
             _class: class,
         })
     }
@@ -113,10 +116,15 @@ impl MarqueeBand {
                 bottom: top + h,
             }]),
         );
-        window::set_layered_alpha(
-            self.fill.hwnd(),
-            (FILL_ALPHA as u32 * strength as u32 / 255) as u8,
-        );
+        // Only when it changes: asked at every move it was 0.12 ms of each (the same
+        // strength for the whole of a drag).
+        if self.strength != Some(strength) {
+            self.strength = Some(strength);
+            window::set_layered_alpha(
+                self.fill.hwnd(),
+                (FILL_ALPHA as u32 * strength as u32 / 255) as u8,
+            );
+        }
         // Top and bottom span the corners outside the rect too (hairline there).
         let across = w + 2 * t;
         let edges = [
