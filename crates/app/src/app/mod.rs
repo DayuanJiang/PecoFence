@@ -337,6 +337,8 @@ struct PasteDup {
     /// What the operation has made so far, as the shell reports it: the copies that are
     /// selected (a file found by its name alone is not).
     made: fileops::MadePaths,
+    /// How many of those reports `claim_pasted_duplicates` has looked at: each is looked at once.
+    reports: usize,
 }
 
 /// Runtime-only: the files the last paste put, or is still putting, into `fence`. They are

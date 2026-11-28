@@ -1340,6 +1340,7 @@ impl App {
                         known,
                         sources: paths,
                         made,
+                        reports: 0,
                     });
                     self.pasted = Some(self.paste_started(fence, Vec::new()));
                 }
@@ -1582,35 +1583,41 @@ impl App {
         for d in &mut dups {
             let fence = d.fence;
             let virtual_fence = self.state.portal_path(fence).is_none();
+            let started = Instant::now();
             let by_name = pasted_duplicates(&d.known, &dir_entries(&d.dir), &d.sources);
-            let reported: Vec<PathBuf> =
-                fileops::top_made((d.made.lock()).map_or_else(|_| Vec::new(), |m| m.clone()))
-                    .into_iter()
-                    .map(|(p, _)| p)
-                    .collect();
-            let mut selected = 0;
-            if let Some(p) = self.pasted.as_mut().filter(|p| p.fence == fence) {
-                for path in &reported {
-                    if !p.paths.contains(path) {
-                        p.paths.push(path.clone());
-                        selected += 1;
-                    }
+            // The reports that came since the last look, each looked at once: the copies are
+            // the ones in the paste's own folder (what a copied folder holds is reported too).
+            // The whole list was copied and compared item against item at every sync.
+            let dir_key = ItemKey::from_path(&d.dir.to_string_lossy());
+            let (reports, fresh): (usize, Vec<PathBuf>) = match d.made.lock() {
+                Ok(made) => {
+                    let fresh = (made.get(d.reports..).unwrap_or_default().iter())
+                        .filter(|(p, _)| {
+                            p.parent().is_some_and(|at| {
+                                ItemKey::from_path(&at.to_string_lossy()) == dir_key
+                            })
+                        })
+                        .map(|(p, _)| p.clone())
+                        .collect();
+                    (made.len(), fresh)
                 }
-            }
-            if by_name.is_empty() && selected == 0 {
+                Err(_) => (d.reports, Vec::new()),
+            };
+            let new_reports = reports.saturating_sub(d.reports);
+            d.reports = reports;
+            if by_name.is_empty() && new_reports == 0 {
                 continue;
             }
-            tracing::info!(
-                %fence,
-                by_name = by_name.len(),
-                reported = reported.len(),
-                newly_selected = selected,
-                virtual_fence,
-                "pasted copies found"
-            );
-            for path in by_name.into_iter().chain(reported) {
-                d.known.insert(path.clone());
-                if virtual_fence && !self.pending_routes.iter().any(|r| r.path == path) {
+            if let Some(p) = self.pasted.as_mut().filter(|p| p.fence == fence) {
+                p.paths.extend(fresh.iter().cloned());
+            }
+            let newly_selected = fresh.len();
+            let found = by_name.len();
+            for path in by_name.into_iter().chain(fresh) {
+                if d.known.insert(path.clone())
+                    && virtual_fence
+                    && !self.pending_routes.iter().any(|r| r.path == path)
+                {
                     self.pending_routes.push(PendingRoute {
                         fence,
                         path,
@@ -1619,6 +1626,16 @@ impl App {
                     });
                 }
             }
+            tracing::info!(
+                %fence,
+                by_name = found,
+                new_reports,
+                reports,
+                newly_selected,
+                virtual_fence,
+                ms = started.elapsed().as_secs_f32() * 1000.0,
+                "pasted copies found"
+            );
         }
         if let Some(serial) = done {
             dups.retain(|d| d.serial != serial);

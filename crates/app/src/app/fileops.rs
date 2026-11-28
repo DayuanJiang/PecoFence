@@ -102,9 +102,17 @@ pub(super) fn made_paths(made: &MadePaths) -> Vec<PathBuf> {
 /// reported too (under the folder's own path) and is no copy of its own. Told by the reported
 /// paths alone, however the destination folder is spelled.
 pub(super) fn top_made(items: Vec<shell::MadeItem>) -> Vec<shell::MadeItem> {
-    let all: Vec<PathBuf> = items.iter().map(|(p, _)| p.clone()).collect();
-    (items.into_iter())
-        .filter(|(p, _)| !all.iter().any(|q| q != p && p.starts_with(q)))
+    // An item is under another one when a folder above it is in the list too: a look-up per
+    // folder above it. (Each item against every other: the reports of 2,000 duplicated files
+    // took 3.2 s on the UI thread, those of 10,000 kept it for 43 s at a stretch.)
+    let keep: Vec<bool> = {
+        let all: HashSet<&Path> = items.iter().map(|(p, _)| p.as_path()).collect();
+        (items.iter())
+            .map(|(p, _)| !p.ancestors().skip(1).any(|above| all.contains(above)))
+            .collect()
+    };
+    (items.into_iter().zip(keep))
+        .filter_map(|(item, keep)| keep.then_some(item))
         .collect()
 }
 
