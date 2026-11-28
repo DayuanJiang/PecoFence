@@ -537,6 +537,8 @@ impl App {
             );
         }
         self.frame_prev = None;
+        // The plates' gradient brushes are worth keeping only from frame to frame.
+        self.ctx.bitmaps.borrow_mut().drop_gradients();
         if std::mem::take(&mut self.desktop_arrange_after_frames) {
             let started = Instant::now();
             self.arrange_desktop_fence();

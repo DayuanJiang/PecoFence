@@ -12,6 +12,8 @@ pub struct BitmapCache {
     map: HashMap<String, Bitmap>,
     /// Linear gradient brushes by what they were made from (`linear_gradient`).
     gradients: HashMap<Vec<u32>, Rc<LinearGradient>>,
+    /// What `linear_gradient` was asked for and has no brush kept for (the newest last).
+    gradients_seen: Vec<Vec<u32>>,
     pub(crate) glass_wallpaper: crate::gpu_glass::WallpaperCache,
 }
 
@@ -39,10 +41,12 @@ impl BitmapCache {
         Ok(bitmap)
     }
 
-    /// The linear gradient brush from `start` to `end` with `stops`, made on first use. A
-    /// plate drawn again with nothing but its place changed (a fence pushed by one that
-    /// opens: every frame) reuses its sheen and its rim; making the two took a third of such
-    /// a draw. A roll makes new ones with every frame: the list starts over when it is full.
+    /// The linear gradient brush from `start` to `end` with `stops`. A plate drawn again with
+    /// nothing but its place changed (a fence pushed by one that opens: every frame) reuses
+    /// its sheen and its rim; making the two took a third of such a draw. A brush is kept
+    /// only from the second time the same one is asked for, and only until the animation run
+    /// ends (`drop_gradients`): a fence that rolls asks for another size with every frame,
+    /// and kept, those brushes cost about 0.1 MB each on a GPU (15 MB after 200 rolls).
     pub fn linear_gradient(
         &mut self,
         session: &DrawingSession<'_>,
@@ -50,7 +54,8 @@ impl BitmapCache {
         end: (f32, f32),
         stops: &[GradientStop],
     ) -> Result<Rc<LinearGradient>> {
-        const KEPT: usize = 128;
+        const KEPT: usize = 64;
+        const SEEN: usize = 64;
         let mut key = Vec::with_capacity(4 + stops.len() * 5);
         key.extend([start.0, start.1, end.0, end.1].map(f32::to_bits));
         for s in stops {
@@ -59,16 +64,31 @@ impl BitmapCache {
         if let Some(brush) = self.gradients.get(&key) {
             return Ok(brush.clone());
         }
-        if self.gradients.len() >= KEPT {
-            self.gradients.clear();
-        }
         let brush = Rc::new(session.create_linear_gradient(
             Vector2::new(start.0, start.1),
             Vector2::new(end.0, end.1),
             stops,
         )?);
-        self.gradients.insert(key, brush.clone());
+        if let Some(i) = self.gradients_seen.iter().position(|k| *k == key) {
+            self.gradients_seen.remove(i);
+            if self.gradients.len() >= KEPT {
+                self.gradients.clear();
+            }
+            self.gradients.insert(key, brush.clone());
+        } else {
+            if self.gradients_seen.len() >= SEEN {
+                self.gradients_seen.remove(0);
+            }
+            self.gradients_seen.push(key);
+        }
         Ok(brush)
+    }
+
+    /// The animation run is over: the gradient brushes kept for its frames go. What they were
+    /// made from stays noted (a few numbers each), so the next push keeps its brushes from the
+    /// first frame; what was asked for only once (the sizes a roll passed through) is forgotten.
+    pub fn drop_gradients(&mut self) {
+        self.gradients_seen = self.gradients.drain().map(|(key, _)| key).collect();
     }
 
     /// Drops every bitmap whose key starts with `prefix` (an icon key at any size / variant).
@@ -90,6 +110,7 @@ impl BitmapCache {
     pub fn clear_keyed(&mut self) {
         self.map.clear();
         self.gradients.clear();
+        self.gradients_seen.clear();
     }
 
     /// Releases wallpaper textures whose backdrop set is gone (see `WallpaperCache::prune`).
