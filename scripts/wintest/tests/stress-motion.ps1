@@ -172,7 +172,7 @@ if (SmOn 'N') {
   $steps = @($ws | Select-Object -Unique)
   Check 'N the row narrows through several widths' ($steps.Count -ge 4 -and $steps[0] -eq $full -and $steps[-1] -lt $full - 40) "widths seen in a third of a second: $($steps -join ', ') (rolled up by the click: $full)"
   Pf settings set rollUp.compactRolled false | Out-Null; Start-Sleep -Milliseconds 800
-  Pf fence roll $SmF | Out-Null; Start-Sleep -Milliseconds 1000
+  Pf fence unroll $SmF | Out-Null; Start-Sleep -Milliseconds 1000
   [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 300
 }
 
