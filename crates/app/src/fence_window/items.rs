@@ -789,7 +789,11 @@ impl FenceViewState {
         // New icons made the content longer than the fence: its scroll bar stood there at
         // once, about three frames before the icons, which wait for their pictures. It takes
         // their strength until they are in (`scrollbar_draw_in`).
-        self.sb_arrives = !had_bar && self.item_motion.values().any(|m| !m.alpha.is_done(now));
+        // Only when there is a bar now: icons that came into a fence with room for them set
+        // this too, and the log told of a scroll bar that was not there.
+        self.sb_arrives = !had_bar
+            && self.scrollbar_geometry().is_some()
+            && self.item_motion.values().any(|m| !m.alpha.is_done(now));
         if self.sb_arrives {
             tracing::debug!(
                 items = self.items.len(),

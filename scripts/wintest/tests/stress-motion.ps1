@@ -12,8 +12,10 @@
 #                 rectangle fades with the buttons (it went in the frame of the press)
 #   B  motion-13  the two buttons beside a drawn rectangle and the parts of a corner card take
 #                 their hover and pressed colours in 83 ms (they changed in one frame)
-# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WTLNRB]   (default: all, under two minutes)
-if (-not $Part) { $Part = 'WTLNRB' }
+#   S  motion-04  icons that come into a fence with room for them: the log says nothing of a
+#                 scroll bar (it said "new icons bring a scroll bar" whenever icons came)
+# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WTLNRBS]   (default: all, about two minutes)
+if (-not $Part) { $Part = 'WTLNRBS' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 function SmOn($p) { return ($Part -match $p) }
@@ -283,6 +285,20 @@ if (SmOn 'B') {
     $null = CloseNotice
   }
   [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 300
+}
+
+if (SmOn 'S') {
+  Case 'S no word of a scroll bar when icons come into a fence with room (motion-04)'
+  Pf fence create --title '有空' --rect '760,520,300,200' | Out-Null; Start-Sleep -Milliseconds 800
+  Set-Content -LiteralPath (Join-Path $PfDesk '空1 文件.txt') -Value 'motion' -Encoding ASCII
+  Start-Sleep -Milliseconds 1500
+  $pos = SmLogPos
+  Pf item move (Join-Path $PfDesk '空1 文件.txt') --to '有空' | Out-Null
+  Start-Sleep -Milliseconds 1500
+  $log = @(SmLogFrom $pos)
+  $came = @($log | Where-Object { $_.text -match 'new icons fade in with their pictures' }).Count
+  $bar = @($log | Where-Object { $_.text -match 'new icons bring a scroll bar' }).Count
+  Check 'S the icon fades in and the log says nothing of a scroll bar' ($came -ge 1 -and $bar -eq 0) "log lines after the icon came: 'new icons fade in with their pictures' $came, 'new icons bring a scroll bar' $bar"
 }
 
 Case 'end'

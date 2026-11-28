@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The log says "new icons bring a scroll bar" only when the new icons do bring one (stress round, motion-04). It said so whenever icons came into a fence, also one with room for them, and then "the first new icon is in: the scroll bar stops following the rest". Nothing on screen changes.
 - A scrollbar that widens under the pointer, narrows again or fades draws only its own strip (stress round 2026-11-27). Each frame of that drew every icon in view again: 23 whole draws for one widening and narrowing.
 - Turning the wheel at the last row of a fence draws nothing (stress round 2026-11-27). Every notch that could not scroll any further drew every icon in view again.
 - The two buttons beside a drawn rectangle and the buttons and × of the corner cards take their hover and pressed colours in 83 ms, as the icons of a fence take their hover (stress round, motion-13). The colours changed in one frame. Both places use the same timing; with Windows' animations off they still change in one frame.
