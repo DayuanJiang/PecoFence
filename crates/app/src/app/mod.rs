@@ -125,6 +125,12 @@ const TIMER_FS: usize = 41;
 const FS_DEBOUNCE_MS: u64 = 60;
 /// Minimum spacing between batches while changes keep streaming in (large copies).
 const FS_STORM_MS: u64 = 400;
+/// While changes keep streaming in, a batch waits this many times as long as the one before
+/// it took to read (when that is more than `FS_STORM_MS`), `FS_STORM_MAX_MS` at most: the
+/// reads then take a fifth of the UI thread's time at most. With 20,000 files on the desktop
+/// one read takes 0.15 to 1.2 s, and a read every 0.4 s left the fences no time to answer.
+const FS_STORM_TIMES: u32 = 4;
+const FS_STORM_MAX_MS: u64 = 5000;
 /// The first change after a quiet time while a file operation of our own runs (a paste, a drop
 /// into a fence, a delete) is taken up after one frame: the pasted icon came 0.1 s after the
 /// key, on Windows' desktop it is there after 0.05 s.
@@ -1111,6 +1117,8 @@ impl App {
             let fs_flushed: Cell<Option<Instant>> = Cell::new(None);
             // How many batches in a row began within FS_STORM_MS of the one before.
             let fs_run: Cell<u32> = Cell::new(0);
+            // How long the last batch took to take up (`FS_STORM_TIMES`).
+            let fs_took: Cell<Duration> = Cell::new(Duration::ZERO);
             // The batch that is armed is the early one of our own file operation (`FS_OWN_MS`),
             // and when the last such batch was taken: one per run of changes.
             let fs_own = Cell::new(false);
@@ -1239,11 +1247,18 @@ impl App {
                                 let delay = if own {
                                     FS_OWN_MS
                                 } else if run >= 2 {
-                                    FS_STORM_MS
+                                    let by_work = (fs_took.get() * FS_STORM_TIMES).as_millis();
+                                    (by_work as u64).clamp(FS_STORM_MS, FS_STORM_MAX_MS)
                                 } else {
                                     FS_DEBOUNCE_MS
                                 };
-                                tracing::debug!(run, delay, own, "fs change batch armed");
+                                tracing::debug!(
+                                    run,
+                                    delay,
+                                    own,
+                                    last_ms = fs_took.get().as_millis() as u64,
+                                    "fs change batch armed"
+                                );
                                 window::set_timer(hwnd, TIMER_FS, delay as u32);
                             }
                             Some(0)
@@ -1458,7 +1473,9 @@ impl App {
                                     {
                                         window::kill_timer(hwnd, TIMER_FS);
                                         fs_armed.set(false);
+                                        let started = Instant::now();
                                         app.on_fs_changed(fs_desktop.take());
+                                        fs_took.set(started.elapsed());
                                         if fs_own.take() {
                                             fs_own_at.set(Some(Instant::now()));
                                         } else {
