@@ -347,7 +347,11 @@ impl App {
                 .collect();
             if !new.is_empty() {
                 let first = claim.claimed.is_empty();
-                let joined = !first && self.pasted.as_ref().is_some_and(|p| p.fence == fence);
+                let joined = !first
+                    && self
+                        .pasted
+                        .as_ref()
+                        .is_some_and(|p| p.beside && p.fence == fence);
                 tracing::info!(
                     %fence,
                     files = new.len(),
@@ -366,7 +370,15 @@ impl App {
                 claim.claimed.extend(new.iter().cloned());
                 if first {
                     self.dropped_files_expected(fence, new, Vec::new(), &[], None);
-                } else if let Some(p) = self.pasted.as_mut().filter(|p| p.fence == fence) {
+                    if let Some(p) = self.pasted.as_mut() {
+                        p.beside = true;
+                    }
+                } else if let Some(p) = self
+                    .pasted
+                    .as_mut()
+                    .filter(|p| p.beside && p.fence == fence)
+                {
+                    // Its own record, not the one of a paste into the fence meanwhile.
                     p.paths.extend(new);
                 }
                 claim.until = (Instant::now() + super::dnd::DROP_PLACE_FOR).min(claim.end);

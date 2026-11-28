@@ -22,7 +22,15 @@ thread_local! {
     static GRAB_SHADOWS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
     /// The drags that are on now (`DRAG_OURS`, `DRAG_FOREIGN`).
     static DRAGS: Cell<u8> = const { Cell::new(0) };
+    /// The shadow window whose timer watches a drag of another program (`watch_foreign_drag`);
+    /// 0: none.
+    static DRAG_WATCH: Cell<isize> = const { Cell::new(0) };
 }
+
+/// `WM_TIMER` id of the shadow window that watches a drag of another program, and how often
+/// it looks.
+const TIMER_DRAG_WATCH: usize = 2;
+const DRAG_WATCH_MS: u32 = 500;
 
 /// A drag of icons out of a fence (`do_drag_drop`).
 pub const DRAG_OURS: u8 = 1;
@@ -41,6 +49,9 @@ pub fn set_drag(who: u8, on: bool) {
         return;
     }
     DRAGS.with(|d| d.set(now));
+    if who & DRAG_FOREIGN != 0 {
+        watch_foreign_drag(on);
+    }
     if (before == 0) != (now == 0) {
         let shadows = GRAB_SHADOWS.with(|s| s.borrow().clone());
         tracing::debug!(
@@ -53,6 +64,32 @@ pub fn set_drag(who: u8, on: bool) {
             window::post_message(shadow, WM_GRAB_SYNC, 0, 0);
         }
     }
+}
+
+/// A drag of another program is known only from the events its mouse capture sends. Should
+/// its end go unheard (the program ended with the button still held: its window is gone, and
+/// the release that follows sends nothing), nothing would bring the frames back. So while
+/// such a drag counts as on, a timer on one of the shadow windows looks at the mouse buttons:
+/// with both up, no drag is on (`foreign_drag_tick`).
+fn watch_foreign_drag(on: bool) {
+    let host = DRAG_WATCH.with(|w| w.replace(0));
+    if host != 0 {
+        window::kill_timer(HWND(host as *mut core::ffi::c_void), TIMER_DRAG_WATCH);
+    }
+    if on && let Some(shadow) = GRAB_SHADOWS.with(|s| s.borrow().first().copied()) {
+        window::set_timer(shadow, TIMER_DRAG_WATCH, DRAG_WATCH_MS);
+        DRAG_WATCH.with(|w| w.set(shadow.0 as isize));
+    }
+}
+
+fn foreign_drag_tick() {
+    if window::key_down_async(msg::VK_LBUTTON) || window::key_down_async(msg::VK_RBUTTON) {
+        return;
+    }
+    tracing::info!(
+        "grab frames: a drag of another program ended unheard (no mouse button is down), they come back"
+    );
+    set_drag(DRAG_FOREIGN, false);
 }
 
 /// How far outside a fence's edge a press still resizes it (DIPs). The fence window is exactly
@@ -594,11 +631,19 @@ impl ShadowWindow {
         let grab: Rc<RefCell<Option<GrabEdges>>> = Rc::new(RefCell::new(None));
         let strips = grab.clone();
         let handler: MessageHandler =
-            Box::new(move |hwnd, message, _wparam, _lparam| match message {
+            Box::new(move |hwnd, message, wparam, _lparam| match message {
                 msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
                 msg::WM_NCHITTEST => Some(msg::HTTRANSPARENT),
                 msg::WM_DESTROY => {
                     GRAB_SHADOWS.with(|s| s.borrow_mut().retain(|h| *h != hwnd));
+                    // The watch of a drag of another program goes on with another shadow.
+                    if DRAG_WATCH.with(Cell::get) == hwnd.0 as isize {
+                        watch_foreign_drag(DRAGS.with(Cell::get) & DRAG_FOREIGN != 0);
+                    }
+                    Some(0)
+                }
+                msg::WM_TIMER if wparam == TIMER_DRAG_WATCH => {
+                    foreign_drag_tick();
                     Some(0)
                 }
                 msg::WM_WINDOWPOSCHANGED => {

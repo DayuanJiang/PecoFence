@@ -1066,6 +1066,70 @@ function P06() {
   [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 700
   $w1 = FR 'Work'
   Check 'a press 2 px outside the fence''s left edge right after a drag resizes the fence' ($w1.x -le $w0.x - 25 -and $w1.x -ge $w0.x - 35) "left edge at $($w0.x) before, $($w1.x) after a drag of 30 px"
+
+  Case '06 a drag whose program ends while the button is held: the frames come back (review 3, T7)'
+  $src = @'
+param([int]$x, [int]$y)
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class DsShow2 { [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd); }
+"@
+$f = New-Object Windows.Forms.Form
+$f.Text = 'dragsrc gone'; $f.StartPosition = 'Manual'; $f.Location = New-Object Drawing.Point($x, $y); $f.Size = New-Object Drawing.Size(240, 120)
+$l = New-Object Windows.Forms.Label; $l.Dock = 'Fill'; $l.Text = 'drag me'; $f.Controls.Add($l)
+$l.Add_MouseDown({
+  $d = New-Object Windows.Forms.DataObject
+  $d.SetData([Windows.Forms.DataFormats]::UnicodeText, 'text')
+  [void]$l.DoDragDrop($d, [Windows.Forms.DragDropEffects]::Copy)
+})
+$f.Show()
+[void][DsShow2]::ShowWindow($f.Handle, 1)
+[void][DsShow2]::ShowWindow($f.Handle, 5)
+$f.TopMost = $true
+[Windows.Forms.Application]::Run($f)
+'@
+  [IO.File]::WriteAllText("$PfRun\dragsrc2.ps1", $src, (New-Object Text.UTF8Encoding($true)))
+  $f = FR 'Work'
+  $ex = $f.x - 2; $ey = $f.y + 150
+  $proc = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PfRun\dragsrc2.ps1", '-x', '60', '-y', '500' -WindowStyle Hidden -PassThru
+  for ($i = 0; $i -lt 50; $i++) { if ([G]::FindWindowW([NullString]::Value, 'dragsrc gone') -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 200 }
+  Start-Sleep -Milliseconds 800
+  $c0 = [W]::RootClassAt($ex, $ey)
+  [G]::MoveTo(150, 570); Start-Sleep -Milliseconds 200
+  [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 220
+  Glide 150 570 330 620 10 30
+  Start-Sleep -Milliseconds 600
+  $held = [W]::RootClassAt($ex, $ey)
+  Stop-Process -Id $proc.Id -Force
+  Start-Sleep -Milliseconds 500
+  [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 1300
+  $after = [W]::RootClassAt($ex, $ey)
+  Check 'T7 the frames went for the drag and are back 1.3 s after the button came up, although the program that dragged had ended' ($held -match 'Progman|WorkerW' -and $after -eq 'PecoFence.GrabEdge') "before the drag $c0; while it was held $held; after the program ended and the button came up $after"
+  # whatever the outcome, a drag that ends normally puts things right for what follows
+  $p = ExSelect $script:ExSrc @('e15 边缘.png')
+  if ($p) { Carry $p[0] $p[1] ($p[0] + 60) ($p[1] + 40) @() -rest 200; [G]::Press(0x1B); Start-Sleep -Milliseconds 200; LetGo }
+
+  Case '06 a paste into the fence while a drop beside it still brings files (review 3, T15)'
+  Start-Sleep -Seconds 4
+  Set-Content -LiteralPath "$Dn\src\e16 先到.png" 'x'
+  Set-Content -LiteralPath "$Dn\clip 粘贴.txt" 'pasted'
+  Set-Clipboard -Path "$Dn\clip 粘贴.txt"
+  Start-Sleep -Seconds 2
+  $f = FR 'Work'
+  $p = ExSelect $script:ExSrc @('e16 先到.png')
+  Carry $p[0] $p[1] ($f.x - 6) ($f.y + 200) @() -rest 300
+  LetGo
+  Start-Sleep -Milliseconds 700
+  # the paste goes where the keyboard is: a click on the fence's title (Windows gave the
+  # desktop the foreground when it took the drop)
+  [G]::Click($f.x + 200, $f.y + 14); Start-Sleep -Milliseconds 300
+  $fg = Fg
+  Chord 0x11 0x56; Start-Sleep -Milliseconds 800
+  Set-Content -LiteralPath (Join-Path $PfDesk 'e17 晚到.png') 'x'
+  Start-Sleep -Seconds 3
+  Check 'T15 a later file of the drop beside the fence goes into the fence and is not added to what the paste selected' ((ItemFence 'e16 先到.png') -eq 'Work' -and (ItemFence 'clip 粘贴.txt') -eq 'Work' -and (ItemFence 'e17 晚到.png') -eq 'Work' -and (DumpNum 'Work' 'selected') -eq 1 -and (DumpText 'Work') -match 'focused=Some\("clip') "dropped file in '$(ItemFence 'e16 先到.png')', pasted file in '$(ItemFence 'clip 粘贴.txt')', later file in '$(ItemFence 'e17 晚到.png')'; foreground at the paste $fg; $(DumpText 'Work')"
 }
 
 if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCD' }

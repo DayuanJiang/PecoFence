@@ -359,6 +359,10 @@ struct Pasted {
     /// The file operation that carries the files (its serial), when one was started: its end,
     /// and no other operation's, settles `held`.
     op: Option<u64>,
+    /// The record of files let go beside the fence (`BesideDrop`): the later files of that
+    /// drop join this record and no other (not the one of a paste into the same fence
+    /// meanwhile).
+    beside: bool,
 }
 
 /// Runtime-only: files were let go on the bare desktop a few pixels beside `fence` (by another

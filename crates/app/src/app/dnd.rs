@@ -90,6 +90,8 @@ pub(super) fn watch_desktop_drops(
     let mut let_go: Option<(Instant, pecofence_platform::POINT)> = None;
     let mut menus = 0u32;
     let mut menu_since: Option<Instant> = None;
+    // The window that holds the mouse for a drag of another program that is on.
+    let mut dragging: Option<HWND> = None;
     let hook = pecofence_platform::winevent::WinEventHook::install(
         SYSTEM_MENUPOPUPSTART,
         SYSTEM_CAPTUREEND,
@@ -133,6 +135,7 @@ pub(super) fn watch_desktop_drops(
                     // A drag of another program is on: the fences' grab frames are out of
                     // its way until it ends (`shadow::set_drag`).
                     if desktop::class_name(captured) == DRAG_CAPTURE_CLASS {
+                        dragging = Some(captured);
                         crate::shadow::set_drag(crate::shadow::DRAG_FOREIGN, true);
                     }
                     return;
@@ -140,14 +143,17 @@ pub(super) fn watch_desktop_drops(
                 SYSTEM_CAPTUREEND => {}
                 _ => return,
             }
-            // The drag has ended, dropped or not. Also taken for its end: any release with
-            // both buttons up, should the drag's own have gone unheard.
-            let drag = desktop::class_name(captured) == DRAG_CAPTURE_CLASS;
-            let left = window::key_down_async(msg::VK_LBUTTON);
-            if drag || !(left || window::key_down_async(msg::VK_RBUTTON)) {
+            // The drag has ended, dropped or not: its window let go of the mouse. The window
+            // is known from the start of the drag, for by now it may be gone (its program
+            // ended) and have no class to ask for. An end that is not heard at all is
+            // noticed by `shadow::watch_foreign_drag`.
+            let drag =
+                dragging == Some(captured) || desktop::class_name(captured) == DRAG_CAPTURE_CLASS;
+            if drag {
+                dragging = None;
                 crate::shadow::set_drag(crate::shadow::DRAG_FOREIGN, false);
             }
-            if left || !drag {
+            if window::key_down_async(msg::VK_LBUTTON) || !drag {
                 return;
             }
             let pt = window::cursor_pos();

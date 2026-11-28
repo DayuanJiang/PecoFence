@@ -1643,6 +1643,7 @@ impl App {
             since: Instant::now(),
             held: Vec::new(),
             op: None,
+            beside: false,
         }
     }
 
@@ -1716,10 +1717,11 @@ impl App {
         }
         // A drop beside this fence that still takes files (`BesideDrop`) keeps the record:
         // the later files join it while the selection is still what it left.
-        let claiming = self
-            .beside_drop
-            .as_ref()
-            .is_some_and(|c| c.fence == fence && Instant::now() < c.until);
+        let claiming = p.beside
+            && self
+                .beside_drop
+                .as_ref()
+                .is_some_and(|c| c.fence == fence && Instant::now() < c.until);
         let done = !copying
             && !claiming
             && p.held.is_empty()
