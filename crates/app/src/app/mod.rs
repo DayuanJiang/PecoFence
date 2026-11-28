@@ -633,6 +633,9 @@ pub struct App {
     /// Since when folder changes wait for the delete of our own that is running
     /// (`holds_for_own_delete`).
     delete_hold: Option<Instant>,
+    /// A batch held for that delete asked for a sync of the desktop: the batch that is taken
+    /// next carries the request.
+    delete_held_desktop: bool,
     /// The tray told the user that the configuration cannot be saved (once per run).
     save_failure_shown: bool,
     /// Tries to read the config file another program held open at start (`retry_locked_config`).
@@ -2379,6 +2382,7 @@ impl App {
             lnk_held: HashMap::new(),
             lnk_filed: Instant::now(),
             delete_hold: None,
+            delete_held_desktop: false,
             save_failure_shown: false,
             config_lock_tries: 0,
             idle_rules_checked: None,

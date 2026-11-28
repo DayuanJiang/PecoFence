@@ -283,14 +283,18 @@ impl App {
             let left =
                 DELETE_HOLD.saturating_sub(self.delete_hold.map_or(DELETE_HOLD, |t| t.elapsed()));
             window::set_timer(self.control.hwnd(), TIMER_FS, left.as_millis() as u32 + 10);
+            // The batch's request to sync the desktop (a shell notice, a menu) waits with it.
+            self.delete_held_desktop |= desktop;
             tracing::debug!(
                 held,
+                desktop,
                 deleting = self.deleting.len(),
                 left_ms = left.as_millis() as u64,
                 "desktop change batch held: a delete of our own is still running"
             );
             return;
         }
+        let desktop = desktop | std::mem::take(&mut self.delete_held_desktop);
         tracing::debug!(count = events.len(), "desktop change batch");
         // What a shell drop onto a virtual fence writes after the fact (a shortcut per item)
         // goes into that fence: the new shortcuts of the first batch that has any. Other files
