@@ -1600,6 +1600,10 @@ pub struct ContentDraw<'a> {
     /// A small capsule with a short text at a place of its own (「桌面」's "+N": that many
     /// icons found no cell on the screen), drawn over the items.
     pub corner_mark: Option<CornerMark<'a>>,
+    /// Icons are gliding to other places: every name is drawn as text. A kept picture is for
+    /// one part of a pixel, and a name in motion stands at another one in every frame, so
+    /// each frame made new pictures and none was used twice (`name_pictures`).
+    pub names_as_text: bool,
 }
 
 /// See [`ContentDraw::corner_mark`]: its text, where it is (surface DIPs, as
@@ -7187,6 +7191,7 @@ impl FenceChrome {
             && !cell.pressed
             && !cell.focused
             && content.drop_highlight <= 0.0
+            && !content.names_as_text
             && fx.is_none_or(|f| f.shadow.is_none());
         if plain
             && let Ok(layout) = self.layout(text, &fonts.format, &label_rect)

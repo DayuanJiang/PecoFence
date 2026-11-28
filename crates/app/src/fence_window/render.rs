@@ -2865,6 +2865,7 @@ impl FenceViewState {
                 rect: *rect,
                 hover: self.spill_hover,
             }),
+            names_as_text: !self.item_motion.is_empty(),
         };
         let theme = self
             .material_foreground()

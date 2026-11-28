@@ -16,6 +16,9 @@
 #                 --var Wall=photo keeps the box's picture (the time is checked there); without it
 #                 the wallpaper is grey bands from dark to bright and back, so rows of every
 #                 brightness are in view; shots\R-rest-*.png are the pictures at rest
+#   --var Part=G  launch-15: while icons glide to other places (a file of the folder leaves and comes
+#                 back) their names are drawn as text: no page of name pictures is made
+#                 --var N=150 (the box keeps the glide for up to 200 icons); writes shots\glide.tsv
 #   --var Part=B  the scrollbar that widens under the pointer and narrows again draws its strip, not
 #                 every icon, and the picture is the one a whole draw gives
 #   --var Part=E  a wheel notch at the end of the content, where nothing can move, draws nothing
@@ -103,6 +106,29 @@ if ($Part -eq 'T') {
   $limit = if ($Style -eq 'fluent') { 1.3 } else { 3.2 }
   if (-not $View) { Check 'T at least 80 % of the scroll frames moved the picture they had' ($draws.Count -gt 0 -and $moved.Count -ge 0.8 * $draws.Count) "$($moved.Count) of $($draws.Count)" }
   if (-not $View -and -not $UiScale) { Check "T a scroll frame takes under $limit ms on average" ((Mean $ms) -lt $limit) "mean $(Mean $ms) ms, worst $worst ms, $over over 6.9 ms; moved the picture: $(Mean @($moved | ForEach-Object { Num $_ 'ms' })) ms, full draws: $(Mean @($all | ForEach-Object { Num $_ 'ms' })) ms" }
+}
+
+if ($Part -eq 'G') {
+  Case "G names while icons glide to other places, $N files, $Style"
+  function Draws($from) { return @(LogLines | Select-Object -Skip $from | Where-Object { $_ -match 'content draw' -and $_ -match "items=($N|$([int]$N - 1))\b" }) }
+  function Pages($from) { return @(LogLines | Select-Object -Skip $from | Where-Object { $_ -match 'name pictures: (new page|the page drawn from longest ago made way)' }).Count }
+  # whole draws, so that the names in view have their pictures, as after any use of the fence
+  for ($k = 0; $k -lt 12; $k++) { Pf fence resize Many --h ($wr.h - 2 * (($k + 1) % 2)) | Out-Null; Start-Sleep -Milliseconds 150 }
+  Away; Start-Sleep -Milliseconds 800
+  $first = @(Get-ChildItem $dir -Filter '0001*.txt')[0].FullName
+  $rows = @()
+  foreach ($way in 'leaves', 'comes') {
+    $from = (LogLines).Count
+    if ($way -eq 'leaves') { Move-Item -LiteralPath $first 'C:\pf\run\st-glide.txt' } else { Move-Item -LiteralPath 'C:\pf\run\st-glide.txt' $first }
+    Start-Sleep -Milliseconds 1800
+    $draws = Draws $from; $ms = @($draws | ForEach-Object { Num $_ 'ms' })
+    $rows += [pscustomobject]@{ way = $way; draws = $draws.Count; ms = (Mean $ms); worst = ($ms | Measure-Object -Maximum).Maximum; pages = (Pages $from) }
+  }
+  if (-not (Test-Path "$PfShots\glide.tsv")) { Add-Content "$PfShots\glide.tsv" ("style" + [char]9 + "files" + [char]9 + "a file" + [char]9 + "content draws" + [char]9 + "mean ms" + [char]9 + "worst ms" + [char]9 + "pages of name pictures made or given up") -Encoding UTF8 }
+  foreach ($r in $rows) { Add-Content "$PfShots\glide.tsv" ("$Style" + [char]9 + $N + [char]9 + $r.way + [char]9 + $r.draws + [char]9 + $r.ms + [char]9 + $r.worst + [char]9 + $r.pages) -Encoding UTF8 }
+  $said = ($rows | ForEach-Object { "a file $($_.way): $($_.draws) draws, $($_.ms) ms each, worst $($_.worst) ms, $($_.pages) pages" }) -join '; '
+  Check 'G the icons glided when the first file left and when it came back' ($rows[0].draws -ge 10 -and $rows[1].draws -ge 10) $said
+  Check 'G no page of name pictures is made or given up while the icons glide' (($rows[0].pages + $rows[1].pages) -eq 0) $said
 }
 
 if ($Part -eq 'B') {

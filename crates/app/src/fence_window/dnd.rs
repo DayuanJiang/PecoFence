@@ -2082,6 +2082,8 @@ impl FenceViewState {
                     items_bottom: f32::INFINITY,
                     plates_right: f32::INFINITY,
                     corner_mark: None,
+                    // A picture drawn once, for the drag: no kept pictures of names for it.
+                    names_as_text: true,
                 };
                 rt.draw(|session| {
                     session.set_transform(&transform);
