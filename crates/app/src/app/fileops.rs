@@ -86,9 +86,27 @@ pub(super) fn foreground_after_progress(states: [(bool, bool); 3]) -> Option<usi
     (to < 2 || !question_coming).then_some(to)
 }
 
-/// The paths of the items a transfer wrote at its destination, as the shell reported them
-/// item by item (`shell::transfer_to_folder`).
-pub(super) type MadePaths = Arc<Mutex<Vec<PathBuf>>>;
+/// The items a transfer wrote at its destination, as the shell reported them item by item
+/// (`shell::transfer_to_folder`): each path with the creation time read at that moment.
+pub(super) type MadePaths = Arc<Mutex<Vec<shell::MadeItem>>>;
+
+/// The paths reported so far.
+pub(super) fn made_paths(made: &MadePaths) -> Vec<PathBuf> {
+    (made.lock()).map_or_else(
+        |_| Vec::new(),
+        |m| m.iter().map(|(p, _)| p.clone()).collect(),
+    )
+}
+
+/// Of the items a copy reported, the ones it was asked to make: what a copied folder holds is
+/// reported too (under the folder's own path) and is no copy of its own. Told by the reported
+/// paths alone, however the destination folder is spelled.
+pub(super) fn top_made(items: Vec<shell::MadeItem>) -> Vec<shell::MadeItem> {
+    let all: Vec<PathBuf> = items.iter().map(|(p, _)| p.clone()).collect();
+    (items.into_iter())
+        .filter(|(p, _)| !all.iter().any(|q| q != p && p.starts_with(q)))
+        .collect()
+}
 
 /// Two paths of one file, whatever their case.
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -477,7 +495,7 @@ impl App {
                 self.settle_cut_paste(serial, matches!(result, Ok(true)));
                 // However it ended: what it wrote over a file of the same name is part of the
                 // drop or paste, what the user skipped is not.
-                let written = made.lock().map(|m| m.clone()).unwrap_or_default();
+                let written = made_paths(&made);
                 self.settle_held(|p| p.parent() == Some(dest.as_path()), &written);
                 match &result {
                     Ok(true) => {
@@ -513,7 +531,7 @@ impl App {
                 made,
             } => {
                 self.settle_cut_paste(serial, matches!(result, Ok(true)));
-                let written = made.lock().map(|m| m.clone()).unwrap_or_default();
+                let written = made_paths(&made);
                 self.settle_held(|p| same_name.iter().any(|s| s == p), &written);
                 match result {
                     Ok(true) => {
@@ -573,29 +591,25 @@ impl App {
                 // into: routes for the desktop ones, taken at once so they never show where
                 // the rules would put them.
                 let routes = self.pending_routes.len();
-                let dir = (self.paste_dups.iter())
-                    .find(|d| d.serial == serial)
-                    .map(|d| d.dir.clone());
                 self.claim_pasted_duplicates(Some(serial));
                 // Ctrl+Z takes the copies away again, to the Recycle Bin, as it does with a
                 // file 新建 made (also the copies of a paste that was cancelled halfway): the
-                // ones the shell reported for this operation, never files found by their
-                // names (another program's 「报告 final.txt」 beside a copied 「报告.txt」).
-                let mut made = made
+                // ones the shell reported for this operation, each known by the creation time
+                // read when it was reported, never files found by their names (another
+                // program's 「报告 final.txt」 beside a copied 「报告.txt」).
+                let reported = made
                     .lock()
                     .map(|mut m| std::mem::take(&mut *m))
                     .unwrap_or_default();
-                // Whatever the shell reports of what a copied folder holds is no copy of its
-                // own: only the items in the paste's folder itself count.
-                made.retain(|p| {
-                    (p.parent().zip(dir.as_deref())).is_some_and(|(at, dir)| same_file(at, dir))
-                });
+                let count = reported.len();
+                let made = top_made(reported);
                 tracing::info!(
+                    reported = count,
                     copies = made.len(),
-                    first = ?made.first(),
+                    first = ?made.first().map(|(p, _)| p),
                     "paste: the copies the shell made are the step Ctrl+Z takes back (not in Windows' undo list)"
                 );
-                self.note_created_for_undo(made);
+                self.note_made_for_undo(made);
                 if self.pending_routes.len() > routes {
                     let report = self.sync_desktop_if_available("paste");
                     self.route_pending_creation();

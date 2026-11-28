@@ -420,6 +420,17 @@ impl App {
         }
     }
 
+    /// A paste made `items`: each path with the creation time read when the shell reported it,
+    /// so Ctrl+Z recycles that very item and nothing that came to stand at its path since.
+    pub(super) fn note_made_for_undo(
+        &mut self,
+        items: Vec<(PathBuf, Option<std::time::SystemTime>)>,
+    ) {
+        if !items.is_empty() {
+            self.push_undo(UndoStep::Created { items });
+        }
+    }
+
     /// A file operation the user started in a fence has finished (`what`). `recorded`: the
     /// shell put it in Windows' undo list; false for one nothing can undo.
     pub(super) fn note_fileop_for_undo(&mut self, what: &'static str, recorded: bool) {

@@ -1,5 +1,5 @@
 use super::dnd::url_shortcut_base_name;
-use super::fileops::foreground_after_progress;
+use super::fileops::{foreground_after_progress, top_made};
 use super::items::{pasted_duplicates, pasted_to_select};
 
 /// Files of one paste that arrive one after the other: a later one joins the pasted icons
@@ -1381,6 +1381,35 @@ fn desktop_arranged_item_probe_uses_clipped_cell_midpoint() {
 /// the operation's owner, else to the desktop. A fence that Windows has disabled for the
 /// operation's question (永久删除 asks first) keeps the desktop out: the question comes to the
 /// front by itself, and the desktop in front would end the fence's selection.
+/// The undo list of a paste: what the shell reports of a copied folder's contents is no copy of
+/// its own, and that is told by the reported paths alone (review 2, S15: it was told by the
+/// paste's folder, looked up in a record that could be gone or spelled another way, and then
+/// every copy was dropped and Ctrl+Z did nothing).
+#[test]
+fn the_copies_of_a_paste_are_the_reported_items_without_what_a_copied_folder_holds() {
+    let item = |p: &str| (PathBuf::from(p), None);
+    let paths = |v: Vec<(PathBuf, Option<std::time::SystemTime>)>| -> Vec<PathBuf> {
+        v.into_iter().map(|(p, _)| p).collect()
+    };
+    let made = top_made(vec![
+        item(r"Z:\share\报告 - Copy.txt"),
+        item(r"Z:\share\资料 - Copy"),
+        item(r"Z:\share\资料 - Copy\a.txt"),
+        item(r"Z:\share\资料 - Copy\深\b.txt"),
+        // A sibling whose name only begins like the folder's is no part of it.
+        item(r"Z:\share\资料 - Copy (2).txt"),
+    ]);
+    assert_eq!(
+        paths(made),
+        vec![
+            PathBuf::from(r"Z:\share\报告 - Copy.txt"),
+            PathBuf::from(r"Z:\share\资料 - Copy"),
+            PathBuf::from(r"Z:\share\资料 - Copy (2).txt"),
+        ]
+    );
+    assert!(top_made(Vec::new()).is_empty());
+}
+
 #[test]
 fn a_fence_disabled_for_a_question_does_not_pass_the_foreground_to_the_desktop() {
     let (gone, usable, disabled) = ((false, false), (true, true), (true, false));

@@ -1323,15 +1323,14 @@ impl App {
                 let owner = self.window_for(fence).map(|w| w.hwnd());
                 let known = dir_entries(dest);
                 let running = self.fileops_running;
+                let made = fileops::MadePaths::default();
                 self.start_fileop(FileOp {
                     paths: paths.clone(),
                     dest: dest.clone(),
                     copy: true,
                     rename_on_collision: true,
                     owner,
-                    then: FileOpThen::Duplicate {
-                        made: Default::default(),
-                    },
+                    then: FileOpThen::Duplicate { made: made.clone() },
                 });
                 if self.fileops_running > running {
                     // The copies go into the fence pasted into, whatever the rules say (as a
@@ -1343,6 +1342,7 @@ impl App {
                         dir: dest.clone(),
                         known,
                         sources: paths,
+                        made,
                     });
                     self.pasted = Some(self.paste_started(fence, Vec::new()));
                 }
@@ -1573,31 +1573,53 @@ impl App {
     /// Copies that pastes still running have made so far go into the fence pasted into: a
     /// route for each (it bypasses the rules) and a place in the selection to come. Called
     /// before a desktop sync, so a copy never shows in the fence the rules would pick, and
-    /// when the paste `done` has finished, which forgets that paste. The copies are found by
-    /// their names here (`pasted_duplicates`): good enough for where an icon shows, never for
-    /// what Ctrl+Z deletes (`FileOpThen::Duplicate`).
+    /// when the paste `done` has finished, which forgets that paste.
+    ///
+    /// Where the icon goes is decided by the names (`pasted_duplicates`): the folder's change
+    /// can come before the shell has reported the copy, and a route is all a name earns. What
+    /// is selected (and so what Delete or F2 act on next) are only the copies the shell has
+    /// reported for the operation, as what Ctrl+Z takes back (`FileOpThen::Duplicate`):
+    /// another program's 「报告 final.txt」 that came beside a copied 「报告.txt」 is not.
     pub(super) fn claim_pasted_duplicates(&mut self, done: Option<u64>) {
         let mut dups = std::mem::take(&mut self.paste_dups);
         for d in &mut dups {
-            let landed = pasted_duplicates(&d.known, &dir_entries(&d.dir), &d.sources);
-            if landed.is_empty() {
-                continue;
-            }
             let fence = d.fence;
             let virtual_fence = self.state.portal_path(fence).is_none();
-            tracing::info!(%fence, copies = landed.len(), virtual_fence, "pasted copies found");
-            for path in landed {
+            let by_name = pasted_duplicates(&d.known, &dir_entries(&d.dir), &d.sources);
+            let reported: Vec<PathBuf> =
+                fileops::top_made((d.made.lock()).map_or_else(|_| Vec::new(), |m| m.clone()))
+                    .into_iter()
+                    .map(|(p, _)| p)
+                    .collect();
+            let mut selected = 0;
+            if let Some(p) = self.pasted.as_mut().filter(|p| p.fence == fence) {
+                for path in &reported {
+                    if !p.paths.contains(path) {
+                        p.paths.push(path.clone());
+                        selected += 1;
+                    }
+                }
+            }
+            if by_name.is_empty() && selected == 0 {
+                continue;
+            }
+            tracing::info!(
+                %fence,
+                by_name = by_name.len(),
+                reported = reported.len(),
+                newly_selected = selected,
+                virtual_fence,
+                "pasted copies found"
+            );
+            for path in by_name.into_iter().chain(reported) {
                 d.known.insert(path.clone());
                 if virtual_fence && !self.pending_routes.iter().any(|r| r.path == path) {
                     self.pending_routes.push(PendingRoute {
                         fence,
-                        path: path.clone(),
+                        path,
                         since: Instant::now(),
                         rename: false,
                     });
-                }
-                if let Some(p) = self.pasted.as_mut().filter(|p| p.fence == fence) {
-                    p.paths.push(path);
                 }
             }
         }

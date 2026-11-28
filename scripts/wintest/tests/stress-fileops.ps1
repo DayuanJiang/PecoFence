@@ -28,7 +28,8 @@
 #   V  review R1: Ctrl+Z after a paste takes back the copies the shell reported for that paste,
 #      not a file another program made beside them under a like name while it ran
 #   W  review R1b: with the Recycle Bin switched off for the drive, Ctrl+Z after a paste leaves the
-#      copy where it is and says so (it was deleted for good); restarts PecoFence
+#      copy where it is and says so (it was deleted for good); the same for a copied folder that
+#      is larger than the bin (review 2, S4); restarts PecoFence twice
 # Default: all parts.
 if (-not $Part) { $Part = 'ABCDEGHIMKJFPUVW' }
 trap { PfTrap $_; continue }
@@ -560,11 +561,15 @@ if ($Part -match 'V') {
   while (-not (@(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0) -match 'pasted duplicates') -and $t.ElapsedMilliseconds -lt 90000) { Start-Sleep -Milliseconds 300 }
   $made = SfCount '^v 资料 - Copy'
   Start-Sleep -Milliseconds 1500
+  # What the paste left selected (review 2, S6): Ctrl+C puts the selected icons on the clipboard.
+  [Windows.Forms.Clipboard]::Clear(); Chord 0x11 0x43; Start-Sleep -Milliseconds 800
+  $sel = (@(ClipFiles) | ForEach-Object { Split-Path $_ -Leaf } | Sort-Object) -join ' | '
   $r = (FenceGet 'Dup').windowRect; [G]::Click([int]($r.x + $r.w - 30), [int]($r.y + $r.h - 30)); Start-Sleep -Milliseconds 400
   Chord 0x11 0x5A
   $t = [Diagnostics.Stopwatch]::StartNew(); while ((SfCount '^v 资料 - Copy') -gt 0 -and $t.ElapsedMilliseconds -lt 60000) { Start-Sleep -Milliseconds 300 }
   Start-Sleep -Seconds 2
   Check 'V1 a file another program made beside the copy while the paste ran stays; the copy goes' ($running -and $made -eq 1 -and (SfCount '^v 资料 - Copy') -eq 0 -and (Test-Path -LiteralPath $other)) "the paste still ran when the other file was written: $running; copies made: $made, left: $(SfCount '^v 资料 - Copy'); the other program's file is there: $(Test-Path -LiteralPath $other); the original is there: $(Test-Path -LiteralPath $vd)"
+  Check 'V2 the paste left its copy selected, and not the file the other program made' ($sel -eq 'v 资料 - Copy') "selected after the paste: [$sel]"
   Pf fence delete Dup | Out-Null
   Remove-Item -LiteralPath $vd -Recurse -Force -ErrorAction SilentlyContinue
   Get-ChildItem -LiteralPath $PfDesk -Filter 'v 资料*' | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
@@ -605,6 +610,45 @@ if ($Part -match 'W') {
   ClearPfNotices
   Pf fence delete Nuke | Out-Null
   Get-ChildItem -LiteralPath $PfDesk -Filter 'w1 *' | Remove-Item -Force -ErrorAction SilentlyContinue
+  # A copied folder larger than the Recycle Bin (review 2, S4): the bin's size for the drive set to 1 MB,
+  # the folder holds 3 MB. Its own entry says 0 bytes, and the copy was deleted for good.
+  PfQuit
+  $cap = @{}
+  foreach ($k in @(Get-ChildItem $bb -ErrorAction SilentlyContinue)) {
+    $cap[$k.PSPath] = (Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue).MaxCapacity
+    Set-ItemProperty $k.PSPath -Name MaxCapacity -Value 1 -Type DWord
+  }
+  $wd = Join-Path $PfDesk 'w2 大文件夹'; New-Item -ItemType Directory -Force $wd | Out-Null
+  $mb = New-Object byte[] (1024 * 1024)
+  foreach ($k in 1..3) { [IO.File]::WriteAllBytes("$wd\big$k.bin", $mb) }
+  PfStart -Script @('sleep 3600000') -Lang 'zh-CN'
+  Start-Sleep -Seconds 4
+  SfMk 'Nuke2' '1100,440,340,200' '^w2 大文件夹$'
+  ParkMouse; Start-Sleep -Seconds 2
+  $p = ItemAt 'Nuke2' 'w2 大文件夹'
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  Chord 0x11 0x43; Start-Sleep -Milliseconds 400
+  Chord 0x11 0x56
+  $wc = Join-Path $PfDesk 'w2 大文件夹 - Copy'
+  $t = [Diagnostics.Stopwatch]::StartNew(); while (@(Get-ChildItem -LiteralPath $wc -ErrorAction SilentlyContinue).Count -lt 3 -and $t.ElapsedMilliseconds -lt 15000) { Start-Sleep -Milliseconds 200 }
+  $made = @(Get-ChildItem -LiteralPath $wc -ErrorAction SilentlyContinue).Count
+  Start-Sleep -Milliseconds 1500
+  ClearPfNotices
+  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
+  Chord 0x11 0x5A
+  Start-Sleep -Seconds 5
+  $left = @(Get-ChildItem -LiteralPath $wc -ErrorAction SilentlyContinue).Count
+  $said = [bool](@(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0) -match 'could not go to the Recycle Bin and was left')
+  $inBin = 0
+  foreach ($i in @(Get-ChildItem -LiteralPath (RecycleDir) -Filter '$I*' -Force -ErrorAction SilentlyContinue)) {
+    if ([Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($i.FullName)) -match 'w2 大文件夹 - Copy') { $inBin++ }
+  }
+  Check 'W2 a copied folder larger than the Recycle Bin stays where it is after Ctrl+Z, and the log says so' ($made -eq 3 -and $left -eq 3 -and $said) "bin set to 1 MB for $($cap.Count) volume(s); files in the copy: $made, after Ctrl+Z: $left; in the Recycle Bin: $inBin; the log says it was left: $said"
+  foreach ($k in $cap.Keys) { if ($null -eq $cap[$k]) { Remove-ItemProperty $k -Name MaxCapacity -ErrorAction SilentlyContinue } else { Set-ItemProperty $k -Name MaxCapacity -Value $cap[$k] -Type DWord } }
+  ClearPfNotices
+  Pf fence delete Nuke2 | Out-Null
+  Get-ChildItem -LiteralPath $PfDesk -Filter 'w2 *' | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+  Clear-RecycleBin -Force -ErrorAction SilentlyContinue
 }
 
 if ($Part -match 'F') {

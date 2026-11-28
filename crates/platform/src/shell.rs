@@ -1410,6 +1410,10 @@ pub fn move_to_folder(paths: &[PathBuf], dest: &Path, owner: Option<HWND>) -> Re
     transfer_to_folder(paths, dest, owner, false, false, true, None)
 }
 
+/// An item a copy or a move wrote at its destination, as the shell reported it to the progress
+/// sink: its path and its creation time as read at that moment.
+pub type MadeItem = (PathBuf, Option<std::time::SystemTime>);
+
 /// One shell file operation (`IFileOperation`, with undo and the shell's own conflict /
 /// progress UI): moves or copies `paths` into `dest`. Blocks until it finishes — callers on
 /// the UI thread run it on a worker thread with its own STA (the operation takes hundreds of
@@ -1425,7 +1429,7 @@ pub fn transfer_to_folder(
     copy: bool,
     rename_on_collision: bool,
     record_undo: bool,
-    made: Option<&std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>>,
+    made: Option<&std::sync::Arc<std::sync::Mutex<Vec<MadeItem>>>>,
 ) -> Result<bool> {
     if paths.is_empty() {
         return Ok(true);
@@ -1533,8 +1537,11 @@ fn recycle_only(path: &Path, record_undo: bool) -> Result<()> {
     let nuke = std::sync::Arc::new(AtomicBool::new(false));
     // An item larger than the whole bin is deleted for good, though the shell's sink is told
     // it would be recycled.
-    let size = std::fs::metadata(path).map_or(0, |m| m.len());
     let max = bin_capacity_mb(path);
+    // A folder counts with all it holds (its own entry says 0): the walk stops once it is
+    // past the bin's size.
+    let limit = max.map_or(u64::MAX, |mb| u64::from(mb) * 1024 * 1024);
+    let size = size_up_to(path, limit);
     tracing::debug!(
         size,
         ?max,
@@ -1565,6 +1572,38 @@ fn recycle_only(path: &Path, record_undo: bool) -> Result<()> {
         }
         performed.ok()
     }
+}
+
+/// The bytes of the file at `path`, or of all the files in the folder there, counted until
+/// they pass `limit` (the count then is some number above it).
+fn size_up_to(path: &Path, limit: u64) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    let mut total = 0u64;
+    let mut folders = vec![path.to_path_buf()];
+    while let Some(dir) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                folders.push(entry.path());
+            } else {
+                total = total.saturating_add(meta.len());
+                if total > limit {
+                    return total;
+                }
+            }
+        }
+    }
+    total
 }
 
 fn not_recyclable() -> windows_core::Error {
@@ -1646,7 +1685,7 @@ mod recycle_sink {
         pub recycled: std::sync::Arc<AtomicBool>,
         /// For [`transfer_to_folder`]: the path of each item a copy or a move wrote at the
         /// destination (`PostCopyItem` / `PostMoveItem` name it).
-        pub made: Option<std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>>,
+        pub made: Option<std::sync::Arc<std::sync::Mutex<Vec<MadeItem>>>>,
     }
 
     impl DeleteSink {
@@ -1672,7 +1711,10 @@ mod recycle_sink {
                 && let Some(path) = path
                 && let Ok(mut list) = list.lock()
             {
-                list.push(path);
+                // Its creation time, read now: what tells this item later from another one
+                // that came to stand at its path (the undo of a paste recycles only this one).
+                let born = std::fs::metadata(&path).and_then(|m| m.created()).ok();
+                list.push((path, born));
             }
         }
     }
@@ -2537,6 +2579,29 @@ mod url_tests {
         let target = url_shortcut_target(&ansi).unwrap();
         let tail = target.strip_prefix("https://example.com/").unwrap();
         assert!(!tail.is_empty() && !tail.contains('\u{FFFD}'), "{target:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::size_up_to;
+
+    /// The Recycle Bin's size check: a folder weighs what it holds, not the 0 of its own entry
+    /// (a copied folder larger than the bin passed the check and was then deleted for good).
+    #[test]
+    fn a_folder_counts_with_all_it_holds() {
+        let dir = std::env::temp_dir().join(format!("pecofence-size-{}", std::process::id()));
+        let inner = dir.join("a").join("b");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(dir.join("one.bin"), vec![0u8; 1000]).unwrap();
+        std::fs::write(dir.join("a").join("two.bin"), vec![0u8; 2000]).unwrap();
+        std::fs::write(inner.join("three.bin"), vec![0u8; 3000]).unwrap();
+        assert_eq!(size_up_to(&dir, u64::MAX), 6000);
+        assert_eq!(size_up_to(&dir.join("one.bin"), u64::MAX), 1000);
+        // The walk stops once it is past the limit: some number above it.
+        assert!(size_up_to(&dir, 1500) > 1500);
+        assert_eq!(size_up_to(&dir.join("gone"), u64::MAX), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

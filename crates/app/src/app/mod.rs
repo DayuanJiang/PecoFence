@@ -334,6 +334,9 @@ struct PasteDup {
     known: HashSet<PathBuf>,
     /// The files being copied.
     sources: Vec<PathBuf>,
+    /// What the operation has made so far, as the shell reports it: the copies that are
+    /// selected (a file found by its name alone is not).
+    made: fileops::MadePaths,
 }
 
 /// Runtime-only: the files the last paste put, or is still putting, into `fence`. They are
