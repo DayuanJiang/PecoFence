@@ -236,11 +236,18 @@ CloseWindows
 [Anim]::Set($true)
 $wp0 = (Get-ItemProperty 'HKCU:\Control Panel\Desktop').WallPaper
 $made = @()
-foreach ($n in @('a1.pf3', 'a2.pf3', 'a3.pf3', 'a4.pf3', 'a5.pf3', 'a6.pf3', '说明.txt', '预算表.txt')) { $made += (DeskFile $n) }
 PfStart -Lang 'zh-CN'
 Start-Sleep -Seconds 5
 Pf settings set featureTips false | Out-Null
 Start-Sleep -Seconds 1
+# The loose icons are made while PecoFence runs: it gives them the first free cells, one
+# column from the top. Made before its start they stood where Windows had put them, and
+# that depends on what the job before left on the desktop (a1 in the fifth row, a5 and a6
+# in the next column: part D then framed other icons than it meant).
+foreach ($n in @('a1.pf3', 'a2.pf3', 'a3.pf3', 'a4.pf3', 'a5.pf3', 'a6.pf3')) { $made += (DeskFile $n) }
+Start-Sleep -Seconds 3
+foreach ($n in @('说明.txt', '预算表.txt')) { $made += (DeskFile $n) }
+Start-Sleep -Seconds 3
 $fq = FreeRect 520 400 700 300
 Check 'setup: a free 520 x 400 piece of desktop' ($null -ne $fq) "rect=$fq"
 $X0 = $fq[0] + 40; $Y0 = $fq[1] + 40
