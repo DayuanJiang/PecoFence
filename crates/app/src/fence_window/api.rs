@@ -235,6 +235,7 @@ impl FenceWindow {
             empty_override: None,
             empty_action: None,
             empty_action_hover: false,
+            spill_hover: false,
             title_count: None,
             count_tip: None,
             filter_active: false,
@@ -542,6 +543,13 @@ impl FenceWindow {
             a.unregister_fence(hwnd);
         }
         hide_with_fade(&self.view, hwnd, true, true)
+    }
+
+    /// The icons of 「桌面」 that found no cell on the screen (its "+N" mark counts them).
+    pub fn left_out_items(&self) -> Vec<ItemId> {
+        let mut out = Vec::new();
+        self.with_view(|v| out = v.left_out_items());
+        out
     }
 
     pub fn rect(&self) -> RECT {

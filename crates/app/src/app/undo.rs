@@ -48,6 +48,9 @@ pub(super) enum UndoStep {
     /// A fence made by hand (the rectangle's button, a fence's or the tray's menu): Ctrl+Z
     /// takes it away again while nothing would go with it (no icons, no rule, no note text).
     NewFence(FenceId),
+    /// The fence 「桌面」's "+N" mark made for the icons that found no cell: Ctrl+Z puts those
+    /// icons back into 「桌面」 and takes the fence away if nothing else is in it by then.
+    SpillFence { fence: FenceId, items: Vec<ItemId> },
     /// Icons 「立即应用」 sorted: where each was, grouped by the fence it went to.
     Refiled {
         id: u64,
@@ -125,6 +128,7 @@ impl UndoStep {
             Self::Deleted(_) => "deleted fence",
             Self::Desktops { .. } => "virtual desktops",
             Self::NewFence(_) => "new fence",
+            Self::SpillFence { .. } => "fence for icons without a cell",
             Self::Refiled { .. } => "rules applied",
             Self::Renamed { .. } => "rename",
             Self::NoteLine { what, .. } => what,
@@ -392,6 +396,11 @@ impl App {
         self.push_undo(UndoStep::NewFence(fence));
     }
 
+    /// 「桌面」's "+N" mark put `items` into the new `fence`.
+    pub(super) fn note_spill_fence_for_undo(&mut self, fence: FenceId, items: Vec<ItemId>) {
+        self.push_undo(UndoStep::SpillFence { fence, items });
+    }
+
     /// The user renamed a file in a fence, `from` to `to`.
     pub(super) fn note_rename_for_undo(&mut self, from: PathBuf, to: PathBuf) {
         self.push_undo(UndoStep::Renamed { from, to });
@@ -645,6 +654,26 @@ impl App {
                     self.push_settings_state();
                 }
                 usize::from(back)
+            }
+            UndoStep::SpillFence { fence, items } => {
+                // The icons still in it go back to 「桌面」 (past its edge again, with the mark).
+                let inside: HashSet<ItemId> = self
+                    .state
+                    .fence(fence)
+                    .map(|f| f.items.iter().map(|r| r.item_id).collect())
+                    .unwrap_or_default();
+                let back: Vec<ItemId> = items.into_iter().filter(|i| inside.contains(i)).collect();
+                let moved = match self.state.inbox_id() {
+                    Some(inbox) if !back.is_empty() => self.move_items_unrecorded(&back, inbox),
+                    _ => 0,
+                };
+                let empty =
+                    self.state.fence(fence).is_some() && self.delete_fence_prompt(fence).is_none();
+                tracing::info!(%fence, moved, empty, "fence for icons without a cell undone");
+                if empty {
+                    self.delete_fence(fence);
+                }
+                moved + usize::from(empty)
             }
             UndoStep::NewFence(fence) => {
                 // Still there and still empty: it goes as it came. With icons, a rule or a

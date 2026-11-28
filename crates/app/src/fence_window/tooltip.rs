@@ -34,6 +34,8 @@ pub(super) enum TipTarget {
     FilterTag,
     /// The lock glyph of a locked fence: how to unlock it.
     Lock,
+    /// 「桌面」's "+N" mark: how many icons found no cell and what a click does.
+    Spill,
     /// A single title that is drawn cut short: all of it.
     Title,
     /// The arrow at the right of the title: what a click on it does (收起 / 展开).
@@ -225,6 +227,10 @@ impl FenceViewState {
             TipTarget::Lock => {
                 Some(pecofence_core::i18n::text("已锁定位置和大小，右键可解除锁定").to_string())
             }
+            TipTarget::Spill => Some(pecofence_core::i18n::format(
+                "{0} 个图标放不下，点击把它们放进新栅栏",
+                &[self.left_out_items().len().to_string()],
+            )),
             // The whole filter: the type, the text and the count.
             TipTarget::FilterTag => self.filter_tag.as_ref().map(|(kind, text, count)| {
                 [kind, text, count]

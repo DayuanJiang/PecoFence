@@ -2081,6 +2081,7 @@ impl FenceViewState {
                     selection_inactive: 0.0,
                     items_bottom: f32::INFINITY,
                     plates_right: f32::INFINITY,
+                    corner_mark: None,
                 };
                 rt.draw(|session| {
                     session.set_transform(&transform);

@@ -1171,5 +1171,6 @@
   "删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。关闭后不再显示，在栅栏上按 Ctrl+Z 照样能撤销": "Depois de excluir um grupo, organizar por regras ou enviar um grupo para outra área de trabalho virtual, um aviso com Desfazer aparece no canto por 10 segundos. Desativado, nenhum aparece; Ctrl+Z em um grupo continua desfazendo",
   "要打开这 {0} 个项目吗？": "Abrir estes {0} itens?",
   "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Ao desfazer, um arquivo não pôde ir para a Lixeira e não foi excluído. Você pode excluí-lo manualmente.",
-  "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "O nome não foi alterado: o novo nome muda a extensão, e isso precisa ser confirmado com Enter na caixa do nome."
+  "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "O nome não foi alterado: o novo nome muda a extensão, e isso precisa ser confirmado com Enter na caixa do nome.",
+  "{0} 个图标放不下，点击把它们放进新栅栏": "{0} ícones não cabem. Clique para colocá-los em um novo grupo"
 }

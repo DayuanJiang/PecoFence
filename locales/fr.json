@@ -1171,5 +1171,6 @@
   "删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。关闭后不再显示，在栅栏上按 Ctrl+Z 照样能撤销": "Après la suppression d’un groupe, un classement par les règles ou l’envoi d’un groupe sur un autre bureau virtuel, une notification avec Annuler s’affiche dans le coin pendant 10 secondes. Désactivé, rien ne s’affiche ; Ctrl+Z dans un groupe annule toujours",
   "要打开这 {0} 个项目吗？": "Ouvrir ces {0} éléments ?",
   "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Annulation : un fichier ne pouvait pas aller dans la Corbeille et n'a pas été supprimé. Vous pouvez le supprimer vous-même.",
-  "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "Le nom n'a pas été changé : le nouveau nom change l'extension, ce qu'il faut confirmer avec Entrée dans la zone du nom."
+  "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "Le nom n'a pas été changé : le nouveau nom change l'extension, ce qu'il faut confirmer avec Entrée dans la zone du nom.",
+  "{0} 个图标放不下，点击把它们放进新栅栏": "{0} icônes ne tiennent pas. Cliquez pour les mettre dans un nouveau groupe"
 }

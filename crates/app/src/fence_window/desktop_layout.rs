@@ -346,7 +346,7 @@ impl FenceViewState {
         let reach = rect.right;
         rect.right = rect.right.min(area.work.right + edge);
         if reach > rect.right {
-            let past = icons.iter().filter(|r| r.left >= area.work.right).count();
+            let past = icons.iter().filter(|r| r.right > area.work.right).count();
             tracing::debug!(
                 fence = %self.fence_id,
                 icons = n,
@@ -355,6 +355,9 @@ impl FenceViewState {
                 width_px = rect.right - rect.left,
                 "desktop cells past the screen's edge: the window ends at the work area"
             );
+            // The "+N" mark for them stands at the work area's bottom right corner.
+            rect.right = area.work.right;
+            rect.bottom = rect.bottom.max(area.work.bottom);
         }
         // Icons on their way and icons fading out are drawn outside the cells of the list (an
         // icon that leaves the last column, say): the window reaches to them until they are
@@ -773,7 +776,7 @@ impl FenceViewState {
             .iter()
             .take(self.items.len())
             .enumerate()
-            .filter(|(_, c)| px(c.x) < width)
+            .filter(|(_, c)| px(c.x + c.w) <= width + 1)
             .map(|(i, c)| {
                 let room = match unfolded {
                     Some((a, extra)) if a == i => px(extra as f32 * line_h),
@@ -793,6 +796,15 @@ impl FenceViewState {
             right: px(r.x + r.w),
             bottom: px(r.y + r.h),
         }));
+        // The "+N" mark takes clicks too.
+        if let Some((_, r)) = self.spill_mark() {
+            shape.push(RECT {
+                left: px(r.left),
+                top: px(r.top),
+                right: px(r.right),
+                bottom: px(r.bottom),
+            });
+        }
         shape
     }
 

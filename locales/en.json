@@ -1171,5 +1171,6 @@
   "删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。关闭后不再显示，在栅栏上按 Ctrl+Z 照样能撤销": "After you delete a fence, sort items by the rules or send a fence to another virtual desktop, a notice with Undo shows in the corner for 10 seconds. Turned off, none shows; Ctrl+Z on a fence still undoes",
   "要打开这 {0} 个项目吗？": "Open these {0} items?",
   "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Undo left a file in place: it could not go to the Recycle Bin, so it was not deleted. You can delete it yourself.",
-  "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "The name was not changed: the new name changes the extension, which needs Enter in the name box to confirm."
+  "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "The name was not changed: the new name changes the extension, which needs Enter in the name box to confirm.",
+  "{0} 个图标放不下，点击把它们放进新栅栏": "{0} icons do not fit. Click to put them into a new fence"
 }

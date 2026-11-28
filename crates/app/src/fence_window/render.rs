@@ -2561,6 +2561,7 @@ impl FenceViewState {
         self.sync_scrollbar_alpha();
         // Only the cells in the viewport are prepared (`draw_content` skips the others anyway);
         // an item gliding in from outside counts where it is drawn.
+        let fit = self.desktop_fit_dip();
         let placed: Vec<(usize, f32, f32, f32)> = self
             .rows_drawn(&layout, scroll, view_h)
             .filter_map(|i| {
@@ -2574,7 +2575,11 @@ impl FenceViewState {
                 // In view from top to bottom and, for the cells of a 「桌面」 with more icons
                 // than its screen has cells, from left to right: the ones past the right edge
                 // were all drawn (1,200 icons: 0.6 s a draw).
-                (y + c.h >= 0.0 && y <= view_h && x < width_dip).then_some((i, x, y, alpha))
+                // An icon of 「桌面」 at rest in a column past the screen's edge is left out, also
+                // where a strip of that column is still on the screen; one on its way is drawn.
+                let left_out = c.x + c.w > fit + 0.5 && (x - c.x).abs() < 0.5;
+                (y + c.h >= 0.0 && y <= view_h && x < width_dip && !left_out)
+                    .then_some((i, x, y, alpha))
             })
             .collect();
         // A frame of a scroll glide with nothing else going on: the picture of the last draw
@@ -2740,6 +2745,7 @@ impl FenceViewState {
             }
         }));
         let group_headers = group_header_draws(&layout, scroll, 0.0);
+        let spill = self.spill_mark();
         let content = ContentDraw {
             items: &cells,
             group_headers: &group_headers,
@@ -2759,6 +2765,11 @@ impl FenceViewState {
             selection_inactive: self.selection_inactive_now(now),
             items_bottom: view_h,
             plates_right: plates_right(width_dip, scrolls),
+            corner_mark: spill.as_ref().map(|(text, rect)| CornerMark {
+                text,
+                rect: *rect,
+                hover: self.spill_hover,
+            }),
         };
         let theme = self
             .material_foreground()

@@ -398,6 +398,8 @@ pub struct FenceViewState {
     pub(super) empty_action: Option<&'static str>,
     /// The pointer is over that row.
     pub(super) empty_action_hover: bool,
+    /// The pointer is over 「桌面」's "+N" mark (`spill_mark`).
+    pub(super) spill_hover: bool,
     pub(super) title_count: Option<String>,
     /// What the count capsule's infotip says (`FenceWindow::set_count_tip`): a count with a
     /// "+" shows the newest files only, and this says of how many. None: no infotip.
@@ -1239,6 +1241,77 @@ impl FenceViewState {
     pub(super) fn empty_action_press(&self, x: i32, y: i32) -> Option<Command> {
         self.empty_action_at(x, y)
             .then_some(Command::EmptyActionClicked { fence: self.active })
+    }
+
+    /// The icons of 「桌面」 that found no cell on the screen (`arrange_desktop` put them in the
+    /// columns past the work area's right edge, where nobody sees them).
+    pub(super) fn left_out_items(&self) -> Vec<ItemId> {
+        let Some(area) = self.desktop.as_ref().filter(|_| self.bare()) else {
+            return Vec::new();
+        };
+        let fit = (area.work.right - area.work.left) as f32 / self.scale();
+        self.items
+            .iter()
+            .zip(&self.desktop_slots)
+            .filter(|(_, c)| c.x + c.w > fit + 0.5)
+            .map(|(it, _)| it.id)
+            .collect()
+    }
+
+    /// Where the cells of 「桌面」 that are on the screen end (content DIPs): a cell that reaches
+    /// past it is one of the columns past the work area's right edge, and its icon is left
+    /// out (not drawn, counted by the "+N" mark). Infinite for every other fence.
+    pub(super) fn desktop_fit_dip(&self) -> f32 {
+        match self.desktop.as_ref().filter(|_| self.bare()) {
+            Some(area) => (area.work.right - area.work.left) as f32 / self.scale(),
+            None => f32::INFINITY,
+        }
+    }
+
+    /// 「桌面」's "+N" mark while N icons are left out: its text and where it is, at the
+    /// bottom right corner of the window (content DIPs).
+    pub(super) fn spill_mark(&self) -> Option<(String, pecofence_render::Rect)> {
+        let n = self.left_out_items().len();
+        if n == 0 {
+            return None;
+        }
+        let text = format!("+{n}");
+        let (w, h) = self.chrome.corner_mark_size(&text);
+        // With icons left out the window reaches to the work area's corner (`arrange_desktop`).
+        let scale = self.scale();
+        let work = &self.desktop.as_ref()?.work;
+        let right = (work.right - work.left) as f32 / scale - SPILL_MARK_INSET;
+        let bottom = (work.bottom - work.top) as f32 / scale - SPILL_MARK_INSET;
+        Some((
+            text,
+            pecofence_render::Rect::new(right - w, bottom - h, right, bottom),
+        ))
+    }
+
+    /// The "+N" mark is under the client point.
+    pub(super) fn spill_mark_at(&self, x: i32, y: i32) -> bool {
+        let Some((_, r)) = self.spill_mark() else {
+            return false;
+        };
+        let scale = self.scale();
+        let cx = (x - self.content_x) as f32 / scale;
+        let cy = (y - self.content_y) as f32 / scale;
+        cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom
+    }
+
+    /// A press on the "+N" mark: the app puts the icons that are left out into a new fence.
+    pub(super) fn spill_mark_press(&self, x: i32, y: i32) -> Option<Command> {
+        self.spill_mark_at(x, y)
+            .then(|| Command::DesktopSpillClicked {
+                items: self.left_out_items(),
+            })
+    }
+
+    /// The pointer moved to the client point (None: it left the window): the "+N" mark
+    /// lights up under it. True when that changed, and the content needs a redraw.
+    pub(super) fn hover_spill_mark(&mut self, at: Option<(i32, i32)>) -> bool {
+        let over = at.is_some_and(|(x, y)| self.spill_mark_at(x, y));
+        std::mem::replace(&mut self.spill_hover, over) != over
     }
 
     /// The pointer moved to the client point (None: it left the window): the action row

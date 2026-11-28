@@ -3,6 +3,8 @@
 use super::*;
 
 pub(super) const RESIZE_BORDER_DIP: f32 = 6.0;
+/// How far 「桌面」's "+N" mark stands from the right and bottom edges of the work area (DIPs).
+pub(super) const SPILL_MARK_INSET: f32 = 8.0;
 /// How far along an edge its corner reaches (the diagonal resize): a normal window's corner
 /// answers for about this much of each edge.
 pub(super) const RESIZE_CORNER_DIP: f32 = 16.0;

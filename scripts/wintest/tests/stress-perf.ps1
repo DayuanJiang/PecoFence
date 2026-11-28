@@ -13,6 +13,8 @@
 #   A  N=2000 files appear on the desktop at once while the app runs (another program copies them)
 #   C  N=2000 icons selected in a fence and cut with Ctrl+X
 #   E  N=200 files of a folder fence deleted with one Delete: their icons leave together
+#   N  「桌面」 with N=200 more icons than it has cells: the +N mark at its corner, its tip, a click
+#      (the icons go into a new fence) and Ctrl+Z
 #   H  N=60 icons dragged to another fence, then into an Explorer window: the drag shield (up
 #      from 20 icons, so that Windows' desktop does not see the drag) takes neither drop
 #   T  N=30 folders shown in fences: each fence hears of a new file, and the app has a few
@@ -220,7 +222,10 @@ if ($Part -eq 'G') {
   $left = SpInFence 'SP 大'
   Shot "G-$N"
   $d = "the drag ended: $([bool]$ended), $dragEnd ms after the release ($Steps moves over the desktop); after it the UI thread's longest answer $($r.worst) ms (watched $($r.total) ms); the app's longest window message $($s.msg) ms; hang watch lines $($s.hang); private memory at the peak $($r.peak) MB; icons left in the fence: $left"
-  Check "G1 the icons left the fence" ($left -eq 0) $d
+  # The desktop has about 150 cells: that many icons go there, the others stay in their fence
+  # (dndin-06), none is left without a cell.
+  $outG = [regex]::Matches($(if ($cut -ge 0) { $t.Substring($cut) } else { $t }), 'past_the_edge=').Count
+  Check "G1 as many icons as the desktop has free cells left the fence, the others stayed in it, none stands past the screen's edge" ($left -gt 0 -and $left -lt $N -and ($N - $left) -le 160 -and $outG -eq 0) "$d; icons past the edge: $outG"
   Check "G2 once the drop is taken the fences answer within half a second (before: 3.9 s and then no end with 2,000 icons)" ($ended -and $r.worst -lt 500 -and $s.msg -lt 500 -and $s.hang -eq 0) $d
   Check "G3 private memory stays under 300 MB" ($r.peak -lt 300) $d
   $shield = [regex]::Matches($t, 'drag shield raised').Count
@@ -658,6 +663,71 @@ if ($Part -eq 'E') {
   Check "E1 all $N files are gone and the fence is empty" ($have -eq $N -and $left -eq 0 -and $r.doneAt -ge 0) $d
   Check "E2 the icons of one delete leave the fence together (before: in three lumps)" ($steps.Count -eq 1) $d
   Check "E3 the fences answer within half a second meanwhile" ($r.worst -lt 500 -and $s.msg -lt 500 -and $s.hang -eq 0) $d
+  PfQuit
+  SpClean
+}
+
+if ($Part -eq 'N') {
+  if (-not $N) { $N = 200 }
+  $N = [int]$N
+  Case "N: the +N mark of a 「桌面」 with more icons than cells"
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  CloseWindows
+  SpClean
+  [G]::SystemParametersInfoW(0x25, 1, [NullString]::Value, 3) | Out-Null
+  SpFiles 'spn' 1 $N $PfDesk
+  PfStart
+  Start-Sleep -Seconds 2
+  $null = ClearFences
+  Pf settings set featureTips false | Out-Null
+  Start-Sleep -Seconds 2
+  if ($Rec) { . C:\pf\kit\rec.ps1 }
+  $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  $all = SpInFence 'inbox'
+  $out0 = 0; foreach ($m in [regex]::Matches((SpLogFrom 0), 'past_the_edge=(\d+)')) { $out0 = [int]$m.Groups[1].Value }
+  # The mark: a capsule 20 px high, 8 px inside the work area's bottom right corner.
+  $mx = $wa.Right - 8 - 16; $my = $wa.Bottom - 8 - 10
+  ParkMouse 800 700
+  $mean1 = MeanRgb (Crop 'N-mark-before' ($wa.Right - 8 - 30) ($wa.Bottom - 8 - 19) 26 18)
+  if ($Rec) { RecStart "N-$Rec" -X 800 -Y 450 -W 800 -H 450 -Fps 10; RecMark "桌面上有 $($N + 4) 个图标，屏幕只有 152 格" }
+  [G]::MoveTo($mx, $my); Start-Sleep -Milliseconds 1800
+  $tip = (@(ProcTops 'tooltips_class32' 'pecofence') | ForEach-Object { try { [Windows.Automation.AutomationElement]::FromHandle($_).Current.Name } catch { '?' } }) -join ' / '
+  Shot "N-tip"
+  $d1 = "icons in 「桌面」: $all; left out (log): $out0; the tip over the mark: [$tip]; colour at the mark: $($mean1 -join ',')"
+  Check "N1 a 「桌面」 with icons that find no cell shows the +N mark, and its tip says how many (before: nothing told of them)" ($out0 -gt 0 -and $tip -match "\b$out0\b") $d1
+  # A click: the icons go into a new fence, whose name box opens.
+  $pos = SpLogLen
+  if ($Rec) { RecMark '点一下右下角的 +N' }
+  [G]::Click($mx, $my)
+  $line = PfWaitLog 'icons without a cell on the desktop put into a new fence' 10
+  $box = WaitWin 'PecoFence.Rename' 4
+  Start-Sleep -Milliseconds 600
+  if ($Rec) { Start-Sleep -Seconds 1; RecMark '新栅栏装下了放不下的图标' }
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 800
+  $asked = -1; $under = -1; $moved = -1
+  if ("$line" -match 'asked=(\d+) under=(\d+) moved=(\d+)') { $asked = [int]$Matches[1]; $under = [int]$Matches[2]; $moved = [int]$Matches[3] }
+  $new = @(@(PfJson fence list) | Where-Object { $_ -and $_.id -and $_.kind -ne 'inbox' -and $_.title -ne 'Desktop' })
+  $inNew = if ($new.Count -eq 1) { SpInFence $new[0].id } else { -1 }
+  $inbox1 = SpInFence 'inbox'
+  $t = SpLogFrom $pos
+  $cut = $t.IndexOf('put into a new fence'); $after = if ($cut -ge 0) { $t.Substring($cut) } else { $t }
+  $stillOut = [regex]::Matches($after, 'past_the_edge=').Count
+  Shot "N-fence"
+  $d2 = "asked $asked, under the new fence $under, moved $moved; fences besides 「桌面」: $($new.Count), icons in it: $inNew; icons in 「桌面」: $inbox1 of $all; name box opened: $($box -ne [IntPtr]::Zero); lines about icons past the edge after it: $stillOut"
+  Check "N2 a click on the mark puts those icons into a new fence (with the icons it stands on), and its name box opens" ($asked -eq $out0 -and $moved -eq $asked + $under -and $inNew -eq $moved -and $inbox1 -eq $all - $moved -and $stillOut -eq 0 -and $box -ne [IntPtr]::Zero) $d2
+  # One Ctrl+Z: everything is back.
+  if ($new.Count -eq 1) { $w = (FenceGet $new[0].id).windowRect; [G]::Click($w.x + 60, $w.y + 14); Start-Sleep -Milliseconds 400 }
+  $pos = SpLogLen
+  if ($Rec) { RecMark '按 Ctrl+Z' }
+  Chord 0x11 0x5A
+  $undone = PfWaitLog 'fence for icons without a cell undone' 10
+  Start-Sleep -Seconds 2
+  if ($Rec) { RecStop }
+  $left = @(@(PfJson fence list) | Where-Object { $_ -and $_.id -and $_.kind -ne 'inbox' -and $_.title -ne 'Desktop' }).Count
+  $inbox2 = SpInFence 'inbox'
+  $out2 = 0; foreach ($m in [regex]::Matches((SpLogFrom $pos), 'past_the_edge=(\d+)')) { $out2 = [int]$m.Groups[1].Value }
+  Shot "N-undone"
+  Check "N3 one Ctrl+Z takes the fence away and puts the icons back into 「桌面」, with the mark" ([bool]$undone -and $left -eq 0 -and $inbox2 -eq $all -and $out2 -eq $out0) "undone: $([bool]$undone); fences besides 「桌面」: $left; icons in 「桌面」: $inbox2 of $all; left out again: $out2 (before: $out0)"
   PfQuit
   SpClean
 }

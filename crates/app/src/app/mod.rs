@@ -3646,6 +3646,7 @@ impl App {
                 self.plugin_note_changed(fence, before);
             }
             Command::NewFenceRect(rect) => self.offer_new_fence(rect),
+            Command::DesktopSpillClicked { items } => self.spill_to_new_fence(items),
             Command::MarqueeOffer(event) => self.on_marquee_offer(event),
             Command::DesktopMarquee(event) => self.on_desktop_marquee(event),
             Command::ClearFenceSelection => self.set_fence_selection(Vec::new()),

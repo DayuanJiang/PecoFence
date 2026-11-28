@@ -1592,7 +1592,22 @@ pub struct ContentDraw<'a> {
     /// Hover and selection plates end here (surface DIPs): a fence that scrolls keeps
     /// `SCROLL_STRIP` clear for the thumb. `f32::INFINITY` = no limit.
     pub plates_right: f32,
+    /// A small capsule with a short text at a place of its own (「桌面」's "+N": that many
+    /// icons found no cell on the screen), drawn over the items.
+    pub corner_mark: Option<CornerMark<'a>>,
 }
+
+/// See [`ContentDraw::corner_mark`]: its text, where it is (surface DIPs, as
+/// [`FenceChrome::corner_mark_size`] sizes it) and whether the pointer is over it.
+pub struct CornerMark<'a> {
+    pub text: &'a str,
+    pub rect: Rect,
+    pub hover: bool,
+}
+
+/// Height of a corner mark and the room at each side of its text (DIPs).
+const CORNER_MARK_H: f32 = 20.0;
+const CORNER_MARK_PAD: f32 = 8.0;
 
 /// The brushes an item-state pass needs, created once per content draw. The per-item alphas
 /// only recolour them (`ID2D1SolidColorBrush::SetColor`, no allocation), so a selection fade
@@ -4645,7 +4660,40 @@ impl FenceChrome {
                 self.draw_empty_action(session, theme, &rect, &action)?;
             }
         }
+        if let Some(mark) = &content.corner_mark {
+            // On the bare wallpaper, whatever its colours: a dark capsule with white text, a
+            // little denser under the pointer.
+            let plate = if mark.hover { 0.72 } else { 0.5 };
+            session.fill_rounded_rect(
+                &RoundedRect::uniform(mark.rect, CORNER_MARK_H / 2.0),
+                &session.create_solid_brush(ColorF {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: plate,
+                })?,
+            );
+            session.draw_text(
+                mark.text,
+                &self.badge_format,
+                &mark.rect,
+                &session.create_solid_brush(ColorF {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 1.0,
+                })?,
+            );
+        }
         Ok(())
+    }
+
+    /// Width and height (DIPs) of a corner mark that reads `text`.
+    pub fn corner_mark_size(&self, text: &str) -> (f32, f32) {
+        (
+            (crate::text::measure_width(text, &self.badge_format) + 2.0 * CORNER_MARK_PAD).ceil(),
+            CORNER_MARK_H,
+        )
     }
 }
 

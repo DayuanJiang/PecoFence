@@ -78,7 +78,10 @@ pub(super) fn on_setcursor(
         return Some(1);
     }
     // A script fence's clickable row, the empty state's action row: the hand, as over a link.
-    if v.script_row_at(pt.x, pt.y).is_some() || v.empty_action_at(pt.x, pt.y) {
+    if v.script_row_at(pt.x, pt.y).is_some()
+        || v.empty_action_at(pt.x, pt.y)
+        || v.spill_mark_at(pt.x, pt.y)
+    {
         drop(guard);
         window::set_standard_cursor(StandardCursor::Hand);
         return Some(1);
@@ -163,7 +166,8 @@ pub(super) fn on_mouseleave(
             | v.script_hover.take().is_some()
             | v.note_box_hover.take().is_some()
             | v.note_link_hover.take().is_some()
-            | v.hover_empty_action(None);
+            | v.hover_empty_action(None)
+            | v.hover_spill_mark(None);
         // Onto the caption part of the title row (a gap between tabs): still the row, as in
         // WM_NCMOUSELEAVE; this message can come after the WM_NCMOUSEMOVE there.
         let c = window::screen_to_client(hwnd, pt);
@@ -406,6 +410,12 @@ pub(super) fn on_lbuttondown(
                 None => window::set_capture(hwnd),
             }
             queue.push(Command::RaiseFence(hwnd));
+            return Some(0);
+        }
+        if let Some(cmd) = v.spill_mark_press(x, y) {
+            tracing::info!(fence = %v.fence_id, "「桌面」's +N mark clicked");
+            drop(guard);
+            queue.push(cmd);
             return Some(0);
         }
         if let Some(cmd) = v.empty_action_press(x, y) {
@@ -967,7 +977,7 @@ pub(super) fn on_lbuttondblclk(
         }
         // A script row acts once per double-click: a link opens one tab. So does the empty
         // state's action row.
-        if v.script_row_at(x, y).is_some() || v.empty_action_at(x, y) {
+        if v.script_row_at(x, y).is_some() || v.empty_action_at(x, y) || v.spill_mark_at(x, y) {
             return Some(0);
         }
         // The folder glyph at a portal's root opens Explorer once per double-click.

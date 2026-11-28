@@ -1175,6 +1175,61 @@ impl App {
         Some(id)
     }
 
+    /// 「桌面」's "+N" mark was clicked: the icons that found no cell on the screen go into a new
+    /// fence at the bottom right of that screen, together with the icons the new fence stands
+    /// on (they would find no cell either). One Ctrl+Z puts them all back and takes the fence
+    /// away; the fence's name box opens as for any new fence.
+    pub(super) fn spill_to_new_fence(&mut self, items: Vec<ItemId>) {
+        let Some(inbox) = self.state.inbox_id() else {
+            return;
+        };
+        let Some(r) = self.fences.get(&inbox).map(|w| w.rect()) else {
+            return;
+        };
+        let Some(wa) = self.work_area_at((r.left + r.right) / 2, (r.top + r.bottom) / 2) else {
+            return;
+        };
+        if items.is_empty() {
+            return;
+        }
+        let rect = self.place_new_fence(4, 300.0, wa.right - 1, wa.bottom - 1, None);
+        let Some(id) = self.create_fence_at(rect, None) else {
+            return;
+        };
+        let asked = items.len();
+        let mut taken = items;
+        let mut moved = self.move_items_unrecorded(&taken, id);
+        // The cells under the new fence are gone: the icons that stood there are left out now.
+        self.arrange_desktop_fence();
+        let under = self
+            .fences
+            .get(&inbox)
+            .map(|w| w.left_out_items())
+            .unwrap_or_default();
+        if !under.is_empty() {
+            moved += self.move_items_unrecorded(&under, id);
+            taken.extend(under.iter().copied());
+            self.arrange_desktop_fence();
+        }
+        tracing::info!(
+            fence = %id,
+            asked,
+            under = under.len(),
+            moved,
+            ?rect,
+            "icons without a cell on the desktop put into a new fence"
+        );
+        self.note_spill_fence_for_undo(id, taken);
+        let after_fade = self
+            .fences
+            .get(&id)
+            .is_some_and(|w| w.rename_after_fade_in());
+        if !after_fade {
+            self.begin_rename(id);
+        }
+        self.schedule_save();
+    }
+
     /// A fence made from a menu: its title opens for editing, as Explorer's 新建文件夹 does.
     pub(super) fn create_fence_with_rename(&mut self, rect: RECT) {
         if let Some(id) = self.create_fence_at(rect, None) {

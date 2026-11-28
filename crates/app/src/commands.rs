@@ -604,6 +604,11 @@ pub enum Command {
     },
     /// Offer a fence with these screen bounds (a desktop marquee that touched no fence).
     NewFenceRect(RECT),
+    /// 「桌面」's "+N" mark was clicked: these icons found no cell on the screen and go into a
+    /// new fence.
+    DesktopSpillClicked {
+        items: Vec<ItemId>,
+    },
     /// The buttons that offer were clicked, or went away.
     MarqueeOffer(crate::marquee_offer::OfferEvent),
     /// A press / drag / release on the empty desktop: selects the fences the marquee touches.

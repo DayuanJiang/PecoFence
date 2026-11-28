@@ -768,10 +768,13 @@ pub(super) fn on_mousemove(
     let script_changed = (std::mem::replace(&mut v.script_hover, script_row) != script_row)
         | (std::mem::replace(&mut v.note_box_hover, note_box) != note_box)
         | (std::mem::replace(&mut v.note_link_hover, note_link) != note_link)
-        | v.hover_empty_action((!sb_hot && !on_control).then_some((x, y)));
+        | v.hover_empty_action((!sb_hot && !on_control).then_some((x, y)))
+        | v.hover_spill_mark((!sb_hot && !on_control).then_some((x, y)));
     // The arrow says what a click on it does, as the buttons of a window's title bar do.
     let tip = if chev {
         Some(TipTarget::Chevron)
+    } else if v.spill_hover {
+        Some(TipTarget::Spill)
     } else {
         v.tip_target_at(x, y, hit.filter(|_| behavior.info_tips.get()))
             .or(script_row.map(|(row, cell)| TipTarget::ScriptRow(row, cell)))

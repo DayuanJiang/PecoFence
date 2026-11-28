@@ -175,7 +175,8 @@ from a few central places of the program:
   `open_smart_editor`, `open_fence_filter`, `fence_filter_closed`,
   `clear_fence_filter`, `edit_note`, `note_edited`, `toggle_note_line`, `move_note_line`,
   `open_note_link`, `note_edit_menu`, `script_row_clicked`, `empty_action_clicked`,
-  `new_fence_rect`, `marquee_offer`, `cancel_cut`, `toggle_peek`, `end_peek`,
+  `new_fence_rect`, `desktop_spill_clicked`, `marquee_offer`, `cancel_cut`, `toggle_peek`,
+  `end_peek`,
   `peek_search_step`, `peek_search_page`, `peek_search_open`, `peek_search_open_row`,
   `peek_search_open_folder`, `peek_search_actions`, `peek_search_row_menu`, `apply_rules_now`,
   `open_settings`, `open_options_for_fence`, `sort_column`, `card_keys` (F6: the keyboard

@@ -1171,5 +1171,6 @@
   "删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。关闭后不再显示，在栅栏上按 Ctrl+Z 照样能撤销": "Después de eliminar un grupo, organizar por reglas o enviar un grupo a otro escritorio virtual, se muestra en la esquina un aviso con Deshacer durante 10 segundos. Desactivado, no se muestra; Ctrl+Z en un grupo sigue deshaciendo",
   "要打开这 {0} 个项目吗？": "¿Abrir estos {0} elementos?",
   "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Al deshacer, un archivo no pudo ir a la Papelera de reciclaje y no se eliminó. Puedes eliminarlo tú mismo.",
-  "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "El nombre no se cambió: el nuevo nombre cambia la extensión, y eso hay que confirmarlo con Intro en el cuadro del nombre."
+  "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "El nombre no se cambió: el nuevo nombre cambia la extensión, y eso hay que confirmarlo con Intro en el cuadro del nombre.",
+  "{0} 个图标放不下，点击把它们放进新栅栏": "{0} iconos no caben. Haz clic para ponerlos en un grupo nuevo"
 }
