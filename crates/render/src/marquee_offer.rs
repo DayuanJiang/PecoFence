@@ -3,7 +3,8 @@
 //! in the subtle style, then 「＋ 新建栅栏」 in the accent colour. Fluent buttons have 4 DIP
 //! corners, Liquid Glass ones are pills.
 
-use crate::theme::{Theme, font_icons, font_text, with_alpha};
+use crate::motion::ButtonState;
+use crate::theme::{Theme, font_icons, font_text, lerp, with_alpha};
 use windows_canvas::{
     ColorF, DrawingSession, FontWeight, ParagraphAlignment, Rect, RoundedRect, TextAlignment,
     TextFormat, TextLayout, WordWrapping,
@@ -21,7 +22,7 @@ const ADD_GLYPH: &str = "\u{E710}";
 const FOLDER_GLYPH: &str = "\u{E8B7}";
 
 /// What the pointer is over.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum OfferHit {
     #[default]
     None,
@@ -110,8 +111,8 @@ impl OfferButtons {
         s: &DrawingSession<'_>,
         layout: &OfferLayout,
         theme: &Theme,
-        hover: OfferHit,
-        pressed: OfferHit,
+        folder: ButtonState,
+        new_fence: ButtonState,
     ) -> Result<()> {
         s.clear(ColorF {
             r: 0.0,
@@ -130,15 +131,18 @@ impl OfferButtons {
             &RoundedRect::uniform(r, radius),
             &s.create_solid_brush(with_alpha(theme.solid_fill, 1.0))?,
         );
-        if pressed == OfferHit::Folder {
+        // Under the pointer and pressed: each look as far in as its 83 ms have brought it.
+        let over = folder.hover * (1.0 - folder.pressed);
+        if over > 0.0 {
             s.fill_rounded_rect(
                 &RoundedRect::uniform(r, radius),
-                &s.create_solid_brush(theme.subtle_pressed)?,
+                &s.create_solid_brush(with_alpha(theme.subtle_hover, over))?,
             );
-        } else if hover == OfferHit::Folder {
+        }
+        if folder.pressed > 0.0 {
             s.fill_rounded_rect(
                 &RoundedRect::uniform(r, radius),
-                &s.create_solid_brush(theme.subtle_hover)?,
+                &s.create_solid_brush(with_alpha(theme.subtle_pressed, folder.pressed))?,
             );
         }
         let inset = Rect::new(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5);
@@ -148,11 +152,11 @@ impl OfferButtons {
             1.0,
         );
         // Pressed, its label dims as a standard button's does.
-        let ink = s.create_solid_brush(if pressed == OfferHit::Folder {
-            theme.text_secondary
-        } else {
-            theme.text_primary
-        })?;
+        let ink = s.create_solid_brush(lerp(
+            theme.text_primary,
+            theme.text_secondary,
+            folder.pressed,
+        ))?;
         self.draw_label(s, r, FOLDER_GLYPH, &self.folder, &ink)?;
 
         // 新建栅栏: accent, with the text colour WinUI puts on it (as the notice's button).
@@ -170,11 +174,8 @@ impl OfferButtons {
             b: accent.b + (towards - accent.b) * k,
             a: accent.a,
         };
-        let fill = match (pressed, hover) {
-            (OfferHit::NewFence, _) => mixed(0.2),
-            (_, OfferHit::NewFence) => mixed(0.1),
-            _ => accent,
-        };
+        let over = 0.1 * new_fence.hover;
+        let fill = mixed(over + (0.2 - over) * new_fence.pressed);
         s.fill_rounded_rect(
             &RoundedRect::uniform(r, radius),
             &s.create_solid_brush(fill)?,

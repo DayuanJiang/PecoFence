@@ -10,8 +10,10 @@
 #                 when the pointer leaves it, and travels there (it took the new width in one frame)
 #   R  motion-11  a press on the bare desktop while the new-fence buttons of a rectangle show: the
 #                 rectangle fades with the buttons (it went in the frame of the press)
-# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WTLNR]   (default: all, about a minute)
-if (-not $Part) { $Part = 'WTLNR' }
+#   B  motion-13  the two buttons beside a drawn rectangle and the parts of a corner card take
+#                 their hover and pressed colours in 83 ms (they changed in one frame)
+# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WTLNRB]   (default: all, under two minutes)
+if (-not $Part) { $Part = 'WTLNRB' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 function SmOn($p) { return ($Part -match $p) }
@@ -193,6 +195,93 @@ if (SmOn 'R') {
   RecStop
   $base.Dispose()
   Check 'R 70 ms after the press the rectangle is still there, fading; then it is gone' ($shown -ge 40 -and $mid -ge 20 -and $end -le 3) "pixels of its top edge that show: $shown with the buttons, $mid at 70 ms after the press, $end at the end"
+  [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 300
+}
+
+if (SmOn 'B') {
+  Case 'B the buttons of a rectangle and of a card change colour in steps (motion-13)'
+  # How many different pictures a small part of a button shows in $ms ms (grabbed as fast as the box gives them).
+  function SmLooks($x, $y, $ms) {
+    $seen = @{}; $t = [Diagnostics.Stopwatch]::StartNew()
+    while ($t.ElapsedMilliseconds -lt $ms) {
+      $b = [Px]::Grab($x, $y, 8, 8)
+      $k = "$($b.GetPixel(1, 1).ToArgb()),$($b.GetPixel(4, 4).ToArgb()),$($b.GetPixel(6, 6).ToArgb())"
+      $b.Dispose(); $seen[$k] = 1
+    }
+    return $seen.Count
+  }
+  function SmLook($x, $y) { $b = [Px]::Grab($x, $y, 8, 8); $k = $b.GetPixel(4, 4).ToArgb(); $b.Dispose(); return $k }
+  function SmOfferRect() { $h = [G]::FindWindowW('PecoFence.MarqueeOffer', [NullString]::Value); if ($h -ne [IntPtr]::Zero -and [G]::IsWindowVisible($h)) { return (Rect $h) }; return $null }
+  function SmDrawRect() { [G]::MoveTo(820, 250); Start-Sleep -Milliseconds 300; MDown; Start-Sleep -Milliseconds 120; Glide 820 250 1170 480 12 25; Start-Sleep -Milliseconds 300; MUp; Start-Sleep -Milliseconds 900 }
+  [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 400
+  # First for the clip: the pointer comes onto 新建栅栏, then the button goes down.
+  RecStart 'motion-13' -X 1040 -Y 464 -W 170 -H 80 -Fps 30
+  Start-Sleep -Milliseconds 300
+  RecMark '在桌面空白处拖出一个矩形，出现两个按钮'
+  SmDrawRect
+  $o = SmOfferRect
+  Check 'B the two buttons show' ([bool]$o) ''
+  $bx = $o.R - 40; $by = [int](($o.T + $o.B) / 2)
+  RecMark '指针移到「新建栅栏」上（画面停在 0.04 秒后）'
+  [G]::MoveTo($bx, $by); Start-Sleep -Milliseconds 40
+  RecMark '停在按钮上'
+  Start-Sleep -Milliseconds 500
+  RecMark '按下左键（画面停在 0.04 秒后）'
+  MDown; Start-Sleep -Milliseconds 40
+  RecMark '按住'
+  Start-Sleep -Milliseconds 500
+  RecStop
+  [G]::MoveTo($o.L + 30, $by); Start-Sleep -Milliseconds 200; MUp; Start-Sleep -Milliseconds 200
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 700
+  # Then counted.
+  [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 400
+  SmDrawRect
+  $o = SmOfferRect
+  $bx = $o.R - 40; $by = [int](($o.T + $o.B) / 2)
+  [G]::MoveTo($bx, $by); $hover = SmLooks ($o.R - 12) ($o.T + 4) 260
+  MDown; $press = SmLooks ($o.R - 12) ($o.T + 4) 260
+  [G]::MoveTo($o.L + 30, $by); Start-Sleep -Milliseconds 200; MUp; Start-Sleep -Milliseconds 200
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 700
+  Check 'B 「新建栅栏」 takes its hover colour and its pressed colour in steps' ($hover -ge 3 -and $press -ge 3) "different pictures of the button in a quarter of a second: $hover after the pointer came, $press after the press (a change in one frame: 1 or 2)"
+  # A corner card: the undo card after a fence was deleted from its menu, and its ×.
+  UndoCardsNew
+  Pf fence create --title '删我' --rect '820,250,300,200' | Out-Null
+  Start-Sleep -Milliseconds 800
+  Set-Content -LiteralPath (Join-Path $PfDesk '删我的文件.txt') -Value 'motion' -Encoding ASCII
+  Start-Sleep -Milliseconds 1500
+  Pf item move (Join-Path $PfDesk '删我的文件.txt') --to '删我' | Out-Null
+  Start-Sleep -Milliseconds 1200
+  $d = (FenceGet '删我').windowRect
+  [G]::RClick($d.x + 60, $d.y + 14); $m = MenuWin 6
+  $null = MenuPick '^删除栅栏' $m; Start-Sleep -Milliseconds 900
+  $box = @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -eq 'pecofence' })
+  if ($box.Count -gt 0) { $null = ClickButton $box[0] '是|Yes' }
+  Start-Sleep -Milliseconds 1800
+  $n = [G]::FindWindowW('PecoFence.Notice', [NullString]::Value)
+  $card = ($n -ne [IntPtr]::Zero -and [G]::IsWindowVisible($n))
+  Check 'B the undo card shows after the fence was deleted from its menu' $card ''
+  if ($card) {
+    $r = Rect $n
+    [G]::MoveTo($r.L + 40, $r.T - 60); Start-Sleep -Milliseconds 400
+    # The accent button 「撤销」: the pointer comes, the button goes down, and comes up away from it (nothing is undone).
+    [G]::MoveTo($r.R - 76, $r.B - 32); $hover = SmLooks ($r.R - 36) ($r.B - 45) 260
+    MDown; $press = SmLooks ($r.R - 36) ($r.B - 45) 260
+    [G]::MoveTo($r.L + 40, $r.T - 60); Start-Sleep -Milliseconds 200; MUp; Start-Sleep -Milliseconds 400
+    Check 'B the button of a card takes its hover colour and its pressed colour in steps' ($hover -ge 3 -and $press -ge 3) "different pictures of 「撤销」 in a quarter of a second: $hover after the pointer came, $press after the press (a change in one frame: 1 or 2)"
+    # Its ×: the hover (its pressed colour is three steps of 255 from the hover colour, too close to count).
+    [G]::MoveTo($r.R - 24, $r.T + 24); $hover = SmLooks ($r.R - 37) ($r.T + 11) 260
+    [G]::MoveTo($r.L + 40, $r.T - 60); Start-Sleep -Milliseconds 300
+    Check 'B the × of a card takes its hover colour in steps' ($hover -ge 3) "different pictures of the × in a quarter of a second after the pointer came: $hover (a change in one frame: 1 or 2)"
+    # Windows' animations off: the same colours come in one frame.
+    [Anim]::Set($false); Start-Sleep -Milliseconds 1200
+    $rest = SmLook ($r.R - 36) ($r.B - 45)
+    [G]::MoveTo($r.R - 76, $r.B - 32); $hover = SmLooks ($r.R - 36) ($r.B - 45) 260
+    $over = SmLook ($r.R - 36) ($r.B - 45)
+    [G]::MoveTo($r.L + 40, $r.T - 60); Start-Sleep -Milliseconds 300
+    [Anim]::Set($true); Start-Sleep -Milliseconds 1200
+    Check 'B with the animations of Windows off the button changes in one frame' ($hover -le 2 -and $over -ne $rest) "different pictures of 「撤销」 in a quarter of a second after the pointer came: $hover; its colour at rest $('{0:x8}' -f $rest), under the pointer $('{0:x8}' -f $over)"
+    $null = CloseNotice
+  }
   [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 300
 }
 

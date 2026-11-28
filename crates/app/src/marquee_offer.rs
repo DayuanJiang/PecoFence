@@ -13,7 +13,7 @@ use pecofence_platform::window::{
 };
 use pecofence_platform::{HWND, RECT, desktop, monitors, msg};
 use pecofence_render::marquee_offer::{OfferButtons, OfferHit, OfferLayout};
-use pecofence_render::motion::{self, Curve, Motion, Tween};
+use pecofence_render::motion::{self, ButtonFades, Curve, Motion, Tween};
 use pecofence_render::{ContainerVisual, DesktopWindowTarget, Panel, RenderStack, Theme};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -28,6 +28,8 @@ const TIMER_POLL: usize = 1;
 const POLL_MS: u32 = 30;
 /// Steps the fade in and out.
 const TIMER_FADE: usize = 2;
+/// Draws the buttons while their hover and pressed looks are on their way (83 ms).
+const TIMER_LOOKS: usize = 3;
 /// Space between the rectangle's bottom edge and the buttons, in DIPs.
 const GAP: f32 = 8.0;
 const VK_LBUTTON: u32 = 0x01;
@@ -57,6 +59,8 @@ struct View {
     dpi: u32,
     hover: OfferHit,
     pressed: OfferHit,
+    /// How far each button is into its hover and pressed looks.
+    looks: ButtonFades<OfferHit>,
     root: ContainerVisual,
     motion: Rc<Motion>,
     fade: Option<Tween>,
@@ -71,13 +75,40 @@ struct View {
 
 impl View {
     fn draw(&mut self) -> bool {
+        let now = Instant::now();
+        let folder = self.looks.state(OfferHit::Folder, now);
+        let new_fence = self.looks.state(OfferHit::NewFence, now);
         let drawn = |v: &Self| {
             v.panel.draw(v.dpi, |s, _, _| {
-                v.buttons.draw(s, &v.layout, &v.theme, v.hover, v.pressed)
+                v.buttons.draw(s, &v.layout, &v.theme, folder, new_fence)
             })
         };
         let ok = !matches!(drawn(self), Ok(false));
         ok || (self.panel.recreate(&self.stack).is_ok() && !matches!(drawn(self), Ok(false)))
+    }
+
+    /// The pointer came onto a button or left it, or a button went down or came up: its look
+    /// goes there in 83 ms (at once with Windows' animations off), drawn by `TIMER_LOOKS`
+    /// until it has arrived. The colours changed in one frame.
+    fn looks_changed(&mut self, hwnd: HWND) {
+        let (hover, pressed, now) = (self.hover, self.pressed, Instant::now());
+        tracing::debug!(
+            ?hover,
+            ?pressed,
+            animated = self.motion.enabled(),
+            "marquee offer: the buttons' looks go to their new state"
+        );
+        self.looks.sync(
+            self.motion.enabled(),
+            &[OfferHit::Folder, OfferHit::NewFence],
+            |k| hover == k,
+            |k| pressed == k,
+            now,
+        );
+        self.draw();
+        if self.looks.busy(now) {
+            window::set_timer(hwnd, TIMER_LOOKS, 16);
+        }
     }
 
     fn hit(&self, lparam: isize) -> OfferHit {
@@ -181,6 +212,7 @@ impl MarqueeOffer {
             dpi,
             hover: OfferHit::None,
             pressed: OfferHit::None,
+            looks: ButtonFades::default(),
             root,
             motion: ctx.motion.clone(),
             fade: Some(Tween::at(0.0, Instant::now())),
@@ -254,7 +286,7 @@ fn handle(
             let mut v = view.borrow_mut();
             if v.hover != hit {
                 v.hover = hit;
-                v.draw();
+                v.looks_changed(hwnd);
             }
             drop(v);
             window::track_mouse_leave(hwnd);
@@ -264,14 +296,14 @@ fn handle(
             let mut v = view.borrow_mut();
             if v.hover != OfferHit::None {
                 v.hover = OfferHit::None;
-                v.draw();
+                v.looks_changed(hwnd);
             }
             Some(0)
         }
         msg::WM_LBUTTONDOWN if !closing => {
             let mut v = view.borrow_mut();
             v.pressed = v.hit(lparam);
-            v.draw();
+            v.looks_changed(hwnd);
             Some(0)
         }
         msg::WM_LBUTTONUP if !closing => {
@@ -285,13 +317,13 @@ fn handle(
                 (OfferHit::Folder, OfferHit::Folder) => Some(OfferEvent::ShowFolder),
                 _ => None,
             };
+            // The button came up: its pressed look goes, also while the buttons fade out.
+            view.borrow_mut().looks_changed(hwnd);
             if let Some(event) = event {
                 // The buttons fade out (167 ms) while what the click made fades in; they
                 // were hidden in one frame here. The app keeps them alive meanwhile.
                 close(hwnd, view, None);
                 queue.push(Command::MarqueeOffer(event));
-            } else {
-                view.borrow_mut().draw();
             }
             Some(0)
         }
@@ -327,6 +359,14 @@ fn handle(
                 );
             } else if age >= SHOW_FOR_MS && !over {
                 close(hwnd, view, Some(OfferEvent::Dismissed("timeout")));
+            }
+            Some(0)
+        }
+        msg::WM_TIMER if wparam == TIMER_LOOKS => {
+            let mut v = view.borrow_mut();
+            v.draw();
+            if !v.looks.busy(Instant::now()) {
+                window::kill_timer(hwnd, TIMER_LOOKS);
             }
             Some(0)
         }
