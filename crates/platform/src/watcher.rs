@@ -47,8 +47,11 @@ impl SendHandle {
 const PER_THREAD: usize = 63;
 /// `ERROR_IO_PENDING`: the read was started and ends later.
 const IO_PENDING: u32 = 997;
-/// How long a dropped watcher waits for its cancelled read to end (`Watch::cancel`).
-const CANCEL_WAIT_MS: u32 = 2000;
+/// How often a watcher thread looks whether the cancelled reads of dropped watchers have
+/// ended (`hub_loop`), while there are any.
+const RETIRED_POLL_MS: u32 = 1000;
+/// `WAIT_TIMEOUT`.
+const TIMED_OUT: u32 = 258;
 /// `ERROR_IO_INCOMPLETE`: the read has not ended yet.
 const IO_INCOMPLETE: u32 = 996;
 
@@ -157,12 +160,13 @@ impl Watch {
         (self.on_events)(vec![FsEvent::Overflow]);
     }
 
-    /// The owner dropped the watcher: the read under way is cancelled and waited for, so the
-    /// kernel no longer writes to this watch's memory.
-    /// False when the read has not ended within [`CANCEL_WAIT`] (a share that no longer
-    /// answers): the kernel may still write to this watch's memory, so the caller must leave
-    /// the watch where it is and never free it. The thread that drops the watcher (the one
-    /// that owns the windows) waits for this, so it must not wait without end.
+    /// The owner dropped the watcher: the read under way is cancelled. True when no read is
+    /// under way any more, so the watch can be freed. False while the cancelled read has not
+    /// ended (a share that no longer answers can take long): the kernel may still write to
+    /// this watch's memory, so the hub keeps it aside and frees it when `read_ended` says so.
+    /// Nothing waits here: the thread that drops the watcher (the one that owns the windows)
+    /// waits for the hub's answer, and with N folders on a dead share it stood still for N
+    /// times two seconds.
     fn cancel(&mut self) -> bool {
         let handle = self.handle.get();
         self.alive.store(false, Ordering::SeqCst);
@@ -170,22 +174,24 @@ impl Watch {
             self.pending = false;
             return true;
         }
-        // SAFETY: cancels this handle's read; the event is set when the read has ended.
-        let ended = unsafe {
-            let _ = CancelIoEx(handle, Some(&*self.overlapped));
-            WaitForMultipleObjects(&[self.event], false, CANCEL_WAIT_MS) == WAIT_OBJECT_0 as u32
-        };
-        if !ended {
-            let dir = self.dir.clone();
-            tracing::warn!(
-                place = crate::shell::path_place(&dir),
-                wait_ms = CANCEL_WAIT_MS,
-                "a folder's read did not end when cancelled; its watch is left behind"
-            );
-            return false;
+        if !CANCEL_HELD.load(Ordering::SeqCst) {
+            // SAFETY: cancels this handle's read; the event is set when the read has ended.
+            unsafe {
+                let _ = CancelIoEx(handle, Some(&*self.overlapped));
+            }
         }
-        self.pending = false;
-        true
+        self.read_ended()
+    }
+
+    /// The read of a cancelled watch has ended: the kernel is done with its memory.
+    fn read_ended(&mut self) -> bool {
+        // SAFETY: the event of this watch; no wait.
+        let ended =
+            unsafe { WaitForMultipleObjects(&[self.event], false, 0) } == WAIT_OBJECT_0 as u32;
+        if ended {
+            self.pending = false;
+        }
+        ended
     }
 }
 
@@ -216,6 +222,17 @@ struct Hub {
 }
 
 static HUBS: Mutex<Vec<Hub>> = Mutex::new(Vec::new());
+/// Watches of dropped watchers whose cancelled read has not ended yet (all threads).
+static RETIRED: AtomicUsize = AtomicUsize::new(0);
+/// Tests: a dropped watcher's read is not cancelled, as on a share that no longer answers
+/// (it ends when the watcher closes the folder's handle).
+static CANCEL_HELD: AtomicBool = AtomicBool::new(false);
+
+/// How many dropped watchers still wait for their cancelled read to end (for the log and
+/// the tests).
+pub fn retired_watches() -> usize {
+    RETIRED.load(Ordering::SeqCst)
+}
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// How many threads wait for folder changes (for the log and the tests).
@@ -287,13 +304,20 @@ fn add_to_hub(watch: Box<Watch>) -> Result<(Sender<Cmd>, isize, Receiver<bool>)>
 fn hub_loop(rx: Receiver<Cmd>, wake_event: isize, count: Arc<AtomicUsize>) {
     let wake_event = HANDLE(wake_event as *mut core::ffi::c_void);
     let mut watches: Vec<Box<Watch>> = Vec::new();
+    // Dropped watchers' watches whose cancelled read has not ended: freed when it has.
+    let mut retired: Vec<Box<Watch>> = Vec::new();
     loop {
         let mut handles = Vec::with_capacity(watches.len() + 1);
         handles.push(wake_event);
         handles.extend(watches.iter().map(|w| w.event));
+        let wait_ms = if retired.is_empty() {
+            INFINITE
+        } else {
+            RETIRED_POLL_MS
+        };
         // SAFETY: the wake event and the events of the watches this thread owns.
-        let r = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
-        if r.wrapping_sub(WAIT_OBJECT_0 as u32) as usize > watches.len() {
+        let r = unsafe { WaitForMultipleObjects(&handles, false, wait_ms) };
+        if r != TIMED_OUT && r.wrapping_sub(WAIT_OBJECT_0 as u32) as usize > watches.len() {
             // SAFETY: plain FFI call.
             let err = unsafe { GetLastError() };
             tracing::warn!(
@@ -302,7 +326,22 @@ fn hub_loop(rx: Receiver<Cmd>, wake_event: isize, count: Arc<AtomicUsize>) {
                 watches = watches.len(),
                 "waiting for folder changes failed"
             );
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            // A second's rest that a command ends at once: `DirWatcher::start` and its drop
+            // wait for this thread's answer on the thread that owns the windows.
+            // SAFETY: this thread's own wake event.
+            unsafe {
+                let _ = WaitForMultipleObjects(&[wake_event], false, 1000);
+            }
+        }
+        let before = retired.len();
+        retired.retain_mut(|w| !w.read_ended());
+        if retired.len() < before {
+            RETIRED.fetch_sub(before - retired.len(), Ordering::SeqCst);
+            tracing::debug!(
+                freed = before - retired.len(),
+                left = retired.len(),
+                "cancelled folder reads have ended: their watches are freed"
+            );
         }
         // The commands at every turn, also after a wait that failed: a watcher that is being
         // dropped waits for its answer on the thread that owns the windows.
@@ -321,8 +360,9 @@ fn hub_loop(rx: Receiver<Cmd>, wake_event: isize, count: Arc<AtomicUsize>) {
                     if let Some(p) = watches.iter().position(|w| w.id == id) {
                         let mut w = watches.swap_remove(p);
                         if !w.cancel() {
-                            // Its read is still under way: the memory stays.
-                            std::mem::forget(w);
+                            // Its read is still under way: the memory stays until it ends.
+                            RETIRED.fetch_add(1, Ordering::SeqCst);
+                            retired.push(w);
                         }
                         count.fetch_sub(1, Ordering::SeqCst);
                     }
@@ -604,6 +644,29 @@ mod tests {
             drop(watcher);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A watcher is dropped while its cancelled read does not end (a share that no longer
+    /// answers): the drop returns at once, where it waited two seconds on the thread that
+    /// owns the windows, and the watch is freed when the read has ended, where it was left
+    /// behind for good.
+    #[test]
+    fn a_drop_does_not_wait_for_a_read_that_does_not_end() {
+        let dir = temp_dir("held");
+        let w = DirWatcher::start(&dir, |_| {}).unwrap();
+        CANCEL_HELD.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        drop(w);
+        let took = started.elapsed();
+        CANCEL_HELD.store(false, Ordering::SeqCst);
+        assert!(took < Duration::from_millis(500), "the drop took {took:?}");
+        // The read ended when the watcher closed the folder's handle.
+        assert!(
+            wait_for(|| retired_watches() == 0),
+            "watches not freed: {}",
+            retired_watches()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A folder that changes all the time does not keep another folder's change waiting.
