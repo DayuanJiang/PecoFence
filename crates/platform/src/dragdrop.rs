@@ -1253,6 +1253,17 @@ pub fn do_drag_drop(
     if hr.is_err() {
         tracing::warn!(error = %windows_core::Error::from_hresult(hr), "SHDoDragDrop failed");
     }
+    if let Some(s) = source.as_ref() {
+        // SAFETY: `source` still holds its reference, so the object is alive.
+        let o = unsafe { &*(s.as_raw() as *const DropSourceObject) };
+        let (calls, took) = o.feedback.get();
+        tracing::debug!(
+            calls,
+            feedback_ms = (took.as_secs_f64() * 10_000.0).round() / 10.0,
+            describe_ms = (o.describing.get().as_secs_f64() * 10_000.0).round() / 10.0,
+            "drag out: the drop source's own work at the feedback calls"
+        );
+    }
     // SAFETY: `source` still holds its reference, so the object is alive.
     let skipped = source
         .as_ref()
@@ -1619,6 +1630,10 @@ struct DropSourceObject {
     button: std::cell::Cell<u32>,
     /// When the source was made, just before the shell's drag loop was called.
     made: std::time::Instant,
+    /// `GiveFeedback` calls of this drag and the time they took, for the log.
+    feedback: std::cell::Cell<(u32, std::time::Duration)>,
+    /// The part of it spent in `describe`.
+    describing: std::cell::Cell<std::time::Duration>,
     describe: Option<DescribeDrag>,
     /// The description `describe` put on the data object, while it stands there.
     ours: std::cell::RefCell<Option<RawDescription>>,
@@ -1649,6 +1664,8 @@ fn new_drop_source(
         skipped: std::cell::Cell::new(false),
         button: std::cell::Cell::new(0),
         made: std::time::Instant::now(),
+        feedback: std::cell::Cell::new((0, std::time::Duration::ZERO)),
+        describing: std::cell::Cell::new(std::time::Duration::ZERO),
         describe,
         ours: std::cell::RefCell::new(None),
         theirs: std::cell::RefCell::new(None),
@@ -1773,9 +1790,17 @@ unsafe extern "system" fn source_give_feedback(
     this: *mut core::ffi::c_void,
     effect: u32,
 ) -> HRESULT {
-    const DRAGDROP_S_USEDEFAULTCURSORS: HRESULT = HRESULT(0x0004_0102);
+    let started = std::time::Instant::now();
     // SAFETY: COM contract — `this` is a live DropSourceObject.
     let obj = unsafe { &*(this as *const DropSourceObject) };
+    let hr = give_feedback(obj, effect);
+    let (calls, took) = obj.feedback.get();
+    obj.feedback.set((calls + 1, took + started.elapsed()));
+    hr
+}
+
+fn give_feedback(obj: &DropSourceObject, effect: u32) -> HRESULT {
+    const DRAGDROP_S_USEDEFAULTCURSORS: HRESULT = HRESULT(0x0004_0102);
     if data_dword(&obj.data, "IsShowingLayered", &IS_SHOWING_LAYERED_FORMAT).unwrap_or(0) == 0 {
         return DRAGDROP_S_USEDEFAULTCURSORS;
     }
@@ -1786,9 +1811,16 @@ unsafe extern "system" fn source_give_feedback(
     // writes its own again whenever it likes. The target's comes back when ours ends.
     let mut effect = effect;
     if let Some(describe) = &obj.describe {
+        let asked = std::time::Instant::now();
         let wanted = describe(DropEffect::from_raw(effect))
             .map(|(image, message, insert)| (image.to_raw(), message, insert));
-        let now = drop_description(&obj.data);
+        obj.describing.set(obj.describing.get() + asked.elapsed());
+        // The description on the data object is read only when ours is wanted or stands
+        // there: at every other call (the pointer over a fence or another program) there
+        // is nothing to write, and the read was a `GetData` at every pointer move.
+        let now = (wanted.is_some() || obj.ours.borrow().is_some())
+            .then(|| drop_description(&obj.data))
+            .flatten();
         let changed = match wanted {
             Some(desc) => {
                 effect = DROPEFFECT_MOVE as u32;
