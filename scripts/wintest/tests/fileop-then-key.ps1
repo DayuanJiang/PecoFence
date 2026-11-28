@@ -16,10 +16,10 @@
 #                front, Esc stops the copy; again, and the window's own ✕ stops it
 #   long-delete  3,000 files of a folder fence selected and deleted to the Recycle Bin: the
 #                progress window shows and is in front, Esc stops the delete; again with its ✕
-#   away         the hidden progress window gives the foreground back to the window that had it,
-#                also another program's: after a drop from File Explorer that window is in front
-#                (not the desktop or a fence); a paste and a click on Notepad at once, short and
-#                long, leave Notepad in front
+#   away         the hidden progress window does not keep the foreground: after a drop from File
+#                Explorer the fence the file was dropped on is in front (as the target of a drop
+#                is in Windows), never the hidden window; a paste and a click on Notepad at once,
+#                short and long, leave Notepad in front
 # run.sh --var Op=paste-copy,paste-move ... picks some (default: the nine operations with keys);
 # --var Keys=esc and --var Delays=100 pick keys and delays.
 if (-not $Op) { $Op = 'paste-copy,paste-move,peek-paste,drop-in,into-folder,drag-out,shift-del,recycle-ask,empty-bin' }
@@ -307,15 +307,20 @@ if ($ops -contains 'long-delete') {
 if ($ops -contains 'away') {
   Case 'the foreground goes back to the window that had it, another program''s too'
   EnsurePf
-  # A drop from File Explorer: Explorer is in front before and after (0.5.1: so it was unless
-  # the hidden window took the foreground).
+  # A drop from File Explorer: the fence the file was dropped on comes to the front, as the
+  # target of a drop does in Windows, and the keys then act on the dropped file. Measured on
+  # Server 2025 without PecoFence, three drags each (2026-11-28): a file dragged out of a File
+  # Explorer window onto the bare desktop: the desktop (Progman) is in front 0.3 s and 2 s
+  # after the drop, 3 of 3; into another File Explorer window: that window is, 3 of 3. Up to
+  # 0.5.1 File Explorer stayed in front; the stress round of 2026-11-27 changed it (dndout-02).
+  # What must not end up in front is the hidden progress window of the move.
   foreach ($n in 1..3) {
     Set-Content "$Src\aw-$n.txt" 'x'; Start-Sleep -Milliseconds 800
     $a = ExPick $script:Ex "aw-$n.txt"; $p = BlankPt
     if ($a) { Drag $a[0] $a[1] $p[0] $p[1] }
     $trail = @(FrontTrail 1500)
-    $ok = [bool]$a -and $trail[-1] -eq 'CabinetWClass' -and -not ($trail | Where-Object { $_ -notin 'CabinetWClass', 'OperationStatusWindow(hidden)' })
-    Check "a file dropped from File Explorer ($n): Explorer stays in front, the file is in the fence" ($ok -and (Test-Path "$PfDesk\aw-$n.txt")) "in front after the drop: $($trail -join ' > '); file there=$(Test-Path "$PfDesk\aw-$n.txt")"
+    $ok = [bool]$a -and $trail[-1] -eq 'PecoFence.Fence' -and -not ($trail | Where-Object { $_ -notin 'CabinetWClass', 'PecoFence.Fence', 'OperationStatusWindow(hidden)' })
+    Check "a file dropped from File Explorer ($n): the fence it was dropped on comes to the front, the file is in the fence" ($ok -and (Test-Path "$PfDesk\aw-$n.txt")) "in front after the drop: $($trail -join ' > '); file there=$(Test-Path "$PfDesk\aw-$n.txt")"
   }
   # A paste, and a click on another program at once.
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
