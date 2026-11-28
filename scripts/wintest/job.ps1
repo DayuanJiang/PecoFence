@@ -13,12 +13,14 @@ trap {
 # coming up leave it down for the session (2026-11-28: a held Shift made the next job's Delete a
 # permanent delete and its Ctrl+Z no undo).
 foreach ($vk in 0x10, 0x11, 0x12) { [G]::KeyUp($vk) }
-# And a window that shows has the foreground. After a job that ended with a notification on screen,
-# the notification's host window (which does not show) kept it: in the next job the fences never got
-# the keyboard after a drag, and 17 checks of stress-dndin failed (2026-11-28). A click on the bare
-# desktop gives the foreground to the desktop.
+# And a window that shows has the foreground. After a job in which Windows showed a notification,
+# PecoFence's quit left the foreground with the notifications' window (Windows.UI.Core.CoreWindow
+# 'New notification', visible to IsWindowVisible and cloaked): every job after stress-fileops
+# started that way, a press on a fence then did not give it the keyboard, and 17 checks of
+# stress-dndin and the setup of stress-fileops-L failed (2026-11-28). A click on the bare desktop
+# gives the foreground to the desktop.
 $front = [L]::GetForegroundWindow()
-if ($front -ne [IntPtr]::Zero -and -not [G]::IsWindowVisible($front)) {
+if ($front -ne [IntPtr]::Zero -and -not [W]::Shows($front)) {
   Log "foreground: a window that does not show had it ($([L]::Cls($front)) '$([L]::Text($front))'): the bare desktop is clicked"
   DeskClick | Out-Null
 }

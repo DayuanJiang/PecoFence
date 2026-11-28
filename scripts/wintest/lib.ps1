@@ -911,6 +911,12 @@ public static class W {
     return sb.ToString();
   }
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size);
+  // Whether the window is on screen: visible and not cloaked. Windows keeps the windows of its
+  // notifications, of Start and of Search visible and cloaks them while they are away.
+  public static bool Shows(IntPtr h) {
+    if (!IsWindowVisible(h)) return false;
+    int cloaked; return !(DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0);
+  }
   // Visible, uncloaked top-level windows with a size, top of the z-order first, down to the first
   // PecoFence fence: "process | class | title | rect" per line. Says what covered the screen.
   public static string Above() {
