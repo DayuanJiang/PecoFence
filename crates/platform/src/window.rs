@@ -548,7 +548,7 @@ pub fn secondary_button_pressed_async() -> bool {
         VK_RBUTTON
     };
     // SAFETY: plain FFI call.
-    let state = unsafe { GetAsyncKeyState(vk as i32) } as u16;
+    let state = unsafe { GetAsyncKeyState(vk) } as u16;
     state & 0x8001 != 0
 }
 
