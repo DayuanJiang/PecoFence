@@ -1111,7 +1111,8 @@ impl App {
     /// waits for them before its running-app check and starts PecoFence again when done.
     fn start_setup(&mut self, setup: &Path) -> std::result::Result<(), String> {
         let mut wait = vec![pecofence_platform::process::current_pid()];
-        if let Some(a) = self.anchor.borrow().as_ref() {
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.settle_watchdog(true);
             wait.extend_from_slice(a.watchdog_pids());
         }
         let wait: Vec<String> = wait.iter().map(u32::to_string).collect();

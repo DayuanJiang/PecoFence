@@ -2704,7 +2704,7 @@ impl App {
             }
             // The watchdog also starts PecoFence again after a crash: it runs whether the
             // Windows icons are hidden or not.
-            a.spawn_watchdog();
+            a.spawn_watchdog_in_background();
         }
         // Portable/development runs do not change login startup. Normal releases
         // adopt the renamed entry while keeping an existing working PecoFence copy.

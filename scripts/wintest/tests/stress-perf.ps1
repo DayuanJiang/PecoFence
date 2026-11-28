@@ -21,6 +21,8 @@
 #   H  N=60 icons dragged to another fence, then into an Explorer window: the drag shield (up
 #      from 20 icons, so that Windows' desktop does not see the drag) takes neither drop; with
 #      Ctrl held it is out of the way, and back when Ctrl is let go
+#   W  a debug build whose watchdog takes 3 s to start (--var Slow=...): the start of PecoFence
+#      does not wait for it, and the Windows icons are hidden only after it
 #   T  N=30 folders shown in fences: each fence hears of a new file, and the app has a few
 #      watcher threads, not one per folder
 # Every check states the fixed behaviour. On df3bcdc6: D never answered within 80 s and took
@@ -891,6 +893,29 @@ if ($Part -eq 'F') {
   Check "F3 an icon dragged to another place: the others glide" ($have -eq $N -and $c.frames -ge 3 -and $c.dropped -eq 0) $d
   PfQuit
   if (Test-Path $dir) { Get-ChildItem -LiteralPath $dir -File | Remove-Item -Force -ErrorAction SilentlyContinue }
+  SpClean
+}
+if ($Part -eq 'W') {
+  if (-not $Slow) { $Slow = 3000 }
+  $Slow = [int]$Slow
+  Case "W: the start of PecoFence does not wait for a watchdog start that takes $Slow ms"
+  CloseWindows
+  SpClean
+  $env:PECOFENCE_TEST_SLOW_WATCHDOG_MS = "$Slow"
+  PfStart
+  Remove-Item Env:\PECOFENCE_TEST_SLOW_WATCHDOG_MS
+  Start-Sleep -Milliseconds ($Slow + 3000)
+  $t = SpLogFrom 0
+  $done = if ($t -match 'startup done ms=(\d+)') { [int]$Matches[1] } else { -1 }
+  $iw = $t.IndexOf('watchdog started')
+  $m = [regex]::Match($t, 'desktop icons hidden \(0x7402\)|desktop icons hidden under our marker')
+  $ih = if ($m.Success) { $m.Index } else { -1 }
+  $waited = [regex]::Matches($t, 'the icons wait for it').Count
+  $vis = [W]::IconsVisible()
+  $d = "startup done after $done ms; in the log the watchdog's start stands at $iw and the hiding of the Windows icons at $ih; the icons waited $waited times for the watchdog; Windows icons visible in the end: $vis"
+  Check "W1 the start is done within 2 s (the watchdog's start ran on the thread that owns the windows: fences on screen, no answer for $Slow ms)" ($done -ge 0 -and $done -lt 2000) $d
+  Check "W2 the Windows desktop icons are hidden only after the watchdog has started, and are hidden in the end" ($iw -ge 0 -and $ih -gt $iw -and -not $vis) $d
+  PfQuit
   SpClean
 }
 [Anim]::Set($SpAnimWas)

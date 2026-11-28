@@ -344,6 +344,19 @@ impl App {
         let asked = self.state.config.settings.hide_real_icons
             && !self.no_hide_icons
             && !self.windows_desktop;
+        // The watchdog shows the icons again after a crash: they are hidden only once its
+        // start (on a thread of its own) has reported.
+        if asked
+            && self
+                .anchor
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(|a| !a.settle_watchdog(false))
+        {
+            tracing::debug!("start: the watchdog is still being started, the icons wait for it");
+            window::set_timer(self.control.hwnd(), TIMER_START_ICONS, 50);
+            return;
+        }
         let hidden = asked
             && self
                 .anchor

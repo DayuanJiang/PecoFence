@@ -344,6 +344,9 @@ struct DesktopIcons {
     pending_attempts: u32,
     /// The watchdog started this run (one at most); it waits for this process to exit.
     watchdogs: Vec<u32>,
+    /// The watchdog is being started on a thread of its own (`spawn_watchdog_in_background`):
+    /// its process id, or None when the start failed, comes here.
+    watchdog_starting: Option<std::sync::mpsc::Receiver<Option<u32>>>,
 }
 
 impl DesktopIcons {
@@ -381,6 +384,7 @@ impl DesktopIcons {
             pending: false,
             pending_attempts: 0,
             watchdogs: Vec::new(),
+            watchdog_starting: None,
         }
     }
 }
@@ -2218,8 +2222,41 @@ impl DesktopAnchor {
     /// Starts `pecofence-watchdog.exe` (next to our exe): after a crash it starts PecoFence
     /// again, and it shows the icons PecoFence hid when no PecoFence runs afterwards.
     pub fn spawn_watchdog(&mut self) {
-        // One per run: it checks the marker when we exit, whatever happened before.
-        if !self.icons.watchdogs.is_empty() {
+        self.start_watchdog(false);
+    }
+
+    /// `spawn_watchdog` at the start of PecoFence, off the thread that owns the windows:
+    /// creating the process took 2.8 and 3.0 s in two starts of ten on a test box whose
+    /// virus scanner was busy, with the fences on screen and not answering. The Windows
+    /// desktop icons are hidden only when the start has reported (`settle_watchdog`).
+    pub fn spawn_watchdog_in_background(&mut self) {
+        self.start_watchdog(true);
+    }
+
+    /// True when no start of the watchdog is under way (any more). `wait`: waits for the one
+    /// that is.
+    pub fn settle_watchdog(&mut self, wait: bool) -> bool {
+        let Some(rx) = self.icons.watchdog_starting.as_ref() else {
+            return true;
+        };
+        let pid = if wait {
+            rx.recv().ok().flatten()
+        } else {
+            match rx.try_recv() {
+                Ok(pid) => pid,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            }
+        };
+        self.icons.watchdog_starting = None;
+        self.icons.watchdogs.extend(pid);
+        true
+    }
+
+    fn start_watchdog(&mut self, background: bool) {
+        // One per run: it checks the marker when we exit, whatever happened before. A start
+        // under way counts; who needs the watchdog now waits for it.
+        if !self.settle_watchdog(!background) || !self.icons.watchdogs.is_empty() {
             return;
         }
         let Ok(exe) = std::env::current_exe() else {
@@ -2234,15 +2271,38 @@ impl DesktopAnchor {
         let pid = pecofence_platform::process::current_pid().to_string();
         let marker = self.icons.marker.to_string_lossy().to_string();
         // After a crash it starts us again with these arguments.
-        let ours: Vec<String> = std::env::args().skip(1).collect();
-        let mut args = vec![pid.as_str(), marker.as_str()];
-        args.extend(ours.iter().map(String::as_str));
-        match pecofence_platform::process::spawn_detached(&wd.to_string_lossy(), &args) {
-            Ok(wpid) => {
-                tracing::info!(watchdog_pid = wpid, "watchdog started");
-                self.icons.watchdogs.push(wpid);
+        let mut args = vec![pid, marker];
+        args.extend(std::env::args().skip(1));
+        let wd = wd.to_string_lossy().to_string();
+        let start = move || -> Option<u32> {
+            // Debug builds: `PECOFENCE_TEST_SLOW_WATCHDOG_MS` makes the start take that long.
+            #[cfg(debug_assertions)]
+            if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_WATCHDOG_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+            {
+                std::thread::sleep(Duration::from_millis(ms));
             }
-            Err(e) => tracing::warn!(error = %e, "watchdog spawn failed"),
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            match pecofence_platform::process::spawn_detached(&wd, &args) {
+                Ok(wpid) => {
+                    tracing::info!(watchdog_pid = wpid, background, "watchdog started");
+                    Some(wpid)
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "watchdog spawn failed");
+                    None
+                }
+            }
+        };
+        if background {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(start());
+            });
+            self.icons.watchdog_starting = Some(rx);
+        } else {
+            self.icons.watchdogs.extend(start());
         }
     }
 
