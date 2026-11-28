@@ -422,6 +422,11 @@ impl NamePictures {
 
     /// Drops every picture and page (the render stack was rebuilt to hand memory back).
     pub fn clear(&mut self) {
+        tracing::debug!(
+            names = self.names.len(),
+            pages = self.device.as_ref().map_or(0, |d| d.pages.len()),
+            "name pictures: all dropped"
+        );
         self.names.clear();
         self.waiting.clear();
         self.device = None;
