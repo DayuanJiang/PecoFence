@@ -3,8 +3,9 @@
 use super::*;
 
 pub(super) const RESIZE_BORDER_DIP: f32 = 6.0;
-/// The most icons of one fence that glide or fade at once (`prune_content_motion`): more
-/// take their places without the motion.
+/// On a PC that draws without a graphics card: the most icons that glide or fade at once in
+/// a fence's view (`prune_content_motion`); more take their places without the motion. A
+/// screen of 1920 x 1080 shows about 250 cells, so this is most of a screenful there.
 pub(super) const MOTION_MAX_ICONS: usize = 200;
 /// How far 「桌面」's "+N" mark stands from the right and bottom edges of the work area (DIPs).
 pub(super) const SPILL_MARK_INSET: f32 = 8.0;

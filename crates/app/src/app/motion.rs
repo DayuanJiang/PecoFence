@@ -82,6 +82,11 @@ impl App {
     /// A new GPU device, then new surfaces for every window, redrawn at once.
     fn rebuild_render_stack(&mut self) -> windows_core::Result<()> {
         self.rebuild_stack()?;
+        // The new device may be another kind (the hardware one failed and WARP took over).
+        self.ctx
+            .behavior
+            .software_rendering
+            .set(self.ctx.stack.software());
         self.ctx.bitmaps.borrow_mut().clear();
         self.ctx.chrome.forget_text_layouts();
         for w in self.fences.values() {

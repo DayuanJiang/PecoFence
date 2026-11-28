@@ -492,3 +492,5 @@ stress-perf-N      2   ec2    release stress-perf.ps1                --var Part=
 # content, as far as the screen went, and stayed so); a fence that shows all its icons and one with 自动高度 still follow, there and back;
 # by the command line and on the settings page (seven checks fail on 220825b4).
 scroll-fence-options 2 ec2   debug   scroll-fence-options.ps1
+# Stress round 2026-11-27: a fence of 500 icons keeps the glide of its icons after Delete on one of them, Ctrl+V of a file and a drag of an icon some 200 places on (frames of the animation run from the log). The bound on icons that move at once, made for a PC without a graphics card, counted the icons outside the view too and dropped the motion in every fence of more than 200 icons.
+stress-perf-F      1   ec2    release stress-perf.ps1                --var Part=F

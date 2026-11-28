@@ -684,6 +684,25 @@ impl FenceViewState {
         }
     }
 
+    /// How many of the icons on the move are in the content's view at `now` or end there (a
+    /// cell's size beyond it counts: an icon half in is drawn). Icons on their way into the
+    /// view count from the start, so the count does not pass the bound in the middle of a
+    /// glide.
+    fn motion_in_view(&self, now: Instant) -> usize {
+        const BEYOND: f32 = 120.0;
+        let scale = self.scale();
+        let (w, h) = self.content_size_px();
+        let (w, h) = (w as f32 / scale, h as f32 / scale);
+        let scroll = self.scroll_y;
+        let seen = |x: f32, y: f32| x > -BEYOND && x < w && y - scroll > -BEYOND && y - scroll < h;
+        self.item_motion
+            .values()
+            .filter(|m| {
+                seen(m.x.value_at(now), m.y.value_at(now)) || seen(m.x.target(), m.y.target())
+            })
+            .count()
+    }
+
     /// Drops finished layout / icon motion before a content draw (a finished tween sits at its
     /// end value, so nothing changes visually) and folds the caret away once it has faded out.
     pub(super) fn prune_content_motion(&mut self, now: Instant) {
@@ -696,19 +715,24 @@ impl FenceViewState {
             tracing::debug!("the first new icon is in: the scroll bar stops following the rest");
             self.sb_arrives = false;
         }
-        // More icons on the move than a frame draws well: they are at their places with this
-        // draw. A thousand icons that came to 「桌面」 at once (a deleted fence's, a drag that
-        // could not land) glided as one blur, 50 ms a frame for the 480 of them in view, and
-        // on a PC that renders without a GPU each of those full redraws of a screen-sized
-        // surface kept about 20 MB until drawing went quiet (214 to 428 MB at the peak).
-        if self.item_motion.len() > MOTION_MAX_ICONS {
-            tracing::debug!(
-                fence = %self.fence_id,
-                icons = self.item_motion.len(),
-                max = MOTION_MAX_ICONS,
-                "too many icons would glide or fade at once: they take their places without the motion"
-            );
-            self.item_motion.clear();
+        // Without a graphics card, more icons on the move in view than a frame draws well are
+        // at their places with this draw: a thousand icons that came to 「桌面」 at once (a
+        // deleted fence's) glided as one blur, 50 ms a frame for the 480 of them in view. With
+        // a card the glide of 500 icons costs under 2 ms a frame, and nothing is bounded: the
+        // bound used to hold everywhere and counted the icons outside the view too, so a
+        // fence of 500 files lost its motion when a file left or came (239 counted, 134 seen).
+        if self.behavior.software_rendering.get() && self.item_motion.len() > MOTION_MAX_ICONS {
+            let moving = self.motion_in_view(now);
+            if moving > MOTION_MAX_ICONS {
+                tracing::debug!(
+                    fence = %self.fence_id,
+                    in_view = moving,
+                    all = self.item_motion.len(),
+                    max = MOTION_MAX_ICONS,
+                    "too many icons would glide or fade in view at once: they take their places without the motion"
+                );
+                self.item_motion.clear();
+            }
         }
         self.item_motion.retain(|_, m| !m.done(now));
         if sliding && self.item_motion.is_empty() {

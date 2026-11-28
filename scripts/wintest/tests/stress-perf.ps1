@@ -15,6 +15,9 @@
 #   E  N=200 files of a folder fence deleted with one Delete: their icons leave together
 #   N  「桌面」 with N=200 more icons than it has cells: the +N mark at its corner, its tip, a click
 #      (the icons go into a new fence) and Ctrl+Z
+#   F  a fence of N=500 icons: Delete on an icon, Ctrl+V of a file, an icon dragged some 200
+#      places on: the other icons glide each time (frames from the log; --var Scale=150 on a
+#      2400x1350 session at 150 %)
 #   H  N=60 icons dragged to another fence, then into an Explorer window: the drag shield (up
 #      from 20 icons, so that Windows' desktop does not see the drag) takes neither drop
 #   T  N=30 folders shown in fences: each fence hears of a new file, and the app has a few
@@ -23,6 +26,9 @@
 # 3.3 GB; P kept the fences busy for 2 s with 200 files and 20 s with 500; R took 3 GB and 6 s
 # to minutes; G 2.4 s with 1,000 icons and no end with 2,000.
 if (-not $Part) { $Part = 'D' }
+# An RDP session starts with Windows' animations off, and then no icon glides or fades. Every
+# part runs with them on, as on a user's PC (the test before may have left them either way).
+$SpAnimWas = [Anim]::Get(); [Anim]::Set($true)
 function SpFiles($pre, $from, $to, $dir) { for ($i = $from; $i -le $to; $i++) { [IO.File]::WriteAllText(("$dir\$pre-{0:D4}.zzq" -f $i), 'x') } }
 function SpClean() { Get-ChildItem -LiteralPath $PfDesk -Filter 'sp?-*.zzq' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue }
 function SpPrivMb() { $p = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1; if (-not $p) { return -1 }; $p.Refresh(); return [int]($p.PrivateMemorySize64 / 1MB) }
@@ -752,3 +758,88 @@ if ($Part -eq 'N') {
   PfQuit
   SpClean
 }
+
+if ($Part -eq 'F') {
+  if (-not $N) { $N = 500 }
+  $N = [int]$N
+  # --var Scale=150 on a 2400x1350 session at 150 %: the same fence in DIPs.
+  $k = if ($Scale) { [double]$Scale / 100 } else { 1.0 }
+  $rect = "20,20,$([int](1280 * $k)),$([int](760 * $k))"
+  Case "F: a fence of $N icons keeps its motion after Delete, Ctrl+V and a drag to another place"
+  CloseWindows
+  SpClean
+  [G]::SystemParametersInfoW(0x25, 1, [NullString]::Value, 3) | Out-Null
+  $dir = "$PfRun\spf"
+  if (Test-Path $dir) { Get-ChildItem -LiteralPath $dir -File | Remove-Item -Force -ErrorAction SilentlyContinue }
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  SpFiles 'spf' 1 $N $dir
+  PfStart
+  Start-Sleep -Seconds 2
+  $null = ClearFences
+  Pf settings set featureTips false | Out-Null
+  Pf fence create --portal $dir --rect $rect | Out-Null
+  Start-Sleep -Seconds 4
+  ParkMouse ([int](1450 * $k)) ([int](800 * $k))
+  # The frames of the longest animation run the app logged from $pos on, and whether the
+  # bound on icons that move at once dropped the motion.
+  function SpRun($pos) {
+    $t = SpLogFrom $pos
+    $frames = 0; foreach ($m in [regex]::Matches($t, 'animation run[^\r\n]*? frames=(\d+)')) { if ([int]$m.Groups[1].Value -gt $frames) { $frames = [int]$m.Groups[1].Value } }
+    return @{ frames = $frames; dropped = [regex]::Matches($t, 'take their places without the motion').Count }
+  }
+  # The second icon is deleted with the Delete key: the icons after it close the gap.
+  $wp = (FenceGet 'spf').windowRect
+  [G]::Click([int]($wp.x + 120 * $k), [int]($wp.y + 76 * $k)); Start-Sleep -Milliseconds 500
+  ParkMouse ([int](1450 * $k)) ([int](800 * $k))
+  if ($Rec) { . C:\pf\kit\rec.ps1; RecStart "F-$Rec" -X 10 -Y 10 -W 1300 -H 420 -Fps 30; Start-Sleep -Milliseconds 500; RecMark '选中第二个图标，按 Delete' }
+  $pos = SpLogLen
+  [G]::Press(0x2E)
+  if ($Rec) { Start-Sleep -Milliseconds 120; RecMark '按键后 0.1 秒'; Start-Sleep -Milliseconds 100; RecMark '按键后 0.2 秒'; Start-Sleep -Milliseconds 400; RecMark '按键后 0.6 秒'; Start-Sleep -Milliseconds 600; RecStop }
+  Start-Sleep -Seconds 4
+  $a = SpRun $pos
+  $afterDelete = SpInFence 'spf'
+  # A file copied in another folder is pasted with Ctrl+V: it comes in near the top, the
+  # others make room.
+  $src = "$PfRun\spfsrc"; New-Item -ItemType Directory -Force $src | Out-Null
+  [IO.File]::WriteAllText("$src\spf-0002a.zzq", 'x')
+  SpClipCopy @("$src\spf-0002a.zzq")
+  [G]::Click([int]($wp.x + 40 * $k), [int]($wp.y + 76 * $k)); Start-Sleep -Milliseconds 500
+  ParkMouse ([int](1450 * $k)) ([int](800 * $k))
+  $pos = SpLogLen
+  [G]::KeyDown(0x11); Start-Sleep -Milliseconds 30; [G]::Press(0x56); Start-Sleep -Milliseconds 30; [G]::KeyUp(0x11)
+  Start-Sleep -Seconds 4
+  $b = SpRun $pos
+  $inPortal = SpInFence 'spf'
+  Remove-Item -LiteralPath $src -Recurse -ErrorAction SilentlyContinue
+  # A fence in the user's own order: the first icon is dragged to the lower edge, the fence
+  # scrolls under it for two seconds, and it is let go some 200 places on: every icon between
+  # moves one place up.
+  Pf fence delete 'spf' | Out-Null
+  $have = SpFill 'SP 序' $rect 'spo' $N
+  Start-Sleep -Seconds 3
+  $wr = (FenceGet 'SP 序').windowRect
+  $from = @([int]($wr.x + 120 * $k), [int]($wr.y + 76 * $k))
+  $mid = [int]($wr.x + $wr.w / 2); $low = [int]($wr.y + $wr.h - 12 * $k)
+  [G]::MoveTo($from[0], $from[1]); Start-Sleep -Milliseconds 300
+  MDown; Start-Sleep -Milliseconds 200
+  Glide $from[0] $from[1] ($from[0] + 14) ($from[1] + 14) 3 30
+  Glide ($from[0] + 14) ($from[1] + 14) $mid $low 12 35
+  Start-Sleep -Milliseconds 2500
+  Glide $mid $low ($mid - 10) ([int]($low - 78 * $k)) 6 30
+  Start-Sleep -Milliseconds 500
+  $pos = SpLogLen
+  MUp
+  Start-Sleep -Seconds 3
+  $c = SpRun $pos
+  Shot "F-$N"
+  $d = "frames of the longest animation run: $($a.frames) after Delete, $($b.frames) after Ctrl+V, $($c.frames) after an icon was let go some 200 places on; motion dropped by the bound: $($a.dropped), $($b.dropped), $($c.dropped) times; icons in the folder fence $afterDelete after Delete and $inPortal after Ctrl+V, in the other fence ${have}; fence $($wr.w) x $($wr.h) px, scale $k"
+  # A glide lasts 250 ms (167 ms after a drop): 8 frames at the box's 31 ms a frame. After the
+  # drop the box draws its second frame late, so 3 are asked for there.
+  Check "F1 Delete on an icon of a fence of $N icons: the others glide to close the gap (the bound on icons moving at once had dropped the motion)" ($afterDelete -eq $N - 1 -and $a.frames -ge 8 -and $a.dropped -eq 0) $d
+  Check "F2 Ctrl+V of a file: the others glide to make room" ($inPortal -eq $N -and $b.frames -ge 8 -and $b.dropped -eq 0) $d
+  Check "F3 an icon dragged to another place: the others glide" ($have -eq $N -and $c.frames -ge 3 -and $c.dropped -eq 0) $d
+  PfQuit
+  if (Test-Path $dir) { Get-ChildItem -LiteralPath $dir -File | Remove-Item -Force -ErrorAction SilentlyContinue }
+  SpClean
+}
+[Anim]::Set($SpAnimWas)

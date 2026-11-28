@@ -184,6 +184,9 @@ pub struct Behavior {
     /// Explorer's "Show pop-up description for folder and desktop items": a resting pointer
     /// shows the item's infotip. Refreshed on WM_SETTINGCHANGE.
     pub info_tips: std::cell::Cell<bool>,
+    /// The fences are drawn without a graphics card (`RenderStack::software`): the bound on
+    /// how many icons move at once applies (`prune_content_motion`).
+    pub software_rendering: std::cell::Cell<bool>,
     /// Outline of the spot a fence dragged over another one will move to on release, or of
     /// the fence it would join as a tab.
     pub drop_preview: std::cell::RefCell<Option<crate::drop_preview::DropPreview>>,

@@ -2187,6 +2187,7 @@ impl App {
                     pecofence_platform::shell_icons::single_click_open(),
                 ),
                 info_tips: std::cell::Cell::new(pecofence_platform::shell_icons::show_info_tips()),
+                software_rendering: std::cell::Cell::new(stack.software()),
                 drop_preview: std::cell::RefCell::new(
                     crate::drop_preview::DropPreview::create(feedback_frames.clone())
                         .map_err(|e| tracing::warn!(error = %e, "drop preview unavailable"))
