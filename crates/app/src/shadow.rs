@@ -18,6 +18,41 @@ pub const GRAB_EDGE_CLASS: &str = "PecoFence.GrabEdge";
 
 thread_local! {
     static GRAB_CLASS: RefCell<Option<Rc<WindowClass>>> = const { RefCell::new(None) };
+    /// The shadow windows that have a grab frame (`set_grab_target`).
+    static GRAB_SHADOWS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+    /// The drags that are on now (`DRAG_OURS`, `DRAG_FOREIGN`).
+    static DRAGS: Cell<u8> = const { Cell::new(0) };
+}
+
+/// A drag of icons out of a fence (`do_drag_drop`).
+pub const DRAG_OURS: u8 = 1;
+/// A drag of another program (heard by `app::dnd::watch_desktop_drops`).
+pub const DRAG_FOREIGN: u8 = 2;
+
+/// A drag of icons or files started or ended. While one is on no fence has its grab frame:
+/// the frame takes no drop, and the strip just outside a fence's edge has to be the bare
+/// desktop for a drag, so that what is let go there goes into the fence beside it
+/// (`App::fence_beside`) instead of nowhere. The frames come back when the last drag has
+/// ended, however it ended.
+pub fn set_drag(who: u8, on: bool) {
+    let before = DRAGS.with(Cell::get);
+    let now = if on { before | who } else { before & !who };
+    if now == before {
+        return;
+    }
+    DRAGS.with(|d| d.set(now));
+    if (before == 0) != (now == 0) {
+        let shadows = GRAB_SHADOWS.with(|s| s.borrow().clone());
+        tracing::debug!(
+            hidden = now != 0,
+            frames = shadows.len(),
+            "grab frames: hidden while a drag is on, back when it has ended"
+        );
+        // Each one goes through `GrabEdges::place`, which hides or shows it.
+        for shadow in shadows {
+            window::post_message(shadow, WM_GRAB_SYNC, 0, 0);
+        }
+    }
 }
 
 /// How far outside a fence's edge a press still resizes it (DIPs). The fence window is exactly
@@ -145,6 +180,11 @@ impl GrabEdges {
     fn place(&self, shadow: HWND) {
         window::kill_timer(shadow, TIMER_GRAB_SETTLE);
         self.parked.set(false);
+        // No frame while a drag is on (`set_drag`), whatever moves or changes meanwhile.
+        if DRAGS.with(Cell::get) != 0 {
+            self.frame.hide();
+            return;
+        }
         let (pad, g) = (self.pad.get(), self.width.get());
         let s = window::window_rect(shadow);
         let (w, h) = (s.right - s.left - 2 * pad, s.bottom - s.top - 2 * pad);
@@ -557,7 +597,10 @@ impl ShadowWindow {
             Box::new(move |hwnd, message, _wparam, _lparam| match message {
                 msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
                 msg::WM_NCHITTEST => Some(msg::HTTRANSPARENT),
-                msg::WM_DESTROY => Some(0),
+                msg::WM_DESTROY => {
+                    GRAB_SHADOWS.with(|s| s.borrow_mut().retain(|h| *h != hwnd));
+                    Some(0)
+                }
                 msg::WM_WINDOWPOSCHANGED => {
                     if let Ok(g) = strips.try_borrow()
                         && let Some(g) = g.as_ref()
@@ -606,7 +649,10 @@ impl ShadowWindow {
     /// resizes it (see `GrabEdges`).
     pub fn set_grab_target(&self, fence: HWND) {
         match GrabEdges::create(self.window.hwnd(), fence) {
-            Ok(g) => *self.grab.borrow_mut() = Some(g),
+            Ok(g) => {
+                *self.grab.borrow_mut() = Some(g);
+                GRAB_SHADOWS.with(|s| s.borrow_mut().push(self.window.hwnd()));
+            }
             Err(e) => tracing::warn!(error = %e, "no grab frame outside this fence's edges"),
         }
     }

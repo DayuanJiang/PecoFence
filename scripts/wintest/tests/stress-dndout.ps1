@@ -928,10 +928,11 @@ function P06() {
   Start-Sleep -Seconds 2
   $f = FR 'Work'
   $gx = $f.x - 4; $gy = $f.y + 150
-  $under = [W]::RootClassAt($gx, $gy)
   $p = ExSelect $script:ExSrc @('e6 缝隙.png')
   $pos = LogPos
   Carry $p[0] $p[1] $gx $gy
+  # what is under the pointer while the file is held (the fence's grab frame is away then)
+  $under = [W]::RootClassAt($gx, $gy)
   LetGo
   [G]::MoveTo($gx - 120, $gy + 330)
   Start-Sleep -Seconds 4
@@ -1026,6 +1027,45 @@ function P06() {
   [G]::MoveTo($spot8[0] + 200, $spot8[1] - 100)
   Start-Sleep -Seconds 4
   Check 'S8 a file let go elsewhere on the bare desktop right after a drop beside a fence stays on the desktop' ((ItemFence 'e14 旁边.png') -eq 'Work' -and (ItemFence 'e12 后.png') -ne 'Work' -and -not (Test-Path -LiteralPath "$Dn\src\e12 后.png")) "the first file is in '$(ItemFence 'e14 旁边.png')', the second in '$(ItemFence 'e12 后.png')', cell $(CellOf 'e12 后.png')"
+
+  Case '06 the frame outside a fence''s edges is away while a drag is on and back when it has ended'
+  # st-marquee's frame (a press up to 4 DIPs outside an edge resizes the fence) takes no drop:
+  # during a drag the strip must be the bare desktop, after it the frame again.
+  Start-Sleep -Seconds 4
+  Set-Content -LiteralPath "$Dn\src\e15 边缘.png" 'x'
+  Start-Sleep -Seconds 2
+  $ex = $f.x - 2; $ey = $f.y + 150
+  $rest = FreeSpot 420 560
+  $c0 = [W]::RootClassAt($ex, $ey)
+  $p = ExSelect $script:ExSrc @('e15 边缘.png')
+  Carry $p[0] $p[1] $rest[0] $rest[1] @() -rest 500
+  $held = [W]::RootClassAt($ex, $ey)
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 200
+  LetGo
+  Start-Sleep -Milliseconds 300
+  $afterEsc = [W]::RootClassAt($ex, $ey)
+  $p = ExSelect $script:ExSrc @('e15 边缘.png')
+  Carry $p[0] $p[1] $rest[0] $rest[1] @() -rest 300
+  LetGo
+  Start-Sleep -Milliseconds 300
+  $afterDrop = [W]::RootClassAt($ex, $ey)
+  $p = ItemPt 'Work' 'k1 复制'
+  Carry $p[0] $p[1] ($rest[0] + 160) $rest[1] @() -rest 500
+  $own = [W]::RootClassAt($ex, $ey)
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 200
+  LetGo
+  Start-Sleep -Milliseconds 300
+  $ownAfter = [W]::RootClassAt($ex, $ey)
+  Check 'the frame stands 2 px outside the fence before a drag, and 0.3 s after a drag of File Explorer ended with Esc, after one that was dropped, and after a drag of our own' ($c0 -eq 'PecoFence.GrabEdge' -and $afterEsc -eq 'PecoFence.GrabEdge' -and $afterDrop -eq 'PecoFence.GrabEdge' -and $ownAfter -eq 'PecoFence.GrabEdge') "before $c0; after Esc $afterEsc; after the drop $afterDrop; after our own drag $ownAfter"
+  Check 'while a file of File Explorer or an icon of a fence is held, that strip is the bare desktop' ($held -match 'Progman|WorkerW' -and $own -match 'Progman|WorkerW') "File Explorer's drag: $held; our own: $own"
+  # and it works: a press there right after the drag resizes the fence
+  $w0 = FR 'Work'
+  [G]::MoveTo($ex, $ey); Start-Sleep -Milliseconds 150
+  [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150
+  Glide $ex $ey ($ex - 30) $ey 6 30
+  [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 700
+  $w1 = FR 'Work'
+  Check 'a press 2 px outside the fence''s left edge right after a drag resizes the fence' ($w1.x -le $w0.x - 25 -and $w1.x -ge $w0.x - 35) "left edge at $($w0.x) before, $($w1.x) after a drag of 30 px"
 }
 
 if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCD' }

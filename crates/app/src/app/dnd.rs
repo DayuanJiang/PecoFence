@@ -44,6 +44,8 @@ pub fn url_shortcut_base_name(name: Option<&str>, url: &str) -> String {
     }
 }
 
+/// `EVENT_SYSTEM_CAPTURESTART`: a window took the mouse.
+const SYSTEM_CAPTURESTART: u32 = 0x0008;
 /// `EVENT_SYSTEM_CAPTUREEND`: a window let go of the mouse.
 const SYSTEM_CAPTUREEND: u32 = 0x0009;
 /// The class of the hidden window `DoDragDrop` captures the mouse with for the length of a
@@ -77,6 +79,9 @@ const DROP_MENU_STALE: Duration = Duration::from_secs(600);
 /// A right-button drag ends in the desktop's menu (复制到当前位置, 移动到当前位置 ...), and the
 /// files come only when a row is picked, however long the menu stood: a menu that opened with
 /// the release makes the place stand again from the moment it closes.
+///
+/// The same hook tells the fences' grab frames when a drag of another program starts and
+/// ends (`shadow::set_drag`): they take no drop, so they are away for as long as it lasts.
 pub(super) fn watch_desktop_drops(
     queue: CommandQueue,
 ) -> Option<pecofence_platform::winevent::WinEventHook> {
@@ -124,12 +129,25 @@ pub(super) fn watch_desktop_drops(
                     }
                     return;
                 }
+                SYSTEM_CAPTURESTART => {
+                    // A drag of another program is on: the fences' grab frames are out of
+                    // its way until it ends (`shadow::set_drag`).
+                    if desktop::class_name(captured) == DRAG_CAPTURE_CLASS {
+                        crate::shadow::set_drag(crate::shadow::DRAG_FOREIGN, true);
+                    }
+                    return;
+                }
                 SYSTEM_CAPTUREEND => {}
                 _ => return,
             }
-            if window::key_down_async(msg::VK_LBUTTON)
-                || desktop::class_name(captured) != DRAG_CAPTURE_CLASS
-            {
+            // The drag has ended, dropped or not. Also taken for its end: any release with
+            // both buttons up, should the drag's own have gone unheard.
+            let drag = desktop::class_name(captured) == DRAG_CAPTURE_CLASS;
+            let left = window::key_down_async(msg::VK_LBUTTON);
+            if drag || !(left || window::key_down_async(msg::VK_RBUTTON)) {
+                crate::shadow::set_drag(crate::shadow::DRAG_FOREIGN, false);
+            }
+            if left || !drag {
                 return;
             }
             let pt = window::cursor_pos();

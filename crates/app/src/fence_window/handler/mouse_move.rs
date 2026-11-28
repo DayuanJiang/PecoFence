@@ -427,8 +427,12 @@ pub(super) fn on_mousemove(
                 let shield = (!from_portal && !right_drag && paths.len() >= SHIELD_FROM)
                     .then(DragShield::raise)
                     .flatten();
+                // The strip just outside a fence's edge is the bare desktop for the drag: no
+                // grab frame stands there until it has ended.
+                crate::shadow::set_drag(crate::shadow::DRAG_OURS, true);
                 let mut outcome =
                     dragdrop::do_drag_drop(hwnd, &obj, dragdrop::ALL_EFFECTS, skip_drop, describe);
+                crate::shadow::set_drag(crate::shadow::DRAG_OURS, false);
                 if shield.as_ref().is_some_and(|s| s.refused.get()) {
                     outcome.dropped = false;
                 }
@@ -1042,7 +1046,9 @@ fn row_drag_out(hwnd: HWND, drag: &RowDrag) -> bool {
     };
     crate::peek::set_drag_click_through(true);
     ROW_DRAG.with(|r| r.set(true));
+    crate::shadow::set_drag(crate::shadow::DRAG_OURS, true);
     let outcome = dragdrop::do_drag_drop(hwnd, &data, allowed, None, None);
+    crate::shadow::set_drag(crate::shadow::DRAG_OURS, false);
     ROW_DRAG.with(|r| r.set(false));
     crate::peek::set_drag_click_through(false);
     let (_, class, on_desktop) = window_under_cursor();
