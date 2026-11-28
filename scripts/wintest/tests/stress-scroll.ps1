@@ -6,8 +6,8 @@
 #                 --var View=list|details measures those views (they draw every row each frame: no check)
 #   --var Part=P  the picture after a scroll is the one a full draw gives, pixel for pixel
 #                 (--var Theme=dark for the dark colours; shots\P-rest-*.png are the pictures at rest)
-#   --var Part=F  launch-15: a draw of every icon in view (the pointer crosses a row: each step fades
-#                 a hover in and one out) copies the names from their pictures
+#   --var Part=F  launch-15: a whole draw of the icons in view (the fence's height changes by 2 px)
+#                 copies the names from their pictures
 #   --var Part=M  launch-15: the memory the pictures of the names take (private bytes), with
 #                 --var N=500 or 2000, after every name was in view once; writes shots\memory.tsv
 #   --var Part=R  launch-14: a scroll frame of the details view over Liquid Glass, where every text
@@ -194,26 +194,28 @@ if ($Part -eq 'P') {
   }
 }
 if ($Part -eq 'F') {
-  Case "F draws of every icon in view, $N files, $Style, $($w)x$($h)"
+  Case "F whole draws of the icons in view, $N files, $Style, $($w)x$($h)"
   # once down and up, so that every icon and name in view was drawn before
   [G]::MoveTo($wr.x + [int]($wr.w / 2), $wr.y + [int]($wr.h / 2)); Start-Sleep -Milliseconds 300
   for ($k = 0; $k -lt 6; $k++) { [CW]::Wheel(-3); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 1500
-  for ($k = 0; $k -lt 6; $k++) { [CW]::Wheel(3); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 2500
+  for ($k = 0; $k -lt 6; $k++) { [CW]::Wheel(3); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 2000
+  Away; Start-Sleep -Milliseconds 1200
+  # A fence 2 px lower and back: the icons keep their places and the whole surface is drawn (a
+  # pointer over the icons draws only the cells that changed since marquee-08).
   $from = (LogLines).Count
-  foreach ($row in 0, 2, 4) {
-    for ($k = 0; $k -lt 40; $k++) { [G]::MoveTo($wr.x + [int]((50 + 28 * $k) * $S), $wr.y + [int]((90 + 96 * $row) * $S)); Start-Sleep -Milliseconds 50 }
-  }
-  Away; Start-Sleep -Milliseconds 900
-  $draws = @(LogLines | Select-Object -Skip $from | Where-Object { $_ -match 'content draw' -and $_ -match "items=$N\b" -and $_ -notmatch 'part="?scrolled' })
+  for ($k = 0; $k -lt 40; $k++) { Pf fence resize Many --h ($wr.h - 2 * (($k + 1) % 2)) | Out-Null; Start-Sleep -Milliseconds 150 }
+  Start-Sleep -Milliseconds 900
+  $draws = @(LogLines | Select-Object -Skip $from | Where-Object { $_ -match 'content draw' -and $_ -match "items=$N\b" -and $_ -match 'part="?all' })
   $ms = @($draws | ForEach-Object { Num $_ 'ms' })
   $worst = ($ms | Measure-Object -Maximum).Maximum
   $over = @($ms | Where-Object { $_ -gt 6.9 }).Count
-  if (-not (Test-Path "$PfShots\full.tsv")) { Add-Content "$PfShots\full.tsv" ("style" + [char]9 + "files" + [char]9 + "fence px" + [char]9 + "content draws" + [char]9 + "mean ms" + [char]9 + "worst ms" + [char]9 + "over 6.9 ms" + [char]9 + "icons drawn per draw") -Encoding UTF8 }
+  if (-not (Test-Path "$PfShots\full.tsv")) { Add-Content "$PfShots\full.tsv" ("style" + [char]9 + "files" + [char]9 + "fence px" + [char]9 + "whole draws" + [char]9 + "mean ms" + [char]9 + "worst ms" + [char]9 + "over 6.9 ms" + [char]9 + "icons drawn per draw") -Encoding UTF8 }
   Add-Content "$PfShots\full.tsv" ("$Style" + [char]9 + $N + [char]9 + "$($w)x$($h)" + [char]9 + $draws.Count + [char]9 + (Mean $ms) + [char]9 + $worst + [char]9 + $over + [char]9 + (Mean @($draws | ForEach-Object { Num $_ 'drawn' }))) -Encoding UTF8
-  Check 'F the pointer crossing three rows drew the content at least 60 times' ($draws.Count -ge 60) "$($draws.Count) content draws"
-  # On the box (software rendering): 4.0 ms before with Liquid Glass, 1.7 ms with Fluent.
-  $limit = if ($Style -eq 'fluent') { 1.2 } else { 1.6 }
-  if (-not $UiScale) { Check "F a draw of every icon in view takes under $limit ms on average" ((Mean $ms) -lt $limit) "mean $(Mean $ms) ms, worst $worst ms, $over over 6.9 ms" }
+  Check 'F forty changes of the fence''s height drew the whole content at least 30 times' ($draws.Count -ge 30) "$($draws.Count) whole draws"
+  # On the box (software rendering), 128 icons: 3.7 ms before with Liquid Glass, 1.2 ms with
+  # Fluent; 0.7 ms with the pictures.
+  $limit = if ($Style -eq 'fluent') { 1.0 } else { 1.6 }
+  if (-not $UiScale) { Check "F a whole draw of the icons in view takes under $limit ms on average" ((Mean $ms) -lt $limit) "mean $(Mean $ms) ms, worst $worst ms, $over over 6.9 ms" }
 }
 
 if ($Part -eq 'M') {
