@@ -216,15 +216,19 @@ impl Panel {
     fn fresh_surface_if_pending(&self) -> Result<()> {
         let pending = self
             .drawn_in
-            .borrow_mut()
-            .take()
-            .filter(|batch| !batch.IsEnded().unwrap_or(true));
-        let Some(batch) = pending else {
+            .borrow()
+            .as_ref()
+            .is_some_and(|batch| !batch.IsEnded().unwrap_or(true));
+        if !pending {
             return Ok(());
-        };
+        }
+        // The new surface first: when it cannot be made, the note of the pending update stays.
         let surface = self
             .graphics
             .create_drawing_surface(self.width_px as f32, self.height_px as f32)?;
+        let Some(batch) = self.drawn_in.borrow_mut().take() else {
+            return Ok(());
+        };
         self.visual
             .set_brush(&self.compositor.create_surface_brush(&surface));
         let old = self.surface.replace(surface);
@@ -249,7 +253,12 @@ impl Panel {
         let height_dip = self.height_px as f32 / scale;
         let started = std::time::Instant::now();
         if part.is_none() {
-            self.fresh_surface_if_pending()?;
+            // A lost device is `Ok(false)` here as for the draw itself: the caller rebuilds it.
+            match self.fresh_surface_if_pending() {
+                Ok(()) => {}
+                Err(e) if is_device_lost(e.code()) => return Ok(false),
+                Err(e) => return Err(e),
+            }
         }
         let surface = self.surface.borrow();
         let begun = match part {
