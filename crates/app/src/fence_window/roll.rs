@@ -843,14 +843,22 @@ impl FenceViewState {
         counts
     }
 
+    /// How long after a click on the arrow opened the fence a press at the same place, the
+    /// pointer unmoved, still counts as the second click on the arrow.
+    const ARROW_CLICK_FOR: Duration = Duration::from_secs(5);
+
     /// The press at client px (`x`, `y`) comes from a pointer that has not moved since its
     /// click on the roll arrow opened the fence, and the title row has gone from under it
     /// (向上展开, a row at the bottom of the screen): on no icon and no control, it is the
     /// second click on the arrow, which rolls the fence up again.
     pub(super) fn arrow_click_rest(&self, x: i32, y: i32) -> bool {
-        let Some((ax, ay)) = self.arrow_click_at else {
+        let Some(((ax, ay), at)) = self.arrow_click_at else {
             return false;
         };
+        // A pointer left where it was for longer than this was not there for a second click.
+        if at.elapsed() >= Self::ARROW_CLICK_FOR {
+            return false;
+        }
         if self.peeking || self.roll_target() || self.chevron_at(x, y) || self.title_row_at(x, y) {
             return false;
         }
@@ -870,7 +878,7 @@ impl FenceViewState {
     /// The pointer is at the screen point `pt`: once it has moved from where it clicked the
     /// arrow, a press is a press on what is under it.
     pub(super) fn forget_arrow_click(&mut self, pt: (i32, i32)) {
-        if let Some((ax, ay)) = self.arrow_click_at {
+        if let Some(((ax, ay), _)) = self.arrow_click_at {
             let (dx, dy) = window::drag_threshold();
             if (pt.0 - ax).abs() > dx || (pt.1 - ay).abs() > dy {
                 self.arrow_click_at = None;

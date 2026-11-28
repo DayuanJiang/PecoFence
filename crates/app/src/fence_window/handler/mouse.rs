@@ -259,7 +259,7 @@ pub(super) fn on_lbuttondown(
             v.peeking = false;
             // The arrow is still away from the pointer: the next press here rolls it up.
             let p = window::cursor_pos();
-            v.arrow_click_at = Some((p.x, p.y));
+            v.arrow_click_at = Some(((p.x, p.y), Instant::now()));
             drop(guard);
             queue.push(Command::CommitExpanded(fence_id));
             queue.push(Command::RaiseFence(hwnd));
@@ -756,7 +756,7 @@ pub(super) fn on_lbuttonup(
                     // press at this place is then still the arrow's (`arrow_click_rest`).
                     v.arrow_click_at = v.roll_target().then(|| {
                         let p = window::cursor_pos();
-                        (p.x, p.y)
+                        ((p.x, p.y), Instant::now())
                     });
                     queue.push(Command::ToggleRollUp(fence_id));
                 }

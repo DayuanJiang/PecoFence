@@ -771,7 +771,7 @@ pub struct FenceViewState {
     /// A click on the roll arrow opened the fence: where the pointer was (screen px). When the
     /// title row leaves it (向上展开, a row at the bottom of the screen), the next press at
     /// that place is still the arrow's (`arrow_click_rest`). Forgotten once the pointer moves.
-    pub(super) arrow_click_at: Option<(i32, i32)>,
+    pub(super) arrow_click_at: Option<((i32, i32), Instant)>,
     /// 收起时缩到标题的宽度: rolled up by a press on its title row, the row keeps the fence's
     /// width until the pointer has left it (`lift_peek_block`), then narrows.
     pub(super) compact_hold: bool,
