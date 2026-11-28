@@ -656,6 +656,10 @@ pub struct ShadowWindow {
     canvas: Option<LayeredImage>,
     /// The frame outside a fence's edges (`set_grab_target`); none for a notice's shadow.
     grab: Rc<RefCell<Option<GrabEdges>>>,
+    /// `Some(rows)`: only the body's first `rows` rows show, the shadow is cut off straight
+    /// under them and has no bottom edge (`set_cut`); what the window shows now.
+    cut: Option<i32>,
+    last_cut: Option<i32>,
 }
 
 impl ShadowWindow {
@@ -730,6 +734,8 @@ impl ShadowWindow {
             alpha: 255,
             ring: None,
             keep: None,
+            cut: None,
+            last_cut: None,
             canvas: None,
         })
     }
@@ -779,6 +785,26 @@ impl ShadowWindow {
             self.ring = ring;
             self.invalidate();
         }
+    }
+
+    /// While a plate's height animates: the shadow of the following `update`s ends straight
+    /// after the body's first `rows` rows, with its sides but without the edge under the body
+    /// (the caller passes a body that much taller that the edge lies below the cut). That
+    /// edge, a step away from the plate's moving edge, showed through the plate as a band.
+    /// `None`: the whole shadow again.
+    pub fn set_cut(&mut self, rows: Option<i32>) {
+        self.cut = rows;
+    }
+
+    /// The size of the body the shadow shows for: `body_size`, less what `set_cut` cut off.
+    pub fn shown_size(&self) -> Option<(i32, i32)> {
+        self.body_size()
+            .map(|(w, h)| (w, self.last_cut.map_or(h, |c| c.min(h))))
+    }
+
+    /// How far the shadow reaches beyond the body on each side at `dpi`.
+    pub fn pad_px(&self, dpi: u32) -> i32 {
+        self.style.pad_px(dpi.max(96) as f32 / 96.0)
     }
 
     /// Body size (device px) the current shadow bitmap was rendered for.
@@ -840,7 +866,7 @@ impl ShadowWindow {
         if w <= 0 || h <= 0 {
             return;
         }
-        if self.last == Some((body, dpi)) {
+        if self.last == Some((body, dpi)) && self.last_cut == self.cut {
             return;
         }
         let pad = self.style.pad_px(scale);
@@ -854,10 +880,13 @@ impl ShadowWindow {
             // body, under the fence, and the new edge had none.
             g.follow(self.window.hwnd());
         }
+        // The rows of the image that are presented (`set_cut`).
+        let shown_rows = self.cut.map_or(i32::MAX, |c| pad + c.max(1));
         // Pure move (same size, same DPI): the bitmap is still valid, so just reposition the
         // layered window — no re-upload, no lag behind the body while dragging.
         if let Some((prev, prev_dpi)) = self.last
             && prev_dpi == dpi
+            && self.last_cut == self.cut
             && (prev.right - prev.left, prev.bottom - prev.top) == (w, h)
         {
             let sw = w + pad * 2;
@@ -897,11 +926,12 @@ impl ShadowWindow {
             let prev_h = prev.bottom - prev.top;
             tpl.restretch(w, prev_h, h, section.pixels_mut());
             let written = started.elapsed();
-            let presented = section.present(
+            let presented = section.present_top(
                 self.window.hwnd(),
                 body.left - pad,
                 body.top - pad,
                 self.alpha,
+                shown_rows,
             );
             tracing::trace!(
                 target: "pecofence::render_timing",
@@ -917,6 +947,7 @@ impl ShadowWindow {
                 Ok(()) => {
                     self.presented = true;
                     self.last = Some((body, dpi));
+                    self.last_cut = self.cut;
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "shadow update failed");
@@ -1010,11 +1041,12 @@ impl ShadowWindow {
         };
         let copied = started.elapsed();
         let presented = upload.and_then(|up| {
-            let done = up.present(
+            let done = up.present_top(
                 self.window.hwnd(),
                 body.left - pad,
                 body.top - pad,
                 self.alpha,
+                shown_rows,
             );
             if self.keep.is_some() {
                 self.canvas = Some(up);
@@ -1048,6 +1080,7 @@ impl ShadowWindow {
             tracing::info!(?r, visible = self.window.is_visible(), body = ?body, "shadow window placed");
         }
         self.last = Some((body, dpi));
+        self.last_cut = self.cut;
     }
 
     /// Hides the shadow (showing and z-placing it happens through `hwnd()` by the fence

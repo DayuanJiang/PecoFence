@@ -393,6 +393,8 @@ impl FenceWindow {
             shadow,
             shadow_uploaded: None,
             shadow_timer: false,
+            shadow_steps: None,
+            shadow_settles: None,
             // Until measured: the old fixed interval.
             shadow_cost: Duration::from_millis(SHADOW_MIN_INTERVAL_MS as u64),
             shadow_alpha: Tween::at(1.0, Instant::now()),

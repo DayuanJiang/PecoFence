@@ -31,6 +31,9 @@
 #        the icons it sent to other cells go back to theirs (they stayed where it sent them)
 #   p14  (not in the default list: it measures time) the UI thread's work per frame while a
 #        fence pushes eight fences, against the same fence pushing none
+#   p09  (not in the default list: a measurement, --var Style=liquidGlass for that look) motion-09:
+#        while a fence rolls, the pictures in which bare desktop shows between its plate and
+#        its shadow
 #   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
 # Default: every c part. 1600 x 900 at 100 %.
 if (-not $Part) { $Part = 'c01 c02 c04 c05 c16 c03 c07 c08 c09 c10 c11 c12 c13 c15' }
@@ -90,6 +93,39 @@ public static class SfTk {
     for (int i = 0; i < 256; i++) { s += hist[i]; if (s * 20 >= n) { lo = i; break; } }
     s = 0; for (int i = 255; i >= 0; i--) { s += hist[i]; if (s * 20 >= n) { hi = i; break; } }
     return hi - lo;
+  }
+  // motion-09: pictures of a strip (x, y, w, h) taken as fast as they come while a fence rolls.
+  static List<int[]> roll = new List<int[]>(); static List<double> rollT = new List<double>(); static List<int> rollH = new List<int>(); static int rw, rh;
+  static int[] Pixels(Bitmap b) { var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb); var p = new int[b.Width * b.Height]; Marshal.Copy(d.Scan0, p, 0, p.Length); b.UnlockBits(d); return p; }
+  public static int RollWatch(IntPtr fence, int x, int y, int w, int h, int ms) {
+    roll.Clear(); rollT.Clear(); rollH.Clear(); rw = w; rh = h; var watch = Stopwatch.StartNew(); int[] prev = null; int taken = 0;
+    while (watch.ElapsedMilliseconds < ms) {
+      RECT r; GetWindowRect(fence, out r); double t = watch.Elapsed.TotalMilliseconds; int[] f;
+      using (var b = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb)) { using (var g = Graphics.FromImage(b)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h)); f = Pixels(b); }
+      taken++;
+      bool same = prev != null; if (same) for (int k = 0; k < f.Length; k++) if (f[k] != prev[k]) { same = false; break; }
+      if (same) continue; prev = f; roll.Add(f); rollT.Add(t); rollH.Add(r.B - r.T);
+    }
+    return taken;
+  }
+  // Per distinct picture, against the picture of the same strip without the fence: the bare rows (mean
+  // difference of a row at most 0.5 of 255; a run of 3 or more) between the plate and the shadow under it.
+  // Returns "pictures with such a band / distinct pictures / most bare rows" and one line per picture.
+  public static string RollReport(Bitmap background, int skipTop) {
+    var bg = Pixels(background); var sb = new StringBuilder(); int bands = 0, most = 0;
+    for (int i = 0; i < roll.Count; i++) {
+      var f = roll[i]; var d = new double[rh];
+      for (int y = 0; y < rh; y++) { long s = 0; for (int x = 0; x < rw; x++) { int p = f[y * rw + x], q = bg[y * rw + x]; s += Math.Max(Math.Abs((p & 255) - (q & 255)), Math.Max(Math.Abs(((p >> 8) & 255) - ((q >> 8) & 255)), Math.Abs(((p >> 16) & 255) - ((q >> 16) & 255)))); } d[y] = (double)s / rw; }
+      int end = -1; for (int y = rh - 1; y >= 0; y--) if (d[y] > 0.5) { end = y; break; }
+      int gapTop = -1, gapBottom = -1, run = 0;
+      for (int y = end; y >= skipTop; y--) { if (d[y] <= 0.5) { if (run == 0) gapBottom = y; run++; gapTop = y; } else { if (run >= 3) break; run = 0; gapTop = gapBottom = -1; } }
+      if (run < 3) { gapTop = gapBottom = -1; }
+      int bare = gapTop >= 0 ? gapBottom - gapTop + 1 : 0; if (bare > 0) { bands++; if (bare > most) most = bare; }
+      sb.Append("t=" + rollT[i].ToString("F0") + " window_h=" + rollH[i] + " last_drawn_row=" + end + " bare_rows=" + bare + (gapTop >= 0 ? " from_row=" + gapTop : "") + (char)10);
+    }
+    string head = bands + " / " + roll.Count + " / " + most;
+    roll.Clear();
+    return head + (char)10 + sb.ToString();
   }
   public static double Now() { return sw == null ? 0 : sw.Elapsed.TotalMilliseconds; }
   public static string[] Stop() { on = false; if (t != null) t.Join(1000); lock (rows) return rows.ToArray(); }
@@ -958,4 +994,40 @@ if ($Part -match 'p14') {
   Check '14 a frame with eight fences pushed costs at most 4 times a frame with none (it was 4.3 to 4.7 times)' ($alone.Count -ge 4 -and $eight.Count -ge 4 -and $e -le $a * 4.0) ("alone {0:N2} ms a frame ({1}); eight pushed {2:N2} ms a frame ({3}); {4:N1} times" -f $a, ($alone -join ' '), $e, ($eight -join ' '), ($e / [math]::Max($a, 0.01)))
   foreach ($n in $names) { Pf fence delete $n | Out-Null }
   Pf fence delete 顶 | Out-Null; Start-Sleep -Milliseconds 800
+}
+
+
+if ($Part -match 'p09') {
+  Case '09 motion: bare desktop between the plate and its shadow while a fence rolls'
+  Pf fence create --title 带子 --rect '40,160,600,640' | Out-Null
+  foreach ($k in 0..5) { Pf item move (Join-Path $PfDesk $SfFiles[$k]) --to 带子 | Out-Null }
+  Start-Sleep -Seconds 2; Park
+  $r = Win 带子; $sx = $r.L + 250; $sy = $r.T; $sw = 64; $sh = ($r.B - $r.T) + 70
+  Pf fence move 带子 --rect '820,160,600,640' | Out-Null; Start-Sleep -Milliseconds 1500
+  $bg = [Px]::Grab($sx, $sy, $sw, $sh)
+  Pf fence move 带子 --rect '40,160,600,640' | Out-Null; Start-Sleep -Milliseconds 1800
+  $h = Hw 带子
+  $n = [SfTk]::RollWatch($h, $sx, $sy, $sw, $sh, 150)
+  $rest = ([SfTk]::RollReport($bg, 70) -split "\n")[0]
+  $tot = @{ roll = @(0, 0, 0); unroll = @(0, 0, 0) }
+  foreach ($rep in 1..4) {
+    foreach ($g in 'roll', 'unroll') {
+      Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'fence', $g, '带子' -WindowStyle Hidden
+      $n = [SfTk]::RollWatch($h, $sx, $sy, $sw, $sh, 900)
+      $lines = [SfTk]::RollReport($bg, 70) -split "\n"
+      $v = $lines[0] -split ' / '
+      $tot[$g][0] += [int]$v[0]; $tot[$g][1] += [int]$v[1]; $tot[$g][2] = [math]::Max($tot[$g][2], [int]$v[2])
+      Log "p09 $g $rep ($n pictures): $($lines[0])"
+      foreach ($l in $lines | Select-Object -Skip 1) { if ($l -match 'bare_rows=[1-9]') { Log "p09   $l" } }
+      Start-Sleep -Milliseconds 500
+    }
+  }
+  # one picture in the middle of a roll, for the eye
+  Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'fence', 'roll', '带子' -WindowStyle Hidden
+  Start-Sleep -Milliseconds 110; [G]::Shot("$PfShots\09-mid-roll.png"); Start-Sleep -Milliseconds 900
+  Pf fence unroll 带子 | Out-Null; Start-Sleep -Milliseconds 900
+  $bg.Dispose()
+  $all = $tot.roll[0] + $tot.unroll[0]; $pics = $tot.roll[1] + $tot.unroll[1]
+  Check '09 while a fence rolls, at most one picture in twenty shows bare desktop between the plate and its shadow' ($pics -ge 20 -and $all * 20 -le $pics) ("at rest: $rest; rolling up: $($tot.roll[0]) of $($tot.roll[1]) pictures, most $($tot.roll[2]) rows; opening: $($tot.unroll[0]) of $($tot.unroll[1]) pictures, most $($tot.unroll[2]) rows")
+  Pf fence delete 带子 | Out-Null; Start-Sleep -Milliseconds 800
 }

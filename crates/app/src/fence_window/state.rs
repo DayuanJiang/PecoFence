@@ -734,6 +734,12 @@ pub struct FenceViewState {
     pub(super) shadow_uploaded: Option<Instant>,
     /// TIMER_SHADOW is waiting to bring the shadow up to date after a throttled size step.
     pub(super) shadow_timer: bool,
+    /// While the height or width animates: the plate's size at this step and at the step
+    /// before it, when this step came and how long after the one before (`shadow_step_rect`).
+    pub(super) shadow_steps: Option<((i32, i32), (i32, i32), Instant, Duration)>,
+    /// A plate that grew has landed: the shadow takes its final size at this time
+    /// (`update_shadow_now`).
+    pub(super) shadow_settles: Option<Instant>,
     /// What the last shadow bitmap for a new size cost to make and present.
     pub(super) shadow_cost: Duration,
     /// Constant alpha of the shadow window (0..=1), a client tween mirroring the root's

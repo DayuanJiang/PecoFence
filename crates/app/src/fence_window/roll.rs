@@ -151,6 +151,9 @@ pub(super) fn shadow_interval_ms(cost: Duration) -> u128 {
 /// How much of a fence shows while it is dragged over the title it would join as a tab.
 const MERGE_CARRY_OPACITY: f32 = 0.55;
 
+/// How far ahead the shadow of an animated plate looks (`shadow_step_rect`): one frame at 60 Hz.
+const SHADOW_STEP_AHEAD: Duration = Duration::from_millis(17);
+
 /// Shows a fence's shadow window just below it. Called with no view borrow held.
 pub(super) fn show_shadow(shadow: HWND, fence: HWND) {
     desktop::show_no_activate(shadow);
@@ -272,7 +275,43 @@ impl FenceViewState {
     pub(super) fn update_shadow_now(&mut self) {
         window::kill_timer(self.hwnd, TIMER_SHADOW);
         self.shadow_timer = false;
-        let r = self.plate_rect();
+        let mut r = self.plate_rect();
+        // A plate that moves its bottom edge: the shadow ends straight at the height of
+        // `shadow_step_rect`, without the edge under the body (`ShadowWindow::set_cut`).
+        let mut cut_extra = 0;
+        if self.height_animating() {
+            self.shadow_settles = None;
+            r = self.shadow_step_rect(r);
+            if !self.anim_upward {
+                cut_extra = self.shadow.pad_px(self.dpi) * 2;
+                self.shadow.set_cut(Some(r.bottom - r.top));
+                r.bottom += cut_extra;
+            } else {
+                self.shadow.set_cut(None);
+            }
+        } else if self.shadow_steps.take().is_some()
+            && self
+                .shadow
+                .shown_size()
+                .is_some_and(|(w, h)| w < r.right - r.left || h < r.bottom - r.top)
+        {
+            // An animation that made the plate larger has just landed: the plate's last step
+            // can still be a frame late, so the shadow takes its final size two frames on.
+            self.shadow_settles = Some(Instant::now() + SHADOW_STEP_AHEAD * 2);
+        }
+        if let Some(at) = self.shadow_settles {
+            let now = Instant::now();
+            if now < at {
+                self.shadow_timer = true;
+                let wait = at.duration_since(now).as_millis().max(1) as u32;
+                window::set_timer(self.hwnd, TIMER_SHADOW, wait);
+                return;
+            }
+            self.shadow_settles = None;
+        }
+        if !self.height_animating() {
+            self.shadow.set_cut(None);
+        }
         let resized = self.shadow.body_size() != Some((r.right - r.left, r.bottom - r.top));
         // A roll, an auto-height settle or the glide of a title row that shows on hover brings
         // a new bitmap with every frame: they go through one DIB section, tall enough for the
@@ -281,10 +320,9 @@ impl FenceViewState {
         let tallest = (self.height_animating() || gliding).then(|| {
             let h = r.bottom - r.top;
             let whole = if gliding { h + self.plate_inset_px } else { h };
-            whole.max(
-                self.height_target_px()
-                    .map_or(h, |t| t - self.plate_inset_px + self.square_top_px()),
-            )
+            whole.max(self.height_target_px().map_or(h, |t| {
+                t - self.plate_inset_px + self.square_top_px() + cut_extra
+            }))
         });
         self.shadow.keep_upload(tallest);
         let started = Instant::now();
@@ -295,6 +333,58 @@ impl FenceViewState {
             self.shadow_cost = now.duration_since(started);
         }
         self.shadow_uploaded = Some(now);
+    }
+
+    /// The shadow's rect for one step of a height (or width) animation whose plate is `r`: the
+    /// smaller of this step, the step before and the step that comes next. The plate (the
+    /// compositor) and the shadow (a layered window) reach the screen on their own, and now
+    /// and then, on a PC without a GPU in every frame, one of them is a frame late: a shadow
+    /// still at the larger size stood under a plate that was already shorter, with bare
+    /// desktop between the two (motion-09). A shadow that is never ahead of the plate on the
+    /// way up nor behind it on the way down hides behind the plate when that happens.
+    fn shadow_step_rect(&mut self, r: RECT) -> RECT {
+        let cur = (r.right - r.left, r.bottom - r.top);
+        let now = Instant::now();
+        let (before, at, gap) = match self.shadow_steps {
+            // Asked again within one step (WM_MOVE and WM_SIZE of one resize).
+            Some((step, before, at, gap)) if step == cur => (before, at, gap),
+            Some((step, _, at, _)) => (step, now, now.duration_since(at)),
+            None => (
+                self.shadow.shown_size().unwrap_or(cur),
+                now,
+                SHADOW_STEP_AHEAD,
+            ),
+        };
+        self.shadow_steps = Some((cur, before, at, gap));
+        // The size the animation has one frame from now: one and a half times as long as the
+        // last frame took (a frame at 60 Hz at least, three at most), so a step that comes a
+        // little late is covered too. (The tweens are of the window; the plate is as much
+        // shorter as it is now.)
+        let soon = at + gap.clamp(SHADOW_STEP_AHEAD, SHADOW_STEP_AHEAD * 3) * 3 / 2;
+        let win = self.behavior.frame_rect(self.hwnd);
+        let off = (win.bottom - win.top) - cur.1;
+        let next_h = self
+            .roll_anim
+            .as_ref()
+            .map(|a| a.height)
+            .or(self.height_anim)
+            .map_or(cur.1, |t| t.value_at(soon).round() as i32 - off);
+        let next_w = self
+            .roll_anim
+            .as_ref()
+            .and_then(|a| a.width)
+            .map_or(cur.0, |t| t.value_at(soon).round() as i32);
+        let w = cur.0.min(before.0).min(next_w).max(1);
+        let h = cur.1.min(before.1).min(next_h).max(1);
+        let mut out = r;
+        out.right = r.left + w;
+        // The edge the animation keeps still.
+        if self.anim_upward {
+            out.top = r.bottom - h;
+        } else {
+            out.bottom = r.top + h;
+        }
+        out
     }
 
     /// Screen rect of the visible plate: the window, minus a title row that title on hover
@@ -1096,6 +1186,11 @@ impl FenceViewState {
             width: to_w.map(|w| self.motion.tween(cur_w as f32, w as f32, dur, curve, now)),
             rolled_at_end: rolled,
         });
+        // A fence that gets smaller: its shadow sets out a frame before the plate does
+        // (`shadow_step_rect`), so the first step finds no shadow standing below the plate.
+        if to_h < cur_h || to_w.is_some_and(|w| w < cur_w) {
+            self.update_shadow_now();
+        }
         // Chevron angle (and anything else reading the roll progress) moves with the height:
         // same duration and curve, continuous when a roll is reversed mid-flight.
         self.roll_t
@@ -1147,6 +1242,10 @@ impl FenceViewState {
                     now,
                 ));
             }
+        }
+        // Gets shorter: the shadow sets out a frame before the plate (`shadow_step_rect`).
+        if to_h < cur_h {
+            self.update_shadow_now();
         }
         let (w, ch) = self.content_panel.size_px();
         let target_ch = (to_h - self.content_y).max(1);
