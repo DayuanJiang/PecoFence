@@ -887,9 +887,11 @@ impl App {
             bottom: rect.top + (now.bottom - now.top),
             ..rect
         };
+        // A rolled fence shows its title row (as wide as its title with 收起时缩到标题的宽度):
+        // its own size is the one it opens to.
         let only_moved = !upward
             && (if rolled {
-                w.expanded_height_px() == h
+                w.expanded_height_px() == h && w.expanded_width_px() == rect.right - rect.left
             } else {
                 to == rect
             });

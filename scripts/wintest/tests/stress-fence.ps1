@@ -283,6 +283,18 @@ if ($Part -match 'c04') {
   [G]::MoveTo(1450, 300); Start-Sleep -Milliseconds 900
   $u = UndoTrip 撤销
   Check '04 Ctrl+Z on a rolled fence: back at its place, by a glide' ((WinS 撤销) -eq '300,200,300,36' -and $u.places -ge 6) "$(Saved 撤销); $($u.places) places in $($u.ms) ms"
+  # (review 2, S13) a rolled fence made narrower at its left edge: Ctrl+Z gives the width back
+  $r = Win 撤销; DragTo ($r.L + 2) ($r.T + 18) ($r.L + 82) ($r.T + 18) 10; Start-Sleep -Milliseconds 600
+  $narrow = Saved 撤销
+  [G]::MoveTo(1450, 300); Start-Sleep -Milliseconds 900
+  $u = UndoTrip 撤销
+  Check '04 Ctrl+Z after a rolled fence was made narrower at its left edge: place and width are back' ($narrow -match 'rect=3[5-9]\d,200,2\d\d,260' -and (WinS 撤销) -eq '300,200,300,36' -and (FenceGet 撤销).rect.w -eq 300) "resized to $narrow; now $(Saved 撤销)"
+  # a rolled fence moved and then opened by its arrow: Ctrl+Z takes it back open
+  $p = TitlePt 撤销; DragTo $p[0] $p[1] ($p[0] + 400) ($p[1] + 200) 16
+  $c = ChevronPt 撤销; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1200; [G]::MoveTo(1450, 300); Start-Sleep -Milliseconds 600
+  $opened = Saved 撤销
+  $u = UndoTrip 撤销
+  Check '04 Ctrl+Z after a rolled fence was moved and then opened: back at its place, open and saved as open' ((WinS 撤销) -eq '300,200,300,260' -and -not (FenceGet 撤销).rolledUp) "moved and opened: $opened; now $(Saved 撤销)"
   Pf fence unroll 撤销 | Out-Null; Start-Sleep -Milliseconds 900; Park
   # a resize is put back at once (another size)
   $r = Win 撤销; DragTo ($r.L + 150) ($r.B - 2) ($r.L + 150) ($r.B + 96) 8
@@ -435,6 +447,10 @@ if ($Part -match 'c03') {
   $seen = @()
   foreach ($k in 1..3) { SameSpotClick; Start-Sleep -Milliseconds 1100; $seen += "$((FenceGet 向上).rolledUp) $(WinS 向上)" }
   Check '03 向上展开: three clicks at one place open the fence, roll it up and open it again' ($seen[0] -eq 'False 500,276,300,260' -and $seen[1] -eq 'True 500,500,300,36' -and $seen[2] -eq 'False 500,276,300,260') ($seen -join ' | ')
+  # (review 2, S11) six seconds later the pointer was not left there for a second click
+  Start-Sleep -Seconds 6
+  SameSpotClick; Start-Sleep -Milliseconds 1100
+  Check '03 向上展开: a click at the same place six seconds later is a click on the icons area' (-not (FenceGet 向上).rolledUp -and (WinS 向上) -eq '500,276,300,260') "rolledUp=$((FenceGet 向上).rolledUp), window $(WinS 向上)"
   # the pointer moved away and came back to the same place: a click on the icons area
   [G]::MoveTo($c[0] - 80, $c[1]); Start-Sleep -Milliseconds 200; [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 200
   SameSpotClick; Start-Sleep -Milliseconds 1100

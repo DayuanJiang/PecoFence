@@ -2652,6 +2652,11 @@ impl FenceWindow {
         })
     }
 
+    /// The width the fence has when it is open (a rolled one may show a narrower title row).
+    pub fn expanded_width_px(&self) -> i32 {
+        self.view.borrow().as_ref().map_or(0, |v| v.expanded_w_px)
+    }
+
     pub fn expanded_height_px(&self) -> i32 {
         self.view
             .borrow()
