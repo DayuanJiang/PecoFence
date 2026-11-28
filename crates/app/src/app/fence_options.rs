@@ -852,10 +852,11 @@ impl App {
 
     /// Icon spacing in DIPs.
     pub(super) fn set_fence_spacing(&mut self, fence: FenceId, px: i32) {
+        let scrolled = self.fence_scrolls(fence);
         self.state.set_spacing(fence, px);
         self.show_grid(fence);
         self.apply_cell_snap(fence);
-        self.fit_height_to_content(fence);
+        self.fit_height_after_cells(fence, scrolled);
         self.apply_auto_height(fence);
         self.schedule_save();
     }
@@ -1305,6 +1306,7 @@ impl App {
                 self.schedule_save();
             }
             FenceProp::LabelLines(lines) => {
+                let scrolled = self.fence_scrolls(fence);
                 if let Some(f) = self.state.fence_mut(fence)
                     && f.view.label_lines != lines
                 {
@@ -1313,7 +1315,7 @@ impl App {
                 }
                 self.show_grid(fence);
                 self.apply_cell_snap(fence);
-                self.fit_height_to_content(fence);
+                self.fit_height_after_cells(fence, scrolled);
                 self.apply_auto_height(fence);
                 self.schedule_save();
             }

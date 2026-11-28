@@ -486,3 +486,7 @@ stress-perf-E      2   ec2    release stress-perf.ps1                --var Part=
 stress-motion      1   ec2    release stress-motion.ps1
 # Stress round 2026-11-27: a 「桌面」 with 204 icons on a screen of 152 cells shows a "+N" mark at its bottom right corner (tip: N icons do not fit), a click puts those icons and the ones under the new fence into a new fence whose name box opens, and one Ctrl+Z puts everything back.
 stress-perf-N      2   ec2    release stress-perf.ps1                --var Part=N
+# Stress round 2026-11-27, gpu-16: 图标名称, 图标大小 and 图标间距 leave the height of a fence that scrolls alone (it grew to all its
+# content, as far as the screen went, and stayed so); a fence that shows all its icons and one with 自动高度 still follow, there and back;
+# by the command line and on the settings page (seven checks fail on 220825b4).
+scroll-fence-options 2 ec2   debug   scroll-fence-options.ps1

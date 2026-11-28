@@ -1012,6 +1012,7 @@ impl App {
     /// one), so larger and back again leaves it as it was, unless the user sized it meanwhile.
     pub(super) fn apply_icon_size(&mut self, fence: FenceId, size: u32) {
         let host = self.state.host_of(fence);
+        let scrolled = self.fence_scrolls(fence);
         let old_size = self.state.fence(fence).map(|f| f.view.icon_size);
         let rest_h = self
             .fences
@@ -1029,7 +1030,8 @@ impl App {
         let fits = self
             .state
             .fence(host)
-            .is_some_and(|f| !f.view.auto_height && f.tool.is_none());
+            .is_some_and(|f| !f.view.auto_height && f.tool.is_none())
+            && !scrolled;
         if let (true, Some(old_size), Some(h)) = (fits, old_size, rest_h)
             && old_size != size
             && !self.icon_size_heights.contains_key(&host)
@@ -1051,7 +1053,7 @@ impl App {
                 }
             }
             _ => {
-                self.fit_height_to_content(fence);
+                self.fit_height_after_cells(fence, scrolled);
             }
         }
         // The height this step left, which the next step expects to find.
