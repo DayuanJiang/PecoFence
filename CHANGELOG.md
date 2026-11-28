@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- With another program in front, a press and a drag on the desktop where one of Windows' own icons stands draws its rectangle at the first try (stress round, fileops-21; in 0.5.1 too). PecoFence keeps those icons hidden, so the place looks empty, but Windows takes the press for one on its icon: the program in front loses the keyboard, the desktop does not come to the front and nothing tells PecoFence. The press did nothing, no rectangle and no 「新建栅栏」 buttons; the second try worked. PecoFence now notices within a quarter of a second that no window is in front while the button is down, and draws the rectangle from where the pointer set off.
 - The log says "new icons bring a scroll bar" only when the new icons do bring one (stress round, motion-04). It said so whenever icons came into a fence, also one with room for them, and then "the first new icon is in: the scroll bar stops following the rest". Nothing on screen changes.
 - A scrollbar that widens under the pointer, narrows again or fades draws only its own strip (stress round 2026-11-27). Each frame of that drew every icon in view again: 23 whole draws for one widening and narrowing.
 - Turning the wheel at the last row of a fence draws nothing (stress round 2026-11-27). Every notch that could not scroll any further drew every icon in view again.

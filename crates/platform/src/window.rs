@@ -1028,6 +1028,61 @@ pub unsafe fn windowpos_move_rect(lparam: isize, current: RECT) -> Option<RECT> 
     })
 }
 
+windows_core::link!("user32.dll" "system" fn GetMouseMovePointsEx(size: u32, point: *const MouseMovePoint, buffer: *mut MouseMovePoint, count: i32, resolution: u32) -> i32);
+
+/// Windows' MOUSEMOVEPOINT.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct MouseMovePoint {
+    x: i32,
+    y: i32,
+    time: u32,
+    extra: usize,
+}
+
+/// The pointer's last reports up to its place `now`, newest first: the time of each
+/// (`GetTickCount` milliseconds) and where it was. Windows keeps 64 of them, for every
+/// program; empty when it does not find `now` among them.
+pub fn pointer_history(now: POINT) -> Vec<(u32, POINT)> {
+    // Windows compares the low 16 bits, and gives places left of or above the main screen
+    // back as numbers over 32767.
+    let ask = MouseMovePoint {
+        x: now.x & 0xFFFF,
+        y: now.y & 0xFFFF,
+        ..Default::default()
+    };
+    let mut buf = [MouseMovePoint::default(); 64];
+    // SAFETY: in- and out-pointers to locals of the sizes given; 1 = GMMP_USE_DISPLAY_POINTS.
+    let n = unsafe {
+        GetMouseMovePointsEx(
+            std::mem::size_of::<MouseMovePoint>() as u32,
+            &ask,
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+            1,
+        )
+    };
+    let signed = |v: i32| if v > 32767 { v - 65536 } else { v };
+    buf.iter()
+        .take(n.max(0) as usize)
+        .map(|p| {
+            (
+                p.time,
+                POINT {
+                    x: signed(p.x),
+                    y: signed(p.y),
+                },
+            )
+        })
+        .collect()
+}
+
+/// The time the pointer's reports carry (`GetTickCount`), now.
+pub fn tick_count() -> u32 {
+    // SAFETY: no arguments.
+    unsafe { GetTickCount64() as u32 }
+}
+
 /// Screen-space cursor position.
 pub fn cursor_pos() -> POINT {
     let mut pt = POINT::default();

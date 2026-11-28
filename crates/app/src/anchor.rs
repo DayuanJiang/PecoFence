@@ -245,6 +245,34 @@ impl QuickHide {
     }
 }
 
+/// Where the pointer set off on the drag it is on, from its last reports (newest first, each
+/// with its time in ms): the place it rested at before it began to move, since a press comes
+/// with the pointer at rest. Only what a foreground poll can have missed counts: of several
+/// rests in that time the earliest, and without one the oldest report of that time (a mouse
+/// that reports 1000 times a second fills the 64 reports in 64 ms). None without reports.
+fn drag_start(history: &[(u32, POINT)], now: u32) -> Option<POINT> {
+    /// Reports of a pointer on the move come 1 to 16 ms apart.
+    const REST_MS: u32 = 50;
+    /// The poll's interval and its tolerance.
+    const BACK_MS: u32 = FOREGROUND_POLL_MS + 100;
+    let mut newer = now;
+    let mut start = None;
+    let mut rested = false;
+    for &(time, pt) in history {
+        if now.wrapping_sub(newer) > BACK_MS {
+            break;
+        }
+        if newer.wrapping_sub(time) > REST_MS {
+            start = Some(pt);
+            rested = true;
+        } else if !rested {
+            start = Some(pt);
+        }
+        newer = time;
+    }
+    start
+}
+
 /// A marquee at least this large (device pixels, either axis) that began with the second click
 /// of a double-click is a drag, not a quick hide.
 const MARQUEE_MIN_PX: i32 = 48;
@@ -1835,6 +1863,35 @@ impl DesktopAnchor {
         }
     }
 
+    /// No window is in front any more and the button is down: a press on the desktop that
+    /// Explorer took without bringing the desktop to the front. It does that where one of
+    /// Windows' own icons stands, also while we keep them hidden: the program that was in
+    /// front loses the foreground, no window gets it and no event tells. The press did
+    /// nothing then, no rectangle and no first click of a double-click; the next one worked.
+    /// The poll that finds it comes up to 0.3 s into the drag, so the rectangle starts where
+    /// the pointer set off (`drag_start`), as it does for a press the sink saw.
+    fn take_unseen_desktop_press(&mut self) {
+        if !window::primary_button_down_async() || self.quick.marquee_origin.is_some() {
+            return;
+        }
+        let pt = window::cursor_pos();
+        let history = window::pointer_history(pt);
+        let from = drag_start(&history, window::tick_count()).unwrap_or(pt);
+        self.quick
+            .desktop_activated(false, true, Instant::now(), from);
+        let taken = self.begin_marquee(from);
+        tracing::info!(
+            ?from,
+            ?pt,
+            reports = history.len(),
+            taken,
+            "the button is down and no window is in front: a press the desktop took without coming to the front"
+        );
+        if taken {
+            self.track_marquee();
+        }
+    }
+
     /// The left button is down at `pt`. On the bare desktop (not over one of our windows or one
     /// of Windows' own icons) a marquee may start there while the fences show; returns false
     /// anywhere else.
@@ -2316,6 +2373,7 @@ impl DesktopAnchor {
                     if !self.quick.sink_registered {
                         tracing::info!("no window in front; following the desktop's clicks");
                         self.set_raw_input_sink(true);
+                        self.take_unseen_desktop_press();
                     }
                     return;
                 }
@@ -2596,6 +2654,39 @@ mod tests {
         let mut q = QuickHide::default();
         q.desktop_activated(false, false, t, pt(390, 204));
         assert_eq!(q.desktop_press(ms(t, 120), pt(390, 204), 500, (2, 2)), None);
+    }
+
+    #[test]
+    fn a_drag_found_late_starts_where_the_pointer_rested() {
+        // Reports newest first; the poll looks at 10_000 ms.
+        let now = 10_000;
+        let moves = |from_ms: u32, n: u32| -> Vec<(u32, POINT)> {
+            (0..n)
+                .map(|i| (from_ms - i * 8, pt(400 - i as i32 * 10, 300)))
+                .collect()
+        };
+        // At rest at 100,300 (came there a second ago), pressed, 15 moves since: the rest place.
+        let mut h = moves(9_995, 15);
+        h.push((9_600, pt(100, 300)));
+        h.push((9_000, pt(90, 290)));
+        assert_eq!(drag_start(&h, now), Some(pt(100, 300)));
+        // Pressed and not moved yet.
+        let still = [(9_500, pt(100, 300)), (9_492, pt(96, 300))];
+        assert_eq!(drag_start(&still, now), Some(pt(100, 300)));
+        // A pause in the drag just now: still the place the drag began at.
+        let mut paused = moves(9_900, 15);
+        paused.push((9_700, pt(100, 300)));
+        assert_eq!(drag_start(&paused, now), Some(pt(100, 300)));
+        // A fast mouse: all 64 reports are moves of this drag, the oldest is the nearest.
+        let fast: Vec<(u32, POINT)> = (0..64)
+            .map(|i| (9_999 - i, pt(400 - i as i32, 300)))
+            .collect();
+        assert_eq!(drag_start(&fast, now), Some(pt(400 - 63, 300)));
+        // A rest from before the last poll is no press of this drag.
+        let mut old = moves(9_995, 60);
+        old.push((9_400, pt(5, 5)));
+        assert_eq!(drag_start(&old, now).map(|p| p.y), Some(300));
+        assert_eq!(drag_start(&[], now), None);
     }
 
     #[test]

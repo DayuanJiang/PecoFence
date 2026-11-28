@@ -14,8 +14,11 @@
 #                 their hover and pressed colours in 83 ms (they changed in one frame)
 #   S  motion-04  icons that come into a fence with room for them: the log says nothing of a
 #                 scroll bar (it said "new icons bring a scroll bar" whenever icons came)
-# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WTLNRBS]   (default: all, about two minutes)
-if (-not $Part) { $Part = 'WTLNRBS' }
+#   P  fileops-21 another program in front, a press and a drag on the desktop where one of
+#                 Windows' own (hidden) icons stands: the rectangle is drawn from where the button
+#                 went down and the two buttons show (the press did nothing)
+# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WTLNRBSP]   (default: all, about two minutes)
+if (-not $Part) { $Part = 'WTLNRBSP' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 function SmOn($p) { return ($Part -match $p) }
@@ -299,6 +302,43 @@ if (SmOn 'S') {
   $came = @($log | Where-Object { $_.text -match 'new icons fade in with their pictures' }).Count
   $bar = @($log | Where-Object { $_.text -match 'new icons bring a scroll bar' }).Count
   Check 'S the icon fades in and the log says nothing of a scroll bar' ($came -ge 1 -and $bar -eq 0) "log lines after the icon came: 'new icons fade in with their pictures' $came, 'new icons bring a scroll bar' $bar"
+}
+
+if (SmOn 'P') {
+  Case 'P a press where a hidden Windows icon stands, another program in front (fileops-21)'
+  if (-not ('DeskIcons' -as [type])) { . C:\pf\kit\deskicons.ps1 }
+  # 「桌面」 as an ordinary fence away from the first column: no window of ours lies over the
+  # places of Windows' own icons, which PecoFence keeps hidden.
+  Pf fence set inbox desktopLayout false | Out-Null; Start-Sleep -Milliseconds 800
+  $inbox = (@(PfJson fence list) | Where-Object { $_ -and $_.kind -eq 'inbox' } | Select-Object -First 1).title
+  Pf fence move $inbox --rect '1100,520,420,300' | Out-Null; Start-Sleep -Milliseconds 800
+  $icons = @([DeskIcons]::List()); $org = ([DeskIcons]::Origin() -split ',')
+  $ic = $icons[[math]::Min(1, $icons.Count - 1)] -split '\|'
+  $px = [int]$ic[1] + [int]$org[0] + 24; $py = [int]$ic[2] + [int]$org[1] + 24
+  $at = [W]::RootClassAt($px, $py)
+  $np = Start-Process notepad -PassThru; Start-Sleep -Seconds 3
+  $nph = (Get-Process notepad | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle
+  [L]::MoveWindow($nph, 1050, 60, 480, 300, $true) | Out-Null; Start-Sleep -Milliseconds 500
+  [G]::Click(1290, 200); Start-Sleep -Milliseconds 600
+  $fg0 = Fg
+  Check 'P setup: the place of the Windows icon is bare desktop and Notepad is in front' ($at -eq 'Progman' -and $fg0 -match '^Notepad') "Windows' icon '$($ic[3])', press at $px,$py, window there: $at; in front: $fg0"
+  RecStart 'fileops-21' -X 0 -Y 60 -W 420 -H 330 -Fps 30
+  Start-Sleep -Milliseconds 300
+  $pos = SmLogPos
+  [G]::MoveTo($px, $py); Start-Sleep -Milliseconds 400
+  RecMark '记事本在前面。在桌面上被隐藏的 Windows 图标所在的位置按下左键并拖动'
+  MDown; Glide $px $py ($px + 200) ($py + 180) 10 30; Start-Sleep -Milliseconds 500
+  RecMark '松开左键'
+  MUp; Start-Sleep -Milliseconds 1200
+  RecStop
+  $h = [G]::FindWindowW('PecoFence.MarqueeOffer', [NullString]::Value)
+  $buttons = ($h -ne [IntPtr]::Zero -and [G]::IsWindowVisible($h))
+  $l = -1; $t = -1
+  foreach ($line in @(SmLogFrom $pos)) { if ($line.text -match 'marquee offer shown rect=RECT \{ left: (-?\d+), top: (-?\d+)') { $l = [int]$Matches[1]; $t = [int]$Matches[2] } }
+  Check 'P the first press draws a rectangle from where the button went down, and the two buttons show' ($buttons -and [math]::Abs($l - $px) -le 4 -and [math]::Abs($t - $py) -le 4) "buttons shown: $buttons; the rectangle's corner in the log: $l,$t; the button went down at $px,$py"
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 600
+  Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
+  Pf fence set inbox desktopLayout true | Out-Null; Start-Sleep -Milliseconds 500
 }
 
 Case 'end'
