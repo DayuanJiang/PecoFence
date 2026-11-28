@@ -939,6 +939,13 @@ function P06() {
   $in = ItemFence 'e6 缝隙.png'
   $line = @(LogSince $pos 'new desktop files after a drop beside a fence') | Select-Object -Last 1
   Check 'dndout-06 a file from File Explorer let go 4 px beside a fence goes into that fence, selected' ($under -match 'Progman|WorkerW' -and $in -eq 'Work' -and (DumpNum 'Work' 'selected') -eq 1) "under the pointer: $under; the file is in '$in'; $(DumpText 'Work'); $line"
+  # Windows gave the desktop the foreground when it took the drop: the fence claims it, and the
+  # keys act on the dropped file as after a drop on the fence itself.
+  $fgB = Fg
+  [G]::Press(0x71); Start-Sleep -Milliseconds 900
+  $boxB = WaitWin 'PecoFence.Rename' 2
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 500
+  Check 'after a file is let go beside a fence that fence has the keyboard: F2 opens the name box of the dropped file' ($fgB -match "PecoFence\.Fence 'Work'" -and $boxB -ne [IntPtr]::Zero) "foreground after the drop: $fgB; name box $boxB"
   $p = ItemPt 'Work' 'k2 链接'
   Carry $p[0] $p[1] $gx ($gy + 40) @(0x11)
   LetGo @(0x11)

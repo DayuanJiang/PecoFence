@@ -1301,7 +1301,18 @@ impl App {
             tracing::debug!(%fence, why, "keyboard stays: another window covers the fence");
             return;
         }
-        let got = w.take_keyboard();
+        let mut got = w.take_keyboard();
+        // Explorer's desktop has the foreground and this process was not where the last input
+        // went (files of another program let go beside the fence: the desktop took the drop),
+        // so Windows refuses the plain switch. The foreground is claimed, as after a
+        // rectangle drawn on the desktop (`window::claim_foreground`), and the fence takes
+        // the keyboard: Delete and F2 then act on what was dropped, as after a drop on the
+        // fence itself.
+        if !got && self.peek.is_none() && self.desktop_in_front(desktop::foreground_window()) {
+            let claimed = window::claim_foreground(w.hwnd());
+            got = claimed && w.take_keyboard();
+            tracing::info!(%fence, why, claimed, got, "the desktop has the foreground: the fence claims it for the keyboard");
+        }
         if leaving {
             tracing::info!(%fence, why, got, "fence takes the keyboard under a fence that is leaving");
         }

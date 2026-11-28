@@ -1432,7 +1432,7 @@ impl App {
     }
 
     /// Is `front` Explorer's desktop window (Progman, a WorkerW, the view in them)?
-    fn desktop_in_front(&self, front: HWND) -> bool {
+    pub(super) fn desktop_in_front(&self, front: HWND) -> bool {
         self.anchor
             .try_borrow()
             .is_ok_and(|a| a.as_ref().is_some_and(|a| a.is_desktop_window(front)))

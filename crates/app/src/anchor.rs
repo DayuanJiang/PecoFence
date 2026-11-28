@@ -1409,10 +1409,20 @@ impl DesktopAnchor {
                     self.begin_marquee(pt);
                 }
             } else if back_to.is_none() {
-                self.emit_marquee(MarqueeEvent::Pressed {
-                    additive: additive_modifier(),
-                    invert: invert_modifier(),
-                });
+                // The event is handled a moment after it happened. A fence that took the
+                // foreground from the desktop meanwhile (files let go beside it: Explorer's
+                // desktop took the drop, the fence the keyboard) keeps its selection: the
+                // desktop is not in front any more, and nobody clicked it.
+                if self.is_desktop_window(desktop::foreground_window()) {
+                    self.emit_marquee(MarqueeEvent::Pressed {
+                        additive: additive_modifier(),
+                        invert: invert_modifier(),
+                    });
+                } else {
+                    tracing::debug!(
+                        "the desktop's foreground event came after another window took the foreground: no selection is ended"
+                    );
+                }
             }
         } else {
             self.set_raw_input_sink(follow);
