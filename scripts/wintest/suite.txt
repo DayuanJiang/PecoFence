@@ -494,3 +494,7 @@ stress-perf-N      2   ec2    release stress-perf.ps1                --var Part=
 scroll-fence-options 2 ec2   debug   scroll-fence-options.ps1
 # Stress round 2026-11-27: a fence of 500 icons keeps the glide of its icons after Delete on one of them, Ctrl+V of a file and a drag of an icon some 200 places on (frames of the animation run from the log). The bound on icons that move at once, made for a PC without a graphics card, counted the icons outside the view too and dropped the motion in every fence of more than 200 icons.
 stress-perf-F      1   ec2    release stress-perf.ps1                --var Part=F
+# Third review of the stress round 2026-11-27 (T1, T2, T5, T6, T11): the settings window closed while it is resized; a fence name kept
+# when the page answers the close late; two fences 2 px apart each keep their own edge; a right-click and a double-click on the strip
+# outside an edge; a 「桌面」 with a few icons draws parts under the pointer (parts B to E fail on 1dea058b).
+review3-marquee    3   ec2    debug   review3-marquee.ps1
