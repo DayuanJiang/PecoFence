@@ -74,6 +74,9 @@ pub struct Panel {
     /// Counts the times the surface lost what was drawn on it (a new size, a new surface):
     /// who keeps part of an earlier draw (`scroll`, `draw_part`) checks it.
     generation: u32,
+    /// The fences are drawn without a graphics card (`RenderStack::software`): only there a
+    /// whole redraw over a pending update gets a new surface (`fresh_surface_if_pending`).
+    software: bool,
 }
 
 impl Panel {
@@ -92,6 +95,7 @@ impl Panel {
             raw_compositor: stack.compositor.as_raw().cast()?,
             drawn_in: RefCell::new(None),
             generation: 0,
+            software: stack.software(),
         })
     }
 
@@ -116,6 +120,7 @@ impl Panel {
         self.graphics = stack.graphics();
         self.drawn_in.get_mut().take();
         self.generation = self.generation.wrapping_add(1);
+        self.software = stack.software();
         Ok(())
     }
 
@@ -213,7 +218,15 @@ impl Panel {
     /// screen-sized surface (「桌面」) kept about 17 MB per frame: 214 to 428 MB by its end,
     /// handed back only by the rebuild at the next idle point. The old surface is released
     /// once its update has been committed.
+    ///
+    /// Only without a GPU. With one the replaced surfaces are graphics memory that waits for
+    /// its commit: on a PC with a graphics card a fence of 1920 x 1140 px held about three of
+    /// them (26 MB) while it scrolled and 57 to 69 MB more at rest after the start, where the
+    /// build without the replacement had 45 MB at the peak and 71 to 74 MB at rest.
     fn fresh_surface_if_pending(&self) -> Result<()> {
+        if !self.software {
+            return Ok(());
+        }
         let pending = self
             .drawn_in
             .borrow()
