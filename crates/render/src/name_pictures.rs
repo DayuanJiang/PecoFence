@@ -9,8 +9,10 @@
 //! Memory: pages of `PAGE_W` x `PAGE_H` pixels (0.5 MB each), at most `MAX_PAGES` (8 MB) for
 //! all fences together. When they are full, the page whose names were drawn longest ago
 //! goes; a name that finds no room in a frame that uses every page is drawn the old way.
-//! When drawing goes quiet ([`NamePictures::trim`]) only the pages drawn from in its last
-//! `KEEP_AT_REST` stay: the names in view, not the ones a scroll passed.
+//! When drawing goes quiet ([`NamePictures::trim`], three seconds after the last frame) every
+//! page is let go: at rest the pictures take no memory, and the next draws make the ones
+//! they need again. (Kept for the names in view, 16 pages stayed in graphics memory after a
+//! scroll through 2,000 names on a PC with a graphics card.)
 //!
 //! Making a picture one at a time cost 0.4 ms each on a PC without a GPU (a target switch
 //! and a flush per name), so the new names of a frame wait ([`Drawn::Waits`]) and are made
@@ -20,7 +22,6 @@
 use crate::gpu_bindings as b;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::time::{Duration, Instant};
 use windows_canvas::{ColorF, DrawingSession, Matrix3x2, TextFormat, TextLayout, Vector2};
 use windows_core::{Interface, Result};
 
@@ -29,8 +30,6 @@ const PAGE_W: u32 = 512;
 const PAGE_H: u32 = 256;
 /// Pages kept for all fences together (8 MB).
 const MAX_PAGES: usize = 16;
-/// At rest the pages stay that the last this long of the drawing used.
-const KEEP_AT_REST: Duration = Duration::from_secs(2);
 /// A name's place within a pixel is told apart in steps of this many to a pixel.
 const PHASES: f32 = 64.0;
 /// New pictures a content draw makes at most.
@@ -53,10 +52,8 @@ pub struct NamePictures {
     names: HashMap<u64, Name>,
     /// The names of this frame whose pictures are still to make.
     waiting: Vec<Waiting>,
-    /// Counts the content draws; a page remembers the last one that drew a name from it,
-    /// and when that was.
+    /// Counts the content draws; a page remembers the last one that drew a name from it.
     frame: u64,
-    frame_at: Option<Instant>,
     next_page: u32,
     /// The device a picture failed on: the names are drawn the old way there.
     failed_on: Option<usize>,
@@ -79,7 +76,6 @@ struct Page {
     y: u32,
     row_h: u32,
     used: u64,
-    used_at: Instant,
 }
 
 /// A drawing context of its own to make pictures in (the caller's context is inside a
@@ -154,7 +150,6 @@ impl NamePictures {
     /// A content draw starts: the pages a frame draws from are the ones it cannot give up.
     pub fn next_frame(&mut self) {
         self.frame += 1;
-        self.frame_at = Some(Instant::now());
         self.waiting.clear();
     }
 
@@ -321,10 +316,7 @@ impl NamePictures {
             let Some(device) = &mut self.device else {
                 return Ok(Drawn::No);
             };
-            let now = self.frame_at.unwrap_or_else(Instant::now);
-            let Some((page, source)) =
-                device.place(size, (self.frame, now), &mut self.next_page)?
-            else {
+            let Some((page, source)) = device.place(size, self.frame, &mut self.next_page)? else {
                 return Ok(Drawn::No);
             };
             // A page that went took its names with it.
@@ -361,7 +353,6 @@ impl NamePictures {
             return Ok(Drawn::No);
         };
         page.used = self.frame;
-        page.used_at = self.frame_at.unwrap_or_else(Instant::now);
         let (w, h) = (
             kept.source.right - kept.source.left,
             kept.source.bottom - kept.source.top,
@@ -391,33 +382,21 @@ impl NamePictures {
         Ok(Drawn::Yes)
     }
 
-    /// Drawing has gone quiet: lets go of the context new pictures are made in, and of the
-    /// pages the last `KEEP_AT_REST` of the drawing did not use (names a scroll passed, a
-    /// fence that was drawn long before).
+    /// Drawing has gone quiet: every page, every picture and the context they are made in
+    /// are let go, so that at rest the names take no memory. The draws after the rest make
+    /// the pictures they need again, `MAX_NEW` a frame.
     pub fn trim(&mut self) {
-        self.trim_keeping(KEEP_AT_REST);
-    }
-
-    fn trim_keeping(&mut self, keep: Duration) {
-        let (Some(device), Some(last)) = (&mut self.device, self.frame_at) else {
-            return;
-        };
-        device.maker = None;
-        let before = device.pages.len();
-        device
-            .pages
-            .retain(|p| last.saturating_duration_since(p.used_at) <= keep);
-        if device.pages.len() < before {
-            let pages = &device.pages;
-            self.names
-                .retain(|_, n| pages.iter().any(|p| p.id == n.page));
+        let pages = self.device.as_ref().map_or(0, |d| d.pages.len());
+        if pages > 0 {
             tracing::debug!(
-                gone = before - pages.len(),
-                kept = pages.len(),
+                pages,
                 names = self.names.len(),
-                "name pictures: at rest the pages of names no longer in view are let go"
+                "name pictures: at rest every page is let go"
             );
         }
+        self.names.clear();
+        self.waiting.clear();
+        self.device = None;
     }
 
     /// Drops every picture and page (the render stack was rebuilt to hand memory back).
@@ -448,7 +427,7 @@ impl Device {
     fn place(
         &mut self,
         size: (u32, u32),
-        (frame, now): (u64, Instant),
+        frame: u64,
         next_id: &mut u32,
     ) -> Result<Option<(u32, b::D2D_RECT_F)>> {
         // A clear pixel right of and below each picture keeps its neighbours out of its edges.
@@ -464,7 +443,7 @@ impl Device {
                 let source = pixels(page.x, page.y, size);
                 page.x += w;
                 page.row_h = page.row_h.max(h);
-                (page.used, page.used_at) = (frame, now);
+                page.used = frame;
                 return Ok(Some((page.id, source)));
             }
         }
@@ -497,7 +476,6 @@ impl Device {
             y: 0,
             row_h: h,
             used: frame,
-            used_at: now,
         };
         *next_id = next_id.wrapping_add(1);
         tracing::debug!(
@@ -740,7 +718,7 @@ mod tests {
     }
 
     #[test]
-    fn pages_make_way_and_rest_keeps_the_ones_in_use() {
+    fn pages_make_way_and_rest_lets_them_all_go() {
         let _ole = pecofence_platform::com::OleGuard::init().unwrap();
         let gpu = GpuDevice::new_or_warp().unwrap();
         let target = gpu.create_render_target(100, 40).unwrap();
@@ -800,9 +778,27 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        // At rest only the page the last frame drew from stays.
-        names.trim_keeping(Duration::ZERO);
-        assert_eq!(names.len().1, 1);
-        assert!(names.len().0 > 0);
+        // At rest nothing stays, and a name is new again afterwards.
+        names.trim();
+        assert_eq!(names.len(), (0, 0));
+        target
+            .draw(|s| {
+                names.next_frame();
+                let text = "Name 39 0 of a file";
+                let layout = TextLayout::new(text, &format, 76.0, 32.0).unwrap();
+                let name = NameText {
+                    layout: &layout,
+                    text,
+                    format: &format,
+                };
+                assert_eq!(
+                    names.draw(s, name, origin, ink(), halo(), true),
+                    Drawn::Waits
+                );
+                names.make(s);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(names.len(), (1, 1));
     }
 }

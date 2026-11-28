@@ -9,7 +9,8 @@
 #   --var Part=F  launch-15: a whole draw of the icons in view (the fence's height changes by 2 px)
 #                 copies the names from their pictures
 #   --var Part=M  launch-15: the memory the pictures of the names take (private bytes), with
-#                 --var N=500 or 2000, after every name was in view once; writes shots\memory.tsv
+#                 --var N=500 or 2000, after every name was in view once, and that none is held
+#                 at rest (the log's page counts); writes shots\memory.tsv
 #   --var Part=R  launch-14: a scroll frame of the details view over Liquid Glass, where every text
 #                 reads the wallpaper under it to pick its ink (--var View=details|list)
 #                 --var Wall=photo keeps the box's picture (the time is checked there); without it
@@ -282,16 +283,17 @@ if ($Part -eq 'M') {
   $made = @($log | Where-Object { $_ -match 'name pictures: new page' })
   $most = (@($made | ForEach-Object { Num $_ 'pages' }) | Measure-Object -Maximum).Maximum
   $gone = @($log | Where-Object { $_ -match 'name pictures: the page drawn from longest ago made way' }).Count
-  $rest = @($log | Where-Object { $_ -match 'name pictures: at rest' }) | Select-Object -Last 1
-  $kept = if ($rest) { Num $rest 'kept' } else { $null }
+  # after the rest: the last "let go" line, how many pages it let go, and the pages made after it
+  $restAt = -1; for ($k = 0; $k -lt $log.Count; $k++) { if ($log[$k] -match 'name pictures: at rest every page is let go') { $restAt = $k } }
+  $let = if ($restAt -ge 0) { Num $log[$restAt] 'pages' } else { $null }
+  $alive = if ($restAt -ge 0) { @($log | Select-Object -Skip ($restAt + 1) | Where-Object { $_ -match 'name pictures: new page' }).Count } else { $null }
   $rebuilt = @($log | Where-Object { $_ -match 'render stack rebuilt to hand back' }).Count
-  if (-not (Test-Path "$PfShots\memory.tsv")) { Add-Content "$PfShots\memory.tsv" ("style" + [char]9 + "files" + [char]9 + "fence px" + [char]9 + "MB before scrolling" + [char]9 + "MB after every name was in view" + [char]9 + "MB back at the top" + [char]9 + "MB after 50 s at rest" + [char]9 + "pages made" + [char]9 + "most pages at a time" + [char]9 + "pages that made way" + [char]9 + "pages kept at rest" + [char]9 + "render stack rebuilt") -Encoding UTF8 }
-  Add-Content "$PfShots\memory.tsv" ("$Style" + [char]9 + $N + [char]9 + "$($w)x$($h)" + [char]9 + $m0 + [char]9 + $m1 + [char]9 + $m2 + [char]9 + $m3 + [char]9 + $made.Count + [char]9 + $most + [char]9 + $gone + [char]9 + $kept + [char]9 + $rebuilt) -Encoding UTF8
-  $detail = "pages made $($made.Count), most at a time $most, made way $gone, kept at rest $kept; private MB: $m0 before, $m1 after every name was in view, $m2 back at the top, $m3 after 50 s at rest; render stack rebuilt $rebuilt times"
-  # A page is 0.5 MB. 16 pages while the fences are drawn; at rest the names in view: 128 names
-  # are 3 pages at 100 % and 7 at 150 %.
+  if (-not (Test-Path "$PfShots\memory.tsv")) { Add-Content "$PfShots\memory.tsv" ("style" + [char]9 + "files" + [char]9 + "fence px" + [char]9 + "MB before scrolling" + [char]9 + "MB after every name was in view" + [char]9 + "MB back at the top" + [char]9 + "MB after 50 s at rest" + [char]9 + "pages made" + [char]9 + "most pages at a time" + [char]9 + "pages that made way" + [char]9 + "pages let go at the last rest" + [char]9 + "pages held after it" + [char]9 + "render stack rebuilt") -Encoding UTF8 }
+  Add-Content "$PfShots\memory.tsv" ("$Style" + [char]9 + $N + [char]9 + "$($w)x$($h)" + [char]9 + $m0 + [char]9 + $m1 + [char]9 + $m2 + [char]9 + $m3 + [char]9 + $made.Count + [char]9 + $most + [char]9 + $gone + [char]9 + $let + [char]9 + $alive + [char]9 + $rebuilt) -Encoding UTF8
+  $detail = "pages made $($made.Count), most at a time $most, made way $gone, let go at the last rest $let, held after it $alive; private MB: $m0 before, $m1 after every name was in view, $m2 back at the top, $m3 after 50 s at rest; render stack rebuilt $rebuilt times"
+  # A page is 512 x 256 px, 0.5 MB: 16 pages while the fences are drawn, none at rest.
   Check 'M the pictures of the names never take more than 16 pages (8 MB)' ($made.Count -gt 0 -and $most -le 16) $detail
-  Check 'M at rest the pages of the names that are not in view are let go' ($null -ne $kept -and $kept -le 8) $detail
+  Check 'M at rest every page is let go and none is held' ($null -ne $let -and $let -ge 1 -and $alive -eq 0) $detail
 }
 
 if ($Part -eq 'R') {
