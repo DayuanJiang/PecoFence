@@ -407,7 +407,7 @@ if (SmOn 'P') {
       if ($line.text -match 'marquee offer shown rect=RECT \{ left: (-?\d+), top: (-?\d+)') { $l = [int]$Matches[1]; $t = [int]$Matches[2] }
       if ($line.text -match 'the button is down and no window is in front.* pt=POINT \{ x: (-?\d+), y: (-?\d+) \} reports=(\d+) beside=\((-?\d+), (-?\d+)\)') { $how = "found with the pointer at $($Matches[1]),$($Matches[2]), $($Matches[3]) reports, the newest $($Matches[4]),$($Matches[5]) px from the cursor" }
     }
-    return @{ ok = ($buttons -and [math]::Abs($l - $px) -le 4 -and [math]::Abs($t - $py) -le 4); text = "buttons shown: $buttons, corner $l,$t ($how)" }
+    return @{ ok = ($buttons -and [math]::Abs($l - $px) -le 8 -and [math]::Abs($t - $py) -le 8); text = "buttons shown: $buttons, corner $l,$t ($how)" }
   }
   $g = SmPressGave $pos $px $py
   Check 'P the first press draws a rectangle from where the button went down, and the two buttons show' $g.ok "the button went down at $px,$($py): $($g.text)"
@@ -422,7 +422,10 @@ if (SmOn 'P') {
     [G]::Click(1290, 200); Start-Sleep -Milliseconds 600
     $pos = SmLogPos
     [G]::MoveTo($px, $py); Start-Sleep -Milliseconds 400
-    MDown; [G]::MoveTo($px + 40, 500 + 12 * $k); Start-Sleep -Milliseconds 30
+    # A small first move, as a hand makes it: when Explorer brings the desktop to the front at
+    # that move after all, the rectangle begins there, a few pixels from the press.
+    MDown; Start-Sleep -Milliseconds 40; [G]::MoveTo($px + 3, $py + 5); Start-Sleep -Milliseconds 60
+    [G]::MoveTo($px + 40, 500 + 12 * $k); Start-Sleep -Milliseconds 30
     Glide ($px + 40) (500 + 12 * $k) ($px + 200) (640 + 7 * $k) 8 30; Start-Sleep -Milliseconds 500
     MUp; Start-Sleep -Milliseconds 1200
     $g = SmPressGave $pos $px $py
