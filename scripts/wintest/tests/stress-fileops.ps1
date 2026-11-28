@@ -20,6 +20,9 @@
 #   N  review R2: Ctrl+Z after one file was deleted on a desktop of 2,000: while Windows is still
 #      at work on its undo (10 to 60 s there) no notice says the delete cannot be undone (about
 #      three minutes; not in the default parts)
+#   Q  review 3 T10: 2,000 files of a fence duplicated with Ctrl+C, Ctrl+V: the shell's reports are
+#      gone through once each (the fences stood still for 3.2 s after the copy; about two minutes;
+#      not in the default parts)
 #   P  fileops-13: a pasted copy is put into the fence within 75 ms of Ctrl+V (it waited 60 ms
 #      for more changes of the folder; Windows' desktop lists the copy after 50 to 58 ms)
 #   U  fileops-20: Ctrl+Z after Ctrl+C, Ctrl+V takes the copy away at once, into the Recycle Bin
@@ -477,6 +480,35 @@ if ($Part -match 'N') {
   Pf fence delete Many | Out-Null
   Get-ChildItem -LiteralPath $PfDesk -Filter '*.dat' | Remove-Item -Force -ErrorAction SilentlyContinue
   Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+}
+
+if ($Part -match 'Q') {
+  Case 'Q review 3 T10: 2,000 files of a fence duplicated'
+  Pf fence create --title Many --rect '420,440,660,300' | Out-Null
+  Pf rule add --name many --ext dat --to Many | Out-Null; Start-Sleep -Seconds 1
+  $kb = [byte[]](1..1024 | ForEach-Object { 65 })
+  foreach ($k in 1..2000) { [IO.File]::WriteAllBytes((Join-Path $PfDesk ('q{0:D4} 多.dat' -f $k)), $kb) }
+  $t = [Diagnostics.Stopwatch]::StartNew(); while (@(SfNames 'Many').Count -lt 2000 -and $t.ElapsedMilliseconds -lt 60000) { Start-Sleep -Milliseconds 800 }
+  ParkMouse; Start-Sleep -Seconds 6
+  $p = CellPt 'Many' 0; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  Chord 0x11 0x41; Start-Sleep -Milliseconds 1500
+  Chord 0x11 0x43; Start-Sleep -Milliseconds 3000
+  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
+  Chord 0x11 0x56
+  # The undo step is noted when the UI thread has gone through what the shell reported of the paste.
+  $t = [Diagnostics.Stopwatch]::StartNew(); $noted = $false
+  while (-not $noted -and $t.ElapsedMilliseconds -lt 180000) { Start-Sleep -Seconds 1; $noted = [bool](@(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0) -match 'paste: the copies the shell made') }
+  Start-Sleep -Seconds 3
+  $new = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0)
+  $at = { param($line) [DateTimeOffset]::Parse(($line -split '\s+')[0]) }
+  $a = @($new | Where-Object { $_ -match ' pasted duplicates' })[0]; $b = @($new | Where-Object { $_ -match 'paste: the copies the shell made' })[0]
+  $endMs = if ($a -and $b) { [int]((& $at $b) - (& $at $a)).TotalMilliseconds } else { -1 }
+  $slow = @($new | ForEach-Object { if ($_ -match 'slow (message|command) ms=([0-9.]+)') { [double]$Matches[2] } })
+  $max = if ($slow.Count) { [int](($slow | Measure-Object -Maximum).Maximum) } else { 0 }
+  $copies = SfCount ' - Copy'
+  Check 'Q1 the copies are taken up without holding the fences: 0.5 s at most after the copy ends, no message of a second' ($copies -eq 2000 -and $endMs -ge 0 -and $endMs -le 500 -and $max -lt 1000) "copies: $copies; from the end of the copy to the undo step: $endMs ms; longest message of the UI thread during the paste: $max ms"
+  Pf fence delete Many | Out-Null
+  Get-ChildItem -LiteralPath $PfDesk -Filter '*.dat' | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
 if ($Part -match 'P') {
