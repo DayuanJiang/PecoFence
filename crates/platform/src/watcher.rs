@@ -47,6 +47,8 @@ impl SendHandle {
 const PER_THREAD: usize = 63;
 /// `ERROR_IO_PENDING`: the read was started and ends later.
 const IO_PENDING: u32 = 997;
+/// How long a dropped watcher waits for its cancelled read to end (`Watch::cancel`).
+const CANCEL_WAIT_MS: u32 = 2000;
 /// `ERROR_IO_INCOMPLETE`: the read has not ended yet.
 const IO_INCOMPLETE: u32 = 996;
 
@@ -157,18 +159,33 @@ impl Watch {
 
     /// The owner dropped the watcher: the read under way is cancelled and waited for, so the
     /// kernel no longer writes to this watch's memory.
-    fn cancel(&mut self) {
+    /// False when the read has not ended within [`CANCEL_WAIT`] (a share that no longer
+    /// answers): the kernel may still write to this watch's memory, so the caller must leave
+    /// the watch where it is and never free it. The thread that drops the watcher (the one
+    /// that owns the windows) waits for this, so it must not wait without end.
+    fn cancel(&mut self) -> bool {
         let handle = self.handle.get();
-        if self.pending && !handle.0.is_null() {
-            let mut returned = 0u32;
-            // SAFETY: cancels this handle's read and waits until it has ended.
-            unsafe {
-                let _ = CancelIoEx(handle, Some(&*self.overlapped));
-                let _ = GetOverlappedResult(handle, &*self.overlapped, &mut returned, true);
-            }
+        self.alive.store(false, Ordering::SeqCst);
+        if !self.pending || handle.0.is_null() {
+            self.pending = false;
+            return true;
+        }
+        // SAFETY: cancels this handle's read; the event is set when the read has ended.
+        let ended = unsafe {
+            let _ = CancelIoEx(handle, Some(&*self.overlapped));
+            WaitForMultipleObjects(&[self.event], false, CANCEL_WAIT_MS) == WAIT_OBJECT_0 as u32
+        };
+        if !ended {
+            let dir = self.dir.clone();
+            tracing::warn!(
+                place = crate::shell::path_place(&dir),
+                wait_ms = CANCEL_WAIT_MS,
+                "a folder's read did not end when cancelled; its watch is left behind"
+            );
+            return false;
         }
         self.pending = false;
-        self.alive.store(false, Ordering::SeqCst);
+        true
     }
 }
 
@@ -276,35 +293,7 @@ fn hub_loop(rx: Receiver<Cmd>, wake_event: isize, count: Arc<AtomicUsize>) {
         handles.extend(watches.iter().map(|w| w.event));
         // SAFETY: the wake event and the events of the watches this thread owns.
         let r = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
-        let at = r.wrapping_sub(WAIT_OBJECT_0 as u32) as usize;
-        if at == 0 {
-            while let Ok(cmd) = rx.try_recv() {
-                match cmd {
-                    Cmd::Add(mut w, ready) => {
-                        let reading = w.read();
-                        let _ = ready.send(reading);
-                        if reading {
-                            watches.push(w);
-                        } else {
-                            count.fetch_sub(1, Ordering::SeqCst);
-                        }
-                    }
-                    Cmd::Remove(id, done) => {
-                        if let Some(p) = watches.iter().position(|w| w.id == id) {
-                            let mut w = watches.swap_remove(p);
-                            w.cancel();
-                            count.fetch_sub(1, Ordering::SeqCst);
-                        }
-                        let _ = done.send(());
-                    }
-                }
-            }
-        } else if at <= watches.len() {
-            if !watches[at - 1].completed() {
-                watches.swap_remove(at - 1);
-                count.fetch_sub(1, Ordering::SeqCst);
-            }
-        } else {
+        if r.wrapping_sub(WAIT_OBJECT_0 as u32) as usize > watches.len() {
             // SAFETY: plain FFI call.
             let err = unsafe { GetLastError() };
             tracing::warn!(
@@ -314,6 +303,47 @@ fn hub_loop(rx: Receiver<Cmd>, wake_event: isize, count: Arc<AtomicUsize>) {
                 "waiting for folder changes failed"
             );
             std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        // The commands at every turn, also after a wait that failed: a watcher that is being
+        // dropped waits for its answer on the thread that owns the windows.
+        while let Ok(cmd) = rx.try_recv() {
+            match cmd {
+                Cmd::Add(mut w, ready) => {
+                    let reading = w.read();
+                    let _ = ready.send(reading);
+                    if reading {
+                        watches.push(w);
+                    } else {
+                        count.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                Cmd::Remove(id, done) => {
+                    if let Some(p) = watches.iter().position(|w| w.id == id) {
+                        let mut w = watches.swap_remove(p);
+                        if !w.cancel() {
+                            // Its read is still under way: the memory stays.
+                            std::mem::forget(w);
+                        }
+                        count.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    let _ = done.send(());
+                }
+            }
+        }
+        // Every folder whose read has ended, not only the first in the list: the wait names
+        // the lowest signalled handle, so a folder that changes all the time (the desktop
+        // during a big copy) kept the ones after it waiting until their buffers overflowed.
+        let mut i = 0;
+        while i < watches.len() {
+            // SAFETY: the event of a watch this thread owns; no wait.
+            let ended = unsafe { WaitForMultipleObjects(&[watches[i].event], false, 0) }
+                == WAIT_OBJECT_0 as u32;
+            if ended && !watches[i].completed() {
+                watches.swap_remove(i);
+                count.fetch_sub(1, Ordering::SeqCst);
+            } else {
+                i += 1;
+            }
         }
     }
 }
@@ -574,6 +604,51 @@ mod tests {
             drop(watcher);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A folder that changes all the time does not keep another folder's change waiting.
+    #[test]
+    fn a_busy_folder_does_not_hold_up_a_quiet_one() {
+        let busy = temp_dir("busy");
+        let quiet = temp_dir("quiet");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        // The busy folder first: its handle comes before the quiet one's in the thread's wait.
+        let w1 = DirWatcher::start(&busy, |_| {}).unwrap();
+        let w2 = {
+            let seen = seen.clone();
+            DirWatcher::start(&quiet, move |e| seen.lock().unwrap().extend(e)).unwrap()
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = {
+            let (busy, stop) = (busy.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut i = 0u32;
+                while !stop.load(Ordering::SeqCst) {
+                    let f = busy.join(format!("f{}.txt", i % 50));
+                    let _ = std::fs::write(&f, "x");
+                    let _ = std::fs::remove_file(&f);
+                    i += 1;
+                }
+            })
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::write(quiet.join("q.txt"), "x").unwrap();
+        let started = Instant::now();
+        let got = wait_for(|| {
+            seen.lock()
+                .unwrap()
+                .contains(&FsEvent::Added(quiet.join("q.txt")))
+        });
+        let took = started.elapsed();
+        stop.store(true, Ordering::SeqCst);
+        writer.join().unwrap();
+        assert!(
+            got && took < Duration::from_secs(1),
+            "reported: {got}, after {took:?}"
+        );
+        drop((w1, w2));
+        let _ = std::fs::remove_dir_all(&busy);
+        let _ = std::fs::remove_dir_all(&quiet);
     }
 
     #[test]
