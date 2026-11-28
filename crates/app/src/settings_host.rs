@@ -368,8 +368,10 @@ impl SettingsHost {
                                 );
                                 return Some(0);
                             };
+                            // A page that is not in the window yet (`parked`) has no edit to
+                            // finish: the window goes at once.
                             let page = match s.closing {
-                                Closing::No => s.webview.take(),
+                                Closing::No if !s.parked => s.webview.take(),
                                 _ => None,
                             };
                             let closing = s.closing;
@@ -379,7 +381,7 @@ impl SettingsHost {
                                 (Closing::Now, _) => None,
                                 // Asked again while it waits.
                                 (Closing::Asked, _) => Some(0),
-                                // No page yet: nothing to wait for.
+                                // No page yet, or none on screen: nothing to wait for.
                                 (Closing::No, None) => None,
                                 (Closing::No, Some(page)) => {
                                     let _ = page.post_web_message_as_json(r#"{"type":"closing"}"#);
