@@ -75,7 +75,11 @@ if ($Part -eq 'T') {
   # once down and up, so that every icon and name is there
   [G]::MoveTo($wr.x + [int]($wr.w / 2), $wr.y + [int]($wr.h / 2)); Start-Sleep -Milliseconds 300
   for ($k = 0; $k -lt 12; $k++) { [CW]::Wheel(-3); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 1500
-  for ($k = 0; $k -lt 12; $k++) { [CW]::Wheel(3); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 2500
+  for ($k = 0; $k -lt 12; $k++) { [CW]::Wheel(3); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 1500
+  # Over the scrollbar's strip, where the wheel scrolls and no icon is under the pointer: an icon
+  # that a notch brings under the pointer takes the hover with the glide's first frame
+  # (motion-01), and the ten frames of that fade are drawn in full.
+  [G]::MoveTo($wr.x + $wr.w - [int](5 * $S), $wr.y + [int]($wr.h / 2)); Start-Sleep -Milliseconds 1500
   $from = (LogLines).Count
   for ($k = 0; $k -lt 40; $k++) { [CW]::Wheel(-1); Start-Sleep -Milliseconds 60 }
   Start-Sleep -Milliseconds 700
