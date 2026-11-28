@@ -462,7 +462,7 @@ stress-dndout-A    3   ec2    release stress-dndout.ps1              --var Part=
 stress-dndout-B    3   ec2    release stress-dndout.ps1              --var Part=B
 stress-dndout-C    3   ec2    release stress-dndout.ps1              --var Part=C
 stress-dndout-D    1   ec2    release stress-dndout.ps1              --var Part=D
-# Stress round 2026-11-27, many files at once: 「桌面」 with more icons than the screen has cells (D), files pasted (P) and dragged from an Explorer window (X) into a fence, a fence of 1,000 icons deleted (R), 2,000 icons dragged to the desktop (G). The fences keep answering and private memory stays under 300 MB.
+# Stress round 2026-11-27, many files at once: 「桌面」 with more icons than the screen has cells (D), files pasted (P) and dragged from an Explorer window (X) into a fence, a fence of 1,000 icons deleted (R), 2,000 icons dragged to the desktop (G). The fences keep answering and private memory stays under 300 MB (under 500 MB at the peak of the start with 1,200 icons).
 stress-perf-D      1   ec2    release stress-perf.ps1                --var Part=D
 stress-perf-P      1   ec2    release stress-perf.ps1                --var Part=P
 stress-perf-X      1   ec2    release stress-perf.ps1                --var Part=X
