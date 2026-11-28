@@ -8,11 +8,13 @@
 #   D  T6   a right-click 2 px outside a fence's edge opens the fence's menu; a double-click 2 px
 #           under its bottom edge fits the height
 #   E  T11  a 「桌面」 with three loose icons: the pointer going from one to the next draws parts
+#   F       a fence resized by the strip outside its edge, or by the edge itself: the strip is at
+#           the new edge at once, a second press there resizes again (found by st-dndout)
 # A debug build (the page is read over CDP):
 #   run.sh --bin target/wintest-bin-debug scripts/wintest/tests/review3-marquee.ps1
 $env:PECOFENCE_WEBVIEW_ARGS = '--remote-debugging-port=9352'
 $PfAllowLogErrors = $true
-if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDE' }
+if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEF' }
 Add-Type @'
 using System; using System.Runtime.InteropServices; using System.Threading; using System.Diagnostics;
 public static class Rv3 {
@@ -172,6 +174,35 @@ if ($Part -match 'E') {
   [G]::MoveTo(1300, 760); Start-Sleep -Milliseconds 800
   $d = Draws $desk.id $since
   Check 'E the pointer going between two of its icons draws parts, not the whole surface' ($loose -lt 8 -and $d.cells -ge 6 -and $d.all -le 2) "$loose icons on 「桌面」; draws: cells $($d.cells), all $($d.all)"
+}
+
+if ($Part -match 'F') {
+  Case 'F the strip outside an edge after the fence was resized'
+  Pf fence create --title '改大小' --rect '700,520,300,220' | Out-Null
+  Start-Sleep -Seconds 2
+  DeskClick 1300 700 | Out-Null
+  $a = WinOf '改大小'
+  function EdgeCls() { $r = Rect $a; return [W]::RootClassAt($r.L - 2, $r.T + 110) }
+  # A press $dx px from the left edge (negative: outside), dragged 30 px to the left.
+  function EdgeDrag($dx) {
+    $r = Rect $a
+    [G]::MoveTo($r.L + $dx, $r.T + 110); Start-Sleep -Milliseconds 300
+    MDown; Start-Sleep -Milliseconds 120
+    foreach ($s in 1..6) { [G]::MoveTo($r.L + $dx - 5 * $s, $r.T + 110); Start-Sleep -Milliseconds 30 }
+    MUp; Start-Sleep -Milliseconds 400
+  }
+  $rest = EdgeCls; $r0 = Rect $a
+  EdgeDrag -2
+  $c1 = EdgeCls; $r1 = Rect $a
+  EdgeDrag -2
+  $r2 = Rect $a
+  Check 'F a press on the strip resizes the fence, and 0.4 s later a second press on the strip resizes it again' ($r1.L -le $r0.L - 25 -and $r2.L -le $r1.L - 25) "left edge $($r0.L), $($r1.L) after the first drag, $($r2.L) after the second; 2 px outside the edge: $rest at rest, $c1 after the first drag"
+  # the same after a resize by the fence's own edge, 2 px inside it
+  EdgeDrag 2
+  $c3 = EdgeCls; $r3 = Rect $a
+  EdgeDrag -2
+  $r4 = Rect $a
+  Check 'F after a resize by the edge itself a press on the strip resizes the fence too' ($r3.L -le $r2.L - 25 -and $r4.L -le $r3.L - 25) "left edge $($r2.L), $($r3.L) after the drag by the edge, $($r4.L) after the press on the strip; 2 px outside the edge after the drag by the edge: $c3"
 }
 
 Case 'cleanup'
