@@ -1015,9 +1015,8 @@ impl DesktopAnchor {
                 "icon host changed"
             );
             self.host = resolved;
-        } else {
-            tracing::debug!(reason, "reanchor");
         }
+        let started = Instant::now();
         let Some(host) = self.host else {
             tracing::warn!("no icon host found; falling back to HWND_BOTTOM");
             self.with_anchoring(|s| {
@@ -1064,6 +1063,12 @@ impl DesktopAnchor {
         });
         self.note_refusal(host.host, refused, failed);
         self.note_placed_above(placed_above);
+        tracing::debug!(
+            reason,
+            fences = self.fences.len(),
+            ms = started.elapsed().as_secs_f32() * 1000.0,
+            "reanchor"
+        );
     }
 
     /// Logs once when the fences start going above a window they may not go under (one of an

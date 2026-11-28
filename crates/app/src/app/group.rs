@@ -44,8 +44,58 @@ fn large_enough_for_a_fence(rect: RECT) -> bool {
     fits
 }
 
+/// What the events of one desktop rectangle cost the UI thread (`App::on_desktop_marquee`).
+#[derive(Default)]
+pub(super) struct MarqueeWork {
+    reports: u32,
+    press: Duration,
+    moves: Duration,
+    longest: Duration,
+    /// Of `moves`: drawing the rectangle itself.
+    band: Duration,
+}
+
 impl App {
+    /// One event of a rectangle drawn on the desktop, and what it cost: the line at its end
+    /// says how many reports the rectangle had and where their time went.
     pub(super) fn on_desktop_marquee(&mut self, event: MarqueeEvent) {
+        let started = Instant::now();
+        let (press, moved, end) = (
+            matches!(event, MarqueeEvent::Pressed { .. }),
+            matches!(event, MarqueeEvent::Moved(_)),
+            matches!(
+                event,
+                MarqueeEvent::Released(_) | MarqueeEvent::Cancelled | MarqueeEvent::Escaped
+            ),
+        );
+        if press {
+            self.marquee_work = MarqueeWork::default();
+        }
+        self.desktop_marquee_event(event);
+        let spent = started.elapsed();
+        let w = &mut self.marquee_work;
+        if press {
+            w.press = spent;
+        } else if moved {
+            w.reports += 1;
+            w.moves += spent;
+            w.longest = w.longest.max(spent);
+        } else if end && w.reports > 0 {
+            let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+            tracing::debug!(
+                reports = w.reports,
+                press_ms = ms(w.press),
+                moves_ms = ms(w.moves),
+                longest_ms = ms(w.longest),
+                band_ms = ms(w.band),
+                end_ms = ms(spent),
+                "desktop marquee cadence"
+            );
+            w.reports = 0;
+        }
+    }
+
+    fn desktop_marquee_event(&mut self, event: MarqueeEvent) {
         match event {
             MarqueeEvent::Pressed { additive, invert } => {
                 let kept = if additive {
@@ -295,7 +345,9 @@ impl App {
             return;
         };
         let first = band.shown().is_none();
+        let started = Instant::now();
         band.show(rect, dpi, host, raised, strength);
+        self.marquee_work.band += started.elapsed();
         // Over the raised desktop the band went to the top of the topmost band: the fences
         // that float there go above it again, where they are when the desktop is not raised.
         if first && raised {

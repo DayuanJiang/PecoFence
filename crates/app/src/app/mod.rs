@@ -442,6 +442,7 @@ pub struct App {
     /// Our rubber band for desktop marquees (created on first use), and whether the marquee in
     /// progress shows it (only while Explorer's icons are hidden: Explorer draws its own).
     marquee_band: Option<crate::marquee_band::MarqueeBand>,
+    marquee_work: group::MarqueeWork,
     marquee_draws_band: bool,
     /// The rectangle being drawn has put its band on screen since the press (a band that is
     /// there before that belongs to the buttons of the rectangle before it).
@@ -2419,6 +2420,7 @@ impl App {
             desktop_menu_at: None,
             desktop_had_cells: false,
             marquee_band: None,
+            marquee_work: Default::default(),
             marquee_draws_band: false,
             marquee_band_drawn: false,
             peek_hotkey: None,
