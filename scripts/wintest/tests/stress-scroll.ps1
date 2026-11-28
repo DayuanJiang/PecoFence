@@ -299,7 +299,8 @@ if ($Part -eq 'M') {
   # every name comes into view once: End by page, then Home
   [G]::Click($wr.x + 60, $wr.y + 90); Start-Sleep -Milliseconds 400
   $pages = [int][math]::Ceiling([int]$N / 60) + 2
-  for ($k = 0; $k -lt $pages; $k++) { [G]::Press(0x22); Start-Sleep -Milliseconds 330 }
+  $peak = 0
+  for ($k = 0; $k -lt $pages; $k++) { [G]::Press(0x22); Start-Sleep -Milliseconds 330; $now = Priv; if ($now -gt $peak) { $peak = $now } }
   Start-Sleep -Milliseconds 800; $m1 = Priv
   [G]::Press(0x24); Start-Sleep -Milliseconds 1200
   for ($k = 0; $k -lt 40; $k++) { [G]::MoveTo($wr.x + [int]((50 + 28 * $k) * $S), $wr.y + [int](186 * $S)); Start-Sleep -Milliseconds 50 }
@@ -314,9 +315,9 @@ if ($Part -eq 'M') {
   $let = if ($restAt -ge 0) { Num $log[$restAt] 'pages' } else { $null }
   $alive = if ($restAt -ge 0) { @($log | Select-Object -Skip ($restAt + 1) | Where-Object { $_ -match 'name pictures: new page' }).Count } else { $null }
   $rebuilt = @($log | Where-Object { $_ -match 'render stack rebuilt to hand back' }).Count
-  if (-not (Test-Path "$PfShots\memory.tsv")) { Add-Content "$PfShots\memory.tsv" ("style" + [char]9 + "files" + [char]9 + "fence px" + [char]9 + "MB before scrolling" + [char]9 + "MB after every name was in view" + [char]9 + "MB back at the top" + [char]9 + "MB after 50 s at rest" + [char]9 + "pages made" + [char]9 + "most pages at a time" + [char]9 + "pages that made way" + [char]9 + "pages let go at the last rest" + [char]9 + "pages held after it" + [char]9 + "render stack rebuilt") -Encoding UTF8 }
-  Add-Content "$PfShots\memory.tsv" ("$Style" + [char]9 + $N + [char]9 + "$($w)x$($h)" + [char]9 + $m0 + [char]9 + $m1 + [char]9 + $m2 + [char]9 + $m3 + [char]9 + $made.Count + [char]9 + $most + [char]9 + $gone + [char]9 + $let + [char]9 + $alive + [char]9 + $rebuilt) -Encoding UTF8
-  $detail = "pages made $($made.Count), most at a time $most, made way $gone, let go at the last rest $let, held after it $alive; private MB: $m0 before, $m1 after every name was in view, $m2 back at the top, $m3 after 50 s at rest; render stack rebuilt $rebuilt times"
+  if (-not (Test-Path "$PfShots\memory.tsv")) { Add-Content "$PfShots\memory.tsv" ("style" + [char]9 + "files" + [char]9 + "fence px" + [char]9 + "MB before scrolling" + [char]9 + "MB after every name was in view" + [char]9 + "MB back at the top" + [char]9 + "MB after 50 s at rest" + [char]9 + "most MB while scrolling" + [char]9 + "pages made" + [char]9 + "most pages at a time" + [char]9 + "pages that made way" + [char]9 + "pages let go at the last rest" + [char]9 + "pages held after it" + [char]9 + "render stack rebuilt") -Encoding UTF8 }
+  Add-Content "$PfShots\memory.tsv" ("$Style" + [char]9 + $N + [char]9 + "$($w)x$($h)" + [char]9 + $m0 + [char]9 + $m1 + [char]9 + $m2 + [char]9 + $m3 + [char]9 + $peak + [char]9 + $made.Count + [char]9 + $most + [char]9 + $gone + [char]9 + $let + [char]9 + $alive + [char]9 + $rebuilt) -Encoding UTF8
+  $detail = "pages made $($made.Count), most at a time $most, made way $gone, let go at the last rest $let, held after it $alive; private MB: $m0 before, $peak at most while scrolling, $m1 after every name was in view, $m2 back at the top, $m3 after 50 s at rest; render stack rebuilt $rebuilt times"
   # A page is 512 x 256 px, 0.5 MB: 16 pages while the fences are drawn, none at rest.
   Check 'M the pictures of the names never take more than 16 pages (8 MB)' ($made.Count -gt 0 -and $most -le 16) $detail
   Check 'M at rest every page is let go and none is held' ($null -ne $let -and $let -ge 1 -and $alive -eq 0) $detail
