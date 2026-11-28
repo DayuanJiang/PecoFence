@@ -14,6 +14,13 @@
 //! they need again. (Kept for the names in view, 16 pages stayed in graphics memory after a
 //! scroll through 2,000 names on a PC with a graphics card.)
 //!
+//! The fences use the pictures only where they are drawn without a graphics card (a virtual
+//! machine, a remote session; `ContentDraw::names_as_text` otherwise). That is where a name
+//! as text is dear, and the pages are plain memory of the process there. With a graphics card
+//! a scroll frame took 0.6 ms without them, the pages were dedicated graphics memory, and
+//! after they were let go the render stack's idle trim gave nothing back (53 to 71 MB at
+//! rest after a scroll against 36 MB without the pictures).
+//!
 //! Making a picture one at a time cost 0.4 ms each on a PC without a GPU (a target switch
 //! and a flush per name), so the new names of a frame wait ([`Drawn::Waits`]) and are made
 //! together ([`NamePictures::make`]), at most `MAX_NEW` a frame: a frame that meets many new

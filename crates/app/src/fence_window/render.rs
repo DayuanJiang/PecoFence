@@ -2865,7 +2865,10 @@ impl FenceViewState {
                 rect: *rect,
                 hover: self.spill_hover,
             }),
-            names_as_text: !self.item_motion.is_empty(),
+            // And with a graphics card: there a name as text is cheap (a scroll frame of 0.6 ms
+            // without the pictures), and their pages were graphics memory that the idle trim
+            // did not give back.
+            names_as_text: !self.item_motion.is_empty() || !self.behavior.software_rendering.get(),
         };
         let theme = self
             .material_foreground()
