@@ -74,8 +74,11 @@ impl MarqueeBand {
 
     /// Spans `rect` (screen px) at `dpi`, just above the icon `host` when it first shows. The
     /// white line lies inside `rect`, the hairline just outside it. `strength` (0..=255) scales
-    /// the wash and the lines.
-    pub fn show(&mut self, rect: RECT, dpi: u32, host: Option<HWND>, strength: u8) {
+    /// the wash and the lines. `raised`: Windows shows the desktop (Win+D), which no normal
+    /// window can go above: the band joins the topmost band, as the fences do then. Placed
+    /// above the host it stayed behind the raised desktop: a rectangle drawn after Win+D
+    /// selected fences and offered a new one without showing at all.
+    pub fn show(&mut self, rect: RECT, dpi: u32, host: Option<HWND>, raised: bool, strength: u8) {
         let t = ((dpi.max(96) as f32 / 96.0).round() as i32).max(1);
         let (w, h) = (
             (rect.right - rect.left).max(1),
@@ -137,7 +140,10 @@ impl MarqueeBand {
         }
         if self.shown.is_none() {
             for win in std::iter::once(&self.fill).chain(&self.edges) {
-                if let Some(host) = host {
+                if raised {
+                    let _ = desktop::set_topmost(win.hwnd(), true);
+                } else if let Some(host) = host {
+                    // Also takes a band that was topmost last time back out of that band.
                     let _ = desktop::insert_above(win.hwnd(), host);
                 }
                 win.show_no_activate();

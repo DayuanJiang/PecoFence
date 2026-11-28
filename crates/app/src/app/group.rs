@@ -286,16 +286,25 @@ impl App {
                 }
             }
         }
-        let host = self
-            .anchor
-            .borrow()
-            .as_ref()
-            .and_then(|a| a.host())
-            .map(|h| h.host);
+        let (host, raised) = self.anchor.borrow().as_ref().map_or((None, false), |a| {
+            (a.host().map(|h| h.host), a.desktop_raised())
+        });
         let dpi = monitors::monitor_from_point(rect.left, rect.top);
         let dpi = monitors::query(dpi).map_or(monitors::system_dpi(), |m| m.dpi);
-        if let Some(band) = self.marquee_band.as_mut() {
-            band.show(rect, dpi, host, strength);
+        let Some(band) = self.marquee_band.as_mut() else {
+            return;
+        };
+        let first = band.shown().is_none();
+        band.show(rect, dpi, host, raised, strength);
+        // Over the raised desktop the band went to the top of the topmost band: the fences
+        // that float there go above it again, where they are when the desktop is not raised.
+        if first && raised {
+            tracing::debug!(
+                "desktop rectangle while Windows shows the desktop: it joins the topmost band, under the fences"
+            );
+            if let Some(a) = self.anchor.borrow_mut().as_mut() {
+                a.reanchor("desktop rectangle over the raised desktop");
+            }
         }
     }
 

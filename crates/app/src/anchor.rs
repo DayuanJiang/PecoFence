@@ -932,6 +932,12 @@ impl DesktopAnchor {
         self.host
     }
 
+    /// Windows shows the desktop (Win+D) right now: the desktop window is raised over every
+    /// window, and no normal window can go above it (`check_show_desktop`).
+    pub fn desktop_raised(&self) -> bool {
+        self.show_desktop_active
+    }
+
     fn all_windows(&self) -> Vec<HWND> {
         let mut v: Vec<HWND> = Vec::with_capacity(self.fences.len() * 2 + 1);
         for (f, s) in &self.fences {

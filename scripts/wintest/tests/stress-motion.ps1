@@ -10,6 +10,8 @@
 #                 when the pointer leaves it, and travels there (it took the new width in one frame)
 #   R  motion-11  a press on the bare desktop while the new-fence buttons of a rectangle show: the
 #                 rectangle fades with the buttons (it went in the frame of the press)
+#   K  motion-16  a rectangle drawn while Windows shows the desktop (after Win+D) is drawn (it
+#                 selected fences and offered a new one without showing at all)
 #   B  motion-13  the two buttons beside a drawn rectangle and the parts of a corner card take
 #                 their hover and pressed colours in 83 ms (they changed in one frame)
 #   D  motion-06  the start of a drag out of a fence: the log splits the time into our own work
@@ -19,8 +21,8 @@
 #   P  fileops-21 another program in front, a press and a drag on the desktop where one of
 #                 Windows' own (hidden) icons stands: the rectangle is drawn from where the button
 #                 went down and the two buttons show (the press did nothing)
-# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WTLNRBDSP]   (default: all, about two minutes)
-if (-not $Part) { $Part = 'WTLNRBDSP' }
+# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WTLNRKBDSP]   (default: all, about two minutes)
+if (-not $Part) { $Part = 'WTLNRKBDSP' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 function SmOn($p) { return ($Part -match $p) }
@@ -202,6 +204,44 @@ if (SmOn 'R') {
   RecStop
   $base.Dispose()
   Check 'R 70 ms after the press the rectangle is still there, fading; then it is gone' ($shown -ge 40 -and $mid -ge 20 -and $end -le 3) "pixels of its top edge that show: $shown with the buttons, $mid at 70 ms after the press, $end at the end"
+  [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 300
+}
+
+if (SmOn 'K') {
+  Case 'K a rectangle while Windows shows the desktop (motion-16)'
+  function SmEdgeK($base) {
+    $b = [Px]::Grab(960, 246, 60, 8); $n = 0
+    for ($y = 0; $y -lt 8; $y++) { for ($x = 0; $x -lt 60; $x++) { $p = $b.GetPixel($x, $y); $q = $base.GetPixel($x, $y); if ([math]::Abs($p.R - $q.R) + [math]::Abs($p.G - $q.G) + [math]::Abs($p.B - $q.B) -gt 24) { $n++ } } }
+    $b.Dispose(); return $n
+  }
+  # A window for Win+D to put away; after Win+D the desktop is raised over every window, and no
+  # normal window can go above it until another window comes to the front.
+  $kn = Start-Process notepad -PassThru; Start-Sleep -Seconds 3
+  $knh = (Get-Process notepad | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle
+  [L]::MoveWindow($knh, 1050, 560, 480, 260, $true) | Out-Null; Start-Sleep -Milliseconds 500
+  [G]::Click(1290, 700); Start-Sleep -Milliseconds 600
+  Chord 0x5B 0x44; Start-Sleep -Milliseconds 2000
+  $front = Fg; $gone = [W]::RootClassAt(1290, 700)
+  [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 500
+  $base = [Px]::Grab(960, 246, 60, 8)
+  RecStart 'motion-16' -X 790 -Y 200 -W 430 -H 340 -Fps 30
+  Start-Sleep -Milliseconds 400
+  RecMark '按 Win+D 显示桌面之后，在桌面空白处拖出一个矩形'
+  [G]::MoveTo(820, 250); Start-Sleep -Milliseconds 300; MDown; Start-Sleep -Milliseconds 120
+  Glide 820 250 1170 480 12 25; Start-Sleep -Milliseconds 400
+  $held = SmEdgeK $base
+  RecMark '松开左键'
+  MUp; Start-Sleep -Milliseconds 900
+  $after = SmEdgeK $base
+  RecStop
+  $base.Dispose()
+  $h = [G]::FindWindowW('PecoFence.MarqueeOffer', [NullString]::Value)
+  $buttons = ($h -ne [IntPtr]::Zero -and [G]::IsWindowVisible($h))
+  Check 'K the rectangle shows while it is drawn and with its buttons' ($front -match '^Progman' -and $gone -ne 'Notepad' -and $held -ge 40 -and $after -ge 20 -and $buttons) "after Win+D in front: $front, at Notepad's place: $gone; pixels of the rectangle's top edge that show: $held while drawn, $after with the buttons; buttons shown: $buttons"
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 700
+  # Win+D again brings the window back: the desktop is no longer raised for the parts after this.
+  Chord 0x5B 0x44; Start-Sleep -Milliseconds 1500
+  Stop-Process -Id $kn.Id -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500
   [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 300
 }
 
