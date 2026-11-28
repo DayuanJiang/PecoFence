@@ -180,10 +180,16 @@ if ($Part -eq 'R') {
   $o = Pf fence delete 'SP 大'
   $r = SpWatch { $true } 60000
   $s = SpLogStalls $pos
+  Start-Sleep -Seconds 3
+  $mb3 = SpPrivMb
   Shot "R-$N"
-  $d = "the UI thread's longest answer $($r.worst) ms (watched $($r.total) ms); the app's longest window message $($s.msg) ms; middle draw $($s.draw) ms; hang watch lines $($s.hang); private memory $mb0 MB before, $($r.peak) MB at the peak"
+  $d = "the UI thread's longest answer $($r.worst) ms (watched $($r.total) ms); the app's longest window message $($s.msg) ms; middle draw $($s.draw) ms; hang watch lines $($s.hang); private memory $mb0 MB before, $($r.peak) MB at the peak, $mb3 MB three seconds after the fences were calm"
   Check "R1 the fences answer within a second after the delete (before: 6 s, or not at all)" ($r.worst -lt 1000 -and $s.msg -lt 1000 -and $s.hang -eq 0) $d
-  Check "R2 private memory stays under 200 MB (df3bcdc6: 807 MB with 1,000 icons, 3.1 GB with 2,000; 214 to 428 MB while every frame of the icons' glide was drawn over an update not yet committed)" ($r.peak -lt 200) $d
+  # The peak lasts a moment and moves from run to run (24 runs on two boxes, three builds:
+  # 118 to 259 MB, one run in four over 180 MB, the same on 592699f3 as on ff32b6a5); what
+  # perf-21 was about is memory that stayed, so that is asked for: three seconds after the
+  # fences are calm it is 34 to 36 MB.
+  Check "R2 private memory is under 100 MB three seconds after and stays under 400 MB at the peak (df3bcdc6: 807 MB with 1,000 icons, 3.1 GB with 2,000; 214 to 428 MB kept for half a minute while every frame of the icons' glide was drawn over an update not yet committed)" ($r.peak -lt 400 -and $mb3 -ge 0 -and $mb3 -lt 100) $d
   PfQuit
   SpClean
 }
