@@ -427,8 +427,17 @@ mod corner_tests {
             right: 2300,
             bottom: 700,
         };
-        assert_eq!(release_corner(&rect, POINT { x: 1500, y: 200 }), (true, true));
-        assert_eq!(release_corner(&rect, POINT { x: 2299, y: 699 }), (false, false));
-        assert_eq!(release_corner(&rect, POINT { x: 1500, y: 699 }), (true, false));
+        assert_eq!(
+            release_corner(&rect, POINT { x: 1500, y: 200 }),
+            (true, true)
+        );
+        assert_eq!(
+            release_corner(&rect, POINT { x: 2299, y: 699 }),
+            (false, false)
+        );
+        assert_eq!(
+            release_corner(&rect, POINT { x: 1500, y: 699 }),
+            (true, false)
+        );
     }
 }
