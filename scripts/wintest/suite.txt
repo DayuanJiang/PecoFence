@@ -450,6 +450,7 @@ st-scroll-glass    1   ec2    release stress-scroll.ps1              --var Part=
 st-scroll-pixels   2   ec2    release stress-scroll.ps1              --var Part=P
 st-scroll-held     1   ec2    release stress-scroll.ps1              --var Part=D
 st-scroll-end      1   ec2    release stress-scroll.ps1              --var Part=E
+st-scroll-bar      1   ec2    release stress-scroll.ps1              --var Part=B
 st-scroll-name     3   ec2    release stress-scroll.ps1              --var Part=U
 st-scroll-rows     2   ec2    release stress-scroll.ps1              --var Part=R --var Wall=photo
 st-scroll-full     1   ec2    release stress-scroll.ps1              --var Part=F --var Style=liquidGlass

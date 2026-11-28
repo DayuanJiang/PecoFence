@@ -15,6 +15,8 @@
 #                 --var Wall=photo keeps the box's picture (the time is checked there); without it
 #                 the wallpaper is grey bands from dark to bright and back, so rows of every
 #                 brightness are in view; shots\R-rest-*.png are the pictures at rest
+#   --var Part=B  the scrollbar that widens under the pointer and narrows again draws its strip, not
+#                 every icon, and the picture is the one a whole draw gives
 #   --var Part=E  a wheel notch at the end of the content, where nothing can move, draws nothing
 #   --var Part=D  review R3: the wheel under an icon held over the fence (the fence shows the drop
 #                 highlight with its border): every frame is drawn in full
@@ -100,6 +102,30 @@ if ($Part -eq 'T') {
   $limit = if ($Style -eq 'fluent') { 1.3 } else { 3.2 }
   if (-not $View) { Check 'T at least 80 % of the scroll frames moved the picture they had' ($draws.Count -gt 0 -and $moved.Count -ge 0.8 * $draws.Count) "$($moved.Count) of $($draws.Count)" }
   if (-not $View -and -not $UiScale) { Check "T a scroll frame takes under $limit ms on average" ((Mean $ms) -lt $limit) "mean $(Mean $ms) ms, worst $worst ms, $over over 6.9 ms; moved the picture: $(Mean @($moved | ForEach-Object { Num $_ 'ms' })) ms, full draws: $(Mean @($all | ForEach-Object { Num $_ 'ms' })) ms" }
+}
+
+if ($Part -eq 'B') {
+  Case 'B the scrollbar alone'
+  $cx = 4; $cy = 40; $cw = $wr.w - 8; $ch = $wr.h - 48
+  function Whole() { Pf fence resize Many --h ($wr.h - 2) | Out-Null; Start-Sleep -Milliseconds 300; Pf fence resize Many --h $wr.h | Out-Null; Start-Sleep -Milliseconds 700 }
+  [G]::Click($wr.x + 60, $wr.y + 90); Start-Sleep -Milliseconds 400; [G]::Press(0x22); Start-Sleep -Milliseconds 1200
+  Away; Start-Sleep -Milliseconds 2500; Whole
+  $worst = 0; $all = 0; $cells = 0
+  foreach ($where in 'on', 'off') {
+    $from = (LogLines).Count
+    if ($where -eq 'on') { [G]::MoveTo($wr.x + $wr.w - [int](5 * $S), $wr.y + [int]($wr.h / 2)) } else { Away }
+    Start-Sleep -Milliseconds 1800
+    $a = [Px]::Grab($wr.x + $cx, $wr.y + $cy, $cw, $ch)
+    $draws = @(LogLines | Select-Object -Skip $from | Where-Object { $_ -match 'content draw' -and $_ -match "items=$N\b" })
+    $all += @($draws | Where-Object { $_ -match 'part="?all' }).Count
+    $cells += @($draws | Where-Object { $_ -match 'part="?cells' }).Count
+    Whole
+    $b = [Px]::Grab($wr.x + $cx, $wr.y + $cy, $cw, $ch)
+    $d = [Px]::Diff($a, $b, 0, $cw - 1, 0, $ch - 1)
+    if ($d -gt $worst) { $worst = $d; $a.Save("$PfShots\B-parts-$where.png"); $b.Save("$PfShots\B-whole-$where.png") }
+  }
+  Check 'B the bar widened and narrowed in draws of its strip (a whole draw per frame before)' ($cells -ge 8 -and $all -eq 0) "$cells draws of parts, $all whole draws"
+  Check 'B the picture with the wide bar and after it narrowed equals a whole draw' ($worst -lt 0.001) "largest mean difference of the pixels: $worst"
 }
 
 if ($Part -eq 'E') {

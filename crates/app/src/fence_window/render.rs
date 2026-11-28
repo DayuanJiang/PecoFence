@@ -310,6 +310,9 @@ fn unreadable_pane_alpha(opacity: f32, dark_tinted: bool) -> f32 {
 /// came in and keeps none.
 pub(super) struct ContentDrawn {
     shared: u64,
+    /// The scrollbar's look, apart from `shared`: it changes by itself (it widens under the
+    /// pointer, it fades), and its strip is then a part like a changed cell's.
+    bar: u64,
     cells: Vec<([f32; 4], u64)>,
 }
 
@@ -2867,13 +2870,23 @@ impl FenceViewState {
         let line_h = grid.metrics.line_h;
         let margin = pecofence_render::fence_chrome::cell_ink_margin(&theme);
         let looks = part.is_none().then(|| ContentDrawn {
-            shared: content.shared_signature(
+            shared: ContentDraw {
+                scrollbar: None,
+                ..content
+            }
+            .shared_signature(
                 &theme,
                 scale,
                 surface_px.0 as f32,
                 surface_px.1 as f32,
                 chrome.label_font_signature(),
             ),
+            bar: {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                format!("{:?}", content.scrollbar).hash(&mut h);
+                h.finish()
+            },
             cells: (cells.iter())
                 .map(|c| (c.ink(line_h, margin), c.signature()))
                 .collect(),
@@ -3001,6 +3014,11 @@ impl FenceViewState {
             return Err("other cells");
         }
         let mut parts: Vec<[i32; 4]> = Vec::new();
+        // The scrollbar alone changed (wider under the pointer, narrower again, a fade): its
+        // strip at its widest is a part. Every frame of that drew all icons in view.
+        if last.bar != now.bar {
+            parts.push(ScrollPart::new(0, (width, height), height, scale, false).bar);
+        }
         let mut changed = 0;
         for (was, is) in last.cells.iter().zip(&now.cells) {
             if was == is {
