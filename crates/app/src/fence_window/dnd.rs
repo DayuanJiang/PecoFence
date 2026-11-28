@@ -2068,6 +2068,7 @@ impl FenceViewState {
                             drop_target: 0.0,
                             alpha: 1.0,
                             icon_alpha: 1.0,
+                            icon_scale: 1.0,
                             full_label: None,
                             label_inset: super::render::label_inset(item.label_wide),
                         }
@@ -2135,6 +2136,7 @@ impl FenceViewState {
                             drop_target: 0.0,
                             alpha: 1.0,
                             icon_alpha: 1.0,
+                            icon_scale: 1.0,
                         }
                     })
                     .collect();

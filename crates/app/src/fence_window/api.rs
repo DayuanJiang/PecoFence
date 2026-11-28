@@ -191,6 +191,7 @@ impl FenceWindow {
             dblclk_blank: false,
             item_dblclk: None,
             navigated_at: None,
+            launch_pulse: None,
             navigate_folders: false,
             portal_folder: None,
             layout: ViewLayout::Icons,
