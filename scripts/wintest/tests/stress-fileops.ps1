@@ -69,6 +69,12 @@ function SfMk($title, $rect, $pattern) {
 function SfCodes($s) { return (($s.ToCharArray() | ForEach-Object { '{0:X2}' -f [int]$_ }) -join ' ') }
 # What F2 would rename now: the icon that has the selection and the keyboard ('' when none).
 function SfFocusName() { [G]::Press(0x71); $b = SfWaitRename 1200; Start-Sleep -Milliseconds 150; $t = SfBoxText; SfEsc; if ($null -eq $t) { return '' }; return $t }
+# How long each delete after log line $from took, in ms, as the app's log has it.
+function SfDeleteMs($from) {
+  $log = @(Get-Content (PfLogPath) -Encoding UTF8)
+  $new = if ($log.Count -gt $from) { @($log[$from..($log.Count - 1)]) } else { @() }
+  return (@($new | ForEach-Object { if ($_ -match 'shell delete finished.* ms=([\d.]+)') { [int][double]$Matches[1] } }) -join ', ')
+}
 
 Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -223,6 +229,15 @@ if ($Part -match 'D') {
   SfMk 'Del' '420,440,660,240' '^d\d\d 删除'
   ParkMouse; Start-Sleep -Seconds 3
   $D = FenceGet 'Del'
+  # The first file operation of a run is done before the timed presses: Windows makes its progress
+  # window then, and that one delete took 66 to 375 ms in 44 runs. A press while a delete still
+  # runs does nothing (the icon is still there, and it is the same icon), so a first delete of
+  # 316 ms cost the 300 ms round one file (2026-11-28, ec2-32: 4 of 5).
+  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
+  $p = ItemAt 'Del' (@(SfNames 'Del')[0])
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 700; ParkMouse
+  [G]::Press(0x2E); Start-Sleep -Milliseconds 2000
+  Log "D the first delete of this run took $(SfDeleteMs $n0) ms"
   foreach ($gap in 300, 150) {
     $before = SfCount '^d\d\d 删除'
     $first = @(SfNames 'Del')[0]
@@ -237,9 +252,10 @@ if ($Part -match 'D') {
     $gone = $before - (SfCount '^d\d\d 删除')
     $log = @(Get-Content (PfLogPath) -Encoding UTF8); $new = if ($log.Count -gt $n0) { @($log[$n0..($log.Count - 1)]) } else { @() }
     $failed = @($new | Where-Object { $_ -match 'shell delete failed' }).Count
+    $unused = @($new | Where-Object { $_ -match 'Delete while the same icons are still leaving' }).Count
     $next = SfFocusName
     $want = if ($gap -eq 300) { 5 } else { 3 }
-    Check "D Delete pressed 5 times, $gap ms apart: the files go one by one and the next icon is selected" ($gone -ge $want -and $failed -eq 0 -and $next -ne '') "files gone: $gone of 5 (at least $want); failed deletes in the log: $failed; F2 then names [$next]"
+    Check "D Delete pressed 5 times, $gap ms apart: the files go one by one and the next icon is selected" ($gone -ge $want -and $failed -eq 0 -and $next -ne '') "files gone: $gone of 5 (at least $want); failed deletes in the log: $failed; presses while a delete still ran: $unused; each delete took $(SfDeleteMs $n0) ms; F2 then names [$next]"
   }
 }
 if ($Part -match 'E') {
