@@ -8,8 +8,10 @@
 #                 once to the icon that comes under the pointer (it rode along on the icon that glides away)
 #   N  motion-08  收起时缩到标题的宽度: the row of a fence rolled up by a click narrows to its title
 #                 when the pointer leaves it, and travels there (it took the new width in one frame)
-# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WTLN]   (default: all, about a minute)
-if (-not $Part) { $Part = 'WTLN' }
+#   R  motion-11  a press on the bare desktop while the new-fence buttons of a rectangle show: the
+#                 rectangle fades with the buttons (it went in the frame of the press)
+# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WTLNR]   (default: all, about a minute)
+if (-not $Part) { $Part = 'WTLNR' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 function SmOn($p) { return ($Part -match $p) }
@@ -162,6 +164,35 @@ if (SmOn 'N') {
   Check 'N the row narrows through several widths' ($steps.Count -ge 4 -and $steps[0] -eq $full -and $steps[-1] -lt $full - 40) "widths seen in a third of a second: $($steps -join ', ') (rolled up by the click: $full)"
   Pf settings set rollUp.compactRolled false | Out-Null; Start-Sleep -Milliseconds 800
   Pf fence roll $SmF | Out-Null; Start-Sleep -Milliseconds 1000
+  [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 300
+}
+
+if (SmOn 'R') {
+  Case 'R a press elsewhere: the rectangle leaves with its buttons (motion-11)'
+  # Pixels of a strip across the rectangle's top edge that differ from the bare wallpaper.
+  function SmEdge($base) {
+    $b = [Px]::Grab(960, 246, 60, 8); $n = 0
+    for ($y = 0; $y -lt 8; $y++) { for ($x = 0; $x -lt 60; $x++) { $p = $b.GetPixel($x, $y); $q = $base.GetPixel($x, $y); if ([math]::Abs($p.R - $q.R) + [math]::Abs($p.G - $q.G) + [math]::Abs($p.B - $q.B) -gt 24) { $n++ } } }
+    $b.Dispose(); return $n
+  }
+  [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 500
+  $base = [Px]::Grab(960, 246, 60, 8)
+  RecStart 'motion-11' -X 790 -Y 200 -W 430 -H 340 -Fps 30
+  Start-Sleep -Milliseconds 400
+  RecMark '在桌面空白处拖出一个矩形，出现两个按钮'
+  [G]::MoveTo(820, 250); Start-Sleep -Milliseconds 300; MDown; Start-Sleep -Milliseconds 120
+  Glide 820 250 1170 480 12 25; Start-Sleep -Milliseconds 300; MUp; Start-Sleep -Milliseconds 900
+  $shown = SmEdge $base
+  [G]::MoveTo(1195, 300); Start-Sleep -Milliseconds 400
+  RecMark '在桌面别处按下左键（画面停在按下后 0.07 秒）'
+  MDown; Start-Sleep -Milliseconds 70
+  $mid = SmEdge $base
+  RecMark '松开左键'
+  MUp; Start-Sleep -Milliseconds 700
+  $end = SmEdge $base
+  RecStop
+  $base.Dispose()
+  Check 'R 70 ms after the press the rectangle is still there, fading; then it is gone' ($shown -ge 40 -and $mid -ge 20 -and $end -le 3) "pixels of its top edge that show: $shown with the buttons, $mid at 70 ms after the press, $end at the end"
   [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 300
 }
 

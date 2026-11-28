@@ -60,7 +60,17 @@ impl App {
                 if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
                     w.begin_desktop_band(additive, invert);
                 }
-                self.hide_marquee_band();
+                // The rectangle the 「＋ 新建栅栏」 buttons stand beside stays for now: the press
+                // makes them leave, and it fades with them (`OfferEvent::Fading`). It went in
+                // the frame of the press, and the buttons stood without it for their fade.
+                self.marquee_band_drawn = false;
+                if self.marquee_offer.is_none() {
+                    self.hide_marquee_band();
+                } else {
+                    tracing::debug!(
+                        "desktop press while the new-fence buttons show: their rectangle leaves with them"
+                    );
+                }
                 self.marquee_draws_band = pecofence_platform::shell_icons::desktop_icons_hidden();
             }
             MarqueeEvent::Moved(rect) => {
@@ -70,6 +80,7 @@ impl App {
                 let selection = self.marquee_selection(rect);
                 self.set_fence_selection(selection);
                 if self.marquee_draws_band {
+                    self.marquee_band_drawn = true;
                     self.show_marquee_band(rect, crate::marquee_band::DRAWN);
                 }
             }
@@ -193,7 +204,7 @@ impl App {
                 (Some((_, rect)), _) | (None, Some((_, rect))) => Some(*rect),
                 (None, None) => None,
             };
-            if self.marquee_base.is_none()
+            if (self.marquee_base.is_none() || !self.marquee_band_drawn)
                 && self.marquee_draws_band
                 && let Some(rect) = rect
             {
@@ -216,7 +227,7 @@ impl App {
         // is being drawn already (its band is on screen now). After a click it fades with the
         // buttons while the fence fades in or the folder picker opens (`OfferEvent::Fading`).
         if matches!(event, OfferEvent::Dismissed(_)) {
-            if self.marquee_base.is_none() {
+            if self.marquee_base.is_none() || !self.marquee_band_drawn {
                 self.hide_marquee_band();
             }
         } else {

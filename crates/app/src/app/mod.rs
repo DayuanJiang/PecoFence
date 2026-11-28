@@ -410,6 +410,9 @@ pub struct App {
     /// progress shows it (only while Explorer's icons are hidden: Explorer draws its own).
     marquee_band: Option<crate::marquee_band::MarqueeBand>,
     marquee_draws_band: bool,
+    /// The rectangle being drawn has put its band on screen since the press (a band that is
+    /// there before that belongs to the buttons of the rectangle before it).
+    marquee_band_drawn: bool,
     anchor: AnchorCell,
     control: Window,
     queue: CommandQueue,
@@ -2369,6 +2372,7 @@ impl App {
             desktop_had_cells: false,
             marquee_band: None,
             marquee_draws_band: false,
+            marquee_band_drawn: false,
             peek_hotkey: None,
             peek_hotkey_wanted: None,
             hotkeys_paused: false,
