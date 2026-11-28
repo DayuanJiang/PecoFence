@@ -4,10 +4,10 @@ use crate::anchor::{self, AnchorCell, DesktopAnchor, ShowDesktopBehavior, ZMode}
 use crate::commands::{
     Command, CommandQueue, TransferMode, WM_APP_COMMAND, WM_APP_DIALOG_OFFER,
     WM_APP_EVERYTHING_SETUP, WM_APP_FRAME, WM_APP_FS_CHANGED, WM_APP_LIVE_WALLPAPER,
-    WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE, WM_APP_SAVE_FAILED, WM_APP_SCRIPT_DONE,
-    WM_APP_SHELL_CHANGED, WM_APP_SMART_FS, WM_APP_SMART_READ, WM_APP_STARTUP_BACKDROPS,
-    WM_APP_STARTUP_TASK, WM_APP_THEMES_CHANGED, WM_APP_TRAY, WM_APP_WALLPAPER,
-    WM_APP_WALLPAPER_READ,
+    WM_APP_NAME_BOX_SHOWN, WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE, WM_APP_SAVE_FAILED,
+    WM_APP_SCRIPT_DONE, WM_APP_SHELL_CHANGED, WM_APP_SMART_FS, WM_APP_SMART_READ,
+    WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK, WM_APP_THEMES_CHANGED, WM_APP_TRAY,
+    WM_APP_WALLPAPER, WM_APP_WALLPAPER_READ,
 };
 use crate::fence_window::{
     BackdropMode, BackdropSets, Behavior, FenceContext, FenceWindow, ItemView, SearchMarks, TabView,
@@ -203,6 +203,8 @@ const TIMER_TMP_SETTLE: usize = 65;
 const TIMER_THEMES: usize = 66;
 /// 脚本栅栏: a script run ended (`WM_APP_SCRIPT_DONE`); retried while the App is borrowed.
 const TIMER_SCRIPT_DONE: usize = 67;
+/// An icon's name box is on screen (`WM_APP_NAME_BOX_SHOWN`): taken up once the App is free.
+const TIMER_NAME_BOX_SHOWN: usize = 137;
 /// 脚本栅栏: a run PecoFence started by itself has taken a second: its footer says so now.
 const TIMER_SCRIPT_QUIET: usize = 131;
 /// Search box: the typing pause before Everything is asked is over.
@@ -1258,6 +1260,10 @@ impl App {
                             window::set_timer(hwnd, TIMER_SCRIPT_DONE, 1);
                             Some(0)
                         }
+                        WM_APP_NAME_BOX_SHOWN => {
+                            window::set_timer(hwnd, TIMER_NAME_BOX_SHOWN, 1);
+                            Some(0)
+                        }
                         WM_APP_SAVE_FAILED => {
                             // While a menu or dialog holds the App, the next save takes
                             // the failure.
@@ -1525,6 +1531,7 @@ impl App {
                                 | TIMER_TMP_SETTLE
                                 | TIMER_THEMES
                                 | TIMER_SCRIPT_DONE
+                                | TIMER_NAME_BOX_SHOWN
                                 | TIMER_SCRIPT_QUIET
                                 | TIMER_EVERYTHING
                                 | TIMER_EVERYTHING_STATUS
@@ -1559,6 +1566,7 @@ impl App {
                                             TIMER_TMP_SETTLE => app.sync_settled_tmp(),
                                             TIMER_THEMES => app.on_themes_changed(),
                                             TIMER_SCRIPT_DONE => app.drain_scripts(),
+                                            TIMER_NAME_BOX_SHOWN => app.item_name_box_shown(),
                                             TIMER_SCRIPT_QUIET => app.show_long_script_runs(),
                                             TIMER_EVERYTHING => app.send_everything_query(),
                                             TIMER_EVERYTHING_STATUS => {

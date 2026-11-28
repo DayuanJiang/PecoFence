@@ -782,12 +782,46 @@ fn begin_rename_at(
     });
     // Painted now and on screen before the caller takes the name off the icon or the title:
     // painted when the message loop was next idle, the box came one to two frames after the
-    // name had gone. Windows shows a new window a frame after its first paint, so this waits
-    // for that frame (16 ms at 60 Hz).
+    // name had gone. Windows shows a new window a frame after its first paint. A title's and
+    // a plugin row's box wait for that frame here (16 ms at 60 Hz). An icon's box does not:
+    // the App takes the name off the icon when a worker has seen the frame
+    // (`notify_when_shown`). Waiting here held the UI thread for that long, 61 ms on the test
+    // boxes, and the box showed two refreshes later than the name box of Windows' desktop.
     let shown = ACTIVE.with(|a| a.borrow().as_ref().map(|s| s.window.hwnd()));
     if let Some(hwnd) = shown {
         window::paint_now(hwnd);
+        if !matches!(target, RenameTarget::Item(_)) {
+            dwm::wait_for_frame();
+        }
+    }
+}
+
+/// Posts `WM_APP_NAME_BOX_SHOWN` to `control` once Windows has put the windows on screen
+/// again, from a worker thread that waits for that frame: the name box painted just now is
+/// on screen then.
+pub fn notify_when_shown(control: HWND) {
+    let control = control.0 as isize;
+    let spawned = std::thread::Builder::new()
+        .name("pecofence-name-box".into())
+        .spawn(move || {
+            dwm::wait_for_frame();
+            window::post_message(
+                HWND(control as *mut core::ffi::c_void),
+                crate::commands::WM_APP_NAME_BOX_SHOWN,
+                0,
+                0,
+            );
+        });
+    if let Err(error) = spawned {
+        // No thread: the frame is waited for here, as before.
+        tracing::warn!(%error, "name box: no worker to wait for its frame");
         dwm::wait_for_frame();
+        window::post_message(
+            HWND(control as *mut core::ffi::c_void),
+            crate::commands::WM_APP_NAME_BOX_SHOWN,
+            0,
+            0,
+        );
     }
 }
 

@@ -615,9 +615,22 @@ impl App {
         if let Some(units) = max_len {
             crate::rename::limit_active(units);
         }
-        // After the box is up and painted: the fence then draws the icon without its name.
-        // The other way round the name was gone for a frame before the box showed.
-        w.set_renaming(Some(item));
+        // After the box is up and on screen the fence draws the icon without its name
+        // (`item_name_box_shown`). The other way round the name was gone for a frame before
+        // the box showed.
+        crate::rename::notify_when_shown(self.control.hwnd());
+    }
+
+    /// The name box of an icon is on screen (`rename::notify_when_shown`): its fence draws the
+    /// icon without its name from now on. Nothing when the box has closed meanwhile.
+    pub(super) fn item_name_box_shown(&mut self) {
+        let Some(crate::rename::RenameTarget::Item(item)) = crate::rename::active_target() else {
+            tracing::debug!("name box: it closed before it was on screen");
+            return;
+        };
+        if let Some(w) = crate::rename::active_fence().and_then(|fence| self.window_for(fence)) {
+            w.set_renaming(Some(item));
+        }
     }
 
     /// The inline rename edit closed (commit or cancel): labels may unfold again and a hover
