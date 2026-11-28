@@ -835,6 +835,12 @@ impl ShadowWindow {
         if let Some(g) = self.grab.borrow().as_ref() {
             g.pad.set(pad);
             g.width.set((GRAB_EDGE_DIP * scale).round() as i32);
+            // The body has another place or size: the frame goes and comes back around it
+            // (`follow`). A new size is presented with the layered image, which tells the
+            // window nothing (no WM_WINDOWPOSCHANGED): after a height set by the command
+            // line, a fit or auto height without animation the frame stood around the old
+            // body, under the fence, and the new edge had none.
+            g.follow(self.window.hwnd());
         }
         // Pure move (same size, same DPI): the bitmap is still valid, so just reposition the
         // layered window — no re-upload, no lag behind the body while dragging.
