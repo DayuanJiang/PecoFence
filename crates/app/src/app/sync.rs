@@ -573,7 +573,18 @@ impl App {
         }
         self.hold_unread_shortcuts(reason, &mut entries);
         let listed = started.elapsed();
+        // The files a paste or a drop is bringing go into their fence with this pass
+        // (`route_pending_creation` then only gives them their place between its icons).
+        if !self.pending_routes.is_empty() {
+            let routes = (self.pending_routes.iter())
+                .map(|r| (ItemKey::from_path(&r.path.to_string_lossy()), r.fence))
+                .collect();
+            self.state.set_routes_for_new(routes);
+        }
         let report = self.state.sync_desktop_partly_read(&entries, &unread);
+        if !self.pending_routes.is_empty() {
+            self.state.set_routes_for_new(HashMap::new());
+        }
         let synced = started.elapsed() - listed;
         if let Some(at) = self.state.take_tmp_settle_at() {
             let wait_s = (at - pecofence_core::now_unix()).max(0) as u32;

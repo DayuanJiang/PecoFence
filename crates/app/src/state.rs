@@ -57,6 +57,9 @@ pub struct AppState {
     /// When the youngest `.tmp` the rules skipped as too new has lasted `TMP_SETTLE_SECS`
     /// (Unix seconds): the App syncs the desktop again then (`take_tmp_settle_at`).
     tmp_settle_at: std::cell::Cell<Option<i64>>,
+    /// Fences that new desktop files of these paths go to at once, whatever the rules say: the
+    /// files a paste or a drop is bringing (`set_routes_for_new`).
+    routes_for_new: HashMap<ItemKey, FenceId>,
     /// The desktop files the last sync put into fences that already showed icons, with the
     /// fence each went to (`take_arrived`).
     arrived: Vec<(FenceId, ItemId)>,
@@ -303,6 +306,7 @@ impl AppState {
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
             tmp_settle_at: std::cell::Cell::new(None),
+            routes_for_new: HashMap::new(),
             arrived: Vec::new(),
             work_areas,
             unplaced: Vec::new(),
@@ -644,6 +648,7 @@ impl AppState {
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
             tmp_settle_at: std::cell::Cell::new(None),
+            routes_for_new: HashMap::new(),
             arrived: Vec::new(),
             work_areas: self.work_areas.clone(),
             unplaced: Vec::new(),
@@ -1376,6 +1381,13 @@ impl AppState {
         );
     }
 
+    /// The fences the files of a running paste or drop go to (the App's pending routes), named
+    /// before a sync: a new desktop file among them is put into its fence by that sync itself.
+    /// It was first filed by the rules (into 「桌面」, mostly) and moved from there right after.
+    pub fn set_routes_for_new(&mut self, routes: HashMap<ItemKey, FenceId>) {
+        self.routes_for_new = routes;
+    }
+
     /// `id` if it is a fence that can hold routed desktop items. A folder portal never shows
     /// `fence.items` (its content comes from the folder), so routing into one would make the
     /// item vanish from every fence.
@@ -1735,22 +1747,38 @@ impl AppState {
             };
             let id = item.id;
             self.config.items.insert(id, item);
+            // A file a paste or a drop is bringing goes to the fence it was pasted or
+            // dropped into, and the rules are not asked.
+            let named = (self.routes_for_new.get(&key).copied())
+                .and_then(|fence| self.routable_fence(fence));
             self.catalog.insert(key, id);
             seen.insert(id);
-            let route_started = std::time::Instant::now();
-            let (decision, facts) = self.route_decision(entry);
-            route_time += route_started.elapsed();
-            let target = self.target_fence(decision);
+            let target = match named {
+                Some(fence) => {
+                    if logged < ROUTE_LOG_MAX {
+                        logged += 1;
+                        tracing::info!(%fence, "new desktop file goes straight to the fence its paste or drop named");
+                    }
+                    Some((fence, AssignedBy::User))
+                }
+                None => {
+                    let route_started = std::time::Instant::now();
+                    let (decision, facts) = self.route_decision(entry);
+                    route_time += route_started.elapsed();
+                    let target = self.target_fence(decision);
+                    if entry.origin != EntryOrigin::Namespace {
+                        self.log_route(
+                            "new item",
+                            facts.as_ref(),
+                            decision,
+                            target.as_ref(),
+                            &mut logged,
+                        );
+                    }
+                    target
+                }
+            };
             report.note_route(target.as_ref());
-            if entry.origin != EntryOrigin::Namespace {
-                self.log_route(
-                    "new item",
-                    facts.as_ref(),
-                    decision,
-                    target.as_ref(),
-                    &mut logged,
-                );
-            }
             if let Some((fence, by)) = target {
                 self.config.assign(self.layout, id, fence, by);
                 if shown.contains(&fence) {
@@ -3947,6 +3975,7 @@ mod tests {
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
             tmp_settle_at: std::cell::Cell::new(None),
+            routes_for_new: HashMap::new(),
             arrived: Vec::new(),
             work_areas,
             unplaced: Vec::new(),
