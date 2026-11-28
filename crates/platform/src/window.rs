@@ -537,6 +537,21 @@ pub fn secondary_button_down_async() -> bool {
     key_down_async(vk as u32)
 }
 
+/// Was the secondary mouse button pressed since this was asked last, or is it down now?
+/// `GetAsyncKeyState` also tells of a press that began after the previous call (its lowest
+/// bit), so a press shorter than the time between two polls still counts. Another program
+/// that asks for the same button takes that bit away; the button being down is seen anyway.
+pub fn secondary_button_pressed_async() -> bool {
+    let vk = if crate::rawinput::buttons_swapped() {
+        VK_LBUTTON
+    } else {
+        VK_RBUTTON
+    };
+    // SAFETY: plain FFI call.
+    let state = unsafe { GetAsyncKeyState(vk as i32) } as u16;
+    state & 0x8001 != 0
+}
+
 thread_local! {
     /// Where [`PressWatch`] posts the presses it sees, and with which message.
     static PRESS_TARGET: std::cell::Cell<(HWND, u32)> =

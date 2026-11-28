@@ -805,6 +805,8 @@ pub(super) fn on_entersizemove(
     // is a hotkey (WM_HOTKEY reaches `cancel_move`; `on_moving` reads the right button).
     if caption.is_some() {
         hotkey::register(hwnd, HOTKEY_MOVE_ESC, 0, msg::VK_ESCAPE);
+        // A right press from before the drag is not one that cancels it.
+        let _ = window::secondary_button_pressed_async();
         window::set_timer(hwnd, TIMER_MOVE_RBUTTON, 30);
     }
     // A title drag (not a resize) of a selected fence takes the rest of the selection along.
@@ -1192,7 +1194,7 @@ pub(super) fn on_moving(
     let rect = unsafe { &mut *(lparam as *mut RECT) };
     h.movings.set(h.movings.get() + 1);
     // The loop does not pass a right press on to WM_RBUTTONDOWN: read the button itself.
-    if !h.move_cancelled.get() && window::secondary_button_down_async() {
+    if !h.move_cancelled.get() && window::secondary_button_pressed_async() {
         cancel_move(h, hwnd);
     }
     if h.move_cancelled.get() {
@@ -1370,7 +1372,7 @@ pub(super) fn on_timer_move_rbutton(
     _wparam: usize,
     _lparam: isize,
 ) -> Option<isize> {
-    if !h.move_cancelled.get() && window::secondary_button_down_async() {
+    if !h.move_cancelled.get() && window::secondary_button_pressed_async() {
         cancel_move(h, hwnd);
     }
     Some(0)
