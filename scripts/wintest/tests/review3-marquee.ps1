@@ -10,11 +10,14 @@
 #   E  T11  a 「桌面」 with three loose icons: the pointer going from one to the next draws parts
 #   F       a fence resized by the strip outside its edge, or by the edge itself: the strip is at
 #           the new edge at once, a second press there resizes again (found by st-dndout)
+#   G       a press on a fence's title puts all the fences' windows in order again: the strips
+#           of the other fences stay (each was hidden for it and came back 80 ms later, which
+#           cost 8 ms of every such press with thirty fences and 36 ms after it)
 # A debug build (the page is read over CDP):
 #   run.sh --bin target/wintest-bin-debug scripts/wintest/tests/review3-marquee.ps1
 $env:PECOFENCE_WEBVIEW_ARGS = '--remote-debugging-port=9352'
 $PfAllowLogErrors = $true
-if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEF' }
+if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFG' }
 Add-Type @'
 using System; using System.Runtime.InteropServices; using System.Threading; using System.Diagnostics;
 public static class Rv3 {
@@ -203,6 +206,30 @@ if ($Part -match 'F') {
   EdgeDrag -2
   $r4 = Rect $a
   Check 'F after a resize by the edge itself a press on the strip resizes the fence too' ($r3.L -le $r2.L - 25 -and $r4.L -le $r3.L - 25) "left edge $($r2.L), $($r3.L) after the drag by the edge, $($r4.L) after the press on the strip; 2 px outside the edge after the drag by the edge: $c3"
+}
+
+if ($Part -match 'G') {
+  Case 'G the strips of the other fences while a fence is raised'
+  if (-not (WinOf '左')) { Pf fence create --title '左' --rect '420,100,300,220' | Out-Null }
+  Pf fence create --title '另一个' --rect '1100,480,300,220' | Out-Null
+  Start-Sleep -Seconds 2
+  $a = WinOf '左'; $b = WinOf '另一个'
+  $ra = Rect $a; $rb = Rect $b
+  # 左 comes to the top first, so the press on 另一个 puts the windows in order again
+  [G]::Click($ra.L + 150, $ra.T + 12); Start-Sleep -Milliseconds 700
+  [G]::MoveTo($rb.L + 150, $rb.T + 12); Start-Sleep -Milliseconds 400
+  $rest = [W]::RootClassAt($ra.L - 2, $ra.T + 110)
+  # 另一个 is dragged a little by its title (the drag raises it); the strip of 左 is looked
+  # at every few milliseconds for 0.3 s from then on
+  MDown; Start-Sleep -Milliseconds 60
+  foreach ($s in 1..4) { [G]::MoveTo($rb.L + 150 + 3 * $s, $rb.T + 12); Start-Sleep -Milliseconds 15 }
+  $n = 0; $gone = 0
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  while ($sw.ElapsedMilliseconds -lt 300) { $n++; if ([W]::RootClassAt($ra.L - 2, $ra.T + 110) -ne 'PecoFence.GrabEdge') { $gone++ }; Start-Sleep -Milliseconds 5 }
+  MUp; Start-Sleep -Milliseconds 500
+  $after = [W]::RootClassAt($ra.L - 2, $ra.T + 110)
+  Check 'G while another fence is raised by a drag of its title the strip outside this fence''s edge is there all the time' ($rest -eq 'PecoFence.GrabEdge' -and $gone -eq 0 -and $after -eq 'PecoFence.GrabEdge') "2 px outside the left edge of 左: $rest before 另一个 was dragged; of $n looks in the 0.3 s from its first move on $gone found no strip; $after half a second later"
+  Pf fence delete '另一个' | Out-Null
 }
 
 Case 'cleanup'

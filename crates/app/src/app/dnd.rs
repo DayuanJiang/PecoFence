@@ -149,17 +149,21 @@ pub(super) fn watch_desktop_drops(
             // noticed by `shadow::watch_foreign_drag`.
             let drag =
                 dragging == Some(captured) || desktop::class_name(captured) == DRAG_CAPTURE_CLASS;
-            if drag {
-                dragging = None;
-                crate::shadow::set_drag(crate::shadow::DRAG_FOREIGN, false);
-            }
-            if window::key_down_async(msg::VK_LBUTTON) || !drag {
+            if !drag {
                 return;
             }
+            // What is under the pointer is asked while the grab frames are still out of the
+            // way: they are back at once (`shadow::set_drag`), and one of them under a file
+            // let go just beside a fence is not the desktop.
             let pt = window::cursor_pos();
             let under = desktop::class_name(desktop::root_ancestor(desktop::window_from_point(
                 pt.x, pt.y,
             )));
+            dragging = None;
+            crate::shadow::set_drag(crate::shadow::DRAG_FOREIGN, false);
+            if window::key_down_async(msg::VK_LBUTTON) {
+                return;
+            }
             if !matches!(
                 under.as_str(),
                 "Progman" | "WorkerW" | "SHELLDLL_DefView" | "SysListView32"

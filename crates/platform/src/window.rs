@@ -1007,6 +1007,20 @@ pub unsafe fn windowpos_deny_zorder_change(lparam: isize) {
     }
 }
 
+/// Inside a `WM_WINDOWPOSCHANGED` handler: the window has another place or size, or was shown
+/// or hidden. False when it only went to another place among the windows.
+///
+/// # Safety
+/// `lparam` must be the `WINDOWPOS*` of a `WM_WINDOWPOSCHANGED` message being processed.
+pub unsafe fn windowpos_place_changed(lparam: isize) -> bool {
+    // SAFETY: caller guarantees a live WINDOWPOS.
+    let Some(pos) = (unsafe { (lparam as *const WINDOWPOS).as_ref() }) else {
+        return true;
+    };
+    let still = swp::NOMOVE | swp::NOSIZE;
+    pos.flags & still != still || pos.flags & (swp::SHOWWINDOW | swp::HIDEWINDOW) != 0
+}
+
 /// A pending pure move of a top-level window, in screen pixels.
 ///
 /// # Safety
