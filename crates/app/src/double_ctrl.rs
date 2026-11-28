@@ -26,8 +26,8 @@ struct Tracker {
     control: Option<HWND>,
     /// Raw keyboard input is registered.
     listening: bool,
-    /// The settings window (or smart fence editor) whose browser starts.
-    close_for: Option<HWND>,
+    /// The settings window and the smart fence editor whose browsers start (both can).
+    close_for: Vec<HWND>,
     /// Alt is held, as far as the raw input told.
     alt_down: bool,
     /// When Ctrl went down, while it is held.
@@ -46,7 +46,7 @@ thread_local! {
 
 /// Registers or removes the raw keyboard input as the two users want it.
 fn sync(t: &mut Tracker) {
-    let want = t.on || t.close_for.is_some();
+    let want = t.on || !t.close_for.is_empty();
     let Some(control) = t.control.filter(|_| want != t.listening) else {
         return;
     };
@@ -61,7 +61,7 @@ fn sync(t: &mut Tracker) {
             tracing::debug!(
                 want,
                 double_ctrl = t.on,
-                close_key = t.close_for.is_some(),
+                close_key = t.close_for.len(),
                 "raw keyboard input"
             );
         }
@@ -91,10 +91,12 @@ pub fn watch_close_key(host: HWND, on: bool) {
     TRACKER.with(|t| {
         let mut t = t.borrow_mut();
         if on {
-            t.close_for = Some(host);
+            if !t.close_for.contains(&host) {
+                t.close_for.push(host);
+            }
             t.alt_down = window::key_down_async(msg::VK_MENU);
-        } else if t.close_for == Some(host) {
-            t.close_for = None;
+        } else if t.close_for.contains(&host) {
+            t.close_for.retain(|h| *h != host);
         } else {
             return;
         }
@@ -112,18 +114,15 @@ pub fn on_input(lparam: isize) -> bool {
         if VK_ALT.contains(&vk) {
             t.alt_down = !up;
         }
-        if vk == VK_F4
-            && !up
-            && t.alt_down
-            && let Some(host) = t.close_for
-        {
-            let ours = desktop::root_ancestor(desktop::foreground_window()) == host;
+        if vk == VK_F4 && !up && t.alt_down && !t.close_for.is_empty() {
+            let front = desktop::root_ancestor(desktop::foreground_window());
+            let ours = t.close_for.contains(&front);
             tracing::info!(
                 ours,
                 "Alt+F4 while a settings window's browser starts: the window closes when it is in front"
             );
             if ours {
-                window::post_message(host, msg::WM_CLOSE, 0, 0);
+                window::post_message(front, msg::WM_CLOSE, 0, 0);
             }
         }
         if !t.on {
