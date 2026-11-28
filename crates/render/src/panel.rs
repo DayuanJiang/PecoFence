@@ -60,7 +60,9 @@ pub fn release_retired_surfaces() {
 
 pub struct Panel {
     pub visual: SpriteVisual,
-    surface: CompositionDrawingSurface,
+    /// Replaced by `resize` and by a full redraw that comes before the last update was
+    /// committed (`fresh_surface_if_pending`).
+    surface: RefCell<CompositionDrawingSurface>,
     width_px: i32,
     height_px: i32,
     /// Make the replacement surface and its brush in `resize`.
@@ -82,7 +84,7 @@ impl Panel {
         visual.set_size(1.0, 1.0);
         Ok(Self {
             visual,
-            surface,
+            surface: RefCell::new(surface),
             width_px: 1,
             height_px: 1,
             graphics: stack.graphics(),
@@ -110,7 +112,7 @@ impl Panel {
             .create_drawing_surface(self.width_px as f32, self.height_px as f32)?;
         self.visual
             .set_brush(&stack.compositor.create_surface_brush(&surface));
-        self.surface = surface;
+        *self.surface.get_mut() = surface;
         self.graphics = stack.graphics();
         self.drawn_in.get_mut().take();
         self.generation = self.generation.wrapping_add(1);
@@ -143,7 +145,7 @@ impl Panel {
                 .create_drawing_surface(width_px as f32, height_px as f32)?;
             self.visual
                 .set_brush(&self.compositor.create_surface_brush(&surface));
-            let old = std::mem::replace(&mut self.surface, surface);
+            let old = std::mem::replace(self.surface.get_mut(), surface);
             RETIRED.with(|r| r.borrow_mut().push((old, batch)));
             tracing::debug!(
                 width_px,
@@ -151,7 +153,7 @@ impl Panel {
                 "surface replaced: its update is not committed yet"
             );
         } else {
-            self.surface.resize(width_px, height_px)?;
+            self.surface.get_mut().resize(width_px, height_px)?;
         }
         self.visual.set_size(width_px as f32, height_px as f32);
         self.width_px = width_px;
@@ -185,7 +187,7 @@ impl Panel {
     /// (a scroll): the strip that came free is drawn next with [`Panel::draw_part`].
     /// `Ok(false)` on device loss.
     pub fn scroll(&self, rect: [i32; 4], dy: i32) -> Result<bool> {
-        match self.surface.scroll(rect, 0, dy) {
+        match self.surface.borrow().scroll(rect, 0, dy) {
             Ok(()) => Ok(true),
             Err(e) if is_device_lost(e.code()) => Ok(false),
             Err(e) => Err(e),
@@ -204,6 +206,38 @@ impl Panel {
         self.draw_in(dpi, Some(rect), draw)
     }
 
+    /// A whole redraw that comes while the surface's last update still waits for the commit
+    /// gets a new surface, as a resize does (`resize`): drawn over, that update is thrown away
+    /// and DirectComposition keeps its memory for as long as the graphics device lives. On a
+    /// PC that renders without a GPU frames come about three to a commit, and a glide in a
+    /// screen-sized surface (「桌面」) kept about 17 MB per frame: 214 to 428 MB by its end,
+    /// handed back only by the rebuild at the next idle point. The old surface is released
+    /// once its update has been committed.
+    fn fresh_surface_if_pending(&self) -> Result<()> {
+        let pending = self
+            .drawn_in
+            .borrow_mut()
+            .take()
+            .filter(|batch| !batch.IsEnded().unwrap_or(true));
+        let Some(batch) = pending else {
+            return Ok(());
+        };
+        let surface = self
+            .graphics
+            .create_drawing_surface(self.width_px as f32, self.height_px as f32)?;
+        self.visual
+            .set_brush(&self.compositor.create_surface_brush(&surface));
+        let old = self.surface.replace(surface);
+        RETIRED.with(|r| r.borrow_mut().push((old, batch)));
+        tracing::trace!(
+            target: "pecofence::render_timing",
+            w = self.width_px,
+            h = self.height_px,
+            "surface replaced for a whole redraw: its last update is not committed yet"
+        );
+        Ok(())
+    }
+
     fn draw_in(
         &self,
         dpi: u32,
@@ -214,9 +248,13 @@ impl Panel {
         let width_dip = self.width_px as f32 / scale;
         let height_dip = self.height_px as f32 / scale;
         let started = std::time::Instant::now();
+        if part.is_none() {
+            self.fresh_surface_if_pending()?;
+        }
+        let surface = self.surface.borrow();
         let begun = match part {
-            Some(rect) => self.surface.begin_draw_in::<ID2D1DeviceContext>(rect),
-            None => self.surface.begin_draw::<ID2D1DeviceContext>(),
+            Some(rect) => surface.begin_draw_in::<ID2D1DeviceContext>(rect),
+            None => surface.begin_draw::<ID2D1DeviceContext>(),
         };
         let (context, (offset_x, offset_y)) = match begun {
             Ok(v) => v,
@@ -229,7 +267,7 @@ impl Panel {
             Some(rect) => (offset_x - rect[0], offset_y - rect[1]),
             None => (offset_x, offset_y),
         };
-        let guard = EndDrawGuard(&self.surface);
+        let guard = EndDrawGuard(&surface);
         release_retired_surfaces();
         *self.drawn_in.borrow_mut() = self
             .raw_compositor
@@ -272,7 +310,7 @@ impl Panel {
         };
         let flushed = started.elapsed();
         std::mem::forget(guard);
-        let end_result = self.surface.end_draw();
+        let end_result = surface.end_draw();
         let ended = started.elapsed();
         drop(context);
         tracing::trace!(

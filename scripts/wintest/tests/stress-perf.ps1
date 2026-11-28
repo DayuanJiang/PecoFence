@@ -170,7 +170,7 @@ if ($Part -eq 'R') {
   Shot "R-$N"
   $d = "the UI thread's longest answer $($r.worst) ms (watched $($r.total) ms); the app's longest window message $($s.msg) ms; middle draw $($s.draw) ms; hang watch lines $($s.hang); private memory $mb0 MB before, $($r.peak) MB at the peak"
   Check "R1 the fences answer within a second after the delete (before: 6 s, or not at all)" ($r.worst -lt 1000 -and $s.msg -lt 1000 -and $s.hang -eq 0) $d
-  Check "R2 private memory stays under 600 MB (before: 807 MB with 1,000 icons, 3.1 GB with 2,000)" ($r.peak -lt 600) $d
+  Check "R2 private memory stays under 200 MB (df3bcdc6: 807 MB with 1,000 icons, 3.1 GB with 2,000; 214 to 428 MB while every frame of the icons' glide was drawn over an update not yet committed)" ($r.peak -lt 200) $d
   PfQuit
   SpClean
 }

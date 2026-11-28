@@ -3,6 +3,9 @@
 use super::*;
 
 pub(super) const RESIZE_BORDER_DIP: f32 = 6.0;
+/// The most icons of one fence that glide or fade at once (`prune_content_motion`): more
+/// take their places without the motion.
+pub(super) const MOTION_MAX_ICONS: usize = 200;
 /// How far 「桌面」's "+N" mark stands from the right and bottom edges of the work area (DIPs).
 pub(super) const SPILL_MARK_INSET: f32 = 8.0;
 /// How far along an edge its corner reaches (the diagonal resize): a normal window's corner
