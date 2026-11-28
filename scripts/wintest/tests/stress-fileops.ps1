@@ -23,6 +23,10 @@
 #   Q  review 3 T10: 2,000 files of a fence duplicated with Ctrl+C, Ctrl+V: the shell's reports are
 #      gone through once each (the fences stood still for 3.2 s after the copy; about two minutes;
 #      not in the default parts)
+#   R  perf-02: F2 opens the name box without the UI thread waiting for the box's frame (it waited
+#      63 ms on the test boxes)
+#   S  motion-05: three files pasted into another fence are put into it at once (they were filed
+#      into 「桌面」 first and moved from there)
 #   P  fileops-13: a pasted copy is put into the fence within 75 ms of Ctrl+V (it waited 60 ms
 #      for more changes of the folder; Windows' desktop lists the copy after 50 to 58 ms)
 #   U  fileops-20: Ctrl+Z after Ctrl+C, Ctrl+V takes the copy away at once, into the Recycle Bin
@@ -34,7 +38,7 @@
 #      copy where it is and says so (it was deleted for good); the same for a copied folder that
 #      is larger than the bin (review 2, S4); restarts PecoFence twice
 # Default: all parts.
-if (-not $Part) { $Part = 'ABCDEGHIMKJFPUVW' }
+if (-not $Part) { $Part = 'ABCDEGHIMKJFPUVWRS' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\rec.ps1
 function SfClean() {
@@ -517,6 +521,46 @@ if ($Part -match 'Q') {
   Check 'Q1 the copies are taken up without holding the fences: 0.5 s at most after the copy ends, no message of a second' ($copies -eq 2000 -and $endMs -ge 0 -and $endMs -le 500 -and $max -lt 1000) "copies: $copies; from the end of the copy to the undo step: $endMs ms; longest message of the UI thread during the paste: $max ms"
   Pf fence delete Many | Out-Null
   Get-ChildItem -LiteralPath $PfDesk -Filter '*.dat' | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
+if ($Part -match 'R') {
+  Case 'R perf-02: F2 does not hold the UI thread for the name box''s frame'
+  $names = @(SfNames 'Files'); $a = @($names | Where-Object { $_ -match '^f08' })[0]
+  $p = ItemAt 'Files' $a
+  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
+  $opened = 0
+  foreach ($k in 1..5) {
+    [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 700
+    [G]::Press(0x71); if ((SfWaitRename 1500) -ne [IntPtr]::Zero) { $opened++ }
+    Start-Sleep -Milliseconds 400; SfEsc; Start-Sleep -Milliseconds 300
+  }
+  $held = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0 | ForEach-Object { if ($_ -match 'slow command ms=([0-9.]+) command="RenameItem"') { [double]$Matches[1] } })
+  $max = if ($held.Count) { [math]::Round(($held | Measure-Object -Maximum).Maximum, 1) } else { 0 }
+  Check 'R1 the name box opens five times and opening it never holds the UI thread 25 ms' ($opened -eq 5 -and $max -lt 25) "name boxes: $opened of 5; the command that opens it, when logged as slow (4 ms or more): $($held -join ', ') ms"
+  DeskClick | Out-Null
+}
+
+if ($Part -match 'S') {
+  Case 'S motion-05: three files pasted into another fence go straight into it'
+  Pf fence create --title Dst --rect '1100,440,400,300' | Out-Null; Start-Sleep -Seconds 2
+  $names = @(SfNames 'Files'); $a = @($names | Where-Object { $_ -match '^f09' })[0]; $c = @($names | Where-Object { $_ -match '^f11' })[0]
+  $p = ItemAt 'Files' $a; $q = ItemAt 'Files' $c
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  [G]::KeyDown(0x10); [G]::Click($q[0], $q[1]); [G]::KeyUp(0x10); Start-Sleep -Milliseconds 400
+  Chord 0x11 0x43; Start-Sleep -Milliseconds 500
+  $d = (FenceGet 'Dst').windowRect; [G]::Click([int]($d.x + $d.w - 40), [int]($d.y + $d.h - 40)); Start-Sleep -Milliseconds 600
+  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
+  Chord 0x11 0x56
+  Start-Sleep -Milliseconds 2500
+  $new = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0)
+  $inbox = @($new | Where-Object { $_ -match 'desktop item routed' -and $_ -match 'inbox=true' }).Count
+  $straight = @($new | Where-Object { $_ -match 'goes straight to the fence' }).Count
+  $inDst = @(SfNames 'Dst').Count
+  Check 'S1 the three copies are put into the pasted fence at once, none into 「桌面」 first' ($inDst -eq 3 -and $inbox -eq 0 -and $straight -eq 3) "icons in the pasted fence: $inDst; copies filed into 「桌面」 first: $inbox; put straight into the fence: $straight"
+  Chord 0x11 0x5A; Start-Sleep -Milliseconds 1500
+  Pf fence delete Dst | Out-Null
+  Get-ChildItem -LiteralPath $PfDesk -Filter '* - Copy*' | Remove-Item -Force -ErrorAction SilentlyContinue
+  DeskClick | Out-Null
 }
 
 if ($Part -match 'P') {
