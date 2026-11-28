@@ -1042,29 +1042,51 @@ struct MouseMovePoint {
 
 /// The pointer's last reports up to its place `now`, newest first: the time of each
 /// (`GetTickCount` milliseconds) and where it was. Windows keeps 64 of them, for every
-/// program; empty when it does not find `now` among them.
-pub fn pointer_history(now: POINT) -> Vec<(u32, POINT)> {
-    // Windows compares the low 16 bits, and gives places left of or above the main screen
-    // back as numbers over 32767.
-    let ask = MouseMovePoint {
-        x: now.x & 0xFFFF,
-        y: now.y & 0xFFFF,
-        ..Default::default()
-    };
-    let mut buf = [MouseMovePoint::default(); 64];
-    // SAFETY: in- and out-pointers to locals of the sizes given; 1 = GMMP_USE_DISPLAY_POINTS.
-    let n = unsafe {
-        GetMouseMovePointsEx(
-            std::mem::size_of::<MouseMovePoint>() as u32,
-            &ask,
-            buf.as_mut_ptr(),
-            buf.len() as i32,
-            1,
-        )
+/// program, and hands them out from a report it is given the place of. For a pointer that
+/// reports whole-screen places (a remote session, a tablet, injected input) the report often
+/// lies one pixel right of or below where the cursor is, since Windows rounds the two
+/// differently (84 of 120 places in a test), so the places around `now` are asked for too and
+/// the newest report among them leads. Also returns how far from `now` that report lies;
+/// empty when none is found.
+pub fn pointer_history(now: POINT) -> (Vec<(u32, POINT)>, (i32, i32)) {
+    let ticks = tick_count();
+    let mut best: Option<(u32, [MouseMovePoint; 64], usize, (i32, i32))> = None;
+    for dy in [0, 1, -1] {
+        for dx in [0, 1, -1] {
+            // Windows compares the low 16 bits, and gives places left of or above the main
+            // screen back as numbers over 32767.
+            let ask = MouseMovePoint {
+                x: (now.x + dx) & 0xFFFF,
+                y: (now.y + dy) & 0xFFFF,
+                ..Default::default()
+            };
+            let mut buf = [MouseMovePoint::default(); 64];
+            // SAFETY: in- and out-pointers to locals of the sizes given; 1 =
+            // GMMP_USE_DISPLAY_POINTS.
+            let n = unsafe {
+                GetMouseMovePointsEx(
+                    std::mem::size_of::<MouseMovePoint>() as u32,
+                    &ask,
+                    buf.as_mut_ptr(),
+                    buf.len() as i32,
+                    1,
+                )
+            };
+            if n <= 0 {
+                continue;
+            }
+            let age = ticks.wrapping_sub(buf[0].time);
+            if best.as_ref().is_none_or(|b| age < b.0) {
+                best = Some((age, buf, n as usize, (dx, dy)));
+            }
+        }
+    }
+    let Some((_, buf, n, beside)) = best else {
+        return (Vec::new(), (0, 0));
     };
     let signed = |v: i32| if v > 32767 { v - 65536 } else { v };
-    buf.iter()
-        .take(n.max(0) as usize)
+    let reports = buf[..n]
+        .iter()
         .map(|p| {
             (
                 p.time,
@@ -1074,7 +1096,8 @@ pub fn pointer_history(now: POINT) -> Vec<(u32, POINT)> {
                 },
             )
         })
-        .collect()
+        .collect();
+    (reports, beside)
 }
 
 /// The time the pointer's reports carry (`GetTickCount`), now.

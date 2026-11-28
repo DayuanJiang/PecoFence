@@ -358,11 +358,38 @@ if (SmOn 'P') {
   RecMark '松开左键'
   MUp; Start-Sleep -Milliseconds 1200
   RecStop
-  $h = [G]::FindWindowW('PecoFence.MarqueeOffer', [NullString]::Value)
-  $buttons = ($h -ne [IntPtr]::Zero -and [G]::IsWindowVisible($h))
-  $l = -1; $t = -1
-  foreach ($line in @(SmLogFrom $pos)) { if ($line.text -match 'marquee offer shown rect=RECT \{ left: (-?\d+), top: (-?\d+)') { $l = [int]$Matches[1]; $t = [int]$Matches[2] } }
-  Check 'P the first press draws a rectangle from where the button went down, and the two buttons show' ($buttons -and [math]::Abs($l - $px) -le 4 -and [math]::Abs($t - $py) -le 4) "buttons shown: $buttons; the rectangle's corner in the log: $l,$t; the button went down at $px,$py"
+  # What the press gave: the two buttons, and the rectangle's corner from the log.
+  function SmPressGave($pos, $px, $py) {
+    $h = [G]::FindWindowW('PecoFence.MarqueeOffer', [NullString]::Value)
+    $buttons = ($h -ne [IntPtr]::Zero -and [G]::IsWindowVisible($h))
+    $l = -1; $t = -1; $how = ''
+    foreach ($line in @(SmLogFrom $pos)) {
+      if ($line.text -match 'marquee offer shown rect=RECT \{ left: (-?\d+), top: (-?\d+)') { $l = [int]$Matches[1]; $t = [int]$Matches[2] }
+      if ($line.text -match 'the button is down and no window is in front.* pt=POINT \{ x: (-?\d+), y: (-?\d+) \} reports=(\d+) beside=\((-?\d+), (-?\d+)\)') { $how = "found with the pointer at $($Matches[1]),$($Matches[2]), $($Matches[3]) reports, the newest $($Matches[4]),$($Matches[5]) px from the cursor" }
+    }
+    return @{ ok = ($buttons -and [math]::Abs($l - $px) -le 4 -and [math]::Abs($t - $py) -le 4); text = "buttons shown: $buttons, corner $l,$t ($how)" }
+  }
+  $g = SmPressGave $pos $px $py
+  Check 'P the first press draws a rectangle from where the button went down, and the two buttons show' $g.ok "the button went down at $px,$($py): $($g.text)"
+  # Three more, into the lower half of the screen. For input that names whole-screen places (the
+  # kit's, a remote session's, a tablet's) Windows keeps the pointer's reports rounded another
+  # way than the cursor: one pixel below it in the lower half of the screen, one to the right
+  # in the right half. The reports were not found there and the rectangle began where the
+  # pointer was when the press was noticed (ec2-37, a Windows icon at y 410).
+  $bad = @()
+  foreach ($k in 0..2) {
+    [G]::Press(0x1B); Start-Sleep -Milliseconds 600
+    [G]::Click(1290, 200); Start-Sleep -Milliseconds 600
+    $pos = SmLogPos
+    [G]::MoveTo($px, $py); Start-Sleep -Milliseconds 400
+    MDown; [G]::MoveTo($px + 40, 500 + 12 * $k); Start-Sleep -Milliseconds 30
+    Glide ($px + 40) (500 + 12 * $k) ($px + 200) (640 + 7 * $k) 8 30; Start-Sleep -Milliseconds 500
+    MUp; Start-Sleep -Milliseconds 1200
+    $g = SmPressGave $pos $px $py
+    Log "P drag $k into the lower half: ok=$($g.ok) $($g.text)"
+    if (-not $g.ok) { $bad += $g.text }
+  }
+  Check 'P three more such drags into the lower half of the screen: each rectangle starts where the button went down' ($bad.Count -eq 0) "wrong: $($bad.Count) of 3. $($bad -join ' | ')"
   [G]::Press(0x1B); Start-Sleep -Milliseconds 600
   Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
   Pf fence set inbox desktopLayout true | Out-Null; Start-Sleep -Milliseconds 500

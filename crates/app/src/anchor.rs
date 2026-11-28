@@ -1904,7 +1904,7 @@ impl DesktopAnchor {
             return;
         }
         let pt = window::cursor_pos();
-        let history = window::pointer_history(pt);
+        let (history, beside) = window::pointer_history(pt);
         let from = drag_start(&history, window::tick_count()).unwrap_or(pt);
         self.quick
             .desktop_activated(false, true, Instant::now(), from);
@@ -1913,6 +1913,7 @@ impl DesktopAnchor {
             ?from,
             ?pt,
             reports = history.len(),
+            ?beside,
             taken,
             "the button is down and no window is in front: a press the desktop took without coming to the front"
         );
