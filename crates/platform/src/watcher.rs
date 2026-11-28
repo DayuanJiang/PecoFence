@@ -182,7 +182,9 @@ impl Drop for Watch {
 }
 
 enum Cmd {
-    Add(Box<Watch>),
+    /// Answered once the first read is started (true) or has failed: from then on a change
+    /// in the folder is reported, so the caller may list the folder and miss nothing.
+    Add(Box<Watch>, Sender<bool>),
     /// Answered once the watch is gone from its thread: no callback runs after that.
     Remove(u64, Sender<()>),
 }
@@ -212,7 +214,7 @@ fn wake(event: isize) {
 }
 
 /// Hands `watch` to a hub thread with room (a new one when all are full).
-fn add_to_hub(watch: Box<Watch>) -> Result<(Sender<Cmd>, isize)> {
+fn add_to_hub(watch: Box<Watch>) -> Result<(Sender<Cmd>, isize, Receiver<bool>)> {
     let mut hubs = HUBS.lock().unwrap_or_else(|e| e.into_inner());
     let at = match hubs
         .iter()
@@ -253,7 +255,8 @@ fn add_to_hub(watch: Box<Watch>) -> Result<(Sender<Cmd>, isize)> {
     };
     let hub = &hubs[at];
     hub.count.fetch_add(1, Ordering::SeqCst);
-    if hub.tx.send(Cmd::Add(watch)).is_err() {
+    let (ready, armed) = channel();
+    if hub.tx.send(Cmd::Add(watch, ready)).is_err() {
         hub.count.fetch_sub(1, Ordering::SeqCst);
         return Err(Error::new(
             windows_core::HRESULT(E_FAIL.0),
@@ -261,7 +264,7 @@ fn add_to_hub(watch: Box<Watch>) -> Result<(Sender<Cmd>, isize)> {
         ));
     }
     wake(hub.wake);
-    Ok((hub.tx.clone(), hub.wake))
+    Ok((hub.tx.clone(), hub.wake, armed))
 }
 
 fn hub_loop(rx: Receiver<Cmd>, wake_event: isize, count: Arc<AtomicUsize>) {
@@ -277,8 +280,10 @@ fn hub_loop(rx: Receiver<Cmd>, wake_event: isize, count: Arc<AtomicUsize>) {
         if at == 0 {
             while let Ok(cmd) = rx.try_recv() {
                 match cmd {
-                    Cmd::Add(mut w) => {
-                        if w.read() {
+                    Cmd::Add(mut w, ready) => {
+                        let reading = w.read();
+                        let _ = ready.send(reading);
+                        if reading {
                             watches.push(w);
                         } else {
                             count.fetch_sub(1, Ordering::SeqCst);
@@ -390,17 +395,24 @@ impl DirWatcher {
             on_events: Box::new(on_events),
             alive: alive.clone(),
         });
-        let hub = match add_to_hub(watch) {
+        let (tx, wake_event, armed) = match add_to_hub(watch) {
             Ok(hub) => hub,
             Err(e) => {
                 handle.close();
                 return Err(e);
             }
         };
+        // Until the thread has started the first read nothing in the folder is noted: a file
+        // made in that moment was never reported (the caller lists the folder next, so it
+        // would have been missed for good; the unit tests, which write at once, failed one
+        // run in three). A folder whose first read fails has ended its watch already.
+        if !armed.recv().unwrap_or(false) {
+            alive.store(false, Ordering::SeqCst);
+        }
         Ok(Self {
             handle,
             id,
-            hub,
+            hub: (tx, wake_event),
             alive,
             created: folder_created(dir),
         })
@@ -538,6 +550,30 @@ mod tests {
         assert!(watcher.is_running());
         drop(watcher);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The watch is on when `start` returns: a file made right then is reported, every time.
+    #[test]
+    fn a_file_made_right_after_the_start_is_reported() {
+        for round in 0..200 {
+            let dir = temp_dir(&format!("atonce{round}"));
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let watcher = {
+                let seen = seen.clone();
+                DirWatcher::start(&dir, move |e| seen.lock().unwrap().extend(e)).unwrap()
+            };
+            std::fs::write(dir.join("a.txt"), "x").unwrap();
+            assert!(
+                wait_for(|| seen
+                    .lock()
+                    .unwrap()
+                    .contains(&FsEvent::Added(dir.join("a.txt")))),
+                "round {round}: {:?}",
+                seen.lock().unwrap()
+            );
+            drop(watcher);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
