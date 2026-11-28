@@ -4,7 +4,15 @@
 //! column, a thin arrow for a submenu. The rows are owner-drawn (`MFT_OWNERDRAW`): Windows
 //! still runs the menu (keys, submenus, where it opens, scrolling), and asks the owner window
 //! to measure and draw each row, which the window procedure of every PecoFence window passes
-//! on to [`owner_draw`]. The menu's frame, corners and shadow stay Windows'.
+//! on to [`owner_draw`].
+//!
+//! A menu with owner-drawn rows is one Windows draws without its theme: the frame is the
+//! classic one, a square with a 1 px grey line (#a0a0a0) and 2 px of the menu's ground, where
+//! a themed menu on Windows 11 has rounded corners and a themed outline (seen on a PC with a
+//! GPU, and in the frame's pixels on a test box, with and without a ground brush of our own).
+//! So the ground brush stays (without it the classic frame's 2 px are light in a dark menu),
+//! and each popup window of the menu is given Windows 11's shape by DWM: rounded corners and a
+//! border in the themed outline's colour ([`shape_window`]).
 //!
 //! The item menu keeps Windows' drawing: most of its rows are Windows' and other programs'.
 //! So do all menus on Windows 10, under a high-contrast theme and with the environment
@@ -122,6 +130,7 @@ windows_core::link!("gdi32.dll" "system" fn SetBkMode(hdc: H, mode: i32) -> i32)
 windows_core::link!("gdi32.dll" "system" fn RoundRect(hdc: H, left: i32, top: i32, right: i32, bottom: i32, width: i32, height: i32) -> i32);
 windows_core::link!("gdi32.dll" "system" fn GetStockObject(object: i32) -> H);
 windows_core::link!("gdi32.dll" "system" fn ExcludeClipRect(hdc: H, left: i32, top: i32, right: i32, bottom: i32) -> i32);
+windows_core::link!("user32.dll" "system" fn WindowFromDC(hdc: H) -> H);
 windows_core::link!("gdi32.dll" "system" fn CreateCompatibleDC(hdc: H) -> H);
 windows_core::link!("gdi32.dll" "system" fn DeleteDC(hdc: H) -> i32);
 windows_core::link!("gdi32.dll" "system" fn GdiAlphaBlend(dest: H, x: i32, y: i32, w: i32, h: i32, src: H, sx: i32, sy: i32, sw: i32, sh: i32, blend: Blend) -> i32);
@@ -227,6 +236,8 @@ struct Style {
 thread_local! {
     static ROWS: RefCell<Vec<Row>> = const { RefCell::new(Vec::new()) };
     static STYLE: Cell<Option<Style>> = const { Cell::new(None) };
+    /// The popup windows of the menu being shown that have their shape already.
+    static SHAPED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Why this PC's menus all stay in Windows' classic drawing; None where the fence menu and the
@@ -327,6 +338,7 @@ pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
         )
     };
     ROWS.with(|r| r.borrow_mut().clear());
+    SHAPED.with(|w| w.borrow_mut().clear());
     let mut menus = Vec::new();
     convert(hmenu, font, &mut menus);
     let row_h = row_height(&menus, scale, look.max_height);
@@ -575,6 +587,37 @@ unsafe fn blend(hdc: H, bitmap: H, cx: i32, cy: i32, alpha: u8) {
     }
 }
 
+/// The outline of a themed menu on Windows 11, measured on a PC with a GPU.
+const OUTLINE_LIGHT: u32 = 0x00E5_E5E5;
+const OUTLINE_DARK: u32 = 0x003E_3E3E;
+
+/// Gives the popup window a row is drawn in the outer shape of Windows 11's menus, once: DWM
+/// rounds its corners and draws its border in the themed outline's colour, over the classic
+/// frame's grey line. (The window is known only when its first row is drawn; it has not been
+/// presented yet then.)
+///
+/// # Safety
+/// `hdc` is the DC of a `WM_DRAWITEM` in progress.
+unsafe fn shape_window(hdc: H, dark: bool) {
+    // SAFETY: plain FFI call.
+    let hwnd = unsafe { WindowFromDC(hdc) };
+    if hwnd.is_null() || SHAPED.with(|w| w.borrow().contains(&(hwnd as usize))) {
+        return;
+    }
+    SHAPED.with(|w| w.borrow_mut().push(hwnd as usize));
+    let window = crate::HWND(hwnd);
+    let corners = crate::dwm::set_corner_preference(window, crate::dwm::CornerPreference::Round);
+    let outline = if dark { OUTLINE_DARK } else { OUTLINE_LIGHT };
+    let border = crate::dwm::set_border_color(window, outline);
+    tracing::info!(
+        class = %crate::desktop::class_name(window),
+        corners = corners.is_ok(),
+        border = border.is_ok(),
+        dark,
+        "popup menu window: rounded corners and a themed border asked of Windows"
+    );
+}
+
 /// # Safety
 /// `d` is the structure of a `WM_DRAWITEM` in progress.
 unsafe fn draw(d: &DrawItem, row: &Row, style: &Style) {
@@ -583,6 +626,7 @@ unsafe fn draw(d: &DrawItem, row: &Row, style: &Style) {
     let rc = d.rc;
     // SAFETY: plain GDI calls on the DC Windows handed out; every object made is deleted.
     unsafe {
+        shape_window(d.hdc, style.dark);
         let _ = FillRect(d.hdc, &rc, style.back);
         if row.separator {
             let y = (rc.top + rc.bottom) / 2;
