@@ -1789,7 +1789,13 @@ impl DesktopAnchor {
             self.on_desktop_menu_button_up();
         }
         if !buttons.left_down && !buttons.left_up {
-            self.track_marquee();
+            // Windows hands out the raw report before it has moved the pointer: asked here,
+            // the pointer is still where the report before put it, so the rectangle stands
+            // one report behind. That is 1 to 8 ms with a mouse. A source that reports every
+            // 25 to 31 ms (a remote session, the test box) made the rectangle begin one step
+            // late and run a step behind the pointer (stress round, perf-01 and motion-12):
+            // such a report names its place itself, and the rectangle goes there.
+            self.track_marquee(buttons.moved_to.map(|(x, y)| POINT { x, y }));
             return;
         }
         if buttons.left_up {
@@ -1892,7 +1898,7 @@ impl DesktopAnchor {
             "the button is down and no window is in front: a press the desktop took without coming to the front"
         );
         if taken {
-            self.track_marquee();
+            self.track_marquee(None);
         }
     }
 
@@ -1967,7 +1973,7 @@ impl DesktopAnchor {
 
     /// The pointer moved with the button down since a press on the bare desktop: past the drag
     /// threshold the marquee is live and reported on every move.
-    fn track_marquee(&mut self) {
+    fn track_marquee(&mut self, at: Option<POINT>) {
         let Some(origin) = self.quick.marquee_origin else {
             return;
         };
@@ -1976,7 +1982,7 @@ impl DesktopAnchor {
             self.on_desktop_button_up();
             return;
         }
-        let pt = window::cursor_pos();
+        let pt = at.unwrap_or_else(window::cursor_pos);
         if !self.quick.marquee_live {
             let (sx, sy) = window::drag_threshold();
             if (pt.x - origin.x).abs() <= sx && (pt.y - origin.y).abs() <= sy {
@@ -1984,6 +1990,12 @@ impl DesktopAnchor {
             }
             self.quick.marquee_live = true;
             self.quick.marquee_reported = None;
+            tracing::debug!(
+                ?origin,
+                ?pt,
+                from_report = at.is_some(),
+                "desktop marquee begins: the pointer is past the drag threshold"
+            );
             // An Esc from before the drag is forgotten: only one pressed from now on counts.
             window::key_pressed_async(msg::VK_ESCAPE);
             self.sentinel

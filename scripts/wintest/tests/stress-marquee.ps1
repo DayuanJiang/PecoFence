@@ -23,10 +23,12 @@
 #   P  marquee-17  Alt+F4 pressed 150 to 370 ms after the settings window shows closes it
 #   L  marquee-04  the settings window while its page loads: the page's background colour from the
 #                  first frame, no other colour, the navigation and the title fade in
+#   S  perf-01, motion-12  the rectangle reaches to where the last report put the pointer: it is
+#                  drawn after one move past the drag threshold, with no report after it
 #   run.sh tests/stress-marquee.ps1                       all parts, about 5 minutes, release build
 #   run.sh --var Part=ACD --var Rec=after tests/...       some parts; Rec records rec-<part>-<Rec>
 #                                                         for the before / after animations
-if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHIJKLMNPQR' }
+if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCDEFGHIJKLMNPQRS' }
 if (-not (Get-Variable Rec -ErrorAction SilentlyContinue)) { $Rec = '' }
 . C:\pf\kit\rec.ps1
 Add-Type @'
@@ -334,6 +336,38 @@ function PartC() {
   Check 'C the next rectangle is drawn and offers a fence as usual' ($next -ge 0) "offer after $next ms"
 }
 if ($Part -match 'C') { PartC }
+
+function BandRect() {
+  # What the rectangle's four edge windows span (its wash window covers the monitors).
+  $sw = [Windows.Forms.Screen]::PrimaryScreen.Bounds.Width
+  $l = 99999; $t = 99999; $r = -99999; $b = -99999; $n = 0
+  foreach ($h in @([W]::Tops('PecoFence.MarqueeBand'))) {
+    $q = Rect $h
+    if (($q.R - $q.L) -ge $sw) { continue }
+    $n++; $l = [math]::Min($l, $q.L); $t = [math]::Min($t, $q.T); $r = [math]::Max($r, $q.R); $b = [math]::Max($b, $q.B)
+  }
+  if ($n -lt 4) { return $null }
+  return @($l, $t, $r, $b)
+}
+function PartS() {
+  trap { PfTrap $_; continue }
+  Case 'S perf-01, motion-12: the rectangle reaches to where the last report put the pointer'
+  DeskClick $X0 $Y0 | Out-Null
+  [G]::MoveTo($X0, $Y0); Start-Sleep -Milliseconds 300; MDown; Start-Sleep -Milliseconds 150
+  # one report past the drag threshold, and nothing after it
+  [G]::MoveTo($X0 + 40, $Y0 + 40); Start-Sleep -Milliseconds 150
+  $b1 = BandRect
+  [G]::MoveTo($X0 + 90, $Y0 + 70); Start-Sleep -Milliseconds 150
+  $b2 = BandRect
+  MUp; Start-Sleep -Milliseconds 400
+  EscOffer
+  # the border is 1 px wide at 100 %, its hairline 1 px outside the rectangle
+  $ok1 = $b1 -and [math]::Abs($b1[2] - ($X0 + 41)) -le 1 -and [math]::Abs($b1[3] - ($Y0 + 41)) -le 1
+  $ok2 = $b2 -and [math]::Abs($b2[2] - ($X0 + 91)) -le 1 -and [math]::Abs($b2[3] - ($Y0 + 71)) -le 1
+  Check 'S after one move past the drag threshold the rectangle is drawn and reaches to the pointer' $ok1 "pressed at $X0,$Y0, pointer at $($X0 + 40),$($Y0 + 40); rectangle on screen: $(if ($b1) { $b1 -join ',' } else { 'none' })"
+  Check 'S after the next move it reaches to the pointer again' $ok2 "pointer at $($X0 + 90),$($Y0 + 70); rectangle on screen: $(if ($b2) { $b2 -join ',' } else { 'none' })"
+}
+if ($Part -match 'S') { PartS }
 
 function PartD() {
   trap { PfTrap $_; continue }
