@@ -1491,11 +1491,14 @@ pub(super) fn on_mousewheel(
             tracing::debug!(fence = %v.active, from = v.scroll_target(), step, to = target, "wheel over a tool fence's text: to a line's top");
         }
         let was_gliding = v.scroll_anim.is_some();
+        let from = v.scroll_y;
         v.scroll_to_by_wheel(target, cap);
         // The hover does not wait for the glide's end.
-        let _ = v.hover_follows_wheel(pt.x, pt.y, was_gliding);
-        if v.scroll_anim.is_none() {
-            // Animations off: the offset snapped, draw it now.
+        let hover_moved = v.hover_follows_wheel(pt.x, pt.y, was_gliding);
+        if v.scroll_anim.is_none() && (v.scroll_y != from || hover_moved) {
+            // Animations off: the offset snapped, draw it now. A notch at the end of the
+            // content moves nothing and draws nothing (it drew every icon in view again; the
+            // scrollbar it brings back draws itself).
             if v.marquee.is_some() {
                 // The band is anchored to the content: re-select under it.
                 v.update_marquee_selection();

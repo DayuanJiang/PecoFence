@@ -15,6 +15,7 @@
 #                 --var Wall=photo keeps the box's picture (the time is checked there); without it
 #                 the wallpaper is grey bands from dark to bright and back, so rows of every
 #                 brightness are in view; shots\R-rest-*.png are the pictures at rest
+#   --var Part=E  a wheel notch at the end of the content, where nothing can move, draws nothing
 #   --var Part=D  review R3: the wheel under an icon held over the fence (the fence shows the drop
 #                 highlight with its border): every frame is drawn in full
 #   --var Part=U  review R4: the full name of a selected icon (six lines under a 32 px icon with one
@@ -99,6 +100,26 @@ if ($Part -eq 'T') {
   $limit = if ($Style -eq 'fluent') { 1.3 } else { 3.2 }
   if (-not $View) { Check 'T at least 80 % of the scroll frames moved the picture they had' ($draws.Count -gt 0 -and $moved.Count -ge 0.8 * $draws.Count) "$($moved.Count) of $($draws.Count)" }
   if (-not $View -and -not $UiScale) { Check "T a scroll frame takes under $limit ms on average" ((Mean $ms) -lt $limit) "mean $(Mean $ms) ms, worst $worst ms, $over over 6.9 ms; moved the picture: $(Mean @($moved | ForEach-Object { Num $_ 'ms' })) ms, full draws: $(Mean @($all | ForEach-Object { Num $_ 'ms' })) ms" }
+}
+
+if ($Part -eq 'E') {
+  Case 'E the wheel at the end of the content'
+  [G]::Click($wr.x + 60, $wr.y + 90); Start-Sleep -Milliseconds 400
+  [G]::Press(0x23); Start-Sleep -Milliseconds 1500
+  # over the scrollbar's strip: no icon under the pointer takes the hover
+  [G]::MoveTo($wr.x + $wr.w - [int](5 * $S), $wr.y + [int]($wr.h / 2)); Start-Sleep -Milliseconds 2500
+  $from = (LogLines).Count
+  for ($k = 0; $k -lt 10; $k++) { [CW]::Wheel(-1); Start-Sleep -Milliseconds 120 }
+  Start-Sleep -Milliseconds 800
+  $draws = @(LogLines | Select-Object -Skip $from | Where-Object { $_ -match 'content draw' -and $_ -match "items=$N\b" })
+  $whole = @($draws | Where-Object { $_ -match 'part="?all' })
+  Check 'E ten notches down at the last row draw the icons not once (a whole draw per notch before)' ($whole.Count -eq 0) "$($whole.Count) whole draws, $($draws.Count) content draws in all"
+  # and the wheel still scrolls back
+  $from = (LogLines).Count
+  for ($k = 0; $k -lt 3; $k++) { [CW]::Wheel(1); Start-Sleep -Milliseconds 120 }
+  Start-Sleep -Milliseconds 800
+  $up = @(LogLines | Select-Object -Skip $from | Where-Object { $_ -match 'content draw' -and $_ -match 'part="?scrolled' })
+  Check 'E three notches up scroll the fence' ($up.Count -ge 5) "$($up.Count) frames moved the picture"
 }
 
 if ($Part -eq 'D') {
