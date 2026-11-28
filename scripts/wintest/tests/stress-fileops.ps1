@@ -27,6 +27,9 @@
 #      63 ms on the test boxes)
 #   S  motion-05: three files pasted into another fence are put into it at once (they were filed
 #      into 「桌面」 first and moved from there)
+#   X  after Ctrl+Z was handed to Windows, the next file operation's hidden progress window gives
+#      the keyboard back to the fence that had it (Explorer's hidden progress window of the undo
+#      had been noted as the window in front; found in a flaky stress-dndin run)
 #   P  fileops-13: a pasted copy is put into the fence within 75 ms of Ctrl+V (it waited 60 ms
 #      for more changes of the folder; Windows' desktop lists the copy after 50 to 58 ms)
 #   U  fileops-20: Ctrl+Z after Ctrl+C, Ctrl+V takes the copy away at once, into the Recycle Bin
@@ -38,7 +41,7 @@
 #      copy where it is and says so (it was deleted for good); the same for a copied folder that
 #      is larger than the bin (review 2, S4); restarts PecoFence twice
 # Default: all parts.
-if (-not $Part) { $Part = 'ABCDEGHIMKJFPUVWRS' }
+if (-not $Part) { $Part = 'ABCDEGHIMKJFPUVWRSX' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\rec.ps1
 function SfClean() {
@@ -562,6 +565,46 @@ if ($Part -match 'S') {
   Pf fence delete Dst | Out-Null
   Pf fence delete Src | Out-Null
   Get-ChildItem -LiteralPath $PfDesk -Filter 's? 复制*' | Remove-Item -Force -ErrorAction SilentlyContinue
+  DeskClick | Out-Null
+}
+
+if ($Part -match 'X') {
+  Case 'X after an undo handed to Windows, the next file operation gives the keyboard back to its fence'
+  # Explorer makes a hidden progress window for the undo and it comes to the front for a moment. Taken
+  # for "the window in front", it was gone at the next file operation: that one's own hidden progress
+  # window then looked further (the operation's owner, the desktop) for where the keyboard goes.
+  $xs = "$PfRun\xsrc"; New-Item -ItemType Directory -Force $xs | Out-Null
+  foreach ($k in 1, 2) { Set-Content -LiteralPath "$xs\x$k 外来.txt" -Value 'x' -Encoding ASCII }
+  Pf fence create --title Give --rect '1100,440,400,300' | Out-Null; Start-Sleep -Seconds 2
+  function XClip($path) {
+    $d = New-Object Windows.Forms.DataObject
+    $list = New-Object Collections.Specialized.StringCollection; $list.Add($path) | Out-Null
+    $d.SetFileDropList($list)
+    $d.SetData('Preferred DropEffect', (New-Object IO.MemoryStream (, [byte[]]@(5, 0, 0, 0))))
+    [Windows.Forms.Clipboard]::SetDataObject($d, $true)
+  }
+  $g = (FenceGet 'Give').windowRect; $blank = @([int]($g.x + $g.w - 40), [int]($g.y + $g.h - 40))
+  XClip "$xs\x1 外来.txt"
+  [G]::Click($blank[0], $blank[1]); Start-Sleep -Milliseconds 600
+  Chord 0x11 0x56
+  $t = [Diagnostics.Stopwatch]::StartNew(); while (-not (Test-Path -LiteralPath (Join-Path $PfDesk 'x1 外来.txt')) -and $t.ElapsedMilliseconds -lt 8000) { Start-Sleep -Milliseconds 100 }
+  Start-Sleep -Milliseconds 1500
+  Chord 0x11 0x5A
+  $t = [Diagnostics.Stopwatch]::StartNew(); while ((Test-Path -LiteralPath (Join-Path $PfDesk 'x1 外来.txt')) -and $t.ElapsedMilliseconds -lt 20000) { Start-Sleep -Milliseconds 200 }
+  $undone = -not (Test-Path -LiteralPath (Join-Path $PfDesk 'x1 外来.txt'))
+  Start-Sleep -Seconds 3
+  $fg = Fg
+  XClip "$xs\x2 外来.txt"
+  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
+  Chord 0x11 0x56
+  $t = [Diagnostics.Stopwatch]::StartNew(); while (-not (Test-Path -LiteralPath (Join-Path $PfDesk 'x2 外来.txt')) -and $t.ElapsedMilliseconds -lt 8000) { Start-Sleep -Milliseconds 100 }
+  Start-Sleep -Milliseconds 1500
+  $line = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0 | Where-Object { $_ -match "a file operation's progress window came to the front" })[0]
+  $to = if ("$line" -match 'to=(Some\(\d\)|None)') { $Matches[1] } else { 'no line' }
+  $after = Fg
+  Check 'X1 the keyboard goes back to the window that was in front, the fence' ($undone -and $to -eq 'Some(0)' -and $after -match "^PecoFence\.Fence 'Give'") "the first paste undone by Windows: $undone; in front before the second paste: $fg; the hidden progress window gave the foreground to candidate $to (0 the window in front before, 1 the operation's owner, 2 the desktop); in front after: $after"
+  Pf fence delete Give | Out-Null
+  Get-ChildItem -LiteralPath $PfDesk -Filter 'x? 外来*' | Remove-Item -Force -ErrorAction SilentlyContinue
   DeskClick | Out-Null
 }
 

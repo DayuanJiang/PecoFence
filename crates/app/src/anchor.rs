@@ -520,7 +520,19 @@ thread_local! {
 /// ours (the hook of `app::fileops`, which leaves Windows' hidden progress windows out). Both
 /// hooks report on the UI thread, in the order the changes happened.
 pub fn note_front(hwnd: HWND) {
-    FRONT.with(|f| f.set(hwnd.0 as isize));
+    if FRONT.with(|f| f.replace(hwnd.0 as isize)) != hwnd.0 as isize {
+        tracing::debug!(class = %desktop::class_name(hwnd), "the window in front is noted");
+    }
+}
+
+/// Whether a window of another program that came to the front is one the keyboard can go back
+/// to later (`note_front`). The progress window of a file operation is not, and no window that
+/// does not show: Explorer makes one, hidden, for the undo that Ctrl+Z hands to it, and it is
+/// gone a moment later. Noted, it was "the window in front before" at the next drop: the
+/// hidden progress window of that drop found it gone and gave the keyboard to the desktop, and
+/// Ctrl+Z did nothing.
+pub fn counts_as_front(class: &str, shows: bool) -> bool {
+    shows && class != "OperationStatusWindow"
 }
 
 /// The window that came to the front last (null: none yet).
@@ -587,7 +599,14 @@ impl DesktopAnchor {
                 winevent::SYSTEM_FOREGROUND,
                 winevent::SYSTEM_FOREGROUND,
                 Box::new(move |_event, hwnd| {
-                    note_front(hwnd);
+                    if counts_as_front(&desktop::class_name(hwnd), desktop::is_visible(hwnd)) {
+                        note_front(hwnd);
+                    } else {
+                        tracing::debug!(
+                            class = %desktop::class_name(hwnd),
+                            "a hidden window or a progress window of another program came to the front: not noted as the window in front"
+                        );
+                    }
                     if let Ok(mut guard) = cell.try_borrow_mut()
                         && let Some(anchor) = guard.as_mut()
                     {
@@ -2659,6 +2678,20 @@ impl Drop for DesktopAnchor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the anchor's foreground hook notes as "the window in front" (review of a flaky
+    /// stress-dndin run): Explorer's hidden progress window for the undo Ctrl+Z hands to it was
+    /// noted, and the next drop's own hidden progress window then gave the keyboard to the
+    /// desktop, where Ctrl+Z did nothing.
+    #[test]
+    fn a_progress_window_or_a_hidden_window_is_not_the_window_in_front() {
+        assert!(counts_as_front("Notepad", true));
+        assert!(counts_as_front("CabinetWClass", true));
+        assert!(!counts_as_front("OperationStatusWindow", false));
+        assert!(!counts_as_front("OperationStatusWindow", true));
+        assert!(!counts_as_front("Notepad", false));
+        assert!(!counts_as_front("", false));
+    }
     use std::time::Duration;
 
     fn pt(x: i32, y: i32) -> POINT {
