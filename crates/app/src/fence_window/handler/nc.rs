@@ -1339,7 +1339,12 @@ fn cancelled_rect(h: &HandlerCtx, hwnd: HWND) -> RECT {
         return at;
     }
     let now = window::window_rect(hwnd);
-    let (w, height) = (now.right - now.left, now.bottom - now.top);
+    let (w, height) = super::size_after_cancel(
+        (at.right - at.left, at.bottom - at.top),
+        (now.right - now.left, now.bottom - now.top),
+        super::dpi_at(&at),
+        monitors::dpi_for_window(hwnd),
+    );
     let keeps_bottom = h
         .view
         .try_borrow()

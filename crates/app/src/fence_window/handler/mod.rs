@@ -149,7 +149,12 @@ pub(super) fn finish_drag_cancel(
             // back, the size stays (the bottom edge where the roll kept that one still). Put
             // back whole, a fence grabbed while it opened kept the passing height for good.
             let now = window::window_rect(hwnd);
-            let (w, height) = (now.right - now.left, now.bottom - now.top);
+            let (w, height) = size_after_cancel(
+                (rect.right - rect.left, rect.bottom - rect.top),
+                (now.right - now.left, now.bottom - now.top),
+                dpi_at(&rect),
+                monitors::dpi_for_window(hwnd),
+            );
             let keeps_bottom = view
                 .try_borrow()
                 .is_ok_and(|g| g.as_ref().is_some_and(|v| v.anim_upward));
@@ -177,6 +182,37 @@ pub(super) fn finish_drag_cancel(
         }
         DragCancel::Tab => {}
     }
+}
+
+/// The scale (DPI) of the monitor the middle of `rect` is on.
+pub(super) fn dpi_at(rect: &RECT) -> u32 {
+    let (x, y) = ((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+    monitors::query(monitors::monitor_from_point(x, y)).map_or(0, |m| m.dpi)
+}
+
+/// The size a cancelled title drag puts the fence back with. `press`: its size when the drag
+/// began, `now`: its size at the cancel. The two differ when a roll landed during the drag
+/// (the fence keeps what the roll gave it) and when the fence is on a monitor with another
+/// scale by now, where Windows has scaled the window: that is taken out again, and a size
+/// within 2 px of the one at the press is that one (the scaling rounds).
+pub(super) fn size_after_cancel(
+    press: (i32, i32),
+    now: (i32, i32),
+    dpi_press: u32,
+    dpi_now: u32,
+) -> (i32, i32) {
+    if dpi_press == dpi_now || dpi_press == 0 || dpi_now == 0 {
+        return now;
+    }
+    let back = |v: i32, at_press: i32| {
+        let v = (v as f32 * dpi_press as f32 / dpi_now as f32).round() as i32;
+        if (v - at_press).abs() <= 2 {
+            at_press
+        } else {
+            v
+        }
+    };
+    (back(now.0, press.0), back(now.1, press.1))
 }
 
 /// A title drag held the capture, so no WM_MOUSELEAVE came while the pointer left the window;

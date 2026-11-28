@@ -2324,3 +2324,46 @@ fn a_names_text_box_is_as_wide_as_the_text_and_as_tall_as_its_lines() {
     let r = hit::label_text_box(label, 60, 64, 3);
     assert_eq!(r.bottom, 264);
 }
+
+/// A cancelled title drag: the fence keeps the size a roll gave it during the drag; on a
+/// monitor with another scale the size Windows scaled it to is taken back to the scale of the
+/// press (review 2, S14: Esc after a drag from a 100 % to a 150 % monitor left it 1.5 times as
+/// large).
+#[test]
+fn a_cancelled_title_drag_takes_the_other_monitors_scale_out_of_the_size() {
+    use handler::size_after_cancel;
+    // Same monitor: what the window has now (a roll landed: 140 px grew to 260).
+    assert_eq!(
+        size_after_cancel((300, 140), (300, 260), 96, 96),
+        (300, 260)
+    );
+    assert_eq!(
+        size_after_cancel((300, 260), (300, 260), 144, 144),
+        (300, 260)
+    );
+    // Dragged from 100 % to 150 %: Windows made it 450 x 390, it goes back as 300 x 260.
+    assert_eq!(
+        size_after_cancel((300, 260), (450, 390), 96, 144),
+        (300, 260)
+    );
+    // The scaling rounds: within 2 px it is the size at the press.
+    assert_eq!(
+        size_after_cancel((301, 261), (452, 392), 96, 144),
+        (301, 261)
+    );
+    // Both: grabbed at 140 px while it opened, landed at 260 (390 on the 150 % monitor).
+    assert_eq!(
+        size_after_cancel((300, 140), (450, 390), 96, 144),
+        (300, 260)
+    );
+    // 150 % to 100 %.
+    assert_eq!(
+        size_after_cancel((450, 390), (300, 260), 144, 96),
+        (450, 390)
+    );
+    // A scale that cannot be read changes nothing.
+    assert_eq!(
+        size_after_cancel((300, 260), (450, 390), 0, 144),
+        (450, 390)
+    );
+}
