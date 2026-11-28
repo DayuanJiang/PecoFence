@@ -2560,7 +2560,6 @@ impl FenceViewState {
         // scroll glide (`tick`): any other draw below starts from nothing.
         let shown = self.content_shown.take();
         let looks_shown = self.content_drawn.take();
-        let frame_draw = std::mem::take(&mut self.frame_draw);
         let scroll_frame = std::mem::take(&mut self.scroll_frame);
         self.sync_idle_fade(Instant::now());
         let picked = self.material_foreground();
@@ -2921,12 +2920,6 @@ impl FenceViewState {
             None => (None, ""),
             Some(looks) => {
                 match self.content_parts(shown, looks_shown.as_ref(), looks, scale, surface_px) {
-                    // Nothing looks different. A frame of the clock leaves the picture as it
-                    // is (a fade or a motion of something outside the view kept every frame
-                    // drawing everything); a draw asked for otherwise draws everything, as
-                    // it always did: what it is for may be something no cell's number tells
-                    // (another way to draw text).
-                    Ok(pieces) if pieces.is_empty() && !frame_draw => (None, "nothing changed"),
                     Ok(pieces) => (Some(pieces), ""),
                     Err(why) => (None, why),
                 }
@@ -2991,11 +2984,10 @@ impl FenceViewState {
             bar_thin,
         });
         self.note_content_fades(now);
-        let how = match (&part, &pieces) {
+        let how = match (&part, piece_count) {
             (Some(_), _) => "scrolled",
-            (None, None) => "all",
-            (None, Some(pieces)) if pieces.is_empty() => "none",
-            (None, Some(_)) => "cells",
+            (None, 0) => "all",
+            (None, _) => "cells",
         };
         self.log_content_draw(
             draw_started,
@@ -3081,7 +3073,11 @@ impl FenceViewState {
         let area: i64 = (parts.iter())
             .map(|p| (p[2] - p[0]) as i64 * (p[3] - p[1]) as i64)
             .sum();
-        // Nothing changed: no part (the caller decides whether that draws nothing).
+        // Nothing looks different: the draw was asked for by name (a new fence, a setting),
+        // and what it is for may be something no cell's number tells. Everything is drawn.
+        if parts.is_empty() {
+            return Err("nothing changed");
+        }
         if parts.len() > MAX_PARTS || area * 2 > width as i64 * height as i64 {
             return Err("large parts");
         }
@@ -3091,9 +3087,8 @@ impl FenceViewState {
     /// One line per content draw: how many items the fence has, how many were drawn, and
     /// what the time went to (`labels`: icon requests and fitted names; the rest: the
     /// per-item states and the drawing). `part`: `all` of the surface, `scrolled` (the
-    /// picture moved and only the rows that came in and the scrollbar's strip were drawn),
-    /// `cells` (only the `pieces` around the cells whose look changed) or `none` (a frame
-    /// in which nothing in view looks different). `moving`: of the
+    /// picture moved and only the rows that came in and the scrollbar's strip were drawn) or
+    /// `cells` (only the `pieces` around the cells whose look changed). `moving`: of the
     /// rest, what moving the picture took. `all_why`: why everything was drawn.
     fn log_content_draw(
         &self,
