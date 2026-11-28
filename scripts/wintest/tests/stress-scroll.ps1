@@ -10,6 +10,11 @@
 #                 a hover in and one out) copies the names from their pictures
 #   --var Part=M  launch-15: the memory the pictures of the names take (private bytes), with
 #                 --var N=500 or 2000, after every name was in view once; writes shots\memory.tsv
+#   --var Part=R  launch-14: a scroll frame of the details view over Liquid Glass, where every text
+#                 reads the wallpaper under it to pick its ink (--var View=details|list)
+#                 --var Wall=photo keeps the box's picture (the time is checked there); without it
+#                 the wallpaper is grey bands from dark to bright and back, so rows of every
+#                 brightness are in view; shots\R-rest-*.png are the pictures at rest
 #   --var Part=D  review R3: the wheel under an icon held over the fence (the fence shows the drop
 #                 highlight with its border): every frame is drawn in full
 #   --var Part=U  review R4: the full name of a selected icon (six lines under a 32 px icon with one
@@ -23,6 +28,18 @@ if (-not $Size) { $Size = '1280x760' }
 $S = if ($UiScale) { [double]$UiScale } else { 1.0 }
 $animWas = [Anim]::Get(); [Anim]::Set($true)
 CloseWindows
+$wallWas = (Get-ItemProperty 'HKCU:\Control Panel\Desktop').WallPaper
+if ($Part -eq 'R') { $Style = 'liquidGlass'; if (-not $View) { $View = 'details' } }
+if ($Part -eq 'R' -and $Wall -ne 'photo') {
+  $sw = [G]::GetSystemMetrics(0); $sh = [G]::GetSystemMetrics(1)
+  $bmp = New-Object Drawing.Bitmap $sw, $sh; $gr = [Drawing.Graphics]::FromImage($bmp)
+  for ($y = 0; $y -lt $sh; $y++) {
+    $t = $y % 640; $v = if ($t -lt 320) { [int](255 * $t / 320) } else { [int](255 * (640 - $t) / 320) }
+    $br = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb($v, $v, $v)); $gr.FillRectangle($br, 0, $y, $sw, 1); $br.Dispose()
+  }
+  $gr.Dispose(); $bmp.Save("$PfRun\wall-bands.bmp", [Drawing.Imaging.ImageFormat]::Bmp); $bmp.Dispose()
+  [G]::SystemParametersInfoW(0x14, 0, "$PfRun\wall-bands.bmp", 3) | Out-Null; Start-Sleep -Seconds 2
+}
 # Files with Chinese names of mixed length.
 $words = '季度预算', '客户往来', '合同', '最终版', '会议纪要', '图', '项目计划书', '发票', '报价单修订稿', '照片', '说明', '备份', '设计稿', '第三季度销售数据汇总', '清单'
 $dir = 'C:\pf\run\many'; New-Item -ItemType Directory -Force $dir | Out-Null
@@ -224,4 +241,44 @@ if ($Part -eq 'M') {
   Check 'M at rest the pages of the names that are not in view are let go' ($null -ne $kept -and $kept -le 8) $detail
 }
 
+if ($Part -eq 'R') {
+  Case "R rows over Liquid Glass, $View view, $N files"
+  $cx = 4; $cy = 40; $cw = $wr.w - 8 - [int](24 * $S); $ch = $wr.h - 48
+  function Draws($from) { return @(LogLines | Select-Object -Skip $from | Where-Object { $_ -match 'content draw' -and $_ -match "items=$N\b" }) }
+  [G]::MoveTo($wr.x + [int]($wr.w / 2), $wr.y + [int]($wr.h / 2)); Start-Sleep -Milliseconds 300
+  for ($k = 0; $k -lt 12; $k++) { [CW]::Wheel(-3); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 1500
+  for ($k = 0; $k -lt 12; $k++) { [CW]::Wheel(3); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 2500
+  Away; Start-Sleep -Milliseconds 1500
+  [G]::MoveTo($wr.x + [int]($wr.w / 2), $wr.y + $wr.h - [int](12 * $S)); Start-Sleep -Milliseconds 800
+  $from = (LogLines).Count
+  for ($k = 0; $k -lt 40; $k++) { [CW]::Wheel(-1); Start-Sleep -Milliseconds 60 }
+  Start-Sleep -Milliseconds 900
+  $draws = Draws $from
+  $ms = @($draws | ForEach-Object { Num $_ 'ms' })
+  $worst = ($ms | Measure-Object -Maximum).Maximum
+  $over = @($ms | Where-Object { $_ -gt 6.9 }).Count
+  if (-not (Test-Path "$PfShots\rows.tsv")) { Add-Content "$PfShots\rows.tsv" ("view" + [char]9 + "files" + [char]9 + "fence px" + [char]9 + "content draws" + [char]9 + "mean ms" + [char]9 + "worst ms" + [char]9 + "over 6.9 ms") -Encoding UTF8 }
+  Add-Content "$PfShots\rows.tsv" ("$View" + [char]9 + $N + [char]9 + "$($w)x$($h)" + [char]9 + $draws.Count + [char]9 + (Mean $ms) + [char]9 + $worst + [char]9 + $over) -Encoding UTF8
+  Check 'R the wheel scrolled the rows' ($draws.Count -ge 40) "$($draws.Count) content draws"
+  # On the box (software rendering), details view over the box's photo: 5.3 ms before, 3.3 ms now.
+  if (-not $UiScale -and $View -eq 'details' -and $Wall -eq 'photo') { Check 'R a frame of the glide takes under 4.2 ms on average' ((Mean $ms) -lt 4.2) "mean $(Mean $ms) ms, worst $worst ms, $over over 6.9 ms" }
+  # the pictures at rest, to compare two builds: shots\R-rest-*.png
+  $shot = 0
+  foreach ($keys in @(@(0x22), @(0x22, 0x22), @(0x21), @(0x23), @(0x24))) {
+    $shot++
+    # another row each time, right of its name: a second click on a selected name edits it
+    [G]::Click($wr.x + [int]($wr.w * 0.55), $wr.y + [int]((120 + 28 * $shot) * $S)); Start-Sleep -Milliseconds 600; Away; Start-Sleep -Milliseconds 2600
+    foreach ($k in $keys) { [G]::Press($k); Start-Sleep -Milliseconds 120 }
+    Start-Sleep -Milliseconds 1300
+    $a = [Px]::Grab($wr.x + $cx, $wr.y + $cy, $cw, $ch)
+    $a.Save("$PfShots\R-rest-$shot.png")
+    # drawn once more: the pointer comes onto a row and goes again
+    [G]::MoveTo($wr.x + [int]($wr.w / 2), $wr.y + [int]($wr.h / 2)); Start-Sleep -Milliseconds 500; Away; Start-Sleep -Milliseconds 900
+    $b = [Px]::Grab($wr.x + $cx, $wr.y + $cy, $cw, $ch)
+    $d = [Px]::Diff($a, $b, 0, $cw - 1, 0, $ch - 1)
+    if ($d -ne 0) { $b.Save("$PfShots\R-again-$shot.png") }
+    Check "R keys $($keys -join ',') : the rows at rest are the same when they are drawn once more" ($d -eq 0) "mean difference of the pixels: $d"
+  }
+  if ($Wall -ne 'photo') { [G]::SystemParametersInfoW(0x14, 0, $wallWas, 3) | Out-Null }
+}
 [Anim]::Set($animWas)
