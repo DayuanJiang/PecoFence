@@ -644,6 +644,9 @@ pub struct FenceViewState {
     /// `replace_items` placed the cells of a new item list itself (the glide needs them) and
     /// they moved: the next `arrange_desktop` reports that, so the window is fitted and drawn.
     pub(super) desktop_slots_moved: bool,
+    /// The content draw that follows is a frame of the clock (`tick`), not one asked for by
+    /// name: when nothing in view looks different it draws nothing.
+    pub(super) frame_draw: bool,
     /// The look of the cells the icons view drew last (`redraw_content`): the next draw
     /// redraws only the cells that changed since. Goes with `content_shown`.
     pub(super) content_drawn: Option<super::render::ContentDrawn>,

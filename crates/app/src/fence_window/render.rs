@@ -310,9 +310,11 @@ fn unreadable_pane_alpha(opacity: f32, dark_tinted: bool) -> f32 {
 /// came in and keeps none.
 pub(super) struct ContentDrawn {
     shared: u64,
+    /// The theme it was drawn with.
+    theme: pecofence_render::Theme,
     /// The scrollbar's look, apart from `shared`: it changes by itself (it widens under the
     /// pointer, it fades), and its strip is then a part like a changed cell's.
-    bar: u64,
+    bar: Option<ScrollbarDraw>,
     cells: Vec<([f32; 4], u64)>,
 }
 
@@ -2558,6 +2560,7 @@ impl FenceViewState {
         // scroll glide (`tick`): any other draw below starts from nothing.
         let shown = self.content_shown.take();
         let looks_shown = self.content_drawn.take();
+        let frame_draw = std::mem::take(&mut self.frame_draw);
         let scroll_frame = std::mem::take(&mut self.scroll_frame);
         self.sync_idle_fade(Instant::now());
         let picked = self.material_foreground();
@@ -2903,18 +2906,13 @@ impl FenceViewState {
                 ..content
             }
             .shared_signature(
-                &theme,
                 scale,
                 surface_px.0 as f32,
                 surface_px.1 as f32,
                 chrome.label_font_signature(),
             ),
-            bar: {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                format!("{:?}", content.scrollbar).hash(&mut h);
-                h.finish()
-            },
+            theme,
+            bar: content.scrollbar,
             cells: (cells.iter())
                 .map(|c| (c.ink(line_h, margin), c.signature()))
                 .collect(),
@@ -2923,6 +2921,12 @@ impl FenceViewState {
             None => (None, ""),
             Some(looks) => {
                 match self.content_parts(shown, looks_shown.as_ref(), looks, scale, surface_px) {
+                    // Nothing looks different. A frame of the clock leaves the picture as it
+                    // is (a fade or a motion of something outside the view kept every frame
+                    // drawing everything); a draw asked for otherwise draws everything, as
+                    // it always did: what it is for may be something no cell's number tells
+                    // (another way to draw text).
+                    Ok(pieces) if pieces.is_empty() && !frame_draw => (None, "nothing changed"),
                     Ok(pieces) => (Some(pieces), ""),
                     Err(why) => (None, why),
                 }
@@ -2987,10 +2991,11 @@ impl FenceViewState {
             bar_thin,
         });
         self.note_content_fades(now);
-        let how = match (&part, piece_count) {
+        let how = match (&part, &pieces) {
             (Some(_), _) => "scrolled",
-            (None, 0) => "all",
-            (None, _) => "cells",
+            (None, None) => "all",
+            (None, Some(pieces)) if pieces.is_empty() => "none",
+            (None, Some(_)) => "cells",
         };
         self.log_content_draw(
             draw_started,
@@ -3016,10 +3021,12 @@ impl FenceViewState {
         scale: f32,
         (width, height): (i32, i32),
     ) -> std::result::Result<Vec<[i32; 4]>, &'static str> {
-        /// More parts than this, more than a quarter of the cells or more than half of the
-        /// surface: one whole draw is cheaper. Each part is a draw of its own for Windows:
-        /// three icons gliding over a wide 「桌面」 in ten parts took 4 to 9 ms a frame where
-        /// the whole took 2 ms, and the frames came late (owner-frames-A).
+        /// More parts than this, more than a quarter of the cells (two cells always may: the
+        /// pointer going from one icon to the next changes two, also in a 「桌面」 with a few
+        /// icons on a surface as large as the screen) or more than half of the surface: one
+        /// whole draw is cheaper. Each part is a draw of its own for Windows: three icons
+        /// gliding over a wide 「桌面」 in ten parts took 4 to 9 ms a frame where the whole
+        /// took 2 ms, and the frames came late (owner-frames-A).
         const MAX_PARTS: usize = 4;
         const MAX_CHANGED: usize = 48;
         // Another view or tool drew the surface since: `redraw_content` took what was kept.
@@ -3035,7 +3042,7 @@ impl FenceViewState {
         let Some(last) = last else {
             return Err("after a scroll frame");
         };
-        if last.shared != now.shared {
+        if last.shared != now.shared || last.theme != now.theme {
             return Err("something all cells share changed");
         }
         if last.cells.len() != now.cells.len() {
@@ -3053,7 +3060,7 @@ impl FenceViewState {
                 continue;
             }
             changed += 1;
-            if changed > MAX_CHANGED || changed * 4 > now.cells.len() {
+            if changed > MAX_CHANGED || changed > (now.cells.len() / 4).max(2) {
                 return Err("many cells changed");
             }
             for ink in [was.0, is.0] {
@@ -3074,9 +3081,7 @@ impl FenceViewState {
         let area: i64 = (parts.iter())
             .map(|p| (p[2] - p[0]) as i64 * (p[3] - p[1]) as i64)
             .sum();
-        if parts.is_empty() {
-            return Err("nothing changed");
-        }
+        // Nothing changed: no part (the caller decides whether that draws nothing).
         if parts.len() > MAX_PARTS || area * 2 > width as i64 * height as i64 {
             return Err("large parts");
         }
@@ -3086,8 +3091,9 @@ impl FenceViewState {
     /// One line per content draw: how many items the fence has, how many were drawn, and
     /// what the time went to (`labels`: icon requests and fitted names; the rest: the
     /// per-item states and the drawing). `part`: `all` of the surface, `scrolled` (the
-    /// picture moved and only the rows that came in and the scrollbar's strip were drawn) or
-    /// `cells` (only the `pieces` around the cells whose look changed). `moving`: of the
+    /// picture moved and only the rows that came in and the scrollbar's strip were drawn),
+    /// `cells` (only the `pieces` around the cells whose look changed) or `none` (a frame
+    /// in which nothing in view looks different). `moving`: of the
     /// rest, what moving the picture took. `all_why`: why everything was drawn.
     fn log_content_draw(
         &self,

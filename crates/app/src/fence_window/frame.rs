@@ -82,6 +82,7 @@ impl FenceViewState {
             }
             let before = self.scroll_y;
             self.scroll_frame = scroll_frame;
+            self.frame_draw = true;
             let _ = self.redraw_content();
             if self.scroll_y != before {
                 // The draw clamped the offset (content shrank mid-glide): drop the glide.

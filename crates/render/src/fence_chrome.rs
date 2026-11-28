@@ -1654,7 +1654,15 @@ impl ItemCell<'_> {
             v.to_bits().hash(&mut h);
         }
         self.icon_key.hash(&mut h);
-        self.icon.map(|i| i as *const Image as usize).hash(&mut h);
+        // Which picture: where it is kept, its size and a few of its pixels. The address
+        // alone can be that of a picture that was dropped (an icon loaded again at the same
+        // place): the cell counted as unchanged and kept the old icon in a part draw.
+        if let Some(i) = self.icon {
+            (i as *const Image as usize, i.width, i.height).hash(&mut h);
+            for byte in i.bgra.iter().step_by((i.bgra.len() / 16).max(1)).take(16) {
+                byte.hash(&mut h);
+            }
+        }
         self.label.hash(&mut h);
         (self.pressed, self.focused, self.dimmed, self.failed).hash(&mut h);
         self.full_label.hash(&mut h);
@@ -1677,20 +1685,14 @@ impl ItemCell<'_> {
 }
 
 impl ContentDraw<'_> {
-    /// A number that differs when anything but the cells themselves would be drawn
-    /// differently: the theme, the scale, the surface's size, the name font and what the
-    /// content shows besides its items.
-    pub fn shared_signature(
-        &self,
-        theme: &Theme,
-        scale: f32,
-        width: f32,
-        height: f32,
-        font: u64,
-    ) -> u64 {
+    /// A number that differs when anything but the cells themselves, the theme and the
+    /// scrollbar would be drawn differently: the scale, the surface's size, the name font and
+    /// what the content shows besides its items. The theme and the scrollbar are compared as
+    /// they are (`Theme` and `ScrollbarDraw` are `PartialEq`): formatted into a string and
+    /// hashed, the theme cost an allocation and some microseconds at every draw.
+    pub fn shared_signature(&self, scale: f32, width: f32, height: f32, font: u64) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        format!("{theme:?}").hash(&mut h);
         for v in [
             scale,
             width,
@@ -1712,9 +1714,8 @@ impl ContentDraw<'_> {
         for g in self.group_headers {
             (g.y.to_bits(), g.h.to_bits(), g.text).hash(&mut h);
         }
-        format!("{:?}", self.scrollbar).hash(&mut h);
         self.empty_text.map(|(t, a)| (t, a.to_bits())).hash(&mut h);
-        format!("{:?}", self.empty_action).hash(&mut h);
+        self.empty_action.map(|a| (a.label, a.hover)).hash(&mut h);
         for r in [
             self.marquee,
             self.insert_caret,
