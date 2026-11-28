@@ -2680,9 +2680,13 @@ impl FenceViewState {
         let bar_thin = scrollbar
             .as_ref()
             .is_none_or(|b| b.parts <= 0.0 && b.width <= ScrollbarDraw::REST_WIDTH + 2.0);
+        // Only without a graphics card: with one a frame of whole icons is cheap (0.7 ms, 1.3 ms
+        // with Liquid Glass), and Windows kept one to three surface-sized buffers (9 to 26 MB
+        // for a fence of 1920 x 1140 px) of the moved and partly drawn surface after a scroll.
         let part = shown
             .filter(|s| {
                 scroll_frame
+                    && self.behavior.software_rendering.get()
                     && scrolls
                     && s.generation == self.content_panel.generation()
                     && s.size_px == surface_px
