@@ -5,6 +5,11 @@
 #                 --var UiScale=1.5 on a box at 150 % (the fence is 1.5 times as large in px)
 #                 --var View=list|details measures those views (they draw every row each frame: no check)
 #   --var Part=P  the picture after a scroll is the one a full draw gives, pixel for pixel
+#                 (--var Theme=dark for the dark colours; shots\P-rest-*.png are the pictures at rest)
+#   --var Part=F  launch-15: a draw of every icon in view (the pointer crosses a row: each step fades
+#                 a hover in and one out) copies the names from their pictures
+#   --var Part=M  launch-15: the memory the pictures of the names take (private bytes), with
+#                 --var N=500 or 2000, after every name was in view once; writes shots\memory.tsv
 #   --var Part=D  review R3: the wheel under an icon held over the fence (the fence shows the drop
 #                 highlight with its border): every frame is drawn in full
 #   --var Part=U  review R4: the full name of a selected icon (six lines under a 32 px icon with one
@@ -27,17 +32,23 @@ if ($Part -eq 'U') { [IO.File]::WriteAllText("$dir\$long.txt", 'x') }
 if ($Part -eq 'D') { [IO.File]::WriteAllText("$PfDesk\st-held.txt", 'x') }
 for ($i = 1; $i -le [int]$N; $i++) {
   $name = $words[$i % 15] + $(if ($i % 3 -eq 0) { $words[($i * 7) % 15] } else { '' }) + $(if ($i % 5 -eq 0) { ' ' + $words[($i * 11) % 15] } else { '' })
-  [IO.File]::WriteAllText(("$dir\{0:D4} $name.txt" -f $i), 'x')
+  $file = "$dir\{0:D4} $name.txt" -f $i
+  # one date for every run: the pictures of two builds can be compared
+  [IO.File]::WriteAllText($file, 'x'); [IO.File]::SetLastWriteTime($file, [datetime]'2026-11-02 09:30')
 }
 $sz = $Size -split 'x'; $w = [int]([int]$sz[0] * $S); $h = [int]([int]$sz[1] * $S)
 $w = [math]::Min($w, 1560); $h = [math]::Min($h, 800)
 PfStart -Lang 'zh-CN' -LogLevel 'pecofence=debug,pecofence::render_timing=trace'
 Start-Sleep -Seconds 3; CloseNotice | Out-Null; ClearFences
 Pf settings set themeStyle $Style | Out-Null; Start-Sleep -Seconds 2
+if ($Theme) { Pf settings set theme $Theme | Out-Null; Start-Sleep -Seconds 2 }
 Pf fence create --portal $dir --title Many --rect "20,30,$w,$h" | Out-Null; Start-Sleep -Seconds 4
 if ("$Labels" -eq '0') { Pf fence set Many labelLines 0 | Out-Null; Start-Sleep -Seconds 2 }
 if ($View) { Pf fence set Many layout $View | Out-Null; Start-Sleep -Seconds 2 }
 $wr = (FenceGet Many).windowRect
+# The pointer leaves the fence for the top edge of the screen above it: where the kit parks it,
+# the taskbar showed a button's tip over the fence's lower edge at 150 %.
+function Away() { [G]::MoveTo($wr.x + [int]($wr.w / 2), 3); Start-Sleep -Milliseconds 80 }
 function LogLines() { $p = PfLogPath; $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite'); $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8); $t = $sr.ReadToEnd(); $sr.Close(); return @($t -split "[\r\n]+") }
 function Num($line, $key) { if ($line -match "\b$key=([0-9.]+)") { return [double]$Matches[1] }; return $null }
 function Mean($a) { $a = @($a); if (-not $a.Count) { return 0 }; return [math]::Round((($a | Measure-Object -Sum).Sum / $a.Count), 2) }
@@ -137,15 +148,16 @@ if ($Part -eq 'P') {
   $cx = 4; $cy = 40; $cw = $wr.w - 8 - [int](24 * $S); $ch = $wr.h - 48
   $diffs = @()
   foreach ($keys in @(@(0x22), @(0x22, 0x22), @(0x21), @(0x28, 0x28, 0x28), @(0x23), @(0x26))) {
-    [G]::Click($x0, $y0); Start-Sleep -Milliseconds 600; ParkMouse; Start-Sleep -Milliseconds 2600
+    [G]::Click($x0, $y0); Start-Sleep -Milliseconds 600; Away; Start-Sleep -Milliseconds 2600
     $from = (LogLines).Count
     foreach ($k in $keys) { [G]::Press($k); Start-Sleep -Milliseconds 120 }
     Start-Sleep -Milliseconds 1300
     $a = [Px]::Grab($wr.x + $cx, $wr.y + $cy, $cw, $ch)
     $last = @(LogLines | Select-Object -Skip $from | Where-Object { $_ -match 'content draw' }) | Select-Object -Last 1
     # a full draw of the same: the pointer comes onto an icon and goes again
-    [G]::MoveTo($wr.x + [int]($wr.w / 2), $wr.y + [int]($wr.h / 2)); Start-Sleep -Milliseconds 500; ParkMouse; Start-Sleep -Milliseconds 700
+    [G]::MoveTo($wr.x + [int]($wr.w / 2), $wr.y + [int]($wr.h / 2)); Start-Sleep -Milliseconds 500; Away; Start-Sleep -Milliseconds 700
     $b = [Px]::Grab($wr.x + $cx, $wr.y + $cy, $cw, $ch)
+    $b.Save("$PfShots\P-rest-$($diffs.Count + 1).png")
     $d = [Px]::Diff($a, $b, 0, $cw - 1, 0, $ch - 1)
     $diffs += $d
     $how = if ($last -match 'part="?(\w+)') { $Matches[1] } else { 'no part in the log' }
@@ -160,4 +172,56 @@ if ($Part -eq 'P') {
     Check "P keys $($keys -join ',') : the picture after the scroll equals a full draw$(if ($glides) { ', and frames of the glide moved the picture' })" ($d -lt 0.001 -and ($movedFrames -ge 3 -or -not $glides)) "frames that moved the picture: $movedFrames; last draw: $how; mean difference of the pixels: $d"
   }
 }
+if ($Part -eq 'F') {
+  Case "F draws of every icon in view, $N files, $Style, $($w)x$($h)"
+  # once down and up, so that every icon and name in view was drawn before
+  [G]::MoveTo($wr.x + [int]($wr.w / 2), $wr.y + [int]($wr.h / 2)); Start-Sleep -Milliseconds 300
+  for ($k = 0; $k -lt 6; $k++) { [CW]::Wheel(-3); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 1500
+  for ($k = 0; $k -lt 6; $k++) { [CW]::Wheel(3); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 2500
+  $from = (LogLines).Count
+  foreach ($row in 0, 2, 4) {
+    for ($k = 0; $k -lt 40; $k++) { [G]::MoveTo($wr.x + [int]((50 + 28 * $k) * $S), $wr.y + [int]((90 + 96 * $row) * $S)); Start-Sleep -Milliseconds 50 }
+  }
+  Away; Start-Sleep -Milliseconds 900
+  $draws = @(LogLines | Select-Object -Skip $from | Where-Object { $_ -match 'content draw' -and $_ -match "items=$N\b" -and $_ -notmatch 'part="?scrolled' })
+  $ms = @($draws | ForEach-Object { Num $_ 'ms' })
+  $worst = ($ms | Measure-Object -Maximum).Maximum
+  $over = @($ms | Where-Object { $_ -gt 6.9 }).Count
+  if (-not (Test-Path "$PfShots\full.tsv")) { Add-Content "$PfShots\full.tsv" ("style" + [char]9 + "files" + [char]9 + "fence px" + [char]9 + "content draws" + [char]9 + "mean ms" + [char]9 + "worst ms" + [char]9 + "over 6.9 ms" + [char]9 + "icons drawn per draw") -Encoding UTF8 }
+  Add-Content "$PfShots\full.tsv" ("$Style" + [char]9 + $N + [char]9 + "$($w)x$($h)" + [char]9 + $draws.Count + [char]9 + (Mean $ms) + [char]9 + $worst + [char]9 + $over + [char]9 + (Mean @($draws | ForEach-Object { Num $_ 'drawn' }))) -Encoding UTF8
+  Check 'F the pointer crossing three rows drew the content at least 60 times' ($draws.Count -ge 60) "$($draws.Count) content draws"
+  # On the box (software rendering): 4.0 ms before with Liquid Glass, 1.7 ms with Fluent.
+  $limit = if ($Style -eq 'fluent') { 1.2 } else { 1.6 }
+  if (-not $UiScale) { Check "F a draw of every icon in view takes under $limit ms on average" ((Mean $ms) -lt $limit) "mean $(Mean $ms) ms, worst $worst ms, $over over 6.9 ms" }
+}
+
+if ($Part -eq 'M') {
+  Case "M memory, $N files, $Style, $($w)x$($h)"
+  function Priv() { $p = Get-Process pecofence | Where-Object { $_.Path -like "$PfApp\*" } | Select-Object -First 1; $p.Refresh(); return [math]::Round($p.PrivateMemorySize64 / 1MB, 1) }
+  Start-Sleep -Seconds 6; $m0 = Priv
+  # every name comes into view once: End by page, then Home
+  [G]::Click($wr.x + 60, $wr.y + 90); Start-Sleep -Milliseconds 400
+  $pages = [int][math]::Ceiling([int]$N / 60) + 2
+  for ($k = 0; $k -lt $pages; $k++) { [G]::Press(0x22); Start-Sleep -Milliseconds 330 }
+  Start-Sleep -Milliseconds 800; $m1 = Priv
+  [G]::Press(0x24); Start-Sleep -Milliseconds 1200
+  for ($k = 0; $k -lt 40; $k++) { [G]::MoveTo($wr.x + [int]((50 + 28 * $k) * $S), $wr.y + [int](186 * $S)); Start-Sleep -Milliseconds 50 }
+  Away; Start-Sleep -Seconds 2; $m2 = Priv
+  Start-Sleep -Seconds 50; $m3 = Priv
+  $log = LogLines
+  $made = @($log | Where-Object { $_ -match 'name pictures: new page' })
+  $most = (@($made | ForEach-Object { Num $_ 'pages' }) | Measure-Object -Maximum).Maximum
+  $gone = @($log | Where-Object { $_ -match 'name pictures: the page drawn from longest ago made way' }).Count
+  $rest = @($log | Where-Object { $_ -match 'name pictures: at rest' }) | Select-Object -Last 1
+  $kept = if ($rest) { Num $rest 'kept' } else { $null }
+  $rebuilt = @($log | Where-Object { $_ -match 'render stack rebuilt to hand back' }).Count
+  if (-not (Test-Path "$PfShots\memory.tsv")) { Add-Content "$PfShots\memory.tsv" ("style" + [char]9 + "files" + [char]9 + "fence px" + [char]9 + "MB before scrolling" + [char]9 + "MB after every name was in view" + [char]9 + "MB back at the top" + [char]9 + "MB after 50 s at rest" + [char]9 + "pages made" + [char]9 + "most pages at a time" + [char]9 + "pages that made way" + [char]9 + "pages kept at rest" + [char]9 + "render stack rebuilt") -Encoding UTF8 }
+  Add-Content "$PfShots\memory.tsv" ("$Style" + [char]9 + $N + [char]9 + "$($w)x$($h)" + [char]9 + $m0 + [char]9 + $m1 + [char]9 + $m2 + [char]9 + $m3 + [char]9 + $made.Count + [char]9 + $most + [char]9 + $gone + [char]9 + $kept + [char]9 + $rebuilt) -Encoding UTF8
+  $detail = "pages made $($made.Count), most at a time $most, made way $gone, kept at rest $kept; private MB: $m0 before, $m1 after every name was in view, $m2 back at the top, $m3 after 50 s at rest; render stack rebuilt $rebuilt times"
+  # A page is 0.5 MB. 16 pages while the fences are drawn; at rest the names in view: 128 names
+  # are 3 pages at 100 % and 7 at 150 %.
+  Check 'M the pictures of the names never take more than 16 pages (8 MB)' ($made.Count -gt 0 -and $most -le 16) $detail
+  Check 'M at rest the pages of the names that are not in view are let go' ($null -ne $kept -and $kept -le 8) $detail
+}
+
 [Anim]::Set($animWas)

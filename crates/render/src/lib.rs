@@ -38,6 +38,7 @@ pub mod gpu_glass;
 pub mod liquid_glass;
 pub mod marquee_offer;
 pub mod motion;
+pub mod name_pictures;
 pub mod notice;
 pub mod panel;
 pub mod stack;

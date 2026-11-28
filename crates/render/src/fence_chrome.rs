@@ -5,6 +5,7 @@
 use crate::backdrop::Image;
 use crate::bitmaps::BitmapCache;
 use crate::gpu_bindings as b;
+use crate::name_pictures::{Drawn, NamePictures, NameText, halo_ways};
 use crate::panel::Clip;
 use crate::text::TextLayouts;
 use crate::text_shadow::TextShadows;
@@ -128,6 +129,8 @@ pub struct FenceChrome {
     row_fonts: RefCell<Vec<((u32, bool, bool), TextFormat)>>,
     /// The blurred masks of a theme's soft text shadow, shared by all fences.
     text_shadows: RefCell<TextShadows>,
+    /// The names of the icons as pictures (`name_pictures`), for all fences together.
+    name_pictures: RefCell<NamePictures>,
     /// Labels and row names shaped for an earlier frame, shared by all fences.
     text_layouts: RefCell<TextLayouts>,
     /// The rows of the note laid out last, with the key of what they were laid out from
@@ -2112,18 +2115,8 @@ impl FenceChrome {
             self.draw_text_shadow(session, &layout, text, format, rect, shadow);
         }
         if let Some((halo, width)) = fx.halo {
-            let (w, d) = (width, width * std::f32::consts::FRAC_1_SQRT_2);
-            let ways = [
-                (-w, 0.0),
-                (w, 0.0),
-                (0.0, -w),
-                (0.0, w),
-                (-d, -d),
-                (d, -d),
-                (-d, d),
-                (d, d),
-            ];
-            for (dx, dy) in &ways[..if width > 1.0 { 8 } else { 4 }] {
+            let (ways, n) = halo_ways(width);
+            for (dx, dy) in &ways[..n] {
                 let at = Vector2::new(rect.left + dx, rect.top + dy);
                 session.draw_text_layout(at, &layout, halo);
             }
@@ -2209,10 +2202,14 @@ impl FenceChrome {
         );
     }
 
-    /// Drawing has gone quiet: lets go of what only new text shadows need (the masks stay).
+    /// Drawing has gone quiet: lets go of what only new text shadows and new pictures of
+    /// names need (the masks and the pictures stay).
     pub fn trim(&self) {
         if let Ok(mut shadows) = self.text_shadows.try_borrow_mut() {
             shadows.trim();
+        }
+        if let Ok(mut names) = self.name_pictures.try_borrow_mut() {
+            names.trim();
         }
     }
 
@@ -2230,6 +2227,10 @@ impl FenceChrome {
         // The rows of the note laid out last hold the old device's memory in the same way.
         if let Ok(mut rows) = self.note_rows_cache.try_borrow_mut() {
             *rows = None;
+        }
+        // The pictures of the names are bitmaps of the old device.
+        if let Ok(mut names) = self.name_pictures.try_borrow_mut() {
+            names.clear();
         }
         if let Ok(mut layouts) = self.text_layouts.try_borrow_mut() {
             let n = layouts.len();
@@ -2356,6 +2357,7 @@ impl FenceChrome {
             clock_fonts: RefCell::default(),
             row_fonts: RefCell::default(),
             text_shadows: RefCell::default(),
+            name_pictures: RefCell::default(),
             text_layouts: RefCell::default(),
             note_rows_cache: RefCell::default(),
         };
@@ -4666,6 +4668,9 @@ impl FenceChrome {
         let selected_stroke = session.create_solid_brush(theme.selection_stroke)?;
         let label = session.create_solid_brush(theme.text_primary)?;
         let label_dim = session.create_solid_brush(theme.text_secondary)?;
+        if let Ok(mut names) = self.name_pictures.try_borrow_mut() {
+            names.next_frame();
+        }
 
         let mut paint_items = || -> Result<()> {
             // "按时间分组" section headers: secondary caption at the title's left edge, then an
@@ -4703,6 +4708,7 @@ impl FenceChrome {
             // The cell whose label unfolds is painted after every other cell: like the desktop's
             // focused icon it overdraws the row below.
             let mut deferred: Option<&ItemCell<'_>> = None;
+            let mut waiting: Vec<&ItemCell<'_>> = Vec::new();
             for cell in content.items {
                 if cell.y + cell.h < 0.0 || cell.y > height {
                     continue;
@@ -4711,9 +4717,24 @@ impl FenceChrome {
                     deferred = Some(cell);
                     continue;
                 }
-                self.draw_cell(
+                if self.draw_cell(
                     session, theme, bitmaps, &state, px, content, cell, &label, &label_dim, None,
-                )?;
+                    true,
+                )? {
+                    waiting.push(cell);
+                }
+            }
+            // The names without a picture yet: the pictures are made together, then each name
+            // is drawn (from its picture, or as text when it got none).
+            if !waiting.is_empty() {
+                if let Ok(mut names) = self.name_pictures.try_borrow_mut() {
+                    names.make(session);
+                }
+                for cell in waiting {
+                    self.draw_cell_name(
+                        session, theme, &state, content, cell, &label, &label_dim, None, false,
+                    );
+                }
             }
             if let Some(cell) = deferred {
                 // The caller measured the unfolded text when it fitted it (`fit_lines_counted`):
@@ -4721,6 +4742,7 @@ impl FenceChrome {
                 let unfold = cell.full_label.map(|(text, lines)| (text, lines.max(1)));
                 self.draw_cell(
                     session, theme, bitmaps, &state, px, content, cell, &label, &label_dim, unfold,
+                    false,
                 )?;
             }
             Ok(())
@@ -7032,6 +7054,8 @@ impl FenceChrome {
     /// One icon cell: state layers, icon box and label. `unfold` = (full name, line count):
     /// the label grows to that many lines and the state pill grows with it (Windows desktop
     /// focused-icon behaviour); the content surface clips whatever runs past the bottom.
+    /// True: the name was not drawn, it waits for its picture (`may_wait`; see
+    /// [`Self::draw_cell_name`]).
     #[allow(clippy::too_many_arguments)]
     fn draw_cell(
         &self,
@@ -7045,10 +7069,11 @@ impl FenceChrome {
         label: &Brush,
         label_dim: &Brush,
         unfold: Option<(&str, u32)>,
-    ) -> Result<()> {
+        may_wait: bool,
+    ) -> Result<bool> {
         let alpha = cell.alpha.clamp(0.0, 1.0);
         if alpha <= 0.0 {
-            return Ok(());
+            return Ok(false);
         }
         // Without labels nothing unfolds: the state pill would stretch into the next row with
         // no text in it.
@@ -7100,11 +7125,37 @@ impl FenceChrome {
             4.0,
         )?;
         if content.label_lines == 0 {
-            return Ok(());
+            return Ok(false);
         }
+        Ok(self.draw_cell_name(
+            session, theme, state, content, cell, label, label_dim, unfold, may_wait,
+        ))
+    }
+
+    /// The name of an icon cell under its icon (`unfold` as for [`Self::draw_cell`], already
+    /// without a fence that shows no names). A name at rest with nothing under it is copied
+    /// from its kept picture (`name_pictures`). True: there is no picture yet and `may_wait`,
+    /// so nothing was drawn; the caller has the pictures made (`NamePictures::make`) and
+    /// calls this again without `may_wait`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_cell_name(
+        &self,
+        session: &DrawingSession<'_>,
+        theme: &Theme,
+        state: &StateBrushes,
+        content: &ContentDraw<'_>,
+        cell: &ItemCell<'_>,
+        label: &Brush,
+        label_dim: &Brush,
+        unfold: Option<(&str, u32)>,
+        may_wait: bool,
+    ) -> bool {
+        let alpha = cell.alpha.clamp(0.0, 1.0);
+        let base_lines = content.label_lines as f32;
+        let lines = unfold.map_or(base_lines, |(_, n)| (n as f32).max(base_lines));
         let label_rect = Rect::from_xywh(
             cell.x + cell.label_inset,
-            icon_y + content.icon_size + content.label_gap,
+            cell.y + content.icon_top + content.icon_size + content.label_gap,
             (cell.w - cell.label_inset * 2.0).max(1.0),
             content.line_h * lines,
         );
@@ -7125,16 +7176,44 @@ impl FenceChrome {
         // transparent plate). It does not frost or darken the glass between icons.
         let fx = (theme.liquid_glass || theme.text_halo)
             .then(|| state.legible.fx(theme, theme.text_primary, alpha, false));
-        self.draw_caption(
-            session,
-            text,
-            &self.label_font.borrow().format,
-            &label_rect,
-            brush,
-            fx,
-        );
-
-        Ok(())
+        let fonts = self.label_font.borrow();
+        // Nothing under the name (no state plate, no drop wash), full strength and no soft
+        // shadow: the picture is the same pixels as the text drawn again.
+        let plain = alpha >= 1.0
+            && unfold.is_none()
+            && cell.hover <= 0.0
+            && cell.selection <= 0.0
+            && cell.drop_target <= 0.0
+            && !cell.pressed
+            && !cell.focused
+            && content.drop_highlight <= 0.0
+            && fx.is_none_or(|f| f.shadow.is_none());
+        if plain
+            && let Ok(layout) = self.layout(text, &fonts.format, &label_rect)
+            && let Ok(mut names) = self.name_pictures.try_borrow_mut()
+        {
+            let ink = if cell.dimmed {
+                theme.text_secondary
+            } else {
+                theme.text_primary
+            };
+            let halo = fx
+                .and_then(|f| f.halo)
+                .map(|(_, width)| (halo_color(theme, theme.text_primary, 1.0, false), width));
+            let name = NameText {
+                layout: &layout,
+                text,
+                format: &fonts.format,
+            };
+            let origin = Vector2::new(label_rect.left, label_rect.top);
+            match names.draw(session, name, origin, ink, halo, may_wait) {
+                Drawn::Yes => return false,
+                Drawn::Waits => return true,
+                Drawn::No => {}
+            }
+        }
+        self.draw_caption(session, text, &fonts.format, &label_rect, brush, fx);
+        false
     }
 }
 
