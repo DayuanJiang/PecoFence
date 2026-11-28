@@ -891,6 +891,38 @@ impl FenceViewState {
         }
     }
 
+    /// A fence that rests rolled up takes another width (`settle_rolled_size`): the row
+    /// travels there in 167 ms on the curve of a roll-up, as its width does when a fence
+    /// rolls up to its title or to its tab column. False when it takes the width at once:
+    /// Windows' animations are off, or the window does not show.
+    pub(super) fn start_rolled_width_anim(&mut self, from_w: i32, to_w: i32) -> bool {
+        if !self.motion.enabled() || !desktop::is_visible(self.hwnd) {
+            return false;
+        }
+        let now = Instant::now();
+        let h = self.rolled_h_px() as f32;
+        // The height's tween carries the end of the run (`tick` lands when it is done).
+        self.roll_anim = Some(RollAnim {
+            height: self.motion.tween(h, h, motion::FAST, Curve::Smooth, now),
+            width: Some(self.motion.tween(
+                from_w as f32,
+                to_w as f32,
+                motion::FAST,
+                Curve::Smooth,
+                now,
+            )),
+            rolled_at_end: true,
+        });
+        tracing::debug!(
+            fence = %self.fence_id,
+            from_w,
+            to_w,
+            "rolled row travels to its new width"
+        );
+        self.frames.request();
+        true
+    }
+
     pub(super) fn start_roll_anim(&mut self, rolled: bool) {
         self.hide_tip();
         if rolled {

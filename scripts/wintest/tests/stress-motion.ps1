@@ -6,8 +6,10 @@
 #                 faded for 250 ms over the icon, the picture of a drag and the icons the wheel scrolled)
 #   L  motion-03  icons that glide to new places under a resting pointer (a delete): the hover goes at
 #                 once to the icon that comes under the pointer (it rode along on the icon that glides away)
-# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WTL]   (default: all, about a minute)
-if (-not $Part) { $Part = 'WTL' }
+#   N  motion-08  收起时缩到标题的宽度: the row of a fence rolled up by a click narrows to its title
+#                 when the pointer leaves it, and travels there (it took the new width in one frame)
+# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WTLN]   (default: all, about a minute)
+if (-not $Part) { $Part = 'WTLN' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 function SmOn($p) { return ($Part -match $p) }
@@ -131,6 +133,36 @@ if (SmOn 'L') {
   Check 'L the hover starts to move over when the icons start to glide' ($after -ge 0 -and $after -lt 60 -and $took -gt 150) "the hover's fade began $after ms after the icons began to move; they moved for $took ms; log: $(if ($said) { $said.text -replace '^.*: the hover', 'the hover' } else { 'no line about the hover' })"
   [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 300
   Chord 0x11 0x5A; Start-Sleep -Milliseconds 1500
+}
+
+if (SmOn 'N') {
+  Case 'N a rolled row narrows to its title in steps (motion-08)'
+  Pf settings set rollUp.compactRolled true | Out-Null; Start-Sleep -Seconds 1
+  $fh = @([W]::Tops('PecoFence.Fence') | Where-Object { [W]::Title($_) -eq $SmF }) | Select-Object -First 1
+  $ax = $w.x + $w.w - 18; $ay = $w.y + 18
+  [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 400
+  [G]::MoveTo($ax, $ay); Start-Sleep -Milliseconds 600
+  RecStart 'motion-08' -X ($w.x - 10) -Y ($w.y - 10) -W ($w.w + 20) -H 70 -Fps 30
+  Start-Sleep -Milliseconds 400
+  RecMark '点箭头收起栅栏，指针留在标题行上'
+  [G]::Click($ax, $ay); Start-Sleep -Milliseconds 1000
+  $full = (Rect $fh); $full = $full.R - $full.L
+  RecMark '指针移开，标题行缩到标题的宽度'
+  [G]::MoveTo(1250, 720)
+  # The window's width every few ms for a third of a second; the clip's sheet shows the frame 0.1 s in.
+  $ws = @(); $marked = $false; $t = [Diagnostics.Stopwatch]::StartNew()
+  while ($t.ElapsedMilliseconds -lt 340) {
+    $r = Rect $fh; $ws += ($r.R - $r.L)
+    if (-not $marked -and $t.ElapsedMilliseconds -ge 110) { $marked = $true; RecMark '停下' }
+    Start-Sleep -Milliseconds 8
+  }
+  Start-Sleep -Milliseconds 800
+  RecStop
+  $steps = @($ws | Select-Object -Unique)
+  Check 'N the row narrows through several widths' ($steps.Count -ge 4 -and $steps[0] -eq $full -and $steps[-1] -lt $full - 40) "widths seen in a third of a second: $($steps -join ', ') (rolled up by the click: $full)"
+  Pf settings set rollUp.compactRolled false | Out-Null; Start-Sleep -Milliseconds 800
+  Pf fence roll $SmF | Out-Null; Start-Sleep -Milliseconds 1000
+  [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 300
 }
 
 Case 'end'

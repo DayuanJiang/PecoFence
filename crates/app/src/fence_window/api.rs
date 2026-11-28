@@ -2554,10 +2554,24 @@ impl FenceWindow {
         if (r.right - r.left, r.bottom - r.top) == (w, h) {
             return None;
         }
+        let top = top_for_height(upward, &r, h);
+        // Only the width changes (the row narrows to its title once the pointer has left it, a
+        // name got longer): the row travels there as it does when the fence rolls up, where
+        // it took its new width in one frame. The rect it is on its way to is the one to keep.
+        if r.bottom - r.top == h {
+            let mut travels = false;
+            self.with_view(|v| travels = v.start_rolled_width_anim(r.right - r.left, w));
+            if travels {
+                return Some(RECT {
+                    left: r.left,
+                    top,
+                    right: r.left + w,
+                    bottom: top + h,
+                });
+            }
+        }
         // No borrow held: WM_SIZE lays the panels out at the new size.
-        let _ = self
-            .window
-            .set_bounds(r.left, top_for_height(upward, &r, h), w, h);
+        let _ = self.window.set_bounds(r.left, top, w, h);
         self.with_view(|v| v.update_shadow_now());
         Some(window::window_rect(self.hwnd()))
     }
