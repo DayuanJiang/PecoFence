@@ -143,9 +143,12 @@ impl MarqueeOffer {
     /// release, is at: under the rectangle at a bottom corner and over it at a top corner, the
     /// edges on the pointer's side lined up; inside the rectangle when there is no room.
     pub fn show(ctx: &FenceContext, rect: RECT, near: pecofence_platform::POINT) -> Result<Self> {
+        // The monitor of the corner the buttons stand beside: the rectangle's bottom-right
+        // corner put them on the other monitor after a drag to the left or up across two.
+        let (at_left, at_top) = release_corner(&rect, near);
         let monitor = monitors::query(monitors::monitor_from_point(
-            rect.right - 1,
-            rect.bottom - 1,
+            if at_left { rect.left } else { rect.right - 1 },
+            if at_top { rect.top } else { rect.bottom - 1 },
         ))
         .ok_or_else(windows_core::Error::empty)?;
         let dpi = monitor.dpi.max(96);
@@ -160,8 +163,6 @@ impl MarqueeOffer {
         );
         let gap = (GAP * scale).round() as i32;
         let work = monitor.work_area;
-        let at_left = near.x - rect.left < rect.right - near.x;
-        let at_top = near.y - rect.top < rect.bottom - near.y;
         let mut y = if at_top {
             rect.top - gap - h
         } else {
@@ -239,6 +240,15 @@ impl MarqueeOffer {
             _class: class,
         })
     }
+}
+
+/// Which corner of `rect` the point `near` (where the button went up) is nearest to: (the
+/// left one, the top one).
+fn release_corner(rect: &RECT, near: pecofence_platform::POINT) -> (bool, bool) {
+    (
+        near.x - rect.left < rect.right - near.x,
+        near.y - rect.top < rect.bottom - near.y,
+    )
 }
 
 impl Drop for MarqueeOffer {
@@ -400,5 +410,25 @@ fn handle(
         }
         msg::WM_CLOSE => Some(0),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod corner_tests {
+    use super::release_corner;
+    use pecofence_platform::{POINT, RECT};
+
+    #[test]
+    fn the_corner_is_the_one_where_the_button_went_up() {
+        // Drawn from the right monitor (x from 1920) to the left one, upwards.
+        let rect = RECT {
+            left: 1500,
+            top: 200,
+            right: 2300,
+            bottom: 700,
+        };
+        assert_eq!(release_corner(&rect, POINT { x: 1500, y: 200 }), (true, true));
+        assert_eq!(release_corner(&rect, POINT { x: 2299, y: 699 }), (false, false));
+        assert_eq!(release_corner(&rect, POINT { x: 1500, y: 699 }), (true, false));
     }
 }
