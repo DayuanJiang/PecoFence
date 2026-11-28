@@ -83,7 +83,9 @@ case "${1:-}" in
   down)
     name=${2:?name}; iid=$(box_id "$name")
     touch "$STATE/rdp-$name.stop"
-    pkill -f "xfreerdp3 /v:$(box_ip "$name") " 2>/dev/null
+    # The client only (^): xvfb-run ends its X server when the client exits, and a killed xvfb-run
+    # shell leaves the X server running.
+    pkill -f "^xfreerdp3 /v:$(box_ip "$name") " 2>/dev/null
     ssh -O exit -o ControlPath="$STATE/ssh-$name" x 2>/dev/null
     aws ec2 stop-instances --instance-ids "$iid" --query 'StoppingInstances[0].CurrentState.Name' --output text
     ;;

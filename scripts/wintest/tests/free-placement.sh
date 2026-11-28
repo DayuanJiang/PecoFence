@@ -27,7 +27,8 @@ rdp_at() {
   # The box's RDP loop ends when its stop file is there and the client exits; start one at $1
   # (WIDTHxHEIGHT, then @SCALE for a desktop scale).
   touch "$STATE/rdp-$BOX.stop"
-  pkill -f "xfreerdp3 /v:$IP " 2>/dev/null
+  # The client only (^): a killed xvfb-run shell leaves its X server running.
+  pkill -f "^xfreerdp3 /v:$IP " 2>/dev/null
   sleep 3
   local size=${1%@*} scale=
   [[ "$1" == *@* ]] && scale=${1#*@}
