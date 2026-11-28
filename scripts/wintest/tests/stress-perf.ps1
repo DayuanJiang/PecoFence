@@ -597,6 +597,27 @@ if ($Part -eq 'H') {
     Start-Sleep -Milliseconds 500
     MUp
   }
+  # With Ctrl held to the bare desktop: copies, as Explorer's desktop makes them; the icons stay.
+  $spot = FreeSpot 1250 760
+  for ($k = 0; $k -lt 30 -and -not $spot; $k++) { Start-Sleep -Seconds 1; $spot = FreeSpot 1250 760 }
+  $p = CellPt 'SP 甲' 1
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  [G]::KeyDown(0x11); Start-Sleep -Milliseconds 30; [G]::Press(0x41); Start-Sleep -Milliseconds 30; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 600
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 200
+  MDown; Start-Sleep -Milliseconds 200
+  Glide $p[0] $p[1] ($p[0] + 14) ($p[1] + 14) 3 30
+  [G]::KeyDown(0x11); Start-Sleep -Milliseconds 100
+  Glide ($p[0] + 14) ($p[1] + 14) $spot[0] $spot[1] 14 35
+  Start-Sleep -Milliseconds 600
+  MUp
+  Start-Sleep -Milliseconds 200
+  [G]::KeyUp(0x11)
+  $rc = SpWatch { @(Get-ChildItem -LiteralPath $PfDesk -Filter 'sph-*').Count -ge 2 * $N } 30000
+  $onDesk = @(Get-ChildItem -LiteralPath $PfDesk -Filter 'sph-*').Count
+  $inA = SpInFence 'SP 甲'
+  Check "H0 Ctrl held, $N icons dragged to the bare desktop: Windows makes the copies and the icons stay in their fence (the shield stood in the way: no copy, the icons moved)" ($onDesk -eq 2 * $N -and $inA -eq $N) "files named sph-* on the desktop: $onDesk (twice $N with the copies); icons still in the fence: $inA"
+  Get-ChildItem -LiteralPath $PfDesk -Filter 'sph-*' | Where-Object { $_.Name -notmatch '^sph-\d{4}\.zzq$' } | Remove-Item -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 2
   $pos = SpLogLen
   # To the other fence.
   $w = (FenceGet 'SP 乙').windowRect

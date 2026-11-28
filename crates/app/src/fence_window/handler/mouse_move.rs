@@ -429,6 +429,9 @@ pub(super) fn on_mousemove(
                     .flatten();
                 let mut outcome =
                     dragdrop::do_drag_drop(hwnd, &obj, dragdrop::ALL_EFFECTS, skip_drop, describe);
+                if shield.as_ref().is_some_and(|s| s.refused.get()) {
+                    outcome.dropped = false;
+                }
                 drop(shield);
                 if outcome.dropped
                     && outcome.effect == DropEffect::None
@@ -864,43 +867,71 @@ const SHIELD_FROM: usize = 20;
 struct DragShield {
     // Revoked before the window goes.
     _target: dragdrop::DropTargetRegistration,
-    _window: pecofence_platform::window::Window,
+    _window: std::rc::Rc<pecofence_platform::window::Window>,
+    /// A drop with Ctrl or Alt held reached the shield: the drag counts as cancelled (the
+    /// source would take "dropped on the desktop, no effect" for a move of the icons).
+    refused: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
-struct ShieldTarget;
+struct ShieldTarget {
+    window: std::rc::Rc<pecofence_platform::window::Window>,
+    /// A drop came with Ctrl or Alt held (see `DragShield::refused`).
+    refused: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl ShieldTarget {
+    /// The keys ask for a copy or a shortcut: that is Windows' desktop's to make (copies with
+    /// its own names, "- Shortcut" links). The shield goes out of the way for the rest of
+    /// this drag, and the desktop under it meets the drag as it does with fewer icons.
+    fn steps_aside(&self, key_state: u32) -> bool {
+        if dragdrop::modifier_effect(key_state, true) == DropEffect::Move {
+            return false;
+        }
+        tracing::info!(
+            key_state,
+            "drag shield: Ctrl or Alt is held, it goes out of the way and Windows' desktop takes the drag"
+        );
+        self.window.hide();
+        true
+    }
+}
 
 impl dragdrop::DropHandler for ShieldTarget {
     fn drag_enter(
         &mut self,
         _data: &pecofence_platform::dragdrop::IDataObject,
-        _key_state: u32,
+        key_state: u32,
         _pt: dragdrop::DragPoint,
         _allowed: u32,
     ) -> DropEffect {
+        if self.steps_aside(key_state) {
+            return DropEffect::None;
+        }
         DropEffect::Move
     }
 
-    fn drag_over(
-        &mut self,
-        _key_state: u32,
-        _pt: dragdrop::DragPoint,
-        _allowed: u32,
-    ) -> DropEffect {
+    fn drag_over(&mut self, key_state: u32, _pt: dragdrop::DragPoint, _allowed: u32) -> DropEffect {
+        if self.steps_aside(key_state) {
+            return DropEffect::None;
+        }
         DropEffect::Move
     }
 
     fn drag_leave(&mut self) {}
 
-    /// The release ends in the drop source before it gets here; one that still comes (Ctrl or
-    /// Alt held: a copy or a shortcut is asked for) writes nothing.
+    /// The release of a plain move ends in the drop source before it gets here. A drop that
+    /// still comes with Ctrl or Alt held (pressed with the release, before the shield could
+    /// step aside) is refused: nothing is copied, and the source moves nothing either.
     fn drop(
         &mut self,
         _data: &pecofence_platform::dragdrop::IDataObject,
-        _key_state: u32,
+        key_state: u32,
         _pt: dragdrop::DragPoint,
         _allowed: u32,
     ) -> DropEffect {
-        tracing::info!("drag shield: a drop came to it, nothing done");
+        let refused = dragdrop::modifier_effect(key_state, true) != DropEffect::Move;
+        self.refused.set(refused);
+        tracing::info!(refused, "drag shield: a drop came to it, nothing done");
         DropEffect::None
     }
 }
@@ -940,10 +971,16 @@ impl DragShield {
                 }))
                 .ok()
         });
-        let window = made?;
-        let target =
-            dragdrop::DropTargetRegistration::register(window.hwnd(), Box::new(ShieldTarget))
-                .ok()?;
+        let window = std::rc::Rc::new(made?);
+        let refused = std::rc::Rc::new(std::cell::Cell::new(false));
+        let target = dragdrop::DropTargetRegistration::register(
+            window.hwnd(),
+            Box::new(ShieldTarget {
+                window: window.clone(),
+                refused: refused.clone(),
+            }),
+        )
+        .ok()?;
         // Under every window there is: the fences and other programs' windows get the drag as
         // before, the shield only where the bare desktop would.
         let shown = window.set_bounds_z(
@@ -966,6 +1003,7 @@ impl DragShield {
         Some(Self {
             _target: target,
             _window: window,
+            refused,
         })
     }
 }
