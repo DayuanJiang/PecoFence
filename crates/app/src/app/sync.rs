@@ -322,48 +322,56 @@ impl App {
         }
         // Files let go on the bare desktop a few pixels beside a fence were meant for that fence
         // (`Command::NewDesktopIconsAt`): Explorer's desktop took the drop, so the files that
-        // are new on the desktop go into the fence, selected when they show, as files dropped
-        // on the fence itself. A copy of several files writes them one after another: each
-        // batch that brings some makes the claim stand for the next (`dnd::DROP_PLACE_FOR`
-        // after the last one), and all of them are selected together.
-        if let Some((fence, since, mut claimed)) = self.beside_drop.take() {
-            if since.elapsed() <= super::dnd::DROP_PLACE_FOR
-                && let Some(desktop) = shell::user_desktop()
-            {
-                let new: Vec<PathBuf> = events
-                    .iter()
-                    .filter_map(|ev| match ev {
-                        FsEvent::Added(p)
-                            if p.parent() == Some(desktop.as_path())
-                                && !self.pending_routes.iter().any(|r| r.path == *p) =>
-                        {
-                            Some(p.clone())
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                if new.is_empty() {
-                    self.beside_drop = Some((fence, since, claimed));
-                } else {
-                    tracing::info!(
-                        %fence,
-                        files = new.len(),
-                        before = claimed.len(),
-                        "new desktop files after a drop beside a fence: they go into it"
-                    );
-                    for path in &new {
-                        self.pending_routes.push(PendingRoute {
-                            fence,
-                            path: path.clone(),
-                            since: Instant::now(),
-                            rename: false,
-                        });
+        // are new on the desktop go into the fence, as files dropped on the fence itself. A
+        // copy of several files writes them one after another: each batch that brings some
+        // makes the claim stand for the next (`BesideDrop::until`). The first batch is
+        // selected and the fence takes the keyboard; the later ones join that selection only
+        // while its record is still there, that is, while the user has not selected anything
+        // else (`select_pasted`): they never take the selection or the keyboard back.
+        if let Some(mut claim) = self.beside_drop.take()
+            && Instant::now() < claim.until
+            && let Some(desktop) = shell::user_desktop()
+        {
+            let fence = claim.fence;
+            let new: Vec<PathBuf> = events
+                .iter()
+                .filter_map(|ev| match ev {
+                    FsEvent::Added(p)
+                        if p.parent() == Some(desktop.as_path())
+                            && !self.pending_routes.iter().any(|r| r.path == *p) =>
+                    {
+                        Some(p.clone())
                     }
-                    claimed.extend(new);
-                    self.dropped_files_expected(fence, claimed.clone(), Vec::new(), &[], None);
-                    self.beside_drop = Some((fence, Instant::now(), claimed));
+                    _ => None,
+                })
+                .collect();
+            if !new.is_empty() {
+                let first = claim.claimed.is_empty();
+                let joined = !first && self.pasted.as_ref().is_some_and(|p| p.fence == fence);
+                tracing::info!(
+                    %fence,
+                    files = new.len(),
+                    before = claim.claimed.len(),
+                    selected = first || joined,
+                    "new desktop files after a drop beside a fence: they go into it"
+                );
+                for path in &new {
+                    self.pending_routes.push(PendingRoute {
+                        fence,
+                        path: path.clone(),
+                        since: Instant::now(),
+                        rename: false,
+                    });
                 }
+                claim.claimed.extend(new.iter().cloned());
+                if first {
+                    self.dropped_files_expected(fence, new, Vec::new(), &[], None);
+                } else if let Some(p) = self.pasted.as_mut().filter(|p| p.fence == fence) {
+                    p.paths.extend(new);
+                }
+                claim.until = (Instant::now() + super::dnd::DROP_PLACE_FOR).min(claim.end);
             }
+            self.beside_drop = Some(claim);
         }
         // Copies a paste is still making go into the fence pasted into, before the sync below
         // would file them by the rules.

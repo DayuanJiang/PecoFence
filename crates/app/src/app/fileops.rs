@@ -353,13 +353,25 @@ impl App {
         }
     }
 
-    /// A transfer has ended. The files of the last paste or drop whose name was taken at the
-    /// destination when it started (`Pasted::held`, those of them `mine` names): the ones in
-    /// `written` were replaced by the dropped files and count as dropped from now on, so they
-    /// are selected with the others; the ones the user skipped in Windows' question are the
-    /// files that stood there before, and stay unselected.
-    fn settle_held(&mut self, mine: impl Fn(&Path) -> bool, written: &[PathBuf]) {
-        let Some(p) = self.pasted.as_mut() else {
+    /// The record of a paste or drop into `to` belongs to the file operation that was just
+    /// started for it (`running`: how many ran before): only that operation's end settles the
+    /// names that wait in it (`settle_held`).
+    pub(super) fn pasted_carried_by_last_op(&mut self, to: FenceId, running: usize) {
+        if self.fileops_running > running
+            && let Some(p) = self.pasted.as_mut().filter(|p| p.fence == to)
+        {
+            p.op = Some(self.fileop_serial);
+        }
+    }
+
+    /// The transfer `serial` has ended. The files of the paste or drop it carried whose name
+    /// was taken at the destination when it started (`Pasted::held`, those of them `mine`
+    /// names): the ones in `written` were replaced by the dropped files and count as dropped
+    /// from now on, so they are selected with the others; the ones the user skipped in
+    /// Windows' question are the files that stood there before, and stay unselected. The
+    /// record of another paste or drop (a later one into the same folder) is left alone.
+    fn settle_held(&mut self, serial: u64, mine: impl Fn(&Path) -> bool, written: &[PathBuf]) {
+        let Some(p) = self.pasted.as_mut().filter(|p| p.op == Some(serial)) else {
             return;
         };
         let (settled, rest): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut p.held)
@@ -496,7 +508,7 @@ impl App {
                 // However it ended: what it wrote over a file of the same name is part of the
                 // drop or paste, what the user skipped is not.
                 let written = made_paths(&made);
-                self.settle_held(|p| p.parent() == Some(dest.as_path()), &written);
+                self.settle_held(serial, |p| p.parent() == Some(dest.as_path()), &written);
                 match &result {
                     Ok(true) => {
                         tracing::info!(count = sources.len(), copy, dest = %dest.display(), "placed into folder")
@@ -532,46 +544,58 @@ impl App {
             } => {
                 self.settle_cut_paste(serial, matches!(result, Ok(true)));
                 let written = made_paths(&made);
-                self.settle_held(|p| same_name.iter().any(|s| s == p), &written);
+                self.settle_held(serial, |p| same_name.iter().any(|s| s == p), &written);
+                // However the operation ended: a desktop file of the same name that Windows
+                // replaced is the dropped file from then on and goes into the fence, also
+                // when a later question was cancelled.
+                let replaced: Vec<ItemId> = same_name
+                    .iter()
+                    .filter(|p| written.iter().any(|w| same_file(w, p)))
+                    .filter_map(|p| self.state.item_by_path(p))
+                    .collect();
+                if !same_name.is_empty() {
+                    tracing::info!(
+                        fence = %to,
+                        same_name = same_name.len(),
+                        replaced = replaced.len(),
+                        went_through = matches!(result, Ok(true)),
+                        "desktop files with the name of a dropped file: the replaced ones go into the fence dropped on"
+                    );
+                }
+                if !replaced.is_empty() {
+                    self.move_items_placed(&replaced, to, None);
+                }
+                // A cancelled or failed operation withdraws the routes of the files that never
+                // came. The ones Windows did write before it stopped keep theirs: they are
+                // on the desktop now, and the user dropped them on this fence.
+                let never_came =
+                    |p: &PathBuf| routed.contains(p) && !written.iter().any(|w| same_file(w, p));
                 match result {
                     Ok(true) => {
                         tracing::info!(count = routed.len(), copy, what, "files transferred");
-                        let replaced: Vec<ItemId> = same_name
-                            .iter()
-                            .filter(|p| written.iter().any(|w| same_file(w, p)))
-                            .filter_map(|p| self.state.item_by_path(p))
-                            .collect();
-                        if !same_name.is_empty() {
-                            tracing::info!(
-                                fence = %to,
-                                same_name = same_name.len(),
-                                replaced = replaced.len(),
-                                "desktop files with the name of a dropped file: the replaced ones go into the fence dropped on"
-                            );
-                        }
-                        if !replaced.is_empty() {
-                            self.move_items_placed(&replaced, to, None);
-                        }
-                        // The expiry counts from the end of the copy for files still to appear.
-                        for r in self.pending_routes.iter_mut() {
-                            if routed.contains(&r.path) {
-                                r.since = Instant::now();
-                            }
-                        }
                     }
                     Ok(false) => {
-                        tracing::info!("move to desktop cancelled by user");
-                        self.pending_routes.retain(|r| !routed.contains(&r.path));
-                        self.route_places.retain(|p, _| !routed.contains(p));
+                        tracing::info!(
+                            arrived = written.len(),
+                            "move to desktop cancelled by user"
+                        );
+                        self.pending_routes.retain(|r| !never_came(&r.path));
+                        self.route_places.retain(|p, _| !never_came(p));
                     }
                     Err(e) => {
-                        tracing::warn!(error = %e, "move to desktop failed");
-                        self.pending_routes.retain(|r| !routed.contains(&r.path));
-                        self.route_places.retain(|p, _| !routed.contains(p));
+                        tracing::warn!(error = %e, arrived = written.len(), "move to desktop failed");
+                        self.pending_routes.retain(|r| !never_came(&r.path));
+                        self.route_places.retain(|p, _| !never_came(p));
                         self.toast(pecofence_core::i18n::format(
                             "移动到桌面失败：{0}",
                             std::slice::from_ref(&e),
                         ));
+                    }
+                }
+                // The expiry counts from the end of the operation for files still to appear.
+                for r in self.pending_routes.iter_mut() {
+                    if routed.contains(&r.path) {
+                        r.since = Instant::now();
                     }
                 }
             }

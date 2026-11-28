@@ -356,6 +356,23 @@ struct Pasted {
     /// it joins `paths` only when the operation reports that it wrote it (replaced, not
     /// skipped), see `settle_held`. The record stays while any is waiting.
     held: Vec<PathBuf>,
+    /// The file operation that carries the files (its serial), when one was started: its end,
+    /// and no other operation's, settles `held`.
+    op: Option<u64>,
+}
+
+/// Runtime-only: files were let go on the bare desktop a few pixels beside `fence` (by another
+/// program, or as a copy or shortcut dragged out of a fence), so the files that are new on
+/// the desktop go into it, see `Command::NewDesktopIconsAt` and `on_fs_changed`.
+struct BesideDrop {
+    fence: FenceId,
+    /// The claim stands until then: `dnd::DROP_PLACE_FOR` after the drop, and after each
+    /// batch of new files it took (a copy writes its files one after another).
+    until: Instant,
+    /// Never longer than this (`dnd::DROP_CLAIM_MAX` after the drop).
+    end: Instant,
+    /// The files taken so far.
+    claimed: Vec<PathBuf>,
 }
 
 pub struct Args {
@@ -401,7 +418,9 @@ pub struct App {
     marquee_base: Option<Vec<(HWND, FenceId)>>,
     /// The last right-click on the bare desktop (Windows' desktop menu opened there): the next
     /// new icons of 「桌面」 placed freely go under it, as 新建 and 粘贴 put them on a Windows
-    /// desktop (#238). Taken by the first icons placed, or too old after `MENU_PLACE_FOR`.
+    /// desktop (#238). With the time until which it stands (`MENU_PLACE_FOR` after a click,
+    /// `dnd::DROP_PLACE_FOR` after a drop that was only heard); taken by the first icons
+    /// placed.
     desktop_menu_at: Option<(Instant, POINT)>,
     /// Whether 「桌面」 had saved cells in the last arrange: cells gone since mean a sort lined
     /// the icons up again, and a right-click before it is dropped.
@@ -551,14 +570,11 @@ pub struct App {
     /// within `SHELL_DROP_CLAIM_SECS` that adds shortcuts puts them into it (the shell writes
     /// some after `Drop` returned), see `on_fs_changed`.
     shell_drop_claim: Option<(FenceId, Instant)>,
-    /// The fence beside which files were let go on the bare desktop (by another program, or
-    /// as a copy or shortcut dragged out of a fence), and when: the first desktop change
-    /// batch within `dnd::DROP_PLACE_FOR` that adds files puts them into it, see
-    /// `Command::NewDesktopIconsAt` and `on_fs_changed`.
-    beside_drop: Option<(FenceId, Instant, Vec<PathBuf>)>,
-    /// Where files were let go on the bare desktop (`Command::NewDesktopIconsAt`), and when
-    /// the last of their icons took its cell: a copy of several files brings them one after
-    /// another, and each arrival makes the place stand for the next (`dnd::DROP_PLACE_FOR`).
+    beside_drop: Option<BesideDrop>,
+    /// Where files were let go on the bare desktop (`Command::NewDesktopIconsAt`): a copy of
+    /// several files brings them one after another, and each arrival makes the place
+    /// (`desktop_menu_at`) stand for the next, `dnd::DROP_PLACE_FOR` long, until the time
+    /// kept here (`dnd::DROP_CLAIM_MAX` after the drop).
     desktop_drop_at: Option<(Instant, POINT)>,
     /// Pastes still copying files within their own folder, see `PasteDup`.
     paste_dups: Vec<PasteDup>,
@@ -3243,26 +3259,24 @@ impl App {
                     // New icons took their cells: a right-click before them was for them, the
                     // next new ones take the first free cells again.
                     if cells.iter().any(|(id, _)| !from.contains_key(id))
-                        && let Some((_, used)) = self.desktop_menu_at.take()
+                        && let Some((until, used)) = self.desktop_menu_at.take()
                     {
                         tracing::debug!("desktop menu's click used by the new icons");
                         // A drop of several files (a copy writes them one after another):
                         // the place stands for the ones still to come.
-                        if let Some((at, pt)) = self.desktop_drop_at.take()
-                            && (pt.x, pt.y) == (used.x, used.y)
-                            && at.elapsed() <= dnd::DROP_PLACE_FOR
-                        {
-                            tracing::debug!(
-                                ?pt,
-                                "files let go on the bare desktop: the place stands for the next ones of the drop"
-                            );
-                            self.desktop_drop_at = Some((Instant::now(), pt));
-                            self.desktop_menu_at = Some((
-                                Instant::now()
-                                    .checked_sub(fences::MENU_PLACE_FOR - dnd::DROP_PLACE_FOR)
-                                    .unwrap_or_else(Instant::now),
-                                pt,
-                            ));
+                        let now = Instant::now();
+                        match self.desktop_drop_at {
+                            Some((end, pt))
+                                if (pt.x, pt.y) == (used.x, used.y) && now < until && now < end =>
+                            {
+                                tracing::debug!(
+                                    ?pt,
+                                    "files let go on the bare desktop: the place stands for the next ones of the drop"
+                                );
+                                self.desktop_menu_at =
+                                    Some(((now + dnd::DROP_PLACE_FOR).min(end), pt));
+                            }
+                            _ => self.desktop_drop_at = None,
                         }
                     }
                     self.schedule_save();
@@ -3315,7 +3329,9 @@ impl App {
                         .partition(|p| p.exists());
                     self.dropped_files_expected(to, expected, held, &[], None);
                 }
+                let running = self.fileops_running;
                 self.transfer_files_into_portal(paths, to, mode);
+                self.pasted_carried_by_last_op(to, running);
             }
             Command::ExternalDrop {
                 paths,
@@ -3418,6 +3434,7 @@ impl App {
                             p.held.extend(same_name.iter().cloned());
                         }
                         let owner = self.window_for(to).map(|w| w.hwnd());
+                        let running = self.fileops_running;
                         self.start_fileop(FileOp {
                             paths: foreign,
                             dest: desktop,
@@ -3433,6 +3450,7 @@ impl App {
                                 made: Default::default(),
                             },
                         });
+                        self.pasted_carried_by_last_op(to, running);
                     }
                 }
                 if !ids.is_empty() {
@@ -3461,24 +3479,39 @@ impl App {
                         fence = %to,
                         "files let go on the bare desktop beside a fence: the new files of the next seconds go into it"
                     );
-                    self.beside_drop = Some((to, Instant::now(), Vec::new()));
+                    let now = Instant::now();
+                    self.beside_drop = Some(BesideDrop {
+                        fence: to,
+                        until: now + dnd::DROP_PLACE_FOR,
+                        end: now + dnd::DROP_CLAIM_MAX,
+                        claimed: Vec::new(),
+                    });
+                    // The place of an earlier drop on the bare desktop is not for these files.
+                    if let Some((_, old)) = self.desktop_drop_at.take()
+                        && self
+                            .desktop_menu_at
+                            .is_some_and(|(_, at)| (at.x, at.y) == (old.x, old.y))
+                    {
+                        self.desktop_menu_at = None;
+                    }
                 } else {
                     tracing::debug!(
                         ?pt,
                         guessed,
                         "files let go on the bare desktop: their new icons go where they were let go"
                     );
+                    // An earlier drop beside a fence no longer claims what comes now.
+                    self.beside_drop = None;
                     // A guess is good for the drop it was made for: a few seconds, where the
                     // desktop menu's click stands for half a minute.
-                    let since = if guessed {
-                        Instant::now()
-                            .checked_sub(fences::MENU_PLACE_FOR - dnd::DROP_PLACE_FOR)
-                            .unwrap_or_else(Instant::now)
+                    let now = Instant::now();
+                    let stands = if guessed {
+                        dnd::DROP_PLACE_FOR
                     } else {
-                        Instant::now()
+                        fences::MENU_PLACE_FOR
                     };
-                    self.desktop_menu_at = Some((since, pt));
-                    self.desktop_drop_at = Some((Instant::now(), pt));
+                    self.desktop_menu_at = Some((now + stands, pt));
+                    self.desktop_drop_at = Some((now + dnd::DROP_CLAIM_MAX, pt));
                 }
             }
             Command::ExternalUrlDrop {

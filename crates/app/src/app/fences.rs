@@ -633,7 +633,7 @@ impl App {
         }
         let menu_at = self
             .desktop_menu_at
-            .filter(|(at, _)| at.elapsed() < MENU_PLACE_FOR)
+            .filter(|(until, _)| Instant::now() < *until)
             .map(|(_, pt)| (pt.x, pt.y));
         w.set_desktop_area(Some(crate::fence_window::DesktopArea {
             work,

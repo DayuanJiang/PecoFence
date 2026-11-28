@@ -713,6 +713,40 @@ function P04() {
   CloseDialogs
 }
 
+# Second review of the merged round: S9 (what arrived before an operation was cancelled).
+function P17() {
+  trap { PfTrap $_; continue }
+  Case 'S9 an operation cancelled after some of its files arrived'
+  # Windows moves the first file, then stops at one that is open in another program: 取消
+  # there ends the operation, and the file that arrived stays in the fence (it did before the
+  # review too: this guards the change of S9). A replaced file followed by a cancel, S9
+  # itself, could not be made on the test box: Windows asks about taken names last, and a copy
+  # of 1.6 GB is over in 0.6 s.
+  Setup0 (DumpScript 250 12)
+  Pf fence create --title Docs --rect '700,60,300,260' | Out-Null
+  $script:ExSrc = ExOpen "$Dn\src" 10 60 640 420 -Icons
+  Set-Content -LiteralPath "$Dn\src\r0 新来.txt" 'new name'
+  Set-Content -LiteralPath "$Dn\src\r2 占用.txt" 'in use'
+  Start-Sleep -Seconds 2
+  $lock = [IO.File]::Open("$Dn\src\r2 占用.txt", 'Open', 'Read', 'None')
+  $f = FR 'Docs'
+  $p = ExSelect $script:ExSrc @('r0 新来.txt', 'r2 占用.txt')
+  $pos = LogPos
+  Carry $p[0] $p[1] ($f.x + 150) ($f.y + 190)
+  LetGo
+  Start-Sleep -Seconds 3
+  $d1 = Dialogs
+  $ok = OcrClick 'Cancel'
+  Start-Sleep -Seconds 3
+  $lock.Close()
+  CloseDialogs
+  $cancelled = @(LogSince $pos 'move to desktop cancelled by user').Count -eq 1
+  $arrived = Test-Path -LiteralPath (Join-Path $PfDesk 'r0 新来.txt')
+  Check 'S9 the test made the case: the first file arrived, then the operation was cancelled at the file in use' ($ok -and $cancelled -and $arrived -and (Test-Path -LiteralPath "$Dn\src\r2 占用.txt") -and $d1 -match 'File In Use') "clicked Cancel $ok; cancelled $cancelled; the first file is on the desktop $arrived; window: $($d1.Substring(0, [math]::Min(80, $d1.Length)))"
+  Check 'S9 the file that arrived before the cancel is in the fence it was dropped on' ((ItemFence 'r0 新来.txt') -eq 'Docs') "the file is in '$(ItemFence 'r0 新来.txt')'"
+  CloseWindows
+}
+
 function P11() {
   trap { PfTrap $_; continue }
   Case '11 the fences while File Explorer asks about a file dragged out of a fence'
@@ -962,6 +996,36 @@ function P06() {
   Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Check 'R5 a text selection that ends over the bare desktop is no drop: a file that is new right after goes to the first free cell' ($under -match 'Progman|WorkerW' -and $heard -eq 0 -and $cell -ne $at -and $cell -match '^[0-2],') "released over $under at cell $at; taken for a drop $heard times; the new file is in cell $cell"
+
+  Case '06 a drop beside a fence: later files leave the selection alone, and a drop elsewhere ends it (review 2, S8)'
+  Start-Sleep -Seconds 4
+  Set-Content -LiteralPath "$Dn\src\e11 先.png" 'x'; Set-Content -LiteralPath "$Dn\src\e12 后.png" 'x'
+  Start-Sleep -Seconds 2
+  $p = ExSelect $script:ExSrc @('e11 先.png')
+  Carry $p[0] $p[1] $gx ($gy + 100) @() -rest 300
+  LetGo
+  Start-Sleep -Milliseconds 900
+  # the user selects another icon of the fence, then a later file of the "same drop" arrives
+  $mine = ItemPt 'Work' 'k1 复制'
+  [G]::Click($mine[0], $mine[1]); Start-Sleep -Milliseconds 500
+  Set-Content -LiteralPath (Join-Path $PfDesk 'e13 晚到.png') 'x'
+  Start-Sleep -Seconds 3
+  Check 'S8 a later file of a drop beside a fence goes into the fence and leaves the user''s selection alone' ((ItemFence 'e13 晚到.png') -eq 'Work' -and (DumpNum 'Work' 'selected') -eq 1 -and (DumpText 'Work') -match 'focused=Some\("k1') "the later file is in '$(ItemFence 'e13 晚到.png')'; $(DumpText 'Work')"
+  Start-Sleep -Seconds 4
+  # a copy let go beside the fence, and within three seconds another file let go far from it
+  Set-Content -LiteralPath "$Dn\src\e14 旁边.png" 'x'
+  Start-Sleep -Seconds 2
+  $spot8 = FreeSpot 300 640
+  $far = ExItem $script:ExSrc 'e12 后.png'
+  $pFar = ExPt $far
+  $p = ExSelect $script:ExSrc @('e14 旁边.png')
+  Carry $p[0] $p[1] $gx ($gy + 100) @(0x11) -rest 200
+  LetGo @(0x11)
+  Carry $pFar[0] $pFar[1] $spot8[0] $spot8[1] @() -rest 200
+  LetGo
+  [G]::MoveTo($spot8[0] + 200, $spot8[1] - 100)
+  Start-Sleep -Seconds 4
+  Check 'S8 a file let go elsewhere on the bare desktop right after a drop beside a fence stays on the desktop' ((ItemFence 'e14 旁边.png') -eq 'Work' -and (ItemFence 'e12 后.png') -ne 'Work' -and -not (Test-Path -LiteralPath "$Dn\src\e12 后.png")) "the first file is in '$(ItemFence 'e14 旁边.png')', the second in '$(ItemFence 'e12 后.png')', cell $(CellOf 'e12 后.png')"
 }
 
 if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'ABCD' }
@@ -980,6 +1044,7 @@ if ($Part -match 'B') {
 }
 if ($Part -match 'D') {
   if (Wanted '04') { P04 }
+  if (Wanted '17') { P17 }
 }
 if ($Part -match 'C') {
   if (Wanted '11') { P11 }

@@ -54,6 +54,10 @@ use pecofence_platform::winevent::{SYSTEM_MENUPOPUPEND, SYSTEM_MENUPOPUPSTART};
 /// How long a mouse release over the bare desktop stands for a drop there
 /// (`watch_desktop_drops`): the dropped files show on the desktop well within it.
 pub(super) const DROP_PLACE_FOR: Duration = Duration::from_secs(3);
+/// The longest a drop on the bare desktop goes on taking the files that keep arriving (each
+/// one within `DROP_PLACE_FOR` of the one before): a stream of new desktop files that never
+/// pauses is not one drop for ever.
+pub(super) const DROP_CLAIM_MAX: Duration = Duration::from_secs(120);
 /// A menu that opens this close to such a release is the one a right-button drag ends in.
 const DROP_MENU_WITHIN: Duration = Duration::from_secs(1);
 /// No menu stays open this long: a count of open menus older than this is a lost one.

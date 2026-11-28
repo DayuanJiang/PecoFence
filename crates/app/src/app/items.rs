@@ -354,7 +354,7 @@ impl App {
     /// of the click; with no fence there that can take them they stay in 「桌面」. One new empty
     /// file or folder (what 新建 makes) gets its name box, as Windows starts renaming it.
     pub(super) fn route_to_menu_monitor(&mut self, added: &[PathBuf]) {
-        let Some((at, pt)) = self.desktop_menu_at else {
+        let Some((until, pt)) = self.desktop_menu_at else {
             return;
         };
         let Some(inbox) = self.state.inbox_id() else {
@@ -393,10 +393,7 @@ impl App {
                 }
             }),
         };
-        if new.is_empty()
-            || inbox_rect.is_some_and(on_wa)
-            || at.elapsed() >= super::fences::MENU_PLACE_FOR
-        {
+        if new.is_empty() || inbox_rect.is_some_and(on_wa) || Instant::now() >= until {
             return;
         }
         // Plain fences that show their items on that monitor now: not a folder, smart or tool
@@ -1645,6 +1642,7 @@ impl App {
             left,
             since: Instant::now(),
             held: Vec::new(),
+            op: None,
         }
     }
 
@@ -1716,7 +1714,14 @@ impl App {
                 chosen = got;
             }
         }
+        // A drop beside this fence that still takes files (`BesideDrop`) keeps the record:
+        // the later files join it while the selection is still what it left.
+        let claiming = self
+            .beside_drop
+            .as_ref()
+            .is_some_and(|c| c.fence == fence && Instant::now() < c.until);
         let done = !copying
+            && !claiming
             && p.held.is_empty()
             && ids.len() >= keys.len()
             && ids.iter().all(|id| chosen.contains(id));
@@ -2137,7 +2142,7 @@ impl App {
                 "files of a folder fence let go on the desktop: their icons will land at that point"
             );
             self.desktop_menu_at = Some((
-                Instant::now(),
+                Instant::now() + super::fences::MENU_PLACE_FOR,
                 POINT {
                     x: at.cursor.0,
                     y: at.cursor.1,
