@@ -273,7 +273,7 @@ fn menu_asks(asked: &[Option<(i32, i32)>], windows_places: bool, menu: bool) -> 
 
 /// Height (DIPs) a selected full name may take below a cell of `m`. Without labels nothing
 /// unfolds, so there is none.
-fn unfold_room_dip(m: &GridMetrics) -> f32 {
+pub(super) fn unfold_room_dip(m: &GridMetrics) -> f32 {
     if m.label_lines == 0 {
         return 0.0;
     }

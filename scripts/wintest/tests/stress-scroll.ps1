@@ -7,6 +7,8 @@
 #   --var Part=P  the picture after a scroll is the one a full draw gives, pixel for pixel
 #   --var Part=D  review R3: the wheel under an icon held over the fence (the fence shows the drop
 #                 highlight with its border): every frame is drawn in full
+#   --var Part=U  review R4: the full name of a selected icon (six lines under a 32 px icon with one
+#                 name line) stays whole when a scroll brings in the rows under it
 # Part T writes shots\scroll.tsv (one line per run) for the before / after numbers.
 if (-not $Part) { $Part = 'T' }
 if (-not $N) { $N = 500 }
@@ -19,6 +21,9 @@ CloseWindows
 # Files with Chinese names of mixed length.
 $words = '季度预算', '客户往来', '合同', '最终版', '会议纪要', '图', '项目计划书', '发票', '报价单修订稿', '照片', '说明', '备份', '设计稿', '第三季度销售数据汇总', '清单'
 $dir = 'C:\pf\run\many'; New-Item -ItemType Directory -Force $dir | Out-Null
+# Part U: a name of six lines when it unfolds, in the third row of 32 px icons (20 in a row).
+$long = '0050 季度预算客户往来合同最终版会议纪要项目计划书发票报价单修订稿照片说明备份设计稿第三季度销售数据汇总清单存档'
+if ($Part -eq 'U') { [IO.File]::WriteAllText("$dir\$long.txt", 'x') }
 if ($Part -eq 'D') { [IO.File]::WriteAllText("$PfDesk\st-held.txt", 'x') }
 for ($i = 1; $i -le [int]$N; $i++) {
   $name = $words[$i % 15] + $(if ($i % 3 -eq 0) { $words[($i * 7) % 15] } else { '' }) + $(if ($i % 5 -eq 0) { ' ' + $words[($i * 11) % 15] } else { '' })
@@ -88,6 +93,40 @@ if ($Part -eq 'D') {
   Check 'D no frame moved the picture it had: the highlight''s border and the insertion line stand still while the icons move' ($draws.Count -ge 10 -and $moved.Count -eq 0) "$($moved.Count) of $($draws.Count) frames moved the picture"
   Pf item move --glob 'st-held*' --to desktop 2>$null | Out-Null
   Remove-Item "$PfDesk\st-held.txt" -Force -ErrorAction SilentlyContinue
+}
+
+if ($Part -eq 'U') {
+  Case 'U the full name of the selected icon under a scroll'
+  Pf fence set Many iconSize 32 | Out-Null; Pf fence set Many labelLines 1 | Out-Null; Start-Sleep -Seconds 2
+  $names = @(@(PfJson item list --fence Many) | Where-Object { $_ -and $_.id } | ForEach-Object { $_.fileName })
+  $at = 0; for ($k = 0; $k -lt $names.Count; $k++) { if ($names[$k] -like '0050 季度预算客户*') { $at = $k } }
+  $worstD = 0; $worstH = 0; $tried = 0; $parts = 0
+  # The name stands in the third row and ends 142 px under its cell's top, 14 px past twice the
+  # cell's height. In a fence whose view is 264 to 278 px tall those last lines lie on the strip
+  # a wheel notch brings in while twice the cell's height ends above it: heights 2 px apart.
+  for ($fh = 290; $fh -le 330; $fh += 2) {
+    Pf fence resize Many --h $fh | Out-Null; Start-Sleep -Milliseconds 700
+    $wr = (FenceGet Many).windowRect
+    $f = FenceGet Many; $cols = [int]$f.fit.columns; $pitch = $wr.w / $cols
+    $ix = [int]($wr.x + ($at % $cols) * $pitch + $pitch / 2); $iy = $wr.y + 36 + 8 + [int]([math]::Floor($at / $cols)) * 64 + 16
+    [G]::Click($ix, $iy); Start-Sleep -Milliseconds 300
+    # over the scrollbar's strip: no icon takes the hover, and the wheel scrolls
+    [G]::MoveTo($wr.x + $wr.w - 5, $wr.y + [int]($wr.h / 2)); Start-Sleep -Milliseconds 1500
+    $from = (LogLines).Count
+    [CW]::Wheel(-1); Start-Sleep -Milliseconds 900
+    $a = [Px]::Grab($wr.x + 4, $wr.y + 40, $wr.w - 40, $wr.h - 48)
+    $parts += @(LogLines | Select-Object -Skip $from | Where-Object { $_ -match 'content draw' -and $_ -match 'part="?scrolled' }).Count
+    # a full draw of the same: the pointer comes onto an icon far from the name and goes back
+    [G]::MoveTo($wr.x + 40, $wr.y + $wr.h - 30); Start-Sleep -Milliseconds 500
+    [G]::MoveTo($wr.x + $wr.w - 5, $wr.y + [int]($wr.h / 2)); Start-Sleep -Milliseconds 900
+    $b = [Px]::Grab($wr.x + 4, $wr.y + 40, $wr.w - 40, $wr.h - 48)
+    $d = [Px]::Diff($a, $b, 0, $wr.w - 41, 0, $wr.h - 49)
+    $tried++
+    if ($d -gt $worstD) { $worstD = $d; $worstH = $fh; $a.Save("$PfShots\U-scrolled.png"); $b.Save("$PfShots\U-full.png") }
+    [CW]::Wheel(1); Start-Sleep -Milliseconds 700
+  }
+  Check 'U frames of the scrolls moved the picture' ($parts -ge 21) "$parts frames at $tried fence heights"
+  Check 'U at every fence height the picture after the scroll equals a full draw: the name keeps its last lines' ($worstD -lt 0.001) "largest mean difference of the pixels $worstD at a fence height of $worstH (of $tried)"
 }
 
 if ($Part -eq 'P') {

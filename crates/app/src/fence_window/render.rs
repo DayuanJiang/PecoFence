@@ -2690,12 +2690,15 @@ impl FenceViewState {
             self.anchor_index.filter(|a| self.selected.contains(a)),
             self.focus_index(),
         ];
+        // How far below its cell a full name reaches: under a 32 px icon with one name line
+        // that is more than the cell's height again (six lines), which was taken for it.
+        let reach = super::desktop_layout::unfold_room_dip(&grid.metrics) + 4.0;
         let part = part.filter(|p| {
             !placed.iter().any(|&(i, _, y, _)| {
                 outside.contains(&Some(i)) && {
                     let c = grid.cell(i);
                     p.strip.is_some_and(|s| {
-                        (y + 2.0 * c.h) * scale > s[1] as f32 && y * scale - 4.0 < s[3] as f32
+                        (y + c.h + reach) * scale > s[1] as f32 && y * scale - 4.0 < s[3] as f32
                     })
                 }
             })

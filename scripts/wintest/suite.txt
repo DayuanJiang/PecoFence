@@ -449,6 +449,7 @@ st-scroll-time     1   ec2    release stress-scroll.ps1              --var Part=
 st-scroll-glass    1   ec2    release stress-scroll.ps1              --var Part=T --var Style=liquidGlass
 st-scroll-pixels   2   ec2    release stress-scroll.ps1              --var Part=P
 st-scroll-held     1   ec2    release stress-scroll.ps1              --var Part=D
+st-scroll-name     3   ec2    release stress-scroll.ps1              --var Part=U
 # name's text, with the fence in front), Ctrl+Backspace in the name box, Delete five times.
 stress-fileops     2   ec2    release stress-fileops.ps1
 stress-dndout-A    3   ec2    release stress-dndout.ps1              --var Part=A
