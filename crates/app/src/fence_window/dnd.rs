@@ -1537,6 +1537,17 @@ impl FenceViewState {
     /// drop causes starts them there (`replace_items`) and they arrive from the pointer. The
     /// shell's stack picture (more icons than the in-place one shows) sits under the pointer.
     pub(super) fn note_drop_landing(&mut self, d: &InternalDrag, sx: i32, sy: i32) {
+        // The pointer rests where the icons were let go. A move to that very point arms no
+        // tip (`tip_move_at`): Windows sends one when the drag has ended and the fence posts
+        // one when the icons have come to rest, and the tip of the icon just dropped came up
+        // 0.4 s after the release. Windows' desktop shows none until the pointer moves.
+        self.tip_move_at = Some((sx, sy));
+        tracing::debug!(
+            fence = %self.fence_id,
+            x = sx,
+            y = sy,
+            "icons let go on this fence: no info tip until the pointer moves"
+        );
         if !self.motion.enabled() || self.rolled_up {
             return;
         }

@@ -380,6 +380,7 @@ impl FenceViewState {
         }
         if let Some(t) = self.tip.as_mut() {
             t.show(text, x, y, above);
+            tracing::debug!(fence = %self.fence_id, target = ?self.tip_target, "infotip shown");
             self.tip_shown = true;
             self.tip_armed = false;
             window::set_timer(

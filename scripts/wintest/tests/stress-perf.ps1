@@ -853,6 +853,23 @@ if ($Part -eq 'F') {
   $wr = (FenceGet 'SP 序').windowRect
   $from = @([int]($wr.x + 120 * $k), [int]($wr.y + 76 * $k))
   $mid = [int]($wr.x + $wr.w / 2); $low = [int]($wr.y + $wr.h - 12 * $k)
+  # First a short move in the first row: the icon is let go five places on, where it lands
+  # under the pointer. No info tip comes while the pointer rests there (Windows' desktop
+  # shows none after a drop); it comes after the pointer has moved.
+  $pitch = $wr.w / [math]::Max(1, [int](FenceGet 'SP 序').fit.columns)
+  $to4 = @([int]($wr.x + $pitch * 5.92), $from[1])
+  [G]::MoveTo($from[0], $from[1]); Start-Sleep -Milliseconds 300
+  MDown; Start-Sleep -Milliseconds 200
+  Glide $from[0] $from[1] ($from[0] + 14) ($from[1] + 14) 3 30
+  Glide ($from[0] + 14) ($from[1] + 14) $to4[0] $to4[1] 12 30
+  Start-Sleep -Milliseconds 450
+  MUp
+  Start-Sleep -Milliseconds 1500
+  $tipRest = @([W]::Tops('tooltips_class32')).Count
+  Glide $to4[0] $to4[1] ($to4[0] + 5) ($to4[1] + 3) 2 30
+  Start-Sleep -Milliseconds 1500
+  $tipMoved = @([W]::Tops('tooltips_class32')).Count
+  ParkMouse ([int](1450 * $k)) ([int](800 * $k)); Start-Sleep -Milliseconds 800
   [G]::MoveTo($from[0], $from[1]); Start-Sleep -Milliseconds 300
   MDown; Start-Sleep -Milliseconds 200
   Glide $from[0] $from[1] ($from[0] + 14) ($from[1] + 14) 3 30
@@ -870,6 +887,7 @@ if ($Part -eq 'F') {
   # drop the box draws its second frame late, so 3 are asked for there.
   Check "F1 Delete on an icon of a fence of $N icons: the others glide to close the gap (the bound on icons moving at once had dropped the motion)" ($afterDelete -eq $N - 1 -and $a.frames -ge 8 -and $a.dropped -eq 0) $d
   Check "F2 Ctrl+V of a file: the others glide to make room" ($inPortal -eq $N -and $b.frames -ge 8 -and $b.dropped -eq 0) $d
+  Check "F4 an icon let go at another place with the pointer resting on it: no info tip until the pointer moves (it came 0.4 s after the release)" ($tipRest -eq 0 -and $tipMoved -ge 1) "tip windows on screen 1.5 s after the release: $tipRest; 1.5 s after a move of 5 px: $tipMoved"
   Check "F3 an icon dragged to another place: the others glide" ($have -eq $N -and $c.frames -ge 3 -and $c.dropped -eq 0) $d
   PfQuit
   if (Test-Path $dir) { Get-ChildItem -LiteralPath $dir -File | Remove-Item -Force -ErrorAction SilentlyContinue }
