@@ -2665,6 +2665,12 @@ impl FenceViewState {
                     && self.marquee.is_none()
                     && !self.ole_drag
                     && self.drop_item.is_none()
+                    // A drop target's highlight and its border belong to the view, and the
+                    // insertion line goes to the place under the pointer: moved with the
+                    // picture, the border left a stripe per frame across the fence (the wheel
+                    // under a held icon).
+                    && self.drop_insert.is_none()
+                    && !self.drop_hover
                     && (scroll_px - s.scroll_px).abs() < view_h_px
             })
             .map(|s| {

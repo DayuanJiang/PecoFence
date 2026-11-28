@@ -5,6 +5,8 @@
 #                 --var UiScale=1.5 on a box at 150 % (the fence is 1.5 times as large in px)
 #                 --var View=list|details measures those views (they draw every row each frame: no check)
 #   --var Part=P  the picture after a scroll is the one a full draw gives, pixel for pixel
+#   --var Part=D  review R3: the wheel under an icon held over the fence (the fence shows the drop
+#                 highlight with its border): every frame is drawn in full
 # Part T writes shots\scroll.tsv (one line per run) for the before / after numbers.
 if (-not $Part) { $Part = 'T' }
 if (-not $N) { $N = 500 }
@@ -17,6 +19,7 @@ CloseWindows
 # Files with Chinese names of mixed length.
 $words = '季度预算', '客户往来', '合同', '最终版', '会议纪要', '图', '项目计划书', '发票', '报价单修订稿', '照片', '说明', '备份', '设计稿', '第三季度销售数据汇总', '清单'
 $dir = 'C:\pf\run\many'; New-Item -ItemType Directory -Force $dir | Out-Null
+if ($Part -eq 'D') { [IO.File]::WriteAllText("$PfDesk\st-held.txt", 'x') }
 for ($i = 1; $i -le [int]$N; $i++) {
   $name = $words[$i % 15] + $(if ($i % 3 -eq 0) { $words[($i * 7) % 15] } else { '' }) + $(if ($i % 5 -eq 0) { ' ' + $words[($i * 11) % 15] } else { '' })
   [IO.File]::WriteAllText(("$dir\{0:D4} $name.txt" -f $i), 'x')
@@ -59,6 +62,32 @@ if ($Part -eq 'T') {
   $limit = if ($Style -eq 'fluent') { 1.3 } else { 3.2 }
   if (-not $View) { Check 'T at least 80 % of the scroll frames moved the picture they had' ($draws.Count -gt 0 -and $moved.Count -ge 0.8 * $draws.Count) "$($moved.Count) of $($draws.Count)" }
   if (-not $View -and -not $UiScale) { Check "T a scroll frame takes under $limit ms on average" ((Mean $ms) -lt $limit) "mean $(Mean $ms) ms, worst $worst ms, $over over 6.9 ms; moved the picture: $(Mean @($moved | ForEach-Object { Num $_ 'ms' })) ms, full draws: $(Mean @($all | ForEach-Object { Num $_ 'ms' })) ms" }
+}
+
+if ($Part -eq 'D') {
+  Case 'D the wheel under an icon held over the fence'
+  Pf fence create --title Src --rect "$($wr.x + $wr.w + 30),300,200,170" | Out-Null; Start-Sleep -Milliseconds 800
+  Pf item move --glob 'st-held*' --to Src | Out-Null; Start-Sleep -Milliseconds 1200
+  # once down and up, so that every icon and name is there
+  [G]::MoveTo($wr.x + [int]($wr.w / 2), $wr.y + [int]($wr.h / 2)); Start-Sleep -Milliseconds 300
+  for ($k = 0; $k -lt 6; $k++) { [CW]::Wheel(-3); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 1500
+  for ($k = 0; $k -lt 6; $k++) { [CW]::Wheel(3); Start-Sleep -Milliseconds 60 }; Start-Sleep -Milliseconds 2000
+  $s = CellPt 'Src' 0
+  $hx = $wr.x + [int]($wr.w / 2) + 40; $hy = $wr.y + [int]($wr.h / 2) + 48
+  [G]::MoveTo($s[0], $s[1]); Start-Sleep -Milliseconds 300; MDown; Start-Sleep -Milliseconds 250
+  Glide $s[0] $s[1] $hx $hy 16 30; Start-Sleep -Milliseconds 1500
+  $from = (LogLines).Count
+  for ($k = 0; $k -lt 12; $k++) { [CW]::Wheel(-1); Start-Sleep -Milliseconds 60 }
+  Start-Sleep -Milliseconds 900
+  $held = [Px]::Grab($wr.x, $wr.y, $wr.w, $wr.h); $held.Save("$PfShots\D-held.png")
+  $lines = @(LogLines | Select-Object -Skip $from)
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 300; MUp; Start-Sleep -Milliseconds 800
+  $draws = @($lines | Where-Object { $_ -match 'content draw' -and $_ -match "items=$N\b" })
+  $moved = @($draws | Where-Object { $_ -match 'part="?scrolled' })
+  Check 'D the wheel scrolled the fence under the held icon' ($draws.Count -ge 10) "$($draws.Count) content draws"
+  Check 'D no frame moved the picture it had: the highlight''s border and the insertion line stand still while the icons move' ($draws.Count -ge 10 -and $moved.Count -eq 0) "$($moved.Count) of $($draws.Count) frames moved the picture"
+  Pf item move --glob 'st-held*' --to desktop 2>$null | Out-Null
+  Remove-Item "$PfDesk\st-held.txt" -Force -ErrorAction SilentlyContinue
 }
 
 if ($Part -eq 'P') {
