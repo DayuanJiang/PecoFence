@@ -1228,10 +1228,15 @@ pub fn do_drag_drop(
     describe: Option<DescribeDrag>,
 ) -> DragOutcome {
     windows_core::link!("shell32.dll" "system" fn SHDoDragDrop(hwnd: HWND, pdata: *mut core::ffi::c_void, pdsrc: *mut core::ffi::c_void, dweffect: u32, pdweffect: *mut u32) -> windows_core::HRESULT);
+    let entered = std::time::Instant::now();
     allow_drop_description_text(data);
-    let source = skip_drop.map(|skip| new_drop_source(data, skip, describe));
     // The wheel scrolls the fence under the dragged icons, as Explorer's list does.
     let _wheel = crate::rawinput::DragWheel::start();
+    tracing::debug!(
+        ms = (entered.elapsed().as_secs_f64() * 10_000.0).round() / 10.0,
+        "drag out: the text flag is on the data object and the wheel hook is set"
+    );
+    let source = skip_drop.map(|skip| new_drop_source(data, skip, describe));
     let mut effect: u32 = 0;
     // SAFETY: valid HWND and interfaces; a null IDropSource asks the shell for its default one.
     let hr = unsafe {
@@ -1612,6 +1617,8 @@ struct DropSourceObject {
     /// The button that carries the drag (`MK_LBUTTON` or `MK_RBUTTON`), known from the first
     /// `QueryContinueDrag`; 0 before it.
     button: std::cell::Cell<u32>,
+    /// When the source was made, just before the shell's drag loop was called.
+    made: std::time::Instant,
     describe: Option<DescribeDrag>,
     /// The description `describe` put on the data object, while it stands there.
     ours: std::cell::RefCell<Option<RawDescription>>,
@@ -1641,6 +1648,7 @@ fn new_drop_source(
         skip_drop,
         skipped: std::cell::Cell::new(false),
         button: std::cell::Cell::new(0),
+        made: std::time::Instant::now(),
         describe,
         ours: std::cell::RefCell::new(None),
         theirs: std::cell::RefCell::new(None),
@@ -1729,8 +1737,11 @@ unsafe extern "system" fn source_query_continue_drag(
     let obj = unsafe { &*(this as *const DropSourceObject) };
     if obj.button.get() == 0 {
         let button = carrying_button(key_state);
+        // The shell's loop asks this first: the time since it was called went into the
+        // drag picture and the shell's own start.
         tracing::debug!(
             right = button == MK_RBUTTON,
+            shell_start_ms = (obj.made.elapsed().as_secs_f64() * 10_000.0).round() / 10.0,
             "drag out: which button carries it"
         );
         obj.button.set(button);

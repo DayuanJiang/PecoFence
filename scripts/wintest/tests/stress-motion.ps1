@@ -12,13 +12,15 @@
 #                 rectangle fades with the buttons (it went in the frame of the press)
 #   B  motion-13  the two buttons beside a drawn rectangle and the parts of a corner card take
 #                 their hover and pressed colours in 83 ms (they changed in one frame)
+#   D  motion-06  the start of a drag out of a fence: the log splits the time into our own work
+#                 and Windows' start of the drag, and ours stays under 8 ms (there was no split)
 #   S  motion-04  icons that come into a fence with room for them: the log says nothing of a
 #                 scroll bar (it said "new icons bring a scroll bar" whenever icons came)
 #   P  fileops-21 another program in front, a press and a drag on the desktop where one of
 #                 Windows' own (hidden) icons stands: the rectangle is drawn from where the button
 #                 went down and the two buttons show (the press did nothing)
-# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WTLNRBSP]   (default: all, about two minutes)
-if (-not $Part) { $Part = 'WTLNRBSP' }
+# run.sh [--bin <build>] scripts/wintest/tests/stress-motion.ps1 [--var Part=WTLNRBDSP]   (default: all, about two minutes)
+if (-not $Part) { $Part = 'WTLNRBDSP' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 function SmOn($p) { return ($Part -match $p) }
@@ -288,6 +290,31 @@ if (SmOn 'B') {
     $null = CloseNotice
   }
   [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 300
+}
+
+if (SmOn 'D') {
+  Case 'D the start of a drag out: where the time goes (motion-06)'
+  $p = CellPt $SmF 2
+  $ours = @(); $shell = @()
+  foreach ($k in 1..5) {
+    [G]::MoveTo(1250, 720); Start-Sleep -Milliseconds 300
+    [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 400
+    $pos = SmLogPos
+    MDown; Start-Sleep -Milliseconds 150
+    Glide $p[0] $p[1] ($p[0] + 60) ($p[1] + 20) 6 20; Start-Sleep -Milliseconds 400
+    [G]::Press(0x1B); Start-Sleep -Milliseconds 300; MUp; Start-Sleep -Milliseconds 600
+    $a = -1; $b = -1; $c = -1
+    foreach ($l in @(SmLogFrom $pos)) {
+      if ($l.text -match 'drag out begins: our work before Windows. drag loop.* total_ms=([0-9.]+)') { $a = [double]$Matches[1] }
+      if ($l.text -match 'drag picture asked for by Windows ours=\w+ ms=([0-9.]+)') { $b = [double]$Matches[1] }
+      if ($l.text -match 'which button carries it .*shell_start_ms=([0-9.]+)') { $c = [double]$Matches[1] }
+    }
+    if ($a -ge 0 -and $b -ge 0) { $ours += [math]::Round($a + $b, 1) }
+    if ($b -ge 0 -and $c -ge 0) { $shell += [math]::Round($c - $b, 1) }
+  }
+  $worst = if ($ours.Count) { ($ours | Measure-Object -Maximum).Maximum } else { -1 }
+  Check 'D our own work at the start of a drag stays under 8 ms' ($ours.Count -eq 5 -and $worst -lt 8) "five drags of one icon. ms of our own work (before Windows' drag loop, and the drag picture): $($ours -join ', '); ms inside Windows' own start of the drag: $($shell -join ', ')"
+  $null = DeskClick 1300 600
 }
 
 if (SmOn 'S') {

@@ -293,6 +293,7 @@ pub(super) fn on_mousemove(
         // shell's own data object, so Explorer, the Recycle Bin, other
         // programs and our other fences all receive real files (with the
         // shell drag image and Move / Copy / Link cursors).
+        let begun = Instant::now();
         v.drag = None;
         v.pressed = None;
         v.press_inside = false;
@@ -307,7 +308,9 @@ pub(super) fn on_mousemove(
         v.ole_drag = true;
         v.ole_drag_press = (sx, sy);
         let offsets = v.drag_offsets();
+        let prepared = begun.elapsed();
         let _ = v.redraw();
+        let redrawn = begun.elapsed() - prepared;
         drop(guard);
         // ReleaseCapture sends WM_CAPTURECHANGED synchronously: no borrow held.
         window::release_capture();
@@ -405,11 +408,13 @@ pub(super) fn on_mousemove(
             })
         });
         let mut drag_returned: Option<Instant> = None;
+        let before_data = Instant::now();
         let effect = match dragdrop::data_object_for_paths(&refs) {
             Ok(obj) => {
                 // File Explorer may copy, move and ask its questions on a thread of its own, as
                 // for a drag out of one of its windows: the fences stay usable meanwhile.
                 let obj = dragdrop::background_capable(obj);
+                let data = before_data.elapsed();
                 INTERNAL_DRAG.with(|s| {
                     *s.borrow_mut() = Some(InternalDrag {
                         from,
@@ -430,6 +435,17 @@ pub(super) fn on_mousemove(
                 // The strip just outside a fence's edge is the bare desktop for the drag: no
                 // grab frame stands there until it has ended.
                 crate::shadow::set_drag(crate::shadow::DRAG_OURS, true);
+                // Where the time between the pointer's move past the threshold and Windows'
+                // drag loop goes (the fences draw nothing meanwhile).
+                let ms = crate::share_log::millis;
+                tracing::debug!(
+                    icons = paths.len(),
+                    prepare_ms = ms(prepared),
+                    redraw_ms = ms(redrawn),
+                    data_ms = ms(data),
+                    total_ms = ms(begun.elapsed()),
+                    "drag out begins: our work before Windows' drag loop"
+                );
                 let mut outcome =
                     dragdrop::do_drag_drop(hwnd, &obj, dragdrop::ALL_EFFECTS, skip_drop, describe);
                 crate::shadow::set_drag(crate::shadow::DRAG_OURS, false);
