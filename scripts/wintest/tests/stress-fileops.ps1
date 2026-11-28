@@ -525,8 +525,8 @@ if ($Part -match 'Q') {
 
 if ($Part -match 'R') {
   Case 'R perf-02: F2 does not hold the UI thread for the name box''s frame'
-  $names = @(SfNames 'Files'); $a = @($names | Where-Object { $_ -match '^f08' })[0]
-  $p = ItemAt 'Files' $a
+  # Whatever icon the parts before left first in the fence.
+  $p = ItemAt 'Files' (@(SfNames 'Files')[0])
   $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
   $opened = 0
   foreach ($k in 1..5) {
@@ -542,11 +542,13 @@ if ($Part -match 'R') {
 
 if ($Part -match 'S') {
   Case 'S motion-05: three files pasted into another fence go straight into it'
-  Pf fence create --title Dst --rect '1100,440,400,300' | Out-Null; Start-Sleep -Seconds 2
-  $names = @(SfNames 'Files'); $a = @($names | Where-Object { $_ -match '^f09' })[0]; $c = @($names | Where-Object { $_ -match '^f11' })[0]
-  $p = ItemAt 'Files' $a; $q = ItemAt 'Files' $c
-  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
-  [G]::KeyDown(0x10); [G]::Click($q[0], $q[1]); [G]::KeyUp(0x10); Start-Sleep -Milliseconds 400
+  foreach ($k in 1..3) { DeskFile "s$k 复制.txt" | Out-Null }
+  Start-Sleep -Seconds 2
+  SfMk 'Src' '1100,80,400,200' '^s\d 复制'
+  Pf fence create --title Dst --rect '1100,440,400,300' | Out-Null
+  ParkMouse; Start-Sleep -Seconds 2
+  $p = CellPt 'Src' 0; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  Chord 0x11 0x41; Start-Sleep -Milliseconds 400
   Chord 0x11 0x43; Start-Sleep -Milliseconds 500
   $d = (FenceGet 'Dst').windowRect; [G]::Click([int]($d.x + $d.w - 40), [int]($d.y + $d.h - 40)); Start-Sleep -Milliseconds 600
   $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
@@ -557,9 +559,9 @@ if ($Part -match 'S') {
   $straight = @($new | Where-Object { $_ -match 'goes straight to the fence' }).Count
   $inDst = @(SfNames 'Dst').Count
   Check 'S1 the three copies are put into the pasted fence at once, none into 「桌面」 first' ($inDst -eq 3 -and $inbox -eq 0 -and $straight -eq 3) "icons in the pasted fence: $inDst; copies filed into 「桌面」 first: $inbox; put straight into the fence: $straight"
-  Chord 0x11 0x5A; Start-Sleep -Milliseconds 1500
   Pf fence delete Dst | Out-Null
-  Get-ChildItem -LiteralPath $PfDesk -Filter '* - Copy*' | Remove-Item -Force -ErrorAction SilentlyContinue
+  Pf fence delete Src | Out-Null
+  Get-ChildItem -LiteralPath $PfDesk -Filter 's? 复制*' | Remove-Item -Force -ErrorAction SilentlyContinue
   DeskClick | Out-Null
 }
 

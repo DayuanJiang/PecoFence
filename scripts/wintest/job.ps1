@@ -9,6 +9,10 @@ trap {
   continue
 }
 . C:\pf\kit\lib.ps1
+# Shift, Ctrl and Alt are up when a job starts: steps that stopped between a key going down and
+# coming up leave it down for the session (2026-11-28: a held Shift made the next job's Delete a
+# permanent delete and its Ctrl+Z no undo).
+foreach ($vk in 0x10, 0x11, 0x12) { [G]::KeyUp($vk) }
 # An EC2 box's desktop starts every job with only the two shortcuts the box came with. What an
 # earlier job left (a job that was stopped, files moved there with an older creation time, which
 # the cleanup at the end of this file does not see) shows up in this job's fences (2026-11-12:
