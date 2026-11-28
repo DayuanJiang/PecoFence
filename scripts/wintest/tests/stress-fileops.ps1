@@ -97,7 +97,15 @@ $F = FenceGet 'Files'
 $RX = $F.windowRect.x; $RY = $F.windowRect.y; $RW = $F.windowRect.w; $RH = $F.windowRect.h
 # Where a name stands under its icon: the name box of a one-line name sits on it.
 $p0 = ItemAt 'Files' 'f01 文件'
-[G]::Click($p0[0], $p0[1]); Start-Sleep -Milliseconds 500; [G]::Press(0x71); $b = SfWaitRename 2000; Start-Sleep -Milliseconds 300
+# Tried again when the box does not come (once, after jobs with 20,000 desktop files, the fence lost the
+# foreground right after the click: the measure was then nonsense and three checks clicked beside the name).
+$b = [IntPtr]::Zero
+foreach ($try in 1..3) {
+  [G]::Click($p0[0], $p0[1]); Start-Sleep -Milliseconds 500; [G]::Press(0x71); $b = SfWaitRename 2000; Start-Sleep -Milliseconds 300
+  if ($b -ne [IntPtr]::Zero) { break }
+  Log "setup: no name box after F2, try $try; in front: $(Fg)"; SfEsc; Start-Sleep -Seconds 2
+}
+Check 'setup: the name box opens on F2, so the place of a name is known' ($b -ne [IntPtr]::Zero) "in front: $(Fg)"
 $br = Rect $b; $dy = [int](($br.T + $br.B) / 2) - $p0[1]; $lineH = $br.B - $br.T
 SfEsc; DeskClick | Out-Null
 Log "name line $dy px under the icon centre, $lineH px high"
