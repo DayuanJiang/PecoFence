@@ -139,6 +139,25 @@ fn resizes(code: isize) -> bool {
     (msg::HTLEFT..=msg::HTBOTTOMRIGHT).contains(&code)
 }
 
+thread_local! {
+    /// `fence_under_frames` is asking Windows which window is at a point: every grab frame
+    /// lets the question through.
+    static PROBING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The fence other than `target` that would take the screen point if no grab frame stood
+/// there. A strip reaches 4 DIPs out from its fence: over a neighbour nearer than that (a
+/// fence gap of 0 to 3, fences that touch or lie over one another) it covered the neighbour's
+/// own edge and its outermost icons, and a press there sized the wrong fence.
+fn fence_under_frames(target: HWND, x: i32, y: i32) -> bool {
+    PROBING.with(|p| p.set(true));
+    let under = desktop::root_ancestor(desktop::window_from_point(x, y));
+    PROBING.with(|p| p.set(false));
+    under != target && desktop::class_name(under) == crate::anchor::FENCE_CLASS
+}
+
+const WM_NCRBUTTONDOWN: u32 = 0x00A4;
+
 impl GrabEdges {
     fn create(shadow: HWND, target: HWND) -> Result<Self> {
         let class = GRAB_CLASS.with(|c| -> Result<Rc<WindowClass>> {
@@ -155,7 +174,15 @@ impl GrabEdges {
         let handler: MessageHandler = Box::new(move |_hwnd, m, _wparam, lparam| match m {
             msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
             msg::WM_NCHITTEST => {
-                let (code, _) = edge_code(target, msg::lo_i16(lparam), msg::hi_i16(lparam));
+                if PROBING.with(Cell::get) {
+                    return Some(msg::HTTRANSPARENT);
+                }
+                let (x, y) = (msg::lo_i16(lparam), msg::hi_i16(lparam));
+                // Another fence stands there: the point is that fence's.
+                if fence_under_frames(target, x, y) {
+                    return Some(msg::HTTRANSPARENT);
+                }
+                let (code, _) = edge_code(target, x, y);
                 if resizes(code) {
                     // Windows shows the resize pointer for this answer.
                     Some(code)
@@ -176,6 +203,16 @@ impl GrabEdges {
                 if resizes(code) {
                     window::release_capture();
                     window::send_message(target, msg::WM_NCLBUTTONDOWN, code as usize, at);
+                }
+                Some(0)
+            }
+            // The strip is the fence's edge for the other buttons too: a right-click opens
+            // the fence's menu as on its own edge, a double-click on the bottom strip fits
+            // the height. They went nowhere (before the strip the desktop took them).
+            WM_NCRBUTTONDOWN | msg::WM_NCRBUTTONUP | msg::WM_NCLBUTTONDBLCLK => {
+                let (code, at) = edge_code(target, msg::lo_i16(lparam), msg::hi_i16(lparam));
+                if resizes(code) {
+                    window::send_message(target, m, code as usize, at);
                 }
                 Some(0)
             }
