@@ -686,6 +686,9 @@ pub struct App {
     /// snapshot's, an imported file's): they still stand where the old one had them, so auto
     /// height waits until they are placed (feedback #194); see `apply_auto_height`.
     placing_layout: bool,
+    /// The auto-height fence whose window is as tall as a room for dragged icons made it
+    /// (`follow_drop_room`): that height is not in the layout.
+    drop_room_height: Option<FenceId>,
     /// Animation runs and slow commands since the last `activity` line; see `log_memory`.
     activity: Activity,
     /// GitHub #241: the processor time of the last minute, for the busy line (`check_busy`).
@@ -2445,6 +2448,7 @@ impl App {
             started,
             last_display_change: None,
             placing_layout: false,
+            drop_room_height: None,
             activity: Activity::default(),
             busy: busy::BusyWatch::default(),
             cut_items: HashSet::new(),
@@ -3090,6 +3094,13 @@ impl App {
                 if self.fences.get(&fence).is_some_and(|w| w.zoom_busy()) =>
             {
                 tracing::debug!(%fence, ?rect, "bounds of a zoomed fence not saved");
+            }
+            // The height animation of a room for dragged icons landed (`follow_drop_room`): a
+            // look during the drag, not the fence's size.
+            Command::FenceBoundsChanged { fence, rect }
+                if self.fences.get(&fence).is_some_and(|w| w.has_drop_room()) =>
+            {
+                tracing::debug!(%fence, ?rect, "bounds of a fence with a room for dragged icons not saved");
             }
             Command::FenceBoundsChanged { fence, rect } => {
                 let (rolled, expanded) = self
@@ -3741,7 +3752,7 @@ impl App {
                 }
             }
             Command::ZoomEnded(fence) => self.apply_auto_height(fence),
-            Command::DropRoomResized(fence) => self.apply_auto_height(fence),
+            Command::DropRoomResized(fence) => self.follow_drop_room(fence),
             Command::EndHoverRaise(hwnd) => {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.end_hover_raise(hwnd);

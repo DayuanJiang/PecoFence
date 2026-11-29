@@ -648,10 +648,29 @@ impl App {
     }
 
     pub(super) fn apply_auto_height(&mut self, id: FenceId) {
+        self.fit_auto_height(id, false);
+    }
+
+    /// The icons of an auto-height fence made room for dragged icons of another fence, or that
+    /// room closed (`DropRoomResized`): the window follows, and nothing is recorded or saved.
+    /// The height with a room is a look during a drag. The fence's size stays the one it had,
+    /// until a drop into the room makes that height its own (`drop_room_height`).
+    pub(super) fn follow_drop_room(&mut self, id: FenceId) {
+        self.fit_auto_height(id, true);
+    }
+
+    /// `room`: for `follow_drop_room`; else the fence's own height, recorded and saved.
+    fn fit_auto_height(&mut self, id: FenceId, room: bool) {
         let id = self.state.host_of(id);
         let Some(w) = self.fences.get(&id) else {
             return;
         };
+        // The icons stand apart for a drag: the height is the room's business until it closes
+        // or the dragged icons land (`follow_drop_room`).
+        if !room && w.has_drop_room() {
+            tracing::debug!(fence = %id, "auto height waits: the icons make room for a drag");
+            return;
+        }
         // Another layout is being shown (a display change, a snapshot restore, an import): the
         // window still stands where the old one had it, or is on its way to its new place, and
         // a rect saved now would go into the new layout. A fence put on the other monitor went
@@ -702,14 +721,39 @@ impl App {
         // that opens and closes within one frame asks for the old height while the window
         // still has it, and the animation towards the room's height would go on.
         let heading = (w.animation_end_height_px()).map_or(r.bottom - r.top, |(end, _)| end);
-        if heading == h {
+        if room {
+            let open = w.has_drop_room();
+            self.drop_room_height = open.then_some(id);
+            tracing::debug!(
+                fence = %id,
+                open,
+                from = heading,
+                to = h,
+                "auto height follows a room for dragged icons: the window only, nothing is saved"
+            );
+            if heading != h {
+                w.apply_height(h, true);
+            }
+            return;
+        }
+        // The window took this height for a room and the dragged icons landed in it: it is
+        // the fence's own height now, and was never recorded.
+        let unrecorded = self.drop_room_height == Some(id);
+        if unrecorded {
+            self.drop_room_height = None;
+        }
+        if heading == h && !unrecorded {
             return;
         }
         // is_rolled() = rolled_up || peeking: during a hover peek this keeps f.rolled_up = true
         // (only the expanded height is recorded), so an auto-height pass can never persist a
         // transient peek as "expanded".
         let rolled = w.is_rolled();
-        let rect = w.apply_height(h, true);
+        let rect = if heading == h {
+            r
+        } else {
+            w.apply_height(h, true)
+        };
         self.record_bounds(id, rect, rolled, h, "auto height");
         self.schedule_save();
     }

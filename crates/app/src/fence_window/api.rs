@@ -2453,6 +2453,12 @@ impl FenceWindow {
             .is_some_and(|g| g.as_ref().is_some_and(|v| v.roll_anim.is_some()))
     }
 
+    /// The icons stand apart for dragged icons (`DropGap`).
+    pub fn has_drop_room(&self) -> bool {
+        let guard = self.view.try_borrow().ok();
+        guard.is_some_and(|g| g.as_ref().is_some_and(|v| v.gap.is_some()))
+    }
+
     /// The height a roll or height animation in flight ends at, and whether it keeps the
     /// bottom edge (None when none runs).
     pub fn animation_end_height_px(&self) -> Option<(i32, bool)> {

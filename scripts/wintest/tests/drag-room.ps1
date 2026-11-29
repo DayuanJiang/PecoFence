@@ -8,7 +8,7 @@
 #      view (the edge scroll and the wheel of the drag reach them, Esc there glides back);
 #      a fence grouped by date and the icons of 「桌面」 make no room; 24 icons at once;
 #      list and details views; three icons of the fence that do not stand together; an
-#      auto-height fence that grows with the room.
+#      auto-height fence that grows with the room, and the fences below it that it pushes.
 if (-not $Part) { $Part = 'RT' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
@@ -354,4 +354,62 @@ if ($Part -match 'T') {
   Check 'T12 let go: the fence keeps the height it took with the room' ($h3 -ge $h0 + 80 -and $h4 -eq $h3 -and (Short 'Small') -eq 'ss01 aa01 ss02 ss03 ss04 ss05 ss06 ss07 ss08') "with the room $h3, after the drop $h4; Small [$(Short 'Small')]"
   CtrlZ
   Check 'T12 Ctrl+Z' ((SmallH) -eq $h0 -and (Short 'Alpha') -eq $A0) "height $(SmallH); Alpha [$(Short 'Alpha')]"
+
+  Case 'T13 two fences below an auto-height fence slide down once with the room and back once'
+  # 「展开时把下面的栅栏推开」 on. Four icons in one full row; a fifth from another fence needs a second row.
+  MkFiles 'pp' 4; Start-Sleep -Seconds 3
+  Pf settings set rollUp.pushNeighbors true | Out-Null
+  NewFence 'Push' '1180,60,340,150'; Pf fence set Push autoHeight true | Out-Null; Start-Sleep -Milliseconds 600
+  Pf item move --glob 'pp*.txt' --to Push | Out-Null; Start-Sleep -Milliseconds 1500
+  $pr = (FenceGet 'Push').windowRect
+  NewFence 'P1' "1180,$($pr.y + $pr.h + 8),340,110"; NewFence 'P2' "1180,$($pr.y + $pr.h + 126),340,110"
+  Start-Sleep -Milliseconds 1500
+  function Win($t) { return @([W]::Tops('PecoFence.Fence') | Where-Object { [W]::Title($_) -eq $t })[0] }
+  $hp = Win 'Push'; $h1 = Win 'P1'; $h2 = Win 'P2'
+  # The height of Push and the tops of the two fences below it, read every 15 ms.
+  function Watch($ms) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $ms) { $a = Rect $hp; $b = Rect $h1; $c = Rect $h2; [void]$script:Seen.Add(@(($a.B - $a.T), $b.T, $c.T)); Start-Sleep -Milliseconds 15 }
+  }
+  function Walk($x0, $y0, $x1, $y1, $steps) { foreach ($i in 1..$steps) { [G]::MoveTo([int]($x0 + ($x1 - $x0) * $i / $steps), [int]($y0 + ($y1 - $y0) * $i / $steps)); Watch 30 } }
+  # How often a column of the readings turns round (down then up is one turn), and its first, largest and last value.
+  function Course($col) {
+    $v = @($script:Seen | ForEach-Object { $_[$col] }); $turns = 0; $dir = 0
+    for ($i = 1; $i -lt $v.Count; $i++) { $d = [math]::Sign($v[$i] - $v[$i - 1]); if ($d -ne 0) { if ($dir -ne 0 -and $d -ne $dir) { $turns++ }; $dir = $d } }
+    return [pscustomobject]@{ turns = $turns; first = $v[0]; max = ($v | Measure-Object -Maximum).Maximum; last = $v[-1] }
+  }
+  function Told($c) { return "$($c.first) to $($c.max), then $($c.last), $($c.turns) turn(s)" }
+  $c0 = CellPt 'Alpha' 0; $g1 = Gap 'Push' 1; $g2 = Gap 'Push' 2; $g0 = Gap 'Push' 0
+  [G]::Click($c0[0], $c0[1]); Start-Sleep -Milliseconds 400
+  # held on the second place, moved to the third, the first and into the row the room added, then Esc
+  $script:Seen = New-Object System.Collections.ArrayList
+  $pos = LogPos
+  [G]::MoveTo($c0[0], $c0[1]); Start-Sleep -Milliseconds 200; MDown; Start-Sleep -Milliseconds 250
+  Walk $c0[0] $c0[1] $g1[0] $g1[1] 16; Watch 900
+  Walk $g1[0] $g1[1] $g2[0] $g2[1] 6; Watch 500
+  Walk $g2[0] $g2[1] $g0[0] $g0[1] 6; Watch 500
+  Walk $g0[0] $g0[1] $g0[0] ($g0[1] + 96) 6; Watch 600
+  $inRow = Rect $hp; $closedOnWay = Closes $pos; $layoutH = [int](FenceGet 'Push').geometry.h
+  Shot 't13-held-in-the-added-row'
+  [G]::Press(0x1B); Watch 900; MUp; Watch 300
+  $p = Course 0; $a = Course 1; $b = Course 2
+  $savedRects = @(LogSince $pos 'fence rect saved').Count
+  Check 'T13 the room adds a row: the fence grows once and the two fences below slide down once, by as much' ((Rooms $pos) -ge 1 -and $p.max -ge $p.first + 80 -and ($a.max - $a.first) -eq ($p.max - $p.first) -and ($b.max - $b.first) -eq ($p.max - $p.first)) "height $(Told $p); first fence below $(Told $a); second $(Told $b)"
+  Check 'T13 no slide while the pointer goes from place to place, and the row it rests in stays under it' ($closedOnWay -eq 0 -and ($inRow.B - $inRow.T) -eq $p.max -and $p.turns -eq 1 -and $a.turns -eq 1 -and $b.turns -eq 1) "rooms closed on the way $closedOnWay; height with the pointer in the added row $($inRow.B - $inRow.T); turns $($p.turns), $($a.turns), $($b.turns)"
+  Check 'T13 Esc: everything is back where it was' ($p.last -eq $p.first -and $a.last -eq $a.first -and $b.last -eq $b.first -and (Short 'Alpha') -eq $A0) "height $($p.last), tops $($a.last), $($b.last); Alpha [$(Short 'Alpha')]"
+  Check 'T13 the height with the room is not saved: the layout keeps the fence''s own height' ($savedRects -eq 0 -and $layoutH -eq $p.first) "fence rects saved between the hold and Esc: $savedRects; height in the layout while the window was $($inRow.B - $inRow.T) px tall: $layoutH"
+  # again, and let go
+  $script:Seen = New-Object System.Collections.ArrayList
+  $pos = LogPos
+  [G]::MoveTo($c0[0], $c0[1]); Start-Sleep -Milliseconds 200; MDown; Start-Sleep -Milliseconds 250
+  Walk $c0[0] $c0[1] $g1[0] $g1[1] 16; Watch 900
+  MUp; Watch 1500
+  $p2 = Course 0; $a2 = Course 1; $b2 = Course 2
+  $savedRects = @(LogSince $pos 'fence rect saved') | ForEach-Object { if ($_ -match 'by="?([a-z ]+)') { $Matches[1].Trim() } }
+  Check 'T13 let go: the fences below went down once and stay, the icon is in the room' ($p2.turns -eq 0 -and $a2.turns -eq 0 -and $b2.turns -eq 0 -and $a2.last -eq $a.max -and $b2.last -eq $b.max -and (Short 'Push') -eq 'pp01 aa01 pp02 pp03 pp04') "height $(Told $p2); first fence below $(Told $a2); second $(Told $b2); Push [$(Short 'Push')]"
+  Check 'T13 the height is saved once, with the drop' (@($savedRects).Count -eq 1) "fence rects saved: $(@($savedRects) -join ', ')"
+  $script:Seen = New-Object System.Collections.ArrayList
+  Chord 0x11 0x5A; Watch 1500
+  $p3 = Course 0; $a3 = Course 1; $b3 = Course 2
+  Check 'T13 Ctrl+Z puts everything back' ($p3.last -eq $p.first -and $a3.last -eq $a.first -and $b3.last -eq $b.first -and $a3.turns -eq 0 -and (Short 'Alpha') -eq $A0 -and (Short 'Push') -eq 'pp01 pp02 pp03 pp04') "height $($p3.last), tops $($a3.last), $($b3.last), turns $($a3.turns); Alpha [$(Short 'Alpha')]; Push [$(Short 'Push')]"
 }
