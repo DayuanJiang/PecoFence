@@ -260,6 +260,8 @@ const REPORTED_SETTINGS: &[&str] = &[
     "idleOpacity",
     "autoCheckUpdates",
     "showTrayIcon",
+    "liveWallpaper.realtime",
+    "liveWallpaper.fps",
     "snapping.enabled",
     "snapping.gapPx",
     "snapping.sizeToCells",

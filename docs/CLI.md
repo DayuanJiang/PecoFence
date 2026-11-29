@@ -313,6 +313,11 @@ takes it out at once, and it comes back only while a notification of PecoFence s
 two states whose notice names the tray menu (no Peek shortcut can be registered; the item menus
 are without their Windows entries after a crash); starting PecoFence again or `settings open-ui`
 opens the settings window then, where 「退出 PecoFence」 is under the switch; default on),
+`liveWallpaper.realtime` (「动态壁纸实时渲染」: Liquid Glass fences show the live wallpaper under
+them as it plays, where Windows lets PecoFence read the player's window (it does on Windows 11
+26H2); elsewhere, and with `false`, they show the still capture or the translucent pane as
+before; default on) and `liveWallpaper.fps` (「实时帧率」: `15`, `30` or `60`,
+how often a second the fences take the newest frame; default `30`),
 `autoCheckUpdates` (「自动检查更新」, installer and ZIP editions: a check of GitHub's latest release,
 or of the website's copy of it when GitHub gives no answer,
 about a minute after start and then once a day, and a card once per new version; default on),

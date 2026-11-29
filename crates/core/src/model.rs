@@ -291,20 +291,23 @@ pub struct Settings {
     /// have no window until it is switched on again.
     #[serde(default)]
     pub tools: ToolSettings,
-    /// 动态壁纸实时渲染: Liquid Glass fences show a live wallpaper's frames instead of a still
-    /// capture every ten seconds.
+    /// 动态壁纸实时渲染: Liquid Glass fences show a live wallpaper's frames as they come instead
+    /// of a still capture.
     #[serde(default)]
     pub live_wallpaper: LiveWallpaperSettings,
 }
 
-/// 动态壁纸实时渲染: on by default at 30 fps; off keeps the ten-second still captures.
+/// 动态壁纸实时渲染: on by default at 30 fps. It acts where Windows.Graphics.Capture reads the
+/// live wallpaper's window (Windows 11 26H2); elsewhere, and switched off, the fences show the
+/// still capture taken once a minute, or the see-through pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, rename_all = "camelCase")]
 pub struct LiveWallpaperSettings {
-    /// Show every frame of the live wallpaper under Liquid Glass fences.
+    /// Liquid Glass fences show the live wallpaper under them as it plays.
     pub realtime: bool,
-    /// Frames per second while `realtime` is on (15, 30 or 60).
+    /// How often a second the fences take its newest frame while `realtime` is on (15, 30 or
+    /// 60).
     pub fps: u32,
 }
 
