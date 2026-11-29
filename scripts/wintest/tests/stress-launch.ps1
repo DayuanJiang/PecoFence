@@ -6,6 +6,8 @@
 #   --var Part=D  Alt + double-click shows the properties (launch-10)
 #   --var Part=E  four presses on a folder that opens inside its fence start nothing in it (launch-07)
 #   --var Part=F  the pointer over the fences while a shortcut to a computer that does not answer opens (launch-04; 2 minutes)
+#                 --var Fresh=1: Explorer starts again first, as after a job that restarted it. PecoFence then
+#                 takes its start for one at sign-in and asks every icon again 30 s later (3 to 4 minutes)
 #   --var Part=G  a box Windows shows for an open has no taskbar button of its own (launch-08)
 #   --var Part=P  the icon that is opened dips to 86 % and is back within 0.25 s; one cell drawn per frame (launch-12)
 #   --var UiScale=1.5 for parts A, B, D, E, G on a box at 150 %
@@ -59,6 +61,20 @@ public static class LW {
   }
   static IntPtr arrow = LoadCursorW(IntPtr.Zero, (IntPtr)32512), starting = LoadCursorW(IntPtr.Zero, (IntPtr)32650), wait = LoadCursorW(IntPtr.Zero, (IntPtr)32514), hand = LoadCursorW(IntPtr.Zero, (IntPtr)32649);
   public static string CursorNow() { var ci = new CURSORINFO(); ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO)); GetCursorInfo(ref ci); return Kind(ci.hCursor); }
+  [StructLayout(LayoutKind.Sequential)] struct PT { public int x; public int y; }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(PT p);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  // The pointer now, for a check's detail: its shape with the handle Windows gave, and the window
+  // it is over (class, title, process): "appstarting (0x10019) over PecoFence.Fence 'LT' of pecofence".
+  public static string PointerNow() {
+    var ci = new CURSORINFO(); ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO)); GetCursorInfo(ref ci);
+    var p = new PT(); p.x = ci.x; p.y = ci.y; IntPtr w = WindowFromPoint(p);
+    var c = new StringBuilder(256); GetClassNameW(w, c, 256); var t = new StringBuilder(256); GetWindowTextW(w, t, 256);
+    uint pid; GetWindowThreadProcessId(w, out pid); string proc; try { proc = Process.GetProcessById((int)pid).ProcessName; } catch { proc = "?"; }
+    return Kind(ci.hCursor) + " (0x" + ci.hCursor.ToInt64().ToString("X") + ") over " + c + " '" + t + "' of " + proc;
+  }
   static Thread worker; static volatile bool running; static List<string> events; static List<Bitmap> kept; static List<long> keptQ;
   static int rx, ry, rw, rh;
   static int[] Px(Bitmap b) { var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb); var a = new int[b.Width * b.Height]; Marshal.Copy(d.Scan0, a, 0, a.Length); b.UnlockBits(d); return a; }
@@ -362,12 +378,18 @@ if ($Part -eq 'E') {
 
 if ($Part -eq 'F') {
   Case 'F the pointer while an open is under way'
-  # Windows takes 21 s to give up on the address, also while the shortcut is made; it remembers a
-  # failed address for about a minute, so the double-click comes 70 s later.
+  # Windows takes 21 s to give up on the address, also while the shortcut is made, and remembers
+  # for 20 to 30 s that it failed: an open in that time gets the box at once (no wait, the plain
+  # arrow). So the double-click comes 70 s after the shortcut was made.
   MkLnk "$PfDesk\lt-nas.lnk" '\\10.255.255.1\share\tool.exe'
   $made = [LW]::Q()
   Copy-Item $ProbeExe C:\pf\run\gone.exe; MkLnk "$PfDesk\lt-broken.lnk" 'C:\pf\run\gone.exe'; Remove-Item C:\pf\run\gone.exe
   Apps 1 ' --quick'
+  if ($Fresh) {
+    Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
+    for ($i = 0; $i -lt 40 -and -not @([W]::Tops('Shell_TrayWnd')).Count; $i++) { Start-Sleep -Milliseconds 500; if ($i -eq 12 -and -not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe } }
+    Start-Sleep -Seconds 4
+  }
   LtStart
   $pn = LPt LT 'lt-nas.lnk'; $pb = LPt LT 'lt-broken.lnk'; $pq = LPt LT 'lt-app 01.lnk'
   # a box of Windows that waits for an answer: the plain arrow
@@ -377,27 +399,43 @@ if ($Part -eq 'F') {
   Check 'F while Windows asks about a broken shortcut the pointer over the fence is the plain arrow' (@(Boxes).Count -eq 1 -and $withBox -eq 'arrow') "boxes $(@(Boxes).Count), pointer $withBox"
   CloseBoxes; Start-Sleep -Milliseconds 800
   while ([LW]::Ms($made, [LW]::Q()) -lt 70000) { Start-Sleep -Milliseconds 500 }
-  $t0 = [LW]::Clicks($pn[0], $pn[1], 2, 40, 130, 0, 0, 0, 0)
-  $seen = @()
-  foreach ($at in 300, 1000, 3000) {
-    while ([LW]::Ms($t0, [LW]::Q()) -lt $at) { Start-Sleep -Milliseconds 20 }
-    $seen += "$at ms: $([LW]::CursorNow())"
+  # The wait is there only when nothing went to the address in the half minute before. PecoFence
+  # itself does when it started within five minutes of Explorer (a start at sign-in; a job before
+  # this one restarted Explorer): it asks every icon again 30 and 120 s after its start, the shell
+  # goes to the dead computer for this shortcut's icon, and Windows remembers the failure anew
+  # (st-launch-pointer after o6-tray, 2026-11-29: box 13 ms after the double-click, plain arrow).
+  # A try in which Windows' box came before the last reading does not count; the next is 45 s later.
+  $tries = @()
+  for ($try = 1; $try -le 4; $try++) {
+    $since = [math]::Round([LW]::Ms($made, [LW]::Q()) / 1000)
+    $t0 = [LW]::Clicks($pn[0], $pn[1], 2, 40, 130, 0, 0, 0, 0)
+    $seen = @(); $box = -1
+    foreach ($at in 300, 1000, 3000, 3300) {
+      while ([LW]::Ms($t0, [LW]::Q()) -lt $at) { if ($box -lt 0 -and @(Boxes).Count) { $box = [math]::Round([LW]::Ms($t0, [LW]::Q())) }; Start-Sleep -Milliseconds 20 }
+      $seen += [pscustomobject]@{ at = $(if ($at -eq 3300) { 'over another icon' } else { "$at ms" }); what = [LW]::PointerNow() }
+      if ($at -eq 3000) { [G]::MoveTo($pq[0], $pq[1]) }
+    }
+    if ($box -lt 0 -and @(Boxes).Count) { $box = [math]::Round([LW]::Ms($t0, [LW]::Q())) }
+    # equal readings as one: "appstarting (0x10019) over PecoFence.Fence 'LT' of pecofence at 300 ms, 1000 ms, ..."
+    $read = @($seen | Group-Object what | ForEach-Object { "$($_.Name) at $(@($_.Group | ForEach-Object { $_.at }) -join ', ')" }) -join '; '
+    if ($box -lt 0) { $tries += "try $try, $since s after the shortcut was made: $read"; break }
+    $tries += "try $try, $since s after: Windows' box after $box ms (the address still remembered), not counted"
+    Log "try $($try): $read"
+    CloseBoxes; Start-Sleep -Seconds 45
   }
-  [G]::MoveTo($pq[0], $pq[1]); Start-Sleep -Milliseconds 300
-  $seen += "over another icon: $([LW]::CursorNow())"
   $n0 = ProbeCount
   [LW]::Clicks($pq[0], $pq[1], 2, 40, 130, 0, 0, 0, 0) | Out-Null; ProbeWait ($n0 + 1) 3 | Out-Null
   $other = (ProbeCount) - $n0
-  Check 'F while the shortcut waits for its computer the pointer is the "working in background" arrow' (@($seen | Where-Object { $_ -match 'appstarting' }).Count -eq 4) ($seen -join '; ')
+  Check 'F while the shortcut waits for its computer the pointer is the "working in background" arrow' ($box -lt 0 -and @($seen | Where-Object { $_.what -match '^appstarting .* over PecoFence\.Fence ' }).Count -eq 4) ($tries -join ' | ')
   Check 'F another icon opens meanwhile' ($other -eq 1) "started $other"
   $box = -1
   while ([LW]::Ms($t0, [LW]::Q()) -lt 40000) { if (@(Boxes).Count) { $box = [math]::Round([LW]::Ms($t0, [LW]::Q())); break }; Start-Sleep -Milliseconds 200 }
   [G]::MoveTo($pq[0] + 3, $pq[1]); Start-Sleep -Milliseconds 300
-  $atBox = [LW]::CursorNow()
+  $atBox = [LW]::PointerNow()
   CloseBoxes; Start-Sleep -Milliseconds 1200
   [G]::MoveTo($pq[0], $pq[1]); Start-Sleep -Milliseconds 300
-  $after = [LW]::CursorNow()
-  Check 'F the plain arrow is back when Windows shows its box and after it' ($box -gt 3000 -and $atBox -eq 'arrow' -and $after -eq 'arrow') "box after $box ms; pointer with the box: $atBox, after it: $after"
+  $after = [LW]::PointerNow()
+  Check 'F the plain arrow is back when Windows shows its box and after it' ($box -gt 3000 -and $atBox -match '^arrow ' -and $after -match '^arrow ') "box after $box ms; pointer with the box: $atBox; after it: $after"
   $PfAllowLogErrors = $true
   CloseBoxes
 }
