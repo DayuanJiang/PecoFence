@@ -38,11 +38,12 @@ public static class SmFx {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
-  // UI effects, menu animation, menu fade, drop shadows: read, and set for this session.
-  static readonly uint[] GetIds = { 0x103E, 0x1002, 0x1012, 0x1024 };
-  static readonly uint[] SetIds = { 0x103F, 0x1003, 0x1013, 0x1025 };
-  public static int[] Effects() { var r = new int[4]; for (int i = 0; i < 4; i++) { int v = 0; SystemParametersInfoW(GetIds[i], 0, ref v, 0); r[i] = v; } return r; }
-  public static void SetEffects(int[] on) { for (int i = 0; i < 4; i++) SystemParametersInfoW(SetIds[i], 0, (IntPtr)on[i], 2); }
+  // Menu animation, menu fade, drop shadows: read, and set for this session. (Never SPI_SETUIEFFECTS:
+  // switched off it takes flat menus, hot tracking and every other effect of the session with it.)
+  static readonly uint[] GetIds = { 0x1002, 0x1012, 0x1024 };
+  static readonly uint[] SetIds = { 0x1003, 0x1013, 0x1025 };
+  public static int[] Effects() { var r = new int[3]; for (int i = 0; i < 3; i++) { int v = 0; SystemParametersInfoW(GetIds[i], 0, ref v, 0); r[i] = v; } return r; }
+  public static void SetEffects(int[] on) { for (int i = 0; i < 3; i++) SystemParametersInfoW(SetIds[i], 0, (IntPtr)on[i], 2); }
   // The visible windows of a class in a process: how many, and each one's corner preference as DWM has it
   // (DWMWA_WINDOW_CORNER_PREFERENCE; 3: small round corners), as "count:3,3".
   public static string Wins(int pid, string cls) {
@@ -101,8 +102,8 @@ Case 'setup'
 CloseWindows
 [Anim]::Set($true)
 $SmEffects = [SmFx]::Effects()
-[SmFx]::SetEffects(@(1, 1, 1, 1))
-Log "menu effects (UI effects, menu animation, menu fade, drop shadows): were $($SmEffects -join ','), now $([SmFx]::Effects() -join ',')"
+[SmFx]::SetEffects(@(1, 1, 1))
+Check 'setup: Windows'' menu animation, menu fade and drop shadows are on for this file' (([SmFx]::Effects() -join ',') -eq '1,1,1') "were $($SmEffects -join ','), now $([SmFx]::Effects() -join ',')"
 $d = $PfDesk
 Set-Content -LiteralPath "$d\月度报告.txt" -Value 'menus' -Encoding ASCII
 $bmp = New-Object Drawing.Bitmap 64, 64; $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::Teal); $g.Dispose()
