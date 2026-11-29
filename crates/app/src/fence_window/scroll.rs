@@ -353,7 +353,7 @@ impl FenceViewState {
                 grid: false,
             };
         }
-        let (layout, view_h) = self.scroll_extent();
+        let (layout, view_h) = self.scroll_reach();
         self.scroll_dims_in(&layout, view_h)
     }
 
@@ -376,6 +376,18 @@ impl FenceViewState {
     /// the rows back.
     pub(super) fn note_user_scroll(&mut self) {
         self.script_scroll.user_at = Some(Instant::now());
+    }
+
+    /// [`Self::scroll_extent`] for how far the content scrolls. While the icons stand apart
+    /// for dragged icons of another fence (`DropGap`) the content is as long as it will be
+    /// after the drop: the room may push the last rows out of view, and the wheel and the
+    /// edge scroll of the drag reach them.
+    pub(super) fn scroll_reach(&self) -> (ItemLayout, f32) {
+        let (cw, _) = self.content_size_px();
+        let width = cw as f32 / self.scale();
+        let layout = self.gap_layout(width).unwrap_or_else(|| self.layout(width));
+        let view_h = self.scroll_view_h(&layout);
+        (layout, view_h)
     }
 
     /// Scrollable layout and viewport height (DIPs) of the content panel (`scroll_view_h`).
@@ -630,7 +642,7 @@ impl FenceViewState {
         if self.rolled_up {
             return None;
         }
-        let (layout, view_h) = self.scroll_extent();
+        let (layout, view_h) = self.scroll_reach();
         self.scrollbar_geometry_in(&layout, view_h, scroll_y)
     }
 
@@ -1001,7 +1013,7 @@ impl FenceViewState {
         if let Some(d) = self.drag_scroll.as_mut() {
             d.last = now;
         }
-        let (layout, view_h) = self.scroll_extent();
+        let (layout, view_h) = self.scroll_reach();
         let speed = drag_scroll_speed(ds.depth, layout.row_step());
         let old = self.scroll_y;
         self.scroll_anim = None;

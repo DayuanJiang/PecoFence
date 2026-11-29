@@ -1944,9 +1944,22 @@ impl FenceViewState {
         let scale = self.scale();
         let (cw, _) = self.content_size_px();
         let width = cw as f32 / scale;
-        let (layout, view_h) = self.scroll_extent();
+        let layout = self.layout(width);
+        let view_h = self.scroll_view_h(&layout);
         let old_preview = self.gap_layout(width);
         let new_preview = new.as_ref().map(|g| self.layout_of(width, g.cells(len)));
+        // The room of another fence's icons may have pushed rows out of view, and the wheel
+        // or the edge scroll of the drag went to them: when it closes, the content ends
+        // above the scroll offset. The redraw would put the offset back and the icons
+        // jumped by that much in one frame before they glide. The offset goes there now and
+        // every icon starts from where it stands on screen (as `replace_items` does when
+        // rows are deleted at the end of the content).
+        let scroll_back = if new.is_none() && self.scroll_anim.is_none() {
+            (self.scroll_y - layout.max_scroll(view_h)).max(0.0)
+        } else {
+            0.0
+        };
+        self.scroll_y -= scroll_back;
         // An icon stands at most a room's width from its own cell, before and after.
         let reach = |g: Option<&DropGap>| g.map_or(0, |g| g.n + g.own.len());
         let reach = reach(self.gap.as_ref()).max(reach(new.as_ref()));
@@ -1954,7 +1967,7 @@ impl FenceViewState {
             &layout,
             len,
             self.scroll_y - view_h,
-            self.scroll_y + 2.0 * view_h,
+            self.scroll_y + scroll_back + 2.0 * view_h,
         );
         let range = near.start.saturating_sub(reach)..(near.end + reach).min(len);
         let dragged: Vec<usize> = (self.gap.iter().chain(new.iter()))
@@ -1972,6 +1985,7 @@ impl FenceViewState {
                 || self.rest_origin(i, &c, old_preview.as_ref()),
                 |m| (m.x.value_at(now), m.y.value_at(now)),
             );
+            let from = (from.0, from.1 - scroll_back);
             let to = match (&new, &new_preview) {
                 (Some(g), Some(p)) => {
                     let pc = p.cell(g.cell_of(i));
@@ -2002,6 +2016,7 @@ impl FenceViewState {
             icons = len,
             looked_at,
             gliding,
+            scroll_back,
             animated = self.motion.enabled(),
             "drag over a place between the icons: {}",
             if new.is_some() { "they make room there" } else { "the room closes" }

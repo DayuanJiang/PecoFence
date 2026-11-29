@@ -100,7 +100,7 @@ pub(super) struct UnfoldCache {
     pub(super) lines: u32,
 }
 
-/// How strong a dragged icon shows in the room the others made for it (sample for dndin-14).
+/// How strong a dragged icon shows in the room the others made for it.
 pub(super) const GAP_GHOST_ALPHA: f32 = 0.35;
 
 /// Where the hover and selection plates of a content `width_dip` wide end: before the
@@ -2665,7 +2665,10 @@ impl FenceViewState {
             return Ok(());
         };
         let view_h = self.scroll_view_h(&layout);
-        let max_scroll = grid.max_scroll(view_h);
+        // While the icons stand apart for a drag the content is as long as their layout.
+        let preview = self.gap_layout(width_dip);
+        let content = preview.as_ref().unwrap_or(&layout);
+        let max_scroll = content.max_scroll(view_h);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
         // Drawn at a whole device pixel, also while a glide passes between two (at rest the
         // offset is one): a scroll frame can then move the picture it has and draw only the
@@ -2721,7 +2724,6 @@ impl FenceViewState {
         // Only the cells in the viewport are prepared (`draw_content` skips the others anyway);
         // an item gliding in from outside counts where it is drawn.
         let fit = self.desktop_fit_dip();
-        let preview = self.gap_layout(width_dip);
         let placed: Vec<(usize, f32, f32, f32)> = self
             .rows_drawn(&layout, scroll, view_h)
             .filter_map(|i| {
@@ -2756,7 +2758,7 @@ impl FenceViewState {
         // again took 2.5 ms a frame in a fence of 1280 x 760, 5.5 ms with Liquid Glass.
         let surface_px = self.content_panel.size_px();
         let view_h_px = (view_h * scale).round() as i32;
-        let scrollbar = self.scrollbar_draw_in(&layout, view_h);
+        let scrollbar = self.scrollbar_draw_in(content, view_h);
         let bar_thin = scrollbar
             .as_ref()
             .is_none_or(|b| b.parts <= 0.0 && b.width <= ScrollbarDraw::REST_WIDTH + 2.0);
@@ -3216,7 +3218,10 @@ impl FenceViewState {
         let width_dip = cw as f32 / scale;
         let layout = self.layout(width_dip);
         let view_h = self.scroll_view_h(&layout);
-        let max_scroll = layout.max_scroll(view_h);
+        // While the rows stand apart for a drag the content is as long as their layout.
+        let preview = self.gap_layout(width_dip);
+        let content = preview.as_ref().unwrap_or(&layout);
+        let max_scroll = content.max_scroll(view_h);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
         let scrolls = max_scroll > 0.0;
         if scrolls != self.strip_kept {
@@ -3258,7 +3263,6 @@ impl FenceViewState {
         self.sync_scrollbar_alpha();
         // Only the rows in the viewport are prepared (`draw_rows` skips the others anyway); a
         // row gliding in from outside counts where it is drawn.
-        let preview = self.gap_layout(width_dip);
         let placed: Vec<(usize, f32, f32)> = self
             .rows_drawn(&layout, scroll, view_h)
             .filter_map(|i| {
@@ -3378,7 +3382,7 @@ impl FenceViewState {
             }
         }));
         let group_headers = group_header_draws(&layout, scroll, metrics.header_h);
-        let scrollbar = self.scrollbar_draw_in(&layout, view_h);
+        let scrollbar = self.scrollbar_draw_in(content, view_h);
         let empty_text = self.empty_text_draw(now);
         let marquee = self.marquee_rect_dip().map(|m| Rect {
             left: m.left,
