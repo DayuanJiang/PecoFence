@@ -62,6 +62,11 @@ impl BitmapCache {
         self.glass_wallpaper.prune();
     }
 
+    /// A live wallpaper stream ended (see `WallpaperCache::forget_live`).
+    pub fn forget_live_wallpapers(&mut self) {
+        self.glass_wallpaper.forget_live();
+    }
+
     /// Uploads a Liquid Glass wallpaper set no fence draws yet (another virtual desktop's,
     /// prepared in advance), so its full-resolution pixels leave process memory now rather
     /// than at the first draw. The upload goes through a 1x1 surface of the stack's device.
