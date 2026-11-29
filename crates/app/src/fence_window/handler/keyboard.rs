@@ -59,7 +59,7 @@ pub(super) fn on_killfocus(
         && let Some(v) = guard.as_mut()
         && v.end_focus_mark()
     {
-        v.sync_idle_fade(Instant::now());
+        v.sync_activity_fades(Instant::now());
         if !v.rolled_up {
             let _ = v.redraw_content();
         }

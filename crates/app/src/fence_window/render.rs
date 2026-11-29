@@ -1143,7 +1143,7 @@ impl FenceViewState {
     /// Draws the chrome (backdrop, tabs or title, rim, chevron).
     pub(super) fn draw_chrome_panel(&mut self) -> Result<()> {
         self.live_drawn = self.live_frame().map(|f| f.serial);
-        self.sync_idle_fade(Instant::now());
+        self.sync_activity_fades(Instant::now());
         let now = Instant::now();
         // The tab rects first: they bring the strip's scroll up to this size (the active tab in
         // view), and the strip's clip in `title_state` reads that scroll. In the other order a
@@ -2634,7 +2634,7 @@ impl FenceViewState {
         let shown = self.content_shown.take();
         let looks_shown = self.content_drawn.take();
         let scroll_frame = std::mem::take(&mut self.scroll_frame);
-        self.sync_idle_fade(Instant::now());
+        self.sync_activity_fades(Instant::now());
         let picked = self.material_foreground();
         self.content_look.set(Some(picked.label_look()));
         // A plugin's theme is what the fence draws (the content is drawn again when that

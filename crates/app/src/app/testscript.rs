@@ -24,6 +24,7 @@
 //! input <title> <action> <x> <y>  debug-only native mouse/cancel regression input
 //!                            (`hover 1 0` / `hover 0 0`: the pointer enters / leaves)
 //! pace <ms>                  debug-only script timer interval (default 50 ms)
+//! motion on|off              debug-only animation override for this test process
 //! reorder <title> <index>    same command as the tab menu
 //! detach <title>             tear the tab out into its own fence (menu path)
 //! merge <title> <into-title> merge a fence into another one's tab strip
@@ -145,6 +146,12 @@ impl App {
                             super::TIMER_TEST,
                             ms.clamp(1, 1000),
                         );
+                    }
+                }
+                #[cfg(debug_assertions)]
+                ["motion", mode @ ("on" | "off")] => {
+                    if pecofence_core::brand::var_os("PECOFENCE_UI_TEST_WINDOWS").is_some() {
+                        self.ctx.motion.set_enabled(*mode == "on");
                     }
                 }
                 #[cfg(debug_assertions)]

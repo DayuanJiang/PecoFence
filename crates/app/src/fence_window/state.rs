@@ -580,6 +580,11 @@ pub struct FenceViewState {
     pub(super) idle_layer: ContainerVisual,
     pub(super) idle_fade: Tween,
     pub(super) idle_opacity_applied: f32,
+    /// Parent of all content panels, so a reveal composes with tab swaps and roll animations.
+    pub(super) item_reveal_layer: ContainerVisual,
+    pub(super) item_reveal_fade: Tween,
+    pub(super) item_reveal_opacity: f32,
+    pub(super) reveal_items_on_hover: bool,
     /// A popup menu of this fence is open (WM_ENTERMENULOOP to WM_EXITMENULOOP): the fence
     /// keeps its full strength under its own menu, the other fences stay as they are.
     pub(super) menu_open: bool,

@@ -914,6 +914,7 @@ pub(super) fn on_capturechanged(
         if marquee || scroll {
             let _ = v.redraw();
         }
+        v.request_hover_recheck();
     }
     Some(0)
 }

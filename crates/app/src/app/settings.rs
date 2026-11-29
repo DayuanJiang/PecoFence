@@ -1560,9 +1560,15 @@ impl App {
             .behavior
             .hide_count_and_chevron
             .set(new.roll_up.hide_count_and_chevron);
-        // 闲置时的不透明度: every fence goes to the new strength at once (no redraw needed).
+        // Refresh the compositor opacity when either visibility preference changes.
         self.ctx.behavior.idle_opacity.set(new.idle_opacity);
-        if new.idle_opacity != old.idle_opacity {
+        self.ctx
+            .behavior
+            .reveal_rolled_on_hover
+            .set(new.roll_up.reveal_rolled_on_hover);
+        if new.idle_opacity != old.idle_opacity
+            || new.roll_up.reveal_rolled_on_hover != old.roll_up.reveal_rolled_on_hover
+        {
             for w in self.fences.values() {
                 w.refresh_idle_opacity();
             }

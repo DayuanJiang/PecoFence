@@ -3254,6 +3254,10 @@ impl AppState {
         self.edit_appearance(id, |a| a.transparent_on_hover = on);
     }
 
+    pub fn set_reveal_items_on_hover(&mut self, id: FenceId, on: bool) {
+        self.edit_appearance(id, |a| a.reveal_items_on_hover = on);
+    }
+
     /// The tint washes only the title row.
     pub fn set_tint_title_only(&mut self, id: FenceId, on: bool) {
         self.edit_appearance(id, |a| a.tint_title_only = on);

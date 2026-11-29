@@ -459,6 +459,7 @@ impl FenceWindow {
                         nc::on_move(h, hwnd, wparam, lparam)
                     }
                     msg::WM_SHOWWINDOW => misc::on_showwindow(h, hwnd, wparam, lparam),
+                    WM_APP_RECHECK_HOVER => misc::on_app_recheck_hover(h, hwnd),
                     WM_APP_SET_VISIBLE => misc::on_app_set_visible(h, hwnd, wparam, lparam),
                     WM_APP_TAB_SWAP_DONE => misc::on_app_tab_swap_done(h, hwnd, wparam, lparam),
                     WM_APP_TAB_RAIL => misc::on_app_tab_rail(h, hwnd, wparam, lparam),

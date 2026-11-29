@@ -62,6 +62,7 @@ pub(super) fn on_showwindow(
             v.queue.push(Command::ToolShownChanged);
         }
         v.web_shown(wparam != 0);
+        v.request_hover_recheck();
         // A clock hidden for a while shows the time now, not the one from when it went.
         if wparam != 0 && v.clock.is_some() && !v.rolled_up {
             let _ = v.redraw_content();
@@ -93,6 +94,56 @@ pub(super) fn on_showwindow(
         desktop::hide_window(shadow);
     }
     None
+}
+
+pub(super) fn on_app_recheck_hover(h: &HandlerCtx, hwnd: HWND) -> Option<isize> {
+    let visible = desktop::is_visible(hwnd);
+    let pt = window::cursor_pos();
+    let inside = visible && desktop::root_ancestor(desktop::window_from_point(pt.x, pt.y)) == hwnd;
+    if inside {
+        let hit = window::send_message(hwnd, msg::WM_NCHITTEST, 0, msg::make_lparam(pt.x, pt.y));
+        if hit == msg::HTCLIENT {
+            window::track_mouse_leave(hwnd);
+        } else {
+            window::track_mouse_leave_nc(hwnd);
+        }
+    }
+    if !inside {
+        timers::cancel_hover_peek(h, hwnd);
+    }
+    if let Ok(mut guard) = h.view.try_borrow_mut()
+        && let Some(v) = guard.as_mut()
+    {
+        v.menu_open = h.menu_open.get();
+        if v.mouse_inside == inside {
+            v.sync_activity_fades(Instant::now());
+        } else {
+            v.set_mouse_inside(inside);
+        }
+        if !inside {
+            v.lift_peek_block("the pointer is no longer over the fence");
+            v.resume_peek_close();
+        }
+        if v.rolled_up {
+            let on_title = inside && {
+                let client = window::screen_to_client(hwnd, pt);
+                v.title_row_at(client.x, client.y)
+            };
+            let (_, changed) = v.set_hover(None, on_title);
+            if changed {
+                let _ = v.redraw_chrome_only();
+            }
+            if on_title {
+                timers::arm_hover_peek(h, v, hwnd);
+            } else {
+                timers::cancel_hover_peek(h, hwnd);
+            }
+        }
+        if !visible {
+            v.snap_item_reveal(Instant::now());
+        }
+    }
+    Some(0)
 }
 
 pub(super) fn on_app_set_visible(

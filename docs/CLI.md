@@ -191,7 +191,11 @@ menu; a rolled-up fence and a Peek still show it, and so does the pointer on a f
 along the top, as with hover; default follows `rollUp.titleOnHover`), `transparentOnHover` (a fence whose `opacity` is
 transparent stays transparent while the pointer is over it: no glass, rim or shadow, and a title
 row hidden by `titleOnHover` stays hidden, though it still moves the fence; off by default; no
-effect at another opacity), `layout` icons/list/details,
+effect at another opacity), `revealItemsOnHover` (off by default; shared by the window's tabs;
+fades icons and names in place, including List and Details rows; keyboard navigation,
+drag-and-drop and Peek keep items visible; roll-up still controls window size; applies to item
+fences outside desktop layout),
+`layout` icons/list/details,
 `sort` manual/name/type/date/size/openCount, `reverse`, `groupByDate`, `foldersFirst` (folders above files in a sorted fence), `labelLines` 0/1/2/3 (lines
 of the label under each icon in the icons layout; 0 shows the icons without labels),
 `openFoldersInside` (any fence but a portal: double-clicking a folder, or a shortcut to a folder,
@@ -369,6 +373,9 @@ only as far as they leave room, never under its title row plus 40 px, its other 
 opens in full again once there is room, while a fence opened on hover still opens in full above them;
 default on), `rollUp.titleOnHover` (the title row folds away until the
 pointer is over the fence; for every fence whose `titleOnHover` is `default`),
+`rollUp.revealRolledOnHover` (off by default; the entire rolled-up strip fades out at rest,
+including the glass and shadow; hover reveals it where it was, with the existing expand
+gesture; Peek and keyboard focus also reveal it),
 `rollUp.hideCountAndChevron` (no item count on a rolled title and no roll-up chevron, so the title
 bar shows the name only; double-clicking the title and the fence menu still roll up; default off),
 `rollUp.compactRolled` (a rolled fence is only as wide as its name, or its tabs, with the count and
@@ -951,6 +958,11 @@ pushes cannot go lower, see `rollUp.pushNeighbors`). A tab hosted in
 another fence's window reports that window's `rect` and a `null` `windowRect`, so skip entries with
 a `tabHost` when checking fences for overlaps. The saved, DPI-independent form is in `geometry`.
 Rects that lie off every monitor or exceed the virtual screen are rejected with `invalid_value`.
+
+`rolledUp` describes the saved state. `hoverExpanded` is true while the fence is temporarily
+open on pointer hover, and tabs report their host's value. During a hover expansion,
+`fence roll` closes the preview and `fence unroll` keeps it open. An explicit roll or unroll
+also updates the saved state of a fence whose window is hidden or absent.
 
 ### Geometry: does everything fit?
 

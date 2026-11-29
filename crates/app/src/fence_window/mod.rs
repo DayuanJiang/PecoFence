@@ -1,12 +1,13 @@
 //! A fence window: composition-backed, never activated, anchored above the desktop.
 //!
-//! Visual tree: root → chrome panel (full window: backdrop, title, stroke) + content panel
-//! (below the title bar; its surface clips the icon grid naturally).
+//! Visual tree: the root contains an idle-opacity layer over both the chrome and the
+//! item-reveal layer. The latter contains the current and outgoing content panels.
 
 use crate::anchor::{self, AnchorCell};
 use crate::commands::{
     Command, CommandQueue, DesktopDrop, DropPlace, TransferMode, WM_APP_DESKTOP_SHAPE,
-    WM_APP_FADE_DONE, WM_APP_SET_VISIBLE, WM_APP_TAB_RAIL, WM_APP_TAB_SWAP_DONE, WM_APP_ZOOM_PRESS,
+    WM_APP_FADE_DONE, WM_APP_RECHECK_HOVER, WM_APP_SET_VISIBLE, WM_APP_TAB_RAIL,
+    WM_APP_TAB_SWAP_DONE, WM_APP_ZOOM_PRESS,
 };
 use crate::icons::{IconCache, Lookup};
 use crate::layout::{
@@ -205,6 +206,8 @@ pub struct Behavior {
     pub hover_speed: std::cell::Cell<pecofence_core::HoverSpeed>,
     /// Title row drawn only while hovered; at rest the plate starts at the content.
     pub title_on_hover: std::cell::Cell<bool>,
+    /// Hide rolled-up fences at rest (`rollUp.revealRolledOnHover`).
+    pub reveal_rolled_on_hover: std::cell::Cell<bool>,
     /// Title (or tab strip) position in the title row (`titleAlign`).
     pub title_align: std::cell::Cell<pecofence_core::TitleAlign>,
     /// Tabs in the title row or in a column on the left (`tabBar`).
@@ -470,15 +473,11 @@ impl Behavior {
 
     /// The pointer is over a fence that `hwnd` pushed out of its way: moving onto it must not
     /// close `hwnd`'s hover peek (the fence would slide away from under the pointer).
-    pub fn holds_open(&self, hwnd: HWND, pt: pecofence_platform::POINT) -> bool {
-        self.pushed.borrow().iter().any(|p| {
-            let r = window::window_rect(p.hwnd);
-            p.by.contains(&hwnd)
-                && pt.x >= r.left
-                && pt.x < r.right
-                && pt.y >= r.top
-                && pt.y < r.bottom
-        })
+    pub fn holds_open(&self, hwnd: HWND, under_pointer: HWND) -> bool {
+        self.pushed
+            .borrow()
+            .iter()
+            .any(|p| p.hwnd == under_pointer && p.by.contains(&hwnd))
     }
 }
 

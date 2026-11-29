@@ -74,6 +74,7 @@ pub(super) const FENCE_PROPS: &[&str] = &[
     "textSize",
     "titleOnHover",
     "transparentOnHover",
+    "revealItemsOnHover",
     "layout",
     "sort",
     "reverse",
@@ -206,6 +207,7 @@ pub(super) enum FenceProp {
     TitleOnHover(TitleRow),
     /// 鼠标移入时保持透明: acts while the opacity is 全透明.
     TransparentOnHover(bool),
+    RevealItemsOnHover(bool),
     /// Regular fences: a double-clicked folder opens inside the fence.
     OpenFoldersInside(bool),
     PortalNavigate(bool),
@@ -245,6 +247,7 @@ impl FenceProp {
                 | Self::Spacing(_)
                 | Self::IconAlign(_)
                 | Self::AutoHeight(_)
+                | Self::RevealItemsOnHover(_)
                 | Self::OpenFoldersInside(_)
                 | Self::PortalNavigate(_)
                 | Self::PortalTitleIcon(_)
@@ -397,6 +400,7 @@ pub(super) fn parse_fence_prop(
             })
         }
         "transparentOnHover" => FenceProp::TransparentOnHover(as_bool()?),
+        "revealItemsOnHover" => FenceProp::RevealItemsOnHover(as_bool()?),
         "layout" => {
             const ALLOWED: &[&str] = &["icons", "list", "details"];
             FenceProp::Layout(match as_str(ALLOWED)? {
@@ -850,6 +854,18 @@ impl App {
         self.schedule_save();
     }
 
+    pub(super) fn set_fence_reveal_items_on_hover(&mut self, fence: FenceId, on: bool) {
+        let host = self.state.host_of(fence);
+        if self.state.fence(host).is_none_or(|f| f.tool.is_some()) {
+            return;
+        }
+        self.state.set_reveal_items_on_hover(host, on);
+        if let Some(w) = self.fences.get(&host) {
+            w.set_reveal_items_on_hover(on);
+        }
+        self.schedule_save();
+    }
+
     /// Icon spacing in DIPs.
     pub(super) fn set_fence_spacing(&mut self, fence: FenceId, px: i32) {
         let scrolled = self.fence_scrolls(fence);
@@ -1020,6 +1036,7 @@ impl App {
             "textSize": size_name(f.appearance.as_ref().and_then(|a| a.text_size)),
             "titleOnHover": title_on_hover,
             "transparentOnHover": h.appearance.as_ref().is_some_and(|a| a.transparent_on_hover),
+            "revealItemsOnHover": h.appearance.as_ref().is_some_and(|a| a.reveal_items_on_hover),
             "hideWhenEmpty": f.hide_when_empty,
             "desktopLayout": f.desktop_layout,
             "freePlacement": f.free_placement,
@@ -1085,6 +1102,7 @@ impl App {
         const PROPS: &[&str] = &[
             "opacity",
             "transparentOnHover",
+            "revealItemsOnHover",
             "tint",
             "tintTitleOnly",
             "titleColor",
@@ -1147,6 +1165,12 @@ impl App {
                 skipped += 1;
                 continue;
             };
+            // The page sends the window owner for hover reveal. A queued apply or undo must
+            // not redirect it to a different window if that owner just became a tab.
+            if prop == "revealItemsOnHover" && self.state.host_of(fence) != fence {
+                skipped += 1;
+                continue;
+            }
             match parse_fence_prop(prop, &value) {
                 Ok(p) if !(is_tool && p.is_about_icons()) => {
                     if self.apply_fence_prop(fence, p) {
@@ -1267,6 +1291,7 @@ impl App {
             FenceProp::TextSize(size) => self.set_fence_text_size(fence, size),
             FenceProp::TitleOnHover(row) => self.set_fence_title_on_hover(fence, row),
             FenceProp::TransparentOnHover(on) => self.set_fence_transparent_on_hover(fence, on),
+            FenceProp::RevealItemsOnHover(on) => self.set_fence_reveal_items_on_hover(fence, on),
             FenceProp::OpenFoldersInside(on) => self.set_fence_open_folders_inside(fence, on),
             FenceProp::PortalNavigate(on) => self.set_fence_portal_navigate(fence, on),
             FenceProp::PortalTitleIcon(on) => self.set_fence_title_icon(fence, on),

@@ -90,6 +90,8 @@ pub const WM_APP_NAME_BOX_SHOWN: u32 = msg::WM_APP + 24;
 /// A mouse press anywhere while a fence is zoomed (`fence_window/zoom.rs`; lParam the screen
 /// point, x in the low word and y in the high word).
 pub const WM_APP_ZOOM_PRESS: u32 = msg::WM_APP + 45;
+/// Recheck the pointer after visibility, a menu, or a drag changes without a mouse move.
+pub const WM_APP_RECHECK_HOVER: u32 = msg::WM_APP + 46;
 
 /// What a file drop does with the dropped paths (Explorer's Move / Copy / Create shortcut, the
 /// effect the drop target reported).

@@ -436,6 +436,20 @@ mod ipc {
     }
 
     #[test]
+    fn rolled_hover_setting_accepts_json_booleans_at_the_nested_path() {
+        let initial = Settings::default();
+        let path = "rollUp.revealRolledOnHover";
+        let enabled = patch_settings_path(&initial, path, json!(true)).unwrap();
+        assert!(enabled.roll_up.reveal_rolled_on_hover);
+        assert_eq!(enabled.roll_up.hover_peek, initial.roll_up.hover_peek);
+        let disabled = patch_settings_path(&enabled, path, json!(false)).unwrap();
+        assert!(!disabled.roll_up.reveal_rolled_on_hover);
+        for value in [json!("true"), json!(1), json!(null)] {
+            assert!(patch_settings_path(&enabled, path, value).is_err());
+        }
+    }
+
+    #[test]
     fn settings_patch_rejects_unknown_keys_with_the_valid_ones() {
         let err = patch_settings_path(&Settings::default(), "peek.nope", json!(1)).unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidPath);
@@ -660,6 +674,7 @@ mod ipc {
             "labelLines",
             "titleOnHover",
             "transparentOnHover",
+            "revealItemsOnHover",
             "expandUpward",
             "portalTitleIcon",
         ] {
@@ -756,6 +771,12 @@ mod ipc {
             FenceProp::TransparentOnHover(true)
         );
         assert!(parse_fence_prop("transparentOnHover", &json!("on")).is_err());
+        assert_eq!(
+            parse_fence_prop("revealItemsOnHover", &json!(true)).unwrap(),
+            FenceProp::RevealItemsOnHover(true)
+        );
+        assert!(FenceProp::RevealItemsOnHover(true).is_about_icons());
+        assert!(parse_fence_prop("revealItemsOnHover", &json!("on")).is_err());
         assert_eq!(
             parse_fence_prop("iconAlign", &json!("right")).unwrap(),
             FenceProp::IconAlign(pecofence_core::IconAlign::Right)

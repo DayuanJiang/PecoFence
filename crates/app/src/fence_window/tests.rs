@@ -1,6 +1,64 @@
 use super::*;
 use crate::drag_guides::GuideLine;
 
+#[test]
+fn rolled_strip_fades_faster_in_and_scales_reversals_to_the_remaining_distance() {
+    use super::roll::rolled_strip_fade_duration;
+    assert_eq!(rolled_strip_fade_duration(0.0, 1.0), motion::FASTER);
+    assert_eq!(rolled_strip_fade_duration(1.0, 0.0), motion::FAST);
+    assert_eq!(rolled_strip_fade_duration(0.5, 1.0), motion::FASTER / 2);
+    assert_eq!(rolled_strip_fade_duration(0.5, 0.0), motion::FAST / 2);
+    assert!(rolled_strip_fade_duration(0.4, 0.4).is_zero());
+}
+
+#[test]
+fn staged_expansion_scales_to_both_dimensions_and_monitor_dpi() {
+    use super::roll::staged_expand_duration;
+    assert_eq!(staged_expand_duration(0, 0, 1.0), Duration::ZERO);
+    assert_eq!(staged_expand_duration(0, 320, 1.0), motion::FAST);
+    let wide = staged_expand_duration(800, 0, 1.0);
+    assert_eq!(wide, Duration::from_millis(200));
+    assert_eq!(staged_expand_duration(0, 800, 1.0), wide);
+    let wide_and_tall = staged_expand_duration(800, 400, 1.0);
+    assert!(wide_and_tall > wide && wide_and_tall < motion::NORMAL);
+    assert_eq!(staged_expand_duration(1200, 600, 1.5), wide_and_tall);
+    assert_eq!(staged_expand_duration(2200, 1100, 1.0), motion::NORMAL);
+}
+
+#[test]
+fn roll_content_waits_for_both_expanded_dimensions_and_reverses_from_its_last_sample() {
+    use super::roll::{RollAnim, RollContentFade};
+    let now = Instant::now();
+    let duration = Duration::from_millis(80);
+    let tween = |target| Tween::at(target, now);
+    let mut open = RollAnim {
+        height: tween(500.0),
+        width: Some(tween(900.0)),
+        rolled_at_end: false,
+        content_fade: Some(RollContentFade::new(0.0, 1.0, duration, None)),
+    };
+    let late = now + Duration::from_millis(500);
+    assert_eq!(open.advance_content(late, true, (899, 500)), None);
+    assert_eq!(open.advance_content(late, true, (900, 499)), None);
+    assert!(!open.needs_open_content((899, 500)));
+    assert!(!open.needs_open_content((900, 499)));
+    assert!(open.needs_open_content((900, 500)));
+    assert_eq!(open.advance_content(late, true, (900, 500)), None);
+    assert!(!open.needs_open_content((900, 500)));
+    let halfway = late + duration / 2;
+    assert_eq!(open.advance_content(halfway, true, (900, 500)), Some(0.5));
+
+    let mut close = RollAnim {
+        height: tween(40.0),
+        width: Some(tween(120.0)),
+        rolled_at_end: true,
+        content_fade: Some(RollContentFade::new(0.5, 0.0, duration / 2, Some(halfway))),
+    };
+    assert_eq!(close.advance_content(halfway, true, (900, 500)), None);
+    assert_eq!(close.advance_content(halfway, false, (900, 500)), Some(0.0));
+    assert_eq!(close.advance_content(halfway, false, (900, 500)), None);
+}
+
 /// A fence that scrolls keeps the strip along its right edge for the thumb: plates end 8 DIPs
 /// before the edge and the rows' columns stay 4 inside their plate; a fence that shows
 /// everything uses its whole width. An icon's name keeps 8 DIPs beside it, 3 in the wider box.

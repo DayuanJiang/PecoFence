@@ -209,6 +209,9 @@ pub struct FenceDto {
     /// Saved geometry: DIPs relative to the monitor's work area, plus the anchor edge.
     pub geometry: NormGeometry,
     pub rolled_up: bool,
+    /// A temporary hover expansion is open. The saved state remains in `rolledUp`.
+    #[serde(default)]
+    pub hover_expanded: bool,
     pub locked: bool,
     /// The bottom edge stays put when the fence rolls up, expands or changes height (a hosted
     /// tab reports its host's).
@@ -279,6 +282,9 @@ pub struct FenceDto {
     /// is over it: no glass, and a title row hidden by `titleOnHover` stays hidden.
     #[serde(default)]
     pub transparent_on_hover: bool,
+    /// Reveal items in place on pointer hover or while the window is in use.
+    #[serde(default)]
+    pub reveal_items_on_hover: bool,
     /// `icons` | `list` | `details`.
     pub layout: String,
     /// `manual` | `name` | `type` | `date` | `size` | `openCount`.

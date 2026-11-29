@@ -100,11 +100,22 @@ impl FenceWindow {
         let root = ctx.stack.compositor.create_container_visual();
         target.set_root(&root);
         let idle_layer = ctx.stack.compositor.create_container_visual();
+        // A fence loaded rolled up starts hidden, including its first composed frame.
+        let idle_opacity = if rolled_up && ctx.behavior.reveal_rolled_on_hover.get() {
+            0.0
+        } else {
+            1.0
+        };
+        idle_layer.set_opacity(idle_opacity);
         root.children().insert_at_top(&idle_layer);
         let chrome_panel = Panel::new(&ctx.stack)?;
         let content_panel = Panel::new(&ctx.stack)?;
+        let item_reveal_layer = ctx.stack.compositor.create_container_visual();
         idle_layer.children().insert_at_top(&chrome_panel.visual);
-        idle_layer.children().insert_at_top(&content_panel.visual);
+        idle_layer.children().insert_at_top(&item_reveal_layer);
+        item_reveal_layer
+            .children()
+            .insert_at_top(&content_panel.visual);
 
         let dpi = window.dpi().max(96);
         // Re-derive the rolled height with the window's real DPI.
@@ -286,8 +297,12 @@ impl FenceWindow {
             _target: target,
             root,
             idle_layer,
-            idle_fade: Tween::at(1.0, Instant::now()),
-            idle_opacity_applied: 1.0,
+            item_reveal_layer,
+            item_reveal_fade: Tween::at(1.0, Instant::now()),
+            item_reveal_opacity: 1.0,
+            reveal_items_on_hover: false,
+            idle_fade: Tween::at(idle_opacity, Instant::now()),
+            idle_opacity_applied: idle_opacity,
             menu_open: false,
             chrome: ctx.chrome.clone(),
             icons: ctx.icons.clone(),
@@ -637,9 +652,11 @@ impl FenceWindow {
             },
         );
         format!(
-            "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={}",
+            "title={:?} idle_opacity={:.2} item_opacity={:.2} content_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={}",
             v.title,
             v.idle_layer.opacity(),
+            v.item_reveal_opacity,
+            v.content_panel.visual.opacity(),
             v.title_count,
             v.filter_active,
             v.root.opacity(),
@@ -2369,6 +2386,10 @@ impl FenceWindow {
         self.with_view(|v| {
             v.peeking = false;
             v.rolled_up = false;
+            window::kill_timer(v.hwnd, TIMER_PEEK_CLOSE);
+            if std::mem::take(&mut v.hover_raised) {
+                v.queue.push(Command::EndHoverRaise(v.hwnd));
+            }
             tracing::info!(fence = %v.fence_id, "hover expansion kept open: the chevron turns");
             // The chevron turns from the rolled glyph to the open one: the click's answer.
             let _ = v.redraw_chrome_only();
@@ -2380,7 +2401,7 @@ impl FenceWindow {
         self.end_zoom();
         self.with_view(|v| {
             v.peeking = false;
-            if v.rolled_up == rolled && v.roll_anim.is_none() {
+            if v.roll_target() == rolled {
                 return;
             }
             if !rolled && v.expanded_h_px <= v.title_h_px() {
@@ -2829,6 +2850,16 @@ impl FenceWindow {
         });
     }
 
+    pub fn set_reveal_items_on_hover(&self, on: bool) {
+        self.with_view(|v| {
+            if v.reveal_items_on_hover != on {
+                v.reveal_items_on_hover = on;
+                v.snap_item_reveal(Instant::now());
+                v.request_hover_recheck();
+            }
+        });
+    }
+
     /// Per-fence colour wash, title colour and title size.
     pub fn set_style(&self, style: FenceStyle) {
         self.with_view(|v| {
@@ -2887,6 +2918,7 @@ impl FenceWindow {
                 }
                 if style_changed {
                     v.snap_chrome_fades();
+                    v.snap_item_reveal(Instant::now());
                 }
             }
         });
@@ -3557,6 +3589,9 @@ impl FenceWindow {
     pub fn set_group_selected(&self, on: bool) {
         self.with_view(|v| {
             v.shadow.set_ring(on.then(|| selection_ring(&v.theme)));
+            if v.hides_rolled_at_rest() {
+                v.sync_activity_fades(Instant::now());
+            }
             v.update_shadow();
             if v.is_clear() {
                 // The ring lives in the shadow, which a fully transparent plate hides at rest:
@@ -3633,7 +3668,7 @@ impl FenceWindow {
     pub fn redraw_for_floating(&self) -> bool {
         let mut changes = false;
         self.with_view(|v| {
-            v.sync_idle_fade(Instant::now());
+            v.sync_activity_fades(Instant::now());
             changes = v.floating_changes_look();
             if changes {
                 let _ = v.redraw();
@@ -3642,10 +3677,13 @@ impl FenceWindow {
         changes
     }
 
-    /// 闲置时的不透明度 changed: the fence goes to what it asks for now.
+    /// Idle opacity or rolled-strip visibility changed.
     pub fn refresh_idle_opacity(&self) {
         self.with_view(|v| {
-            v.sync_idle_fade(Instant::now());
+            v.sync_activity_fades(Instant::now());
+            if v.hides_rolled_at_rest() {
+                v.request_hover_recheck();
+            }
         });
     }
 

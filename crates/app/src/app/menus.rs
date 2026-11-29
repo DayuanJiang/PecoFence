@@ -58,6 +58,7 @@ const CMD_ITEM_MOVE_BASE: u32 = 200;
 const CMD_SHELL_FIRST: u32 = 0x1000;
 const CMD_SHELL_LAST: u32 = 0x6FFF;
 const CMD_FENCE_ROLL: u32 = 301;
+const CMD_FENCE_REVEAL_ITEMS_ON_HOVER: u32 = 302;
 const CMD_FENCE_DELETE: u32 = 303;
 const CMD_FENCE_NEW: u32 = 304;
 /// 新建便签 in the fence menu (only while 小工具 is on).
@@ -1014,6 +1015,10 @@ impl App {
             false,
         )
         .icon(glyph::RENAME);
+        let reveal_items_on_hover = h
+            .appearance
+            .as_ref()
+            .is_some_and(|appearance| appearance.reveal_items_on_hover);
         if self.filterable(fence) {
             menu.item(
                 CMD_FENCE_FILTER,
@@ -1293,6 +1298,14 @@ impl App {
                 view_menu
                     .item(cmd, name, f.view.icon_size == size, false)
                     .radio();
+            }
+            if !arranged {
+                view_menu.separator().item(
+                    CMD_FENCE_REVEAL_ITEMS_ON_HOVER,
+                    pecofence_core::i18n::text("鼠标悬停时显示图标"),
+                    reveal_items_on_hover,
+                    false,
+                );
             }
             // The letters of Explorer's 查看(V), 排序方式(O), 新建(W), 粘贴(P) and 撤消(U).
             menu.submenu(pecofence_core::i18n::text("视图"), view_menu)
@@ -1647,6 +1660,9 @@ impl App {
         tracing::info!(cmd, "fence menu closed");
         match cmd {
             CMD_FENCE_ROLL => self.toggle_roll(host),
+            CMD_FENCE_REVEAL_ITEMS_ON_HOVER => {
+                self.set_fence_reveal_items_on_hover(host, !reveal_items_on_hover);
+            }
             CMD_FENCE_RENAME => self.begin_rename(fence),
             CMD_TAB_NEW if !self.fence_room_or_notice() => {}
             CMD_TAB_NEW => {

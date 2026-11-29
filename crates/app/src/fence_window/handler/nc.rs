@@ -203,14 +203,7 @@ pub(super) fn on_ncmousemove(
     wparam: usize,
     lparam: isize,
 ) -> Option<isize> {
-    let HandlerCtx {
-        view,
-        behavior,
-        peek_armed,
-        menu_open,
-        in_size_move,
-        ..
-    } = h;
+    let HandlerCtx { view, behavior, .. } = h;
     let mut guard = view.borrow_mut();
     if let Some(v) = guard.as_mut() {
         v.set_mouse_inside(true);
@@ -270,19 +263,14 @@ pub(super) fn on_ncmousemove(
             drag_click_pending(h, hwnd, (msg::lo_i16(lparam), msg::hi_i16(lparam)));
             return Some(0);
         }
-        if v.rolled_up
-            && !v.peeking
-            && !v.peek_blocked
-            && v.roll_anim.is_none()
-            && behavior.hover_peek.get()
-            && !behavior.click_to_expand.get()
-            && !in_size_move.get()
-            && !menu_open.get()
-            && !peek_armed.replace(true)
-        {
-            window::set_timer(hwnd, TIMER_PEEK_OPEN, behavior.peek_open_wait_ms());
+        if v.rolled_up {
+            if is_title {
+                super::timers::arm_hover_peek(h, v, hwnd);
+            } else {
+                super::timers::cancel_hover_peek(h, hwnd);
+            }
         }
-        behavior.note_rolled_title_pointer(v.rolled_up || v.peeking);
+        behavior.note_rolled_title_pointer(is_title && (v.rolled_up || v.peeking));
         if v.peeking {
             window::kill_timer(hwnd, TIMER_PEEK_CLOSE);
         }

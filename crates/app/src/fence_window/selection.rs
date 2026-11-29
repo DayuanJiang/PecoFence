@@ -651,7 +651,7 @@ impl FenceViewState {
             return false;
         }
         self.win_active = on;
-        self.sync_idle_fade(Instant::now());
+        self.sync_activity_fades(Instant::now());
         let to = if on { 0.0 } else { 1.0 };
         let now = Instant::now();
         tracing::debug!(
@@ -725,6 +725,14 @@ impl FenceViewState {
         };
     }
 
+    /// Let Windows finish a show, menu, or capture change before asking which window is
+    /// under the cursor. WindowFromPoint can send WM_NCHITTEST back to this view.
+    pub(super) fn request_hover_recheck(&self) {
+        if self.hides_rolled_at_rest() || (self.reveal_items_on_hover && !self.bare()) {
+            window::post_message(self.hwnd, WM_APP_RECHECK_HOVER, 0, 0);
+        }
+    }
+
     /// Tracks the mouse entering / leaving the window as a whole; redraws the chrome when the
     /// title-on-hover rule or a fully transparent plate changes what is shown.
     pub(super) fn set_mouse_inside(&mut self, inside: bool) {
@@ -735,7 +743,7 @@ impl FenceViewState {
         if !inside {
             self.queue.push(Command::PointerLeftFence(self.active));
         }
-        self.sync_idle_fade(Instant::now());
+        self.sync_activity_fades(Instant::now());
         // A locked fence shows its lock glyph while the pointer is over it.
         if self.title_on_hover() || self.is_clear() || self.locked {
             let _ = self.redraw_chrome_only();

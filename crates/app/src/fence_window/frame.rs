@@ -10,7 +10,7 @@ impl FenceViewState {
     /// window geometry or send messages synchronously (posting is fine) — the caller does
     /// that with no borrow held.
     pub(super) fn tick(&mut self, now: Instant, draw_chrome: bool) -> bool {
-        let mut more = self.sync_idle_fade(now);
+        let mut more = self.tick_activity_fades(now);
         more |= self.tick_shadow_alpha(now);
         let mut content = false;
         let mut glide_done = false;
@@ -70,7 +70,12 @@ impl FenceViewState {
             }
             content = false;
         }
-        if content {
+        let content_hidden_by_roll = self.roll_anim.as_ref().is_some_and(|roll| {
+            roll.content_fade
+                .as_ref()
+                .is_some_and(|fade| fade.opacity() == 0.0)
+        });
+        if content && !content_hidden_by_roll {
             if glide_done {
                 if !std::mem::take(&mut self.quiet_glide) {
                     self.note_scroll_activity();
@@ -218,39 +223,61 @@ impl FrameHandle {
                 return false;
             };
             let upward = v.anim_upward;
+            let animate = v.motion.enabled();
             // A collapse to a left tab column (or an expand from it) also moves the width.
             let width = v
                 .roll_anim
                 .as_ref()
                 .and_then(|a| a.width)
                 .map(|t| t.value_at(now).round() as i32);
-            let height = v
+            let mut height = v
                 .roll_anim
                 .as_ref()
                 .map(|a| (a.height, Some(a.rolled_at_end)))
                 .or_else(|| v.height_anim.map(|t| (t, None)))
-                .map(|(t, rolled)| (t.value_at(now).round() as i32, t.is_done(now), rolled));
+                .map(|(t, rolled)| {
+                    let r = window::window_rect(hwnd);
+                    let w = width.unwrap_or(r.right - r.left);
+                    let h = t.value_at(now).round() as i32;
+                    (r, w, h, t.is_done(now), rolled)
+                });
+            if let Some((r, _, _, done, _)) = height.as_mut() {
+                let size = (r.right - r.left, r.bottom - r.top);
+                // The last tween sample can precede a deferred resize. Start the fade
+                // after Windows applies both dimensions and the full-size grid is ready.
+                let fade_now = if v
+                    .roll_anim
+                    .as_ref()
+                    .is_some_and(|roll| roll.needs_open_content(size))
+                {
+                    let _ = v.redraw_content();
+                    Instant::now()
+                } else {
+                    now
+                };
+                if let Some(roll) = v.roll_anim.as_mut() {
+                    if let Some(opacity) = roll.advance_content(fade_now, animate, size) {
+                        v.content_panel.visual.set_opacity(opacity);
+                    }
+                    *done &= roll.content_fade.as_ref().is_none_or(|fade| fade.is_done());
+                }
+            }
             // If the size changes, WM_SIZE will render the new chrome. Drawing hover
             // feedback here would first publish the same frame at the previous size.
             let draw_chrome = !moved
-                && height.is_none_or(|(h, _, _)| {
-                    let (cur_w, cur_h) = window::window_rect_size(hwnd);
-                    h == cur_h && width.is_none_or(|w| w == cur_w)
-                });
+                && height
+                    .is_none_or(|(r, w, h, _, _)| w == r.right - r.left && h == r.bottom - r.top);
             let more = v.tick(now, draw_chrome) || gliding;
-            (
-                height.map(|(h, done, rolled)| (width, h, done, rolled)),
-                more,
-                upward,
-            )
+            (height, more, upward)
         };
         // Phase 2: window geometry with no borrow held (WM_SIZE re-enters the handler; while
         // an animation runs it only redraws the chrome and moves the shadow).
-        let Some((w, h, done, rolled_at_end)) = height else {
+        let Some((r, w, h, done, rolled_at_end)) = height else {
             return more;
         };
-        let r = window::window_rect(hwnd);
-        let w = w.unwrap_or(r.right - r.left);
+        if !done && w == r.right - r.left && h == r.bottom - r.top {
+            return true;
+        }
         let top = top_for_height(upward, &r, h);
         // Inside the app's frame a size that makes the window smaller waits for the push pass:
         // the window, its shadow and the fences it pushes then move in one batch, and the
@@ -350,6 +377,9 @@ impl FrameHandle {
                 // The pointer left while it rolled up at its full width (`compact_hold`).
                 if rolled && !v.compact_hold && v.compacts() && !v.compact_collapsed {
                     v.queue.push(Command::RolledWidthStale(v.fence_id));
+                }
+                if rolled {
+                    v.request_hover_recheck();
                 }
             }
             // The resting window gets a crop cut for its final rect (one crop + upload per

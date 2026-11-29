@@ -775,6 +775,9 @@ pub struct RollUpSettings {
     /// `appearance.titleOnHover` overrides it.
     #[serde(default)]
     pub title_on_hover: bool,
+    /// Fade the entire rolled-up strip at rest while keeping its hover area.
+    #[serde(default)]
+    pub reveal_rolled_on_hover: bool,
     /// Show the scrollbar only while the mouse is inside the fence or right after scrolling.
     #[serde(default)]
     pub hide_inactive_scrollbar: bool,
@@ -807,6 +810,7 @@ impl Default for RollUpSettings {
             click_to_expand: false,
             hover_speed: HoverSpeed::Normal,
             title_on_hover: false,
+            reveal_rolled_on_hover: false,
             hide_inactive_scrollbar: false,
             push_neighbors: true,
             switch_tab_on_hover: true,
@@ -1177,6 +1181,9 @@ pub struct AppearanceOverride {
     /// hover stays away. It does nothing at another opacity.
     #[serde(default)]
     pub transparent_on_hover: bool,
+    /// Fade the item layer at rest. Shared by the tabs of a window, like its opacity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reveal_items_on_hover: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3509,6 +3516,21 @@ mod tests {
         v.as_object_mut().unwrap().remove("iconAlign");
         let old: FenceView = serde_json::from_value(v).unwrap();
         assert_eq!(old.icon_align, IconAlign::Left);
+    }
+
+    #[test]
+    fn reveal_rolled_on_hover_defaults_off_and_roundtrips() {
+        let mut roll = serde_json::to_value(RollUpSettings::default()).unwrap();
+        roll.as_object_mut().unwrap().remove("revealRolledOnHover");
+        let legacy: RollUpSettings = serde_json::from_value(roll.clone()).unwrap();
+        assert!(!legacy.reveal_rolled_on_hover);
+        roll["revealRolledOnHover"] = true.into();
+        let enabled: RollUpSettings = serde_json::from_value(roll).unwrap();
+        assert!(enabled.reveal_rolled_on_hover);
+        assert_eq!(
+            serde_json::to_value(enabled).unwrap()["revealRolledOnHover"],
+            true
+        );
     }
 
     /// Settings from before `rollUp.hideCountAndChevron` keep the count and chevron; the switch

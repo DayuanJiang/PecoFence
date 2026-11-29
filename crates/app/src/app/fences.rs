@@ -302,6 +302,12 @@ impl App {
                 .as_ref()
                 .is_some_and(|a| a.transparent_on_hover),
         );
+        w.set_reveal_items_on_hover(
+            f.tool.is_none()
+                && f.appearance
+                    .as_ref()
+                    .is_some_and(|a| a.reveal_items_on_hover),
+        );
         w.set_style(fence_style_for(&f));
         w.set_text_size(text_size_index(&f));
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
@@ -1928,34 +1934,54 @@ impl App {
         }
     }
 
-    /// Rolls up / expands the host window to an explicit state. Unlike [`Self::toggle_roll`]
-    /// this does not read the window's animated flag, so two quick requests (the CLI) cannot
-    /// undo each other while the 167 ms roll animation is still running.
-    pub(super) fn set_roll(&mut self, fence: FenceId, rolled: bool) {
+    /// Requests an explicit resting state. A hover preview can be closed even when the
+    /// saved state is already rolled up, and a fence without a window keeps the preference.
+    pub(super) fn set_roll(&mut self, fence: FenceId, rolled: bool) -> bool {
         let fence = self.state.host_of(fence);
-        // 像桌面一样排列 has no title row to roll up to.
-        if self
-            .fences
-            .get(&fence)
-            .is_some_and(|w| w.is_desktop_arranged())
+        let Some(f) = self.state.fence(fence) else {
+            return false;
+        };
+        let window = self.fences.get(&fence);
+        // 像桌面一样排列 has no title row to roll up to, even when its window is absent.
+        if window.is_some_and(|w| w.is_desktop_arranged())
+            || (f.kind == FenceKind::Inbox
+                && f.desktop_layout
+                && self.state.tabs_of(fence).len() <= 1)
         {
-            return;
+            return false;
         }
-        // With pushNeighbors on the fences below make room instead.
+        let changed = f.rolled_up != rolled;
+        let hover_expanded = window.is_some_and(FenceWindow::hover_expanded);
+        if !changed && !hover_expanded {
+            return false;
+        }
+        // An open hover preview already has room. Committing it must not reposition neighbors.
         if !rolled
+            && !hover_expanded
             && !self.state.config.settings.roll_up.push_neighbors
-            && self.fences.get(&fence).is_some_and(|w| w.is_rolled())
+            && window.is_some_and(FenceWindow::is_rolled)
         {
             self.open_without_push(fence);
         }
         if let Some(w) = self.fences.get(&fence) {
-            w.set_rolled(rolled);
+            if hover_expanded && !rolled {
+                w.commit_expanded();
+            } else {
+                w.set_rolled(rolled);
+            }
+        }
+        if changed {
             if let Some(f) = self.state.fence_mut(fence) {
                 f.rolled_up = rolled;
             }
             self.state.mark_dirty();
             self.schedule_save();
         }
+        if hover_expanded && !rolled {
+            self.apply_auto_height(fence);
+            self.arrange_desktop_fence();
+        }
+        true
     }
 }
 
