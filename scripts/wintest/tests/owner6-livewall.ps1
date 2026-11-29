@@ -334,6 +334,19 @@ Check 'Liquid Glass again: the line is back' ($t -match $want) "note='$t'"
 PlayerStop
 $t = WaitNote '^$' 20
 Check 'the readable player ended: the line goes' ($t -eq '') "note='$t'"
+Case 'the switch'
+# 动态壁纸实时渲染 (PR #225) is off until the user switches it on; 实时帧率 shows only then.
+function LiveCards() { return Js "(() => { const c = document.getElementById('liveRealtimeCard'), f = document.getElementById('liveFpsCard'); return (c.hidden ? 'hidden' : c.querySelector('.toggle').classList.contains('on') ? 'on' : 'off') + ' / ' + (f.hidden ? 'hidden' : 'shown'); })()" }
+$c = LiveCards
+Check '动态壁纸实时渲染 is off as installed and 实时帧率 is not shown' ($c -eq 'off / hidden' -and "$(Pf settings get liveWallpaper)" -match '"realtime":\s*false') "cards=$c settings=$(Pf settings get liveWallpaper)"
+PageClick '#liveRealtimeCard .toggle'; Start-Sleep -Seconds 1
+$c = LiveCards
+Check 'a click switches it on: it is saved and 实时帧率 shows' ($c -eq 'on / shown' -and "$(Pf settings get liveWallpaper)" -match '"realtime":\s*true') "cards=$c settings=$(Pf settings get liveWallpaper)"
+Pf settings set themeStyle fluent | Out-Null; Start-Sleep -Seconds 1
+$c = LiveCards
+Check 'Fluent: neither card' ($c -eq 'hidden / hidden') "cards=$c"
+Pf settings set themeStyle liquidGlass | Out-Null
+Pf settings set liveWallpaper.realtime false | Out-Null
 }
 
 Case 'cleanup'
