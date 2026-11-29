@@ -424,7 +424,15 @@ impl FenceViewState {
         if self.tabs_on_rail() {
             x_px >= 0 && x_px < self.content_x
         } else {
-            y_px >= 0 && y_px < self.title_h_px()
+            y_px >= 0 && y_px < self.title_hit_height()
+        }
+    }
+
+    pub(super) fn title_hit_height(&self) -> i32 {
+        if self.edge_top && self.flush_top_title_height() > 0 {
+            self.content_y
+        } else {
+            self.head_px()
         }
     }
 
@@ -814,13 +822,14 @@ impl FenceViewState {
         desired.max(self.rail_fit_height_px())
     }
 
-    /// The item layout at the content surface's current width. A fence collapsed (or
-    /// collapsing) to its left tab column uses the width it expands to. While the icons make
+    /// The layout used to fit the open fence. Compact strips and collapsed tab
+    /// columns use the width they expand to. While the icons make
     /// room for dragged icons of another fence (`DropGap`) it is the layout they stand in: an
     /// auto-height fence is then as tall as it will be after the drop.
     fn current_layout(&self) -> ItemLayout {
         let (mut cw, _) = self.content_size_px();
-        if self.tabs_on_rail() && (self.rolled_up || self.roll_anim.is_some()) {
+        if self.narrowed() || (self.tabs_on_rail() && (self.rolled_up || self.roll_anim.is_some()))
+        {
             cw = (self.expanded_w_px - self.rail_px()).max(1);
         }
         let width = cw as f32 / self.scale();
@@ -834,7 +843,25 @@ impl FenceViewState {
             + layout
                 .content_height()
                 .max(layout.top_pad() * 2.0 + layout.row_step());
-        self.head_px() + (content * self.scale()).ceil() as i32 + FIT_SLACK_PX
+        self.fitted_title_height_px() + (content * self.scale()).ceil() as i32 + FIT_SLACK_PX
+    }
+
+    pub(super) fn fitted_title_height_px(&self) -> i32 {
+        (self.fitted_title_height_dip() * self.scale()).round() as i32
+    }
+
+    /// Hover titles and top tabs keep room to appear without resizing the fence.
+    pub(super) fn fitted_title_height_dip(&self) -> f32 {
+        let hidden_at_top = self.edge_top
+            && self.title_hidden
+            && !self.title_row_strip()
+            && !self.row_bottom
+            && !self.peeking;
+        if hidden_at_top || self.tabs_on_rail() || self.bare() {
+            0.0
+        } else {
+            self.theme.title_height
+        }
     }
 
     /// Window height (device px) that shows every row of the left tab column, the free strip

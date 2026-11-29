@@ -75,6 +75,10 @@ impl FenceViewState {
                 .as_ref()
                 .is_some_and(|fade| fade.opacity() == 0.0)
         });
+        if self.chrome_busy && draw_chrome {
+            content |= self.render_chrome_panel().unwrap_or(false);
+            more |= self.chrome_busy;
+        }
         if content && !content_hidden_by_roll {
             if glide_done {
                 if !std::mem::take(&mut self.quiet_glide) {
@@ -93,10 +97,6 @@ impl FenceViewState {
                 self.scroll_anim = None;
             }
             more |= self.content_busy;
-        }
-        if self.chrome_busy && draw_chrome {
-            let _ = self.draw_chrome_panel();
-            more |= self.chrome_busy;
         }
         more
     }
@@ -214,7 +214,7 @@ impl FrameHandle {
         if let Some(v) = self.view.borrow_mut().as_mut()
             && v.backdrop_stale
         {
-            v.refresh_backdrop();
+            v.refresh_moved_backdrop(false);
         }
         // Phase 1: compute under a short borrow.
         let (height, more, upward) = {

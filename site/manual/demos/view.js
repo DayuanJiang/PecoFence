@@ -77,7 +77,7 @@
     const MENU_DELAY = .4;      // SPI_GETMENUSHOWDELAY default
 
     // menus.rs show_fence_menu (标签页 is there because another fence exists)
-    const FENCE_MENU = ['收起', '重命名…', '-', { t: '视图', sub: 1 }, { t: '排序方式', sub: 1 }, { t: '新建', sub: 1 },
+    const FENCE_MENU = ['收起', '重命名', '-', { t: '视图', sub: 1 }, { t: '排序方式', sub: 1 }, { t: '新建', sub: 1 },
         { t: '粘贴', key: 'Ctrl+V' }, { t: '标签页', sub: 1 }, '-', '适应内容大小', '锁定位置和大小', '栅栏选项…', '删除栅栏',
         '-', { t: '添加到桌面', sub: 1 }];
     const CHECK = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.3 6.3 4.9 8.9 9.8 3.4" fill="none" ' +

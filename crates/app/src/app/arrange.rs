@@ -67,13 +67,8 @@ impl App {
     pub(super) fn grid_steps(&self, id: FenceId, scale: f32) -> Option<GridSteps> {
         let shown = self.state.fence(self.state.active_tab_of(id))?;
         let metrics = GridSpec::of(&shown.view).metrics(self.ctx.chrome.label_line_h());
-        // A left tab column sits before the first icon column, and replaces the title row.
-        let rail = self.fences.get(&id).map_or(0.0, |w| w.tab_rail_dip());
-        let title_h = if rail > 0.0 {
-            0.0
-        } else {
-            (self.ctx.theme.borrow().title_height * scale).round()
-        };
+        let (rail, title) = self.fences.get(&id)?.grid_insets_dip()?;
+        let title_h = (title * scale).round();
         let cells = self.state.config.settings.snapping.size_to_cells;
         let line_h = self.ctx.chrome.label_line_h();
         let rows = match shown.view.layout {

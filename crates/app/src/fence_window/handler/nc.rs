@@ -95,7 +95,7 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
     let scale = v.scale();
     let border = (RESIZE_BORDER_DIP * scale).round() as i32;
     // Beside a left tab column there is no title row: the column is the title bar.
-    let title_h = if v.tabs_on_rail() { 0 } else { v.title_h_px() };
+    let title_h = v.title_hit_height();
     let left = x - rect.left;
     let top = y - rect.top;
     let right = rect.right - x;
@@ -175,6 +175,17 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
     ) {
         Some(code) => code,
         None if top < title_h || in_rail => msg::HTCAPTION,
+        // A folded title at the top still has a grab area just inside the resize edge.
+        // Leave items and the Details column headers and dividers interactive.
+        None if v.edge_top
+            && v.flush_top_title_height() > 0
+            && top < border * 2
+            && v.hit_item(left, top).is_none()
+            && v.header_hit(left, top).is_none()
+            && v.divider_hit(left, top).is_none() =>
+        {
+            msg::HTCAPTION
+        }
         None => msg::HTCLIENT,
     }
 }
@@ -211,9 +222,7 @@ pub(super) fn on_ncmousemove(
         v.note_lock_drag((msg::lo_i16(lparam), msg::hi_i16(lparam)));
         v.forget_arrow_click((msg::lo_i16(lparam), msg::hi_i16(lparam)));
         // Beside a left tab column the column is the title bar (the only caption area there).
-        let top = window::window_rect(hwnd).top;
-        let is_title = wparam as isize == msg::HTCAPTION
-            && (v.tabs_on_rail() || msg::hi_i16(lparam) - top < v.title_h_px());
+        let is_title = wparam as isize == msg::HTCAPTION;
         let (item, title) = v.set_hover(None, is_title);
         if title {
             let _ = v.redraw_chrome_only();
@@ -744,14 +753,7 @@ pub(super) fn on_move(
     let HandlerCtx { view, .. } = h;
     let mut guard = view.borrow_mut();
     if let Some(v) = guard.as_mut() {
-        if h.behavior.defer_backdrop.get() {
-            // Moved by a title drag on a mouse move: the next frame redraws the backdrop.
-            v.backdrop_stale = true;
-            v.frames.request();
-        } else {
-            v.refresh_backdrop();
-        }
-        v.sync_edge_top();
+        v.refresh_moved_backdrop(h.behavior.defer_backdrop.get());
         v.update_shadow();
     }
     Some(0)
@@ -1042,8 +1044,8 @@ pub(super) fn on_sizing(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize
     let v = guard.as_ref()?;
     let scale = v.scale();
     let metrics = v.grid_metrics();
-    // Above the rows: the title row, nothing beside a left tab column.
-    let title_h = v.head_px();
+    // Keep row snapping and fit-to-content on the same height calculation.
+    let title_h = v.fitted_title_height_px();
     let slack = FIT_SLACK_PX as f32;
     // Rows (List / Details): rows below the title (+ fixed header), free width.
     let (cols, rows, min_w) = match v.row_metrics() {
@@ -1242,11 +1244,17 @@ pub(super) fn on_moving(
     if behavior.snapping.get() && target == 0 && !snap_paused() {
         // Snap to other fences and the work area (snapping.gapPx gap, 10 px capture).
         let scale = monitors::dpi_for_window(hwnd).max(96) as f32 / 96.0;
+        let folded_title_h = view
+            .try_borrow()
+            .ok()
+            .and_then(|v| v.as_ref().map(FenceViewState::flush_top_title_height))
+            .unwrap_or(0);
         guides = snap_rect(
             rect,
             hwnd,
             snap_gap_px(behavior.snap_gap_dip.get(), scale),
             (SNAP_DIST_DIP as f32 * scale) as i32,
+            folded_title_h,
         );
     }
     let (radius, hang) = view

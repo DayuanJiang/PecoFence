@@ -494,7 +494,11 @@ async function runTests() {
     frame.contentWindow.testRefresh();
     await settle();
     assert(!back.hidden && !doc.getElementById('plChanged').hidden && doc.getElementById('plChanged').offsetHeight > 0, 'The warning did not show again');
+    // The host asks once: every state after that one has no `ask` (on_plugin_action clears it
+    // after the push). 取消 sends pluginDeclined, an action this bridge answers with the state.
+    current().plugins.ask = null;
     doc.getElementById('plCancel').click();
+    assert(last().name === 'pluginDeclined' && last().id === 'runner', '取消 not told to the host: ' + JSON.stringify(last()));
     // Cancelled: closing and opening a row draws the list again, without the warning. A row
     // closes with the cards' motion (at most 400 ms).
     const closing = () => new Promise(resolve => setTimeout(resolve, 420));
@@ -503,7 +507,6 @@ async function runTests() {
     rows()[0].click();
     await settle();
     assert(back.hidden, 'The warning came back after its cancel');
-    current().plugins.ask = null;
     // A plugin row has no empty icon space: its text starts at the card's padding.
     const pad = frame.contentWindow.getComputedStyle(rows()[1]).paddingLeft;
     assert(pad === '16px', 'Plugin row padding: ' + pad);
@@ -2381,10 +2384,11 @@ async function runTests() {
   });
   await test('The Store rating button appears only in the Store edition; the manual and support buttons post', async () => {
     doc.querySelector('[data-page=about]').click();
-    const rate = doc.getElementById('rateStore'), star = doc.getElementById('starRepo'), manual = doc.getElementById('openManual');
+    // The button has a card of its own (给 PecoFence 评分), which is what is hidden.
+    const rate = doc.getElementById('rateStore'), rateCard = doc.getElementById('rateCard'), star = doc.getElementById('starRepo'), manual = doc.getElementById('openManual');
     current().storeEdition = false;
     frame.contentWindow.testRefresh(); await settle();
-    assert(rate.hidden && !star.hidden, 'Rating offered outside the Store edition');
+    assert(rateCard.hidden && rate.offsetWidth === 0 && !star.hidden, 'Rating offered outside the Store edition');
     current().storeEdition = true;
     frame.contentWindow.testRefresh(); await settle();
     assert(!rate.hidden && rate.offsetWidth > 0, 'Rating button missing in the Store edition');

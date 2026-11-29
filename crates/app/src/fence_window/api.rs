@@ -444,6 +444,7 @@ impl FenceWindow {
             let top = top_for_height(row_bottom, &bounds, th);
             let _ = window.set_bounds(bounds.left, top, bounds.right - bounds.left, th);
         }
+        state.note_edge_top();
         state.update_backdrop();
         state.snap_chrome_fades();
         let (w, h) = window.client_size();
@@ -3071,9 +3072,12 @@ impl FenceWindow {
         }
     }
 
-    /// Width of the left tab column in DIPs (0 without one).
-    pub fn tab_rail_dip(&self) -> f32 {
-        self.view.borrow().as_ref().map_or(0.0, |v| v.rail_w())
+    /// Grid insets in DIPs: left tab column width and the height reserved above the items.
+    pub fn grid_insets_dip(&self) -> Option<(f32, f32)> {
+        self.view
+            .borrow()
+            .as_ref()
+            .map(|v| (v.rail_w(), v.fitted_title_height_dip()))
     }
 
     /// See `FenceViewState::take_rail_growth_px`: the height a fence grows to once so its left

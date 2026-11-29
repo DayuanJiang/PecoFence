@@ -127,7 +127,7 @@ pub(super) fn place_group(
     if let Some((gap, dist)) = snap {
         let work = work_for(&bbox);
         let mut snapped = bbox;
-        snap_among(&mut snapped, others, work.as_ref(), gap, dist);
+        snap_among(&mut snapped, others, work.as_ref(), gap, dist, 0);
         guides = alignment_guides(&snapped, others, work.as_ref());
         (sx, sy) = (snapped.left - bbox.left, snapped.top - bbox.top);
     }

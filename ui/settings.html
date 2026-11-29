@@ -1832,6 +1832,13 @@
     el.revealTimer = setTimeout(() => el.classList.remove('reveal'), motion('--slow') + 67);
   }
   const keyToggle = (el) => { el.onkeydown = (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); el.click(); } }; };
+  // An open list has the keys (the keyboard is on one of its options): Enter takes the choice
+  // and Esc closes the list, and neither is the 好 or the 取消 of the editor around it.
+  // (`:open` is unknown to a runtime whose lists the system draws.)
+  function inOpenList(e) {
+    const s = e.target instanceof Element && e.target.closest('select');
+    try { return !!s && s.matches(':open'); } catch { return false; }
+  }
   // closed lists: a styled list (appearance: base-select) opens on an arrow key and ignores
   // Home and End, where the system list changes the choice in place. Keep the system's keys.
   if (CSS.supports('appearance', 'base-select')) document.addEventListener('keydown', e => {
@@ -2902,7 +2909,7 @@
     };
     form.querySelector('[data-act=cancel]').onclick = close;
     // Esc leaves like Cancel; an Esc that ends an IME composition stays with the IME.
-    form.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); close(); } });
+    form.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.isComposing && !inOpenList(e)) { e.preventDefault(); close(); } });
     form.querySelector('[data-act=save]').onclick = () => {
       const changed = readRule(form);
       const r = changed && state.rules.list.find(x => x.id === editing.id);
@@ -3962,7 +3969,7 @@
   if (EDITOR && CSS.supports('appearance', 'base-select')) new MutationObserver(seFit).observe(document.getElementById('seWindow'), { childList: true, subtree: true });
   // Enter is 好 (a button takes its own Enter); Esc is 取消.
   if (EDITOR) document.addEventListener('keydown', e => {
-    if (!se || e.isComposing) return;
+    if (!se || e.isComposing || inOpenList(e)) return;
     if (e.key === 'Escape') { e.preventDefault(); seCancel(); }
     else if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
       if (document.activeElement && document.activeElement.tagName === 'BUTTON') return;

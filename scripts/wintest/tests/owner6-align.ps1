@@ -1,9 +1,12 @@
 # Owner round 2026-11-13, package ux6-align: two per-fence options asked for in GitHub #222.
 #   A  图标对齐 右对齐 (fence set <fence> iconAlign right): every row fills from the right edge,
 #      the first icon at the right and the next to its left. Clicks, the arrow keys, the
-#      selection rectangle, the insertion mark and the drop, 按时间分组, a fence that scrolls
-#      and a tab group all go by the mirrored cells. In a fence a whole number of cells wide
-#      the mark at the right edge is whole (2 px), left-aligned too.
+#      selection rectangle, the room for a dragged icon and the drop, 按时间分组, a fence that
+#      scrolls and a tab group all go by the mirrored cells. In a fence a whole number of cells
+#      wide the cell at the right edge makes room for a dragged icon of the fence, and the
+#      insertion line of a file dragged in from another program is whole there (2 px),
+#      left-aligned too. (Up to 0.5.1 the fence's own icons got that line as well; since "icons
+#      make room" a hand-sorted fence opens a room under them and shows no line.)
 #   T  鼠标移入时保持透明 (fence set <fence> transparentOnHover true): a fully transparent
 #      fence looks under the pointer as it does at rest, in 浅色 and 深色, Fluent and Liquid
 #      Glass: no plate, no folded title row; the icons keep their own hover fill; the unseen
@@ -96,42 +99,123 @@ function Hold($x0, $y0, $x1, $y1, $ms = 700) {
   Glide $x0 $y0 $x1 $y1 16 30
   Start-Sleep -Milliseconds $ms
 }
-# How much the darkest-to-lightest column of a strip differs: an insertion line is a 2 px
-# column of its own colour on the plain plate.
-function ColumnContrast($x, $y, $w, $h, $name) {
-  $b = [Px]::Grab($x, $y, $w, $h); $b.Save("$PfShots\$name.png")
-  $cols = @()
-  for ($i = 0; $i -lt $w; $i++) { $s = 0; for ($j = 0; $j -lt $h; $j += 3) { $c = $b.GetPixel($i, $j); $s += $c.R + $c.G + $c.B }; $cols += $s / [math]::Ceiling($h / 3) }
-  $b.Dispose()
-  $m = ($cols | Measure-Object -Minimum -Maximum)
-  return [int]($m.Maximum - $m.Minimum)
-}
 function TabPt($d, $i) { $rc = $d.rects[$i]; return @([int]($d.l + $rc[0] + $rc[1] / 2), [int]($d.t + 18)) }
-# The insertion mark at the right edge of $fence: the icon at $from (grabbed near its top, so
-# its drag image hangs below the pointer) is held low in the right half of the cell at $to, and
-# the last 6 pixel columns of the fence are read in the upper part of that row. Returns how
-# many of them took the mark's colour (they differ from the fence at rest by more than the
-# column 6 px in from the edge does), and saves the fence's right end as $name.png.
-function OaEdgeMark($fence, $from, $to, $name) {
+# The app's log from a place on: the lines that match.
+function OaLogPos() { $p = PfLogPath; if (-not (Test-Path $p)) { return 0 }; $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite'); $n = $fs.Length; $fs.Close(); return $n }
+function OaLogSince($pos, $regex) {
+  $p = PfLogPath; if (-not (Test-Path $p)) { return @() }
+  $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite'); $fs.Position = $pos
+  $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8); $buf = $sr.ReadToEnd(); $sr.Close()
+  return @($buf -split "`n" | Where-Object { $_ -match $regex })
+}
+# The room the icons made last since $pos (the log's "they make room there"): the cell that
+# became the room (-1: none was made), how many icons glided, and the log's own words.
+function OaRoom($pos) {
+  $l = [string](@(OaLogSince $pos 'they make room there') | Select-Object -Last 1)
+  $cell = if ($l -match ' cell=Some\((\d+)\)') { [int]$Matches[1] } else { -1 }
+  $gl = if ($l -match ' gliding=(\d+)') { [int]$Matches[1] } else { 0 }
+  return [pscustomobject]@{ cell = $cell; gliding = $gl; line = $(if ($l) { $l -replace '^.*drag over a place', 'drag over a place' -replace '\s+$', '' } else { 'no room was made' }) }
+}
+# The order ("a | b | c") with the icon at $from taken out and put in at $to: what a drop
+# into a room leaves (nothing moves but the dropped icon).
+function OaMoved($order, $from, $to) {
+  $l = New-Object Collections.ArrayList; $l.AddRange(@($order -split ' \| ')) | Out-Null
+  $x = $l[$from]; $l.RemoveAt($from); $l.Insert($to, $x)
+  return ($l -join ' | ')
+}
+# The room at the right edge of $fence: the icon at $from (one of the fence's own) is held low
+# in the right half of the cell at $to, the fence's right end is saved as $name.png, and the
+# icon is let go there. Returns the room (OaRoom).
+function OaEdgeRoom($fence, $from, $to, $name) {
   $wr = FR $fence
-  $sx = $wr.x + $wr.w - 6; $sy = $to[1] - 32 + 4
   ParkMouse 1300 700; Start-Sleep -Milliseconds 500
-  $rest = [Px]::Grab($sx, $sy, 6, 32)
+  $pos = OaLogPos
   Hold $from[0] ($from[1] - 16) ($to[0] + 30) ($to[1] + 56) 900
-  $held = [Px]::Grab($sx, $sy, 6, 32)
+  $room = OaRoom $pos
   Crop $name ($wr.x + $wr.w - 110) ($to[1] - 40) 130 110 | Out-Null
-  # Esc ends the drag where it began: nothing moves.
-  [G]::Press(0x1B); Start-Sleep -Milliseconds 200; MUp; Start-Sleep -Milliseconds 900
-  $d = @()
-  for ($i = 0; $i -lt 6; $i++) {
-    $s = 0
-    for ($j = 0; $j -lt 32; $j++) { $a = $rest.GetPixel($i, $j); $b = $held.GetPixel($i, $j); $s += [math]::Abs($a.R - $b.R) + [math]::Abs($a.G - $b.G) + [math]::Abs($a.B - $b.B) }
-    $d += [int]($s / 32)
+  MUp; Start-Sleep -Milliseconds 1200
+  Log "edge room $name of '$fence': cell $($room.cell), $($room.line)"
+  return $room
+}
+# A File Explorer window on $path in icon view (zero when none came), and the point to take
+# the file $leaf by in it.
+function OaExplorer($path, $x, $y, $w, $h) {
+  Start-Process explorer.exe "`"$path`""
+  for ($i = 0; $i -lt 60; $i++) {
+    foreach ($win in @((New-Object -ComObject Shell.Application).Windows())) {
+      $p = try { $win.Document.Folder.Self.Path } catch { '' }
+      if ($p -eq $path) {
+        $hw = [IntPtr]$win.HWND
+        [L]::MoveWindow($hw, $x, $y, $w, $h, $true) | Out-Null
+        try { $win.Document.CurrentViewMode = 1; $win.Document.IconSize = 48 } catch { Log "OaExplorer: view mode: $_" }
+        Start-Sleep -Milliseconds 1200
+        return $hw
+      }
+    }
+    Start-Sleep -Milliseconds 250
   }
-  $rest.Dispose(); $held.Dispose()
-  $n = @($d | Where-Object { $_ - $d[0] -gt 40 }).Count
-  Log "edge mark $name of '$fence': change per column, 6 px in to the edge: $($d -join ' ') -> $n columns"
-  return @($n, ($d -join ' '))
+  Log "OaExplorer: no window for $path"
+  return [IntPtr]::Zero
+}
+function OaExplorerClose($path) {
+  foreach ($win in @((New-Object -ComObject Shell.Application).Windows())) {
+    $p = try { $win.Document.Folder.Self.Path } catch { '' }
+    if ($p -eq $path) { try { $win.Quit() } catch { } }
+  }
+}
+function OaExplorerItem($hw, $leaf) {
+  $root = [Windows.Automation.AutomationElement]::FromHandle($hw)
+  $isItem = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)
+  for ($k = 0; $k -lt 20; $k++) {
+    foreach ($n in @($leaf, [IO.Path]::GetFileNameWithoutExtension($leaf))) {
+      $byName = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, $n)
+      $el = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, (New-Object Windows.Automation.AndCondition($isItem, $byName)))
+      if ($el) { $r = $el.Current.BoundingRectangle; return @([int]($r.Left + 40), [int](($r.Top + $r.Bottom) / 2)) }
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  Log "OaExplorerItem: '$leaf' not in the window"
+  return $null
+}
+# The insertion line at the right edge of $fence: a file of another program, taken at $from in
+# its File Explorer window, is held at the top of the right half of the cell at $to (File
+# Explorer's picture of the file, about 100 px, stands over the pointer: above what is read).
+# For such a drag the fence also shows a blue frame around its icons, 2 px wide and 1 px in
+# from the edge, so the line's left pixel column is blue with or without the line. The last 6
+# pixel columns of the fence are read in the lower part of that row and, for the frame alone,
+# just under the row. Returns how many columns took the line's colour (they changed by more
+# than the same column under the row), which ones (0 to 5, 5 = the fence's last column), and
+# the numbers; saves the fence's right end as $name.png and the fence as $name-fence.png.
+function OaEdgeLine($fence, $from, $to, $name) {
+  $wr = FR $fence
+  $sx = $wr.x + $wr.w - 6; $sy = $to[1] + 20; $ay = $to[1] + 66
+  ParkMouse 1300 700; Start-Sleep -Milliseconds 500
+  $rest = [Px]::Grab($sx, $sy, 6, 32); $restA = [Px]::Grab($sx, $ay, 6, 8)
+  [G]::MoveTo($from[0], $from[1]); Start-Sleep -Milliseconds 250
+  MDown; Start-Sleep -Milliseconds 220
+  Glide $from[0] $from[1] ($from[0] + 14) ($from[1] + 14) 3 30
+  Glide ($from[0] + 14) ($from[1] + 14) ($to[0] + 30) ($to[1] - 24) 26 30
+  [G]::MoveTo($to[0] + 31, $to[1] - 23); Start-Sleep -Milliseconds 900
+  $held = [Px]::Grab($sx, $sy, 6, 32); $heldA = [Px]::Grab($sx, $ay, 6, 8)
+  Crop $name ($wr.x + $wr.w - 110) ($to[1] - 40) 130 110 | Out-Null
+  Crop "$name-fence" ($wr.x - 10) ($wr.y - 10) ($wr.w + 20) ($wr.h + 20) | Out-Null
+  # Esc ends the drag in the program it began in: no file comes.
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 200; MUp; Start-Sleep -Milliseconds 900
+  $d = OaColumns $rest $held; $f = OaColumns $restA $heldA
+  $rest.Dispose(); $held.Dispose(); $restA.Dispose(); $heldA.Dispose()
+  $cols = @(0..5 | Where-Object { $d[$_] - $f[$_] -gt 40 })
+  Log "edge line $name of '$fence': change per column, 6 px in to the edge: in the row $($d -join ' '), under the row $($f -join ' ') -> columns with the line: $($cols -join ',')"
+  return @($cols.Count, ($cols -join ','), "in the row $($d -join ' '), under the row $($f -join ' ')")
+}
+# How much each pixel column of two grabs of one strip differs (R + G + B, mean over its rows).
+function OaColumns($a, $b) {
+  $d = @()
+  for ($i = 0; $i -lt $a.Width; $i++) {
+    $s = 0
+    for ($j = 0; $j -lt $a.Height; $j++) { $p = $a.GetPixel($i, $j); $q = $b.GetPixel($i, $j); $s += [math]::Abs($p.R - $q.R) + [math]::Abs($p.G - $q.G) + [math]::Abs($p.B - $q.B) }
+    $d += [int]($s / $a.Height)
+  }
+  return $d
 }
 # Rests the pointer on a point: does PecoFence show an infotip there within 3 s?
 function OaTip($x, $y, $name) {
@@ -215,46 +299,78 @@ if ($Part -match 'A') {
   Check 'A a rectangle drawn from the free cells over the short row selects its two icons' ($band -eq '2') "selected=$band (from $($from -join ',') to $($to -join ','))"
   DeskClick 1300 700 | Out-Null
 
-  Case 'A drag and drop: the mark and the place'
+  Case 'A drag and drop: the room and the place'
   Pf fence set OaR sort manual | Out-Null
   Start-Sleep -Milliseconds 800
   $o0 = Order 'OaR'
-  $from = OaCell 'OaR' 0 0; $to = OaCell 'OaR' 1 4; $last = OaCell 'OaR' 1 1
-  $wr = FR 'OaR'; $pitch = $wr.w / 5
-  # After the last icon (the seventh): the mark stands at the left edge of its cell.
-  $lineX = [int]($last[0] - $pitch / 2)
+  $from = OaCell 'OaR' 0 0; $to = OaCell 'OaR' 1 4
   ParkMouse 1300 700
-  $flat = ColumnContrast ($lineX - 12) ($wr.y + 36 + 8 + 96 + 12) 24 40 'A-line-before'
+  # Held over the free cells, the first icon gets the place after the last one: the icons
+  # make room there (the seventh cell, left of where the seventh icon stood; a 2 px line
+  # marked that place up to 0.5.1) and the six others move up by one.
+  $pos = OaLogPos
   Hold $from[0] $from[1] $to[0] $to[1] 900
-  $line = ColumnContrast ($lineX - 12) ($wr.y + 36 + 8 + 96 + 12) 24 40 'A-line-hold'
+  $room = OaRoom $pos
   Crop 'A-3-drag' 280 140 460 300 | Out-Null
   MUp; Start-Sleep -Milliseconds 1200
   $o1 = Order 'OaR'
-  Check 'A while the first icon is held over the free cells, the mark stands left of the last icon' ($line -ge 40 -and $flat -lt 20) "column contrast before the drag $flat, while holding $line"
+  Check 'A while the first icon is held over the free cells, the icons make room in the seventh cell, left of the last icon' ($room.cell -eq 6 -and $room.gliding -ge 6) $room.line
   Check 'A dropped there, the first icon is the last one: it stands left of the seventh' ($o1 -eq 'oa 2 预算表 | oa 3 会议纪要与分工 | oa 4 图 | oa 5 季度计划 | oa 6 清单 | oa 7 合同扫描件 | oa 1 报告') "before [$o0] after [$o1]"
   $f11 = OaClickFocus 'OaR' 1 1
-  Check 'A the dropped icon is where the mark was' ($f11 -like 'oa 1 *') "the cell left of the seventh holds '$f11'"
+  Check 'A the dropped icon is where the room was' ($f11 -like 'oa 1 *') "the cell left of the seventh holds '$f11'"
   Pf fence set OaR sort name | Out-Null
   Start-Sleep -Milliseconds 1000
 
-  Case 'A the mark at the right edge of a fence a whole number of cells wide'
+  Case 'A the room at the right edge of a fence a whole number of cells wide'
   # 400 px are five cells of 80 with nothing left over: the first cell of a row ends at the
-  # fence's right edge. The mark before the first icon of a row stands there, 2 px wide, and
-  # both of its pixels are inside the fence (the right one was cut off).
+  # fence's right edge. Held there, the second icon of the fence gets that cell as its room
+  # (the first cell of the first row, then the sixth cell = the first of the second row) and
+  # lands in it. (The fence keeps the order the drop of the case before left.)
   Pf fence set OaR sort manual | Out-Null
   Pf fence move OaR --rect '300,160,400,260' | Out-Null
   Start-Sleep -Milliseconds 1500
-  $e1 = OaEdgeMark 'OaR' (OaCell 'OaR' 0 1) (OaCell 'OaR' 0 0) 'A-8-edge-row1'
-  $e2 = OaEdgeMark 'OaR' (OaCell 'OaR' 0 1) (OaCell 'OaR' 1 0) 'A-8-edge-row2'
-  Check 'A the mark before the first icon of a row is whole at the right edge: 2 px wide, in the first and in the second row' ($e1[0] -eq 2 -and $e2[0] -eq 2) "columns with the mark, of the last 6: first row $($e1[0]) ($($e1[1])), second row $($e2[0]) ($($e2[1]))"
-  # Left-aligned, 560 px (seven cells, one full row): the mark after the last icon stands at
-  # the right edge too.
+  $b1 = Order 'OaR'
+  $r1 = OaEdgeRoom 'OaR' (OaCell 'OaR' 0 1) (OaCell 'OaR' 0 0) 'A-8-room-row1'
+  $o1 = Order 'OaR'; $c1 = OaClickFocus 'OaR' 0 0
+  $b2 = Order 'OaR'
+  $r2 = OaEdgeRoom 'OaR' (OaCell 'OaR' 0 1) (OaCell 'OaR' 1 0) 'A-8-room-row2'
+  $o2 = Order 'OaR'; $c2 = OaClickFocus 'OaR' 1 0
+  Check 'A the first cell of a row, at the right edge, makes room for a dragged icon of the fence and the icon lands there: in the first and in the second row' ($r1.cell -eq 0 -and $o1 -eq (OaMoved $b1 1 0) -and $c1 -eq ($b1 -split ' \| ')[1] -and $r2.cell -eq 5 -and $o2 -eq (OaMoved $b2 1 5) -and $c2 -eq ($b2 -split ' \| ')[1]) "first row: room in cell $($r1.cell), the right end holds '$c1', order [$b1] -> [$o1]; second row: room in cell $($r2.cell), the right end holds '$c2', order [$b2] -> [$o2]"
+  # Left-aligned, 560 px (seven cells, one full row): the last cell stands at the right edge.
   Pf fence set OaR iconAlign left | Out-Null
   Pf fence move OaR --rect '300,160,560,260' | Out-Null
   Start-Sleep -Milliseconds 1500
-  $e3 = OaEdgeMark 'OaR' (OaCell 'OaR' 0 6) (OaCell 'OaR' 0 0) 'A-8-edge-left-aligned'
-  Check 'A left-aligned, the mark after the last icon of a full row is whole at the right edge' ($e3[0] -eq 2) "columns with the mark, of the last 6: $($e3[0]) ($($e3[1]))"
+  $b3 = Order 'OaR'
+  $r3 = OaEdgeRoom 'OaR' (OaCell 'OaR' 0 6) (OaCell 'OaR' 0 0) 'A-8-room-left-aligned'
+  $o3 = Order 'OaR'; $c3 = OaClickFocus 'OaR' 0 0
+  Check 'A left-aligned, the last cell of a full row, at the right edge, makes room for the first icon and the icon lands there' ($r3.cell -eq 6 -and $o3 -eq (OaMoved $b3 0 6) -and $c3 -eq ($b3 -split ' \| ')[0]) "room in cell $($r3.cell), the right end holds '$c3', order [$b3] -> [$o3]"
+
+  Case 'A the insertion line of a file from another program at the right edge'
+  # A file dragged in from another program still gets the 2 px insertion line in a hand-sorted
+  # fence. At the right edge of a fence a whole number of cells wide the line is whole: both of
+  # its pixel columns are inside the fence (the right one was cut off). The left one is also a
+  # column of the blue frame the fence shows for such a drag, so the right one, the fence's
+  # last pixel column, is what tells: it takes the line's colour in the row of the line and
+  # not under it. Left-aligned first (the line after the last icon of the full row), then
+  # right-aligned at 400 px (the line before the first icon of the first and of the second row).
+  $OaSrc = "$PfRun\oa-src"
+  New-Item -ItemType Directory -Force $OaSrc | Out-Null
+  Set-Content -LiteralPath "$OaSrc\oa 9 外来文件.txt" 'owner6-align from another program' -Encoding UTF8
+  $ex = OaExplorer $OaSrc 900 160 640 420
+  $src = if ($ex -ne [IntPtr]::Zero) { OaExplorerItem $ex 'oa 9 外来文件.txt' } else { $null }
+  Check 'A a File Explorer window shows the file to drag in' ($null -ne $src) "window $ex, file at $($src -join ',')"
+  $n0 = @((Order 'OaR') -split ' \| ').Count
+  $e3 = OaEdgeLine 'OaR' $src (OaCell 'OaR' 0 0) 'A-8-edge-left-aligned'
+  Check 'A left-aligned, the line after the last icon of a full row is whole at the right edge: it reaches the last pixel column of the fence' ($e3[0] -eq 1 -and $e3[1] -eq '5') "columns the line alone colours, of the last 6 (0 to 5): [$($e3[1])]; change $($e3[2])"
   Pf fence set OaR iconAlign right | Out-Null
+  Pf fence move OaR --rect '300,160,400,260' | Out-Null
+  Start-Sleep -Milliseconds 1500
+  $e1 = OaEdgeLine 'OaR' $src (OaCell 'OaR' 0 0) 'A-8-edge-row1'
+  $e2 = OaEdgeLine 'OaR' $src (OaCell 'OaR' 1 0) 'A-8-edge-row2'
+  Check 'A the line before the first icon of a row is whole at the right edge: it reaches the last pixel column of the fence, in the first and in the second row' ($e1[0] -eq 1 -and $e1[1] -eq '5' -and $e2[0] -eq 1 -and $e2[1] -eq '5') "columns the line alone colours, of the last 6 (0 to 5): first row [$($e1[1])], change $($e1[2]); second row [$($e2[1])], change $($e2[2])"
+  $n1 = @((Order 'OaR') -split ' \| ').Count
+  Check 'A Esc ended each of the three drags: no file came into the fence' ($n1 -eq $n0 -and (Test-Path -LiteralPath "$OaSrc\oa 9 外来文件.txt")) "icons before $n0, after $n1"
+  OaExplorerClose $OaSrc
   Pf fence move OaR --rect '300,160,420,260' | Out-Null
   Pf fence set OaR sort name | Out-Null
   Start-Sleep -Milliseconds 1200

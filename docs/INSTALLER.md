@@ -56,7 +56,7 @@ settings. Files appear as needed rather than all being created by Setup:
 %LOCALAPPDATA%/
 └── PecoFence/                            // Separate from Programs/PecoFence
     ├── pecofence.log                     // Application log
-    ├── pecofence.prev.log                // Log of the previous run
+    ├── pecofence.prev.log                // Log of the previous run (or of this run before 16 MB)
     ├── crash-<instance>-<ticks>.dmp      // Created after a captured native crash
     ├── WebView2Profiles/
     │   └── default/                      // Settings browser data and cache

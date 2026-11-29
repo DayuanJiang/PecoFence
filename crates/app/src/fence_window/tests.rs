@@ -2,6 +2,29 @@ use super::*;
 use crate::drag_guides::GuideLine;
 
 #[test]
+fn folded_title_snaps_flush_across_its_grab_range() {
+    let rect = |left, top, right, bottom| RECT {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    let work = rect(-600, -200, 900, 800);
+    for y in [-245, -230, -200, -188] {
+        let mut r = rect(90, y, 390, y + 150);
+        snap_among(&mut r, &[], Some(&work), 20, 12, 45);
+        assert_eq!(r, rect(90, -200, 390, -50));
+    }
+    // Avoid a second snap to the configured gap just inside the top.
+    let mut folded = rect(90, -181, 390, -31);
+    snap_among(&mut folded, &[], Some(&work), 20, 12, 45);
+    assert_eq!(folded, rect(90, -181, 390, -31));
+    let mut visible = folded;
+    snap_among(&mut visible, &[], Some(&work), 20, 12, 0);
+    assert_eq!(visible, rect(90, -180, 390, -30));
+}
+
+#[test]
 fn rolled_strip_fades_faster_in_and_scales_reversals_to_the_remaining_distance() {
     use super::roll::rolled_strip_fade_duration;
     assert_eq!(rolled_strip_fade_duration(0.0, 1.0), motion::FASTER);
@@ -1721,7 +1744,7 @@ fn rc(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
 fn drag_snaps_to_the_work_area_centre_lines() {
     let work = rc(0, 0, 3840, 2064);
     let mut r = rc(1600, 900, 2241, 1161); // 641 x 261: centred across, 2 px above the middle
-    snap_among(&mut r, &[], Some(&work), 16, 20);
+    snap_among(&mut r, &[], Some(&work), 16, 20, 0);
     assert_eq!((r.left, r.top), (1920 - 641 / 2, 1032 - 261 / 2));
     let guides = alignment_guides(&r, &[], Some(&work));
     assert_eq!(
@@ -1742,7 +1765,7 @@ fn drag_snaps_to_the_work_area_centre_lines() {
         ]
     );
     let mut far = rc(1000, 300, 1641, 561);
-    snap_among(&mut far, &[], Some(&work), 16, 20);
+    snap_among(&mut far, &[], Some(&work), 16, 20, 0);
     assert_eq!((far.left, far.top), (1000, 300));
     assert!(alignment_guides(&far, &[], Some(&work)).is_empty());
 }
@@ -1801,14 +1824,14 @@ fn nearest_pull_wins_between_fences_and_centre_lines() {
     let other = rc(100, 100, 1153, 400);
     // Stacked just below `other`, 301 wide: same right is at 852, centred at 850.
     let mut r = rc(853, 405, 1154, 600);
-    snap_among(&mut r, &[other], Some(&work), 8, 20);
+    snap_among(&mut r, &[other], Some(&work), 8, 20, 0);
     assert_eq!(
         (r.left, r.right, r.top),
         (852, 1153, 408),
         "same right beats the centre line; the gap below wins vertically"
     );
     let mut r = rc(849, 405, 1150, 600);
-    snap_among(&mut r, &[other], Some(&work), 8, 20);
+    snap_among(&mut r, &[other], Some(&work), 8, 20, 0);
     assert_eq!(
         (r.left, r.top),
         (850, 408),
@@ -1826,7 +1849,7 @@ fn a_fence_dropped_a_gap_beside_another_lines_up_with_it() {
     for pre_gap in [3, 6, 9, 12, 15] {
         let left = 720 + pre_gap;
         let mut beside = rc(left, 125, left + 240, 325);
-        snap_among(&mut beside, &[other], Some(&work), 8, 10);
+        snap_among(&mut beside, &[other], Some(&work), 8, 10, 0);
         assert_eq!(
             (beside.left, beside.top),
             (728, 120),
@@ -1834,7 +1857,7 @@ fn a_fence_dropped_a_gap_beside_another_lines_up_with_it() {
         );
         let top = 370 + pre_gap;
         let mut under = rc(425, top, 665, top + 200);
-        snap_among(&mut under, &[other], Some(&work), 8, 10);
+        snap_among(&mut under, &[other], Some(&work), 8, 10, 0);
         assert_eq!(
             (under.left, under.top),
             (420, 378),
@@ -1851,7 +1874,7 @@ fn far_fences_in_one_row_line_up_and_show_a_guide() {
     let far = rc(100, 120, 400, 370);
     for off in [2, 4, 6, -6] {
         let mut r = rc(1000, 120 + off, 1240, 320 + off);
-        snap_among(&mut r, &[far], None, 8, 10);
+        snap_among(&mut r, &[far], None, 8, 10, 0);
         assert_eq!((r.left, r.top), (1000, 120), "{off} px off");
         assert_eq!(
             alignment_guides(&r, &[far], None),
@@ -1864,12 +1887,12 @@ fn far_fences_in_one_row_line_up_and_show_a_guide() {
         );
     }
     let mut r = rc(1000, 150, 1240, 350);
-    snap_among(&mut r, &[far], None, 8, 10);
+    snap_among(&mut r, &[far], None, 8, 10, 0);
     assert_eq!((r.left, r.top), (1000, 150), "30 px off stays");
     assert!(alignment_guides(&r, &[far], None).is_empty());
     // Its left edge 4 px right of the far fence's right + gap: no pull from across the screen.
     let mut r = rc(412, 600, 652, 800);
-    snap_among(&mut r, &[far], None, 8, 10);
+    snap_among(&mut r, &[far], None, 8, 10, 0);
     assert_eq!(r.left, 412);
 }
 

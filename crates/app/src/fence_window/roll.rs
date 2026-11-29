@@ -967,6 +967,15 @@ impl FenceViewState {
                     .unwrap_or_else(|| self.behavior.title_on_hover.get()))
     }
 
+    /// A folded title can give its space back to an expanded fence at the work-area top.
+    pub(super) fn flush_top_title_height(&self) -> i32 {
+        if self.title_on_hover() && !self.bare() && !self.roll_target() && !self.peeking {
+            self.title_h_px()
+        } else {
+            0
+        }
+    }
+
     /// Keep the strip intact between pointer leave and automatic roll-up. Otherwise its
     /// title and glass can disappear during the close delay, then reappear as the roll
     /// starts. The rolled strip's opacity owns the final fade at either anchored edge.
@@ -1274,8 +1283,6 @@ impl FenceViewState {
                 self.expanded_w_px
             }
         });
-        self.column_collapsed = rolled && self.tabs_on_rail();
-        self.compact_collapsed = rolled && self.compacts();
         self.capped_h_px = None;
         let to_h = if rolled {
             self.rolled_h_px()
@@ -1314,6 +1321,8 @@ impl FenceViewState {
             }
             h
         };
+        self.column_collapsed = rolled && self.tabs_on_rail();
+        self.compact_collapsed = rolled && self.compacts();
         // A resting strip may still be adjusting its width. Opening it starts from hidden content.
         let mid_roll = self.roll_anim.is_some() && !self.rolled_up;
         // Where the roll starts, where it goes and what decided that (#262: a hover peek opened
@@ -1387,7 +1396,10 @@ impl FenceViewState {
             // Give the content its final size. A staged opening paints it once the
             // window gets there, so a large grid cannot eat the first frames of the resize.
             let w = to_w.unwrap_or_else(|| self.chrome_panel.size_px().0);
-            let top = self.content_y;
+            // A collapsed strip can have a title row even when the open
+            // fence at the top folds it completely away.
+            let top = self.fitted_title_height_px();
+            self.content_y = top;
             let _ = self
                 .content_panel
                 .resize((w - self.content_x).max(1), (to_h - top).max(1));

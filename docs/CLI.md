@@ -305,8 +305,8 @@ hidden when PecoFence exits, so they do not flash at the next sign-in; default o
 `hideInboxWhenIconsShown` (while `hideRealIcons` is off, the inbox
 fence shows no window and its items only show among the Windows desktop icons; a tab or a host of
 tabs stays; default off), `offerNewFence` (a rectangle drawn on empty desktop that touches no fence
-shows two small buttons at its bottom-right corner, 「新建栅栏」 and 「在此显示文件夹…」;
-default on), `featureTips` (「功能提示」: one-time cards in the corner when a
+and is large enough for one, 160 x 128 at 100 %, shows two small buttons beside the corner where
+the mouse button went up, 「新建栅栏」 and 「在此显示文件夹…」; default on), `featureTips` (「功能提示」: one-time cards in the corner when a
 feature would help, such as rolling up fences once there are many, showing a folder opened often on
 the desktop, or a rule for files of one type dragged into one fence; each shows once; default on),
 `undoNotices` (「撤销提示」: the card with 撤销 after a fence is deleted from its menu, after
@@ -862,12 +862,13 @@ Everything talks to the running app except `describe`, `skill`, `paths`, `log` a
 - `paths` prints where the files are: `config` (from the running instance when one answers,
   `"source": "status"`; else the default `%APPDATA%\PecoFence\config.json`, `"source": "default"`),
   `configDir`, `backupsDir`, `log` (`%LOCALAPPDATA%\PecoFence\pecofence[.<instance>].log`),
-  `previousLog` (the last run's, `pecofence[.<instance>].prev.log`), `shareLog` (what the
+  `previousLog` (the last run's, or the earlier part of this run once its log reached 16 MB,
+  `pecofence[.<instance>].prev.log`), `shareLog` (what the
   feedback page may send, `pecofence[.<instance>].share.log`), `logDir`, and the `crashDumps`
   (`crash-*.dmp`) found there.
 - `log [-n N] [-f]` prints the last `N` lines of that log as plain text (the one command whose
-  stdout is not JSON) and, with `-f`, follows it like `tail -f` until Ctrl+C. A restarted app
-  starts a new file (the old one becomes `previousLog`); `-f` starts over from the top when
+  stdout is not JSON) and, with `-f`, follows it like `tail -f` until Ctrl+C. A restarted app, or
+  a log that reached 16 MB, starts a new file (the old one becomes `previousLog`); `-f` starts over from the top when
   that happens.
 - `config check [FILE]` parses and validates a `config.json` or `config export` file exactly like
   the app would (exit 1 with `validation_failed` when the app would refuse it), then lints what

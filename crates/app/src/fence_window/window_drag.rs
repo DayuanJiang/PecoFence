@@ -62,6 +62,7 @@ pub(super) fn flush_window_drag(
         radius,
         group,
         hang,
+        folded_title_h,
     ) = {
         let mut guard = view.borrow_mut();
         let Some(v) = guard.as_mut() else {
@@ -77,6 +78,7 @@ pub(super) fn flush_window_drag(
             .as_ref()
             .filter(|d| d.hwnd == controller)
             .map_or((0, 0), |d| v.open_hang_px(&window::window_rect(d.hwnd)));
+        let folded_title_h = v.flush_top_title_height();
         let Some(drag) = v.remote_drag.as_mut() else {
             return false;
         };
@@ -109,6 +111,11 @@ pub(super) fn flush_window_drag(
                 _ => None,
             },
             hang,
+            if drag.hwnd == controller {
+                folded_title_h
+            } else {
+                0
+            },
         )
     };
     let began = Instant::now();
@@ -144,6 +151,7 @@ pub(super) fn flush_window_drag(
             target_hwnd,
             snap_gap_px(gap_dip, scale),
             (SNAP_DIST_DIP as f32 * scale) as i32,
+            folded_title_h,
         );
     }
     let snap_done = Instant::now();

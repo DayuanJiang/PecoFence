@@ -810,11 +810,7 @@ pub(super) fn on_mousemove(
     // Client-area pointer inside the title row (a control's box) still
     // counts as hovering the row, so the pill / chevron do not drop; a
     // left tab column is the title bar.
-    let in_title = if v.tabs_on_rail() {
-        x < v.content_x
-    } else {
-        y < v.title_h_px()
-    };
+    let in_title = v.title_row_at(x, y);
     let (item_changed, title_changed) = v.set_hover(hit, in_title);
     // Explorer's single-click open: resting on an item selects it after the hover time;
     // moving onto another item restarts the wait. A rest on the title row (a tab, a button of

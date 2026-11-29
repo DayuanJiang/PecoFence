@@ -842,6 +842,7 @@ impl App {
         self.state
             .set_title_on_hover(host, on, row == TitleRow::Never);
         self.apply_fence_appearance(host);
+        self.apply_auto_height(host);
         self.schedule_save();
     }
 

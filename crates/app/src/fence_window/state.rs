@@ -838,7 +838,7 @@ pub struct FenceViewState {
     pub(super) plate_alpha: f32,
     /// The window's top edge lies on the top edge of its monitor's work area (docked to the
     /// top, or dragged there): the top corners of the plate and of its shadow are square
-    /// there and round again when the fence leaves (`sync_edge_top`).
+    /// there and round again when the fence leaves (`refresh_moved_backdrop`).
     pub(super) edge_top: bool,
     /// Temporarily expanded by hovering a rolled fence (state stays "rolled" for persistence).
     pub(super) peeking: bool,

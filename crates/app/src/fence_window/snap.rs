@@ -174,10 +174,16 @@ pub(super) fn work_area_under(rect: &RECT) -> Option<RECT> {
 
 /// Snaps `rect` (being dragged) to the other fence windows and the work area of the monitor
 /// under its centre; returns the alignment guides of the snapped position.
-pub(super) fn snap_rect(rect: &mut RECT, me: HWND, gap: i32, dist: i32) -> Vec<GuideLine> {
+pub(super) fn snap_rect(
+    rect: &mut RECT,
+    me: HWND,
+    gap: i32,
+    dist: i32,
+    folded_title_h: i32,
+) -> Vec<GuideLine> {
     let others = other_fence_rects(me);
     let work = work_area_under(rect);
-    snap_among(rect, &others, work.as_ref(), gap, dist);
+    snap_among(rect, &others, work.as_ref(), gap, dist, folded_title_h);
     alignment_guides(rect, &others, work.as_ref())
 }
 
@@ -191,9 +197,16 @@ pub(super) fn snap_among(
     work: Option<&RECT>,
     gap: i32,
     dist: i32,
+    folded_title_h: i32,
 ) {
     let w = rect.right - rect.left;
     let h = rect.bottom - rect.top;
+    // A folded title takes no gap at the top. Keep the snap when the cursor pulls the
+    // window above the work area by its offset inside the title used to grab the fence.
+    let flush_dy = work.and_then(|wa| {
+        (folded_title_h > 0 && (wa.top - folded_title_h..=wa.top + dist).contains(&rect.top))
+            .then_some(wa.top - rect.top)
+    });
     let mut best_dx: Option<i32> = None;
     let mut best_dy: Option<i32> = None;
     let mut consider_x = |candidate_left: i32| {
@@ -232,7 +245,9 @@ pub(super) fn snap_among(
         consider_x(wa.left + gap);
         consider_x(wa.right - gap - w);
         consider_x((wa.left + wa.right) / 2 - w / 2); // centred on the screen
-        consider_y(wa.top + gap);
+        if folded_title_h == 0 {
+            consider_y(wa.top + gap);
+        }
         consider_y(wa.bottom - gap - h);
         consider_y((wa.top + wa.bottom) / 2 - h / 2);
     }
@@ -240,7 +255,7 @@ pub(super) fn snap_among(
         rect.left += dx;
         rect.right += dx;
     }
-    if let Some(dy) = best_dy {
+    if let Some(dy) = flush_dy.or(best_dy) {
         rect.top += dy;
         rect.bottom += dy;
     }

@@ -502,6 +502,7 @@ pub fn snap_drawn_rect(behavior: &Behavior, rect: RECT) -> RECT {
             HWND::default(),
             snap_gap_px(behavior.snap_gap_dip.get(), scale),
             (SNAP_DIST_DIP as f32 * scale) as i32,
+            0,
         );
     }
     tracing::debug!(drawn = ?rect, ?snapped, "drawn rectangle snapped for a new fence");
