@@ -297,7 +297,7 @@ pub struct Settings {
     pub live_wallpaper: LiveWallpaperSettings,
 }
 
-/// 动态壁纸实时渲染: on by default at 30 fps. It acts where Windows.Graphics.Capture reads the
+/// 动态壁纸实时渲染: off by default, 30 fps when on. It acts where Windows.Graphics.Capture reads the
 /// live wallpaper's window (Windows 11 26H2); elsewhere, and switched off, the fences show the
 /// still capture taken once a minute, or the see-through pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,7 +314,7 @@ pub struct LiveWallpaperSettings {
 impl Default for LiveWallpaperSettings {
     fn default() -> Self {
         Self {
-            realtime: true,
+            realtime: false,
             fps: 30,
         }
     }
@@ -2876,6 +2876,31 @@ mod tests {
         .unwrap();
         assert!(tools.enabled && tools.clock_seconds);
         assert!(FenceTool::Script.enabled(&tools) && FenceTool::Note.enabled(&tools));
+    }
+
+    /// 动态壁纸实时渲染 is off in a new configuration and in one from before it, at 30 frames a
+    /// second once it is switched on; a rate outside what the settings page offers is kept
+    /// inside 15 to 60.
+    #[test]
+    fn real_time_live_wallpaper_is_off_until_it_is_switched_on() {
+        assert_eq!(
+            Settings::default().live_wallpaper,
+            LiveWallpaperSettings {
+                realtime: false,
+                fps: 30
+            }
+        );
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("liveWallpaper");
+        let settings: Settings = serde_json::from_value(old).unwrap();
+        assert!(!settings.live_wallpaper.realtime);
+        assert_eq!(settings.live_wallpaper.fps(), 30);
+        let on: LiveWallpaperSettings =
+            serde_json::from_value(serde_json::json!({"realtime": true})).unwrap();
+        assert!(on.realtime && on.fps == 30);
+        let fast: LiveWallpaperSettings =
+            serde_json::from_value(serde_json::json!({"fps": 240})).unwrap();
+        assert_eq!((fast.realtime, fast.fps()), (false, 60));
     }
 
     /// 鼠标移入时保持透明 (GitHub #222) is off in a configuration from before it, and an

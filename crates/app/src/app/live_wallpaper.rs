@@ -351,6 +351,9 @@ pub(super) struct LiveNote {
     /// capture, or with `realtime` the picture as it plays.
     pub(super) unreadable: bool,
     pub(super) realtime: bool,
+    /// 动态壁纸实时渲染 is switched off and would work for this wallpaper: the settings line
+    /// says so, for the user to find the switch.
+    pub(super) offer: bool,
     /// The player as a user knows it (None: not one of the known ones).
     pub(super) player: Option<&'static str>,
     /// What `notices.json` remembers the player by: that name, else its program file, else
@@ -483,9 +486,19 @@ impl App {
             (None, Some(file)) => file.to_string_lossy().to_ascii_lowercase(),
             (None, None) => class,
         };
+        // Asked once per window: Windows' answer for a window does not change.
+        let offered = match self.live_offer.get() {
+            Some((asked, offered)) if asked == live.hwnd => offered,
+            _ => {
+                let offered = live_capture::offered(hwnd);
+                self.live_offer.set(Some((live.hwnd, offered)));
+                offered
+            }
+        };
         Some(LiveNote {
             unreadable: self.live_unreadable(live),
             realtime: self.live_streamable(live.hwnd),
+            offer: !self.state.config.settings.live_wallpaper.realtime && offered,
             player,
             key,
             monitor: live.monitor,
@@ -496,7 +509,7 @@ impl App {
     /// the live wallpaper's state, and the card that says why is offered.
     pub(super) fn tell_live_wallpaper(&mut self) {
         let note = self.live_wallpaper_note();
-        let now = note.as_ref().map(|n| (n.unreadable, n.realtime, n.player));
+        let now = (note.as_ref()).map(|n| (n.unreadable, n.realtime, n.offer, n.player));
         if now != self.live_told_page {
             tracing::debug!(
                 ?now,

@@ -715,6 +715,8 @@ impl App {
                 "readable": !note.unreadable,
                 // The fences show it as it plays (a real-time stream can read its window).
                 "realtime": note.realtime,
+                // 动态壁纸实时渲染 is off and would work here: the line points to the switch.
+                "offerRealtime": note.offer,
                 "player": note.player,
             })),
             "customThemes": custom_theme_names(&self.state),

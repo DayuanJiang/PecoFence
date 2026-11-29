@@ -33,6 +33,15 @@ unsafe fn item(hwnd: HWND) -> Option<GraphicsCaptureItem> {
     unsafe { interop.CreateForWindow(hwnd.0) }.ok()
 }
 
+/// Whether Windows.Graphics.Capture hands `hwnd` out, itself or the top-level window it is
+/// in: one or two calls, no session. For telling the user that 动态壁纸实时渲染 would work
+/// here while it is switched off.
+pub fn offered(hwnd: HWND) -> bool {
+    let root = crate::desktop::root_ancestor(hwnd);
+    // SAFETY: `item` only asks the interop factory about a window handle.
+    unsafe { item(hwnd).is_some() || (!root.0.is_null() && root != hwnd && item(root).is_some()) }
+}
+
 /// How many rows of a frame [`GpuCapturer::sample`] reads, spread evenly from top to bottom.
 pub const SAMPLE_ROWS: u32 = 128;
 

@@ -316,7 +316,7 @@ opens the settings window then, where 「退出 PecoFence」 is under the switch
 `liveWallpaper.realtime` (「动态壁纸实时渲染」: Liquid Glass fences show the live wallpaper under
 them as it plays, where Windows lets PecoFence read the player's window (it does on Windows 11
 26H2); elsewhere, and with `false`, they show the still capture or the translucent pane as
-before; default on) and `liveWallpaper.fps` (「实时帧率」: `15`, `30` or `60`,
+before; default off) and `liveWallpaper.fps` (「实时帧率」: `15`, `30` or `60`,
 how often a second the fences take the newest frame; default `30`),
 `autoCheckUpdates` (「自动检查更新」, installer and ZIP editions: a check of GitHub's latest release,
 or of the website's copy of it when GitHub gives no answer,

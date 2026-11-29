@@ -638,7 +638,10 @@ pub struct App {
     /// once), why it last did not show, and what the settings page was last told.
     live_card_told: Option<Vec<String>>,
     live_card_waits: &'static str,
-    live_told_page: Option<(bool, bool, Option<&'static str>)>,
+    live_told_page: Option<(bool, bool, bool, Option<&'static str>)>,
+    /// Whether Windows.Graphics.Capture hands out the live wallpaper window last asked about
+    /// (`live_wallpaper_note`).
+    live_offer: Cell<Option<(isize, bool)>>,
     /// The hotkey currently registered (None = registration failed or Peek disabled).
     peek_hotkey: Option<Hotkey>,
     /// The combination the last `sync_peek_hotkey` tried to register (the user's choice), so a
@@ -2298,6 +2301,7 @@ impl App {
             live_card_told: None,
             live_card_waits: "",
             live_told_page: None,
+            live_offer: Cell::new(None),
         };
         app.state.current_desktop = App::read_current_desktop();
         app.drop_plain_secrets();

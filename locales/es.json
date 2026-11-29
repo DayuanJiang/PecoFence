@@ -1027,6 +1027,7 @@
   "实时帧率": "Fotogramas por segundo",
   "每秒从动态壁纸取多少帧": "Cuántos fotogramas se toman del fondo animado cada segundo",
   "动态壁纸播放时，Liquid Glass 实时显示壁纸画面。想让壁纸本身透出来，到“栅栏”页把不透明度改成“更透明”": "Mientras se reproduce un fondo animado, Liquid Glass muestra sus fotogramas en tiempo real. Para que se vea el propio fondo, pon la opacidad en Más transparente en la página Grupos",
+  "。打开下面的“动态壁纸实时渲染”，栅栏里就显示正在播放的壁纸": ". Activa «Fondo animado en tiempo real» más abajo y los grupos mostrarán el fondo mientras se reproduce",
   "动态壁纸播放时，Liquid Glass 用壁纸的静止截图做成磨砂玻璃。想让壁纸本身透出来，到“栅栏”页把不透明度改成“更透明”": "Mientras se reproduce un fondo animado, Liquid Glass es un cristal esmerilado hecho con una imagen fija del fondo. Para que se vea el propio fondo, pon la opacidad en Más transparente en la página Grupos",
   "帮助改进 PecoFence": "Ayudar a mejorar PecoFence",
   "发送匿名的使用统计，例如用了哪些功能。文件名、路径和你输入的文字不会发送。": "Envía estadísticas de uso anónimas, por ejemplo qué funciones se usan. Los nombres de archivo, las rutas y lo que escribes no se envían nunca.",
