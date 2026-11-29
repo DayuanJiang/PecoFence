@@ -573,6 +573,9 @@ pub struct GpuGlass {
     stats: Stats,
     controls: HashMap<u128, Control>,
     text_inks: HashMap<u128, (bool, u64)>,
+    /// Where each row's ink was picked over a live frame: its area on screen, the opacity and
+    /// the tint (`row_inks_changed`).
+    ink_areas: HashMap<u128, ([i32; 4], f32, Option<windows_canvas::ColorF>)>,
     lens: Lens,
 }
 
@@ -673,7 +676,27 @@ impl GpuGlass {
         let foreground = theme.over_glass_with_previous_ink(&sample, opacity, tint, previous);
         self.text_inks
             .insert(key, (foreground.text_primary.r < 0.5, self.stats.frames));
+        if live.is_some() && (0x10000..0x40000).contains(&key) {
+            self.ink_areas.insert(key, (area, opacity, tint));
+        }
         foreground
+    }
+
+    /// Whether a row drawn over a live frame would pick the other ink from `live`'s sample as
+    /// it is now: only then is the content worth drawing again. The rows that would are
+    /// forgotten here; the redraw brings back those still shown.
+    pub fn row_inks_changed(&mut self, theme: crate::Theme, live: &LiveGlass) -> bool {
+        let (mut changed, inks) = (false, &self.text_inks);
+        self.ink_areas.retain(|key, &mut (area, opacity, tint)| {
+            let (Some(&(dark, _)), Some(sample)) = (inks.get(key), live.sample_under(area)) else {
+                return false;
+            };
+            let now = theme.over_glass_with_previous_ink(&sample, opacity, tint, Some(dark));
+            let same = (now.text_primary.r < 0.5) == dark;
+            changed |= !same;
+            same
+        });
+        changed
     }
 
     /// A small lens samples the already-refracted fence surface, before its opacity and
