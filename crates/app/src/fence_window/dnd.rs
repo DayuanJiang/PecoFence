@@ -1701,15 +1701,12 @@ impl FenceViewState {
     /// Insertion index for reordering at a client-pixel point: only in a 手动-sorted virtual
     /// fence and only inside the item area.
     pub(super) fn insertion_at(&self, x_px: i32, y_px: i32) -> Option<usize> {
-        if self.rolled_up || self.sort != SortMode::Manual || self.is_portal {
+        if !self.takes_insertion(x_px, y_px) {
             return None;
         }
         let title_h = self.content_y;
-        let (cw, ch) = self.content_size_px();
+        let (cw, _) = self.content_size_px();
         let x_px = x_px - self.content_x;
-        if x_px < 0 || x_px >= cw || y_px < title_h || y_px >= title_h + ch {
-            return None;
-        }
         let scale = self.scale();
         let layout = self.layout(cw as f32 / scale);
         let x = x_px as f32 / scale;
@@ -1833,11 +1830,23 @@ impl FenceViewState {
         }
     }
 
-    /// Do the icons of this fence make room for dragged icons (sample for dndin-14, option
-    /// B)? Not 「像桌面一样排列」 (its icons stand where they were put) and not a fence grouped
+    /// Do the icons of this fence make room for dragged icons (stress round, dndin-14)?
+    /// Not 「像桌面一样排列」 (its icons stand where they were put) and not a fence grouped
     /// by date (the groups decide the place): those keep the caret.
     pub(super) fn makes_room(&self) -> bool {
         !self.bare() && !self.rolled_up && self.group_spans().is_empty()
+    }
+
+    /// Is a client-pixel point in the item area of a 手动-sorted virtual fence, where dragged
+    /// icons can be put between the others?
+    fn takes_insertion(&self, x_px: i32, y_px: i32) -> bool {
+        if self.rolled_up || self.sort != SortMode::Manual || self.is_portal {
+            return false;
+        }
+        let title_h = self.content_y;
+        let (cw, ch) = self.content_size_px();
+        let x_px = x_px - self.content_x;
+        x_px >= 0 && x_px < cw && y_px >= title_h && y_px < title_h + ch
     }
 
     /// The icons of drag `d` that stand in this fence: their indices, ascending. None when
@@ -1848,6 +1857,17 @@ impl FenceViewState {
         }
         if let Some(g) = &self.gap {
             return g.own.clone();
+        }
+        // The fence the drag started in has the dragged icons selected: asked at every move
+        // of the pointer, so the whole list is looked through only when that does not hold.
+        if self.ole_drag && self.selected.len() == d.items.len() {
+            let mut own: Vec<usize> = (self.selected.iter().copied())
+                .filter(|&i| self.items.get(i).is_some_and(|it| d.items.contains(&it.id)))
+                .collect();
+            if own.len() == d.items.len() {
+                own.sort_unstable();
+                return own;
+            }
         }
         let ids: HashSet<ItemId> = d.items.iter().copied().collect();
         (self.items.iter().enumerate())
@@ -1860,9 +1880,11 @@ impl FenceViewState {
     /// the icons make room the cell under the pointer is the room, so the dragged picture
     /// stands in it; elsewhere the nearest cell boundary, where the caret shows.
     pub(super) fn room_insertion(&self, x_px: i32, y_px: i32, d: &InternalDrag) -> Option<usize> {
-        let boundary = self.insertion_at(x_px, y_px)?;
         if !self.makes_room() {
-            return Some(boundary);
+            return self.insertion_at(x_px, y_px);
+        }
+        if !self.takes_insertion(x_px, y_px) {
+            return None;
         }
         let own = self.dragged_here(d);
         let rest = self.items.len() - own.len();
@@ -1870,15 +1892,20 @@ impl FenceViewState {
         let (cw, _) = self.content_size_px();
         let preview = self.layout_of(cw as f32 / scale, rest + d.items.len());
         let x = (x_px - self.content_x) as f32 / scale;
-        let y = (y_px - self.content_y) as f32 / scale - preview.fixed_top() + self.scroll_y;
-        let Some(cell) = preview.hit_test(x, y, rest + d.items.len()) else {
-            return Some(boundary);
+        let y = (y_px - self.content_y) as f32 / scale - preview.fixed_top();
+        if y < 0.0 {
+            return None;
+        }
+        let Some(cell) = preview.hit_test(x, y + self.scroll_y, rest + d.items.len()) else {
+            // Beside the cells (the padding, the room after the last icon): the nearest
+            // boundary, as without a room.
+            return self.insertion_at(x_px, y_px);
         };
         // The display index that leaves `cell` icons before the dragged ones.
         Some(nth_not_in(&own, cell.min(rest)).min(self.items.len()))
     }
 
-    /// Sample for dndin-14 (option B): the icons make room where a drag of our own would put
+    /// The icons make room where a drag of our own would put
     /// its icons (`insert`) once the pointer has rested there for `DROP_ROOM_DWELL_MS` (a drag
     /// that crosses the fence or is still on its way moves nothing), and close it when the drag leaves or ends.
     /// They glide with the standard motion and take their places at once with animations off.
