@@ -43,6 +43,8 @@ pf.on("start", () => {
       ["cpu", "memory", "drives", "ip", "network", "battery"].map((n) => pf.sys[n]()));
     return { cpu: typeof cpu, memory: typeof memory, drives: drives.length, c: drives.some((d) => d.letter === "C" && d.size > 0), ip: typeof ip, network: network.length, battery };
   });
+  // New in 0.5.2: an older PecoFence has no pf.sys.gpu.
+  check("gpu", async () => (pf.sys.gpu ? pf.sys.gpu() : "no pf.sys.gpu"));
   refused("open-outside-click", () => pf.open("https://github.com/DayuanJiang/PecoFence"));
   refused("open-system-other", () => pf.openSystem("regedit"));
   check("run-switch-off", async () => (await pf.run("ipconfig.exe", ["/?"])).code);

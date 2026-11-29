@@ -1,0 +1,11 @@
+[package]
+name = "pf_old_dialog"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# A test program of its own, outside the app's workspace.
+[workspace]
+
+[profile.release]
+panic = "abort"

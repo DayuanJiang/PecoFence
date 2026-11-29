@@ -90,6 +90,7 @@ u32_consts!(
     VK_CONTROL,
     VK_MENU,
     VK_LBUTTON,
+    VK_RBUTTON,
     SC_MOVE,
     SC_SIZE,
 );

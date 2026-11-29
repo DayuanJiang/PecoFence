@@ -336,6 +336,21 @@ impl Tooltip {
         self.fade_to(from, 0);
     }
 
+    /// Takes the tip down at once, a fade in flight too: the answer to a press, a wheel notch
+    /// or a key. Explorer's tip is gone in the frame of a press on its item (recorded on
+    /// Windows Server 2025, 2026-11-27); only a tip the pointer leaves fades away.
+    pub fn hide_now(&mut self) {
+        let fading = self.stop_fade().is_some();
+        if !std::mem::take(&mut self.up) && !fading {
+            return;
+        }
+        // SAFETY: plain FFI calls on our own window.
+        unsafe {
+            track_activate(self.hwnd, self.owner, false);
+            let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 255, LWA_ALPHA as u32);
+        }
+    }
+
     /// `SPI_GETMOUSEHOVERTIME`: how long Explorer waits before an infotip (default 400 ms).
     pub fn hover_delay_ms() -> u32 {
         crate::sysparams::mouse_hover_time_ms()

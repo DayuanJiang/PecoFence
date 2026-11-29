@@ -82,6 +82,11 @@ impl App {
     /// A new GPU device, then new surfaces for every window, redrawn at once.
     fn rebuild_render_stack(&mut self) -> windows_core::Result<()> {
         self.rebuild_stack()?;
+        // The new device may be another kind (the hardware one failed and WARP took over).
+        self.ctx
+            .behavior
+            .software_rendering
+            .set(self.ctx.stack.software());
         self.ctx.bitmaps.borrow_mut().clear();
         self.ctx.chrome.forget_text_layouts();
         for w in self.fences.values() {
@@ -142,7 +147,10 @@ impl App {
         let icons = self.ctx.icons.borrow_mut().retain_needed(&needed);
         let mut bitmaps = self.ctx.bitmaps.borrow_mut();
         let before = bitmaps.len();
-        bitmaps.retain(|key| !IconCache::is_draw_key(key) || needed.contains(key));
+        // A calm copy (图标融入背景) has its icon's key plus `~`.
+        bitmaps.retain(|key| {
+            !IconCache::is_draw_key(key) || needed.contains(key.trim_end_matches('~'))
+        });
         let uploads = before - bitmaps.len();
         if icons + uploads > 0 {
             tracing::debug!(
@@ -295,7 +303,7 @@ impl App {
             self.ctx
                 .bitmaps
                 .borrow_mut()
-                .retain(|key| !replaced.contains(key));
+                .retain(|key| !replaced.contains(key.trim_end_matches('~')));
             for w in self.fences.values() {
                 w.reload_icons(&replaced);
             }
@@ -336,6 +344,19 @@ impl App {
         let asked = self.state.config.settings.hide_real_icons
             && !self.no_hide_icons
             && !self.windows_desktop;
+        // The watchdog shows the icons again after a crash: they are hidden only once its
+        // start (on a thread of its own) has reported.
+        if asked
+            && self
+                .anchor
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(|a| !a.settle_watchdog(false))
+        {
+            tracing::debug!("start: the watchdog is still being started, the icons wait for it");
+            window::set_timer(self.control.hwnd(), TIMER_START_ICONS, 50);
+            return;
+        }
         let hidden = asked
             && self
                 .anchor
@@ -534,6 +555,8 @@ impl App {
             );
         }
         self.frame_prev = None;
+        // The plates' gradient brushes are worth keeping only from frame to frame.
+        self.ctx.bitmaps.borrow_mut().drop_gradients();
         if std::mem::take(&mut self.desktop_arrange_after_frames) {
             let started = Instant::now();
             self.arrange_desktop_fence();

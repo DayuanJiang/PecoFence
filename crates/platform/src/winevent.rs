@@ -14,6 +14,9 @@ thread_local! {
 pub const SYSTEM_FOREGROUND: u32 = EVENT_SYSTEM_FOREGROUND as u32;
 pub const SYSTEM_MINIMIZESTART: u32 = EVENT_SYSTEM_MINIMIZESTART as u32;
 pub const SYSTEM_MINIMIZEEND: u32 = EVENT_SYSTEM_MINIMIZEEND as u32;
+/// A popup menu opened, closed. The event names the menu window's client area (`OBJID_CLIENT`).
+pub const SYSTEM_MENUPOPUPSTART: u32 = 0x0006;
+pub const SYSTEM_MENUPOPUPEND: u32 = 0x0007;
 /// A window changed the z-order of its children; for top-level windows the desktop window
 /// reports it (`OBJID_CLIENT`), once per change, from the thread that made it.
 pub const OBJECT_REORDER: u32 = 0x8004;
@@ -38,18 +41,34 @@ impl WinEventHook {
         pid: u32,
         callback: EventCallback,
     ) -> Result<Self> {
+        let flags = (WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) as u32;
+        Self::hook(event_min, event_max, pid, flags, callback)
+    }
+
+    /// An out-of-context hook for the events that the threads of this process cause (the
+    /// other hooks skip them): a window Windows makes inside this process, such as a file
+    /// operation's progress window, reports only here.
+    pub fn install_own(event_min: u32, event_max: u32, callback: EventCallback) -> Result<Self> {
+        let pid = std::process::id();
+        Self::hook(
+            event_min,
+            event_max,
+            pid,
+            WINEVENT_OUTOFCONTEXT as u32,
+            callback,
+        )
+    }
+
+    fn hook(
+        event_min: u32,
+        event_max: u32,
+        pid: u32,
+        flags: u32,
+        callback: EventCallback,
+    ) -> Result<Self> {
         // SAFETY: the callback is a `extern "system"` fn with the documented signature.
-        let hook = unsafe {
-            SetWinEventHook(
-                event_min,
-                event_max,
-                None,
-                Some(event_proc),
-                pid,
-                0,
-                (WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) as u32,
-            )
-        };
+        let hook =
+            unsafe { SetWinEventHook(event_min, event_max, None, Some(event_proc), pid, 0, flags) };
         if hook.0.is_null() {
             return Err(Error::from_thread());
         }
@@ -77,8 +96,14 @@ unsafe extern "system" fn event_proc(
     _thread: u32,
     _time: u32,
 ) {
-    // OBJID_WINDOW == 0: only whole-window events (a reorder names the parent's client area).
-    if id_object != 0 && event != OBJECT_REORDER {
+    // OBJID_WINDOW == 0: only whole-window events (a reorder names the parent's client area,
+    // a popup menu its own).
+    if id_object != 0
+        && !matches!(
+            event,
+            OBJECT_REORDER | SYSTEM_MENUPOPUPSTART | SYSTEM_MENUPOPUPEND
+        )
+    {
         tracing::debug!(
             event,
             id_object,

@@ -333,9 +333,16 @@ pub(super) struct ScrollDims {
 }
 
 impl FenceViewState {
+    /// The rows of a script or plugin fence are what scrolls. A plugin whose view holds a note
+    /// (the store's 便签) shows that note in place of its rows, so there the note's text scrolls
+    /// (feedback #233: the rows' empty band left the wheel and the scrollbar no range).
+    pub(super) fn scrolls_rows(&self) -> bool {
+        self.script.is_some() && self.note.is_none()
+    }
+
     /// What scrolls here: the rows of a script fence, else the items' layout.
     pub(super) fn scroll_dims(&self) -> ScrollDims {
-        if self.script.is_some() {
+        if self.scrolls_rows() {
             let s = &self.script_scroll;
             return ScrollDims {
                 content_h: s.content_h,
@@ -346,13 +353,13 @@ impl FenceViewState {
                 grid: false,
             };
         }
-        let (layout, view_h) = self.scroll_extent();
+        let (layout, view_h) = self.scroll_reach();
         self.scroll_dims_in(&layout, view_h)
     }
 
     /// `scroll_dims` with the items' layout and viewport height the caller already has.
     pub(super) fn scroll_dims_in(&self, layout: &ItemLayout, view_h: f32) -> ScrollDims {
-        if self.script.is_some() {
+        if self.scrolls_rows() {
             return self.scroll_dims();
         }
         ScrollDims {
@@ -369,6 +376,18 @@ impl FenceViewState {
     /// the rows back.
     pub(super) fn note_user_scroll(&mut self) {
         self.script_scroll.user_at = Some(Instant::now());
+    }
+
+    /// [`Self::scroll_extent`] for how far the content scrolls. While the icons stand apart
+    /// for dragged icons of another fence (`DropGap`) the content is as long as it will be
+    /// after the drop: the room may push the last rows out of view, and the wheel and the
+    /// edge scroll of the drag reach them.
+    pub(super) fn scroll_reach(&self) -> (ItemLayout, f32) {
+        let (cw, _) = self.content_size_px();
+        let width = cw as f32 / self.scale();
+        let layout = self.gap_layout(width).unwrap_or_else(|| self.layout(width));
+        let view_h = self.scroll_view_h(&layout);
+        (layout, view_h)
     }
 
     /// Scrollable layout and viewport height (DIPs) of the content panel (`scroll_view_h`).
@@ -453,7 +472,7 @@ impl FenceViewState {
     /// One row for the wheel and the scrollbar's arrows: a line of text in a note or a script
     /// fence, the layout's row otherwise.
     pub(super) fn scroll_row_step(&self, layout: &ItemLayout) -> f32 {
-        if self.script.is_some() {
+        if self.scrolls_rows() {
             self.script_scroll.row_step.max(1.0)
         } else if self.scrolls_text() && self.tool_line_step > 0.0 {
             self.tool_line_step
@@ -623,7 +642,7 @@ impl FenceViewState {
         if self.rolled_up {
             return None;
         }
-        let (layout, view_h) = self.scroll_extent();
+        let (layout, view_h) = self.scroll_reach();
         self.scrollbar_geometry_in(&layout, view_h, scroll_y)
     }
 
@@ -994,7 +1013,7 @@ impl FenceViewState {
         if let Some(d) = self.drag_scroll.as_mut() {
             d.last = now;
         }
-        let (layout, view_h) = self.scroll_extent();
+        let (layout, view_h) = self.scroll_reach();
         let speed = drag_scroll_speed(ds.depth, layout.row_step());
         let old = self.scroll_y;
         self.scroll_anim = None;

@@ -46,6 +46,13 @@ const TIMER_REORDER_LATER: usize = 16;
 /// foreground change: show desktop raises the desktop over the fences and lowers it again then.
 const SHELL_REORDER_WATCH_MS: u128 = 1000;
 const QUICKHIDE_DELAY_MS: u32 = 300;
+/// While a rectangle is drawn on the desktop: Esc is looked for this often (the desktop has
+/// the keyboard, not PecoFence).
+const TIMER_MARQUEE_WATCH: usize = 20;
+const MARQUEE_WATCH_MS: u32 = 16;
+/// The rectangle is reported at most this often while it is drawn: once per frame of a 144 Hz
+/// screen. Every report redraws it and looks for the fences and icons under it.
+const MARQUEE_REPORT_EVERY: Duration = Duration::from_millis(6);
 
 const RETRY_DELAYS_MS: [u32; 6] = [50, 150, 350, 750, 1500, 1200];
 /// Retries of a failed "hide desktop icons" request (logon: Explorer's desktop not ready yet),
@@ -93,6 +100,7 @@ fn is_drag_overlay(hwnd: HWND) -> bool {
     let cls = desktop::class_name(hwnd);
     (cls == crate::drop_preview::DROP_PREVIEW_CLASS
         || cls == crate::drag_guides::DRAG_GUIDE_CLASS
+        || cls == crate::shadow::GRAB_EDGE_CLASS
         || cls.starts_with(crate::marquee_band::MARQUEE_BAND_CLASS))
         && desktop::window_pid(hwnd) == std::process::id()
 }
@@ -164,8 +172,9 @@ struct QuickHide {
     marquee_origin: Option<POINT>,
     /// The pointer left the drag threshold since that press: the marquee is being drawn.
     marquee_live: bool,
-    /// Cursor position last reported with `MarqueeEvent::Moved`.
+    /// Cursor position last reported with `MarqueeEvent::Moved`, and when.
     marquee_last: Option<POINT>,
+    marquee_reported: Option<Instant>,
     /// What raw input reported while the desktop was in front (logged when it leaves).
     seen: SinkCounts,
 }
@@ -236,8 +245,37 @@ impl QuickHide {
     }
 }
 
-/// Smallest marquee (device pixels, either axis) that counts as "draw a fence here".
-pub const MARQUEE_MIN_PX: i32 = 48;
+/// Where the pointer set off on the drag it is on, from its last reports (newest first, each
+/// with its time in ms): the place it rested at before it began to move, since a press comes
+/// with the pointer at rest. Only what a foreground poll can have missed counts: of several
+/// rests in that time the earliest, and without one the oldest report of that time (a mouse
+/// that reports 1000 times a second fills the 64 reports in 64 ms). None without reports.
+fn drag_start(history: &[(u32, POINT)], now: u32) -> Option<POINT> {
+    /// Reports of a pointer on the move come 1 to 16 ms apart.
+    const REST_MS: u32 = 50;
+    /// The poll's interval and its tolerance.
+    const BACK_MS: u32 = FOREGROUND_POLL_MS + 100;
+    let mut newer = now;
+    let mut start = None;
+    let mut rested = false;
+    for &(time, pt) in history {
+        if now.wrapping_sub(newer) > BACK_MS {
+            break;
+        }
+        if newer.wrapping_sub(time) > REST_MS {
+            start = Some(pt);
+            rested = true;
+        } else if !rested {
+            start = Some(pt);
+        }
+        newer = time;
+    }
+    start
+}
+
+/// A marquee at least this large (device pixels, either axis) that began with the second click
+/// of a double-click is a drag, not a quick hide.
+const MARQUEE_MIN_PX: i32 = 48;
 
 /// A drag on the bare desktop as it happens (Explorer's own marquee selects nothing while the
 /// icons are hidden): the fences it touches are selected, and one that touches no fence offers
@@ -245,14 +283,18 @@ pub const MARQUEE_MIN_PX: i32 = 48;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MarqueeEvent {
     /// The left button went down on the empty desktop (or the desktop was just activated);
-    /// `additive` = Ctrl or Shift held, which keeps the current selection.
-    Pressed { additive: bool },
+    /// `additive` = Ctrl or Shift held, which keeps the current selection; `invert` = it is
+    /// Ctrl: the loose icons the rectangle touches change sides, as on Windows' desktop.
+    Pressed { additive: bool, invert: bool },
     /// The marquee now spans this screen rectangle (past the drag threshold).
     Moved(RECT),
     /// Released: the final marquee.
     Released(RECT),
     /// Another window took the foreground mid-drag: the marquee ends where it was.
     Cancelled,
+    /// Esc while the rectangle was drawn, as on Windows' own desktop: the rectangle goes, the
+    /// selection is what it was at the press, and the rest of this drag draws nothing.
+    Escaped,
     /// The double-click that hides and shows the fences came during 「临时显示 Windows 桌面」:
     /// the App, which owns that mode, ends it (the anchor showing the fences by itself left
     /// them over Windows' own icons, with the fences kept on quick hide still away).
@@ -279,7 +321,12 @@ fn on_icon(hit: HWND) -> bool {
 
 /// Ctrl or Shift is down (physical state; the desktop, not us, has the keyboard focus).
 fn additive_modifier() -> bool {
-    window::key_down_async(msg::VK_CONTROL) || window::key_down_async(msg::VK_SHIFT)
+    invert_modifier() || window::key_down_async(msg::VK_SHIFT)
+}
+
+/// Ctrl is down: the rectangle takes out the loose icons it touches that were selected.
+fn invert_modifier() -> bool {
+    window::key_down_async(msg::VK_CONTROL)
 }
 
 /// Real desktop icon visibility management (plan §5.3).
@@ -297,6 +344,9 @@ struct DesktopIcons {
     pending_attempts: u32,
     /// The watchdog started this run (one at most); it waits for this process to exit.
     watchdogs: Vec<u32>,
+    /// The watchdog is being started on a thread of its own (`spawn_watchdog_in_background`):
+    /// its process id, or None when the start failed, comes here.
+    watchdog_starting: Option<std::sync::mpsc::Receiver<Option<u32>>>,
 }
 
 impl DesktopIcons {
@@ -334,6 +384,7 @@ impl DesktopIcons {
             pending: false,
             pending_attempts: 0,
             watchdogs: Vec::new(),
+            watchdog_starting: None,
         }
     }
 }
@@ -460,6 +511,35 @@ fn is_shell_popup(class: &str) -> bool {
     class == "XamlExplorerHostIslandWindow"
 }
 
+thread_local! {
+    /// The window that came to the front last, of any program (`note_front`).
+    static FRONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+/// A window came to the front: another program's (the anchor's foreground hook) or one of
+/// ours (the hook of `app::fileops`, which leaves Windows' hidden progress windows out). Both
+/// hooks report on the UI thread, in the order the changes happened.
+pub fn note_front(hwnd: HWND) {
+    if FRONT.with(|f| f.replace(hwnd.0 as isize)) != hwnd.0 as isize {
+        tracing::debug!(class = %desktop::class_name(hwnd), "the window in front is noted");
+    }
+}
+
+/// Whether a window of another program that came to the front is one the keyboard can go back
+/// to later (`note_front`). The progress window of a file operation is not, and no window that
+/// does not show: Explorer makes one, hidden, for the undo that Ctrl+Z hands to it, and it is
+/// gone a moment later. Noted, it was "the window in front before" at the next drop: the
+/// hidden progress window of that drop found it gone and gave the keyboard to the desktop, and
+/// Ctrl+Z did nothing.
+pub fn counts_as_front(class: &str, shows: bool) -> bool {
+    shows && class != "OperationStatusWindow"
+}
+
+/// The window that came to the front last (null: none yet).
+pub fn front_before() -> HWND {
+    HWND(FRONT.with(|f| f.get()) as *mut core::ffi::c_void)
+}
+
 impl DesktopAnchor {
     /// Creates the anchor state, its sentinel window and the foreground hook. Returns the shared
     /// cell so window handlers can reach it.
@@ -519,6 +599,14 @@ impl DesktopAnchor {
                 winevent::SYSTEM_FOREGROUND,
                 winevent::SYSTEM_FOREGROUND,
                 Box::new(move |_event, hwnd| {
+                    if counts_as_front(&desktop::class_name(hwnd), desktop::is_visible(hwnd)) {
+                        note_front(hwnd);
+                    } else {
+                        tracing::debug!(
+                            class = %desktop::class_name(hwnd),
+                            "a hidden window or a progress window of another program came to the front: not noted as the window in front"
+                        );
+                    }
                     if let Ok(mut guard) = cell.try_borrow_mut()
                         && let Some(anchor) = guard.as_mut()
                     {
@@ -844,6 +932,12 @@ impl DesktopAnchor {
         self.host
     }
 
+    /// Windows shows the desktop (Win+D) right now: the desktop window is raised over every
+    /// window, and no normal window can go above it (`check_show_desktop`).
+    pub fn desktop_raised(&self) -> bool {
+        self.show_desktop_active
+    }
+
     fn all_windows(&self) -> Vec<HWND> {
         let mut v: Vec<HWND> = Vec::with_capacity(self.fences.len() * 2 + 1);
         for (f, s) in &self.fences {
@@ -921,14 +1015,16 @@ impl DesktopAnchor {
                 "icon host changed"
             );
             self.host = resolved;
-        } else {
-            tracing::debug!(reason, "reanchor");
         }
+        let started = Instant::now();
         let Some(host) = self.host else {
             tracing::warn!("no icon host found; falling back to HWND_BOTTOM");
             self.with_anchoring(|s| {
                 for w in s.all_windows() {
                     let _ = desktop::send_to_bottom(w);
+                }
+                if let Some(shield) = drag_shield() {
+                    let _ = desktop::send_to_bottom(shield);
                 }
             });
             return;
@@ -960,9 +1056,19 @@ impl DesktopAnchor {
                     let _ = desktop::insert_after(sh, f);
                 }
             }
+            // The drag shield stays under the fences: placed last, it is the lowest.
+            if let Some(shield) = drag_shield() {
+                let _ = place(shield);
+            }
         });
         self.note_refusal(host.host, refused, failed);
         self.note_placed_above(placed_above);
+        tracing::debug!(
+            reason,
+            fences = self.fences.len(),
+            ms = started.elapsed().as_secs_f32() * 1000.0,
+            "reanchor"
+        );
     }
 
     /// Logs once when the fences start going above a window they may not go under (one of an
@@ -1365,9 +1471,20 @@ impl DesktopAnchor {
                     self.begin_marquee(pt);
                 }
             } else if back_to.is_none() {
-                self.emit_marquee(MarqueeEvent::Pressed {
-                    additive: additive_modifier(),
-                });
+                // The event is handled a moment after it happened. A fence that took the
+                // foreground from the desktop meanwhile (files let go beside it: Explorer's
+                // desktop took the drop, the fence the keyboard) keeps its selection: the
+                // desktop is not in front any more, and nobody clicked it.
+                if self.is_desktop_window(desktop::foreground_window()) {
+                    self.emit_marquee(MarqueeEvent::Pressed {
+                        additive: additive_modifier(),
+                        invert: invert_modifier(),
+                    });
+                } else {
+                    tracing::debug!(
+                        "the desktop's foreground event came after another window took the foreground: no selection is ended"
+                    );
+                }
             }
         } else {
             self.set_raw_input_sink(follow);
@@ -1375,6 +1492,7 @@ impl DesktopAnchor {
             if self.quick.marquee_origin.take().is_some()
                 && std::mem::take(&mut self.quick.marquee_live)
             {
+                self.sentinel.kill_timer(TIMER_MARQUEE_WATCH);
                 self.emit_marquee(MarqueeEvent::Cancelled);
             }
         }
@@ -1701,7 +1819,13 @@ impl DesktopAnchor {
             self.on_desktop_menu_button_up();
         }
         if !buttons.left_down && !buttons.left_up {
-            self.track_marquee();
+            // Windows hands out the raw report before it has moved the pointer: asked here,
+            // the pointer is still where the report before put it, so the rectangle stands
+            // one report behind. That is 1 to 8 ms with a mouse. A source that reports every
+            // 25 to 31 ms (a remote session, the test box) made the rectangle begin one step
+            // late and run a step behind the pointer (stress round, perf-01 and motion-12):
+            // such a report names its place itself, and the rectangle goes there.
+            self.track_marquee(buttons.moved_to.map(|(x, y)| POINT { x, y }));
             return;
         }
         if buttons.left_up {
@@ -1779,6 +1903,36 @@ impl DesktopAnchor {
         }
     }
 
+    /// No window is in front any more and the button is down: a press on the desktop that
+    /// Explorer took without bringing the desktop to the front. It does that where one of
+    /// Windows' own icons stands, also while we keep them hidden: the program that was in
+    /// front loses the foreground, no window gets it and no event tells. The press did
+    /// nothing then, no rectangle and no first click of a double-click; the next one worked.
+    /// The poll that finds it comes up to 0.3 s into the drag, so the rectangle starts where
+    /// the pointer set off (`drag_start`), as it does for a press the sink saw.
+    fn take_unseen_desktop_press(&mut self) {
+        if !window::primary_button_down_async() || self.quick.marquee_origin.is_some() {
+            return;
+        }
+        let pt = window::cursor_pos();
+        let (history, beside) = window::pointer_history(pt);
+        let from = drag_start(&history, window::tick_count()).unwrap_or(pt);
+        self.quick
+            .desktop_activated(false, true, Instant::now(), from);
+        let taken = self.begin_marquee(from);
+        tracing::info!(
+            ?from,
+            ?pt,
+            reports = history.len(),
+            ?beside,
+            taken,
+            "the button is down and no window is in front: a press the desktop took without coming to the front"
+        );
+        if taken {
+            self.track_marquee(None);
+        }
+    }
+
     /// The left button is down at `pt`. On the bare desktop (not over one of our windows or one
     /// of Windows' own icons) a marquee may start there while the fences show; returns false
     /// anywhere else.
@@ -1826,6 +1980,7 @@ impl DesktopAnchor {
             self.quick.marquee_last = None;
             self.emit_marquee(MarqueeEvent::Pressed {
                 additive: additive_modifier(),
+                invert: invert_modifier(),
             });
         }
         true
@@ -1849,7 +2004,7 @@ impl DesktopAnchor {
 
     /// The pointer moved with the button down since a press on the bare desktop: past the drag
     /// threshold the marquee is live and reported on every move.
-    fn track_marquee(&mut self) {
+    fn track_marquee(&mut self, at: Option<POINT>) {
         let Some(origin) = self.quick.marquee_origin else {
             return;
         };
@@ -1858,18 +2013,45 @@ impl DesktopAnchor {
             self.on_desktop_button_up();
             return;
         }
-        let pt = window::cursor_pos();
+        let pt = at.unwrap_or_else(window::cursor_pos);
         if !self.quick.marquee_live {
             let (sx, sy) = window::drag_threshold();
             if (pt.x - origin.x).abs() <= sx && (pt.y - origin.y).abs() <= sy {
                 return;
             }
             self.quick.marquee_live = true;
+            self.quick.marquee_reported = None;
+            tracing::debug!(
+                ?origin,
+                ?pt,
+                from_report = at.is_some(),
+                "desktop marquee begins: the pointer is past the drag threshold"
+            );
+            // An Esc from before the drag is forgotten: only one pressed from now on counts.
+            window::key_pressed_async(msg::VK_ESCAPE);
+            self.sentinel
+                .set_timer(TIMER_MARQUEE_WATCH, MARQUEE_WATCH_MS);
         }
+        // A mouse that reports 1000 times a second had the rectangle redrawn for every report
+        // (two thirds of a core for as long as it was drawn). A report skipped here is made
+        // up for by the next one, or by the watch timer when the pointer stops.
+        if self
+            .quick
+            .marquee_reported
+            .is_some_and(|t| t.elapsed() < MARQUEE_REPORT_EVERY)
+        {
+            return;
+        }
+        self.report_marquee(origin, pt);
+    }
+
+    /// Tells the App where the rectangle is now, unless it was told this very place.
+    fn report_marquee(&mut self, origin: POINT, pt: POINT) {
         if self.quick.marquee_last == Some(pt) {
             return;
         }
         self.quick.marquee_last = Some(pt);
+        self.quick.marquee_reported = Some(Instant::now());
         self.emit_marquee(MarqueeEvent::Moved(marquee_rect(origin, pt)));
     }
 
@@ -1883,6 +2065,7 @@ impl DesktopAnchor {
         if !std::mem::take(&mut self.quick.marquee_live) {
             return;
         }
+        self.sentinel.kill_timer(TIMER_MARQUEE_WATCH);
         let rect = marquee_rect(origin, window::cursor_pos());
         tracing::info!(?rect, "desktop marquee");
         if rect.right - rect.left >= MARQUEE_MIN_PX && rect.bottom - rect.top >= MARQUEE_MIN_PX {
@@ -1891,6 +2074,28 @@ impl DesktopAnchor {
             self.sentinel.kill_timer(TIMER_QUICKHIDE);
         }
         self.emit_marquee(MarqueeEvent::Released(rect));
+    }
+
+    /// `TIMER_MARQUEE_WATCH`, while a rectangle is drawn: Esc ends it. Explorer's own rectangle
+    /// goes at Esc; ours went on growing and offered a new fence at the release.
+    fn watch_marquee(&mut self) {
+        if !self.quick.marquee_live {
+            self.sentinel.kill_timer(TIMER_MARQUEE_WATCH);
+            return;
+        }
+        if window::key_pressed_async(msg::VK_ESCAPE) {
+            self.sentinel.kill_timer(TIMER_MARQUEE_WATCH);
+            let origin = self.quick.marquee_origin.take();
+            self.quick.marquee_live = false;
+            tracing::info!(
+                ?origin,
+                "desktop marquee ended by Esc; the rest of this drag draws nothing"
+            );
+            self.emit_marquee(MarqueeEvent::Escaped);
+        } else if let Some(origin) = self.quick.marquee_origin {
+            // Where the pointer came to rest after a report that was skipped.
+            self.report_marquee(origin, window::cursor_pos());
+        }
     }
 
     fn emit_marquee(&self, event: MarqueeEvent) {
@@ -2060,8 +2265,41 @@ impl DesktopAnchor {
     /// Starts `pecofence-watchdog.exe` (next to our exe): after a crash it starts PecoFence
     /// again, and it shows the icons PecoFence hid when no PecoFence runs afterwards.
     pub fn spawn_watchdog(&mut self) {
-        // One per run: it checks the marker when we exit, whatever happened before.
-        if !self.icons.watchdogs.is_empty() {
+        self.start_watchdog(false);
+    }
+
+    /// `spawn_watchdog` at the start of PecoFence, off the thread that owns the windows:
+    /// creating the process took 2.8 and 3.0 s in two starts of ten on a test box whose
+    /// virus scanner was busy, with the fences on screen and not answering. The Windows
+    /// desktop icons are hidden only when the start has reported (`settle_watchdog`).
+    pub fn spawn_watchdog_in_background(&mut self) {
+        self.start_watchdog(true);
+    }
+
+    /// True when no start of the watchdog is under way (any more). `wait`: waits for the one
+    /// that is.
+    pub fn settle_watchdog(&mut self, wait: bool) -> bool {
+        let Some(rx) = self.icons.watchdog_starting.as_ref() else {
+            return true;
+        };
+        let pid = if wait {
+            rx.recv().ok().flatten()
+        } else {
+            match rx.try_recv() {
+                Ok(pid) => pid,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            }
+        };
+        self.icons.watchdog_starting = None;
+        self.icons.watchdogs.extend(pid);
+        true
+    }
+
+    fn start_watchdog(&mut self, background: bool) {
+        // One per run: it checks the marker when we exit, whatever happened before. A start
+        // under way counts; who needs the watchdog now waits for it.
+        if !self.settle_watchdog(!background) || !self.icons.watchdogs.is_empty() {
             return;
         }
         let Ok(exe) = std::env::current_exe() else {
@@ -2076,15 +2314,38 @@ impl DesktopAnchor {
         let pid = pecofence_platform::process::current_pid().to_string();
         let marker = self.icons.marker.to_string_lossy().to_string();
         // After a crash it starts us again with these arguments.
-        let ours: Vec<String> = std::env::args().skip(1).collect();
-        let mut args = vec![pid.as_str(), marker.as_str()];
-        args.extend(ours.iter().map(String::as_str));
-        match pecofence_platform::process::spawn_detached(&wd.to_string_lossy(), &args) {
-            Ok(wpid) => {
-                tracing::info!(watchdog_pid = wpid, "watchdog started");
-                self.icons.watchdogs.push(wpid);
+        let mut args = vec![pid, marker];
+        args.extend(std::env::args().skip(1));
+        let wd = wd.to_string_lossy().to_string();
+        let start = move || -> Option<u32> {
+            // Debug builds: `PECOFENCE_TEST_SLOW_WATCHDOG_MS` makes the start take that long.
+            #[cfg(debug_assertions)]
+            if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_WATCHDOG_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+            {
+                std::thread::sleep(Duration::from_millis(ms));
             }
-            Err(e) => tracing::warn!(error = %e, "watchdog spawn failed"),
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            match pecofence_platform::process::spawn_detached(&wd, &args) {
+                Ok(wpid) => {
+                    tracing::info!(watchdog_pid = wpid, background, "watchdog started");
+                    Some(wpid)
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "watchdog spawn failed");
+                    None
+                }
+            }
+        };
+        if background {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(start());
+            });
+            self.icons.watchdog_starting = Some(rx);
+        } else {
+            self.icons.watchdogs.extend(start());
         }
     }
 
@@ -2215,6 +2476,7 @@ impl DesktopAnchor {
                     if !self.quick.sink_registered {
                         tracing::info!("no window in front; following the desktop's clicks");
                         self.set_raw_input_sink(true);
+                        self.take_unseen_desktop_press();
                     }
                     return;
                 }
@@ -2300,6 +2562,7 @@ impl DesktopAnchor {
                         .set_timer(TIMER_RETRY, RETRY_DELAYS_MS[self.retry_step]);
                 }
             }
+            TIMER_MARQUEE_WATCH => self.watch_marquee(),
             TIMER_QUICKHIDE => {
                 self.sentinel.kill_timer(TIMER_QUICKHIDE);
                 if let Some(origin) = self.quick.pending_toggle.take() {
@@ -2393,6 +2656,24 @@ impl DesktopAnchor {
     }
 }
 
+thread_local! {
+    /// The drag shield's window while it is up (0: none), see `set_drag_shield`.
+    static DRAG_SHIELD: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+/// The window that stands in for the desktop while many icons are dragged out of a fence
+/// (`DragShield` in the fence's mouse handler), or None when that drag is over. A pass of
+/// `reanchor` puts the fences directly above the desktop, which is under the shield: the pass
+/// places the shield after them, so a fence the drag hovers over still gets the drop.
+pub fn set_drag_shield(hwnd: Option<HWND>) {
+    DRAG_SHIELD.with(|s| s.set(hwnd.map_or(0, |h| h.0 as isize)));
+}
+
+fn drag_shield() -> Option<HWND> {
+    let raw = DRAG_SHIELD.with(|s| s.get());
+    (raw != 0).then_some(HWND(raw as *mut core::ffi::c_void))
+}
+
 /// Registers the sentinel window class.
 pub fn register_sentinel_class() -> Result<WindowClass> {
     WindowClass::register(SENTINEL_CLASS, ClassOptions::default())
@@ -2409,6 +2690,20 @@ impl Drop for DesktopAnchor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the anchor's foreground hook notes as "the window in front" (review of a flaky
+    /// stress-dndin run): Explorer's hidden progress window for the undo Ctrl+Z hands to it was
+    /// noted, and the next drop's own hidden progress window then gave the keyboard to the
+    /// desktop, where Ctrl+Z did nothing.
+    #[test]
+    fn a_progress_window_or_a_hidden_window_is_not_the_window_in_front() {
+        assert!(counts_as_front("Notepad", true));
+        assert!(counts_as_front("CabinetWClass", true));
+        assert!(!counts_as_front("OperationStatusWindow", false));
+        assert!(!counts_as_front("OperationStatusWindow", true));
+        assert!(!counts_as_front("Notepad", false));
+        assert!(!counts_as_front("", false));
+    }
     use std::time::Duration;
 
     fn pt(x: i32, y: i32) -> POINT {
@@ -2476,6 +2771,39 @@ mod tests {
         let mut q = QuickHide::default();
         q.desktop_activated(false, false, t, pt(390, 204));
         assert_eq!(q.desktop_press(ms(t, 120), pt(390, 204), 500, (2, 2)), None);
+    }
+
+    #[test]
+    fn a_drag_found_late_starts_where_the_pointer_rested() {
+        // Reports newest first; the poll looks at 10_000 ms.
+        let now = 10_000;
+        let moves = |from_ms: u32, n: u32| -> Vec<(u32, POINT)> {
+            (0..n)
+                .map(|i| (from_ms - i * 8, pt(400 - i as i32 * 10, 300)))
+                .collect()
+        };
+        // At rest at 100,300 (came there a second ago), pressed, 15 moves since: the rest place.
+        let mut h = moves(9_995, 15);
+        h.push((9_600, pt(100, 300)));
+        h.push((9_000, pt(90, 290)));
+        assert_eq!(drag_start(&h, now), Some(pt(100, 300)));
+        // Pressed and not moved yet.
+        let still = [(9_500, pt(100, 300)), (9_492, pt(96, 300))];
+        assert_eq!(drag_start(&still, now), Some(pt(100, 300)));
+        // A pause in the drag just now: still the place the drag began at.
+        let mut paused = moves(9_900, 15);
+        paused.push((9_700, pt(100, 300)));
+        assert_eq!(drag_start(&paused, now), Some(pt(100, 300)));
+        // A fast mouse: all 64 reports are moves of this drag, the oldest is the nearest.
+        let fast: Vec<(u32, POINT)> = (0..64)
+            .map(|i| (9_999 - i, pt(400 - i as i32, 300)))
+            .collect();
+        assert_eq!(drag_start(&fast, now), Some(pt(400 - 63, 300)));
+        // A rest from before the last poll is no press of this drag.
+        let mut old = moves(9_995, 60);
+        old.push((9_400, pt(5, 5)));
+        assert_eq!(drag_start(&old, now).map(|p| p.y), Some(300));
+        assert_eq!(drag_start(&[], now), None);
     }
 
     #[test]

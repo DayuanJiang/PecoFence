@@ -28,6 +28,20 @@ pub struct Image {
     pub bgra: Vec<u8>,
 }
 
+/// `v.round() as u8` for a `v` that is not negative, without the C runtime's `roundf`: the
+/// call took most of the time of a bilinear sample (four a sample, 256 samples for the ink of
+/// one text over Liquid Glass).
+#[inline]
+fn round_u8(v: f32) -> u8 {
+    let down = v as u8;
+    // The part after the point is exact in an f32 of this size; a half rounds up, as `round` does.
+    if v - down as f32 >= 0.5 {
+        down.saturating_add(1)
+    } else {
+        down
+    }
+}
+
 impl Image {
     pub fn solid(width: u32, height: u32, color: [u8; 3]) -> Self {
         let mut bgra = Vec::with_capacity((width * height * 4) as usize);
@@ -58,8 +72,10 @@ impl Image {
         let maxy = (self.height - 1) as f32;
         let sx = sx.clamp(0.0, maxx);
         let sy = sy.clamp(0.0, maxy);
-        let x0 = sx.floor() as u32;
-        let y0 = sy.floor() as u32;
+        // Not negative after the clamp, where the cast rounds down as `floor` does (another
+        // call into the C runtime).
+        let x0 = sx as u32;
+        let y0 = sy as u32;
         let x1 = (x0 + 1).min(self.width - 1);
         let y1 = (y0 + 1).min(self.height - 1);
         let fx = sx - x0 as f32;
@@ -72,7 +88,7 @@ impl Image {
         for c in 0..4 {
             let top = p00[c] as f32 * (1.0 - fx) + p10[c] as f32 * fx;
             let bottom = p01[c] as f32 * (1.0 - fx) + p11[c] as f32 * fx;
-            out[c] = (top * (1.0 - fy) + bottom * fy).round() as u8;
+            out[c] = round_u8(top * (1.0 - fy) + bottom * fy);
         }
         out
     }
@@ -82,8 +98,8 @@ impl Image {
     pub(crate) fn sample_channel(&self, sx: f32, sy: f32, channel: usize) -> u8 {
         let sx = sx.clamp(0.0, (self.width - 1) as f32);
         let sy = sy.clamp(0.0, (self.height - 1) as f32);
-        let x0 = sx.floor() as u32;
-        let y0 = sy.floor() as u32;
+        let x0 = sx as u32;
+        let y0 = sy as u32;
         let x1 = (x0 + 1).min(self.width - 1);
         let y1 = (y0 + 1).min(self.height - 1);
         let fx = sx - x0 as f32;
@@ -91,7 +107,7 @@ impl Image {
         let pixel = |x, y| self.bgra[((y * self.width + x) * 4) as usize + channel] as f32;
         let top = pixel(x0, y0) * (1.0 - fx) + pixel(x1, y0) * fx;
         let bottom = pixel(x0, y1) * (1.0 - fx) + pixel(x1, y1) * fx;
-        (top * (1.0 - fy) + bottom * fy).round() as u8
+        round_u8(top * (1.0 - fy) + bottom * fy)
     }
 
     /// Resamples into a `dst_w` x `dst_h` image where destination pixel (x, y) maps to the
@@ -145,17 +161,20 @@ impl Image {
     }
 
     /// Chameleon: desaturate by `desat` (0..1) and multiply the opacity by `alpha`, so icons
-    /// recede into the glass instead of shouting from it.
+    /// recede into the glass instead of shouting from it. Premultiplied BGRA in, same out.
+    /// Whole numbers in steps of 1/256: with `f32::round`, a library call for every channel,
+    /// a 128 px icon took 1.2 ms, and the copies of a fence full of icons are made in one go.
     pub fn fade(&mut self, desat: f32, alpha: f32) {
-        let d = desat.clamp(0.0, 1.0);
-        let a = alpha.clamp(0.0, 1.0);
+        let d = (desat.clamp(0.0, 1.0) * 256.0).round() as u32;
+        let a = (alpha.clamp(0.0, 1.0) * 256.0).round() as u32;
         for px in self.bgra.as_chunks_mut::<4>().0 {
-            let (b, g, r) = (px[0] as f32, px[1] as f32, px[2] as f32);
-            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            px[2] = ((r + (lum - r) * d) * a).round().clamp(0.0, 255.0) as u8;
-            px[1] = ((g + (lum - g) * d) * a).round().clamp(0.0, 255.0) as u8;
-            px[0] = ((b + (lum - b) * d) * a).round().clamp(0.0, 255.0) as u8;
-            px[3] = (px[3] as f32 * a).round().clamp(0.0, 255.0) as u8;
+            let (b, g, r) = (px[0] as u32, px[1] as u32, px[2] as u32);
+            let lum = (54 * r + 183 * g + 19 * b) >> 8;
+            let mix = |c: u32| ((((c * (256 - d) + lum * d) >> 8) * a + 128) >> 8) as u8;
+            px[2] = mix(r);
+            px[1] = mix(g);
+            px[0] = mix(b);
+            px[3] = ((px[3] as u32 * a + 128) >> 8) as u8;
         }
     }
 
@@ -790,6 +809,59 @@ pub fn noise_tile() -> &'static Image {
 #[cfg(test)]
 mod pixel_regressions {
     use super::*;
+
+    /// The rounding of a bilinear sample gives what `round` gives: every eighth of a level,
+    /// and the f32 just below, at and just above every half.
+    #[test]
+    fn a_sample_rounds_as_round_does() {
+        for i in 0..=255 * 8 {
+            let v = i as f32 / 8.0;
+            assert_eq!(round_u8(v), v.round() as u8, "{v}");
+        }
+        for i in 0..255 {
+            let half = i as f32 + 0.5;
+            for v in [
+                f32::from_bits(half.to_bits() - 1),
+                half,
+                f32::from_bits(half.to_bits() + 1),
+            ] {
+                assert_eq!(round_u8(v), v.round() as u8, "{v}");
+            }
+        }
+        assert_eq!(round_u8(255.0), 255);
+    }
+
+    /// 图标融入背景: the whole-number fade stays within one level of the exact value, leaves a
+    /// picture alone at (0, 1), and keeps every colour at or under its alpha (premultiplied).
+    #[test]
+    fn fade_matches_the_exact_values() {
+        let px = [
+            [10u8, 200, 90, 255],
+            [0, 0, 0, 0],
+            [40, 30, 20, 60],
+            [255, 255, 255, 255],
+        ];
+        let img = Image {
+            width: 4,
+            height: 1,
+            bgra: px.concat(),
+        };
+        let mut same = img.clone();
+        same.fade(0.0, 1.0);
+        assert_eq!(same.bgra, img.bgra);
+        let mut calm = img.clone();
+        calm.fade(0.3, 0.9);
+        for (p, c) in px.iter().zip(calm.bgra.as_chunks::<4>().0) {
+            let (b, g, r) = (p[0] as f32, p[1] as f32, p[2] as f32);
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let exact = [b, g, r].map(|v| (v + (lum - v) * 0.3) * 0.9);
+            for i in 0..3 {
+                assert!((c[i] as f32 - exact[i]).abs() <= 1.5, "{p:?} -> {c:?}");
+                assert!(c[i] <= c[3], "{p:?} -> {c:?}");
+            }
+            assert!((c[3] as f32 - p[3] as f32 * 0.9).abs() <= 1.0);
+        }
+    }
 
     #[test]
     fn one_to_one_resample_and_clear_tint_keep_every_pixel() {

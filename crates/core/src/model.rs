@@ -11,6 +11,12 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// same document). Written into the file's `$schema` field so editors validate and complete it.
 pub const CONFIG_SCHEMA_URL: &str = "https://pecofence.jiang.jp/schema/config.json";
 
+/// What `customTheme` holds for a ready-made theme starts with this (`builtin:warm`): no file
+/// name can, so a theme file never takes a ready-made theme's place.
+pub const READY_THEME_PREFIX: &str = "builtin:";
+/// The ready-made themes of 主题风格 (纯色, 磨砂玻璃, 暖色, 夜蓝), by the name after the prefix.
+pub const READY_THEMES: [&str; 4] = ["solid", "frosted", "warm", "midnight"];
+
 /// Icon sizes a fence takes, in DIPs. Multiples of 4 keep every cell on the 4 px grid. At 24 a
 /// compact cell's label still fits two CJK glyphs; at 128 the shell's 256 px icons stay sharp
 /// up to 200% scaling.
@@ -193,8 +199,9 @@ pub struct Settings {
     /// Material style is independent of the light/dark preference.
     #[serde(default)]
     pub theme_style: ThemeStyle,
-    /// A theme file in the configuration's `themes` folder, by name without `.json`. While it
-    /// loads, its `base` takes the place of `themeStyle`.
+    /// A theme by name: `builtin:<name>` is one of the ready-made themes ([`READY_THEMES`]),
+    /// any other name a theme file in the configuration's `themes` folder, without `.json`.
+    /// While it loads, its `base` takes the place of `themeStyle`.
     #[serde(default)]
     pub custom_theme: Option<String>,
     /// 字体 (feedback #208): the font family of the fence titles, tabs and item names. None

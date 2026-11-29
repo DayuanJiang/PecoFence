@@ -4,8 +4,10 @@ Renders site/template.html and site/404.html once per language in site/i18n/, an
 language's animated manual (site/manual, scripts/manual_i18n.py) with the same header
 and footer (site/partials). Copies site/assets and the localized README hero images,
 and writes CNAME, robots.txt and sitemap.xml for GitHub Pages, and update.json, the app's
-second source for its update check, from the latest published release on GitHub (the one step
-that needs the network). No dependencies beyond the standard library.
+second source for its update check, from the latest published release on GitHub, and plugins/,
+the app's third address of the plugin store, from the plugin repository (the two steps that need
+the network). No dependencies beyond the standard library; the plugin store's copy is fetched
+with git.
 """
 import argparse
 import datetime
@@ -15,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -39,6 +42,16 @@ FEATURE_LESSONS = {"search": "search", "dialog": "dialog-jump", "groups": "creat
                    "rules": "rules", "portal": "portal", "hide": "hide", "smart": "smart", "vdesk": "vdesk",
                    "place": "free-place", "undo": "undo"}
 STORE = "https://apps.microsoft.com/detail/9MV6WG3XNWSX"
+# The plugin repository, whose branch "index" holds the signed plugin list and the plugins' files
+# (REPO in crates/core/src/plugins.rs).
+PLUGINS = "https://github.com/DayuanJiang/PecoFence-plugins"
+# Cloudflare Pages' headers for the plugin store's copy: the app checks every file's SHA-256, so
+# nothing on the way may rewrite one (Cloudflare changes HTML pages it serves, for example the
+# mail addresses in them), and a plugin's page never opens as a page of this site.
+HEADERS = """/plugins/*
+  Content-Type: application/octet-stream
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+"""
 PLACEHOLDER = re.compile(r"\{\{(t|raw):([\w.]+)\}\}|\{\{(\w+)\}\}")
 OG_LOCALES = {
     "en": "en_US", "zh-CN": "zh_CN", "zh-TW": "zh_TW", "ja": "ja_JP", "ko": "ko_KR",
@@ -57,17 +70,43 @@ def fetch(url):
         return response.read().decode("utf-8")
 
 
+def plugin_store(out):
+    """<out>/plugins: the plugin store at the app's third address (SITE and file_urls in
+    crates/core/src/plugins.rs), for networks that reach neither GitHub nor jsDelivr. It is the
+    plugin repository's branch "index" as it is: index-3.json, index.json, their .sig files and
+    <commit>/plugins/<id>/<files>. Raises when a file the index lists is missing or is not the
+    listed one; returns what it copied."""
+    target = out / "plugins"
+    subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", "index", f"{PLUGINS}.git", str(target)],
+                   check=True, timeout=300)
+    shutil.rmtree(target / ".git")
+    for name in ("index-3.json", "index-3.json.sig", "index.json", "index.json.sig"):
+        if not (target / name).is_file():
+            raise ValueError(f"the branch has no {name}")
+    index = json.loads((target / "index-3.json").read_bytes())
+    files = 0
+    for plugin in index["plugins"]:
+        for listed in plugin["files"]:
+            path = target / index["commit"] / "plugins" / plugin["id"] / listed["name"]
+            if hashlib.sha256(path.read_bytes()).hexdigest() != listed["sha256"]:
+                raise ValueError(f"{path.relative_to(target)} is not the file index-3.json lists")
+            files += 1
+    return f"{len(index['plugins'])} plugins, {files} files at {index['commit']}, serial {index['serial']}"
+
+
 def latest_release(repository, languages, origin):
     """update.json: what the app asks when GitHub's API gives it no answer (`parse_site_update`
     in crates/core/src/updates.rs). It is built from the latest *published* release, read from
     GitHub now, never from this checkout's version: a version shows up here only once its
     installers exist. `notes` holds the first point of that tag's Store notes per language (the
-    line of the app's update card); the app builds the setup's address and the page itself."""
+    line of the app's update card); the app builds the setup's address and the page itself.
+    `zip` is the size of the portable ZIP in bytes: the ZIP edition replaces its own files with
+    that file and takes no download of another size."""
     name = repository.removeprefix("https://github.com/")
     release = json.loads(fetch(f"https://api.github.com/repos/{name}/releases/latest"))
     tag = release["tag_name"]
     version = tag.removeprefix("v")
-    assets = {asset["name"] for asset in release["assets"]}
+    assets = {asset["name"]: asset["size"] for asset in release["assets"]}
     if f"pecofence-v{version}-x64-portable.zip" not in assets:
         raise ValueError(f"release {tag} has no portable ZIP")
     notes = {}
@@ -88,6 +127,7 @@ def latest_release(repository, languages, origin):
         if line:
             notes[code] = line
     return {"version": version, "setup": f"pecofence-v{version}-x64-setup.exe" in assets,
+            "zip": assets[f"pecofence-v{version}-x64-portable.zip"],
             "page": f"{origin}/#download", "notes": notes}
 
 
@@ -380,6 +420,15 @@ def main():
         print(f"update.json: version {update['version']}, lines for {len(update['notes'])} languages")
     except (OSError, ValueError, KeyError) as error:
         problems.append(f"update.json not written, the latest release could not be read from GitHub: {error}")
+
+    # The plugin store's copy, for the same reason: --strict fails without it, and the site keeps
+    # the copy it has.
+    try:
+        print(f"plugins/: {plugin_store(out)}")
+        (out / "_headers").write_text(HEADERS, encoding="utf-8", newline="\n")
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        shutil.rmtree(out / "plugins", ignore_errors=True)
+        problems.append(f"plugins/ not written, the plugin store could not be copied from {PLUGINS}: {error}")
 
     (out / "CNAME").write_text(config["domain"] + "\n", encoding="utf-8")
     (out / ".nojekyll").write_text("", encoding="utf-8")

@@ -578,6 +578,28 @@ impl App {
         self.schedule_save();
     }
 
+    /// The fence shows only a part of its icons and the rest scrolls: its height is what the
+    /// user gave it.
+    pub(super) fn fence_scrolls(&self, id: FenceId) -> bool {
+        let host = self.state.host_of(id);
+        let fit = self.fences.get(&host).and_then(|w| w.fit_report());
+        fit.is_some_and(|f| f.overflow)
+    }
+
+    /// After icon size, spacing or label lines changed the cells of a fence without auto
+    /// height: one that showed all its icons fits them again (`fit_height_to_content`). One
+    /// that scrolled before the change (`scrolled`, from `fence_scrolls`) keeps its height: it
+    /// was fitted as well, so a fence of 1140 px with 500 files grew to 3708 px (as far as its
+    /// screen went) at one line of names less, and stayed so with the line back (stress round
+    /// gpu-16).
+    pub(super) fn fit_height_after_cells(&mut self, id: FenceId, scrolled: bool) -> Option<i32> {
+        if scrolled {
+            tracing::info!(fence = %id, "cells changed in a fence that scrolls: its height stays");
+            return None;
+        }
+        self.fit_height_to_content(id)
+    }
+
     /// Icon size, spacing or label lines changed on a fixed-height fence, or 适应内容大小: the
     /// height follows the content (no band of empty rows after shrinking the cells, no
     /// scrollbar after growing them). With 推开下方的栅栏 the fences below make room, as for an

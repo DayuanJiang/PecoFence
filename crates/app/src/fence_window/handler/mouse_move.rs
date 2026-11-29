@@ -5,7 +5,7 @@ use super::*;
 pub(super) fn on_mousemove(
     h: &HandlerCtx,
     hwnd: HWND,
-    _wparam: usize,
+    wparam: usize,
     lparam: isize,
 ) -> Option<isize> {
     let HandlerCtx {
@@ -46,6 +46,7 @@ pub(super) fn on_mousemove(
     }
     // A press on a locked fence that turns into a drag: the lock glyph pulses.
     v.note_lock_drag((pt.x, pt.y));
+    v.forget_arrow_click((pt.x, pt.y));
     if v.marquee.is_some() {
         // Pointer outside the item area: auto-scroll per frame while the
         // button is down (`marquee_autoscroll` in `tick`).
@@ -244,10 +245,55 @@ pub(super) fn on_mousemove(
             }
             return Some(0);
         }
+        // 列表 / 详细信息: a drag that began on the empty part of a row draws a selection
+        // rectangle, as in File Explorer's details view; the file is dragged by its icon,
+        // its name or the text of another column. The whole row dragged the file, so in a
+        // fence full of rows a rectangle had nowhere to begin (feedback #218).
+        if !right_drag && !v.on_row_content(item, sx) {
+            let ctrl = wparam & msg::MK_CONTROL as usize != 0;
+            let shift = wparam & msg::MK_SHIFT as usize != 0;
+            let (mode, mut base) = if ctrl {
+                (MarqueeMode::Toggle, v.selected.clone())
+            } else if shift {
+                (MarqueeMode::Add, v.selected.clone())
+            } else {
+                (MarqueeMode::Replace, HashSet::new())
+            };
+            // The Ctrl press itself selected the row: the rectangle toggles it from what it
+            // was before.
+            if ctrl && !d.deselect_on_up {
+                base.remove(&item);
+            }
+            tracing::info!(
+                item,
+                ctrl,
+                shift,
+                "drag from the empty part of a row: a selection rectangle begins"
+            );
+            v.drag = None;
+            v.pressed = None;
+            v.press_inside = false;
+            v.cancel_pending_rename();
+            v.hide_tip();
+            v.marquee = Some(MarqueeState {
+                start: (sx, sy),
+                start_scroll: v.scroll_y,
+                cur: (x, y),
+                pointer: (x, y),
+                auto_last: None,
+                base,
+                mode,
+            });
+            v.update_marquee_selection();
+            v.content_busy = true;
+            v.frames.request();
+            return Some(0);
+        }
         // Threshold crossed: hand the selection to an OLE drag carrying the
         // shell's own data object, so Explorer, the Recycle Bin, other
         // programs and our other fences all receive real files (with the
         // shell drag image and Move / Copy / Link cursors).
+        let begun = Instant::now();
         v.drag = None;
         v.pressed = None;
         v.press_inside = false;
@@ -262,7 +308,9 @@ pub(super) fn on_mousemove(
         v.ole_drag = true;
         v.ole_drag_press = (sx, sy);
         let offsets = v.drag_offsets();
+        let prepared = begun.elapsed();
         let _ = v.redraw();
+        let redrawn = begun.elapsed() - prepared;
         drop(guard);
         // ReleaseCapture sends WM_CAPTURECHANGED synchronously: no borrow held.
         window::release_capture();
@@ -277,20 +325,30 @@ pub(super) fn on_mousemove(
         // During a Peek the release also ends the Peek when the files go to another program's
         // window (#238): that window may ask a question while our thread waits in the drop.
         let skipped = std::rc::Rc::new(std::cell::Cell::new(false));
+        // What the keys asked for when the button came up: it stands in for the effect of a
+        // target that goes on working in the background and answers later.
+        let asked = std::rc::Rc::new(std::cell::Cell::new(DropEffect::Move));
         // The window under the pointer at the release: the drop's target may keep the drag
         // going long after it (a question to answer), and by then the pointer is elsewhere.
         let released_over: std::rc::Rc<std::cell::RefCell<Option<(String, bool)>>> =
             std::rc::Rc::default();
         let peeking = behavior.floating.get();
-        let skip_drop = (!from_portal || peeking).then(|| -> dragdrop::SkipDrop {
+        let skip_drop = (!from_portal || peeking || !right_drag).then(|| -> dragdrop::SkipDrop {
             let skipped = skipped.clone();
+            let asked = asked.clone();
             let released_over = released_over.clone();
             let behavior = behavior.clone();
             let queue = queue.clone();
             Box::new(move |keys| {
                 let (hit, class, on_desktop) = window_under_cursor();
+                asked.set(dragdrop::modifier_effect(keys, true));
                 *released_over.borrow_mut() = Some((class.clone(), on_desktop));
-                let skip = !from_portal
+                // A folder fence's files let go on the bare desktop with the left button end
+                // here too: PecoFence moves them itself, so they land where they were let go
+                // and Ctrl+Z brings them back (Explorer's own drop put them in the first free
+                // cell, filed them by the rules, and left nothing to undo). A right-button
+                // drag from a folder fence still gets Explorer's menu.
+                let skip = (!from_portal || !right_drag)
                     && on_desktop
                     && dragdrop::modifier_effect(keys, true) == DropEffect::Move
                     && !pecofence_platform::shell_icons::desktop_icon_drop_target(hit);
@@ -302,9 +360,61 @@ pub(super) fn on_mousemove(
                 skip
             })
         });
+        // Held over the strip of desktop beside a fence that takes the icons (they go into it,
+        // `App::fence_beside`): the drag picture names that fence. Explorer's desktop is the
+        // target there and wrote 「移动到 桌面」.
+        let describe = (!from_portal || !right_drag).then(|| -> dragdrop::DescribeDrag {
+            let behavior = behavior.clone();
+            let queue = queue.clone();
+            let named: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+            Box::new(move |_effect| {
+                let beside = (|| {
+                    let (hit, _, on_desktop) = window_under_cursor();
+                    if !on_desktop
+                        || window::key_down_async(msg::VK_CONTROL)
+                        || window::key_down_async(msg::VK_MENU)
+                    {
+                        return None;
+                    }
+                    let c = window::cursor_pos();
+                    let pt = (c.x, c.y);
+                    let asked = behavior.drag_beside.borrow().clone();
+                    let answer = match asked {
+                        Some((at, title)) if at == pt => title,
+                        _ => {
+                            queue.push_now(Command::DragOverDesktop { pt });
+                            let answer = behavior.drag_beside.borrow().clone();
+                            // The App was busy: no answer for this point yet.
+                            answer.filter(|(at, _)| *at == pt).and_then(|(_, t)| t)
+                        }
+                    };
+                    let title = answer?;
+                    (!pecofence_platform::shell_icons::desktop_icon_drop_target(hit))
+                        .then_some(title)
+                })();
+                if *named.borrow() != beside {
+                    tracing::debug!(
+                        fence = ?beside,
+                        "icons held over the desktop beside a fence: the drag picture names {}",
+                        if beside.is_some() { "that fence" } else { "the target under the pointer again" }
+                    );
+                    named.replace(beside.clone());
+                }
+                beside.map(|title| {
+                    let (image, message, insert) =
+                        super::super::dnd::drop_description(DropEffect::Move, title);
+                    (image, message.to_string(), insert)
+                })
+            })
+        });
         let mut drag_returned: Option<Instant> = None;
+        let before_data = Instant::now();
         let effect = match dragdrop::data_object_for_paths(&refs) {
             Ok(obj) => {
+                // File Explorer may copy, move and ask its questions on a thread of its own, as
+                // for a drag out of one of its windows: the fences stay usable meanwhile.
+                let obj = dragdrop::background_capable(obj);
+                let data = before_data.elapsed();
                 INTERNAL_DRAG.with(|s| {
                     *s.borrow_mut() = Some(InternalDrag {
                         from,
@@ -317,10 +427,51 @@ pub(super) fn on_mousemove(
                 // Nested message loop until the button is released.
                 crate::peek::set_drag_click_through(true);
                 queue.push(Command::PeekDragStarted);
-                let effect = dragdrop::do_drag_drop(hwnd, &obj, dragdrop::ALL_EFFECTS, skip_drop);
+                // Many desktop icons on their way out of a fence: Windows' desktop must not see
+                // the drag (see `DragShield`).
+                let shield = (!from_portal && !right_drag && paths.len() >= SHIELD_FROM)
+                    .then(DragShield::raise)
+                    .flatten();
+                // The strip just outside a fence's edge is the bare desktop for the drag: no
+                // grab frame stands there until it has ended.
+                crate::shadow::set_drag(crate::shadow::DRAG_OURS, true);
+                // Where the time between the pointer's move past the threshold and Windows'
+                // drag loop goes (the fences draw nothing meanwhile).
+                let ms = crate::share_log::millis;
+                tracing::debug!(
+                    icons = paths.len(),
+                    prepare_ms = ms(prepared),
+                    redraw_ms = ms(redrawn),
+                    data_ms = ms(data),
+                    total_ms = ms(begun.elapsed()),
+                    "drag out begins: our work before Windows' drag loop"
+                );
+                let mut outcome =
+                    dragdrop::do_drag_drop(hwnd, &obj, dragdrop::ALL_EFFECTS, skip_drop, describe);
+                crate::shadow::set_drag(crate::shadow::DRAG_OURS, false);
+                if shield.as_ref().is_some_and(|s| s.refused.get()) {
+                    outcome.dropped = false;
+                }
+                drop(shield);
+                if outcome.dropped
+                    && outcome.effect == DropEffect::None
+                    && dragdrop::background_started(&obj)
+                {
+                    // The target tells the effect when it is done (`EndOperation`, only logged):
+                    // here it is what the keys asked for. Nothing below takes that for a fact
+                    // about the files: it asks for a re-read of the desktop and the folder
+                    // fences, and gives a copy on the bare desktop its place. A file the user
+                    // skips or cancels in the target's question stays in its fence; one that
+                    // moves leaves when the folder watcher reports it.
+                    outcome.effect = asked.get();
+                    tracing::info!(
+                        effect = ?outcome.effect,
+                        "drag out: the target works on in the background; the effect the keys asked for is taken"
+                    );
+                }
                 drag_returned = Some(Instant::now());
                 INTERNAL_DRAG.with(|s| *s.borrow_mut() = None);
-                Some(effect)
+                Some(outcome)
             }
             Err(e) => {
                 tracing::warn!(error = %e, "shell data object for drag failed");
@@ -350,6 +501,9 @@ pub(super) fn on_mousemove(
             return Some(0);
         };
         v.ole_drag = false;
+        if effect.as_ref().is_some_and(|r| r.dropped) {
+            v.dragged_out = Some(Instant::now());
+        }
         v.drag_scroll = None;
         if v.snap_scroll() {
             let _ = v.redraw_content();
@@ -372,13 +526,15 @@ pub(super) fn on_mousemove(
             // Bare desktop (`skip_drop` ended the drag there, or a hidden
             // ListView accepted nothing, so the effect is None): keep
             // "back to the inbox". A Ctrl / Alt drop
-            // means duplicate, not relocate. A portal's files really moved
-            // there; the desktop watcher files them. A right-button drop on one of Windows'
+            // means duplicate, not relocate. A portal's files let go there with the left
+            // button go the same way (the App moves the files to the desktop); with Ctrl,
+            // Alt or the right button Explorer took them, and the desktop watcher files
+            // them. A right-button drop on one of Windows'
             // own desktop icons ended in Explorer's menu: 取消 there (effect None) leaves the
             // icons in their fence.
             Some(r)
                 if on_desktop
-                    && !from_portal
+                    && (!from_portal || skipped.get())
                     && matches!(r.effect, DropEffect::None | DropEffect::Move)
                     && (!right_drag || skipped.get()) =>
             {
@@ -390,6 +546,7 @@ pub(super) fn on_mousemove(
                         .iter()
                         .map(|(id, (dx, dy))| (*id, (c.x + dx, c.y + dy)))
                         .collect(),
+                    bare: true,
                 };
                 queue.push(Command::MoveItemsToInbox {
                     items: ids,
@@ -400,7 +557,20 @@ pub(super) fn on_mousemove(
                 if matches!(r.effect, DropEffect::Move | DropEffect::Copy)
                     && class != anchor::FENCE_CLASS =>
             {
+                if on_desktop && r.effect == DropEffect::Copy {
+                    queue.push(Command::NewDesktopIconsAt {
+                        pt: window::cursor_pos(),
+                        guessed: false,
+                    });
+                }
                 queue.push(Command::DragOutFinished);
+            }
+            // Alt on the bare desktop: Explorer makes a shortcut there.
+            Some(r) if on_desktop && r.effect == DropEffect::Link => {
+                queue.push(Command::NewDesktopIconsAt {
+                    pt: window::cursor_pos(),
+                    guessed: false,
+                });
             }
             _ => {}
         }
@@ -621,10 +791,13 @@ pub(super) fn on_mousemove(
     let script_changed = (std::mem::replace(&mut v.script_hover, script_row) != script_row)
         | (std::mem::replace(&mut v.note_box_hover, note_box) != note_box)
         | (std::mem::replace(&mut v.note_link_hover, note_link) != note_link)
-        | v.hover_empty_action((!sb_hot && !on_control).then_some((x, y)));
+        | v.hover_empty_action((!sb_hot && !on_control).then_some((x, y)))
+        | v.hover_spill_mark((!sb_hot && !on_control).then_some((x, y)));
     // The arrow says what a click on it does, as the buttons of a window's title bar do.
     let tip = if chev {
         Some(TipTarget::Chevron)
+    } else if v.spill_hover {
+        Some(TipTarget::Spill)
     } else {
         v.tip_target_at(x, y, hit.filter(|_| behavior.info_tips.get()))
             .or(script_row.map(|(row, cell)| TipTarget::ScriptRow(row, cell)))
@@ -693,9 +866,192 @@ fn window_under_cursor() -> (HWND, String, bool) {
     let class = desktop::class_name(desktop::root_ancestor(hit));
     let on_desktop = matches!(
         class.as_str(),
-        "Progman" | "WorkerW" | "SHELLDLL_DefView" | "SysListView32"
+        "Progman" | "WorkerW" | "SHELLDLL_DefView" | "SysListView32" | SHIELD_CLASS
     );
     (hit, class, on_desktop)
+}
+
+/// The class of the drag shield's window: under the pointer it counts as the desktop.
+const SHIELD_CLASS: &str = "PecoFence.DragShield";
+/// From this many dragged icons on the shield is up; fewer go on as before.
+const SHIELD_FROM: usize = 20;
+/// The shield's own timer while it is out of the way for Ctrl or Alt: it looks this often
+/// whether both keys are up again (`ShieldTarget::steps_aside`).
+const TIMER_SHIELD_BACK: usize = 1;
+const SHIELD_BACK_MS: u32 = 50;
+
+/// An unseen window over all monitors and under every other window, up while many desktop
+/// icons are dragged out of a fence. Windows' desktop looks at every dragged file when the
+/// drag comes over it, and for files that already are on the desktop that took 15 to 70 s
+/// with 2,000 icons (1.5 to 16 s with 1,000): the icons stayed in their fence that long after
+/// the button was up. The release over the bare desktop ends in the drop source anyway
+/// (`skip_drop`), so nothing is lost when the drag meets this window there instead. Only
+/// while PecoFence shows the desktop's icons (Windows' own hidden): shown, one of them may
+/// be what the drop is for.
+struct DragShield {
+    // Revoked before the window goes.
+    _target: dragdrop::DropTargetRegistration,
+    _window: std::rc::Rc<pecofence_platform::window::Window>,
+    /// A drop with Ctrl or Alt held reached the shield: the drag counts as cancelled (the
+    /// source would take "dropped on the desktop, no effect" for a move of the icons).
+    refused: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+struct ShieldTarget {
+    window: std::rc::Rc<pecofence_platform::window::Window>,
+    /// A drop came with Ctrl or Alt held (see `DragShield::refused`).
+    refused: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl ShieldTarget {
+    /// The keys ask for a copy or a shortcut: that is Windows' desktop's to make (copies with
+    /// its own names, "- Shortcut" links). The shield goes out of the way while a key is
+    /// held, and the desktop under it meets the drag as it does with fewer icons. Its timer
+    /// brings it back when both keys are up: a Ctrl touched once left the rest of the drag
+    /// to Windows' desktop, and a plain move of 2,000 icons waited its ten seconds again.
+    fn steps_aside(&self, key_state: u32) -> bool {
+        if dragdrop::modifier_effect(key_state, true) == DropEffect::Move {
+            return false;
+        }
+        tracing::info!(
+            key_state,
+            "drag shield: Ctrl or Alt is held, it goes out of the way and Windows' desktop takes the drag"
+        );
+        self.window.hide();
+        self.window.set_timer(TIMER_SHIELD_BACK, SHIELD_BACK_MS);
+        true
+    }
+}
+
+impl dragdrop::DropHandler for ShieldTarget {
+    fn drag_enter(
+        &mut self,
+        _data: &pecofence_platform::dragdrop::IDataObject,
+        key_state: u32,
+        _pt: dragdrop::DragPoint,
+        _allowed: u32,
+    ) -> DropEffect {
+        if self.steps_aside(key_state) {
+            return DropEffect::None;
+        }
+        DropEffect::Move
+    }
+
+    fn drag_over(&mut self, key_state: u32, _pt: dragdrop::DragPoint, _allowed: u32) -> DropEffect {
+        if self.steps_aside(key_state) {
+            return DropEffect::None;
+        }
+        DropEffect::Move
+    }
+
+    fn drag_leave(&mut self) {}
+
+    /// The release of a plain move ends in the drop source before it gets here. A drop that
+    /// still comes with Ctrl or Alt held (pressed with the release, before the shield could
+    /// step aside) is refused: nothing is copied, and the source moves nothing either.
+    fn drop(
+        &mut self,
+        _data: &pecofence_platform::dragdrop::IDataObject,
+        key_state: u32,
+        _pt: dragdrop::DragPoint,
+        _allowed: u32,
+    ) -> DropEffect {
+        let refused = dragdrop::modifier_effect(key_state, true) != DropEffect::Move;
+        self.refused.set(refused);
+        tracing::info!(refused, "drag shield: a drop came to it, nothing done");
+        DropEffect::None
+    }
+}
+
+impl DragShield {
+    fn raise() -> Option<Self> {
+        use pecofence_platform::window::{
+            ClassOptions, WindowBuilder, WindowClass, ZOrder, style, swp,
+        };
+        thread_local! {
+            static CLASS: std::cell::OnceCell<Option<WindowClass>> =
+                const { std::cell::OnceCell::new() };
+        }
+        if !pecofence_platform::shell_icons::desktop_icons_hidden() {
+            tracing::debug!("drag shield not raised: Windows shows its own desktop icons");
+            return None;
+        }
+        let monitors = pecofence_platform::monitors::enumerate();
+        let left = monitors.iter().map(|m| m.bounds.left).min()?;
+        let top = monitors.iter().map(|m| m.bounds.top).min()?;
+        let right = monitors.iter().map(|m| m.bounds.right).max()?;
+        let bottom = monitors.iter().map(|m| m.bounds.bottom).max()?;
+        let made = CLASS.with(|c| {
+            let class = c
+                .get_or_init(|| WindowClass::register(SHIELD_CLASS, ClassOptions::default()).ok())
+                .as_ref()?;
+            WindowBuilder::new(class)
+                .title("PecoFence drag shield")
+                .style(style::POPUP)
+                .ex_style(
+                    style::EX_NOREDIRECTIONBITMAP | style::EX_NOACTIVATE | style::EX_TOOLWINDOW,
+                )
+                .bounds(left, top, right - left, bottom - top)
+                .create(Box::new(|hwnd, message, wparam, _lparam| match message {
+                    msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
+                    msg::WM_TIMER if wparam == TIMER_SHIELD_BACK => {
+                        if !window::key_down_async(msg::VK_CONTROL)
+                            && !window::key_down_async(msg::VK_MENU)
+                        {
+                            window::kill_timer(hwnd, TIMER_SHIELD_BACK);
+                            let _ = desktop::send_to_bottom(hwnd);
+                            desktop::show_no_activate(hwnd);
+                            tracing::info!(
+                                "drag shield: Ctrl and Alt are up, it is back under the drag"
+                            );
+                        }
+                        Some(0)
+                    }
+                    _ => None,
+                }))
+                .ok()
+        });
+        let window = std::rc::Rc::new(made?);
+        let refused = std::rc::Rc::new(std::cell::Cell::new(false));
+        let target = dragdrop::DropTargetRegistration::register(
+            window.hwnd(),
+            Box::new(ShieldTarget {
+                window: window.clone(),
+                refused: refused.clone(),
+            }),
+        )
+        .ok()?;
+        // Under every window there is: the fences and other programs' windows get the drag as
+        // before, the shield only where the bare desktop would.
+        let shown = window.set_bounds_z(
+            left,
+            top,
+            right - left,
+            bottom - top,
+            ZOrder::Bottom,
+            swp::SHOWWINDOW,
+        );
+        tracing::debug!(
+            left,
+            top,
+            width = right - left,
+            height = bottom - top,
+            shown = shown.is_ok(),
+            "drag shield raised: Windows' desktop does not see this drag"
+        );
+        crate::anchor::set_drag_shield(Some(window.hwnd()));
+        Some(Self {
+            _target: target,
+            _window: window,
+            refused,
+        })
+    }
+}
+
+impl Drop for DragShield {
+    fn drop(&mut self) {
+        crate::anchor::set_drag_shield(None);
+    }
 }
 
 /// Drags out what a plugin row carries: its data file (a copy, never a move: the file stays
@@ -726,7 +1082,9 @@ fn row_drag_out(hwnd: HWND, drag: &RowDrag) -> bool {
     };
     crate::peek::set_drag_click_through(true);
     ROW_DRAG.with(|r| r.set(true));
-    let outcome = dragdrop::do_drag_drop(hwnd, &data, allowed, None);
+    crate::shadow::set_drag(crate::shadow::DRAG_OURS, true);
+    let outcome = dragdrop::do_drag_drop(hwnd, &data, allowed, None, None);
+    crate::shadow::set_drag(crate::shadow::DRAG_OURS, false);
     ROW_DRAG.with(|r| r.set(false));
     crate::peek::set_drag_click_through(false);
     let (_, class, on_desktop) = window_under_cursor();

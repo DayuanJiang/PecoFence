@@ -10,7 +10,18 @@ pub struct MouseButtons {
     pub left_down: bool,
     pub left_up: bool,
     pub right_up: bool,
+    /// Where the report puts the pointer (screen px), when the report says so itself: a
+    /// remote session, a tablet or injected input gives a place on the screen. A mouse says
+    /// how far it moved, and Windows works out the place after it has handed out the report.
+    pub moved_to: Option<(i32, i32)>,
 }
+
+const MOUSE_MOVE_ABSOLUTE: u16 = 1;
+const MOUSE_VIRTUAL_DESKTOP: u16 = 2;
+const SM_XVIRTUALSCREEN: i32 = 76;
+const SM_YVIRTUALSCREEN: i32 = 77;
+const SM_CXVIRTUALSCREEN: i32 = 78;
+const SM_CYVIRTUALSCREEN: i32 = 79;
 
 /// Registers `hwnd` to receive `WM_INPUT` for all mouse devices, even when not in the foreground.
 pub fn register_mouse_sink(hwnd: HWND) -> Result<()> {
@@ -57,7 +68,34 @@ pub fn mouse_buttons_from_wm_input(lparam: isize) -> Option<MouseButtons> {
     }
     // SAFETY: dwType says this is a mouse packet, so the `mouse` union member is valid; the
     // button flags live in the low word of `ulButtons`.
-    let flags = unsafe { raw.data.mouse.Anonymous.ulButtons } & 0xffff;
+    let mouse = unsafe { raw.data.mouse };
+    let flags = unsafe { mouse.Anonymous.ulButtons } & 0xffff;
+    // An absolute report counts 0 to 65535 across the primary screen, or across all the
+    // monitors together.
+    let moved_to = (mouse.usFlags & MOUSE_MOVE_ABSOLUTE != 0).then(|| {
+        // SAFETY: plain metric reads.
+        let (x0, y0, w, h) = unsafe {
+            if mouse.usFlags & MOUSE_VIRTUAL_DESKTOP != 0 {
+                (
+                    GetSystemMetrics(SM_XVIRTUALSCREEN),
+                    GetSystemMetrics(SM_YVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                )
+            } else {
+                (
+                    0,
+                    0,
+                    GetSystemMetrics(SM_CXSCREEN),
+                    GetSystemMetrics(SM_CYSCREEN),
+                )
+            }
+        };
+        (
+            x0 + ((mouse.lLastX as i64 * w as i64) >> 16) as i32,
+            y0 + ((mouse.lLastY as i64 * h as i64) >> 16) as i32,
+        )
+    });
     // Raw input reports physical buttons.
     let (down, up, menu_up) = if buttons_swapped() {
         (
@@ -76,6 +114,7 @@ pub fn mouse_buttons_from_wm_input(lparam: isize) -> Option<MouseButtons> {
         left_down: flags & down as u32 != 0,
         left_up: flags & up as u32 != 0,
         right_up: flags & menu_up as u32 != 0,
+        moved_to,
     })
 }
 
@@ -176,6 +215,82 @@ unsafe extern "system" fn mouse_watch_proc(code: i32, wparam: WPARAM, lparam: LP
         MOUSE_USED.with(|u| u.set(true));
     }
     // SAFETY: passes the event on unchanged.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Hands wheel turns to this thread's window under the pointer while it lives (a message hook
+/// on this thread only). For a drag out of our own windows: OLE's drag loop runs on this
+/// thread and takes every mouse message out of its queue, the wheel's too, so a fence under
+/// the dragged icons never saw the wheel, while File Explorer scrolls its list during the
+/// same drag. The hook sees the wheel message as the loop takes it and calls the window's
+/// procedure with it. Windows of other programs get their wheel messages as always. (A
+/// low-level mouse hook did the same but held every mouse event of the system until this
+/// thread answered: a release was noticed a third of a second late in one drag of a hundred.)
+pub struct DragWheel(HHOOK);
+
+impl DragWheel {
+    pub fn start() -> Option<Self> {
+        /// WH_GETMESSAGE: messages a thread takes from its queue.
+        const WH_GETMESSAGE: i32 = 3;
+        // SAFETY: a hook of this thread alone needs no module handle.
+        let hook = unsafe {
+            SetWindowsHookExW(
+                WH_GETMESSAGE,
+                Some(drag_wheel_proc),
+                None,
+                GetCurrentThreadId(),
+            )
+        };
+        (!hook.0.is_null()).then_some(Self(hook))
+    }
+}
+
+impl Drop for DragWheel {
+    fn drop(&mut self) {
+        // SAFETY: balances SetWindowsHookExW.
+        unsafe {
+            let _ = UnhookWindowsHookEx(self.0);
+        }
+    }
+}
+
+unsafe extern "system" fn drag_wheel_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // A message taken off the queue (not only looked at): wParam holds PeekMessage's flags,
+    // PM_REMOVE among others (PM_NOYIELD, the queue-status bits).
+    if code >= 0 && (wparam.0 as u32 & PM_REMOVE as u32) != 0 {
+        // SAFETY: for WH_GETMESSAGE, lParam points to the MSG; plain FFI calls. The window is
+        // one of this thread, so SendMessage is a direct call of its procedure.
+        unsafe {
+            let msg = &*(lparam.0 as *const MSG);
+            // Only while a button still carries the drag. After the release the drop goes on
+            // on this thread (a right-button drag asks what to do in a menu): the wheel then
+            // is the menu's, and the fence behind it stays where the icons were let go.
+            let held = crate::window::key_down_async(VK_LBUTTON as u32)
+                || crate::window::key_down_async(VK_RBUTTON as u32);
+            if msg.message == WM_MOUSEWHEEL as u32 && !held {
+                tracing::debug!(
+                    "wheel after the release of a drag: left to the drop's own windows"
+                );
+            }
+            if msg.message == WM_MOUSEWHEEL as u32 && held {
+                let under = GetAncestor(WindowFromPoint(msg.pt), GA_ROOT as u32);
+                let ours = !under.0.is_null()
+                    && GetWindowThreadProcessId(under, None) == GetCurrentThreadId();
+                tracing::debug!(
+                    delta = (msg.wParam.0 >> 16) as i16,
+                    ours,
+                    "wheel during a drag out of our windows: handed to our window under the pointer"
+                );
+                if ours {
+                    // No key state: Ctrl is the drag's "copy" key here, not Ctrl+wheel.
+                    let turn = msg.wParam.0 & 0xFFFF_0000;
+                    let at = (msg.pt.x as u16 as u32 | ((msg.pt.y as u16 as u32) << 16)) as isize;
+                    let _ = SendMessageW(under, WM_MOUSEWHEEL as u32, WPARAM(turn), LPARAM(at));
+                }
+            }
+        }
+    }
+    // SAFETY: passes the message on unchanged.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 

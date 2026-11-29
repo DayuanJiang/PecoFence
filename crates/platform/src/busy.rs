@@ -22,6 +22,8 @@ windows_core::link!("kernel32.dll" "system" fn GetModuleFileNameW(module: HMODUL
 const TH32CS_SNAPTHREAD: u32 = 0x4;
 /// QUERY_INFORMATION for the start address, LIMITED for the times and the name.
 const THREAD_QUERY: u32 = 0x0040 | 0x0800;
+/// Enough for a thread's times, and given for a thread of another process of the user.
+const THREAD_QUERY_LIMITED: u32 = 0x0800;
 const THREAD_QUERY_SET_WIN32_START_ADDRESS: u32 = 9;
 /// FROM_ADDRESS | UNCHANGED_REFCOUNT
 const MODULE_OF_ADDRESS: u32 = 0x4 | 0x2;
@@ -126,6 +128,29 @@ pub fn process_cpu() -> Option<Duration> {
         GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u)
             .as_bool()
             .then(|| Duration::from_nanos((k + u) * 100))
+    }
+}
+
+/// Processor time (kernel and user) the thread that owns `hwnd` has used so far; a window of
+/// another process too, as Explorer's desktop. None when the window is gone or Windows does
+/// not let the thread be asked.
+pub fn window_thread_cpu(hwnd: HWND) -> Option<Duration> {
+    // SAFETY: plain FFI calls; FILETIMEs are written into local u64s; the handle is closed.
+    unsafe {
+        let thread = OpenThread(
+            THREAD_QUERY_LIMITED,
+            false,
+            GetWindowThreadProcessId(hwnd, None),
+        );
+        if thread.0.is_null() {
+            return None;
+        }
+        let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+        let cpu = GetThreadTimes(thread, &mut c, &mut e, &mut k, &mut u)
+            .as_bool()
+            .then(|| Duration::from_nanos((k + u) * 100));
+        let _ = CloseHandle(thread);
+        cpu
     }
 }
 

@@ -2,6 +2,65 @@
 
 use super::*;
 
+/// The icons of a 手动 fence making room while dragged icons rest on a place between them
+/// (stress round, dndin-14): every icon stands where a drop there would put it, in a
+/// layout with one cell more for every dragged icon of another fence (`gap_layout`); the
+/// dragged ones of this fence show faint in the room itself.
+pub(super) struct DropGap {
+    /// The insertion index the room was made for (`drop_insert`).
+    pub(super) at: usize,
+    /// How many icons stand before the room (the dragged ones not counted).
+    pub(super) room: usize,
+    /// Cells of the room: one for every dragged icon.
+    pub(super) n: usize,
+    /// The dragged icons that belong to this fence: their indices, ascending.
+    pub(super) own: Vec<usize>,
+}
+
+impl DropGap {
+    /// Cells of the layout the icons stand in, for a fence of `len` icons.
+    pub(super) fn cells(&self, len: usize) -> usize {
+        len - self.own.len() + self.n
+    }
+
+    /// The cell icon `i` stands in.
+    pub(super) fn cell_of(&self, i: usize) -> usize {
+        match self.own.binary_search(&i) {
+            Ok(k) => self.room + k,
+            Err(k) if i - k < self.room => i - k,
+            Err(k) => i - k + self.n,
+        }
+    }
+
+    /// The icon that stands in `cell`; none in the room (the dragged icons shown there take
+    /// no drop) and past the last icon.
+    pub(super) fn item_at(&self, cell: usize, len: usize) -> Option<usize> {
+        if cell >= self.room && cell < self.room + self.n {
+            return None;
+        }
+        let rank = if cell < self.room {
+            cell
+        } else {
+            cell - self.n
+        };
+        let i = nth_not_in(&self.own, rank);
+        (i < len).then_some(i)
+    }
+}
+
+/// The index of the `rank`-th icon (from 0) that is not one of `own` (ascending indices).
+pub(super) fn nth_not_in(own: &[usize], rank: usize) -> usize {
+    let mut i = rank;
+    for &o in own {
+        if o <= i {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    i
+}
+
 /// What a plugin fence takes dropped on it (`drop` in its manifest): files (folders too for a
 /// launcher), text, links.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -191,6 +250,13 @@ pub struct FenceViewState {
     /// The last content draw kept the scrollbar's strip clear (the fence scrolled): only for
     /// the debug line when that changes.
     pub(super) strip_kept: bool,
+    /// What the content surface shows since the last draw of the icons view
+    /// (`redraw_content`): a frame of a scroll glide moves that picture and draws only the
+    /// rows that came in. None after any other draw of the content.
+    pub(super) content_shown: Option<super::render::ContentShown>,
+    /// The content draw that follows is a frame of a scroll glide and nothing else asked for
+    /// it (`tick`).
+    pub(super) scroll_frame: bool,
     /// A tab was just torn off; the App will hand us the new window to drag.
     pub(super) detach_pending: bool,
     pub(super) detach_cancelled: bool,
@@ -266,6 +332,9 @@ pub struct FenceViewState {
     /// Icons of our own just let go on this fence: when, and where the centre of each one's
     /// drag picture was (unscrolled content DIPs). The next list refresh starts them there.
     pub(super) drop_landing: Option<(Instant, HashMap<ItemId, (f32, f32)>)>,
+    /// When a drag out of this fence ended in a drop: the list change that follows within
+    /// `DROP_LANDING_MAX` is the user's own (its icons left for where they were let go).
+    pub(super) dragged_out: Option<Instant>,
     /// A fade was still running when the surface was last drawn: `tick` redraws it.
     pub(super) content_busy: bool,
     pub(super) chrome_busy: bool,
@@ -284,6 +353,13 @@ pub struct FenceViewState {
     /// zooms the fence (`fence_window/zoom.rs`). A first click that opened or entered
     /// something (single-click open) leaves it false.
     pub(super) dblclk_blank: bool,
+    /// The last double-click on an item: when and where (client px). With `navigated_at` it
+    /// tells presses three and four of a quick row on a folder (`on_lbuttondblclk`).
+    pub(super) item_dblclk: Option<(Instant, i32, i32)>,
+    /// When the fence last showed another folder (`begin_portal_navigation`).
+    pub(super) navigated_at: Option<Instant>,
+    /// The icon that was just opened and when: it dips and comes back (`launch_scale`).
+    pub(super) launch_pulse: Option<(ItemId, Instant)>,
     /// Double-click on a folder item navigates inside the portal instead of launching it.
     pub(super) navigate_folders: bool,
     /// The folder the shown fence's drops land in when it is a portal (its current folder).
@@ -383,6 +459,8 @@ pub struct FenceViewState {
     pub(super) empty_action: Option<&'static str>,
     /// The pointer is over that row.
     pub(super) empty_action_hover: bool,
+    /// The pointer is over 「桌面」's "+N" mark (`spill_mark`).
+    pub(super) spill_hover: bool,
     pub(super) title_count: Option<String>,
     /// What the count capsule's infotip says (`FenceWindow::set_count_tip`): a count with a
     /// "+" shows the newest files only, and this says of how many. None: no infotip.
@@ -515,6 +593,12 @@ pub struct FenceViewState {
     pub(super) drop_item: Option<usize>,
     /// Insertion caret index while an internal drag reorders this fence.
     pub(super) drop_insert: Option<usize>,
+    /// The room the icons make while dragged icons rest on a
+    /// place between them.
+    pub(super) gap: Option<DropGap>,
+    /// The place the pointer rests on and where it came to rest (screen px), until the icons
+    /// make room there (`TIMER_DROP_ROOM`).
+    pub(super) gap_wait: Option<(usize, (i32, i32))>,
     pub(super) scroll_drag: Option<ScrollDrag>,
     /// Track segment pressed and held: pages again at the keyboard-repeat cadence until the
     /// thumb reaches the pointer (TIMER_SCROLL_REPEAT).
@@ -552,6 +636,12 @@ pub struct FenceViewState {
     /// shows only once the pointer has rested inside the SM_C[XY]MOUSEHOVER box for the delay.
     pub(super) tip_anchor: (i32, i32),
     pub(super) tip_armed: bool,
+    /// The lock refused a drag of the press that is still held (`pulse_lock`): over the fence
+    /// the pointer is the "not allowed" sign until the button is let go.
+    pub(super) lock_refused: bool,
+    /// This fence is dragged by its title and the drop would make it a tab of the fence under
+    /// the pointer (`merge_carry`): it shows through, so that fence's lit title is seen.
+    pub(super) merge_carry: bool,
     /// Screen px of the last mouse move the infotip logic took (`update_tip_target`). As in
     /// comctl32, a move to the same point neither arms nor re-targets the tip: Windows sends
     /// one after a click, when a window appears or when the content moves under a resting
@@ -621,6 +711,9 @@ pub struct FenceViewState {
     /// `replace_items` placed the cells of a new item list itself (the glide needs them) and
     /// they moved: the next `arrange_desktop` reports that, so the window is fitted and drawn.
     pub(super) desktop_slots_moved: bool,
+    /// The look of the cells the icons view drew last (`redraw_content`): the next draw
+    /// redraws only the cells that changed since. Goes with `content_shown`.
+    pub(super) content_drawn: Option<super::render::ContentDrawn>,
     /// 自由摆放: the grid the icons stand on and the cell (column, row) of each item, from
     /// `arrange_desktop`; None while the icons are arranged in columns.
     pub(super) desktop_free: Option<(super::desktop_layout::FreeGrid, Vec<(i32, i32)>)>,
@@ -630,6 +723,9 @@ pub struct FenceViewState {
     /// The icons selected when a rectangle drawn on the desktop started (kept with Ctrl or
     /// Shift); None while no rectangle is drawn.
     pub(super) desktop_band_base: Option<HashSet<usize>>,
+    /// That rectangle was started with Ctrl: the icons it touches leave the selection when
+    /// they were in it and join it when they were not (Explorer's rule; they only joined).
+    pub(super) desktop_band_invert: bool,
     /// The (selected icon, icon count) the window's shape was last made for.
     pub(super) desktop_shape_for: Option<(Option<(usize, u32)>, usize)>,
     /// The shape `WM_APP_DESKTOP_SHAPE` applies.
@@ -658,6 +754,9 @@ pub struct FenceViewState {
     /// Roll progress 0 (expanded) ..= 1 (rolled), phase-locked with the roll's height tween
     /// (same duration and curve): the chevron rotates with it instead of flipping at the end.
     pub(super) roll_t: Tween,
+    /// 1 while the fence is open only by a hover expansion, back to 0 over 167 ms when a click
+    /// keeps it open: the chevron keeps the rolled glyph meanwhile (`TitleState::peek`).
+    pub(super) peek_t: Tween,
     /// Auto-height settle (250 ms point-to-point): the bottom edge glides to the fitting
     /// height. Separate from `roll_anim` so it never blocks hover-peek or the chevron.
     pub(super) height_anim: Option<Tween>,
@@ -702,6 +801,12 @@ pub struct FenceViewState {
     pub(super) shadow_uploaded: Option<Instant>,
     /// TIMER_SHADOW is waiting to bring the shadow up to date after a throttled size step.
     pub(super) shadow_timer: bool,
+    /// While the height or width animates: the plate's size at this step and at the step
+    /// before it, when this step came and how long after the one before (`shadow_step_rect`).
+    pub(super) shadow_steps: Option<((i32, i32), (i32, i32), Instant, Duration)>,
+    /// A plate that grew has landed: the shadow takes its final size at this time
+    /// (`update_shadow_now`).
+    pub(super) shadow_settles: Option<Instant>,
     /// What the last shadow bitmap for a new size cost to make and present.
     pub(super) shadow_cost: Duration,
     /// Constant alpha of the shadow window (0..=1), a client tween mirroring the root's
@@ -731,6 +836,18 @@ pub struct FenceViewState {
     /// on the fence: a hover peek must not open it again under that resting pointer. Lifted
     /// when the pointer leaves the fence, and by any expand.
     pub(super) peek_blocked: bool,
+    /// A hover expansion began with the pointer resting on the roll arrow: where (screen px)
+    /// and when. The expansion can take the title row away from under the pointer (a fence at
+    /// the bottom of the screen, 向上展开), and the click the pointer rested there for still
+    /// counts as the arrow's (`rested_on_arrow`).
+    pub(super) peek_arrow_at: Option<((i32, i32), Instant)>,
+    /// A click on the roll arrow opened the fence: where the pointer was (screen px). When the
+    /// title row leaves it (向上展开, a row at the bottom of the screen), the next press at
+    /// that place is still the arrow's (`arrow_click_rest`). Forgotten once the pointer moves.
+    pub(super) arrow_click_at: Option<((i32, i32), Instant)>,
+    /// 收起时缩到标题的宽度: rolled up by a press on its title row, the row keeps the fence's
+    /// width until the pointer has left it (`lift_peek_block`), then narrows.
+    pub(super) compact_hold: bool,
     /// Open, but only as tall as the fences below leave room for (`rollUp.pushNeighbors`:
     /// they slide down, at most to the bottom of the work area): the window's height now.
     /// `expanded_h_px` keeps the full height, which is what is saved and what the fence opens
@@ -924,6 +1041,37 @@ impl FenceViewState {
             "view changed: the selected item is kept in view"
         );
         self.scroll_y != before
+    }
+
+    /// The layout the icons stand in while they make room for a drag (`DropGap`).
+    pub(super) fn gap_layout(&self, width_dip: f32) -> Option<ItemLayout> {
+        self.gap
+            .as_ref()
+            .map(|g| self.layout_of(width_dip, g.cells(self.items.len())))
+    }
+
+    /// Where icon `i` stands when no motion carries it: its cell `c`, or the cell it holds in
+    /// `preview` (`gap_layout`) while the icons make room for a drag.
+    pub(super) fn rest_origin(
+        &self,
+        i: usize,
+        c: &CellRect,
+        preview: Option<&ItemLayout>,
+    ) -> (f32, f32) {
+        match (&self.gap, preview) {
+            (Some(g), Some(p)) => {
+                let pc = p.cell(g.cell_of(i));
+                (pc.x, pc.y)
+            }
+            _ => (c.x, c.y),
+        }
+    }
+
+    /// Is icon `i` one of the dragged icons, shown faint in the room made for it?
+    pub(super) fn in_gap(&self, i: usize) -> bool {
+        self.gap
+            .as_ref()
+            .is_some_and(|g| g.own.binary_search(&i).is_ok())
     }
 
     /// Ends the layout motion at once: the geometry it was computed for (cell size, layout,
@@ -1205,6 +1353,77 @@ impl FenceViewState {
             .then_some(Command::EmptyActionClicked { fence: self.active })
     }
 
+    /// The icons of 「桌面」 that found no cell on the screen (`arrange_desktop` put them in the
+    /// columns past the work area's right edge, where nobody sees them).
+    pub(super) fn left_out_items(&self) -> Vec<ItemId> {
+        let Some(area) = self.desktop.as_ref().filter(|_| self.bare()) else {
+            return Vec::new();
+        };
+        let fit = (area.work.right - area.work.left) as f32 / self.scale();
+        self.items
+            .iter()
+            .zip(&self.desktop_slots)
+            .filter(|(_, c)| c.x + c.w > fit + 0.5)
+            .map(|(it, _)| it.id)
+            .collect()
+    }
+
+    /// Where the cells of 「桌面」 that are on the screen end (content DIPs): a cell that reaches
+    /// past it is one of the columns past the work area's right edge, and its icon is left
+    /// out (not drawn, counted by the "+N" mark). Infinite for every other fence.
+    pub(super) fn desktop_fit_dip(&self) -> f32 {
+        match self.desktop.as_ref().filter(|_| self.bare()) {
+            Some(area) => (area.work.right - area.work.left) as f32 / self.scale(),
+            None => f32::INFINITY,
+        }
+    }
+
+    /// 「桌面」's "+N" mark while N icons are left out: its text and where it is, at the
+    /// bottom right corner of the window (content DIPs).
+    pub(super) fn spill_mark(&self) -> Option<(String, pecofence_render::Rect)> {
+        let n = self.left_out_items().len();
+        if n == 0 {
+            return None;
+        }
+        let text = format!("+{n}");
+        let (w, h) = self.chrome.corner_mark_size(&text);
+        // With icons left out the window reaches to the work area's corner (`arrange_desktop`).
+        let scale = self.scale();
+        let work = &self.desktop.as_ref()?.work;
+        let right = (work.right - work.left) as f32 / scale - SPILL_MARK_INSET;
+        let bottom = (work.bottom - work.top) as f32 / scale - SPILL_MARK_INSET;
+        Some((
+            text,
+            pecofence_render::Rect::new(right - w, bottom - h, right, bottom),
+        ))
+    }
+
+    /// The "+N" mark is under the client point.
+    pub(super) fn spill_mark_at(&self, x: i32, y: i32) -> bool {
+        let Some((_, r)) = self.spill_mark() else {
+            return false;
+        };
+        let scale = self.scale();
+        let cx = (x - self.content_x) as f32 / scale;
+        let cy = (y - self.content_y) as f32 / scale;
+        cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom
+    }
+
+    /// A press on the "+N" mark: the app puts the icons that are left out into a new fence.
+    pub(super) fn spill_mark_press(&self, x: i32, y: i32) -> Option<Command> {
+        self.spill_mark_at(x, y)
+            .then(|| Command::DesktopSpillClicked {
+                items: self.left_out_items(),
+            })
+    }
+
+    /// The pointer moved to the client point (None: it left the window): the "+N" mark
+    /// lights up under it. True when that changed, and the content needs a redraw.
+    pub(super) fn hover_spill_mark(&mut self, at: Option<(i32, i32)>) -> bool {
+        let over = at.is_some_and(|(x, y)| self.spill_mark_at(x, y));
+        std::mem::replace(&mut self.spill_hover, over) != over
+    }
+
     /// The pointer moved to the client point (None: it left the window): the action row
     /// lights up under it. True when that changed, and the content needs a redraw.
     pub(super) fn hover_empty_action(&mut self, at: Option<(i32, i32)>) -> bool {
@@ -1242,9 +1461,13 @@ impl FenceViewState {
     }
 
     /// The rolled title shows 「N 项」 before the chevron: not for a tool (no items), a smart
-    /// fence (its capsule counts) or a filter tag (it carries the count).
+    /// fence (its capsule counts) or a filter tag (it carries the count), and beside a tab
+    /// strip only where every tab fits before it (`tabs_leave_count_room`).
     pub(super) fn shows_rolled_count(&self) -> bool {
-        !self.shows_tool() && self.title_count.is_none() && self.filter_tag.is_none()
+        !self.shows_tool()
+            && self.title_count.is_none()
+            && self.filter_tag.is_none()
+            && self.tabs_leave_count_room()
     }
 
     /// 「12 项」: the count a rolled fence shows before its chevron, in the interface language.
@@ -1315,5 +1538,46 @@ pub(super) fn rolled_caption_of(
     match clock_time {
         Some(time) => (!time.is_empty()).then_some(time),
         None => plugin.map(str::to_string),
+    }
+}
+
+#[cfg(test)]
+mod gap_tests {
+    use super::*;
+
+    #[test]
+    fn icons_and_cells_of_a_room_match() {
+        // Six icons, the second and the fifth dragged, two icons before the room.
+        let g = DropGap {
+            at: 3,
+            room: 2,
+            n: 2,
+            own: vec![1, 4],
+        };
+        assert_eq!(g.cells(6), 6);
+        let cells: Vec<usize> = (0..6).map(|i| g.cell_of(i)).collect();
+        assert_eq!(cells, [0, 2, 1, 4, 3, 5]);
+        let icons: Vec<Option<usize>> = (0..7).map(|c| g.item_at(c, 6)).collect();
+        assert_eq!(
+            icons,
+            [Some(0), Some(2), None, None, Some(3), Some(5), None]
+        );
+        // Three icons of another fence, one icon before their room in a fence of four.
+        let g = DropGap {
+            at: 1,
+            room: 1,
+            n: 3,
+            own: Vec::new(),
+        };
+        assert_eq!(g.cells(4), 7);
+        let cells: Vec<usize> = (0..4).map(|i| g.cell_of(i)).collect();
+        assert_eq!(cells, [0, 4, 5, 6]);
+        let icons: Vec<Option<usize>> = (0..8).map(|c| g.item_at(c, 4)).collect();
+        assert_eq!(
+            icons,
+            [Some(0), None, None, None, Some(1), Some(2), Some(3), None]
+        );
+        assert_eq!(nth_not_in(&[0, 1], 0), 2);
+        assert_eq!(nth_not_in(&[3], 5), 6);
     }
 }

@@ -537,6 +537,21 @@ pub fn secondary_button_down_async() -> bool {
     key_down_async(vk as u32)
 }
 
+/// Was the secondary mouse button pressed since this was asked last, or is it down now?
+/// `GetAsyncKeyState` also tells of a press that began after the previous call (its lowest
+/// bit), so a press shorter than the time between two polls still counts. Another program
+/// that asks for the same button takes that bit away; the button being down is seen anyway.
+pub fn secondary_button_pressed_async() -> bool {
+    let vk = if crate::rawinput::buttons_swapped() {
+        VK_LBUTTON
+    } else {
+        VK_RBUTTON
+    };
+    // SAFETY: plain FFI call.
+    let state = unsafe { GetAsyncKeyState(vk) } as u16;
+    state & 0x8001 != 0
+}
+
 thread_local! {
     /// Where [`PressWatch`] posts the presses it sees, and with which message.
     static PRESS_TARGET: std::cell::Cell<(HWND, u32)> =
@@ -616,6 +631,20 @@ pub fn drag_threshold() -> (i32, i32) {
     }
 }
 
+/// Windows' "working in background" pointer (the arrow with the busy ring); not among the
+/// generated bindings.
+const IDC_APPSTARTING: PCWSTR = PCWSTR(32650 as _);
+
+/// Has Windows ask the window under the pointer for its cursor again (WM_SETCURSOR): what
+/// decides the cursor changed and the mouse did not move.
+pub fn refresh_cursor() {
+    let pt = cursor_pos();
+    // SAFETY: plain FFI call; the pointer stays where it is.
+    unsafe {
+        let _ = SetCursorPos(pt.x, pt.y);
+    }
+}
+
 /// Sets the cursor to a standard shape.
 pub fn set_standard_cursor(kind: StandardCursor) {
     let id = match kind {
@@ -624,6 +653,8 @@ pub fn set_standard_cursor(kind: StandardCursor) {
         StandardCursor::SizeWE => IDC_SIZEWE,
         StandardCursor::Hand => IDC_HAND,
         StandardCursor::IBeam => IDC_IBEAM,
+        StandardCursor::AppStarting => IDC_APPSTARTING,
+        StandardCursor::No => IDC_NO,
     };
     // SAFETY: loading a shared system cursor.
     unsafe {
@@ -649,6 +680,10 @@ pub enum StandardCursor {
     SizeWE,
     Hand,
     IBeam,
+    /// The arrow with the busy ring: something works in the background, clicks still count.
+    AppStarting,
+    /// The "not allowed" sign.
+    No,
 }
 
 /// Requests `WM_NCMOUSELEAVE` for `hwnd` (non-client hover tracking).
@@ -987,6 +1022,20 @@ pub unsafe fn windowpos_deny_zorder_change(lparam: isize) {
     }
 }
 
+/// Inside a `WM_WINDOWPOSCHANGED` handler: the window has another place or size, or was shown
+/// or hidden. False when it only went to another place among the windows.
+///
+/// # Safety
+/// `lparam` must be the `WINDOWPOS*` of a `WM_WINDOWPOSCHANGED` message being processed.
+pub unsafe fn windowpos_place_changed(lparam: isize) -> bool {
+    // SAFETY: caller guarantees a live WINDOWPOS.
+    let Some(pos) = (unsafe { (lparam as *const WINDOWPOS).as_ref() }) else {
+        return true;
+    };
+    let still = swp::NOMOVE | swp::NOSIZE;
+    pos.flags & still != still || pos.flags & (swp::SHOWWINDOW | swp::HIDEWINDOW) != 0
+}
+
 /// A pending pure move of a top-level window, in screen pixels.
 ///
 /// # Safety
@@ -1006,6 +1055,84 @@ pub unsafe fn windowpos_move_rect(lparam: isize, current: RECT) -> Option<RECT> 
         right: pos.x + current.right - current.left,
         bottom: pos.y + current.bottom - current.top,
     })
+}
+
+windows_core::link!("user32.dll" "system" fn GetMouseMovePointsEx(size: u32, point: *const MouseMovePoint, buffer: *mut MouseMovePoint, count: i32, resolution: u32) -> i32);
+
+/// Windows' MOUSEMOVEPOINT.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct MouseMovePoint {
+    x: i32,
+    y: i32,
+    time: u32,
+    extra: usize,
+}
+
+/// The pointer's last reports up to its place `now`, newest first: the time of each
+/// (`GetTickCount` milliseconds) and where it was. Windows keeps 64 of them, for every
+/// program, and hands them out from a report it is given the place of. For a pointer that
+/// reports whole-screen places (a remote session, a tablet, injected input) the report often
+/// lies one pixel right of or below where the cursor is, since Windows rounds the two
+/// differently (84 of 120 places in a test), so the places around `now` are asked for too and
+/// the newest report among them leads. Also returns how far from `now` that report lies;
+/// empty when none is found.
+pub fn pointer_history(now: POINT) -> (Vec<(u32, POINT)>, (i32, i32)) {
+    let ticks = tick_count();
+    let mut best: Option<(u32, [MouseMovePoint; 64], usize, (i32, i32))> = None;
+    for dy in [0, 1, -1] {
+        for dx in [0, 1, -1] {
+            // Windows compares the low 16 bits, and gives places left of or above the main
+            // screen back as numbers over 32767.
+            let ask = MouseMovePoint {
+                x: (now.x + dx) & 0xFFFF,
+                y: (now.y + dy) & 0xFFFF,
+                ..Default::default()
+            };
+            let mut buf = [MouseMovePoint::default(); 64];
+            // SAFETY: in- and out-pointers to locals of the sizes given; 1 =
+            // GMMP_USE_DISPLAY_POINTS.
+            let n = unsafe {
+                GetMouseMovePointsEx(
+                    std::mem::size_of::<MouseMovePoint>() as u32,
+                    &ask,
+                    buf.as_mut_ptr(),
+                    buf.len() as i32,
+                    1,
+                )
+            };
+            if n <= 0 {
+                continue;
+            }
+            let age = ticks.wrapping_sub(buf[0].time);
+            if best.as_ref().is_none_or(|b| age < b.0) {
+                best = Some((age, buf, n as usize, (dx, dy)));
+            }
+        }
+    }
+    let Some((_, buf, n, beside)) = best else {
+        return (Vec::new(), (0, 0));
+    };
+    let signed = |v: i32| if v > 32767 { v - 65536 } else { v };
+    let reports = buf[..n]
+        .iter()
+        .map(|p| {
+            (
+                p.time,
+                POINT {
+                    x: signed(p.x),
+                    y: signed(p.y),
+                },
+            )
+        })
+        .collect();
+    (reports, beside)
+}
+
+/// The time the pointer's reports carry (`GetTickCount`), now.
+pub fn tick_count() -> u32 {
+    // SAFETY: no arguments.
+    unsafe { GetTickCount64() as u32 }
 }
 
 /// Screen-space cursor position.
@@ -1082,11 +1209,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
         // Our code runs with exceptions masked, whatever a menu extension left (crate::fpu).
         crate::fpu::restore("window message");
+        // A row of the fence menu or the tray menu, drawn in Windows 11's look.
+        if let Some(result) = crate::menu_w11::owner_draw(msg, lparam.0) {
+            return LRESULT(result);
+        }
         // A shell context menu being tracked on this thread gets first pick of menu messages.
         let forwarded = crate::shell_menu::forward_menu_message(msg, wparam.0, lparam.0);
         if forwarded.is_some() {
             // The menu's handlers ran: the loop of TrackPopupMenuEx may return to our code next.
             crate::fpu::restore("menu message");
+        }
+        // A letter that is no entry's access key in the open menu, and that Windows' part did
+        // not take either: one of our own entries may answer to it (`PopupMenu::key`).
+        const WM_MENUCHAR: u32 = 0x0120;
+        if msg == WM_MENUCHAR
+            && forwarded.is_none_or(|r| (r >> 16) & 0xFFFF == 0)
+            && let Some(result) = crate::tray::menu_char(wparam.0, lparam.0)
+        {
+            return LRESULT(result);
         }
         if let Some(result) = forwarded {
             return LRESULT(result);
