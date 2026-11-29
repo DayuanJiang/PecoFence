@@ -61,19 +61,84 @@ pub(super) fn resize_edge_at(
     Some(code)
 }
 
+/// The box of a name's text inside its label box `label` (px): `text_w` wide around the
+/// label's centre with `pad` at each side, `text_h` high from the label's top, and never
+/// wider than the label box (an unfolded name may be taller).
+pub(super) fn label_text_box(label: RECT, text_w: i32, text_h: i32, pad: i32) -> RECT {
+    let centre2 = label.left + label.right;
+    RECT {
+        left: ((centre2 - text_w) / 2 - pad).max(label.left),
+        top: label.top,
+        right: ((centre2 + text_w + 1) / 2 + pad).min(label.right),
+        bottom: label.top + text_h,
+    }
+}
+
 impl FenceViewState {
     /// Is the client-pixel point on item `index`'s label text (not its icon)? Never in an
     /// icon grid without labels, whose label rect has no height.
     pub(super) fn label_hit(&self, x_px: i32, y_px: i32, index: usize) -> bool {
-        let Some(id) = self.items.get(index).map(|i| i.id) else {
-            return false;
-        };
-        let Some(r) = self.item_label_rect(id) else {
+        let Some(r) = self.label_text_rect(index) else {
             return false;
         };
         let win = window::window_rect(self.hwnd);
         let (sx, sy) = (x_px + win.left, y_px + win.top);
         sx >= r.left && sx < r.right && sy >= r.top && sy < r.bottom
+    }
+
+    /// Screen rectangle of the text of item `index`'s name as it is drawn: its widest line and
+    /// its lines, with 3 DIPs at the sides. Explorer starts a rename on the second click only
+    /// there; the room beside a short name and the unused second line only select (45 % of the
+    /// name boxes closed within two seconds, usage statistics 2026-11).
+    pub(super) fn label_text_rect(&self, index: usize) -> Option<RECT> {
+        let item = self.items.get(index)?;
+        let r = self.item_label_rect(item.id)?;
+        let scale = self.scale();
+        if self.layout != ViewLayout::Icons {
+            // A row: the name starts 4 DIPs into the box and is one line.
+            let text = item.label.as_deref().unwrap_or(&item.name);
+            let w = pecofence_render::text::measure_width(text, &self.chrome.row_format());
+            let right = r.left + ((4.0 + w + 3.0) * scale).ceil() as i32;
+            return Some(RECT {
+                right: right.min(r.right),
+                ..r
+            });
+        }
+        // The selected anchor shows its whole name on more lines (`unfold_cache`).
+        let unfolded = self.unfold_cache.as_ref().filter(|c| {
+            c.id == item.id
+                && c.name == item.name
+                && self.anchor_index == Some(index)
+                && self.selected.contains(&index)
+                && item.label.as_deref().is_some_and(|l| l != item.name)
+        });
+        let (text, wrap_w) = match unfolded {
+            Some(c) => (c.text.as_str(), c.label_w),
+            None => (
+                item.label.as_deref().unwrap_or(&item.name),
+                if item.label_wide {
+                    self.label_wide_w
+                } else {
+                    self.label_w
+                },
+            ),
+        };
+        let (w, lines) = pecofence_render::text::measure_lines(
+            text,
+            &self.chrome.label_format(),
+            wrap_w.max(1.0),
+        );
+        let (cw, _) = self.content_size_px();
+        let line_h = match self.layout(cw as f32 / scale) {
+            ItemLayout::Grid(grid) => grid.metrics.line_h,
+            ItemLayout::Rows { .. } => self.chrome.label_line_h(),
+        };
+        Some(label_text_box(
+            r,
+            (w * scale).ceil() as i32,
+            (lines as f32 * line_h * scale).ceil() as i32,
+            (3.0 * scale).round() as i32,
+        ))
     }
 
     /// Double-click on a header divider: size the column to its widest cell (Explorer).
@@ -557,6 +622,12 @@ impl FenceViewState {
     /// The item layout at `width_dip`. Its rows keep their pitch at any fence height; with
     /// 「调整大小时按整行整列对齐」 the viewport shows only the whole rows (`scroll_view_h`).
     pub(super) fn layout(&self, width_dip: f32) -> ItemLayout {
+        self.layout_of(width_dip, self.items.len())
+    }
+
+    /// [`Self::layout`] for `n` items: the cells the icons take while they make room for
+    /// dragged icons of another fence (`DropGap`).
+    pub(super) fn layout_of(&self, width_dip: f32, n: usize) -> ItemLayout {
         if self.scrolls_text() {
             // A note or a script fence scrolls its text: an empty grid as tall as that text
             // gives the wheel, the glide and the scrollbar their range.
@@ -565,7 +636,6 @@ impl FenceViewState {
             return ItemLayout::Grid(grid);
         }
         let spans = self.group_spans();
-        let n = self.items.len();
         match self.row_metrics() {
             Some(rm) => ItemLayout::rows_grouped(rm, width_dip, n, &spans),
             None if self.bare() && !self.desktop_slots.is_empty() => {
@@ -745,13 +815,16 @@ impl FenceViewState {
     }
 
     /// The item layout at the content surface's current width. A fence collapsed (or
-    /// collapsing) to its left tab column uses the width it expands to.
+    /// collapsing) to its left tab column uses the width it expands to. While the icons make
+    /// room for dragged icons of another fence (`DropGap`) it is the layout they stand in: an
+    /// auto-height fence is then as tall as it will be after the drop.
     fn current_layout(&self) -> ItemLayout {
         let (mut cw, _) = self.content_size_px();
         if self.tabs_on_rail() && (self.rolled_up || self.roll_anim.is_some()) {
             cw = (self.expanded_w_px - self.rail_px()).max(1);
         }
-        self.layout(cw as f32 / self.scale())
+        let width = cw as f32 / self.scale();
+        self.gap_layout(width).unwrap_or_else(|| self.layout(width))
     }
 
     /// Window height (device px) that shows every row of `layout`, ignoring the work area.
@@ -903,6 +976,19 @@ impl FenceViewState {
 
     /// Item index under a client-pixel point, if any.
     pub(super) fn hit_item(&self, x_px: i32, y_px: i32) -> Option<usize> {
+        self.hit_item_at(x_px, y_px, self.scroll_y, false)
+    }
+
+    /// [`Self::hit_item`] with the content scrolled to `scroll_y`: the item a glide brings
+    /// under the point when that is where it ends. `at_rest`: every icon counts at its cell,
+    /// where a layout motion in flight will have put it.
+    pub(super) fn hit_item_at(
+        &self,
+        x_px: i32,
+        y_px: i32,
+        scroll_y: f32,
+        at_rest: bool,
+    ) -> Option<usize> {
         if self.rolled_up {
             return None;
         }
@@ -919,7 +1005,7 @@ impl FenceViewState {
         if y < 0.0 || y >= self.scroll_view_h(&layout) {
             return None;
         }
-        let y = y + self.scroll_y;
+        let y = y + scroll_y;
         if self.bare() {
             // 像桌面一样排列: as on the Windows desktop only the icon and its name take a press;
             // the rest of a cell is desktop, where a press starts a rectangle (a press at the top
@@ -929,7 +1015,16 @@ impl FenceViewState {
                 .hit_test(x, y, self.items.len())
                 .filter(|&i| on_icon_or_label(&m, &layout.cell(i), x, y));
         }
-        if self.item_motion.is_empty() {
+        // Under a drag of our own the cells count, not where the icons glide while they make
+        // room: an icon passing under the pointer would take the drop and close the room again.
+        let dragging = super::dnd::FenceDropHandler::internal().is_some();
+        if let Some(g) = self.gap.as_ref().filter(|_| dragging) {
+            // The icons stand apart for the dragged ones: the one drawn under the pointer.
+            let (len, cells) = (self.items.len(), g.cells(self.items.len()));
+            let preview = self.layout_of(cw as f32 / scale, cells);
+            return (preview.hit_test(x, y, cells)).and_then(|cell| g.item_at(cell, len));
+        }
+        if at_rest || self.item_motion.is_empty() || dragging {
             return layout.hit_test(x, y, self.items.len());
         }
         // Layout motion running: every item is hit where it is drawn, in paint order (later
@@ -953,9 +1048,20 @@ impl FenceViewState {
         let x = (x_px - self.content_x) as f32 / scale;
         let y = (y_px - self.content_y) as f32 / scale - layout.fixed_top() + self.scroll_y;
         let mut c = layout.cell(i);
-        if let Some(m) = self
+        let dragging = super::dnd::FenceDropHandler::internal().is_some();
+        if let Some(g) = self
+            .gap
+            .as_ref()
+            .filter(|_| dragging && i < self.items.len())
+        {
+            // Where it stands while the icons make room for the dragged ones.
+            let preview = self.layout_of(cw as f32 / scale, g.cells(self.items.len()));
+            let pc = preview.cell(g.cell_of(i));
+            (c.x, c.y) = (pc.x, pc.y);
+        } else if let Some(m) = self
             .items
             .get(i)
+            .filter(|_| !dragging)
             .and_then(|it| self.item_motion.get(&it.id))
         {
             let now = Instant::now();
@@ -971,14 +1077,72 @@ impl FenceViewState {
             ItemLayout::Rows { .. } => y >= c.y + c.h / 4.0 && y < c.y + c.h * 0.75,
         }
     }
+
+    /// 列表 and 详细信息: is the client-pixel x on something row `i` shows (its icon, its name,
+    /// the text of another column, each with 4 DIPs around it)? The rest of the row is its
+    /// empty part. Always true in the icons view.
+    pub(super) fn on_row_content(&self, i: usize, x_px: i32) -> bool {
+        const SLACK: f32 = 4.0;
+        let Some(item) = self.items.get(i) else {
+            return true;
+        };
+        let scale = self.scale();
+        let (cw, _) = self.content_size_px();
+        let width_dip = cw as f32 / scale;
+        let ItemLayout::Rows { metrics, .. } = self.layout(width_dip) else {
+            return true;
+        };
+        let cols = self.columns_for(width_dip);
+        let x = (x_px - self.content_x) as f32 / scale;
+        let fmt = self.chrome.row_format();
+        let within = |left: f32, right: f32| x >= left - SLACK && x < right + SLACK;
+        // What a cell `w` wide shows of `text` (the rest is cut off with an ellipsis).
+        let shown = |text: &str, w: f32| pecofence_render::text::measure_width(text, &fmt).min(w);
+        let text_x = cols.name_x + metrics.icon + 8.0;
+        let name_w = (cols.name_x + cols.name_w - text_x).max(0.0);
+        if within(cols.name_x, text_x + shown(&item.name, name_w)) {
+            return true;
+        }
+        let cell = |cell: Option<(f32, f32)>, text: &Option<String>, right_aligned: bool| {
+            let (Some((cx, cw)), Some(text)) = (cell, text.as_deref()) else {
+                return false;
+            };
+            if text.is_empty() {
+                return false;
+            }
+            let w = shown(text, cw);
+            if right_aligned {
+                within(cx + cw - w, cx + cw)
+            } else {
+                within(cx, cx + w)
+            }
+        };
+        cell(cols.date, &item.date_label, false)
+            || cell(cols.type_, &item.type_label, false)
+            || cell(cols.size, &item.size_label, true)
+    }
+}
+
+/// The icon of `cell` with a few DIPs of slack, in content DIPs.
+fn icon_box(m: &GridMetrics, cell: &CellRect) -> CellRect {
+    const SLACK: f32 = 4.0;
+    CellRect {
+        x: cell.x + (cell.w - m.icon) / 2.0 - SLACK,
+        y: cell.y + m.icon_top - SLACK,
+        w: m.icon + 2.0 * SLACK,
+        h: m.icon + 2.0 * SLACK,
+    }
 }
 
 /// The icon of `cell` (with a few DIPs of slack) or the name under it, in content DIPs.
 pub(super) fn on_icon_or_label(m: &GridMetrics, cell: &CellRect, x: f32, y: f32) -> bool {
-    const SLACK: f32 = 4.0;
-    let left = cell.x + (cell.w - m.icon) / 2.0 - SLACK;
-    let top = cell.y + m.icon_top - SLACK;
-    let size = m.icon + 2.0 * SLACK;
-    let on_icon = x >= left && x < left + size && y >= top && y < top + size;
-    on_icon || m.label_rect(*cell).contains(x, y)
+    icon_box(m, cell).contains(x, y) || m.label_rect(*cell).contains(x, y)
+}
+
+/// Does the rectangle `band` touch what [`on_icon_or_label`] takes a press on?
+pub(super) fn band_on_icon_or_label(m: &GridMetrics, cell: &CellRect, band: &CellRect) -> bool {
+    let touches = |r: CellRect| {
+        r.x < band.x + band.w && band.x < r.x + r.w && r.y < band.y + band.h && band.y < r.y + r.h
+    };
+    touches(icon_box(m, cell)) || touches(m.label_rect(*cell))
 }

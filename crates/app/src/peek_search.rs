@@ -2061,6 +2061,14 @@ pub fn selected_row_point() -> Option<(i32, i32)> {
     })
 }
 
+/// Whether the box's text field has the keyboard.
+pub fn has_keyboard() -> bool {
+    ACTIVE.with(|a| {
+        a.try_borrow()
+            .is_ok_and(|a| a.as_ref().is_some_and(|s| s.edit.has_focus()))
+    })
+}
+
 /// Gives the box the keyboard again, if it is open.
 pub fn focus() {
     let Some(hwnd) = ACTIVE.with(|a| a.borrow().as_ref().map(|s| s.window.hwnd())) else {

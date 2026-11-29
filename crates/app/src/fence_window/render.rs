@@ -21,6 +21,14 @@ pub(super) fn sort_column(sort: SortMode) -> Option<HeaderColumn> {
     }
 }
 
+/// Whether the details header's chevron points down (the largest value on top), as File
+/// Explorer's does. 修改日期 and 大小 start with the newest and the largest, in Explorer too, so
+/// their first order is the descending one and 倒序 the ascending one; 名称 and 类型 start
+/// ascending. The chevron pointed up for every column's first order (feedback #217).
+pub(super) fn sort_descending(sort: SortMode, reverse: bool) -> bool {
+    matches!(sort, SortMode::Date | SortMode::Size) != reverse
+}
+
 pub(super) fn column_sort(c: DetailColumn) -> SortMode {
     match c {
         DetailColumn::Name => SortMode::Name,
@@ -92,8 +100,76 @@ pub(super) struct UnfoldCache {
     pub(super) lines: u32,
 }
 
+/// How strong a dragged icon shows in the room the others made for it.
+pub(super) const GAP_GHOST_ALPHA: f32 = 0.35;
+
 /// Where the hover and selection plates of a content `width_dip` wide end: before the
 /// scrollbar's strip in a fence that scrolls, nowhere otherwise.
+/// What the content surface shows since the last draw of the icons view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ContentShown {
+    /// `Panel::generation`: another one means that the surface was made anew since.
+    generation: u32,
+    size_px: (i32, i32),
+    /// The height the items show in (`scroll_view_h`), px.
+    view_h_px: i32,
+    /// The scroll offset it was drawn at, px.
+    scroll_px: i32,
+    /// The scrollbar was drawn inside its own strip (the thin thumb, no track and buttons).
+    bar_thin: bool,
+}
+
+/// The parts of the content surface a scroll frame draws, in px (left, top, right, bottom).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ScrollPart {
+    /// How far the content went up since the last draw (negative: down).
+    dy: i32,
+    /// The rows' area, whose picture moves by `-dy`.
+    moved: [i32; 4],
+    /// The strip of it that came into view; none when the offset is the same pixel.
+    strip: Option<[i32; 4]>,
+    /// The scrollbar's strip along the right edge: its thumb moves the other way, so it is
+    /// drawn again in full. `SCROLL_STRIP` wide, where no icon or name is, while the thumb is
+    /// thin; twice that with the thumb the pointer widened, its track and buttons, which lie
+    /// over the last column (those icons are drawn again with it).
+    bar: [i32; 4],
+}
+
+impl ScrollPart {
+    pub(super) fn new(
+        dy: i32,
+        surface_px: (i32, i32),
+        view_h_px: i32,
+        scale: f32,
+        bar_thin: bool,
+    ) -> Self {
+        let (w, h) = surface_px;
+        let bottom = view_h_px.min(h);
+        let strips = if bar_thin { 1.0 } else { 2.0 };
+        let bar_w = (strips * pecofence_render::fence_chrome::SCROLL_STRIP * scale).ceil() as i32;
+        let strip = match dy {
+            0 => None,
+            d if d > 0 => Some([0, bottom - d, w, bottom]),
+            d => Some([0, 0, w, -d]),
+        };
+        Self {
+            dy,
+            moved: [0, 0, w, bottom],
+            strip,
+            bar: [(w - bar_w).max(0), 0, w, h],
+        }
+    }
+
+    /// A cell at `x`, `y` (px, as drawn) of `w` x `h` px paints into one of the parts.
+    pub(super) fn touches(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
+        let in_bar = x + w > self.bar[0] as f32;
+        let in_strip = self
+            .strip
+            .is_some_and(|s| y + h > s[1] as f32 && y < s[3] as f32);
+        in_bar || in_strip
+    }
+}
+
 pub(super) fn plates_right(width_dip: f32, scrolls: bool) -> f32 {
     if scrolls {
         width_dip - pecofence_render::fence_chrome::SCROLL_STRIP
@@ -229,6 +305,55 @@ pub(super) fn band_indices(
 fn unreadable_pane_alpha(opacity: f32, dark_tinted: bool) -> f32 {
     let floor = if dark_tinted { 0.74 } else { 0.65 };
     (0.5 + 0.28 * opacity).clamp(floor, 0.78)
+}
+
+/// The look of what the icons view drew last: a number for everything the cells share and,
+/// in paint order, each cell's ink rectangle (DIPs) with a number for its look. Kept with
+/// `ContentShown` after a draw of every cell in view; a scroll frame draws only the rows that
+/// came in and keeps none.
+pub(super) struct ContentDrawn {
+    shared: u64,
+    /// The theme it was drawn with.
+    theme: pecofence_render::Theme,
+    /// The scrollbar's look, apart from `shared`: it changes by itself (it widens under the
+    /// pointer, it fades), and its strip is then a part like a changed cell's.
+    bar: Option<ScrollbarDraw>,
+    cells: Vec<([f32; 4], u64)>,
+}
+
+/// The union of `rects` (left, top, right, bottom) as rectangles that do not overlap: a strip
+/// for every stretch between two of their top and bottom edges, as wide as the rects that
+/// cover it, and strips of the same width one under the other joined.
+pub(super) fn disjoint(rects: &[[i32; 4]]) -> Vec<[i32; 4]> {
+    let mut edges: Vec<i32> = rects.iter().flat_map(|r| [r[1], r[3]]).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let mut out: Vec<[i32; 4]> = Vec::new();
+    for strip in edges.windows(2) {
+        let (top, bottom) = (strip[0], strip[1]);
+        let mut across: Vec<(i32, i32)> = (rects.iter())
+            .filter(|r| r[1] <= top && r[3] >= bottom)
+            .map(|r| (r[0], r[2]))
+            .collect();
+        across.sort_unstable();
+        let mut spans: Vec<(i32, i32)> = Vec::new();
+        for (left, right) in across {
+            match spans.last_mut() {
+                Some(span) if left <= span.1 => span.1 = span.1.max(right),
+                _ => spans.push((left, right)),
+            }
+        }
+        for (left, right) in spans {
+            let above = out
+                .iter_mut()
+                .find(|o| o[0] == left && o[2] == right && o[3] == top);
+            match above {
+                Some(o) => o[3] = bottom,
+                None => out.push([left, top, right, bottom]),
+            }
+        }
+    }
+    out
 }
 
 impl FenceViewState {
@@ -552,19 +677,54 @@ impl FenceViewState {
     }
 
     /// Indices of the items a content draw has to look at: the rows that cross the viewport,
-    /// or every item while some glide to new cells (one may be drawn far from its cell).
+    /// or every item while some glide to new cells (one may be drawn far from its cell). While
+    /// the icons stand apart for a drag (`DropGap`) the cells in view hold icons at most the
+    /// room's width away in the list, and the dragged ones stand in the room.
     pub(super) fn rows_drawn(
         &self,
         layout: &ItemLayout,
         scroll: f32,
         view_h: f32,
-    ) -> std::ops::Range<usize> {
+    ) -> std::iter::Chain<std::ops::Range<usize>, std::vec::IntoIter<usize>> {
         let count = self.items.len();
-        if self.item_motion.is_empty() {
-            band_range(layout, count, scroll - 1.0, scroll + view_h + 1.0)
+        let (range, extra) = if !self.item_motion.is_empty() {
+            (0..count, Vec::new())
+        } else if let Some(g) = &self.gap {
+            let (cw, _) = self.content_size_px();
+            let cells = g.cells(count);
+            let preview = self.layout_of(cw as f32 / self.scale(), cells);
+            let seen = band_range(&preview, cells, scroll - 1.0, scroll + view_h + 1.0);
+            let range = seen.start.saturating_sub(g.n)..(seen.end + g.own.len()).min(count);
+            let extra = (g.own.iter().copied())
+                .filter(|i| !range.contains(i))
+                .collect();
+            (range, extra)
         } else {
-            0..count
-        }
+            (
+                band_range(layout, count, scroll - 1.0, scroll + view_h + 1.0),
+                Vec::new(),
+            )
+        };
+        range.chain(extra)
+    }
+
+    /// How many of the icons on the move are in the content's view at `now` or end there (a
+    /// cell's size beyond it counts: an icon half in is drawn). Icons on their way into the
+    /// view count from the start, so the count does not pass the bound in the middle of a
+    /// glide.
+    fn motion_in_view(&self, now: Instant) -> usize {
+        const BEYOND: f32 = 120.0;
+        let scale = self.scale();
+        let (w, h) = self.content_size_px();
+        let (w, h) = (w as f32 / scale, h as f32 / scale);
+        let scroll = self.scroll_y;
+        let seen = |x: f32, y: f32| x > -BEYOND && x < w && y - scroll > -BEYOND && y - scroll < h;
+        self.item_motion
+            .values()
+            .filter(|m| {
+                seen(m.x.value_at(now), m.y.value_at(now)) || seen(m.x.target(), m.y.target())
+            })
+            .count()
     }
 
     /// Drops finished layout / icon motion before a content draw (a finished tween sits at its
@@ -578,6 +738,25 @@ impl FenceViewState {
         {
             tracing::debug!("the first new icon is in: the scroll bar stops following the rest");
             self.sb_arrives = false;
+        }
+        // Without a graphics card, more icons on the move in view than a frame draws well are
+        // at their places with this draw: a thousand icons that came to 「桌面」 at once (a
+        // deleted fence's) glided as one blur, 50 ms a frame for the 480 of them in view. With
+        // a card the glide of 500 icons costs under 2 ms a frame, and nothing is bounded: the
+        // bound used to hold everywhere and counted the icons outside the view too, so a
+        // fence of 500 files lost its motion when a file left or came (239 counted, 134 seen).
+        if self.behavior.software_rendering.get() && self.item_motion.len() > MOTION_MAX_ICONS {
+            let moving = self.motion_in_view(now);
+            if moving > MOTION_MAX_ICONS {
+                tracing::debug!(
+                    fence = %self.fence_id,
+                    in_view = moving,
+                    all = self.item_motion.len(),
+                    max = MOTION_MAX_ICONS,
+                    "too many icons would glide or fade in view at once: they take their places without the motion"
+                );
+                self.item_motion.clear();
+            }
         }
         self.item_motion.retain(|_, m| !m.done(now));
         if sliding && self.item_motion.is_empty() {
@@ -608,10 +787,56 @@ impl FenceViewState {
         }
     }
 
+    /// How large the icon of `id` is drawn: an icon that was just opened dips to 86 % in
+    /// 83 ms and is back in another 167 ms, the answer to the double-click (as a pressed
+    /// button of Windows 11's Start gives way). 1 otherwise, and with Windows' animations off.
+    pub(super) fn launch_scale(&self, id: ItemId, now: Instant) -> f32 {
+        let Some((opened, at)) = self.launch_pulse else {
+            return 1.0;
+        };
+        if opened != id || !self.motion.enabled() {
+            return 1.0;
+        }
+        launch_dip_at(now.saturating_duration_since(at).as_secs_f32())
+    }
+
+    /// Starts the dip of the icon that is being opened (`launch_scale`), and says whether one
+    /// started: one icon only (several opened at once stay still, as a selection that opens
+    /// has no single icon to answer), and not with Windows' animations off.
+    #[must_use]
+    pub(super) fn begin_launch_dip(&mut self, ids: &[ItemId], by: &'static str) -> bool {
+        let animations = self.motion.enabled();
+        let dips = ids.len() == 1 && animations;
+        tracing::debug!(
+            fence = %self.fence_id,
+            icons = ids.len(),
+            animations,
+            dips,
+            by,
+            "open: whether the opened icon dips and comes back"
+        );
+        if dips {
+            self.launch_pulse = Some((ids[0], Instant::now()));
+        }
+        dips
+    }
+
+    /// The dip of an opened icon is still on its way.
+    fn launch_pulse_busy(&self, now: Instant) -> bool {
+        self.motion.enabled()
+            && self.launch_pulse.is_some_and(|(_, at)| {
+                now.saturating_duration_since(at) < motion::FASTER + motion::FAST
+            })
+    }
+
     /// Notes whether a content fade / motion is still running after a draw and keeps the frame
     /// clock ticking while it is.
     pub(super) fn note_content_fades(&mut self, now: Instant) {
+        if !self.launch_pulse_busy(now) {
+            self.launch_pulse = None;
+        }
         self.content_busy = self.item_hover.busy(now)
+            || self.launch_pulse.is_some()
             || self.item_sel.busy(now)
             || self.header_fades.busy(now)
             || self.drop_fades.busy(now)
@@ -736,6 +961,8 @@ impl FenceViewState {
             pecofence_core::i18n::text("找不到此文件夹。")
         } else if self.is_portal {
             pecofence_core::i18n::text("此文件夹为空。")
+        } else if self.is_clear() {
+            ""
         } else {
             pecofence_core::i18n::text("将项目拖到此处")
         }
@@ -772,6 +999,23 @@ impl FenceViewState {
         let plate_clear = 1.0 - self.plate_reveal.value_at(now).clamp(0.0, 1.0);
         let shown = (!self.bare()) as u8 as f32;
         let lock_shown = self.locked && self.pointer_reveals();
+        // Open only by a hover expansion: the chevron keeps the rolled glyph (the roll's own
+        // progress is 1 as the peek begins, so nothing jumps) and turns once a click keeps
+        // the fence open, with the timing of a roll-up.
+        // The roll-up that ends the peek counts as the peek still: the roll's progress takes
+        // the chevron over on its way to 1.
+        let closing =
+            self.peek_t.target() > 0.5 && self.roll_anim.as_ref().is_some_and(|a| a.rolled_at_end);
+        let peek = (self.peeking || closing) as u8 as f32;
+        if (self.peek_t.target() - peek).abs() > f32::EPSILON {
+            if peek > 0.5 || !animate {
+                self.peek_t = Tween::at(peek, now);
+            } else {
+                self.peek_t
+                    .retarget(peek, motion::FAST, Curve::Decelerate, now);
+            }
+        }
+        let peek = self.peek_t.value_at(now);
         let f = &mut self.chrome_fades;
         f.set(animate, ChromeKey::Title, title_visible as u8 as f32, now);
         f.set(
@@ -831,6 +1075,7 @@ impl FenceViewState {
             swap: f.value(&ChromeKey::TitleSwap, now),
             strip_clip: self.tab_strip_clip(),
             lock,
+            peek,
         }
     }
 
@@ -847,6 +1092,12 @@ impl FenceViewState {
             animate,
             "the lock refused a drag: lock glyph pulse"
         );
+        // The answer shows where the user looks: the pointer turns into the "not allowed" sign
+        // for as long as the button is held over the fence (`on_setcursor`). The glyph's pulse
+        // alone is 12 px wide at the far end of the title row, and with animations off there
+        // was nothing.
+        self.lock_refused = true;
+        window::set_standard_cursor(StandardCursor::No);
         if pulsing || !animate {
             return;
         }
@@ -1083,6 +1334,7 @@ impl FenceViewState {
             || !self.plate_reveal.is_done(now)
             || self.pill_anim.is_some()
             || !self.merge_t.is_done(now)
+            || !self.peek_t.is_done(now)
             || !self.tab_slide.is_empty()
             || self.tab_settle.is_some()
             || self.lock_pulse.is_some();
@@ -2377,6 +2629,11 @@ impl FenceViewState {
     }
 
     pub(super) fn redraw_content(&mut self) -> Result<()> {
+        // What the surface holds of the icons view, and whether this draw is a frame of a
+        // scroll glide (`tick`): any other draw below starts from nothing.
+        let shown = self.content_shown.take();
+        let looks_shown = self.content_drawn.take();
+        let scroll_frame = std::mem::take(&mut self.scroll_frame);
         self.sync_idle_fade(Instant::now());
         let picked = self.material_foreground();
         self.content_look.set(Some(picked.label_look()));
@@ -2416,9 +2673,16 @@ impl FenceViewState {
             return Ok(());
         };
         let view_h = self.scroll_view_h(&layout);
-        let max_scroll = grid.max_scroll(view_h);
+        // While the icons stand apart for a drag the content is as long as their layout.
+        let preview = self.gap_layout(width_dip);
+        let content = preview.as_ref().unwrap_or(&layout);
+        let max_scroll = content.max_scroll(view_h);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
-        let scroll = self.scroll_y;
+        // Drawn at a whole device pixel, also while a glide passes between two (at rest the
+        // offset is one): a scroll frame can then move the picture it has and draw only the
+        // rows that came in, and they meet the moved ones exactly.
+        let scroll_px = (self.scroll_y * scale).round() as i32;
+        let scroll = scroll_px as f32 / scale;
         // A fence that scrolls keeps the strip along its right edge for the thumb: no name
         // takes the wider box there and the plates end before the strip.
         let scrolls = max_scroll > 0.0;
@@ -2445,12 +2709,19 @@ impl FenceViewState {
         let target = self.scroll_target();
         let near = |y: f32, h: f32, at: f32| y + h > at - view_h && y < at + 2.0 * view_h;
         let count = self.items.len();
-        let rows_near = |at: f32| band_range(&layout, count, at - view_h, at + 2.0 * view_h);
+        // While the icons stand apart for a drag, one in view may come from a room's width
+        // further up or down the list.
+        let reach = self.gap.as_ref().map_or(0, |g| g.n + g.own.len());
+        let rows_near = |at: f32| {
+            let r = band_range(&layout, count, at - view_h, at + 2.0 * view_h);
+            r.start.saturating_sub(reach)..(r.end + reach).min(count)
+        };
         let (here, there) = (rows_near(scroll), rows_near(target));
         let draw_started = Instant::now();
         self.ensure_icons_and_labels(label_w, wide_w, [here, there], |i| {
             let c = grid.cell(i);
-            near(c.y, c.h, scroll) || near(c.y, c.h, target)
+            // Not for a cell right of the content (a 「桌面」 with more icons than cells).
+            c.x < width_dip && (reach > 0 || near(c.y, c.h, scroll) || near(c.y, c.h, target))
         });
         let labels_spent = draw_started.elapsed();
 
@@ -2460,6 +2731,7 @@ impl FenceViewState {
         self.sync_scrollbar_alpha();
         // Only the cells in the viewport are prepared (`draw_content` skips the others anyway);
         // an item gliding in from outside counts where it is drawn.
+        let fit = self.desktop_fit_dip();
         let placed: Vec<(usize, f32, f32, f32)> = self
             .rows_drawn(&layout, scroll, view_h)
             .filter_map(|i| {
@@ -2467,12 +2739,105 @@ impl FenceViewState {
                 let c = grid.cell(i);
                 let (x, y, alpha) = match self.item_motion.get(&item.id) {
                     Some(m) => (m.x.value_at(now), m.y.value_at(now), m.alpha.value_at(now)),
-                    None => (c.x, c.y, 1.0),
+                    None => {
+                        let (x, y) = self.rest_origin(i, &c, preview.as_ref());
+                        (x, y, 1.0)
+                    }
+                };
+                let alpha = if self.in_gap(i) {
+                    alpha * GAP_GHOST_ALPHA
+                } else {
+                    alpha
                 };
                 let y = y - scroll;
-                (y + c.h >= 0.0 && y <= view_h).then_some((i, x, y, alpha))
+                // In view from top to bottom and, for the cells of a 「桌面」 with more icons
+                // than its screen has cells, from left to right: the ones past the right edge
+                // were all drawn (1,200 icons: 0.6 s a draw).
+                // An icon of 「桌面」 at rest in a column past the screen's edge is left out, also
+                // where a strip of that column is still on the screen; one on its way is drawn.
+                let left_out = c.x + c.w > fit + 0.5 && (x - c.x).abs() < 0.5;
+                (y + c.h >= 0.0 && y <= view_h && x < width_dip && !left_out)
+                    .then_some((i, x, y, alpha))
             })
             .collect();
+        // A frame of a scroll glide with nothing else going on: the picture of the last draw
+        // moves by the pixels scrolled, and only the rows that came into view and the strip
+        // of the scrollbar are drawn (`ScrollPart`). Drawing every icon and name in view
+        // again took 2.5 ms a frame in a fence of 1280 x 760, 5.5 ms with Liquid Glass.
+        let surface_px = self.content_panel.size_px();
+        let view_h_px = (view_h * scale).round() as i32;
+        let scrollbar = self.scrollbar_draw_in(content, view_h);
+        let bar_thin = scrollbar
+            .as_ref()
+            .is_none_or(|b| b.parts <= 0.0 && b.width <= ScrollbarDraw::REST_WIDTH + 2.0);
+        // Only without a graphics card: with one a frame of whole icons is cheap (0.7 ms, 1.3 ms
+        // with Liquid Glass), and Windows kept one to three surface-sized buffers (9 to 26 MB
+        // for a fence of 1920 x 1140 px) of the moved and partly drawn surface after a scroll.
+        let part = shown
+            .filter(|s| {
+                scroll_frame
+                    && self.behavior.software_rendering.get()
+                    && scrolls
+                    && s.generation == self.content_panel.generation()
+                    && s.size_px == surface_px
+                    && s.view_h_px == view_h_px
+                    && (view_h * scale - view_h_px as f32).abs() < 0.01
+                    && !self.device_lost
+                    && self.item_motion.is_empty()
+                    && self.leaving.is_empty()
+                    && self.marquee.is_none()
+                    && !self.ole_drag
+                    && self.drop_item.is_none()
+                    // A drop target's highlight and its border belong to the view, and the
+                    // insertion line goes to the place under the pointer: moved with the
+                    // picture, the border left a stripe per frame across the fence (the wheel
+                    // under a held icon).
+                    && self.drop_insert.is_none()
+                    && !self.drop_hover
+                    // The icons stand apart for a drag: they are not where the rows are.
+                    && self.gap.is_none()
+                    && (scroll_px - s.scroll_px).abs() < view_h_px
+            })
+            .map(|s| {
+                ScrollPart::new(
+                    scroll_px - s.scroll_px,
+                    surface_px,
+                    view_h_px,
+                    scale,
+                    s.bar_thin && bar_thin,
+                )
+            });
+        // Two icons paint outside their cells: the selected one whose full name unfolds below
+        // it, and the one with the keyboard's ring. While one of them is on the strip that
+        // came in, or reaches into it, everything is drawn (the part of it that lies on the
+        // moved picture would stay as it was).
+        let outside = [
+            self.anchor_index.filter(|a| self.selected.contains(a)),
+            self.focus_index(),
+        ];
+        // How far below its cell a full name reaches: under a 32 px icon with one name line
+        // that is more than the cell's height again (six lines), which was taken for it.
+        let reach = super::desktop_layout::unfold_room_dip(&grid.metrics) + 4.0;
+        let part = part.filter(|p| {
+            !placed.iter().any(|&(i, _, y, _)| {
+                outside.contains(&Some(i)) && {
+                    let c = grid.cell(i);
+                    p.strip.is_some_and(|s| {
+                        (y + c.h + reach) * scale > s[1] as f32 && y * scale - 4.0 < s[3] as f32
+                    })
+                }
+            })
+        });
+        let placed: Vec<(usize, f32, f32, f32)> = match &part {
+            Some(p) => placed
+                .into_iter()
+                .filter(|&(i, x, y, _)| {
+                    let c = grid.cell(i);
+                    p.touches(x * scale, y * scale, c.w * scale, c.h * scale)
+                })
+                .collect(),
+            None => placed,
+        };
         let fit_started = Instant::now();
         self.fit_drawn(placed.iter().map(|&(i, ..)| i), label_w, wide_w);
         let labels_spent = labels_spent + fit_started.elapsed();
@@ -2509,11 +2874,12 @@ impl FenceViewState {
                 .filter(|c| c.id == id)
                 .map(|c| (c.text.as_str(), c.lines))
         });
-        let keys: Vec<String> = {
+        let calm = self.calm_icons();
+        let keys: Vec<_> = {
             let icons = self.icons.borrow();
             placed
                 .iter()
-                .map(|&(i, ..)| self.items[i].draw_key(&icons))
+                .map(|&(i, ..)| self.items[i].drawn_icon(&icons, calm))
                 .collect()
         };
         // Removed items fade out beneath everything else (painted first).
@@ -2537,6 +2903,7 @@ impl FenceViewState {
                 drop_target: 0.0,
                 alpha: l.alpha.value_at(now),
                 icon_alpha: 1.0,
+                icon_scale: 1.0,
                 full_label: None,
                 label_inset: label_inset(l.label_wide),
             })
@@ -2550,8 +2917,8 @@ impl FenceViewState {
                 y,
                 w: c.w,
                 h: c.h,
-                icon_key: key,
-                icon: item.icon.as_deref(),
+                icon_key: &key.0,
+                icon: key.1.as_deref(),
                 // The name under an open rename box is not drawn: the box holds it.
                 label: if self.renaming == Some(item.id) {
                     ""
@@ -2567,12 +2934,13 @@ impl FenceViewState {
                 drop_target: fade.2,
                 alpha: alpha * fade.3,
                 icon_alpha: item.icon_fade.map_or(1.0, |t| t.value_at(now)),
+                icon_scale: self.launch_scale(item.id, now),
                 full_label: if unfold == Some(i) { full } else { None },
                 label_inset: label_inset(item.label_wide),
             }
         }));
         let group_headers = group_header_draws(&layout, scroll, 0.0);
-        let scrollbar = self.scrollbar_draw_in(&layout, view_h);
+        let spill = self.spill_mark();
         let content = ContentDraw {
             items: &cells,
             group_headers: &group_headers,
@@ -2592,37 +2960,244 @@ impl FenceViewState {
             selection_inactive: self.selection_inactive_now(now),
             items_bottom: view_h,
             plates_right: plates_right(width_dip, scrolls),
+            corner_mark: spill.as_ref().map(|(text, rect)| CornerMark {
+                text,
+                rect: *rect,
+                hover: self.spill_hover,
+            }),
+            // And with a graphics card: there a name as text is cheap (a scroll frame of 0.6 ms
+            // without the pictures), and their pages were graphics memory that the idle trim
+            // did not give back.
+            names_as_text: !self.item_motion.is_empty() || !self.behavior.software_rendering.get(),
         };
         let theme = self
             .material_foreground()
             .with_label_color(self.behavior.label_color.get());
         let chrome = self.chrome.clone();
         let bitmaps = self.bitmaps.clone();
-        let ok = self
-            .content_panel
-            .draw_ex(self.dpi, |session, clip, wd, hd| {
-                chrome.draw_content(
-                    session,
-                    Some(clip),
-                    &theme,
-                    scale,
-                    &mut bitmaps.borrow_mut(),
-                    wd,
-                    hd,
-                    &content,
-                )
-            })?;
+        let draw = |session: &pecofence_render::DrawingSession<'_>,
+                    clip: &pecofence_render::Clip<'_>,
+                    wd: f32,
+                    hd: f32| {
+            chrome.draw_content(
+                session,
+                Some(clip),
+                &theme,
+                scale,
+                &mut bitmaps.borrow_mut(),
+                wd,
+                hd,
+                &content,
+            )
+        };
+        // What this frame draws: the rows a scroll brought in (`part`), or, with every cell in
+        // view at hand, only the cells that look different from the last draw with what stands
+        // around them (`pieces`), or everything. One icon more in a selection drew the whole
+        // surface, which for 「桌面」 arranged like the desktop is the size of the screen
+        // (stress round marquee-08).
+        let line_h = grid.metrics.line_h;
+        let margin = pecofence_render::fence_chrome::cell_ink_margin(&theme);
+        let looks = part.is_none().then(|| ContentDrawn {
+            shared: ContentDraw {
+                scrollbar: None,
+                ..content
+            }
+            .shared_signature(
+                scale,
+                surface_px.0 as f32,
+                surface_px.1 as f32,
+                chrome.label_font_signature(),
+            ),
+            theme,
+            bar: content.scrollbar,
+            cells: (cells.iter())
+                .map(|c| (c.ink(line_h, margin), c.signature()))
+                .collect(),
+        });
+        let (pieces, all_why) = match &looks {
+            None => (None, ""),
+            Some(looks) => {
+                match self.content_parts(shown, looks_shown.as_ref(), looks, scale, surface_px) {
+                    Ok(pieces) => (Some(pieces), ""),
+                    Err(why) => (None, why),
+                }
+            }
+        };
+        let panel = &self.content_panel;
+        let mut moving = Duration::ZERO;
+        let ok = match (&part, &pieces) {
+            (Some(p), _) => {
+                let mut ok = true;
+                if let Some(strip) = p.strip {
+                    let began = Instant::now();
+                    ok = panel.scroll(p.moved, -p.dy)?;
+                    moving = began.elapsed();
+                    ok = ok && panel.draw_part(self.dpi, strip, draw)?;
+                }
+                ok && panel.draw_part(self.dpi, p.bar, draw)?
+            }
+            (None, Some(pieces)) => {
+                let mut ok = true;
+                for piece in pieces {
+                    let [l, t, r, b] = piece.map(|v| v as f32 / scale);
+                    let inside: Vec<ItemCell<'_>> = (cells.iter())
+                        .filter(|c| {
+                            let ink = c.ink(line_h, margin);
+                            ink[0] < r && l < ink[2] && ink[1] < b && t < ink[3]
+                        })
+                        .copied()
+                        .collect();
+                    let content = ContentDraw {
+                        items: &inside,
+                        ..content
+                    };
+                    ok = panel.draw_part(self.dpi, *piece, |session, clip, wd, hd| {
+                        chrome.draw_content(
+                            session,
+                            Some(clip),
+                            &theme,
+                            scale,
+                            &mut bitmaps.borrow_mut(),
+                            wd,
+                            hd,
+                            &content,
+                        )
+                    })?;
+                    if !ok {
+                        break;
+                    }
+                }
+                ok
+            }
+            (None, None) => panel.draw_ex(self.dpi, draw)?,
+        };
+        let piece_count = pieces.as_ref().map_or(0, Vec::len);
+        self.content_drawn = looks.filter(|_| ok);
         self.note_draw_result(ok);
+        self.content_shown = ok.then_some(ContentShown {
+            generation: self.content_panel.generation(),
+            size_px: surface_px,
+            view_h_px,
+            scroll_px,
+            bar_thin,
+        });
         self.note_content_fades(now);
-        self.log_content_draw(draw_started, labels_spent, placed_count);
+        let how = match (&part, piece_count) {
+            (Some(_), _) => "scrolled",
+            (None, 0) => "all",
+            (None, _) => "cells",
+        };
+        self.log_content_draw(
+            draw_started,
+            labels_spent,
+            placed_count,
+            how,
+            moving,
+            piece_count,
+            all_why,
+        );
         self.arm_fit_ahead();
         Ok(())
     }
 
+    /// The parts of the content surface (pixel rectangles) that show something else than at
+    /// the last draw, when only cells changed and they are few; else why the whole surface
+    /// is drawn. `shown` and `last`: what `redraw_content` kept of the last draw.
+    fn content_parts(
+        &self,
+        shown: Option<ContentShown>,
+        last: Option<&ContentDrawn>,
+        now: &ContentDrawn,
+        scale: f32,
+        (width, height): (i32, i32),
+    ) -> std::result::Result<Vec<[i32; 4]>, &'static str> {
+        /// More parts than this, more than a quarter of the cells (two cells always may: the
+        /// pointer going from one icon to the next changes two, also in a 「桌面」 with a few
+        /// icons on a surface as large as the screen) or more than half of the surface: one
+        /// whole draw is cheaper. Each part is a draw of its own for Windows: three icons
+        /// gliding over a wide 「桌面」 in ten parts took 4 to 9 ms a frame where the whole
+        /// took 2 ms, and the frames came late (owner-frames-A).
+        const MAX_PARTS: usize = 4;
+        const MAX_CHANGED: usize = 48;
+        // Another view or tool drew the surface since: `redraw_content` took what was kept.
+        let Some(shown) = shown else {
+            return Err("first draw of this view");
+        };
+        if shown.generation != self.content_panel.generation()
+            || shown.size_px != (width, height)
+            || self.device_lost
+        {
+            return Err("new surface");
+        }
+        let Some(last) = last else {
+            return Err("after a scroll frame");
+        };
+        if last.shared != now.shared || last.theme != now.theme {
+            return Err("something all cells share changed");
+        }
+        if last.cells.len() != now.cells.len() {
+            return Err("other cells");
+        }
+        let mut parts: Vec<[i32; 4]> = Vec::new();
+        // The scrollbar alone changed (wider under the pointer, narrower again, a fade): its
+        // strip at its widest is a part. Every frame of that drew all icons in view.
+        if last.bar != now.bar {
+            parts.push(ScrollPart::new(0, (width, height), height, scale, false).bar);
+        }
+        let mut changed = 0;
+        for (was, is) in last.cells.iter().zip(&now.cells) {
+            if was == is {
+                continue;
+            }
+            changed += 1;
+            if changed > MAX_CHANGED || changed > (now.cells.len() / 4).max(2) {
+                return Err("many cells changed");
+            }
+            for ink in [was.0, is.0] {
+                let part = [
+                    ((ink[0] * scale).floor() as i32).max(0),
+                    ((ink[1] * scale).floor() as i32).max(0),
+                    ((ink[2] * scale).ceil() as i32).min(width),
+                    ((ink[3] * scale).ceil() as i32).min(height),
+                ];
+                if part[0] < part[2] && part[1] < part[3] {
+                    parts.push(part);
+                }
+            }
+        }
+        // Changed cells stand side by side along the edge of a growing rectangle: their
+        // union, not the rectangle around them all.
+        let parts = disjoint(&parts);
+        let area: i64 = (parts.iter())
+            .map(|p| (p[2] - p[0]) as i64 * (p[3] - p[1]) as i64)
+            .sum();
+        // Nothing looks different: the draw was asked for by name (a new fence, a setting),
+        // and what it is for may be something no cell's number tells. Everything is drawn.
+        if parts.is_empty() {
+            return Err("nothing changed");
+        }
+        if parts.len() > MAX_PARTS || area * 2 > width as i64 * height as i64 {
+            return Err("large parts");
+        }
+        Ok(parts)
+    }
+
     /// One line per content draw: how many items the fence has, how many were drawn, and
     /// what the time went to (`labels`: icon requests and fitted names; the rest: the
-    /// per-item states and the drawing).
-    fn log_content_draw(&self, started: Instant, labels: Duration, drawn: usize) {
+    /// per-item states and the drawing). `part`: `all` of the surface, `scrolled` (the
+    /// picture moved and only the rows that came in and the scrollbar's strip were drawn) or
+    /// `cells` (only the `pieces` around the cells whose look changed). `moving`: of the
+    /// rest, what moving the picture took. `all_why`: why everything was drawn.
+    fn log_content_draw(
+        &self,
+        started: Instant,
+        labels: Duration,
+        drawn: usize,
+        part: &str,
+        moving: Duration,
+        pieces: usize,
+        all_why: &str,
+    ) {
         let ms = |d: Duration| (d.as_secs_f64() * 100_000.0).round() / 100.0;
         let spent = started.elapsed();
         tracing::debug!(
@@ -2633,6 +3208,10 @@ impl FenceViewState {
             ms = ms(spent),
             labels_ms = ms(labels),
             draw_ms = ms(spent.saturating_sub(labels)),
+            part,
+            move_ms = ms(moving),
+            pieces,
+            all_why,
             "content draw"
         );
     }
@@ -2647,7 +3226,10 @@ impl FenceViewState {
         let width_dip = cw as f32 / scale;
         let layout = self.layout(width_dip);
         let view_h = self.scroll_view_h(&layout);
-        let max_scroll = layout.max_scroll(view_h);
+        // While the rows stand apart for a drag the content is as long as their layout.
+        let preview = self.gap_layout(width_dip);
+        let content = preview.as_ref().unwrap_or(&layout);
+        let max_scroll = content.max_scroll(view_h);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
         let scrolls = max_scroll > 0.0;
         if scrolls != self.strip_kept {
@@ -2668,12 +3250,18 @@ impl FenceViewState {
         let target = self.scroll_target();
         let near = |y: f32, h: f32, at: f32| y + h > at - view_h && y < at + 2.0 * view_h;
         let count = self.items.len();
-        let rows_near = |at: f32| band_range(&layout, count, at - view_h, at + 2.0 * view_h);
+        // While the icons stand apart for a drag, one in view may come from a room's width
+        // further up or down the list.
+        let reach = self.gap.as_ref().map_or(0, |g| g.n + g.own.len());
+        let rows_near = |at: f32| {
+            let r = band_range(&layout, count, at - view_h, at + 2.0 * view_h);
+            r.start.saturating_sub(reach)..(r.end + reach).min(count)
+        };
         let (here, there) = (rows_near(scroll), rows_near(target));
         let draw_started = Instant::now();
         self.ensure_icons_and_labels(text_w, text_w, [here, there], |i| {
             let c = layout.cell(i);
-            near(c.y, c.h, scroll) || near(c.y, c.h, target)
+            reach > 0 || near(c.y, c.h, scroll) || near(c.y, c.h, target)
         });
         let labels_spent = draw_started.elapsed();
 
@@ -2690,7 +3278,12 @@ impl FenceViewState {
                 let c = layout.cell(i);
                 let (y, alpha) = match self.item_motion.get(&item.id) {
                     Some(m) => (m.y.value_at(now), m.alpha.value_at(now)),
-                    None => (c.y, 1.0),
+                    None => (self.rest_origin(i, &c, preview.as_ref()).1, 1.0),
+                };
+                let alpha = if self.in_gap(i) {
+                    alpha * GAP_GHOST_ALPHA
+                } else {
+                    alpha
                 };
                 let y = y - scroll + metrics.header_h;
                 (y + c.h > metrics.header_h && y <= metrics.header_h + view_h)
@@ -2738,11 +3331,12 @@ impl FenceViewState {
             self.header_fades.clear();
             Vec::new()
         };
-        let keys: Vec<String> = {
+        let calm = self.calm_icons();
+        let keys: Vec<_> = {
             let icons = self.icons.borrow();
             placed
                 .iter()
-                .map(|&(i, ..)| self.items[i].draw_key(&icons))
+                .map(|&(i, ..)| self.items[i].drawn_icon(&icons, calm))
                 .collect()
         };
         // Removed rows fade out beneath everything else (painted first).
@@ -2767,6 +3361,7 @@ impl FenceViewState {
                 drop_target: 0.0,
                 alpha: l.alpha.value_at(now),
                 icon_alpha: 1.0,
+                icon_scale: 1.0,
             })
             .collect();
         let drawn = placed.iter().zip(&keys).zip(&alphas);
@@ -2776,8 +3371,8 @@ impl FenceViewState {
             RowCell {
                 y,
                 h: c.h,
-                icon_key: key,
-                icon: item.icon.as_deref(),
+                icon_key: &key.0,
+                icon: key.1.as_deref(),
                 name: item.label.as_deref().unwrap_or(&item.name),
                 date: item.date_label.as_deref().unwrap_or(""),
                 type_name: item.type_label.as_deref().unwrap_or(""),
@@ -2791,10 +3386,11 @@ impl FenceViewState {
                 drop_target: fade.2,
                 alpha: alpha * fade.3,
                 icon_alpha: item.icon_fade.map_or(1.0, |t| t.value_at(now)),
+                icon_scale: self.launch_scale(item.id, now),
             }
         }));
         let group_headers = group_header_draws(&layout, scroll, metrics.header_h);
-        let scrollbar = self.scrollbar_draw_in(&layout, view_h);
+        let scrollbar = self.scrollbar_draw_in(content, view_h);
         let empty_text = self.empty_text_draw(now);
         let marquee = self.marquee_rect_dip().map(|m| Rect {
             left: m.left,
@@ -2815,7 +3411,7 @@ impl FenceViewState {
             icon_size: metrics.icon,
             header_h: metrics.header_h,
             sort_column: sort_column(self.sort),
-            sort_descending: self.sort_reverse,
+            sort_descending: sort_descending(self.sort, self.sort_reverse),
             header_hover: &header_alphas,
             header_pressed,
             scrollbar,
@@ -2874,7 +3470,15 @@ impl FenceViewState {
             })?;
         self.note_draw_result(ok);
         self.note_content_fades(now);
-        self.log_content_draw(draw_started, labels_spent, placed_count);
+        self.log_content_draw(
+            draw_started,
+            labels_spent,
+            placed_count,
+            "all",
+            Duration::ZERO,
+            0,
+            "rows",
+        );
         self.arm_fit_ahead();
         Ok(())
     }
@@ -2924,6 +3528,40 @@ pub(super) fn group_header_draws(
             text: bucket_caption(h.bucket),
         })
         .collect()
+}
+
+/// How large an opened icon is drawn `t` seconds after the open: down to 86 % in 83 ms, back
+/// to its size in another 167 ms, 1 from then on.
+fn launch_dip_at(t: f32) -> f32 {
+    const DIP: f32 = 0.14;
+    let (down, back) = (motion::FASTER.as_secs_f32(), motion::FAST.as_secs_f32());
+    if t < down {
+        1.0 - DIP * motion::ease(Curve::Decelerate, t / down)
+    } else if t < down + back {
+        1.0 - DIP * (1.0 - motion::ease(Curve::Decelerate, (t - down) / back))
+    } else {
+        1.0
+    }
+}
+
+#[cfg(test)]
+mod launch_dip_tests {
+    use super::launch_dip_at;
+
+    #[test]
+    fn an_opened_icon_dips_to_86_percent_and_is_back_within_a_quarter_second() {
+        assert_eq!(launch_dip_at(0.0), 1.0);
+        // Smaller with every frame on the way down, the smallest where the two halves meet.
+        let down: Vec<f32> = (1..=5).map(|i| launch_dip_at(i as f32 * 0.0166)).collect();
+        assert!(down.windows(2).all(|w| w[1] < w[0]), "{down:?}");
+        assert!((launch_dip_at(0.0829) - 0.86).abs() < 0.005);
+        // Larger with every frame on the way back, never past its size.
+        let back: Vec<f32> = (6..=15).map(|i| launch_dip_at(i as f32 * 0.0166)).collect();
+        assert!(back.windows(2).all(|w| w[1] >= w[0]), "{back:?}");
+        assert!(back.iter().all(|s| (0.86..=1.0).contains(s)), "{back:?}");
+        assert_eq!(launch_dip_at(0.25), 1.0);
+        assert_eq!(launch_dip_at(3.0), 1.0);
+    }
 }
 
 #[cfg(test)]
@@ -2991,5 +3629,68 @@ mod unreadable_pane_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod scroll_part_tests {
+    use super::ScrollPart;
+
+    #[test]
+    fn the_strip_is_what_came_into_view() {
+        // 1280 x 760 px surface, the rows show in the upper 720 px, 100 %.
+        let down = ScrollPart::new(96, (1280, 760), 720, 1.0, true);
+        assert_eq!(down.moved, [0, 0, 1280, 720]);
+        assert_eq!(down.strip, Some([0, 624, 1280, 720]));
+        let up = ScrollPart::new(-40, (1280, 760), 720, 1.0, true);
+        assert_eq!(up.strip, Some([0, 0, 1280, 40]));
+        // The same pixel: nothing moves, only the scrollbar's strip is drawn.
+        assert_eq!(ScrollPart::new(0, (1280, 760), 720, 1.0, true).strip, None);
+    }
+
+    #[test]
+    fn the_bar_strip_is_wider_for_the_widened_thumb() {
+        let thin = ScrollPart::new(10, (1280, 760), 760, 1.5, true);
+        assert_eq!(thin.bar, [1268, 0, 1280, 760]);
+        let wide = ScrollPart::new(10, (1280, 760), 760, 1.5, false);
+        assert_eq!(wide.bar, [1256, 0, 1280, 760]);
+    }
+
+    #[test]
+    fn cells_on_the_strip_or_under_the_bar_are_drawn() {
+        let p = ScrollPart::new(96, (1280, 760), 720, 1.0, false);
+        // A row that came in at the bottom, a row above it, the last column under the wide bar.
+        assert!(p.touches(0.0, 640.0, 80.0, 96.0));
+        assert!(!p.touches(0.0, 500.0, 80.0, 96.0));
+        assert!(p.touches(1190.0, 100.0, 80.0, 96.0));
+        let thin = ScrollPart::new(96, (1280, 760), 720, 1.0, true);
+        assert!(!thin.touches(1190.0, 100.0, 80.0, 96.0));
+    }
+}
+
+#[cfg(test)]
+mod parts_tests {
+    use super::disjoint;
+
+    #[test]
+    fn overlapping_rects_become_their_union_in_pieces_that_do_not_overlap() {
+        // A column of two cells and a row of two cells that meet in a corner, as along the
+        // edge of a growing rectangle: an L, not the square around it.
+        let rects = [
+            [0, 0, 100, 100],
+            [0, 90, 100, 200],
+            [90, 100, 200, 200],
+            [0, 0, 100, 100],
+        ];
+        let parts = disjoint(&rects);
+        assert_eq!(parts, vec![[0, 0, 100, 100], [0, 100, 200, 200]]);
+        let area: i32 = parts.iter().map(|p| (p[2] - p[0]) * (p[3] - p[1])).sum();
+        assert_eq!(area, 100 * 100 + 200 * 100);
+        // Two rects apart stay two.
+        assert_eq!(
+            disjoint(&[[0, 0, 10, 10], [20, 0, 30, 10]]),
+            vec![[0, 0, 10, 10], [20, 0, 30, 10]]
+        );
+        assert!(disjoint(&[]).is_empty());
     }
 }

@@ -157,6 +157,8 @@ function PartC {
   Check 'C the card is gone' ((HsNotice) -eq [IntPtr]::Zero) ''
 
   Case 'C: Ctrl+Z in a fence takes it back too'
+  # The card shows once: made new, so that this second time has a card for Ctrl+Z to close.
+  UndoCardsNew
   $sub = VdSubmenu '游戏存档'
   Start-Sleep -Milliseconds 400
   MenuPick '^游戏' $sub | Out-Null

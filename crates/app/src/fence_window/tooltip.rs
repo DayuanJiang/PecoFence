@@ -34,6 +34,8 @@ pub(super) enum TipTarget {
     FilterTag,
     /// The lock glyph of a locked fence: how to unlock it.
     Lock,
+    /// 「桌面」's "+N" mark: how many icons found no cell and what a click does.
+    Spill,
     /// A single title that is drawn cut short: all of it.
     Title,
     /// The arrow at the right of the title: what a click on it does (收起 / 展开).
@@ -114,6 +116,24 @@ impl FenceViewState {
             if let Some(t) = self.tip.as_mut() {
                 t.hide();
             }
+            self.tip_shown = false;
+            self.tip_hidden_at = Some(Instant::now());
+        }
+        self.tip_target = None;
+        self.tip_armed = false;
+    }
+
+    /// [`Self::hide_tip`] without the fade: a press, a wheel notch or a key takes the tip away
+    /// in that frame, as Explorer does. Its 250 ms fade lay over the icon while it was
+    /// selected, over the picture of a drag that began and over icons the wheel scrolled.
+    pub(super) fn hide_tip_now(&mut self, why: &'static str) {
+        window::kill_timer(self.hwnd, TIMER_TIP);
+        window::kill_timer(self.hwnd, TIMER_TIP_HIDE);
+        if let Some(t) = self.tip.as_mut() {
+            t.hide_now();
+        }
+        if self.tip_shown {
+            tracing::debug!(fence = %self.fence_id, why, "infotip taken down at once");
             self.tip_shown = false;
             self.tip_hidden_at = Some(Instant::now());
         }
@@ -207,6 +227,10 @@ impl FenceViewState {
             TipTarget::Lock => {
                 Some(pecofence_core::i18n::text("已锁定位置和大小，右键可解除锁定").to_string())
             }
+            TipTarget::Spill => Some(pecofence_core::i18n::format(
+                "{0} 个图标放不下，点击把它们放进新栅栏",
+                &[self.left_out_items().len().to_string()],
+            )),
             // The whole filter: the type, the text and the count.
             TipTarget::FilterTag => self.filter_tag.as_ref().map(|(kind, text, count)| {
                 [kind, text, count]
@@ -356,6 +380,7 @@ impl FenceViewState {
         }
         if let Some(t) = self.tip.as_mut() {
             t.show(text, x, y, above);
+            tracing::debug!(fence = %self.fence_id, target = ?self.tip_target, "infotip shown");
             self.tip_shown = true;
             self.tip_armed = false;
             window::set_timer(

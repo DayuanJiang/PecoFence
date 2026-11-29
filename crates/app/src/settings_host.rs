@@ -110,7 +110,6 @@ impl WebEnvironment {
         Ok(Self { env })
     }
 }
-
 struct HostState {
     controller: Option<Controller>,
     webview: Option<WebView>,
@@ -124,6 +123,18 @@ struct HostState {
     /// The browser's window stands beside the client area, out of sight, until the page has
     /// drawn (`SettingsHost::reveal`).
     parked: bool,
+    /// Where a close of the settings window stands (`Closing`).
+    closing: Closing,
+}
+
+/// The settings window is asked to close: the page first finishes an edit in progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Closing {
+    No,
+    /// Hidden; the page was told and `CLOSE_TIMER` runs.
+    Asked,
+    /// The wait is over: the next `WM_CLOSE` destroys the window.
+    Now,
 }
 
 /// `WM_TIMER` id of the host window: brings in the browser of a page that never said `drawn`.
@@ -135,8 +146,20 @@ const REVEAL_FALLBACK_MS: u32 = 3000;
 /// `WM_TIMER` id of the host window: the title bar takes a colour mode whose page never said
 /// `modeDrawn`.
 const THEME_TIMER: usize = 2;
+/// `WM_TIMER` id of the host window: a settings window asked to close is destroyed.
+const CLOSE_TIMER: usize = 3;
+/// How long the hidden window waits at most for the page to say it has finished (`closed`,
+/// after what a name typed into a box sends when the box loses the keyboard). The page
+/// answers in a few milliseconds; a fixed 150 ms without an answer lost the name when the
+/// page was busy.
+const CLOSE_AFTER_MS: u32 = 1000;
 /// How long the title bar waits for the page before it changes anyway.
 const THEME_FALLBACK_MS: u32 = 250;
+/// `WM_TIMER` id of the host window: a close that came while the state was in use is asked
+/// again. A call to the browser (bounds, focus, a posted message) lets messages sent by other
+/// programs in while a handler holds the state, a `WM_CLOSE` among them.
+const CLOSE_AGAIN_TIMER: usize = 4;
+const CLOSE_AGAIN_MS: u32 = 15;
 
 pub struct SettingsHost {
     window: Window,
@@ -189,6 +212,7 @@ impl SettingsHost {
             mode,
             pending_theme: None,
             parked: true,
+            closing: Closing::No,
         }));
 
         let mons = monitors::enumerate();
@@ -310,8 +334,14 @@ impl SettingsHost {
                             Some(0)
                         }
                         msg::WM_TIMER if wparam == THEME_TIMER => {
+                            // The state in use by a message being handled: the timer comes
+                            // again.
+                            let Ok(mut s) = state.try_borrow_mut() else {
+                                return Some(0);
+                            };
                             window::kill_timer(hwnd, THEME_TIMER);
-                            let pending = state.borrow_mut().pending_theme.take();
+                            let pending = s.pending_theme.take();
+                            drop(s);
                             if let Some((mode, mica)) = pending {
                                 tracing::debug!(
                                     ?kind,
@@ -322,11 +352,82 @@ impl SettingsHost {
                             }
                             Some(0)
                         }
+                        // A name typed on the page (栅栏名称) is saved when its box loses the
+                        // keyboard, and a close took the window with the name unsaved. The
+                        // page is told to finish its edit, the window hides at once and goes
+                        // when the page's answer had time to arrive.
+                        msg::WM_CLOSE if kind == HostKind::Settings => {
+                            // A close sent by another program can arrive inside a call to
+                            // the browser that a handler makes with the state in hand (a
+                            // resize, the focus): taking the state here ended PecoFence
+                            // ("already borrowed"). It is asked again once that call is over.
+                            let Ok(mut s) = state.try_borrow_mut() else {
+                                window::set_timer(hwnd, CLOSE_AGAIN_TIMER, CLOSE_AGAIN_MS);
+                                tracing::info!(
+                                    "settings: close asked inside a call to the browser, asked again in a moment"
+                                );
+                                return Some(0);
+                            };
+                            // A page that is not in the window yet (`parked`) has no edit to
+                            // finish: the window goes at once.
+                            let page = match s.closing {
+                                Closing::No if !s.parked => s.webview.take(),
+                                _ => None,
+                            };
+                            let closing = s.closing;
+                            drop(s);
+                            match (closing, page) {
+                                // The timer's: Windows destroys the window.
+                                (Closing::Now, _) => None,
+                                // Asked again while it waits.
+                                (Closing::Asked, _) => Some(0),
+                                // No page yet, or none on screen: nothing to wait for.
+                                (Closing::No, None) => None,
+                                (Closing::No, Some(page)) => {
+                                    let _ = page.post_web_message_as_json(r#"{"type":"closing"}"#);
+                                    {
+                                        let mut s = state.borrow_mut();
+                                        s.webview.get_or_insert(page);
+                                        s.closing = Closing::Asked;
+                                    }
+                                    desktop::hide_window(hwnd);
+                                    window::set_timer(hwnd, CLOSE_TIMER, CLOSE_AFTER_MS);
+                                    tracing::info!(
+                                        wait_ms = CLOSE_AFTER_MS,
+                                        "settings: close asked; hidden while the page finishes its edit"
+                                    );
+                                    Some(0)
+                                }
+                            }
+                        }
+                        msg::WM_TIMER if wparam == CLOSE_AGAIN_TIMER => {
+                            window::kill_timer(hwnd, CLOSE_AGAIN_TIMER);
+                            window::send_message(hwnd, msg::WM_CLOSE, 0, 0);
+                            Some(0)
+                        }
+                        msg::WM_TIMER if wparam == CLOSE_TIMER => {
+                            // The state in use by a message being handled: the timer comes
+                            // again.
+                            let Ok(mut s) = state.try_borrow_mut() else {
+                                return Some(0);
+                            };
+                            window::kill_timer(hwnd, CLOSE_TIMER);
+                            // Opened again meanwhile (the tray icon, a menu): it stays.
+                            let reopened = desktop::is_visible(hwnd);
+                            s.closing = if reopened { Closing::No } else { Closing::Now };
+                            drop(s);
+                            tracing::info!(reopened, "settings: the wait for the page is over");
+                            if !reopened {
+                                window::send_message(hwnd, msg::WM_CLOSE, 0, 0);
+                            }
+                            Some(0)
+                        }
                         msg::WM_ACTIVATE if wparam & 0xffff != 0 && kind == HostKind::Settings => {
                             queue.push(Command::SettingsActivated);
                             None
                         }
                         msg::WM_DESTROY => {
+                            crate::double_ctrl::watch_close_key(hwnd, false);
                             // Where the window stood, for the next open. A maximized or
                             // minimized window has no place of its own to keep.
                             const WS_MAXIMIZE: u32 = 0x0100_0000;
@@ -339,14 +440,24 @@ impl SettingsHost {
                             // Taken out of the state first: closing the browser may let a
                             // message sent by another thread in, whose handling reads the
                             // state (GitHub #166).
-                            let (webview, controller) = {
-                                let mut s = state.borrow_mut();
+                            // The window can go inside a call to the browser that holds the
+                            // state (such a call lets sent messages in): the browser then
+                            // goes with the host, when the App hears `WindowGone`.
+                            let taken = state.try_borrow_mut().ok().map(|mut s| {
                                 s.closed_at = closed_at;
                                 (s.webview.take(), s.controller.take())
-                            };
-                            drop(webview);
-                            if let Some(c) = controller {
-                                let _ = c.close();
+                            });
+                            match taken {
+                                Some((webview, controller)) => {
+                                    drop(webview);
+                                    if let Some(c) = controller {
+                                        let _ = c.close();
+                                    }
+                                }
+                                None => tracing::warn!(
+                                    ?kind,
+                                    "settings: window destroyed inside a call to its browser; the browser goes with the host"
+                                ),
                             }
                             queue.push(Command::WindowGone(hwnd));
                             Some(0)
@@ -401,6 +512,12 @@ impl SettingsHost {
         // Also when the command line asked for it while another program is in front.
         let front = window::claim_foreground(hwnd);
         paint::update_now(hwnd);
+        // About 0.2 s from now WebView2 gives the keyboard to its own window, and only once
+        // its controller is ready, about 0.1 s later, a key pressed there comes to this
+        // window; this thread reads no keys while the controller is made. Alt+F4 pressed in
+        // that time closed nothing, about every second time (stress round marquee-17).
+        // Until the page is in, Alt+F4 is read from the keyboard's raw input.
+        crate::double_ctrl::watch_close_key(hwnd, true);
         let ms = self.opened.elapsed().as_millis() as u64;
         tracing::info!(kind = ?self.kind, ms, front, "settings: window frame shown, the page follows");
     }
@@ -547,6 +664,22 @@ impl SettingsHost {
         let ms = self.opened.elapsed().as_millis() as u64;
         tracing::debug!(ms, "settings: page navigation submitted");
 
+        // The browser's window stays invisible until told. These two calls let in messages
+        // that other programs send: a WM_CLOSE among them destroys the window, and WM_DESTROY
+        // takes the state. Made with the state borrowed, they ended PecoFence with "RefCell
+        // already borrowed" (2 of 33 closes about 0.3 s after the window showed), so the
+        // state gets the browser after them.
+        let _ = controller.set_visible(true);
+        // The window took the keyboard when its frame was shown, before there was a page
+        // to hand it to (`WM_SETFOCUS`).
+        if desktop::foreground_window() == hwnd {
+            let _ = controller.move_focus(windows_webview::MoveFocusReason::Programmatic);
+        }
+        if !desktop::is_window(hwnd) {
+            tracing::info!(?kind, "settings: window closed while its page was shown");
+            let _ = controller.close();
+            return Ok(false);
+        }
         {
             let mut s = self.state.borrow_mut();
             s.controller = Some(controller);
@@ -554,15 +687,6 @@ impl SettingsHost {
         }
         self._registrations = registrations;
         window::set_timer(hwnd, REVEAL_TIMER, REVEAL_FALLBACK_MS);
-        // The browser's window stays invisible until told.
-        if let Some(c) = self.state.borrow().controller.as_ref() {
-            let _ = c.set_visible(true);
-            // The window took the keyboard when its frame was shown, before there was a page
-            // to hand it to (`WM_SETFOCUS`).
-            if desktop::foreground_window() == hwnd {
-                let _ = c.move_focus(windows_webview::MoveFocusReason::Programmatic);
-            }
-        }
         Ok(true)
     }
 
@@ -663,6 +787,19 @@ impl SettingsHost {
         }
     }
 
+    /// The page says it has finished what the close asked of it (`closed`): the hidden
+    /// window goes now, without the rest of its wait.
+    pub fn page_closed(&self) {
+        let asked = self
+            .state
+            .try_borrow()
+            .is_ok_and(|s| s.closing == Closing::Asked);
+        tracing::debug!(asked, "settings: the page finished its edit");
+        if asked {
+            window::set_timer(self.window.hwnd(), CLOSE_TIMER, 1);
+        }
+    }
+
     pub fn post_json(&self, json: &str) {
         if let Some(w) = self.state.borrow().webview.as_ref() {
             let _ = w.post_web_message_as_json(json);
@@ -740,6 +877,8 @@ fn reveal(hwnd: HWND, state: &Rc<RefCell<HostState>>) {
         return;
     };
     window::kill_timer(hwnd, REVEAL_TIMER);
+    // From here on the page has the keyboard and WebView2 hands Alt+F4 to the window.
+    crate::double_ctrl::watch_close_key(hwnd, false);
     if !std::mem::take(&mut s.parked) {
         return;
     }

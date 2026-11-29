@@ -650,6 +650,13 @@ pub fn is_program_path(path: &Path) -> bool {
     })
 }
 
+/// A compressed folder (`.zip`): Windows' own drop target of the file adds what is dropped on
+/// it, as on the Windows desktop and in File Explorer.
+pub fn is_archive_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+}
+
 /// A drag delegated to a program file or an application's `.lnk` (preserving its arguments and
 /// working directory). Keep it for one hover, and call without holding a view's RefCell borrow:
 /// Shell extensions may pump messages. Dropping opens the dragged files and folders, never
@@ -675,6 +682,8 @@ impl ShortcutDropTarget {
         let refused = match &resolved {
             // A Store app's link, or a shortcut that cannot be read.
             None => Some("shortcut without a file target"),
+            // A compressed folder itself (not a shortcut to one): its own target adds the items.
+            Some(p) if !link && is_archive_path(p) && p.is_file() => None,
             // A document or a folder.
             Some(p) if !is_program_path(p) => Some("target is no program"),
             // A broken shortcut, or a program file that is gone.
@@ -974,6 +983,102 @@ pub fn unmarshal_data_object(bytes: &[u8]) -> Result<IDataObject> {
     }
 }
 
+/// The shell's id list of `path`, parsed from the root (the caller frees it with `ILFree`).
+fn id_list_of(path: &Path) -> Option<LPITEMIDLIST> {
+    let w = to_wide(&path.to_string_lossy());
+    let mut pidl: LPITEMIDLIST = std::ptr::null_mut();
+    // SAFETY: string outlives the call; the caller frees the id list.
+    let hr = unsafe { SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut pidl, SFGAOF(0), None) };
+    (hr.is_ok() && !pidl.is_null()).then_some(pidl)
+}
+
+/// The shell's id lists of `paths` (the caller frees each with `ILFree`); unknown paths are
+/// skipped. Each folder is parsed and bound once, and its files are parsed by their names in
+/// it: parsing every path from the root took 0.8 ms a file, so a cut, a copy or the start of
+/// a drag of 2,000 icons stopped the fences for 1.6 s.
+fn id_lists_of(paths: &[&Path]) -> Vec<LPCITEMIDLIST> {
+    windows_core::link!("shell32.dll" "system" fn ILCombine(pidl1: *const ITEMIDLIST, pidl2: *const ITEMIDLIST) -> LPITEMIDLIST);
+    let started = std::time::Instant::now();
+    // SAFETY: plain call; the desktop folder is the root every folder is bound from.
+    let desktop = unsafe { SHGetDesktopFolder() }.ok();
+    // Folder path → its id list and its shell folder; None when it cannot be bound.
+    let mut folders: std::collections::HashMap<&Path, Option<(LPITEMIDLIST, IShellFolder)>> =
+        std::collections::HashMap::new();
+    let mut pidls: Vec<LPCITEMIDLIST> = Vec::with_capacity(paths.len());
+    let mut by_name = 0usize;
+    for p in paths {
+        let in_folder = p.parent().zip(p.file_name()).and_then(|(dir, name)| {
+            let (folder_pidl, folder) = folders
+                .entry(dir)
+                .or_insert_with(|| {
+                    let pidl = id_list_of(dir)?;
+                    // SAFETY: the id list was just parsed; freed when the bind fails.
+                    let bound: Result<IShellFolder> =
+                        unsafe { desktop.as_ref()?.BindToObject(pidl, None) };
+                    match bound {
+                        Ok(folder) => Some((pidl, folder)),
+                        Err(_) => {
+                            // SAFETY: the id list came from SHParseDisplayName.
+                            unsafe { ILFree(Some(pidl)) };
+                            None
+                        }
+                    }
+                })
+                .as_ref()?;
+            let name = to_wide(&name.to_string_lossy());
+            let mut child: LPITEMIDLIST = std::ptr::null_mut();
+            // SAFETY: the name outlives the call; the child id list is freed below.
+            let hr = unsafe {
+                folder.ParseDisplayName(
+                    HWND(std::ptr::null_mut()),
+                    None,
+                    PCWSTR(name.as_ptr()),
+                    None,
+                    &mut child,
+                    std::ptr::null_mut(),
+                )
+            };
+            if hr.is_err() || child.is_null() {
+                return None;
+            }
+            // SAFETY: both id lists are valid; ILCombine copies them, the child is freed.
+            let whole = unsafe {
+                let whole = ILCombine(*folder_pidl, child);
+                ILFree(Some(child));
+                whole
+            };
+            (!whole.is_null()).then_some(whole)
+        });
+        match in_folder {
+            Some(pidl) => {
+                by_name += 1;
+                pidls.push(pidl as LPCITEMIDLIST);
+            }
+            // A drive's root, a folder that cannot be bound, a name it does not take: from
+            // the root, as before.
+            None => {
+                if let Some(pidl) = id_list_of(p) {
+                    pidls.push(pidl as LPCITEMIDLIST);
+                }
+            }
+        }
+    }
+    for (pidl, _) in folders.into_values().flatten() {
+        // SAFETY: each folder's id list came from SHParseDisplayName.
+        unsafe { ILFree(Some(pidl)) };
+    }
+    if paths.len() >= 100 {
+        tracing::debug!(
+            paths = paths.len(),
+            found = pidls.len(),
+            by_name,
+            ms = started.elapsed().as_secs_f32() * 1000.0,
+            "shell id lists of many files"
+        );
+    }
+    pidls
+}
+
 /// The shell's own data object for a set of file-system paths (`CF_HDROP`, shell id lists,
 /// `IShellItemArray` ...) - the same object Explorer hands out when its icons are dragged, so
 /// every drop target (Explorer, Recycle Bin, browsers, mail clients) treats the items as real
@@ -982,17 +1087,7 @@ pub fn data_object_for_paths(paths: &[&Path]) -> Result<IDataObject> {
     if paths.is_empty() {
         return Err(windows_core::Error::from_hresult(E_INVALIDARG));
     }
-    let mut pidls: Vec<LPCITEMIDLIST> = Vec::with_capacity(paths.len());
-    for p in paths {
-        let w = to_wide(&p.to_string_lossy());
-        let mut pidl: LPITEMIDLIST = std::ptr::null_mut();
-        // SAFETY: string outlives the call; pidl is freed below.
-        let hr =
-            unsafe { SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut pidl, SFGAOF(0), None) };
-        if hr.is_ok() && !pidl.is_null() {
-            pidls.push(pidl as LPCITEMIDLIST);
-        }
-    }
+    let pidls = id_lists_of(paths);
     let bound = (|| -> Result<IDataObject> {
         if pidls.is_empty() {
             return Err(windows_core::Error::from_hresult(E_FAIL));
@@ -1115,6 +1210,11 @@ const DRAGDROP_S_DROP: i32 = 0x0004_0100;
 /// nothing.
 pub type SkipDrop = Box<dyn Fn(u32) -> bool>;
 
+/// Asked at every `GiveFeedback` of our own drop source with the effect the target under the
+/// pointer reports: `Some` is the badge and text the drag picture shows instead of the
+/// target's (image, message with `%1`, the name for `%1`), `None` leaves the target's.
+pub type DescribeDrag = Box<dyn Fn(DropEffect) -> Option<(DropImage, String, String)>>;
+
 /// **Runs a nested message loop** until the button is released: the caller must hold no
 /// `RefCell` borrow and must have released mouse capture. Distinguishes a cancelled drag from
 /// a drop nobody accepted (the generated binding folds both into `Ok(0)`). With `skip_drop`
@@ -1125,10 +1225,18 @@ pub fn do_drag_drop(
     data: &IDataObject,
     allowed: u32,
     skip_drop: Option<SkipDrop>,
+    describe: Option<DescribeDrag>,
 ) -> DragOutcome {
     windows_core::link!("shell32.dll" "system" fn SHDoDragDrop(hwnd: HWND, pdata: *mut core::ffi::c_void, pdsrc: *mut core::ffi::c_void, dweffect: u32, pdweffect: *mut u32) -> windows_core::HRESULT);
+    let entered = std::time::Instant::now();
     allow_drop_description_text(data);
-    let source = skip_drop.map(|skip| new_drop_source(data, skip));
+    // The wheel scrolls the fence under the dragged icons, as Explorer's list does.
+    let _wheel = crate::rawinput::DragWheel::start();
+    tracing::debug!(
+        ms = (entered.elapsed().as_secs_f64() * 10_000.0).round() / 10.0,
+        "drag out: the text flag is on the data object and the wheel hook is set"
+    );
+    let source = skip_drop.map(|skip| new_drop_source(data, skip, describe));
     let mut effect: u32 = 0;
     // SAFETY: valid HWND and interfaces; a null IDropSource asks the shell for its default one.
     let hr = unsafe {
@@ -1144,6 +1252,17 @@ pub fn do_drag_drop(
     };
     if hr.is_err() {
         tracing::warn!(error = %windows_core::Error::from_hresult(hr), "SHDoDragDrop failed");
+    }
+    if let Some(s) = source.as_ref() {
+        // SAFETY: `source` still holds its reference, so the object is alive.
+        let o = unsafe { &*(s.as_raw() as *const DropSourceObject) };
+        let (calls, took) = o.feedback.get();
+        tracing::debug!(
+            calls,
+            feedback_ms = (took.as_secs_f64() * 10_000.0).round() / 10.0,
+            describe_ms = (o.describing.get().as_secs_f64() * 10_000.0).round() / 10.0,
+            "drag out: the drop source's own work at the feedback calls"
+        );
     }
     // SAFETY: `source` still holds its reference, so the object is alive.
     let skipped = source
@@ -1203,6 +1322,292 @@ fn allow_drop_description_text(data: &IDataObject) {
     );
 }
 
+// ---- Data object that lets the drop target work in the background ----------------------------
+
+/// `IDataObjectAsyncCapability`.
+const IID_ASYNC_CAPABILITY: GUID = GUID::from_u128(0x3d8b0590_f691_11d2_8ea9_006097df5bd4);
+
+type Raw = *mut core::ffi::c_void;
+
+/// `IDataObject`'s methods with every pointer as an opaque one: the wrapper passes each call
+/// on to the shell's data object as it came.
+#[repr(C)]
+struct DataVtbl {
+    base: windows_core::IUnknown_Vtbl,
+    get_data: unsafe extern "system" fn(Raw, Raw, Raw) -> HRESULT,
+    get_data_here: unsafe extern "system" fn(Raw, Raw, Raw) -> HRESULT,
+    query_get_data: unsafe extern "system" fn(Raw, Raw) -> HRESULT,
+    get_canonical_format: unsafe extern "system" fn(Raw, Raw, Raw) -> HRESULT,
+    set_data: unsafe extern "system" fn(Raw, Raw, Raw, windows_core::BOOL) -> HRESULT,
+    enum_format_etc: unsafe extern "system" fn(Raw, u32, Raw) -> HRESULT,
+    d_advise: unsafe extern "system" fn(Raw, Raw, u32, Raw, Raw) -> HRESULT,
+    d_unadvise: unsafe extern "system" fn(Raw, u32) -> HRESULT,
+    enum_d_advise: unsafe extern "system" fn(Raw, Raw) -> HRESULT,
+}
+
+#[repr(C)]
+struct CapabilityVtbl {
+    base: windows_core::IUnknown_Vtbl,
+    set_async_mode: unsafe extern "system" fn(Raw, windows_core::BOOL) -> HRESULT,
+    get_async_mode: unsafe extern "system" fn(Raw, *mut windows_core::BOOL) -> HRESULT,
+    start_operation: unsafe extern "system" fn(Raw, Raw) -> HRESULT,
+    in_operation: unsafe extern "system" fn(Raw, *mut windows_core::BOOL) -> HRESULT,
+    end_operation: unsafe extern "system" fn(Raw, HRESULT, Raw, u32) -> HRESULT,
+}
+
+/// The shell's data object for dragged files, plus `IDataObjectAsyncCapability` with async mode
+/// on. File Explorer asks a dragged data object for that interface: with it, it returns from
+/// `Drop` at once and copies, moves and asks "replace or skip" on a thread of its own, as it
+/// does for a drag out of one of its own windows. Without it `SHDoDragDrop` returns only when
+/// File Explorer is done, and while a question of its is open no fence takes a click. The
+/// shell's own data objects answer the interface but keep async mode off in another program
+/// (`GetAsyncMode` stays FALSE after `SetAsyncMode(TRUE)`), hence this wrapper. It answers
+/// IUnknown, IDataObject and the capability only: every other interface (IMarshal among them)
+/// is refused, so COM marshals the wrapper itself to the target and every call of the target
+/// arrives on the thread of the drag, where the shell's data object lives. That is why the
+/// vtables are written by hand: an object of `windows_core::implement_decl!` also answers
+/// IAgileObject and IMarshal with the free-threaded marshaler, and the target's calls would
+/// then come on other threads.
+#[repr(C)]
+struct BackgroundDataObject {
+    data: *const DataVtbl,
+    capability: *const CapabilityVtbl,
+    refs: AtomicU32,
+    inner: IDataObject,
+    async_mode: std::cell::Cell<bool>,
+    in_operation: std::cell::Cell<bool>,
+    /// A target called `StartOperation`: it works on after its `Drop` returned.
+    started: std::cell::Cell<bool>,
+}
+
+static DATA_VTBL: DataVtbl = DataVtbl {
+    base: windows_core::IUnknown_Vtbl {
+        QueryInterface: bg_query_interface,
+        AddRef: bg_add_ref,
+        Release: bg_release,
+    },
+    get_data: bg_get_data,
+    get_data_here: bg_get_data_here,
+    query_get_data: bg_query_get_data,
+    get_canonical_format: bg_get_canonical_format,
+    set_data: bg_set_data,
+    enum_format_etc: bg_enum_format_etc,
+    d_advise: bg_d_advise,
+    d_unadvise: bg_d_unadvise,
+    enum_d_advise: bg_enum_d_advise,
+};
+
+static CAPABILITY_VTBL: CapabilityVtbl = CapabilityVtbl {
+    base: windows_core::IUnknown_Vtbl {
+        QueryInterface: cap_query_interface,
+        AddRef: cap_add_ref,
+        Release: cap_release,
+    },
+    set_async_mode: cap_set_async_mode,
+    get_async_mode: cap_get_async_mode,
+    start_operation: cap_start_operation,
+    in_operation: cap_in_operation,
+    end_operation: cap_end_operation,
+};
+
+/// Wraps the shell's data object of a file drag so that the drop target may work in the
+/// background (see `BackgroundDataObject`).
+pub fn background_capable(inner: IDataObject) -> IDataObject {
+    let object = Box::new(BackgroundDataObject {
+        data: &DATA_VTBL,
+        capability: &CAPABILITY_VTBL,
+        refs: AtomicU32::new(1),
+        inner,
+        async_mode: std::cell::Cell::new(true),
+        in_operation: std::cell::Cell::new(false),
+        started: std::cell::Cell::new(false),
+    });
+    // SAFETY: a valid COM object with one owned reference, transferred to the wrapper.
+    unsafe { IDataObject::from_raw(Box::into_raw(object).cast()) }
+}
+
+/// Did a drop target start to work in the background on `data` (a data object of
+/// `background_capable`)? Then the effect `SHDoDragDrop` returned is `None`: the target tells
+/// the real one when it is done.
+pub fn background_started(data: &IDataObject) -> bool {
+    let raw = data.as_raw();
+    // SAFETY: the first field of any COM object is its vtable pointer; only our own object,
+    // known by its vtable, is read further.
+    unsafe {
+        let ours = std::ptr::eq(*(raw as *const *const DataVtbl), &DATA_VTBL);
+        ours && (*(raw as *const BackgroundDataObject)).started.get()
+    }
+}
+
+/// The wrapper behind an interface pointer of its capability interface.
+unsafe fn bg_of_capability(this: Raw) -> Raw {
+    // SAFETY: `this` points at the `capability` field of a live BackgroundDataObject.
+    unsafe {
+        (this as *mut u8)
+            .sub(std::mem::offset_of!(BackgroundDataObject, capability))
+            .cast()
+    }
+}
+
+/// The shell's data object behind the wrapper, and its vtable.
+unsafe fn bg_inner(this: Raw) -> (Raw, *const DataVtbl) {
+    // SAFETY: COM contract: `this` is a live BackgroundDataObject, whose `inner` is a live
+    // IDataObject (its first field is its vtable).
+    unsafe {
+        let raw = (*(this as *const BackgroundDataObject)).inner.as_raw();
+        (raw, *(raw as *const *const DataVtbl))
+    }
+}
+
+unsafe extern "system" fn bg_query_interface(
+    this: Raw,
+    iid: *const GUID,
+    out: *mut Raw,
+) -> HRESULT {
+    // SAFETY: COM contract: `this` is a live BackgroundDataObject, `iid` / `out` are valid.
+    unsafe {
+        if out.is_null() {
+            return E_POINTER;
+        }
+        let iid = &*iid;
+        if *iid == IDataObject::IID || *iid == windows_core::IUnknown::IID {
+            bg_add_ref(this);
+            *out = this;
+            S_OK
+        } else if *iid == IID_ASYNC_CAPABILITY {
+            bg_add_ref(this);
+            *out =
+                core::ptr::addr_of_mut!((*(this as *mut BackgroundDataObject)).capability).cast();
+            S_OK
+        } else {
+            *out = core::ptr::null_mut();
+            E_NOINTERFACE
+        }
+    }
+}
+
+unsafe extern "system" fn bg_add_ref(this: Raw) -> u32 {
+    // SAFETY: COM contract.
+    unsafe {
+        (*(this as *mut BackgroundDataObject))
+            .refs
+            .fetch_add(1, Ordering::AcqRel)
+            + 1
+    }
+}
+
+unsafe extern "system" fn bg_release(this: Raw) -> u32 {
+    // SAFETY: COM contract; the box is freed exactly when the count reaches zero.
+    unsafe {
+        let obj = this as *mut BackgroundDataObject;
+        let remaining = (*obj).refs.fetch_sub(1, Ordering::AcqRel) - 1;
+        if remaining == 0 {
+            drop(Box::from_raw(obj));
+        }
+        remaining
+    }
+}
+
+/// One method of the wrapper's IDataObject: the call goes on to the same method of the shell's
+/// data object with the caller's own arguments.
+macro_rules! forward {
+    ($name:ident, $method:ident $(, $arg:ident: $ty:ty)*) => {
+        unsafe extern "system" fn $name(this: Raw $(, $arg: $ty)*) -> HRESULT {
+            // SAFETY: COM contract, see `bg_inner`; the arguments are passed on untouched.
+            unsafe {
+                let (raw, vtbl) = bg_inner(this);
+                ((*vtbl).$method)(raw $(, $arg)*)
+            }
+        }
+    };
+}
+forward!(bg_get_data, get_data, format: Raw, medium: Raw);
+forward!(bg_get_data_here, get_data_here, format: Raw, medium: Raw);
+forward!(bg_query_get_data, query_get_data, format: Raw);
+forward!(bg_get_canonical_format, get_canonical_format, format: Raw, out: Raw);
+forward!(bg_set_data, set_data, format: Raw, medium: Raw, release: windows_core::BOOL);
+forward!(bg_enum_format_etc, enum_format_etc, direction: u32, out: Raw);
+forward!(bg_d_advise, d_advise, format: Raw, advf: u32, sink: Raw, connection: Raw);
+forward!(bg_d_unadvise, d_unadvise, connection: u32);
+forward!(bg_enum_d_advise, enum_d_advise, out: Raw);
+
+unsafe extern "system" fn cap_query_interface(
+    this: Raw,
+    iid: *const GUID,
+    out: *mut Raw,
+) -> HRESULT {
+    // SAFETY (this and the two below): the capability interface shares the wrapper's IUnknown.
+    unsafe { bg_query_interface(bg_of_capability(this), iid, out) }
+}
+
+unsafe extern "system" fn cap_add_ref(this: Raw) -> u32 {
+    unsafe { bg_add_ref(bg_of_capability(this)) }
+}
+
+unsafe extern "system" fn cap_release(this: Raw) -> u32 {
+    unsafe { bg_release(bg_of_capability(this)) }
+}
+
+unsafe extern "system" fn cap_set_async_mode(this: Raw, on: windows_core::BOOL) -> HRESULT {
+    // SAFETY (this and the four below): COM contract, see `bg_of_capability`; the out
+    // pointers are checked.
+    unsafe {
+        let obj = bg_of_capability(this) as *const BackgroundDataObject;
+        (*obj).async_mode.set(on.as_bool());
+    }
+    S_OK
+}
+
+unsafe extern "system" fn cap_get_async_mode(this: Raw, on: *mut windows_core::BOOL) -> HRESULT {
+    unsafe {
+        if on.is_null() {
+            return E_POINTER;
+        }
+        let obj = bg_of_capability(this) as *const BackgroundDataObject;
+        *on = windows_core::BOOL::from((*obj).async_mode.get());
+    }
+    S_OK
+}
+
+unsafe extern "system" fn cap_start_operation(this: Raw, _reserved: Raw) -> HRESULT {
+    unsafe {
+        let obj = bg_of_capability(this) as *const BackgroundDataObject;
+        (*obj).in_operation.set(true);
+        (*obj).started.set(true);
+    }
+    tracing::info!("drag out: the target works on the files in the background");
+    S_OK
+}
+
+unsafe extern "system" fn cap_in_operation(this: Raw, on: *mut windows_core::BOOL) -> HRESULT {
+    unsafe {
+        if on.is_null() {
+            return E_POINTER;
+        }
+        let obj = bg_of_capability(this) as *const BackgroundDataObject;
+        *on = windows_core::BOOL::from((*obj).in_operation.get());
+    }
+    S_OK
+}
+
+unsafe extern "system" fn cap_end_operation(
+    this: Raw,
+    result: HRESULT,
+    _reserved: Raw,
+    effects: u32,
+) -> HRESULT {
+    unsafe {
+        let obj = bg_of_capability(this) as *const BackgroundDataObject;
+        (*obj).in_operation.set(false);
+    }
+    tracing::info!(
+        hresult = result.0,
+        effects,
+        "drag out: the target has finished its work in the background"
+    );
+    S_OK
+}
+
 // ---- Drop source (the shell's default one plus `SkipDrop`) -----------------------------------
 
 #[repr(C)]
@@ -1223,6 +1628,17 @@ struct DropSourceObject {
     /// The button that carries the drag (`MK_LBUTTON` or `MK_RBUTTON`), known from the first
     /// `QueryContinueDrag`; 0 before it.
     button: std::cell::Cell<u32>,
+    /// When the source was made, just before the shell's drag loop was called.
+    made: std::time::Instant,
+    /// `GiveFeedback` calls of this drag and the time they took, for the log.
+    feedback: std::cell::Cell<(u32, std::time::Duration)>,
+    /// The part of it spent in `describe`.
+    describing: std::cell::Cell<std::time::Duration>,
+    describe: Option<DescribeDrag>,
+    /// The description `describe` put on the data object, while it stands there.
+    ours: std::cell::RefCell<Option<RawDescription>>,
+    /// What the target had written before ours went over it.
+    theirs: std::cell::RefCell<Option<RawDescription>>,
 }
 
 static SOURCE_VTBL: DropSourceVtbl = DropSourceVtbl {
@@ -1235,7 +1651,11 @@ static SOURCE_VTBL: DropSourceVtbl = DropSourceVtbl {
     give_feedback: source_give_feedback,
 };
 
-fn new_drop_source(data: &IDataObject, skip_drop: SkipDrop) -> IDropSource {
+fn new_drop_source(
+    data: &IDataObject,
+    skip_drop: SkipDrop,
+    describe: Option<DescribeDrag>,
+) -> IDropSource {
     let object = Box::new(DropSourceObject {
         vtbl: &SOURCE_VTBL,
         refs: AtomicU32::new(1),
@@ -1243,6 +1663,12 @@ fn new_drop_source(data: &IDataObject, skip_drop: SkipDrop) -> IDropSource {
         skip_drop,
         skipped: std::cell::Cell::new(false),
         button: std::cell::Cell::new(0),
+        made: std::time::Instant::now(),
+        feedback: std::cell::Cell::new((0, std::time::Duration::ZERO)),
+        describing: std::cell::Cell::new(std::time::Duration::ZERO),
+        describe,
+        ours: std::cell::RefCell::new(None),
+        theirs: std::cell::RefCell::new(None),
     });
     // SAFETY: a valid COM object with one owned reference, transferred to the wrapper.
     unsafe { IDropSource::from_raw(Box::into_raw(object).cast()) }
@@ -1328,8 +1754,11 @@ unsafe extern "system" fn source_query_continue_drag(
     let obj = unsafe { &*(this as *const DropSourceObject) };
     if obj.button.get() == 0 {
         let button = carrying_button(key_state);
+        // The shell's loop asks this first: the time since it was called went into the
+        // drag picture and the shell's own start.
         tracing::debug!(
             right = button == MK_RBUTTON,
+            shell_start_ms = (obj.made.elapsed().as_secs_f64() * 10_000.0).round() / 10.0,
             "drag out: which button carries it"
         );
         obj.button.set(button);
@@ -1361,13 +1790,74 @@ unsafe extern "system" fn source_give_feedback(
     this: *mut core::ffi::c_void,
     effect: u32,
 ) -> HRESULT {
-    const DRAGDROP_S_USEDEFAULTCURSORS: HRESULT = HRESULT(0x0004_0102);
+    let started = std::time::Instant::now();
     // SAFETY: COM contract — `this` is a live DropSourceObject.
     let obj = unsafe { &*(this as *const DropSourceObject) };
+    let hr = give_feedback(obj, effect);
+    let (calls, took) = obj.feedback.get();
+    obj.feedback.set((calls + 1, took + started.elapsed()));
+    hr
+}
+
+fn give_feedback(obj: &DropSourceObject, effect: u32) -> HRESULT {
+    const DRAGDROP_S_USEDEFAULTCURSORS: HRESULT = HRESULT(0x0004_0102);
     if data_dword(&obj.data, "IsShowingLayered", &IS_SHOWING_LAYERED_FORMAT).unwrap_or(0) == 0 {
         return DRAGDROP_S_USEDEFAULTCURSORS;
     }
-    if let Some(window) = data_dword(&obj.data, "DragWindow", &DRAG_WINDOW_FORMAT) {
+    let window = data_dword(&obj.data, "DragWindow", &DRAG_WINDOW_FORMAT)
+        .map(|w| HWND(w as usize as *mut core::ffi::c_void));
+    // Our own text for a place whose window is not ours (the strip of desktop beside a fence
+    // that takes the icons): written after the target's, at every call, since the target
+    // writes its own again whenever it likes. The target's comes back when ours ends.
+    let mut effect = effect;
+    if let Some(describe) = &obj.describe {
+        let asked = std::time::Instant::now();
+        let wanted = describe(DropEffect::from_raw(effect))
+            .map(|(image, message, insert)| (image.to_raw(), message, insert));
+        obj.describing.set(obj.describing.get() + asked.elapsed());
+        // The description on the data object is read only when ours is wanted or stands
+        // there: at every other call (the pointer over a fence or another program) there
+        // is nothing to write, and the read was a `GetData` at every pointer move.
+        let now = (wanted.is_some() || obj.ours.borrow().is_some())
+            .then(|| drop_description(&obj.data))
+            .flatten();
+        let changed = match wanted {
+            Some(desc) => {
+                effect = DROPEFFECT_MOVE as u32;
+                if now.as_ref() == Some(&desc) {
+                    false
+                } else {
+                    if now != *obj.ours.borrow() {
+                        *obj.theirs.borrow_mut() = now;
+                    }
+                    set_drop_description_raw(&obj.data, desc.0, &desc.1, &desc.2);
+                    *obj.ours.borrow_mut() = Some(desc);
+                    true
+                }
+            }
+            None => match obj.ours.borrow_mut().take() {
+                Some(ours) if now.as_ref() == Some(&ours) => {
+                    let theirs = obj.theirs.borrow_mut().take();
+                    let (image, message, insert) = theirs.unwrap_or((
+                        DropImage::Invalid.to_raw(),
+                        String::new(),
+                        String::new(),
+                    ));
+                    set_drop_description_raw(&obj.data, image, &message, &insert);
+                    true
+                }
+                _ => false,
+            },
+        };
+        if changed && let Some(window) = window {
+            // `DDWM_UPDATEWINDOW`: the drag picture reads the description again.
+            // SAFETY: posting to a window handle; a stale one just fails.
+            unsafe {
+                let _ = PostMessageW(Some(window), WM_USER as u32 + 3, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+    if let Some(window) = window {
         let badge = match DropEffect::from_raw(effect) {
             DropEffect::None => 1,
             DropEffect::Move => 2,
@@ -1376,12 +1866,7 @@ unsafe extern "system" fn source_give_feedback(
         };
         // SAFETY: posting to a window handle; a stale one just fails.
         unsafe {
-            let _ = PostMessageW(
-                Some(HWND(window as usize as *mut core::ffi::c_void)),
-                WM_USER as u32 + 2,
-                WPARAM(badge),
-                LPARAM(0),
-            );
+            let _ = PostMessageW(Some(window), WM_USER as u32 + 2, WPARAM(badge), LPARAM(0));
         }
     }
     crate::window::set_standard_cursor(crate::window::StandardCursor::Arrow);
@@ -1594,6 +2079,33 @@ fn copy_wide_fixed<const N: usize>(dst: &mut [u16; N], s: &str) {
 /// e.g. "移动到 <insert>" with the matching badge instead of the legacy cursor glyph. Sources
 /// that refuse `SetData` are ignored (their image just keeps the default look).
 pub fn set_drop_description(data: &IDataObject, image: DropImage, message: &str, insert: &str) {
+    set_drop_description_raw(data, image.to_raw(), message, insert);
+}
+
+/// A drop description as it stands on a data object: `DROPIMAGETYPE`, message, insert.
+type RawDescription = (i32, String, String);
+
+/// The drop description on the data object now, if any.
+fn drop_description(data: &IDataObject) -> Option<RawDescription> {
+    let bytes = hglobal_bytes(data, &drop_description_format())?;
+    if bytes.len() < size_of::<DROPDESCRIPTION>() {
+        return None;
+    }
+    let wide = |from: usize| -> String {
+        let units: Vec<u16> = bytes[from..from + 2 * 260]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
+            .take_while(|&u| u != 0)
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    let image = i32::from_le_bytes(bytes[..4].try_into().ok()?);
+    Some((image, wide(4), wide(4 + 2 * 260)))
+}
+
+fn set_drop_description_raw(data: &IDataObject, image: i32, message: &str, insert: &str) {
     windows_core::link!("kernel32.dll" "system" fn GlobalAlloc(uflags: u32, dwbytes: usize) -> HGLOBAL);
     windows_core::link!("kernel32.dll" "system" fn GlobalFree(hmem: HGLOBAL) -> HGLOBAL);
     const GMEM_MOVEABLE_ZEROINIT: u32 = 0x0042;
@@ -1610,7 +2122,7 @@ pub fn set_drop_description(data: &IDataObject, image: DropImage, message: &str,
             let _ = GlobalFree(hmem);
             return;
         }
-        (*ptr).r#type = image.to_raw();
+        (*ptr).r#type = image;
         copy_wide_fixed(&mut (*ptr).sz_message, message);
         copy_wide_fixed(&mut (*ptr).sz_insert, insert);
         let _ = GlobalUnlock(hmem);
@@ -1812,5 +2324,44 @@ mod effect_tests {
         assert_eq!(DropImage::for_effect(DropEffect::Move), DropImage::Move);
         assert_eq!(DropImage::for_effect(DropEffect::None), DropImage::None);
         assert_eq!(size_of::<DROPDESCRIPTION>(), 4 + 2 * 260 * 2);
+    }
+
+    /// `id_lists_of` parses each folder once and its files by name: the id lists are the ones
+    /// a parse of every path from the root gives, in the order asked, without the unknown.
+    #[test]
+    fn id_lists_by_folder_are_the_ones_parsed_from_the_root() {
+        windows_core::link!("shell32.dll" "system" fn ILIsEqual(pidl1: *const ITEMIDLIST, pidl2: *const ITEMIDLIST) -> windows_core::BOOL);
+        let _sta = crate::com::StaGuard::init();
+        let dir = std::env::temp_dir().join(format!("pecofence-idl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub 夹")).unwrap();
+        let mut paths: Vec<std::path::PathBuf> =
+            (0..40).map(|i| dir.join(format!("文件 {i}.txt"))).collect();
+        paths.push(dir.join("sub 夹").join("inner.txt"));
+        for p in &paths {
+            std::fs::write(p, "x").unwrap();
+        }
+        paths.push(dir.join("sub 夹"));
+        let missing = dir.join("not there.txt");
+        let mut asked: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+        asked.insert(3, &missing);
+        let lists = id_lists_of(&asked);
+        assert_eq!(lists.len(), paths.len());
+        for (p, got) in paths.iter().zip(&lists) {
+            let want = id_list_of(p).unwrap();
+            // SAFETY: both id lists are valid until freed below.
+            assert!(
+                unsafe { ILIsEqual(*got, want) }.as_bool(),
+                "{}",
+                p.display()
+            );
+            // SAFETY: parsed above.
+            unsafe { ILFree(Some(want)) };
+        }
+        for l in lists {
+            // SAFETY: each came from `id_lists_of`.
+            unsafe { ILFree(Some(l)) };
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

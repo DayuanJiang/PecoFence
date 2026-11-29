@@ -433,12 +433,17 @@ impl FenceViewState {
     /// the pointer, as those branches track the offset themselves, and while Windows' size or
     /// move loop runs: that loop reads a posted WM_MOUSEMOVE as a pointer position on the
     /// screen, so a refresh posted when icons finished gliding after a column change made the
-    /// held edge jump to another width and back, about five times a second.
+    /// held edge jump to another width and back, about five times a second. Skipped too while
+    /// something is dragged over the fence (a drag counts as the pointer on it): OLE's drag
+    /// loop, which runs on this thread for a drag out of our own fences, reads the posted
+    /// message as "the button is up" and ends the drag at once, as a drop on another window.
     pub(super) fn request_hover_refresh(&self) {
         if !self.mouse_inside
             || self.marquee.is_some()
             || self.drag.is_some()
             || self.ole_drag
+            || super::dnd::FenceDropHandler::internal().is_some()
+            || window::key_down_async(msg::VK_LBUTTON)
             || self.scrollbar_pressed()
             || self
                 .behavior
@@ -455,6 +460,85 @@ impl FenceViewState {
             0,
             msg::make_lparam(pt.x, pt.y),
         );
+    }
+
+    /// A wheel notch scrolls the content under a resting pointer: the hover goes at once to
+    /// the icon the glide brings under the pointer (the one under it where the glide ends), as
+    /// Explorer highlights the row under the pointer in the frame of the scroll. It stayed on
+    /// the icon that scrolls away for the whole glide and moved over only when the glide had
+    /// ended (`request_hover_refresh`), about a third of a second after the notch.
+    /// A notch that comes while the content still glides (`was_gliding`: the wheel keeps
+    /// turning) takes the hover away instead; the glide's end gives it to the icon under the
+    /// pointer. A hover that hopped ahead with every notch would fade at every frame, and a
+    /// frame with a fade in it draws every icon again where a plain scroll frame moves the
+    /// picture it has (perf-09: 2.4 ms against 0.8 ms a frame with 500 files on the test box).
+    /// True when the hover changed.
+    pub(super) fn hover_follows_wheel(&mut self, x_px: i32, y_px: i32, was_gliding: bool) -> bool {
+        let to = if was_gliding {
+            None
+        } else {
+            self.hit_item_at(x_px, y_px, self.scroll_target(), false)
+        };
+        self.hover_goes_ahead(x_px, y_px, to, "wheel")
+    }
+
+    /// Icons glide to new places under a resting pointer (a delete, an undo, a paste, a sort):
+    /// the hover goes at once to the icon that comes to rest under the pointer. It rode along
+    /// on the icon that glides away and moved over when the glides had ended.
+    pub(super) fn hover_follows_layout(&mut self) -> bool {
+        if !self.mouse_inside {
+            return false;
+        }
+        let pt = window::screen_to_client(self.hwnd, window::cursor_pos());
+        let to = self.hit_item_at(pt.x, pt.y, self.scroll_target(), true);
+        self.hover_goes_ahead(pt.x, pt.y, to, "layout")
+    }
+
+    /// Gives the hover to `to`, the icon a motion that just began brings under the pointer at
+    /// client px (`x_px`, `y_px`). Left alone where `request_hover_refresh` leaves the hover
+    /// alone, and over the scroll bar. With Explorer's single-click open the wait before the
+    /// icon is selected starts again, as for a pointer that came onto it (`on_mousemove`).
+    fn hover_goes_ahead(
+        &mut self,
+        x_px: i32,
+        y_px: i32,
+        to: Option<usize>,
+        why: &'static str,
+    ) -> bool {
+        if !self.mouse_inside
+            || self.marquee.is_some()
+            || self.drag.is_some()
+            || self.ole_drag
+            || super::dnd::FenceDropHandler::internal().is_some()
+            || window::key_down_async(msg::VK_LBUTTON)
+            || self.scrollbar_pressed()
+            || self.scrollbar_hit(x_px, y_px).is_some()
+        {
+            return false;
+        }
+        let from = self.hover;
+        let (changed, _) = self.set_hover(to, self.title_hover);
+        if !changed {
+            return false;
+        }
+        tracing::debug!(
+            fence = %self.fence_id,
+            why,
+            ?from,
+            ?to,
+            offset = self.scroll_y,
+            target = self.scroll_target(),
+            "the hover goes to the icon the motion brings under the pointer"
+        );
+        if self.behavior.single_click.get() {
+            if to.is_some() {
+                window::set_timer(self.hwnd, TIMER_HOVER_SELECT, Tooltip::hover_delay_ms());
+            } else {
+                window::kill_timer(self.hwnd, TIMER_HOVER_SELECT);
+            }
+        }
+        self.frames.request();
+        true
     }
 
     /// Cancels an armed slow-double-click rename.
@@ -648,10 +732,18 @@ impl FenceViewState {
             return;
         }
         self.mouse_inside = inside;
+        if !inside {
+            self.queue.push(Command::PointerLeftFence(self.active));
+        }
         self.sync_idle_fade(Instant::now());
         // A locked fence shows its lock glyph while the pointer is over it.
         if self.title_on_hover() || self.is_clear() || self.locked {
             let _ = self.redraw_chrome_only();
+        }
+        // 图标融入背景: the icons of the fence the pointer is in show as they are.
+        if !self.items.is_empty() && self.icons.borrow().calm() {
+            tracing::debug!(fence = %self.fence_id, inside, "calm icons follow the pointer");
+            let _ = self.redraw_content();
         }
         if self.behavior.hide_inactive_scrollbar.get() {
             if inside {
@@ -662,6 +754,11 @@ impl FenceViewState {
                 self.note_scroll_activity();
             }
         }
+    }
+
+    /// 图标融入背景 shows on this fence now: the switch is on and the pointer is elsewhere.
+    pub(super) fn calm_icons(&self) -> bool {
+        !self.mouse_inside && self.icons.borrow().calm()
     }
 
     /// Marquee rectangle in content-local DIPs (visual coordinates, already scrolled).

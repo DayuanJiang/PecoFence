@@ -50,6 +50,15 @@ pub struct Release {
     pub store_line: Option<String>,
     /// The setup EXE, when the release has one.
     pub setup: Option<SetupAsset>,
+    /// The portable zip, which the ZIP edition replaces its own files with (`zip_update`).
+    pub zip: Option<ZipAsset>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ZipAsset {
+    pub url: String,
+    /// The size the release lists: a download of another size is not unpacked.
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,6 +80,8 @@ struct ApiRelease {
 struct ApiAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    size: u64,
 }
 
 /// The first sentence of release notes in Markdown: the first line with words that is no
@@ -195,6 +206,10 @@ pub fn setup_name(version: &str) -> String {
     format!("pecofence-v{version}-x64-setup.exe")
 }
 
+pub fn zip_name(version: &str) -> String {
+    format!("pecofence-v{version}-x64-portable.zip")
+}
+
 /// Parses `releases/latest`. Files only count at their exact place under `download_base`
 /// (`<base><tag>/<name>`), so an unexpected response cannot point setup somewhere else; the
 /// release page is built from the tag rather than taken from the response.
@@ -209,10 +224,13 @@ pub fn parse_release(json: &str, download_base: &str) -> Result<Release, String>
         let url = format!("{download_base}{}/{wanted}", api.tag_name);
         api.assets
             .iter()
-            .any(|a| a.name == wanted && a.browser_download_url == url)
-            .then_some(url)
+            .find(|a| a.name == wanted && a.browser_download_url == url)
+            .map(|a| (url, a.size))
     };
-    let setup = asset(&name).map(|url| SetupAsset { name, url });
+    let setup = asset(&name).map(|(url, _)| SetupAsset { name, url });
+    let zip = asset(&zip_name(version))
+        .filter(|(_, size)| *size > 0)
+        .map(|(url, size)| ZipAsset { url, size });
     Ok(Release {
         version: version.to_string(),
         summary: first_sentence(api.body.as_deref().unwrap_or("")),
@@ -222,16 +240,19 @@ pub fn parse_release(json: &str, download_base: &str) -> Result<Release, String>
             api.tag_name
         ),
         setup,
+        zip,
     })
 }
 
 /// The site's `update.json`: the latest published release's version, whether it has a setup,
-/// and the first point of its Store notes per UI language.
+/// the size of its portable zip, and the first point of its Store notes per UI language.
 #[derive(Deserialize)]
 struct SiteUpdate {
     version: String,
     #[serde(default)]
     setup: bool,
+    #[serde(default)]
+    zip: u64,
     #[serde(default)]
     notes: std::collections::HashMap<String, String>,
 }
@@ -254,6 +275,14 @@ pub fn parse_site_update(
         url: format!("{download_base}v{}/{name}", file.version),
         name,
     });
+    let zip = (file.zip > 0).then(|| ZipAsset {
+        url: format!(
+            "{download_base}v{}/{}",
+            file.version,
+            zip_name(&file.version)
+        ),
+        size: file.zip,
+    });
     let store_line = file
         .notes
         .get(ui_language)
@@ -265,6 +294,7 @@ pub fn parse_site_update(
         summary: String::new(),
         store_line,
         setup,
+        zip,
     })
 }
 
@@ -307,7 +337,7 @@ mod tests {
     fn release_json(tag: &str, assets: &[(&str, &str)]) -> String {
         let assets: Vec<_> = assets
             .iter()
-            .map(|(name, url)| serde_json::json!({ "name": name, "browser_download_url": url }))
+            .map(|(name, url)| serde_json::json!({ "name": name, "browser_download_url": url, "size": 5_000_000 }))
             .collect();
         serde_json::json!({
             "tag_name": tag,
@@ -363,6 +393,36 @@ mod tests {
             Some(SetupAsset {
                 name: "pecofence-v0.1.4-x64-setup.exe".into(),
                 url: exe,
+            })
+        );
+        // The zip listed there is somewhere else: not offered.
+        assert_eq!(release.zip, None);
+    }
+
+    /// The ZIP edition's file: the release's portable zip at its place, with the listed size.
+    #[test]
+    fn picks_the_portable_zip_with_its_size() {
+        let zip = format!("{BASE}v0.5.2/pecofence-v0.5.2-x64-portable.zip");
+        let json = release_json("v0.5.2", &[("pecofence-v0.5.2-x64-portable.zip", &zip)]);
+        let release = parse_release(&json, BASE).unwrap();
+        assert_eq!(
+            release.zip,
+            Some(ZipAsset {
+                url: zip.clone(),
+                size: 5_000_000
+            })
+        );
+        assert_eq!(release.setup, None);
+        // An answer without a size gives no zip to check the download against.
+        let sizeless = json.replace(r#""size":5000000"#, r#""size":0"#);
+        assert_eq!(parse_release(&sizeless, BASE).unwrap().zip, None);
+        // The site's copy names the size alone; the address is built here.
+        let site = parse_site_update(r#"{"version":"0.5.2","zip":4321}"#, BASE, "en").unwrap();
+        assert_eq!(
+            site.zip,
+            Some(ZipAsset {
+                url: zip,
+                size: 4321
             })
         );
     }
@@ -432,6 +492,8 @@ mod tests {
         // A release without a setup, and versions that are none.
         let zip_only = parse_site_update(r#"{"version":"0.3.4"}"#, BASE, "en").unwrap();
         assert_eq!(zip_only.setup, None);
+        // A site file from before the zip's size was written: the release page, as before.
+        assert_eq!(zip_only.zip, None);
         assert!(parse_site_update(r#"{"version":"0.3.4/../x","setup":true}"#, BASE, "en").is_err());
         assert!(parse_site_update(r#"{"version":"latest"}"#, BASE, "en").is_err());
         assert!(parse_site_update("<html>captive portal</html>", BASE, "en").is_err());

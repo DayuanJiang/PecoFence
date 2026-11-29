@@ -60,6 +60,8 @@ function Column($prefix, $x, $count, $files) {
 }
 
 Case 'setup'
+# Animations on, as a user has them, whatever the test before this one left.
+$AnimWas = [Anim]::Get(); [Anim]::Set($true)
 CloseWindows
 PfStart -Script @('sleep 3600000'); Start-Sleep -Seconds 2
 ClearFences | Out-Null
@@ -139,19 +141,25 @@ foreach ($push in 'true', 'false') {
 
 Case 'push off: from a hover peek onto a fence it covers partly'
 # A0's peek covers A1 to A4 and the left half of D0. The pointer goes down inside A0, then out
-# onto D0's right half and rests there: D0 opens only once A0's peek has rolled up.
+# onto D0's right half and rests there: D0 opens only once A0's peek no longer reaches over it.
+# (With animations on that is while A0 is still rolling up above it, as in 0.5.1; the check
+# asked for A0 to be rolled up all the way first, which held only with animations off, and
+# this file took whatever an earlier test had left: 1 failure in the whole suite on ff32b6a5,
+# the same on the build from before the round.)
 $f0 = Faded 'D0' 'true'
 HoverTitle A0; Start-Sleep -Milliseconds 1400
 Check 'the peek covers D0 partly: D0 fades out' ((WinH A0) -ge 298 -and ((Faded 'D0' 'true') - $f0) -eq 1) "A0 $(WinH A0) px, D0 faded out $((Faded 'D0' 'true') - $f0) times"
+$aTop = (Win A0).T; $dTop = (Win D0).T
 [SeTop]::Track((Hw A0), (Hw D0))
 Glide 142 58 300 300 8 25; Start-Sleep -Milliseconds 200
 Glide 300 300 420 298 6 25; [G]::MoveTo(421, 298); Start-Sleep -Milliseconds 2500
 $rows = @([SeTop]::Stop() | ForEach-Object { $s = $_ -split ' '; [pscustomobject]@{ ms = [int]$s[0]; a = [int]$s[1]; d = [int]$s[2] } })
-$aShut = @($rows | Where-Object { $_.a -le $TitleH + 2 } | Select-Object -First 1)
 $dOpen = @($rows | Where-Object { $_.d -gt $TitleH + 4 } | Select-Object -First 1)
+# Samples in which D0 is opening while A0's lower edge is still below D0's top.
+$under = @($rows | Where-Object { $_.d -gt $TitleH + 4 -and $aTop + $_.a -gt $dTop })
 $line = ($rows | ForEach-Object { "+$($_.ms):$($_.a)/$($_.d)" }) -join ' '
 Shot 'D-after-peek'
-Check 'D0 opens only after A0 rolled up, and it does open' ($aShut.Count -eq 1 -and $dOpen.Count -eq 1 -and $dOpen[0].ms -ge $aShut[0].ms -and (WinH D0) -gt 100) "heights A0/D0: $line"
+Check 'D0 opens only once A0 no longer reaches over it, and it does open' ($dOpen.Count -eq 1 -and $under.Count -eq 0 -and (WinH D0) -gt 100) "A0 top $aTop, D0 top $dTop; heights A0/D0: $line"
 Park; Start-Sleep -Milliseconds 1500
 
 Case 'push off: the fence below goes away, and a restart'
@@ -185,4 +193,5 @@ $bTops = @($b | Select-Object -First 7 | ForEach-Object { (Win $_).T })
 Check 'after a restart: B0 comes back rolled up, 300 px saved, the fences under it where they were' ((WinH B0) -le $TitleH + 2 -and (FenceGet B0).rolledUp -and (SavedH B0) -eq 300 -and ($bTops -join ',') -eq '40,84,128,172,216,260,304') "B0 $(WinH B0) px rolled=$((FenceGet B0).rolledUp) saved h $(SavedH B0); tops $($bTops -join ','); overlap moves at the start: $((LogCount 'overlapping fence moved') - $moved0)"
 Pf settings set rollUp.pushNeighbors true | Out-Null
 PfQuit
+[Anim]::Set($AnimWas)
 foreach ($n in $names) { Remove-Item -LiteralPath (Join-Path $PfDesk $n) -Force -ErrorAction SilentlyContinue }

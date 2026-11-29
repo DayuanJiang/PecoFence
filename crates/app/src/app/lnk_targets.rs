@@ -3,7 +3,8 @@
 //! drive (its own STA), one cache by path and modified time shared by them. The UI asks with
 //! [`known`], which never reads; [`ask`] queues an unknown one (or, without a time, a check of a
 //! known one against its file), and the control window gets [`WM_APP_LNK_TARGETS`] once a batch
-//! is done: the Peek list and the fence filters then show the rows they held back.
+//! is done: the Peek list and the fence filters then show the rows they held back, and the
+//! desktop sync files the new shortcuts it kept out meanwhile (`App::hold_unread_shortcuts`).
 
 use pecofence_platform::com::{StaGuard, StaSender, sta_channel};
 use pecofence_platform::{HWND, shell, window};
@@ -18,6 +19,10 @@ use std::time::Instant;
 pub(super) const WM_APP_LNK_TARGETS: u32 = pecofence_platform::msg::WM_APP + 35;
 /// `WM_APP_LNK_TARGETS` handled; retried while the App is borrowed.
 pub(super) const TIMER_LNK_TARGETS: usize = 96;
+/// The longest wait of new desktop shortcuts for their targets is over (`hold_unread_shortcuts`).
+/// A timer of its own: armed on `TIMER_LNK_TARGETS` it put off a notice that was on its way,
+/// and the readers post no second one before the first is taken.
+pub(super) const TIMER_LNK_HELD: usize = 102;
 /// The cache starts over here (a folder of shortcuts is a few hundred).
 const CACHE_MAX: usize = 4096;
 
@@ -47,7 +52,7 @@ pub(super) fn init(control: HWND) {
 /// The target of the shortcut at `path` when it was read (at `mtime`; None, for Everything's
 /// hits which come without one: the last one read, checked against the file by an [`ask`] on
 /// each answer); the outer None when it is not known yet. Never reads the file.
-pub(super) fn known(path: &str, mtime: Option<i64>) -> Option<Option<String>> {
+pub(crate) fn known(path: &str, mtime: Option<i64>) -> Option<Option<String>> {
     let c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let (m, t) = c.get(&path.to_lowercase())?;
     mtime.is_none_or(|x| x == *m).then(|| t.clone())
@@ -112,6 +117,7 @@ fn spawn(drive: &str) -> Option<StaSender<(String, Option<i64>)>> {
                 };
                 let started = Instant::now();
                 crate::peek_search::test_slow_read();
+                test_slow_target();
                 let target = shell::shortcut_target(Path::new(&path));
                 let took = started.elapsed();
                 let limit = crate::peek_search::slow_limit();
@@ -140,6 +146,19 @@ fn spawn(drive: &str) -> Option<StaSender<(String, Option<i64>)>> {
             tracing::warn!(error = %e, "type filter: no thread for shortcut targets");
             None
         }
+    }
+}
+
+/// Debug builds: `PECOFENCE_TEST_SLOW_LNK_MS` makes every read of a shortcut's target take that
+/// long, on the reader threads here and in the desktop sync on the UI thread, standing in for
+/// programs Windows has not looked at since it started (the kit's stress-perf B).
+pub(crate) fn test_slow_target() {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_LNK_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
     }
 }
 
