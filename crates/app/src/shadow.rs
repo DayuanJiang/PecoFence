@@ -2,14 +2,312 @@
 //! HWND stays exactly the size of its visible body (plan review: no dead zones around fences).
 
 use pecofence_platform::layered::{self, LayeredImage};
-use pecofence_platform::window::{self, ClassOptions, Window, WindowClass};
-use pecofence_platform::{HWND, RECT};
+use pecofence_platform::window::{
+    self, ClassOptions, MessageHandler, Window, WindowBuilder, WindowClass, style,
+};
+use pecofence_platform::{HWND, RECT, desktop, msg};
 use pecofence_render::Image;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use windows_core::Result;
 
 pub const SHADOW_CLASS: &str = "PecoFence.Shadow";
+/// The class of the frame outside a fence's edges (`GrabEdges`), a class of its own: tests and
+/// tools find a fence's shadow by `SHADOW_CLASS`.
+pub const GRAB_EDGE_CLASS: &str = "PecoFence.GrabEdge";
+
+thread_local! {
+    static GRAB_CLASS: RefCell<Option<Rc<WindowClass>>> = const { RefCell::new(None) };
+    /// The shadow windows that have a grab frame, each with its frame (`set_grab_target`).
+    static GRAB_SHADOWS: RefCell<Vec<(HWND, HWND)>> = const { RefCell::new(Vec::new()) };
+    /// The drags that are on now (`DRAG_OURS`, `DRAG_FOREIGN`).
+    static DRAGS: Cell<u8> = const { Cell::new(0) };
+    /// The shadow window whose timer watches a drag of another program (`watch_foreign_drag`);
+    /// 0: none.
+    static DRAG_WATCH: Cell<isize> = const { Cell::new(0) };
+}
+
+/// `WM_TIMER` id of the shadow window that watches a drag of another program, and how often
+/// it looks.
+const TIMER_DRAG_WATCH: usize = 2;
+const DRAG_WATCH_MS: u32 = 500;
+
+/// A drag of icons out of a fence (`do_drag_drop`).
+pub const DRAG_OURS: u8 = 1;
+/// A drag of another program (heard by `app::dnd::watch_desktop_drops`).
+pub const DRAG_FOREIGN: u8 = 2;
+
+/// A drag of icons or files started or ended. While one is on no fence has its grab frame
+/// (it is cloaked): the frame takes no drop, and the strip just outside a fence's edge has to be the bare
+/// desktop for a drag, so that what is let go there goes into the fence beside it
+/// (`App::fence_beside`) instead of nowhere. The frames come back when the last drag has
+/// ended, however it ended.
+pub fn set_drag(who: u8, on: bool) {
+    let before = DRAGS.with(Cell::get);
+    let now = if on { before | who } else { before & !who };
+    if now == before {
+        return;
+    }
+    DRAGS.with(|d| d.set(now));
+    if who & DRAG_FOREIGN != 0 {
+        watch_foreign_drag(on);
+    }
+    if (before == 0) != (now == 0) {
+        let started = std::time::Instant::now();
+        let all = GRAB_SHADOWS.with(|s| s.borrow().clone());
+        // Cloaked, a frame takes no point and stays where it is among the windows: nothing
+        // is worked out again when the drag has ended. Hidden and put around their fences
+        // again one by one, thirty frames took 7 ms at the start of every drag of an icon
+        // and 40 ms at its end (stress round, the frames' cost with many fences).
+        for (_, frame) in &all {
+            let _ = desktop::set_cloak(*frame, now != 0);
+        }
+        tracing::debug!(
+            hidden = now != 0,
+            frames = all.len(),
+            ms = started.elapsed().as_secs_f32() * 1000.0,
+            "grab frames: out of the way while a drag is on, back when it has ended"
+        );
+    }
+}
+
+/// A drag of another program is known only from the events its mouse capture sends. Should
+/// its end go unheard (the program ended with the button still held: its window is gone, and
+/// the release that follows sends nothing), nothing would bring the frames back. So while
+/// such a drag counts as on, a timer on one of the shadow windows looks at the mouse buttons:
+/// with both up, no drag is on (`foreign_drag_tick`).
+fn watch_foreign_drag(on: bool) {
+    let host = DRAG_WATCH.with(|w| w.replace(0));
+    if host != 0 {
+        window::kill_timer(HWND(host as *mut core::ffi::c_void), TIMER_DRAG_WATCH);
+    }
+    if on && let Some((shadow, _)) = GRAB_SHADOWS.with(|s| s.borrow().first().copied()) {
+        window::set_timer(shadow, TIMER_DRAG_WATCH, DRAG_WATCH_MS);
+        DRAG_WATCH.with(|w| w.set(shadow.0 as isize));
+    }
+}
+
+fn foreign_drag_tick() {
+    if window::key_down_async(msg::VK_LBUTTON) || window::key_down_async(msg::VK_RBUTTON) {
+        return;
+    }
+    tracing::info!(
+        "grab frames: a drag of another program ended unheard (no mouse button is down), they come back"
+    );
+    set_drag(DRAG_FOREIGN, false);
+}
+
+/// How far outside a fence's edge a press still resizes it (DIPs). The fence window is exactly
+/// its visible body, so the resize zone was only the 6 DIPs inside the edge: a pointer one
+/// pixel outside drew a rectangle on the desktop instead. Windows' own windows can be
+/// grabbed 7 px outside their visible frame.
+const GRAB_EDGE_DIP: f32 = 4.0;
+/// Posted to the shadow window: which edges can be resized is asked again.
+const WM_GRAB_SYNC: u32 = msg::WM_APP + 40;
+/// `WM_TIMER` id of the shadow window, and how long the shadow has stood still before the
+/// frame is put around the fence again. Following every step of a drag or a roll made the
+/// shadow itself late (95 ms behind a dragged edge, for 60 allowed).
+const TIMER_GRAB_SETTLE: usize = 1;
+const GRAB_SETTLE_MS: u32 = 80;
+
+/// A frame of up to four strips just outside a fence's edges that hands a press to the fence
+/// as a press on its own resize edge. It is one window with nothing to show (no redirection
+/// bitmap, so it costs no surface) whose region is the strips of the edges the fence resizes
+/// now: beside a locked fence, over and under a rolled-up one and around 像桌面一样排列 there
+/// is no strip, and the desktop keeps its clicks. The window is owned by the fence's shadow
+/// window, so it keeps the shadow's place among the windows; the shadow's
+/// `WM_WINDOWPOSCHANGED` hides it, and it is put around the fence again when the shadow has
+/// come to rest.
+struct GrabEdges {
+    frame: Window,
+    /// The fence.
+    target: HWND,
+    /// The shadow's margin around the body and the strips' width, device px.
+    pad: Cell<i32>,
+    width: Cell<i32>,
+    /// The shadow is moving or changing size: the frame is hidden until it has stood still
+    /// for `GRAB_SETTLE_MS` (`place`).
+    parked: Cell<bool>,
+}
+
+/// What the fence answers for the point of its edge nearest to the screen point (`x`, `y`).
+fn edge_code(target: HWND, x: i32, y: i32) -> (isize, isize) {
+    let r = window::window_rect(target);
+    let at = msg::make_lparam(
+        x.clamp(r.left, (r.right - 1).max(r.left)),
+        y.clamp(r.top, (r.bottom - 1).max(r.top)),
+    );
+    (window::send_message(target, msg::WM_NCHITTEST, 0, at), at)
+}
+
+fn resizes(code: isize) -> bool {
+    (msg::HTLEFT..=msg::HTBOTTOMRIGHT).contains(&code)
+}
+
+thread_local! {
+    /// `fence_under_frames` is asking Windows which window is at a point: every grab frame
+    /// lets the question through.
+    static PROBING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The fence other than `target` that would take the screen point if no grab frame stood
+/// there. A strip reaches 4 DIPs out from its fence: over a neighbour nearer than that (a
+/// fence gap of 0 to 3, fences that touch or lie over one another) it covered the neighbour's
+/// own edge and its outermost icons, and a press there sized the wrong fence.
+fn fence_under_frames(target: HWND, x: i32, y: i32) -> bool {
+    PROBING.with(|p| p.set(true));
+    let under = desktop::root_ancestor(desktop::window_from_point(x, y));
+    PROBING.with(|p| p.set(false));
+    under != target && desktop::class_name(under) == crate::anchor::FENCE_CLASS
+}
+
+const WM_NCRBUTTONDOWN: u32 = 0x00A4;
+
+impl GrabEdges {
+    fn create(shadow: HWND, target: HWND) -> Result<Self> {
+        let class = GRAB_CLASS.with(|c| -> Result<Rc<WindowClass>> {
+            if let Some(class) = c.borrow().as_ref() {
+                return Ok(class.clone());
+            }
+            let class = Rc::new(WindowClass::register(
+                GRAB_EDGE_CLASS,
+                ClassOptions::default(),
+            )?);
+            *c.borrow_mut() = Some(class.clone());
+            Ok(class)
+        })?;
+        let handler: MessageHandler = Box::new(move |_hwnd, m, _wparam, lparam| match m {
+            msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
+            msg::WM_NCHITTEST => {
+                if PROBING.with(Cell::get) {
+                    return Some(msg::HTTRANSPARENT);
+                }
+                let (x, y) = (msg::lo_i16(lparam), msg::hi_i16(lparam));
+                // Another fence stands there: the point is that fence's.
+                if fence_under_frames(target, x, y) {
+                    return Some(msg::HTTRANSPARENT);
+                }
+                let (code, _) = edge_code(target, x, y);
+                if resizes(code) {
+                    // Windows shows the resize pointer for this answer.
+                    Some(code)
+                } else {
+                    // The fence was locked or rolled up since the frame was placed.
+                    window::post_message(shadow, WM_GRAB_SYNC, 0, 0);
+                    Some(msg::HTTRANSPARENT)
+                }
+            }
+            msg::WM_NCLBUTTONDOWN => {
+                let (code, at) = edge_code(target, msg::lo_i16(lparam), msg::hi_i16(lparam));
+                tracing::info!(
+                    x = msg::lo_i16(lparam),
+                    y = msg::hi_i16(lparam),
+                    code,
+                    "press just outside a fence's edge: the fence resizes"
+                );
+                if resizes(code) {
+                    window::release_capture();
+                    window::send_message(target, msg::WM_NCLBUTTONDOWN, code as usize, at);
+                }
+                Some(0)
+            }
+            // The strip is the fence's edge for the other buttons too: a right-click opens
+            // the fence's menu as on its own edge, a double-click on the bottom strip fits
+            // the height. They went nowhere (before the strip the desktop took them).
+            WM_NCRBUTTONDOWN | msg::WM_NCRBUTTONUP | msg::WM_NCLBUTTONDBLCLK => {
+                let (code, at) = edge_code(target, msg::lo_i16(lparam), msg::hi_i16(lparam));
+                if resizes(code) {
+                    window::send_message(target, m, code as usize, at);
+                }
+                Some(0)
+            }
+            msg::WM_DESTROY => Some(0),
+            _ => None,
+        });
+        let frame = WindowBuilder::new(&class)
+            .title("grab edges")
+            .style(style::POPUP)
+            .ex_style(style::EX_NOACTIVATE | style::EX_TOOLWINDOW | style::EX_NOREDIRECTIONBITMAP)
+            .parent(shadow)
+            .bounds(0, 0, 1, 1)
+            .create(handler)?;
+        Ok(Self {
+            frame,
+            target,
+            pad: Cell::new(0),
+            width: Cell::new(0),
+            parked: Cell::new(false),
+        })
+    }
+
+    /// The shadow moved, changed size, showed or hid: the frame goes away, and comes back
+    /// around the fence once the shadow has stood still (`place`). This runs inside the
+    /// fence's own code, at every step of a drag or a roll: it does nothing after the first.
+    fn follow(&self, shadow: HWND) {
+        if !self.parked.replace(true) {
+            self.frame.hide();
+        }
+        if desktop::is_visible(shadow) {
+            window::set_timer(shadow, TIMER_GRAB_SETTLE, GRAB_SETTLE_MS);
+        } else {
+            window::kill_timer(shadow, TIMER_GRAB_SETTLE);
+        }
+    }
+
+    /// Puts the frame around the body the shadow stands for, with a strip for every edge the
+    /// fence resizes now.
+    fn place(&self, shadow: HWND) {
+        window::kill_timer(shadow, TIMER_GRAB_SETTLE);
+        self.parked.set(false);
+        let (pad, g) = (self.pad.get(), self.width.get());
+        let s = window::window_rect(shadow);
+        let (w, h) = (s.right - s.left - 2 * pad, s.bottom - s.top - 2 * pad);
+        let shown = desktop::is_visible(shadow) && desktop::is_visible(self.target);
+        if !shown || g <= 0 || w <= 0 || h <= 0 {
+            tracing::debug!(target = ?self.target, shown, g, w, h, "grab frame: none");
+            self.frame.hide();
+            return;
+        }
+        let r = window::window_rect(self.target);
+        let (mx, my) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let edge = |x: i32, y: i32| resizes(edge_code(self.target, x, y).0);
+        // Top and bottom take the corners; in the frame's own coordinates.
+        let strips: Vec<RECT> = [
+            (edge(mx, r.top), (0, 0, w + 2 * g, g)),
+            (edge(mx, r.bottom - 1), (0, g + h, w + 2 * g, 2 * g + h)),
+            (edge(r.left, my), (0, g, g, g + h)),
+            (edge(r.right - 1, my), (g + w, g, w + 2 * g, g + h)),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, (left, top, right, bottom))| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        })
+        .collect();
+        tracing::debug!(
+            target = ?self.target,
+            strips = strips.len(),
+            body = ?(s.left + pad, s.top + pad, w, h),
+            "grab frame: a strip for every edge the fence resizes"
+        );
+        if strips.is_empty() {
+            self.frame.hide();
+            return;
+        }
+        let _ = self
+            .frame
+            .set_bounds(s.left + pad - g, s.top + pad - g, w + 2 * g, h + 2 * g);
+        window::set_window_region(self.frame.hwnd(), Some(&strips));
+        // Hidden, it does not follow its owner when the windows are put in order again (a
+        // click on the desktop does that): shown where it was left, it stood under the
+        // desktop and took no press.
+        let _ = desktop::insert_above(self.frame.hwnd(), shadow);
+        self.frame.show_no_activate();
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowStyle {
@@ -356,6 +654,12 @@ pub struct ShadowWindow {
     /// every frame was up to half of what a roll frame's shadow cost.
     keep: Option<i32>,
     canvas: Option<LayeredImage>,
+    /// The frame outside a fence's edges (`set_grab_target`); none for a notice's shadow.
+    grab: Rc<RefCell<Option<GrabEdges>>>,
+    /// `Some(rows)`: only the body's first `rows` rows show, the shadow is cut off straight
+    /// under them and has no bottom edge (`set_cut`); what the window shows now.
+    cut: Option<i32>,
+    last_cut: Option<i32>,
 }
 
 impl ShadowWindow {
@@ -364,8 +668,63 @@ impl ShadowWindow {
     }
 
     pub fn create(class: &WindowClass, style: ShadowStyle) -> Result<Self> {
-        let window = window::create_click_through(class, "shadow")?;
+        // As `window::create_click_through`, and the grab frame follows the window.
+        let grab: Rc<RefCell<Option<GrabEdges>>> = Rc::new(RefCell::new(None));
+        let strips = grab.clone();
+        let handler: MessageHandler =
+            Box::new(move |hwnd, message, wparam, lparam| match message {
+                msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
+                msg::WM_NCHITTEST => Some(msg::HTTRANSPARENT),
+                msg::WM_DESTROY => {
+                    GRAB_SHADOWS.with(|s| s.borrow_mut().retain(|(h, _)| *h != hwnd));
+                    // The watch of a drag of another program goes on with another shadow.
+                    if DRAG_WATCH.with(Cell::get) == hwnd.0 as isize {
+                        watch_foreign_drag(DRAGS.with(Cell::get) & DRAG_FOREIGN != 0);
+                    }
+                    Some(0)
+                }
+                msg::WM_TIMER if wparam == TIMER_DRAG_WATCH => {
+                    foreign_drag_tick();
+                    Some(0)
+                }
+                msg::WM_WINDOWPOSCHANGED => {
+                    // A shadow that only goes to another place among the windows takes the
+                    // frame it owns along. A press on a fence's title puts every fence's
+                    // windows in order again: each of the thirty frames was hidden for that
+                    // and put around its fence again 80 ms later (stress round, the frames' cost
+                    // with many fences).
+                    // SAFETY: lparam is the WINDOWPOS of the message being processed.
+                    if unsafe { window::windowpos_place_changed(lparam) }
+                        && let Ok(g) = strips.try_borrow()
+                        && let Some(g) = g.as_ref()
+                    {
+                        g.follow(hwnd);
+                    }
+                    None
+                }
+                msg::WM_TIMER | WM_GRAB_SYNC => {
+                    if let Ok(g) = strips.try_borrow()
+                        && let Some(g) = g.as_ref()
+                    {
+                        g.place(hwnd);
+                    }
+                    Some(0)
+                }
+                _ => None,
+            });
+        let window = WindowBuilder::new(class)
+            .title("shadow")
+            .style(style::POPUP)
+            .ex_style(
+                style::EX_LAYERED
+                    | style::EX_TRANSPARENT
+                    | style::EX_NOACTIVATE
+                    | style::EX_TOOLWINDOW,
+            )
+            .bounds(0, 0, 1, 1)
+            .create(handler)?;
         Ok(Self {
+            grab,
             window,
             style,
             template: None,
@@ -375,8 +734,35 @@ impl ShadowWindow {
             alpha: 255,
             ring: None,
             keep: None,
+            cut: None,
+            last_cut: None,
             canvas: None,
         })
+    }
+
+    /// The fence this shadow belongs to: a press up to 4 DIPs outside one of its edges
+    /// resizes it (see `GrabEdges`).
+    pub fn set_grab_target(&self, fence: HWND) {
+        match GrabEdges::create(self.window.hwnd(), fence) {
+            Ok(g) => {
+                let frame = g.frame.hwnd();
+                // A frame made while a drag is on is out of the way like the others.
+                if DRAGS.with(Cell::get) != 0 {
+                    let _ = desktop::set_cloak(frame, true);
+                }
+                *self.grab.borrow_mut() = Some(g);
+                GRAB_SHADOWS.with(|s| s.borrow_mut().push((self.window.hwnd(), frame)));
+            }
+            Err(e) => tracing::warn!(error = %e, "no grab frame outside this fence's edges"),
+        }
+    }
+
+    /// The fence's lock or roll state changed without the shadow moving: which edges can be
+    /// grabbed from outside is asked again.
+    pub fn resync_grab(&self) {
+        if self.grab.borrow().is_some() {
+            window::post_message(self.window.hwnd(), WM_GRAB_SYNC, 0, 0);
+        }
     }
 
     /// `Some(h)` while the body's height animates towards at most `h` px: the bitmaps of the
@@ -399,6 +785,26 @@ impl ShadowWindow {
             self.ring = ring;
             self.invalidate();
         }
+    }
+
+    /// While a plate's height animates: the shadow of the following `update`s ends straight
+    /// after the body's first `rows` rows, with its sides but without the edge under the body
+    /// (the caller passes a body that much taller that the edge lies below the cut). That
+    /// edge, a step away from the plate's moving edge, showed through the plate as a band.
+    /// `None`: the whole shadow again.
+    pub fn set_cut(&mut self, rows: Option<i32>) {
+        self.cut = rows;
+    }
+
+    /// The size of the body the shadow shows for: `body_size`, less what `set_cut` cut off.
+    pub fn shown_size(&self) -> Option<(i32, i32)> {
+        self.body_size()
+            .map(|(w, h)| (w, self.last_cut.map_or(h, |c| c.min(h))))
+    }
+
+    /// How far the shadow reaches beyond the body on each side at `dpi`.
+    pub fn pad_px(&self, dpi: u32) -> i32 {
+        self.style.pad_px(dpi.max(96) as f32 / 96.0)
     }
 
     /// Body size (device px) the current shadow bitmap was rendered for.
@@ -460,14 +866,27 @@ impl ShadowWindow {
         if w <= 0 || h <= 0 {
             return;
         }
-        if self.last == Some((body, dpi)) {
+        if self.last == Some((body, dpi)) && self.last_cut == self.cut {
             return;
         }
         let pad = self.style.pad_px(scale);
+        if let Some(g) = self.grab.borrow().as_ref() {
+            g.pad.set(pad);
+            g.width.set((GRAB_EDGE_DIP * scale).round() as i32);
+            // The body has another place or size: the frame goes and comes back around it
+            // (`follow`). A new size is presented with the layered image, which tells the
+            // window nothing (no WM_WINDOWPOSCHANGED): after a height set by the command
+            // line, a fit or auto height without animation the frame stood around the old
+            // body, under the fence, and the new edge had none.
+            g.follow(self.window.hwnd());
+        }
+        // The rows of the image that are presented (`set_cut`).
+        let shown_rows = self.cut.map_or(i32::MAX, |c| pad + c.max(1));
         // Pure move (same size, same DPI): the bitmap is still valid, so just reposition the
         // layered window — no re-upload, no lag behind the body while dragging.
         if let Some((prev, prev_dpi)) = self.last
             && prev_dpi == dpi
+            && self.last_cut == self.cut
             && (prev.right - prev.left, prev.bottom - prev.top) == (w, h)
         {
             let sw = w + pad * 2;
@@ -507,11 +926,12 @@ impl ShadowWindow {
             let prev_h = prev.bottom - prev.top;
             tpl.restretch(w, prev_h, h, section.pixels_mut());
             let written = started.elapsed();
-            let presented = section.present(
+            let presented = section.present_top(
                 self.window.hwnd(),
                 body.left - pad,
                 body.top - pad,
                 self.alpha,
+                shown_rows,
             );
             tracing::trace!(
                 target: "pecofence::render_timing",
@@ -527,6 +947,7 @@ impl ShadowWindow {
                 Ok(()) => {
                     self.presented = true;
                     self.last = Some((body, dpi));
+                    self.last_cut = self.cut;
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "shadow update failed");
@@ -620,11 +1041,12 @@ impl ShadowWindow {
         };
         let copied = started.elapsed();
         let presented = upload.and_then(|up| {
-            let done = up.present(
+            let done = up.present_top(
                 self.window.hwnd(),
                 body.left - pad,
                 body.top - pad,
                 self.alpha,
+                shown_rows,
             );
             if self.keep.is_some() {
                 self.canvas = Some(up);
@@ -658,6 +1080,7 @@ impl ShadowWindow {
             tracing::info!(?r, visible = self.window.is_visible(), body = ?body, "shadow window placed");
         }
         self.last = Some((body, dpi));
+        self.last_cut = self.cut;
     }
 
     /// Hides the shadow (showing and z-placing it happens through `hwnd()` by the fence

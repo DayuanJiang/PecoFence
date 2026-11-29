@@ -2,16 +2,18 @@
 //! player window, so the backdrops show captures of that window instead (feedback #24). A
 //! capture is a still picture: Liquid Glass frosts it (see `MonitorRecipe::show_live`), and it
 //! is taken again for a new window, after a wallpaper signal, when the desktop comes to the
-//! front, and every ten seconds while a fence on that monitor can be seen.
+//! front, and once a minute while a fence on that monitor can be seen. With 动态壁纸实时渲染
+//! on, and where Windows.Graphics.Capture reads the wallpaper's window, Liquid Glass shows its
+//! frames as they come instead (`tick_live_streams`); the captures stay what the fences show
+//! whenever no frame does.
 
 use super::visuals::{MonitorRecipe, backdrop_signature, monitor_recipes, unreadable_monitors};
 use super::*;
 use crate::commands::WM_APP_LIVE_WALLPAPER;
 use pecofence_platform::{live_capture, live_wallpaper};
 
-/// A visible fence's backdrop catches up with the live wallpaper this often. With the light
-/// frost (see `LIVE_FROST_DIP`) this is what keeps a still frame from reading as frozen.
-pub(super) const LIVE_REFRESH: Duration = Duration::from_secs(10);
+/// A visible fence's backdrop catches up with the live wallpaper this often.
+pub(super) const LIVE_REFRESH: Duration = Duration::from_secs(60);
 /// The desktop came to the front: no new capture if the last one is this recent.
 pub(super) const LIVE_FRONT_REFRESH: Duration = Duration::from_secs(2);
 /// A new window (every window after a wallpaper signal) is captured again at every check (at
@@ -25,15 +27,14 @@ const LIVE_GONE_AFTER: Duration = Duration::from_secs(2);
 /// A capture whose result has not come back after this is given up (see
 /// `capture_live_wallpapers`).
 const LIVE_CAPTURE_GIVE_UP: Duration = Duration::from_secs(30);
-/// Captures keep the player window's own pixels. Liquid Glass shows a capture as the fence's
-/// backdrop (Liquid Glass only), and a detailed wallpaper must not be softened before the
-/// glass sees it; acrylic downsamples it in `MonitorBackdrop::build` anyway.
-const CAPTURE_DOWNSCALE: u32 = 1;
+/// Captures are kept this many times smaller than the monitor: Fluent builds its backdrop at
+/// that size, and frosted glass shows no more detail.
+const CAPTURE_DOWNSCALE: u32 = 4;
 /// Wallpaper Engine's clone mode shows one monitor's wallpaper on the others in windows of this
 /// class, through a DWM thumbnail of the window it copies (feedback #55).
 const CLONE_CLASS: &str = "WPECloneView";
 /// A settled window whose captures came back empty this many times in a row draws nothing
-/// PrintWindow or Windows.Graphics.Capture can read.
+/// PrintWindow can read.
 const BLIND_AFTER: u32 = 3;
 
 impl LiveWallpaper {
@@ -63,24 +64,172 @@ pub(super) struct LiveWallpaper {
     reported: Option<isize>,
     /// Empty captures of `hwnd` in a row once it settled.
     empty: u32,
-    /// `hwnd` cannot be captured (nothing can read the window, or `BLIND_AFTER` empty captures):
-    /// the backdrop shows a neutral colour (Fluent) or a see-through pane (Liquid Glass), not an
-    /// old capture or the Windows wallpaper under it.
+    /// `hwnd` cannot be captured (no redirection bitmap, or `BLIND_AFTER` empty captures): the
+    /// backdrop shows a neutral colour, not an old capture or the Windows wallpaper under it.
     pub(super) blind: bool,
-    /// A real-time GPU stream is feeding this monitor: its still captures are skipped.
+    /// A real-time stream reads `hwnd`'s picture (`tick_live_streams`): once the window was
+    /// captured the way 0.5.1 does, which decides what the fences show whenever no frame
+    /// does, its captures wait.
     pub(super) realtime: bool,
 }
 
-/// A real-time capture of one monitor's live wallpaper, on the renderer's device.
+/// A real-time capture of one live wallpaper window, on the renderer's device. The window is
+/// the player's or the top-level window it is in, so the players of several monitors can
+/// share one.
 pub(super) struct LiveStream {
-    monitor: RECT,
-    hwnd: isize,
-    capturer: live_capture::GpuCapturer,
+    /// The window read, and its rectangle when the session started.
+    window: isize,
+    rect: RECT,
+    /// The session. None while it is closed because nothing showed its frames for long: the
+    /// newest frame stays, for the moment a fence shows again.
+    capturer: Option<live_capture::GpuCapturer>,
+    /// The newest frame and its running number (`App::live_serial`). A picture that stands
+    /// still brings no new one, and this one stays.
     frame: Option<live_capture::GpuFrame>,
-    /// When the last frame arrived: a stream that presents none for two seconds falls back to
-    /// the still pipeline.
-    last_frame_at: Instant,
-    failed: bool,
+    serial: u64,
+    /// When the session started, whether it has given a frame, and when the newest came.
+    started: Instant,
+    fresh: bool,
+    last_frame: Instant,
+    /// Since when no fence shows its frames.
+    unseen: Option<Instant>,
+    /// Rows of the picture for the text colours over it, and when they were last asked for.
+    sample: Option<Rc<Image>>,
+    sampled: Instant,
+}
+
+/// The session of a stream no fence has shown this long is closed (its textures are as big
+/// as its window); the next fence to show starts a new one, and shows the last frame until
+/// that one's first. Shorter breaks keep it.
+const LIVE_UNSEEN_CLOSE: Duration = Duration::from_secs(10);
+/// Windows presents a session's first frame at once, also of a picture that stands still: a
+/// session without one after this long is closed and tried again later (`retry_wait`).
+const LIVE_FIRST_FRAME: Duration = Duration::from_secs(2);
+/// The text colours over the picture follow it this often.
+const LIVE_SAMPLE_EVERY: Duration = Duration::from_millis(500);
+/// `TIMER_LIVE_FRAME` slows down to `LIVE_STILL_MS` when no frame came for this long (a paused
+/// player, a picture without motion), and to `LIVE_UNSEEN_MS` while no fence shows a frame.
+/// A fence that draws meanwhile brings the next tick at once (`wake_live_streams`).
+const LIVE_STILL_AFTER: Duration = Duration::from_secs(1);
+const LIVE_STILL_MS: u32 = 100;
+const LIVE_UNSEEN_MS: u32 = 250;
+/// Which windows cover a monitor is looked up this often at most (`App::covered_monitors`).
+const LIVE_COVER_EVERY: Duration = Duration::from_millis(200);
+
+/// Why the streams stand still (bits): the session is locked, the display is off (Windows
+/// goes on composing the desktop then and a session goes on giving frames, so the sessions
+/// are closed for that time), or the displays are changing (nothing is drawn and no session
+/// starts until they are stable, as for the wallpaper check: feedback #59).
+static SCREEN_AWAY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub(super) const AWAY_LOCKED: u8 = 1;
+pub(super) const AWAY_DARK: u8 = 2;
+pub(super) const AWAY_SETTLING: u8 = 4;
+/// The timer is slow or waits for a fence: a fence that draws starts it at once.
+static LIVE_WAKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The session was locked or unlocked, the display went off or on, the displays began to
+/// change or are stable again (`why`: one of the bits).
+pub(super) fn screen_away(why: u8, away: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let before = SCREEN_AWAY.load(Relaxed);
+    let now = if away { before | why } else { before & !why };
+    if now != before {
+        SCREEN_AWAY.store(now, Relaxed);
+        tracing::info!(
+            session_locked = now & AWAY_LOCKED != 0,
+            display_off = now & AWAY_DARK != 0,
+            displays_changing = now & AWAY_SETTLING != 0,
+            "who can see the screen changed; live wallpaper streams follow"
+        );
+    }
+}
+
+/// A fence drew something (the draw hook; the draws of live frames do not count): whether
+/// the stream timer should tick at once. Shown again, a Peek, the plate of a fully
+/// transparent fence under the pointer: each begins with a draw.
+pub(super) fn wake_live_streams() -> bool {
+    LIVE_WAKE.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What a tick does with a stream whose session is open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum StreamStep {
+    /// Hand its newest frame to the fences, if one came.
+    Take,
+    /// No fence shows its frames right now: they are taken at the slow pace and kept.
+    Rest,
+    /// Close the session and keep the last frame; a new session starts when a fence shows.
+    Sleep,
+    /// Close the session, it gave no frame: try again later.
+    Later,
+    /// Forget the stream: its window is gone or has another size.
+    Drop,
+}
+
+/// `wanted`: its window is still a live wallpaper's and as big as when the session started.
+/// `seen`: a fence shows its frames; `near`: a fence is in sight that draws no plate right
+/// now (a fully transparent one) and may any moment; `unseen`: for how long no fence has
+/// shown a frame. `waiting`: how long the session has run without a first frame, counted
+/// after this tick has looked for one (None once one came). How long ago the newest frame
+/// came plays no part: no new frame is what a picture that stands still gives.
+fn stream_step(
+    wanted: bool,
+    seen: bool,
+    near: bool,
+    unseen: Duration,
+    waiting: Option<Duration>,
+) -> StreamStep {
+    match waiting {
+        _ if !wanted => StreamStep::Drop,
+        Some(_) if !seen => StreamStep::Sleep,
+        Some(waiting) if waiting >= LIVE_FIRST_FRAME => StreamStep::Later,
+        _ if seen => StreamStep::Take,
+        _ if near || unseen < LIVE_UNSEEN_CLOSE => StreamStep::Rest,
+        _ => StreamStep::Sleep,
+    }
+}
+
+/// Whether Windows is asked for a session of a live wallpaper window now. `known`: it has
+/// given this window a session before (a window is asked once, seen or not: the card and the
+/// settings page say which it is; after that only when a fence shows). `refused`: Windows
+/// does not hand the window out, which no later try changes. `open`: a session runs.
+/// `there`: the window still exists. `retry_in`: how long a start that failed, or a session
+/// that gave no frame, still waits.
+fn ask_now(
+    seen: bool,
+    known: bool,
+    refused: bool,
+    open: bool,
+    there: bool,
+    retry_in: Option<Duration>,
+) -> bool {
+    there && !refused && !open && (seen || !known) && retry_in.is_none_or(|wait| wait.is_zero())
+}
+
+/// How long the next try waits after `failures` in a row (a session that could not start, or
+/// gave no first frame): 5 seconds, then twice as long each time, 5 minutes at most.
+fn retry_wait(failures: u32) -> Duration {
+    Duration::from_secs((5u64 << failures.clamp(1, 7).saturating_sub(1)).min(300))
+}
+
+/// How long `TIMER_LIVE_FRAME` waits for its next tick, in ms. `quiet`: how long ago the
+/// newest frame of a stream that a fence shows came (None: no fence shows one). `pending`: a
+/// live wallpaper window is there that Windows has not refused, so a stream starts once a
+/// fence shows. None: the timer stops until the wallpaper window, the setting, the look or the
+/// graphics device changes.
+fn tick_wait(fps: u32, quiet: Option<Duration>, pending: bool) -> Option<u32> {
+    match quiet {
+        Some(quiet) if quiet < LIVE_STILL_AFTER => Some((1000 / fps.max(1)).max(1)),
+        Some(_) => Some(LIVE_STILL_MS),
+        None if pending => Some(LIVE_UNSEEN_MS),
+        None => None,
+    }
+}
+
+/// The windows Windows.Graphics.Capture refused stay refused for as long as they are a live
+/// wallpaper's: only another window is asked again.
+fn keep_refusals(refused: &mut Vec<isize>, live: &[LiveWallpaper]) {
+    refused.retain(|hwnd| live.iter().any(|l| l.hwnd == *hwnd));
 }
 
 /// What the worker hands back: per monitor the recipe (with its new capture), the window when
@@ -166,9 +315,11 @@ fn capture_and_build(work: Vec<(MonitorRecipe, Option<isize>)>) -> Result<Built>
                     Ok((rect, image)) => Some((Some(rect), image)),
                     Err(reason) => {
                         let copied = clone_source(window).map(capture);
-                        // A clone of a window nothing can read is as blind as it.
+                        // A clone of a window PrintWindow cannot read is as blind as it.
                         let reason = match copied {
-                            Some(Err(live_capture::UNAVAILABLE)) => live_capture::UNAVAILABLE,
+                            Some(Err(live_wallpaper::NOT_REDIRECTED)) => {
+                                live_wallpaper::NOT_REDIRECTED
+                            }
                             _ => reason,
                         };
                         let copied = copied.and_then(|copied| copied.ok());
@@ -197,8 +348,12 @@ fn capture_and_build(work: Vec<(MonitorRecipe, Option<isize>)>) -> Result<Built>
 /// What the card and the settings page say about the live wallpaper under Liquid Glass fences.
 pub(super) struct LiveNote {
     /// Its picture cannot be read (the fences are see-through panes); else they show a frosted
-    /// capture.
+    /// capture, or with `realtime` the picture as it plays.
     pub(super) unreadable: bool,
+    pub(super) realtime: bool,
+    /// 动态壁纸实时渲染 is switched off and would work for this wallpaper: the settings line
+    /// says so, for the user to find the switch.
+    pub(super) offer: bool,
     /// The player as a user knows it (None: not one of the known ones).
     pub(super) player: Option<&'static str>,
     /// What `notices.json` remembers the player by: that name, else its program file, else
@@ -242,14 +397,15 @@ fn shows_pane(opacity: Option<f32>, desktop_arranged: bool) -> bool {
 }
 
 /// Why the live wallpaper card no longer says what the user sees (None: it still does): the
-/// look is not Liquid Glass, or no monitor's live wallpaper is unreadable any more. A player
-/// that is missing for a moment (`LIVE_GONE_AFTER`) keeps its entry, and the card.
-fn live_card_outdated(liquid_glass: bool, live: &[LiveWallpaper]) -> Option<&'static str> {
+/// look is not Liquid Glass, no player is left (one that is missing for a moment,
+/// `LIVE_GONE_AFTER`, still counts), or no monitor's live wallpaper is `unreadable` any more
+/// (`App::live_unreadable`).
+fn live_card_outdated(liquid_glass: bool, players: bool, unreadable: bool) -> Option<&'static str> {
     if !liquid_glass {
         Some("the look is Fluent")
-    } else if live.is_empty() {
+    } else if !players {
         Some("the player ended")
-    } else if !live.iter().any(|l| l.blind) {
+    } else if !unreadable {
         Some("the wallpaper can be read")
     } else {
         None
@@ -292,9 +448,18 @@ impl App {
                     right: w.mon_right,
                     bottom: w.mon_bottom,
                 };
+                // A wallpaper a real-time stream can read counts as captured, also while its
+                // stream rests because no fence shows: the settings page says the same.
+                let streamed = (self.live.iter())
+                    .any(|l| l.monitor == monitor && self.live_streamable(l.hwnd));
+                let state = if streamed {
+                    "captured"
+                } else {
+                    live_wallpaper_state(&self.live, monitor)
+                };
                 pecofence_ipc::LiveWallpaperDto {
                     monitor: w.device_path.clone(),
-                    state: live_wallpaper_state(&self.live, monitor).to_string(),
+                    state: state.to_string(),
                 }
             })
             .collect()
@@ -309,7 +474,8 @@ impl App {
             return None;
         }
         let mut here = self.live.iter().filter(|l| l.missing.is_none());
-        let live = (here.clone().find(|l| l.blind)).or_else(|| here.find(|l| l.image.is_some()))?;
+        let live = (here.clone().find(|l| self.live_unreadable(l)))
+            .or_else(|| here.find(|l| l.image.is_some() || self.live_streamable(l.hwnd)))?;
         let hwnd = HWND(live.hwnd as *mut core::ffi::c_void);
         let class = desktop::class_name(hwnd);
         let exe = pecofence_platform::process::image_path(desktop::window_pid(hwnd));
@@ -320,8 +486,21 @@ impl App {
             (None, Some(file)) => file.to_string_lossy().to_ascii_lowercase(),
             (None, None) => class,
         };
+        // Asked once per window: Windows' answer for a window does not change.
+        let offered = match self.live_offer.get() {
+            Some((asked, offered)) if asked == live.hwnd => offered,
+            _ => {
+                let offered = live_capture::offered(hwnd);
+                self.live_offer.set(Some((live.hwnd, offered)));
+                offered
+            }
+        };
         Some(LiveNote {
-            unreadable: live.blind,
+            unreadable: self.live_unreadable(live),
+            realtime: self.live_streamable(live.hwnd),
+            offer: !self.state.config.settings.live_wallpaper.realtime
+                && offered
+                && !self.ctx.stack.software(),
             player,
             key,
             monitor: live.monitor,
@@ -332,7 +511,7 @@ impl App {
     /// the live wallpaper's state, and the card that says why is offered.
     pub(super) fn tell_live_wallpaper(&mut self) {
         let note = self.live_wallpaper_note();
-        let now = note.as_ref().map(|n| (n.unreadable, n.player));
+        let now = (note.as_ref()).map(|n| (n.unreadable, n.realtime, n.offer, n.player));
         if now != self.live_told_page {
             tracing::debug!(
                 ?now,
@@ -358,8 +537,7 @@ impl App {
         ) {
             return;
         }
-        let liquid_glass = self.ctx.theme.borrow().liquid_glass;
-        let Some(reason) = live_card_outdated(liquid_glass, &self.live) else {
+        let Some(reason) = self.live_card_outdated() else {
             return;
         };
         tracing::info!(
@@ -374,7 +552,11 @@ impl App {
     /// The live wallpaper card's button would switch a look the card no longer describes (see
     /// `retire_live_wallpaper_card`: it leaves at the next check).
     pub(super) fn live_card_outdated(&self) -> Option<&'static str> {
-        live_card_outdated(self.ctx.theme.borrow().liquid_glass, &self.live)
+        live_card_outdated(
+            self.ctx.theme.borrow().liquid_glass,
+            !self.live.is_empty(),
+            self.live.iter().any(|l| self.live_unreadable(l)),
+        )
     }
 
     /// Liquid Glass fences on a monitor whose live wallpaper cannot be read are frosted panes:
@@ -499,7 +681,6 @@ impl App {
                 "live wallpaper gone; backdrops follow the Windows wallpaper"
             );
         }
-        self.arm_live_frame_timer(1);
     }
 
     /// A wallpaper signal: the live wallpapers may have changed along with the Windows
@@ -517,8 +698,10 @@ impl App {
     /// for `min_age` (shorter while the window settles), on a monitor where a fence is shown
     /// and not hidden behind the foreground window.
     pub(super) fn capture_live_wallpapers(&mut self, min_age: Duration) {
+        // First the streams: a window that has one needs no more than its first capture.
+        self.tick_live_streams();
         let due = |l: &LiveWallpaper| {
-            if l.realtime {
+            if l.realtime && l.attempted.is_some_and(|(hwnd, _)| hwnd == l.hwnd) {
                 return false;
             }
             let min_age = if l.since.elapsed() < LIVE_SETTLE {
@@ -551,27 +734,20 @@ impl App {
         {
             return;
         }
+        // (Inside the foreground window of another program a fence counts as hidden here.)
         let foreground = foreground_rect();
-        let fences: Vec<RECT> = self
-            .fences
-            .values()
-            .map(FenceWindow::hwnd)
-            .filter(|&h| desktop::is_visible(h) && !desktop::is_cloaked(h))
-            .map(window::window_rect)
-            .filter(|f| {
-                !foreground.is_some_and(|g| {
-                    g.left <= f.left && g.top <= f.top && g.right >= f.right && g.bottom >= f.bottom
-                })
+        let fences = self.visible_fences();
+        let fences = fences.iter().filter(|(_, f, _)| {
+            !foreground.is_some_and(|g| {
+                g.left <= f.left && g.top <= f.top && g.right >= f.right && g.bottom >= f.bottom
             })
-            .collect();
+        });
+        let fences: Vec<&(HWND, RECT, bool)> = fences.collect();
         let now = Instant::now();
         let mut targets = Vec::new();
         for l in self.live.iter_mut().filter(|l| due(l)) {
             let m = l.monitor;
-            let shown = fences.iter().any(|f| {
-                f.left < m.right && f.right > m.left && f.top < m.bottom && f.bottom > m.top
-            });
-            if shown {
+            if fences.iter().any(|(_, f, _)| overlap(f, &m)) {
                 l.attempted = Some((l.hwnd, now));
                 targets.push((m, l.hwnd));
             }
@@ -649,13 +825,13 @@ impl App {
                 return;
             }
         };
-        // A window neither PrintWindow nor Windows.Graphics.Capture can read goes blind at once,
-        // others after BLIND_AFTER empty captures, not before the window settled (a player that
-        // just started can be black). Logged once per window once it settled, and when it goes
-        // blind.
+        // A window without a redirection bitmap never shows PrintWindow anything: its monitors
+        // go blind at once, others after BLIND_AFTER empty captures, not before the window
+        // settled (a player that just started can be black). Logged once per window once it
+        // settled, and when it goes blind.
         let mut blinded = false;
         for (hwnd, reason, copied) in empty {
-            let never = reason == live_capture::UNAVAILABLE;
+            let never = reason == live_wallpaper::NOT_REDIRECTED;
             let mut report = None;
             for live in self.live.iter_mut().filter(|l| l.hwnd == hwnd) {
                 let settled = never || live.since.elapsed() >= LIVE_SETTLE;
@@ -740,221 +916,452 @@ impl App {
     }
 
     /// Whether Liquid Glass should show live frames: the setting is on, the look is Liquid
-    /// Glass, a player is there, and the fences are not the solid look.
+    /// Glass, a player is there, a graphics card draws the fences (without one every frame
+    /// would be copied and blurred by the processor), and the fences are not the solid look.
     fn live_realtime_wanted(&self) -> bool {
         self.state.config.settings.live_wallpaper.realtime
             && self.ctx.theme.borrow().liquid_glass
             && !self.live.is_empty()
+            && !self.ctx.stack.software()
             && pecofence_core::brand::var_os("PECOFENCE_SOLID").is_none()
     }
 
-    /// Arms `TIMER_LIVE_FRAME` unless a check is already waiting.
-    pub(super) fn arm_live_frame_timer(&mut self, delay_ms: u32) {
-        if self.live_frame_armed || !self.live_realtime_wanted() {
-            return;
-        }
-        self.live_frame_armed = true;
-        window::set_timer(self.control.hwnd(), TIMER_LIVE_FRAME, delay_ms);
+    /// Whether `hwnd`'s picture can come from a real-time stream: wanted, and Windows has
+    /// handed the window out (`tick_live_streams` asks once for every window).
+    fn live_streamable(&self, hwnd: isize) -> bool {
+        self.live_realtime_wanted()
+            && self.live_streamed.contains(&hwnd)
+            && !self.live_refused.contains(&hwnd)
     }
 
-    /// Stops every real-time stream and sends the fences back to the still wallpaper.
-    pub(super) fn stop_live_streams(&mut self) {
-        if self.live_streams.is_empty()
-            && self.live_last_frames.is_empty()
-            && self.live_frames.is_none()
+    /// The fences on `live`'s monitor are see-through panes and stay so: the captures cannot
+    /// read its picture and no stream can either.
+    fn live_unreadable(&self, live: &LiveWallpaper) -> bool {
+        live.blind && !self.live_streamable(live.hwnd)
+    }
+
+    /// The fence windows that are shown and on this virtual desktop, with each its rectangle
+    /// and whether it draws its plate (`FenceWindow::shows_plate`).
+    fn visible_fences(&self) -> Vec<(HWND, RECT, bool)> {
+        (self.fences.values())
+            .filter(|w| desktop::is_visible(w.hwnd()) && !desktop::is_cloaked(w.hwnd()))
+            .map(|w| (w.hwnd(), window::window_rect(w.hwnd()), w.shows_plate()))
+            .collect()
+    }
+
+    /// The work areas of the monitors another program's window covers whole (maximised or
+    /// full screen), whichever window has the foreground: no fence can be seen there. Looked
+    /// up every `LIVE_COVER_EVERY` at most.
+    fn covered_monitors(&mut self, fences: &[(HWND, RECT, bool)]) -> Vec<RECT> {
+        if fences.is_empty() {
+            return Vec::new();
+        }
+        if self
+            .live_covers
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() >= LIVE_COVER_EVERY)
         {
+            let fences: Vec<HWND> = fences.iter().map(|f| f.0).collect();
+            let windows = desktop::windows_above(&fences);
+            let covered = (self.state.work_areas.iter())
+                .map(|w| RECT {
+                    left: w.left,
+                    top: w.top,
+                    right: w.right,
+                    bottom: w.bottom,
+                })
+                .filter(|m| {
+                    windows.iter().any(|c| {
+                        c.left <= m.left
+                            && c.top <= m.top
+                            && c.right >= m.right
+                            && c.bottom >= m.bottom
+                    })
+                })
+                .collect();
+            self.live_covers = Some((Instant::now(), covered));
+        }
+        self.live_covers
+            .as_ref()
+            .map(|(_, covered)| covered.clone())
+            .unwrap_or_default()
+    }
+
+    /// A look at the streams right away: the wallpaper window, the setting, the look or the
+    /// graphics device changed.
+    pub(super) fn arm_live_frame_timer(&mut self) {
+        window::set_timer(self.control.hwnd(), TIMER_LIVE_FRAME, 1);
+    }
+
+    /// Stops every real-time stream; the fences show the captures again, or the pane.
+    /// `ask_again`: what Windows refused is asked again afterwards (the setting was switched,
+    /// or the device is a new one).
+    pub(super) fn stop_live_streams(&mut self, ask_again: bool) {
+        if ask_again {
+            self.live_refused.clear();
+            self.live_streamed.clear();
+            self.live_retry.clear();
+        }
+        if self.live_streams.is_empty() {
             return;
         }
+        tracing::info!(
+            streams = self.live_streams.len(),
+            "live wallpaper streams stopped"
+        );
         self.live_streams.clear();
-        self.live_last_frames.clear();
-        self.live_retry.clear();
-        self.live_frames = None;
         for live in &mut self.live {
             live.realtime = false;
         }
-        let empty = Rc::new(crate::fence_window::LiveFrames::default());
+        self.show_live_frames(&[], &[]);
+        self.live_streams_changed();
+    }
+
+    /// A session started or ended. Its textures are GPU memory: the idle check must not take
+    /// them for growth, and those of a session that ended go back to Windows with the next
+    /// GPU trim (the draws of live frames ask for none, see `FenceWindow::set_live_frames`).
+    fn live_streams_changed(&mut self) {
+        self.ctx.bitmaps.borrow_mut().forget_live_wallpapers();
+        self.gpu_baseline = None;
+        window::set_timer(self.control.hwnd(), TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
+    }
+
+    /// Hands the streams' newest frames to the fences, per monitor of `players` (see
+    /// `tick_live_streams`); `shown`: the fences that draw them now.
+    fn show_live_frames(&self, players: &[Player], shown: &[HWND]) {
+        let monitors = players.iter().filter_map(|p| {
+            let stream = self.live_streams.iter().find(|s| s.reads(p))?;
+            let frame = stream.frame.as_ref()?;
+            Some(crate::fence_window::LiveFrame {
+                monitor: p.monitor,
+                serial: stream.serial,
+                texture: pecofence_render::LiveTexture {
+                    texture: frame.texture_ptr() as usize,
+                    left: stream.rect.left,
+                    top: stream.rect.top,
+                    width: frame.width,
+                    height: frame.height,
+                },
+                sample: stream.sample.clone(),
+                _keep: frame.clone(),
+            })
+        });
+        let frames = Rc::new(crate::fence_window::LiveFrames {
+            monitors: monitors.collect(),
+        });
+        *self.ctx.live_frames.borrow_mut() = frames.clone();
         for window in self.fences.values() {
-            window.set_live_frames(empty.clone());
+            window.set_live_frames(frames.clone(), shown.contains(&window.hwnd()));
         }
     }
 
-    /// `TIMER_LIVE_FRAME`: takes every stream's newest frame and hands the set to the fences.
+    /// A session for `hwnd` could not start, or gave no first frame: the next try waits, each
+    /// time longer (`retry_wait`).
+    fn retry_live_later(&mut self, hwnd: isize, now: Instant) {
+        let failures = match self.live_retry.iter().position(|r| r.0 == hwnd) {
+            Some(index) => self.live_retry.swap_remove(index).2 + 1,
+            None => 1,
+        };
+        let wait = retry_wait(failures);
+        tracing::info!(
+            failures,
+            wait_s = wait.as_secs(),
+            "live wallpaper stream tried again later"
+        );
+        self.live_retry.push((hwnd, now + wait, failures));
+    }
+
+    /// `TIMER_LIVE_FRAME`, and whenever the live wallpapers are looked at: starts a session
+    /// for each live wallpaper window a Liquid Glass fence shows on, takes the newest frame
+    /// of each for the fences over it, and closes the ones nothing needs. It sets the timer
+    /// for its next look itself (`tick_wait`).
     pub(super) fn tick_live_streams(&mut self) {
-        self.live_frame_armed = false;
-        if !self.live_realtime_wanted() {
-            self.stop_live_streams();
+        let away = SCREEN_AWAY.load(std::sync::atomic::Ordering::Relaxed);
+        // The displays are changing: nothing is drawn and no session starts until they are
+        // stable (`screen_away` starts the timer again then).
+        if away & AWAY_SETTLING != 0 {
             return;
         }
-        let wanted: Vec<(RECT, isize)> = self.live.iter().map(|l| (l.monitor, l.hwnd)).collect();
-        // A stream whose player window changed is dropped, but its last frame stays on the
-        // fence until the replacement presents one. Otherwise the monitor falls back to the
-        // still capture for a moment, and that capture can hold Explorer's desktop icons.
-        let mut removed = Vec::new();
-        self.live_streams.retain_mut(|s| {
-            let keep = !s.failed && wanted.iter().any(|&(m, h)| m == s.monitor && h == s.hwnd);
-            if !keep && let Some(frame) = s.frame.take() {
-                let rect = s.capturer.rect();
-                removed.push((s.monitor, rect.left, rect.top, frame, Instant::now()));
-            }
-            keep
-        });
-        for (monitor, left, top, frame, at) in removed {
-            self.live_last_frames.retain(|(m, ..)| *m != monitor);
-            self.live_last_frames.push((monitor, left, top, frame, at));
+        if !self.live_realtime_wanted() {
+            self.stop_live_streams(true);
+            return;
         }
-        for &(monitor, hwnd) in &wanted {
-            if self
-                .live_streams
-                .iter()
-                .any(|s| s.monitor == monitor && s.hwnd == hwnd)
-            {
-                continue;
-            }
-            if self
-                .live_retry
-                .iter()
-                .any(|(m, at)| *m == monitor && at.elapsed() < Duration::from_secs(2))
-            {
-                continue;
-            }
-            // The player's own window, or the desktop's top-level window when Windows refuses
-            // that one: Wallpaper Engine's video player is a child of the desktop, which
-            // GraphicsCaptureItem takes for no window (its still capture falls back the same
-            // way). The desktop root also holds Explorer's icons; PecoFence hides them by
-            // default, and where they show they are part of what the wallpaper layer shows.
-            // SAFETY: the stack keeps its Direct3D device alive until it is rebuilt, which
-            // stops these streams first.
-            match unsafe {
-                live_capture::GpuCapturer::new(
-                    self.ctx.stack.d3d_device_ptr(),
-                    HWND(hwnd as *mut core::ffi::c_void),
-                )
-            } {
-                Ok(capturer) => {
-                    self.live_retry.retain(|(m, _)| *m != monitor);
-                    self.live_streams.push(LiveStream {
-                        monitor,
-                        hwnd,
-                        capturer,
-                        frame: None,
-                        last_frame_at: Instant::now(),
-                        failed: false,
-                    });
+        keep_refusals(&mut self.live_refused, &self.live);
+        keep_refusals(&mut self.live_streamed, &self.live);
+        self.live_retry
+            .retain(|r| self.live.iter().any(|l| l.hwnd == r.0));
+        let now = Instant::now();
+        // Behind the lock screen and on a display that is off nobody sees a fence: every
+        // session closes, and the timer stops until `screen_away` hears of the unlock or the
+        // display.
+        let away = away != 0;
+        let fences = if away {
+            Vec::new()
+        } else {
+            self.visible_fences()
+        };
+        let covered = self.covered_monitors(&fences);
+        let covered = &covered;
+        let hidden = |r: &RECT| covered.iter().any(|m| overlap(r, m));
+        let players: Vec<Player> = (self.live.iter())
+            .filter(|l| l.missing.is_none())
+            .map(|l| {
+                let root = desktop::root_ancestor(HWND(l.hwnd as *mut core::ffi::c_void));
+                let on = |plate: bool| {
+                    !hidden(&l.monitor)
+                        && (fences.iter()).any(|(_, f, p)| (*p || !plate) && overlap(f, &l.monitor))
+                };
+                Player {
+                    monitor: l.monitor,
+                    hwnd: l.hwnd,
+                    root: root.0 as isize,
+                    seen: on(true),
+                    near: on(false),
                 }
-                Err(reason) => {
-                    self.live_retry.retain(|(m, _)| *m != monitor);
-                    self.live_retry.push((monitor, Instant::now()));
-                    tracing::debug!(
-                        %reason,
-                        "real-time live wallpaper not available; the still capture stays"
-                    );
-                }
-            }
-        }
-        // Fences a foreground window covers take no frames: the last picture stays.
-        let foreground = foreground_rect();
-        let fences: Vec<RECT> = self
-            .fences
-            .values()
-            .map(FenceWindow::hwnd)
-            .filter(|&h| desktop::is_visible(h) && !desktop::is_cloaked(h))
-            .map(window::window_rect)
-            .filter(|f| {
-                !foreground.is_some_and(|g| {
-                    g.left <= f.left && g.top <= f.top && g.right >= f.right && g.bottom >= f.bottom
-                })
             })
             .collect();
-        let now = Instant::now();
-        let mut monitors = Vec::new();
-        for stream in &mut self.live_streams {
-            let shown = fences.iter().any(|f| {
-                f.left < stream.monitor.right
-                    && f.right > stream.monitor.left
-                    && f.top < stream.monitor.bottom
-                    && f.bottom > stream.monitor.top
-            });
-            if !shown {
-                // Not failing while nothing can see it; its last frame is still handed on, so
-                // a fence that comes back has a picture at once.
-                stream.last_frame_at = now;
+        // The fences that draw a frame now. One that was not among them last time gets the
+        // frames again, also when no new one came (a picture that stands still).
+        let shown: Vec<HWND> = (fences.iter())
+            .filter(|(_, f, plate)| *plate && !hidden(f))
+            .map(|(hwnd, _, _)| *hwnd)
+            .collect();
+        let shown_ids: Vec<isize> = shown.iter().map(|h| h.0 as isize).collect();
+        // A frame, rows for the text colours or a stream that went: the fences get a new set.
+        // `moved`: a session started or ended, or a window was refused.
+        let mut changed = shown_ids.iter().any(|h| !self.live_shown.contains(h));
+        self.live_shown = shown_ids;
+        let mut moved = false;
+        let mut quiet: Option<Duration> = None;
+        let (mut resumed, mut lost) = (false, false);
+        let mut index = 0;
+        while index < self.live_streams.len() {
+            let stream = &mut self.live_streams[index];
+            let window = stream.window;
+            let mine = move |p: &&Player| window == p.hwnd || window == p.root;
+            let wanted = players.iter().any(|p| mine(&p))
+                && window::window_rect(HWND(window as *mut core::ffi::c_void)) == stream.rect;
+            let seen = players.iter().filter(mine).any(|p| p.seen);
+            let near = players.iter().filter(mine).any(|p| p.near);
+            let unseen = if seen {
+                // (Frames that waited while it rested are old: the next tick comes soon.)
+                resumed |= stream.unseen.take().is_some();
+                Duration::ZERO
+            } else if away {
+                LIVE_UNSEEN_CLOSE
             } else {
-                if let Some(frame) = stream.capturer.next_frame() {
-                    stream.frame = Some(frame);
-                    stream.last_frame_at = now;
+                stream.unseen.get_or_insert(now).elapsed()
+            };
+            let Some(capturer) = stream.capturer.as_mut() else {
+                // Asleep: it keeps its last frame for as long as its window is there.
+                if wanted {
+                    index += 1;
+                } else {
+                    self.live_streams.remove(index);
+                    (changed, moved) = (true, true);
                 }
-                if stream.last_frame_at.elapsed() >= Duration::from_secs(2) {
-                    stream.failed = true;
-                    stream.capturer.close();
-                    continue;
+                continue;
+            };
+            // First a look for a frame, then the verdict: a tick that came late (a menu was
+            // open, the thread was busy) must not take a session for one without frames. A
+            // session that rests is asked too, at the slow pace of its ticks and without a
+            // redraw: Windows gives no frame for a picture that has not changed since, so
+            // the frame a fence finds when it shows again must be the newest there was.
+            if wanted && let Some(frame) = capturer.next_frame() {
+                self.live_serial += 1;
+                (stream.frame, stream.serial) = (Some(frame), self.live_serial);
+                (stream.fresh, stream.last_frame) = (true, now);
+                self.live_retry
+                    .retain(|r| !players.iter().any(|p| p.hwnd == r.0 && mine(&p)));
+                changed |= seen;
+            }
+            let waiting = (!stream.fresh).then(|| stream.started.elapsed());
+            let step = stream_step(wanted, seen, near, unseen, waiting);
+            match step {
+                StreamStep::Take => {
+                    // Rows are asked for twice a second (at once while there are none) and
+                    // taken as soon as the card has them.
+                    let ask =
+                        stream.sample.is_none() || stream.sampled.elapsed() >= LIVE_SAMPLE_EVERY;
+                    if ask || capturer.sampling() {
+                        if !capturer.sampling() {
+                            stream.sampled = now;
+                        }
+                        if let Some((bgra, width)) = capturer.sample() {
+                            stream.sample = Some(Rc::new(Image {
+                                width,
+                                height: live_capture::SAMPLE_ROWS,
+                                bgra,
+                            }));
+                            changed = true;
+                        }
+                    }
+                    let age = stream.last_frame.elapsed();
+                    // No frame for a while may be a device that is gone: a draw finds out.
+                    lost |= ask && age >= LIVE_STILL_AFTER && capturer.device_lost();
+                    quiet = Some(quiet.map_or(age, |other| other.min(age)));
+                }
+                StreamStep::Rest => {}
+                StreamStep::Sleep | StreamStep::Later | StreamStep::Drop => {
+                    let class = desktop::class_name(HWND(window as *mut core::ffi::c_void));
+                    tracing::info!(
+                        %class,
+                        ?step,
+                        shown = seen,
+                        frames = stream.frame.is_some(),
+                        "live wallpaper stream closed"
+                    );
+                    stream.capturer = None;
+                    moved = true;
                 }
             }
-            if let Some(frame) = &stream.frame {
-                let rect = stream.capturer.rect();
-                monitors.push((
-                    stream.monitor,
-                    pecofence_render::LiveTexture {
-                        texture: frame.texture_ptr() as usize,
-                        left: rect.left,
-                        top: rect.top,
-                        width: frame.width,
-                        height: frame.height,
-                    },
-                ));
+            match step {
+                StreamStep::Later => {
+                    // Without a frame of its own the fences show what they do without a stream.
+                    (stream.frame, stream.sample) = (None, None);
+                    let served: Vec<isize> =
+                        (players.iter().filter(mine).map(|p| p.hwnd)).collect();
+                    served
+                        .into_iter()
+                        .for_each(|hwnd| self.retry_live_later(hwnd, now));
+                    changed = true;
+                    index += 1;
+                }
+                StreamStep::Drop => {
+                    self.live_streams.remove(index);
+                    changed = true;
+                }
+                _ => index += 1,
             }
         }
-        self.live_streams.retain(|s| !s.failed);
-        // Frames kept across a window change stand in until the new stream presents one.
-        self.live_last_frames.retain(|(m, .., at)| {
-            self.live.iter().any(|l| l.monitor == *m) && at.elapsed() < Duration::from_secs(2)
-        });
-        for live in &self.live {
-            if monitors.iter().any(|(m, _)| *m == live.monitor) {
+        for player in &players {
+            let &Player { hwnd, seen, .. } = player;
+            let entry = self.live_streams.iter().position(|s| s.reads(player));
+            let open = entry.is_some_and(|i| self.live_streams[i].capturer.is_some());
+            let known = self.live_streamed.contains(&hwnd);
+            let retry = self.live_retry.iter().find(|r| r.0 == hwnd);
+            let retry_in = retry.map(|r| r.1.saturating_duration_since(now));
+            let refused = self.live_refused.contains(&hwnd);
+            if !ask_now(seen, known, refused, open, player.root != 0, retry_in) {
                 continue;
             }
-            if let Some((_, left, top, frame, _)) = self
-                .live_last_frames
-                .iter()
-                .find(|(m, ..)| *m == live.monitor)
-            {
-                monitors.push((
-                    live.monitor,
-                    pecofence_render::LiveTexture {
-                        texture: frame.texture_ptr() as usize,
-                        left: *left,
-                        top: *top,
-                        width: frame.width,
-                        height: frame.height,
-                    },
-                ));
+            let window = HWND(hwnd as *mut core::ffi::c_void);
+            let class = desktop::class_name(window);
+            match live_capture::GpuCapturer::new(self.ctx.stack.d3d_device_ptr(), window) {
+                Ok(capturer) => {
+                    tracing::info!(
+                        %class,
+                        read = %desktop::class_name(capturer.window()),
+                        rect = ?capturer.rect(),
+                        shown = seen,
+                        "live wallpaper stream started; Liquid Glass shows its frames"
+                    );
+                    if !known {
+                        self.live_streamed.push(hwnd);
+                    }
+                    // Only asked while no fence shows: the session ends here.
+                    if seen {
+                        let (window, rect) = (capturer.window().0 as isize, capturer.rect());
+                        let stream = LiveStream {
+                            window,
+                            rect,
+                            capturer: Some(capturer),
+                            frame: None,
+                            serial: 0,
+                            started: now,
+                            fresh: false,
+                            last_frame: now,
+                            unseen: None,
+                            sample: None,
+                            sampled: now,
+                        };
+                        match entry {
+                            // It slept: its last frame stays until the new session's first.
+                            Some(index) => {
+                                let old = &mut self.live_streams[index];
+                                let (frame, serial, sample) =
+                                    (old.frame.take(), old.serial, old.sample.take());
+                                *old = LiveStream {
+                                    frame,
+                                    serial,
+                                    sample,
+                                    ..stream
+                                };
+                            }
+                            None => self.live_streams.push(stream),
+                        }
+                        quiet = Some(Duration::ZERO);
+                    }
+                    moved = true;
+                }
+                Err(live_capture::REFUSED) => {
+                    tracing::info!(
+                        %class,
+                        "no real-time live wallpaper for this window; not asked again"
+                    );
+                    self.live_refused.push(hwnd);
+                    moved = true;
+                }
+                Err(reason) => {
+                    tracing::info!(%class, reason, "live wallpaper stream did not start");
+                    self.retry_live_later(hwnd, now);
+                }
             }
         }
-        self.live_last_frames
-            .retain(|(m, ..)| !monitors.iter().any(|(now, _)| now == m));
         for live in &mut self.live {
-            live.realtime = monitors.iter().any(|(m, _)| *m == live.monitor);
-        }
-        let changed = match &self.live_frames {
-            Some(old) => {
-                old.monitors.len() != monitors.len()
-                    || old
-                        .monitors
-                        .iter()
-                        .zip(&monitors)
-                        .any(|((m, a), (n, b))| m != n || a.texture != b.texture)
+            let reads = |p: &Player| {
+                p.monitor == live.monitor && self.live_streams.iter().any(|s| s.reads(p))
+            };
+            live.realtime = players.iter().any(reads);
+            // A window that shares another one's stream can be streamed as well.
+            if live.realtime && !self.live_streamed.contains(&live.hwnd) {
+                self.live_streamed.push(live.hwnd);
             }
-            None => !monitors.is_empty(),
-        };
+        }
         if changed {
-            let frames = Rc::new(crate::fence_window::LiveFrames { monitors });
-            self.live_frames = Some(frames.clone());
-            for window in self.fences.values() {
-                window.set_live_frames(frames.clone());
-            }
+            self.show_live_frames(&players, &shown);
         }
+        if moved {
+            self.live_streams_changed();
+            self.tell_live_wallpaper();
+        }
+        if lost && let Some(fence) = self.fences.values().next() {
+            pecofence_render::stack::quiet_draws(|| fence.redraw());
+        }
+        let pending = !away && players.iter().any(|p| !self.live_refused.contains(&p.hwnd));
         let fps = self.state.config.settings.live_wallpaper.fps();
-        self.arm_live_frame_timer((1000 / fps.max(1)).max(1));
+        let wait = tick_wait(fps, quiet, pending).map(|ms| if resumed { ms.min(16) } else { ms });
+        // While the timer is slow, a fence that draws starts it at once.
+        let slow = wait.is_some_and(|ms| ms >= LIVE_STILL_MS);
+        LIVE_WAKE.store(slow, std::sync::atomic::Ordering::Relaxed);
+        if let Some(ms) = wait {
+            window::set_timer(self.control.hwnd(), TIMER_LIVE_FRAME, ms);
+        }
     }
+}
+
+/// A live wallpaper as a tick sees it: its monitor, its window, the top-level window that
+/// one is in, whether a fence on the monitor draws a plate that can be seen (`seen`), and
+/// whether any fence there can be seen at all (`near`).
+struct Player {
+    monitor: RECT,
+    hwnd: isize,
+    root: isize,
+    seen: bool,
+    near: bool,
+}
+
+impl LiveStream {
+    /// Whether this stream reads `player`'s window: that window itself, or the top-level
+    /// window it is in.
+    fn reads(&self, player: &Player) -> bool {
+        self.window == player.hwnd || self.window == player.root
+    }
+}
+
+/// Whether the rectangles `a` and `b` share an area.
+fn overlap(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
 }
 
 #[cfg(test)]
@@ -1008,40 +1415,164 @@ mod tests {
 
     #[test]
     fn the_card_is_outdated_once_its_reason_is_gone() {
-        let entry = |blind, missing: bool| LiveWallpaper {
+        // Liquid Glass over a player whose picture cannot be read: the card holds.
+        assert_eq!(live_card_outdated(true, true, true), None);
+        // The user chose Fluent; the player ended; its picture can be read now (by a capture,
+        // or by a real-time stream).
+        assert_eq!(
+            live_card_outdated(false, true, true),
+            Some("the look is Fluent")
+        );
+        assert_eq!(
+            live_card_outdated(true, false, false),
+            Some("the player ended")
+        );
+        assert_eq!(
+            live_card_outdated(true, true, false),
+            Some("the wallpaper can be read")
+        );
+    }
+
+    #[test]
+    fn a_refused_window_is_not_asked_again_until_the_wallpaper_is_another_one() {
+        let entry = |hwnd| LiveWallpaper {
             monitor: RECT {
                 left: 0,
                 top: 0,
                 right: 1920,
                 bottom: 1080,
             },
-            hwnd: 1,
+            hwnd,
             since: Instant::now(),
-            missing: missing.then(Instant::now),
+            missing: None,
             image: None,
             attempted: None,
             reported: None,
             empty: 0,
-            blind,
+            blind: true,
             realtime: false,
         };
-        // Liquid Glass over a player whose picture cannot be read: the card holds, also in
-        // the moment a player's window is missing between two wallpapers.
-        assert_eq!(live_card_outdated(true, &[entry(true, false)]), None);
-        assert_eq!(live_card_outdated(true, &[entry(true, true)]), None);
+        // A new window is asked once, whether or not a fence shows.
+        assert!(ask_now(true, false, false, false, true, None));
+        assert!(ask_now(false, false, false, false, true, None));
+        // Windows refused it: it is not asked again, at whatever tick, seen or not, known
+        // from an earlier session or not, with or without a retry that has run out.
+        for seen in [false, true] {
+            for known in [false, true] {
+                for retry in [None, Some(Duration::ZERO)] {
+                    assert!(!ask_now(seen, known, true, false, true, retry));
+                }
+            }
+        }
+        // The refusal stays for as long as that window is the wallpaper's.
+        let mut refused = vec![7];
+        for _ in 0..3 {
+            keep_refusals(&mut refused, &[entry(7)]);
+            assert_eq!(refused, [7]);
+        }
+        // With nothing else to stream the timer stops, at every frame rate.
+        for fps in [15, 30, 60] {
+            assert_eq!(tick_wait(fps, None, false), None);
+        }
+        // Another window is the wallpaper now (a new player, or the same one after it
+        // restarted): the old refusal is gone, the new window is asked, and the timer looks
+        // for a fence to show.
+        keep_refusals(&mut refused, &[entry(8)]);
+        assert!(refused.is_empty());
+        assert_eq!(tick_wait(30, None, true), Some(LIVE_UNSEEN_MS));
+        // A window that is gone, and one whose session runs, are not asked either; a window
+        // Windows has handed out before is asked only when a fence shows.
+        assert!(!ask_now(true, false, false, false, false, None));
+        assert!(!ask_now(true, true, false, true, true, None));
+        assert!(!ask_now(false, true, false, false, true, None));
+        assert!(ask_now(true, true, false, false, true, None));
+    }
+
+    #[test]
+    fn no_first_frame_is_not_a_refusal_and_the_next_try_waits_longer_each_time() {
+        let seen = |waiting| stream_step(true, true, false, Duration::ZERO, waiting);
+        // A session waits two seconds for its first frame; a tick takes what is there first
+        // (`waiting` is None as soon as one came, however late the tick).
+        assert_eq!(seen(Some(Duration::from_millis(500))), StreamStep::Take);
+        assert_eq!(seen(None), StreamStep::Take);
+        // None in time: the session closes for a later try. Nothing is remembered as refused.
+        assert_eq!(seen(Some(LIVE_FIRST_FRAME)), StreamStep::Later);
+        assert_ne!(seen(Some(Duration::from_secs(3600))), StreamStep::Drop);
+        // The window is asked again once its wait is over, not before.
+        assert!(!ask_now(
+            true,
+            true,
+            false,
+            false,
+            true,
+            Some(Duration::from_secs(3))
+        ));
+        assert!(ask_now(
+            true,
+            true,
+            false,
+            false,
+            true,
+            Some(Duration::ZERO)
+        ));
+        // 5 s, then twice as long each time, 5 minutes at most.
+        let waits: Vec<u64> = (1..=9).map(|n| retry_wait(n).as_secs()).collect();
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
+    }
+
+    #[test]
+    fn a_wallpaper_that_stands_still_keeps_its_stream_and_its_frame() {
+        // A frame came once; none since, for however long: the stream is asked again and
+        // nothing else happens to it.
         assert_eq!(
-            live_card_outdated(true, &[entry(false, false), entry(true, false)]),
-            None
+            stream_step(true, true, false, Duration::ZERO, None),
+            StreamStep::Take
         );
-        // The user chose Fluent; the player ended; its picture can be read now.
+        // Meanwhile the timer slows down, and comes back to the frame rate with a frame.
+        let hour = Duration::from_secs(3600);
+        assert_eq!(tick_wait(30, Some(Duration::ZERO), true), Some(33));
         assert_eq!(
-            live_card_outdated(false, &[entry(true, false)]),
-            Some("the look is Fluent")
+            tick_wait(60, Some(Duration::from_millis(900)), true),
+            Some(16)
         );
-        assert_eq!(live_card_outdated(true, &[]), Some("the player ended"));
         assert_eq!(
-            live_card_outdated(true, &[entry(false, false)]),
-            Some("the wallpaper can be read")
+            tick_wait(30, Some(LIVE_STILL_AFTER), true),
+            Some(LIVE_STILL_MS)
+        );
+        assert_eq!(tick_wait(30, Some(hour), true), Some(LIVE_STILL_MS));
+    }
+
+    #[test]
+    fn a_stream_rests_while_no_fence_shows_it_and_goes_on_when_one_does() {
+        let unseen = |secs| stream_step(true, false, false, Duration::from_secs(secs), None);
+        // All fences hidden, or a window over the whole monitor: no frame is taken, the
+        // timer only looks for a fence twice a second.
+        assert_eq!(unseen(0), StreamStep::Rest);
+        assert_eq!(unseen(9), StreamStep::Rest);
+        assert_eq!(tick_wait(30, None, true), Some(LIVE_UNSEEN_MS));
+        // A fence shows again: frames are taken as before.
+        assert_eq!(
+            stream_step(true, true, false, Duration::ZERO, None),
+            StreamStep::Take
+        );
+        // Unseen for long: the session closes and the last frame stays. A session that has
+        // no frame yet closes at once.
+        assert_eq!(unseen(10), StreamStep::Sleep);
+        assert_eq!(
+            stream_step(true, false, false, Duration::ZERO, Some(Duration::ZERO)),
+            StreamStep::Sleep
+        );
+        // A fully transparent fence in sight draws no plate now and may at the next move of
+        // the pointer: the session stays open for it, however long.
+        assert_eq!(
+            stream_step(true, false, true, Duration::from_secs(3600), None),
+            StreamStep::Rest
+        );
+        // The window is no live wallpaper's any more, or has another size: the stream goes,
+        // seen or not; a new one starts for the window as it is.
+        assert_eq!(
+            stream_step(false, true, false, Duration::ZERO, None),
+            StreamStep::Drop
         );
     }
 

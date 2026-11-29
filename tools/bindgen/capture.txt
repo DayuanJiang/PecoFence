@@ -1,8 +1,8 @@
 --out crates/platform/src/capture_bindings.rs
 --flat --dead-code --minimal
 
-// Windows.Graphics.Capture and the D3D11 it needs, for live wallpaper players that PrintWindow
-// cannot read because they draw without a redirection bitmap (see `live_capture.rs`).
+// Windows.Graphics.Capture and the D3D11 it needs, for the frames of a live wallpaper window
+// that Liquid Glass shows as they come (see `live_capture.rs`).
 // Keep this list precise: a class entry alone yields a name-only shell, the interface entries
 // pull in the methods.
 --filter
@@ -32,13 +32,8 @@
     Windows.Foundation.IClosable.Close
     Windows.Foundation.Size
     CreateDirect3D11DeviceFromDXGIDevice
-    D3D11CreateDevice
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT
-    D3D11_CREATE_DEVICE_FLAG
-    D3D11_SDK_VERSION
     D3D11_TEXTURE2D_DESC
     D3D11_SUBRESOURCE_DATA
-    HMODULE
     D3D11_USAGE_STAGING
     D3D11_USAGE_DEFAULT
     D3D11_BIND_FLAG
@@ -47,12 +42,9 @@
     D3D11_CPU_ACCESS_READ
     D3D11_MAPPED_SUBRESOURCE
     D3D11_MAP_READ
-    D3D_DRIVER_TYPE
-    D3D_DRIVER_TYPE_HARDWARE
-    D3D_FEATURE_LEVEL
-    D3D_FEATURE_LEVEL_11_0
-    D3D_FEATURE_LEVEL_10_1
-    D3D_FEATURE_LEVEL_10_0
+    D3D11_MAP_FLAG
+    D3D11_MAP_FLAG_DO_NOT_WAIT
+    D3D11_BOX
     DXGI_FORMAT
     DXGI_FORMAT_B8G8R8A8_UNORM
     DXGI_SAMPLE_DESC

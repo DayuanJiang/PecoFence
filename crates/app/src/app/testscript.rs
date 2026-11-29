@@ -451,6 +451,7 @@ impl App {
                     if *verb != "marquee-end" {
                         self.on_desktop_marquee(MarqueeEvent::Pressed {
                             additive: !rest.is_empty(),
+                            invert: false,
                         });
                         self.on_desktop_marquee(MarqueeEvent::Moved(rect));
                     }
@@ -567,6 +568,7 @@ impl App {
                         self.queue.push(Command::RenameItemCommit {
                             item,
                             name: (*name).to_string(),
+                            restore_focus: None,
                         });
                     }
                 }

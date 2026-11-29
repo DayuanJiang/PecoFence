@@ -38,6 +38,9 @@ pub(super) struct AppHost {
     /// plugin ([`Self::forget`]): a write either ends before the folder goes or finds no plugin.
     writing: Mutex<()>,
     cpu: Mutex<Option<sysinfo::CpuTimes>>,
+    /// For `pf.sys.gpu`: Windows' counters of the graphics cards' load (opened with the first
+    /// call on a PC that has a card), and what the last call logged.
+    gpu: Mutex<GpuRead>,
     /// The media session for `pf.media` (its thread starts with the first plugin that may see it).
     pub(super) media: super::media::MediaWatch,
     /// The programs running and the one in front, as last read for `pf.apps` and the `apps`
@@ -46,6 +49,30 @@ pub(super) struct AppHost {
     /// The keyboard focus and the caret as the focus thread last read them (10 times a second
     /// while a fence of a plugin that may know of them shows), for `pf.focus` and `pf.caret`.
     focus: Mutex<Seen>,
+}
+
+/// What `pf.sys.gpu` keeps between calls.
+#[derive(Default)]
+struct GpuRead {
+    /// None before the first call with a card, and while they could not be opened.
+    loads: Option<sysinfo::GpuLoads>,
+    /// When the last try to open them failed (the performance counters are not always ready
+    /// right after sign-in): the next try waits [`GPU_RETRY`].
+    failed: Option<Instant>,
+    /// The loads of the last read that answered: shown again when one read fails, so the row
+    /// does not come and go.
+    last: Option<Vec<((i32, u32), u32)>>,
+    /// The adapters and the counters' state as last logged: logged again when they change.
+    logged: String,
+}
+
+/// How long after a failed open of the GPU Engine counters `pf.sys.gpu` tries again.
+const GPU_RETRY: Duration = Duration::from_secs(60);
+
+/// Whether a `pf.sys.gpu` call at `now` opens the counters: they are not open, and the last
+/// try that failed, if any, is at least [`GPU_RETRY`] old.
+fn opens_gpu_counters(open: bool, failed: Option<Instant>, now: Instant) -> bool {
+    !open && failed.is_none_or(|at| now.saturating_duration_since(at) >= GPU_RETRY)
 }
 
 /// The focused element and the caret (screen pixels, None for none).
@@ -96,6 +123,7 @@ impl AppHost {
             data,
             writing: Mutex::default(),
             cpu: Mutex::default(),
+            gpu: Mutex::default(),
             media: Default::default(),
             programs: Mutex::default(),
             focus: Mutex::default(),
@@ -359,6 +387,94 @@ impl AppHost {
         }
     }
 
+    /// `pf.sys.gpu`: each graphics card with its load since the last call (the busiest
+    /// engine, from Windows' performance counters) and its temperature. A PC without a card
+    /// answers an empty list and never opens the counters; a card whose counters cannot be
+    /// read has no load.
+    fn gpu(&self) -> Value {
+        // A debug build counts Windows' software renderer as a card when a test asks (the
+        // test boxes have no other).
+        let software =
+            cfg!(debug_assertions) && std::env::var_os("PECOFENCE_TEST_SOFTWARE_GPU").is_some();
+        let (cards, seen) = sysinfo::gpus(software);
+        let Ok(mut state) = self.gpu.lock() else {
+            return json!([]);
+        };
+        let mut counters = "not opened: no card";
+        let mut loads = None;
+        if !cards.is_empty() {
+            let now = Instant::now();
+            if opens_gpu_counters(state.loads.is_some(), state.failed, now) {
+                match sysinfo::GpuLoads::open() {
+                    Ok(opened) => {
+                        // A load is measured between two samples: the first call waits.
+                        std::thread::sleep(Duration::from_millis(250));
+                        if state.failed.take().is_some() {
+                            tracing::info!(
+                                "pf.sys.gpu: the GPU Engine counters opened on a later try"
+                            );
+                        }
+                        state.loads = Some(opened);
+                    }
+                    Err(status) => {
+                        // The first failure is a warning; the tries after it, one a minute,
+                        // are told at debug level only.
+                        let status = format!("{status:#x}");
+                        if state.failed.is_none() {
+                            tracing::warn!(
+                                status,
+                                retry_s = GPU_RETRY.as_secs(),
+                                "pf.sys.gpu: the GPU Engine counters did not open; cards show no load until a later try opens them"
+                            );
+                        } else {
+                            tracing::debug!(
+                                status,
+                                "pf.sys.gpu: the GPU Engine counters did not open again"
+                            );
+                        }
+                        state.failed = Some(now);
+                    }
+                }
+            }
+            counters = "not there";
+            if let Some(opened) = state.loads.as_mut() {
+                match opened.read() {
+                    Ok(read) => {
+                        counters = "read";
+                        state.last = Some(read);
+                    }
+                    Err(status) => {
+                        counters = "failed";
+                        tracing::debug!(
+                            status = format!("{status:#x}"),
+                            "pf.sys.gpu: the counters did not answer; the last loads stay"
+                        );
+                    }
+                }
+                loads = state.last.clone();
+            }
+        }
+        // Once, and again when the adapters or the counters' state change (a new driver, a
+        // dock): which adapters Windows lists and why each counts as a card or not.
+        let now = format!("counters={counters} {seen}");
+        if state.logged != now {
+            tracing::info!(cards = cards.len(), seen = %now, "pf.sys.gpu: graphics cards read");
+            state.logged = now;
+        }
+        let cards = (cards.iter())
+            .map(|g| {
+                // A card no program used since the last call is at 0.
+                let load = (loads.as_ref()).map(|l| {
+                    l.iter()
+                        .find(|(id, _)| *id == g.id)
+                        .map_or(0, |(_, load)| *load)
+                });
+                json!({ "name": g.name, "load": load, "temperature": g.temperature })
+            })
+            .collect::<Vec<_>>();
+        json!(cards)
+    }
+
     fn sys(&self, name: &str) -> Value {
         match name {
             "sys.cpu" => {
@@ -373,6 +489,7 @@ impl AppHost {
                 }
                 json!(now.zip(last).map(|(n, l)| n.load_since(&l)))
             }
+            "sys.gpu" => self.gpu(),
             "sys.memory" => json!(sysinfo::memory_load()),
             "sys.drives" => json!(
                 sysinfo::local_drives()
@@ -1191,6 +1308,32 @@ fn drop_text(bytes: Vec<u8>) -> Result<String, String> {
 mod tests {
     use super::*;
     use pecofence_plugin_host::Host;
+
+    #[test]
+    fn gpu_counters_that_did_not_open_are_tried_again_a_minute_later() {
+        let failed = Instant::now();
+        // Never tried: the first call opens them. Open: nothing to open.
+        assert!(opens_gpu_counters(false, None, failed));
+        assert!(!opens_gpu_counters(true, None, failed));
+        // A failed try (the counters not ready right after sign-in): the calls of the next
+        // minute, one every 2 s, leave them alone; then one tries again.
+        assert!(!opens_gpu_counters(
+            false,
+            Some(failed),
+            failed + Duration::from_secs(2)
+        ));
+        assert!(!opens_gpu_counters(
+            false,
+            Some(failed),
+            failed + Duration::from_secs(59)
+        ));
+        assert!(opens_gpu_counters(false, Some(failed), failed + GPU_RETRY));
+        assert!(opens_gpu_counters(
+            false,
+            Some(failed),
+            failed + Duration::from_secs(3600)
+        ));
+    }
 
     #[test]
     fn drop_text_takes_text_and_refuses_binary_files() {

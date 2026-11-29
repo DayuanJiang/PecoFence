@@ -264,6 +264,12 @@ impl EditControl {
         }
     }
 
+    /// Whether the control has the keyboard.
+    pub fn has_focus(&self) -> bool {
+        // SAFETY: plain FFI call.
+        unsafe { GetFocus() == self.hwnd }
+    }
+
     pub fn focus_and_select_all(&self) {
         self.focus_and_select(0, -1);
     }
@@ -334,6 +340,25 @@ impl EditControl {
         // SAFETY: a plain message to our control.
         let n = unsafe { SendMessageW(self.hwnd, EM_GETLINECOUNT, WPARAM(0), LPARAM(0)) };
         (n.0 as i32).max(1)
+    }
+
+    /// Width of the control's text on one line in pixels, in its font.
+    pub fn text_width(&self) -> i32 {
+        let text: Vec<u16> = self.text().encode_utf16().collect();
+        if text.is_empty() {
+            return 0;
+        }
+        let mut size = SIZE::default();
+        // SAFETY: the DC is released before returning; the font stays ours and is selected
+        // out again; the buffer and `size` outlive the call.
+        unsafe {
+            let hdc = GetDC(Some(self.hwnd));
+            let old = SelectObject(hdc, HGDIOBJ(self.font.0));
+            let _ = GetTextExtentPoint32W(hdc, &text, &mut size);
+            SelectObject(hdc, old);
+            ReleaseDC(Some(self.hwnd), hdc);
+        }
+        size.cx.max(0)
     }
 
     /// Height of one text line in pixels (the font's cell height, which is the control's
@@ -888,6 +913,50 @@ unsafe extern "system" fn subclass_proc(
     result
 }
 
+/// Where the word before `caret` starts in `text` (UTF-16 units): the blanks before the
+/// caret are passed, then the run of one kind before them (letters and digits, or signs).
+fn word_start_before(text: &[u16], caret: usize) -> usize {
+    // 0 blank, 1 letter or digit (half of a surrogate pair too), 2 a sign.
+    let kind = |u: u16| match char::from_u32(u32::from(u)) {
+        Some(c) if c.is_whitespace() => 0,
+        Some(c) if c.is_alphanumeric() || c == '_' => 1,
+        None => 1,
+        Some(_) => 2,
+    };
+    let mut i = caret.min(text.len());
+    while i > 0 && kind(text[i - 1]) == 0 {
+        i -= 1;
+    }
+    if i == 0 {
+        return 0;
+    }
+    let k = kind(text[i - 1]);
+    while i > 0 && kind(text[i - 1]) == k {
+        i -= 1;
+    }
+    i
+}
+
+/// Ctrl+Backspace: the selection goes, or with a bare caret the word before it (Ctrl+Z
+/// brings it back).
+fn delete_word_back(edit: EditHandle) {
+    let (first, last) = edit.selection();
+    if first == last {
+        let units: Vec<u16> = edit.text().encode_utf16().collect();
+        let from = word_start_before(&units, first);
+        tracing::debug!(
+            caret = first,
+            from,
+            "edit: Ctrl+Backspace deletes back to the word's start"
+        );
+        if from == first {
+            return;
+        }
+        edit.select(from, first);
+    }
+    edit.replace_selection("");
+}
+
 /// The subclass's own handling of one message (the key handler, Enter / Esc / Tab, the rest to
 /// the EDIT control, which sends EN_CHANGE to the owner from inside WM_CHAR).
 unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, refdata: usize) -> LRESULT {
@@ -946,6 +1015,23 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, refdata: 
         let style = GetWindowLongW(hwnd, GWL_STYLE);
         let multiline = style & ES_MULTILINE != 0;
         let breaks = multiline && style & ES_WANTRETURN != 0;
+        // Ctrl+Backspace: the EDIT control takes it for the character 0x7F and puts that
+        // into the text (a file got a name with a control character at its end). A name
+        // box deletes back to the start of the word, as Explorer's does; a note, whose
+        // lines begin with markers that do not show, only drops the character.
+        if msg == WM_KEYDOWN as u32
+            && wparam.0 == VK_BACK as usize
+            && GetKeyState(VK_CONTROL) < 0
+            && GetKeyState(VK_MENU) >= 0
+        {
+            if !breaks {
+                delete_word_back(EditHandle(hwnd));
+            }
+            return LRESULT(0);
+        }
+        if msg == WM_CHAR as u32 && wparam.0 == 0x7F {
+            return LRESULT(0);
+        }
         // Enter, Esc and (one name) Tab: their keys act through the handler; the character
         // would beep or, for Tab, sit hidden in the text and eat the next Backspace. Ctrl+Enter
         // arrives as a line feed, which a multi-line control would insert.
@@ -957,5 +1043,32 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, refdata: 
             return LRESULT(0);
         }
         DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::word_start_before;
+
+    fn start(text: &str, caret: usize) -> usize {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        word_start_before(&units, caret)
+    }
+
+    /// Ctrl+Backspace in a name box, as in Explorer's: 「abc def」 keeps 「abc 」; blanks before
+    /// the caret go with the word; signs are a run of their own; nothing before the start.
+    #[test]
+    fn ctrl_backspace_goes_back_to_the_start_of_the_word() {
+        assert_eq!(start("abc def", 7), 4);
+        assert_eq!(start("abc def  ", 9), 4);
+        assert_eq!(start("abc", 3), 0);
+        assert_eq!(start("报告 v2", 5), 3);
+        assert_eq!(start("a1 报告", 5), 3);
+        assert_eq!(start("name (2)", 8), 7);
+        assert_eq!(start("name (2", 7), 6);
+        assert_eq!(start("", 0), 0);
+        assert_eq!(start("   ", 3), 0);
+        // A caret past the end is taken as the end.
+        assert_eq!(start("ab", 9), 0);
     }
 }

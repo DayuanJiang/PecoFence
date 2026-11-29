@@ -298,6 +298,11 @@ pub(super) fn on_timer_peek_open(
                 return Some(0);
             }
             v.peeking = true;
+            let pt = window::cursor_pos();
+            let c = window::screen_to_client(hwnd, pt);
+            v.peek_arrow_at = v
+                .chevron_at(c.x, c.y)
+                .then(|| ((pt.x, pt.y), Instant::now()));
             if v.expanded_h_px <= v.title_h_px() {
                 v.expanded_h_px = v.title_h_px() + (200.0 * v.scale()) as i32;
             }
@@ -346,6 +351,21 @@ pub(super) fn on_timer_drag_peek(
             v.hover_raised = true;
             h.queue.push(Command::RaiseForHover(hwnd));
         }
+    }
+    Some(0)
+}
+
+/// A dragged icon rested on a place between the icons: they make room.
+pub(super) fn on_timer_drop_room(h: &HandlerCtx, hwnd: HWND) -> Option<isize> {
+    window::kill_timer(hwnd, TIMER_DROP_ROOM);
+    if let Ok(mut guard) = h.view.try_borrow_mut()
+        && let Some(v) = guard.as_mut()
+        && let Some((at, _)) = v.gap_wait.take()
+        && v.drop_insert == Some(at)
+        && !v.retired
+    {
+        v.open_gap(Some(at), true);
+        let _ = v.redraw();
     }
     Some(0)
 }
@@ -438,12 +458,20 @@ pub(super) fn on_timer_hover_select(
     {
         // During a Peek the dimmer has the keyboard and hands the keys to the fence last used
         // (`focus_session`): no fence is the active window then, and each of them selects.
-        let elsewhere = !v.win_active
-            && !crate::note_edit::is_open()
-            && (behavior.floating.get() || keyboard_on_desktop());
+        // Read the real foreground window rather than cached `v.win_active` so a popup that
+        // closed without a second `WM_ACTIVATE(WA_INACTIVE)` cannot leave hover-select stuck.
+        let floating = behavior.floating.get();
+        let is_foreground = !floating && desktop::foreground_window() == hwnd;
+        let desktop_has_keyboard = !floating && !is_foreground && keyboard_on_desktop();
+        let (can_select, elsewhere) = hover_select_mode(
+            floating,
+            is_foreground,
+            crate::note_edit::is_open(),
+            desktop_has_keyboard,
+        );
         if let Some(i) = v.hover
             && !v.rolled_up
-            && (v.win_active || elsewhere)
+            && can_select
         {
             let changed = hover_item(
                 &mut v.selected,

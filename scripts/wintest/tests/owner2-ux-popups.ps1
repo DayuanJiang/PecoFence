@@ -61,6 +61,9 @@ function UpPartN() {
   $t1 = [L]::Text($n)
   Check 'the undo card names the deleted fence' ($n -ne [IntPtr]::Zero -and $t1 -match '临时甲') "title='$t1'"
   if ($Record) { RecMark '接着删除栅栏“临时乙”' }
+  # The undo card shows once: made new, so this delete is one whose card is due while the
+  # first card is still up (as the first 立即应用 would be), and the card takes its texts.
+  UndoCardsNew
   UpMenuDelete '临时乙' | Out-Null
   Start-Sleep -Milliseconds 1200
   $n2 = UpNotice
@@ -105,6 +108,7 @@ function UpPartN() {
   Chord 0x11 0x5A; Start-Sleep -Milliseconds 1200
   Check 'Ctrl+Z then brings back the older fence too' ($null -ne (UpFence '临时甲')) "临时甲=$($null -ne (UpFence '临时甲'))"
   # A new card after one that left by its button: it shows, and x still fades it out.
+  UndoCardsNew
   UpMenuDelete '临时甲' | Out-Null
   $n3 = UpWaitNotice
   Start-Sleep -Milliseconds 700
@@ -114,6 +118,7 @@ function UpPartN() {
   Check 'x closes the card' ((UpNotice) -eq [IntPtr]::Zero) "notice=$(UpNotice)"
   # With Windows' animations off the card goes at once.
   [Anim]::Set($false); Start-Sleep -Milliseconds 800
+  UndoCardsNew
   UpMenuDelete '临时乙' | Out-Null
   $n4 = UpWaitNotice
   Start-Sleep -Milliseconds 700
@@ -510,9 +515,15 @@ function UpPartO() {
   Start-Sleep -Milliseconds 800
   $o = [G]::FindWindowW('PecoFence.MarqueeOffer', [NullString]::Value); $or = Rect $o
   Check 'the two buttons show under the rectangle' ($o -ne [IntPtr]::Zero -and [G]::IsWindowVisible($o)) "buttons $($or.L),$($or.T),$($or.R),$($or.B)"
-  # Where the rectangle really is: the largest of its windows is its inside.
-  $band = @([W]::Tops('PecoFence.MarqueeBand') | Sort-Object { $q = Rect $_; -(($q.R - $q.L) * ($q.B - $q.T)) }) | Select-Object -First 1
-  $bandR = if ($band) { Rect $band } else { $null }
+  # Where the rectangle really is: its four edge windows (the largest window is the wash, which
+  # covers all the monitors and is cut to the rectangle); each edge reaches 1 px outside it.
+  $edges = @([W]::Tops('PecoFence.MarqueeBand') | ForEach-Object { Rect $_ } | Sort-Object { -(($_.R - $_.L) * ($_.B - $_.T)) } | Select-Object -Skip 1)
+  $bandR = if ($edges.Count -eq 4) {
+    [pscustomobject]@{
+      L = ($edges | ForEach-Object { $_.L } | Measure-Object -Minimum).Minimum + 1; T = ($edges | ForEach-Object { $_.T } | Measure-Object -Minimum).Minimum + 1
+      R = ($edges | ForEach-Object { $_.R } | Measure-Object -Maximum).Maximum - 1; B = ($edges | ForEach-Object { $_.B } | Measure-Object -Maximum).Maximum - 1
+    }
+  } else { $null }
   Check 'the rectangle stays with the buttons' ($null -ne $bandR -and ($bandR.R - $bandR.L) -ge 200) "rectangle $(if ($bandR) { "$($bandR.L),$($bandR.T),$($bandR.R),$($bandR.B)" } else { 'none' })"
   RecMark 'the pointer leaves; the buttons go after 3 s'
   [G]::MoveTo($fr[0] - 200, $fr[1] + 100)

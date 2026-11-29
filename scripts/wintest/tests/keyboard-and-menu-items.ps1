@@ -522,14 +522,22 @@ KxDeskClick
 Case 'U10 Delete right after an empty marquee acts on the desktop'
 Pf settings set hideInboxWhenIconsShown true | Out-Null
 Pf settings set hideRealIcons false | Out-Null; Start-Sleep -Seconds 3
-$df = Join-Path $PfDesk 'kx del.txt'; Set-Content -LiteralPath $df 'delete me'; Start-Sleep -Seconds 2
+$df = Join-Path $PfDesk 'kx del.txt'; Set-Content -LiteralPath $df 'delete me'
+# Windows' desktop has the new icon before its name is typed. On a box where Explorer was slow
+# (after a job with thousands of files) the 2 s this waited were too short: the typed name then
+# selected 「kx doc」, and Delete deleted that file instead.
+. C:\pf\kit\deskicons.ps1
+$listed = $false
+for ($k = 0; $k -lt 40 -and -not $listed; $k++) { Start-Sleep -Milliseconds 500; $listed = [bool](@([DeskIcons]::List()) -match 'kx del\.txt') }
+Log "Windows' desktop lists kx del.txt: $listed after $(($k) * 0.5) s"
+Start-Sleep -Seconds 1
 KxMarquee
 $on = (KxWaitOffer) -ne [IntPtr]::Zero
 [G]::Type('kx del'); Start-Sleep -Milliseconds 600
 [G]::Press(0x2E); Start-Sleep -Seconds 2
 $deleted = -not (Test-Path -LiteralPath $df)
 Shot 'u10-delete-after'
-Check 'typing a name and Delete reach the desktop: kx del.txt goes to the Recycle Bin' $deleted "offer shown=$on; file still there=$(Test-Path -LiteralPath $df); fg=$([L]::Cls([L]::GetForegroundWindow()))"
+Check 'typing a name and Delete reach the desktop: kx del.txt goes to the Recycle Bin' $deleted "offer shown=$on; file still there=$(Test-Path -LiteralPath $df); Windows' desktop listed it=$listed; kx doc.pdf still there=$(Test-Path -LiteralPath (Join-Path $PfDesk 'kx doc.pdf')); fg=$([L]::Cls([L]::GetForegroundWindow()))"
 CloseMenus
 # Out of the Recycle Bin again by its own $I / $R files (a shell verb would ask first).
 $rd = RecycleDir

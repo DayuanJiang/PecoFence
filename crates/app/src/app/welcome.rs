@@ -3,7 +3,7 @@
 //!   tabs); 「下一条」 shows the next, the last one's button opens the online manual (also on
 //!   Settings › 「关于」), × or the timeout ends them;
 //! - a start after an update to a release with a what's-new notice shows that once; its button
-//!   opens Settings › 「小工具」 at the 对话框跳转 demo;
+//!   opens Settings › 「小工具」 at the list of plugins;
 //! - while 对话框跳转 is off, the first file dialog that comes up while File Explorer shows
 //!   another folder is offered a jump there (`dialog_jump::set_offering`), once; taking it jumps
 //!   the dialog and switches the tool on;
@@ -21,6 +21,11 @@
 //!   waits while another card is up, and an offer takes its place like a tip's; it then comes
 //!   back at a later wallpaper check.
 //!
+//! - Windows shows its desktop icons while fences hold some of the same files (the setting
+//!   switched to 显示, a start, a drop into a fence): one card, once ever, says that the two
+//!   icons are one file, with 「隐藏 Windows 桌面图标」 and 「保持显示」 (`offer_icons_twice`).
+//!   It waits while another card is up, and leaves when the Windows icons are hidden.
+//!
 //! None of them shows under a test script or `--exit-after`. What was shown is kept in
 //! `notices.json` beside config.json.
 
@@ -29,9 +34,18 @@ use super::*;
 /// Kept beside config.json, so each test instance has its own.
 const FILE: &str = "notices.json";
 /// The what's-new notice of this build: bumped when a release brings one of its own
-/// (1: 0.3.0). A first start records it as seen, so new users get the tips instead.
-const WHATS_NEW: u32 = 1;
-/// The settings page element the what's-new and 对话框跳转 notices scroll to.
+/// (1: 0.3.0, 2: 0.5.2). A first start records it as seen, so new users get the tips instead.
+const WHATS_NEW: u32 = 2;
+/// The release the what's-new notice is about, as its title names it: major.minor, since
+/// people come to it from several versions (0.4.0, 0.5.0, 0.5.1). The test
+/// `the_whats_new_card_is_about_this_release` fails once the workspace version is past it.
+const WHATS_NEW_RELEASE: &str = "0.5";
+/// The what's-new notice's lines (at most three, the most useful first) and its button.
+const WHATS_NEW_LINES: &str = "· 小工具现在从插件商店安装：便签、时钟、天气、待办等，也可以自己写\n· 图标的右键菜单里多了“以管理员身份运行”\n· “电脑状态”现在也显示显卡";
+const WHATS_NEW_BUTTON: &str = "看看小工具";
+/// The settings page element the what's-new notice scrolls to: the heading of the plugin list.
+const PLUGIN_LIST: &str = "plugins";
+/// The settings page element the 对话框跳转 notice scrolls to.
 const DIALOG_JUMP_DEMO: &str = "dialogJumpDemo";
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -53,6 +67,12 @@ struct Saved {
     /// The live wallpaper players whose card was answered, closed or timed out
     /// (`LiveNote::key`): it does not come again for them.
     live_wallpaper_told: Vec<String>,
+    /// The card that says the fences' files show on the Windows desktop too was shown.
+    icons_twice_shown: bool,
+    /// The undo cards that were shown (`first_undo_card`): each kind shows once.
+    undo_delete_shown: bool,
+    undo_rules_shown: bool,
+    undo_desktops_shown: bool,
 }
 
 /// What the update card did for which version (kept in `notices.json`; the app keeps a copy
@@ -114,6 +134,10 @@ pub(super) enum Welcome {
         player: Option<&'static str>,
         key: String,
     },
+    /// Windows shows its desktop icons while fences hold some of the same files (feedback
+    /// #193, #236, #238): the card says that both icons are one file and offers to hide the
+    /// Windows icons.
+    IconsTwice,
 }
 
 impl Welcome {
@@ -129,6 +153,7 @@ impl Welcome {
             Welcome::RuleTip { .. } => "rule_tip",
             Welcome::RuleAdded { .. } => "rule_added",
             Welcome::LiveWallpaper { .. } => "live_wallpaper",
+            Welcome::IconsTwice => "icons_twice",
         }
     }
 }
@@ -217,6 +242,23 @@ impl App {
         }
     }
 
+    /// The undo cards (`undo.rs`) show once ever, each kind by itself: whether the card after
+    /// `what` (as `undo_notice_due` names it) is the first of its kind. It counts as shown
+    /// from this call on.
+    pub(super) fn first_undo_card(&self, what: &str) -> bool {
+        let mut saved = self.load_notices();
+        let shown = match what {
+            "fence deleted" => &mut saved.undo_delete_shown,
+            "rules applied" => &mut saved.undo_rules_shown,
+            _ => &mut saved.undo_desktops_shown,
+        };
+        let first = !std::mem::replace(shown, true);
+        if first {
+            self.save_notices(&saved);
+        }
+        first
+    }
+
     /// At startup: the tips on a first start, else the what's-new notice if this build has one
     /// the user has not seen. Under a test script only the record is kept.
     pub(super) fn offer_welcome(&mut self) {
@@ -297,12 +339,9 @@ impl App {
         use pecofence_core::i18n::{format, text};
         Some(match which {
             Welcome::WhatsNew => (
-                format("PecoFence {0} 的新功能", &["0.3.0".to_string()]),
-                text(
-                    "· 速览时直接打字搜索，支持拼音\n· “打开/保存”对话框能跳到资源管理器里正开着的文件夹\n· 小工具：便签和待办、时钟、脚本栅栏\n对话框跳转要在设置里开启。",
-                )
-                .to_string(),
-                text("打开设置"),
+                format("PecoFence {0} 的新功能", &[WHATS_NEW_RELEASE.to_string()]),
+                text(WHATS_NEW_LINES).to_string(),
+                text(WHATS_NEW_BUTTON),
             ),
             Welcome::DialogJump { dir, .. } => {
                 let name = dir.file_name().map_or_else(
@@ -401,6 +440,15 @@ impl App {
                 },
                 text("改用 Fluent"),
             ),
+            // With the full path, so that check-locales.py reads these texts.
+            Welcome::IconsTwice => (
+                pecofence_core::i18n::text("栅栏里的文件在桌面上也有图标").to_string(),
+                pecofence_core::i18n::text(
+                    "Windows 桌面图标现在是显示的，所以栅栏里的每个文件在桌面上还有一个图标。两个图标是同一个文件，没有多出一份。想让文件只显示在栅栏里，就隐藏 Windows 桌面图标。",
+                )
+                .to_string(),
+                pecofence_core::i18n::text("隐藏 Windows 桌面图标"),
+            ),
             Welcome::Tip(i) => {
                 let i = *i;
                 let tips = self.tips();
@@ -409,7 +457,7 @@ impl App {
                     Tip::Create => (
                         text("新建栅栏"),
                         text(
-                            "在桌面空白处按住鼠标拖出一个框，松开后点框右下角的“新建栅栏”。文件还在原来的位置。",
+                            "在桌面空白处按住鼠标拖出一个框，松开后点框旁边出现的“新建栅栏”。文件还在原来的位置。",
                         )
                         .to_string(),
                     ),
@@ -506,7 +554,10 @@ impl App {
         };
         if matches!(
             which,
-            Welcome::FolderTip { .. } | Welcome::RuleTip { .. } | Welcome::LiveWallpaper { .. }
+            Welcome::FolderTip { .. }
+                | Welcome::RuleTip { .. }
+                | Welcome::LiveWallpaper { .. }
+                | Welcome::IconsTwice
         ) {
             return;
         }
@@ -531,6 +582,7 @@ impl App {
         let secondary = match which {
             Welcome::FolderTip { .. } | Welcome::RuleTip { .. } => Some(text("不用")),
             Welcome::LiveWallpaper { .. } => Some(text("保留 Liquid Glass")),
+            Welcome::IconsTwice => Some(pecofence_core::i18n::text("保持显示")),
             _ => None,
         };
         let locale = crate::notice::locale();
@@ -597,9 +649,8 @@ impl App {
         match which {
             Welcome::Tip(i) if i + 1 < self.tips().len() => self.show_welcome(Welcome::Tip(i + 1)),
             Welcome::Tip(_) => self.open_manual(),
-            Welcome::WhatsNew | Welcome::DialogJumpOn => {
-                self.open_settings_page("peek", Some(DIALOG_JUMP_DEMO))
-            }
+            Welcome::WhatsNew => self.open_settings_page("tools", Some(PLUGIN_LIST)),
+            Welcome::DialogJumpOn => self.open_settings_page("peek", Some(DIALOG_JUMP_DEMO)),
             Welcome::RuleAdded { .. } => self.open_settings_page("rules", None),
             Welcome::DialogJump { dialog, dir } => {
                 let mut new = self.state.config.settings.clone();
@@ -642,6 +693,66 @@ impl App {
                 new.custom_theme = None;
                 self.apply_settings(new, "live wallpaper card");
             }
+            Welcome::IconsTwice => {
+                // As 「隐藏」 of Settings › 常规 › Windows 桌面图标.
+                let mut new = self.state.config.settings.clone();
+                new.hide_real_icons = true;
+                self.apply_settings(new, "icons twice card");
+            }
+        }
+    }
+
+    /// Windows shows its desktop icons and fences on screen hold some of the same files, so
+    /// each of those files is there twice: one card, once ever, says so and offers to hide the
+    /// Windows icons. `what`: the moment it is looked at (the start, the icons switched in
+    /// Settings or from the tray menu, a drop into a fence, another card gone). While another
+    /// card is up or Windows takes no notifications (a full-screen program) it waits for the
+    /// next such moment. The card on screen leaves as soon as the icons are hidden.
+    pub(super) fn offer_icons_twice(&mut self, what: &'static str) {
+        if self.state.config.settings.hide_real_icons {
+            if let Some((notice, _)) = self.welcome.take_if(|(_, w)| *w == Welcome::IconsTwice) {
+                tracing::info!(
+                    what,
+                    "icons twice card leaves: the Windows icons are hidden"
+                );
+                notice.leave();
+            }
+            return;
+        }
+        if !self.notices {
+            return;
+        }
+        let windows_icons = !pecofence_platform::shell_icons::desktop_icons_hidden();
+        // 「桌面」 counts while it shows beside the Windows icons.
+        let hidden = self.state.hidden_fences();
+        let in_fences: usize = (self.state.fences().iter())
+            .filter(|f| f.holds_items() && !hidden.contains(&f.id))
+            .map(|f| f.items.len())
+            .sum();
+        let mut saved = self.load_notices();
+        let other_card = self.notice_showing();
+        let accepts = pecofence_platform::store::user_accepts_notifications();
+        let show =
+            windows_icons && in_fences > 0 && !saved.icons_twice_shown && !other_card && accepts;
+        tracing::info!(
+            what,
+            windows_icons,
+            in_fences,
+            seen = saved.icons_twice_shown,
+            other_card,
+            accepts,
+            show,
+            "icons twice card due"
+        );
+        if !show {
+            return;
+        }
+        self.show_welcome(Welcome::IconsTwice);
+        if self.welcome.is_some() {
+            saved.icons_twice_shown = true;
+            self.save_notices(&saved);
+            // A full-screen program that starts takes it away, like the rating card.
+            window::set_timer(self.control.hwnd(), rating::TIMER_RATING_WATCH, 1000);
         }
     }
 
@@ -839,7 +950,9 @@ impl App {
                     .filter_map(|it| it.path().and_then(|p| file_name(Path::new(p))))
                     .collect(),
             )),
-            Command::ExternalDrop { paths, to, mode } if *mode != TransferMode::Link => Some((
+            Command::ExternalDrop {
+                paths, to, mode, ..
+            } if *mode != TransferMode::Link => Some((
                 *to,
                 paths
                     .iter()
@@ -942,13 +1055,47 @@ fn welcome_kind(which: &Welcome) -> String {
         Welcome::RuleTip { count, .. } => format!("RuleTip(count={count})"),
         Welcome::RuleAdded { already, .. } => format!("RuleAdded(already={already})"),
         Welcome::LiveWallpaper { key, .. } => format!("LiveWallpaper({key})"),
+        Welcome::IconsTwice => "IconsTwice".into(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::rule_added_while_off;
+    use super::{WHATS_NEW_BUTTON, WHATS_NEW_LINES, WHATS_NEW_RELEASE, rule_added_while_off};
     use pecofence_core::i18n::{Language, SUPPORTED, catalog};
+
+    /// A release with a new minor version (0.6.0) brings new features, and the people who
+    /// update to it should hear of them once. When this fails, write that release's card in
+    /// this file: `WHATS_NEW_LINES` (the most useful first, short plain Chinese) and
+    /// `WHATS_NEW_BUTTON` with their translations in the locale files, where the button goes
+    /// in `on_welcome_notice`, `WHATS_NEW_RELEASE`, and `WHATS_NEW` plus one so that the card
+    /// shows. A release without anything to tell only moves `WHATS_NEW_RELEASE`.
+    #[test]
+    fn the_whats_new_card_is_about_this_release() {
+        let version = env!("CARGO_PKG_VERSION");
+        let release = version
+            .rsplit_once('.')
+            .map_or(version, |(release, _patch)| release);
+        assert_eq!(
+            release, WHATS_NEW_RELEASE,
+            "the what's-new card still tells of {WHATS_NEW_RELEASE}"
+        );
+        // The card's texts in every language (the locale check does not read this file), three
+        // lines at most.
+        assert!(WHATS_NEW_LINES.lines().count() <= 3);
+        for &language in SUPPORTED {
+            if language == Language::SimplifiedChinese {
+                continue;
+            }
+            let texts = catalog(language);
+            for key in [WHATS_NEW_LINES, WHATS_NEW_BUTTON] {
+                let text = texts
+                    .get(key)
+                    .unwrap_or_else(|| panic!("{}: {key}", language.tag()));
+                assert!(text.lines().count() <= 3, "{}: {text}", language.tag());
+            }
+        }
+    }
 
     /// With 「显示托盘图标」 off there is no tray menu to choose from: the card names the
     /// button of the 整理规则 page, in every language (a text without a translation would show

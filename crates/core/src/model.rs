@@ -11,6 +11,12 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// same document). Written into the file's `$schema` field so editors validate and complete it.
 pub const CONFIG_SCHEMA_URL: &str = "https://pecofence.jiang.jp/schema/config.json";
 
+/// What `customTheme` holds for a ready-made theme starts with this (`builtin:warm`): no file
+/// name can, so a theme file never takes a ready-made theme's place.
+pub const READY_THEME_PREFIX: &str = "builtin:";
+/// The ready-made themes of 主题风格 (纯色, 磨砂玻璃, 暖色, 夜蓝), by the name after the prefix.
+pub const READY_THEMES: [&str; 4] = ["solid", "frosted", "warm", "midnight"];
+
 /// Icon sizes a fence takes, in DIPs. Multiples of 4 keep every cell on the 4 px grid. At 24 a
 /// compact cell's label still fits two CJK glyphs; at 128 the shell's 256 px icons stay sharp
 /// up to 200% scaling.
@@ -193,8 +199,9 @@ pub struct Settings {
     /// Material style is independent of the light/dark preference.
     #[serde(default)]
     pub theme_style: ThemeStyle,
-    /// A theme file in the configuration's `themes` folder, by name without `.json`. While it
-    /// loads, its `base` takes the place of `themeStyle`.
+    /// A theme by name: `builtin:<name>` is one of the ready-made themes ([`READY_THEMES`]),
+    /// any other name a theme file in the configuration's `themes` folder, without `.json`.
+    /// While it loads, its `base` takes the place of `themeStyle`.
     #[serde(default)]
     pub custom_theme: Option<String>,
     /// 字体 (feedback #208): the font family of the fence titles, tabs and item names. None
@@ -291,27 +298,30 @@ pub struct Settings {
     /// have no window until it is switched on again.
     #[serde(default)]
     pub tools: ToolSettings,
-    /// 动态壁纸实时渲染: Liquid Glass fences show a live wallpaper's frames instead of a still
-    /// capture every ten seconds.
+    /// 动态壁纸实时渲染: Liquid Glass fences show a live wallpaper's frames as they come instead
+    /// of a still capture.
     #[serde(default)]
     pub live_wallpaper: LiveWallpaperSettings,
 }
 
-/// 动态壁纸实时渲染: on by default at 30 fps; off keeps the ten-second still captures.
+/// 动态壁纸实时渲染: off by default, 30 fps when on. It acts where Windows.Graphics.Capture reads the
+/// live wallpaper's window (Windows 11 26H2); elsewhere, and switched off, the fences show the
+/// still capture taken once a minute, or the see-through pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, rename_all = "camelCase")]
 pub struct LiveWallpaperSettings {
-    /// Show every frame of the live wallpaper under Liquid Glass fences.
+    /// Liquid Glass fences show the live wallpaper under them as it plays.
     pub realtime: bool,
-    /// Frames per second while `realtime` is on (15, 30 or 60).
+    /// How often a second the fences take its newest frame while `realtime` is on (15, 30 or
+    /// 60).
     pub fps: u32,
 }
 
 impl Default for LiveWallpaperSettings {
     fn default() -> Self {
         Self {
-            realtime: true,
+            realtime: false,
             fps: 30,
         }
     }
@@ -2873,6 +2883,31 @@ mod tests {
         .unwrap();
         assert!(tools.enabled && tools.clock_seconds);
         assert!(FenceTool::Script.enabled(&tools) && FenceTool::Note.enabled(&tools));
+    }
+
+    /// 动态壁纸实时渲染 is off in a new configuration and in one from before it, at 30 frames a
+    /// second once it is switched on; a rate outside what the settings page offers is kept
+    /// inside 15 to 60.
+    #[test]
+    fn real_time_live_wallpaper_is_off_until_it_is_switched_on() {
+        assert_eq!(
+            Settings::default().live_wallpaper,
+            LiveWallpaperSettings {
+                realtime: false,
+                fps: 30
+            }
+        );
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("liveWallpaper");
+        let settings: Settings = serde_json::from_value(old).unwrap();
+        assert!(!settings.live_wallpaper.realtime);
+        assert_eq!(settings.live_wallpaper.fps(), 30);
+        let on: LiveWallpaperSettings =
+            serde_json::from_value(serde_json::json!({"realtime": true})).unwrap();
+        assert!(on.realtime && on.fps == 30);
+        let fast: LiveWallpaperSettings =
+            serde_json::from_value(serde_json::json!({"fps": 240})).unwrap();
+        assert_eq!((fast.realtime, fast.fps()), (false, 60));
     }
 
     /// 鼠标移入时保持透明 (GitHub #222) is off in a configuration from before it, and an

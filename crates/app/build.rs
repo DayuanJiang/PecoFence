@@ -70,7 +70,9 @@ fn main() {
 fn link_options(out_dir: &Path) {
     let package = env::var("CARGO_PKG_NAME").unwrap_or_default();
     let delayed: &[&str] = match package.as_str() {
-        "pecofence" => &["winhttp.dll"],
+        // pdh.dll: the counters of pf.sys.gpu, loaded with the first plugin that asks on a PC
+        // with a graphics card.
+        "pecofence" => &["winhttp.dll", "pdh.dll"],
         "pecofence-watchdog" => &["user32.dll", "shell32.dll"],
         _ => &[],
     };

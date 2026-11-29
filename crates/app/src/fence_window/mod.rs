@@ -5,8 +5,8 @@
 
 use crate::anchor::{self, AnchorCell};
 use crate::commands::{
-    Command, CommandQueue, DesktopDrop, TransferMode, WM_APP_DESKTOP_SHAPE, WM_APP_FADE_DONE,
-    WM_APP_SET_VISIBLE, WM_APP_TAB_RAIL, WM_APP_TAB_SWAP_DONE, WM_APP_ZOOM_PRESS,
+    Command, CommandQueue, DesktopDrop, DropPlace, TransferMode, WM_APP_DESKTOP_SHAPE,
+    WM_APP_FADE_DONE, WM_APP_SET_VISIBLE, WM_APP_TAB_RAIL, WM_APP_TAB_SWAP_DONE, WM_APP_ZOOM_PRESS,
 };
 use crate::icons::{IconCache, Lookup};
 use crate::layout::{
@@ -32,10 +32,10 @@ use pecofence_platform::window::{
 use pecofence_platform::{HWND, RECT, desktop, dwm, hotkey, monitors, msg};
 use pecofence_plugin_host::view as host_view;
 use pecofence_render::fence_chrome::{
-    Backdrop, BackdropCrop, ContentDraw, EmptyAction, FenceChrome, FenceStyle, GroupHeaderDraw,
-    HeaderColumn, ItemCell, RAIL_BOTTOM, RAIL_COLLAPSED_BOTTOM, RAIL_ROW_H, RAIL_ROW_INSET,
-    RAIL_ROW_RIGHT, RAIL_TOP, RowCell, RowColumns, RowsDraw, ScrollbarDraw, StripClip, TabDraw,
-    TitleDeco, TitleState,
+    Backdrop, BackdropCrop, ContentDraw, CornerMark, EmptyAction, FenceChrome, FenceStyle,
+    GroupHeaderDraw, HeaderColumn, ItemCell, RAIL_BOTTOM, RAIL_COLLAPSED_BOTTOM, RAIL_ROW_H,
+    RAIL_ROW_INSET, RAIL_ROW_RIGHT, RAIL_TOP, RowCell, RowColumns, RowsDraw, ScrollbarDraw,
+    StripClip, TabDraw, TitleDeco, TitleState,
 };
 use pecofence_render::motion::{self, Curve, Fades, Motion, Prop, Tween};
 use pecofence_render::{
@@ -59,11 +59,49 @@ pub fn own_file_op_started() {
     OWN_FILE_OPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Live wallpaper frames while real-time rendering is on: per monitor, the frame's texture on
-/// the renderer's device and the window rectangle it covers. Shared with every fence window.
+/// Live wallpaper frames while real-time rendering shows them: one entry per monitor whose
+/// live wallpaper has a frame. Shared with every fence window.
 #[derive(Default)]
 pub(crate) struct LiveFrames {
-    pub monitors: Vec<(RECT, pecofence_render::LiveTexture)>,
+    pub monitors: Vec<LiveFrame>,
+}
+
+impl LiveFrames {
+    /// The frame under the screen rectangle (`x`, `y`, `w`, `h`): the one of the monitor
+    /// its centre is on, as the backdrops are picked.
+    pub(crate) fn under(&self, (x, y, w, h): (i32, i32, i32, i32)) -> Option<&LiveFrame> {
+        let (cx, cy) = (x + w / 2, y + h / 2);
+        self.monitors.iter().find(|f| {
+            let r = f.monitor;
+            cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom
+        })
+    }
+}
+
+impl LiveFrame {
+    /// The frame for a plate at DPI scale `scale`: Liquid Glass shows it instead of the still
+    /// wallpaper, and picks the text colours over it from its sample.
+    pub(crate) fn glass(&self, scale: f32) -> pecofence_render::LiveGlass<'_> {
+        pecofence_render::LiveGlass {
+            texture: self.texture,
+            frost_sigma: pecofence_render::gpu_glass::LIVE_FROST_DIP * scale,
+            sample: self.sample.as_deref(),
+        }
+    }
+}
+
+/// The newest frame of the live wallpaper on `monitor`.
+pub(crate) struct LiveFrame {
+    pub monitor: RECT,
+    /// The frame's running number: a fence draws again when it is another one than it drew.
+    pub serial: u64,
+    /// The frame's texture on the renderer's device and the window rectangle it covers.
+    pub texture: pecofence_render::LiveTexture,
+    /// Rows of the picture for the text colours over it (`GpuCapturer::sample`), once some
+    /// have come.
+    pub sample: Option<Rc<Image>>,
+    /// Keeps the texture alive for as long as a fence may draw it.
+    pub _keep: pecofence_platform::live_capture::GpuFrame,
 }
 
 pub fn own_file_op_ended() {
@@ -127,6 +165,9 @@ pub struct FenceContext {
     pub chrome: Rc<FenceChrome>,
     pub theme: RefCell<Theme>,
     pub backdrops: RefCell<Rc<BackdropSets>>,
+    /// The live wallpaper frames the fences show (`App::tick_live_streams`); a new window
+    /// starts with them.
+    pub live_frames: RefCell<Rc<LiveFrames>>,
     pub anchor: AnchorCell,
     pub taskbar_created: u32,
     pub icons: Rc<RefCell<IconCache>>,
@@ -181,12 +222,19 @@ pub struct Behavior {
     /// `SPI_GETWHEELSCROLLLINES`: rows per wheel notch; `u32::MAX` (`WHEEL_PAGESCROLL`) = one
     /// viewport, 0 = the wheel does not scroll. Refreshed on WM_SETTINGCHANGE.
     pub wheel_lines: std::cell::Cell<u32>,
+    /// For icons dragged out of a fence and held over the bare desktop: the point last asked
+    /// about (`Command::DragOverDesktop`) and the title of the fence beside it that takes
+    /// icons let go there (`App::fence_beside`), if one does.
+    pub drag_beside: std::cell::RefCell<Option<((i32, i32), Option<String>)>>,
     /// Explorer's "Single-click to open an item (point to select)": resting the pointer on an
     /// item selects it and a click opens it, as on the desktop. Refreshed on WM_SETTINGCHANGE.
     pub single_click: std::cell::Cell<bool>,
     /// Explorer's "Show pop-up description for folder and desktop items": a resting pointer
     /// shows the item's infotip. Refreshed on WM_SETTINGCHANGE.
     pub info_tips: std::cell::Cell<bool>,
+    /// The fences are drawn without a graphics card (`RenderStack::software`): the bound on
+    /// how many icons move at once applies (`prune_content_motion`).
+    pub software_rendering: std::cell::Cell<bool>,
     /// Outline of the spot a fence dragged over another one will move to on release, or of
     /// the fence it would join as a tab.
     pub drop_preview: std::cell::RefCell<Option<crate::drop_preview::DropPreview>>,
@@ -229,7 +277,23 @@ pub struct Behavior {
     /// When the pointer left the title of a rolled or hover-expanded fence while `roll_quick`
     /// (`TAB_HOVER_NEXT_KEEP` later the full wait is back).
     pub roll_title_left: std::cell::Cell<Option<Instant>>,
+    /// Opens under way on threads of their own (`App::start_launch`). While one runs and no
+    /// box of Windows waits for an answer about it, the pointer over a fence is Windows'
+    /// "working in background" arrow.
+    pub opening: std::cell::Cell<u32>,
+    /// When the latest of them began: an open that never comes back (a shell extension that
+    /// hangs) stops showing after [`OPENING_SHOWS`].
+    pub opening_since: std::cell::Cell<Option<Instant>>,
+    /// The last look found the plain arrow although an open was under way: why goes to the
+    /// log when this changes (and for each open that begins so), not at every move of the
+    /// pointer.
+    pub opening_plain: std::cell::Cell<bool>,
 }
+
+/// How long the "working in background" pointer shows for an open: longer than Windows takes
+/// to give up on a computer that does not answer (21 s) and than most downloads of a file that
+/// is only online; an open still not back by then tells the user nothing more.
+pub const OPENING_SHOWS: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// A fence window the push pass moved down (or up, out of the way of a fence that expands
 /// upward). The shift stands only while the window is still at the top the pass gave it:
@@ -258,6 +322,34 @@ pub struct SizeMove {
 }
 
 impl Behavior {
+    /// An open is under way and nothing of it waits for the user: Windows' desktop shows its
+    /// "working in background" pointer then (0.27 s after a double-click on a shortcut to a
+    /// computer that does not answer, for the 21 s Windows takes to give up), and so do the
+    /// fences. A box Windows put up for that open (the target is gone, the file has no
+    /// program) is the user's turn: the plain arrow.
+    pub fn opening_in_background(&self) -> bool {
+        let under_way = self.opening.get();
+        if under_way == 0 {
+            return false;
+        }
+        let too_long = self
+            .opening_since
+            .get()
+            .is_none_or(|began| began.elapsed() >= OPENING_SHOWS);
+        let windows_box = !too_long && pecofence_platform::desktop::box_of_another_thread_shows();
+        let plain = too_long || windows_box;
+        if self.opening_plain.replace(plain) != plain {
+            tracing::debug!(
+                under_way,
+                busy = !plain,
+                windows_box,
+                too_long,
+                "launch: what the pointer over the fences shows while an open is under way changed (the plain arrow while Windows shows a box of that open, or after two minutes)"
+            );
+        }
+        !plain
+    }
+
     /// One frame of the drag feedback's fades (the alignment guides and the landing outline
     /// are layered windows: their alpha is a client tween, ticked by `App::on_frame`). Returns
     /// true while one is still on its way.
@@ -540,6 +632,20 @@ impl ItemView {
         match &self.icon_stand_in {
             Some(key) => key.clone(),
             None => icons.draw_key(&self.icon_key, self.icon_px),
+        }
+    }
+
+    /// The picture to draw and its bitmap-cache key. `calm` (图标融入背景, the pointer
+    /// elsewhere): the calm copy the icon cache made when the icon was loaded, under the key
+    /// plus `~`; an icon the cache has no copy of (a stand-in) shows as it is.
+    fn drawn_icon(&self, icons: &IconCache, calm: bool) -> (String, Option<Rc<Image>>) {
+        let mut key = self.draw_key(icons);
+        match calm.then(|| icons.calm_image(&key)).flatten() {
+            Some(img) => {
+                key.push('~');
+                (key, Some(img))
+            }
+            None => (key, self.icon.clone()),
         }
     }
 

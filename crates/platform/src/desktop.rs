@@ -72,6 +72,12 @@ pub fn window_pid(hwnd: HWND) -> u32 {
     pid
 }
 
+/// The thread a window belongs to (0 when the window is gone).
+pub fn window_thread(hwnd: HWND) -> u32 {
+    // SAFETY: plain FFI call.
+    unsafe { GetWindowThreadProcessId(hwnd, None) }
+}
+
 pub fn style(hwnd: HWND) -> u32 {
     // SAFETY: plain FFI call.
     unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 }
@@ -88,6 +94,20 @@ pub fn set_ex_style(hwnd: HWND, ex: u32) {
     unsafe {
         let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
     }
+}
+
+/// The window that owns `hwnd` (null for a window without an owner).
+pub fn owner_window(hwnd: HWND) -> HWND {
+    /// `GW_OWNER`.
+    const OWNER: u32 = 4;
+    // SAFETY: plain FFI call.
+    unsafe { GetWindow(hwnd, OWNER) }
+}
+
+/// Whether `hwnd` takes input (a window that a modal dialog of its program holds does not).
+pub fn is_enabled(hwnd: HWND) -> bool {
+    // SAFETY: plain FFI call.
+    unsafe { IsWindowEnabled(hwnd).as_bool() }
 }
 
 pub fn is_visible(hwnd: HWND) -> bool {
@@ -184,6 +204,46 @@ pub fn windows_of_class(class: &str) -> Vec<HWND> {
         prev = Some(next);
     }
     out
+}
+
+/// The rectangles of other programs' windows that lie above every window of `fences` in the
+/// z-order: visible, not minimised, not cloaked, not click-through. A window among them that
+/// covers a monitor hides the fences there, whichever window has the foreground. During a
+/// Peek, and while Windows shows the desktop, the fences are above the other windows and the
+/// list is empty.
+pub fn windows_above(fences: &[HWND]) -> Vec<RECT> {
+    let own = std::process::id();
+    top_level_windows()
+        .into_iter()
+        .take_while(|hwnd| !fences.contains(hwnd))
+        .filter(|&hwnd| {
+            is_visible(hwnd)
+                && !is_iconic(hwnd)
+                && !is_cloaked(hwnd)
+                && window_pid(hwnd) != own
+                && ex_style(hwnd) & WS_EX_TRANSPARENT as u32 == 0
+        })
+        .map(crate::window::window_rect)
+        .collect()
+}
+
+/// True when this process shows a dialog box (`#32770`) that another thread than the calling
+/// one made: a box Windows put up for an open that runs on a thread of its own (a shortcut
+/// whose target is gone, a program that cannot be found). Windows makes such a box on a
+/// thread of its choice, not always the one that asked.
+pub fn box_of_another_thread_shows() -> bool {
+    // SAFETY: plain FFI calls; a window handle that is gone by now answers no.
+    let (process, thread) = unsafe { (GetCurrentProcessId(), GetCurrentThreadId()) };
+    top_level_windows().into_iter().any(|h| {
+        let mut pid = 0u32;
+        // SAFETY: as above; `pid` is a local out value.
+        let owner = unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        pid == process
+            && owner != thread
+            // SAFETY: as above.
+            && unsafe { IsWindowVisible(h).as_bool() }
+            && class_name(h) == "#32770"
+    })
 }
 
 /// Enumerates top-level windows in z-order (top to bottom).

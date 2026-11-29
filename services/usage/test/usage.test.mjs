@@ -14,7 +14,7 @@ const report = (overrides = {}) => ({
   language: 'zh-CN',
   settings: { theme: 'dark', hideRealIcons: true },
   state: { fences: 6, items: 73 },
-  health: { startupMs: 420, memoryMB: 31, crashed: false },
+  health: { startupMs: 420, memoryMB: 31, crashed: true, cutOff: false, crashKind: 'exception', crashIn: 'other', stoppedIn: 'shell_menu' },
   events: [[32400, 'start', 'at_sign_in'], [32655, 'hotkey', 'peek'], [32671, 'launch_items']],
   ...overrides,
 });

@@ -211,7 +211,7 @@ foreach ($combo in @(@('fluent', 'en'), @('liquidGlass', 'en'), @('fluent', 'zh-
   if ($lang -eq 'en') {
     $want = '^Roll up \| Rename \| - \| View \| Sort by \| New \| Paste \| Tabs \| - \| (Fit to content \| )?Lock position and size \| Fence options… \| Delete fence \| - \| Add to desktop$'
   } else {
-    $want = '^收起 \| 重命名… \| - \| 视图 \| 排序方式 \| 新建 \| 粘贴 \| 标签页 \| - \| (适应内容大小 \| )?锁定位置和大小 \| 栅栏选项… \| 删除栅栏 \| - \| 添加到桌面$'
+    $want = '^收起 \| 重命名 \| - \| 视图 \| 排序方式 \| 新建 \| 粘贴 \| (撤销 \| )?标签页 \| - \| (适应内容大小 \| )?锁定位置和大小 \| 栅栏选项… \| 删除栅栏 \| - \| 添加到桌面$'
   }
   Check "$style $lang fence menu in the new order" ((PlainLine $line) -match $want) $line
   Shot "m-$style-$lang-menu"

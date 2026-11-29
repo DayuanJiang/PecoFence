@@ -699,7 +699,7 @@ impl App {
                 .collect::<Vec<_>>(),
             "pickedColors": self.picked_colors,
             "version": env!("CARGO_PKG_VERSION"),
-            "storeEdition": pecofence_platform::process::is_packaged(),
+            "storeEdition": super::rating::store_edition(),
             // Store edition: Windows' state of the startup switch (`StartupState` names).
             "startupState": self.store_startup_state.map(|s| format!("{s:?}")),
             "cliCommand": cli_command(),
@@ -713,9 +713,15 @@ impl App {
             // look and why (`readable`: a frosted capture; else a see-through pane).
             "liveWallpaper": self.live_wallpaper_note().map(|note| serde_json::json!({
                 "readable": !note.unreadable,
+                // The fences show it as it plays (a real-time stream can read its window).
+                "realtime": note.realtime,
+                // 动态壁纸实时渲染 is off and would work here: the line points to the switch.
+                "offerRealtime": note.offer,
                 "player": note.player,
             })),
             "customThemes": custom_theme_names(&self.state),
+            // The cards of 主题风格 draw each ready-made theme from its own values.
+            "readyThemes": ready_themes_json(),
             // 字体: the installed families to pick from (read once).
             "fontFamilies": pecofence_platform::fonts::families(),
             "customThemeError": self.custom_theme_error,
@@ -952,6 +958,13 @@ impl App {
             }
             // The page has drawn the state (and the page or fence it was asked for) in the
             // window, which stood in the page's background colour until now.
+            // The page finished what a close asked of it (a name being typed is saved by
+            // the message before this one): the hidden window goes.
+            Some("closed") => {
+                if let Some(h) = &self.settings {
+                    h.page_closed();
+                }
+            }
             Some("drawn") => {
                 if let Some(h) = self.settings.as_mut().filter(|h| !h.drawn) {
                     h.drawn = true;
@@ -1127,28 +1140,24 @@ impl App {
                     let _ = explorer.spawn();
                 }
                 Some("openThemesFolder") => {
-                    // `quiet`: 自定义 was chosen with no theme file yet. The examples are
-                    // written as for the button, without an Explorer window.
-                    let quiet = v.get("quiet").and_then(|q| q.as_bool()).unwrap_or(false);
+                    // A folder that is made here starts with one theme file to change.
                     let dir = self.state.themes_dir();
-                    tracing::debug!(quiet, exists = dir.exists(), "settings: themes folder");
+                    tracing::debug!(exists = dir.exists(), "settings: themes folder");
                     if !dir.exists() {
                         match std::fs::create_dir_all(&dir) {
-                            Ok(()) => write_example_themes(&dir),
+                            Ok(()) => write_starter_theme(&dir),
                             Err(e) => {
                                 tracing::warn!(dir = %dir.display(), error = %e, "themes folder not made")
                             }
                         }
                     }
                     self.sync_theme_watcher();
-                    // The examples were written before the watcher started: list them now.
+                    // The file was written before the watcher started: list it now.
                     self.push_settings_state();
-                    if !quiet {
-                        // The Store package's copy of %APPDATA%, where Explorer can find it.
-                        let _ = std::process::Command::new("explorer.exe")
-                            .arg(crate::state::canonical_path(dir))
-                            .spawn();
-                    }
+                    // The Store package's copy of %APPDATA%, where Explorer can find it.
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg(crate::state::canonical_path(dir))
+                        .spawn();
                 }
                 Some("openThemeGuide") => {
                     let _ = shell::shell_execute(Path::new(THEME_GUIDE_URL), None, None);
@@ -1357,7 +1366,8 @@ impl App {
                 Some("scriptGuide") => self.open_manual_at("#write-scripts"),
                 Some(
                     name @ ("pluginsRefresh" | "pluginInstall" | "pluginAdd" | "pluginUninstall"
-                    | "pluginPage" | "pluginSetting" | "pluginKey" | "pluginItemRemove"),
+                    | "pluginPage" | "pluginSetting" | "pluginKey" | "pluginItemRemove"
+                    | "pluginAsked" | "pluginDeclined"),
                 ) => self.on_plugin_action(name, &v),
                 Some("openRepository") => {
                     let url = pecofence_core::brand::REPOSITORY_URL;
@@ -1418,6 +1428,7 @@ impl App {
         self.refresh_all();
         self.push_workspace_summary();
         self.follow_desktop_paste(desktop::foreground_window());
+        self.offer_icons_twice("icons switched");
     }
 
     fn apply_desktop_icons_hidden(&self, hidden: bool) -> bool {
@@ -1675,9 +1686,9 @@ impl App {
         }
         // 动态壁纸实时渲染 switched, or the look became (or stopped being) Liquid Glass.
         if self.state.config.settings.live_wallpaper != old.live_wallpaper {
-            self.stop_live_streams();
+            self.stop_live_streams(true);
         }
-        self.arm_live_frame_timer(1);
+        self.arm_live_frame_timer();
         if menus_changed {
             let menu = self.state.config.settings.menu_color;
             super::visuals::apply_menu_colors(menu, self.theme_mode, "setting changed");

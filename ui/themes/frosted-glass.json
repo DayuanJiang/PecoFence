@@ -1,9 +1,15 @@
 {
   "base": "liquidGlass",
-  "blur": 8,
-  "refraction": 0.85,
-  "rimLight": 1.2,
+  "blur": 18,
+  "refraction": 0.6,
+  "rimLight": 1.3,
   "cornerRadius": 22,
-  "light": { "tint": "#FFFFFF38", "luminosity": 0.15 },
-  "dark": { "tint": "#1E212866", "luminosity": 0.15 }
+  "light": {
+    "tint": "#FFFFFF99",
+    "luminosity": 0.35
+  },
+  "dark": {
+    "tint": "#1A1D24B3",
+    "luminosity": 0.25
+  }
 }

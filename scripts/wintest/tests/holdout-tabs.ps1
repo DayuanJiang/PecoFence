@@ -15,8 +15,10 @@ function ActiveName($d) { return $IdTitle[$d.active] }
 function Sx($d, $x) { return [int]($d.l + $d.ox + $x) }
 function TitleY($d) { return [int]($d.t + $d.oy + 18) }
 function TabX($d, $i) { return (Sx $d ($d.rects[$i][0] + $d.rects[$i][1] / 2)) }
-function StripEnd($d) { if ($HideChevron) { return $d.cw - 8 } elseif ($d.rolled) { return $d.cw - 44 - $CountW } else { return $d.cw - 44 } }
-$HideChevron = $false; $CountW = 64
+# Rolled or open, a strip that scrolls ends before the chevron: the rolled item count gives way
+# to it (feedback #221).
+function StripEnd($d) { if ($HideChevron) { return $d.cw - 8 } else { return $d.cw - 44 } }
+$HideChevron = $false
 # The active tab shows whole with 28 DIP (16 of the next tab + the 12 DIP fade) beside it where
 # more tabs lie behind an end; at the strip's own ends it sits on the end.
 function InView($d) {
@@ -248,16 +250,17 @@ Pf fence move Kilo --rect '560,640,260,150' | Out-Null
 Pf settings set themeStyle fluent | Out-Null; Start-Sleep -Seconds 2
 ParkPointer
 
-Case '1 rolled fence with many tabs shows its count'
+# Feedback #221: nine tabs never fit beside the item count, so the strip takes its room and
+# ends before the chevron as in the open fence (tests/fb221-rolled-tabs.ps1 has the fence whose
+# tabs fit and keep the count).
+Case '1 rolled fence with many tabs: the strip takes the room of the count'
 ToLastTab 'Alpha'
 Pf fence roll Alpha | Out-Null; Start-Sleep -Seconds 1; ParkPointer
 foreach ($wpx in 300, 216, 215) {
   Pf fence resize Alpha --w $wpx | Out-Null; Start-Sleep -Milliseconds 900
   $d = DumpOf 'Alpha'
   $last = $d.rects[$d.rects.Count - 1]; $lastEnd = $last[0] + $last[1]
-  $shown = [math]::Abs($lastEnd - ($d.cw - 44 - 64)) -lt 1.5
-  $want = $wpx -ge 216
-  Check "rolled at $wpx px: count $(if ($want) { 'shown' } else { 'hidden' })" ($d.rolled -and $shown -eq $want) "rolled=$($d.rolled) cw=$($d.cw) last tab ends at $lastEnd (count room ends at $($d.cw - 108))"
+  Check "rolled at $wpx px: no count, the last tab ends before the chevron" ($d.rolled -and [math]::Abs($lastEnd - ($d.cw - 44)) -lt 1.5 -and $d.raw -match ' rolled_count=false') "rolled=$($d.rolled) cw=$($d.cw) last tab ends at $lastEnd (the chevron's room starts at $($d.cw - 44)) $([regex]::Match($d.raw, 'rolled_count=\S+').Value)"
   Crop "c09-rolled-$wpx" ($d.l + $d.ox) ($d.t + $d.oy) $d.cw 36 | Out-Null
 }
 Pf fence resize Alpha --w 300 | Out-Null

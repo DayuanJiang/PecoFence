@@ -230,6 +230,21 @@ new one and compose them side by side:
   Screen grabs load the box: timing effects (frame gaps, drag lag) look smaller while recording, so
   show them with a metric and slow motion, and check the sheet before using the animation.
 
+## UAC prompts
+
+A UAC prompt shows on the secure desktop, where no program in pf's session can click or press
+a key, and pf is a standard user. `uac.sh` covers both for steps that start a program as
+administrator (`tests/265-run-as-admin.ps1`):
+
+```bash
+scripts/wintest/uac.sh admin-on ec2-2      # pf an administrator whom UAC does not ask, signed in again
+scripts/wintest/uac.sh admin-off ec2-2     # back to a standard user: always put it back
+scripts/wintest/uac.sh answer ec2-2 Escape & # presses the key at each prompt the steps announce
+```
+
+`answer` sends the key through the RDP client's X display (xdotool), the one way into the secure
+desktop; the steps write `C:\pf\run\uac-wait-<name>.txt` right before the action that asks.
+
 ## Memory on the home PC (before every release)
 
 ```bash

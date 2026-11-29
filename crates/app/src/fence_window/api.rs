@@ -146,6 +146,8 @@ impl FenceWindow {
             fit_ahead_input: None,
             fit_ahead_waits: 0,
             strip_kept: false,
+            content_shown: None,
+            scroll_frame: false,
             detach_pending: false,
             detach_cancelled: false,
             remote_drag: None,
@@ -179,6 +181,7 @@ impl FenceWindow {
             leaving: Vec::new(),
             fade_next_refill: false,
             drop_landing: None,
+            dragged_out: None,
             content_busy: false,
             chrome_busy: false,
             mouse_inside: false,
@@ -186,6 +189,9 @@ impl FenceWindow {
             click_pending: None,
             suppress_dblclk: false,
             dblclk_blank: false,
+            item_dblclk: None,
+            navigated_at: None,
+            launch_pulse: None,
             navigate_folders: false,
             portal_folder: None,
             layout: ViewLayout::Icons,
@@ -230,6 +236,7 @@ impl FenceWindow {
             empty_override: None,
             empty_action: None,
             empty_action_hover: false,
+            spill_hover: false,
             title_count: None,
             count_tip: None,
             filter_active: false,
@@ -265,7 +272,9 @@ impl FenceWindow {
             backdrop_origin: None,
             backdrop_key: format!("backdrop:{:x}", hwnd.0 as isize),
             gpu_glass: RefCell::new(pecofence_render::gpu_glass::GpuGlass::default()),
-            live_frames: Rc::new(super::LiveFrames::default()),
+            live_frames: ctx.live_frames.borrow().clone(),
+            live_drawn: None,
+            live_sample: None,
             chrome_panel,
             content_panel,
             content_x: 0,
@@ -290,6 +299,8 @@ impl FenceWindow {
             marquee: None,
             drop_item: None,
             drop_insert: None,
+            gap: None,
+            gap_wait: None,
             scroll_drag: None,
             page_repeat: None,
             scrollbar_hot: false,
@@ -317,6 +328,9 @@ impl FenceWindow {
             tip_hidden_at: None,
             tip_anchor: (0, 0),
             tip_armed: false,
+            lock_refused: false,
+            compact_hold: false,
+            merge_carry: false,
             tip_move_at: None,
             hand_moved: Vec::new(),
             cut: HashSet::new(),
@@ -341,9 +355,11 @@ impl FenceWindow {
             desktop: None,
             desktop_slots: Vec::new(),
             desktop_slots_moved: false,
+            content_drawn: None,
             desktop_free: None,
             desktop_free_sent: None,
             desktop_band_base: None,
+            desktop_band_invert: false,
             desktop_shape_for: None,
             desktop_shape_pending: None,
             wanted_layout: ViewLayout::Icons,
@@ -359,6 +375,7 @@ impl FenceWindow {
             drop_hover: false,
             roll_anim: None,
             roll_t: Tween::at(rolled_up as u8 as f32, Instant::now()),
+            peek_t: Tween::at(0.0, Instant::now()),
             height_anim: None,
             reveal_after_height: false,
             vis_fade: None,
@@ -382,6 +399,8 @@ impl FenceWindow {
             shadow,
             shadow_uploaded: None,
             shadow_timer: false,
+            shadow_steps: None,
+            shadow_settles: None,
             // Until measured: the old fixed interval.
             shadow_cost: Duration::from_millis(SHADOW_MIN_INTERVAL_MS as u64),
             shadow_alpha: Tween::at(1.0, Instant::now()),
@@ -394,6 +413,8 @@ impl FenceWindow {
             peeking: false,
             hover_raised: false,
             peek_blocked: false,
+            peek_arrow_at: None,
+            arrow_click_at: None,
             capped_h_px: None,
             glide: None,
             defer_place: false,
@@ -413,6 +434,7 @@ impl FenceWindow {
         let (w, h) = window.client_size();
         state.layout_panels(w, h)?;
         state.redraw()?;
+        state.shadow.set_grab_target(hwnd);
         state.update_shadow();
         let shadow_hwnd = state.shadow.hwnd();
         *view.borrow_mut() = Some(state);
@@ -534,6 +556,13 @@ impl FenceWindow {
         hide_with_fade(&self.view, hwnd, true, true)
     }
 
+    /// The icons of 「桌面」 that found no cell on the screen (its "+N" mark counts them).
+    pub fn left_out_items(&self) -> Vec<ItemId> {
+        let mut out = Vec::new();
+        self.with_view(|v| out = v.left_out_items());
+        out
+    }
+
     pub fn rect(&self) -> RECT {
         // During a display change's pass: where the window is about to glide to.
         if let Ok(guard) = self.view.try_borrow()
@@ -608,7 +637,7 @@ impl FenceWindow {
             },
         );
         format!(
-            "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?}",
+            "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={}",
             v.title,
             v.idle_layer.opacity(),
             v.title_count,
@@ -694,6 +723,10 @@ impl FenceWindow {
             // What a rolled-up clock or plugin shows in its title row in place of its name
             // (#175).
             v.rolled_caption(),
+            !v.rolled_up
+                && !v.shows_tool()
+                && v.empty_text_draw(Instant::now())
+                    .is_some_and(|(text, _)| !text.is_empty()),
         )
     }
 
@@ -1043,7 +1076,12 @@ impl FenceWindow {
             }
             let _ = v.redraw();
             // The item under a stationary pointer may have changed: re-hit-test from the loop.
-            v.request_hover_refresh();
+            // Not while the icons glide to new places: the hover went to the icon that comes
+            // under the pointer (`hover_follows_layout`), and a test now, with every icon
+            // still at its old place, would give it back; the glides' end asks again.
+            if v.item_motion.is_empty() {
+                v.request_hover_refresh();
+            }
         });
         // 像桌面一样排列: more or fewer icons take more or fewer cells.
         self.arrange_desktop(false);
@@ -1066,6 +1104,7 @@ impl FenceWindow {
             v.scroll_y = 0.0;
             // A double-click under way began in the folder just left: it does not go up.
             v.dblclk_blank = false;
+            v.navigated_at = Some(Instant::now());
             v.select_after_nav = select.map(|id| (id, v.focus_visible));
             v.focus_first_after_nav = select.is_none() && v.focus_visible;
             if !v.rolled_up
@@ -1153,6 +1192,34 @@ impl FenceWindow {
                 to = v.scroll_target(),
                 "renamed item kept in view"
             );
+        });
+    }
+
+    /// A new desktop file just came into this fence, after its other icons: the scroll glides
+    /// so that its icon shows. A rolled-up fence stays as it is, and so does one the pointer
+    /// is on (nothing moves under the user's hand) or one that shows another tab.
+    pub fn reveal_arrived(&self, item: ItemId) {
+        self.with_view(|v| {
+            let Some(i) = v.items.iter().position(|it| it.id == item) else {
+                tracing::debug!("new icon in a fence: its tab is not on screen, no scroll");
+                return;
+            };
+            let before = v.scroll_target();
+            if !v.rolled_up && !v.mouse_inside {
+                v.scroll_into_view(i, true);
+            }
+            let to = v.scroll_target();
+            if to != before || v.rolled_up || v.mouse_inside {
+                tracing::info!(
+                    index = i,
+                    items = v.items.len(),
+                    rolled = v.rolled_up,
+                    pointer_on_fence = v.mouse_inside,
+                    from = before,
+                    to,
+                    "new icon in a fence: scrolled into view unless the fence is rolled up or under the pointer"
+                );
+            }
         });
     }
 
@@ -1878,6 +1945,11 @@ impl FenceWindow {
         self.with_view(|v| v.plugin_drop = takes);
     }
 
+    /// The pointer is over this window, its title row included.
+    pub fn pointer_inside(&self) -> bool {
+        self.view.borrow().as_ref().is_some_and(|v| v.mouse_inside)
+    }
+
     /// The fence whose items this window currently shows (host or active tab).
     pub fn active_fence(&self) -> FenceId {
         self.view
@@ -2287,11 +2359,19 @@ impl FenceWindow {
             .is_some_and(|v| v.roll_target() && !v.peeking)
     }
 
+    /// Open only by a hover expansion (it rolls up again by itself).
+    pub fn hover_expanded(&self) -> bool {
+        self.view.borrow().as_ref().is_some_and(|v| v.peeking)
+    }
+
     /// Ends a peek without rolling back (the fence stays expanded).
     pub fn commit_expanded(&self) {
         self.with_view(|v| {
             v.peeking = false;
             v.rolled_up = false;
+            tracing::info!(fence = %v.fence_id, "hover expansion kept open: the chevron turns");
+            // The chevron turns from the rolled glyph to the open one: the click's answer.
+            let _ = v.redraw_chrome_only();
         });
     }
 
@@ -2311,11 +2391,27 @@ impl FenceWindow {
             // resting pointer as a move on it. That must not start a hover peek.
             if rolled {
                 v.peek_blocked = v.pointer_in_rect();
+                // 收起时缩到标题的宽度, rolled up by a press on the title row (the arrow, a
+                // double-click): the row keeps its width until the pointer leaves it. Narrowed
+                // at once, the arrow went from under the pointer, and the click that should
+                // open the fence again went to the desktop.
+                let pt = window::cursor_pos();
+                let r = window::window_rect(v.hwnd);
+                let row_top = if v.row_bottom {
+                    r.bottom - v.title_h_px()
+                } else {
+                    r.top
+                };
+                let on_row = pt.y >= row_top && pt.y < row_top + v.title_h_px();
+                v.compact_hold = v.peek_blocked && on_row && v.compacts();
                 tracing::debug!(
                     fence = %v.fence_id,
                     blocked = v.peek_blocked,
+                    keeps_width = v.compact_hold,
                     "rolled up on request: hover peek waits until the pointer has left"
                 );
+            } else {
+                v.compact_hold = false;
             }
             v.start_roll_anim(rolled);
         });
@@ -2358,6 +2454,12 @@ impl FenceWindow {
             .try_borrow()
             .ok()
             .is_some_and(|g| g.as_ref().is_some_and(|v| v.roll_anim.is_some()))
+    }
+
+    /// The icons stand apart for dragged icons (`DropGap`).
+    pub fn has_drop_room(&self) -> bool {
+        let guard = self.view.try_borrow().ok();
+        guard.is_some_and(|g| g.as_ref().is_some_and(|v| v.gap.is_some()))
     }
 
     /// The height a roll or height animation in flight ends at, and whether it keeps the
@@ -2477,10 +2579,24 @@ impl FenceWindow {
         if (r.right - r.left, r.bottom - r.top) == (w, h) {
             return None;
         }
+        let top = top_for_height(upward, &r, h);
+        // Only the width changes (the row narrows to its title once the pointer has left it, a
+        // name got longer): the row travels there as it does when the fence rolls up, where
+        // it took its new width in one frame. The rect it is on its way to is the one to keep.
+        if r.bottom - r.top == h {
+            let mut travels = false;
+            self.with_view(|v| travels = v.start_rolled_width_anim(r.right - r.left, w));
+            if travels {
+                return Some(RECT {
+                    left: r.left,
+                    top,
+                    right: r.left + w,
+                    bottom: top + h,
+                });
+            }
+        }
         // No borrow held: WM_SIZE lays the panels out at the new size.
-        let _ = self
-            .window
-            .set_bounds(r.left, top_for_height(upward, &r, h), w, h);
+        let _ = self.window.set_bounds(r.left, top, w, h);
         self.with_view(|v| v.update_shadow_now());
         Some(window::window_rect(self.hwnd()))
     }
@@ -2550,6 +2666,11 @@ impl FenceWindow {
         })
     }
 
+    /// The width the fence has when it is open (a rolled one may show a narrower title row).
+    pub fn expanded_width_px(&self) -> i32 {
+        self.view.borrow().as_ref().map_or(0, |v| v.expanded_w_px)
+    }
+
     pub fn expanded_height_px(&self) -> i32 {
         self.view
             .borrow()
@@ -2577,6 +2698,7 @@ impl FenceWindow {
             }
             v.locked = on;
             v.deco.locked = on;
+            v.shadow.resync_grab();
             v.lock_press = None;
             v.lock_pulse = None;
             let _ = v.redraw_chrome_only();
@@ -2787,14 +2909,16 @@ impl FenceWindow {
     }
 
     /// A rectangle starts on the empty desktop: with `additive` (Ctrl / Shift) the icons
-    /// selected now stay selected while it grows.
-    pub fn begin_desktop_band(&self, additive: bool) {
+    /// selected now stay selected while it grows; with `invert` too (Ctrl) the ones it
+    /// touches change sides.
+    pub fn begin_desktop_band(&self, additive: bool, invert: bool) {
         self.with_view(|v| {
             v.desktop_band_base = Some(if additive {
                 v.selected.clone()
             } else {
                 HashSet::new()
             });
+            v.desktop_band_invert = additive && invert;
         });
     }
 
@@ -2811,6 +2935,7 @@ impl FenceWindow {
         let mut selected = 0;
         self.with_view(|v| {
             v.desktop_band_base = None;
+            v.desktop_band_invert = false;
             selected = v.selected.len();
         });
         selected
@@ -2833,6 +2958,11 @@ impl FenceWindow {
             .borrow()
             .as_ref()
             .and_then(|v| v.desktop_free_changes())
+    }
+
+    /// 像桌面一样排列: see `FenceViewState::desktop_room`.
+    pub fn desktop_room(&self) -> Option<usize> {
+        self.view.borrow().as_ref().and_then(|v| v.desktop_room())
     }
 
     /// 像桌面一样排列 is on for this window.
@@ -3131,12 +3261,30 @@ impl FenceWindow {
         })
     }
 
+    /// Screen rectangle of an item's cell (icon and name; its row in the list views).
+    pub fn item_cell_rect(&self, item: ItemId) -> Option<RECT> {
+        self.view
+            .borrow()
+            .as_ref()
+            .and_then(|v| v.item_cell_rect(item))
+    }
+
     /// Screen rectangle of an item's label, for the rename popup.
     pub fn item_label_rect(&self, item: ItemId) -> Option<RECT> {
         self.view
             .borrow()
             .as_ref()
             .and_then(|v| v.item_label_rect(item))
+    }
+
+    /// Reconciles the cached `win_active` flag with the real foreground window (for example
+    /// after a rename popup closes without handing foreground back to this fence).
+    pub fn sync_active(&self, active: bool) {
+        self.with_view(|v| {
+            if v.set_active(active) {
+                let _ = v.redraw_content();
+            }
+        });
     }
 
     pub fn device_lost(&self) -> bool {
@@ -3197,16 +3345,59 @@ impl FenceWindow {
         });
     }
 
-    /// Live wallpaper frames for Liquid Glass: the plate samples them until the next set.
-    pub fn set_live_frames(&self, frames: Rc<super::LiveFrames>) {
+    /// Live wallpaper frames for Liquid Glass: the plate shows the frame under this fence
+    /// until the next set. Only the chrome is drawn again, and only when that frame is
+    /// another one than it was drawn with (by its number); the content follows when a text
+    /// colour picked from the picture changes. `shown`: the fence's plate can be seen; a
+    /// fence that cannot be seen draws nothing until it leaves the live picture, and catches
+    /// up with the set it gets when it shows again.
+    pub fn set_live_frames(&self, frames: Rc<super::LiveFrames>, shown: bool) {
         self.with_view(|v| {
             v.live_frames = frames;
-            if v.theme.liquid_glass
-                && let Err(error) = v.redraw()
-            {
+            let frame = v.live_frame().map(|f| f.serial);
+            if frame.is_some() && !shown {
+                return;
+            }
+            let sample = v.live_frame().and_then(|f| f.sample.clone());
+            let resampled = match (&v.live_sample, &sample) {
+                (Some(old), Some(new)) => !Rc::ptr_eq(old, new),
+                (None, None) => false,
+                _ => true,
+            };
+            v.live_sample = sample;
+            if (frame == v.live_drawn && !resampled) || !v.theme.liquid_glass {
+                return;
+            }
+            // The wallpaper moved, nobody used PecoFence: these draws leave the memory
+            // housekeeping that waits for drawing to go quiet alone.
+            let result = pecofence_render::stack::quiet_draws(|| {
+                // Rows pick their text colours from the glass under each of them.
+                let content = resampled
+                    && ((v.content_look.get())
+                        .is_some_and(|drawn| drawn != v.material_foreground().label_look())
+                        || (v.row_metrics().is_some()
+                            && v.live_glass().is_some_and(|live| {
+                                (v.gpu_glass.borrow_mut()).row_inks_changed(v.theme, &live)
+                            })));
+                if content {
+                    v.redraw()
+                } else {
+                    v.redraw_chrome_only()
+                }
+            });
+            if let Err(error) = result {
                 tracing::warn!(%error, "redraw after live wallpaper frame failed");
             }
         });
+    }
+
+    /// Whether the fence draws its plate now (`plate_visible_target`): a fully transparent
+    /// fence at rest and one arranged like the desktop draw none, so a live wallpaper's frames
+    /// are not taken for them.
+    pub fn shows_plate(&self) -> bool {
+        let mut shown = false;
+        self.with_view(|v| shown = v.plate_visible_target());
+        shown
     }
 
     /// Renders and presents the shadow again even at an unchanged rect (its layered window

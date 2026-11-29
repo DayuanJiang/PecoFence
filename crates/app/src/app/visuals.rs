@@ -3,6 +3,7 @@
 use super::live_wallpaper::{LIVE_REFRESH, LiveWallpaper};
 use super::wallpaper_refresh::LIVE_MARK;
 use super::*;
+use pecofence_core::{READY_THEME_PREFIX, READY_THEMES};
 
 /// The theme for `mode`, retinted with the user's accent when it could be read (WinUI
 /// AccentFillColorDefault: AccentLight2 on dark, AccentDark1 on light). A custom theme
@@ -47,7 +48,11 @@ pub(super) fn load_custom_theme(
         return Ok(None);
     };
     let path = state.themes_dir().join(format!("{name}.json"));
-    let result = if name.contains(['/', '\\']) {
+    let result = if name.starts_with(READY_THEME_PREFIX) {
+        ready_theme(name)
+            .ok_or_else(|| "there is no ready-made theme of this name".to_string())
+            .and_then(CustomTheme::parse)
+    } else if name.contains(['/', '\\']) {
         Err("the name must not contain a path".to_string())
     } else {
         std::fs::read_to_string(&path)
@@ -69,37 +74,74 @@ pub(super) fn load_custom_theme(
     Ok(Some(theme))
 }
 
-/// The themes a new `themes` folder starts with, named in the interface language, so the
-/// list has something to pick and a file to copy.
-fn example_themes(language: pecofence_core::i18n::Language) -> [(&'static str, &'static str); 3] {
-    [
-        (
-            pecofence_core::i18n::text_in(language, "磨砂玻璃"),
-            include_str!("../../../../ui/themes/frosted-glass.json"),
-        ),
-        (
-            pecofence_core::i18n::text_in(language, "暖色"),
-            include_str!("../../../../ui/themes/warm.json"),
-        ),
-        (
-            pecofence_core::i18n::text_in(language, "大圆角"),
-            include_str!("../../../../ui/themes/rounded.json"),
-        ),
-    ]
+/// The ready-made themes of 主题风格, in the order of [`READY_THEMES`]: Settings shows each as
+/// a card, and `customTheme` names one as `builtin:<name>`.
+const READY_THEME_FILES: [&str; 4] = [
+    include_str!("../../../../ui/themes/solid.json"),
+    include_str!("../../../../ui/themes/frosted-glass.json"),
+    include_str!("../../../../ui/themes/warm.json"),
+    include_str!("../../../../ui/themes/midnight.json"),
+];
+
+/// The text of the ready-made theme `customTheme` names (`builtin:warm`).
+fn ready_theme(name: &str) -> Option<&'static str> {
+    let name = name.strip_prefix(READY_THEME_PREFIX)?;
+    let at = READY_THEMES.iter().position(|n| *n == name)?;
+    Some(READY_THEME_FILES[at])
 }
 
-/// Writes the example themes into the `themes` folder that 「打开主题文件夹」 just made.
-pub(super) fn write_example_themes(dir: &Path) {
-    for (name, text) in example_themes(pecofence_core::i18n::language()) {
-        let path = dir.join(format!("{name}.json"));
-        if let Err(e) = std::fs::write(&path, text) {
-            tracing::warn!(path = %path.display(), error = %e, "example theme not written");
-        }
+/// How the log and a report name the chosen theme: a ready-made theme by its name, a theme
+/// file as `file` (its name is the user's own text).
+pub(super) fn theme_label(name: Option<&str>) -> &str {
+    match name {
+        None => "none",
+        Some(name) if ready_theme(name).is_some() => name,
+        Some(_) => "file",
     }
 }
 
-/// The theme files in the `themes` folder by name, as Settings lists them.
+/// The ready-made themes for the cards of the settings page: each name with its values.
+pub(super) fn ready_themes_json() -> serde_json::Value {
+    let theme = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
+    READY_THEMES
+        .iter()
+        .zip(READY_THEME_FILES)
+        .map(|(name, text)| serde_json::json!({ "name": name, "theme": theme(text) }))
+        .collect()
+}
+
+/// The example themes 0.5.1 and earlier wrote into a new `themes` folder. The ready-made
+/// themes took their place, so a copy nobody changed is not listed as a theme of the user's.
+const OLD_EXAMPLES: [&str; 3] = [
+    include_str!("../../../../ui/themes/before-0.5.2/frosted-glass.json"),
+    include_str!("../../../../ui/themes/before-0.5.2/warm.json"),
+    include_str!("../../../../ui/themes/before-0.5.2/rounded.json"),
+];
+
+fn is_old_example(text: &str) -> bool {
+    let plain = |t: &str| t.replace('\r', "").trim().to_string();
+    OLD_EXAMPLES.iter().any(|old| plain(old) == plain(text))
+}
+
+/// Writes the theme file a new `themes` folder starts with, named in the interface language:
+/// a copy of 暖色 to change, so the list has a file of the user's own.
+pub(super) fn write_starter_theme(dir: &Path) {
+    let name = pecofence_core::i18n::text("我的主题");
+    let path = dir.join(format!("{name}.json"));
+    if let Err(e) = std::fs::write(&path, READY_THEME_FILES[2]) {
+        tracing::warn!(path = %path.display(), error = %e, "starter theme not written");
+    }
+}
+
+/// The theme files in the `themes` folder by name, as Settings lists them: the user's own.
+/// An old example left as it was written is listed only while it is the chosen theme.
 pub(super) fn custom_theme_names(state: &AppState) -> Vec<String> {
+    let chosen = state.config.settings.custom_theme.as_deref();
+    let old_example = |p: &Path| {
+        // The old examples are under 500 bytes: a larger file is not read.
+        p.metadata().is_ok_and(|m| m.len() < 1024)
+            && std::fs::read_to_string(p).is_ok_and(|text| is_old_example(&text))
+    };
     let mut names: Vec<String> = std::fs::read_dir(state.themes_dir())
         .into_iter()
         .flatten()
@@ -110,7 +152,10 @@ pub(super) fn custom_theme_names(state: &AppState) -> Vec<String> {
                 && p.extension()
                     .is_some_and(|x| x.eq_ignore_ascii_case("json"))
         })
-        .filter_map(|p| Some(p.file_stem()?.to_string_lossy().into_owned()))
+        .filter_map(|p| {
+            let name = p.file_stem()?.to_string_lossy().into_owned();
+            (chosen == Some(name.as_str()) || !old_example(&p)).then_some(name)
+        })
         .collect();
     names.sort_by_key(|n| n.to_lowercase());
     names
@@ -231,15 +276,13 @@ pub(super) struct MonitorRecipe {
 }
 
 impl MonitorRecipe {
-    /// Shows `capture` instead of the picture. A capture is a still picture: through perfectly
-    /// clear glass it would not line up with the video moving around the fence, so Liquid Glass
-    /// softens it a little (see `LIVE_FROST_DIP`). Unlike a still wallpaper it keeps the
-    /// monitor's full pixels: the glass shows it as-is, and downscaling it is what made a
-    /// detailed wallpaper read as a blur.
+    /// Shows `capture` instead of the picture. A capture is a still picture: through clear
+    /// glass it would not line up with the video moving around the fence, so Liquid Glass
+    /// frosts it like Fluent does, and drops the detail the frost hides.
     pub(super) fn show_live(&mut self, capture: Arc<Image>) {
         if let Some(blur) = self.frost_blur {
             self.tint.blur_sigma_dip = blur;
-            self.downscale = 1;
+            self.downscale = 4;
         }
         self.live = Some(capture);
     }
@@ -392,11 +435,6 @@ impl MonitorRecipe {
     }
 }
 
-/// Liquid Glass barely frosts a live wallpaper capture: only enough to soften a still frame
-/// (the wallpaper around the fence keeps moving). The capture is what the fence shows, and a
-/// heavier frost turns a detailed wallpaper into a flat grey haze.
-const LIVE_FROST_DIP: f32 = pecofence_render::gpu_glass::LIVE_FROST_DIP;
-
 /// One recipe per live monitor of `snapshot`, with the captures of `live` wallpapers.
 pub(super) fn monitor_recipes(
     theme: &Theme,
@@ -475,7 +513,9 @@ pub(super) fn monitor_recipes(
             downscale: if theme.liquid_glass { 2 } else { 4 },
             decode_divisor: if theme.liquid_glass { 1 } else { 2 },
             live: None,
-            frost_blur: theme.liquid_glass.then_some(LIVE_FROST_DIP * scale),
+            frost_blur: theme.liquid_glass.then_some(
+                pecofence_render::backdrop::MicaTint::ACRYLIC_DARK.blur_sigma_dip * scale,
+            ),
         };
         if let Some(l) = live.iter().find(|l| l.monitor == m.rect) {
             if let Some(image) = l.image.clone() {
@@ -875,7 +915,6 @@ pub(super) fn icon_variant_for(s: &pecofence_core::IconSettings) -> IconVariant 
     IconVariant {
         tint: s.tint_rgb,
         tint_strength: (s.tint_strength.clamp(0.0, 1.0) * 100.0).round() as u8,
-        chameleon: s.chameleon,
         shortcut_arrows: s.shortcut_arrows,
     }
 }
@@ -1356,6 +1395,29 @@ impl App {
         true
     }
 
+    /// Explorer's 「文件扩展名」 setting: when it is not what was seen last (or `anyway`, once
+    /// in a run), every icon's name is asked from the shell again, so all names are written
+    /// the same way, as on Windows' desktop.
+    pub(super) fn follow_extensions_setting(&mut self, anyway: bool) {
+        let show = pecofence_platform::shell_icons::show_extensions();
+        let switched = std::mem::replace(&mut self.show_extensions, show) != show;
+        if !switched && !anyway {
+            return;
+        }
+        let renamed = self.state.refresh_display_names();
+        tracing::info!(
+            show_extensions = show,
+            switched,
+            renamed,
+            "Explorer's file name extensions setting was read: the icons' names are asked again"
+        );
+        if renamed > 0 {
+            self.refresh_portals();
+            self.refresh_all();
+            self.schedule_save();
+        }
+    }
+
     pub(super) fn on_system_settings_changed(&mut self) {
         self.refresh_language();
         // The region's time and date formats (12 or 24 hours) may be what changed.
@@ -1375,6 +1437,7 @@ impl App {
         if self.ctx.behavior.info_tips.replace(info_tips) != info_tips {
             tracing::info!(info_tips, "Explorer's pop-up description setting changed");
         }
+        self.follow_extensions_setting(false);
         self.apply_fonts();
         // Any broadcast that reaches us after the work area moved (taskbar, DPI, resolution
         // races) must re-layout, or every later set_fence_bounds normalizes against a stale
@@ -1596,19 +1659,57 @@ impl App {
             // reads the new style's baseline instead of rebuilding the render stack for it.
             self.gpu_baseline = None;
         }
-        tracing::info!(?mode, ?style, accent = ?accent.map(|a| a.accent), "theme refreshed");
+        let chosen = self.state.config.settings.custom_theme.as_deref();
+        tracing::info!(
+            ?mode,
+            ?style,
+            theme = theme_label(chosen),
+            loaded = self.custom_theme.is_some(),
+            accent = ?accent.map(|a| a.accent),
+            "theme refreshed"
+        );
         // The card that offers Fluent leaves at once when the user chose Fluent elsewhere.
         self.retire_live_wallpaper_card();
     }
 
-    /// Global icon tint / chameleon / shortcut arrows changed: flush the caches and let icons
-    /// reload processed.
+    /// Global icon tint / shortcut arrows changed: flush the caches and let icons reload
+    /// processed. 图标融入背景 alone changed: the icons stay, the fences are drawn again, and
+    /// off also drops the uploads of the calm copies (their keys end in `~`).
     pub(super) fn apply_icon_variant(&mut self) {
-        let variant = icon_variant_for(&self.state.config.settings.icons);
-        if self.ctx.icons.borrow_mut().set_variant(variant) {
+        let settings = &self.state.config.settings.icons;
+        let (variant, calm) = (icon_variant_for(settings), settings.chameleon);
+        let started = std::time::Instant::now();
+        let (reload, copies) = {
+            let mut icons = self.ctx.icons.borrow_mut();
+            (icons.set_variant(variant), icons.set_calm(calm))
+        };
+        if reload {
             self.ctx.bitmaps.borrow_mut().clear_keyed();
             for w in self.fences.values() {
                 w.drop_icons();
+            }
+        }
+        let Some(copies) = copies else {
+            return;
+        };
+        let mut bitmaps = self.ctx.bitmaps.borrow_mut();
+        let before = bitmaps.len();
+        if !calm {
+            bitmaps.retain(|key| !key.ends_with('~'));
+        }
+        let uploads_dropped = before - bitmaps.len();
+        drop(bitmaps);
+        tracing::info!(
+            on = calm,
+            copies,
+            uploads_dropped,
+            reload,
+            ms = (started.elapsed().as_secs_f64() * 100_000.0).round() / 100.0,
+            "calm icons switched: the cached icons stay, their calm copies are made or dropped"
+        );
+        if !reload {
+            for w in self.fences.values() {
+                w.redraw();
             }
         }
     }
@@ -1711,24 +1812,56 @@ mod tray_icon_tests {
 }
 
 #[cfg(test)]
-mod example_theme_tests {
-    use super::{CustomTheme, example_themes};
+mod ready_theme_tests {
+    use super::*;
 
-    /// Every example loads, names no font (a missing font would refuse the theme) and gets a
-    /// file name of its own in every language.
+    /// Every ready-made theme loads by its name and names no font (a missing font would
+    /// refuse the theme); a name that is not on the list loads nothing.
     #[test]
-    fn example_themes_load_with_distinct_names() {
+    fn ready_themes_load_by_name() {
+        for name in READY_THEMES {
+            let text = ready_theme(&format!("{READY_THEME_PREFIX}{name}")).expect(name);
+            let theme = CustomTheme::parse(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(theme.fonts, Default::default(), "{name}");
+        }
+        assert_eq!(ready_themes_json().as_array().unwrap().len(), 4);
+        assert_eq!(ready_themes_json()[0]["theme"]["base"], "fluent");
+        assert!(ready_theme("builtin:rounded").is_none());
+        assert!(ready_theme("warm").is_none());
+    }
+
+    /// 纯色 covers the wallpaper in both colour modes (feedback #234).
+    #[test]
+    fn the_solid_theme_is_a_plate() {
+        let solid = CustomTheme::parse(ready_theme("builtin:solid").unwrap()).unwrap();
+        for base in [Theme::light(), Theme::dark()] {
+            assert_eq!(solid.apply(base).glass_layer_fill.a, 1.0);
+        }
+    }
+
+    /// An old example counts as one whatever its line ends, and no longer once it was changed.
+    #[test]
+    fn old_examples_are_told_from_changed_copies() {
+        for old in OLD_EXAMPLES {
+            assert!(is_old_example(old));
+            assert!(is_old_example(&old.replace('\n', "\r\n")));
+            assert!(!is_old_example(
+                &old.replace("\"base\"", "\"blur\": 3, \"base\"")
+            ));
+            CustomTheme::parse(old).unwrap();
+        }
+        for text in READY_THEME_FILES {
+            assert!(!is_old_example(text));
+        }
+    }
+
+    /// The starter file gets a usable file name in every language.
+    #[test]
+    fn the_starter_theme_has_a_file_name_in_every_language() {
         for &language in pecofence_core::i18n::SUPPORTED {
-            let themes = example_themes(language);
-            for (name, text) in themes {
-                let theme = CustomTheme::parse(text).unwrap_or_else(|e| panic!("{name}: {e}"));
-                assert_eq!(theme.fonts, Default::default(), "{name}");
-                assert!(!name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']));
-            }
-            let mut names: Vec<_> = themes.iter().map(|(n, _)| *n).collect();
-            names.sort();
-            names.dedup();
-            assert_eq!(names.len(), 3, "{language:?}");
+            let name = pecofence_core::i18n::text_in(language, "我的主题");
+            assert!(!name.is_empty(), "{language:?}");
+            assert!(!name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']));
         }
     }
 }
