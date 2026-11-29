@@ -106,6 +106,28 @@ const LIVE_STILL_AFTER: Duration = Duration::from_secs(1);
 const LIVE_STILL_MS: u32 = 100;
 const LIVE_UNSEEN_MS: u32 = 500;
 
+/// Why nobody can see the screen (bits): the session is locked, the display is off. Windows
+/// goes on composing the desktop then and a session goes on giving frames, so the streams are
+/// closed for that time (`tick_live_streams`).
+static SCREEN_AWAY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub(super) const AWAY_LOCKED: u8 = 1;
+pub(super) const AWAY_DARK: u8 = 2;
+
+/// The session was locked or unlocked, the display went off or on (`why`: one of the bits).
+pub(super) fn screen_away(why: u8, away: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let before = SCREEN_AWAY.load(Relaxed);
+    let now = if away { before | why } else { before & !why };
+    if now != before {
+        SCREEN_AWAY.store(now, Relaxed);
+        tracing::info!(
+            session_locked = now & AWAY_LOCKED != 0,
+            display_off = now & AWAY_DARK != 0,
+            "who can see the screen changed; live wallpaper streams follow"
+        );
+    }
+}
+
 /// What a tick does with a stream.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum StreamStep {
@@ -865,11 +887,13 @@ impl App {
         window::set_timer(self.control.hwnd(), TIMER_LIVE_FRAME, 1);
     }
 
-    /// Stops every real-time stream; the fences show the captures again, or the pane. What
-    /// Windows refused is asked again afterwards (the setting was switched, or the device is
-    /// a new one).
-    pub(super) fn stop_live_streams(&mut self) {
-        self.live_refused.clear();
+    /// Stops every real-time stream; the fences show the captures again, or the pane.
+    /// `ask_again`: what Windows refused is asked again afterwards (the setting was switched,
+    /// or the device is a new one).
+    pub(super) fn stop_live_streams(&mut self, ask_again: bool) {
+        if ask_again {
+            self.live_refused.clear();
+        }
         if self.live_streams.is_empty() {
             return;
         }
@@ -929,7 +953,13 @@ impl App {
     /// for its next look itself (`tick_wait`).
     pub(super) fn tick_live_streams(&mut self) {
         if !self.live_realtime_wanted() {
-            self.stop_live_streams();
+            self.stop_live_streams(true);
+            return;
+        }
+        // Behind the lock screen and on a display that is off nobody sees a fence: no stream,
+        // and no timer until `screen_away` hears of the unlock or the display.
+        if SCREEN_AWAY.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+            self.stop_live_streams(false);
             return;
         }
         keep_refusals(&mut self.live_refused, &self.live);

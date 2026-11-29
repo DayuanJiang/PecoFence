@@ -1677,7 +1677,7 @@ impl App {
         }
         // 动态壁纸实时渲染 switched, or the look became (or stopped being) Liquid Glass.
         if self.state.config.settings.live_wallpaper != old.live_wallpaper {
-            self.stop_live_streams();
+            self.stop_live_streams(true);
         }
         self.arm_live_frame_timer();
         if menus_changed {

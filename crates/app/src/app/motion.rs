@@ -82,7 +82,7 @@ impl App {
     /// A new GPU device, then new surfaces for every window, redrawn at once.
     fn rebuild_render_stack(&mut self) -> windows_core::Result<()> {
         // Streams hold textures on the old device: drop them before it goes.
-        self.stop_live_streams();
+        self.stop_live_streams(true);
         self.rebuild_stack()?;
         self.ctx.bitmaps.borrow_mut().clear();
         self.ctx.chrome.forget_text_layouts();

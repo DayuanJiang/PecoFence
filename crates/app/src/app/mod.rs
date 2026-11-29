@@ -256,6 +256,7 @@ const WM_TIMECHANGE: u32 = 0x001E;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 const PBT_APMSUSPEND: usize = 0x0004;
 const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+const PBT_POWERSETTINGCHANGE: usize = 0x8013;
 const TRAY_ID: u32 = 1;
 const HOTKEY_PEEK: i32 = 1;
 /// Registered for a moment to learn whether a shortcut the user picks is free.
@@ -1877,12 +1878,27 @@ impl App {
                                 remote_desktop = sysparams::remote_session(),
                                 "session changed"
                             );
+                            // WTS_SESSION_LOCK, WTS_SESSION_UNLOCK: nobody sees the fences
+                            // behind the lock screen.
+                            if matches!(wparam, 7 | 8) {
+                                live_wallpaper::screen_away(
+                                    live_wallpaper::AWAY_LOCKED,
+                                    wparam == 7,
+                                );
+                                window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
+                            }
                             None
                         }
                         WM_POWERBROADCAST => {
                             // Display changes and a lost GPU device often follow a wake.
                             match wparam {
                                 PBT_APMSUSPEND => tracing::info!("system suspending"),
+                                PBT_POWERSETTINGCHANGE => {
+                                    if let Some(on) = sysparams::display_on(lparam) {
+                                        live_wallpaper::screen_away(live_wallpaper::AWAY_DARK, !on);
+                                        window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
+                                    }
+                                }
                                 PBT_APMRESUMEAUTOMATIC => {
                                     tracing::info!("system resumed");
                                     // 自动检查更新: a check once the network is back, when the
@@ -1912,6 +1928,8 @@ impl App {
         if !sysparams::watch_session_changes(control.hwnd()) {
             tracing::warn!("session change notifications unavailable");
         }
+        // For the live wallpaper streams, which rest while the display is off.
+        sysparams::watch_display(control.hwnd());
         queue.attach(&control);
         lnk_targets::init(control.hwnd());
         std::mem::forget(control_class); // class lives for the process
