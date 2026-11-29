@@ -963,9 +963,14 @@ impl App {
                         stream.last_frame = now;
                         changed = true;
                     }
-                    // The first rows as soon as the card has them, then twice a second.
-                    if stream.sample.is_none() || stream.sampled.elapsed() >= LIVE_SAMPLE_EVERY {
-                        stream.sampled = now;
+                    // Rows are asked for twice a second (at once while there are none) and
+                    // taken as soon as the card has them.
+                    let ask =
+                        stream.sample.is_none() || stream.sampled.elapsed() >= LIVE_SAMPLE_EVERY;
+                    if ask || stream.capturer.sampling() {
+                        if !stream.capturer.sampling() {
+                            stream.sampled = now;
+                        }
                         if let Some((bgra, width)) = stream.capturer.sample() {
                             stream.sample = Some(Rc::new(Image {
                                 width,
@@ -982,12 +987,12 @@ impl App {
                 StreamStep::Rest => index += 1,
                 StreamStep::Close | StreamStep::Refuse => {
                     let stream = self.live_streams.remove(index);
-                    let window = stream.capturer.window();
+                    let class = desktop::class_name(stream.capturer.window());
                     tracing::info!(
-                        class = %desktop::class_name(window),
+                        %class,
                         ?step,
-                        wanted,
-                        seen,
+                        window_there = wanted,
+                        shown = seen,
                         frames = stream.frame.is_some(),
                         "live wallpaper stream closed"
                     );
@@ -1000,7 +1005,9 @@ impl App {
             }
         }
         for &(_, hwnd, root, seen) in &players {
+            // (No top-level window: the player's window is gone, the next check drops it.)
             if !seen
+                || root == 0
                 || self.live_refused.contains(&hwnd)
                 || self.live_streams.iter().any(|s| s.reads(hwnd, root))
             {

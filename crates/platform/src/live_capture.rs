@@ -47,11 +47,11 @@ pub struct GpuCapturer {
     textures: [ID3D11Texture2D; 2],
     /// The texture the next frame goes into; the other one holds the newest frame.
     current: usize,
-    has_frame: bool,
-    /// The rows [`GpuCapturer::sample`] reads on their way to the CPU, and whether a copy
-    /// into them is out.
+    /// The rows [`GpuCapturer::sample`] reads on their way to the CPU, whether a copy into
+    /// them is out, and whether a frame came since the last copy.
     rows: Option<ID3D11Texture2D>,
     rows_asked: bool,
+    rows_new: bool,
 }
 
 /// One frame ready for the GPU: `texture` holds the window's pixels on the renderer's device.
@@ -120,8 +120,12 @@ impl GpuCapturer {
     pub fn next_frame(&mut self) -> Option<GpuFrame> {
         // The pool hands its frames out oldest first: every one but the last is given back
         // unused, so the picture is not one frame behind the wallpaper for each one waiting.
+        // (The pool holds two; the bound is for an answer that never ends.)
         let mut newest = None;
-        while let Ok(frame) = self.pool.TryGetNextFrame() {
+        for _ in 0..4 {
+            let Ok(frame) = self.pool.TryGetNextFrame() else {
+                break;
+            };
             if let Some(older) = newest.replace(frame) {
                 close(&older);
             }
@@ -153,17 +157,23 @@ impl GpuCapturer {
         close(&frame);
         if result.is_some() {
             self.current = 1 - self.current;
-            self.has_frame = true;
+            self.rows_new = true;
         }
         result
     }
 
+    /// Whether rows asked for with [`GpuCapturer::sample`] are still on their way.
+    pub fn sampling(&self) -> bool {
+        self.rows_asked
+    }
+
     /// For the text colours over the picture: [`SAMPLE_ROWS`] rows of a frame, top to bottom,
-    /// as BGRA pixels, and how many pixels a row has. A call asks the graphics card for the
-    /// rows of the newest frame and returns the rows the call before asked for; it never
-    /// waits for the card (None: no frame yet, or the rows have not arrived).
+    /// as BGRA pixels, and how many pixels a row has. One call asks the graphics card for the
+    /// rows of the newest frame, if a frame came since the last ones; a later call returns
+    /// them once the card has copied them. It never waits for the card (None: nothing new,
+    /// or the rows have not arrived).
     pub fn sample(&mut self) -> Option<(Vec<u8>, u32)> {
-        if !self.has_frame {
+        if !self.rows_asked && !self.rows_new {
             return None;
         }
         let (width, height) = self.size();
@@ -184,7 +194,6 @@ impl GpuCapturer {
             .ok()?;
         }
         let rows: ID3D11Resource = self.rows.as_ref()?.cast().ok()?;
-        let mut sample = None;
         if self.rows_asked {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             // SAFETY: the staging texture is ours; `mapped` is written when the call succeeds.
@@ -211,7 +220,8 @@ impl GpuCapturer {
                 }
                 self.context.Unmap(&rows, 0);
             }
-            sample = Some((pixels, width));
+            self.rows_asked = false;
+            return Some((pixels, width));
         }
         let newest: ID3D11Resource = self.textures[1 - self.current].cast().ok()?;
         for row in 0..SAMPLE_ROWS {
@@ -230,8 +240,10 @@ impl GpuCapturer {
                     .CopySubresourceRegion(&rows, 0, 0, row, 0, &newest, 0, Some(&line));
             }
         }
-        self.rows_asked = true;
-        sample
+        // SAFETY: sends the copies to the card now, so they are done when nothing else draws.
+        unsafe { self.context.Flush() };
+        (self.rows_asked, self.rows_new) = (true, false);
+        None
     }
 
     fn size(&self) -> (u32, u32) {
@@ -311,9 +323,9 @@ impl GpuCapturer {
             rect,
             textures: [first, second],
             current: 0,
-            has_frame: false,
             rows: None,
             rows_asked: false,
+            rows_new: false,
         })
     }
 }
