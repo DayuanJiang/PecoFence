@@ -236,6 +236,10 @@ pub struct Behavior {
     /// When the latest of them began: an open that never comes back (a shell extension that
     /// hangs) stops showing after [`OPENING_SHOWS`].
     pub opening_since: std::cell::Cell<Option<Instant>>,
+    /// The last look found the plain arrow although an open was under way: why goes to the
+    /// log when this changes (and for each open that begins so), not at every move of the
+    /// pointer.
+    pub opening_plain: std::cell::Cell<bool>,
 }
 
 /// How long the "working in background" pointer shows for an open: longer than Windows takes
@@ -276,12 +280,26 @@ impl Behavior {
     /// fences. A box Windows put up for that open (the target is gone, the file has no
     /// program) is the user's turn: the plain arrow.
     pub fn opening_in_background(&self) -> bool {
-        self.opening.get() > 0
-            && self
-                .opening_since
-                .get()
-                .is_some_and(|began| began.elapsed() < OPENING_SHOWS)
-            && !pecofence_platform::desktop::box_of_another_thread_shows()
+        let under_way = self.opening.get();
+        if under_way == 0 {
+            return false;
+        }
+        let too_long = self
+            .opening_since
+            .get()
+            .is_none_or(|began| began.elapsed() >= OPENING_SHOWS);
+        let windows_box = !too_long && pecofence_platform::desktop::box_of_another_thread_shows();
+        let plain = too_long || windows_box;
+        if self.opening_plain.replace(plain) != plain {
+            tracing::debug!(
+                under_way,
+                busy = !plain,
+                windows_box,
+                too_long,
+                "launch: what the pointer over the fences shows while an open is under way changed (the plain arrow while Windows shows a box of that open, or after two minutes)"
+            );
+        }
+        !plain
     }
 
     /// One frame of the drag feedback's fades (the alignment guides and the landing outline

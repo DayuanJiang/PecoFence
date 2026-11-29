@@ -1981,6 +1981,8 @@ impl App {
                 let under_way = self.ctx.behavior.opening.get() + 1;
                 self.ctx.behavior.opening.set(under_way);
                 self.ctx.behavior.opening_since.set(Some(Instant::now()));
+                // Said anew for this open when the first look finds the plain arrow.
+                self.ctx.behavior.opening_plain.set(false);
                 tracing::debug!(
                     under_way,
                     "launch: started on a thread of its own; the pointer over the fences shows 'working in background' until it ends"

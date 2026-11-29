@@ -2246,6 +2246,7 @@ impl App {
                 roll_title_left: std::cell::Cell::new(None),
                 opening: std::cell::Cell::new(0),
                 opening_since: std::cell::Cell::new(None),
+                opening_plain: std::cell::Cell::new(false),
                 frame_landings: std::cell::RefCell::new(Vec::new()),
             }),
         });
