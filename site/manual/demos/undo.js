@@ -45,7 +45,7 @@
     const KEYS = [{ a: UNDO1 - .3, b: UNDO1 + .55, keys: ['Ctrl', 'Z'], down: UNDO1 },
         { a: UNDO2 - .3, b: UNDO2 + .55, keys: ['Ctrl', 'Z'], down: UNDO2 }];
 
-    const MENU_ITEMS = ['收起', '重命名…', '-', { t: '视图', sub: 1 }, { t: '排序方式', sub: 1 }, { t: '新建', sub: 1 },
+    const MENU_ITEMS = ['收起', '重命名', '-', { t: '视图', sub: 1 }, { t: '排序方式', sub: 1 }, { t: '新建', sub: 1 },
         { t: '粘贴', key: 'Ctrl+V', dis: 1 }, { t: '标签页', sub: 1 }, '-', '适应内容大小', '锁定位置和大小', '栅栏选项…', '删除栅栏', '-',
         { t: '添加到桌面', sub: 1 }];
     const GRAB = { x: W0.x + 118, y: W0.y + 16 };         // on the title of 工作
