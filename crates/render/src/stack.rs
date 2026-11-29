@@ -156,6 +156,14 @@ impl RenderStack {
         }
     }
 
+    /// The Direct3D device the fences render on, as a raw pointer: Windows.Graphics.Capture
+    /// starts its session on it so live wallpapers stay on the GPU. Valid until [`Self::recover`].
+    pub fn d3d_device_ptr(&self) -> *mut core::ffi::c_void {
+        use windows_core::Interface;
+        let gpu = self.gpu.borrow();
+        Interface::as_raw(gpu.device.d3d_device())
+    }
+
     /// The fences are drawn without a graphics card: WARP, or Microsoft's Basic Render Driver
     /// (a virtual machine, a remote session, a PC without a display driver). What a card
     /// draws for nothing costs processor time and this process's own memory there.

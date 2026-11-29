@@ -40,8 +40,22 @@ pub const WM_APP_PEEK_FOCUSED: u32 = msg::WM_APP + 11;
 pub const WM_APP_SHELL_CHANGED: u32 = msg::WM_APP + 12;
 /// Posted by the worker that decoded another virtual desktop's wallpaper in advance.
 pub const WM_APP_PREWARM_DONE: u32 = msg::WM_APP + 13;
-/// wparam 0: the live wallpaper capture worker finished; 1: the desktop came to the front.
+/// wparam 0: the live wallpaper capture worker finished; 1: the desktop came to the front;
+/// 2: fences that were hidden show again (`fences_shown_again`).
 pub const WM_APP_LIVE_WALLPAPER: u32 = msg::WM_APP + 14;
+
+/// The control window, once the App runs.
+pub static CONTROL: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Fences that were hidden show again: a live wallpaper's stream is looked at right away,
+/// so their glass has the picture as it is now.
+pub fn fences_shown_again() {
+    let control = CONTROL.load(std::sync::atomic::Ordering::Relaxed);
+    if control != 0 {
+        let control = HWND(control as *mut core::ffi::c_void);
+        pecofence_platform::window::post_message(control, WM_APP_LIVE_WALLPAPER, 2, 0);
+    }
+}
 /// Sent to a fence window while another fence is dragged over it: returns the width in device
 /// px of its left tab column (0 without one). Such a fence has no title row; its column takes
 /// the merge drop instead, also while the fence is collapsed to it.

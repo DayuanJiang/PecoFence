@@ -59,6 +59,51 @@ pub fn own_file_op_started() {
     OWN_FILE_OPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Live wallpaper frames while real-time rendering shows them: one entry per monitor whose
+/// live wallpaper has a frame. Shared with every fence window.
+#[derive(Default)]
+pub(crate) struct LiveFrames {
+    pub monitors: Vec<LiveFrame>,
+}
+
+impl LiveFrames {
+    /// The frame under the screen rectangle (`x`, `y`, `w`, `h`): the one of the monitor
+    /// its centre is on, as the backdrops are picked.
+    pub(crate) fn under(&self, (x, y, w, h): (i32, i32, i32, i32)) -> Option<&LiveFrame> {
+        let (cx, cy) = (x + w / 2, y + h / 2);
+        self.monitors.iter().find(|f| {
+            let r = f.monitor;
+            cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom
+        })
+    }
+}
+
+impl LiveFrame {
+    /// The frame for a plate at DPI scale `scale`: Liquid Glass shows it instead of the still
+    /// wallpaper, and picks the text colours over it from its sample.
+    pub(crate) fn glass(&self, scale: f32) -> pecofence_render::LiveGlass<'_> {
+        pecofence_render::LiveGlass {
+            texture: self.texture,
+            frost_sigma: pecofence_render::gpu_glass::LIVE_FROST_DIP * scale,
+            sample: self.sample.as_deref(),
+        }
+    }
+}
+
+/// The newest frame of the live wallpaper on `monitor`.
+pub(crate) struct LiveFrame {
+    pub monitor: RECT,
+    /// The frame's running number: a fence draws again when it is another one than it drew.
+    pub serial: u64,
+    /// The frame's texture on the renderer's device and the window rectangle it covers.
+    pub texture: pecofence_render::LiveTexture,
+    /// Rows of the picture for the text colours over it (`GpuCapturer::sample`), once some
+    /// have come.
+    pub sample: Option<Rc<Image>>,
+    /// Keeps the texture alive for as long as a fence may draw it.
+    pub _keep: pecofence_platform::live_capture::GpuFrame,
+}
+
 pub fn own_file_op_ended() {
     use std::sync::atomic::Ordering::Relaxed;
     let _ = OWN_FILE_OPS.try_update(Relaxed, Relaxed, |n| n.checked_sub(1));
@@ -120,6 +165,9 @@ pub struct FenceContext {
     pub chrome: Rc<FenceChrome>,
     pub theme: RefCell<Theme>,
     pub backdrops: RefCell<Rc<BackdropSets>>,
+    /// The live wallpaper frames the fences show (`App::tick_live_streams`); a new window
+    /// starts with them.
+    pub live_frames: RefCell<Rc<LiveFrames>>,
     pub anchor: AnchorCell,
     pub taskbar_created: u32,
     pub icons: Rc<RefCell<IconCache>>,

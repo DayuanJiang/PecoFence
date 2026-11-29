@@ -176,6 +176,8 @@ pub enum Backdrop<'a> {
         wallpaper: &'a Rc<Vec<crate::MonitorBackdrop>>,
         rect: [i32; 4],
         scale: f32,
+        /// A live wallpaper frame for this monitor: it replaces the still wallpaper.
+        live: Option<crate::gpu_glass::LiveGlass<'a>>,
     },
     /// DWM paints the material (system Acrylic); only a light tint layer is drawn here.
     SystemMaterial,
@@ -1105,6 +1107,7 @@ fn header_foreground(
         material,
         wallpaper,
         rect,
+        live,
         ..
     } = backdrop
     {
@@ -1134,6 +1137,7 @@ fn header_foreground(
                 ],
                 opacity,
                 tint,
+                live.as_ref(),
             )
             .with_label_color(theme.label_color);
     }
@@ -1188,6 +1192,7 @@ fn draw_plate(
             wallpaper,
             rect,
             scale,
+            live,
         } => {
             // A folded title row moves the lens (and its bezel) down to the plate top. While
             // the row glides, the lens is built for the height it ends at and stretched.
@@ -1206,6 +1211,7 @@ fn draw_plate(
                 radius,
                 opacity.min(1.0) * plate_a,
                 hover,
+                live.as_ref(),
             );
             if let Err(error) = result {
                 if windows_canvas::is_device_lost(error.code()) {

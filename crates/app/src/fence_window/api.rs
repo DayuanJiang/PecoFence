@@ -272,6 +272,9 @@ impl FenceWindow {
             backdrop_origin: None,
             backdrop_key: format!("backdrop:{:x}", hwnd.0 as isize),
             gpu_glass: RefCell::new(pecofence_render::gpu_glass::GpuGlass::default()),
+            live_frames: ctx.live_frames.borrow().clone(),
+            live_drawn: None,
+            live_sample: None,
             chrome_panel,
             content_panel,
             content_x: 0,
@@ -3340,6 +3343,61 @@ impl FenceWindow {
                 tracing::warn!(%error, "redraw after wallpaper change failed");
             }
         });
+    }
+
+    /// Live wallpaper frames for Liquid Glass: the plate shows the frame under this fence
+    /// until the next set. Only the chrome is drawn again, and only when that frame is
+    /// another one than it was drawn with (by its number); the content follows when a text
+    /// colour picked from the picture changes. `shown`: the fence's plate can be seen; a
+    /// fence that cannot be seen draws nothing until it leaves the live picture, and catches
+    /// up with the set it gets when it shows again.
+    pub fn set_live_frames(&self, frames: Rc<super::LiveFrames>, shown: bool) {
+        self.with_view(|v| {
+            v.live_frames = frames;
+            let frame = v.live_frame().map(|f| f.serial);
+            if frame.is_some() && !shown {
+                return;
+            }
+            let sample = v.live_frame().and_then(|f| f.sample.clone());
+            let resampled = match (&v.live_sample, &sample) {
+                (Some(old), Some(new)) => !Rc::ptr_eq(old, new),
+                (None, None) => false,
+                _ => true,
+            };
+            v.live_sample = sample;
+            if (frame == v.live_drawn && !resampled) || !v.theme.liquid_glass {
+                return;
+            }
+            // The wallpaper moved, nobody used PecoFence: these draws leave the memory
+            // housekeeping that waits for drawing to go quiet alone.
+            let result = pecofence_render::stack::quiet_draws(|| {
+                // Rows pick their text colours from the glass under each of them.
+                let content = resampled
+                    && ((v.content_look.get())
+                        .is_some_and(|drawn| drawn != v.material_foreground().label_look())
+                        || (v.row_metrics().is_some()
+                            && v.live_glass().is_some_and(|live| {
+                                (v.gpu_glass.borrow_mut()).row_inks_changed(v.theme, &live)
+                            })));
+                if content {
+                    v.redraw()
+                } else {
+                    v.redraw_chrome_only()
+                }
+            });
+            if let Err(error) = result {
+                tracing::warn!(%error, "redraw after live wallpaper frame failed");
+            }
+        });
+    }
+
+    /// Whether the fence draws its plate now (`plate_visible_target`): a fully transparent
+    /// fence at rest and one arranged like the desktop draw none, so a live wallpaper's frames
+    /// are not taken for them.
+    pub fn shows_plate(&self) -> bool {
+        let mut shown = false;
+        self.with_view(|v| shown = v.plate_visible_target());
+        shown
     }
 
     /// Renders and presents the shadow again even at an unchanged rect (its layered window

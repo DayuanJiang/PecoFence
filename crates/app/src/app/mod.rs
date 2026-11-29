@@ -194,6 +194,9 @@ const IDLE_TRIM_MS: u32 = 30_000;
 /// The live wallpaper capture worker finished (`WM_APP_LIVE_WALLPAPER`); retried while the App
 /// is borrowed.
 const TIMER_LIVE_CAPTURED: usize = 61;
+/// While Liquid Glass shows a live wallpaper in real time (`tick_live_streams`): the newest
+/// frame for the fences over it. Stopped while no window can be streamed.
+const TIMER_LIVE_FRAME: usize = 150;
 /// `TaskbarCreated` arrived while the App was borrowed: renew the shell change registration
 /// shortly.
 const TIMER_SHELL_WATCH_RETRY: usize = 62;
@@ -284,6 +287,7 @@ const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 const PBT_APMSUSPEND: usize = 0x0004;
 const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+const PBT_POWERSETTINGCHANGE: usize = 0x8013;
 const TRAY_ID: u32 = 1;
 const HOTKEY_PEEK: i32 = 1;
 /// Registered for a moment to learn whether a shortcut the user picks is free.
@@ -714,6 +718,21 @@ pub struct App {
     /// Monitors a live wallpaper covers, and the capture of them in progress.
     live: Vec<live_wallpaper::LiveWallpaper>,
     live_capture: Option<live_wallpaper::LiveCapture>,
+    /// Real-time GPU captures of the live wallpapers' windows (Liquid Glass), one per window.
+    live_streams: Vec<live_wallpaper::LiveStream>,
+    /// The live wallpaper windows Windows.Graphics.Capture refused: not asked again while
+    /// they are the wallpaper.
+    live_refused: Vec<isize>,
+    /// The live wallpaper windows a stream has started for.
+    live_streamed: Vec<isize>,
+    /// Windows whose session did not start or gave no frame: not before when the next try
+    /// comes, and how many have failed in a row.
+    live_retry: Vec<(isize, Instant, u32)>,
+    /// The running number of the newest live frame, the fences that drew frames at the last
+    /// tick, and the monitors another program's window covers (with when that was looked up).
+    live_serial: u64,
+    live_shown: Vec<isize>,
+    live_covers: Option<(Instant, Vec<RECT>)>,
     /// The worker of a given-up capture that has not returned yet (one at most).
     live_abandoned: Option<std::thread::JoinHandle<()>>,
     /// The card that says why Liquid Glass fences are frosted panes over a live wallpaper
@@ -721,7 +740,10 @@ pub struct App {
     /// once), why it last did not show, and what the settings page was last told.
     live_card_told: Option<Vec<String>>,
     live_card_waits: &'static str,
-    live_told_page: Option<(bool, Option<&'static str>)>,
+    live_told_page: Option<(bool, bool, bool, Option<&'static str>)>,
+    /// Whether Windows.Graphics.Capture hands out the live wallpaper window last asked about
+    /// (`live_wallpaper_note`).
+    live_offer: Cell<Option<(isize, bool)>>,
     /// The hotkey currently registered (None = registration failed or Peek disabled).
     peek_hotkey: Option<Hotkey>,
     /// The combination the last `sync_peek_hotkey` tried to register (the user's choice), so a
@@ -1349,6 +1371,8 @@ impl App {
                         WM_APP_LIVE_WALLPAPER => {
                             if wparam == 0 {
                                 window::set_timer(hwnd, TIMER_LIVE_CAPTURED, 1);
+                            } else if wparam == 2 {
+                                window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
                             } else if let Ok(mut guard) = cell.try_borrow_mut()
                                 && let Some(app) = guard.as_mut()
                             {
@@ -1555,6 +1579,7 @@ impl App {
                                 TIMER_WALLPAPER_PREWARM
                                 | TIMER_PREWARM_FINISH
                                 | TIMER_LIVE_CAPTURED
+                                | TIMER_LIVE_FRAME
                                 | TIMER_SHELL_WATCH_RETRY
                                 | TIMER_STARTUP_TASK
                                 | TIMER_TMP_SETTLE
@@ -1590,6 +1615,7 @@ impl App {
                                         match wparam {
                                             TIMER_PREWARM_FINISH => app.finish_prewarm(),
                                             TIMER_LIVE_CAPTURED => app.finish_live_capture(),
+                                            TIMER_LIVE_FRAME => app.tick_live_streams(),
                                             TIMER_SHELL_WATCH_RETRY => app.renew_shell_watch(),
                                             TIMER_STARTUP_TASK => app.finish_store_startup(),
                                             TIMER_TMP_SETTLE => app.sync_settled_tmp(),
@@ -1837,6 +1863,11 @@ impl App {
                                         && let Some(app) = guard.as_mut()
                                     {
                                         display_settling.set(false);
+                                        live_wallpaper::screen_away(
+                                            live_wallpaper::AWAY_SETTLING,
+                                            false,
+                                        );
+                                        window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
                                         let (display_changes, work_area_changes) =
                                             display_signals.take();
                                         tracing::info!(
@@ -1971,6 +2002,7 @@ impl App {
                         msg::WM_DISPLAYCHANGE => {
                             // Each change restarts the wait: lay out once the monitors settled.
                             display_settling.set(true);
+                            live_wallpaper::screen_away(live_wallpaper::AWAY_SETTLING, true);
                             let (d, w) = display_signals.get();
                             display_signals.set((d + 1, w));
                             window::set_timer(hwnd, TIMER_WORKAREA, DISPLAY_SETTLE_MS);
@@ -2073,12 +2105,27 @@ impl App {
                                 remote_desktop = sysparams::remote_session(),
                                 "session changed"
                             );
+                            // WTS_SESSION_LOCK, WTS_SESSION_UNLOCK: nobody sees the fences
+                            // behind the lock screen.
+                            if matches!(wparam, 7 | 8) {
+                                live_wallpaper::screen_away(
+                                    live_wallpaper::AWAY_LOCKED,
+                                    wparam == 7,
+                                );
+                                window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
+                            }
                             None
                         }
                         WM_POWERBROADCAST => {
                             // Display changes and a lost GPU device often follow a wake.
                             match wparam {
                                 PBT_APMSUSPEND => tracing::info!("system suspending"),
+                                PBT_POWERSETTINGCHANGE => {
+                                    if let Some(on) = sysparams::display_on(lparam) {
+                                        live_wallpaper::screen_away(live_wallpaper::AWAY_DARK, !on);
+                                        window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
+                                    }
+                                }
                                 PBT_APMRESUMEAUTOMATIC => {
                                     tracing::info!("system resumed");
                                     // 自动检查更新: a check once the network is back, when the
@@ -2108,6 +2155,8 @@ impl App {
         if !sysparams::watch_session_changes(control.hwnd()) {
             tracing::warn!("session change notifications unavailable");
         }
+        // For the live wallpaper streams, which rest while the display is off.
+        sysparams::watch_display(control.hwnd());
         queue.attach(&control);
         if !clipboard::listen(control.hwnd()) {
             tracing::warn!(
@@ -2178,6 +2227,7 @@ impl App {
             chrome: Rc::new(FenceChrome::new()?),
             theme: RefCell::new(theme),
             backdrops: RefCell::new(Rc::new(BackdropSets::default())),
+            live_frames: RefCell::new(Rc::new(crate::fence_window::LiveFrames::default())),
             anchor: anchor_cell.clone(),
             taskbar_created: desktop::taskbar_created_message(),
             icons: Rc::new(RefCell::new({
@@ -2477,10 +2527,18 @@ impl App {
             startup_backdrops: None,
             live: Vec::new(),
             live_capture: None,
+            live_streams: Vec::new(),
+            live_refused: Vec::new(),
+            live_streamed: Vec::new(),
+            live_retry: Vec::new(),
+            live_serial: 0,
+            live_shown: Vec::new(),
+            live_covers: None,
             live_abandoned: None,
             live_card_told: None,
             live_card_waits: "",
             live_told_page: None,
+            live_offer: Cell::new(None),
         };
         app.state.current_desktop = App::read_current_desktop();
         app._desktop_drop_watch = dnd::watch_desktop_drops(app.queue.clone());
@@ -2620,9 +2678,14 @@ impl App {
         // Installed before the first fence draws, and armed once: an idle startup with no
         // later draw must still release its scratch memory and hand its pages back.
         let control = app.control.hwnd();
+        crate::commands::CONTROL.store(control.0 as isize, std::sync::atomic::Ordering::Relaxed);
         pecofence_render::stack::set_draw_hook(move || {
             window::set_timer(control, TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
             window::set_timer(control, TIMER_IDLE_TRIM, IDLE_TRIM_MS);
+            // A fence that draws may need its live wallpaper's frames again.
+            if live_wallpaper::wake_live_streams() {
+                window::set_timer(control, TIMER_LIVE_FRAME, 1);
+            }
         });
         window::set_timer(control, TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
         window::set_timer(control, TIMER_IDLE_TRIM, IDLE_TRIM_MS);
