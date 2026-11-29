@@ -154,9 +154,9 @@ pub(super) fn wake_live_streams() -> bool {
 /// What a tick does with a stream whose session is open.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum StreamStep {
-    /// Take its newest frame, if one came.
+    /// Hand its newest frame to the fences, if one came.
     Take,
-    /// Leave it alone: no fence shows its frames right now.
+    /// No fence shows its frames right now: they are taken at the slow pace and kept.
     Rest,
     /// Close the session and keep the last frame; a new session starts when a fence shows.
     Sleep,
@@ -1146,17 +1146,17 @@ impl App {
                 continue;
             };
             // First a look for a frame, then the verdict: a tick that came late (a menu was
-            // open, the thread was busy) must not take a session for one without frames.
-            if wanted
-                && seen
-                && let Some(frame) = capturer.next_frame()
-            {
+            // open, the thread was busy) must not take a session for one without frames. A
+            // session that rests is asked too, at the slow pace of its ticks and without a
+            // redraw: Windows gives no frame for a picture that has not changed since, so
+            // the frame a fence finds when it shows again must be the newest there was.
+            if wanted && let Some(frame) = capturer.next_frame() {
                 self.live_serial += 1;
                 (stream.frame, stream.serial) = (Some(frame), self.live_serial);
                 (stream.fresh, stream.last_frame) = (true, now);
                 self.live_retry
                     .retain(|r| !players.iter().any(|p| p.hwnd == r.0 && mine(&p)));
-                changed = true;
+                changed |= seen;
             }
             let waiting = (!stream.fresh).then(|| stream.started.elapsed());
             let step = stream_step(wanted, seen, near, unseen, waiting);
