@@ -689,8 +689,6 @@ mod tests {
         ("class", "%desktop::class_name(by)"), // class of the window that covered the fences
         // Class of the window the fences go above.
         ("class", "%desktop::class_name(h)"),
-        // menu_w11::shape_window: the class of a popup menu's own window (#32768).
-        ("class", "%crate::desktop::class_name(window)"),
         // Explorer's desktop windows: class names, handles and counts.
         ("layers", "%desktop::describe_desktop_windows()"),
         // dialogs::file_list_controls: window classes and control ids of a dialog's controls.

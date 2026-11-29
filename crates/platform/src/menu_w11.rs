@@ -11,8 +11,8 @@
 //! a themed menu on Windows 11 has rounded corners and a themed outline (seen on a PC with a
 //! GPU, and in the frame's pixels on a test box, with and without a ground brush of our own).
 //! So the ground brush stays (without it the classic frame's 2 px are light in a dark menu),
-//! and each popup window of the menu is given Windows 11's shape by DWM: rounded corners and a
-//! border in the themed outline's colour ([`shape_window`]).
+//! and each popup window of the menu is given Windows 11's shape by DWM before it shows: rounded
+//! corners and a border in the themed outline's colour ([`shape_windows`]).
 //!
 //! The item menu keeps Windows' drawing: most of its rows are Windows' and other programs'.
 //! So do all menus on Windows 10, under a high-contrast theme and with the environment
@@ -130,13 +130,21 @@ windows_core::link!("gdi32.dll" "system" fn SetBkMode(hdc: H, mode: i32) -> i32)
 windows_core::link!("gdi32.dll" "system" fn RoundRect(hdc: H, left: i32, top: i32, right: i32, bottom: i32, width: i32, height: i32) -> i32);
 windows_core::link!("gdi32.dll" "system" fn GetStockObject(object: i32) -> H);
 windows_core::link!("gdi32.dll" "system" fn ExcludeClipRect(hdc: H, left: i32, top: i32, right: i32, bottom: i32) -> i32);
-windows_core::link!("user32.dll" "system" fn WindowFromDC(hdc: H) -> H);
+windows_core::link!("user32.dll" "system" fn FindWindowExW(parent: H, after: H, class: *const u16, title: *const u16) -> H);
+windows_core::link!("user32.dll" "system" fn GetWindowThreadProcessId(hwnd: H, process: *mut u32) -> u32);
+windows_core::link!("user32.dll" "system" fn IsWindowVisible(hwnd: H) -> i32);
+windows_core::link!("kernel32.dll" "system" fn GetCurrentThreadId() -> u32);
+windows_core::link!("user32.dll" "system" fn SetWindowsHookExW(id: i32, hook: unsafe extern "system" fn(i32, usize, isize) -> isize, module: H, thread: u32) -> H);
+windows_core::link!("user32.dll" "system" fn UnhookWindowsHookEx(hook: H) -> i32);
+windows_core::link!("user32.dll" "system" fn CallNextHookEx(hook: H, code: i32, wparam: usize, lparam: isize) -> isize);
 windows_core::link!("gdi32.dll" "system" fn CreateCompatibleDC(hdc: H) -> H);
 windows_core::link!("gdi32.dll" "system" fn DeleteDC(hdc: H) -> i32);
 windows_core::link!("gdi32.dll" "system" fn GdiAlphaBlend(dest: H, x: i32, y: i32, w: i32, h: i32, src: H, sx: i32, sy: i32, sw: i32, sh: i32, blend: Blend) -> i32);
 
 const WM_DRAWITEM: u32 = 0x002B;
 const WM_MEASUREITEM: u32 = 0x002C;
+const WM_CREATE: u32 = 0x0001;
+const WH_CALLWNDPROC: i32 = 4;
 const ODT_MENU: u32 = 1;
 const ODS_SELECTED: u32 = 0x0001;
 const ODS_GRAYED: u32 = 0x0002;
@@ -238,6 +246,8 @@ thread_local! {
     static STYLE: Cell<Option<Style>> = const { Cell::new(None) };
     /// The popup windows of the menu being shown that have their shape already.
     static SHAPED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    /// The hook that sees the menu's popup windows being created ([`creation_hook`]); 0: none.
+    static HOOK: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Why this PC's menus all stay in Windows' classic drawing; None where the fence menu and the
@@ -354,6 +364,16 @@ pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
             arrow: look.arrow,
         }))
     });
+    // SAFETY: a hook of this thread, removed in end().
+    let hook = unsafe {
+        SetWindowsHookExW(
+            WH_CALLWNDPROC,
+            creation_hook,
+            core::ptr::null_mut(),
+            GetCurrentThreadId(),
+        )
+    };
+    HOOK.with(|h| h.set(hook as usize));
     let info = MenuInfo {
         cb_size: size_of::<MenuInfo>() as u32,
         f_mask: MIM_BACKGROUND | MIM_STYLE | MIM_APPLYTOSUBMENUS,
@@ -495,8 +515,42 @@ unsafe fn has_checked(hmenu: H, count: u32) -> bool {
     })
 }
 
+/// `CWPSTRUCT`.
+#[repr(C)]
+struct CallWndProc {
+    lparam: isize,
+    wparam: usize,
+    message: u32,
+    hwnd: H,
+}
+
+/// `WH_CALLWNDPROC` on this thread while a menu in Windows 11's look is open: a window is being
+/// created (`WM_CREATE`), maybe a popup window of the menu, which then gets its shape before
+/// Windows shows it ([`shape_windows`]). No message reaches the menu's owner between the making
+/// and the showing of the window of a submenu that opens for the second time.
+unsafe extern "system" fn creation_hook(code: i32, wparam: usize, lparam: isize) -> isize {
+    if code >= 0 {
+        // SAFETY: for WH_CALLWNDPROC, lParam points to a CWPSTRUCT for the call.
+        let cwp = unsafe { &*(lparam as *const CallWndProc) };
+        if cwp.message == WM_CREATE
+            && let Some(style) = STYLE.with(|s| s.get())
+        {
+            shape_windows(style.dark, cwp.message);
+        }
+    }
+    // SAFETY: passes the call on, as a hook must.
+    unsafe { CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam) }
+}
+
 /// The menu has closed: its rows are forgotten (the caller deletes the GDI objects).
 pub(crate) fn end() {
+    let hook = HOOK.with(|h| h.replace(0));
+    if hook != 0 {
+        // SAFETY: the hook set in begin().
+        unsafe {
+            let _ = UnhookWindowsHookEx(hook as H);
+        }
+    }
     ROWS.with(|r| r.borrow_mut().clear());
     STYLE.with(|s| s.set(None));
 }
@@ -508,6 +562,7 @@ pub fn owner_draw(msg: u32, lparam: isize) -> Option<isize> {
         return None;
     }
     let style = STYLE.with(|s| s.get())?;
+    shape_windows(style.dark, msg);
     let px = |v: f32| (v * style.scale).round() as i32;
     // SAFETY: Windows passes a valid structure of the message's kind in lParam.
     unsafe {
@@ -591,31 +646,58 @@ unsafe fn blend(hdc: H, bitmap: H, cx: i32, cy: i32, alpha: u8) {
 const OUTLINE_LIGHT: u32 = 0x00E5_E5E5;
 const OUTLINE_DARK: u32 = 0x003E_3E3E;
 
-/// Gives the popup window a row is drawn in the outer shape of Windows 11's menus, once: DWM
-/// rounds its corners and draws its border in the themed outline's colour, over the classic
-/// frame's grey line. (The window is known only when its first row is drawn; it has not been
-/// presented yet then.)
+/// Gives the popup windows of the menu being shown the outer shape of Windows 11's menus, each
+/// once: DWM rounds the corners with the small radius of Windows' own menus and draws the
+/// border in the themed outline's colour, over the classic frame's grey line.
 ///
-/// # Safety
-/// `hdc` is the DC of a `WM_DRAWITEM` in progress.
-unsafe fn shape_window(hdc: H, dark: bool) {
-    // SAFETY: plain FFI call.
-    let hwnd = unsafe { WindowFromDC(hdc) };
-    if hwnd.is_null() || SHAPED.with(|w| w.borrow().contains(&(hwnd as usize))) {
-        return;
-    }
-    SHAPED.with(|w| w.borrow_mut().push(hwnd as usize));
-    let window = crate::HWND(hwnd);
-    let corners = crate::dwm::set_corner_preference(window, crate::dwm::CornerPreference::Round);
+/// Called when a window of this thread is being created while the menu is open
+/// ([`creation_hook`]): a window that has its shape before Windows shows it fades in rounded and
+/// gets no classic drop shadow window beside it (seen on a PC with a GPU). Called at every
+/// `WM_MEASUREITEM` and `WM_DRAWITEM` of a row too, should the hook have missed a window. The
+/// windows are found by their class among this thread's: with Windows' menu animation on (the
+/// default) the rows are drawn into an off-screen picture first, and the DC of that
+/// `WM_DRAWITEM` is not the window's. The log says at which message a window got its shape and
+/// whether it was visible by then.
+fn shape_windows(dark: bool, window_message: u32) {
     let outline = if dark { OUTLINE_DARK } else { OUTLINE_LIGHT };
-    let border = crate::dwm::set_border_color(window, outline);
-    tracing::info!(
-        class = %crate::desktop::class_name(window),
-        corners = corners.is_ok(),
-        border = border.is_ok(),
-        dark,
-        "popup menu window: rounded corners and a themed border asked of Windows"
-    );
+    // SAFETY: plain FFI calls; the class name is a static string.
+    unsafe {
+        let thread = GetCurrentThreadId();
+        let mut hwnd: H = core::ptr::null_mut();
+        loop {
+            hwnd = FindWindowExW(
+                core::ptr::null_mut(),
+                hwnd,
+                windows_core::w!("#32768").as_ptr(),
+                core::ptr::null(),
+            );
+            if hwnd.is_null() {
+                break;
+            }
+            if GetWindowThreadProcessId(hwnd, core::ptr::null_mut()) != thread
+                || SHAPED.with(|w| w.borrow().contains(&(hwnd as usize)))
+            {
+                continue;
+            }
+            let visible = IsWindowVisible(hwnd) != 0;
+            let window = crate::HWND(hwnd);
+            let corners =
+                crate::dwm::set_corner_preference(window, crate::dwm::CornerPreference::RoundSmall);
+            let border = crate::dwm::set_border_color(window, outline);
+            // A window Windows would not shape yet is asked again at the next message, until it shows.
+            if corners.is_ok() || visible {
+                SHAPED.with(|w| w.borrow_mut().push(hwnd as usize));
+            }
+            tracing::info!(
+                visible,
+                window_message,
+                corners = corners.is_ok(),
+                border = border.is_ok(),
+                dark,
+                "popup menu window: rounded corners and a themed border asked of Windows"
+            );
+        }
+    }
 }
 
 /// # Safety
@@ -626,7 +708,6 @@ unsafe fn draw(d: &DrawItem, row: &Row, style: &Style) {
     let rc = d.rc;
     // SAFETY: plain GDI calls on the DC Windows handed out; every object made is deleted.
     unsafe {
-        shape_window(d.hdc, style.dark);
         let _ = FillRect(d.hdc, &rc, style.back);
         if row.separator {
             let y = (rc.top + rc.bottom) / 2;

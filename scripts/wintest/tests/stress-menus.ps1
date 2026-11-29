@@ -19,12 +19,43 @@
 #   P  menus-14  the first right-click on a picture or an archive after a start is as fast as the later ones
 #   M            the fence menu and the tray menu in the look of Windows 11's menus (rows 32 DIPs apart and
 #                the rounded highlight, by pixels, light and dark); Windows' classic menus with
-#                PECOFENCE_CLASSIC_MENUS set, which stands in for Windows 10 and a high-contrast theme
+#                PECOFENCE_CLASSIC_MENUS set, which stands in for Windows 10 and a high-contrast theme;
+#                every popup window of these menus has its outer shape (DWM's small round corners) before
+#                it shows, and no classic shadow window stands beside it
+# The whole file runs with Windows' menu fade and drop shadows on, as on a PC (a Remote Desktop session
+# starts with them off; put back at the end): a menu that fades in draws its rows off screen first.
 # run.sh [--bin <build>] scripts/wintest/tests/stress-menus.ps1 [--var Part=OL...]   (default: all, about 5 minutes)
 if (-not $Part) { $Part = 'OLBNRUTGEAKWSZXHPM' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 $SmF = '常用'
+Add-Type -TypeDefinition @"
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class SmFx {
+  [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint a, uint b, ref int v, uint f);
+  [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint a, uint b, IntPtr v, uint f);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string t);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
+  // UI effects, menu animation, menu fade, drop shadows: read, and set for this session.
+  static readonly uint[] GetIds = { 0x103E, 0x1002, 0x1012, 0x1024 };
+  static readonly uint[] SetIds = { 0x103F, 0x1003, 0x1013, 0x1025 };
+  public static int[] Effects() { var r = new int[4]; for (int i = 0; i < 4; i++) { int v = 0; SystemParametersInfoW(GetIds[i], 0, ref v, 0); r[i] = v; } return r; }
+  public static void SetEffects(int[] on) { for (int i = 0; i < 4; i++) SystemParametersInfoW(SetIds[i], 0, (IntPtr)on[i], 2); }
+  // The visible windows of a class in a process: how many, and each one's corner preference as DWM has it
+  // (DWMWA_WINDOW_CORNER_PREFERENCE; 3: small round corners), as "count:3,3".
+  public static string Wins(int pid, string cls) {
+    int n = 0; var sb = new StringBuilder(); IntPtr h = IntPtr.Zero;
+    while ((h = FindWindowExW(IntPtr.Zero, h, cls, null)) != IntPtr.Zero) {
+      uint p; GetWindowThreadProcessId(h, out p); if (p != pid || !IsWindowVisible(h)) continue;
+      int c = -1; if (DwmGetWindowAttribute(h, 33, out c, 4) != 0) c = -1;
+      if (n++ > 0) sb.Append(","); sb.Append(c);
+    }
+    return n + ":" + sb;
+  }
+}
+"@
 function SmOn($p) { return ($Part -match $p) }
 function SmEsc() { for ($i = 0; $i -lt 5 -and @([W]::Tops('#32768')).Count -gt 0; $i++) { [G]::Press(0x1B); Start-Sleep -Milliseconds 300 } }
 # Where a file of a fence is, by its file name, in the order item list gives.
@@ -69,6 +100,9 @@ function SmExplorerPt($h, $base) {
 Case 'setup'
 CloseWindows
 [Anim]::Set($true)
+$SmEffects = [SmFx]::Effects()
+[SmFx]::SetEffects(@(1, 1, 1, 1))
+Log "menu effects (UI effects, menu animation, menu fade, drop shadows): were $($SmEffects -join ','), now $([SmFx]::Effects() -join ',')"
 $d = $PfDesk
 Set-Content -LiteralPath "$d\月度报告.txt" -Value 'menus' -Encoding ASCII
 $bmp = New-Object Drawing.Bitmap 64, 64; $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::Teal); $g.Dispose()
@@ -574,6 +608,37 @@ if (SmOn 'M') {
     SmEsc
     Check 'M the tray menu has the same rows and highlight, and is on the screen' (($r2.B - $r2.T) -eq $want -and $h2.round -and $mr.T -ge $wa.Top -and $mr.B -le $wa.Bottom -and $mr.R -le $wa.Right) "row $($r2.B - $r2.T) px (wanted $want), corner cut $($h2.round), menu $($mr.L),$($mr.T),$($mr.R),$($mr.B), work area $($wa.Left),$($wa.Top),$($wa.Right),$($wa.Bottom)"
   } else { Check 'M the tray icon is found' $false '' }
+  # The outer shape: every popup window is asked for it before it shows (the log), DWM has the small
+  # round corners for each open one, and no classic shadow window (class SysShadow) stands beside them.
+  # The fence menu, a submenu, the same submenu a second time (Left, Right), another one by the pointer
+  # resting on its row (that one fades in), the tray menu.
+  $pfp = [int](Get-Process pecofence | Select-Object -First 1).Id
+  $logAt = (Get-Item (PfLogPath)).Length
+  $seen = @()
+  $null = DeskClick 1300 600
+  $m = SmFenceMenu; Start-Sleep -Milliseconds 800
+  $seen += "menu $([SmFx]::Wins($pfp, '#32768')) shadow $([SmFx]::Wins($pfp, 'SysShadow'))"
+  $sp = MenuPoint $m '^视图'; [G]::Click($sp[0], $sp[1]); Start-Sleep -Milliseconds 900
+  $seen += "menu $([SmFx]::Wins($pfp, '#32768')) shadow $([SmFx]::Wins($pfp, 'SysShadow'))"
+  [G]::Press(0x25); Start-Sleep -Milliseconds 600; [G]::Press(0x27); Start-Sleep -Milliseconds 900
+  $seen += "menu $([SmFx]::Wins($pfp, '#32768')) shadow $([SmFx]::Wins($pfp, 'SysShadow'))"
+  $sp = MenuPoint $m '^排序方式'; [G]::MoveTo($sp[0], $sp[1]); Start-Sleep -Milliseconds 1500
+  $seen += "menu $([SmFx]::Wins($pfp, '#32768')) shadow $([SmFx]::Wins($pfp, 'SysShadow'))"
+  SmEsc
+  [G]::MoveTo(700, 450); Start-Sleep -Milliseconds 200
+  $r = TrayIconRect
+  if ($r) {
+    [G]::RClick([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)); $null = MenuWin 6; Start-Sleep -Milliseconds 900
+    $seen += "menu $([SmFx]::Wins($pfp, '#32768')) shadow $([SmFx]::Wins($pfp, 'SysShadow'))"
+    SmEsc
+  }
+  $fs = [IO.File]::Open((PfLogPath), 'Open', 'Read', 'ReadWrite'); $fs.Position = $logAt
+  $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8); $new = $sr.ReadToEnd(); $sr.Close()
+  $asked = @($new -split "`n" | Where-Object { $_ -match 'popup menu window: rounded corners' })
+  $early = @($asked | Where-Object { $_ -match 'visible=false' -and $_ -match 'corners=true' -and $_ -match 'border=true' })
+  $at = @($asked | ForEach-Object { if ($_ -match 'window_message=(\d+)') { $Matches[1] } else { '?' } }) -join ','
+  Check 'M every popup window, a submenu opened twice and one that fades in too, got its shape before it showed (the log)' ($asked.Count -eq 5 -and $early.Count -eq 5) "$($asked.Count) windows asked for (wanted 5), $($early.Count) of them not visible yet and granted; at window messages $at (1: as the window is made); menu effects $([SmFx]::Effects() -join ',')"
+  Check 'M each open popup window has DWM''s small round corners, and no classic shadow window is beside it' (($seen -join ' | ') -eq 'menu 1:3 shadow 0: | menu 2:3,3 shadow 0: | menu 2:3,3 shadow 0: | menu 2:3,3 shadow 0: | menu 1:3 shadow 0:') ($seen -join ' | ')
   # The switch that stands in for Windows 10 and a high-contrast theme.
   PfQuit
   $env:PECOFENCE_CLASSIC_MENUS = '1'
@@ -593,4 +658,6 @@ if (SmOn 'M') {
 
 Case 'end'
 SmEsc
+[SmFx]::SetEffects($SmEffects)
+Log "menu effects put back: $([SmFx]::Effects() -join ',')"
 PfQuit
