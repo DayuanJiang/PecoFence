@@ -498,7 +498,9 @@ impl App {
         Some(LiveNote {
             unreadable: self.live_unreadable(live),
             realtime: self.live_streamable(live.hwnd),
-            offer: !self.state.config.settings.live_wallpaper.realtime && offered,
+            offer: !self.state.config.settings.live_wallpaper.realtime
+                && offered
+                && !self.ctx.stack.software(),
             player,
             key,
             monitor: live.monitor,
@@ -914,11 +916,13 @@ impl App {
     }
 
     /// Whether Liquid Glass should show live frames: the setting is on, the look is Liquid
-    /// Glass, a player is there, and the fences are not the solid look.
+    /// Glass, a player is there, a graphics card draws the fences (without one every frame
+    /// would be copied and blurred by the processor), and the fences are not the solid look.
     fn live_realtime_wanted(&self) -> bool {
         self.state.config.settings.live_wallpaper.realtime
             && self.ctx.theme.borrow().liquid_glass
             && !self.live.is_empty()
+            && !self.ctx.stack.software()
             && pecofence_core::brand::var_os("PECOFENCE_SOLID").is_none()
     }
 
