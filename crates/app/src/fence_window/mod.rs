@@ -93,6 +93,8 @@ impl LiveFrame {
 /// The newest frame of the live wallpaper on `monitor`.
 pub(crate) struct LiveFrame {
     pub monitor: RECT,
+    /// The frame's running number: a fence draws again when it is another one than it drew.
+    pub serial: u64,
     /// The frame's texture on the renderer's device and the window rectangle it covers.
     pub texture: pecofence_render::LiveTexture,
     /// Rows of the picture for the text colours over it (`GpuCapturer::sample`), once some

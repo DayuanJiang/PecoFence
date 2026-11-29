@@ -470,8 +470,8 @@ pub struct FenceViewState {
     pub(super) gpu_glass: RefCell<pecofence_render::gpu_glass::GpuGlass>,
     /// Live wallpaper frames to show instead of `backdrops` (Liquid Glass, real-time).
     pub(super) live_frames: Rc<super::LiveFrames>,
-    /// The texture of the live frame the chrome was last drawn with (None: drawn without one).
-    pub(super) live_drawn: Option<usize>,
+    /// The number of the live frame the chrome was last drawn with (None: drawn without one).
+    pub(super) live_drawn: Option<u64>,
     /// The `LiveFrame::sample` the content was last checked against: `material_foreground`
     /// picks the text colours from the part of it under this fence (`live_crop`), as it does
     /// from `backdrop_crop`.

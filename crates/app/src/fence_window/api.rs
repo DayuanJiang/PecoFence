@@ -3201,14 +3201,15 @@ impl FenceWindow {
 
     /// Live wallpaper frames for Liquid Glass: the plate shows the frame under this fence
     /// until the next set. Only the chrome is drawn again, and only when that frame is
-    /// another one than it was drawn with; the content follows when the text colours picked
-    /// from the picture change. `shown`: the fence's plate can be seen; a fence that cannot
-    /// be seen draws nothing until it leaves the live picture.
+    /// another one than it was drawn with (by its number); the content follows when a text
+    /// colour picked from the picture changes. `shown`: the fence's plate can be seen; a
+    /// fence that cannot be seen draws nothing until it leaves the live picture, and catches
+    /// up with the set it gets when it shows again.
     pub fn set_live_frames(&self, frames: Rc<super::LiveFrames>, shown: bool) {
         self.with_view(|v| {
             v.live_frames = frames;
-            let texture = v.live_frame().map(|f| f.texture.texture);
-            if texture.is_some() && !shown {
+            let frame = v.live_frame().map(|f| f.serial);
+            if frame.is_some() && !shown {
                 return;
             }
             let sample = v.live_frame().and_then(|f| f.sample.clone());
@@ -3218,7 +3219,7 @@ impl FenceWindow {
                 _ => true,
             };
             v.live_sample = sample;
-            if (texture == v.live_drawn && !resampled) || !v.theme.liquid_glass {
+            if (frame == v.live_drawn && !resampled) || !v.theme.liquid_glass {
                 return;
             }
             // The wallpaper moved, nobody used PecoFence: these draws leave the memory
@@ -3226,9 +3227,12 @@ impl FenceWindow {
             let result = pecofence_render::stack::quiet_draws(|| {
                 // Rows pick their text colours from the glass under each of them.
                 let content = resampled
-                    && (v.row_metrics().is_some()
-                        || (v.content_look.get())
-                            .is_some_and(|drawn| drawn != v.material_foreground().label_look()));
+                    && ((v.content_look.get())
+                        .is_some_and(|drawn| drawn != v.material_foreground().label_look())
+                        || (v.row_metrics().is_some()
+                            && v.live_glass().is_some_and(|live| {
+                                (v.gpu_glass.borrow_mut()).row_inks_changed(v.theme, &live)
+                            })));
                 if content {
                     v.redraw()
                 } else {

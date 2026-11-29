@@ -891,7 +891,7 @@ impl FenceViewState {
 
     /// Draws the chrome (backdrop, tabs or title, rim, chevron).
     pub(super) fn draw_chrome_panel(&mut self) -> Result<()> {
-        self.live_drawn = self.live_frame().map(|f| f.texture.texture);
+        self.live_drawn = self.live_frame().map(|f| f.serial);
         self.sync_idle_fade(Instant::now());
         let now = Instant::now();
         // The tab rects first: they bring the strip's scroll up to this size (the active tab in

@@ -1952,6 +1952,7 @@ impl DesktopAnchor {
             // Shown during a peek: ending it must not hide them again.
             self.peek_shown.clear();
             self.reanchor("fences shown again");
+            crate::commands::fences_shown_again();
         }
         tracing::info!(
             hidden = hide,

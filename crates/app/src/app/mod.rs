@@ -623,6 +623,14 @@ pub struct App {
     live_refused: Vec<isize>,
     /// The live wallpaper windows a stream has started for.
     live_streamed: Vec<isize>,
+    /// Windows whose session did not start or gave no frame: not before when the next try
+    /// comes, and how many have failed in a row.
+    live_retry: Vec<(isize, Instant, u32)>,
+    /// The running number of the newest live frame, the fences that drew frames at the last
+    /// tick, and the monitors another program's window covers (with when that was looked up).
+    live_serial: u64,
+    live_shown: Vec<isize>,
+    live_covers: Option<(Instant, Vec<RECT>)>,
     /// The worker of a given-up capture that has not returned yet (one at most).
     live_abandoned: Option<std::thread::JoinHandle<()>>,
     /// The card that says why Liquid Glass fences are frosted panes over a live wallpaper
@@ -1189,6 +1197,8 @@ impl App {
                         WM_APP_LIVE_WALLPAPER => {
                             if wparam == 0 {
                                 window::set_timer(hwnd, TIMER_LIVE_CAPTURED, 1);
+                            } else if wparam == 2 {
+                                window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
                             } else if let Ok(mut guard) = cell.try_borrow_mut()
                                 && let Some(app) = guard.as_mut()
                             {
@@ -1655,6 +1665,11 @@ impl App {
                                         && let Some(app) = guard.as_mut()
                                     {
                                         display_settling.set(false);
+                                        live_wallpaper::screen_away(
+                                            live_wallpaper::AWAY_SETTLING,
+                                            false,
+                                        );
+                                        window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
                                         let (display_changes, work_area_changes) =
                                             display_signals.take();
                                         tracing::info!(
@@ -1778,6 +1793,7 @@ impl App {
                         msg::WM_DISPLAYCHANGE => {
                             // Each change restarts the wait: lay out once the monitors settled.
                             display_settling.set(true);
+                            live_wallpaper::screen_away(live_wallpaper::AWAY_SETTLING, true);
                             let (d, w) = display_signals.get();
                             display_signals.set((d + 1, w));
                             window::set_timer(hwnd, TIMER_WORKAREA, DISPLAY_SETTLE_MS);
@@ -2274,6 +2290,10 @@ impl App {
             live_streams: Vec::new(),
             live_refused: Vec::new(),
             live_streamed: Vec::new(),
+            live_retry: Vec::new(),
+            live_serial: 0,
+            live_shown: Vec::new(),
+            live_covers: None,
             live_abandoned: None,
             live_card_told: None,
             live_card_waits: "",
@@ -2416,9 +2436,14 @@ impl App {
         // Installed before the first fence draws, and armed once: an idle startup with no
         // later draw must still release its scratch memory and hand its pages back.
         let control = app.control.hwnd();
+        crate::commands::CONTROL.store(control.0 as isize, std::sync::atomic::Ordering::Relaxed);
         pecofence_render::stack::set_draw_hook(move || {
             window::set_timer(control, TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
             window::set_timer(control, TIMER_IDLE_TRIM, IDLE_TRIM_MS);
+            // A fence that draws may need its live wallpaper's frames again.
+            if live_wallpaper::wake_live_streams() {
+                window::set_timer(control, TIMER_LIVE_FRAME, 1);
+            }
         });
         window::set_timer(control, TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
         window::set_timer(control, TIMER_IDLE_TRIM, IDLE_TRIM_MS);
