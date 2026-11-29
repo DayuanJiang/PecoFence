@@ -355,7 +355,7 @@ pub(super) fn on_timer_drag_peek(
     Some(0)
 }
 
-/// A dragged icon rested on a place between the icons (sample for dndin-14): they make room.
+/// A dragged icon rested on a place between the icons: they make room.
 pub(super) fn on_timer_drop_room(h: &HandlerCtx, hwnd: HWND) -> Option<isize> {
     window::kill_timer(hwnd, TIMER_DROP_ROOM);
     if let Ok(mut guard) = h.view.try_borrow_mut()

@@ -1,8 +1,13 @@
-# Sample for dndin-14 (option B): the icons make room while a dragged icon rests between them.
-# The same steps on the st-dndin build (A) and the sample build (B).
-#   R  recorded scene: a reorder with two rests, then an icon taken to the fence beside
-#   T  checks on the sample build: Esc, animations off, three icons at once, a folder among
-#      the icons, a fence of 300 icons
+# The icons make room for dragged icons (dndin-14): in a 手动 fence the cell under a resting
+# pointer becomes the room for the icons of a drag of our own, and the others glide aside.
+#   R  the recorded scene of the before / after clip: a reorder with two rests, then an icon
+#      taken to the fence beside. --var Old=1 for a build without the room: the steps run,
+#      where the icons stand is only noted.
+#   T  Esc and leaving the fence glide back; a pass over the fence; three icons at once;
+#      animations off; a folder among the icons; 300 icons; a room that pushes rows out of
+#      view (the edge scroll and the wheel of the drag reach them, Esc there glides back);
+#      a fence grouped by date and the icons of 「桌面」 make no room; 24 icons at once;
+#      list and details views; three icons of the fence that do not stand together.
 if (-not $Part) { $Part = 'RT' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
@@ -29,13 +34,14 @@ function MkFiles($prefix, $n) { for ($i = 1; $i -le $n; $i++) { [IO.File]::Write
 function NewFence($title, $rect) { Pf fence create --title $title --rect $rect | Out-Null; Pf fence set $title sort manual | Out-Null }
 # A point in the cell of icon $i, a little left of its middle (on the st-dndin build the nearest boundary is then the one before that icon).
 function Gap($t, $i) { $b = CellPt $t $i; return @(($b[0] - 14), $b[1]) }
-function Want($name, $ok, $detail) { if ($Sample) { Check $name $ok $detail } else { Log "notes $name (st-dndin build, not checked): $detail" } }
+function Want($name, $ok, $detail) { if (-not $Old) { Check $name $ok $detail } else { Log "notes $name (a build without the room, not checked): $detail" } }
+function Scroll($t) { return [double](DumpVal (DumpOf $t) 'scroll') }
 function Rooms($pos) { return @(LogSince $pos 'they make room there').Count }
 function Closes($pos) { return @(LogSince $pos 'the room closes').Count }
 
 Case 'setup'
 CloseWindows
-MkFiles 'aa' 10; MkFiles 'bb' 6
+MkFiles 'aa' 10; MkFiles 'bb' 6; MkFiles 'ss' 8
 foreach ($n in 'g1 a', 'g2 b', 'g4 c', 'g5 d') { [IO.File]::WriteAllText((Join-Path $PfDesk "$n.txt"), "gap $n") }
 New-Item -ItemType Directory -Force (Join-Path $PfDesk 'g3 dir') | Out-Null
 if ($Part -match 'T') { MkFiles 'zz' 300 }
@@ -47,9 +53,9 @@ NewFence 'Alpha' '60,60,340,340'
 NewFence 'Beta' '420,60,340,340'
 Start-Sleep -Milliseconds 800
 Pf item move --glob 'aa*.txt' --to Alpha | Out-Null; Pf item move --glob 'bb*.txt' --to Beta | Out-Null
-NewFence 'Gamma' '800,60,340,340'; NewFence 'Big' '60,440,700,300'
+NewFence 'Gamma' '800,60,340,340'; NewFence 'Big' '60,440,700,300'; NewFence 'Small' '800,440,340,230'
 Start-Sleep -Milliseconds 600
-Pf item move --glob 'g*' --to Gamma | Out-Null
+Pf item move --glob 'g*' --to Gamma | Out-Null; Pf item move --glob 'ss*.txt' --to Small | Out-Null
 if ($Part -match 'T') { Pf item move --glob 'zz*.txt' --to Big | Out-Null }
 Start-Sleep -Milliseconds 1500
 ParkMouse 1300 800
@@ -60,20 +66,23 @@ if ($Part -match 'R') {
   Case 'R recorded scene'
   $c0 = CellPt 'Alpha' 0; $g6 = Gap 'Alpha' 5; $g3 = Gap 'Alpha' 2
   $pos = LogPos
-  RecStart 'dndin-14' -X 40 -Y 40 -W 740 -H 380 -Fps 20
+  RecStart 'dndin-14' -X 40 -Y 40 -W 740 -H 380 -Fps 30
   Start-Sleep -Milliseconds 500
   RecMark '把第一个图标拖到第二行的第二个位置，停一下'
   Hold $c0[0] $c0[1] $g6[0] $g6[1] 1200
   RecMark '再移到第一行的第三个位置'
   Glide $g6[0] $g6[1] $g3[0] $g3[1] 14 30; Start-Sleep -Milliseconds 1200
   RecMark '松手'
-  Drop 1500
+  Drop 800
+  # off the icon, so its tooltip does not come up over the scene
+  $aw = (FenceGet 'Alpha').windowRect; [G]::MoveTo($aw.x + $aw.w - 40, $aw.y + $aw.h - 30); Start-Sleep -Milliseconds 700
   Want 'R1 the icon stands third, where it was let go' ((Short 'Alpha') -eq 'aa02 aa03 aa01 aa04 aa05 aa06 aa07 aa08 aa09 aa10') "Alpha [$(Short 'Alpha')]"
   $c4 = CellPt 'Alpha' 4; $b2 = Gap 'Beta' 2
   RecMark '把另一个图标拖到旁边栅栏的第三个位置'
   Hold $c4[0] $c4[1] $b2[0] $b2[1] 1200
   RecMark '松手'
-  Drop 1800
+  Drop 900
+  $bw = (FenceGet 'Beta').windowRect; [G]::MoveTo($bw.x + $bw.w - 40, $bw.y + $bw.h - 30); Start-Sleep -Milliseconds 900
   RecStop
   Want 'R2 it stands third in the other fence' ((Short 'Beta') -match '^bb01 bb02 aa0\d bb03 bb04 bb05 bb06$') "Beta [$(Short 'Beta')]"
   Log "notes R: rooms made $(Rooms $pos), closed $(Closes $pos)"
@@ -94,6 +103,16 @@ if ($Part -match 'T') {
   Shot 't1-after-esc'
   Check 'T1 the order is the old one' ((Short 'Alpha') -eq $A0) "Alpha [$(Short 'Alpha')] rooms $(Rooms $pos) closes $(Closes $pos)"
   Check 'T1 the room was made and closed' ((Rooms $pos) -ge 1 -and (Closes $pos) -ge 1) "rooms $(Rooms $pos) closes $(Closes $pos)"
+  $cl = [string](@(LogSince $pos 'the room closes') | Select-Object -Last 1) -replace '^.*drag over a place', 'drag over a place'
+  Check 'T1 after Esc the icons glide back' ($cl -match 'gliding=[1-9]' -and $cl -match 'animated=true') $cl
+  # The same when the drag leaves the fence for the desktop.
+  $pos = LogPos
+  Hold $c0[0] $c0[1] $g6[0] $g6[1] 900
+  $out = FreeSpot 1350 760
+  Glide $g6[0] $g6[1] $out[0] $out[1] 12 30; Start-Sleep -Milliseconds 600
+  $cl = [string](@(LogSince $pos 'the room closes') | Select-Object -Last 1) -replace '^.*drag over a place', 'drag over a place'
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 400; MUp; Start-Sleep -Milliseconds 800
+  Check 'T1 dragged out of the fence: the room closes and the icons glide back' ($cl -match 'gliding=[1-9]' -and (Short 'Alpha') -eq $A0) "$cl; Alpha [$(Short 'Alpha')]"
 
   Case 'T2 the pointer moved over many places: one room at a time, no flicker at rest'
   $pos = LogPos
@@ -193,4 +212,109 @@ if ($Part -match 'T') {
   Check 'T6 the room in a fence of 300 icons looks only at the icons near the part in view' ($all -eq 300 -and $looked -gt 0 -and $looked -le 120) "icons $all, looked at $looked"
   Check 'T6 the icon stands sixth' ($big.Count -eq 301 -and $big[5] -like 'bb01*') "Big has $($big.Count), sixth: $($big[5])"
   CtrlZ
+  Case 'T7 a room that pushes the last rows out of view'
+  $sr = (FenceGet 'Small').windowRect
+  [G]::MoveTo($sr.x + 170, $sr.y + 120); Start-Sleep -Milliseconds 300
+  [CW]::Wheel(-6); Start-Sleep -Milliseconds 1000; $max0 = Scroll 'Small'
+  [CW]::Wheel(6); Start-Sleep -Milliseconds 1000
+  $c0 = CellPt 'Alpha' 0
+  [G]::Click($c0[0], $c0[1]); Start-Sleep -Milliseconds 200
+  [G]::KeyDown(0x11); foreach ($i in 1..4) { $c = CellPt 'Alpha' $i; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 150 }; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 300
+  $c2 = CellPt 'Alpha' 2; $s0 = Gap 'Small' 0
+  $pos = LogPos
+  Hold $c2[0] $c2[1] $s0[0] $s0[1] 900
+  # held at the bottom edge: the fence scrolls on under the drag
+  Glide $s0[0] $s0[1] ($sr.x + 170) ($sr.y + $sr.h - 10) 10 30; Start-Sleep -Milliseconds 2000
+  $s1 = Scroll 'Small'
+  Shot 't7-held-at-the-edge'
+  Check 'T7 held at the bottom edge the fence scrolls to the rows the room pushed down' ((Rooms $pos) -ge 1 -and $s1 -gt $max0 + 60) "the fence by itself scrolls to $max0; with the room of five, held at the edge: $s1"
+  # Esc there: the room closes, the content ends above the place the fence is scrolled to.
+  # The offset goes back with the room and the icons glide from where they stand.
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 700; MUp; Start-Sleep -Milliseconds 600
+  $cl = [string](@(LogSince $pos 'the room closes') | Select-Object -Last 1) -replace '^.*drag over a place', 'drag over a place'
+  $back = if ($cl -match 'scroll_back=([\d.]+)') { [double]$Matches[1] } else { -1 }
+  $s4 = Scroll 'Small'
+  Check 'T7 Esc at those rows: the fence goes back by what the room added and the icons glide from where they stand' ($back -gt 60 -and $cl -match 'gliding=[1-9]' -and $s4 -le $max0 + 1 -and (Short 'Alpha') -eq $A0) "scrolled to $s1, taken back by $back, now at $s4; $cl"
+  # again, in the middle of the fence: the wheel takes it down to those rows and up again
+  $pos = LogPos
+  Hold $c2[0] $c2[1] $s0[0] $s0[1] 900
+  Glide $s0[0] $s0[1] ($sr.x + 170) ($sr.y + 130) 6 30; Start-Sleep -Milliseconds 500
+  [CW]::Wheel(-6); Start-Sleep -Milliseconds 1000; $s3 = Scroll 'Small'
+  [CW]::Wheel(6); Start-Sleep -Milliseconds 1000; $s2 = Scroll 'Small'
+  Drop 1500
+  Check 'T7 the wheel under the drag scrolls down to those rows and up again' ((Rooms $pos) -ge 1 -and $s3 -gt $max0 + 60 -and $s2 -lt $s3 - 60) "after the wheel down $s3, up again $s2"
+  Check 'T7 the five icons are in the fence' (@(Names 'Small').Count -eq 13 -and @(Names 'Alpha').Count -eq 5) "Small $(@(Names 'Small').Count), Alpha $(@(Names 'Alpha').Count)"
+  CtrlZ
+  Check 'T7 Ctrl+Z' ((Short 'Alpha') -eq $A0) "Alpha [$(Short 'Alpha')]"
+
+  # (Grouping by date sorts the fence by date, so it takes icons of another fence as a sorted
+  # fence does.)
+  Case 'T8 a fence grouped by date and the icons of 「桌面」: no room'
+  Pf fence set Beta groupByDate true | Out-Null; Start-Sleep -Milliseconds 1200
+  $c0 = CellPt 'Alpha' 0; $b1 = CellPt 'Beta' 1; $b2 = CellPt 'Beta' 2
+  $pos = LogPos
+  Hold $c0[0] $c0[1] ([int](($b1[0] + $b2[0]) / 2)) $b2[1] 900
+  $rooms = Rooms $pos
+  Shot 't8-grouped-held'
+  Drop 1500
+  Check 'T8 grouped by date: no room is made, the icon goes into the fence as before' ($rooms -eq 0 -and (Short 'Beta') -match 'aa01' -and @(Names 'Beta').Count -eq 7) "rooms $rooms; Beta [$(Short 'Beta')]"
+  CtrlZ
+  Pf fence set Beta groupByDate false | Out-Null; Pf fence set Beta sort manual | Out-Null; Start-Sleep -Milliseconds 800
+  $d0 = CellPt 'inbox' 0
+  $pos = LogPos
+  Hold $c0[0] $c0[1] $d0[0] ($d0[1] + 44) 900
+  $rooms = Rooms $pos
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 400; MUp; Start-Sleep -Milliseconds 800
+  Check 'T8 held on an icon of 「桌面」: no room' ($rooms -eq 0 -and (Short 'Alpha') -eq $A0) "rooms $rooms; Alpha [$(Short 'Alpha')]"
+
+  Case 'T9 twenty-four icons at once (the drag shield of 20 and more icons is up)'
+  $z0 = CellPt 'Big' 0; $z23 = CellPt 'Big' 23
+  [G]::Click($z0[0], $z0[1]); Start-Sleep -Milliseconds 200
+  [G]::KeyDown(0x10); [G]::Click($z23[0], $z23[1]); [G]::KeyUp(0x10); Start-Sleep -Milliseconds 400
+  $picked = DumpVal (DumpOf 'Big') 'selected'
+  $a1 = Gap 'Alpha' 1
+  $pos = LogPos
+  Hold $z0[0] $z0[1] $a1[0] $a1[1] 1000
+  $l = [string](@(LogSince $pos 'they make room there') | Select-Object -Last 1)
+  $shield = @(LogSince $pos 'drag shield raised').Count
+  Shot 't9-held'
+  Drop 2000
+  $alpha = @(Names 'Alpha')
+  Check 'T9 the room for 24 icons opens after the first icon and they land there' ($picked -eq '24' -and $shield -eq 1 -and $l -match 'dragged=24' -and $alpha.Count -eq 34 -and $alpha[0] -like 'aa01*' -and $alpha[1] -like 'zz*' -and $alpha[24] -like 'zz*' -and $alpha[25] -like 'aa02*') "selected $picked; shield raised $shield; Alpha has $($alpha.Count): $($alpha[0]), $($alpha[1]) ... $($alpha[24]), $($alpha[25])"
+  CtrlZ
+  Check 'T9 Ctrl+Z' ((Short 'Alpha') -eq $A0 -and @(Names 'Big').Count -eq 300) "Alpha [$(Short 'Alpha')], Big $(@(Names 'Big').Count)"
+
+  Case 'T10 list and details views: the row under the pointer becomes the room'
+  Pf fence set Alpha layout list | Out-Null; Start-Sleep -Milliseconds 1200
+  $wr = (FenceGet 'Alpha').windowRect
+  # Rows of 28 px under the title row (36 px) and 4 px of padding; details has its header row above them.
+  function RowPt($i, $top = 0) { return @(($wr.x + 60), [int]($wr.y + 54 + $top + $i * 28)) }
+  foreach ($view in 'list', 'details') {
+    $top = if ($view -eq 'details') { 28 } else { 0 }
+    Pf fence set Alpha layout $view | Out-Null; Start-Sleep -Milliseconds 1200
+    $r0 = RowPt 0 $top; $r5 = RowPt 5 $top
+    $pos = LogPos
+    # a little above the middle of the sixth row: the nearest boundary is the one before it
+    Hold $r0[0] $r0[1] $r5[0] ($r5[1] - 5) 900
+    $l = [string](@(LogSince $pos 'they make room there') | Select-Object -Last 1)
+    Shot "t10-$view-held"
+    Drop 1500
+    Check "T10 $view view: the room is the sixth row and the icon lands in it" ((Short 'Alpha') -eq 'aa02 aa03 aa04 aa05 aa06 aa01 aa07 aa08 aa09 aa10' -and $l -match 'cell=Some\(5\)') "Alpha [$(Short 'Alpha')]; $($l -replace '^.*they make room there', 'room')"
+    CtrlZ
+  }
+  Pf fence set Alpha layout icons | Out-Null; Start-Sleep -Milliseconds 1200
+  Check 'T10 Ctrl+Z and back to icons' ((Short 'Alpha') -eq $A0) "Alpha [$(Short 'Alpha')]"
+
+  Case 'T11 three icons of the fence that do not stand together'
+  $c0 = CellPt 'Alpha' 0; $c2 = CellPt 'Alpha' 2; $c4 = CellPt 'Alpha' 4; $g7 = Gap 'Alpha' 7
+  [G]::Click($c0[0], $c0[1]); Start-Sleep -Milliseconds 200
+  [G]::KeyDown(0x11); [G]::Click($c2[0], $c2[1]); Start-Sleep -Milliseconds 150; [G]::Click($c4[0], $c4[1]); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 300
+  $pos = LogPos
+  Hold $c2[0] $c2[1] $g7[0] $g7[1] 900
+  $l = [string](@(LogSince $pos 'they make room there') | Select-Object -Last 1)
+  Shot 't11-held'
+  Drop 1500
+  Check 'T11 the room of three cells opens after the seven others and the three land in it' ((Short 'Alpha') -eq 'aa02 aa04 aa06 aa07 aa08 aa09 aa10 aa01 aa03 aa05' -and $l -match 'cell=Some\(7\)' -and $l -match 'dragged=3') "Alpha [$(Short 'Alpha')]; $($l -replace '^.*they make room there', 'room')"
+  CtrlZ
+  Check 'T11 Ctrl+Z' ((Short 'Alpha') -eq $A0) "Alpha [$(Short 'Alpha')]"
 }

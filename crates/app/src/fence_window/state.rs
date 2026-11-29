@@ -3,7 +3,7 @@
 use super::*;
 
 /// The icons of a 手动 fence making room while dragged icons rest on a place between them
-/// (sample for dndin-14, option B): every icon stands where a drop there would put it, in a
+/// (stress round, dndin-14): every icon stands where a drop there would put it, in a
 /// layout with one cell more for every dragged icon of another fence (`gap_layout`); the
 /// dragged ones of this fence show faint in the room itself.
 pub(super) struct DropGap {
@@ -593,7 +593,7 @@ pub struct FenceViewState {
     pub(super) drop_item: Option<usize>,
     /// Insertion caret index while an internal drag reorders this fence.
     pub(super) drop_insert: Option<usize>,
-    /// Sample for dndin-14 (option B): the room the icons make while dragged icons rest on a
+    /// The room the icons make while dragged icons rest on a
     /// place between them.
     pub(super) gap: Option<DropGap>,
     /// The place the pointer rests on and where it came to rest (screen px), until the icons
