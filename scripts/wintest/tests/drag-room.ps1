@@ -150,10 +150,18 @@ if ($Part -match 'T') {
   Case 'T4 animations off: the icons take their places at once'
   [Anim]::Set($false); Start-Sleep -Milliseconds 1500
   $pos = LogPos
-  Hold $c0[0] $c0[1] $g6[0] $g6[1] 500
+  # a pass over the fence first: the pointer has to rest with animations off too
+  $c9 = CellPt 'Alpha' 9
+  [G]::MoveTo($c0[0], $c0[1]); Start-Sleep -Milliseconds 200
+  MDown; Start-Sleep -Milliseconds 250
+  Glide $c0[0] $c0[1] $c9[0] $c9[1] 10 12
+  Glide $c9[0] $c9[1] $g6[0] $g6[1] 10 12
+  $onWay = Rooms $pos
+  Start-Sleep -Milliseconds 500
   Shot 't4-held-no-animation'
   $l = @(LogSince $pos 'they make room there') | Select-Object -Last 1
   Drop 1200
+  Check 'T4 animations off: a pass over the fence opens no room on the way' ($onWay -eq 0 -and (Rooms $pos) -ge 1) "rooms right after the pass $onWay, after the rest $(Rooms $pos)"
   Check 'T4 room made without a glide' ($l -and $l -match 'animated=false') ("" + $l).Substring(0, [Math]::Min(200, ("" + $l).Length))
   Check 'T4 the icon went there' ((Short 'Alpha') -eq 'aa02 aa03 aa04 aa05 aa06 aa01 aa07 aa08 aa09 aa10') "Alpha [$(Short 'Alpha')]"
   [Anim]::Set($true); Start-Sleep -Milliseconds 800

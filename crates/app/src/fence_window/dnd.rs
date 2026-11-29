@@ -1921,15 +1921,19 @@ impl FenceViewState {
             if self.gap_wait.take().is_some() {
                 window::kill_timer(self.hwnd, TIMER_DROP_ROOM);
             }
-        } else if wanted.is_none() || !self.motion.enabled() {
+        } else if wanted.is_none() {
             if self.gap_wait.take().is_some() {
                 window::kill_timer(self.hwnd, TIMER_DROP_ROOM);
             }
-            self.open_gap(wanted);
+            self.open_gap(None);
         } else if let Some(at) = wanted {
             // The pointer has to rest: the wait starts again when it comes to another place
             // or goes on by more than a few pixels. A folder approached from the icon beside
-            // it would otherwise glide away just before the pointer reaches it.
+            // it would otherwise glide away just before the pointer reaches it. With
+            // animations off too: the icons then change places at once after the rest. (They
+            // did so at every move of the pointer, and a folder, a program or a zip file
+            // stepped aside the moment the pointer came into its cell: the icon let go on
+            // its place landed beside it.)
             let c = window::cursor_pos();
             let rest = (DROP_ROOM_REST_DIP * self.scale()) as i32;
             let resting = self.gap_wait.is_some_and(|(waits, p)| {
