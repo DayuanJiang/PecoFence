@@ -28,6 +28,7 @@ use pecofence_core::{
 use pecofence_platform::clipboard;
 use pecofence_platform::frameclock::FrameClock;
 use pecofence_platform::hotkey;
+use pecofence_platform::live_capture;
 use pecofence_platform::shell;
 use pecofence_platform::shell_menu::ShellContextMenu;
 use pecofence_platform::shell_notify::ShellChangeWatch;
@@ -617,6 +618,13 @@ pub struct App {
     live_capture: Option<live_wallpaper::LiveCapture>,
     /// Real-time GPU captures of the live wallpapers (Liquid Glass).
     live_streams: Vec<live_wallpaper::LiveStream>,
+    /// The last frame of a stream that was just replaced (the player's window changed): the
+    /// monitor keeps showing it until its new stream presents one, so the still capture with
+    /// Explorer's icons never shows through.
+    live_last_frames: Vec<(RECT, i32, i32, live_capture::GpuFrame, Instant)>,
+    /// When a real-time stream could not start for a monitor, so the next frames do not try
+    /// again every 16 ms (the still capture keeps working meanwhile).
+    live_retry: Vec<(RECT, Instant)>,
     /// The frames last handed to the fences, and whether `TIMER_LIVE_FRAME` is armed.
     live_frames: Option<Rc<crate::fence_window::LiveFrames>>,
     live_frame_armed: bool,
@@ -2251,6 +2259,8 @@ impl App {
             live: Vec::new(),
             live_capture: None,
             live_streams: Vec::new(),
+            live_last_frames: Vec::new(),
+            live_retry: Vec::new(),
             live_frames: None,
             live_frame_armed: false,
             live_abandoned: None,

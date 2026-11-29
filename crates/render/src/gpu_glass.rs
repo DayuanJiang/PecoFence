@@ -282,7 +282,22 @@ const RIM_SATURATION: f32 = 6.0;
 /// The most a plate's lens map is stretched or squeezed in height while a title row glides
 /// (`GpuGlass::draw`'s `rest_h`): a 36 DIP row over a plate 150 DIP high or more.
 const MAX_STRETCH: f32 = 1.33;
-const RIM_LIGHT: f32 = 0.4;
+const RIM_LIGHT: f32 = 0.42;
+/// Red and blue refract a little more and less than green: the faint colour fringe of a thick
+/// glass edge, the cue that separates real glass from a plain blur.
+const DISPERSION: f32 = 0.03;
+/// The refracted wallpaper is graded a touch before it is drawn: a clear lens keeps colours
+/// vivid, where a flat copy reads as a dimmed window. A neutral backdrop stays exactly as it
+/// was (saturation leaves grey alone, and the alpha offset only repairs the merge).
+const GLASS_SATURATION: f32 = 1.08;
+
+/// Keeps one channel of the refracted image (and its coverage), for the dispersion merge.
+fn channel_matrix(channel: usize) -> [f32; 20] {
+    let mut values = [0.0; 20];
+    values[channel * 4 + channel] = 1.0;
+    values[15] = 1.0;
+    values
+}
 
 /// feColorMatrix `saturate` (Rec. 709 luma weights) in D2D's input-row layout.
 fn saturation_matrix(s: f32) -> [f32; 20] {
@@ -318,6 +333,10 @@ struct Effects {
     frost_sigma: Option<u32>,
     position: b::ID2D1Effect,
     displace: b::ID2D1Effect,
+    /// Red and blue run the same map at a slightly different scale; the three channels are
+    /// masked apart and added back together, which fringes only where the picture changes.
+    disperse_r: b::ID2D1Effect,
+    disperse_b: b::ID2D1Effect,
     light: b::ID2D1Effect,
     output: b::ID2D1Effect,
     surface: Rc<Wallpaper>,
@@ -358,17 +377,40 @@ impl Effects {
             b::D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED,
         )?;
         let live_transform = effect(&b::CLSID_D2D12DAffineTransform)?;
-        let displace = effect(&b::CLSID_D2D1DisplacementMap)?;
-        enumeration(
-            &displace,
-            b::D2D1_DISPLACEMENTMAP_PROP_X_CHANNEL_SELECT,
-            b::D2D1_CHANNEL_SELECTOR_R,
-        )?;
-        enumeration(
-            &displace,
-            b::D2D1_DISPLACEMENTMAP_PROP_Y_CHANNEL_SELECT,
-            b::D2D1_CHANNEL_SELECTOR_G,
-        )?;
+        let disperser = || -> Result<b::ID2D1Effect> {
+            let disperser = effect(&b::CLSID_D2D1DisplacementMap)?;
+            enumeration(
+                &disperser,
+                b::D2D1_DISPLACEMENTMAP_PROP_X_CHANNEL_SELECT,
+                b::D2D1_CHANNEL_SELECTOR_R,
+            )?;
+            enumeration(
+                &disperser,
+                b::D2D1_DISPLACEMENTMAP_PROP_Y_CHANNEL_SELECT,
+                b::D2D1_CHANNEL_SELECTOR_G,
+            )?;
+            Ok(disperser)
+        };
+        let displace = disperser()?;
+        let disperse_r = disperser()?;
+        let disperse_b = disperser()?;
+        let channel = |index: usize| -> Result<b::ID2D1Effect> {
+            let channel = effect(&b::CLSID_D2D1ColorMatrix)?;
+            color_matrix(&channel, channel_matrix(index))?;
+            Ok(channel)
+        };
+        let channel_r = channel(0)?;
+        let channel_g = channel(1)?;
+        let channel_b = channel(2)?;
+        let merge = effect(&b::CLSID_D2D1Composite)?;
+        enumeration(&merge, 0, b::D2D1_COMPOSITE_MODE_PLUS)?;
+        let grade = effect(&b::CLSID_D2D1ColorMatrix)?;
+        // The three channel copies were added with PLUS, so their alphas add up to 3; the
+        // grade makes the picture opaque again (constant alpha 1) instead of keeping 3.
+        let mut graded = saturation_matrix(GLASS_SATURATION);
+        graded[15] = 0.0;
+        graded[19] = 1.0;
+        color_matrix(&grade, graded)?;
         let saturate = effect(&b::CLSID_D2D1ColorMatrix)?;
         color_matrix(&saturate, saturation_matrix(RIM_SATURATION))?;
         property(
@@ -402,15 +444,27 @@ impl Effects {
             position.SetInput(0, &border.GetOutput()?, true);
             frost.SetInput(0, &live_transform.GetOutput()?, true);
             displace.SetInput(0, &position.GetOutput()?, true);
-            saturate.SetInput(0, &displace.GetOutput()?, true);
+            disperse_r.SetInput(0, &position.GetOutput()?, true);
+            disperse_b.SetInput(0, &position.GetOutput()?, true);
+            channel_r.SetInput(0, &disperse_r.GetOutput()?, true);
+            channel_g.SetInput(0, &displace.GetOutput()?, true);
+            channel_b.SetInput(0, &disperse_b.GetOutput()?, true);
+            merge.SetInputCount(3).ok()?;
+            merge.SetInput(0, &channel_r.GetOutput()?, true);
+            merge.SetInput(1, &channel_g.GetOutput()?, true);
+            merge.SetInput(2, &channel_b.GetOutput()?, true);
+            grade.SetInput(0, &merge.GetOutput()?, true);
+            saturate.SetInput(0, &grade.GetOutput()?, true);
             rim.SetInput(0, &saturate.GetOutput()?, true);
             composite.SetInputCount(3).ok()?;
-            composite.SetInput(0, &displace.GetOutput()?, true);
+            composite.SetInput(0, &grade.GetOutput()?, true);
             composite.SetInput(1, &rim.GetOutput()?, true);
             composite.SetInput(2, &light.GetOutput()?, true);
             output.SetInput(0, &composite.GetOutput()?, true);
             map_scale.SetInput(0, &map_border.GetOutput()?, true);
             displace.SetInput(1, &map_scale.GetOutput()?, true);
+            disperse_r.SetInput(1, &map_scale.GetOutput()?, true);
+            disperse_b.SetInput(1, &map_scale.GetOutput()?, true);
             rim.SetInput(1, &ring_scale.GetOutput()?, true);
             light.SetInput(0, &ring_scale.GetOutput()?, true);
         }
@@ -423,6 +477,8 @@ impl Effects {
             frost_sigma: None,
             position,
             displace,
+            disperse_r,
+            disperse_b,
             light,
             output,
             surface: Rc::new(Wallpaper {
@@ -482,11 +538,18 @@ impl Effects {
                 b::DXGI_FORMAT_A8_UNORM,
             )?
             .cast::<b::ID2D1Image>()?;
-            scalar(
-                &self.displace,
-                b::D2D1_DISPLACEMENTMAP_PROP_SCALE,
-                field.scale_px * refraction,
-            )?;
+            let scale = field.scale_px * refraction;
+            for (displacer, amount) in [
+                (&self.disperse_r, 1.0 + DISPERSION),
+                (&self.displace, 1.0),
+                (&self.disperse_b, 1.0 - DISPERSION),
+            ] {
+                scalar(
+                    displacer,
+                    b::D2D1_DISPLACEMENTMAP_PROP_SCALE,
+                    scale * amount,
+                )?;
+            }
             unsafe {
                 self.map_border
                     .SetInput(0, &map.cast::<b::ID2D1Image>()?, true);

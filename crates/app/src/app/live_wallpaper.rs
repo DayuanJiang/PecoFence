@@ -759,10 +759,15 @@ impl App {
 
     /// Stops every real-time stream and sends the fences back to the still wallpaper.
     pub(super) fn stop_live_streams(&mut self) {
-        if self.live_streams.is_empty() && self.live_frames.is_none() {
+        if self.live_streams.is_empty()
+            && self.live_last_frames.is_empty()
+            && self.live_frames.is_none()
+        {
             return;
         }
         self.live_streams.clear();
+        self.live_last_frames.clear();
+        self.live_retry.clear();
         self.live_frames = None;
         for live in &mut self.live {
             live.realtime = false;
@@ -781,8 +786,22 @@ impl App {
             return;
         }
         let wanted: Vec<(RECT, isize)> = self.live.iter().map(|l| (l.monitor, l.hwnd)).collect();
-        self.live_streams
-            .retain(|s| !s.failed && wanted.iter().any(|&(m, h)| m == s.monitor && h == s.hwnd));
+        // A stream whose player window changed is dropped, but its last frame stays on the
+        // fence until the replacement presents one. Otherwise the monitor falls back to the
+        // still capture for a moment, and that capture can hold Explorer's desktop icons.
+        let mut removed = Vec::new();
+        self.live_streams.retain_mut(|s| {
+            let keep = !s.failed && wanted.iter().any(|&(m, h)| m == s.monitor && h == s.hwnd);
+            if !keep && let Some(frame) = s.frame.take() {
+                let rect = s.capturer.rect();
+                removed.push((s.monitor, rect.left, rect.top, frame, Instant::now()));
+            }
+            keep
+        });
+        for (monitor, left, top, frame, at) in removed {
+            self.live_last_frames.retain(|(m, ..)| *m != monitor);
+            self.live_last_frames.push((monitor, left, top, frame, at));
+        }
         for &(monitor, hwnd) in &wanted {
             if self
                 .live_streams
@@ -791,19 +810,40 @@ impl App {
             {
                 continue;
             }
-            match live_capture::GpuCapturer::new(
-                self.ctx.stack.d3d_device_ptr(),
-                HWND(hwnd as *mut core::ffi::c_void),
-            ) {
-                Ok(capturer) => self.live_streams.push(LiveStream {
-                    monitor,
-                    hwnd,
-                    capturer,
-                    frame: None,
-                    last_frame_at: Instant::now(),
-                    failed: false,
-                }),
+            if self
+                .live_retry
+                .iter()
+                .any(|(m, at)| *m == monitor && at.elapsed() < Duration::from_secs(2))
+            {
+                continue;
+            }
+            // The player's own window, or the desktop's top-level window when Windows refuses
+            // that one: Wallpaper Engine's video player is a child of the desktop, which
+            // GraphicsCaptureItem takes for no window (its still capture falls back the same
+            // way). The desktop root also holds Explorer's icons; PecoFence hides them by
+            // default, and where they show they are part of what the wallpaper layer shows.
+            // SAFETY: the stack keeps its Direct3D device alive until it is rebuilt, which
+            // stops these streams first.
+            match unsafe {
+                live_capture::GpuCapturer::new(
+                    self.ctx.stack.d3d_device_ptr(),
+                    HWND(hwnd as *mut core::ffi::c_void),
+                )
+            } {
+                Ok(capturer) => {
+                    self.live_retry.retain(|(m, _)| *m != monitor);
+                    self.live_streams.push(LiveStream {
+                        monitor,
+                        hwnd,
+                        capturer,
+                        frame: None,
+                        last_frame_at: Instant::now(),
+                        failed: false,
+                    });
+                }
                 Err(reason) => {
+                    self.live_retry.retain(|(m, _)| *m != monitor);
+                    self.live_retry.push((monitor, Instant::now()));
                     tracing::debug!(
                         %reason,
                         "real-time live wallpaper not available; the still capture stays"
@@ -835,18 +875,19 @@ impl App {
                     && f.bottom > stream.monitor.top
             });
             if !shown {
-                // Not failing while nothing can see it.
+                // Not failing while nothing can see it; its last frame is still handed on, so
+                // a fence that comes back has a picture at once.
                 stream.last_frame_at = now;
-                continue;
-            }
-            if let Some(frame) = stream.capturer.next_frame() {
-                stream.frame = Some(frame);
-                stream.last_frame_at = now;
-            }
-            if stream.last_frame_at.elapsed() >= Duration::from_secs(2) {
-                stream.failed = true;
-                stream.capturer.close();
-                continue;
+            } else {
+                if let Some(frame) = stream.capturer.next_frame() {
+                    stream.frame = Some(frame);
+                    stream.last_frame_at = now;
+                }
+                if stream.last_frame_at.elapsed() >= Duration::from_secs(2) {
+                    stream.failed = true;
+                    stream.capturer.close();
+                    continue;
+                }
             }
             if let Some(frame) = &stream.frame {
                 let rect = stream.capturer.rect();
@@ -863,16 +904,50 @@ impl App {
             }
         }
         self.live_streams.retain(|s| !s.failed);
-        for live in &mut self.live {
-            live.realtime = self
-                .live_streams
+        // Frames kept across a window change stand in until the new stream presents one.
+        self.live_last_frames.retain(|(m, .., at)| {
+            self.live.iter().any(|l| l.monitor == *m) && at.elapsed() < Duration::from_secs(2)
+        });
+        for live in &self.live {
+            if monitors.iter().any(|(m, _)| *m == live.monitor) {
+                continue;
+            }
+            if let Some((_, left, top, frame, _)) = self
+                .live_last_frames
                 .iter()
-                .any(|s| s.monitor == live.monitor && s.frame.is_some());
+                .find(|(m, ..)| *m == live.monitor)
+            {
+                monitors.push((
+                    live.monitor,
+                    pecofence_render::LiveTexture {
+                        texture: frame.texture_ptr() as usize,
+                        left: *left,
+                        top: *top,
+                        width: frame.width,
+                        height: frame.height,
+                    },
+                ));
+            }
         }
-        let frames = Rc::new(crate::fence_window::LiveFrames { monitors });
-        let had = self.live_frames.is_some();
-        self.live_frames = Some(frames.clone());
-        if !frames.monitors.is_empty() || had {
+        self.live_last_frames
+            .retain(|(m, ..)| !monitors.iter().any(|(now, _)| now == m));
+        for live in &mut self.live {
+            live.realtime = monitors.iter().any(|(m, _)| *m == live.monitor);
+        }
+        let changed = match &self.live_frames {
+            Some(old) => {
+                old.monitors.len() != monitors.len()
+                    || old
+                        .monitors
+                        .iter()
+                        .zip(&monitors)
+                        .any(|((m, a), (n, b))| m != n || a.texture != b.texture)
+            }
+            None => !monitors.is_empty(),
+        };
+        if changed {
+            let frames = Rc::new(crate::fence_window::LiveFrames { monitors });
+            self.live_frames = Some(frames.clone());
             for window in self.fences.values() {
                 window.set_live_frames(frames.clone());
             }

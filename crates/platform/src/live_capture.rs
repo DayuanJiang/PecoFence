@@ -218,17 +218,27 @@ impl GpuCapturer {
     /// Starts capturing `hwnd` (or the top-level window that contains it) on `device`, the
     /// renderer's Direct3D device. Call from the UI thread: the session and its textures are
     /// used there from then on.
-    pub fn new(device: *mut core::ffi::c_void, hwnd: HWND) -> Result<Self, &'static str> {
+    /// # Safety
+    /// `device` must be a live `ID3D11Device` that outlives the capturer.
+    pub unsafe fn new(device: *mut core::ffi::c_void, hwnd: HWND) -> Result<Self, &'static str> {
+        let root = crate::desktop::root_ancestor(hwnd);
+        let mut targets = vec![hwnd];
+        if !root.0.is_null() && root != hwnd {
+            targets.push(root);
+        }
+        // SAFETY: the caller passes the renderer's live ID3D11Device.
+        unsafe { Self::open(device, targets) }
+    }
+
+    unsafe fn open(
+        device: *mut core::ffi::c_void,
+        targets: Vec<HWND>,
+    ) -> Result<Self, &'static str> {
         // SAFETY: `device` is a live ID3D11Device owned by the caller; borrowing keeps it so.
         unsafe {
             let borrowed = ID3D11Device::from_raw_borrowed(&device).ok_or(UNAVAILABLE)?;
             let device = borrowed.clone();
             let context = device.GetImmediateContext().map_err(|_| UNAVAILABLE)?;
-            let root = crate::desktop::root_ancestor(hwnd);
-            let mut targets = vec![hwnd];
-            if !root.0.is_null() && root != hwnd {
-                targets.push(root);
-            }
             for target in targets {
                 let Some(item) = item(target) else {
                     continue;
