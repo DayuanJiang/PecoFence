@@ -853,10 +853,12 @@ impl App {
             && pecofence_core::brand::var_os("PECOFENCE_SOLID").is_none()
     }
 
-    /// Whether `hwnd`'s picture can come from a real-time stream: wanted, and Windows has not
-    /// refused the window.
+    /// Whether `hwnd`'s picture can come from a real-time stream: wanted, and Windows has
+    /// handed the window out (`tick_live_streams` asks once for every window).
     fn live_streamable(&self, hwnd: isize) -> bool {
-        self.live_realtime_wanted() && !self.live_refused.contains(&hwnd)
+        self.live_realtime_wanted()
+            && self.live_streamed.contains(&hwnd)
+            && !self.live_refused.contains(&hwnd)
     }
 
     /// The fences on `live`'s monitor are see-through panes and stay so: the captures cannot
@@ -893,6 +895,7 @@ impl App {
     pub(super) fn stop_live_streams(&mut self, ask_again: bool) {
         if ask_again {
             self.live_refused.clear();
+            self.live_streamed.clear();
         }
         if self.live_streams.is_empty() {
             return;
@@ -956,15 +959,18 @@ impl App {
             self.stop_live_streams(true);
             return;
         }
-        // Behind the lock screen and on a display that is off nobody sees a fence: no stream,
-        // and no timer until `screen_away` hears of the unlock or the display.
-        if SCREEN_AWAY.load(std::sync::atomic::Ordering::Relaxed) != 0 {
-            self.stop_live_streams(false);
-            return;
-        }
         keep_refusals(&mut self.live_refused, &self.live);
+        keep_refusals(&mut self.live_streamed, &self.live);
         let now = Instant::now();
-        let fences = self.shown_fences();
+        // Behind the lock screen and on a display that is off nobody sees a fence: every
+        // stream closes, and the timer stops until `screen_away` hears of the unlock or the
+        // display.
+        let away = SCREEN_AWAY.load(std::sync::atomic::Ordering::Relaxed) != 0;
+        let fences = if away {
+            Vec::new()
+        } else {
+            self.shown_fences()
+        };
         // Per live wallpaper: its monitor, its window, the top-level window that one is in,
         // and whether a fence there draws a plate.
         let players: Vec<(RECT, isize, isize, bool)> = (self.live.iter())
@@ -989,6 +995,8 @@ impl App {
             let unseen = if seen {
                 stream.unseen = None;
                 Duration::ZERO
+            } else if away {
+                LIVE_UNSEEN_CLOSE
             } else {
                 stream.unseen.get_or_insert(now).elapsed()
             };
@@ -1043,8 +1051,12 @@ impl App {
             }
         }
         for &(_, hwnd, root, seen) in &players {
-            // (No top-level window: the player's window is gone, the next check drops it.)
-            if !seen
+            // A window is asked once, seen or not, whether Windows hands it out at all: the
+            // card and the settings page say which it is. After that a stream starts when a
+            // fence shows. (No top-level window: the player's window is gone, the next check
+            // drops it.)
+            let known = self.live_streamed.contains(&hwnd);
+            if (!seen && known)
                 || root == 0
                 || self.live_refused.contains(&hwnd)
                 || self.live_streams.iter().any(|s| s.reads(hwnd, root))
@@ -1059,18 +1071,25 @@ impl App {
                         %class,
                         read = %desktop::class_name(capturer.window()),
                         rect = ?capturer.rect(),
+                        shown = seen,
                         "live wallpaper stream started; Liquid Glass shows its frames"
                     );
-                    self.live_streams.push(LiveStream {
-                        capturer,
-                        frame: None,
-                        started: now,
-                        last_frame: now,
-                        unseen: None,
-                        sample: None,
-                        sampled: now,
-                    });
-                    quiet = Some(Duration::ZERO);
+                    if !known {
+                        self.live_streamed.push(hwnd);
+                    }
+                    // Only asked while no fence shows: the session ends here.
+                    if seen {
+                        self.live_streams.push(LiveStream {
+                            capturer,
+                            frame: None,
+                            started: now,
+                            last_frame: now,
+                            unseen: None,
+                            sample: None,
+                            sampled: now,
+                        });
+                        quiet = Some(Duration::ZERO);
+                    }
                     moved = true;
                 }
                 Err(reason) => {
@@ -1089,6 +1108,10 @@ impl App {
                 p.0 == live.monitor && self.live_streams.iter().any(|s| s.reads(p.1, p.2))
             };
             live.realtime = players.iter().any(reads);
+            // A window that shares another one's stream can be streamed as well.
+            if live.realtime && !self.live_streamed.contains(&live.hwnd) {
+                self.live_streamed.push(live.hwnd);
+            }
         }
         if changed {
             let shown: Vec<HWND> = (fences.iter())
@@ -1101,7 +1124,7 @@ impl App {
             self.live_streams_changed();
             self.tell_live_wallpaper();
         }
-        let pending = players.iter().any(|p| !self.live_refused.contains(&p.1));
+        let pending = !away && players.iter().any(|p| !self.live_refused.contains(&p.1));
         let fps = self.state.config.settings.live_wallpaper.fps();
         if let Some(ms) = tick_wait(fps, quiet, pending) {
             window::set_timer(self.control.hwnd(), TIMER_LIVE_FRAME, ms);

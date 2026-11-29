@@ -621,6 +621,8 @@ pub struct App {
     /// The live wallpaper windows Windows.Graphics.Capture refused: not asked again while
     /// they are the wallpaper.
     live_refused: Vec<isize>,
+    /// The live wallpaper windows a stream has started for.
+    live_streamed: Vec<isize>,
     /// The worker of a given-up capture that has not returned yet (one at most).
     live_abandoned: Option<std::thread::JoinHandle<()>>,
     /// The card that says why Liquid Glass fences are frosted panes over a live wallpaper
@@ -2271,6 +2273,7 @@ impl App {
             live_capture: None,
             live_streams: Vec::new(),
             live_refused: Vec::new(),
+            live_streamed: Vec::new(),
             live_abandoned: None,
             live_card_told: None,
             live_card_waits: "",
