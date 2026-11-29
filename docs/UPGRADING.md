@@ -173,6 +173,10 @@ With one of them chosen, the fences show Fluent or Liquid Glass there, and Setti
 says the theme file has an error: choose a style there. The choice comes back with the later
 version unless it was changed meanwhile.
 
+0.5.1 does not know 动态壁纸实时渲染 either: its first save drops the switch and 实时帧率, so
+both are back at their defaults (off, 30) when you return to the later version. The backup copy
+that 0.5.1 keeps of the later version's configuration still has them.
+
 ## Going back to an earlier version from a later one
 
 Versions after 0.3.1 record at every save which version made it (`savedBy` in
