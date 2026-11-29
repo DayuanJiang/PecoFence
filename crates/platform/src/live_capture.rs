@@ -14,8 +14,13 @@ use crate::capture_bindings::*;
 use crate::window::window_rect;
 use windows_core::Interface;
 
-/// Why there is no stream: Windows.Graphics.Capture is missing, or it refused the window.
-pub const UNAVAILABLE: &str = "the window cannot be read with Windows.Graphics.Capture";
+/// Why there is no stream, for good: Windows.Graphics.Capture is missing or does not hand the
+/// window out, or it cannot leave out its border (before Windows 11). Asking again for the
+/// same window gets the same answer.
+pub const REFUSED: &str = "the window cannot be read with Windows.Graphics.Capture";
+/// Why there is no stream right now: Windows hands the window out, but the session or its
+/// textures could not be made (memory, a busy device). That can pass: ask again later.
+pub const UNAVAILABLE: &str = "a capture session could not be started just now";
 
 /// A capture item for `hwnd`, when Windows.Graphics.Capture accepts the window.
 unsafe fn item(hwnd: HWND) -> Option<GraphicsCaptureItem> {
@@ -73,12 +78,14 @@ impl GpuFrame {
 impl GpuCapturer {
     /// Starts capturing `hwnd` (or the top-level window that contains it) on `device`, the
     /// renderer's Direct3D device. Call from the UI thread: the session and its textures are
-    /// used there from then on. An error means Windows does not hand this window out, now or
-    /// later: ask again only for another window.
+    /// used there from then on. The error is [`REFUSED`] (ask again only for another window)
+    /// or [`UNAVAILABLE`] (ask again later).
     pub fn new(device: *mut core::ffi::c_void, hwnd: HWND) -> Result<Self, &'static str> {
         // SAFETY: `device` is a live ID3D11Device owned by the caller; borrowing keeps it so.
         unsafe {
             let borrowed = ID3D11Device::from_raw_borrowed(&device).ok_or(UNAVAILABLE)?;
+            // Refused until a window gives a capture item; then what its session says.
+            let mut failure = REFUSED;
             let device = borrowed.clone();
             let context = device.GetImmediateContext().map_err(|_| UNAVAILABLE)?;
             let root = crate::desktop::root_ancestor(hwnd);
@@ -95,11 +102,12 @@ impl GpuCapturer {
                 if w <= 0 || h <= 0 {
                     continue;
                 }
-                if let Ok(capturer) = Self::start(&device, &context, item, target, rect) {
-                    return Ok(capturer);
+                match Self::start(&device, &context, item, target, rect) {
+                    Ok(capturer) => return Ok(capturer),
+                    Err(reason) => failure = reason,
                 }
             }
-            Err(UNAVAILABLE)
+            Err(failure)
         }
     }
 
@@ -160,6 +168,13 @@ impl GpuCapturer {
             self.rows_new = true;
         }
         result
+    }
+
+    /// The graphics device is gone (a driver reset, a card that was taken out): no frame comes
+    /// any more, and the renderer finds out at its next draw.
+    pub fn device_lost(&self) -> bool {
+        // SAFETY: a plain call on the device this capturer keeps alive.
+        unsafe { self.device.GetDeviceRemovedReason() }.is_err()
     }
 
     /// Whether rows asked for with [`GpuCapturer::sample`] are still on their way.
@@ -304,10 +319,14 @@ impl GpuCapturer {
             create_texture(device, width, height),
             create_texture(device, width, height),
         ];
-        let (Ok(()), [Some(first), Some(second)]) = (borderless, textures) else {
+        let (Ok(()), [Some(first), Some(second)]) = (&borderless, textures) else {
             close(&session);
             close(&pool);
-            return Err(UNAVAILABLE);
+            return Err(if borderless.is_err() {
+                REFUSED
+            } else {
+                UNAVAILABLE
+            });
         };
         if session.StartCapture().is_err() {
             close(&session);
