@@ -248,9 +248,9 @@ pub struct Settings {
     /// type dragged into one fence). Off shows none of them; the first start's tips stay.
     #[serde(default = "default_true")]
     pub feature_tips: bool,
-    /// 撤销提示: after a fence delete, 「立即应用」 of the rules or a fence sent to another
-    /// virtual desktop, a card with 撤销 shows in the corner for 10 seconds. Off shows none;
-    /// Ctrl+Z on a fence still undoes.
+    /// 撤销提示: the first fence delete, the first 「立即应用」 of the rules and the first fence
+    /// sent to another virtual desktop each show a card with 撤销 in the corner for 10 seconds,
+    /// once ever. Off shows none; Ctrl+Z on a fence still undoes.
     #[serde(default = "default_true")]
     pub undo_notices: bool,
     /// 自动检查更新 (installer and ZIP editions): about a minute after start and then once a day,

@@ -27,7 +27,7 @@
     const slide = bez => t => bez(Math.min(1, Math.max(0, t)));
     const ease = slide(PM.bezier(.3, 0, .1, 1));
 
-    const MENU_ITEMS = ['收起', '重命名…', '-', { t: '视图', sub: 1 }, { t: '排序方式', sub: 1 }, { t: '新建', sub: 1 },
+    const MENU_ITEMS = ['收起', '重命名', '-', { t: '视图', sub: 1 }, { t: '排序方式', sub: 1 }, { t: '新建', sub: 1 },
         { t: '粘贴', key: 'Ctrl+V', dis: 1 }, { t: '标签页', sub: 1 }, '-', '适应内容大小', '锁定位置和大小',
         { t: '在哪个虚拟桌面显示', sub: 1 }, '栅栏选项…', '删除栅栏', '-', { t: '添加到桌面', sub: 1 }];
     const GRAB = { x: G0.x + 104, y: G0.y + 16 };

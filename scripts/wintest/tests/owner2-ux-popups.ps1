@@ -250,9 +250,12 @@ function UpPartT() {
   Pf fence create --title '短名' --rect '800,300,220,180' | Out-Null
   Start-Sleep -Seconds 2
   $tipOf = { @(ProcTops 'tooltips_class32' 'pecofence' | ForEach-Object { try { [Windows.Automation.AutomationElement]::FromHandle($_).Current.Name } catch { '?' } }) -join ' / ' }
+  # A tooltip that is to come is waited for, 5 s at most: read once 1.5 s after the pointer
+  # came to rest, it was not up yet on a slow box (it stood there half a second later).
+  $tipWait = { param($want) $t = ''; for ($k = 0; $k -lt 20 -and $t -ne $want; $k++) { Start-Sleep -Milliseconds 250; $t = & $tipOf }; return $t }
   [G]::MoveTo(700, 600); Start-Sleep -Milliseconds 300
-  [G]::MoveTo(560, 314); Start-Sleep -Milliseconds 1500
-  $t = & $tipOf
+  [G]::MoveTo(560, 314)
+  $t = & $tipWait $long
   Crop 't-cut-title' 480 280 420 220 | Out-Null
   Check 'a title cut with an ellipsis shows all of it in a tooltip' ($t -eq $long) "tip='$t'"
   [G]::MoveTo(860, 314); Start-Sleep -Milliseconds 1500
@@ -265,8 +268,8 @@ function UpPartT() {
   # The arrow at the right of the title (it shows while the pointer is in the fence).
   $f = UpFence '短名'
   [G]::MoveTo($f.windowRect.x + 100, $f.windowRect.y + 100); Start-Sleep -Milliseconds 400
-  [G]::MoveTo($f.windowRect.x + $f.windowRect.w - 20, $f.windowRect.y + 14); Start-Sleep -Milliseconds 1500
-  $t = & $tipOf
+  [G]::MoveTo($f.windowRect.x + $f.windowRect.w - 20, $f.windowRect.y + 14)
+  $t = & $tipWait '收起'
   Crop 't-arrow' 780 280 300 220 | Out-Null
   Check 'the arrow of an open fence says 收起' ($t -eq '收起') "tip='$t'"
   [G]::MoveTo(700, 600); Start-Sleep -Milliseconds 400
@@ -274,8 +277,8 @@ function UpPartT() {
   Pf settings set rollUp.clickToExpand true | Out-Null
   Start-Sleep -Milliseconds 1200
   # Not the very point of before: a move back to the same screen point arms no tip.
-  [G]::MoveTo($f.windowRect.x + $f.windowRect.w - 17, $f.windowRect.y + 16); Start-Sleep -Milliseconds 1500
-  $t = & $tipOf
+  [G]::MoveTo($f.windowRect.x + $f.windowRect.w - 17, $f.windowRect.y + 16)
+  $t = & $tipWait '展开'
   Check 'the arrow of a rolled-up fence says 展开' ($t -eq '展开') "tip='$t'"
   [G]::MoveTo(700, 600); Start-Sleep -Milliseconds 400
   [Anim]::Set($anim)

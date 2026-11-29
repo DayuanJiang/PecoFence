@@ -131,6 +131,9 @@ smart-perf         1   ec2    release smart-perf.ps1
 smart-settings     1   ec2    debug   smart-settings.ps1
 smart-editor-A     3   ec2    debug   smart-editor.ps1               --var Part=A
 smart-editor-B     2   ec2    debug   smart-editor.ps1               --var Part=B
+# Enter and Esc in an open list of the smart fence editor and of the rule editor are the list's
+# (0.5.2 release test: Enter in 最多显示's open list closed the editor and lost the choice).
+editor-list-keys   1   ec2    debug   editor-enter-in-list.ps1
 vd-switch          2   ec2    release vd-switch.ps1
 vd-desktops        2   ec2    release vd-desktops.ps1
 vd-ui              2   ec2    release vd-ui.ps1
