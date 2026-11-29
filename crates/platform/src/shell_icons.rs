@@ -84,10 +84,10 @@ pub fn toggle_desktop_icons(def_view: HWND, fallback: HWND) -> bool {
     ok.0 != 0
 }
 
-/// Whether Explorer's desktop view takes messages now. It does not while Explorer is at work
-/// on something of its own there, as its undo of a file operation (which takes it a minute on
-/// a desktop of 2,000 files). At most `wait_ms`, and at once when Windows already counts the
-/// view as not responding.
+/// Whether Explorer's desktop view takes messages now. It mostly does not while Explorer is at
+/// work on something of its own there, as its undo of a file operation (which takes it a
+/// minute on a desktop of 2,000 files); between two pieces of such work it does. At most
+/// `wait_ms`, and at once when Windows already counts the view as not responding.
 pub fn desktop_view_answers(def_view: HWND, wait_ms: u32) -> bool {
     if def_view.0.is_null() {
         return true;

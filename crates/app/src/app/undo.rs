@@ -454,34 +454,51 @@ impl App {
     }
 
     /// Some seconds after Ctrl+Z was passed on to Windows for a delete: when none of the
-    /// remembered files is back, Windows had no record of that delete (2,000 files were too
-    /// many in the tests, 500 came back) and the user is told where the files are. It did
-    /// nothing and said nothing. While Explorer's desktop does not answer, it is still at work
-    /// on the undo (one file on a desktop of 2,000 came back after 10 and 57 s): the look is
-    /// put off, so the notice does not come for files that are on their way.
+    /// remembered files is back and Explorer's desktop is at rest, Windows had no record of
+    /// that delete (2,000 files were too many in the tests, 500 came back) and the user is
+    /// told where the files are. It did nothing and said nothing. While Explorer's desktop is
+    /// at work, the undo still waits in its queue or runs (one file on a desktop of 2,000 came
+    /// back after 10 to 163 s): the look is put off, so the notice does not come for files
+    /// that are on their way. At work: its thread used processor time since the last look, or
+    /// it does not answer. An answer alone is no sign of rest: between two pieces of work the
+    /// thread answers, with the undo still behind them in its queue (the notice came 54 s
+    /// after Ctrl+Z in a test and the file 75 s after the notice).
     pub(super) fn check_undone_delete(&mut self) {
-        let Some((paths, put_off)) = self.undone_delete.take() else {
+        let Some((paths, put_off, cpu_before)) = self.undone_delete.take() else {
             return;
         };
         let back = paths.iter().filter(|p| p.exists()).count();
-        let at_work = back == 0
-            && !self
-                .desktop_view()
-                .is_none_or(|v| pecofence_platform::shell_icons::desktop_view_answers(v, 100));
+        let view = self.desktop_view();
+        let cpu = view.and_then(pecofence_platform::busy::window_thread_cpu);
+        let worked = cpu
+            .zip(cpu_before)
+            .map(|(now, before)| now.saturating_sub(before));
+        let busy = worked.is_some_and(|w| w >= UNDO_DELETE_BUSY);
+        // Asked only of a thread that used no time: a working one keeps the caller waiting.
+        let answers = (back == 0 && !busy).then(|| {
+            view.is_none_or(|v| pecofence_platform::shell_icons::desktop_view_answers(v, 100))
+        });
+        let at_work = back == 0 && (busy || answers == Some(false));
         tracing::info!(
             looked_at = paths.len(),
             back,
             at_work,
             put_off,
+            explorer_cpu_ms = ?worked.map(|w| w.as_millis()),
+            ?answers,
             "undo of a delete: are the files back"
         );
-        if at_work && put_off < UNDO_DELETE_CHECKS {
-            self.undone_delete = Some((paths, put_off + 1));
-            window::set_timer(
-                self.control.hwnd(),
-                TIMER_UNDO_DELETE_CHECK,
-                UNDO_DELETE_CHECK_MS,
-            );
+        if at_work {
+            if put_off < UNDO_DELETE_CHECKS {
+                self.undone_delete = Some((paths, put_off + 1, cpu));
+                window::set_timer(
+                    self.control.hwnd(),
+                    TIMER_UNDO_DELETE_CHECK,
+                    UNDO_DELETE_CHECK_MS,
+                );
+            } else {
+                tracing::info!("undo of a delete: Explorer is still at work, no more looks");
+            }
             return;
         }
         if back == 0 {
@@ -772,7 +789,10 @@ impl App {
             UndoStep::Shell { paths, .. } => {
                 let asked = self.ask_windows_to_undo();
                 if asked && !paths.is_empty() {
-                    self.undone_delete = Some((paths, 0));
+                    let cpu = self
+                        .desktop_view()
+                        .and_then(pecofence_platform::busy::window_thread_cpu);
+                    self.undone_delete = Some((paths, 0, cpu));
                     window::set_timer(
                         self.control.hwnd(),
                         TIMER_UNDO_DELETE_CHECK,

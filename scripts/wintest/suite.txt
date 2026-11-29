@@ -447,6 +447,7 @@ stress-fileops     5   ec2    release stress-fileops.ps1
 stress-fileops-L   2   ec2    release stress-fileops.ps1             --var Part=L
 stress-fileops-N   5   ec2    release stress-fileops.ps1             --var Part=N
 stress-fileops-Q   2   ec2    release stress-fileops.ps1             --var Part=Q
+stress-fileops-Y   3   ec2    release stress-fileops.ps1             --var Part=Y
 # Stress round 2026-11-27, perf-09: a scroll frame moves the picture and draws the rows that came in.
 st-scroll-time     1   ec2    release stress-scroll.ps1              --var Part=T
 st-scroll-glass    1   ec2    release stress-scroll.ps1              --var Part=T --var Style=liquidGlass

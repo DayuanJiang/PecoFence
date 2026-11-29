@@ -251,9 +251,15 @@ const TIMER_QUIT_FADE: usize = 86;
 const TIMER_UNDO_DELETE_CHECK: usize = 91;
 /// Windows needs two to four seconds to bring 500 files back; the first ones are there at once.
 const UNDO_DELETE_CHECK_MS: u32 = 6000;
-/// While Explorer's desktop does not answer it is still at work on the undo (10 to 57 s for one
-/// file on a desktop of 2,000): the look is put off, this many times at most (five minutes).
+/// While Explorer's desktop is at work the undo still waits in its queue or runs (10 to 163 s
+/// for one file on a desktop of 2,000): the look is put off, this many times at most (five
+/// minutes).
 const UNDO_DELETE_CHECKS: u32 = 50;
+/// Explorer's desktop thread is at work when it used this much processor time between two
+/// looks. Measured per six seconds: 3.2 to 6 s while an undo waited in its queue or ran (a
+/// desktop of 2,000 files, the processors free or shared with four busy loops), 2 ms when
+/// Windows had no record of the delete.
+const UNDO_DELETE_BUSY: Duration = Duration::from_millis(300);
 /// How many files of a delete are remembered for that look.
 const UNDO_DELETE_SAMPLE: usize = 20;
 /// 「临时显示 Windows 桌面」: the same wait before the fences fade out (one shot; it stays
@@ -752,9 +758,10 @@ pub struct App {
     /// The item and the name of the last name box that opened again after a click elsewhere
     /// had closed it over a refused name (`reopen_refused_name`).
     refused_reopened: Option<(ItemId, String)>,
-    /// Files of the delete whose undo was just passed on to Windows, and how often the look at
-    /// them was put off (`check_undone_delete`).
-    undone_delete: Option<(Vec<PathBuf>, u32)>,
+    /// Files of the delete whose undo was just passed on to Windows, how often the look at
+    /// them was put off, and the processor time Explorer's desktop thread had used at the last
+    /// look (`check_undone_delete`).
+    undone_delete: Option<(Vec<PathBuf>, u32, Option<Duration>)>,
     /// Explorer's 「文件扩展名」 as last seen: when it changes, the icons' names are asked again
     /// (`follow_extensions_setting`).
     show_extensions: bool,

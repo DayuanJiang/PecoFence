@@ -20,6 +20,10 @@
 #   N  review R2: Ctrl+Z after one file was deleted on a desktop of 2,000: while Windows is still
 #      at work on its undo (10 to 60 s there) no notice says the delete cannot be undone (about
 #      three minutes; not in the default parts)
+#   Y  fileops-23: Ctrl+Z after a delete while Explorer's desktop works through a queue of other
+#      commands (refreshes; the undo waits behind them for over a minute): no notice says the
+#      delete cannot be undone while Explorer has not got to the undo yet, although Explorer
+#      answers a message between two commands (about three minutes; not in the default parts)
 #   Q  review 3 T10: 2,000 files of a fence duplicated with Ctrl+C, Ctrl+V: the shell's reports are
 #      gone through once each (the fences stood still for 3.2 s after the copy; about two minutes;
 #      not in the default parts)
@@ -456,7 +460,7 @@ if ($Part -match 'L') {
   Start-Sleep -Milliseconds 500
   RecMark '2000 个文件删进回收站以后，按 Ctrl+Z'
   Chord 0x11 0x5A
-  # The look at the files is put off while Explorer's desktop does not answer (it is at times busy for
+  # The look at the files is put off while Explorer's desktop is at work (it is at times busy for
   # a while after so large a delete): the notice comes with the first look that is not put off.
   $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count - 3
   $t = [Diagnostics.Stopwatch]::StartNew(); $looked = $false
@@ -471,7 +475,7 @@ if ($Part -match 'L') {
   Start-Sleep -Seconds 2
   RecStop
   $back = SfCount '\.dat$'
-  Check 'L1 Windows brings nothing back, and a notice says where the files are' ($back -eq 0 -and "$toast" -match 'Ctrl|回收站|Recycle') "files back: $back of 2000; notice: [$toast]; the look came $lookMs ms after Ctrl+Z, put off $putOff times before because Explorer did not answer"
+  Check 'L1 Windows brings nothing back, and a notice says where the files are' ($back -eq 0 -and "$toast" -match 'Ctrl|回收站|Recycle') "files back: $back of 2000; notice: [$toast]; the look came $lookMs ms after Ctrl+Z, put off $putOff times before because Explorer was still at work"
   ClearPfNotices
   Clear-RecycleBin -Force -ErrorAction SilentlyContinue
 }
@@ -485,7 +489,8 @@ if ($Part -match 'N') {
   $t = [Diagnostics.Stopwatch]::StartNew(); while (@(SfNames 'Many').Count -lt 2000 -and $t.ElapsedMilliseconds -lt 60000) { Start-Sleep -Milliseconds 800 }
   ParkMouse; Start-Sleep -Seconds 5
   # Three rounds: Windows' undo is quick at times (under a second) and takes 10 to 60 s at others,
-  # mostly from the second one on; Explorer's desktop answers nothing meanwhile.
+  # mostly from the second one on (129 s once, on a busy box); Explorer's desktop thread works all
+  # that time and seldom answers a message.
   $rounds = @(); $said = 0; $waited = 0; $allBack = $true
   foreach ($round in 1..3) {
     $p = CellPt 'Many' (2 + $round); [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
@@ -510,6 +515,79 @@ if ($Part -match 'N') {
   ClearPfNotices
   Pf fence delete Many | Out-Null
   Get-ChildItem -LiteralPath $PfDesk -Filter '*.dat' | Remove-Item -Force -ErrorAction SilentlyContinue
+  Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+}
+
+if ($Part -match 'Y') {
+  Case 'Y fileops-23: Ctrl+Z after a delete while Explorer''s desktop is busy with other work'
+  # Explorer's desktop thread is given a long queue of refresh commands (F5 on the desktop: some 20 ms
+  # each with 400 files there), and Ctrl+Z comes behind them. The undo then waits for over a minute, as
+  # it does when Explorer is slow for reasons of its own, and between two refreshes the thread answers
+  # a message: an answer alone looked like rest, and the notice came for a file that was on its way.
+  Add-Type @'
+using System; using System.Diagnostics; using System.Runtime.InteropServices;
+public static class SfBusy {
+  [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint t, out IntPtr r);
+  [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  // n refresh commands for the desktop view; how many its queue took.
+  public static int Refresh(IntPtr view, int n) { int ok = 0; for (int i = 0; i < n; i++) if (PostMessageW(view, 0x111, (IntPtr)0x7103, IntPtr.Zero)) ok++; return ok; }
+  public static bool Answers(IntPtr h, uint ms) { IntPtr r; return SendMessageTimeoutW(h, 0, IntPtr.Zero, IntPtr.Zero, 2, ms, out r) != IntPtr.Zero; }
+  // Processor time the window's thread has used so far, in ms.
+  public static long CpuMs(IntPtr h) {
+    uint pid; uint tid = GetWindowThreadProcessId(h, out pid);
+    try { foreach (ProcessThread t in Process.GetProcessById((int)pid).Threads) if (t.Id == (int)tid) return (long)t.TotalProcessorTime.TotalMilliseconds; } catch { }
+    return -1;
+  }
+}
+'@
+  # Waits until the desktop's thread has used next to no processor time for a second; returns how long that took.
+  function SfDesktopRests($view, $maxMs) {
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    do { $c = [SfBusy]::CpuMs($view); Start-Sleep -Milliseconds 1000 } while ([SfBusy]::CpuMs($view) - $c -gt 50 -and $t.ElapsedMilliseconds -lt $maxMs)
+    return [int]$t.ElapsedMilliseconds
+  }
+  Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+  Pf fence create --title Queue --rect '420,440,660,300' | Out-Null
+  Pf rule add --name queue --ext que --to Queue | Out-Null; Start-Sleep -Seconds 1
+  foreach ($k in 1..400) { [IO.File]::WriteAllText((Join-Path $PfDesk ('q{0:D4} 排.que' -f $k)), "file $k") }
+  $t = [Diagnostics.Stopwatch]::StartNew(); while (@(SfNames 'Queue').Count -lt 400 -and $t.ElapsedMilliseconds -lt 60000) { Start-Sleep -Milliseconds 800 }
+  ParkMouse
+  $view = [W]::DefView()
+  SfDesktopRests $view 120000 | Out-Null
+  # What one refresh costs here: 150 of them, timed until the thread rests again (the last second is the rest).
+  [SfBusy]::Refresh($view, 150) | Out-Null
+  $each = [Math]::Max(2.0, ((SfDesktopRests $view 120000) - 1000) / 150.0)
+  $count = [Math]::Min(9000, [int](120000 / $each))
+  $p = CellPt 'Queue' 2; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  $had = @([IO.Directory]::GetFiles($PfDesk, '*.que'))
+  [G]::Press(0x2E)
+  $t = [Diagnostics.Stopwatch]::StartNew(); while (@([IO.Directory]::GetFiles($PfDesk, '*.que')).Count -ge 400 -and $t.ElapsedMilliseconds -lt 30000) { Start-Sleep -Milliseconds 200 }
+  $gone = @($had | Where-Object { -not [IO.File]::Exists($_) })
+  Start-Sleep -Milliseconds 2500
+  SfDesktopRests $view 60000 | Out-Null
+  ClearPfNotices
+  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
+  $cpu0 = [SfBusy]::CpuMs($view)
+  $queued = [SfBusy]::Refresh($view, $count)
+  Chord 0x11 0x5A
+  $t = [Diagnostics.Stopwatch]::StartNew(); $asked = 0; $answered = 0; $shot = $false
+  while ($gone.Count -eq 1 -and -not [IO.File]::Exists($gone[0]) -and $t.ElapsedMilliseconds -lt 300000) {
+    Start-Sleep -Milliseconds 500
+    $asked++; if ([SfBusy]::Answers($view, 100)) { $answered++ }
+    # The screen after the first look, for whoever reads a failure: the notice shows there when it came.
+    if (-not $shot -and $t.ElapsedMilliseconds -gt 8000) { Shot 'Y1-after-first-look'; $shot = $true }
+  }
+  $ms = [int]$t.ElapsedMilliseconds; $back = $gone.Count -eq 1 -and [IO.File]::Exists($gone[0]); $cpu = [SfBusy]::CpuMs($view) - $cpu0
+  Start-Sleep -Milliseconds 6500
+  $looks = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0 | Where-Object { $_ -match 'undo of a delete: are the files back' })
+  $said = @($looks | Where-Object { $_ -match 'back=0' -and $_ -notmatch 'at_work=true' }).Count
+  $waited = @($looks | Where-Object { $_ -match 'at_work=true' }).Count
+  $first = if ($looks.Count) { $looks[0] -replace '^.*are the files back', '' } else { '' }
+  Check 'Y1 the file comes back when Explorer gets to the undo, and no notice said meanwhile that this delete cannot be undone' ($back -and $ms -ge 20000 -and $said -eq 0) "deleted $($gone.Count), back $back $ms ms after Ctrl+Z (this check wants 20 s or more) behind $queued refreshes of $([Math]::Round($each, 1)) ms; Explorer's desktop thread used $cpu ms of processor time meanwhile and answered $answered of $asked messages; looks $($looks.Count), put off $waited, notice $said; the first look:$first"
+  ClearPfNotices
+  Pf fence delete Queue | Out-Null
+  Get-ChildItem -LiteralPath $PfDesk -Filter '*.que' | Remove-Item -Force -ErrorAction SilentlyContinue
   Clear-RecycleBin -Force -ErrorAction SilentlyContinue
 }
 
