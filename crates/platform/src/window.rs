@@ -1169,12 +1169,44 @@ pub fn def_window_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> is
     unsafe { DefWindowProcW(hwnd, msg, WPARAM(wparam), LPARAM(lparam)).0 }
 }
 
+thread_local! {
+    static QUEUE_IDLE: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `hook` runs on this thread each time [`run_message_loop`] finds its queue empty, before
+/// it waits for the next message. Must be cheap.
+pub fn set_queue_idle_hook(hook: impl Fn() + 'static) {
+    QUEUE_IDLE.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+}
+
+/// Whether the message being handled came from [`run_message_loop`] itself, not from a loop
+/// that runs inside another message (a popup menu, a drag).
+pub fn outermost_message() -> bool {
+    MESSAGE_DEPTH.with(|d| d.get()) == 1
+}
+
 /// Runs the thread's message loop until `WM_QUIT`.
 pub fn run_message_loop() -> i32 {
+    /// `PeekMessageW`: take the message out of the queue.
+    const PM_REMOVE: u32 = 1;
     // SAFETY: standard message pump.
     unsafe {
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        loop {
+            if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                // Nothing waits, the messages of low priority that Windows makes up included.
+                QUEUE_IDLE.with(|h| {
+                    if let Some(hook) = h.borrow().as_ref() {
+                        hook();
+                    }
+                });
+                if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    break;
+                }
+            } else if msg.message == WM_QUIT as u32 {
+                break;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

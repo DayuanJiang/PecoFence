@@ -70,6 +70,8 @@ stress-fence       7   ec2    release stress-fence.ps1
 roll-resize-hit    1   ec2    release roll-resize-hit.ps1
 # The real mouse: a hover peek after its top edge was dragged (#262), a press while it opens.
 roll-peek-resize   2   ec2    release roll-peek-resize.ps1
+# Feedback 2026-11-23 (hover expand jumps): the screen follows the window when a frame overruns.
+roll-screen-follows 1  ec2    release fb-roll-screen-follows.ps1
 issues-hover-G     3   ec2    release issues-hover.ps1               --var Part=G
 issues-hover-H     4   ec2    release issues-hover.ps1               --var Part=H
 issues-hover-MX    3   ec2    release issues-hover.ps1               --var Part=MX
