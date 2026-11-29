@@ -3223,9 +3223,17 @@ mod admin_tests {
         save_link(&link_path, &program, "--flag \"two words\"", &dir);
         let (target, arguments, directory) =
             shortcut_launch_info(&link_path, None).unwrap().unwrap();
-        assert_eq!(target, program);
+        // The temp folder can be an 8.3 short path (RUNNER~1 on GitHub's runners) while the
+        // shortcut gives the long one: compare what both stand for.
+        let same = |a: &Path, b: &Path| {
+            std::fs::canonicalize(a).unwrap() == std::fs::canonicalize(b).unwrap()
+        };
+        assert!(same(&target, &program), "{target:?} / {program:?}");
         assert_eq!(arguments.as_deref(), Some("--flag \"two words\""));
-        assert_eq!(directory.as_deref(), Some(dir.as_path()));
+        assert!(
+            directory.as_deref().is_some_and(|d| same(d, &dir)),
+            "{directory:?} / {dir:?}"
+        );
         assert!(can_run_as_admin(&link_path));
         assert!(can_run_as_admin(&program));
         let text = dir.join("notes.txt");
