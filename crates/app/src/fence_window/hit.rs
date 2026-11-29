@@ -815,13 +815,16 @@ impl FenceViewState {
     }
 
     /// The item layout at the content surface's current width. A fence collapsed (or
-    /// collapsing) to its left tab column uses the width it expands to.
+    /// collapsing) to its left tab column uses the width it expands to. While the icons make
+    /// room for dragged icons of another fence (`DropGap`) it is the layout they stand in: an
+    /// auto-height fence is then as tall as it will be after the drop.
     fn current_layout(&self) -> ItemLayout {
         let (mut cw, _) = self.content_size_px();
         if self.tabs_on_rail() && (self.rolled_up || self.roll_anim.is_some()) {
             cw = (self.expanded_w_px - self.rail_px()).max(1);
         }
-        self.layout(cw as f32 / self.scale())
+        let width = cw as f32 / self.scale();
+        self.gap_layout(width).unwrap_or_else(|| self.layout(width))
     }
 
     /// Window height (device px) that shows every row of `layout`, ignoring the work area.

@@ -7,7 +7,8 @@
 #      animations off; a folder among the icons; 300 icons; a room that pushes rows out of
 #      view (the edge scroll and the wheel of the drag reach them, Esc there glides back);
 #      a fence grouped by date and the icons of 「桌面」 make no room; 24 icons at once;
-#      list and details views; three icons of the fence that do not stand together.
+#      list and details views; three icons of the fence that do not stand together; an
+#      auto-height fence that grows with the room.
 if (-not $Part) { $Part = 'RT' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
@@ -325,4 +326,28 @@ if ($Part -match 'T') {
   Check 'T11 the room of three cells opens after the seven others and the three land in it' ((Short 'Alpha') -eq 'aa02 aa04 aa06 aa07 aa08 aa09 aa10 aa01 aa03 aa05' -and $l -match 'cell=Some\(7\)' -and $l -match 'dragged=3') "Alpha [$(Short 'Alpha')]; $($l -replace '^.*they make room there', 'room')"
   CtrlZ
   Check 'T11 Ctrl+Z' ((Short 'Alpha') -eq $A0) "Alpha [$(Short 'Alpha')]"
+
+  Case 'T12 an auto-height fence is as tall with the room as after the drop'
+  # Eight icons in two full rows: a ninth from another fence needs a third row.
+  Pf fence set Small autoHeight true | Out-Null; Start-Sleep -Milliseconds 1500
+  function SmallH() { return [int](FenceGet 'Small').windowRect.h }
+  $h0 = SmallH
+  $c0 = CellPt 'Alpha' 0; $s1 = Gap 'Small' 1
+  # the first icon alone (T11 left three selected)
+  [G]::Click($c0[0], $c0[1]); Start-Sleep -Milliseconds 400
+  $pos = LogPos
+  Hold $c0[0] $c0[1] $s1[0] $s1[1] 1200
+  $h1 = SmallH; $sc = Scroll 'Small'
+  Shot 't12-held'
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 400; MUp; Start-Sleep -Milliseconds 900
+  $h2 = SmallH
+  Check 'T12 the fence grows by a row with the room, nothing scrolls out of view' ((Rooms $pos) -ge 1 -and $h1 -ge $h0 + 80 -and $sc -eq 0) "height $h0, with the room $h1, scrolled to $sc"
+  Check 'T12 Esc: the fence is as tall as before' ($h2 -eq $h0 -and (Short 'Alpha') -eq $A0) "after Esc $h2; Alpha [$(Short 'Alpha')]"
+  Hold $c0[0] $c0[1] $s1[0] $s1[1] 1200
+  $h3 = SmallH
+  Drop 1500
+  $h4 = SmallH
+  Check 'T12 let go: the fence keeps the height it took with the room' ($h3 -ge $h0 + 80 -and $h4 -eq $h3 -and (Short 'Small') -eq 'ss01 aa01 ss02 ss03 ss04 ss05 ss06 ss07 ss08') "with the room $h3, after the drop $h4; Small [$(Short 'Small')]"
+  CtrlZ
+  Check 'T12 Ctrl+Z' ((SmallH) -eq $h0 -and (Short 'Alpha') -eq $A0) "height $(SmallH); Alpha [$(Short 'Alpha')]"
 }

@@ -1165,6 +1165,11 @@ impl DropHandler for FenceDropHandler {
                 if v.snap_scroll() {
                     let _ = v.redraw_content();
                 }
+                // Our own icons land between the others, in the room made for them: an
+                // auto-height fence keeps the height it took with the room.
+                if internal.is_some() && spot.insert.is_some() {
+                    v.open_gap(None, false);
+                }
                 v.apply_drop_feedback(None);
                 let free = v.places_freely();
                 let let_go = v.drop_point_dip(pt.x, pt.y);
@@ -1925,7 +1930,7 @@ impl FenceViewState {
             if self.gap_wait.take().is_some() {
                 window::kill_timer(self.hwnd, TIMER_DROP_ROOM);
             }
-            self.open_gap(None);
+            self.open_gap(None, true);
         } else if let Some(at) = wanted {
             // The pointer has to rest: the wait starts again when it comes to another place
             // or goes on by more than a few pixels. A folder approached from the icon beside
@@ -1950,7 +1955,9 @@ impl FenceViewState {
     /// Makes the room before display index `at`, moves it there from another place, or closes
     /// it (`None`). Only the icons that stand, or will stand, within one viewport of the
     /// visible part glide (as in `replace_items`); the others take their places at once.
-    pub(super) fn open_gap(&mut self, at: Option<usize>) {
+    /// `refit`: an auto-height fence follows the room with its height; not when the room
+    /// closes because the dragged icons land in it (the fence keeps the height it took).
+    pub(super) fn open_gap(&mut self, at: Option<usize>, refit: bool) {
         let drag = FenceDropHandler::internal();
         let wanted = match (at, &drag) {
             (Some(at), Some(d)) => Some((at, d)),
@@ -2052,7 +2059,25 @@ impl FenceViewState {
             "drag over a place between the icons: {}",
             if new.is_some() { "they make room there" } else { "the room closes" }
         );
+        // An auto-height fence is as tall as its icons. With a room for icons of another
+        // fence it grows to the height it has after the drop (its last row went out of view
+        // behind a scroll bar until then), and goes back when the room closes.
+        let cells = |g: Option<&DropGap>| g.map_or(len, |g| g.cells(len));
+        let (cells_before, cells_now) = (cells(self.gap.as_ref()), cells(new.as_ref()));
         self.gap = new;
+        if self.auto_height && cells_before != cells_now {
+            tracing::debug!(
+                fence = %self.fence_id,
+                cells_before,
+                cells_now,
+                refit,
+                "room for dragged icons in an auto-height fence: {}",
+                if refit { "its height follows" } else { "the icons land in it, the height stays" }
+            );
+            if refit {
+                self.queue.push(Command::DropRoomResized(self.fence_id));
+            }
+        }
         if gliding > 0 {
             self.frames.request();
         }

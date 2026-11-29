@@ -698,7 +698,11 @@ impl App {
         if let Some(limit) = self.growth_limit_above(id, &r) {
             h = h.min(r.bottom - limit.min(r.top));
         }
-        if r.bottom - r.top == h {
+        // The height it has, or the one its height animation ends at: a room for dragged icons
+        // that opens and closes within one frame asks for the old height while the window
+        // still has it, and the animation towards the room's height would go on.
+        let heading = (w.animation_end_height_px()).map_or(r.bottom - r.top, |(end, _)| end);
+        if heading == h {
             return;
         }
         // is_rolled() = rolled_up || peeking: during a hover peek this keeps f.rolled_up = true

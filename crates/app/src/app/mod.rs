@@ -913,6 +913,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::RaiseForHover(_)
             | Command::EndHoverRaise(_)
             | Command::ZoomEnded(_)
+            | Command::DropRoomResized(_)
             | Command::PortalPointerIn(_)
             | Command::PointerLeftFence(_)
             | Command::LaunchItems { .. }
@@ -3740,6 +3741,7 @@ impl App {
                 }
             }
             Command::ZoomEnded(fence) => self.apply_auto_height(fence),
+            Command::DropRoomResized(fence) => self.apply_auto_height(fence),
             Command::EndHoverRaise(hwnd) => {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.end_hover_raise(hwnd);

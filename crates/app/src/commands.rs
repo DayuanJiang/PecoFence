@@ -705,6 +705,9 @@ pub enum Command {
     /// A zoom ended (`fence_window/zoom.rs`): the fence's auto height, which waited, is
     /// measured again.
     ZoomEnded(FenceId),
+    /// The icons of an auto-height fence made room for dragged icons of another fence, or
+    /// that room closed (`DropGap`): the fence is as tall as its icons with the room.
+    DropRoomResized(FenceId),
     /// Details-view header click: sort by that column (again = reverse).
     SortColumn {
         fence: FenceId,

@@ -364,7 +364,7 @@ pub(super) fn on_timer_drop_room(h: &HandlerCtx, hwnd: HWND) -> Option<isize> {
         && v.drop_insert == Some(at)
         && !v.retired
     {
-        v.open_gap(Some(at));
+        v.open_gap(Some(at), true);
         let _ = v.redraw();
     }
     Some(0)
