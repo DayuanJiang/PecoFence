@@ -59,11 +59,23 @@ pub fn own_file_op_started() {
     OWN_FILE_OPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Live wallpaper frames while real-time rendering is on: per monitor, the frame's texture on
-/// the renderer's device and the window rectangle it covers. Shared with every fence window.
+/// Live wallpaper frames while real-time rendering shows them: one entry per monitor whose
+/// live wallpaper has a frame. Shared with every fence window.
 #[derive(Default)]
 pub(crate) struct LiveFrames {
-    pub monitors: Vec<(RECT, pecofence_render::LiveTexture)>,
+    pub monitors: Vec<LiveFrame>,
+}
+
+/// The newest frame of the live wallpaper on `monitor`.
+pub(crate) struct LiveFrame {
+    pub monitor: RECT,
+    /// The frame's texture on the renderer's device and the window rectangle it covers.
+    pub texture: pecofence_render::LiveTexture,
+    /// Rows of the picture for the text colours over it (`GpuCapturer::sample`), once some
+    /// have come.
+    pub sample: Option<Rc<Image>>,
+    /// Keeps the texture alive for as long as a fence may draw it.
+    pub _keep: pecofence_platform::live_capture::GpuFrame,
 }
 
 pub fn own_file_op_ended() {
@@ -127,6 +139,9 @@ pub struct FenceContext {
     pub chrome: Rc<FenceChrome>,
     pub theme: RefCell<Theme>,
     pub backdrops: RefCell<Rc<BackdropSets>>,
+    /// The live wallpaper frames the fences show (`App::tick_live_streams`); a new window
+    /// starts with them.
+    pub live_frames: RefCell<Rc<LiveFrames>>,
     pub anchor: AnchorCell,
     pub taskbar_created: u32,
     pub icons: Rc<RefCell<IconCache>>,

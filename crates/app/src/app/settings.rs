@@ -713,6 +713,8 @@ impl App {
             // look and why (`readable`: a frosted capture; else a see-through pane).
             "liveWallpaper": self.live_wallpaper_note().map(|note| serde_json::json!({
                 "readable": !note.unreadable,
+                // The fences show it as it plays (a real-time stream can read its window).
+                "realtime": note.realtime,
                 "player": note.player,
             })),
             "customThemes": custom_theme_names(&self.state),
@@ -1677,7 +1679,7 @@ impl App {
         if self.state.config.settings.live_wallpaper != old.live_wallpaper {
             self.stop_live_streams();
         }
-        self.arm_live_frame_timer(1);
+        self.arm_live_frame_timer();
         if menus_changed {
             let menu = self.state.config.settings.menu_color;
             super::visuals::apply_menu_colors(menu, self.theme_mode, "setting changed");

@@ -183,9 +183,9 @@ const IDLE_TRIM_MS: u32 = 30_000;
 /// The live wallpaper capture worker finished (`WM_APP_LIVE_WALLPAPER`); retried while the App
 /// is borrowed.
 const TIMER_LIVE_CAPTURED: usize = 61;
-/// Re-armed while Liquid Glass shows a live wallpaper in real time: `GpuCapturer::next_frame`
-/// and a redraw of the fences.
-const TIMER_LIVE_FRAME: usize = 136;
+/// While Liquid Glass shows a live wallpaper in real time (`tick_live_streams`): the newest
+/// frame for the fences over it. Stopped while no window can be streamed.
+const TIMER_LIVE_FRAME: usize = 150;
 /// `TaskbarCreated` arrived while the App was borrowed: renew the shell change registration
 /// shortly.
 const TIMER_SHELL_WATCH_RETRY: usize = 62;
@@ -615,11 +615,11 @@ pub struct App {
     /// Monitors a live wallpaper covers, and the capture of them in progress.
     live: Vec<live_wallpaper::LiveWallpaper>,
     live_capture: Option<live_wallpaper::LiveCapture>,
-    /// Real-time GPU captures of the live wallpapers (Liquid Glass).
+    /// Real-time GPU captures of the live wallpapers' windows (Liquid Glass), one per window.
     live_streams: Vec<live_wallpaper::LiveStream>,
-    /// The frames last handed to the fences, and whether `TIMER_LIVE_FRAME` is armed.
-    live_frames: Option<Rc<crate::fence_window::LiveFrames>>,
-    live_frame_armed: bool,
+    /// The live wallpaper windows Windows.Graphics.Capture refused: not asked again while
+    /// they are the wallpaper.
+    live_refused: Vec<isize>,
     /// The worker of a given-up capture that has not returned yet (one at most).
     live_abandoned: Option<std::thread::JoinHandle<()>>,
     /// The card that says why Liquid Glass fences are frosted panes over a live wallpaper
@@ -627,7 +627,7 @@ pub struct App {
     /// once), why it last did not show, and what the settings page was last told.
     live_card_told: Option<Vec<String>>,
     live_card_waits: &'static str,
-    live_told_page: Option<(bool, Option<&'static str>)>,
+    live_told_page: Option<(bool, bool, Option<&'static str>)>,
     /// The hotkey currently registered (None = registration failed or Peek disabled).
     peek_hotkey: Option<Hotkey>,
     /// The combination the last `sync_peek_hotkey` tried to register (the user's choice), so a
@@ -1977,6 +1977,7 @@ impl App {
             chrome: Rc::new(FenceChrome::new()?),
             theme: RefCell::new(theme),
             backdrops: RefCell::new(Rc::new(BackdropSets::default())),
+            live_frames: RefCell::new(Rc::new(crate::fence_window::LiveFrames::default())),
             anchor: anchor_cell.clone(),
             taskbar_created: desktop::taskbar_created_message(),
             icons: Rc::new(RefCell::new({
@@ -2251,8 +2252,7 @@ impl App {
             live: Vec::new(),
             live_capture: None,
             live_streams: Vec::new(),
-            live_frames: None,
-            live_frame_armed: false,
+            live_refused: Vec::new(),
             live_abandoned: None,
             live_card_told: None,
             live_card_waits: "",

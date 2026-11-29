@@ -252,7 +252,8 @@ impl FenceViewState {
     /// the plate is a see-through pane over the wallpaper itself.
     pub(super) fn over_unreadable_wallpaper(&self) -> bool {
         let unreadable = &self.backdrops.unreadable;
-        if !self.theme.liquid_glass || unreadable.is_empty() {
+        // A live frame is a picture to refract.
+        if !self.theme.liquid_glass || unreadable.is_empty() || self.live_frame().is_some() {
             return false;
         }
         let (x, y, w, h) = self.backdrop_rect.unwrap_or_else(|| {
@@ -289,7 +290,9 @@ impl FenceViewState {
             // 像桌面一样排列: white captions with a halo, as Windows draws desktop icons.
             return self.theme.desktop_ink();
         }
-        match &self.backdrop_crop {
+        // Over a live wallpaper's frames the text follows the picture as it is now.
+        let live = self.live_crop();
+        match live.as_ref().or(self.backdrop_crop.as_ref()) {
             Some(image) if self.is_clear() => {
                 // Captions sit on bare wallpaper at rest, on the default plate while it shows
                 // (the pointer over the fence, rolled up, a Peek): the ink is picked for what
@@ -888,6 +891,7 @@ impl FenceViewState {
 
     /// Draws the chrome (backdrop, tabs or title, rim, chevron).
     pub(super) fn draw_chrome_panel(&mut self) -> Result<()> {
+        self.live_drawn = self.live_frame().map(|f| f.texture.texture);
         self.sync_idle_fade(Instant::now());
         let now = Instant::now();
         // The tab rects first: they bring the strip's scroll up to this size (the active tab in
@@ -917,7 +921,7 @@ impl FenceViewState {
                     wallpaper: &wallpaper,
                     rect: [x, y, w, h],
                     scale: self.scale(),
-                    live: self.live_glass(x, y, w, h),
+                    live: self.live_glass(),
                 }
             }
             (BackdropMode::Acrylic, Some(crop)) => Backdrop::Glass(crop, self.scale()),
@@ -2844,7 +2848,7 @@ impl FenceViewState {
                 wallpaper: &wallpaper,
                 rect: [r.0, r.1, r.2, r.3],
                 scale,
-                live: self.live_glass(r.0, r.1, r.2, r.3),
+                live: self.live_glass(),
             })
         } else {
             None

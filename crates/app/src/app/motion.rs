@@ -91,7 +91,7 @@ impl App {
         }
         self.redraw_notices();
         // Fresh streams on the new device, for a live wallpaper still on screen.
-        self.arm_live_frame_timer(1);
+        self.arm_live_frame_timer();
         Ok(())
     }
 

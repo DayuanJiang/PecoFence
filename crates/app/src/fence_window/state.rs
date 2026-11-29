@@ -468,8 +468,14 @@ pub struct FenceViewState {
     /// `BitmapCache` key of the uploaded crop (per window; dropped whenever the crop changes).
     pub(super) backdrop_key: String,
     pub(super) gpu_glass: RefCell<pecofence_render::gpu_glass::GpuGlass>,
-    /// Live wallpaper frames to sample instead of `backdrops` (Liquid Glass, real-time).
+    /// Live wallpaper frames to show instead of `backdrops` (Liquid Glass, real-time).
     pub(super) live_frames: Rc<super::LiveFrames>,
+    /// The texture of the live frame the chrome was last drawn with (None: drawn without one).
+    pub(super) live_drawn: Option<usize>,
+    /// The `LiveFrame::sample` the content was last checked against: `material_foreground`
+    /// picks the text colours from the part of it under this fence (`live_crop`), as it does
+    /// from `backdrop_crop`.
+    pub(super) live_sample: Option<Rc<Image>>,
     pub(super) chrome_panel: Panel,
     pub(super) content_panel: Panel,
     /// Device px from the window's top-left corner to the content panel as last laid out
@@ -761,25 +767,46 @@ impl FenceViewState {
         move || window::post_message(HWND(hwnd as *mut core::ffi::c_void), msg, wparam, 0)
     }
 
-    /// The live wallpaper frame under this plate, when real-time rendering has one for its
-    /// monitor: Liquid Glass shows it instead of the still wallpaper.
-    pub(super) fn live_glass(
-        &self,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-    ) -> Option<pecofence_render::LiveGlass> {
+    /// The fence's rectangle on screen as its backdrop sees it.
+    fn backdrop_area(&self) -> (i32, i32, i32, i32) {
+        self.backdrop_rect.unwrap_or_else(|| {
+            let r = window::window_rect(self.hwnd);
+            (r.left, r.top, r.right - r.left, r.bottom - r.top)
+        })
+    }
+
+    /// The live wallpaper frame under this fence (by its centre, as the backdrops), when
+    /// real-time rendering has one for its monitor.
+    pub(super) fn live_frame(&self) -> Option<&super::LiveFrame> {
+        if self.live_frames.monitors.is_empty() {
+            return None;
+        }
+        let (x, y, w, h) = self.backdrop_area();
         let (cx, cy) = (x + w / 2, y + h / 2);
-        let (_, texture) = self
-            .live_frames
-            .monitors
-            .iter()
-            .find(|(r, _)| cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom)?;
+        self.live_frames.monitors.iter().find(|f| {
+            let r = f.monitor;
+            cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom
+        })
+    }
+
+    /// That frame for the plate: Liquid Glass shows it instead of the still wallpaper.
+    pub(super) fn live_glass(&self) -> Option<pecofence_render::LiveGlass> {
         Some(pecofence_render::LiveGlass {
-            texture: *texture,
+            texture: self.live_frame()?.texture,
             frost_sigma: pecofence_render::gpu_glass::LIVE_FROST_DIP * self.scale(),
         })
+    }
+
+    /// The live picture under this fence for picking text colours: the part of the frame's
+    /// sample (rows spread over the frame's window) that lies under it. None without a frame,
+    /// and until its first rows have come.
+    pub(super) fn live_crop(&self) -> Option<Image> {
+        let frame = self.live_frame()?;
+        let sample = frame.sample.as_ref()?;
+        let (x, y, w, h) = self.backdrop_area();
+        let window = &frame.texture;
+        let row = |y: i32| (y - window.top) * sample.height as i32 / (window.height as i32).max(1);
+        Some(sample.crop(x - window.left, row(y), w, (row(y + h) - row(y)).max(1)))
     }
 
     pub(super) fn scale(&self) -> f32 {

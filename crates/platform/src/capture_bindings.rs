@@ -1,5 +1,4 @@
 windows_core::link!("d3d11.dll" "system" fn CreateDirect3D11DeviceFromDXGIDevice(dxgidevice : *mut core::ffi::c_void, graphicsdevice : *mut *mut core::ffi::c_void) -> windows_core::HRESULT);
-windows_core::link!("d3d11.dll" "system" fn D3D11CreateDevice(padapter : *mut core::ffi::c_void, drivertype : D3D_DRIVER_TYPE, software : HMODULE, flags : u32, pfeaturelevels : *const D3D_FEATURE_LEVEL, featurelevels : u32, sdkversion : u32, ppdevice : *mut *mut core::ffi::c_void, pfeaturelevel : *mut D3D_FEATURE_LEVEL, ppimmediatecontext : *mut *mut core::ffi::c_void) -> windows_core::HRESULT);
 pub const D3D11_BIND_CONSTANT_BUFFER: D3D11_BIND_FLAG = 4;
 pub const D3D11_BIND_DECODER: D3D11_BIND_FLAG = 512;
 pub const D3D11_BIND_DEPTH_STENCIL: D3D11_BIND_FLAG = 64;
@@ -143,18 +142,6 @@ pub struct D3D11_COUNTER_INFO {
 pub type D3D11_COUNTER_TYPE = i32;
 pub type D3D11_CPU_ACCESS_FLAG = i32;
 pub const D3D11_CPU_ACCESS_READ: D3D11_CPU_ACCESS_FLAG = 131072;
-pub const D3D11_CREATE_DEVICE_BGRA_SUPPORT: D3D11_CREATE_DEVICE_FLAG = 32;
-pub const D3D11_CREATE_DEVICE_DEBUG: D3D11_CREATE_DEVICE_FLAG = 2;
-pub const D3D11_CREATE_DEVICE_DEBUGGABLE: D3D11_CREATE_DEVICE_FLAG = 64;
-pub const D3D11_CREATE_DEVICE_DISABLE_GPU_TIMEOUT: D3D11_CREATE_DEVICE_FLAG = 256;
-pub type D3D11_CREATE_DEVICE_FLAG = i32;
-pub const D3D11_CREATE_DEVICE_PREVENT_ALTERING_LAYER_SETTINGS_FROM_REGISTRY:
-    D3D11_CREATE_DEVICE_FLAG = 128;
-pub const D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS: D3D11_CREATE_DEVICE_FLAG =
-    8;
-pub const D3D11_CREATE_DEVICE_SINGLETHREADED: D3D11_CREATE_DEVICE_FLAG = 1;
-pub const D3D11_CREATE_DEVICE_SWITCH_TO_REF: D3D11_CREATE_DEVICE_FLAG = 4;
-pub const D3D11_CREATE_DEVICE_VIDEO_SUPPORT: D3D11_CREATE_DEVICE_FLAG = 2048;
 pub type D3D11_CULL_MODE = i32;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -230,6 +217,8 @@ pub struct D3D11_MAPPED_SUBRESOURCE {
     pub RowPitch: u32,
     pub DepthPitch: u32,
 }
+pub type D3D11_MAP_FLAG = i32;
+pub const D3D11_MAP_FLAG_DO_NOT_WAIT: D3D11_MAP_FLAG = 1048576;
 pub const D3D11_MAP_READ: D3D11_MAP = 1;
 pub type D3D11_PRIMITIVE_TOPOLOGY = D3D_PRIMITIVE_TOPOLOGY;
 pub type D3D11_QUERY = i32;
@@ -316,7 +305,6 @@ impl Default for D3D11_SAMPLER_DESC {
         unsafe { core::mem::zeroed() }
     }
 }
-pub const D3D11_SDK_VERSION: i32 = 7;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct D3D11_SHADER_RESOURCE_VIEW_DESC {
@@ -616,26 +604,7 @@ pub struct D3D11_VIEWPORT {
     pub MinDepth: f32,
     pub MaxDepth: f32,
 }
-pub type D3D_DRIVER_TYPE = i32;
-pub const D3D_DRIVER_TYPE_HARDWARE: D3D_DRIVER_TYPE = 1;
-pub const D3D_DRIVER_TYPE_NULL: D3D_DRIVER_TYPE = 3;
-pub const D3D_DRIVER_TYPE_REFERENCE: D3D_DRIVER_TYPE = 2;
-pub const D3D_DRIVER_TYPE_SOFTWARE: D3D_DRIVER_TYPE = 4;
-pub const D3D_DRIVER_TYPE_UNKNOWN: D3D_DRIVER_TYPE = 0;
-pub const D3D_DRIVER_TYPE_WARP: D3D_DRIVER_TYPE = 5;
 pub type D3D_FEATURE_LEVEL = i32;
-pub const D3D_FEATURE_LEVEL_10_0: D3D_FEATURE_LEVEL = 40960;
-pub const D3D_FEATURE_LEVEL_10_1: D3D_FEATURE_LEVEL = 41216;
-pub const D3D_FEATURE_LEVEL_11_0: D3D_FEATURE_LEVEL = 45056;
-pub const D3D_FEATURE_LEVEL_11_1: D3D_FEATURE_LEVEL = 45312;
-pub const D3D_FEATURE_LEVEL_12_0: D3D_FEATURE_LEVEL = 49152;
-pub const D3D_FEATURE_LEVEL_12_1: D3D_FEATURE_LEVEL = 49408;
-pub const D3D_FEATURE_LEVEL_12_2: D3D_FEATURE_LEVEL = 49664;
-pub const D3D_FEATURE_LEVEL_1_0_CORE: D3D_FEATURE_LEVEL = 4096;
-pub const D3D_FEATURE_LEVEL_1_0_GENERIC: D3D_FEATURE_LEVEL = 256;
-pub const D3D_FEATURE_LEVEL_9_1: D3D_FEATURE_LEVEL = 37120;
-pub const D3D_FEATURE_LEVEL_9_2: D3D_FEATURE_LEVEL = 37376;
-pub const D3D_FEATURE_LEVEL_9_3: D3D_FEATURE_LEVEL = 37632;
 pub type D3D_PRIMITIVE_TOPOLOGY = i32;
 pub type D3D_SRV_DIMENSION = i32;
 #[repr(C)]
@@ -1109,8 +1078,6 @@ impl windows_core::RuntimeName for GraphicsCaptureSession {
 unsafe impl Send for GraphicsCaptureSession {}
 unsafe impl Sync for GraphicsCaptureSession {}
 pub type HANDLE = *mut core::ffi::c_void;
-pub type HINSTANCE = *mut core::ffi::c_void;
-pub type HMODULE = HINSTANCE;
 pub type HMONITOR = *mut core::ffi::c_void;
 pub type HWND = *mut core::ffi::c_void;
 windows_core::imp::define_interface!(
