@@ -910,18 +910,21 @@ impl FenceViewState {
             height: crop_h,
         });
         let wallpaper = self.backdrops.for_mode(self.backdrop_mode()).clone();
+        // (A copy of the set's handle: the frame's sample is read while the chrome is drawn.)
+        let live_frames = self.live_frames.clone();
         let backdrop = match (self.backdrop_mode(), crop) {
             (BackdropMode::Acrylic, _) if self.theme.liquid_glass && !wallpaper.is_empty() => {
                 let (x, y, w, h) = self.backdrop_rect.unwrap_or_else(|| {
                     let r = window::window_rect(self.hwnd);
                     (r.left, r.top, r.right - r.left, r.bottom - r.top)
                 });
+                let scale = self.scale();
                 Backdrop::GpuGlass {
                     material: &self.gpu_glass,
                     wallpaper: &wallpaper,
                     rect: [x, y, w, h],
-                    scale: self.scale(),
-                    live: self.live_glass(),
+                    scale,
+                    live: live_frames.under((x, y, w, h)).map(|f| f.glass(scale)),
                 }
             }
             (BackdropMode::Acrylic, Some(crop)) => Backdrop::Glass(crop, self.scale()),

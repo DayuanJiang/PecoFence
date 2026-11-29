@@ -29,7 +29,7 @@ unsafe fn item(hwnd: HWND) -> Option<GraphicsCaptureItem> {
 }
 
 /// How many rows of a frame [`GpuCapturer::sample`] reads, spread evenly from top to bottom.
-pub const SAMPLE_ROWS: u32 = 64;
+pub const SAMPLE_ROWS: u32 = 128;
 
 /// A Windows.Graphics.Capture session on the renderer's Direct3D device. The newest frame is
 /// copied into one of two textures of our own and stays on the GPU; the caller asks for it

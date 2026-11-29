@@ -26,11 +26,26 @@ pub struct LiveTexture {
 }
 
 /// The live texture Liquid Glass shows instead of the wallpaper, and the frost it gets.
-#[derive(Clone, Copy, Debug)]
-pub struct LiveGlass {
+#[derive(Clone, Copy)]
+pub struct LiveGlass<'a> {
     pub texture: LiveTexture,
-    /// Gaussian blur sigma in screen pixels (the still path's `LIVE_FROST_DIP` × DPI scale).
+    /// Gaussian blur sigma in screen pixels (`LIVE_FROST_DIP` × DPI scale).
     pub frost_sigma: f32,
+    /// Rows of the picture, spread evenly from the top of the frame's window to its bottom
+    /// and as wide as the frame: what the text colours over it are picked from. None until
+    /// the first rows have come from the graphics card.
+    pub sample: Option<&'a Image>,
+}
+
+impl LiveGlass<'_> {
+    /// The live picture under the screen rectangle (`x`, `y`, `w`, `h`), for picking a text
+    /// colour as from a still wallpaper's sample: the rows of `sample` that lie in it.
+    pub fn sample_under(&self, [x, y, w, h]: [i32; 4]) -> Option<Image> {
+        let rows = self.sample?;
+        let window = &self.texture;
+        let row = |y: i32| (y - window.top) * rows.height as i32 / (window.height as i32).max(1);
+        Some(rows.crop(x - window.left, row(y), w, (row(y + h) - row(y)).max(1)))
+    }
 }
 
 fn property<T: Copy>(effect: &b::ID2D1Effect, index: i32, kind: i32, value: &T) -> Result<()> {
@@ -642,6 +657,7 @@ impl GpuGlass {
         area: [i32; 4],
         opacity: f32,
         tint: Option<windows_canvas::ColorF>,
+        live: Option<&LiveGlass>,
     ) -> crate::Theme {
         if self.failed {
             return theme;
@@ -650,7 +666,9 @@ impl GpuGlass {
         if let Some(control) = self.controls.get_mut(&key) {
             control.frame = self.stats.frames;
         }
-        let sample = crate::liquid_glass::foreground_sample(sources, area);
+        // Over a live wallpaper's frame the ink follows the picture as it is now.
+        let sample = (live.and_then(|live| live.sample_under(area)))
+            .unwrap_or_else(|| crate::liquid_glass::foreground_sample(sources, area));
         let previous = self.text_inks.get(&key).map(|(dark, _)| *dark);
         let foreground = theme.over_glass_with_previous_ink(&sample, opacity, tint, previous);
         self.text_inks

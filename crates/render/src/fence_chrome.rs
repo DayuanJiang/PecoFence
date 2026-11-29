@@ -171,7 +171,7 @@ pub enum Backdrop<'a> {
         rect: [i32; 4],
         scale: f32,
         /// A live wallpaper frame for this monitor: it replaces the still wallpaper.
-        live: Option<crate::gpu_glass::LiveGlass>,
+        live: Option<crate::gpu_glass::LiveGlass<'a>>,
     },
     /// DWM paints the material (system Acrylic); only a light tint layer is drawn here.
     SystemMaterial,
@@ -1091,6 +1091,7 @@ fn header_foreground(
         material,
         wallpaper,
         rect,
+        live,
         ..
     } = backdrop
     {
@@ -1120,6 +1121,7 @@ fn header_foreground(
                 ],
                 opacity,
                 tint,
+                live.as_ref(),
             )
             .with_label_color(theme.label_color);
     }

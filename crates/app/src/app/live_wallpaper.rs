@@ -882,8 +882,16 @@ impl App {
             live.realtime = false;
         }
         self.show_live_frames(&[], &[]);
+        self.live_streams_changed();
+    }
+
+    /// A stream started or ended. Its textures are GPU memory: the idle check must not take
+    /// them for growth, and those of a stream that ended go back to Windows with the next GPU
+    /// trim (the draws of live frames ask for none, see `FenceWindow::set_live_frames`).
+    fn live_streams_changed(&mut self) {
         self.ctx.bitmaps.borrow_mut().forget_live_wallpapers();
         self.gpu_baseline = None;
+        window::set_timer(self.control.hwnd(), TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
     }
 
     /// Hands the streams' newest frames to the fences, per monitor of `players` (see
@@ -1060,10 +1068,7 @@ impl App {
             self.show_live_frames(&players, &shown);
         }
         if moved {
-            // A stream's textures are GPU memory the idle check would take for growth, and a
-            // closed stream's go once nothing holds them.
-            self.ctx.bitmaps.borrow_mut().forget_live_wallpapers();
-            self.gpu_baseline = None;
+            self.live_streams_changed();
             self.tell_live_wallpaper();
         }
         let pending = players.iter().any(|p| !self.live_refused.contains(&p.1));

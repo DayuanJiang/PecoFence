@@ -66,6 +66,30 @@ pub(crate) struct LiveFrames {
     pub monitors: Vec<LiveFrame>,
 }
 
+impl LiveFrames {
+    /// The frame under the screen rectangle (`x`, `y`, `w`, `h`): the one of the monitor
+    /// its centre is on, as the backdrops are picked.
+    pub(crate) fn under(&self, (x, y, w, h): (i32, i32, i32, i32)) -> Option<&LiveFrame> {
+        let (cx, cy) = (x + w / 2, y + h / 2);
+        self.monitors.iter().find(|f| {
+            let r = f.monitor;
+            cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom
+        })
+    }
+}
+
+impl LiveFrame {
+    /// The frame for a plate at DPI scale `scale`: Liquid Glass shows it instead of the still
+    /// wallpaper, and picks the text colours over it from its sample.
+    pub(crate) fn glass(&self, scale: f32) -> pecofence_render::LiveGlass<'_> {
+        pecofence_render::LiveGlass {
+            texture: self.texture,
+            frost_sigma: pecofence_render::gpu_glass::LIVE_FROST_DIP * scale,
+            sample: self.sample.as_deref(),
+        }
+    }
+}
+
 /// The newest frame of the live wallpaper on `monitor`.
 pub(crate) struct LiveFrame {
     pub monitor: RECT,
