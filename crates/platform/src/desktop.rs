@@ -186,6 +186,27 @@ pub fn windows_of_class(class: &str) -> Vec<HWND> {
     out
 }
 
+/// The rectangles of other programs' windows that lie above every window of `fences` in the
+/// z-order: visible, not minimised, not cloaked, not click-through. A window among them that
+/// covers a monitor hides the fences there, whichever window has the foreground. During a
+/// Peek, and while Windows shows the desktop, the fences are above the other windows and the
+/// list is empty.
+pub fn windows_above(fences: &[HWND]) -> Vec<RECT> {
+    let own = std::process::id();
+    top_level_windows()
+        .into_iter()
+        .take_while(|hwnd| !fences.contains(hwnd))
+        .filter(|&hwnd| {
+            is_visible(hwnd)
+                && !is_iconic(hwnd)
+                && !is_cloaked(hwnd)
+                && window_pid(hwnd) != own
+                && ex_style(hwnd) & WS_EX_TRANSPARENT as u32 == 0
+        })
+        .map(crate::window::window_rect)
+        .collect()
+}
+
 /// Enumerates top-level windows in z-order (top to bottom).
 pub fn top_level_windows() -> Vec<HWND> {
     let mut out: Vec<HWND> = Vec::new();
