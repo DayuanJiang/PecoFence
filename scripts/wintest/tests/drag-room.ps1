@@ -128,7 +128,11 @@ if ($Part -match 'T') {
   Glide $g6[0] $g6[1] $c0[0] $c0[1] 6 12
   Glide $c0[0] $c0[1] $c9[0] $c9[1] 10 12
   $onWay = (Rooms $pos2)
+  # no caret to move in a fence that makes room: the cells the pointer crossed draw nothing
+  $aid = (FenceGet 'Alpha').id
+  $whole = @(LogSince $pos2 "content draw fence=$aid .*part=`"all`"").Count
   Start-Sleep -Milliseconds 700
+  Check 'T2 the pass over the cells does not draw the whole content at every cell' ($aid -and $whole -le 2) "fence ${aid}: whole-content draws during the pass over eight cells: $whole"
   Check 'T2 a pass over the fence opens one room, where the pointer came to rest' ($onWay -le 1 -and (Rooms $pos2) -ge 1 -and (Rooms $pos2) -le 2) "rooms right after the pass $onWay, after the rest $(Rooms $pos2)"
   Drop 1500
   Check 'T2 dropped on the last place' ((Short 'Alpha') -eq 'aa02 aa03 aa04 aa05 aa06 aa07 aa08 aa09 aa10 aa01') "Alpha [$(Short 'Alpha')]"

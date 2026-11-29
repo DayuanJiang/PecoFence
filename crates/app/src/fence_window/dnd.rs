@@ -2104,13 +2104,22 @@ impl FenceViewState {
         let now = Instant::now();
         let plate_before = self.plate_visible_target();
         let chrome_changed = self.drop_tab != tab;
-        let content_changed =
-            self.drop_item != folder || self.drop_insert != insert || self.drop_hover != wash;
+        let content_changed = self.drop_item != folder || self.drop_hover != wash;
+        let insert_moved = self.drop_insert != insert;
         self.drop_tab = tab;
         self.drop_item = folder;
         self.drop_insert = insert;
         let hold = spot.is_some_and(|s| s.tab.is_none() && (s.folder.is_some() || s.on_item));
+        let room_before = self.gap.as_ref().map(|g| g.at);
         let room = self.set_drop_gap(insert, hold);
+        // A new place between the icons moves the caret. Where the icons make room instead
+        // there is no caret, and nothing new to draw until the room is there (its timer
+        // draws it): every cell the pointer crossed drew the whole content once, 1.0 ms on a
+        // fence of 1920 x 1140 px and 2.5 ms with Liquid Glass.
+        let caret_idle = self.caret_alpha.target() == 0.0 && self.caret_alpha.is_done(now);
+        let content_changed = content_changed
+            || room_before != self.gap.as_ref().map(|g| g.at)
+            || (insert_moved && !(room && caret_idle));
         if self.drop_hover != wash {
             // Fluent fade in (83 ms) / direct exit (167 ms) for the fence-wide wash + ring.
             self.drop_hover = wash;
