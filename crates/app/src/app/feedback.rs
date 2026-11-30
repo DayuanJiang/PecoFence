@@ -69,6 +69,8 @@ pub(super) struct FeedbackState {
     /// The previous run's shareable log stops without its last line: it hung and was ended, or
     /// was ended from Task Manager. Its log goes with a report too.
     previous_run_unfinished: bool,
+    /// What a usage report says about such an end ([`end_words`]).
+    previous_run_words: Vec<(&'static str, &'static str)>,
     /// The crash balloon is up; clicking it opens the feedback form.
     crash_offer_pending: bool,
     /// Item menus are built without Windows' part (`windows-menu-off.marker` beside the
@@ -96,8 +98,77 @@ fn crash_field<'a>(log: &'a str, name: &str) -> Option<&'a str> {
     let line = log
         .lines()
         .find(|line| line.contains(": CRASH (unhandled exception)") || line.contains(HANG_END))?;
+    line_field(line, name)
+}
+
+/// The value of the field `name` in a line of a shareable log.
+fn line_field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     line.split_whitespace()
         .find_map(|w| w.strip_prefix(name)?.strip_prefix('='))
+}
+
+/// What a usage report says about a run that crashed or was cut off, read from its shareable
+/// log: `health` names with one of the fixed words written here, never a word of the log
+/// (`docs/USAGE_STATS.md` explains each).
+/// - `crashKind`: `panic`, `exception`, or `hang` when the hang watch ended the run.
+/// - `crashIn`, whose code it was in: `pecofence`, `windows` or `other` (another program's
+///   module), as crashlog's `module_owner`; a panic is PecoFence's own.
+/// - `stoppedIn`, where the log stops, the first of these that applies: `session_end` (Windows
+///   had announced the end of the session), `exiting` (PecoFence had begun to quit),
+///   `startup` (the start was not done), `shell_menu` or `command` (inside a command, by the
+///   crash line or the hang watch's last word; `shell_menu`: one that builds Windows' menu
+///   for a file), `not_responding` (the UI thread had stopped answering outside a command),
+///   `asleep` (the PC had gone to sleep and not come back), else `running`.
+fn end_words(log: &str) -> Vec<(&'static str, &'static str)> {
+    let mut words = Vec::new();
+    let crash = log.lines().find(|line| log_records_crash(line));
+    if let Some(line) = crash {
+        let panic = line.contains(": PANIC location=");
+        let kind = match line.contains(HANG_END) {
+            true => "hang",
+            false if panic => "panic",
+            false => "exception",
+        };
+        words.push(("crashKind", kind));
+        let owner = match line_field(line, "module_owner") {
+            Some("pecofence") => Some("pecofence"),
+            Some("windows") => Some("windows"),
+            Some("other") => Some("other"),
+            _ => panic.then_some("pecofence"),
+        };
+        words.extend(owner.map(|owner| ("crashIn", owner)));
+    }
+    // The hang watch's last word, when it is that the UI thread does not answer.
+    let stuck = log
+        .rfind(": UI thread not responding")
+        .filter(|&at| !log[at..].contains(": UI thread responding again"))
+        .and_then(|at| log[at..].lines().next());
+    // The command a line names, as a word (the hang watch writes `none` for none).
+    let inside = |line: &str| match line_field(line, "command")? {
+        "none" => None,
+        "ItemMenu" | "PeekSearchRowMenu" | "Prewarm" => Some("shell_menu"),
+        _ => Some("command"),
+    };
+    let asleep = log
+        .rfind(": system suspending")
+        .is_some_and(|at| !log[at..].contains(": system resumed"));
+    let stopped = if log.contains(": session ending") {
+        "session_end"
+    } else if log.contains(": quitting") {
+        "exiting"
+    } else if !log.contains(": startup done") {
+        "startup"
+    } else if let Some(word) = crash.and_then(inside) {
+        word
+    } else if let Some(line) = stuck {
+        inside(line).unwrap_or("not_responding")
+    } else if asleep {
+        "asleep"
+    } else {
+        "running"
+    };
+    words.push(("stoppedIn", stopped));
+    words
 }
 
 /// The module crashlog's line in a shareable log names as the faulting one
@@ -365,12 +436,14 @@ impl App {
         !self.feedback.previous_run_crashed && !self.feedback.previous_run_unfinished
     }
 
-    /// How the previous run ended, as `(crashed, cut off)`: a crash its log records, or a log
-    /// that stops without its last line (known once `offer_crash_feedback` ran).
-    pub(super) fn previous_run_end(&self) -> (bool, bool) {
+    /// How the previous run ended, as `(crashed, cut off, words)`: a crash its log records, or
+    /// a log that stops without its last line, and what a usage report says about either
+    /// ([`end_words`]; known once `offer_crash_feedback` ran).
+    pub(super) fn previous_run_end(&self) -> (bool, bool, Vec<(&'static str, &'static str)>) {
         (
             self.feedback.previous_run_crashed,
             self.feedback.previous_run_unfinished,
+            self.feedback.previous_run_words.clone(),
         )
     }
 
@@ -385,6 +458,13 @@ impl App {
                 .is_some_and(|log| !log_ends_normally(log));
         if self.feedback.previous_run_unfinished {
             tracing::info!("previous run did not end normally");
+        }
+        if !self.previous_run_ended_normally() {
+            let words = end_words(previous.as_deref().unwrap_or_default());
+            for (what, outcome) in &words {
+                tracing::info!(what, outcome, "previous run: how it ended");
+            }
+            self.feedback.previous_run_words = words;
         }
         // A menu extension that ended the last run would end this one at the same
         // right-click: Windows' part of the item menus stays out until the user asks for it.
@@ -653,10 +733,14 @@ impl App {
             "theme": format!(
                 "{}{}, {}",
                 if self.ctx.theme.borrow().liquid_glass { "LiquidGlass" } else { "Fluent" },
-                match (&settings.custom_theme, &self.custom_theme_error) {
-                    (None, _) => "",
-                    (Some(_), None) => " (custom theme)",
-                    (Some(_), Some(_)) => " (custom theme not loaded)",
+                match (settings.custom_theme.as_deref(), &self.custom_theme_error) {
+                    (None, _) => String::new(),
+                    (Some(_), Some(_)) => " (custom theme not loaded)".to_string(),
+                    // A ready-made theme by its name; a theme file's name stays out.
+                    (name, None) => match super::visuals::theme_label(name) {
+                        "file" => " (custom theme)".to_string(),
+                        ready => format!(" ({ready})"),
+                    },
                 },
                 if self.theme_mode == ThemeMode::Dark { "dark" } else { "light" }
             ),
@@ -833,6 +917,77 @@ mod tests {
         assert!(log_ends_normally(
             "t  INFO pecofence::app: process started\nt  INFO pecofence::app: tray exit\n"
         ));
+    }
+
+    #[test]
+    fn a_usage_report_gets_fixed_words_for_how_a_run_ended() {
+        let start = "t  INFO pecofence::app: process started\nt  INFO pecofence_platform::hangwatch: hang watch started\n";
+        let up = format!("{start}t  INFO pecofence::app: startup done ms=420 windows=6\n");
+        let words = |log: &str| {
+            let words = end_words(log);
+            let word = |name| words.iter().find(|(n, _)| *n == name).map(|(_, w)| *w);
+            (
+                word("crashKind"),
+                word("crashIn"),
+                word("stoppedIn").unwrap(),
+            )
+        };
+        // Cut off: only where the log stops.
+        assert_eq!(words(start), (None, None, "startup"));
+        assert_eq!(words(&up), (None, None, "running"));
+        let asleep = format!("{up}t  INFO pecofence::app: system suspending\n");
+        assert_eq!(words(&asleep), (None, None, "asleep"));
+        let awake = format!("{asleep}t  INFO pecofence::app: system resumed\n");
+        assert_eq!(words(&awake), (None, None, "running"));
+        // The hang watch's last word: outside a command, inside one, inside a menu's.
+        let stuck = format!(
+            "{up}t  WARN pecofence_platform::hangwatch: UI thread not responding ms=5000 command=none\nt  WARN pecofence_platform::hangwatch: UI thread stack stack=  C:\\Users\\me\\x.dll+0x1\n"
+        );
+        assert_eq!(words(&stuck), (None, None, "not_responding"));
+        let in_command = stuck.replace("command=none", "command=LaunchItem");
+        assert_eq!(words(&in_command), (None, None, "command"));
+        let in_menu = stuck.replace("command=none", "command=ItemMenu");
+        assert_eq!(words(&in_menu), (None, None, "shell_menu"));
+        let back = format!(
+            "{in_menu}t  INFO pecofence_platform::hangwatch: UI thread responding again ms=9000 command=ItemMenu\n"
+        );
+        assert_eq!(words(&back), (None, None, "running"));
+        let exiting = format!("{back}t  INFO pecofence::app: quitting reason=tray\n");
+        assert_eq!(words(&exiting), (None, None, "exiting"));
+        // Crashes: the kind, whose module, and the command the crash line names.
+        let wps = format!(
+            "{up}t ERROR pecofence_platform::crashlog: CRASH (unhandled exception) code=0xc0000005 at=qingshellext64.dll+0x1b7b3 command=ItemMenu module_owner=other access=read stack=  qingshellext64.dll+0x1b7b3\n"
+        );
+        assert_eq!(
+            words(&wps),
+            (Some("exception"), Some("other"), "shell_menu")
+        );
+        let gpu = format!(
+            "{up}t ERROR pecofence_platform::crashlog: CRASH (unhandled exception) code=0xc0000005 at=amdxx64.dll+0xd0c82 module_owner=windows stack=  amdxx64.dll+0xd0c82\n"
+        );
+        assert_eq!(words(&gpu), (Some("exception"), Some("windows"), "running"));
+        let panic = format!(
+            "{up}t ERROR pecofence: PANIC location=crates/app/src/x.rs:1:2 payload=boom command=MoveItems\n"
+        );
+        assert_eq!(words(&panic), (Some("panic"), Some("pecofence"), "command"));
+        let hang = format!(
+            "{in_menu}t ERROR pecofence_platform::hangwatch: HANG: ending to restart at=YunShellExt64.dll+0x4c2 command=ItemMenu module_owner=other stack=  ntdll.dll+0x1\n"
+        );
+        assert_eq!(words(&hang), (Some("hang"), Some("other"), "shell_menu"));
+        // During the start, and after Windows announced the end of the session.
+        let early = wps.replace("startup done", "tray icon at start");
+        assert_eq!(words(&early), (Some("exception"), Some("other"), "startup"));
+        let late = format!(
+            "{up}t  INFO pecofence::app: session ending: quitting close_app=false\n{}",
+            &gpu[up.len()..]
+        );
+        assert_eq!(
+            words(&late),
+            (Some("exception"), Some("windows"), "session_end")
+        );
+        // Only the words written in `end_words` come out, whatever the log holds.
+        let odd = wps.replace("module_owner=other", "module_owner=C:\\Users\\me");
+        assert_eq!(words(&odd), (Some("exception"), None, "shell_menu"));
     }
 
     #[test]

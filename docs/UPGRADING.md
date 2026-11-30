@@ -166,6 +166,17 @@ before it moved the first tool fence, holds the notes, clocks and example script
   larger than 0.5.0 allows) does not run there: 0.5.0 takes it for a plugin that needs a newer
   PecoFence. Its settings and data stay, and it runs again once a version that knows it is back.
 
+## Going back to 0.5.1
+
+0.5.1 and earlier do not know the ready-made themes of 主题风格 (纯色, 磨砂玻璃, 暖色, 夜蓝).
+With one of them chosen, the fences show Fluent or Liquid Glass there, and Settings › 主题风格
+says the theme file has an error: choose a style there. The choice comes back with the later
+version unless it was changed meanwhile.
+
+0.5.1 does not know 动态壁纸实时渲染 either: its first save drops the switch and 实时帧率, so
+both are back at their defaults (off, 30) when you return to the later version. The backup copy
+that 0.5.1 keeps of the later version's configuration still has them.
+
 ## Going back to an earlier version from a later one
 
 Versions after 0.3.1 record at every save which version made it (`savedBy` in

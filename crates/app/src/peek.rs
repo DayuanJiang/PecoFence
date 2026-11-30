@@ -41,6 +41,16 @@ pub fn set_key_fence(fence: HWND) {
     }
 }
 
+/// Whether the keys of this Peek go to `fence` (it was the fence clicked last).
+pub fn key_fence_is(fence: HWND) -> bool {
+    KEY_FENCE.load(std::sync::atomic::Ordering::Relaxed) == fence.0 as isize
+}
+
+/// Whether a fence was clicked in this Peek, so that the keys are that fence's.
+pub fn has_key_fence() -> bool {
+    KEY_FENCE.load(std::sync::atomic::Ordering::Relaxed) != 0
+}
+
 /// Sends a key message the dimmer received to the fence clicked last in this Peek, which acts on
 /// it as it does with the keyboard outside the Peek. Same UI thread: the fence reads the modifier
 /// state of this very key. False when no fence was clicked in this Peek (or it is gone).
@@ -206,7 +216,7 @@ impl PeekOverlay {
                                     && typing_key(vk)
                                     && !window::key_down(msg::VK_CONTROL)
                                     && !window::key_down(msg::VK_MENU)
-                                    && !crate::peek_search::is_open();
+                                    && !crate::peek_search::has_keyboard();
                                 if !to_box {
                                     tracing::debug!(
                                         typing = typing_key(vk),
@@ -366,6 +376,15 @@ impl PeekOverlay {
     /// How long ago the Peek began.
     pub fn age(&self, now: Instant) -> Duration {
         now.saturating_duration_since(self.started)
+    }
+
+    /// The keyboard goes from the search box to the primary dimmer, at once: both are windows
+    /// of this thread, so nothing waits as in `hand_focus`. The dimmer's WM_SETFOCUS asks the
+    /// app to put the fences and the box back above it. Whether the dimmer is in front now.
+    pub fn take_keys_from_box(&self) -> bool {
+        self.windows
+            .first()
+            .is_some_and(|w| window::claim_foreground(w.hwnd()))
     }
 
     /// Takes the keyboard back on the primary dimmer (another window took the foreground).

@@ -31,6 +31,20 @@ mod bindings;
     unused_imports
 )]
 mod store_bindings;
+// Windows.Graphics.Capture and the D3D11 it needs, kept apart from `bindings`
+// (tools/bindgen/capture.txt).
+#[allow(
+    non_snake_case,
+    non_upper_case_globals,
+    non_camel_case_types,
+    clippy::upper_case_acronyms,
+    clippy::missing_transmute_annotations,
+    clippy::useless_transmute,
+    clippy::useless_conversion,
+    dead_code,
+    unused_imports
+)]
+mod capture_bindings;
 // Windows.Media.Control, kept apart from `bindings` (tools/bindgen/media.txt).
 #[allow(
     non_snake_case,
@@ -72,10 +86,12 @@ pub mod http;
 pub mod ime;
 pub mod job;
 pub mod layered;
+pub mod live_capture;
 pub mod live_wallpaper;
 pub mod locale;
 pub mod media;
 pub mod memstats;
+pub mod menu_w11;
 pub mod monitors;
 pub mod msg;
 pub mod paint;
@@ -87,6 +103,7 @@ pub mod seer;
 pub mod shell;
 pub mod shell_icons;
 pub mod shell_menu;
+pub mod shell_new;
 pub mod shell_notify;
 pub mod store;
 pub mod sysinfo;

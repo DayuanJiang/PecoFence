@@ -6,7 +6,8 @@
 #   RecMetric 3.4                         # optional number to chart under the frames (e.g. MB, ms)
 #   RecStop                               # writes frames.tsv, marks.tsv, metric.tsv, stats.txt
 # Output: $PfShots\rec-<name>\NNNNN.jpg plus the tsv files; copy the folder back with the job.
-# frames.tsv: index, ms since start, cursor x, cursor y (relative to the region), buttons (1 left, 2 right).
+# frames.tsv: index, ms since start, cursor x, cursor y (relative to the region), buttons (1 left, 2 right,
+# 4 the pointer is the "not allowed" sign).
 # stats.txt: frames per second reached and the time per grab (EC2 boxes: 960x540 about 25 ms, so up
 # to about 30 frames per second; JPEG encoding about 2 ms).
 Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
@@ -23,6 +24,9 @@ public static class Rec {
   [StructLayout(LayoutKind.Sequential)] struct PT { public int X; public int Y; }
   [DllImport("user32.dll")] static extern bool GetCursorPos(out PT p);
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+  [StructLayout(LayoutKind.Sequential)] struct CI { public int cb; public int flags; public IntPtr h; public int x, y; }
+  [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CI ci);
+  [DllImport("user32.dll")] static extern IntPtr LoadCursorW(IntPtr inst, IntPtr id);
   static Thread worker; static volatile bool running; static Stopwatch clock;
   static string dir; static int rx, ry, rw, rh, interval;
   static List<byte[]> kept;
@@ -52,6 +56,9 @@ public static class Rec {
           using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(rx, ry, 0, 0, new Size(rw, rh));
           PT p; GetCursorPos(out p);
           int b = ((GetAsyncKeyState(0x01) & 0x8000) != 0 ? 1 : 0) | ((GetAsyncKeyState(0x02) & 0x8000) != 0 ? 2 : 0);
+          // The screen copy has no pointer in it: its "not allowed" shape (IDC_NO) is noted.
+          var ci = new CI(); ci.cb = Marshal.SizeOf(typeof(CI));
+          if (GetCursorInfo(ref ci) && ci.h == LoadCursorW(IntPtr.Zero, (IntPtr)32648)) b |= 4;
           if (kept != null) { using (var ms = new MemoryStream()) { bmp.Save(ms, codec, ep); kept.Add(ms.ToArray()); } }
           else bmp.Save(Path.Combine(dir, i.ToString("D5") + ".jpg"), codec, ep);
           lock (frames) frames.Add(i + "\t" + now + "\t" + (p.X - rx) + "\t" + (p.Y - ry) + "\t" + b);

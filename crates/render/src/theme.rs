@@ -16,7 +16,7 @@ pub enum ThemeMode {
     Dark,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
     pub mode: ThemeMode,
     pub liquid_glass: bool,

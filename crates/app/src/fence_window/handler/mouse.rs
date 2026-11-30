@@ -14,6 +14,30 @@ pub(super) fn on_setcursor(
 ) -> Option<isize> {
     let HandlerCtx { view, .. } = h;
     let hit = msg::lo_i16(lparam) as isize;
+    // Where nothing else decides the cursor: the arrow with the busy ring while an open is
+    // under way, the class arrow (DefWindowProc) otherwise.
+    let plain = || {
+        h.behavior.opening_in_background().then(|| {
+            window::set_standard_cursor(StandardCursor::AppStarting);
+            1
+        })
+    };
+    // A drag the lock refused: the "not allowed" sign while that press is held.
+    let refused = view
+        .try_borrow()
+        .ok()
+        .is_some_and(|g| g.as_ref().is_some_and(|v| v.lock_refused));
+    if refused {
+        if window::key_down(msg::VK_LBUTTON) {
+            window::set_standard_cursor(StandardCursor::No);
+            return Some(1);
+        }
+        if let Ok(mut guard) = view.try_borrow_mut()
+            && let Some(v) = guard.as_mut()
+        {
+            v.lock_refused = false;
+        }
+    }
     if hit == msg::HTCAPTION {
         // 鼠标移入时保持透明 with the title row folded away: the move cursor over the row
         // nobody sees says that the fence can be grabbed there.
@@ -25,7 +49,7 @@ pub(super) fn on_setcursor(
             window::set_standard_cursor(StandardCursor::SizeAll);
             return Some(1);
         }
-        return None;
+        return plain();
     }
     if hit != msg::HTCLIENT {
         return None;
@@ -54,7 +78,10 @@ pub(super) fn on_setcursor(
         return Some(1);
     }
     // A script fence's clickable row, the empty state's action row: the hand, as over a link.
-    if v.script_row_at(pt.x, pt.y).is_some() || v.empty_action_at(pt.x, pt.y) {
+    if v.script_row_at(pt.x, pt.y).is_some()
+        || v.empty_action_at(pt.x, pt.y)
+        || v.spill_mark_at(pt.x, pt.y)
+    {
         drop(guard);
         window::set_standard_cursor(StandardCursor::Hand);
         return Some(1);
@@ -68,7 +95,8 @@ pub(super) fn on_setcursor(
         window::set_standard_cursor(StandardCursor::Hand);
         return Some(1);
     }
-    None
+    drop(guard);
+    plain()
 }
 
 pub(super) fn on_mouseleave(
@@ -138,7 +166,8 @@ pub(super) fn on_mouseleave(
             | v.script_hover.take().is_some()
             | v.note_box_hover.take().is_some()
             | v.note_link_hover.take().is_some()
-            | v.hover_empty_action(None);
+            | v.hover_empty_action(None)
+            | v.hover_spill_mark(None);
         // Onto the caption part of the title row (a gap between tabs): still the row, as in
         // WM_NCMOUSELEAVE; this message can come after the WM_NCMOUSEMOVE there.
         let c = window::screen_to_client(hwnd, pt);
@@ -186,7 +215,7 @@ pub(super) fn on_lbuttondown(
         v.cancel_pending_rename();
         v.suppress_dblclk = false;
         v.dblclk_blank = v.hit_item(x, y).is_none();
-        v.hide_tip();
+        v.hide_tip_now("press");
         // A press ends the short wait of hover switches that follow each other, and of rolled
         // fences that expand one after the other.
         v.tab_hover_quick = false;
@@ -196,6 +225,7 @@ pub(super) fn on_lbuttondown(
         // else has taken the press: the scrollbar, a tab, a header, a tool's row and an icon
         // all return or go on before that.
         v.lock_press = None;
+        v.lock_refused = false;
         let on_locked_edge = v.locked && {
             let pt = window::client_to_screen(hwnd, pecofence_platform::POINT { x, y });
             super::nc::lock_refuses(v, &window::window_rect(hwnd), pt.x, pt.y)
@@ -219,6 +249,30 @@ pub(super) fn on_lbuttondown(
             drop(guard);
             tracing::info!(%fence, "filter tag: × clears the filter");
             queue.push(Command::ClearFenceFilter(fence));
+            return Some(0);
+        }
+        // A hover expansion took the arrow away from under the resting pointer, and the click
+        // meant for it lands here: the fence is kept open, as by the arrow.
+        if v.rested_on_arrow(x, y) {
+            tracing::info!(fence = %fence_id, "click where the arrow was before the hover expansion moved it: the fence is kept open");
+            v.peek_arrow_at = None;
+            v.peeking = false;
+            // The arrow is still away from the pointer: the next press here rolls it up.
+            let p = window::cursor_pos();
+            v.arrow_click_at = Some(((p.x, p.y), Instant::now()));
+            drop(guard);
+            queue.push(Command::CommitExpanded(fence_id));
+            queue.push(Command::RaiseFence(hwnd));
+            return Some(0);
+        }
+        // A click on the arrow opened the fence and took the arrow away from under the pointer
+        // (向上展开, a row at the bottom of the screen): the next click at that place rolls it up.
+        if v.arrow_click_rest(x, y) {
+            tracing::info!(fence = %fence_id, "second click where the arrow was before its click opened the fence: the fence rolls up");
+            v.arrow_click_at = None;
+            drop(guard);
+            queue.push(Command::ToggleRollUp(fence_id));
+            queue.push(Command::RaiseFence(hwnd));
             return Some(0);
         }
         // Up button / chevron: pressed look now, action on release inside. In a title-row tab
@@ -358,6 +412,12 @@ pub(super) fn on_lbuttondown(
             queue.push(Command::RaiseFence(hwnd));
             return Some(0);
         }
+        if let Some(cmd) = v.spill_mark_press(x, y) {
+            tracing::info!(fence = %v.fence_id, "「桌面」's +N mark clicked");
+            drop(guard);
+            queue.push(cmd);
+            return Some(0);
+        }
         if let Some(cmd) = v.empty_action_press(x, y) {
             drop(guard);
             queue.push(cmd);
@@ -382,11 +442,25 @@ pub(super) fn on_lbuttondown(
                 // double-click rename.
                 let press = press_item(&mut v.selected, &mut v.range_anchor, i, shift, ctrl);
                 v.anchor_index = Some(i);
+                // A click that brings the fence back from behind another program's window
+                // only selects, as on Windows' desktop: the second click that renames is one
+                // made while the fence already had the keyboard (in a Peek: the keys).
+                let had_keyboard = if v.behavior.floating.get() {
+                    crate::peek::key_fence_is(hwnd)
+                } else {
+                    desktop::foreground_window() == hwnd
+                };
+                if press.was_sole_selected && !had_keyboard {
+                    tracing::debug!(
+                        item = i,
+                        "press on the selected icon while the fence had no keyboard: no rename by this click"
+                    );
+                }
                 v.drag = Some(DragState {
                     start: (x, y),
                     item: i,
                     collapse_on_up: press.collapse_on_up,
-                    was_sole_selected: press.was_sole_selected,
+                    was_sole_selected: press.was_sole_selected && had_keyboard,
                     deselect_on_up: press.deselect_on_up,
                     open_on_up: h.behavior.single_click.get() && !ctrl && !shift,
                 });
@@ -491,6 +565,7 @@ pub(super) fn on_lbuttonup(
     flush_window_drag(view, hwnd, Instant::now(), Some((release.x, release.y)));
     let remote = view.borrow_mut().as_mut().and_then(|v| {
         v.detach_pending = false;
+        v.merge_carry(false);
         v.remote_drag.take()
     });
     if let Some(drag) = remote {
@@ -677,17 +752,30 @@ pub(super) fn on_lbuttonup(
                     v.peeking = false;
                     queue.push(Command::CommitExpanded(fence_id));
                 } else {
+                    // Opening may take the title row away from under the pointer: the next
+                    // press at this place is then still the arrow's (`arrow_click_rest`).
+                    v.arrow_click_at = v.roll_target().then(|| {
+                        let p = window::cursor_pos();
+                        ((p.x, p.y), Instant::now())
+                    });
                     queue.push(Command::ToggleRollUp(fence_id));
                 }
             }
-            // A fence collapsed to its left tab column has no chevron: a click on a tab (not
-            // a drag) expands it on that tab, which the press already switched to.
+            // A click on a tab (not a drag) of a fence that rests rolled up opens it on that
+            // tab, which the press already switched to: a fence collapsed to its left tab
+            // column has no chevron, and in a title row the click only moved the highlight (with
+            // 单击标题时 or 只在双击标题或点箭头时; a hover expansion has opened it already).
             PressTarget::Tab(_)
                 if matches!(tab_drag, Some((.., false)))
-                    && v.column_collapsed
                     && v.rolled_up
+                    && !v.peeking
                     && v.roll_anim.is_none() =>
             {
+                tracing::info!(
+                    fence = %fence_id,
+                    column = v.column_collapsed,
+                    "tab clicked on a rolled-up fence: it opens on that tab"
+                );
                 // The next press may arrive as WM_LBUTTONDBLCLK; it must not collapse the
                 // fence this click just expanded.
                 v.suppress_dblclk = true;
@@ -715,24 +803,34 @@ pub(super) fn on_lbuttonup(
             && !d.open_on_up
             && v.selected.len() == 1
             && v.selected.contains(&d.item)
-            && v.label_hit(x, y, d.item)
             && let Some(it) = v.items.get(d.item)
         {
-            // Explorer's slow double-click: a second click on the label of
-            // the already-selected item renames it once the double-click
-            // interval has passed (a real double-click cancels this).
-            v.pending_rename = Some(it.id);
-            window::set_timer(
-                hwnd,
-                TIMER_RENAME,
-                pecofence_platform::sysparams::double_click_time_ms(),
+            // Explorer's slow double-click: a second click on the text of the
+            // already-selected item's name renames it once the double-click
+            // interval has passed (a real double-click cancels this). The icon and
+            // the room beside or under a short name only keep it selected.
+            let on_text = v.label_hit(x, y, d.item);
+            tracing::debug!(
+                item = d.item,
+                on_text,
+                "second click on the selected icon: a rename waits only when it is on the name's text"
             );
+            if on_text {
+                v.pending_rename = Some(it.id);
+                window::set_timer(
+                    hwnd,
+                    TIMER_RENAME,
+                    pecofence_platform::sysparams::double_click_time_ms(),
+                );
+            }
         }
         // Explorer's single-click open: a click without a drag opens the item.
         if d.open_on_up
             && let Some(it) = v.items.get(d.item)
         {
-            open_items(v, queue, vec![it.id]);
+            let id = it.id;
+            need_content |= v.begin_launch_dip(&[id], "single click");
+            open_items(v, queue, vec![id]);
         }
     }
     if need_content && !v.rolled_up {
@@ -778,6 +876,7 @@ pub(super) fn on_capturechanged(
             );
         }
         v.detach_pending = false;
+        v.merge_carry(false);
         if let Some(rd) = v.remote_drag.take() {
             hide_drag_feedback(&v.behavior);
             for (fence, hwnd) in std::iter::once((rd.fence, rd.hwnd))
@@ -833,7 +932,7 @@ pub(super) fn on_lbuttondblclk(
     if let Some(v) = guard.as_mut() {
         // A real double-click launches; it never renames.
         v.cancel_pending_rename();
-        v.hide_tip();
+        v.hide_tip_now("double-click");
         v.end_focus_mark();
         if let Some(col) = v.divider_hit(x, y) {
             // Explorer: double-clicking a divider sizes the column to fit.
@@ -880,7 +979,7 @@ pub(super) fn on_lbuttondblclk(
         }
         // A script row acts once per double-click: a link opens one tab. So does the empty
         // state's action row.
-        if v.script_row_at(x, y).is_some() || v.empty_action_at(x, y) {
+        if v.script_row_at(x, y).is_some() || v.empty_action_at(x, y) || v.spill_mark_at(x, y) {
             return Some(0);
         }
         // The folder glyph at a portal's root opens Explorer once per double-click.
@@ -909,9 +1008,45 @@ pub(super) fn on_lbuttondblclk(
         if let Some(i) = v.hit_item(x, y)
             && let Some(item) = v.items.get(i)
         {
+            // Presses three and four of a quick row on a folder that opened in the fence: the
+            // first pair showed the folder's files within 0.06 s, and this pair, on the same
+            // spot within the double-click time, would open whatever stands there now, which
+            // nobody has seen yet (stress round 2026-11-27: four presses started a program
+            // inside the folder 3 times of 3).
+            let now = Instant::now();
+            let (near_x, near_y) = window::drag_threshold();
+            let unseen = v
+                .item_dblclk
+                .replace((now, x, y))
+                .is_some_and(|(at, px, py)| {
+                    now.duration_since(at).as_millis()
+                        < u128::from(pecofence_platform::sysparams::double_click_time_ms())
+                        && (x - px).abs() <= near_x
+                        && (y - py).abs() <= near_y
+                        && v.navigated_at.is_some_and(|shown| shown >= at)
+                });
             // With single-click open the first click of the pair opened it already.
-            if !h.behavior.single_click.get() {
-                open_items(v, queue, vec![item.id]);
+            if h.behavior.single_click.get() {
+            } else if unseen {
+                tracing::debug!(
+                    fence = %fence_id,
+                    "double-click on an icon ignored: the fence showed another folder since the double-click before it, on this spot within the double-click time"
+                );
+            } else if window::key_down(msg::VK_MENU) {
+                // Alt + double-click: the item's 属性, as on Windows' desktop and in Explorer
+                // (Alt+Enter's way); it started the program.
+                tracing::debug!(fence = %fence_id, "Alt + double-click on an icon: its properties, no open");
+                queue.push(Command::ItemProperties {
+                    fence: v.active,
+                    items: vec![item.id],
+                });
+            } else {
+                let id = item.id;
+                let dips = v.begin_launch_dip(&[id], "double-click");
+                open_items(v, queue, vec![id]);
+                if dips {
+                    let _ = v.redraw_content();
+                }
             }
         } else if v.tab_at(x, y).is_some() && !std::mem::take(&mut v.suppress_dblclk) {
             queue.push(Command::ToggleRollUp(fence_id));
@@ -1007,7 +1142,7 @@ pub(super) fn on_rbuttonup(
     };
     let pt = window::cursor_pos();
     v.cancel_pending_rename();
-    v.hide_tip();
+    v.hide_tip_now("right-click");
     if v.header_band_hit(x, y) {
         // Explorer: right-click on the column header = column chooser.
         queue.push(Command::HeaderMenu {
@@ -1043,6 +1178,7 @@ pub(super) fn on_rbuttonup(
             let cmd = Command::ItemMenu {
                 fence: v.active,
                 items: v.selected_ids(),
+                lead: Some(v.items[i].id),
                 x: pt.x,
                 y: pt.y,
             };
@@ -1224,7 +1360,7 @@ pub(super) fn on_mousewheel(
     let ctrl = wparam & msg::MK_CONTROL as usize != 0;
     let mut guard = view.borrow_mut();
     if let Some(v) = guard.as_mut() {
-        v.hide_tip();
+        v.hide_tip_now("wheel");
         if v.scrollbar_pressed() {
             // The thumb drag / track or arrow repeat owns the offset (Win32
             // SB_THUMBTRACK ignores the wheel): a notch would start a glide
@@ -1361,9 +1497,15 @@ pub(super) fn on_mousewheel(
             }
             tracing::debug!(fence = %v.active, from = v.scroll_target(), step, to = target, "wheel over a tool fence's text: to a line's top");
         }
+        let was_gliding = v.scroll_anim.is_some();
+        let from = v.scroll_y;
         v.scroll_to_by_wheel(target, cap);
-        if v.scroll_anim.is_none() {
-            // Animations off: the offset snapped, draw it now.
+        // The hover does not wait for the glide's end.
+        let hover_moved = v.hover_follows_wheel(pt.x, pt.y, was_gliding);
+        if v.scroll_anim.is_none() && (v.scroll_y != from || hover_moved) {
+            // Animations off: the offset snapped, draw it now. A notch at the end of the
+            // content moves nothing and draws nothing (it drew every icon in view again; the
+            // scrollbar it brings back draws itself).
             if v.marquee.is_some() {
                 // The band is anchored to the content: re-select under it.
                 v.update_marquee_selection();

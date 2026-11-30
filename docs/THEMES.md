@@ -6,25 +6,43 @@ the Liquid Glass lens, the corners, the shadow, the fonts, the colours, and the 
 of text on the wallpaper. Sizes and layout (title bar height, icon spacing) stay as they are,
 so a theme never moves or resizes a fence.
 
-## Using a theme
+## The ready-made themes
 
-1. Settings › 常规 › 主题风格: choose the third tile, 自定义 · 主题文件. Its row shows in the same
-   card; 打开主题文件夹 there opens the `themes` folder next to
-   `config.json` (`%APPDATA%\PecoFence\themes`; the portable edition uses `config\themes` next to
-   the program). When the folder is missing, the button makes it and puts three example
-   themes in it, named in the interface language: Frosted Glass (a frosted Liquid Glass), Warm
-   (Fluent in warm colours) and Rounded (Fluent with larger corners and a softer shadow).
-   Deleted examples do not come back.
-2. Put a theme file there, or copy an example and change it. Each `.json` file is one theme,
-   and its file name is the name Settings lists.
-3. Choose it in the list of that row (choosing the tile takes the first file at once). A click
-   on the Fluent or Liquid Glass tile goes back to that built-in style.
+Settings › 常规 › 外观 › 主题风格 shows a card for each built-in style, Fluent and Liquid Glass,
+and for each of four ready-made themes; one click applies a card.
+
+| Card | Name in `customTheme` | What it is |
+|---|---|---|
+| 纯色 | `builtin:solid` | A plate that covers the wallpaper: light in light mode, dark in dark mode. |
+| 磨砂玻璃 | `builtin:frosted` | Liquid Glass with frosting and rounder corners. |
+| 暖色 | `builtin:warm` | Fluent in warm colours with an orange accent. |
+| 夜蓝 | `builtin:midnight` | A dark blue plate with white text in both colour modes. |
+
+They are theme files like any other and need no `themes` folder; their files are in the
+repository under [`ui/themes`](../ui/themes), to read and to copy from.
+
+## A theme of your own
+
+1. Under the cards, open 「用主题文件自己做一个」. 打开主题文件夹 there opens the `themes` folder
+   next to `config.json` (`%APPDATA%\PecoFence\themes`; the portable edition uses
+   `config\themes` next to the program). When the folder is missing, the button makes it and
+   puts one theme file in it, 我的主题 (named in the interface language): a copy of 暖色 to
+   change. A file you delete does not come back.
+2. Put a theme file there, or copy one and change it. Each `.json` file is one theme, and its
+   file name is the name Settings lists.
+3. Choose it in the list of that row. A click on a card goes back to that style or theme.
+
+Up to 0.5.1 a new `themes` folder got three example themes (Frosted Glass, Warm, Rounded, named
+in the interface language). The cards took their place: an example that is still as it was
+written is listed only while it is the chosen theme, and a copy you changed is listed like any
+theme of your own.
 
 The fences change as soon as the chosen file is saved, so you can keep the file open in an
 editor and try values. When the file cannot be read or has a mistake, the fences keep the
 built-in style, and Settings shows what is wrong (the log has the same line).
 
-From a terminal: `pecofence-cli settings set customTheme "Frosted Glass" --string`, and
+From a terminal: `pecofence-cli settings set customTheme "My theme" --string` for a theme file,
+`pecofence-cli settings set customTheme builtin:solid --string` for a ready-made theme, and
 `pecofence-cli settings set customTheme null` to go back.
 
 ## The file
@@ -32,12 +50,12 @@ From a terminal: `pecofence-cli settings set customTheme "Frosted Glass" --strin
 ```json
 {
   "base": "liquidGlass",
-  "blur": 8,
-  "refraction": 0.85,
-  "rimLight": 1.2,
+  "blur": 18,
+  "refraction": 0.6,
+  "rimLight": 1.3,
   "cornerRadius": 22,
-  "light": { "tint": "#FFFFFF38", "luminosity": 0.15 },
-  "dark": { "tint": "#1E212866", "luminosity": 0.15 }
+  "light": { "tint": "#FFFFFF99", "luminosity": 0.35 },
+  "dark": { "tint": "#1A1D24B3", "luminosity": 0.25 }
 }
 ```
 
@@ -106,7 +124,7 @@ colour each.
 
 | Key | Where it shows |
 |---|---|
-| `glassLayerFill` | The layer over the wallpaper on every fence. |
+| `glassLayerFill` | The layer over the wallpaper on every fence. With full opacity (`FF`) it is an opaque plate: a Fluent fence shows the wallpaper through its frosting, whatever the `tint`, until this layer covers it. |
 | `solidFill` | The plate where no wallpaper shows: without a wallpaper picture, the 更厚实 opacity, a floating Liquid Glass fence. |
 | `layerFill` | The scrollbar track. |
 | `glassRimTop`, `glassRimBottom` | Fluent: the edge and its sheen, at the top and at the bottom. Liquid Glass lights its own rim (see `rimLight`). |
@@ -173,14 +191,17 @@ leaves dark text as it is:
 
 ## A Fluent example
 
+暖色:
+
 ```json
 {
   "base": "fluent",
   "accent": "#E8710A",
+  "cornerRadius": 12,
   "light": {
     "tint": "#FFDDB8CC",
     "luminosity": 0.3,
-    "glassLayerFill": "#FFF0DC59",
+    "glassLayerFill": "#FFEBD2B3",
     "textPrimary": "#3B2412",
     "textSecondary": "#6B4A2E",
     "tabActiveFill": "#FFFFFFCC",
@@ -188,10 +209,35 @@ leaves dark text as it is:
   },
   "dark": {
     "tint": "#3A2414D9",
-    "glassLayerFill": "#2A180C40",
+    "glassLayerFill": "#33200FB3",
     "textPrimary": "#FFF3E6",
     "textSecondary": "#F2DCC6",
     "tabActiveFill": "#FFE4C833"
+  }
+}
+```
+
+## An opaque plate
+
+纯色 (feedback #234): the layer over the wallpaper is solid, with a thin edge.
+
+```json
+{
+  "base": "fluent",
+  "cornerRadius": 6,
+  "shadowBlur": 10,
+  "shadowOffset": 3,
+  "light": {
+    "glassLayerFill": "#F3F3F3FF",
+    "glassRimTop": "#00000033",
+    "glassRimBottom": "#00000033",
+    "shadowOpacity": 0.22
+  },
+  "dark": {
+    "glassLayerFill": "#202020FF",
+    "glassRimTop": "#FFFFFF33",
+    "glassRimBottom": "#FFFFFF33",
+    "shadowOpacity": 0.45
   }
 }
 ```

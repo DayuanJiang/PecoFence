@@ -1,7 +1,8 @@
 //! What the 电脑状态 example shows, read from Windows directly: the CPU load, the memory in
 //! use, the local drives' free space and this PC's IPv4 address on the network. The example's
 //! PowerShell asks WMI for the same numbers; PowerShell kept running for that took about
-//! 100 MB of memory, these calls take next to none.
+//! 100 MB of memory, these calls take next to none. Plugins get the same numbers through
+//! `pf.sys`, and each graphics card's load and temperature.
 
 use crate::bindings::*;
 use crate::wide::to_wide;
@@ -234,6 +235,258 @@ fn connector_present(luid: IF_LUID) -> bool {
     flags & 0b100 != 0
 }
 
+/// A graphics card: an adapter that renders on hardware with a driver of its own. Windows'
+/// software renderer and the basic display adapter are none, so a PC or a virtual machine
+/// without a graphics card has no card.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Gpu {
+    /// Windows' id of the adapter (the LUID's high and low part), which the performance
+    /// counters name it by.
+    pub id: (i32, u32),
+    pub name: String,
+    /// In whole degrees Celsius; None when the driver tells none (most built-in graphics).
+    pub temperature: Option<u32>,
+}
+
+/// `D3DKMT_ADAPTERTYPE`: bit 0 RenderSupported, bit 2 SoftwareDevice.
+fn renders_on_hardware(kind: u32) -> bool {
+    kind & 0b001 != 0 && kind & 0b100 == 0
+}
+
+/// The driver's temperature (tenths of a degree Celsius; 0 when it has none) in whole degrees.
+fn whole_degrees(tenths: u32) -> Option<u32> {
+    (tenths > 0).then_some((tenths + 5) / 10)
+}
+
+/// One `D3DKMTQueryAdapterInfo` answer of the plain struct `T`, asked with `T`'s zero value.
+fn adapter_info<T: Default>(adapter: D3DKMT_HANDLE, kind: KMTQUERYADAPTERINFOTYPE) -> Option<T> {
+    let mut data = T::default();
+    let mut query = D3DKMT_QUERYADAPTERINFO {
+        hAdapter: adapter,
+        Type: kind,
+        pPrivateDriverData: std::ptr::addr_of_mut!(data).cast(),
+        PrivateDriverDataSize: size_of::<T>() as u32,
+    };
+    // SAFETY: `data` is a live `T` of the size given, which Windows fills.
+    (unsafe { D3DKMTQueryAdapterInfo(&mut query) }.0 >= 0).then_some(data)
+}
+
+/// The graphics cards, read from the graphics kernel (gdi32's D3DKMT calls, a few system
+/// calls a standard user may make), and every adapter Windows listed with what decided whether
+/// it counts, for the log. `software`: Windows' software renderer counts too (tests on PCs
+/// without a card).
+pub fn gpus(software: bool) -> (Vec<Gpu>, String) {
+    // Windows lists at most 16 adapters (MAX_ENUM_ADAPTERS).
+    let mut list = [D3DKMT_ADAPTERINFO::default(); 16];
+    let mut all = D3DKMT_ENUMADAPTERS2 {
+        NumAdapters: list.len() as u32,
+        pAdapters: list.as_mut_ptr(),
+    };
+    // SAFETY: room for `NumAdapters` entries; Windows opens each adapter it lists.
+    let status = unsafe { D3DKMTEnumAdapters2(&mut all) };
+    let count = if status.0 >= 0 {
+        (all.NumAdapters as usize).min(list.len())
+    } else {
+        0
+    };
+    let mut gpus = Vec::new();
+    let mut seen = format!("status={:#x} adapters={count}", status.0);
+    for a in &list[..count] {
+        let kind = adapter_info::<D3DKMT_ADAPTERTYPE>(a.hAdapter, KMTQAITYPE_ADAPTERTYPE)
+            // SAFETY: the union's plain 32-bit form.
+            .map(|t| unsafe { t.Anonymous.Value });
+        let counts = kind.is_some_and(|k| renders_on_hardware(k) || (software && k & 0b001 != 0));
+        let mut warmth = "not asked";
+        if counts {
+            // Since Windows 10 1803, from drivers that measure it; others refuse or say 0.
+            let perf =
+                adapter_info::<D3DKMT_ADAPTER_PERFDATA>(a.hAdapter, KMTQAITYPE_ADAPTERPERFDATA);
+            let temperature = perf.and_then(|p| whole_degrees(p.Temperature));
+            warmth = match (perf, temperature) {
+                (None, _) => "refused",
+                (_, None) => "none",
+                _ => "given",
+            };
+            let name = adapter_info::<D3DKMT_ADAPTERREGISTRYINFO>(
+                a.hAdapter,
+                KMTQAITYPE_ADAPTERREGISTRYINFO,
+            )
+            .map(|r| {
+                String::from_utf16_lossy(
+                    r.AdapterString
+                        .split(|c| *c == 0)
+                        .next()
+                        .unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default();
+            gpus.push(Gpu {
+                id: (a.AdapterLuid.HighPart, a.AdapterLuid.LowPart),
+                name,
+                temperature,
+            });
+        }
+        seen.push_str(&format!(
+            "; kind={kind:x?} counts={counts} temperature={warmth}"
+        ));
+        // SAFETY: the handle D3DKMTEnumAdapters2 opened, closed once.
+        let _ = unsafe {
+            D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER {
+                hAdapter: a.hAdapter,
+            })
+        };
+    }
+    (gpus, seen)
+}
+
+/// The adapter, the card in a linked set and the engine of one instance of Windows' "GPU
+/// Engine" counters, named `pid_4712_luid_0x00000000_0x0000D3A1_phys_0_eng_3_engtype_3D`.
+fn engine_of(instance: &str) -> Option<((i32, u32), u32, u32)> {
+    let parts: Vec<&str> = instance.split('_').collect();
+    let after = |key: &str| Some(&parts[parts.iter().position(|p| *p == key)? + 1..]);
+    let hex = |s: &&str| u32::from_str_radix(s.strip_prefix("0x")?, 16).ok();
+    let luid = after("luid")?;
+    let (high, low) = (hex(luid.first()?)?, hex(luid.get(1)?)?);
+    let card = after("phys")?.first()?.parse().ok()?;
+    let engine = after("eng")?.first()?.parse().ok()?;
+    Some(((high as i32, low), card, engine))
+}
+
+/// Each adapter's load in percent, as Task Manager's GPU figure: every process' share of an
+/// engine added up, then the busiest engine of the adapter. `shares`: the counter instances
+/// with their percent.
+fn busiest_engines<'a>(shares: impl Iterator<Item = (&'a str, f64)>) -> Vec<((i32, u32), u32)> {
+    let mut engines = std::collections::BTreeMap::new();
+    for (instance, percent) in shares {
+        if let Some(engine) = engine_of(instance) {
+            *engines.entry(engine).or_insert(0.0) += percent.max(0.0);
+        }
+    }
+    let mut adapters = std::collections::BTreeMap::new();
+    for ((adapter, _, _), percent) in engines {
+        let most: &mut f64 = adapters.entry(adapter).or_insert(0.0);
+        *most = most.max(percent);
+    }
+    (adapters.into_iter())
+        .map(|(adapter, percent)| (adapter, (percent.round() as u32).min(100)))
+        .collect()
+}
+
+const PDH_MORE_DATA: i32 = 0x8000_07D2_u32 as i32;
+const PDH_NO_DATA: i32 = 0x8000_07D5_u32 as i32;
+
+/// Windows' "GPU Engine" performance counters (Windows 10 1709 and later), which Task Manager
+/// shows and a standard user may read: how much of the time each engine of each adapter ran
+/// for each process. Opened once and asked again and again; pdh.dll is loaded with the first
+/// one (the app delay-loads it).
+pub struct GpuLoads {
+    query: PDH_HQUERY,
+    counter: PDH_HCOUNTER,
+    /// The answer's buffer, kept between reads (8-byte units: the items hold pointers).
+    buffer: Vec<u64>,
+}
+
+// SAFETY: the handles are plain values PDH takes on any thread; `&mut self` keeps two threads
+// from asking at once.
+unsafe impl Send for GpuLoads {}
+
+impl GpuLoads {
+    /// Opens the counters and takes the first sample (a load is measured between two); the
+    /// PDH status when Windows has no such counters or they cannot be read.
+    pub fn open() -> Result<Self, u32> {
+        let mut loads = Self {
+            query: PDH_HQUERY::default(),
+            counter: PDH_HCOUNTER::default(),
+            buffer: Vec::new(),
+        };
+        let path = to_wide(r"\GPU Engine(*)\Utilization Percentage");
+        // SAFETY (the three calls): live out values, the path is NUL-terminated, and the query
+        // is the one just opened. A query that was opened is closed by Drop, also on the
+        // error paths.
+        let mut status = unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut loads.query) }.0;
+        if status == 0 {
+            status = unsafe {
+                PdhAddEnglishCounterW(loads.query, PCWSTR(path.as_ptr()), 0, &mut loads.counter)
+            }
+            .0;
+        }
+        if status == 0 {
+            status = unsafe { PdhCollectQueryData(loads.query) }.0;
+        }
+        // No instance yet (no program draws on a card right now) is no error.
+        if status == 0 || status == PDH_NO_DATA {
+            Ok(loads)
+        } else {
+            Err(status as u32)
+        }
+    }
+
+    /// Each adapter's load since the last read (or since `open`), by its id; an adapter no
+    /// program used in that time is not in the list (its load is 0).
+    pub fn read(&mut self) -> Result<Vec<((i32, u32), u32)>, u32> {
+        // SAFETY: the query `open` made.
+        let status = unsafe { PdhCollectQueryData(self.query) }.0;
+        if status == PDH_NO_DATA {
+            return Ok(Vec::new());
+        }
+        if status != 0 {
+            return Err(status as u32);
+        }
+        let mut count = 0u32;
+        // The instances come and go with the programs: ask for the size, and again when more
+        // arrived in between.
+        for _ in 0..4 {
+            let mut bytes = (self.buffer.len() * 8) as u32;
+            let items = self
+                .buffer
+                .as_mut_ptr()
+                .cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+            // SAFETY: `buffer` is `bytes` long and 8-byte aligned; with 0 bytes PDH only
+            // tells the size.
+            let status = unsafe {
+                PdhGetFormattedCounterArrayW(
+                    self.counter,
+                    PDH_FMT_DOUBLE | PDH_FMT_NOCAP100,
+                    &mut bytes,
+                    &mut count,
+                    (bytes > 0).then_some(items),
+                )
+            }
+            .0;
+            if status == PDH_MORE_DATA {
+                self.buffer = vec![0; (bytes as usize).div_ceil(8) + 64];
+                continue;
+            }
+            if status != 0 {
+                return Err(status as u32);
+            }
+            // SAFETY (both blocks): PDH wrote `count` items at the start of the buffer, each
+            // with a NUL-terminated name inside the buffer.
+            let items = unsafe { std::slice::from_raw_parts(items, count as usize) };
+            let names: Vec<String> = (items.iter())
+                .map(|i| unsafe { i.szName.to_string() }.unwrap_or_default())
+                .collect();
+            // CStatus 0 and 1: valid data, new data. An instance that came after the last
+            // read has no load yet.
+            let shares = (items.iter().zip(&names))
+                .filter(|(i, _)| i.FmtValue.CStatus <= 1)
+                // SAFETY: the value was asked for as a double.
+                .map(|(i, name)| (name.as_str(), unsafe { i.FmtValue.Anonymous.doubleValue }));
+            return Ok(busiest_engines(shares));
+        }
+        Err(PDH_MORE_DATA as u32)
+    }
+}
+
+impl Drop for GpuLoads {
+    fn drop(&mut self) {
+        if !self.query.0.is_null() {
+            // SAFETY: the query `open` made, closed once (its counter goes with it).
+            let _ = unsafe { PdhCloseQuery(self.query) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,5 +578,108 @@ mod tests {
         };
         assert_eq!(b.load_since(&a), 25);
         assert_eq!(a.load_since(&a), 0);
+    }
+
+    #[test]
+    fn gpu_load_is_the_busiest_engine_and_only_hardware_adapters_count() {
+        assert_eq!(
+            engine_of("pid_4712_luid_0x00000000_0x0000D3A1_phys_0_eng_3_engtype_3D"),
+            Some(((0, 0xD3A1), 0, 3))
+        );
+        assert_eq!(
+            engine_of("pid_88_luid_0x00000001_0x00012f4b_phys_1_eng_11_engtype_VideoDecode"),
+            Some(((1, 0x12F4B), 1, 11))
+        );
+        assert_eq!(engine_of("_Total"), None);
+        assert_eq!(engine_of("pid_1_luid_0x0_phys_0_eng_0"), None);
+
+        let (intel, nvidia) = ((0, 0xD3A1), (0, 0x12F4B));
+        let loads = busiest_engines(
+            [
+                // Two programs on the 3D engine of one card, one on its video decoder.
+                (
+                    "pid_10_luid_0x00000000_0x0000D3A1_phys_0_eng_0_engtype_3D",
+                    12.4,
+                ),
+                (
+                    "pid_20_luid_0x00000000_0x0000D3A1_phys_0_eng_0_engtype_3D",
+                    8.3,
+                ),
+                (
+                    "pid_20_luid_0x00000000_0x0000D3A1_phys_0_eng_1_engtype_VideoDecode",
+                    15.0,
+                ),
+                // A measuring slip never shows more than 100 %.
+                (
+                    "pid_30_luid_0x00000000_0x00012F4B_phys_0_eng_0_engtype_3D",
+                    70.0,
+                ),
+                (
+                    "pid_40_luid_0x00000000_0x00012F4B_phys_0_eng_0_engtype_3D",
+                    45.0,
+                ),
+                (
+                    "pid_40_luid_0x00000000_0x00012F4B_phys_0_eng_5_engtype_Copy",
+                    1.0,
+                ),
+                ("something else", 99.0),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(loads, [(intel, 21), (nvidia, 100)]);
+        assert_eq!(busiest_engines(std::iter::empty()), []);
+
+        // A real card renders (bit 0) and is no software device (bit 2).
+        assert!(renders_on_hardware(0b1011));
+        // The Microsoft Basic Render Driver (0x105), the basic display adapter (0x10a) and
+        // the display of a Remote Desktop session (0x342), as the test boxes list them.
+        assert!(!renders_on_hardware(0x105));
+        assert!(!renders_on_hardware(0x10a));
+        assert!(!renders_on_hardware(0x342));
+
+        assert_eq!(whole_degrees(0), None);
+        assert_eq!(whole_degrees(565), Some(57));
+        assert_eq!(whole_degrees(404), Some(40));
+    }
+
+    /// On this PC: the adapter list ends and closes what it opened, and the counters open,
+    /// answer twice and name only adapters Windows listed.
+    #[test]
+    fn gpu_reads_end_on_this_pc() {
+        assert_eq!(size_of::<D3DKMT_ADAPTER_PERFDATA>(), 64);
+        assert_eq!(size_of::<D3DKMT_ADAPTERINFO>(), 20);
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            let _ = gpus(false);
+        }
+        let (cards, seen) = gpus(false);
+        println!(
+            "gpu cards: {cards:?} | {seen} | 201 lists in {:?}",
+            start.elapsed()
+        );
+        assert!(seen.starts_with("status=0x0 "), "{seen}");
+
+        let (all, _) = gpus(true);
+        let start = std::time::Instant::now();
+        let mut loads = match GpuLoads::open() {
+            Ok(loads) => loads,
+            // A Windows without the counters: nothing more to check.
+            Err(status) => return println!("gpu counters: not there, status {status:#x}"),
+        };
+        let opened = start.elapsed();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let start = std::time::Instant::now();
+        let first = loads.read();
+        let read = start.elapsed();
+        println!(
+            "gpu counters: adapters with the software renderer {all:?} | loads {first:?} | opened in {opened:?}, read in {read:?}"
+        );
+        let first = first.expect("the counters answer");
+        assert!(
+            first
+                .iter()
+                .all(|(id, load)| *load <= 100 && all.iter().any(|g| g.id == *id))
+        );
+        assert!(loads.read().is_ok());
     }
 }

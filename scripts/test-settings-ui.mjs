@@ -9,6 +9,9 @@ const languageTags = ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru'
 const catalogs = Object.fromEntries(await Promise.all(languageTags.map(async language =>
   [language, JSON.parse(await readFile(new URL('../locales/' + language + '.json', import.meta.url), 'utf8'))])));
 const port = Number(process.env.PECOFENCE_UI_TEST_PORT || 43190);
+// The ready-made themes as the host sends them: each name with the values of its file.
+const readyThemes = await Promise.all(Object.entries({ solid: 'solid', frosted: 'frosted-glass', warm: 'warm', midnight: 'midnight' }).map(async ([name, file]) =>
+  ({ name, theme: JSON.parse(await readFile(new URL('../ui/themes/' + file + '.json', import.meta.url), 'utf8')) })));
 const fixture = {
   type: 'state',
   locale: 'zh-CN', translations: {},
@@ -43,7 +46,7 @@ const fixture = {
   desktopIconsHidden: false,
   version: 'test', configPath: 'C:\\PecoFence\\config.json', memoryMb: 28, itemCount: 12,
   themeMode: 'dark', accent: '#60CDFF',
-  customThemes: ['Frosted Glass', 'Warm'], customThemeError: null, styleInUse: 'fluent',
+  customThemes: ['Frosted Glass', 'Warm'], customThemeError: null, styleInUse: 'fluent', readyThemes,
   fontFamilies: ['Arial', 'Malgun Gothic', '微软雅黑'],
   peekHotkey: {
     chosen: { mods: 3, vk: 32, keys: ['Ctrl', 'Alt', '空格'], label: 'Ctrl+Alt+空格' },
@@ -87,15 +90,13 @@ function bridge() {
           state.themeMode = message.settings.theme === 'light' ? 'light' : 'dark';
           // The native host also switches to the corresponding system accent shade.
           state.accent = state.themeMode === 'light' ? '#005FB8' : '#60CDFF';
-          // A custom theme's base decides the style in use; a file not listed here does not load.
+          // A theme's base decides the style in use: a ready-made theme's (`builtin:<name>`), or
+          // a theme file's; a file not listed here does not load.
           const bases = { 'Frosted Glass': 'liquidGlass', Warm: 'fluent' }, custom = state.settings.customTheme;
-          state.customThemeError = custom && !bases[custom] ? 'unknown key "blurr"' : null;
-          state.styleInUse = (custom && bases[custom]) || state.settings.themeStyle || 'fluent';
-        }
-        // 自定义 chosen with no theme file: the host writes the examples unless the folder exists.
-        if (message.name === 'openThemesFolder' && message.quiet && !state.customThemes.length && !window.testThemesFolderExists) {
-          state.customThemes = ['大圆角', '暖色', '磨砂玻璃'];
-          setTimeout(window.testRefresh, 0);
+          const ready = state.readyThemes.find(r => 'builtin:' + r.name === custom);
+          const base = ready ? ready.theme.base : bases[custom];
+          state.customThemeError = custom && !base ? 'unknown key "blurr"' : null;
+          state.styleInUse = base || state.settings.themeStyle || 'fluent';
         }
         if (message.name === 'repairIcons' || message.name === 'hideDesktopIcons') {
           state.settings.hideRealIcons = message.name === 'hideDesktopIcons';
@@ -290,7 +291,7 @@ async function runTests() {
   };
   // The new-rule form is a collapsed disclosure while rules exist; form tests open it first.
   const rulesPage = doc => { doc.querySelector('[data-page=rules]').click(); doc.getElementById('nrPanel').open = true; };
-  const styleRadio = (doc, value) => doc.querySelector(`input[name=themeStyle][value=${value}]`);
+  const styleRadio = (doc, value) => doc.querySelector(`input[name=themeStyle][value="${value}"]`);
   const visible = el => frame.contentWindow.getComputedStyle(el).visibility === 'visible';
   const rgbHex = rgb => rgb ? rgb.map(x => x.toString(16).padStart(2, '0')).join('').toUpperCase() : '';
   const ruleCount = doc => doc.querySelectorAll('#ruleList [data-row-id]').length;
@@ -480,7 +481,11 @@ async function runTests() {
     frame.contentWindow.testRefresh();
     await settle();
     assert(!back.hidden && !doc.getElementById('plChanged').hidden && doc.getElementById('plChanged').offsetHeight > 0, 'The warning did not show again');
+    // The host asks once: every state after that one has no `ask` (on_plugin_action clears it
+    // after the push). 取消 sends pluginDeclined, an action this bridge answers with the state.
+    current().plugins.ask = null;
     doc.getElementById('plCancel').click();
+    assert(last().name === 'pluginDeclined' && last().id === 'runner', '取消 not told to the host: ' + JSON.stringify(last()));
     // Cancelled: closing and opening a row draws the list again, without the warning. A row
     // closes with the cards' motion (at most 400 ms).
     const closing = () => new Promise(resolve => setTimeout(resolve, 420));
@@ -489,7 +494,6 @@ async function runTests() {
     rows()[0].click();
     await settle();
     assert(back.hidden, 'The warning came back after its cancel');
-    current().plugins.ask = null;
     // A plugin row has no empty icon space: its text starts at the card's padding.
     const pad = frame.contentWindow.getComputedStyle(rows()[1]).paddingLeft;
     assert(pad === '16px', 'Plugin row padding: ' + pad);
@@ -564,7 +568,7 @@ async function runTests() {
       return [list.textContent, !![...list.querySelectorAll('button')].find(b => b.textContent === '重试')];
     };
     const [offline, retry1] = await shows('offline');
-    assert(offline.includes('暂时连不上插件目录') && retry1, 'Offline: ' + offline);
+    assert(offline.includes('连不上插件商店') && offline.includes('请检查网络，然后点“重试”') && retry1, 'Offline: ' + offline);
     const [unverified, retry2] = await shows('unverified');
     assert(unverified.includes('插件目录没有通过校验') && !unverified.includes('连不上') && retry2, 'Unverified: ' + unverified);
     const lede = doc.querySelector('#page-tools .page-lede');
@@ -1457,60 +1461,98 @@ async function runTests() {
     assert(styleRadio(doc, 'fluent').checked, 'Missing material has no valid selection');
     assert(!doc.documentElement.classList.contains('liquid-glass'), 'Old settings changed the appearance');
   });
-  await test('The 自定义 tile shows the theme files and picks the first; a built-in tile goes back', async () => {
-    const select = doc.getElementById('customTheme'), row = doc.getElementById('customThemeRow');
-    assert(row.hidden && styleRadio(doc, 'fluent').checked && !styleRadio(doc, 'custom').checked, 'A custom theme was chosen at first');
-    styleRadio(doc, 'custom').click(); await settle();
-    assert(!row.hidden && styleRadio(doc, 'custom').checked && current().settings.customTheme === 'Frosted Glass', 'The 自定义 tile did not pick the first theme file');
-    assert([...select.options].map(o => o.value).join('|') === 'Frosted Glass|Warm' && !select.disabled && select.value === 'Frosted Glass', 'Theme files not listed');
-    assert(current().settings.themeStyle === 'fluent', 'Choosing a custom theme changed the built-in style');
-    assert(doc.documentElement.classList.contains('liquid-glass'), 'The page does not follow the theme base style');
-    assert(doc.getElementById('customThemeError').hidden && doc.getElementById('customThemeHelp').textContent.includes('themes'), 'Help line or error wrong');
-    change(doc, 'customTheme', 'Warm'); await settle();
-    assert(current().settings.customTheme === 'Warm' && styleRadio(doc, 'custom').checked && !doc.documentElement.classList.contains('liquid-glass'), 'Another theme file not applied');
+  await test('The ready-made themes are cards beside Fluent and Liquid Glass: one click applies one, a built-in card goes back', async () => {
+    const tiles = [...doc.querySelectorAll('#desktopPreview .tile')], values = tiles.map(tile => tile.querySelector('input').value);
+    assert(values.join() === 'fluent,liquidGlass,builtin:solid,builtin:frosted,builtin:warm,builtin:midnight', 'The cards are not the two styles and the four themes: ' + values.join());
+    assert(tiles.slice(2).map(tile => tile.querySelector('.cap').textContent).join() === '纯色,磨砂玻璃,暖色,夜蓝', 'The theme cards are not named: ' + tiles.map(tile => tile.querySelector('.cap').textContent).join());
+    assert(!styleRadio(doc, 'custom') && styleRadio(doc, 'fluent').checked && !doc.getElementById('ownTheme').open, 'A 自定义 card is left, or the page does not start on Fluent with the file list closed');
+    // Rows of three, every card as wide and as high as the Fluent one.
+    const boxes = tiles.map(tile => tile.getBoundingClientRect());
+    assert(boxes[1].top === boxes[0].top && boxes[2].top === boxes[0].top && boxes[3].top > boxes[0].bottom && boxes[5].top === boxes[3].top, 'The cards are not in two rows of three: ' + boxes.map(b => Math.round(b.top)).join());
+    assert(boxes.every(b => Math.abs(b.width - boxes[0].width) < 1 && Math.abs(b.height - boxes[0].height) < 1), 'A theme card is not the size of the Fluent card: ' + boxes.map(b => Math.round(b.width) + 'x' + Math.round(b.height)).join());
+    const before = frame.contentWindow.testMessages.length;
+    styleRadio(doc, 'builtin:frosted').click(); await settle();
+    assert(current().settings.customTheme === 'builtin:frosted' && styleRadio(doc, 'builtin:frosted').checked && !styleRadio(doc, 'fluent').checked, 'One click did not apply the theme: ' + current().settings.customTheme);
+    assert(frame.contentWindow.testMessages.slice(before).filter(m => m.type === 'patchSettings').length === 1, 'The click did not send one change');
+    assert(current().settings.themeStyle === 'fluent' && doc.documentElement.classList.contains('liquid-glass'), 'The built-in style changed, or the page does not follow the theme base style');
+    assert(!doc.getElementById('ownTheme').open && doc.getElementById('customThemeError').hidden, 'A ready-made theme opened the list of theme files or shows an error');
+    styleRadio(doc, 'builtin:solid').click(); await settle();
+    assert(current().settings.customTheme === 'builtin:solid' && !doc.documentElement.classList.contains('liquid-glass'), 'Another theme card not applied');
     styleRadio(doc, 'liquidGlass').click(); await settle();
-    assert(current().settings.customTheme === null && current().settings.themeStyle === 'liquidGlass' && row.hidden, 'A tile click did not go back to the built-in style');
-    assert(styleRadio(doc, 'liquidGlass').checked && !styleRadio(doc, 'custom').checked, 'The page did not show the built-in style again');
+    assert(current().settings.customTheme === null && current().settings.themeStyle === 'liquidGlass', 'A built-in card did not go back to the built-in style');
+    assert(styleRadio(doc, 'liquidGlass').checked && !styleRadio(doc, 'builtin:solid').checked, 'The page did not show the built-in style again');
     styleRadio(doc, 'fluent').click(); await settle();
     assert(!doc.documentElement.classList.contains('liquid-glass'), 'Fluent did not come back');
   });
-  await test('With no theme files, 自定义 says how to add one and changes no setting', async () => {
+  await test('Each theme card is drawn from its own values, in the light and in the dark mode', async () => {
+    const style = frame.contentWindow.getComputedStyle.bind(frame.contentWindow);
+    const fence = name => doc.querySelector(`.tile:has(input[value="builtin:${name}"]) .mini-fence`);
+    const title = name => style(fence(name).querySelector('.preview-title')).color;
+    // Dark mode (the fixture): the plate of 纯色 is #202020 with nothing behind it showing.
+    assert(style(fence('solid')).backgroundImage.startsWith('linear-gradient(rgb(32, 32, 32), rgb(32, 32, 32))') && style(fence('solid')).borderRadius === '6px', 'The dark 纯色 card: ' + style(fence('solid')).backgroundImage + ' ' + style(fence('solid')).borderRadius);
+    assert(style(fence('frosted')).borderRadius === '22px' && style(fence('frosted')).backdropFilter === 'blur(9px)' && fence('frosted').closest('.tile').classList.contains('tile-glass'), 'The 磨砂玻璃 card has no frosting, corner or rim: ' + style(fence('frosted')).backdropFilter);
+    assert(!fence('frosted').querySelector('.preview-glass'), 'The lens of the Liquid Glass card is in a theme card');
+    assert(style(fence('warm')).backgroundImage.includes('rgba(51, 32, 15, 0.7)') && title('warm') === 'rgb(255, 243, 230)', 'The dark 暖色 card: ' + style(fence('warm')).backgroundImage + ' ' + title('warm'));
+    const theme = doc.querySelector('[data-bind=theme]');
+    theme.value = 'light'; theme.dispatchEvent(new frame.contentWindow.Event('change')); await settle();
+    assert(style(fence('solid')).backgroundImage.startsWith('linear-gradient(rgb(243, 243, 243), rgb(243, 243, 243))'), 'The light 纯色 card: ' + style(fence('solid')).backgroundImage);
+    assert(style(fence('warm')).backgroundImage.includes('rgba(255, 235, 210, 0.7)') && title('warm') === 'rgb(59, 36, 18)', 'The light 暖色 card: ' + style(fence('warm')).backgroundImage + ' ' + title('warm'));
+    // 夜蓝 is dark in both modes: its title stays white on the light page.
+    assert(style(fence('midnight')).backgroundImage.includes('rgba(14, 26, 51, 0.9)') && title('midnight') === 'rgb(255, 255, 255)' && style(fence('midnight')).borderRadius === '14px', 'The light 夜蓝 card: ' + style(fence('midnight')).backgroundImage + ' ' + title('midnight'));
+    theme.value = 'dark'; theme.dispatchEvent(new frame.contentWindow.Event('change')); await settle();
+    // Another language names the cards again.
+    change(doc, 'language', 'en'); await settle();
+    assert(doc.querySelector('.tile:has(input[value="builtin:solid"]) .cap').textContent === 'Solid' && doc.querySelectorAll('#desktopPreview .tile').length === 6, 'The cards did not follow the language: ' + doc.querySelector('.tile:has(input[value="builtin:solid"]) .cap').textContent);
+    change(doc, 'language', 'zh-CN'); await settle();
+  });
+  await test('「用主题文件自己做一个」 opens the list of theme files; a file chosen there is applied and no card is chosen', async () => {
+    const own = doc.getElementById('ownTheme'), select = doc.getElementById('customTheme');
+    const before = frame.contentWindow.testMessages.length;
+    own.querySelector('summary').click(); await settle();
+    assert(own.open && frame.contentWindow.testMessages.length === before && current().settings.customTheme === null, 'Opening the line changed a setting or sent a message');
+    assert([...select.options].map(o => o.value).join('|') === '|Frosted Glass|Warm' && !select.disabled && select.value === '' && select.options[0].hidden, 'Theme files not listed under a first row that says to pick one: ' + [...select.options].map(o => o.text).join('|'));
+    assert(doc.getElementById('customThemeError').hidden && doc.getElementById('customThemeHelp').textContent.includes('themes'), 'Help line or error wrong');
+    change(doc, 'customTheme', 'Frosted Glass'); await settle();
+    assert(current().settings.customTheme === 'Frosted Glass' && select.value === 'Frosted Glass' && doc.documentElement.classList.contains('liquid-glass'), 'The theme file was not applied');
+    assert(!doc.querySelector('input[name=themeStyle]:checked') && own.open && current().settings.themeStyle === 'fluent', 'A card is chosen while a theme file is in use, or the built-in style changed');
+    // The page opened again: the file is selected as before, its list open.
+    doc = await reset();
+    current().settings.customTheme = 'Warm';
+    frame.contentWindow.testRefresh(); await settle();
+    assert(doc.getElementById('ownTheme').open && doc.getElementById('customTheme').value === 'Warm' && !doc.querySelector('input[name=themeStyle]:checked'), 'A theme file in use is not shown selected when the page opens');
+    styleRadio(doc, 'builtin:warm').click(); await settle();
+    assert(current().settings.customTheme === 'builtin:warm' && doc.getElementById('customTheme').value === '' && styleRadio(doc, 'builtin:warm').checked, 'A card did not take the place of the theme file');
+    styleRadio(doc, 'fluent').click(); await settle();
+    assert(current().settings.customTheme === null, 'Fluent did not come back');
+  });
+  await test('With no theme files, the list says how to add one and changes no setting', async () => {
     const files = current().customThemes;
     current().customThemes = [];
     frame.contentWindow.testRefresh(); await settle();
     const before = frame.contentWindow.testMessages.length;
-    // The themes folder exists and is empty (the user emptied it): nothing is written.
-    frame.contentWindow.testThemesFolderExists = true;
-    styleRadio(doc, 'custom').click(); await settle();
-    frame.contentWindow.testThemesFolderExists = false;
+    doc.getElementById('ownTheme').open = true; await settle();
     const select = doc.getElementById('customTheme'), help = doc.getElementById('customThemeHelp');
-    assert(!doc.getElementById('customThemeRow').hidden && select.disabled && help.textContent.includes('打开主题文件夹'), 'No hint without theme files: ' + help.textContent);
-    assert(!frame.contentWindow.testMessages.slice(before).some(m => m.type === 'patchSettings'), 'A setting changed without a theme file');
-    frame.contentWindow.testRefresh(); await settle();
-    assert(styleRadio(doc, 'custom').checked && !doc.getElementById('customThemeRow').hidden, 'A refresh closed the 自定义 tile');
-    // 打开主题文件夹 puts the examples there: the first one is used, as a click on the tile would.
+    assert(select.disabled && select.options.length === 1 && help.textContent.includes('打开主题文件夹'), 'No hint without theme files: ' + help.textContent);
+    assert(frame.contentWindow.testMessages.length === before, 'A message went out without a theme file');
+    // 打开主题文件夹 asks the host for the folder (which puts a first file there); the file
+    // that appears is listed, and nothing is chosen on its own.
+    doc.getElementById('openThemes').click();
+    assert(frame.contentWindow.testMessages.slice(before).map(m => m.name + (m.quiet ? ' quiet' : '')).join() === 'openThemesFolder', 'The button did not ask for the folder');
     current().customThemes = files;
     frame.contentWindow.testRefresh(); await settle();
-    assert(current().settings.customTheme === 'Frosted Glass' && select.value === 'Frosted Glass' && !select.disabled, 'The first theme file that appeared was not used');
-    styleRadio(doc, 'fluent').click(); await settle();
-    assert(doc.getElementById('customThemeRow').hidden && current().settings.customTheme === null, 'Fluent did not close the row');
-    // Theme files that appear while Fluent is chosen change nothing.
-    current().customThemes = [];
-    frame.contentWindow.testRefresh(); await settle();
-    current().customThemes = files;
-    frame.contentWindow.testRefresh(); await settle();
-    assert(current().settings.customTheme === null && styleRadio(doc, 'fluent').checked, 'Theme files chose a theme on their own');
+    assert(!select.disabled && select.value === '' && current().settings.customTheme === null && styleRadio(doc, 'fluent').checked, 'Theme files chose a theme on their own');
+    doc.getElementById('ownTheme').open = false;
   });
   await test('A chosen theme file that does not load stays listed and says why', async () => {
     current().settings.customTheme = 'Gone';
     current().customThemeError = 'The system cannot find the file specified. (os error 2)';
     frame.contentWindow.testRefresh(); await settle();
     const select = doc.getElementById('customTheme'), error = doc.getElementById('customThemeError');
-    assert(select.value === 'Gone', 'A chosen file that is gone is not listed');
+    assert(select.value === 'Gone' && doc.getElementById('ownTheme').open, 'A chosen file that is gone is not listed');
     assert(!error.hidden && error.textContent.includes('os error 2'), 'The load error is not shown');
-    assert(styleRadio(doc, 'custom').checked && !styleRadio(doc, 'fluent').checked, 'The 自定义 tile is not checked for a missing theme');
+    assert(!doc.querySelector('input[name=themeStyle]:checked'), 'A card is checked for a missing theme file');
     styleRadio(doc, 'fluent').click(); await settle();
-    assert(current().settings.customTheme === null && error.hidden, 'A built-in tile did not clear the theme and its error');
+    assert(current().settings.customTheme === null && error.hidden, 'A built-in card did not clear the theme and its error');
     assert(styleRadio(doc, 'fluent').checked, 'The built-in style is not checked again');
   });
   await test('Liquid Glass over a live wallpaper: one line under 主题风格 says how the fences look and why', async () => {
@@ -1588,7 +1630,9 @@ async function runTests() {
     assert(!hotkey.disabled && !doc.getElementById('peekHotkeyChoice').disabled && !doc.getElementById('peekHotkeyCard').classList.contains('disabled'), 'Hotkey stayed disabled');
   });
   await test('Windows 桌面图标 is one list of three; 保持隐藏 shows only for 隐藏', async () => {
-    const list = doc.getElementById('desktopIcons'), help = doc.getElementById('desktopIconsHelp'), keepCard = doc.getElementById('keepIconsCard');
+    const list = doc.getElementById('desktopIcons'), help = doc.getElementById('desktopIconsPicHelp'), keepCard = doc.getElementById('keepIconsCard');
+    // The small picture under the list: how often a file shows, and one dashed line per file that shows twice.
+    const picTitle = () => doc.getElementById('desktopIconsPicTitle').textContent, twins = () => doc.querySelectorAll('#desktopIconsPic svg line').length;
     assert(!doc.querySelector('[data-bind=hideRealIcons]') && !doc.querySelector('[data-bind=hideInboxWhenIconsShown]'), 'The old switches are still there');
     // The mock's 「桌面」 is arranged like the desktop: it never shows beside the Windows icons.
     assert(list.value === 'showNoInbox' && list.querySelector('option[value=showWithInbox]').disabled && help.textContent.includes('像桌面一样排列'), 'An arranged 桌面 fence not explained: ' + list.value + ' ' + help.textContent);
@@ -1596,11 +1640,15 @@ async function runTests() {
     inbox.desktopLayout = false;
     frame.contentWindow.testRefresh(); await settle();
     assert(!list.querySelector('option[value=showWithInbox]').disabled, 'Showing the 桌面 fence still greyed');
-    assert(list.value === 'showWithInbox' && keepCard.hidden && help.textContent.includes('同时出现'), 'Shown icons with the Desktop fence not shown: ' + list.value);
+    assert(list.value === 'showWithInbox' && keepCard.hidden && help.textContent.includes('再显示一次'), 'Shown icons with the Desktop fence not shown: ' + list.value);
+    assert(picTitle() === '栅栏里的文件会显示两次' && twins() === 4, 'Shown with the 桌面 fence: the picture is "' + picTitle() + '" with ' + twins() + ' pairs');
     change(doc, 'desktopIcons', 'showNoInbox'); await settle();
-    assert(!current().settings.hideRealIcons && current().settings.hideInboxWhenIconsShown && list.value === 'showNoInbox' && help.textContent.includes('不显示'), 'showNoInbox not posted');
+    assert(!current().settings.hideRealIcons && current().settings.hideInboxWhenIconsShown && list.value === 'showNoInbox' && help.textContent.includes('不显示“桌面”栅栏'), 'showNoInbox not posted');
+    assert(picTitle() === '栅栏里的文件会显示两次' && twins() === 3, 'Shown without the 桌面 fence: the picture is "' + picTitle() + '" with ' + twins() + ' pairs');
     change(doc, 'desktopIcons', 'hide'); await settle();
     assert(current().settings.hideRealIcons && list.value === 'hide' && !keepCard.hidden, 'hide not posted or 保持隐藏 missing');
+    assert(picTitle() === '每个文件只显示一次' && twins() === 0 && help.textContent.includes('“桌面”栅栏里') && list.selectedOptions[0].textContent === '隐藏（推荐）',
+      'Hidden: the picture is "' + picTitle() + '" with ' + twins() + ' pairs under 「' + list.selectedOptions[0].textContent + '」');
     const keep = doc.querySelector('[data-bind=keepIconsHidden]');
     keep.click(); await settle();
     assert(current().settings.keepIconsHidden && keep.getAttribute('aria-checked') === 'true', 'Keep switch did not post its setting');
@@ -1725,7 +1773,7 @@ async function runTests() {
     assert(doc.getElementById('page-fences').classList.contains('on') && card.classList.contains('found') && list.hidden, 'The pick did not open its page');
     assert(card.contains(doc.activeElement), 'Focus not on the picked card');
     // A list choice is found too, and a click opens its card.
-    type('项目放在栅栏里');
+    type('也显示“桌面”栅栏');
     assert(rows().length === 1 && titles()[0] === 'Windows 桌面图标', 'A list choice was not found: ' + titles().join(' | '));
     rows()[0].dispatchEvent(new frame.contentWindow.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
     rows()[0].click(); await settle();
@@ -2282,10 +2330,11 @@ async function runTests() {
   });
   await test('The Store rating button appears only in the Store edition; the manual and support buttons post', async () => {
     doc.querySelector('[data-page=about]').click();
-    const rate = doc.getElementById('rateStore'), star = doc.getElementById('starRepo'), manual = doc.getElementById('openManual');
+    // The button has a card of its own (给 PecoFence 评分), which is what is hidden.
+    const rate = doc.getElementById('rateStore'), rateCard = doc.getElementById('rateCard'), star = doc.getElementById('starRepo'), manual = doc.getElementById('openManual');
     current().storeEdition = false;
     frame.contentWindow.testRefresh(); await settle();
-    assert(rate.hidden && !star.hidden, 'Rating offered outside the Store edition');
+    assert(rateCard.hidden && rate.offsetWidth === 0 && !star.hidden, 'Rating offered outside the Store edition');
     current().storeEdition = true;
     frame.contentWindow.testRefresh(); await settle();
     assert(!rate.hidden && rate.offsetWidth > 0, 'Rating button missing in the Store edition');
@@ -2341,7 +2390,7 @@ async function runTests() {
     assert(card.hidden, 'Update card shown without update info (Store edition)');
     assert(autoCard.hidden, 'The automatic check switch shown in the Store edition');
     const show = async update => { current().update = update; frame.contentWindow.testUpdate(update); await settle(); };
-    const installer = { edition: 'installer', version: '0.1.4', hasSetup: true };
+    const installer = { edition: 'installer', version: '0.1.4', installs: true };
     await show({ ...installer, state: 'idle', version: null });
     assert(!card.hidden && button.textContent === '检查更新' && !button.disabled && !button.classList.contains('accent') && status.textContent === '', 'Idle card wrong');
     assert(!autoCard.hidden && autoSwitch.getAttribute('aria-checked') === 'true', 'The automatic check switch not shown on');
@@ -2362,10 +2411,15 @@ async function runTests() {
     button.click(); assert(lastAction() === 'installUpdate', 'Install not requested');
     await show({ ...installer, state: 'downloading' });
     assert(button.disabled && button.textContent === '下载并安装' && status.textContent === '正在下载新版本…', 'Downloading state wrong');
-    await show({ ...installer, state: 'available', hasSetup: false });
+    await show({ ...installer, state: 'available', installs: false });
     assert(button.textContent === '打开下载页', 'A release without setup offered an install');
+    // The ZIP edition replaces its own files with the release's zip; a winget copy, or a
+    // release without the zip, opens the release page.
     await show({ ...installer, edition: 'zip', state: 'available' });
-    assert(status.textContent === '有新版本 0.1.4' && button.textContent === '打开下载页', 'ZIP card wrong: ' + status.textContent);
+    assert(status.textContent.startsWith('有新版本 0.1.4。') && button.textContent === '下载并安装', 'ZIP card wrong: ' + status.textContent);
+    button.click(); assert(lastAction() === 'installUpdate', 'The ZIP edition did not ask for the update');
+    await show({ ...installer, edition: 'zip', state: 'available', installs: false });
+    assert(status.textContent === '有新版本 0.1.4' && button.textContent === '打开下载页', 'ZIP card without a zip wrong: ' + status.textContent);
     button.click(); assert(lastAction() === 'openReleasePage', 'Release page not requested');
     await show({ ...installer, state: 'downloadFailed', version: null });
     assert(status.textContent === '请稍后再试，或到 pecofence.jiang.jp 下载最新版本：没能下载新版本。' && button.textContent === '检查更新', 'Download failure wrong');
@@ -3213,24 +3267,6 @@ async function runTests() {
         change(doc, 'nrKind', 'type');
       }
     } finally { frame.style.width = ''; }
-    doc = await reset();
-  });
-
-  await test('自定义 with no themes folder yet: the three example themes are listed at once and the first is used, without the folder button', async () => {
-    doc = await reset();
-    win().testState.customThemes = [];
-    win().testRefresh(); await settle();
-    const before = win().testMessages.length;
-    doc.querySelector('input[name=themeStyle][value=custom]').click(); await settle(); await settle();
-    const sent = win().testMessages.slice(before), select = doc.getElementById('customTheme');
-    assert(sent.some(m => m.name === 'openThemesFolder' && m.quiet === true), 'The page did not ask for the example themes: ' + sent.map(m => m.name || m.type).join());
-    assert([...select.options].map(o => o.text).join() === '大圆角,暖色,磨砂玻璃' && !select.disabled, 'The examples are not listed: ' + [...select.options].map(o => o.text).join());
-    assert(win().testState.settings.customTheme === '大圆角' && select.value === '大圆角', 'The first example is not in use: ' + win().testState.settings.customTheme);
-    assert(doc.getElementById('customThemeHelp').textContent.includes('文件保存后'), 'The hint still asks for a file: ' + doc.getElementById('customThemeHelp').textContent);
-    // The button itself still opens the folder (no quiet flag).
-    const n = win().testMessages.length;
-    doc.getElementById('openThemes').click();
-    assert(win().testMessages.slice(n).some(m => m.name === 'openThemesFolder' && !m.quiet), 'The button no longer opens the folder');
     doc = await reset();
   });
 

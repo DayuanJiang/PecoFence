@@ -403,9 +403,10 @@
 
     // ---------- the 常规 page (top of it) ----------
 
-    // 语言 › 显示语言; 外观: 主题风格 tiles (the page's own Fluent / Liquid Glass / 自定义 previews),
-    // 颜色模式, 文字颜色, 标题对齐, 自动隐藏滚动条; 图标 › 默认图标大小. With `custom` the 自定义 tile
-    // is chosen and its row (the first theme file, 打开主题文件夹, 写法说明) shows in the same card.
+    // 语言 › 显示语言; 外观: 主题风格 tiles (the first row of the page's cards: Fluent, Liquid Glass
+    // and the ready-made theme 纯色; the page has 磨砂玻璃, 暖色 and 夜蓝 in a second row),
+    // 颜色模式, 文字颜色, 标题对齐, 自动隐藏滚动条; 图标 › 默认图标大小. With `custom` no tile is
+    // chosen and the row of theme files (a file, 打开主题文件夹, 写法说明) shows in the same card.
     // Returns the page and its three tiles (draw with drawTiles).
     function generalPage(w, { custom = false } = {}) {
         const g = page(w, 'general');
@@ -419,12 +420,12 @@
         style.t.style.top = '10px';
         style.n.querySelector('.set-ic').style.top = '11px';
         const tw = Math.floor((g.cardW - 34 - 12 - 16) / 3);
-        const tiles = [['fl', 'Fluent · 经典'], ['lg', 'Liquid Glass · 液态玻璃'], ['cu', '自定义 · 主题文件']].map(([k, cap], i) => {
+        const tiles = [['fl', 'Fluent · 经典'], ['lg', 'Liquid Glass · 液态玻璃'], ['so', '纯色']].map(([k, cap], i) => {
             const c = ctrl(style, 'set-tile', tw, TILE_H, { left: 34 + i * (tw + 8), top: 32, label: null });
             const shot = el('div', 'set-shot', c.n);
-            const mini = el('div', 'set-mini ' + (k === 'cu' ? 'fl' : k), shot);
-            // .tile-custom .mini-fence: the Fluent panel with a dashed outline in place of its shadow
-            if (k === 'cu') Object.assign(mini.style, { boxShadow: 'none', outline: '1px dashed #8a8a8a', outlineOffset: '-1px' });
+            const mini = el('div', 'set-mini ' + (k === 'so' ? 'fl' : k), shot);
+            // 纯色: the Fluent panel as an opaque plate with a thin edge and smaller corners
+            if (k === 'so') Object.assign(mini.style, { background: '#f3f3f3', borderRadius: '3px', outline: '1px solid rgba(0, 0, 0, .2)', outlineOffset: '-1px' });
             el('span', 'set-mini-t', mini, T('工作空间'));
             [['folder', '\uE8B7'], ['', '\uE8A5'], ['sheet', '\uE9F9']].forEach(([cls, gl], j) => {
                 const ic = el('span', 'set-mini-i set-ic ' + cls, mini, gl);
@@ -460,9 +461,9 @@
         stack(g);
         return { g, tiles };
     }
-    // liquidGlass picks the Liquid Glass tile, else Fluent; a page built with `custom` keeps 自定义.
+    // liquidGlass picks the Liquid Glass tile, else Fluent; a page built with `custom` has none on.
     function drawTiles(tiles, liquidGlass, p, hover = true) {
-        const on = tiles.custom ? 2 : liquidGlass ? 1 : 0;
+        const on = tiles.custom ? -1 : liquidGlass ? 1 : 0;
         tiles.forEach((c, i) => {
             c.n.classList.toggle('on', i === on);
             c.n.classList.toggle('hot', hover && over(c, p));

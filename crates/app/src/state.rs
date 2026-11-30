@@ -18,6 +18,10 @@ use std::path::{Path, PathBuf};
 const ORPHAN_GC_SECS: i64 = 7 * 24 * 3600;
 /// At most this many such records are kept; the oldest go first.
 const MAX_ORPHANS: usize = 200;
+/// Records younger than this do not count for `MAX_ORPHANS`: what was deleted in one go comes
+/// back to its fences with Ctrl+Z however many files it was (300 icons dragged onto the
+/// Recycle Bin and undone left 100 of them loose on the desktop).
+const ORPHAN_UNDO_SECS: i64 = 600;
 /// Desktop items routed in one sync pass that get a log line each (`AppState::log_route`).
 const ROUTE_LOG_MAX: usize = 20;
 
@@ -53,6 +57,12 @@ pub struct AppState {
     /// When the youngest `.tmp` the rules skipped as too new has lasted `TMP_SETTLE_SECS`
     /// (Unix seconds): the App syncs the desktop again then (`take_tmp_settle_at`).
     tmp_settle_at: std::cell::Cell<Option<i64>>,
+    /// Fences that new desktop files of these paths go to at once, whatever the rules say: the
+    /// files a paste or a drop is bringing (`set_routes_for_new`).
+    routes_for_new: HashMap<ItemKey, FenceId>,
+    /// The desktop files the last sync put into fences that already showed icons, with the
+    /// fence each went to (`take_arrived`).
+    arrived: Vec<(FenceId, ItemId)>,
     pub work_areas: Vec<WorkArea>,
     /// Fences with no spot saved on the current monitors (see [`Self::ensure_layout`]): they
     /// sit where their spot elsewhere puts them until the App moves them out of the others' way.
@@ -296,6 +306,8 @@ impl AppState {
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
             tmp_settle_at: std::cell::Cell::new(None),
+            routes_for_new: HashMap::new(),
+            arrived: Vec::new(),
             work_areas,
             unplaced: Vec::new(),
             first_run,
@@ -636,6 +648,8 @@ impl AppState {
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
             tmp_settle_at: std::cell::Cell::new(None),
+            routes_for_new: HashMap::new(),
+            arrived: Vec::new(),
             work_areas: self.work_areas.clone(),
             unplaced: Vec::new(),
             first_run: false,
@@ -1367,6 +1381,13 @@ impl AppState {
         );
     }
 
+    /// The fences the files of a running paste or drop go to (the App's pending routes), named
+    /// before a sync: a new desktop file among them is put into its fence by that sync itself.
+    /// It was first filed by the rules (into 「桌面」, mostly) and moved from there right after.
+    pub fn set_routes_for_new(&mut self, routes: HashMap<ItemKey, FenceId>) {
+        self.routes_for_new = routes;
+    }
+
     /// `id` if it is a fence that can hold routed desktop items. A folder portal never shows
     /// `fence.items` (its content comes from the folder), so routing into one would make the
     /// item vanish from every fence.
@@ -1421,7 +1442,25 @@ impl AppState {
         let mut facts = Self::plain_facts(entry, last_opened, now);
         let lower = entry.file_name.to_lowercase();
         if lower.ends_with(".lnk") {
-            facts.shortcut_target = shell::shortcut_target(&entry.path);
+            // The target read off the UI thread when there is one (the App keeps a new
+            // shortcut out of its syncs until then, `hold_unread_shortcuts`); read here at
+            // the start and for a shortcut that waited too long.
+            let known =
+                crate::app::lnk_targets::known(&entry.path.to_string_lossy(), Some(entry.mtime));
+            facts.shortcut_target = known.unwrap_or_else(|| {
+                let started = std::time::Instant::now();
+                crate::app::lnk_targets::test_slow_target();
+                let target = shell::shortcut_target(&entry.path);
+                let ms = started.elapsed().as_secs_f32() * 1000.0;
+                if ms >= 20.0 {
+                    tracing::debug!(
+                        ms,
+                        found = target.is_some(),
+                        "a shortcut's target took long to read on the UI thread"
+                    );
+                }
+                target
+            });
             facts.shortcut_target_ext = facts
                 .shortcut_target
                 .as_deref()
@@ -1487,6 +1526,12 @@ impl AppState {
         self.tmp_settle_at.take()
     }
 
+    /// The desktop files the last sync put into fences that already showed icons, once: their
+    /// fences scroll to show them (`FenceWindow::reveal_arrived`).
+    pub fn take_arrived(&mut self) -> Vec<(FenceId, ItemId)> {
+        std::mem::take(&mut self.arrived)
+    }
+
     /// Reconciles the item table with the current desktop contents. New items are routed by the
     /// rule set; missing items are marked orphaned (membership kept) and garbage-collected
     /// after seven days.
@@ -1542,6 +1587,10 @@ impl AppState {
                 new_dirs.push(d);
             }
         }
+        // Where the time of a pass with new items goes (logged at its end): their names, and
+        // what the rules read to place them (a shortcut's target).
+        let names_started = std::time::Instant::now();
+        let mut route_time = std::time::Duration::ZERO;
         let listed: HashMap<&Path, HashMap<String, String>> = if new_count > 2 {
             new_dirs
                 .iter()
@@ -1550,11 +1599,16 @@ impl AppState {
         } else {
             HashMap::new()
         };
+        let names_time = names_started.elapsed();
 
         for entry in entries {
             let key = ItemKey::from_path(&entry.path.to_string_lossy());
-            let (icon_key, _) =
-                crate::icons::icon_key_for(&entry.path, entry.is_folder, entry.mtime);
+            let (icon_key, _) = crate::icons::icon_key_for_entry(
+                &entry.path,
+                entry.is_folder,
+                entry.mtime,
+                entry.attributes,
+            );
             if let Some(&id) = self.catalog.get(&key) {
                 seen.insert(id);
                 let mut returned = false;
@@ -1693,20 +1747,38 @@ impl AppState {
             };
             let id = item.id;
             self.config.items.insert(id, item);
+            // A file a paste or a drop is bringing goes to the fence it was pasted or
+            // dropped into, and the rules are not asked.
+            let named = (self.routes_for_new.get(&key).copied())
+                .and_then(|fence| self.routable_fence(fence));
             self.catalog.insert(key, id);
             seen.insert(id);
-            let (decision, facts) = self.route_decision(entry);
-            let target = self.target_fence(decision);
+            let target = match named {
+                Some(fence) => {
+                    if logged < ROUTE_LOG_MAX {
+                        logged += 1;
+                        tracing::info!(%fence, "new desktop file goes straight to the fence its paste or drop named");
+                    }
+                    Some((fence, AssignedBy::User))
+                }
+                None => {
+                    let route_started = std::time::Instant::now();
+                    let (decision, facts) = self.route_decision(entry);
+                    route_time += route_started.elapsed();
+                    let target = self.target_fence(decision);
+                    if entry.origin != EntryOrigin::Namespace {
+                        self.log_route(
+                            "new item",
+                            facts.as_ref(),
+                            decision,
+                            target.as_ref(),
+                            &mut logged,
+                        );
+                    }
+                    target
+                }
+            };
             report.note_route(target.as_ref());
-            if entry.origin != EntryOrigin::Namespace {
-                self.log_route(
-                    "new item",
-                    facts.as_ref(),
-                    decision,
-                    target.as_ref(),
-                    &mut logged,
-                );
-            }
             if let Some((fence, by)) = target {
                 self.config.assign(self.layout, id, fence, by);
                 if shown.contains(&fence) {
@@ -1717,7 +1789,16 @@ impl AppState {
             self.dirty = true;
         }
         report.unread = unread.len();
+        if new_count > 0 {
+            tracing::debug!(
+                new = new_count,
+                names_ms = names_time.as_secs_f32() * 1000.0,
+                rules_ms = route_time.as_secs_f32() * 1000.0,
+                "desktop sync: time for the new items' names and for what the rules read"
+            );
+        }
         self.place_last(&arrived);
+        self.arrived = arrived;
 
         // Orphans.
         let unread: Vec<Origin> = unread
@@ -1785,7 +1866,12 @@ impl AppState {
                 kept.push((since, *id));
             }
         }
-        let over = kept.len().saturating_sub(MAX_ORPHANS);
+        // The limit is for records that pile up over days; the last minutes' are all kept.
+        let recent = kept
+            .iter()
+            .filter(|(since, _)| now - since <= ORPHAN_UNDO_SECS)
+            .count();
+        let over = (kept.len() - recent).saturating_sub(MAX_ORPHANS);
         if over > 0 {
             kept.sort();
             to_remove.extend(kept.drain(..over).map(|(_, id)| id));
@@ -1796,6 +1882,7 @@ impl AppState {
                 older_than_7_days = aged,
                 over_limit = over,
                 kept = kept.len(),
+                kept_recent = recent,
                 "records of deleted desktop items dropped"
             );
         }
@@ -2496,6 +2583,39 @@ impl AppState {
             .any(|r| r.item_id == id && r.assigned_by == AssignedBy::User)
     }
 
+    /// Asks the shell again for the name of every desktop item (one listing per folder) and
+    /// takes the ones that changed; returns how many. A name is otherwise asked once, when its
+    /// file first shows: after Explorer's 「文件扩展名」 was switched, the icons already there
+    /// kept their old spelling beside new files in the new one, across restarts too.
+    pub fn refresh_display_names(&mut self) -> usize {
+        let mut listed: HashMap<PathBuf, HashMap<String, String>> = HashMap::new();
+        let mut changed = 0;
+        for item in self.config.items.values_mut() {
+            if item.is_namespace() {
+                continue;
+            }
+            let Some(path) = item.path.as_deref().map(PathBuf::from) else {
+                continue;
+            };
+            let (Some(dir), Some(file)) = (path.parent(), path.file_name()) else {
+                continue;
+            };
+            let names = listed
+                .entry(dir.to_path_buf())
+                .or_insert_with(|| shell::display_names_in(dir));
+            if let Some(name) = names.get(&file.to_string_lossy().to_lowercase())
+                && *name != item.display_name
+            {
+                item.display_name = name.clone();
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.dirty = true;
+        }
+        changed
+    }
+
     /// Re-keys an item after a rename so it stays in its fence. Returns false if unknown.
     pub fn rename_item(&mut self, old: &Path, new: &Path) -> bool {
         let old_key = ItemKey::from_path(&old.to_string_lossy());
@@ -2633,6 +2753,43 @@ impl AppState {
         }
         self.dirty = true;
         true
+    }
+
+    /// The 手动 place of every icon of `fence` as saved now, for putting a reorder back
+    /// ([`Self::restore_manual_places`]).
+    pub fn manual_places(&self, fence: FenceId) -> Vec<(ItemId, Option<u32>)> {
+        self.fence(fence)
+            .map(|f| {
+                f.items
+                    .iter()
+                    .map(|r| (r.item_id, r.manual_index))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Gives the icons of `fence` the 手动 places [`Self::manual_places`] noted; icons that
+    /// have left the fence since are skipped, icons that came since keep theirs. True when a
+    /// place changed.
+    pub fn restore_manual_places(
+        &mut self,
+        fence: FenceId,
+        places: &[(ItemId, Option<u32>)],
+    ) -> bool {
+        let Some(f) = self.fence_mut(fence) else {
+            return false;
+        };
+        let mut changed = false;
+        for (id, index) in places {
+            if let Some(r) = f.items.iter_mut().find(|r| r.item_id == *id)
+                && r.manual_index != *index
+            {
+                r.manual_index = *index;
+                changed = true;
+            }
+        }
+        self.dirty |= changed;
+        changed
     }
 
     /// 「立即应用」: re-runs the rules over every item. Icons the user put into a fence stay;
@@ -2813,6 +2970,15 @@ impl AppState {
             return bottom_anchored;
         };
         let geo = geometry::normalize(px, &work);
+        // The saved rect is kept inside the work area, so a window recorded outside it reads
+        // back at another place: where a restart or `fence move` puts it (#262: a rolled title
+        // row that landed under the taskbar while its saved rect looked right).
+        let kept = geometry::denormalize(&geo, &work);
+        let off = (kept.left - px.left)
+            .abs()
+            .max((kept.top - px.top).abs())
+            .max((kept.right - px.right).abs())
+            .max((kept.bottom - px.bottom).abs());
         let expanded_h = if rolled {
             full as f32 / work.scale()
         } else {
@@ -2829,6 +2995,18 @@ impl AppState {
             f.rolled_up = rolled;
             f.bottom_anchored = bottom_anchored;
             self.dirty = true;
+            if off > 1 {
+                tracing::info!(
+                    %id,
+                    rolled,
+                    bottom_anchored,
+                    window = ?(rect.left, rect.top, rect.right, rect.bottom),
+                    recorded = ?(px.left, px.top, px.right, px.bottom),
+                    kept = ?(kept.left, kept.top, kept.right, kept.bottom),
+                    work = ?(work.left, work.top, work.right, work.bottom),
+                    "fence recorded outside its work area: the saved rect is kept inside it"
+                );
+            }
         }
         bottom_anchored
     }
@@ -3669,7 +3847,12 @@ pub(crate) fn entry_display_name(entry: &DesktopEntry) -> String {
 /// already known, else the shell's name for it.
 fn runtime_item(entry: DesktopEntry, display_name: Option<String>) -> Item {
     let path_str = entry.path.to_string_lossy().to_string();
-    let (icon_key, _) = crate::icons::icon_key_for(&entry.path, entry.is_folder, entry.mtime);
+    let (icon_key, _) = crate::icons::icon_key_for_entry(
+        &entry.path,
+        entry.is_folder,
+        entry.mtime,
+        entry.attributes,
+    );
     let display_name = display_name.unwrap_or_else(|| entry_display_name(&entry));
     Item {
         id: portal_item_id(&path_str),
@@ -3792,6 +3975,8 @@ mod tests {
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
             tmp_settle_at: std::cell::Cell::new(None),
+            routes_for_new: HashMap::new(),
+            arrived: Vec::new(),
             work_areas,
             unplaced: Vec::new(),
             first_run: true,
@@ -4669,6 +4854,30 @@ mod tests {
         assert!(names(&state, from).is_empty());
     }
 
+    /// Ctrl+Z of a reorder: the places noted before it come back; an icon that left the fence
+    /// since is skipped and one that came since stays after the others.
+    #[test]
+    fn manual_places_put_a_reorder_back() {
+        let mut state = test_state();
+        let (fence, other) = (state.fences()[0].id, state.fences()[1].id);
+        let a = add_item(&mut state, fence, "a");
+        add_item(&mut state, fence, "b");
+        let c = add_item(&mut state, fence, "c");
+        let before = state.manual_places(fence);
+        assert!(state.reorder_items(fence, &[c], 0));
+        assert_eq!(names(&state, fence), ["c", "a", "b"]);
+        assert!(state.restore_manual_places(fence, &before));
+        assert_eq!(names(&state, fence), ["a", "b", "c"]);
+        // Nothing to put back the second time.
+        assert!(!state.restore_manual_places(fence, &before));
+        // Reordered, then one icon moved away and a new one arrived.
+        assert!(state.reorder_items(fence, &[c], 0));
+        assert_eq!(state.move_items(&[a], other), 1);
+        add_item(&mut state, fence, "d");
+        assert!(state.restore_manual_places(fence, &before));
+        assert_eq!(names(&state, fence), ["b", "c", "d"]);
+    }
+
     /// 手动 order (feedback #125): a file that appears while its fence shows icons goes after
     /// them, whatever its name, as on the Windows desktop; the icons shown keep their places.
     /// The first pass into an empty fence (the first run) lists them by name.
@@ -5218,6 +5427,55 @@ mod tests {
         state.set_free_placement(inbox, false);
         state.sync_desktop(&both[..1]);
         assert!(!state.config.items.contains_key(&stays));
+    }
+
+    /// More hand-placed files deleted in one go than `MAX_ORPHANS`: every record stays for the
+    /// Ctrl+Z that may follow, and the limit takes the oldest once they are no longer recent.
+    #[test]
+    fn files_deleted_in_one_go_all_keep_their_records_for_an_undo() {
+        let mut state = test_state();
+        let names: Vec<String> = (0..MAX_ORPHANS + 100)
+            .map(|i| format!("g{i}.txt"))
+            .collect();
+        let entries: Vec<DesktopEntry> = names.iter().map(|n| desktop_entry(n)).collect();
+        state.sync_desktop(&entries);
+        let ids: Vec<ItemId> = names
+            .iter()
+            .map(|n| {
+                state
+                    .item_id_for_path(&PathBuf::from(format!("C:/Users/Me/Desktop/{n}")))
+                    .unwrap()
+            })
+            .collect();
+        let routed_to = state.config.fence_of_item(0, ids[0]);
+        let other = state
+            .fences()
+            .iter()
+            .find(|f| Some(f.id) != routed_to && f.holds_items())
+            .unwrap()
+            .id;
+        state.move_items(&ids, other);
+        // All 300 go to the Recycle Bin at once.
+        state.sync_desktop(&[]);
+        assert!(ids.iter().all(|id| state.config.items.contains_key(id)));
+        // Ctrl+Z: every one is back in the fence it was put in.
+        state.sync_desktop(&entries);
+        assert!(
+            ids.iter()
+                .all(|id| state.config.fence_of_item(0, *id) == Some(other))
+        );
+        // Deleted again and left alone: after the grace time the oldest go.
+        state.sync_desktop(&[]);
+        let old = pecofence_core::now_unix() - ORPHAN_UNDO_SECS - 60;
+        for id in &ids {
+            state.config.items.get_mut(id).unwrap().orphaned_since = Some(old);
+        }
+        state.sync_desktop(&[]);
+        let left = ids
+            .iter()
+            .filter(|id| state.config.items.contains_key(id))
+            .count();
+        assert_eq!(left, MAX_ORPHANS);
     }
 
     /// Fence review S13: deleting many files a rule or the default placed must not grow the

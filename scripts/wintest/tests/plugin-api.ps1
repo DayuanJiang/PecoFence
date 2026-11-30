@@ -68,6 +68,12 @@ Check 'a backslash and a user name before github.com: pf.open refused' ((Rows)['
 Case 'pf.sys, pf.time, pf.open, pf.openSystem, pf.folder, pf.notify'
 $v = (Rows)['sys']
 Check 'cpu, memory, drives (C:), ip, network are there; no battery on the box' ($v -match '"cpu":"number"' -and $v -match '"memory":"number"' -and $v -match '"c":true' -and $v -match '"ip":"string"' -and $v -match '"network":[1-9]' -and $v -match '"battery":null') $v
+# The boxes have no graphics card (the basic display adapter and Windows' software renderer are
+# none): an empty list, at once, and the log line that says which adapters Windows listed.
+$v = (Rows)['gpu']
+Check 'pf.sys.gpu answers an empty list on a box without a graphics card' ($v -eq 'ok []') $v
+$line = PfWaitLog 'pf.sys.gpu: graphics cards read' 2
+Check 'the log says which adapters Windows listed and that none counts as a card' ("$line" -match 'cards=0 .*status=0x0 adapters=\d' -and "$line" -notmatch 'counts=true') "$line"
 Check 'pf.time.now and format' ((Rows)['time'] -eq 'ok ["number",true]') (Rows)['time']
 Check 'pf.open outside a click is refused' ((Rows)['open-outside-click'] -match '^refused pf.open works only in a click') (Rows)['open-outside-click']
 Check 'pf.openSystem of another name is refused' ((Rows)['open-system-other'] -match '^refused openSystem needs the name taskmgr') (Rows)['open-system-other']

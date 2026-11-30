@@ -1,25 +1,38 @@
 //! Open / Save dialogs of other programs and Explorer's folders, worked from outside their
 //! processes (对话框跳转). Nothing is loaded into the other program: the dialog's own address
-//! bar takes the path, and Explorer reports its folder through the documented ShellWindows
-//! object.
+//! bar takes the path (its file name box in an old-style dialog, which has no address bar),
+//! and Explorer reports its folder through the documented ShellWindows object.
 
 use crate::bindings::*;
 use crate::desktop::{class_name, is_visible};
 use crate::wide::to_wide;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows_core::{Interface, PCWSTR};
 
 /// How a jump ended, for the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JumpOutcome {
-    /// The address bar shows the new folder.
+    /// The address bar shows the new folder (an old-style dialog: it took the folder typed into
+    /// its file name box).
     Done,
     /// The keys were sent but the address bar did not change in time (a slow network folder,
-    /// or the dialog refused the path).
+    /// or the dialog refused the path). An old-style dialog: it did not answer before anything
+    /// was typed, or its file name box still held the folder after the OK command (it shows
+    /// that folder already, or it is slow).
     Unconfirmed,
-    /// No address bar in this dialog (an old-style dialog).
+    /// No address bar in this dialog, and no file name box to type the folder into.
     NoAddressBar,
+    /// An old-style dialog: the folder was gone when its path was about to be typed (it was
+    /// there when the jump began): nothing was sent.
+    FolderGone,
+    /// An old-style dialog: the file name box did not hold the folder after it was written
+    /// there, so the OK command, which would act on what the box held, was not sent.
+    BoxNotSet,
+    /// An old-style dialog did not finish its OK command in time. It may still read its file
+    /// name box, so the folder stays there and nothing is put back.
+    OkPending,
     /// The address bar did not turn into a text box after the click.
     NoAddressEdit,
     /// The dialog already shows the folder: nothing was sent.
@@ -40,9 +53,18 @@ fn shows_folder(address: &str, dir: &Path) -> bool {
     head.is_empty() || head.ends_with([' ', ':', '\u{FF1A}'])
 }
 
-/// True when the dialog's address bar shows `dir`.
+/// True when the dialog's address bar shows `dir`. An old-style dialog: when its "Look in"
+/// list shows `dir`'s own name (it has no path; another folder of that name looks the same).
 pub fn dialog_shows(dlg: HWND, dir: &Path) -> bool {
-    dialog_address(dlg).is_some_and(|a| shows_folder(&a, dir))
+    let Some(shown) = dialog_address(dlg) else {
+        return false;
+    };
+    if child_of_class(dlg, "Address Band Root").is_some() {
+        shows_folder(&shown, dir)
+    } else {
+        dir.file_name()
+            .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(&shown))
+    }
 }
 
 /// True when part of `path` between two `%` signs names an environment variable.
@@ -105,13 +127,64 @@ fn breadcrumbs(band: HWND) -> Option<HWND> {
     child_of_class(parent, "ToolbarWindow32")
 }
 
-/// A common file dialog (Open, Save As, Select Folder): a `#32770` window with an Explorer
-/// address bar. Old-style dialogs (no address bar) are left alone.
+/// A file dialog (Open, Save As, Select Folder): a `#32770` window with Explorer's file list
+/// and either an Explorer address bar (the common dialog) or, in an old-style dialog, the
+/// standard file name box and OK button ([`old_name_box`]). Message boxes, property sheets and
+/// the Run dialog have no file list; a program's own dialog around a file list (AutoCAD's
+/// Select File) is not taken either, as nothing says which of its boxes takes a folder.
 pub fn is_file_dialog(hwnd: HWND) -> bool {
     !hwnd.0.is_null()
         && class_name(hwnd) == "#32770"
-        && child_of_class(hwnd, "Address Band Root").is_some()
         && child_of_class(hwnd, "SHELLDLL_DefView").is_some()
+        && (child_of_class(hwnd, "Address Band Root").is_some() || old_name_box(hwnd).is_some())
+}
+
+/// The file name box of a dialog without an address bar: the one of the old Explorer-style
+/// dialog (`GetOpenFileName` with a hook or a template, as 3ds Max's Open File and Save As,
+/// #263), combo box 1148, or edit 1152 in a program's older template. Only beside an OK
+/// button (control 1) that is enabled and on screen, as a jump presses it. In any other
+/// dialog a jump could type a path into a box meant for something else and confirm it.
+fn old_name_box(dlg: HWND) -> Option<HWND> {
+    // SAFETY: plain FFI calls on another process's windows (read-only).
+    unsafe {
+        let ok = GetDlgItem(Some(dlg), 1);
+        if ok.0.is_null()
+            || class_name(ok) != "Button"
+            || !IsWindowEnabled(ok).as_bool()
+            || !is_visible(ok)
+        {
+            return None;
+        }
+        for id in [1148, 1152] {
+            let c = GetDlgItem(Some(dlg), id);
+            if !c.0.is_null() {
+                return if class_name(c) == "Edit" {
+                    Some(c)
+                } else {
+                    child_of_class(c, "Edit")
+                };
+            }
+        }
+        None
+    }
+}
+
+/// The visible controls of a window that holds Explorer's file list, as `class#id` in window
+/// order (at most 40): what the log says about a `#32770` window that was not taken for a
+/// file dialog. `None` without a file list (a message box, a property sheet).
+pub fn file_list_controls(hwnd: HWND) -> Option<String> {
+    let all = descendants(hwnd);
+    if !all.iter().any(|&h| class_name(h) == "SHELLDLL_DefView") {
+        return None;
+    }
+    let names: Vec<String> = all
+        .into_iter()
+        .filter(|&h| is_visible(h))
+        .take(40)
+        // SAFETY: plain FFI call.
+        .map(|h| format!("{}#{}", class_name(h), unsafe { GetDlgCtrlID(h) }))
+        .collect();
+    Some(names.join(" "))
 }
 
 /// An Explorer folder window.
@@ -127,10 +200,17 @@ pub fn topmost_explorer() -> Option<HWND> {
     (!h.0.is_null() && is_visible(h)).then_some(h)
 }
 
-/// What the dialog's address bar shows ("Address: Documents"), for the log.
+/// What the dialog's address bar shows ("Address: C:\Users\me\Documents"), for the log. An
+/// old-style dialog: the folder's name in its "Look in" list (combo box 1137), if it has one.
 pub fn dialog_address(dlg: HWND) -> Option<String> {
-    let band = child_of_class(dlg, "Address Band Root")?;
-    breadcrumbs(band).map(window_text)
+    match child_of_class(dlg, "Address Band Root") {
+        Some(band) => breadcrumbs(band).map(window_text),
+        None => {
+            // SAFETY: plain FFI call on another process's window (read-only).
+            let look_in = unsafe { GetDlgItem(Some(dlg), 1137) };
+            (!look_in.0.is_null()).then(|| window_text(look_in))
+        }
+    }
 }
 
 /// Waits (up to `max`) until no mouse button is held: a click on the dialog's title bar that
@@ -163,8 +243,6 @@ fn focused_control(dlg: HWND) -> Option<HWND> {
     }
 }
 
-/// Gives the keyboard focus back to `control` (in `dlg`'s thread): after Enter the address bar
-/// keeps it, and the user expects the file name box (or the list) they were in.
 /// The selection of an edit control (EM_GETSEL with no pointers answers in its result).
 fn edit_selection(edit: HWND) -> Option<(usize, usize)> {
     if class_name(edit) != "Edit" {
@@ -186,6 +264,8 @@ fn edit_selection(edit: HWND) -> Option<(usize, usize)> {
     Some((packed & 0xFFFF, (packed >> 16) & 0xFFFF))
 }
 
+/// Gives the keyboard focus back to `control` (in `dlg`'s thread): after Enter the address bar
+/// keeps it, and the user expects the file name box (or the list) they were in.
 fn restore_focus(dlg: HWND, control: HWND) {
     // SAFETY: the input states are joined only for the SetFocus call and detached right after.
     unsafe {
@@ -196,6 +276,29 @@ fn restore_focus(dlg: HWND, control: HWND) {
         }
         let _ = SetFocus(Some(control));
         let _ = AttachThreadInput(ours, theirs, false);
+    }
+}
+
+/// After a jump: the keyboard focus goes back to the control that had it (if it still
+/// exists), and an edit control gets its selection back.
+fn put_back_focus(dlg: HWND, focus: Option<HWND>, selection: Option<(usize, usize)>) {
+    let Some(f) = focus.filter(|&f| crate::desktop::is_window(f)) else {
+        return;
+    };
+    restore_focus(dlg, f);
+    if let Some((start, end)) = selection {
+        // SAFETY: a plain message with numbers only.
+        unsafe {
+            let _ = SendMessageTimeoutW(
+                f,
+                EM_SETSEL as u32,
+                WPARAM(start),
+                LPARAM(end as isize),
+                SMTO_ABORTIFHUNG as u32,
+                500,
+                None,
+            );
+        }
     }
 }
 
@@ -242,11 +345,12 @@ fn click_address_bar(crumbs: HWND, band: HWND) -> Option<HWND> {
 /// Sends dialog `dlg` to `dir`: clicks the empty end of its breadcrumb bar (posted, the real
 /// mouse does not move) so the address text box appears, puts the path in and presses Enter
 /// there. The typed file name of a Save dialog stays, and a Select Folder dialog stays open
-/// (Enter in its folder box would choose the folder). Blocks up to about two seconds: call it
-/// on a worker thread.
+/// (Enter in its folder box would choose the folder). An old-style dialog (no address bar)
+/// takes the folder in its file name box ([`jump_by_name_box`]). Blocks up to about two
+/// seconds: call it on a worker thread.
 pub fn jump(dlg: HWND, dir: &Path) -> JumpOutcome {
     let Some(band) = child_of_class(dlg, "Address Band Root") else {
-        return JumpOutcome::NoAddressBar;
+        return jump_by_name_box(dlg, dir);
     };
     let Some(crumbs) = breadcrumbs(band) else {
         return JumpOutcome::NoAddressBar;
@@ -305,24 +409,139 @@ pub fn jump(dlg: HWND, dir: &Path) -> JumpOutcome {
             break;
         }
     }
-    if let Some(f) = focus.filter(|&f| crate::desktop::is_window(f)) {
-        restore_focus(dlg, f);
-        if let Some((start, end)) = selection {
-            // SAFETY: a plain message with numbers only.
-            unsafe {
-                let _ = SendMessageTimeoutW(
-                    f,
-                    EM_SETSEL as u32,
-                    WPARAM(start),
-                    LPARAM(end as isize),
-                    SMTO_ABORTIFHUNG as u32,
-                    500,
-                    None,
-                );
-            }
-        }
-    }
+    put_back_focus(dlg, focus, selection);
     // Unconfirmed: the folder may have been the one already shown.
+    outcome
+}
+
+/// True when `hwnd`'s thread handles a message within half a second.
+fn answers(hwnd: HWND) -> bool {
+    // SAFETY: WM_NULL (0) carries nothing and does nothing.
+    unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            0,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG as u32,
+            500,
+            None,
+        )
+        .0 != 0
+    }
+}
+
+/// Sends an old-style dialog (no address bar) to `dir` the way a user does there: the folder
+/// goes into the file name box and the dialog's OK command opens it (OK on a folder never
+/// opens or saves a file). The text the box held, the selection and the keyboard focus are put
+/// back afterwards. Such a dialog does not tell which folder it shows, so a jump to the
+/// folder it is in already is sent too (the dialog then does nothing). Blocks like [`jump`].
+fn jump_by_name_box(dlg: HWND, dir: &Path) -> JumpOutcome {
+    let Some(edit) = old_name_box(dlg) else {
+        return JumpOutcome::NoAddressBar;
+    };
+    // With the separator at its end the path can only mean a folder: a path without one, of
+    // a folder that is gone, would be a file name to save under.
+    let mut path = dir.to_string_lossy().into_owned();
+    if !path.ends_with('\\') {
+        path.push('\\');
+    }
+    // The file name box expands `%NAME%` as the address bar does.
+    if expands_variables(&path) {
+        return JumpOutcome::VariableInPath;
+    }
+    wait_buttons_up(Duration::from_secs(3));
+    // The text the user typed is read first: a dialog that does not answer keeps it.
+    if !answers(dlg) {
+        tracing::info!("dialog: an old-style dialog does not answer; nothing typed into it");
+        return JumpOutcome::Unconfirmed;
+    }
+    // A second jump meanwhile would read this one's folder as the text the user typed.
+    if TYPING.swap(true, Ordering::SeqCst) {
+        tracing::info!("dialog: another jump is typing into a file name box; this one is dropped");
+        return JumpOutcome::Unconfirmed;
+    }
+    let outcome = type_folder(dlg, edit, &path, dir);
+    TYPING.store(false, Ordering::SeqCst);
+    outcome
+}
+
+/// A jump is typing a folder into a file name box ([`jump_by_name_box`]).
+static TYPING: AtomicBool = AtomicBool::new(false);
+
+/// The typing of [`jump_by_name_box`]: `path` (`dir` as text) goes through `edit`, the file
+/// name box of `dlg`.
+fn type_folder(dlg: HWND, edit: HWND, path: &str, dir: &Path) -> JumpOutcome {
+    let focus = focused_control(dlg);
+    let selection = focus.and_then(edit_selection);
+    let typed = window_text(edit);
+    // In the folder it shows already the dialog does nothing with the path: likely when its
+    // "Look in" list shows the folder's own name.
+    let maybe_there = dialog_shows(dlg, dir);
+    // The waits above took up to three seconds: the folder may be gone by now.
+    if !dir.is_dir() {
+        tracing::info!("dialog: the folder is gone; nothing typed into the old-style dialog");
+        return JumpOutcome::FolderGone;
+    }
+    set_text(edit, path);
+    // The OK command acts on what the box holds: it is sent only when that is the folder (a
+    // write that timed out would leave the file name the user typed, to be opened or saved).
+    if !window_text(edit).eq_ignore_ascii_case(path) {
+        tracing::info!(
+            "dialog: the file name box of an old-style dialog did not take the folder; OK not sent"
+        );
+        return JumpOutcome::BoxNotSet;
+    }
+    // Sent, not posted: the dialog reads the box inside this command, so the folder is read
+    // before the typed text is back (a posted OK could find the user's file name there and
+    // open or save that file).
+    // SAFETY: a plain command with numbers only: the OK button (IDOK).
+    let took = unsafe {
+        SendMessageTimeoutW(
+            dlg,
+            WM_COMMAND as u32,
+            WPARAM(1),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG as u32,
+            2000,
+            None,
+        )
+        .0 != 0
+    };
+    // The dialog goes to the folder a moment later (15 to 45 ms for a local folder); then it
+    // empties the box or puts its own file name back, and the typed text can follow. In the
+    // folder it shows already the path stays in the box, so the wait is short then.
+    if !took {
+        // The command may still wait in the dialog, or wait inside it before the box is read.
+        tracing::info!(
+            "dialog: an old-style dialog did not finish OK in time; the folder stays in its file name box"
+        );
+        return JumpOutcome::OkPending;
+    }
+    let wait = Duration::from_millis(if maybe_there { 300 } else { 1500 });
+    let start = Instant::now();
+    let mut went = false;
+    while !went && start.elapsed() < wait {
+        std::thread::sleep(Duration::from_millis(15));
+        went = !window_text(edit).eq_ignore_ascii_case(path);
+    }
+    let outcome = if went {
+        JumpOutcome::Done
+    } else {
+        JumpOutcome::Unconfirmed
+    };
+    set_text(edit, &typed);
+    put_back_focus(dlg, focus, selection);
+    // SAFETY: plain FFI call.
+    let name_box = unsafe { GetDlgCtrlID(edit) };
+    tracing::info!(
+        name_box,
+        went,
+        maybe_there,
+        ms = start.elapsed().as_millis() as u64,
+        typed_chars = typed.chars().count(),
+        "dialog: folder typed into the file name box of an old-style dialog"
+    );
     outcome
 }
 
@@ -566,9 +785,14 @@ pub enum DialogKind {
     Save,
     /// 选择文件夹: neither (its "Folder:" box would choose the folder at once).
     Folder,
+    /// An old-style dialog (no address bar): 打开 and 另存为 look the same from outside.
+    Old,
 }
 
 fn file_name_box(dlg: HWND) -> (DialogKind, Option<HWND>) {
+    if child_of_class(dlg, "Address Band Root").is_none() {
+        return (DialogKind::Old, old_name_box(dlg));
+    }
     // SAFETY: plain FFI calls on another process's windows (read-only).
     unsafe {
         let combo = GetDlgItem(Some(dlg), 1148);
@@ -615,7 +839,8 @@ fn set_text(edit: HWND, text: &str) {
 /// Hands `path` to dialog `dlg` as Enter in Listary's search does: a folder opens in the
 /// dialog; a file is opened by an Open dialog, and in a Save dialog its folder opens with its
 /// name in the file name box (the user still confirms). A Select Folder dialog goes to the
-/// file's folder. Blocks like [`jump`]: call it on a worker thread.
+/// file's folder. An old-style dialog takes a file as a Save dialog does, as it may be one.
+/// Blocks like [`jump`]: call it on a worker thread.
 pub fn choose(dlg: HWND, path: &Path, is_folder: bool) -> JumpOutcome {
     // The file name box expands `%NAME%` as the address bar does.
     if expands_variables(&path.to_string_lossy()) {
@@ -634,12 +859,16 @@ pub fn choose(dlg: HWND, path: &Path, is_folder: bool) -> JumpOutcome {
             }
             JumpOutcome::Done
         }
-        (DialogKind::Save, Some(edit)) => {
+        (DialogKind::Save | DialogKind::Old, Some(edit)) => {
             let Some(dir) = path.parent() else {
                 return JumpOutcome::NoAddressBar;
             };
             let outcome = jump(dlg, dir);
-            if let Some(name) = path.file_name() {
+            // After an OK command that may still read the box, a file name there would be
+            // opened or saved.
+            if outcome != JumpOutcome::OkPending
+                && let Some(name) = path.file_name()
+            {
                 set_text(edit, &name.to_string_lossy());
             }
             outcome

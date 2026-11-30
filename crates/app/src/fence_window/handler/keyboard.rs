@@ -15,13 +15,19 @@ pub(super) fn on_activate(
 ) -> Option<isize> {
     let HandlerCtx { view, .. } = h;
     let inactive = wparam & 0xFFFF == 0;
-    let mut stays = inactive && {
-        let other = HWND(lparam as *mut core::ffi::c_void);
-        !other.0.is_null() && {
-            let cls = desktop::class_name(desktop::root_ancestor(other));
-            cls == "PecoFence.Rename" || cls == "#32768"
-        }
+    let other = HWND(lparam as *mut core::ffi::c_void);
+    let other_class = if other.0.is_null() {
+        String::new()
+    } else {
+        desktop::class_name(desktop::root_ancestor(other))
     };
+    tracing::debug!(
+        fence = %h.fence_id,
+        inactive,
+        other = %other_class,
+        "fence activation message: the window on the other side"
+    );
+    let mut stays = inactive && (other_class == "PecoFence.Rename" || other_class == "#32768");
     // A paste, a delete or a move of our own is running: the shell takes the activation for
     // its length and gives it back. The selection keeps its colour; a timer reads the real
     // state when the operation is over (the user may have gone to another program meanwhile).
@@ -79,7 +85,7 @@ pub(super) fn on_keydown(
         return Some(0);
     };
     v.cancel_pending_rename();
-    v.hide_tip();
+    v.hide_tip_now("key");
     let ids = v.selected_ids();
     let mut release = false;
     let shift = window::key_down(msg::VK_SHIFT);
@@ -256,8 +262,8 @@ pub(super) fn on_keydown(
                 });
             }
         }
-        // Ctrl+Shift+Enter: Windows' "Run as administrator" for the selected program, or the
-        // target of its shortcut, as in Explorer. A held key asks once.
+        // Ctrl+Shift+Enter: Windows' "Run as administrator" for the selected program or batch
+        // file, or the target of its shortcut, as in Explorer. A held key asks once.
         k if k == msg::VK_RETURN && ctrl && shift => {
             if lparam & (1 << 30) == 0 && !ids.is_empty() {
                 queue.push(Command::RunAsAdmin {
@@ -271,15 +277,27 @@ pub(super) fn on_keydown(
         // would sit behind the windows the Peek uncovered).
         k if k == msg::VK_RETURN && h.behavior.floating.get() && !ids.is_empty() => {
             queue.push(Command::EndPeek("items opened with Enter"));
-            for item in ids {
-                queue.push(Command::LaunchItem {
-                    item,
+            if ids.len() > crate::commands::MANY_OPENS {
+                queue.push(Command::LaunchItems {
+                    items: ids,
                     from: v.active,
-                    inside: false,
                 });
+            } else {
+                for item in ids {
+                    queue.push(Command::LaunchItem {
+                        item,
+                        from: v.active,
+                        inside: false,
+                    });
+                }
             }
         }
-        k if k == msg::VK_RETURN => open_items(v, queue, ids),
+        k if k == msg::VK_RETURN => {
+            if v.begin_launch_dip(&ids, "Enter") {
+                let _ = v.redraw_content();
+            }
+            open_items(v, queue, ids)
+        }
         VK_BACK if v.deco.up_button => {
             // Keyboard navigation: the folder it returns to shows the focus ring.
             v.focus_visible = true;
@@ -291,6 +309,16 @@ pub(super) fn on_keydown(
         k if k == msg::VK_DELETE || (k == VK_D && ctrl && !shift) => {
             if lparam & (1 << 30) != 0 {
                 tracing::debug!("delete key repeat ignored");
+            } else if v.user_delete.as_ref().is_some_and(|d| {
+                !d.expired(Instant::now()) && ids.iter().all(|id| d.ids.contains(id))
+            }) {
+                // The icons of the last Delete are still here (Windows is deleting them, or
+                // the fence has not heard yet): asking again failed, and the failure took
+                // the selection from the neighbour that was to get it.
+                tracing::debug!(
+                    items = ids.len(),
+                    "Delete while the same icons are still leaving: this press does nothing"
+                );
             } else if !ids.is_empty() {
                 // From the keyboard: the neighbour that takes the focus shows the focus ring.
                 v.user_delete = Some(UserDelete::new(ids.iter().copied().collect(), true));
@@ -343,6 +371,17 @@ pub(super) fn on_keydown(
             } else {
                 v.selected.clear();
                 v.type_ahead.clear();
+                // During a Peek the fence itself is in front after a press on its title (a
+                // press on its icons leaves the keyboard with the dimmer, which ends the Peek
+                // at Esc): Esc ends the Peek here too. It ended nothing, three times over,
+                // after a fence had been moved or rolled by its title during the Peek.
+                if h.behavior.floating.get() && lparam & (1 << 30) == 0 {
+                    tracing::info!(
+                        fence = %h.fence_id,
+                        "Esc in a fence that is in front during a Peek: the Peek ends"
+                    );
+                    queue.push(Command::EndPeek("Esc pressed"));
+                }
             }
             seer::close();
             quicklook::close();
@@ -506,6 +545,7 @@ pub(super) fn on_contextmenu(
     queue.push(Command::ItemMenu {
         fence: v.active,
         items: ids,
+        lead: Some(item),
         x,
         y,
     });

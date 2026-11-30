@@ -227,7 +227,15 @@ if ($Part -match 'X') {
   # is how far a pixel is from the wallpaper's grey: the Windows icon's white name at the
   # left, the fence's plate and names at the right.
   $sy = 104; $sh = 60; $fx = $fr.L + 10
-  $b0 = [Px]::Grab(0, $sy, 1600, $sh); $w0 = [Px]::MaxInk($b0, 8, 80, 0, $sh - 1); $f0 = [Px]::MaxInk($b0, $fx, $fx + 200, 0, $sh - 1); $b0.Dispose()
+  # The Windows icon of that row: the first column's, or the second column's when the first
+  # column's cell is empty (on ec2-31 the shortcut that stands there on the other boxes was
+  # gone, and the check failed with "ink before: icon 0").
+  $wx = 8
+  $b0 = [Px]::Grab(0, $sy, 1600, $sh)
+  if ([Px]::MaxInk($b0, 8, 80, 0, $sh - 1) -lt 40) { $wx = 84 }
+  $script:FlIconX = $wx
+  $w0 = [Px]::MaxInk($b0, $wx, $wx + 72, 0, $sh - 1); $f0 = [Px]::MaxInk($b0, $fx, $fx + 200, 0, $sh - 1); $b0.Dispose()
+  Log "FL-3 the Windows icon is looked for at x $wx to $($wx + 72)"
   Start-Process "$PfApp\pecofence.exe" -ArgumentList '--portable', '--test-script', "$PfRun\script.txt" -WorkingDirectory $PfApp
   # Every sample: ms, ink of the Windows icon, ink of the fence. (No recording meanwhile.)
   $samples = New-Object System.Collections.Generic.List[object]
@@ -235,7 +243,7 @@ if ($Part -match 'X') {
   while ($sw.ElapsedMilliseconds -lt 3000) {
     $t = $sw.ElapsedMilliseconds
     $bs = [Px]::Grab(0, $sy, 1600, $sh)
-    $samples.Add(@($t, [Px]::MaxInk($bs, 8, 80, 0, $sh - 1), [Px]::MaxInk($bs, $fx, $fx + 200, 0, $sh - 1)))
+    $samples.Add(@($t, [Px]::MaxInk($bs, $wx, $wx + 72, 0, $sh - 1), [Px]::MaxInk($bs, $fx, $fx + 200, 0, $sh - 1)))
     $bs.Dispose()
   }
   WaitWin 'PecoFence.Control' 20 -Hidden | Out-Null
@@ -280,6 +288,8 @@ if ($Part -match 'Q') {
   $pt = MenuPoint $m '^退出'
   [G]::MoveTo($pt[0], $pt[1]); Start-Sleep -Milliseconds 300
   $b0 = [Px]::Grab(0, $sy, 1600, $sh); $f0 = [Px]::MaxInk($b0, $fx, $fx + 200, 0, $sh - 1); $b0.Dispose()
+  # The column FL-3 found the Windows icon in (the first one when FL-3 did not run).
+  $wx = if ($script:FlIconX) { $script:FlIconX } else { 8 }
   [G]::Click($pt[0], $pt[1])
   # Every sample: ms, ink of the Windows icon in the second cell at the left, ink of the fence.
   $samples = New-Object System.Collections.Generic.List[object]
@@ -287,7 +297,7 @@ if ($Part -match 'Q') {
   while ($sw.ElapsedMilliseconds -lt 2500) {
     $t = $sw.ElapsedMilliseconds
     $bs = [Px]::Grab(0, $sy, 1600, $sh)
-    $samples.Add(@($t, [Px]::MaxInk($bs, 8, 80, 0, $sh - 1), [Px]::MaxInk($bs, $fx, $fx + 200, 0, $sh - 1), [int][W]::IconsVisible()))
+    $samples.Add(@($t, [Px]::MaxInk($bs, $wx, $wx + 72, 0, $sh - 1), [Px]::MaxInk($bs, $fx, $fx + 200, 0, $sh - 1), [int][W]::IconsVisible()))
     $bs.Dispose()
   }
   $quit = WaitNoPf 15

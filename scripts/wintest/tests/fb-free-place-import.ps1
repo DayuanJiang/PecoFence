@@ -33,6 +33,7 @@ public static class FiScr {
 
 # ---- Windows' side
 # Each Windows icon by the name PecoFence lists it under (file name, or the Recycle Bin's name).
+Add-Type -Namespace Fi -Name Shell -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, uint uFlags, [MarshalAs(UnmanagedType.LPWStr)] string dwItem1, IntPtr dwItem2);'
 function FiWin() {
   $h = @{}
   foreach ($l in @([DeskIcons]::List())) {
@@ -141,7 +142,19 @@ function FiLayout($targets, $stage, $rows) {
   foreach ($n in $FiNames) { Remove-Item -LiteralPath (Join-Path $PfDesk $n) -Force -ErrorAction SilentlyContinue }
   foreach ($n in $FiNames) { DeskFile $n | Out-Null }
   Start-Sleep -Seconds 3
-  $all = @(@([DeskIcons]::List()) | ForEach-Object { ($_ -split '\|')[0] })
+  # Windows' desktop may be behind: right after another job it still listed that job's two
+  # files, which were gone, and none of the files made here, and every check of this part
+  # failed. It is asked to read the folder again until it lists them all (a minute at most);
+  # an icon of a file that is no longer there is left alone.
+  $all = @()
+  for ($w = 0; $w -lt 60; $w++) {
+    $all = @(@([DeskIcons]::List()) | ForEach-Object { ($_ -split '\|')[0] } | Where-Object { $_ -like '::*' -or (Test-Path -LiteralPath $_) })
+    $late = @($FiNames | Where-Object { $n = $_; -not @($all | Where-Object { (Split-Path -Leaf $_) -eq $n }).Count })
+    if (-not $late.Count) { break }
+    if ($w % 5 -eq 0) { [Fi.Shell]::SHChangeNotify(0x1000, 5, $PfDesk, [IntPtr]::Zero) }
+    Start-Sleep -Seconds 1
+  }
+  if ($w -gt 0) { Log "Windows' desktop listed the new files after $w s more (still missing: $($late -join ', '))" }
   for ($i = 0; $i -lt $all.Count; $i++) { FiPlace $all[$i] ($stage + [math]::Floor($i / $rows)) ($i % $rows) }
   Start-Sleep -Seconds 2
   $r = 1

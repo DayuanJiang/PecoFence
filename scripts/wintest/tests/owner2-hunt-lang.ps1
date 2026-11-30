@@ -126,7 +126,7 @@ function HlLanguage($lang) {
   DeskClick 1500 840 | Out-Null
 
   # The marquee's buttons.
-  $fr = FreeRect 260 150 60 560
+  $fr = FreeRect 260 180 60 560
   if ($fr) {
     DragTo ($fr[0] + 10) ($fr[1] + 10) ($fr[2] - 10) ($fr[3] - 30) 12
     $o = [IntPtr]::Zero
@@ -345,7 +345,9 @@ function HlCards($lang) {
   Pf settings set language $lang | Out-Null
   Start-Sleep -Milliseconds 1500
   HlCloseNotice
-  # 「已删除栅栏」 with 撤销: an empty fence deleted from its menu (the last entry but one).
+  # 「已删除栅栏」 with 撤销: an empty fence deleted from its menu (the last entry but one). The
+  # card shows once, so it is made new for each language.
+  UndoCardsNew
   $long = 'Geschwindigkeitsbegrenzungen 季度报告'
   Pf fence create --title $long --rect '700,60,330,200' | Out-Null
   Start-Sleep -Milliseconds 900
