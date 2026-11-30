@@ -574,6 +574,58 @@ impl Index {
     }
 }
 
+/// A plugin's picture among its files: 设置 › 小工具 shows it; an install leaves it out.
+pub const PICTURE: &str = "screenshot.png";
+/// The most pixels a side of a picture may have. A PNG within its 300 KB can declare tens of
+/// thousands a side, which the settings page would decode into gigabytes.
+pub const PICTURE_SIDE: u32 = 4096;
+
+impl Entry {
+    /// The plugin's picture as the index lists it.
+    pub fn picture(&self) -> Option<&FileEntry> {
+        self.files.iter().find(|f| f.name == PICTURE)
+    }
+}
+
+/// Why `bytes`, whose SHA-256 is `sha256`, are not shown as the picture `file` of the index
+/// (None: they are): another size or hash than the index lists, no PNG (its signature and its
+/// first chunk, IHDR), or a width or height of 0 or over [`PICTURE_SIDE`].
+pub fn picture_refused(file: &FileEntry, bytes: &[u8], sha256: &str) -> Option<&'static str> {
+    let side = |at: usize| {
+        let b = bytes.get(at..at + 4)?;
+        Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let fits = |s: Option<u32>| s.is_some_and(|s| (1..=PICTURE_SIDE).contains(&s));
+    if bytes.len() as u64 != file.size {
+        Some("size differs from the index")
+    } else if sha256 != file.sha256 {
+        Some("SHA-256 differs from the index")
+    } else if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.get(12..16) != Some(b"IHDR") {
+        Some("not a PNG")
+    } else if !fits(side(16)) || !fits(side(20)) {
+        Some("width or height out of bounds")
+    } else {
+        None
+    }
+}
+
+/// The file the picture with this SHA-256 is kept as (in `plugins-pictures` beside the
+/// configuration).
+pub fn picture_file(sha256: &str) -> String {
+    format!("{sha256}.png")
+}
+
+impl Index {
+    /// The files the picture cache keeps: the pictures of the plugins listed now (a stand-in's
+    /// files are not its plugin's).
+    pub fn picture_files(&self) -> Vec<String> {
+        let listed = self.plugins.iter().filter(|e| !e.stand_in);
+        listed
+            .filter_map(|e| Some(picture_file(&e.picture()?.sha256)))
+            .collect()
+    }
+}
+
 fn strip_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
 }
@@ -1200,6 +1252,102 @@ mod tests {
         let mut v = entry("countdown");
         f(&mut v);
         serde_json::from_value(v).unwrap()
+    }
+
+    /// A PNG's first 24 bytes (signature, IHDR's length and name, width, height) and `rest`.
+    fn png(width: u32, height: u32, rest: usize) -> Vec<u8> {
+        let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        b.extend(width.to_be_bytes());
+        b.extend(height.to_be_bytes());
+        b.resize(24 + rest, 0);
+        b
+    }
+
+    #[test]
+    fn a_picture_is_the_index_s_file_and_a_png_of_a_sane_size() {
+        let bytes = png(640, 400, 100);
+        let file = |size: u64| FileEntry {
+            name: PICTURE.into(),
+            size,
+            sha256: HASH.into(),
+        };
+        let listed = file(bytes.len() as u64);
+        assert_eq!(picture_refused(&listed, &bytes, HASH), None);
+        let refused = |f: &FileEntry, b: &[u8], sha: &str| picture_refused(f, b, sha).unwrap_or("");
+        assert_eq!(
+            refused(&file(123), &bytes, HASH),
+            "size differs from the index"
+        );
+        let other = HASH.replace('d', "e");
+        assert_eq!(
+            refused(&listed, &bytes, &other),
+            "SHA-256 differs from the index"
+        );
+        // A JPEG, a text, and a PNG signature without the IHDR chunk after it.
+        let mut jpeg = bytes.clone();
+        jpeg[..3].copy_from_slice(b"\xff\xd8\xff");
+        let mut no_ihdr = bytes.clone();
+        no_ihdr[12..16].copy_from_slice(b"IDAT");
+        for not_png in [jpeg, vec![b'<'; bytes.len()], no_ihdr] {
+            assert_eq!(refused(&listed, &not_png, HASH), "not a PNG");
+        }
+        assert_eq!(refused(&file(10), &png(1, 1, 0)[..10], HASH), "not a PNG");
+        // The bound on the pixels a side: 4096 passes, more and 0 do not, nor a cut header.
+        let sides = [
+            (4096, 4096, true),
+            (4097, 400, false),
+            (640, 60000, false),
+            (0, 400, false),
+        ];
+        for (w, h, ok) in sides {
+            let b = png(w, h, 8);
+            let got = picture_refused(&file(b.len() as u64), &b, HASH);
+            assert_eq!(got.is_none(), ok, "{w} x {h}: {got:?}");
+            assert!(
+                ok || got == Some("width or height out of bounds"),
+                "{w} x {h}: {got:?}"
+            );
+        }
+        let cut = &png(640, 400, 0)[..22];
+        assert_eq!(
+            refused(&file(22), cut, HASH),
+            "width or height out of bounds"
+        );
+    }
+
+    #[test]
+    fn the_picture_cache_keeps_the_pictures_of_the_plugins_listed_now() {
+        let other = HASH.replace('d', "e");
+        let with = |id: &str, sha: &str, size: u64| {
+            let mut v = entry(id);
+            let files = v["files"].as_array_mut().unwrap();
+            files.push(json!({ "name": "screenshot.png", "size": size, "sha256": sha }));
+            v
+        };
+        let mut stand = with("stand", &HASH.replace('d', "f"), 100);
+        stand["standIn"] = true.into();
+        // A picture over 300 KB: the entry is left out as a whole, as for any file too big.
+        let big = with("big", HASH, 300 * 1024 + 1);
+        let plugins = vec![
+            with("shown", HASH, 300 * 1024),
+            entry("plain"),
+            with("second", &other, 9),
+            stand,
+            big,
+        ];
+        let (i, dropped) = parse_index(&index(plugins)).unwrap();
+        assert_eq!(
+            dropped,
+            ["big: screenshot.png too big or without a SHA-256"]
+        );
+        let picture = |id: &str| i.get(id).unwrap().picture().map(|f| f.sha256.as_str());
+        assert_eq!(picture("shown"), Some(HASH));
+        assert_eq!(picture("plain"), None);
+        assert_eq!(
+            i.picture_files(),
+            [format!("{HASH}.png"), format!("{other}.png")]
+        );
+        assert_eq!(picture_file(HASH), format!("{HASH}.png"));
     }
 
     #[test]
