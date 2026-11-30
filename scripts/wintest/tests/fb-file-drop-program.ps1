@@ -178,17 +178,17 @@ function DragDrop($x1, $y1, $x2, $y2, $keys = @(), [switch]$Right, $ocr = '') {
   $down = 2; $up = 4
   if ($Right) { $down = 8; $up = 0x10 }
   [G]::MoveTo($x1, $y1); Start-Sleep -Milliseconds 150
-  [G]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
+  [G]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero); Nap 200
   Glide $x1 $y1 ($x1 + 14) ($y1 + 14) 3 30
-  foreach ($k in $keys) { [G]::KeyDown($k); Start-Sleep -Milliseconds 40 }
+  foreach ($k in $keys) { [G]::KeyDown($k); Nap 40 }
   Glide ($x1 + 14) ($y1 + 14) $x2 $y2 16 35
-  Start-Sleep -Milliseconds 500
-  [G]::MoveTo($x2 + 1, $y2 + 1); Start-Sleep -Milliseconds 400
+  Nap 500
+  [G]::MoveTo($x2 + 1, $y2 + 1); Nap 400
   $badge = ''
   if ($ocr) { $badge = ((OcrText ($x2 - 30) ($y2 - 10) 420 150 $ocr) -replace '\s+', ' ').Trim() }
-  [G]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 300
-  foreach ($k in $keys) { [G]::KeyUp($k); Start-Sleep -Milliseconds 30 }
-  Start-Sleep -Milliseconds 700
+  [G]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero); Nap 300
+  foreach ($k in $keys) { [G]::KeyUp($k); Nap 30 }
+  Nap 700
   return $badge
 }
 $Mods = [ordered]@{ 'plain' = @(); 'Ctrl' = @(0x11); 'Shift' = @(0x10); 'Alt' = @(0x12); 'Ctrl+Shift' = @(0x11, 0x10) }
