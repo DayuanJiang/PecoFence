@@ -108,18 +108,17 @@
         const pg = r.pg = SM.page(w, 'layout');
         SM.header(pg, '布局与备份');
         SM.h3(pg, '布局快照');
-        const save = SM.card(pg, { ic: '\uE722', t: '把当前布局存为快照', s: '记录所有栅栏的位置、大小和内容，随时恢复', h: 70, gap: 1, textW: 220 });
+        const save = SM.card(pg, { ic: '\uE722', t: '把当前布局存为快照', s: '记录所有栅栏的位置、大小和内容，随时恢复', h: 57, gap: 1, textW: 220 });
         save.t.style.top = '9px';
-        save.s.style.top = '24px';
         save.n.querySelector('.set-ic').style.top = '10px';
         save.n.style.borderRadius = '4px 4px 0 0';
         // the button sizes to its label; the name box sits 8 px left of it
-        r.save = SM.button(save, '保存快照', 62, { accent: true, right: 10, top: 40 });
+        r.save = SM.button(save, '保存快照', 62, { accent: true, right: 10, top: 27 });
         const nameRight = 18 + r.save.w;
-        r.name = SM.input(save, '快照名称（可选）', Math.min(132, pg.cardW - nameRight - 12), { right: nameRight, top: 40 });
+        r.name = SM.input(save, '快照名称（可选）', Math.min(132, pg.cardW - nameRight - 12), { right: nameRight, top: 27 });
         // the empty list: its title and a second line that says what to do, which wraps as on the
         // page (two lines here; a longer translation ends in an ellipsis)
-        r.empty = SM.card(pg, { t: '尚无快照', s: '点上面的“保存快照”，以后可以随时恢复到现在的布局。', h: 58, indent: 22, textW: pg.cardW - 46 });
+        r.empty = SM.card(pg, { t: '尚无快照', s: '点上面的“保存快照”，以后可以随时恢复到现在的布局。', keep: true, h: 58, indent: 22, textW: pg.cardW - 46 });
         r.empty.t.style.top = '8px';
         Object.assign(r.empty.s.style, { top: '24px', whiteSpace: 'normal', display: '-webkit-box', webkitLineClamp: '2', webkitBoxOrient: 'vertical' });
         const now = SM.dateTime(NOW, new Date(2026, 9, 6, 10, 24));
@@ -127,7 +126,7 @@
         // this narrow window has no room for it there, so it stands on the line below, where
         // the page's own row would wrap
         const snapRow = (name, gap, auto) => {
-            const b = SM.card(pg, { t: name, s: `${now} · ${T('{0} 个栅栏').replace('{0}', '3')}`, h: auto ? 52 : 40, indent: 22, textW: 140, gap });
+            const b = SM.card(pg, { t: name, s: `${now} · ${T('{0} 个栅栏').replace('{0}', '3')}`, keep: true, h: auto ? 52 : 40, indent: 22, textW: 140, gap });
             if (auto) {
                 const lines = [b.s.textContent, T('自动保存')];
                 b.s.textContent = '';
@@ -144,20 +143,19 @@
         r.saved = snapRow('整理好了', 3);
         [r.empty, r.saved].forEach(b => { b.n.style.borderRadius = '0 0 4px 4px'; });
         SM.h3(pg, '备份');
-        const io = SM.card(pg, { ic: '\uE78C', t: '导出 / 导入配置文件', s: '导出为 JSON 以便迁移到另一台电脑；导入前自动保存快照', h: 70, gap: 1, textW: 220 });
+        const io = SM.card(pg, { ic: '\uE78C', t: '导出 / 导入配置文件', s: '导出为 JSON 以便迁移到另一台电脑；导入前自动保存快照', h: 57, gap: 1, textW: 220 });
         io.t.style.top = '9px';
-        io.s.style.top = '24px';
         io.n.querySelector('.set-ic').style.top = '10px';
         io.n.style.borderRadius = '4px 4px 0 0';
-        const imp = SM.button(io, '导入…', 56, { right: 10, top: 40 });
-        SM.button(io, '导出…', 56, { right: 16 + imp.w, top: 40 });
+        const imp = SM.button(io, '导入…', 56, { right: 10, top: 27 });
+        SM.button(io, '导出…', 56, { right: 16 + imp.w, top: 27 });
         // 配置文件: where the configuration is (#cfgPath), then the daily backups
-        const cfg = SM.card(pg, { ic: '\uE8A5', t: '配置文件', s: 'C:\\Users\\Lin\\AppData\\Roaming\\PecoFence\\config.json', h: 40, gap: 1, textW: 200 });
+        const cfg = SM.card(pg, { ic: '\uE8A5', t: '配置文件', s: 'C:\\Users\\Lin\\AppData\\Roaming\\PecoFence\\config.json', keep: true, h: 40, gap: 1, textW: 200 });
         cfg.n.style.borderRadius = '0';
         SM.button(cfg, '打开配置文件夹', 70, { right: 10 });
         // daily backups are listed by file name (backups/YYYY-MM-DD.json) in every language
         ['2026-10-06', '2026-10-05', '2026-10-04'].forEach((day, i, all) => {
-            const b = SM.card(pg, { t: day, s: '每日自动备份', h: 40, indent: 22, textW: 140, gap: i < all.length - 1 ? 1 : 3 });
+            const b = SM.card(pg, { t: day, s: '每日自动备份', keep: true, h: 40, indent: 22, textW: 140, gap: i < all.length - 1 ? 1 : 3 });
             b.n.style.borderRadius = i < all.length - 1 ? '0' : '0 0 4px 4px';
             SM.button(b, '恢复', 46, { right: 10 });
         });

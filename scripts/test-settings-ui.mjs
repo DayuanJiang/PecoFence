@@ -3859,6 +3859,20 @@ async function runTests() {
     doc.querySelector('[data-page=general]').click();
     const plain = doc.querySelector('[data-bind=theme]').closest('.card'), mid = c => { const t = rectOf(c.querySelector('.t')), r = rectOf(c); return Math.round(t.top + t.height / 2 - r.top); };
     assert(language.offsetHeight === plain.offsetHeight && language.offsetHeight === 68 && Math.abs(mid(language) - mid(plain)) <= 1, 'Row heights ' + language.offsetHeight + ' / ' + plain.offsetHeight + ', title middles ' + mid(language) + ' / ' + mid(plain));
+    // A title that ends in a full-width mark: its info mark is as near the text as on the other rows.
+    const pen = doc.createElement('canvas').getContext('2d');
+    const gap = m => {
+      const title = m.previousElementSibling, last = title.textContent.slice(-1);
+      pen.font = frame.contentWindow.getComputedStyle(title).font;
+      const blank = /[\u3000-\u303f\uff00-\uff65]/.test(last) ? pen.measureText(last).width - pen.measureText(last).actualBoundingBoxRight : 0;
+      return rectOf(m).left - ([...title.getClientRects()].at(-1).right - blank);
+    };
+    doc.querySelector('[data-page=peek]').click();
+    const wide = markOf('[data-bind="tools.everything"]'), usual = markOf('[data-bind="peek.dim"]');
+    assert(wide.previousElementSibling.textContent.endsWith('）') && Math.abs(gap(wide) - gap(usual)) <= 1.5 && gap(usual) >= 3, 'Gap after （Everything）: ' + gap(wide).toFixed(1) + ', after a plain title: ' + gap(usual).toFixed(1));
+    doc.querySelector('[data-page=about]').click();
+    const asks = markOf('#starRepo');
+    assert(asks.previousElementSibling.textContent.endsWith('？') && Math.abs(gap(asks) - gap(markOf('#openManual'))) <= 1.5, 'Gap after 吗？: ' + gap(asks).toFixed(1) + ', after a plain title: ' + gap(markOf('#openManual')).toFixed(1));
     // What stays in the row: what is sent, data and states.
     doc.querySelector('[data-page=about]').click();
     const stats = doc.querySelector('[data-bind=usageStats]').closest('.card'), sent = stats.querySelector('.s');
@@ -3903,11 +3917,25 @@ async function runTests() {
     assert(!tipOn(), 'The wheel left the tip');
     // Keyboard: the tip shows while a control of the row has the focus; the mark is no Tab stop.
     const toggle = doc.querySelector('[data-bind=showTrayIcon]');
+    key(doc.body, 'Tab', 9);
     toggle.focus();
     assert(toggle.matches(':focus-visible') && tipOn() && infoTip().textContent === line, 'The focus on the row\'s switch shows no tip');
     toggle.blur();
     assert(!tipOn(), 'The tip stayed after the focus left');
+    // A text box: a click into it is for typing and shows no tip; the focus a key brings does.
+    doc.querySelector('[data-page=layout]').click();
+    const name = doc.getElementById('snapName');
+    pointer(name, 'pointerdown'); name.focus();
+    assert(name.matches(':focus-visible') && !tipOn(), 'A click into a text box shows the row\'s tip');
+    name.blur();
+    key(doc.body, 'Tab', 9); name.focus();
+    assert(tipOn() && infoTip().textContent === markOf('#snapName').nextElementSibling.textContent, 'The focus a key brought to a text box shows no tip');
+    key(name, 'a', 65);
+    assert(!tipOn(), 'The tip stayed while typing');
+    name.blur();
+    doc.querySelector('[data-page=general]').click();
     // A row without a line has no mark and no tip.
+    key(doc.body, 'Tab', 9);
     doc.querySelector('[data-bind=theme]').focus();
     assert(!tipOn() && !doc.querySelector('[data-bind=theme]').closest('.card').querySelector('.info'), 'A row without a line shows a tip');
     doc.activeElement.blur();

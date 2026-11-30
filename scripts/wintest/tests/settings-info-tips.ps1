@@ -7,6 +7,8 @@
 #   the pointer leaves
 #   a click on the mark pins the tip while the pointer is elsewhere; a click elsewhere closes it
 #   Tab to the row's control shows the tip (no mark is a Tab stop); Esc closes it
+#   a click into a text box shows no tip, the focus a key brings there does, typing closes it
+#   the mark after a title that ends in a full-width mark is as near the text as on other rows
 # A debug build (the page is read over CDP), about 5 minutes:
 #   run.sh --bin target/wintest-bin-debug scripts/wintest/tests/settings-info-tips.ps1
 # At 150 %: start the box's session with WINTEST_SCALE=150 (box.sh up) and add --var Scale=150
@@ -57,6 +59,40 @@ function TipRound($lang, $mode) {
     WinShot "tip-focus-$page-$lang-$mode-$Scale"
     [G]::Press(0x1B); Start-Sleep -Milliseconds 400
     Check "$tag, $page, Esc closes it" (-not (TipNow).on)
+  }
+  # A text box: a click into it is for typing and shows no tip; the focus a key brings there does.
+  Js "(() => { document.querySelector('nav a[data-page=layout]').click(); return true; })()" | Out-Null
+  Start-Sleep -Milliseconds 700
+  $r = PageRect '#snapName'
+  [G]::Click($r.cx, $r.cy); Start-Sleep -Milliseconds 500
+  $f = Js "(() => { const a = document.activeElement; return { id: a.id, ring: a.matches(':focus-visible') }; })()"
+  Check "$tag, a click into the text box of 把当前布局存为快照 shows no tip" ($f.id -eq 'snapName' -and -not (TipNow).on) "focus $($f | ConvertTo-Json -Compress)"
+  [G]::Press(0x09); Start-Sleep -Milliseconds 250
+  Chord 0x10 0x09; Start-Sleep -Milliseconds 600
+  $f = Js "document.activeElement.id"
+  $t = TipNow
+  Check "$tag, Shift+Tab back into the text box shows its row's line" ($f -eq 'snapName' -and (TipGood $t)) "focus $f tip $($t | ConvertTo-Json -Compress)"
+  [G]::Type('a'); Start-Sleep -Milliseconds 400
+  Check "$tag, typing closes it" (-not (TipNow).on)
+  # A title that ends in a full-width mark (）？) ends in that mark's blank half: the info mark
+  # stands as near the text as after a plain title (the blank is measured in the title's font).
+  if ($lang -eq 'zh-CN') {
+    # The distance from the end of a title's text to its mark, on the page that shows now.
+    $gapJs = "(sel) => { const pen = document.createElement('canvas').getContext('2d'); const m = document.querySelector(sel).closest('.card').querySelector('.info'), t = m.previousElementSibling, last = t.textContent.slice(-1); pen.font = getComputedStyle(t).font; const w = pen.measureText(last); const blank = /[　-〿＀-･]/.test(last) ? w.width - w.actualBoundingBoxRight : 0; const r = [...t.getClientRects()].pop(); return Math.round((m.getBoundingClientRect().left - (r.right - blank)) * 10) / 10; }"
+    Js "(() => { document.querySelector('nav a[data-page=peek]').click(); return true; })()" | Out-Null
+    Start-Sleep -Milliseconds 700
+    $c = PageRect '.card:has([data-bind="tools.everything"])'
+    $wide = Js "($gapJs)('[data-bind=\'tools.everything\']')"; $plain = Js "($gapJs)('[data-bind=\'peek.dim\']')"
+    Check "$tag, the mark after （Everything） is as near the text as after a plain title" ([math]::Abs($wide - $plain) -le 1.5 -and $plain -ge 3) "after （Everything） $wide px, after a plain title $plain px"
+    if ($c) { Crop "gap-everything-$mode-$Scale" $c.x $c.y $c.w $c.h | Out-Null }
+    Js "(() => { document.querySelector('nav a[data-page=about]').click(); return true; })()" | Out-Null
+    Start-Sleep -Milliseconds 700
+    $c = PageRect '.card:has(#starRepo)'
+    $wide = Js "($gapJs)('#starRepo')"; $plain = Js "($gapJs)('#openManual')"
+    Check "$tag, the mark after 吗？ is as near the text as after a plain title" ([math]::Abs($wide - $plain) -le 1.5 -and $plain -ge 3) "after 吗？ $wide px, after a plain title $plain px"
+    if ($c) { Crop "gap-star-$mode-$Scale" $c.x $c.y $c.w $c.h | Out-Null }
+    $c = PageRect '.card:has(#openManual)'
+    if ($c) { Crop "gap-manual-$mode-$Scale" $c.x $c.y $c.w $c.h | Out-Null }
   }
 }
 

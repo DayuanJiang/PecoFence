@@ -1092,6 +1092,7 @@
   });
   const translateStatic = i18n.capture(document);
   translateStatic();
+  fitMarks();
   const switchLabels = () => document.querySelectorAll('.switch-label').forEach(label => {
     label.children[0].textContent = t("开");
     label.children[1].textContent = t("关");
@@ -1866,8 +1867,8 @@
   const infoTip = pageTip.cloneNode();
   infoTip.id = 'infoTip';
   document.body.append(infoTip);
-  let infoOn = null, infoPinned = false;
-  for (const ev of ['pointerdown', 'keydown', 'wheel']) addEventListener(ev, hideInfo, true);
+  let infoOn = null, infoPinned = false, infoByKey = false;
+  for (const ev of ['pointerdown', 'keydown', 'wheel']) addEventListener(ev, e => { infoByKey = e.type === 'keydown'; hideInfo(); }, true);
   function placeInfo() {
     const card = infoOn.closest('.card').getBoundingClientRect(), w = infoTip.offsetWidth, h = infoTip.offsetHeight, over = card.top - h - 4;
     const x = Math.max(4, Math.min(innerWidth - w - 4, infoOn.parentElement.getBoundingClientRect().left));
@@ -1883,6 +1884,21 @@
     placeInfo();
     infoTip.classList.add('on');
   }
+  // A title that ends in a full-width mark (）？) ends in that mark's blank half: its info mark
+  // moves in by it and stands as near the text as on the other rows.
+  function fitMarks() {
+    const pen = document.createElement('canvas').getContext('2d');
+    for (const mark of document.querySelectorAll('main .card .info')) {
+      const title = mark.previousElementSibling, last = title.textContent.trim().slice(-1);
+      let blank = 0;
+      if (/[\u3000-\u303f\uff00-\uff65]/.test(last)) {
+        pen.font = getComputedStyle(title).font;
+        const m = pen.measureText(last);
+        blank = Math.max(0, Math.round(m.width - m.actualBoundingBoxRight) - 1);
+      }
+      mark.style.marginLeft = blank ? 4 - blank + 'px' : '';
+    }
+  }
   function hideInfo() {
     if (!infoOn) return;
     infoOn.classList.remove('open');
@@ -1893,7 +1909,9 @@
   document.addEventListener('pointerover', e => { if (e.target.matches?.('.info') && !infoPinned) showInfo(e.target); });
   document.addEventListener('pointerout', e => { if (e.target === infoOn && !infoPinned) hideInfo(); });
   document.addEventListener('click', e => { if (e.target.matches?.('.info')) showInfo(e.target, true); });
-  document.addEventListener('focusin', e => { if (e.target.matches(':focus-visible') && !infoPinned) showInfo(cardInfo(e.target)); });
+  // (A text box has the keyboard's focus ring after a click too: the tip is for the focus a key
+  // brought there, a click into the box is for typing.)
+  document.addEventListener('focusin', e => { if (e.target.matches(':focus-visible') && (infoByKey || !e.target.matches('input, textarea')) && !infoPinned) showInfo(cardInfo(e.target)); });
   document.addEventListener('focusout', () => { if (!infoPinned) hideInfo(); });
   // The tip follows its row while the page scrolls, and when a page has come in (its motion).
   for (const ev of ['scroll', 'animationend']) document.querySelector('main').addEventListener(ev, () => { if (infoOn) placeInfo(); }, { passive: true });
@@ -4086,6 +4104,7 @@
       const languageChanged = i18n.set(m.locale || 'zh-CN', m.translations);
       translateStatic();
       if (languageChanged) {
+        fitMarks();
         // Replace only checkbox captions, preserving in-progress rule input.
         for (const [id, labels] of [['nrCats', CATS()], ['nrWeek', WEEKDAYS()]]) {
           document.querySelectorAll('#' + id + ' label').forEach((label, index) => {

@@ -99,14 +99,13 @@
         SM.h3(g, '隐藏栅栏');
         toggleCard(g, QUICK_HIDE);
         // the shortcut box and 包含 Win 键 go under the text, as the page wraps them when narrow
-        const wd = SM.card(g, { ...WINDOWS_DESKTOP, h: 64, textW: g.cardW - 34 - 12 });
+        const wd = SM.card(g, { ...WINDOWS_DESKTOP, h: 51, textW: g.cardW - 34 - 12 });
         wd.t.style.top = '7px';
-        wd.s.style.top = '22px';
         wd.n.querySelector('.set-ic').style.top = '8px';
-        const winKey = SM.ctrl(wd, 'set-chk', 40, 13, { right: 10, top: 41, label: null });
+        const winKey = SM.ctrl(wd, 'set-chk', 40, 13, { right: 10, top: 28, label: null });
         el('i', null, winKey.n);
         SM.grow(winKey, Math.ceil(SM.natW(el('span', null, winKey.n, T('包含 Win 键')))) + 16);
-        SM.button(wd, '未设置', 120, { right: 22 + winKey.w, top: 37 }).v.style.color = '#8a8a8a';
+        SM.button(wd, '未设置', 120, { right: 22 + winKey.w, top: 24 }).v.style.color = '#8a8a8a';
         selectCard(g, { ic: '\uE7C4', t: '显示桌面 (Win+D) 时', v: '保持栅栏可见' });
 
         SM.h3(g, '收起与展开');

@@ -42,10 +42,7 @@
     function toolsPage(w) {
         const g = SM.page(w, 'tools');
         SM.header(g, '小工具');
-        const top = SM.card(g, { ic: '\uEA86', t: '小工具', s: '关闭后，桌面上的小工具都不显示，脚本也全部停下', h: 52, textW: g.cardW - 34 - 52 - 24, gap: 6 });
-        Object.assign(top.s.style, { whiteSpace: 'normal', textWrap: 'balance', lineHeight: '12px' });
-        top.t.style.top = '8px';
-        top.s.style.top = '23px';
+        const top = SM.card(g, { ic: '\uEA86', t: '小工具', s: '关闭后，桌面上的小工具都不显示，脚本也全部停下', textW: g.cardW - 34 - 52 - 24, gap: 6 });
         SM.drawToggle(SM.toggle(top), true);
         SM.h3(g, '插件');
         const pl = SM.block(g, 'tl-lede', 15, 4);
@@ -57,7 +54,7 @@
         const rows = {};
         PLUGINS.forEach((p, i) => {
             const h = p.tags ? 52 : 38;
-            const c = SM.card(g, { t: p.name, s: p.s, h, textW: g.cardW - 24, gap: i === PLUGINS.length - 1 ? 0 : 1 });
+            const c = SM.card(g, { t: p.name, s: p.s, keep: true, h, textW: g.cardW - 24, gap: i === PLUGINS.length - 1 ? 0 : 1 });
             // the name, then 「 · 作者 · 版本」 in the secondary colour, the description under it
             c.t.style.top = '5px';
             c.s.style.top = '20px';
