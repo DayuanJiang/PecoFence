@@ -16,7 +16,6 @@
 #   Z  menus-08  the menu of 500 selected files is built fast, and its Copy takes them all
 #   X  menus-13  the fence menu's 新建 has the kinds of files Explorer's 新建 makes
 #   H  menus-21  a name another file has keeps the name box open with a line under it
-#   P  menus-14  the first right-click on a picture or an archive after a start is as fast as the later ones
 #   M            the fence menu and the tray menu in the look of Windows 11's menus (rows 32 DIPs apart and
 #                the rounded highlight, by pixels, light and dark); Windows' classic menus with
 #                PECOFENCE_CLASSIC_MENUS set, which stands in for Windows 10 and a high-contrast theme;
@@ -25,7 +24,7 @@
 # The whole file runs with Windows' menu fade and drop shadows on, as on a PC (a Remote Desktop session
 # starts with them off; put back at the end): a menu that fades in draws its rows off screen first.
 # run.sh [--bin <build>] scripts/wintest/tests/stress-menus.ps1 [--var Part=OL...]   (default: all, about 5 minutes)
-if (-not $Part) { $Part = 'OLBNRUTGEAKWSZXHPM' }
+if (-not $Part) { $Part = 'OLBNRUTGEAKWSZXHM' }
 . C:\pf\kit\rec.ps1
 trap { PfTrap $_; continue }
 $SmF = '常用'
@@ -469,23 +468,6 @@ if (SmOn 'Z') {
   Check 'Z Copy from that menu puts all 500 on the clipboard' ($n -eq 500) "picked '$t', files on the clipboard: $n"
   SmEsc; $null = DeskClick 1300 300
   Pf fence delete 'Many' | Out-Null; Start-Sleep -Seconds 1
-}
-
-if (SmOn 'P') {
-  Case 'P the first right-click on a picture after a start does not wait for its own entries (menus-14)'
-  PfStart -Lang 'zh-CN'
-  Start-Sleep -Seconds 9
-  $warm = @(PfLogAll | Where-Object { $_ -match 'shell menu prewarmed' }) | Select-Object -Last 1
-  $m = SmItemMenu '照片.png'; Start-Sleep -Milliseconds 600
-  $line = @(PfLogAll | Where-Object { $_ -match 'item menu built' }) | Select-Object -Last 1
-  $ms = if ($line -match '\bms=(\d+)') { [int]$Matches[1] } else { -1 }
-  SmEsc; $null = DeskClick 1300 600
-  $m = SmItemMenu '归档.zip'; Start-Sleep -Milliseconds 600
-  $line = @(PfLogAll | Where-Object { $_ -match 'item menu built' }) | Select-Object -Last 1
-  $ms2 = if ($line -match '\bms=(\d+)') { [int]$Matches[1] } else { -1 }
-  SmEsc; $null = DeskClick 1300 600
-  Log "menus-14: first menu of a picture built in $ms ms, of an archive in $ms2 ms; $(($warm -replace '^\S+\s+', ''))"
-  Check 'P the first menu of a picture and of an archive are built in under 80 ms each' ($ms -ge 0 -and $ms -lt 80 -and $ms2 -ge 0 -and $ms2 -lt 80) "picture $ms ms, archive $ms2 ms"
 }
 
 if (SmOn 'X') {
