@@ -111,9 +111,10 @@ use fences::work_areas;
 use fileops::{FileOp, FileOpThen};
 use peek::peek_hotkey_label;
 use visuals::{
-    StartupBackdrops, apply_menu_colors, backdrop_mode_for, custom_theme_names, fence_style_for,
-    icon_variant_for, load_custom_theme, pick_theme_mode, ready_themes_json, shadow_style_for,
-    text_size_index, theme_for, tray_icon_image, verify_wallpaper_later, write_starter_theme,
+    StartupBackdrops, apply_menu_colors, apply_menu_style, backdrop_mode_for, custom_theme_names,
+    fence_style_for, icon_variant_for, load_custom_theme, pick_theme_mode, ready_themes_json,
+    shadow_style_for, text_size_index, theme_for, tray_icon_image, verify_wallpaper_later,
+    write_starter_theme,
 };
 use wallpaper_refresh::{
     BackdropCache, FIRST_CHECK_MS, RefreshSchedule, WallpaperReader, supersedes,
@@ -1117,6 +1118,7 @@ impl App {
 
         let theme_mode = pick_theme_mode(state.config.settings.theme, &args);
         apply_menu_colors(state.config.settings.menu_color, theme_mode, "start");
+        apply_menu_style(state.config.settings.menu_style);
         let accent = systheme::accent_palette();
         let loaded = load_custom_theme(&state);
         let custom_theme_error = loaded.as_ref().err().cloned();

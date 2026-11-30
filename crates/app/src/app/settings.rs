@@ -709,6 +709,8 @@ impl App {
             "themeMode": if self.theme_mode == ThemeMode::Dark { "dark" } else { "light" },
             // The style the fences show, which a custom theme's base decides.
             "styleInUse": if self.ctx.theme.borrow().liquid_glass { "liquidGlass" } else { "fluent" },
+            // 菜单样式 has no say here: `env`, `windows10` or `highContrast` (the row says why).
+            "menuStyleForced": pecofence_platform::menu_w11::forced_classic(),
             // Liquid Glass over a live wallpaper: the line under 主题风格 says how the fences
             // look and why (`readable`: a frosted capture; else a see-through pane).
             "liveWallpaper": self.live_wallpaper_note().map(|note| serde_json::json!({
@@ -1640,6 +1642,7 @@ impl App {
         }
         let tray_changed = new.show_tray_icon != old.show_tray_icon;
         let menus_changed = new.menu_color != old.menu_color;
+        let menu_style_changed = new.menu_style != old.menu_style;
         let per_desktop_changed = new.per_desktop_fences != old.per_desktop_fences;
         if per_desktop_changed {
             tracing::info!(
@@ -1692,6 +1695,9 @@ impl App {
         if menus_changed {
             let menu = self.state.config.settings.menu_color;
             super::visuals::apply_menu_colors(menu, self.theme_mode, "setting changed");
+        }
+        if menu_style_changed {
+            super::visuals::apply_menu_style(self.state.config.settings.menu_style);
         }
         if push_changed {
             // Pushed fences go back at once when it is switched off.

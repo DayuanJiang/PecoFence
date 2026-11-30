@@ -177,6 +177,14 @@ pub(super) fn apply_menu_colors(menu: pecofence_core::MenuColor, mode: ThemeMode
     tray::set_dark_menus(dark);
 }
 
+/// 菜单样式: the fence menu and the tray menu in Windows 11's look or as Windows' classic menus,
+/// from the next menu that opens. `reason`: what keeps them classic whatever the setting says.
+pub(super) fn apply_menu_style(style: pecofence_core::MenuStyle) {
+    let reason = pecofence_platform::menu_w11::forced_classic().unwrap_or("none");
+    tracing::info!(?style, reason, "menu style set");
+    pecofence_platform::menu_w11::set_classic(style == pecofence_core::MenuStyle::Classic);
+}
+
 pub(super) fn pick_theme_mode(setting: ThemeSetting, args: &Args) -> ThemeMode {
     if args.light {
         return ThemeMode::Light;

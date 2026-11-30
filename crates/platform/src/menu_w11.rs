@@ -15,12 +15,14 @@
 //! corners and a border in the themed outline's colour ([`shape_windows`]).
 //!
 //! The item menu keeps Windows' drawing: most of its rows are Windows' and other programs'.
-//! So do all menus on Windows 10, under a high-contrast theme and with the environment
-//! variable `PECOFENCE_CLASSIC_MENUS` set ([`classic_reason`]).
+//! So do all menus with 菜单样式 set to 经典 ([`set_classic`]), on Windows 10, under a
+//! high-contrast theme and with the environment variable `PECOFENCE_CLASSIC_MENUS` set
+//! ([`classic_reason`]).
 
 use core::ffi::c_void;
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 type H = *mut c_void;
 
@@ -284,15 +286,37 @@ thread_local! {
     static HOOK: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Why this PC's menus all stay in Windows' classic drawing; None where the fence menu and the
-/// tray menu take Windows 11's look.
+/// 菜单样式 is 经典 ([`set_classic`]).
+static CLASSIC_SETTING: AtomicBool = AtomicBool::new(false);
+
+/// 菜单样式: the fence menu and the tray menu are Windows' classic menus (true) or in Windows
+/// 11's look, from the next menu that opens.
+pub fn set_classic(classic: bool) {
+    CLASSIC_SETTING.store(classic, Ordering::Relaxed);
+}
+
+/// Why this PC's menus all stay in Windows' classic drawing, in the log's words; None where the
+/// fence menu and the tray menu take Windows 11's look.
 pub(crate) fn classic_reason() -> Option<&'static str> {
+    match forced_classic() {
+        Some("env") => Some("PECOFENCE_CLASSIC_MENUS is set"),
+        Some("windows10") => Some("Windows 10: its own menus are the classic ones"),
+        Some(_) => Some("a high-contrast theme: its colours are Windows' to draw"),
+        None => CLASSIC_SETTING
+            .load(Ordering::Relaxed)
+            .then_some("the setting menuStyle is classic"),
+    }
+}
+
+/// What keeps the menus classic whatever 菜单样式 says, by a name the settings page knows:
+/// `env` (PECOFENCE_CLASSIC_MENUS), `windows10` or `highContrast`. None: the setting decides.
+pub fn forced_classic() -> Option<&'static str> {
     static SWITCH: OnceLock<bool> = OnceLock::new();
     if *SWITCH.get_or_init(|| std::env::var_os("PECOFENCE_CLASSIC_MENUS").is_some()) {
-        return Some("PECOFENCE_CLASSIC_MENUS is set");
+        return Some("env");
     }
     if crate::desktop::os_build() < WINDOWS_11_BUILD {
-        return Some("Windows 10: its own menus are the classic ones");
+        return Some("windows10");
     }
     let mut info = HighContrast {
         cb_size: size_of::<HighContrast>() as u32,
@@ -304,7 +328,7 @@ pub(crate) fn classic_reason() -> Option<&'static str> {
         SystemParametersInfoW(SPI_GETHIGHCONTRAST, info.cb_size, (&raw mut info).cast(), 0) != 0
             && info.flags & HCF_HIGHCONTRASTON != 0
     };
-    on.then_some("a high-contrast theme: its colours are Windows' to draw")
+    on.then_some("highContrast")
 }
 
 /// Colours as COLORREFs (greys: the same in every byte order).

@@ -233,6 +233,7 @@ const REPORTED_SETTINGS: &[&str] = &[
     "language",
     "theme",
     "menuColor",
+    "menuStyle",
     "themeStyle",
     "labelColor",
     "titleAlign",

@@ -657,8 +657,8 @@ impl PopupMenu {
 
     /// This menu holds only PecoFence's own entries: where Windows 11 draws its own menus in
     /// its new look, the rows of this menu and of its submenus are drawn in that look too
-    /// (`menu_w11`); on Windows 10, under a high-contrast theme and with
-    /// `PECOFENCE_CLASSIC_MENUS` set they stay Windows' to draw.
+    /// (`menu_w11`); with 菜单样式 set to 经典, on Windows 10, under a high-contrast theme and
+    /// with `PECOFENCE_CLASSIC_MENUS` set they stay Windows' to draw.
     pub fn windows_11_look(&self) -> &Self {
         self.windows_11_look.set(true);
         self
@@ -670,7 +670,9 @@ impl PopupMenu {
             return;
         }
         if let Some(reason) = crate::menu_w11::classic_reason() {
-            tracing::info!(look = "classic", reason, "popup menu look");
+            // `forced`: the menus are classic whatever 菜单样式 says.
+            let forced = crate::menu_w11::forced_classic().is_some();
+            tracing::info!(look = "classic", reason, forced, "popup menu look");
             return;
         }
         let monitor = crate::monitors::query(crate::monitors::monitor_from_point(x, y));
