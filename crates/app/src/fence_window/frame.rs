@@ -14,6 +14,10 @@ impl FenceViewState {
         more |= self.tick_shadow_alpha(now);
         let mut content = false;
         let mut glide_done = false;
+        // A content draw that only a scroll glide (and its scrollbar) asks for moves the
+        // picture it has (`redraw_content`); a fade or a motion that was running anyway, or a
+        // drag that scrolls, draws everything.
+        let mut scroll_frame = self.scroll_anim.is_some() && !self.content_busy;
         if let Some(t) = self.scroll_anim {
             self.scroll_y = t.value_at(now);
             let done = t.is_done(now);
@@ -29,14 +33,17 @@ impl FenceViewState {
         if self.marquee_autoscroll(now) {
             content = true;
             more = true;
+            scroll_frame = false;
         }
         if self.drag_autoscroll(now) {
             content = true;
             more = true;
+            scroll_frame = false;
         }
         if self.todo_autoscroll(now) {
             content = true;
             more = true;
+            scroll_frame = false;
         }
         if self.tab_strip_autoscroll(now) {
             more = true;
@@ -74,6 +81,7 @@ impl FenceViewState {
                 self.update_marquee_selection();
             }
             let before = self.scroll_y;
+            self.scroll_frame = scroll_frame;
             let _ = self.redraw_content();
             if self.scroll_y != before {
                 // The draw clamped the offset (content shrank mid-glide): drop the glide.
@@ -300,13 +308,16 @@ impl FrameHandle {
     pub fn land(&self, rolled_at_end: Option<bool>) {
         let hwnd = self.hwnd();
         // Phase 3: final geometry — lay the frozen content out once and rasterise everything.
-        let (queue, behavior) = {
+        let (queue, behavior, own_drag) = {
             let mut guard = self.view.borrow_mut();
             let Some(v) = guard.as_mut() else {
                 return;
             };
             v.roll_anim = None;
             v.height_anim = None;
+            // The edges can be resized again (or, rolled up, no longer): the strips outside
+            // them follow.
+            v.shadow.resync_grab();
             if let Some(rolled) = rolled_at_end {
                 v.rolled_up = rolled;
                 if v.script.is_some() {
@@ -336,6 +347,10 @@ impl FrameHandle {
                 if rolled && v.peek_blocked && !v.pointer_in_rect() {
                     v.lift_peek_block("the rolled fence is not under the pointer");
                 }
+                // The pointer left while it rolled up at its full width (`compact_hold`).
+                if rolled && !v.compact_hold && v.compacts() && !v.compact_collapsed {
+                    v.queue.push(Command::RolledWidthStale(v.fence_id));
+                }
             }
             // The resting window gets a crop cut for its final rect (one crop + upload per
             // animation, in the pass that redraws everything anyway).
@@ -357,9 +372,36 @@ impl FrameHandle {
             if rolled_at_end == Some(true) && !v.expand_upward {
                 v.row_bottom = false;
             }
+            let r = window::window_rect(hwnd);
+            tracing::debug!(
+                fence = %v.fence_id,
+                rolled_at_end = ?rolled_at_end,
+                rect = ?(r.left, r.top, r.right - r.left, r.bottom - r.top),
+                kept_bottom = v.anim_upward,
+                row_bottom = v.row_bottom,
+                peeking = v.peeking,
+                "height animation landed"
+            );
             v.anim_upward = v.row_bottom;
-            (v.queue.clone(), v.behavior.clone())
+            // A title drag the fence moves itself (Liquid Glass: no system move loop).
+            let own_drag = v.remote_drag.as_ref().is_some_and(|d| {
+                d.hwnd == hwnd && matches!(d.origin, super::tabs::WindowDragOrigin::Caption { .. })
+            });
+            (v.queue.clone(), v.behavior.clone(), own_drag)
         };
+        // Landed while its title is being dragged: the drag's end records where the fence
+        // rests. Recorded here, the place it was passing became a step of Ctrl+Z, also for a
+        // drag that was cancelled afterwards.
+        let dragged = behavior
+            .size_move
+            .borrow()
+            .as_ref()
+            .is_some_and(|m| m.moving && m.hwnd == hwnd)
+            || own_drag;
+        if dragged {
+            tracing::debug!(fence = %self.id, "roll landed during a title drag: bounds wait for its end");
+            return;
+        }
         queue_bounds_changed(&queue, &behavior, self.id, hwnd);
     }
 }

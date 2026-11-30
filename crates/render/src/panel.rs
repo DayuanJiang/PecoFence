@@ -60,7 +60,9 @@ pub fn release_retired_surfaces() {
 
 pub struct Panel {
     pub visual: SpriteVisual,
-    surface: CompositionDrawingSurface,
+    /// Replaced by `resize` and by a full redraw that comes before the last update was
+    /// committed (`fresh_surface_if_pending`).
+    surface: RefCell<CompositionDrawingSurface>,
     width_px: i32,
     height_px: i32,
     /// Make the replacement surface and its brush in `resize`.
@@ -69,6 +71,12 @@ pub struct Panel {
     raw_compositor: comp::Compositor,
     /// The commit batch of the last draw; until it has ended, that update is still pending.
     drawn_in: RefCell<Option<comp::CompositionCommitBatch>>,
+    /// Counts the times the surface lost what was drawn on it (a new size, a new surface):
+    /// who keeps part of an earlier draw (`scroll`, `draw_part`) checks it.
+    generation: u32,
+    /// The fences are drawn without a graphics card (`RenderStack::software`): only there a
+    /// whole redraw over a pending update gets a new surface (`fresh_surface_if_pending`).
+    software: bool,
 }
 
 impl Panel {
@@ -79,18 +87,25 @@ impl Panel {
         visual.set_size(1.0, 1.0);
         Ok(Self {
             visual,
-            surface,
+            surface: RefCell::new(surface),
             width_px: 1,
             height_px: 1,
             graphics: stack.graphics(),
             compositor: stack.compositor.clone(),
             raw_compositor: stack.compositor.as_raw().cast()?,
             drawn_in: RefCell::new(None),
+            generation: 0,
+            software: stack.software(),
         })
     }
 
     pub fn size_px(&self) -> (i32, i32) {
         (self.width_px, self.height_px)
+    }
+
+    /// See the field: another number means that the surface holds nothing of earlier draws.
+    pub fn generation(&self) -> u32 {
+        self.generation
     }
 
     /// Replaces the backing surface with one from the (rebuilt) graphics device, keeping the
@@ -101,9 +116,11 @@ impl Panel {
             .create_drawing_surface(self.width_px as f32, self.height_px as f32)?;
         self.visual
             .set_brush(&stack.compositor.create_surface_brush(&surface));
-        self.surface = surface;
+        *self.surface.get_mut() = surface;
         self.graphics = stack.graphics();
         self.drawn_in.get_mut().take();
+        self.generation = self.generation.wrapping_add(1);
+        self.software = stack.software();
         Ok(())
     }
 
@@ -133,7 +150,7 @@ impl Panel {
                 .create_drawing_surface(width_px as f32, height_px as f32)?;
             self.visual
                 .set_brush(&self.compositor.create_surface_brush(&surface));
-            let old = std::mem::replace(&mut self.surface, surface);
+            let old = std::mem::replace(self.surface.get_mut(), surface);
             RETIRED.with(|r| r.borrow_mut().push((old, batch)));
             tracing::debug!(
                 width_px,
@@ -141,11 +158,12 @@ impl Panel {
                 "surface replaced: its update is not committed yet"
             );
         } else {
-            self.surface.resize(width_px, height_px)?;
+            self.surface.get_mut().resize(width_px, height_px)?;
         }
         self.visual.set_size(width_px as f32, height_px as f32);
         self.width_px = width_px;
         self.height_px = height_px;
+        self.generation = self.generation.wrapping_add(1);
         Ok(true)
     }
 
@@ -167,17 +185,111 @@ impl Panel {
         dpi: u32,
         draw: impl FnOnce(&DrawingSession<'_>, &Clip<'_>, f32, f32) -> Result<()>,
     ) -> Result<bool> {
+        self.draw_in(dpi, None, draw)
+    }
+
+    /// Moves what the surface shows inside `rect` (px: left, top, right, bottom) by `dy` px
+    /// (a scroll): the strip that came free is drawn next with [`Panel::draw_part`].
+    /// `Ok(false)` on device loss.
+    pub fn scroll(&self, rect: [i32; 4], dy: i32) -> Result<bool> {
+        match self.surface.borrow().scroll(rect, 0, dy) {
+            Ok(()) => Ok(true),
+            Err(e) if is_device_lost(e.code()) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// [`Panel::draw_ex`] for the pixels `rect` (left, top, right, bottom) only: the callback
+    /// draws as for the whole surface, what falls outside the rectangle is clipped away, and
+    /// the rest of the surface keeps what it shows.
+    pub fn draw_part(
+        &self,
+        dpi: u32,
+        rect: [i32; 4],
+        draw: impl FnOnce(&DrawingSession<'_>, &Clip<'_>, f32, f32) -> Result<()>,
+    ) -> Result<bool> {
+        self.draw_in(dpi, Some(rect), draw)
+    }
+
+    /// A whole redraw that comes while the surface's last update still waits for the commit
+    /// gets a new surface, as a resize does (`resize`): drawn over, that update is thrown away
+    /// and DirectComposition keeps its memory for as long as the graphics device lives. On a
+    /// PC that renders without a GPU frames come about three to a commit, and a glide in a
+    /// screen-sized surface (「桌面」) kept about 17 MB per frame: 214 to 428 MB by its end,
+    /// handed back only by the rebuild at the next idle point. The old surface is released
+    /// once its update has been committed.
+    ///
+    /// Only without a GPU. With one the replaced surfaces are graphics memory that waits for
+    /// its commit: on a PC with a graphics card a fence of 1920 x 1140 px held about three of
+    /// them (26 MB) while it scrolled and 57 to 69 MB more at rest after the start, where the
+    /// build without the replacement had 45 MB at the peak and 71 to 74 MB at rest.
+    fn fresh_surface_if_pending(&self) -> Result<()> {
+        if !self.software {
+            return Ok(());
+        }
+        let pending = self
+            .drawn_in
+            .borrow()
+            .as_ref()
+            .is_some_and(|batch| !batch.IsEnded().unwrap_or(true));
+        if !pending {
+            return Ok(());
+        }
+        // The new surface first: when it cannot be made, the note of the pending update stays.
+        let surface = self
+            .graphics
+            .create_drawing_surface(self.width_px as f32, self.height_px as f32)?;
+        let Some(batch) = self.drawn_in.borrow_mut().take() else {
+            return Ok(());
+        };
+        self.visual
+            .set_brush(&self.compositor.create_surface_brush(&surface));
+        let old = self.surface.replace(surface);
+        RETIRED.with(|r| r.borrow_mut().push((old, batch)));
+        tracing::trace!(
+            target: "pecofence::render_timing",
+            w = self.width_px,
+            h = self.height_px,
+            "surface replaced for a whole redraw: its last update is not committed yet"
+        );
+        Ok(())
+    }
+
+    fn draw_in(
+        &self,
+        dpi: u32,
+        part: Option<[i32; 4]>,
+        draw: impl FnOnce(&DrawingSession<'_>, &Clip<'_>, f32, f32) -> Result<()>,
+    ) -> Result<bool> {
         let scale = dpi as f32 / 96.0;
         let width_dip = self.width_px as f32 / scale;
         let height_dip = self.height_px as f32 / scale;
         let started = std::time::Instant::now();
-        let (context, (offset_x, offset_y)) = match self.surface.begin_draw::<ID2D1DeviceContext>()
-        {
+        if part.is_none() {
+            // A lost device is `Ok(false)` here as for the draw itself: the caller rebuilds it.
+            match self.fresh_surface_if_pending() {
+                Ok(()) => {}
+                Err(e) if is_device_lost(e.code()) => return Ok(false),
+                Err(e) => return Err(e),
+            }
+        }
+        let surface = self.surface.borrow();
+        let begun = match part {
+            Some(rect) => surface.begin_draw_in::<ID2D1DeviceContext>(rect),
+            None => surface.begin_draw::<ID2D1DeviceContext>(),
+        };
+        let (context, (offset_x, offset_y)) = match begun {
             Ok(v) => v,
             Err(e) if is_device_lost(e.code()) => return Ok(false),
             Err(e) => return Err(e),
         };
-        let guard = EndDrawGuard(&self.surface);
+        // The offset is where the top-left corner of the part goes: the surface's own corner
+        // is that far up and left of it.
+        let (offset_x, offset_y) = match part {
+            Some(rect) => (offset_x - rect[0], offset_y - rect[1]),
+            None => (offset_x, offset_y),
+        };
+        let guard = EndDrawGuard(&surface);
         release_retired_surfaces();
         *self.drawn_in.borrow_mut() = self
             .raw_compositor
@@ -202,13 +314,25 @@ impl Panel {
                 m32: 0.0,
             });
             let clip = Clip { context: &context };
+            // A part: nothing may land outside it (the rest of the surface is not this
+            // draw's). In DIPs, as the session draws; the edges are whole pixels.
+            let _part = match part {
+                Some(rect) => Some(pecofence_platform::d2d::push_axis_aligned_clip(
+                    &context,
+                    rect[0] as f32 / scale,
+                    rect[1] as f32 / scale,
+                    rect[2] as f32 / scale,
+                    rect[3] as f32 / scale,
+                )?),
+                None => None,
+            };
             let result = draw(&session, &clip, width_dip, height_dip);
             called = started.elapsed();
             result
         };
         let flushed = started.elapsed();
         std::mem::forget(guard);
-        let end_result = self.surface.end_draw();
+        let end_result = surface.end_draw();
         let ended = started.elapsed();
         drop(context);
         tracing::trace!(

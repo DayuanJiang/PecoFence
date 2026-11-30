@@ -33,4 +33,9 @@ cargo xwin build --release --target x86_64-pc-windows-msvc --manifest-path tools
 [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "test shell extension build failed" >&2; exit 1; }
 mkdir -p target/wintest-shellext
 cp target/shellext-fault/x86_64-pc-windows-msvc/release/pf_shellext_fault.dll target/wintest-shellext/ || exit 2
+# The old-style Open / Save dialogs of tests/dialog-jump-old.ps1 (the same --extra folder).
+cargo xwin build --release --target x86_64-pc-windows-msvc --manifest-path tools/old-dialog/Cargo.toml \
+  --target-dir target/old-dialog 2>&1 | grep -E '^error' | tail -5
+[ "${PIPESTATUS[0]}" -eq 0 ] || { echo "old-dialog test program build failed" >&2; exit 1; }
+cp target/old-dialog/x86_64-pc-windows-msvc/release/pf_old_dialog.exe target/wintest-shellext/ || exit 2
 echo "$PROFILE build in $OUT, pecofence.exe $(sha256sum "$OUT/pecofence.exe" | cut -c1-12)"

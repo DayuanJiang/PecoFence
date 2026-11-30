@@ -4,7 +4,7 @@ use crate::bindings::*;
 use crate::wide::to_wide;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use windows_core::{GUID, HRESULT, Interface, PCWSTR, PWSTR, Result};
 
 // FOLDERID_Desktop / FOLDERID_PublicDesktop (KnownFolders.h).
@@ -317,9 +317,55 @@ fn in_desktop_namespace(clsid: &str) -> bool {
 }
 
 /// The Recycle Bin is asked again (see `recycle_bin_has_items`) only after this (a folder
-/// change, the shell's notice, a refresh) or ten minutes after the last answer.
+/// change, the shell's notice) or ten minutes after the last answer. A worker that rests
+/// after its first ask in a row asks at once; one that rests after more of them goes on
+/// resting (`rest_ends`).
 pub fn recycle_bin_changed() {
     RECYCLE_BIN_STALE.store(true, Ordering::Relaxed);
+    wake_recycle_bin_worker();
+}
+
+/// PecoFence itself changed the Recycle Bin (清空回收站; a delete: `recycle_bin_took_items`),
+/// or the user asks for its state (the bin's menu, F5): the bin is asked at once, also while
+/// the worker rests. An undo that Windows runs comes as a notice: a bin that such an undo
+/// can empty is counted in a millisecond, so its rests are over in a moment. With the rest of up to a minute that
+/// follows a slow count, the icon and 「清空回收站」 of a bin of 20,000 files stayed "full"
+/// for half a minute after the bin was emptied from PecoFence's own menu.
+pub fn recycle_bin_changed_by_us() {
+    RECYCLE_BIN_NOW.store(true, Ordering::Relaxed);
+    RECYCLE_BIN_STALE.store(true, Ordering::Relaxed);
+    wake_recycle_bin_worker();
+    start_recycle_bin_worker();
+}
+
+/// PecoFence put items into the Recycle Bin (a delete, an undo of new items). A bin known as
+/// empty is asked at once; one that holds items already stays "full" whatever was added, and
+/// is not counted for it (2 s with 20,000 items, after every delete).
+pub fn recycle_bin_took_items() {
+    if RECYCLE_BIN_FULL.load(Ordering::Relaxed) {
+        recycle_bin_changed();
+    } else {
+        recycle_bin_changed_by_us();
+    }
+}
+
+/// Lets a resting worker look at what it waits on again. The lock is taken so that a worker
+/// about to wait cannot miss the wake.
+fn wake_recycle_bin_worker() {
+    drop(RECYCLE_BIN_WAKE.0.lock().unwrap_or_else(|e| e.into_inner()));
+    RECYCLE_BIN_WAKE.1.notify_all();
+}
+
+/// Starts the worker unless one is asking or resting.
+fn start_recycle_bin_worker() {
+    if !RECYCLE_BIN_ASKING.swap(true, Ordering::AcqRel) {
+        let spawned = std::thread::Builder::new()
+            .name("recycle bin".into())
+            .spawn(ask_recycle_bin);
+        if spawned.is_err() {
+            RECYCLE_BIN_ASKING.store(false, Ordering::Release);
+        }
+    }
 }
 
 /// Where the Recycle Bin worker posts `message` (wparam 1) when its answer changed: `hwnd`
@@ -334,71 +380,84 @@ static RECYCLE_BIN_ASKING: AtomicBool = AtomicBool::new(false);
 static RECYCLE_BIN_ASKED: std::sync::Mutex<Option<std::time::Instant>> =
     std::sync::Mutex::new(None);
 static RECYCLE_BIN_NOTIFY: std::sync::OnceLock<(usize, u32)> = std::sync::OnceLock::new();
+/// What a resting worker waits on (`wake_recycle_bin_worker`).
+static RECYCLE_BIN_WAKE: (std::sync::Mutex<()>, std::sync::Condvar) =
+    (std::sync::Mutex::new(()), std::sync::Condvar::new());
+/// `recycle_bin_changed_by_us`: ask at once.
+static RECYCLE_BIN_NOW: AtomicBool = AtomicBool::new(false);
+/// Asks answered so far (wraps), for `recycle_bin_has_items_now`.
+static RECYCLE_BIN_ANSWERS: AtomicU32 = AtomicU32::new(0);
+/// How often the Recycle Bin was asked and how long that took in all (microseconds), since
+/// `take_recycle_bin_asks`.
+static RECYCLE_BIN_ASKS: AtomicU32 = AtomicU32::new(0);
+static RECYCLE_BIN_ASK_US: AtomicU64 = AtomicU64::new(0);
+
+/// How often the Recycle Bin was asked since the last call, and how long the asks took in all
+/// (for the App's busy line).
+pub fn take_recycle_bin_asks() -> (u32, std::time::Duration) {
+    (
+        RECYCLE_BIN_ASKS.swap(0, Ordering::Relaxed),
+        std::time::Duration::from_micros(RECYCLE_BIN_ASK_US.swap(0, Ordering::Relaxed)),
+    )
+}
+
+/// How long the worker rests after an ask that took `took` before it asks again: 20 times as
+/// long, twice that for each ask in a row after the first that brought the answer of the one
+/// before (`unchanged` counts them all, up to 160 times), a minute at most. GitHub #270: on
+/// one machine a shell notice came every 0.6 s, each one had the bin asked again, and
+/// counting its items (0.17 s for 2,000 of them) kept a quarter of a core busy all day.
+/// With the rest such notices cost under 2 % of a core in the first minute and under 1 %
+/// from then on; a bin that answers in a millisecond is asked again 20 ms later.
+fn rest_after_ask(took: std::time::Duration, unchanged: u32) -> std::time::Duration {
+    (took * (20 << unchanged.saturating_sub(1).min(3))).min(std::time::Duration::from_secs(60))
+}
+
+/// Whether the worker's rest is over before its time. `now`: PecoFence's own change, always.
+/// A notice (`stale`): after an ask whose answer changed and after the first unchanged one
+/// (the first notice after a quiet time is not followed by a rest that a second one has to
+/// wait out). Notices that keep coming and change nothing wait from the second unchanged
+/// ask on.
+fn rest_ends(now: bool, stale: bool, unchanged: u32) -> bool {
+    now || (stale && unchanged <= 1)
+}
 
 /// Whether the Recycle Bin holds anything (decides between the full and empty icon), as last
 /// known. Asking touches every fixed drive (a sleeping one wakes, which can take seconds) and
 /// counts every item in the bin (seconds when it holds tens of thousands), so a worker asks:
 /// after `recycle_bin_changed`, or ten minutes after the last answer, this starts it and
 /// returns the last answer; a different answer is posted as `notify_recycle_bin_changes` says.
+/// The worker rests after each ask (`rest_after_ask`); a change that comes in meanwhile is
+/// asked about when the rest is over.
 pub fn recycle_bin_has_items() -> bool {
     let due = RECYCLE_BIN_STALE.load(Ordering::Relaxed)
         || RECYCLE_BIN_ASKED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(600));
-    if due && !RECYCLE_BIN_ASKING.swap(true, Ordering::AcqRel) {
-        let spawned = std::thread::Builder::new()
-            .name("recycle bin".into())
-            .spawn(ask_recycle_bin);
-        if spawned.is_err() {
-            RECYCLE_BIN_ASKING.store(false, Ordering::Release);
-        }
+    if due {
+        start_recycle_bin_worker();
     }
     RECYCLE_BIN_FULL.load(Ordering::Relaxed)
 }
 
-/// Asks the Recycle Bin afresh and waits up to `wait` for the answer; `None` when it takes
-/// longer (a bin with tens of thousands of items). A different answer is posted as usual.
+/// Asks the Recycle Bin afresh, also while the worker rests, and waits up to `wait` for the
+/// answer; `None` when it takes longer (a bin with tens of thousands of items). A different
+/// answer is posted as usual.
 pub fn recycle_bin_has_items_now(wait: std::time::Duration) -> Option<bool> {
-    recycle_bin_changed();
+    let answers = RECYCLE_BIN_ANSWERS.load(Ordering::Acquire);
+    recycle_bin_changed_by_us();
     let started = std::time::Instant::now();
-    let _ = recycle_bin_has_items();
     while started.elapsed() < wait {
-        if !RECYCLE_BIN_ASKING.load(Ordering::Acquire) && !RECYCLE_BIN_STALE.load(Ordering::Relaxed)
+        // An ask that began after this call has answered (one that was under way leaves the
+        // bin stale, and the worker asks again at once).
+        if RECYCLE_BIN_ANSWERS.load(Ordering::Acquire) != answers
+            && !RECYCLE_BIN_STALE.load(Ordering::Relaxed)
         {
             return Some(RECYCLE_BIN_FULL.load(Ordering::Relaxed));
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     None
-}
-
-/// How many items the Recycle Bin of `path`'s drive holds. None when that drive has no bin
-/// to count (a network share, a USB stick: not a fixed drive with a letter) or does not
-/// answer. Counts every item (slow for a bin of tens of thousands): call it off the UI thread.
-pub fn recycle_bin_count_for(path: &Path) -> Option<i64> {
-    let text = path.to_string_lossy();
-    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
-    let mut chars = text.chars();
-    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
-    if chars.next() != Some(':') {
-        return None;
-    }
-    let root = to_wide(&format!("{letter}:\\"));
-    // SAFETY: the string is NUL-terminated and outlives the calls; `info` is a live struct
-    // with `cbSize` set.
-    unsafe {
-        if GetDriveTypeW(PCWSTR(root.as_ptr())) != DRIVE_FIXED as u32 {
-            return None;
-        }
-        let mut info = SHQUERYRBINFO {
-            cbSize: size_of::<SHQUERYRBINFO>() as u32,
-            ..Default::default()
-        };
-        SHQueryRecycleBinW(PCWSTR(root.as_ptr()), &mut info)
-            .is_ok()
-            .then_some(info.i64NumItems)
-    }
 }
 
 /// Empties the Recycle Bin of every drive, with Windows' own confirmation, progress and sound.
@@ -409,31 +468,79 @@ pub fn empty_recycle_bin(owner: Option<HWND>) -> Result<bool> {
     Ok(true)
 }
 
-/// The worker behind `recycle_bin_has_items`: asks until no change came in meanwhile.
+/// The worker behind `recycle_bin_has_items`: asks, rests, and asks again until no change
+/// came in meanwhile. A different answer is posted right after its ask.
 fn ask_recycle_bin() {
     let _com = crate::com::MtaGuard::init();
-    let before = RECYCLE_BIN_FULL.load(Ordering::Relaxed);
+    // Asks in a row that brought the answer of the one before.
+    let mut unchanged = 0u32;
     loop {
         RECYCLE_BIN_STALE.store(false, Ordering::Relaxed);
-        *RECYCLE_BIN_ASKED.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(std::time::Instant::now());
-        if let Some(full) = query_recycle_bin() {
+        RECYCLE_BIN_NOW.store(false, Ordering::Relaxed);
+        let started = std::time::Instant::now();
+        *RECYCLE_BIN_ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(started);
+        let before = RECYCLE_BIN_FULL.load(Ordering::Relaxed);
+        let answer = query_recycle_bin();
+        let took = started.elapsed();
+        RECYCLE_BIN_ASKS.fetch_add(1, Ordering::Relaxed);
+        RECYCLE_BIN_ASK_US.fetch_add(took.as_micros() as u64, Ordering::Relaxed);
+        if let Some(full) = answer {
             RECYCLE_BIN_FULL.store(full, Ordering::Relaxed);
+            if full != before
+                && let Some(&(hwnd, message)) = RECYCLE_BIN_NOTIFY.get()
+            {
+                // SAFETY: plain FFI call; a window that is gone just drops the message.
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(1), LPARAM(0));
+                }
+            }
+        }
+        RECYCLE_BIN_ANSWERS.fetch_add(1, Ordering::AcqRel);
+        unchanged = if answer.is_some_and(|full| full != before) {
+            0
+        } else {
+            unchanged + 1
+        };
+        let rest = rest_after_ask(took, unchanged);
+        tracing::debug!(
+            ?answer,
+            before,
+            unchanged,
+            took_ms = took.as_secs_f32() * 1000.0,
+            rest_ms = rest.as_millis() as u64,
+            "recycle bin asked; the worker rests before it asks again"
+        );
+        let rested = std::time::Instant::now();
+        let over = || {
+            rest_ends(
+                RECYCLE_BIN_NOW.load(Ordering::Relaxed),
+                RECYCLE_BIN_STALE.load(Ordering::Relaxed),
+                unchanged,
+            )
+        };
+        let guard = RECYCLE_BIN_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+        drop(
+            RECYCLE_BIN_WAKE
+                .1
+                .wait_timeout_while(guard, rest, |_| !over())
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        if rested.elapsed() + std::time::Duration::from_millis(50) < rest {
+            tracing::debug!(
+                rest_ms = rest.as_millis() as u64,
+                rested_ms = rested.elapsed().as_millis() as u64,
+                own_change = RECYCLE_BIN_NOW.load(Ordering::Relaxed),
+                unchanged,
+                "recycle bin: the worker's rest ended early (PecoFence's own change, or a notice after the first ask in a row)"
+            );
         }
         RECYCLE_BIN_ASKING.store(false, Ordering::Release);
-        // A change that came in while asking: ask again, unless a new worker took over.
+        // A change that came in while asking or resting: ask again, unless a new worker took
+        // over.
         if !RECYCLE_BIN_STALE.load(Ordering::Relaxed)
             || RECYCLE_BIN_ASKING.swap(true, Ordering::AcqRel)
         {
             break;
-        }
-    }
-    if RECYCLE_BIN_FULL.load(Ordering::Relaxed) != before
-        && let Some(&(hwnd, message)) = RECYCLE_BIN_NOTIFY.get()
-    {
-        // SAFETY: plain FFI call; a window that is gone just drops the message.
-        unsafe {
-            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(1), LPARAM(0));
         }
     }
 }
@@ -711,9 +818,15 @@ pub fn shell_image(path: &Path, size_px: u32, icon_only: bool) -> Result<ShellIm
 /// read it: a copy or an unpacker still writing it, a virus scanner checking a new program. The
 /// shell then cannot read the icon out of the file and hands back the generic one as if it were
 /// the file's own. The check opens the file for an instant, for reading, sharing reading and
-/// deleting but not writing, so that a writer shows.
+/// deleting but not writing, so that a writer shows. A cloud file that is only online is not
+/// opened and counts as free: Windows downloads such a file as soon as it is opened for reading
+/// (feedback #226: a folder fence downloaded every online-only program and shortcut of a cloud
+/// folder for its icon, which File Explorer does not).
 pub fn file_busy(path: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
+    if file_attributes(path) & ATTRS_NOT_HERE != 0 {
+        return false;
+    }
     const FILE_SHARE_READ: u32 = 0x1;
     const FILE_SHARE_DELETE: u32 = 0x4;
     const ERROR_SHARING_VIOLATION: i32 = 32;
@@ -1069,6 +1182,17 @@ const ATTRS_RECALL: u32 = 0x4_0000 | 0x40_0000;
 /// (`FILE_ATTRIBUTE_OFFLINE`), or such a cloud file.
 const ATTRS_NOT_HERE: u32 = 0x1000 | ATTRS_RECALL;
 
+/// Whether `path` is a cloud file that is only online (OneDrive's 「仅联机可用」): Windows
+/// downloads it when it is opened for reading.
+pub fn is_online_only(path: &Path) -> bool {
+    attrs_online_only(file_attributes(path))
+}
+
+/// [`is_online_only`] for file attributes already read.
+pub fn attrs_online_only(attrs: u32) -> bool {
+    attrs & ATTRS_RECALL != 0
+}
+
 /// The file attributes of `path` (of a link itself, not of what it points to); 0 when they
 /// cannot be read.
 pub fn file_attributes(path: &Path) -> u32 {
@@ -1283,19 +1407,29 @@ fn fit_within(w: u32, h: u32, max_px: u32) -> Option<(u32, u32)> {
 /// prompts and Ctrl+Z undo in Explorer (plan §5.9 / §5.12 `IFileOperation`).
 /// Returns `Ok(false)` when the user cancelled.
 pub fn move_to_folder(paths: &[PathBuf], dest: &Path, owner: Option<HWND>) -> Result<bool> {
-    transfer_to_folder(paths, dest, owner, false, false)
+    transfer_to_folder(paths, dest, owner, false, false, true, None)
 }
+
+/// An item a copy or a move wrote at its destination, as the shell reported it to the progress
+/// sink: its path and its creation time as read at that moment.
+pub type MadeItem = (PathBuf, Option<std::time::SystemTime>);
 
 /// One shell file operation (`IFileOperation`, with undo and the shell's own conflict /
 /// progress UI): moves or copies `paths` into `dest`. Blocks until it finishes — callers on
 /// the UI thread run it on a worker thread with its own STA (the operation takes hundreds of
-/// milliseconds on a OneDrive folder). Returns false when the user aborted.
+/// milliseconds on a OneDrive folder). Returns false when the user aborted. `record_undo`: the
+/// operation gets a record in Windows' undo list; false for one the caller undoes itself.
+/// `made` gets the path of every item the operation wrote at the destination, as the shell
+/// tells its progress sink item by item: a file the user let it replace is in it, one the user
+/// skipped in Windows' question is not, whatever stands at that path.
 pub fn transfer_to_folder(
     paths: &[PathBuf],
     dest: &Path,
     owner: Option<HWND>,
     copy: bool,
     rename_on_collision: bool,
+    record_undo: bool,
+    made: Option<&std::sync::Arc<std::sync::Mutex<Vec<MadeItem>>>>,
 ) -> Result<bool> {
     if paths.is_empty() {
         return Ok(true);
@@ -1303,7 +1437,10 @@ pub fn transfer_to_folder(
     // SAFETY: COM calls on objects created here; the caller's thread has COM initialized.
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL as u32)?;
-        let mut flags = (FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOF_NOCONFIRMMKDIR) as u32;
+        let mut flags = FOF_NOCONFIRMMKDIR as u32;
+        if record_undo {
+            flags |= (FOF_ALLOWUNDO | FOFX_ADDUNDORECORD) as u32;
+        }
         if rename_on_collision {
             flags |= FOF_RENAMEONCOLLISION as u32;
         }
@@ -1312,6 +1449,18 @@ pub fn transfer_to_folder(
             let _ = op.SetOwnerWindow(h);
         }
         let dest_item = shell_item(dest)?;
+        let sink = match made {
+            Some(made) => {
+                let sink: IDeleteSink = DeleteSink {
+                    refuse_nuke: None,
+                    recycled: Default::default(),
+                    made: Some(made.clone()),
+                }
+                .into();
+                Some(sink.cast::<IFileOperationProgressSink>()?)
+            }
+            None => None,
+        };
         // Recycle Bin items get back the name they had before the delete, as Explorer gives
         // them; the wide names live until the operation has run.
         let mut recycled = Vec::new();
@@ -1321,9 +1470,11 @@ pub fn transfer_to_folder(
             let name = recycled_original_name(p).map(|n| to_wide(&n));
             let new_name = name.as_ref().map_or(PCWSTR::null(), |n| PCWSTR(n.as_ptr()));
             if copy {
-                op.CopyItem(&item, &dest_item, new_name, None).ok()?;
+                op.CopyItem(&item, &dest_item, new_name, sink.as_ref())
+                    .ok()?;
             } else {
-                op.MoveItem(&item, &dest_item, new_name, None).ok()?;
+                op.MoveItem(&item, &dest_item, new_name, sink.as_ref())
+                    .ok()?;
             }
             if name.is_some() {
                 recycled.push(p);
@@ -1355,21 +1506,14 @@ pub fn transfer_to_folder(
 
 /// Moves `path` to the Recycle Bin silently and without a record in Windows' undo list
 /// (`FOFX_RECYCLEONDELETE` alone, neither `FOF_ALLOWUNDO` nor `FOFX_ADDUNDORECORD`): for a
-/// delete that is itself the undo of something. Blocks like [`transfer_to_folder`]; false when
-/// the operation was aborted.
+/// delete that is itself the undo of something. Never deletes for good, as [`recycle_quietly`]:
+/// an item the bin cannot take stays where it is, and the error says so. Blocks like
+/// [`transfer_to_folder`]; false when the operation was aborted.
 pub fn recycle_unrecorded(path: &Path) -> Result<bool> {
-    const FOFX_RECYCLEONDELETE: u32 = 0x0008_0000;
-    const FOF_NOERRORUI: u32 = 0x0400;
-    // SAFETY: COM calls on objects created here; the caller's thread has COM initialized.
-    unsafe {
-        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL as u32)?;
-        op.SetOperationFlags(
-            FOFX_RECYCLEONDELETE | FOF_NOERRORUI | (FOF_NOCONFIRMATION | FOF_SILENT) as u32,
-        )
-        .ok()?;
-        op.DeleteItem(&shell_item(path)?, None).ok()?;
-        op.PerformOperations().ok()?;
-        Ok(!op.GetAnyOperationsAborted().is_ok_and(|b| b.as_bool()))
+    match recycle_only(path, false) {
+        Ok(()) => Ok(true),
+        Err(e) if e.code() == E_CANCELLED => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -1378,14 +1522,26 @@ pub fn recycle_unrecorded(path: &Path) -> Result<bool> {
 /// (a network folder, a USB stick, one too large for the bin, a drive whose bin is switched
 /// off) is left where it is, and the error says so. Blocks like [`transfer_to_folder`].
 pub fn recycle_quietly(path: &Path) -> Result<()> {
+    recycle_only(path, true)
+}
+
+/// [`recycle_quietly`] and [`recycle_unrecorded`]: `record_undo` puts the delete into Windows'
+/// undo list (`FOF_ALLOWUNDO`).
+fn recycle_only(path: &Path, record_undo: bool) -> Result<()> {
     const FOFX_RECYCLEONDELETE: u32 = 0x0008_0000;
     const FOF_NOERRORUI: u32 = 0x0400;
-    let flags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT) as u32;
+    let mut flags = (FOF_NOCONFIRMATION | FOF_SILENT) as u32;
+    if record_undo {
+        flags |= FOF_ALLOWUNDO as u32;
+    }
     let nuke = std::sync::Arc::new(AtomicBool::new(false));
     // An item larger than the whole bin is deleted for good, though the shell's sink is told
     // it would be recycled.
-    let size = std::fs::metadata(path).map_or(0, |m| m.len());
     let max = bin_capacity_mb(path);
+    // A folder counts with all it holds (its own entry says 0): the walk stops once it is
+    // past the bin's size.
+    let limit = max.map_or(u64::MAX, |mb| u64::from(mb) * 1024 * 1024);
+    let size = size_up_to(path, limit);
     tracing::debug!(
         size,
         ?max,
@@ -1399,7 +1555,12 @@ pub fn recycle_quietly(path: &Path) -> Result<()> {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL as u32)?;
         op.SetOperationFlags(FOFX_RECYCLEONDELETE | FOF_NOERRORUI | flags)
             .ok()?;
-        let sink: IRecycleOnly = RecycleOnly(nuke.clone()).into();
+        let sink: IDeleteSink = DeleteSink {
+            refuse_nuke: Some(nuke.clone()),
+            recycled: Default::default(),
+            made: None,
+        }
+        .into();
         let sink = sink.cast::<IFileOperationProgressSink>()?;
         op.DeleteItem(&shell_item(path)?, &sink).ok()?;
         let performed = op.PerformOperations();
@@ -1411,6 +1572,38 @@ pub fn recycle_quietly(path: &Path) -> Result<()> {
         }
         performed.ok()
     }
+}
+
+/// The bytes of the file at `path`, or of all the files in the folder there, counted until
+/// they pass `limit` (the count then is some number above it).
+fn size_up_to(path: &Path, limit: u64) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    let mut total = 0u64;
+    let mut folders = vec![path.to_path_buf()];
+    while let Some(dir) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                folders.push(entry.path());
+            } else {
+                total = total.saturating_add(meta.len());
+                if total > limit {
+                    return total;
+                }
+            }
+        }
+    }
+    total
 }
 
 fn not_recyclable() -> windows_core::Error {
@@ -1445,7 +1638,8 @@ fn bin_capacity_mb(path: &Path) -> Option<u32> {
     reg_dword(HKEY_CURRENT_USER, &key, "MaxCapacity")
 }
 
-// The shell's progress sink of [`recycle_quietly`], with the SDK's method names.
+// The shell's progress sink of [`recycle_quietly`] and [`delete_items`], with the SDK's method
+// names.
 mod recycle_sink {
     #![allow(non_snake_case)]
     use super::*;
@@ -1456,11 +1650,9 @@ mod recycle_sink {
         windows_core::HRESULT(0x8027_003A_u32 as _);
     type Raw = *mut core::ffi::c_void;
 
-    // IFileOperationProgressSink (shobjidl_core.h) as the shell calls it, for
-    // [`recycle_quietly`]: an item the shell would delete for good (its `PreDeleteItem` lacks
-    // TSF_DELETE_RECYCLE_IF_POSSIBLE) stops the operation before anything is deleted.
+    // IFileOperationProgressSink (shobjidl_core.h) as the shell calls it.
     windows_core::interface_decl! {
-        unsafe trait IRecycleOnly(IRecycleOnly_Vtbl, IRecycleOnly_Impl) : windows_core::IUnknown
+        unsafe trait IDeleteSink(IDeleteSink_Vtbl, IDeleteSink_Impl) : windows_core::IUnknown
             = 0x04b0f1a7_9490_44bc_96e1_4296a31252e2
         {
             unsafe fn StartOperations(&self) -> HRESULT;
@@ -1482,15 +1674,60 @@ mod recycle_sink {
         }
     }
 
-    /// True once the shell meant to delete an item for good.
-    pub struct RecycleOnly(pub std::sync::Arc<AtomicBool>);
-
-    windows_core::implement_decl! {
-        impl RecycleOnly as pub RecycleOnly_Impl: [IRecycleOnly]
+    /// What the shell says about the items of a delete.
+    pub struct DeleteSink {
+        /// For [`recycle_quietly`]: an item the shell would delete for good (its
+        /// `PreDeleteItem` lacks TSF_DELETE_RECYCLE_IF_POSSIBLE) stops the operation before
+        /// anything is deleted, and this is set.
+        pub refuse_nuke: Option<std::sync::Arc<AtomicBool>>,
+        /// Set once an item went into the Recycle Bin (`PostDeleteItem` names the item it
+        /// became there; none for an item deleted for good).
+        pub recycled: std::sync::Arc<AtomicBool>,
+        /// For [`transfer_to_folder`]: the path of each item a copy or a move wrote at the
+        /// destination (`PostCopyItem` / `PostMoveItem` name it).
+        pub made: Option<std::sync::Arc<std::sync::Mutex<Vec<MadeItem>>>>,
     }
 
-    impl IRecycleOnly_Impl for RecycleOnly_Impl {
+    impl DeleteSink {
+        /// A copy or a move of one item is over: `made` is the item it wrote, none when
+        /// nothing was written (skipped in Windows' question, failed, cancelled).
+        fn note_made(&self, what: &'static str, result: HRESULT, made: Raw) {
+            let Some(list) = &self.made else {
+                return;
+            };
+            // SAFETY: the shell's item for the duration of the call, or null.
+            let path = unsafe { IShellItem::from_raw_borrowed(&made) }
+                .and_then(|item| unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }.ok())
+                .map(take_string)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            tracing::debug!(
+                what,
+                hresult = result.0,
+                written = path.is_some(),
+                "file operation: the shell reports one item"
+            );
+            if result.is_ok()
+                && let Some(path) = path
+                && let Ok(mut list) = list.lock()
+            {
+                // Its creation time, read now: what tells this item later from another one
+                // that came to stand at its path (the undo of a paste recycles only this one).
+                let born = std::fs::metadata(&path).and_then(|m| m.created()).ok();
+                list.push((path, born));
+            }
+        }
+    }
+
+    windows_core::implement_decl! {
+        impl DeleteSink as pub DeleteSink_Impl: [IDeleteSink]
+    }
+
+    impl IDeleteSink_Impl for DeleteSink_Impl {
         unsafe fn PreDeleteItem(&self, flags: u32, _: Raw) -> HRESULT {
+            let Some(nuke) = &self.refuse_nuke else {
+                return S_OK;
+            };
             if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE != 0 {
                 return S_OK;
             }
@@ -1498,8 +1735,14 @@ mod recycle_sink {
                 flags,
                 "move to the Recycle Bin: the shell would delete the item for good, stopped"
             );
-            self.0.store(true, Ordering::Relaxed);
+            nuke.store(true, Ordering::Relaxed);
             COPYENGINE_E_RECYCLE_BIN_NOT_FOUND
+        }
+        unsafe fn PostDeleteItem(&self, _: u32, _: Raw, result: HRESULT, made: Raw) -> HRESULT {
+            if result.is_ok() && !made.is_null() {
+                self.recycled.store(true, Ordering::Relaxed);
+            }
+            S_OK
         }
         unsafe fn StartOperations(&self) -> HRESULT {
             S_OK
@@ -1522,9 +1765,10 @@ mod recycle_sink {
             _: Raw,
             _: Raw,
             _: Raw,
-            _: HRESULT,
-            _: Raw,
+            result: HRESULT,
+            made: Raw,
         ) -> HRESULT {
+            self.note_made("move", result, made);
             S_OK
         }
         unsafe fn PreCopyItem(&self, _: u32, _: Raw, _: Raw, _: Raw) -> HRESULT {
@@ -1536,12 +1780,10 @@ mod recycle_sink {
             _: Raw,
             _: Raw,
             _: Raw,
-            _: HRESULT,
-            _: Raw,
+            result: HRESULT,
+            made: Raw,
         ) -> HRESULT {
-            S_OK
-        }
-        unsafe fn PostDeleteItem(&self, _: u32, _: Raw, _: HRESULT, _: Raw) -> HRESULT {
+            self.note_made("copy", result, made);
             S_OK
         }
         unsafe fn PreNewItem(&self, _: u32, _: Raw, _: Raw) -> HRESULT {
@@ -1573,18 +1815,26 @@ mod recycle_sink {
         }
     }
 }
-use recycle_sink::{COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, IRecycleOnly, RecycleOnly};
+use recycle_sink::{COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, DeleteSink, IDeleteSink};
 
 /// Deletes `paths` as Explorer's Delete key does: to the Recycle Bin with a record in Windows'
 /// undo list, or for good with `permanent` (Shift+Delete), with Windows' own questions,
 /// progress and error boxes. Paths that are gone already are left out. Blocks like
-/// [`transfer_to_folder`]; false when the user said no or cancelled.
+/// [`transfer_to_folder`]; false when the user said no or cancelled. `recycled` is set once an
+/// item went into the Recycle Bin, as the shell tells its progress sink: only such a delete is
+/// in Windows' undo list. (Counting the bin before and after the delete took 2 s each with
+/// 20,000 items in it, and the delete waited for the first count: feedback #213.)
 ///
 /// The items' `delete` verb (`shell_menu`) ends in the same file operation, but for a verb
 /// the shell first loads the menu extension of every installed program, also when no menu is
 /// shown, and a fault in one of them ended PecoFence at the press of Delete (GitHub #167,
 /// #178). The file operation itself loads none of them.
-pub fn delete_items(paths: &[PathBuf], owner: Option<HWND>, permanent: bool) -> Result<bool> {
+pub fn delete_items(
+    paths: &[PathBuf],
+    owner: Option<HWND>,
+    permanent: bool,
+    recycled: &std::sync::Arc<AtomicBool>,
+) -> Result<bool> {
     const FOFX_RECYCLEONDELETE: u32 = 0x0008_0000;
     // Ask before an item that does not fit the bin is deleted for good, as Explorer does.
     const FOF_WANTNUKEWARNING: u32 = 0x4000;
@@ -1593,15 +1843,26 @@ pub fn delete_items(paths: &[PathBuf], owner: Option<HWND>, permanent: bool) -> 
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL as u32)?;
         let mut flags = FOF_WANTNUKEWARNING;
         if !permanent {
+            // With Windows' progress window, as every operation here: a delete that takes long
+            // (thousands of files, a drive without a bin where Windows deletes for good) shows
+            // it and can be stopped there. While that window is hidden it is kept from the
+            // keyboard by the app (`watch_progress_windows`, tests/delete-then-key.ps1).
             flags |= FOFX_RECYCLEONDELETE | (FOF_ALLOWUNDO | FOFX_ADDUNDORECORD) as u32;
         }
         op.SetOperationFlags(flags).ok()?;
         if let Some(h) = owner {
             let _ = op.SetOwnerWindow(h);
         }
+        let sink: IDeleteSink = DeleteSink {
+            refuse_nuke: None,
+            recycled: recycled.clone(),
+            made: None,
+        }
+        .into();
+        let sink = sink.cast::<IFileOperationProgressSink>()?;
         let mut queued = 0;
         for item in paths.iter().filter_map(|p| shell_item(p).ok()) {
-            op.DeleteItem(&item, None).ok()?;
+            op.DeleteItem(&item, &sink).ok()?;
             queued += 1;
         }
         if queued == 0 {
@@ -1774,6 +2035,21 @@ pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Re
         let _ =
             unsafe { SHParseDisplayName(PCWSTR(file.as_ptr()), None, &mut pidl, SFGAOF(0), None) };
     }
+    // The folder the file is in becomes the working directory of what starts, as a double-click
+    // on Windows' desktop gives it (a shortcut's own "Start in" still wins). Without it a
+    // program, a batch file and a shortcut without "Start in" started in PecoFence's own current
+    // directory, where a script's relative paths find nothing (stress round 2026-11-27).
+    let dir_w = path
+        .is_absolute()
+        .then(|| path.parent())
+        .flatten()
+        .map(path_wide);
+    tracing::debug!(
+        verb = verb.unwrap_or("default"),
+        by_id_list = !pidl.is_null(),
+        in_its_folder = dir_w.is_some(),
+        "shell_execute"
+    );
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: (SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC) as u32,
@@ -1787,6 +2063,9 @@ pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Re
         } else {
             PCWSTR::null()
         },
+        lpDirectory: dir_w
+            .as_ref()
+            .map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
         lpIDList: pidl.cast(),
         nShow: SW_SHOWNORMAL,
         ..Default::default()
@@ -1798,6 +2077,238 @@ pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Re
         unsafe { ILFree(Some(pidl)) };
     }
     result
+}
+
+/// Whether Windows has the "runas" verb for files of `path`'s type: programs, batch files and
+/// management consoles (`.exe`, `.bat`, `.cmd`, `.msc`, …), the types Explorer's own menu
+/// shows "Run as administrator" for; an installer package (`.msi`), a document and a folder have
+/// none. Read from the file association in the registry: no shell extension is loaded for it.
+fn has_runas_verb(path: &Path) -> bool {
+    // Not in the generated bindings.
+    const ASSOCSTR_COMMAND: ASSOCSTR = 1;
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    let assoc = to_wide(&format!(".{ext}"));
+    let verb = to_wide("runas");
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: COM calls on a live object; the strings and the buffer outlive the calls, and
+    // `len` is the buffer's length.
+    unsafe {
+        AssocCreate::<IQueryAssociations>(CLSID_QueryAssociations).is_ok_and(|qa| {
+            qa.Init(ASSOCF::default(), PCWSTR(assoc.as_ptr()), None, None)
+                .is_ok()
+                && qa
+                    .GetString(
+                        ASSOCF::default(),
+                        ASSOCSTR_COMMAND,
+                        PCWSTR(verb.as_ptr()),
+                        Some(PWSTR(buf.as_mut_ptr())),
+                        &mut len,
+                    )
+                    .is_ok()
+        })
+    }
+}
+
+/// Whether Windows can start `path` with its "runas" verb, for the files Explorer's own menu
+/// offers "Run as administrator" for: a file whose type has that verb (see [`has_runas_verb`]),
+/// a shortcut to such a file, or a shortcut to a packaged app (AppsFolder/MSIX) that offers it.
+/// Reading a shortcut's target reads the link file.
+pub fn can_run_as_admin(path: &Path) -> bool {
+    has_runas_verb(path)
+        || (path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+            // A shortcut that is only online is not read: reading it would download it, on the
+            // UI thread that builds the menu (as `shortcut_tip` refuses to).
+            && file_attributes(path) & ATTRS_NOT_HERE == 0
+            && (shortcut_target_expanded(path).is_some_and(|t| has_runas_verb(&t))
+                // A packaged app's shortcut has no file target: it points at a shell item whose
+                // own menu decides whether it may be elevated (Windows Terminal can, many UWP
+                // apps cannot), so the verb is read, never assumed.
+                || shortcut_elevatable_app(path)))
+}
+
+/// True when `path` is a packaged-app shortcut (no file-system target, an AppsFolder id list
+/// instead) whose shell item offers the "runas" verb. Builds the item's context menu once with
+/// `CMF_OPTIMIZEFORINVOKE` and reads its verbs; it is never shown.
+fn shortcut_elevatable_app(path: &Path) -> bool {
+    match shortcut_app_idlist(path) {
+        Some(pidl) => {
+            let ok = crate::shell_menu::ShellContextMenu::for_idlist(pidl)
+                .is_ok_and(|m| m.has_verb("runas"));
+            // SAFETY: the id list came from `GetIDList` and is freed once.
+            unsafe { ILFree(Some(pidl)) };
+            ok
+        }
+        None => false,
+    }
+}
+
+/// The id list a `.lnk` points at when its target is a shell item rather than a file: a packaged
+/// app in the AppsFolder, whose file-system path is empty. `None` for a shortcut with a normal
+/// file target, one that is only online, or one that cannot be read. The caller frees the
+/// returned id list with [`ILFree`].
+fn shortcut_app_idlist(path: &Path) -> Option<*const ITEMIDLIST> {
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+        || file_attributes(path) & ATTRS_NOT_HERE != 0
+    {
+        return None;
+    }
+    // A shortcut with a real file target is launched by that target, not as a shell item.
+    if shortcut_target_expanded(path).is_some() {
+        return None;
+    }
+    let link = load_shortcut(path)?;
+    // SAFETY: COM call on a live shortcut; the id list is handed to the caller to free.
+    let pidl = unsafe { link.GetIDList() }.ok()?;
+    (!pidl.is_null()).then_some(pidl as *const ITEMIDLIST)
+}
+
+/// True when `error` is Windows' "the user cancelled": a refused UAC prompt, or a file
+/// operation's dismissed prompt.
+pub fn is_user_cancelled(error: &windows_core::Error) -> bool {
+    error.code() == E_CANCELLED
+}
+
+/// Starts `path` with Windows' administrator prompt (the shell's "runas" verb). PecoFence is not
+/// elevated itself, and nothing is recorded to run the program elevated later: every call asks
+/// through UAC, and a refused prompt fails with [`is_user_cancelled`]'s code.
+///
+/// A `.lnk` to a file is resolved first, so its target starts with the shortcut's own arguments
+/// and working directory, as Explorer's "Run as administrator" on that shortcut does; the shell's
+/// id-list form would hand the link to its own menu handler instead. A `.lnk` to a packaged app
+/// (no file target) is elevated through that app's own shell menu "runas" verb, which is where
+/// Explorer's own entry comes from. Any other file starts by its path, in its own folder.
+///
+/// No file goes in as its id list ([`shell_execute`]): the shell asks the item's menu for the verb
+/// then and loads every menu extension into this process, also on a PC where the Windows part of
+/// the item menus is off because one of them ended an earlier run.
+///
+/// `Ok` names the way taken, for the log: `shortcut target`, `packaged app` or `file`.
+pub fn run_as_admin(path: &Path, owner: Option<HWND>) -> Result<&'static str> {
+    if let Some((target, arguments, directory)) = shortcut_launch_info(path, owner)? {
+        return execute_elevated(&target, arguments.as_deref(), directory.as_deref(), owner)
+            .map(|()| "shortcut target");
+    }
+    if let Some(pidl) = shortcut_app_idlist(path) {
+        let result = run_as_admin_idlist(pidl, owner);
+        // SAFETY: the id list came from `GetIDList` and is freed once.
+        unsafe { ILFree(Some(pidl)) };
+        return result.map(|()| "packaged app");
+    }
+    execute_elevated(path, None, path.parent(), owner).map(|()| "file")
+}
+
+/// Invokes the "runas" verb of the shell item `pidl` names (a packaged app in the AppsFolder),
+/// the way Explorer's "Run as administrator" on that app does. A refused UAC prompt comes back as
+/// [`is_user_cancelled`]'s code, as elsewhere.
+fn run_as_admin_idlist(pidl: *const ITEMIDLIST, owner: Option<HWND>) -> Result<()> {
+    let menu = crate::shell_menu::ShellContextMenu::for_idlist(pidl)?;
+    menu.invoke_verb("runas", owner.unwrap_or_default(), POINT::default(), false)
+}
+
+/// `runas` on a file by its path, with the arguments and working directory a shortcut keeps. For
+/// a file that is no program (a batch file, a management console) Windows runs the command its
+/// type has registered for the verb.
+fn execute_elevated(
+    program: &Path,
+    arguments: Option<&str>,
+    directory: Option<&Path>,
+    owner: Option<HWND>,
+) -> Result<()> {
+    let file = path_wide(program);
+    let verb = to_wide("runas");
+    let arguments = arguments.map(to_wide);
+    let directory = directory.map(path_wide);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC as u32,
+        hwnd: owner.unwrap_or_default(),
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: arguments
+            .as_ref()
+            .map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr())),
+        lpDirectory: directory
+            .as_ref()
+            .map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    // SAFETY: all referenced buffers outlive the call.
+    unsafe { ShellExecuteExW(&mut info) }.ok()
+}
+
+/// What a shortcut starts, for [`run_as_admin`]: its target (environment variables expanded),
+/// its command-line arguments and its working directory. None for a file that is no `.lnk` or
+/// cannot be read as one.
+///
+/// A target that is no longer where the shortcut says (moved or renamed) is looked for by
+/// Windows, as for a double-click and for Explorer's own "Run as administrator": found, the
+/// program starts from its new place and the shortcut is corrected; not found, Windows shows
+/// its "Problem with Shortcut" box (owned by `owner`) and the answer is
+/// [`is_user_cancelled`]'s code.
+fn shortcut_launch_info(
+    path: &Path,
+    owner: Option<HWND>,
+) -> Result<Option<(PathBuf, Option<String>, Option<PathBuf>)>> {
+    // Not in the generated bindings.
+    const SLR_UPDATE: u32 = 0x0004;
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+    {
+        return Ok(None);
+    }
+    let Some(link) = load_shortcut(path) else {
+        return Ok(None);
+    };
+    let Some(mut target) = shortcut_path(&link, 0).map(PathBuf::from) else {
+        return Ok(None);
+    };
+    if !target.exists() {
+        // SAFETY: COM call on a live shortcut; the window handle may be null.
+        let hr = unsafe { link.Resolve(owner.unwrap_or_default(), SLR_UPDATE) };
+        let found = shortcut_path(&link, 0)
+            .map(PathBuf::from)
+            .filter(|_| hr == S_OK);
+        tracing::info!(
+            found = found.is_some(),
+            hr = hr.0,
+            "run as administrator: the shortcut's target is not where the shortcut says; Windows looked for it"
+        );
+        match found {
+            Some(now) => target = now,
+            None => return Err(E_CANCELLED.into()),
+        }
+    }
+    // SAFETY: the buffers are sized, NUL-terminated, and live for the calls.
+    let (arguments, directory) = unsafe {
+        // As long as a command line can be: a program must not start as administrator with
+        // only the first part of its arguments.
+        let mut args = vec![0u16; 32768];
+        let arguments = link
+            .GetArguments(PWSTR(args.as_mut_ptr()), args.len() as i32)
+            .ok()
+            .ok()
+            .map(|_| crate::wide::from_wide(&args).trim().to_string())
+            .filter(|a| !a.is_empty());
+        let mut dir = [0u16; 1024];
+        let directory = link
+            .GetWorkingDirectory(PWSTR(dir.as_mut_ptr()), dir.len() as i32)
+            .ok()
+            .ok()
+            .map(|_| expand_env(crate::wide::from_wide(&dir).trim()))
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from);
+        (arguments, directory)
+    };
+    Ok(Some((target, arguments, directory)))
 }
 
 /// Whether `path` lies where the Store edition, installed on another drive, sees its own data
@@ -1932,7 +2443,13 @@ pub fn shortcut_info(path: &Path) -> Option<(String, Option<String>)> {
     }
 }
 
+/// Reads shortcut `path`. A shortcut that is a cloud file only online is not read (None, as
+/// for one that cannot be read): Windows would download it, and the caller would wait for that
+/// (feedback #226: the log line about a shortcut's generic icon downloaded it).
 fn load_shortcut(path: &Path) -> Option<IShellLinkW> {
+    if is_online_only(path) {
+        return None;
+    }
     let w = path_wide(path);
     // SAFETY: standard IShellLink usage; the path is NUL-terminated and outlives the call.
     unsafe {
@@ -2062,6 +2579,29 @@ mod url_tests {
         let target = url_shortcut_target(&ansi).unwrap();
         let tail = target.strip_prefix("https://example.com/").unwrap();
         assert!(!tail.is_empty() && !tail.contains('\u{FFFD}'), "{target:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::size_up_to;
+
+    /// The Recycle Bin's size check: a folder weighs what it holds, not the 0 of its own entry
+    /// (a copied folder larger than the bin passed the check and was then deleted for good).
+    #[test]
+    fn a_folder_counts_with_all_it_holds() {
+        let dir = std::env::temp_dir().join(format!("pecofence-size-{}", std::process::id()));
+        let inner = dir.join("a").join("b");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(dir.join("one.bin"), vec![0u8; 1000]).unwrap();
+        std::fs::write(dir.join("a").join("two.bin"), vec![0u8; 2000]).unwrap();
+        std::fs::write(inner.join("three.bin"), vec![0u8; 3000]).unwrap();
+        assert_eq!(size_up_to(&dir, u64::MAX), 6000);
+        assert_eq!(size_up_to(&dir.join("one.bin"), u64::MAX), 1000);
+        // The walk stops once it is past the limit: some number above it.
+        assert!(size_up_to(&dir, 1500) > 1500);
+        assert_eq!(size_up_to(&dir.join("gone"), u64::MAX), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -2513,6 +3053,38 @@ mod namespace_tests {
         );
     }
 
+    #[test]
+    fn the_recycle_bin_worker_rests_longer_the_longer_its_ask_took() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(rest_after_ask(ms(0), 0), ms(0));
+        // An answer that changed (0) and the first unchanged one (1): 20 times the ask.
+        assert_eq!(rest_after_ask(ms(1), 0), ms(20));
+        // GitHub #270: 2,000 items took 0.17 s to count, so at most one ask in 3.6 s.
+        assert_eq!(rest_after_ask(ms(170), 0), ms(3400));
+        assert_eq!(rest_after_ask(ms(170), 1), ms(3400));
+        // More asks in a row that changed nothing (notices that keep coming): twice as long
+        // each time, up to 160 times the ask.
+        assert_eq!(rest_after_ask(ms(170), 2), ms(6800));
+        assert_eq!(rest_after_ask(ms(170), 4), ms(27_200));
+        assert_eq!(rest_after_ask(ms(170), 9), ms(27_200));
+        assert_eq!(rest_after_ask(ms(5000), 0), ms(60_000), "a minute at most");
+    }
+
+    #[test]
+    fn the_rest_ends_for_an_own_change_and_for_a_notice_after_the_first_ask_in_a_row() {
+        // PecoFence's own change (清空回收站 from its menu): at once, however long the row.
+        assert!(rest_ends(true, true, 9));
+        // A notice after an answer that changed, and after the first unchanged ask (the
+        // first notice after a quiet time): at once.
+        assert!(rest_ends(false, true, 0));
+        assert!(rest_ends(false, true, 1));
+        // Notices that keep coming and change nothing (GitHub #270) wait out the rest.
+        assert!(!rest_ends(false, true, 2));
+        assert!(!rest_ends(false, true, 9));
+        // Nothing came in: the rest runs its time.
+        assert!(!rest_ends(false, false, 0));
+    }
+
     /// The bin's full and empty icons come from its own DefaultIcon entries, not from whatever
     /// state the shell last noticed.
     #[test]
@@ -2630,5 +3202,139 @@ mod recycle_tests {
             "a.txt"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod admin_tests {
+    use super::*;
+
+    /// A shortcut keeps the target, arguments and working directory that "Run as
+    /// administrator" must pass on; only programs and shortcuts to programs are offered.
+    #[test]
+    fn a_shortcut_keeps_its_target_arguments_and_folder() {
+        let _com = crate::com::StaGuard::init().unwrap();
+        let dir = std::env::temp_dir().join(format!("pecofence-runas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("Demo App.exe");
+        std::fs::write(&program, b"MZ").unwrap();
+        let link_path = dir.join("Demo.lnk");
+        save_link(&link_path, &program, "--flag \"two words\"", &dir);
+        let (target, arguments, directory) =
+            shortcut_launch_info(&link_path, None).unwrap().unwrap();
+        // The temp folder can be an 8.3 short path (RUNNER~1 on GitHub's runners) while the
+        // shortcut gives the long one: compare what both stand for.
+        let same = |a: &Path, b: &Path| {
+            std::fs::canonicalize(a).unwrap() == std::fs::canonicalize(b).unwrap()
+        };
+        assert!(same(&target, &program), "{target:?} / {program:?}");
+        assert_eq!(arguments.as_deref(), Some("--flag \"two words\""));
+        assert!(
+            directory.as_deref().is_some_and(|d| same(d, &dir)),
+            "{directory:?} / {dir:?}"
+        );
+        assert!(can_run_as_admin(&link_path));
+        assert!(can_run_as_admin(&program));
+        let text = dir.join("notes.txt");
+        std::fs::write(&text, b"x").unwrap();
+        assert!(!can_run_as_admin(&text));
+        // The other types Explorer's menu has the entry for, and those it has none for.
+        for (name, offered) in [
+            ("run.bat", true),
+            ("run.cmd", true),
+            ("tool.msc", true),
+            ("setup.msi", false),
+            ("no extension", false),
+        ] {
+            let file = dir.join(name);
+            std::fs::write(&file, b"x").unwrap();
+            assert_eq!(can_run_as_admin(&file), offered, "{name}");
+        }
+        // A shortcut to a batch file is offered like the batch file, a shortcut to a document
+        // is not; arguments longer than the 1,023 characters of the other readers stay whole.
+        let long = format!("--first {} --last", "x".repeat(3000));
+        let to_batch = dir.join("Batch.lnk");
+        save_link(&to_batch, &dir.join("run.bat"), &long, &dir);
+        assert!(can_run_as_admin(&to_batch));
+        let (_, arguments, _) = shortcut_launch_info(&to_batch, None).unwrap().unwrap();
+        assert_eq!(arguments.as_deref(), Some(long.as_str()));
+        let to_text = dir.join("Notes.lnk");
+        save_link(&to_text, &text, "", &dir);
+        assert!(!can_run_as_admin(&to_text));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Writes the shortcut `link_path` to `target` with these arguments and working directory.
+    fn save_link(link_path: &Path, target: &Path, arguments: &str, work: &Path) {
+        let target = path_wide(target);
+        let args = to_wide(arguments);
+        let work = path_wide(work);
+        let file = path_wide(link_path);
+        // SAFETY: standard IShellLink usage; every string outlives the calls.
+        unsafe {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(PCWSTR(target.as_ptr())).ok().unwrap();
+            link.SetArguments(PCWSTR(args.as_ptr())).ok().unwrap();
+            link.SetWorkingDirectory(PCWSTR(work.as_ptr()))
+                .ok()
+                .unwrap();
+            let persist: IPersistFile = link.cast().unwrap();
+            persist.Save(PCWSTR(file.as_ptr()), true).ok().unwrap();
+        }
+    }
+
+    /// A refused UAC prompt arrives as ERROR_CANCELLED, which the menu reports as a cancel
+    /// rather than a failure; other errors keep their warning.
+    #[test]
+    fn a_refused_prompt_is_a_cancel() {
+        let cancelled = windows_core::Error::from_hresult(E_CANCELLED);
+        assert!(is_user_cancelled(&cancelled));
+        let denied =
+            windows_core::Error::from_hresult(windows_core::HRESULT(0x8007_0005_u32 as i32));
+        assert!(!is_user_cancelled(&denied));
+    }
+
+    /// A shortcut that points at a shell item with no file-system path (as a packaged app's
+    /// shortcut does) is found as an id-list shortcut, not a file one; but it is offered for
+    /// elevation only when its item truly carries the "runas" verb. The Recycle Bin stands in
+    /// for such a target on any machine: a namespace item, no file path, and no "runas", so it
+    /// is recognised yet refused — the rule never assumes an item can be elevated.
+    #[test]
+    fn a_namespace_shortcut_is_offered_only_with_the_runas_verb() {
+        let _com = crate::com::StaGuard::init().unwrap();
+        let dir = std::env::temp_dir().join(format!("pecofence-runas-ns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let link_path = dir.join("Recycle.lnk");
+        let bin = to_wide(&format!("::{RECYCLE_BIN_CLSID}"));
+        // SAFETY: the Recycle Bin parses to an id list, freed below; standard IShellLink usage.
+        unsafe {
+            let mut pidl: LPITEMIDLIST = std::ptr::null_mut();
+            SHParseDisplayName(PCWSTR(bin.as_ptr()), None, &mut pidl, SFGAOF(0), None)
+                .ok()
+                .unwrap();
+            assert!(!pidl.is_null());
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetIDList(pidl).ok().unwrap();
+            let persist: IPersistFile = link.cast().unwrap();
+            persist
+                .Save(PCWSTR(path_wide(&link_path).as_ptr()), true)
+                .ok()
+                .unwrap();
+            ILFree(Some(pidl));
+        }
+        // It has no file target (so the file-launch path declines it)…
+        assert!(shortcut_launch_info(&link_path, None).unwrap().is_none());
+        // …but it is recognised as an id-list (namespace/packaged) shortcut…
+        let pidl = shortcut_app_idlist(&link_path).expect("an id-list shortcut");
+        // SAFETY: from `shortcut_app_idlist`, freed once here.
+        unsafe { ILFree(Some(pidl)) };
+        // …and, lacking the "runas" verb, it is not offered for elevation.
+        assert!(!shortcut_elevatable_app(&link_path));
+        assert!(!can_run_as_admin(&link_path));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -41,6 +41,9 @@ const CMD_ITEM_EMPTY_BIN: u32 = 107;
 /// 剪切 / 复制 of our own, in a menu without Windows' part (which has them otherwise).
 const CMD_ITEM_CUT: u32 = 111;
 const CMD_ITEM_COPY: u32 = 112;
+/// 以管理员身份运行: one program, batch file or management console, or a shortcut to it, through
+/// Windows' UAC prompt.
+const CMD_ITEM_RUNAS: u32 = 119;
 /// 像桌面一样排列 and 栅栏选项… in the item menu of the arranged 「桌面」 fence, whose own fence
 /// menu is out of reach (its window is only the icon cells).
 const CMD_ITEM_DESKTOP_LAYOUT: u32 = 108;
@@ -119,6 +122,11 @@ const CMD_FENCE_OPTIONS: u32 = 331;
 const CMD_FENCE_NEW_FOLDER: u32 = 340;
 const CMD_FENCE_NEW_TEXT: u32 = 341;
 const CMD_FENCE_PASTE: u32 = 342;
+/// 撤销 (the fence menu, while there is something to undo): what Ctrl+Z does.
+const CMD_FENCE_UNDO: u32 = 343;
+/// 新建 › a kind of file Explorer's 新建 offers (the index in `shell_new::new_kinds`).
+const CMD_FENCE_NEW_KIND: u32 = 1840;
+const _: () = assert!(CMD_FENCE_NEW_KIND + 24 < CMD_FENCE_SCRIPT_INTERVAL_BASE);
 const CMD_FENCE_VIEW_ICONS: u32 = 360;
 const CMD_FENCE_VIEW_LIST: u32 = 361;
 const CMD_FENCE_VIEW_DETAILS: u32 = 362;
@@ -171,6 +179,8 @@ pub(super) mod glyph {
     pub const ADD: char = '\u{E710}';
     pub const DOCUMENT: char = '\u{E8A5}';
     pub const PASTE: char = '\u{E77F}';
+    /// Undo: 撤销 in the fence menu. In Segoe MDL2 Assets too.
+    pub const UNDO: char = '\u{E7A7}';
     pub const SETTING: char = '\u{E713}';
     pub const ADD_TO: char = '\u{ECC8}';
     /// QuickNote: 新建便签.
@@ -202,6 +212,8 @@ pub(super) mod glyph {
     pub const REMOVE: char = '\u{E738}';
     /// Copy: 复制路径 in the menu of a Peek search result.
     pub const COPY: char = '\u{E8C8}';
+    /// Shield: 以管理员身份运行 (Windows' UAC prompt).
+    pub const SHIELD: char = '\u{E7EF}';
     pub const VIEW: char = '\u{E890}';
     /// Hide (Fluent ED1A). Segoe MDL2 Assets has no crossed-out eye, so Windows 10 shows RedEye.
     pub fn hide() -> char {
@@ -241,6 +253,7 @@ pub(super) mod glyph {
             ADD,
             DOCUMENT,
             PASTE,
+            UNDO,
             SETTING,
             ADD_TO,
             NOTE,
@@ -262,6 +275,7 @@ pub(super) mod glyph {
             REMOVE,
             COPY,
             VIEW,
+            SHIELD,
             hide(),
             TASK_VIEW,
             BROOM,
@@ -271,6 +285,31 @@ pub(super) mod glyph {
             exit(),
         ]
     }
+}
+
+/// A fence's or a virtual desktop's name as a menu label. A menu takes a single `&` for an
+/// access key and drops it (「A&B」 read 「AB」), puts what follows a tab into the shortcut
+/// column, and grows as wide as its longest row: `&` is doubled, a tab or line break
+/// becomes a space, and a name wider than 24 Chinese characters (48 Latin letters) ends in
+/// an ellipsis.
+fn menu_label(name: &str) -> String {
+    const MAX_WIDTH: usize = 48;
+    let mut out = String::with_capacity(name.len() + 2);
+    let mut width = 0;
+    for c in name.chars() {
+        // Chinese, Japanese, Korean and emoji are about twice as wide as a Latin letter.
+        width += if c as u32 >= 0x1100 { 2 } else { 1 };
+        if width > MAX_WIDTH {
+            out.push('…');
+            break;
+        }
+        match c {
+            '&' => out.push_str("&&"),
+            '\t' | '\n' | '\r' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 impl App {
@@ -325,6 +364,8 @@ impl App {
             false,
         )
         .icon(glyph::MONITOR)
+        // Three groups: what shows, what is made new, what acts on all fences.
+        .separator()
         .item(
             CMD_NEW_FENCE,
             pecofence_core::i18n::text("新建栅栏"),
@@ -358,6 +399,7 @@ impl App {
             false,
         )
         .icon(glyph::SEARCH)
+        .separator()
         .item(
             CMD_PEEK,
             &match self.peek_hotkey {
@@ -432,6 +474,8 @@ impl App {
         // menu keeps TIMER_SAVE from saving meanwhile: save pending changes first.
         self.state.save_if_dirty();
         let owner = self.control.hwnd();
+        // Our own entries only: in the look of Windows 11's menus where Windows has it.
+        menu.windows_11_look();
         let cmd = self.track_menu("tray", || menu.show(owner, x, y));
         match cmd {
             CMD_TOGGLE_FENCES => self.toggle_all_fences("tray menu"),
@@ -467,11 +511,18 @@ impl App {
         }
     }
 
-    pub(super) fn show_item_menu(&mut self, fence: FenceId, items: Vec<ItemId>, x: i32, y: i32) {
+    pub(super) fn show_item_menu(
+        &mut self,
+        fence: FenceId,
+        items: Vec<ItemId>,
+        lead: Option<ItemId>,
+        x: i32,
+        y: i32,
+    ) {
         if items.is_empty() {
             return;
         }
-        let (menu, shell_menu, paths) = self.build_item_menu(fence, &items);
+        let (menu, shell_menu, paths) = self.build_item_menu(fence, &items, lead);
         let owner = self
             .window_for(fence)
             .map(|w| w.hwnd())
@@ -513,6 +564,7 @@ impl App {
         }
         drop(shell_menu);
         match cmd {
+            CMD_ITEM_OPEN if !self.confirm_many_opens(fence, items.len()) => {}
             CMD_ITEM_OPEN => {
                 // Several folders cannot all open inside the fence: Explorer gets each.
                 let inside = items.len() == 1;
@@ -520,6 +572,7 @@ impl App {
                     self.launch(*id, fence, inside);
                 }
             }
+            CMD_ITEM_RUNAS => self.run_as_admin(fence, &items),
             CMD_ITEM_LOCATION => {
                 if let Some(item) = items.first().and_then(|id| self.state.item(*id))
                     && !item.is_namespace()
@@ -596,16 +649,34 @@ impl App {
         }
     }
 
+    /// The path of the single selected file that Windows can start with its "runas" verb
+    /// (以管理员身份运行): a program, a batch file, a management console or a shortcut to one, as in
+    /// Explorer's own menu; None for folders, documents, installer packages and selections of
+    /// several items.
+    fn admin_path_of(&self, items: &[ItemId]) -> Option<PathBuf> {
+        let [only] = items else { return None };
+        let item = self.state.item(*only)?;
+        if item.is_namespace() {
+            return None;
+        }
+        let path = PathBuf::from(item.path()?);
+        shell::can_run_as_admin(&path).then_some(path)
+    }
+
     /// Test dump (`--test-script item-menu`): the menu a right-click on `item` would show.
     pub(super) fn item_menu_labels(&self, fence: FenceId, item: ItemId) -> Vec<String> {
-        self.build_item_menu(fence, &[item]).0.labels()
+        self.build_item_menu(fence, &[item], None).0.labels()
     }
 
     /// The item context menu: our commands, then Explorer's own menu for the same files.
+    /// `lead` is the item under the pointer (or with the keyboard focus) when several are
+    /// selected: Windows builds its part for the first file it is given, as Explorer builds it
+    /// for the one that was right-clicked.
     fn build_item_menu(
         &self,
         fence: FenceId,
         items: &[ItemId],
+        lead: Option<ItemId>,
     ) -> (PopupMenu, Option<ShellContextMenu>, Vec<PathBuf>) {
         let started = Instant::now();
         let menu = PopupMenu::new();
@@ -625,6 +696,60 @@ impl App {
                 .and_then(|it| it.path())
                 .is_some_and(|p| shell::is_recycle_bin_path(Path::new(p)))
         );
+        // The one file that Windows' "runas" verb can start (a program, a batch file, …).
+        let admin = self.admin_path_of(items).is_some();
+        // Explorer's own menu (send to / copy / delete / pin / extensions …) goes into the empty
+        // menu first: Windows and the menu extensions work out where their entries go from
+        // the top of the menu, and filled in below ours some landed in another group (编辑
+        // under 发送到, 还原以前的版本 first). Ours go in above it afterwards.
+        let mut ordered = items.to_vec();
+        if let Some(at) = lead.and_then(|l| ordered.iter().position(|id| *id == l))
+            && at > 0
+        {
+            ordered[..=at].rotate_right(1);
+            tracing::info!(
+                items = items.len(),
+                was_at = at,
+                "item menu: Windows' part is built for the item under the pointer"
+            );
+        }
+        let paths = self.shell_paths_of(&ordered);
+        let _loads = pecofence_platform::shell_menu::LoadWatch::new("ItemMenu");
+        // Not after a crash in a menu extension, until the tray menu turns it back on.
+        let mut shell_menu = if self.windows_menu_off() {
+            tracing::info!("item menu: the Windows part is off");
+            None
+        } else {
+            ShellContextMenu::for_paths(&paths.iter().map(|p| p.as_path()).collect::<Vec<_>>()).ok()
+        };
+        let mut shell_items = 0;
+        // Windows' own 打开文件所在的位置 is there (a shortcut): ours stays out.
+        let mut target_location = false;
+        let mut populated = false;
+        if let Some(sm) = shell_menu.as_mut() {
+            let extended = window::key_down(msg::VK_SHIFT);
+            match sm.populate(menu.handle(), 0, CMD_SHELL_FIRST, CMD_SHELL_LAST, extended) {
+                Ok(n) => {
+                    shell_items = n;
+                    populated = true;
+                    // Explorer's own 打开 / 删除 (and 重命名 where it adds one, 清空回收站 for
+                    // the bin) duplicate ours.
+                    sm.remove_verbs(menu.handle(), &["open", "delete", "rename", "empty"]);
+                    // Our 以管理员身份运行 above stands for Explorer's own, which would be the
+                    // same entry a second time (taken away only when ours is there).
+                    if admin {
+                        sm.remove_verbs(menu.handle(), &["runas"]);
+                    }
+                    let verbs = sm.verbs(menu.handle());
+                    target_location = verbs
+                        .iter()
+                        .any(|v| v.eq_ignore_ascii_case(SHELL_VERB_TARGET_LOCATION));
+                    tracing::debug!(?verbs, "item menu: shell verbs");
+                }
+                Err(e) => tracing::warn!(error = %e, "shell context menu unavailable"),
+            }
+        }
+        menu.insert_from(0);
         // PecoFence's own entries have a glyph each, as in the fence menu and the tray menu.
         menu.item(
             CMD_ITEM_OPEN,
@@ -633,7 +758,19 @@ impl App {
             false,
         )
         .icon(glyph::OPEN)
+        // The letters of Explorer's 打开(O), 重命名(M) and 删除(D): they do not show, and
+        // work as there (right-click, then M).
+        .key('O')
         .default_item(CMD_ITEM_OPEN);
+        if admin {
+            menu.item(
+                CMD_ITEM_RUNAS,
+                pecofence_core::i18n::text("以管理员身份运行\tCtrl+Shift+Enter"),
+                false,
+                false,
+            )
+            .icon(glyph::SHIELD);
+        }
         if single_bin {
             // A bin too big to answer quickly is taken for full.
             let full = shell::recycle_bin_has_items_now(Duration::from_millis(200)).unwrap_or(true);
@@ -645,28 +782,43 @@ impl App {
             )
             .icon(glyph::CLEAR);
         }
-        menu.item(
-            CMD_ITEM_LOCATION,
-            pecofence_core::i18n::text("打开文件所在位置"),
-            false,
-            items.len() != 1 || single_namespace,
-        )
-        .icon(glyph::FOLDER_OPEN)
-        .item(
-            CMD_ITEM_RENAME,
-            pecofence_core::i18n::text("重命名\tF2"),
-            false,
-            items.len() != 1 || single_namespace,
-        )
-        .icon(glyph::RENAME)
-        .item(
-            CMD_ITEM_DELETE,
-            pecofence_core::i18n::text("删除\tDelete"),
-            false,
-            single_namespace,
-        )
-        .icon(glyph::DELETE)
-        .separator();
+        // A shortcut gets Windows' own 打开文件所在的位置: it opens the target's folder with the
+        // target selected, as on Explorer's desktop. Ours, under the same name, would select
+        // the shortcut itself, so Windows' entry stays alone.
+        // What can never apply to this selection stays out, as in Explorer's menus, rather than
+        // stand there greyed: 打开文件所在位置 and 重命名 for several icons or a special icon
+        // (回收站, 此电脑), 删除 for a special icon.
+        let one_file = items.len() == 1 && !single_namespace;
+        if !target_location && one_file {
+            menu.item(
+                CMD_ITEM_LOCATION,
+                pecofence_core::i18n::text("打开文件所在位置"),
+                false,
+                false,
+            )
+            .icon(glyph::FOLDER_OPEN);
+        }
+        if one_file {
+            menu.item(
+                CMD_ITEM_RENAME,
+                pecofence_core::i18n::text("重命名\tF2"),
+                false,
+                false,
+            )
+            .icon(glyph::RENAME)
+            .key('M');
+        }
+        if !single_namespace {
+            menu.item(
+                CMD_ITEM_DELETE,
+                pecofence_core::i18n::text("删除\tDelete"),
+                false,
+                false,
+            )
+            .icon(glyph::DELETE)
+            .key('D');
+        }
+        menu.separator();
         if self.single_folder_of(items).is_some() {
             menu.item(
                 CMD_ITEM_PORTAL,
@@ -695,15 +847,15 @@ impl App {
                     let label = if self.state.move_target_folder(f.id).is_some() {
                         pecofence_core::i18n::format(
                             "{0}（文件会移到此文件夹）",
-                            &[self.state.display_title(f).to_string()],
+                            &[menu_label(&self.state.display_title(f))],
                         )
                     } else if from_portal {
                         pecofence_core::i18n::format(
                             "{0}（文件会移到桌面）",
-                            std::slice::from_ref(&f.title),
+                            &[menu_label(&f.title)],
                         )
                     } else {
-                        f.title.clone()
+                        menu_label(&f.title)
                     };
                     (CMD_ITEM_MOVE_BASE + i as u32, label, f.id == fence)
                 })
@@ -722,17 +874,20 @@ impl App {
                 )
                 .icon(glyph::BROOM);
             }
-            menu.item(
-                CMD_ITEM_TO_INBOX,
-                if self.state.portal_path(fence).is_some() {
-                    pecofence_core::i18n::text("移出到桌面（移动文件）")
-                } else {
-                    pecofence_core::i18n::text("移出栅栏（放回“桌面”）")
-                },
-                false,
-                inbox == Some(fence),
-            )
-            .icon(glyph::REMOVE);
+            // Nothing to move out of 「桌面」 itself.
+            if inbox != Some(fence) {
+                menu.item(
+                    CMD_ITEM_TO_INBOX,
+                    if self.state.portal_path(fence).is_some() {
+                        pecofence_core::i18n::text("移出到桌面（移动文件）")
+                    } else {
+                        pecofence_core::i18n::text("移出栅栏（放回“桌面”）")
+                    },
+                    false,
+                    false,
+                )
+                .icon(glyph::REMOVE);
+            }
         }
         if self
             .window_for(fence)
@@ -760,64 +915,7 @@ impl App {
                 .icon(glyph::SETTING);
         }
         menu.separator();
-        // Explorer's own menu (send to / copy / delete / pin / extensions …) appended below ours.
-        let paths = self.shell_paths_of(items);
-        let _loads = pecofence_platform::shell_menu::LoadWatch::new("ItemMenu");
-        // Not after a crash in a menu extension, until the tray menu turns it back on.
-        let mut shell_menu = if self.windows_menu_off() {
-            tracing::info!("item menu: the Windows part is off");
-            None
-        } else {
-            ShellContextMenu::for_paths(&paths.iter().map(|p| p.as_path()).collect::<Vec<_>>()).ok()
-        };
-        let mut shell_items = 0;
-        if let Some(sm) = shell_menu.as_mut() {
-            let extended = window::key_down(msg::VK_SHIFT);
-            match sm.populate(
-                menu.handle(),
-                menu.len(),
-                CMD_SHELL_FIRST,
-                CMD_SHELL_LAST,
-                extended,
-            ) {
-                Ok(n) => {
-                    shell_items = n;
-                    // Explorer's own 打开 / 删除 (and 重命名 where it adds one, 清空回收站 for
-                    // the bin) duplicate ours.
-                    sm.remove_verbs(menu.handle(), &["open", "delete", "rename", "empty"]);
-                    // A shortcut gets Windows' own 打开文件所在的位置: it opens the target's
-                    // folder with the target selected, as on Explorer's desktop. Ours, under the
-                    // same name, would select the shortcut itself, so Windows' entry stays alone.
-                    let verbs = sm.verbs(menu.handle());
-                    let target_location = verbs
-                        .iter()
-                        .any(|v| v.eq_ignore_ascii_case(SHELL_VERB_TARGET_LOCATION));
-                    if target_location {
-                        menu.remove(CMD_ITEM_LOCATION);
-                    }
-                    tracing::debug!(?verbs, "item menu: shell verbs");
-                    if target_location {
-                        tracing::info!(
-                            items = items.len(),
-                            shell_ids = n,
-                            own_location = false,
-                            ms = started.elapsed().as_millis() as u64,
-                            "item menu built: Windows' open file location (shortcut target) replaces ours"
-                        );
-                    } else {
-                        tracing::info!(
-                            items = items.len(),
-                            shell_ids = n,
-                            own_location = true,
-                            ms = started.elapsed().as_millis() as u64,
-                            "item menu built"
-                        );
-                    }
-                    menu.tidy_separators();
-                }
-                Err(e) => tracing::warn!(error = %e, "shell context menu unavailable"),
-            }
-        }
+        menu.append_again();
         if shell_items == 0 {
             shell_menu = None;
             // Windows' part has 剪切 and 复制; without it they are ours, in Explorer's place
@@ -830,19 +928,42 @@ impl App {
                 false,
                 no_files,
             )
+            .key('T')
             .item(
                 CMD_ITEM_COPY,
                 pecofence_core::i18n::text("复制\tCtrl+C"),
                 false,
                 no_files,
             )
+            .key('C')
             .separator();
             menu.item(
                 CMD_ITEM_PROPERTIES,
                 pecofence_core::i18n::text("属性\tAlt+Enter"),
                 false,
                 false,
-            );
+            )
+            .key('R');
+        }
+        menu.tidy_separators();
+        if populated {
+            if target_location {
+                tracing::info!(
+                    items = items.len(),
+                    shell_ids = shell_items,
+                    own_location = false,
+                    ms = started.elapsed().as_millis() as u64,
+                    "item menu built: Windows' open file location (shortcut target) replaces ours"
+                );
+            } else {
+                tracing::info!(
+                    items = items.len(),
+                    shell_ids = shell_items,
+                    own_location = true,
+                    ms = started.elapsed().as_millis() as u64,
+                    "item menu built"
+                );
+            }
         }
         (menu, shell_menu, paths)
     }
@@ -859,6 +980,12 @@ impl App {
         let host = self.state.host_of(fence);
         let h = self.state.fence(host).cloned().unwrap_or_else(|| f.clone());
         let menu = PopupMenu::new();
+        // What 新建 offers beside 文件夹 and 文本文档, where the fence takes new files.
+        let new_kinds = if f.tool.is_none() && f.smart.is_none() {
+            pecofence_platform::shell_new::new_kinds()
+        } else {
+            Vec::new()
+        };
         let rolled = self.fences.get(&host).is_some_and(|w| w.is_rolled());
         // 像桌面一样排列 places itself: no roll, no lock.
         let arranged = self
@@ -882,7 +1009,7 @@ impl App {
         })
         .item(
             CMD_FENCE_RENAME,
-            pecofence_core::i18n::text("重命名…"),
+            pecofence_core::i18n::text("重命名"),
             false,
             false,
         )
@@ -1076,12 +1203,14 @@ impl App {
                     } else {
                         pecofence_core::i18n::format("{0} 小时", &[(minutes / 60).to_string()])
                     };
-                    interval_menu.item(
-                        CMD_FENCE_SCRIPT_INTERVAL_BASE + i as u32,
-                        &label,
-                        interval == minutes,
-                        false,
-                    );
+                    interval_menu
+                        .item(
+                            CMD_FENCE_SCRIPT_INTERVAL_BASE + i as u32,
+                            &label,
+                            interval == minutes,
+                            false,
+                        )
+                        .radio();
                 }
                 menu.item(
                     CMD_FENCE_SCRIPT_RUN,
@@ -1125,6 +1254,8 @@ impl App {
             menu.item(CMD_FENCE_CLOCK_SECONDS, label, false, false)
                 .icon(glyph::CLOCK);
         } else {
+            // One choice of several shows a bullet when it is the chosen one, a switch a check
+            // mark, as in Explorer's 查看 and 排序方式.
             let view_menu = PopupMenu::new();
             view_menu
                 .item(
@@ -1133,18 +1264,21 @@ impl App {
                     f.view.layout == ViewLayout::Icons,
                     false,
                 )
+                .radio()
                 .item(
                     CMD_FENCE_VIEW_LIST,
                     pecofence_core::i18n::text("列表"),
                     f.view.layout == ViewLayout::List,
                     false,
                 )
+                .radio()
                 .item(
                     CMD_FENCE_VIEW_DETAILS,
                     pecofence_core::i18n::text("详细信息"),
                     f.view.layout == ViewLayout::Details,
                     false,
                 )
+                .radio()
                 .separator();
             // A size between the presets (the settings slider) checks none of them.
             let names = [
@@ -1156,10 +1290,14 @@ impl App {
             for (cmd, (size, name)) in
                 (CMD_FENCE_ICON_FIRST..).zip(ICON_SIZE_PRESETS.into_iter().zip(names))
             {
-                view_menu.item(cmd, name, f.view.icon_size == size, false);
+                view_menu
+                    .item(cmd, name, f.view.icon_size == size, false)
+                    .radio();
             }
+            // The letters of Explorer's 查看(V), 排序方式(O), 新建(W), 粘贴(P) and 撤消(U).
             menu.submenu(pecofence_core::i18n::text("视图"), view_menu)
-                .icon(glyph::VIEW_ALL);
+                .icon(glyph::VIEW_ALL)
+                .key('V');
             let sort_menu = PopupMenu::new();
             sort_menu
                 .item(
@@ -1168,36 +1306,42 @@ impl App {
                     f.view.sort == SortMode::Manual,
                     false,
                 )
+                .radio()
                 .item(
                     CMD_FENCE_SORT_NAME,
                     pecofence_core::i18n::text("按名称"),
                     f.view.sort == SortMode::Name,
                     false,
                 )
+                .radio()
                 .item(
                     CMD_FENCE_SORT_TYPE,
                     pecofence_core::i18n::text("按类型"),
                     f.view.sort == SortMode::Type,
                     false,
                 )
+                .radio()
                 .item(
                     CMD_FENCE_SORT_DATE,
                     pecofence_core::i18n::text("按修改日期"),
                     f.view.sort == SortMode::Date,
                     false,
                 )
+                .radio()
                 .item(
                     CMD_FENCE_SORT_SIZE,
                     pecofence_core::i18n::text("按大小"),
                     f.view.sort == SortMode::Size,
                     false,
                 )
+                .radio()
                 .item(
                     CMD_FENCE_SORT_OPENED,
                     pecofence_core::i18n::text("按打开次数"),
                     f.view.sort == SortMode::OpenCount,
                     false,
                 )
+                .radio()
                 .separator()
                 .item(
                     CMD_FENCE_SORT_REVERSE,
@@ -1219,7 +1363,8 @@ impl App {
                     false,
                 );
             menu.submenu(pecofence_core::i18n::text("排序方式"), sort_menu)
-                .icon(glyph::SORT);
+                .icon(glyph::SORT)
+                .key('O');
             let new_menu = PopupMenu::new();
             new_menu
                 .item(
@@ -1235,25 +1380,48 @@ impl App {
                     false,
                     false,
                 )
-                .icon(glyph::DOCUMENT)
-                .separator()
-                .item(
-                    CMD_TAB_NEW,
-                    pecofence_core::i18n::text("新建\x04标签页"),
+                .icon(glyph::DOCUMENT);
+            // The other kinds Explorer's 新建 has on this PC (a Word document, a picture, an
+            // archive …), under the names Windows gives them.
+            for (i, kind) in new_kinds.iter().enumerate() {
+                new_menu.item(
+                    CMD_FENCE_NEW_KIND + i as u32,
+                    &menu_label(&kind.name),
                     false,
                     false,
                 );
+            }
+            new_menu.separator().item(
+                CMD_TAB_NEW,
+                pecofence_core::i18n::text("新建\x04标签页"),
+                false,
+                false,
+            );
             // A smart fence shows a search: nothing is made or pasted into it.
             if f.smart.is_none() {
                 menu.submenu(pecofence_core::i18n::text("新建"), new_menu)
                     .icon(glyph::ADD)
+                    .key('W')
                     .item(
                         CMD_FENCE_PASTE,
                         pecofence_core::i18n::text("粘贴\tCtrl+V"),
                         false,
                         !clipboard::has_file_list(),
                     )
-                    .icon(glyph::PASTE);
+                    .icon(glyph::PASTE)
+                    .key('P');
+            }
+            // What Ctrl+Z would undo now (a delete, a move, a rename, …): Explorer has the
+            // entry in this place, for whoever looks for it with the mouse.
+            if !self.undo.is_empty() {
+                menu.item(
+                    CMD_FENCE_UNDO,
+                    &format!("{}\tCtrl+Z", pecofence_core::i18n::text("撤销")),
+                    false,
+                    false,
+                )
+                .icon(glyph::UNDO)
+                .key('U');
             }
             // Tabbed fences (Fences 6): split a tab out, move it along the strip, or merge this
             // fence into another window. Hidden when none of that applies.
@@ -1314,7 +1482,7 @@ impl App {
                     }
                     let attach_menu = PopupMenu::new();
                     for (id, title) in &other_hosts {
-                        attach_menu.item(*id, title, false, false);
+                        attach_menu.item(*id, &menu_label(title), false, false);
                     }
                     tab_menu.submenu(pecofence_core::i18n::text("合并到…"), attach_menu);
                 }
@@ -1368,10 +1536,11 @@ impl App {
                 )
                 .separator();
             for (i, (key, label, current)) in desktops.iter().enumerate().take(VD_MENU_MAX) {
+                let label = menu_label(label);
                 let label = if *current {
-                    pecofence_core::i18n::format("{0}（当前）", std::slice::from_ref(label))
+                    pecofence_core::i18n::format("{0}（当前）", std::slice::from_ref(&label))
                 } else {
-                    label.clone()
+                    label
                 };
                 let on = h
                     .virtual_desktops
@@ -1472,6 +1641,8 @@ impl App {
             .unwrap_or(self.control.hwnd());
         // Saved first, as for the tray menu.
         self.state.save_if_dirty();
+        // Our own entries only: in the look of Windows 11's menus where Windows has it.
+        menu.windows_11_look();
         let cmd = self.track_menu("fence", || menu.show_context(owner, x, y));
         tracing::info!(cmd, "fence menu closed");
         match cmd {
@@ -1503,6 +1674,7 @@ impl App {
             CMD_TAB_MOVE_LEFT => self.reorder_tab(host, fence, tab_idx.saturating_sub(1)),
             CMD_TAB_MOVE_RIGHT => self.reorder_tab(host, fence, tab_idx + 1),
             CMD_FENCE_PASTE => self.paste_into(fence),
+            CMD_FENCE_UNDO => self.undo_last("fence menu"),
             c if c >= CMD_TAB_ATTACH_BASE
                 && c < CMD_TAB_ATTACH_BASE + self.state.host_fences().len() as u32 =>
             {
@@ -1585,6 +1757,12 @@ impl App {
             }
             CMD_FENCE_NEW_FOLDER => self.create_desktop_item(fence, true),
             CMD_FENCE_NEW_TEXT => self.create_desktop_item(fence, false),
+            c if (CMD_FENCE_NEW_KIND..CMD_FENCE_NEW_KIND + new_kinds.len() as u32).contains(&c) => {
+                self.create_desktop_item_of(
+                    fence,
+                    super::items::NewItem::Kind(&new_kinds[(c - CMD_FENCE_NEW_KIND) as usize]),
+                )
+            }
             CMD_FENCE_ICON_FIRST..=CMD_FENCE_ICON_LAST => {
                 let size = ICON_SIZE_PRESETS[(cmd - CMD_FENCE_ICON_FIRST) as usize];
                 self.apply_icon_size(fence, size);
@@ -1785,6 +1963,20 @@ impl App {
 mod tests {
     /// A glyph the icon font of this Windows lacks is drawn as an empty box beside the menu
     /// item (退出 PecoFence on Windows 10 1809, #219).
+    #[test]
+    fn a_name_in_a_menu_keeps_its_ampersand_and_stays_short() {
+        assert_eq!(super::menu_label("A&B 文件 & 资料"), "A&&B 文件 && 资料");
+        assert_eq!(super::menu_label("制表\t符"), "制表 符");
+        assert_eq!(super::menu_label("工作"), "工作");
+        let cut = super::menu_label(&"季".repeat(25));
+        assert_eq!(cut, format!("{}…", "季".repeat(24)));
+        assert_eq!(super::menu_label(&"季".repeat(24)), "季".repeat(24));
+        assert_eq!(
+            super::menu_label(&"a".repeat(49)),
+            format!("{}…", "a".repeat(48))
+        );
+    }
+
     #[test]
     fn the_icon_font_has_every_menu_glyph() {
         for glyph in super::glyph::all() {

@@ -717,9 +717,8 @@ impl App {
             }
             (RowKind::File { .. }, Some((p, _)), None) => {
                 self.end_peek("search: whole-computer result opened");
-                if let Err(e) = shell::shell_execute(&p, None, Some(self.control.hwnd())) {
-                    tracing::warn!(error = %e, path = %p.display(), "search: open failed");
-                }
+                let owner = self.control.hwnd();
+                self.start_launch(None, p, false, Some(owner), None);
             }
             _ => {}
         }
@@ -820,9 +819,35 @@ impl App {
                 let p = window::cursor_pos();
                 (p.x, p.y)
             });
-        // The same glyphs as the icon menu in a fence.
         let menu = PopupMenu::new();
-        menu.item(CMD_OPEN, pecofence_core::i18n::text("打开"), false, false)
+        let _loads = pecofence_platform::shell_menu::LoadWatch::new("SearchMenu");
+        // Not after a crash in a menu extension (see `App::windows_menu_off`).
+        let bound =
+            (!self.windows_menu_off()).then(|| ShellContextMenu::for_paths(&[path.as_path()]));
+        let mut shell_menu = match bound {
+            None => None,
+            Some(Ok(sm)) => Some(sm),
+            Some(Err(e)) => {
+                tracing::info!(error = %e, "search actions: no Windows menu for the row");
+                None
+            }
+        };
+        // Windows' part goes into the empty menu first and ours above it, as in the icon menu
+        // of a fence: filled in below ours, some of its entries landed in another group.
+        if let Some(sm) = shell_menu.as_mut() {
+            match sm.populate(menu.handle(), 0, CMD_SHELL_FIRST, CMD_SHELL_LAST, false) {
+                Ok(_) => {
+                    sm.remove_verbs(menu.handle(), &["open"]);
+                }
+                Err(e) => {
+                    tracing::info!(error = %e, "search actions: the Windows menu could not be added");
+                    shell_menu = None;
+                }
+            }
+        }
+        // The same glyphs as the icon menu in a fence.
+        menu.insert_from(0)
+            .item(CMD_OPEN, pecofence_core::i18n::text("打开"), false, false)
             .icon(super::menus::glyph::OPEN)
             .default_item(CMD_OPEN)
             .item(
@@ -838,38 +863,10 @@ impl App {
                 false,
                 false,
             )
-            .icon(super::menus::glyph::COPY);
-        let _loads = pecofence_platform::shell_menu::LoadWatch::new("SearchMenu");
-        // Not after a crash in a menu extension (see `App::windows_menu_off`).
-        let bound =
-            (!self.windows_menu_off()).then(|| ShellContextMenu::for_paths(&[path.as_path()]));
-        let mut shell_menu = match bound {
-            None => None,
-            Some(Ok(sm)) => Some(sm),
-            Some(Err(e)) => {
-                tracing::info!(error = %e, "search actions: no Windows menu for the row");
-                None
-            }
-        };
-        if let Some(sm) = shell_menu.as_mut() {
-            menu.separator();
-            match sm.populate(
-                menu.handle(),
-                menu.len(),
-                CMD_SHELL_FIRST,
-                CMD_SHELL_LAST,
-                false,
-            ) {
-                Ok(_) => {
-                    sm.remove_verbs(menu.handle(), &["open"]);
-                    menu.tidy_separators();
-                }
-                Err(e) => {
-                    tracing::info!(error = %e, "search actions: the Windows menu could not be added");
-                    shell_menu = None;
-                }
-            }
-        }
+            .icon(super::menus::glyph::COPY)
+            .separator()
+            .append_again();
+        menu.tidy_separators();
         tracing::info!(
             row = index,
             by,

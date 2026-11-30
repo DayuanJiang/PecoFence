@@ -9,6 +9,29 @@ trap {
   continue
 }
 . C:\pf\kit\lib.ps1
+# Shift, Ctrl and Alt are up when a job starts: steps that stopped between a key going down and
+# coming up leave it down for the session (2026-11-28: a held Shift made the next job's Delete a
+# permanent delete and its Ctrl+Z no undo).
+foreach ($vk in 0x10, 0x11, 0x12) { [G]::KeyUp($vk) }
+# And a window that shows has the foreground. After a job in which Windows showed a notification,
+# PecoFence's quit left the foreground with the notifications' window (Windows.UI.Core.CoreWindow
+# 'New notification', visible to IsWindowVisible and cloaked): every job after stress-fileops
+# started that way, a press on a fence then did not give it the keyboard, and 17 checks of
+# stress-dndin and the setup of stress-fileops-L failed (2026-11-28). A click on the bare desktop
+# gives the foreground to the desktop.
+# The notice itself can still be on screen then, and that window shows: Windows counts a notice's
+# seconds only while the PC is used, so one of polish-undo-D stayed 95 s on ec2-31, and the next
+# job, runas-menu, pressed Ctrl+Shift+Enter on a fence that never got the keyboard (2026-11-28).
+# So the notifications' window in front counts too, whether it shows or not, and PecoFence's
+# notice is taken off the screen first.
+$front = [L]::GetForegroundWindow()
+$frontShows = [W]::Shows($front)
+$frontNotice = [L]::Cls($front) -eq 'Windows.UI.Core.CoreWindow'
+if ($front -ne [IntPtr]::Zero -and ($frontNotice -or -not $frontShows)) {
+  Log "foreground: $([L]::Cls($front)) '$([L]::Text($front))' had it (on screen: $frontShows): the bare desktop is clicked"
+  if ($frontNotice -and $frontShows) { ClearPfNotices; Start-Sleep -Milliseconds 500 }
+  DeskClick | Out-Null
+}
 # An EC2 box's desktop starts every job with only the two shortcuts the box came with. What an
 # earlier job left (a job that was stopped, files moved there with an older creation time, which
 # the cleanup at the end of this file does not see) shows up in this job's fences (2026-11-12:
@@ -40,6 +63,22 @@ if ($onEc2 -or (Test-Path -LiteralPath (Join-Path $PfDesk 'EC2 Feedback.url'))) 
       Set-ItemProperty -Path $themeKey -Name $mode -Value 1 -Type DWord
     }
   }
+  # And for the places of Windows' own desktop icons: steps that place them (free-placement,
+  # stress-dndin) can leave one in the middle of the desktop. It is hidden while PecoFence runs,
+  # but a press where it stands does not bring the desktop to the front (Explorer takes it for a
+  # press on the icon), so a rectangle FreeRect puts there is never drawn (2026-11-28: the Recycle
+  # Bin stood at 364,520 on ec2-36 and polish-paste B8 made no fence). Windows packs them into
+  # their columns again when 自动排列图标 is switched on for a moment.
+  try {
+    . C:\pf\kit\deskicons.ps1
+    $cx = [int](([DeskIcons]::Spacing() -split ',')[0])
+    $far = @([DeskIcons]::List() | Where-Object { [int](($_ -split '\|')[1]) -ge $cx })
+    if ($far.Count -and -not ([DeskIcons]::Flags() -band 1)) {
+      Log "desktop: Windows' icons an earlier job left out of the first column are packed again: $(($far | ForEach-Object { ($_ -split '\|')[3] }) -join ', ')"
+      [DeskIcons]::SetFlags(1, 1) | Out-Null; Start-Sleep -Milliseconds 700
+      [DeskIcons]::SetFlags(1, 0) | Out-Null; Start-Sleep -Milliseconds 300
+    }
+  } catch { Log "desktop: Windows' icon places unreadable: $_" }
 }
 . $PfSteps
 Case 'end'

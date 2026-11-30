@@ -68,11 +68,39 @@ pub(super) fn type_fit(
     ))
 }
 
+/// The shortest time between two syncs for new shortcuts whose targets are still being read.
+const LNK_FILE_GAP: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl App {
     /// Shortcut targets were read (`TIMER_LNK_TARGETS`): the Peek list with a type tab and the
-    /// fences filtered by a type show the rows they held back.
+    /// fences filtered by a type show the rows they held back, and new desktop shortcuts that
+    /// waited for theirs are filed.
     pub(super) fn lnk_targets_read(&mut self) {
-        if !super::lnk_targets::taken() {
+        let read = super::lnk_targets::taken();
+        // New desktop shortcuts waited for these (`hold_unread_shortcuts`): they are filed now
+        // (those still unread wait on; after the longest wait the pass reads them itself).
+        // While targets still come they are filed a few times a second, so a batch of them
+        // arrives together and the fences lay out once; the last one's answer files the rest.
+        let unread = self
+            .lnk_held
+            .keys()
+            .filter(|p| super::lnk_targets::known(&p.to_string_lossy(), None).is_none())
+            .count();
+        if !self.lnk_held.is_empty() && (unread == 0 || self.lnk_filed.elapsed() >= LNK_FILE_GAP) {
+            self.lnk_filed = Instant::now();
+            tracing::debug!(
+                waiting = self.lnk_held.len(),
+                unread,
+                "shortcut targets came: the desktop is synced for the shortcuts that waited"
+            );
+            // The pass sees them as files that just came, as it would have without the wait
+            // (a shortcut made from the desktop's menu goes where the menu was opened).
+            if let Ok(mut pending) = self.fs_pending.lock() {
+                pending.extend(self.lnk_held.keys().cloned().map(FsEvent::Added));
+            }
+            self.on_fs_changed(true);
+        }
+        if !read {
             return;
         }
         if crate::peek_search::is_open() && crate::peek_search::type_tab().is_some() {

@@ -8,7 +8,8 @@
 #   build    release or debug (the settings page over CDP needs debug)
 #   file     the steps file in tests/
 #   options  run.sh options; @installers is the folder from installers.sh (--installers),
-#            @shellext the folder with the test shell extension that build.sh makes
+#            @shellext the folder with the test shell extension and the old-dialog test
+#            program that build.sh makes
 #
 # name             min where  build   file                           options
 matrix             5   ec2    release 186-matrix.ps1
@@ -18,10 +19,17 @@ edge-cases         1   ec2    release 186-edge.ps1
 tool-fences        2   ec2    release 186-tools.ps1
 install-upgrade    3   signed release 186-install.ps1                --extra @installers
 shortcut-menu      2   ec2    release 190-shortcut-menu.ps1
+# 以管理员身份运行 (PR #265). The elevated runs need pf as an administrator whom UAC does not ask,
+# the refused prompt a key pressed from the dev box: uac.sh, see the steps file's header.
+runas-menu         1   ec2    release 265-run-as-admin.ps1           --var Part=M
+runas-elevated     2   manual release 265-run-as-admin.ps1           --extra @shellext --var Part=E
+runas-refused      1   manual release 265-run-as-admin.ps1           --var Part=C
 tools-030          2   ec2    debug   030-tools.ps1
 everything-15      2   manual release 030-everything15.ps1
 tabs               4   ec2    release holdout-tabs.ps1
 tabs-compact       2   ec2    release tabs-column-compact.ps1
+# Feedback #221: a rolled strip that scrolls takes the item count's room; tabs that fit keep it.
+fb221-rolled-tabs  1   ec2    release fb221-rolled-tabs.ps1
 users-day          4   signed release holdout-day.ps1                --extra @installers
 rules              2   ec2    debug   holdout-rules.ps1
 fixes-024-A        3   ec2    release holdout2-fixes.ps1             --var Part=A
@@ -56,8 +64,14 @@ frame-pacing       2   ec2    release frame-pacing.ps1
 render-memory      5   ec2    release software-render-memory.ps1
 rolled-AB          4   ec2    release rolled-fences.ps1              --var Part=AB
 rolled-CD          3   ec2    release rolled-fences.ps1              --var Part=CD
+# Stress round 2026-11-27 (拖动栅栏换位置, 点击收起或展开栅栏): one part per finding, see the file's header.
+stress-fence       7   ec2    release stress-fence.ps1
 # Native resize hit tests stay off during expansion and return when the fence lands.
 roll-resize-hit    1   ec2    release roll-resize-hit.ps1
+# The real mouse: a hover peek after its top edge was dragged (#262), a press while it opens.
+roll-peek-resize   2   ec2    release roll-peek-resize.ps1
+# Feedback 2026-11-23 (hover expand jumps): the screen follows the window when a frame overruns.
+roll-screen-follows 1  ec2    release fb-roll-screen-follows.ps1
 issues-hover-G     3   ec2    release issues-hover.ps1               --var Part=G
 issues-hover-H     4   ec2    release issues-hover.ps1               --var Part=H
 issues-hover-MX    3   ec2    release issues-hover.ps1               --var Part=MX
@@ -75,7 +89,11 @@ type-filter        4   ec2    release type-filter.ps1
 peek-cold-icons    3   ec2    debug   peek-cold-icons.ps1
 peek-chinese       4   ec2    debug   peek-chinese-input.ps1
 update-check       6   ec2    debug   update-check.ps1
+# The ZIP edition updates itself from the release's portable zip (a local feed serves a zip of the build under test): the card, the tray item, Settings > About; what stays and what is replaced; downloads that fail, a folder that cannot be written, a file another program holds, a start after a swap that stopped half-way, a file that cannot be put back, a zip with a file named Config or like a folder of the user's, a junction on a file's way, a new version that does not get through its first minute; with --var FatDir (a FAT volume, the steps file's header says how) a drive without hard links.
+update-zip         6   ec2    debug   update-zip.ps1
 plugins            2   ec2    debug   plugins.ps1
+# The plugin store out of reach (feedback #237, #233, #214): what 设置 › 小工具 says above the list, 重试, a failed install, and the address and reason in the log.
+store-unreachable  2   ec2    debug   store-unreachable.ps1
 # A light plugin's pf.show caption in the rolled title row (feedback #175 for the store's 时钟).
 plugin-caption     1   ec2    debug   plugin-caption.ps1
 plugin-clock       2   ec2    debug   plugin-clock.ps1
@@ -113,6 +131,9 @@ smart-perf         1   ec2    release smart-perf.ps1
 smart-settings     1   ec2    debug   smart-settings.ps1
 smart-editor-A     3   ec2    debug   smart-editor.ps1               --var Part=A
 smart-editor-B     2   ec2    debug   smart-editor.ps1               --var Part=B
+# Enter and Esc in an open list of the smart fence editor and of the rule editor are the list's
+# (0.5.2 release test: Enter in 最多显示's open list closed the editor and lost the choice).
+editor-list-keys   1   ec2    debug   editor-enter-in-list.ps1
 vd-switch          2   ec2    release vd-switch.ps1
 vd-desktops        2   ec2    release vd-desktops.ps1
 vd-ui              2   ec2    release vd-ui.ps1
@@ -154,6 +175,8 @@ polish-undo-E      1   ec2    release polish-undo.ps1                --var Part=
 polish-rename      1   ec2    release polish-rename.ps1
 rename-in-use-207  1   ec2    release 207-rename-in-use.ps1
 polish-drop        2   ec2    release polish-drop.ps1
+stress-dndin       3   ec2    release stress-dndin.ps1
+drag-room          3   ec2    release drag-room.ps1
 polish-reflow      2   ec2    release polish-reflow.ps1
 polish-reflow-cost 1   ec2    release polish-reflow.ps1              --var Part=P
 polish-wheel       1   ec2    debug   polish-scroll.ps1              --var Part=W
@@ -263,7 +286,7 @@ o3-notices-page    1   ec2    debug   owner3-ux3-notices.ps1         --var Part=
 o3-folder          5   ec2    release owner3-ux3-folder.ps1
 issues-small       3   ec2    release issues-small.ps1
 o3-keys            4   ec2    release owner3-ux3-keys.ps1
-o3-looks           4   ec2    release owner3-ux3-looks.ps1           --extra ui/themes --var Look=fluent-dark-bright,glass-light-dark
+o3-looks           4   ec2    release owner3-ux3-looks.ps1           --var Look=fluent-dark-bright,glass-light-dark
 o3-icons3          2   ec2    release owner3-ux3-icons3.ps1          --var Part=F
 o3-windows         4   vm     debug   owner3-ux3-windows.ps1
 # Owner round, the night of 2026-11-12: latency of everyday actions (each part holds one bound).
@@ -313,11 +336,14 @@ usage-gaps         4   ec2    release usage-gaps.ps1
 monitor-sets-move  6   manual release monitor-sets-move.ps1
 # Feedback #207, #203: a new file after a right-click on the second monitor's desktop; icons dragged between a fence and 「桌面」, recorded (two monitors in a Hyper-V guest: see the file).
 monitors-1122      3   manual release issues1122-monitors.ps1
-# 撤销提示 (feedback #185, #188): the undo card leaves after 10 s; the switch off shows none, Ctrl+Z still undoes.
-undo-notices       1   ec2    release undo-notices.ps1
+# 撤销提示 (feedback #185, #188): the undo card leaves after 10 s; the switch off shows none, Ctrl+Z still undoes;
+# each of the three undo cards shows once (the delete, 立即应用, a fence sent to another virtual desktop).
+undo-notices       3   ec2    release undo-notices.ps1
 undo-page          2   ec2    debug   undo-notices.ps1               --var Part=P
 # 对话框跳转 with Directory Opus (#240): manual, Directory Opus has to be installed on the box first (the file's header).
 dialog-jump-dopus  2   manual release dialog-jump-dopus.ps1
+# 对话框跳转 in old-style Open / Save dialogs without an address bar (#263, feedback #227; tools/old-dialog shows them) beside the modern dialog: back from Explorer, Ctrl+G, a folder fence, a search result, the offer card; the typed file name stays, nothing is opened or saved.
+dialog-jump-old    4   ec2    release dialog-jump-old.ps1            --extra @shellext
 # A snapshot restore and an import put a fence with auto height back where they have it.
 restore-autoheight 1   ec2    release restore-auto-height.ps1
 # Issues round 2026-11-20: a Peek drop into an Explorer name clash, new icons under a desktop right-click, 自定义… by mouse.
@@ -327,6 +353,8 @@ i1120-peek-key     1   ec2    debug   issues1120-peek.ps1           --var Part=C
 cpu-rest           2   ec2    release 241-cpu.ps1
 busy-line          3   ec2    release 241-busy-line.ps1
 busy-line-low      3   ec2    release 241-busy-line.ps1              --var Part=low
+shell-notices      4   ec2    release 270-shell-notices.ps1
+paste-missing-file 2   ec2    release 270-paste-missing-file.ps1
 cpu-layout         2   manual release 241-cpu-layout.ps1
 # GitHub #251: processor time per thread in the reporter layout (manual: a measurement to compare a Server 2022 box, --var Part=left, with Server 2025; --var Part=pointer: a resting pointer that keeps reporting).
 cpu-threads        9   manual release 251-cpu-threads.ps1
@@ -334,6 +362,8 @@ cpu-threads        9   manual release 251-cpu-threads.ps1
 zoom-ZTF           2   ec2    release pr245-zoom.ps1                --var Part=ZTF
 zoom-R             2   ec2    release pr245-zoom.ps1                --var Part=R
 zoom-GP            3   ec2    release pr245-zoom.ps1                --var Part=GP
+# GitHub #269: fully transparent empty fences hide the idle invitation in every layout.
+empty-fence-hint   1   ec2    release empty-fence-hint.ps1
 # Plugins in the Store edition: a test-signed package and the portable exe in one Hyper-V guest (manual: see the header of tests/msix-plugins.ps1).
 msix-plugins       6   manual debug   msix-plugins.ps1
 # Plugin interface 3 and PecoFence 0.5.0: the feed of assets/index3-feed (index.json with stand-ins, index-3.json); this build reads index-3.json, takes pf-keep down and updates pf-big with its 2 MB file; with index.json only it updates nothing from a stand-in. index3-old runs it with 0.5.0 (manual: --bin of the 0.5.0 release).
@@ -343,3 +373,138 @@ index3-fallback    2   ec2    release plugin-index3.ps1             --var Part=f
 plugin-live-old    1   manual release plugin-live.ps1                --var Part=old
 plugin-live-new    1   manual debug   plugin-live.ps1                --var Part=new
 index3-old         2   manual release plugin-index3.ps1             --var Part=old
+# Round 2026-11-27: the wheel over a note that is a plugin's (feedback #233) and over one without a plugin, in every state; the Peek's shortcuts for a clicked file under every way of opening it (feedback #240); a key right after Delete (Windows' hidden progress window took it, Esc ended PecoFence).
+fb-note-wheel      1   ec2    release fb-note-wheel.ps1
+fb-note-wheel-old  1   ec2    release fb-note-wheel.ps1              --var Kind=builtin
+fb-peek-keys-A     3   ec2    release fb-peek-keys.ps1               --var Part=h,ht,d
+fb-peek-keys-B     2   ec2    release fb-peek-keys.ps1               --var Part=dt,da
+fb-peek-keys-ime   1   ec2    release fb-peek-keys-ime.ps1
+delete-then-key    1   ec2    release delete-then-key.ps1
+# Round 2026-11-27. The rectangle drawn on the desktop: its wash and its border in every frame of a drag in four directions (feedback #216).
+marquee-fill       1   ec2    release fb216-marquee-fill.ps1
+# Stress round 2026-11-27, the desktop rectangle and the settings window: the smallest rectangle that offers a fence, a locked fence under it, Esc while it is drawn, Ctrl on loose icons, the buttons when another window comes to the front and under the pointer, the cost of a 1000 Hz mouse; the settings window closed by a message while it loads, a fence name typed and the window closed.
+stress-marquee-A   3   ec2    release stress-marquee.ps1             --var Part=ABCDEJKS
+stress-marquee-B   4   ec2    release stress-marquee.ps1             --var Part=FGHIL
+stress-marquee-C   2   ec2    release stress-marquee.ps1             --var Part=M
+stress-marquee-D   4   ec2    release stress-marquee.ps1             --var Part=NPQR
+# The details view's sort chevron and the order of the files after one and two clicks on each header, against a File Explorer window with the same files (feedback #217).
+sort-chevron       2   ec2    release fb217-sort-chevron.ps1
+# List and details views: a click and a drag on the icon, the name, another column's text and the empty parts of a row (feedback #218).
+row-blank          2   ec2    release fb218-row-blank.ps1
+# An icon's name box: every way it ends (Enter, Esc, a click on the desktop, a click in another fence, Alt+Tab to Notepad) in an ordinary fence, the desktop fence, a folder fence and a tab (#184, PR #257).
+rename-focus-1     4   ec2    release pr257-rename-focus.ps1         --var Click=single
+rename-focus-2     3   ec2    release pr257-rename-focus.ps1         --var Click=double
+# Feedback #213: Delete with 20,000 items in the Recycle Bin takes as long as with an empty bin (--var Part=WIN: Windows' own desktop, to compare).
+fb213-delete       3   ec2    release fb213-delete-latency.ps1       --var Part=PF
+# Feedback #226: an online-only cloud file (OneDrive) opened from a folder fence: showing the folder downloads nothing, and the other fences go on working while Windows downloads the file, and a downloaded shortcut to a folder opens inside a fence that opens folders inside itself (a cloud folder of the test's own, Cloud Files API; for the last case the desktop is one).
+fb226-cloud        2   ec2    release fb226-cloud-launch.ps1
+# GitHub #180 (comment of 2026-11-22): Ctrl+V pastes on the desktop by every way the keyboard gets there (a click on the desktop, on a fence, on an icon of 「桌面」, Win+D), Windows icons hidden and shown, 「桌面」 arranged like the desktop and plain.
+gh180-paste        2   ec2    release gh180-desktop-paste.ps1
+# Feedback #230: a new shortcut on the desktop shows in the fence the rules send it to (the fence scrolls to it).
+fb230-shortcut     1   ec2    release fb230-new-shortcut-shows.ps1
+# A key right after any file operation that lets Windows show its progress window (paste, a Peek's paste, drops, Shift+Delete, the asked delete, 清空回收站) x Esc, Enter, Space x 100, 200, 300 ms; a long copy's progress window still shows in front and Esc and its ✕ stop the copy.
+fileop-key-paste   3   ec2    release fileop-then-key.ps1            --var Op=paste-copy,paste-move,peek-paste
+fileop-key-drop    3   ec2    release fileop-then-key.ps1            --var Op=drop-in,into-folder,drag-out
+fileop-key-delete  3   ec2    release fileop-then-key.ps1            --var Op=shift-del,recycle-ask,empty-bin
+fileop-key-long    1   ec2    release fileop-then-key.ps1            --var Op=long
+# A delete of 3,000 files to the Recycle Bin shows the progress window, Esc and its ✕ stop it; the hidden progress window gives the foreground back to the window that had it (File Explorer after a drop, Notepad clicked right after a paste).
+fileop-long-delete 1   ec2    release fileop-then-key.ps1            --var Op=long-delete
+fileop-key-away    2   ec2    release fileop-then-key.ps1            --var Op=away
+# 图标融入背景 (usage statistics, feedback #90): how much colour a calm icon keeps, and the full colours of the fence the pointer is in, of the other fence, after the pointer leaves and with the switch off again.
+usage-blend        1   ec2    release usage-blend.ps1
+# 主题风格 (usage statistics, feedback #234): the four ready-made themes are cards and one click applies each; the list of theme files under 「用主题文件自己做一个」, the starter file, the old example files; 纯色 covers a busy wallpaper in light and dark mode.
+theme-cards        2   ec2    debug   theme-cards.ps1                --extra ui/themes
+# The cards in the corner (round 2026-11-27): the what's-new card after an update, the Store
+# edition's rating card after an item was opened (PECOFENCE_RATING_PROMPT=now) and its row on
+# the 关于 page. cards-old-releases runs real older releases first: --extra <dir> with
+# old-0.4.0, old-0.5.0 and old-0.5.1 (each release's portable files).
+cards-whats-new    1   ec2    release corner-cards.ps1               --var Part=W
+cards-rating       4   ec2    release corner-cards.ps1               --var Part=R
+cards-about        1   ec2    debug   corner-cards.ps1               --var Part=A
+cards-old-releases 2   manual release corner-cards.ps1               --var Part=U
+# Windows' desktop icons shown beside fences with files (round 2026-11-27, feedback #193, #236,
+# #238): the card 「栅栏里的文件在桌面上也有图标」 by every way that state begins (the setting,
+# the tray menu, a start, a file dragged into a fence), once only, leaving when the icons are
+# hidden, one card at a time, a full-screen program, eleven languages; and the picture under
+# Settings › 常规 › 「Windows 桌面图标」.
+icons-twice-A      2   ec2    release icons-twice-card.ps1           --var Part=STU
+icons-twice-B      2   ec2    release icons-twice-card.ps1           --var Part=DQF
+icons-twice-lang   1   ec2    release icons-twice-card.ps1           --var Part=L
+icons-twice-page   1   ec2    debug   icons-twice-card.ps1           --var Part=P
+# Stress round 2026-11-27, opening from a fence (launch-01, -06, -02, -10, -07, -04).
+# Stress round 2026-11-27, opening from a fence (launch-01, -06, -02, -10, -07, -04, -08).
+st-launch-folder   1   ec2    release stress-launch.ps1              --var Part=A
+st-launch-count    1   ec2    release stress-launch.ps1              --var Part=B
+st-launch-many     1   ec2    release stress-launch.ps1              --var Part=C
+st-launch-alt      1   ec2    release stress-launch.ps1              --var Part=D
+st-launch-folder4  1   ec2    release stress-launch.ps1              --var Part=E
+st-launch-pointer  3   ec2    release stress-launch.ps1              --var Part=F
+st-launch-box      1   ec2    release stress-launch.ps1              --var Part=G
+st-launch-dip      1   ec2    release stress-launch.ps1              --var Part=P
+stress-menus       5   ec2    release stress-menus.ps1
+# Stress round 2026-11-27, looks of the icons in a fence (launch-13 on).
+st-looks-rename    1   ec2    release stress-looks.ps1               --var Part=R
+# Stress round 2026-11-27, renaming / deleting / pasting: the second click that renames (on the
+# name's text, with the fence in front), Ctrl+Backspace, Tab, a name another file has, the
+# longest name and a changed extension in the name box, Delete five times, a cut icon after another
+# copy, the names after Explorer's extensions switch, how soon a pasted copy is in its fence.
+stress-fileops     5   ec2    release stress-fileops.ps1
+stress-fileops-L   2   ec2    release stress-fileops.ps1             --var Part=L
+stress-fileops-N   5   ec2    release stress-fileops.ps1             --var Part=N
+stress-fileops-Q   2   ec2    release stress-fileops.ps1             --var Part=Q
+stress-fileops-Y   3   ec2    release stress-fileops.ps1             --var Part=Y
+# Stress round 2026-11-27, perf-09: a scroll frame moves the picture and draws the rows that came in.
+st-scroll-time     1   ec2    release stress-scroll.ps1              --var Part=T
+st-scroll-glass    1   ec2    release stress-scroll.ps1              --var Part=T --var Style=liquidGlass
+st-scroll-pixels   2   ec2    release stress-scroll.ps1              --var Part=P
+st-scroll-held     1   ec2    release stress-scroll.ps1              --var Part=D
+st-scroll-end      1   ec2    release stress-scroll.ps1              --var Part=E
+st-scroll-bar      1   ec2    release stress-scroll.ps1              --var Part=B
+st-scroll-glide    1   ec2    release stress-scroll.ps1              --var Part=G --var N=150 --var Style=liquidGlass
+st-scroll-name     3   ec2    release stress-scroll.ps1              --var Part=U
+st-scroll-rows     2   ec2    release stress-scroll.ps1              --var Part=R --var Wall=photo
+st-scroll-full     1   ec2    release stress-scroll.ps1              --var Part=F --var Style=liquidGlass
+st-scroll-full-f   1   ec2    release stress-scroll.ps1              --var Part=F
+st-scroll-memory   2   ec2    release stress-scroll.ps1              --var Part=M --var Style=liquidGlass --var N=2000
+stress-dndout-A    3   ec2    release stress-dndout.ps1              --var Part=A
+stress-dndout-B    3   ec2    release stress-dndout.ps1              --var Part=B
+stress-dndout-C    3   ec2    release stress-dndout.ps1              --var Part=C
+stress-dndout-D    1   ec2    release stress-dndout.ps1              --var Part=D
+# Stress round 2026-11-27, many files at once: 「桌面」 with more icons than the screen has cells (D), files pasted (P) and dragged from an Explorer window (X) into a fence, a fence of 1,000 icons deleted (R), 2,000 icons dragged to the desktop (G). The fences keep answering and private memory stays under 300 MB (under 500 MB at the peak of the start with 1,200 icons).
+stress-perf-D      1   ec2    release stress-perf.ps1                --var Part=D
+stress-perf-P      1   ec2    release stress-perf.ps1                --var Part=P
+stress-perf-X      1   ec2    release stress-perf.ps1                --var Part=X
+stress-perf-R      1   ec2    release stress-perf.ps1                --var Part=R
+stress-perf-G      2   ec2    release stress-perf.ps1                --var Part=G
+# Stress round 2026-11-27: 20 files opened from a fence, one a second: the configuration is saved at most twice meanwhile, and the number of opens is in it after the exit.
+stress-perf-L      1   ec2    release stress-perf.ps1                --var Part=L
+# Stress round 2026-11-27: Ctrl+A, the icon menu, a drag of one icon and Delete in a 「桌面」 of 1,200 icons each answer within half a second (on df3bcdc6 the fences never answered).
+stress-perf-S      1   ec2    release stress-perf.ps1                --var Part=S
+# Stress round 2026-11-27: 40 new shortcuts to programs appear on the desktop at once while every read of a shortcut's target lasts 60 ms (debug build): the targets are read off the UI thread, the fences answer all the time and every shortcut goes to the fence of the rule for programs.
+stress-perf-B      1   ec2    debug   stress-perf.ps1                --var Part=B
+# Stress round 2026-11-27: 30 folders shown in fences are watched by a few threads (one each before: 30 more threads), each fence shows a new file of its folder, and a deleted folder ends its watch while the others go on.
+stress-perf-T      1   ec2    release stress-perf.ps1                --var Part=T
+# Stress round 2026-11-27: 2,000 files appear on the desktop at once while the app runs: every file is in 「桌面」, the fences answer within a second all the time and the memory stays under 600 MB (on df3bcdc6: no answer, 3.7 GB).
+stress-perf-A      1   ec2    release stress-perf.ps1                --var Part=A
+# Stress round 2026-11-27: 2,000 icons selected in a fence and cut with Ctrl+X: all are on the clipboard and the fences answer within half a second (on df3bcdc6: 1.9 s).
+stress-perf-C      2   ec2    release stress-perf.ps1                --var Part=C
+# Stress round 2026-11-27: 60 icons dragged to another fence, then into an Explorer window, while the drag shield is up (from 20 dragged icons on Windows' desktop does not see the drag: it looked at every file first, 15 to 70 s for 2,000): both drops arrive, none comes to the shield; with Ctrl held the shield is out of the way and Windows makes the copies, and once Ctrl is let go it is back and the release is PecoFence's own move (review 3: it stayed away for the rest of the drag). stress-perf-G checks that the drag to the bare desktop ends within 3 s of the release.
+stress-perf-H      2   ec2    release stress-perf.ps1                --var Part=H
+# Stress round 2026-11-27: 200 files of a folder fence deleted with one Delete: the fence's list gets shorter once, when Windows' delete is done (on df3bcdc6 in four lumps, the last one 0.5 s after the delete).
+stress-perf-E      2   ec2    release stress-perf.ps1                --var Part=E
+# Stress round 2026-11-27, motion pass on the merged build: after a wheel notch the hover highlight goes at once to the icon the glide brings under the pointer, and so when icons glide to new places; a press and a wheel notch take an icon's tip away in that frame; a rolled row narrows to its title in steps; a press on the desktop lets a rectangle leave with its new-fence buttons; the buttons of a rectangle and of a corner card change colour in 83 ms; the log says nothing of a scroll bar when icons come into a fence with room; with another program in front, a press where a hidden Windows icon stands draws its rectangle; the log splits the start of a drag out into our work and Windows' own; a rectangle drawn while Windows shows the desktop is drawn.
+stress-motion      1   ec2    release stress-motion.ps1
+# Stress round 2026-11-27: a 「桌面」 with 204 icons on a screen of 152 cells shows a "+N" mark at its bottom right corner (tip: N icons do not fit), a click puts those icons and the ones under the new fence into a new fence whose name box opens, and one Ctrl+Z puts everything back.
+stress-perf-N      2   ec2    release stress-perf.ps1                --var Part=N
+# Stress round 2026-11-27, gpu-16: 图标名称, 图标大小 and 图标间距 leave the height of a fence that scrolls alone (it grew to all its
+# content, as far as the screen went, and stayed so); a fence that shows all its icons and one with 自动高度 still follow, there and back;
+# by the command line and on the settings page (seven checks fail on 220825b4).
+scroll-fence-options 2 ec2   debug   scroll-fence-options.ps1
+# Stress round 2026-11-27: a fence of 500 icons keeps the glide of its icons after Delete on one of them, Ctrl+V of a file and a drag of an icon some 200 places on (frames of the animation run from the log); an icon let go at another place gets no info tip while the pointer rests on it, and gets it once the pointer moves. The bound on icons that move at once, made for a PC without a graphics card, counted the icons outside the view too and dropped the motion in every fence of more than 200 icons.
+stress-perf-F      1   ec2    release stress-perf.ps1                --var Part=F
+# Stress round 2026-11-27: a watchdog that takes 3 s to start (debug hook) does not hold the start of PecoFence (it ran on the thread that owns the windows: startup done after 3.8 s, now 0.25 s), and the Windows desktop icons are hidden only after it has started.
+stress-perf-W      1   ec2    debug   stress-perf.ps1                --var Part=W
+# Third review of the stress round 2026-11-27 (T1, T2, T5, T6, T11): the settings window closed while it is resized; a fence name kept
+# when the page answers the close late; two fences 2 px apart each keep their own edge; a right-click and a double-click on the strip
+# outside an edge; a 「桌面」 with a few icons draws parts under the pointer (parts B to E fail on 1dea058b).
+review3-marquee    3   ec2    debug   review3-marquee.ps1

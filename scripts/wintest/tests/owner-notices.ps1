@@ -174,7 +174,8 @@ function OnPartG() {
 
   Case 'drawn beside a fence: the snapping gap, tops in line'
   $before = OnFences
-  $x = $notes.windowRect.x + $notes.windowRect.w + 3; $y = $notes.windowRect.y + 5
+  # 6 px beside it: the nearest 4 px outside a fence's edge resize the fence
+  $x = $notes.windowRect.x + $notes.windowRect.w + 6; $y = $notes.windowRect.y + 5
   DragTo $x $y ($x + 260) ($y + 170) 12
   $o = [IntPtr]::Zero
   for ($i = 0; $i -lt 40 -and $o -eq [IntPtr]::Zero; $i++) { $w = [G]::FindWindowW('PecoFence.MarqueeOffer', [NullString]::Value); if ($w -ne [IntPtr]::Zero -and [G]::IsWindowVisible($w)) { $o = $w } else { Start-Sleep -Milliseconds 100 } }
@@ -187,7 +188,7 @@ function OnPartG() {
   $drawn = OnNewFence $before
   $b = if ($drawn) { OnBeside $notes $drawn } else { @{ gap = -1; off = -1; side = '' } }
   Shot 'g-drawn-fence'
-  Check 'the rectangle drawn 3 px beside a fence offered a new fence' ($o -ne [IntPtr]::Zero -and $null -ne $drawn) "offer=$o drawn at $x,$y; $(OnRectText $drawn)"
+  Check 'the rectangle drawn 6 px beside a fence offered a new fence' ($o -ne [IntPtr]::Zero -and $null -ne $drawn) "offer=$o drawn at $x,$y; $(OnRectText $drawn)"
   Check "the drawn fence stands $OnGap px beside that fence, tops in line" ($b.gap -eq $OnGap -and $b.off -eq 0) "gap=$($b.gap) off=$($b.off) $($b.side); $(OnRectText $notes) | $(OnRectText $drawn)"
   if ($drawn) { Crop 'g-drawn-gap' ($notes.windowRect.x + $notes.windowRect.w - 150) ($notes.windowRect.y - 30) 360 130 | Out-Null }
 

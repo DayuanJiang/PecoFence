@@ -3,7 +3,9 @@
 # fast pointer moves over a fence's icons (a mouse that reports thousands of moves a second)
 # and look for the line. On main there is no such line. About 3 minutes.
 # --var Part=low: a lighter load, between 2 and 10 % of a core (GitHub #251: 0.5.0 wrote the line
-# only from 10 %).
+# only from 10 %): 150 pointer moves a second (--var Rate=...), 5.9 to 6.9 % on the test boxes.
+# It was 120 a second, which sat at the lower bound from the start (2.1 % on 0.5.1, 2.2 % on
+# df3bcdc6) and fell under it with the stress round's changes (1.9 %).
 $PfAllowLogErrors = $true
 
 Add-Type @'
@@ -64,7 +66,7 @@ if ($Part -eq 'other') { $n = [BusyMover]::Zigzag($spot[0] - 30, $spot[1] - 30, 
 # pointer): 1000 reports a second of the same point, over an icon of the fence.
 elseif ($Part -eq 'still') { $n = [BusyMover]::Zigzag($r.x + 80, $r.y + 100, 1, 1, 70, 1000) }
 elseif ($Part -eq 'shown') { $n = [BusyMover]::Zigzag($spot[0] - 30, $spot[1] - 30, 60, 60, 70, 1000) }
-elseif ($Part -eq 'low') { $n = [BusyMover]::Zigzag($r.x + 40, $r.y + 60, $r.w - 80, $r.h - 120, 70, 120) }
+elseif ($Part -eq 'low') { if (-not $Rate) { $Rate = 150 }; $n = [BusyMover]::Zigzag($r.x + 40, $r.y + 60, $r.w - 80, $r.h - 120, 70, [int]$Rate) }
 else { $n = [BusyMover]::Zigzag($r.x + 40, $r.y + 60, $r.w - 80, $r.h - 120, 70, 8000) }
 $p.Refresh()
 $pct = [math]::Round(($p.TotalProcessorTime.TotalMilliseconds - $c0) / 700, 1)

@@ -320,6 +320,17 @@ fn longest_fitting(len: usize, guess: Option<usize>, fits: impl Fn(usize) -> boo
     k
 }
 
+/// How `text` stands when it wraps at `width` DIPs in `format`: the width of its widest line
+/// and the number of its lines (what a click on a name is tested against).
+pub fn measure_lines(text: &str, format: &TextFormat, width: f32) -> (f32, u32) {
+    TextLayout::new(text, format, width, 10_000.0)
+        .map(|l| {
+            let m = l.metrics();
+            (m.width_including_trailing_whitespace, m.line_count.max(1))
+        })
+        .unwrap_or((width, 1))
+}
+
 /// Advance width of a single line of `text` in `format`, in DIPs.
 pub fn measure_width(text: &str, format: &TextFormat) -> f32 {
     TextLayout::new(text, format, 10_000.0, 10_000.0)

@@ -1,6 +1,7 @@
 # Usage statistics, what the first week's data could not tell (2026-11-15): which corner card
 # a `notice` was and how it ended; 对话框跳转's jumps that are not Ctrl+G; a run that was cut
-# off apart from one that crashed; and, with --var Midnight=1, a start in the last minute of a
+# off apart from one that crashed, with the fixed words for how it ended (crashKind, crashIn,
+# stoppedIn); and, with --var Midnight=1, a start in the last minute of a
 # day (run.sh's caller sets the box's clock to 23:58:50 while the job waits; the steps only
 # read it). Every check reads usage.json after PecoFence quit. About 4 minutes, 6 with Midnight.
 $PfAllowLogErrors = $true
@@ -102,6 +103,7 @@ function UgRunEnd() {
   PfQuit
   $h = (@(Reports) | Select-Object -Last 1).health
   Check 'C cut off: cutOff is true, crashed is false' ($h.cutOff -eq $true -and $h.crashed -eq $false) "health=$($h | ConvertTo-Json -Compress)"
+  Check 'C cut off: the log stopped while it ran, and no crash is named' ($h.stoppedIn -eq 'running' -and -not $h.crashKind -and -not $h.crashIn) "health=$($h | ConvertTo-Json -Compress)"
   # No Windows Error Reporting box over the desktop for the crashes (pf's own setting, put back).
   $wer = 'HKCU:\Software\Microsoft\Windows\Windows Error Reporting'
   if (-not (Test-Path $wer)) { New-Item -Path $wer | Out-Null }
@@ -120,6 +122,9 @@ function UgRunEnd() {
   $h = (@(Reports) | Select-Object -Last 1).health
   Check 'C setup: the test-script crash ended the run and logged its CRASH line' ($gone -and $crashLine -ge 1) "gone=$gone crash lines=$crashLine"
   Check 'C crashed (log): crashed is true, cutOff is false' ($h.crashed -eq $true -and $h.cutOff -eq $false) "health=$($h | ConvertTo-Json -Compress)"
+  Check 'C crashed (log): an exception in PecoFence''s own code while it ran' ($h.crashKind -eq 'exception' -and $h.crashIn -eq 'pecofence' -and $h.stoppedIn -eq 'running') "health=$($h | ConvertTo-Json -Compress)"
+  $said = @(PfLogAll | Where-Object { $_ -match 'previous run: how it ended' }) -join ' | '
+  Check 'C crashed (log): the log says the same words' ($said -match 'what=crashKind outcome=exception' -and $said -match 'what=crashIn outcome=pecofence') $said
   # Ended with an access violation's exit code before it could log anything: the watchdog
   # starts it again (a plain start, as a user's; the variables reach the new run).
   # The watchdog noted the crash above as a restart (it starts nothing for a test script) and
@@ -145,6 +150,7 @@ function UgRunEnd() {
   $ev = @(Events)
   Check 'C setup: the watchdog started it again' ([bool]$p2 -and ($ev -contains 'start after_crash')) "restarted=$([bool]$p2) events=$($ev -join ',')"
   Check 'C crashed (exit code): crashed is true, cutOff is false' ($h.crashed -eq $true -and $h.cutOff -eq $false) "health=$($h | ConvertTo-Json -Compress)"
+  Check 'C crashed (exit code): no kind of crash, the log stopped while it ran' (-not $h.crashKind -and $h.stoppedIn -eq 'running') "health=$($h | ConvertTo-Json -Compress)"
 }
 
 function UgMidnight() {
@@ -172,6 +178,10 @@ function UgMidnight() {
   $first = $days | Where-Object { $_.day -eq $day } | Select-Object -First 1
   Check 'M setup: the run started in the last minute of a day and went past midnight' ($ready -and $days.Count -ge 2 -and $first) "days=$(($days | ForEach-Object { $_.day }) -join ',')"
   Check 'M that day''s report has the version, the settings and the counts' ($first.app -match '^\d+\.\d+\.\d+' -and $first.settings.hideRealIcons -is [bool] -and $first.state.fences -ge 1) "app='$($first.app)' state=$($first.state | ConvertTo-Json -Compress) events=$(@($first.events).Count)"
+  # The day after had no start: its report says the memory, and nothing about a start.
+  $next = $days | Where-Object { $_.day -ne $day } | Select-Object -Last 1
+  $names = @($next.health.PSObject.Properties.Name) -join ','
+  Check 'M the start is in the report of its own day only' ($first.health.startupMs -gt 0 -and $names -eq 'memoryMB') "first=$($first.health | ConvertTo-Json -Compress) next=$($next.health | ConvertTo-Json -Compress)"
 }
 
 UgNotice

@@ -79,7 +79,7 @@
             '跟随常规设置', 120);
 
         // the fence menu (menus.rs show_fence_menu; 标签页 is there because other fences exist)
-        r.menu = menu(S, ['收起', '重命名…', '-', { t: '视图', sub: 1 }, { t: '排序方式', sub: 1 }, { t: '新建', sub: 1 },
+        r.menu = menu(S, ['收起', '重命名', '-', { t: '视图', sub: 1 }, { t: '排序方式', sub: 1 }, { t: '新建', sub: 1 },
             { t: '粘贴', key: 'Ctrl+V', dis: 1 }, { t: '标签页', sub: 1 }, '-', '适应内容大小', '锁定位置和大小', '栅栏选项…',
             '删除栅栏', '-', { t: '添加到桌面', sub: 1 }], 196);
         r.menu.n.style.zIndex = 3;

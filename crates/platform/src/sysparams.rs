@@ -23,6 +23,29 @@ pub fn watch_session_changes(hwnd: HWND) -> bool {
     unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).as_bool() }
 }
 
+/// Asks for a WM_POWERBROADCAST (PBT_POWERSETTINGCHANGE) to `hwnd` whenever the display goes
+/// on or off; [`display_on`] reads it. Windows sends the first one at once.
+pub fn watch_display(hwnd: HWND) -> bool {
+    windows_core::link!("user32.dll" "system" fn RegisterPowerSettingNotification(recipient: HWND, setting: *const windows_core::GUID, flags: u32) -> *mut core::ffi::c_void);
+    // GUID_CONSOLE_DISPLAY_STATE; flags 0: the recipient is a window.
+    let display = windows_core::GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
+    // SAFETY: a valid window handle and a GUID that lives through the call.
+    !unsafe { RegisterPowerSettingNotification(hwnd, &display, 0) }.is_null()
+}
+
+/// The display state in the lParam of a WM_POWERBROADCAST with wParam PBT_POWERSETTINGCHANGE
+/// (see [`watch_display`]): false when the display is off, true when it is on or dimmed.
+pub fn display_on(lparam: isize) -> Option<bool> {
+    let setting = lparam as *const u32;
+    if setting.is_null() {
+        return None;
+    }
+    // SAFETY: Windows passes a POWERBROADCAST_SETTING: a GUID (16 bytes), the data length and
+    // the data, here one u32 (0 off, 1 on, 2 dimmed). `watch_display` asked for this one only.
+    let (length, state) = unsafe { (*setting.add(4), *setting.add(5)) };
+    (length == 4).then_some(state != 0)
+}
+
 /// The name of a WM_WTSSESSION_CHANGE event (its wParam).
 pub fn session_event_name(code: usize) -> &'static str {
     match code {

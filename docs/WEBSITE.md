@@ -17,6 +17,7 @@ The product page at <https://pecofence.jiang.jp> is a static site generated from
 | `site/assets/showcase-wallpaper.jpg` | The hero's backdrop: the original wallpaper from the revision-2 Store scene |
 | `site/i18n/<language>.json` | Copy for each language; `en.json` is the source and every other file must have the same keys |
 | `site/site.json` | Domain, repository URL and the language list |
+| `site/compare.html`, `site/compare/<language>.json`, `site/assets/compare.css` | The comparison page at `<language>/compare/`: PecoFence beside Stardock Fences in a table (price, source code, what only PecoFence has, the shared features, Windows versions), what else PecoFence does, and questions with direct answers. A row says Fences lacks something only after a check against Stardock's product page, release notes and changelog. It is built only for the languages that have a JSON file. In those languages the header (wider than 840 px), the footer and a band above the home page's download section link to it. The page names no product other than PecoFence and Stardock Fences, and links only to PecoFence's own pages; when a Fences fact changes, update `checked` and the rows together |
 | `site/manual/` | The animated user manual (see [The user manual](#the-user-manual)) |
 
 The build writes `dist/site/`: `index.html` for English, one `<language>/index.html`
@@ -102,6 +103,18 @@ version only once its installers exist. When GitHub cannot be read the build pri
 writes no file; with `--strict` it fails, because a deployment replaces the whole site and would
 remove the file. [RELEASING.md](RELEASING.md) says how the file follows a release.
 
+The build also writes `plugins/`, the plugin store at the app's third address (`SITE` and
+`file_urls` in `crates/core/src/plugins.rs`), which the app asks when neither GitHub nor jsDelivr
+answers. It is the branch `index` of
+[DayuanJiang/PecoFence-plugins](https://github.com/DayuanJiang/PecoFence-plugins) as that
+repository publishes it, fetched with `git clone`: `index-3.json`, `index.json`, their `.sig`
+files and `<commit>/plugins/<id>/<files>`. The build compares every file `index-3.json` lists
+with its SHA-256 there, and fails with `--strict` when the copy is not whole, as for
+`update.json`. `_headers` makes Cloudflare Pages serve everything under `/plugins/` as
+`application/octet-stream` with `no-transform`: the app checks each file's SHA-256, so Cloudflare
+must not rewrite a plugin's HTML page, and such a page must not open as a page of this site.
+Pages answers `…/index.html` with a redirect to its folder, which the app follows.
+
 ## Publishing
 
 The site is served by **Cloudflare Pages** from the project `pecofence`
@@ -123,8 +136,11 @@ any other branch name creates a preview URL.
 ### Deploy from GitHub
 
 `.github/workflows/website.yml` runs the same two steps on every push to `main` that
-touches the site, and when the release workflow starts it after publishing a release (so
-`update.json` names the new version). It needs two repository secrets: `CLOUDFLARE_API_TOKEN`, a token with
+touches the site, when the release workflow starts it after publishing a release (so
+`update.json` names the new version), and when the plugin repository's index workflow starts it
+after publishing a new plugin list (so `plugins/` follows; that repository's secret
+`SITE_DEPLOY_TOKEN`, a fine-grained token for this repository with **Actions: read and write**).
+It needs two repository secrets: `CLOUDFLARE_API_TOKEN`, a token with
 **Account → Cloudflare Pages → Edit**, and `CLOUDFLARE_ACCOUNT_ID`. After deploying it runs
 `scripts/indexnow.py`, which submits every sitemap URL to IndexNow so Bing and Yandex recrawl
 the changed pages; a failure there does not fail the deployment.

@@ -50,6 +50,8 @@ pub struct ShellContextMenu {
     menu: IContextMenu,
     first: u32,
     end: u32,
+    /// Dropped after `menu`: the Work Folders extension stays out until the handler is gone.
+    _work_folders_out: WorkFoldersOut,
 }
 
 impl ShellContextMenu {
@@ -58,6 +60,7 @@ impl ShellContextMenu {
         if paths.is_empty() {
             return Err(Error::from_hresult(E_INVALIDARG));
         }
+        let work_folders_out = WorkFoldersOut::new();
         let pidls = id_lists_for(paths);
         let bound = (|| -> Result<IContextMenu> {
             if pidls.is_empty() {
@@ -78,7 +81,74 @@ impl ShellContextMenu {
             menu: bound?,
             first: 0,
             end: 0,
+            _work_folders_out: work_folders_out,
         })
+    }
+
+    /// Binds Explorer's context-menu handler for the single item an id list names, the way
+    /// [`for_paths`](Self::for_paths) does for file paths. Used for a shortcut whose target is a
+    /// shell item rather than a file (a packaged app in the AppsFolder, which has no file-system
+    /// path). The array copies the id list; the caller keeps ownership of `pidl`.
+    pub fn for_idlist(pidl: *const ITEMIDLIST) -> Result<Self> {
+        if pidl.is_null() {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        let work_folders_out = WorkFoldersOut::new();
+        let pidls = [pidl as LPCITEMIDLIST];
+        // SAFETY: the array copies the id list; BHID_SFUIObject yields its UI object.
+        let menu = unsafe {
+            let array: IShellItemArray = SHCreateShellItemArrayFromIDLists(&pidls)?;
+            array.BindToHandler(None, &BHID_SFUIObject)
+        }?;
+        Ok(Self {
+            menu,
+            first: 0,
+            end: 0,
+            _work_folders_out: work_folders_out,
+        })
+    }
+
+    /// Whether the item offers a top-level command whose canonical verb is `verb` (ASCII case
+    /// insensitive), e.g. `runas` for "Run as administrator". The menu is prepared for invoking
+    /// only (`CMF_OPTIMIZEFORINVOKE`) and thrown away: it is not shown. Packaged apps that cannot
+    /// be elevated simply do not list the verb, so this answers "may it be elevated?" without
+    /// assuming every packaged app can.
+    pub fn has_verb(&self, verb: &str) -> bool {
+        // SAFETY: temporary menu owned and destroyed here.
+        let hmenu = unsafe { CreatePopupMenu() };
+        let found = (|| {
+            // SAFETY: hmenu is the menu created above.
+            let hr = unsafe {
+                self.menu
+                    .QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_OPTIMIZEFORINVOKE)
+            };
+            crate::fpu::restore("QueryContextMenu");
+            if hr.is_err() {
+                return false;
+            }
+            let count = (hr.0 as u32) & 0xFFFF;
+            (0..count).any(|i| {
+                let mut buf = [0u16; 128];
+                // SAFETY: buffer size passed in characters; the W variant writes UTF-16.
+                let hr = unsafe {
+                    self.menu.GetCommandString(
+                        i as usize,
+                        GCS_VERBW,
+                        None,
+                        buf.as_mut_ptr() as *mut i8,
+                        buf.len() as u32,
+                    )
+                };
+                if hr.is_err() {
+                    return false;
+                }
+                let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                String::from_utf16_lossy(&buf[..n]).eq_ignore_ascii_case(verb)
+            })
+        })();
+        // SAFETY: we own the menu.
+        let _ = unsafe { DestroyMenu(hmenu) };
+        found
     }
 
     /// Appends the shell's items to `hmenu` at position `index`, using ids in `first..=last`.
@@ -322,10 +392,7 @@ pub fn prepare_handler_cache() {
 /// freeze started (see there). A shortcut's menu is built from its target's, so a shortcut to
 /// a folder is a folder here: `pick` chooses the file on the worker (it may read shortcut
 /// targets and ask the disk; COM is initialized), None when no file fits.
-pub fn prewarm(
-    pick: impl FnOnce() -> Option<std::path::PathBuf> + Send + 'static,
-    after: Duration,
-) {
+pub fn prewarm(pick: impl FnOnce() -> Vec<std::path::PathBuf> + Send + 'static, after: Duration) {
     let spawned = std::thread::Builder::new()
         .name("shell menu prewarm".into())
         .spawn(move || {
@@ -336,7 +403,8 @@ pub fn prewarm(
                 return;
             }
             let _sta = crate::com::OleGuard::init();
-            let Some(path) = pick() else {
+            let paths = pick();
+            let Some(path) = paths.first() else {
                 tracing::info!("shell menu not prewarmed: no file on the desktop fits");
                 return;
             };
@@ -345,15 +413,34 @@ pub fn prewarm(
             let before = loaded_modules();
             // SAFETY: plain FFI call.
             PREWARM_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
-            let built = (|| -> Result<u32> {
-                let mut menu = ShellContextMenu::for_paths(&[path.as_path()])?;
+            let build = |path: &Path| -> Result<u32> {
+                let mut menu = ShellContextMenu::for_paths(&[path])?;
                 // SAFETY: a menu of our own, destroyed below; ids as the item menu hands out.
                 let hmenu = unsafe { CreatePopupMenu() };
                 let n = menu.populate(hmenu, 0, 0x1000, 0x6FFF, false);
                 // SAFETY: as above.
                 let _ = unsafe { DestroyMenu(hmenu) };
                 n
-            })();
+            };
+            let built = build(path);
+            // Then one file of each other kind in the fences (`pick` gives them after the
+            // first): a kind's own entries bring modules of their own, and the first
+            // right-click on a picture waited 0.6 s for them, on an archive 0.3 s (stress
+            // round 2026-11-27, menus-14).
+            let mut more = 0;
+            if built.is_ok() {
+                for other in &paths[1..] {
+                    let one = Instant::now();
+                    let ok = build(other).is_ok();
+                    more += u32::from(ok);
+                    tracing::debug!(
+                        kind = ?other.extension(),
+                        ok,
+                        ms = one.elapsed().as_millis() as u64,
+                        "shell menu prewarm: one more kind"
+                    );
+                }
+            }
             PREWARM_THREAD.store(0, Ordering::Relaxed);
             let mut pinned = 0;
             for module in loaded_modules() {
@@ -374,7 +461,9 @@ pub fn prewarm(
             }
             let ms = started.elapsed().as_millis() as u64;
             match built {
-                Ok(shell_ids) => tracing::info!(ms, shell_ids, pinned, "shell menu prewarmed"),
+                Ok(shell_ids) => {
+                    tracing::info!(ms, shell_ids, pinned, more, "shell menu prewarmed")
+                }
                 Err(e) => tracing::warn!(ms, pinned, error = %e, "shell menu prewarm failed"),
             }
         });
@@ -476,6 +565,16 @@ fn id_lists_for(paths: &[&Path]) -> Vec<LPCITEMIDLIST> {
     {
         return children;
     }
+    // Many items of one folder: the folder is found once and each item by its name in it.
+    // Parsing a full path walks down from the desktop every time: for 2,000 selected files
+    // that was 1.0 of the 1.1 seconds the menu took, by name it is 0.07 s (stress round
+    // 2026-11-27, menus-08). A small selection goes the old way.
+    if paths.len() >= MANY_ITEMS
+        && paths.iter().all(|p| parent(p) == parent(paths[0]))
+        && let Some(children) = folder_children(paths)
+    {
+        return children;
+    }
     let mut pidls: Vec<LPCITEMIDLIST> = Vec::with_capacity(paths.len());
     for p in paths {
         let w = to_wide(&p.to_string_lossy());
@@ -488,6 +587,70 @@ fn id_lists_for(paths: &[&Path]) -> Vec<LPCITEMIDLIST> {
         }
     }
     pidls
+}
+
+/// From this many items of one folder on, their id lists are made by name in the folder
+/// ([`folder_children`]).
+const MANY_ITEMS: usize = 16;
+
+/// `paths`, all in one folder, as full id lists made of the folder's own and each item's
+/// name in it, in their order; `None` when the folder cannot be bound or an item is not
+/// found by its name (the caller parses the full paths then). Free each with `ILFree`.
+fn folder_children(paths: &[&Path]) -> Option<Vec<LPCITEMIDLIST>> {
+    windows_core::link!("shell32.dll" "system" fn ILCombine(pidl1: *const ITEMIDLIST, pidl2: *const ITEMIDLIST) -> LPITEMIDLIST);
+    let started = Instant::now();
+    let dir = to_wide(&paths.first()?.parent()?.to_string_lossy());
+    let mut parent: LPITEMIDLIST = std::ptr::null_mut();
+    // SAFETY: plain COM calls; every id list made here is handed out, or freed before leaving.
+    unsafe {
+        if SHParseDisplayName(PCWSTR(dir.as_ptr()), None, &mut parent, SFGAOF(0), None).is_err()
+            || parent.is_null()
+        {
+            return None;
+        }
+        let mut found: Vec<LPCITEMIDLIST> = Vec::with_capacity(paths.len());
+        let all = (|| {
+            let folder: IShellFolder =
+                SHGetDesktopFolder().ok()?.BindToObject(parent, None).ok()?;
+            for p in paths {
+                let name = to_wide(&p.file_name()?.to_string_lossy());
+                let mut child: LPITEMIDLIST = std::ptr::null_mut();
+                let mut attributes = 0u32;
+                let hr = folder.ParseDisplayName(
+                    HWND::default(),
+                    None,
+                    PCWSTR(name.as_ptr()),
+                    None,
+                    &mut child,
+                    &mut attributes,
+                );
+                if hr.is_err() || child.is_null() {
+                    return None;
+                }
+                let full = ILCombine(parent, child);
+                ILFree(Some(child));
+                if full.is_null() {
+                    return None;
+                }
+                found.push(full as LPCITEMIDLIST);
+            }
+            Some(())
+        })();
+        ILFree(Some(parent));
+        tracing::debug!(
+            items = paths.len(),
+            by_name = all.is_some(),
+            us = started.elapsed().as_micros() as u64,
+            "shell id lists of many items of one folder"
+        );
+        if all.is_none() {
+            for p in found {
+                ILFree(Some(p));
+            }
+            return None;
+        }
+        Some(found)
+    }
 }
 
 /// `paths` as items of the desktop root, in their order; `None` unless the desktop lists all.
@@ -569,9 +732,249 @@ pub fn forward_menu_message(msg: u32, wparam: usize, lparam: isize) -> Option<is
     None
 }
 
+// ---- Windows' Work Folders menu extension stays out of this process
+
+/// The class of Windows' 工作文件夹 (Work Folders) menu extension, WorkfoldersShell.dll.
+/// Windows registers it for every file and folder (`*` and `Directory`,
+/// `shellex\ContextMenuHandlers\WorkFolders`), and on Windows build 26100 every menu it is
+/// asked for leaves a suspended thread behind, in Explorer's classic menu too: 300 item menus
+/// took PecoFence from 30 to 326 threads and 6 MB more (stress round 2026-11-27, menus-01).
+const WORK_FOLDERS_MENU: windows_core::GUID =
+    windows_core::GUID::from_u128(0xE61BF828_5E63_4287_BEF1_60B1A4FDE0E3);
+
+/// A class object that makes nothing: registered for a class in this process, it has COM
+/// answer "no such class" where the shell asks for a menu extension, so the extension's DLL is
+/// not even loaded and the rest of the menu comes as usual.
+#[repr(C)]
+struct RefusingFactory {
+    vtbl: &'static RefusingFactoryVtbl,
+}
+#[repr(C)]
+struct RefusingFactoryVtbl {
+    query: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *const windows_core::GUID,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    add_ref: unsafe extern "system" fn(*mut core::ffi::c_void) -> u32,
+    release: unsafe extern "system" fn(*mut core::ffi::c_void) -> u32,
+    create: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *const windows_core::GUID,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    lock: unsafe extern "system" fn(*mut core::ffi::c_void, i32) -> windows_core::HRESULT,
+}
+// SAFETY: the object is a pointer to a table of functions and never changes.
+unsafe impl Sync for RefusingFactory {}
+static REFUSING_FACTORY: RefusingFactory = RefusingFactory {
+    vtbl: &RefusingFactoryVtbl {
+        query: refusing_query,
+        add_ref: refusing_count,
+        release: refusing_count,
+        create: refusing_create,
+        lock: refusing_lock,
+    },
+};
+
+unsafe extern "system" fn refusing_query(
+    this: *mut core::ffi::c_void,
+    iid: *const windows_core::GUID,
+    out: *mut *mut core::ffi::c_void,
+) -> windows_core::HRESULT {
+    const IUNKNOWN: windows_core::GUID =
+        windows_core::GUID::from_u128(0x00000000_0000_0000_C000_000000000046);
+    const ICLASSFACTORY: windows_core::GUID =
+        windows_core::GUID::from_u128(0x00000001_0000_0000_C000_000000000046);
+    if out.is_null() || iid.is_null() {
+        return windows_core::HRESULT(0x80004003_u32 as i32); // E_POINTER
+    }
+    // SAFETY: COM hands valid pointers; checked for null above.
+    unsafe {
+        if *iid == IUNKNOWN || *iid == ICLASSFACTORY {
+            *out = this;
+            windows_core::HRESULT(0)
+        } else {
+            *out = core::ptr::null_mut();
+            windows_core::HRESULT(0x80004002_u32 as i32) // E_NOINTERFACE
+        }
+    }
+}
+/// The object is a static: it is never freed, whatever the count.
+unsafe extern "system" fn refusing_count(_: *mut core::ffi::c_void) -> u32 {
+    1
+}
+unsafe extern "system" fn refusing_create(
+    _: *mut core::ffi::c_void,
+    _: *mut core::ffi::c_void,
+    _: *const windows_core::GUID,
+    out: *mut *mut core::ffi::c_void,
+) -> windows_core::HRESULT {
+    if !out.is_null() {
+        // SAFETY: COM's out-pointer, checked for null.
+        unsafe { *out = core::ptr::null_mut() };
+    }
+    REFUSED.fetch_add(1, Ordering::Relaxed);
+    windows_core::HRESULT(0x80040111_u32 as i32) // CLASS_E_CLASSNOTAVAILABLE
+}
+unsafe extern "system" fn refusing_lock(
+    _: *mut core::ffi::c_void,
+    _: i32,
+) -> windows_core::HRESULT {
+    windows_core::HRESULT(0)
+}
+
+/// How often the shell asked for the extension and did not get it (for the log).
+static REFUSED: AtomicU32 = AtomicU32::new(0);
+
+thread_local! {
+    /// Shell menus alive on this thread, and the registration that keeps the Work Folders
+    /// extension out of them (its cookie) while there are any.
+    static REFUSALS: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Whether this user has Work Folders set up (its settings or a policy for it are in the
+/// registry): then its menu extension is left alone. Read once.
+fn work_folders_in_use() -> bool {
+    static IN_USE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IN_USE.get_or_init(|| {
+        let found = [
+            r"Software\Microsoft\Windows\CurrentVersion\WorkFolders",
+            r"Software\Policies\Microsoft\Windows\WorkFolders",
+        ]
+        .into_iter()
+        .find(|key| {
+            let path = to_wide(key);
+            let mut handle = HKEY::default();
+            // SAFETY: the string outlives the call; `handle` is a local out-pointer, closed below.
+            unsafe {
+                let status = RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    PCWSTR(path.as_ptr()),
+                    None,
+                    ACCESS_MASK(KEY_QUERY_VALUE as u32),
+                    &mut handle,
+                );
+                if status.0 != 0 {
+                    return false;
+                }
+                let _ = RegCloseKey(handle);
+            }
+            true
+        });
+        match found {
+            Some(key) => tracing::info!(
+                key,
+                "Work Folders is set up for this user: its menu extension is left alone"
+            ),
+            None => tracing::info!(
+                "Work Folders is not set up: its menu extension stays out of PecoFence's menus (a thread stayed behind per menu)"
+            ),
+        }
+        found.is_some()
+    })
+}
+
+/// While one lives on a thread, the shell does not get Windows' Work Folders menu extension
+/// there (see [`WORK_FOLDERS_MENU`]). Held by every [`ShellContextMenu`] from before its
+/// handler is bound until after it is released.
+struct WorkFoldersOut(bool);
+
+impl WorkFoldersOut {
+    fn new() -> Self {
+        windows_core::link!("ole32.dll" "system" fn CoRegisterClassObject(rclsid: *const windows_core::GUID, punk: *mut core::ffi::c_void, dwclscontext: u32, flags: u32, lpdwregister: *mut u32) -> windows_core::HRESULT);
+        const CLSCTX_INPROC_SERVER: u32 = 1;
+        const REGCLS_MULTIPLEUSE: u32 = 1;
+        if work_folders_in_use() {
+            return Self(false);
+        }
+        let (count, mut cookie) = REFUSALS.with(|r| r.get());
+        if count == 0 {
+            // SAFETY: the class object is a static; COM is initialized on a thread that
+            // builds shell menus.
+            let hr = unsafe {
+                CoRegisterClassObject(
+                    &WORK_FOLDERS_MENU,
+                    &REFUSING_FACTORY as *const RefusingFactory as *mut core::ffi::c_void,
+                    CLSCTX_INPROC_SERVER,
+                    REGCLS_MULTIPLEUSE,
+                    &mut cookie,
+                )
+            };
+            if hr.is_err() {
+                tracing::warn!(error = %Error::from_hresult(hr), "the Work Folders menu extension could not be kept out");
+                return Self(false);
+            }
+        }
+        REFUSALS.with(|r| r.set((count + 1, cookie)));
+        Self(true)
+    }
+}
+
+impl Drop for WorkFoldersOut {
+    fn drop(&mut self) {
+        windows_core::link!("ole32.dll" "system" fn CoRevokeClassObject(dwregister: u32) -> windows_core::HRESULT);
+        if !self.0 {
+            return;
+        }
+        let (count, cookie) = REFUSALS.with(|r| r.get());
+        if count <= 1 {
+            // SAFETY: the cookie of this thread's registration.
+            unsafe {
+                let _ = CoRevokeClassObject(cookie);
+            }
+            REFUSALS.with(|r| r.set((0, 0)));
+            tracing::debug!(
+                refused = REFUSED.load(Ordering::Relaxed),
+                "shell menu gone: times the Work Folders menu extension was asked for and kept out so far"
+            );
+        } else {
+            REFUSALS.with(|r| r.set((count - 1, cookie)));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Many items of one folder get the id lists their full paths give (menus-08).
+    #[test]
+    fn items_found_by_name_have_the_id_lists_of_their_full_paths() {
+        windows_core::link!("shell32.dll" "system" fn ILIsEqual(pidl1: *const ITEMIDLIST, pidl2: *const ITEMIDLIST) -> windows_core::BOOL);
+        let _sta = crate::com::OleGuard::init();
+        let dir = std::env::temp_dir().join(format!("pf-id-lists-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<std::path::PathBuf> = (0..20)
+            .map(|i| {
+                let p = dir.join(format!("文件 {i} & more.txt"));
+                std::fs::write(&p, b"x").unwrap();
+                p
+            })
+            .collect();
+        let paths: Vec<&Path> = files.iter().map(|p| p.as_path()).collect();
+        let by_name = folder_children(&paths).expect("found by name");
+        assert_eq!(by_name.len(), paths.len());
+        for (p, pidl) in paths.iter().zip(&by_name) {
+            let w = to_wide(&p.to_string_lossy());
+            let mut full: LPITEMIDLIST = std::ptr::null_mut();
+            // SAFETY: the string outlives the call; both id lists are freed below.
+            unsafe {
+                let hr = SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut full, SFGAOF(0), None);
+                assert!(hr.is_ok() && !full.is_null());
+                assert!(ILIsEqual(*pidl, full).as_bool(), "{}", p.display());
+                ILFree(Some(full));
+                ILFree(Some(*pidl));
+            }
+        }
+        // A name that is not there: nothing, so the caller goes the old way.
+        let missing = dir.join("not there.txt");
+        let mut with_missing = paths.clone();
+        with_missing.push(missing.as_path());
+        assert!(folder_children(&with_missing).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Binds Explorer's menu for a real file and merges it into a fresh popup menu.
     #[test]

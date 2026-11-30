@@ -46,7 +46,7 @@
     http: ["get", "post"],
     data: ["read", "write", "list", "remove"],
     clipboard: ["text", "files", "image", "setText", "setFiles", "setImage"],
-    sys: ["cpu", "memory", "drives", "ip", "network", "battery"],
+    sys: ["cpu", "memory", "drives", "ip", "network", "battery", "gpu"],
     folder: ["pick", "list", "read", "write", "writeBytes", "mkdir", "trash"],
     launch: ["pick", "add", "list", "remove", "open"],
     media: ["current", "control"],

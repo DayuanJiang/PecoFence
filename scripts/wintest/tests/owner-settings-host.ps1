@@ -25,6 +25,19 @@ public static class OwnerPx {
     }
     return n;
   }
+  // How many pixels inside x0..x1, y0..y1 are not between one colour and the same pixel of b: a
+  // channel more than tol outside the two. A frame of a fade from that colour to b has none.
+  public static int NotBetween(int[] a, int[] b, int w, int x0, int y0, int x1, int y1, int colour, int tol) {
+    int n = 0;
+    for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+      int p = a[y * w + x], q = b[y * w + x];
+      for (int s = 0; s <= 16; s += 8) {
+        int v = (p >> s) & 255, lo = System.Math.Min((q >> s) & 255, (colour >> s) & 255), hi = System.Math.Max((q >> s) & 255, (colour >> s) & 255);
+        if (v < lo - tol || v > hi + tol) { n++; break; }
+      }
+    }
+    return n;
+  }
   // How many pixels inside x0..x1, y0..y1 differ from one colour by more than thr in a channel.
   public static int OffColour(int[] a, int w, int x0, int y0, int x1, int y1, int colour, int thr) {
     int n = 0;
@@ -88,6 +101,9 @@ function OpenFrames($tag) {
     elseif ($dDesk -le 60) { $kinds += "$([Px]::Times[$i]):desktop" }
     elseif ($dNav -le 40) { $kinds += "$([Px]::Times[$i]):fading in ($dFinal px to go)" }
     elseif ([OwnerPx]::OffColour($px, $w, $x0, $y0, $x1, $y1, $sheet, 6) -le 60) { $kinds += "$([Px]::Times[$i]):background colour only" }
+    # The opening: the navigation and the title fade in from the background colour (167 ms; up
+    # to a tenth of the pixels may be off: text is drawn without ClearType while it fades).
+    elseif ([OwnerPx]::NotBetween($px, $final, $w, $x0, $y0, 236, $y1, $sheet, 16) -le (236 - $x0) * ($y1 - $y0) / 10) { $kinds += "$([Px]::Times[$i]):opening, the navigation fades in ($dNav px to go)" }
     elseif ($dNav -le 2000) { $plain++; $kinds += "$([Px]::Times[$i]):the page before it has the state (navigation column differs in $dNav px)"; if ($plain -le 2) { [Px]::Frames[$i].Save("$PfShots\open-$tag-no-state-$plain.png") } }
     else {
       $wrong++
@@ -95,7 +111,7 @@ function OpenFrames($tag) {
       $kinds += "$([Px]::Times[$i]):OTHER(differs from the finished window in $dFinal px, its navigation column in $dNav px, mean colour $($m -join ','))"
       if ($wrong -le 3) { [Px]::Frames[$i].Save("$PfShots\open-$tag-other-$wrong.png") }
     }
-    if ($firstPage -lt 0 -and $kinds[-1] -match ':(finished|fading)') { $firstPage = $vis + [Px]::Times[$i] }
+    if ($firstPage -lt 0 -and $kinds[-1] -match ':(finished|fading|opening)') { $firstPage = $vis + [Px]::Times[$i] }
   }
   [Px]::Strip("$PfShots\open-$tag-strip.png", 3)
   $ready = LastLogMs 'settings: page ready'

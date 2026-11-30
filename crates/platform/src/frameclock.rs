@@ -47,6 +47,10 @@ const DOUBLE_TICK: Duration = Duration::from_millis(4);
 /// timers, but it also has no compositor clock), and as a backstop when the timer is used.
 const COMPOSITOR_TIMEOUT_MS: u32 = 16;
 const BACKSTOP_TIMEOUT_MS: u32 = 50;
+/// The longest a frame whose tick came while the frame before was still handled waits for the
+/// UI thread's message queue to be empty ([`FrameClock::request`]): messages that keep coming,
+/// or a menu's own loop, must not hold an animation.
+const HELD_LIMIT: Duration = Duration::from_millis(33);
 /// Some Windows builds occasionally return from the zero-handle wait without waiting at all.
 const IMMEDIATE_WAIT: Duration = Duration::from_millis(1);
 /// Pace that fast-return path without limiting a real high-refresh compositor signal.
@@ -299,6 +303,12 @@ struct Shared {
     cv: Condvar,
     /// Frames the timeout started instead of a compositor tick, since the last `take_timeouts`.
     timeouts: AtomicU32,
+    /// The UI thread is handling a frame its own message loop gave it.
+    in_frame: AtomicBool,
+    /// How often the UI thread's message loop found its queue empty.
+    idles: AtomicU32,
+    /// The clock thread waits for the next of those (`FrameClock::request`).
+    held: AtomicBool,
 }
 
 pub struct FrameClock {
@@ -315,6 +325,9 @@ impl FrameClock {
             wake: Mutex::new(()),
             cv: Condvar::new(),
             timeouts: AtomicU32::new(0),
+            in_frame: AtomicBool::new(false),
+            idles: AtomicU32::new(0),
+            held: AtomicBool::new(false),
         });
         let worker = shared.clone();
         std::thread::Builder::new()
@@ -395,6 +408,33 @@ impl FrameClock {
                             std::thread::sleep(left);
                         }
                     }
+                    // The tick came while the UI thread still handles the frame before: the
+                    // frame is not posted behind it. The queue is empty once first, so that
+                    // what that frame drew is on its way to the screen; then the frame starts
+                    // at once (`FrameClock::request`).
+                    if worker.in_frame.load(Ordering::Acquire)
+                        && worker.armed.load(Ordering::Acquire)
+                    {
+                        let seen = worker.idles.load(Ordering::Acquire);
+                        worker.held.store(true, Ordering::Release);
+                        let deadline = Instant::now() + HELD_LIMIT;
+                        let mut guard = worker.wake.lock().unwrap();
+                        while worker.idles.load(Ordering::Acquire) == seen
+                            && !worker.quit.load(Ordering::Acquire)
+                        {
+                            let left = deadline.saturating_duration_since(Instant::now());
+                            if left.is_zero() {
+                                break;
+                            }
+                            guard = worker.cv.wait_timeout(guard, left).unwrap().0;
+                        }
+                        drop(guard);
+                        worker.held.store(false, Ordering::Release);
+                        // Not empty within the limit: the next tick looks again.
+                        if worker.idles.load(Ordering::Acquire) == seen {
+                            continue;
+                        }
+                    }
                     if worker.armed.swap(false, Ordering::AcqRel) {
                         on_frame();
                     }
@@ -415,6 +455,25 @@ impl FrameClock {
         Self { shared }
     }
 
+    /// The UI thread starts to handle a frame that its own message loop gave it.
+    pub fn frame_begins(&self) {
+        self.shared.in_frame.store(true, Ordering::Release);
+    }
+
+    /// The UI thread has handled the frame.
+    pub fn frame_ends(&self) {
+        self.shared.in_frame.store(false, Ordering::Release);
+    }
+
+    /// The UI thread's message queue is empty: a frame that waited for that may go on.
+    pub fn queue_idle(&self) {
+        self.shared.idles.fetch_add(1, Ordering::AcqRel);
+        if self.shared.held.load(Ordering::Acquire) {
+            let _guard = self.shared.wake.lock().unwrap();
+            self.shared.cv.notify_one();
+        }
+    }
+
     /// How many frames the timeout started instead of a compositor tick since the last call
     /// (for the animation run diagnostics).
     pub fn take_timeouts(&self) -> u32 {
@@ -428,6 +487,22 @@ impl FrameClock {
     }
 
     /// Asks for one more frame callback. Idempotent within a frame.
+    ///
+    /// The callback comes with the display's next tick. When that tick comes while the UI
+    /// thread still handles the frame before, the callback waits until the thread's message
+    /// queue has been empty once and comes then (a queue that is not empty within
+    /// [`HELD_LIMIT`]: with the next tick that finds no frame being handled).
+    /// Windows.UI.Composition sends what a frame changed to the screen from a message of low
+    /// priority (0x0060 to its `SystemUserAdapterWindowClass` window), which the thread gets
+    /// only when no posted message waits. A frame that took longer than the display's
+    /// interval found the next frame's message already posted when it ended, and so did every
+    /// frame after it: plate and icons stood still on screen, or did not show at all, until
+    /// the animation was over, and then jumped to its end, while the window and its shadow
+    /// went on. (A rolled-up fence as tall as the screen that opens on hover: its frames cost
+    /// the most.) A frame that is done before its next tick is not held, and a held one does
+    /// not wait for another tick: held after every frame until the queue was empty and the
+    /// tick after that, icons that glide when a file arrives drew 8 or 9 frames where they
+    /// draw 11 to 13 (release test of 0.5.2, st-scroll-glide).
     pub fn request(&self) {
         if !self.shared.armed.swap(true, Ordering::AcqRel) {
             let _guard = self.shared.wake.lock().unwrap();
