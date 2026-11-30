@@ -550,7 +550,8 @@ Shot 'p-search-en'
 PageType '#settingsSearch' ''
 Pf settings set language zh-CN | Out-Null
 $zh = JsWait "(() => { const t = document.querySelector('[data-bind=featureTips]'); return !!t && t.closest('.card').querySelector('.t').textContent === '功能提示'; })()" 10
-$zhText = Js "document.querySelector('[data-bind=featureTips]').closest('.card').innerText"
+# The description is the tip of the row's info mark: in the document, not drawn in the row.
+$zhText = Js "document.querySelector('[data-bind=featureTips]').closest('.card').textContent"
 Check 'in Chinese: 功能提示 with its description' ($zh -and $zhText -match '每条只出现一次') $zhText
 PageRect '[data-bind=featureTips]' | Out-Null
 Start-Sleep -Milliseconds 500
