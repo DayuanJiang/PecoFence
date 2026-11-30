@@ -934,6 +934,14 @@ impl App {
                     ))
                     .hint("Set it on a fence that shows items"));
                 }
+                if matches!(prop, fence_options::FenceProp::RevealItemsOnHover(_))
+                    && !self.state.can_reveal_items_on_hover(self.state.host_of(id))
+                {
+                    return Err(unsupported(
+                        "revealItemsOnHover is unavailable while the inbox is arranged like the desktop (desktopLayout)",
+                    )
+                    .hint("fence set inbox desktopLayout false makes it a fence again"));
+                }
                 if matches!(prop, super::fence_options::FenceProp::Smart(_))
                     && self.fence_or_err(id)?.smart.is_none()
                 {

@@ -294,9 +294,7 @@ pub(super) fn on_ncmouseleave(
     _wparam: usize,
     _lparam: isize,
 ) -> Option<isize> {
-    let HandlerCtx {
-        view, peek_armed, ..
-    } = h;
+    let HandlerCtx { view, .. } = h;
     // Leaving the title into the content is not leaving the window; leaving
     // onto a menu / an overlapping fence is, even while the cursor is still
     // inside our RECT. Hit-test before the borrow: WindowFromPoint sends
@@ -306,8 +304,7 @@ pub(super) fn on_ncmouseleave(
     if !inside {
         // Still over our own client area (the chevron box, a tab): the
         // pending hover-peek keeps counting; WM_MOUSEMOVE takes over.
-        window::kill_timer(hwnd, TIMER_PEEK_OPEN);
-        peek_armed.set(false);
+        timers::cancel_hover_peek(h, hwnd);
     }
     // A press on the title row pairs only with a release there: once the pointer has left the
     // non-client area (into the chevron, a tab, another window) the release goes elsewhere,
@@ -367,7 +364,6 @@ pub(super) fn on_nclbuttondown(
         view,
         queue,
         behavior,
-        peek_armed,
         ..
     } = h;
     // A zoomed fence stays where the zoom put it: no title drag, no edge resize, so the
@@ -378,8 +374,7 @@ pub(super) fn on_nclbuttondown(
     // Title press (drag start / click): raise above the other fences once the
     // modal move loop returns. A pending hover-peek must not open inside that
     // loop (SC_MOVE caption press or SC_SIZE edge press alike).
-    window::kill_timer(hwnd, TIMER_PEEK_OPEN);
-    peek_armed.set(false);
+    timers::cancel_hover_peek(h, hwnd);
     behavior.roll_quick.set(false);
     if let Some(v) = view.borrow_mut().as_mut() {
         v.suppress_dblclk = false;
@@ -615,12 +610,7 @@ pub(super) fn on_ncrbuttonup(
     wparam: usize,
     lparam: isize,
 ) -> Option<isize> {
-    let HandlerCtx {
-        view,
-        queue,
-        peek_armed,
-        ..
-    } = h;
+    let HandlerCtx { view, queue, .. } = h;
     let fence_id = h.fence_id;
     // The right button that cancelled a tab tear-off or an item drag is released over
     // whichever fence is under the pointer (the torn-off one, still fading out, sits with
@@ -637,8 +627,7 @@ pub(super) fn on_ncrbuttonup(
     }
     if hit == msg::HTCAPTION || border {
         // The peek must not open under the TrackPopupMenuEx loop.
-        window::kill_timer(hwnd, TIMER_PEEK_OPEN);
-        peek_armed.set(false);
+        timers::cancel_hover_peek(h, hwnd);
         let fence = view
             .try_borrow()
             .ok()
@@ -767,7 +756,6 @@ pub(super) fn on_entersizemove(
 ) -> Option<isize> {
     let HandlerCtx {
         view,
-        peek_armed,
         in_size_move,
         rect_at_enter,
         move_start,
@@ -841,9 +829,8 @@ pub(super) fn on_entersizemove(
     );
     merge_target.set(0);
     merge_at.set((i32::MIN, i32::MIN));
-    window::kill_timer(hwnd, TIMER_PEEK_OPEN);
+    timers::cancel_hover_peek(h, hwnd);
     window::kill_timer(hwnd, TIMER_PEEK_CLOSE);
-    peek_armed.set(false);
     None
 }
 

@@ -258,8 +258,8 @@ pub(super) struct HandlerCtx {
     pub(super) di_getdragimage: u32,
     pub(super) queue: CommandQueue,
     pub(super) behavior: Rc<Behavior>,
-    /// True while TIMER_PEEK_OPEN is armed: WM_NCMOUSEMOVE must not keep restarting it.
-    pub(super) peek_armed: Cell<bool>,
+    /// Deadline of the armed hover expansion, including a retry under another fence.
+    pub(super) peek_open_deadline: Cell<Option<Instant>>,
     /// True between WM_ENTERMENULOOP and WM_EXITMENULOOP: one of our own context menus is
     /// up (TrackPopupMenuEx with this window as owner pumps WM_TIMER to us meanwhile). A
     /// hover peek stays expanded under its own popup and no new peek arms.
@@ -320,7 +320,7 @@ impl FenceWindow {
             di_getdragimage: dragdrop::di_getdragimage_msg(),
             queue: fctx.queue.clone(),
             behavior: fctx.behavior.clone(),
-            peek_armed: Cell::new(false),
+            peek_open_deadline: Cell::new(None),
             menu_open: Cell::new(false),
             in_size_move: Cell::new(false),
             rect_at_enter: Cell::new(RECT::default()),

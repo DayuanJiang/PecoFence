@@ -531,12 +531,10 @@ impl App {
             .fences()
             .iter()
             .find(|f| f.kind == FenceKind::Inbox && f.tab_host.is_none())
-            .map(|f| (f.id, f.desktop_layout))
+            .map(|f| (f.id, self.state.has_desktop_layout(f)))
         else {
             return;
         };
-        // A 「桌面」 that holds tabs stays a fence (its tab strip has nowhere to go).
-        let on = on && self.state.tabs_of(id).len() <= 1;
         let Some(w) = self.fences.get(&id) else {
             return;
         };
@@ -1943,11 +1941,7 @@ impl App {
         };
         let window = self.fences.get(&fence);
         // 像桌面一样排列 has no title row to roll up to, even when its window is absent.
-        if window.is_some_and(|w| w.is_desktop_arranged())
-            || (f.kind == FenceKind::Inbox
-                && f.desktop_layout
-                && self.state.tabs_of(fence).len() <= 1)
-        {
+        if window.is_some_and(|w| w.is_desktop_arranged()) || self.state.has_desktop_layout(f) {
             return false;
         }
         let changed = f.rolled_up != rolled;

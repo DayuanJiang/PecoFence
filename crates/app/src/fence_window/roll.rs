@@ -49,11 +49,27 @@ pub(super) struct RollAnim {
 }
 
 impl RollAnim {
-    fn at_target_size(&self, (width, height): (i32, i32)) -> bool {
-        height == self.height.target().round() as i32
-            && self
-                .width
-                .is_none_or(|w| width == w.target().round() as i32)
+    /// The expanded window size to use for content layout while opening.
+    pub(super) fn open_content_size(&self, size: (i32, i32)) -> Option<(i32, i32)> {
+        if self.rolled_at_end {
+            return None;
+        }
+        if let Some(fade) = &self.content_fade {
+            return (fade.opacity() > 0.0 && self.at_target_size(size)).then_some(size);
+        }
+        Some(self.target_size(size.0))
+    }
+
+    pub(super) fn target_size(&self, current_width: i32) -> (i32, i32) {
+        (
+            self.width
+                .map_or(current_width, |w| w.target().round() as i32),
+            self.height.target().round() as i32,
+        )
+    }
+
+    fn at_target_size(&self, size: (i32, i32)) -> bool {
+        self.target_size(size.0) == size
     }
 
     pub(super) fn needs_open_content(&self, size: (i32, i32)) -> bool {
@@ -1345,12 +1361,13 @@ impl FenceViewState {
             .roll_anim
             .as_ref()
             .and_then(|roll| roll.content_fade.as_ref());
+        let size_changes = to_h != cur_h || to_w.is_some_and(|w| w != cur_w);
         let staged =
             !self.bare() && (self.behavior.reveal_rolled_on_hover.get() || previous_fade.is_some());
         let (content_fade, content_duration) = if staged {
             // A reversal at full size keeps its alpha. If the new layout needs a
             // different size, it must keep the grid hidden before the bounds move.
-            let from = if !rolled && (to_h != cur_h || to_w.is_some_and(|w| w != cur_w)) {
+            let from = if !rolled && size_changes {
                 0.0
             } else {
                 previous_fade.map_or_else(
@@ -1393,20 +1410,14 @@ impl FenceViewState {
             if self.script.is_some() {
                 self.queue.push(Command::ToolShownChanged);
             }
-            // Give the content its final size. A staged opening paints it once the
-            // window gets there, so a large grid cannot eat the first frames of the resize.
-            let w = to_w.unwrap_or_else(|| self.chrome_panel.size_px().0);
-            // A collapsed strip can have a title row even when the open
-            // fence at the top folds it completely away.
-            let top = self.fitted_title_height_px();
-            self.content_y = top;
-            let _ = self
-                .content_panel
-                .resize((w - self.content_x).max(1), (to_h - top).max(1));
-            self.content_panel
-                .visual
-                .set_offset(self.content_x as f32, top as f32, 0.0);
-            self.layout_web();
+            // Keep the grid in place if a reversal leaves the full-size surface visible.
+            // Otherwise prepare it at its final size. A staged opening paints it at the end
+            // of the resize, so a large grid cannot eat the first frames.
+            if !mid_roll || size_changes {
+                let w = to_w.unwrap_or_else(|| self.chrome_panel.size_px().0);
+                let top = self.fitted_title_height_px();
+                let _ = self.sync_content_layout((w, to_h), top, top);
+            }
             self.web_shown(true);
             if !mid_roll {
                 self.content_panel.visual.set_opacity(0.0);

@@ -250,7 +250,7 @@ impl FrameHandle {
                     .as_ref()
                     .is_some_and(|roll| roll.needs_open_content(size))
                 {
-                    let _ = v.redraw_content();
+                    let _ = v.draw_open_content(now);
                     Instant::now()
                 } else {
                     now

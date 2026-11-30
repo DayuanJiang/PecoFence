@@ -1299,7 +1299,7 @@ impl App {
                     .item(cmd, name, f.view.icon_size == size, false)
                     .radio();
             }
-            if !arranged {
+            if self.state.can_reveal_items_on_hover(host) {
                 view_menu.separator().item(
                     CMD_FENCE_REVEAL_ITEMS_ON_HOVER,
                     pecofence_core::i18n::text("鼠标悬停时显示图标"),

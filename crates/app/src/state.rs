@@ -1040,6 +1040,25 @@ impl AppState {
         self.layout_ref().tabs_of(host)
     }
 
+    /// A standalone 「桌面」 arranges itself across the desktop and has no fence chrome.
+    pub fn has_desktop_layout(&self, fence: &Fence) -> bool {
+        fence.kind == FenceKind::Inbox
+            && fence.tab_host.is_none()
+            && fence.desktop_layout
+            && self
+                .fences()
+                .iter()
+                .all(|tab| tab.tab_host != Some(fence.id))
+    }
+
+    /// Whether this window can use 鼠标悬停时显示图标. A bare 「桌面」 keeps its
+    /// saved preference for when it becomes a regular fence again.
+    pub fn can_reveal_items_on_hover(&self, host: FenceId) -> bool {
+        self.fence(host).is_some_and(|f| {
+            f.tab_host.is_none() && f.tool.is_none() && !self.has_desktop_layout(f)
+        })
+    }
+
     pub fn active_tab_of(&self, host: FenceId) -> FenceId {
         self.layout_ref().active_tab_of(host)
     }
@@ -4458,6 +4477,38 @@ mod tests {
         saved.as_object_mut().unwrap().remove("freePlacement");
         let read: pecofence_core::Fence = serde_json::from_value(saved).unwrap();
         assert!(read.desktop_layout && !read.free_placement);
+    }
+
+    #[test]
+    fn hover_reveal_follows_the_window_and_preserves_the_desktop_preference() {
+        let mut state = test_state();
+        let inbox = state.inbox_id().unwrap();
+        let other = state.fences().iter().find(|f| f.id != inbox).unwrap().id;
+        let note = state
+            .new_note("Note", rect(100, 100, 300, 200), "")
+            .unwrap();
+        assert!(state.can_reveal_items_on_hover(other));
+        assert!(!state.can_reveal_items_on_hover(note));
+        assert!(!state.can_reveal_items_on_hover(inbox));
+
+        state.set_desktop_layout(inbox, false);
+        assert!(state.can_reveal_items_on_hover(inbox));
+        state.set_reveal_items_on_hover(inbox, true);
+        state.set_desktop_layout(inbox, true);
+        assert!(!state.can_reveal_items_on_hover(inbox));
+        assert!(
+            state
+                .fence(inbox)
+                .unwrap()
+                .appearance
+                .as_ref()
+                .unwrap()
+                .reveal_items_on_hover
+        );
+
+        assert!(state.attach_tab(other, inbox));
+        assert!(state.can_reveal_items_on_hover(inbox));
+        assert!(!state.can_reveal_items_on_hover(other));
     }
 
     /// 自由摆放: the window's cells are saved only while the cells it placed the icons from

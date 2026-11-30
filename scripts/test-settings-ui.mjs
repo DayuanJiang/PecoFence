@@ -791,12 +791,16 @@ async function runTests() {
   await test('Rolled fence hover switch toggles independently of title visibility and expansion', async () => {
     doc = await reset();
     const toggle = doc.querySelector('[data-bind="rollUp.revealRolledOnHover"]');
+    let heading = toggle.closest('.card').previousElementSibling;
+    while (heading && heading.tagName !== 'H3') heading = heading.previousElementSibling;
+    assert(heading?.textContent === '收起与展开', 'The switch belongs with the expansion options');
     assert(toggle.getAttribute('aria-checked') === 'false', 'Defaults to off');
     toggle.click(); await settle();
     assert(current().settings.rollUp.revealRolledOnHover === true, 'Turning it on was not posted');
     assert(current().settings.rollUp.hoverPeek && !current().settings.rollUp.titleOnHover, 'The switch changed another roll-up setting');
-    toggle.click(); await settle();
+    toggle.dispatchEvent(new frame.contentWindow.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })); await settle();
     assert(current().settings.rollUp.revealRolledOnHover === false, 'Turning it off was not posted');
+    assert(toggle.getAttribute('aria-checked') === 'false', 'The switch did not report the keyboard change');
   });
   await test('Hover reveal follows the window across tabs and copies only to item fences', async () => {
     doc = await reset();
@@ -804,11 +808,13 @@ async function runTests() {
     const win = frame.contentWindow;
     const fence = id => current().fences.find(f => f.id === id);
     const toggle = doc.querySelector('[data-fence=revealItemsOnHover]');
+    const tabHelp = doc.getElementById('fenceRevealItemsTabs');
     const shown = () => !doc.getElementById('fenceRevealItems').hidden;
     change(doc, 'fenceSel', 'inbox');
     assert(!shown(), 'Hover reveal offered in desktop layout');
     change(doc, 'fenceSel', 'fence-b');
     assert(shown() && toggle.getAttribute('aria-checked') === 'false', 'An existing item fence should default to off');
+    assert(!tabHelp.hidden && doc.getElementById(toggle.getAttribute('aria-describedby')).contains(tabHelp), 'The switch did not explain the shared setting');
     toggle.click(); await settle();
     const sent = win.testMessages.filter(m => m.type === 'setFence').at(-1);
     assert(sent.id === 'fence-b' && sent.prop === 'revealItemsOnHover' && sent.value === true, 'The tab did not send the toggle');
@@ -822,6 +828,7 @@ async function runTests() {
     assert(fence('fence-a').revealItemsOnHover, 'Copying from a tool changed hover reveal');
     delete fence('portal').tool;
     win.testRefresh(); await settle();
+    assert(shown() && tabHelp.hidden, 'An ungrouped item fence showed the tab-group hint');
     doc.getElementById('fenceLooksAllBtn').click(); await settle();
     const batch = win.testMessages.filter(m => m.type === 'setFences').at(-1);
     const changes = batch.changes.filter(c => c.prop === 'revealItemsOnHover');
@@ -1838,6 +1845,10 @@ async function runTests() {
     // Every word must occur; nothing found says so; Esc closes and clears.
     type('图标 快捷方式');
     assert(titles().includes('显示快捷方式箭头') && !titles().includes('图标着色'), 'Two words: ' + titles().join(' | '));
+    type('隐藏折叠的栅栏');
+    assert(titles().includes('鼠标悬停时才显示收起的栅栏'), 'Search did not find the rolled-fence hover switch');
+    type('隐藏栅栏图标');
+    assert(titles().includes('鼠标悬停时显示图标'), 'Search did not find the item hover switch');
     type('zzzz');
     assert(!rows().length && !list.hidden && list.textContent.includes('zzzz'), 'No-match message missing');
     key(box, 'Escape', 27);

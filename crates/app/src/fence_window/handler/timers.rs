@@ -2,6 +2,11 @@
 
 use super::*;
 
+fn timer_retry_ms(deadline: Instant, now: Instant) -> Option<u32> {
+    let remaining = deadline.saturating_duration_since(now);
+    (!remaining.is_zero()).then(|| u32::try_from(remaining.as_millis() + 1).unwrap_or(u32::MAX))
+}
+
 pub(super) fn on_timer_composition_finish(
     h: &HandlerCtx,
     hwnd: HWND,
@@ -25,10 +30,9 @@ pub(super) fn on_timer_composition_finish(
         window::kill_timer(hwnd, timer);
         return Some(0);
     };
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if !remaining.is_zero() {
+    if let Some(ms) = timer_retry_ms(deadline, Instant::now()) {
         // A timer message queued before a reversal must not finish the new transition.
-        window::set_timer(hwnd, timer, remaining.as_millis() as u32 + 1);
+        window::set_timer(hwnd, timer, ms);
         return Some(0);
     }
     drop(guard);
@@ -264,6 +268,7 @@ pub(super) fn on_timer_scrollbar_contract(
 
 pub(super) fn arm_hover_peek(h: &HandlerCtx, v: &FenceViewState, hwnd: HWND) {
     if v.rolled_up
+        && !v.retired
         && !v.peeking
         && !v.peek_blocked
         && v.roll_anim.is_none()
@@ -271,18 +276,23 @@ pub(super) fn arm_hover_peek(h: &HandlerCtx, v: &FenceViewState, hwnd: HWND) {
         && !h.behavior.click_to_expand.get()
         && !h.in_size_move.get()
         && !h.menu_open.get()
-        && !h.peek_armed.replace(true)
+        && h.peek_open_deadline.get().is_none()
     {
-        window::set_timer(hwnd, TIMER_PEEK_OPEN, h.behavior.peek_open_wait_ms());
+        start_hover_peek_timer(h, hwnd, h.behavior.peek_open_wait_ms());
     }
 }
 
-pub(super) fn cancel_hover_peek(h: &HandlerCtx, hwnd: HWND) -> bool {
-    if !h.peek_armed.replace(false) {
-        return false;
+fn start_hover_peek_timer(h: &HandlerCtx, hwnd: HWND, delay_ms: u32) {
+    h.peek_open_deadline.set(Some(
+        Instant::now() + Duration::from_millis(u64::from(delay_ms)),
+    ));
+    window::set_timer(hwnd, TIMER_PEEK_OPEN, delay_ms);
+}
+
+pub(super) fn cancel_hover_peek(h: &HandlerCtx, hwnd: HWND) {
+    if h.peek_open_deadline.take().is_some() {
+        window::kill_timer(hwnd, TIMER_PEEK_OPEN);
     }
-    window::kill_timer(hwnd, TIMER_PEEK_OPEN);
-    true
 }
 
 pub(super) fn on_timer_peek_open(
@@ -291,18 +301,29 @@ pub(super) fn on_timer_peek_open(
     _wparam: usize,
     _lparam: isize,
 ) -> Option<isize> {
-    // Windows can still deliver a timer message that was queued before cancellation.
-    if !cancel_hover_peek(h, hwnd)
-        || h.in_size_move.get()
+    let Some(deadline) = h.peek_open_deadline.get() else {
+        return Some(0);
+    };
+    if h.in_size_move.get()
         || window::key_down(msg::VK_LBUTTON)
         || !desktop::is_visible(hwnd)
         || !h.behavior.hover_peek.get()
         || h.behavior.click_to_expand.get()
         || h.menu_open.get()
+        || h.view
+            .try_borrow()
+            .is_ok_and(|view| view.as_ref().is_none_or(|v| v.retired))
     {
         // The window, settings or input may have changed since the timer was armed.
+        cancel_hover_peek(h, hwnd);
         return Some(0);
     }
+    if let Some(ms) = timer_retry_ms(deadline, Instant::now()) {
+        // A message from a canceled arm can still arrive after the same timer is rearmed.
+        window::set_timer(hwnd, TIMER_PEEK_OPEN, ms);
+        return Some(0);
+    }
+    cancel_hover_peek(h, hwnd);
     // A window can cover the strip during the hover delay without a mouse move.
     // Hit-test before borrowing the view: Windows can re-enter through WM_NCHITTEST.
     let pt = window::cursor_pos();
@@ -322,8 +343,7 @@ pub(super) fn on_timer_peek_open(
         // Under another hover-expanded fence, keep the existing retry while it closes.
         if v.covered_faded {
             tracing::debug!(title = %v.title, "hover peek waits: a fence opened on top covers this one");
-            window::set_timer(hwnd, TIMER_PEEK_OPEN, 100);
-            h.peek_armed.set(true);
+            start_hover_peek_timer(h, hwnd, 100);
             return Some(0);
         }
         if under != hwnd {
@@ -754,4 +774,22 @@ pub(super) fn on_zoom_press(h: &HandlerCtx, hwnd: HWND, lparam: isize) -> Option
         tracing::debug!("zoom closed by a click outside the fence");
     }
     Some(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_queued_timer_message_waits_until_the_rearmed_deadline() {
+        let now = Instant::now();
+        let old_deadline = now + Duration::from_millis(100);
+        let new_deadline = now + Duration::from_millis(290);
+        assert_eq!(timer_retry_ms(new_deadline, old_deadline), Some(191));
+        assert_eq!(timer_retry_ms(new_deadline, new_deadline), None);
+        assert_eq!(
+            timer_retry_ms(new_deadline, new_deadline + Duration::from_millis(10)),
+            None
+        );
+    }
 }

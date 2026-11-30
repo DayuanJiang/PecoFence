@@ -61,15 +61,25 @@ fn roll_content_waits_for_both_expanded_dimensions_and_reverses_from_its_last_sa
         content_fade: Some(RollContentFade::new(0.0, 1.0, duration, None)),
     };
     let late = now + Duration::from_millis(500);
+    assert_eq!(open.target_size(480), (900, 500));
     assert_eq!(open.advance_content(late, true, (899, 500)), None);
     assert_eq!(open.advance_content(late, true, (900, 499)), None);
     assert!(!open.needs_open_content((899, 500)));
     assert!(!open.needs_open_content((900, 499)));
     assert!(open.needs_open_content((900, 500)));
+    assert_eq!(open.open_content_size((900, 500)), None);
     assert_eq!(open.advance_content(late, true, (900, 500)), None);
     assert!(!open.needs_open_content((900, 500)));
     let halfway = late + duration / 2;
     assert_eq!(open.advance_content(halfway, true, (900, 500)), Some(0.5));
+    assert_eq!(open.open_content_size((900, 500)), Some((900, 500)));
+    assert_eq!(open.open_content_size((899, 500)), None);
+
+    // With a cross-fade, the window reveals the expanded surface while it grows.
+    open.content_fade = None;
+    assert_eq!(open.open_content_size((480, 200)), Some((900, 500)));
+    open.width = None;
+    assert_eq!(open.open_content_size((480, 200)), Some((480, 500)));
 
     let mut close = RollAnim {
         height: tween(40.0),
@@ -77,6 +87,7 @@ fn roll_content_waits_for_both_expanded_dimensions_and_reverses_from_its_last_sa
         rolled_at_end: true,
         content_fade: Some(RollContentFade::new(0.5, 0.0, duration / 2, Some(halfway))),
     };
+    assert_eq!(close.open_content_size((900, 500)), None);
     assert_eq!(close.advance_content(halfway, true, (900, 500)), None);
     assert_eq!(close.advance_content(halfway, false, (900, 500)), Some(0.0));
     assert_eq!(close.advance_content(halfway, false, (900, 500)), None);

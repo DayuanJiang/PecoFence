@@ -105,9 +105,7 @@ pub(super) fn on_mouseleave(
     _wparam: usize,
     _lparam: isize,
 ) -> Option<isize> {
-    let HandlerCtx {
-        view, peek_armed, ..
-    } = h;
+    let HandlerCtx { view, .. } = h;
     // Leaving the client area into our own title bar is not leaving the
     // window; leaving onto a menu / an overlapping fence is, even while the
     // cursor is still inside our RECT (see WM_NCMOUSELEAVE).
@@ -116,8 +114,7 @@ pub(super) fn on_mouseleave(
     if !inside {
         // A peek armed over the chevron / a tab must not open once the
         // pointer has left the fence.
-        window::kill_timer(hwnd, TIMER_PEEK_OPEN);
-        peek_armed.set(false);
+        timers::cancel_hover_peek(h, hwnd);
     }
     let mut guard = view.borrow_mut();
     if let Some(v) = guard.as_mut() {
@@ -192,12 +189,7 @@ pub(super) fn on_lbuttondown(
     wparam: usize,
     lparam: isize,
 ) -> Option<isize> {
-    let HandlerCtx {
-        view,
-        queue,
-        peek_armed,
-        ..
-    } = h;
+    let HandlerCtx { view, queue, .. } = h;
     let fence_id = h.fence_id;
     let x = msg::lo_i16(lparam);
     let y = msg::hi_i16(lparam);
@@ -282,8 +274,7 @@ pub(super) fn on_lbuttondown(
         if (up && !tab_up) || v.chevron_at(x, y) {
             // A press on the chevron is about to toggle the roll-up: a
             // pending hover-peek must not fire under it.
-            window::kill_timer(hwnd, TIMER_PEEK_OPEN);
-            peek_armed.set(false);
+            timers::cancel_hover_peek(h, hwnd);
             v.press_button_at(x, y);
             if focus_cleared {
                 let _ = v.redraw_content();

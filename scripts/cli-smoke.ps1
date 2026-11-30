@@ -618,9 +618,9 @@ try {
     Check "expandUpward resize --h keeps the top edge of a fence that opened downward" ($w.rect.h -eq ($was.h - 60) -and $w.rect.y -eq $was.y) "before=$($was | ConvertTo-Json -Compress) after=$($w.rect | ConvertTo-Json -Compress)"
     # Dock to top: the title row at the top edge, opening downward; the switch stays on.
     Invoke-Cli @("fence", "dock-top", $top) | Out-Null
+    Start-Sleep -Milliseconds 800
     $w = Json (Invoke-Cli @("fence", "get", $top)).Out
     Check "dock-top: the title row sits at the top, the switch stays on" ($w.expandUpward -eq $true -and $w.rolledUp -eq $true -and $w.windowRect.y -eq $work.y -and $w.rect.y -eq $work.y) "rect=$($w.rect | ConvertTo-Json -Compress) window=$($w.windowRect | ConvertTo-Json -Compress)"
-    Start-Sleep -Milliseconds 800
     Invoke-Cli @("fence", "unroll", $top) | Out-Null
     Start-Sleep -Milliseconds 800
     $w = Json (Invoke-Cli @("fence", "get", $top)).Out

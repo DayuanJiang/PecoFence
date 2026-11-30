@@ -1144,18 +1144,28 @@ impl FenceViewState {
     /// Visual origin and space reserved above the content surface, in device pixels.
     fn content_top_offsets(&self, flush_top: bool, now: Instant) -> (i32, i32) {
         let head = self.head_px();
-        if !flush_top || self.rolled_up || self.height_animating() {
+        if !flush_top {
             return (head, head);
+        }
+        let title_visible = self.title_visible_target();
+        // Keep the grid flush once a permanently hidden title has given up its space.
+        // The rolled strip can still be fading out after a quick reversal.
+        if !title_visible && self.content_y == 0 && self.fitted_title_height_px() == 0 {
+            return (0, 0);
         }
         let fold = self.folded_title_dip(self.title_reveal.value_at(now));
         let top = (head - (fold * self.scale()).round() as i32).max(0);
         // Move the visual during the tween and resize the viewport at either endpoint.
-        let viewport_top = if top == 0 && !self.title_visible_target() {
-            0
-        } else {
-            head
-        };
+        let viewport_top = if top == 0 && !title_visible { 0 } else { head };
         (top, viewport_top)
+    }
+
+    /// Place the full-size grid under the current title before the opening fade starts.
+    pub(super) fn draw_open_content(&mut self, now: Instant) -> Result<()> {
+        let flush_top = self.edge_top && self.flush_top_title_height() > 0;
+        let (top, viewport_top) = self.content_top_offsets(flush_top, now);
+        self.sync_content_layout(self.chrome_panel.size_px(), top, viewport_top)?;
+        self.redraw_content()
     }
 
     /// Draws the chrome and repaints the content if its surface changed size.
@@ -1352,10 +1362,20 @@ impl FenceViewState {
         let inset = (state.plate_top * scale).round() as i32;
         self.sync_plate_shape(inset, 1.0 - state.plate_clear);
         let mut content_resized = false;
-        if !self.rolled_up && !self.height_animating() {
-            let (top, viewport_top) = self.content_top_offsets(flush_top, now);
-            if flush_top || self.content_y != top {
-                content_resized = self.sync_top_content_layout(top, viewport_top)?;
+        if !self.rolled_up && (flush_top || self.content_y != self.head_px()) {
+            let size = self.chrome_panel.size_px();
+            // Use the expanded size during reopening. The title can reclaim its row
+            // mid-roll if the fence leaves the edge or its title mode changes.
+            let content_bounds = if self.height_animating() {
+                self.roll_anim
+                    .as_ref()
+                    .and_then(|roll| roll.open_content_size(size))
+            } else {
+                Some(size)
+            };
+            if let Some(bounds) = content_bounds {
+                let (top, viewport_top) = self.content_top_offsets(flush_top, now);
+                content_resized = self.sync_content_layout(bounds, top, viewport_top)?;
             }
         }
         self.chrome_fades.prune(now, |k| match k {
@@ -1520,12 +1540,19 @@ impl FenceViewState {
         }
         self.rail_dip = self.measure_rail_w();
         self.content_x = self.rail_px();
-        let flush_top = self.edge_top && self.flush_top_title_height() > 0;
+        // Theme, DPI and graphics-device changes can relayout while the window is
+        // still growing. Keep the content sized for where the opening will finish.
+        let opening = self.roll_anim.as_ref().filter(|roll| !roll.rolled_at_end);
+        let (content_w, content_h) = opening.map_or((w, h), |roll| roll.target_size(w));
+        let flush_top = self.edge_top
+            && self.flush_top_title_height() > 0
+            && (opening.is_some() || !self.height_animating());
         let (top, viewport_top) = self.content_top_offsets(flush_top, Instant::now());
         self.content_y = top;
-        let content_h = (h - viewport_top).max(1);
-        self.content_panel
-            .resize((w - self.content_x).max(1), content_h)?;
+        self.content_panel.resize(
+            (content_w - self.content_x).max(1),
+            (content_h - viewport_top).max(1),
+        )?;
         self.content_panel
             .visual
             .set_offset(self.content_x as f32, self.content_y as f32, 0.0);
@@ -1536,8 +1563,12 @@ impl FenceViewState {
         Ok(())
     }
 
-    fn sync_top_content_layout(&mut self, top: i32, viewport_top: i32) -> Result<bool> {
-        let (w, h) = self.chrome_panel.size_px();
+    pub(super) fn sync_content_layout(
+        &mut self,
+        (w, h): (i32, i32),
+        top: i32,
+        viewport_top: i32,
+    ) -> Result<bool> {
         let size = ((w - self.content_x).max(1), (h - viewport_top).max(1));
         let resize = self.content_panel.size_px() != size;
         if !resize && self.content_y == top {

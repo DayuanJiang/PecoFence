@@ -193,8 +193,9 @@ transparent stays transparent while the pointer is over it: no glass, rim or sha
 row hidden by `titleOnHover` stays hidden, though it still moves the fence; off by default; no
 effect at another opacity), `revealItemsOnHover` (off by default; shared by the window's tabs;
 fades icons and names in place, including List and Details rows; keyboard navigation,
-drag-and-drop and Peek keep items visible; roll-up still controls window size; applies to item
-fences outside desktop layout),
+drag-and-drop and Peek keep items visible; roll-up still controls window size; available on
+item fences; the inbox retains its setting while arranged like the desktop; `--all` skips
+tool fences and the inbox in that layout),
 `layout` icons/list/details,
 `sort` manual/name/type/date/size/openCount, `reverse`, `groupByDate`, `foldersFirst` (folders above files in a sorted fence), `labelLines` 0/1/2/3 (lines
 of the label under each icon in the icons layout; 0 shows the icons without labels),

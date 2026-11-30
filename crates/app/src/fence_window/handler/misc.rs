@@ -100,16 +100,12 @@ pub(super) fn on_app_recheck_hover(h: &HandlerCtx, hwnd: HWND) -> Option<isize> 
     let visible = desktop::is_visible(hwnd);
     let pt = window::cursor_pos();
     let inside = visible && desktop::root_ancestor(desktop::window_from_point(pt.x, pt.y)) == hwnd;
-    if inside {
-        let hit = window::send_message(hwnd, msg::WM_NCHITTEST, 0, msg::make_lparam(pt.x, pt.y));
-        if hit == msg::HTCLIENT {
-            window::track_mouse_leave(hwnd);
-        } else {
-            window::track_mouse_leave_nc(hwnd);
-        }
-    }
-    if !inside {
-        timers::cancel_hover_peek(h, hwnd);
+    let hit = inside
+        .then(|| window::send_message(hwnd, msg::WM_NCHITTEST, 0, msg::make_lparam(pt.x, pt.y)));
+    match hit {
+        Some(msg::HTCLIENT) => window::track_mouse_leave(hwnd),
+        Some(_) => window::track_mouse_leave_nc(hwnd),
+        None => timers::cancel_hover_peek(h, hwnd),
     }
     if let Ok(mut guard) = h.view.try_borrow_mut()
         && let Some(v) = guard.as_mut()
@@ -125,7 +121,7 @@ pub(super) fn on_app_recheck_hover(h: &HandlerCtx, hwnd: HWND) -> Option<isize> 
             v.resume_peek_close();
         }
         if v.rolled_up {
-            let on_title = inside && {
+            let on_title = matches!(hit, Some(msg::HTCLIENT | msg::HTCAPTION)) && {
                 let client = window::screen_to_client(hwnd, pt);
                 v.title_row_at(client.x, client.y)
             };

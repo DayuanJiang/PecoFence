@@ -857,7 +857,7 @@ impl App {
 
     pub(super) fn set_fence_reveal_items_on_hover(&mut self, fence: FenceId, on: bool) {
         let host = self.state.host_of(fence);
-        if self.state.fence(host).is_none_or(|f| f.tool.is_some()) {
+        if !self.state.can_reveal_items_on_hover(host) {
             return;
         }
         self.state.set_reveal_items_on_hover(host, on);
@@ -1166,9 +1166,9 @@ impl App {
                 skipped += 1;
                 continue;
             };
-            // The page sends the window owner for hover reveal. A queued apply or undo must
-            // not redirect it to a different window if that owner just became a tab.
-            if prop == "revealItemsOnHover" && self.state.host_of(fence) != fence {
+            // The page sends the window owner. A queued apply or undo skips an owner
+            // that became a tab or switched to the bare desktop layout.
+            if prop == "revealItemsOnHover" && !self.state.can_reveal_items_on_hover(fence) {
                 skipped += 1;
                 continue;
             }

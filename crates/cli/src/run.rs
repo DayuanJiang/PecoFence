@@ -486,11 +486,17 @@ fn for_each_fence(send: Send<'_>, make: impl Fn(String) -> Method) -> Result<Rep
             continue;
         }
         let method = make(id.clone());
-        // 像桌面一样排列: the inbox has no title row to roll up to.
+        let reveal_items =
+            matches!(&method, Method::FencesSetOption { prop, .. } if prop == "revealItemsOnHover");
+        if reveal_items && f["tool"].is_string() {
+            results.push(json!({ "fence": id, "title": title, "skipped": "tool" }));
+            continue;
+        }
+        // 像桌面一样排列: the inbox stays visible like the Windows desktop.
         let arranged = f["kind"] == "inbox"
             && f["desktopLayout"].as_bool() == Some(true)
             && f["tabs"].as_array().is_none_or(|t| t.is_empty());
-        if arranged && matches!(method, Method::FencesRoll { .. }) {
+        if arranged && (reveal_items || matches!(method, Method::FencesRoll { .. })) {
             results.push(json!({ "fence": id, "title": title, "skipped": "desktopLayout" }));
             continue;
         }
@@ -1233,13 +1239,51 @@ mod tests {
             reply.result["results"][1]["skipped"],
             json!("desktopLayout")
         );
-        // Options still go to it.
+        // Other options still go to it.
         let calls = RefCell::new(Vec::new());
         let send = fake(fences, &calls, |_| {
             Ok(Response::ok(json!({ "changed": true })))
         });
         for_each_fence(&send, set_locked).unwrap();
         assert_eq!(*calls.borrow(), vec!["a", "i"]);
+    }
+
+    #[test]
+    fn hover_reveal_batch_skips_the_desktop_and_tools_and_uses_window_owners() {
+        let mut inbox = fence("i", "Desktop", None);
+        inbox["kind"] = json!("inbox");
+        inbox["desktopLayout"] = json!(true);
+        let mut note = fence("n", "Note", None);
+        note["tool"] = json!("note");
+        let reveal = |fence| Method::FencesSetOption {
+            fence,
+            prop: "revealItemsOnHover".into(),
+            value: json!(true),
+        };
+        let calls = RefCell::new(Vec::new());
+        let send = fake(
+            json!([inbox.clone(), note, fence("a", "A", None)]),
+            &calls,
+            |_| Ok(Response::ok(json!({ "changed": true }))),
+        );
+        let reply = for_each_fence(&send, reveal).unwrap();
+        assert!(!reply.partial_failure);
+        assert_eq!(
+            reply.result["results"][0]["skipped"],
+            json!("desktopLayout")
+        );
+        assert_eq!(reply.result["results"][1]["skipped"], json!("tool"));
+        assert_eq!(*calls.borrow(), vec!["a"]);
+
+        inbox["tabs"] = json!([{ "id": "a" }]);
+        let calls = RefCell::new(Vec::new());
+        let send = fake(json!([inbox, fence("a", "A", Some("i"))]), &calls, |_| {
+            Ok(Response::ok(json!({ "changed": true })))
+        });
+        let reply = for_each_fence(&send, reveal).unwrap();
+        assert!(!reply.partial_failure);
+        assert_eq!(reply.result["results"][1]["skipped"], json!("tab"));
+        assert_eq!(*calls.borrow(), vec!["i"]);
     }
 
     #[test]
