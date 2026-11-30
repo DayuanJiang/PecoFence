@@ -1098,7 +1098,7 @@
   "打开“允许插件使用 Windows 底层功能”后才能用这些功能。": "These functions work only after you turn on “Let plugins use Windows system functions”.",
   "打开后，声明了要启动程序的插件可以启动它列出的程序。关着时这些插件照常运行，只是不能启动程序": "When on, plugins that declare programs can start the programs they list. When off, those plugins run as usual but cannot start programs",
   "插件": "Plugins",
-  "插件只能做它列出的事，每个版本都经过自动检查和审查。点一行看详情。": "A plugin can only do what it lists, and every version is checked automatically and reviewed. Click a row for details.",
+  "插件只能做它列出的事，每个版本都经过自动检查和审查。点一个插件看详情。": "A plugin can only do what it lists, and every version is checked automatically and reviewed. Click a plugin for details.",
   "插件只能做这里列出的事，每个版本都经过自动检查和审查。": "A plugin can only do what is listed here, and every version is checked automatically and reviewed.",
   "插件设置": "Plugin settings",
   "显示提示，发出提示音": "Shows notices and plays their sound",
