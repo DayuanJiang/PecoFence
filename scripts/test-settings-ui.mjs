@@ -812,6 +812,51 @@ async function runTests() {
     delete current().plugins;
     doc = await reset();
   });
+  await test('小工具 with info marks and plugin cards: the three rows have their marks, a card and its details have none and keep their lines; the search and the keyboard treat each as its own', async () => {
+    doc = await reset();
+    plCards();
+    current().plugins.status = 'offline';
+    frame.contentWindow.testRefresh();
+    await settle();
+    doc.querySelector('[data-page=tools]').click();
+    await settle(); await settle();
+    const page = doc.getElementById('page-tools'), list = doc.getElementById('pluginList'), tip = doc.getElementById('infoTip');
+    const errors = () => frame.contentWindow.testMessages.filter(m => m.name === 'pageError');
+    // The page's own rows: a mark each, the line behind it.
+    const marks = [...page.querySelectorAll('.card .info')].filter(m => m.offsetWidth > 0);
+    assert(marks.map(m => m.previousElementSibling.textContent).join('|') === '小工具|用自己的脚本|允许插件使用 Windows 底层功能', 'Marks on the page: ' + marks.map(m => m.previousElementSibling.textContent).join('|'));
+    assert(marks.every(m => m.nextElementSibling.matches('.s.more') && m.nextElementSibling.offsetHeight === 0), 'A line of a marked row shows in its row');
+    // The list: no mark, no hidden line; the card of the store out of reach, a card and the details show their lines.
+    plRows()[2].click();
+    await settle();
+    assert(!list.querySelector('.info, .s.more'), 'A mark or a hidden line in the plugin list');
+    const shown = (el) => el && el.offsetHeight > 0 && el.textContent.trim().length > 0;
+    const offline = list.firstElementChild, card = plRows()[2], panel = list.querySelector('.pl-detail[data-plugin="c"]');
+    assert(shown(offline.querySelector('.t')) && shown(offline.querySelector('.s')), 'The card of the store out of reach lost its line');
+    assert(shown(card.querySelector('.pl-meta')) && shown(card.querySelector('.pl-desc')) && shown(panel.querySelector('.pl-head .pl-meta')) && shown(panel.querySelector('ul.s')) && shown(panel.querySelector('.pl-form .t')), 'A card or its details lost a line');
+    // The keyboard on a card's name or in its details: no tip (they have no mark); on a row's switch: its tip.
+    const key = (el) => { plKey(doc.body, 'Tab'); el.focus(); };
+    key(card.querySelector('.t'));
+    assert(!tip.classList.contains('on'), 'A tip for a plugin card');
+    key(panel.querySelector('button'));
+    assert(!tip.classList.contains('on'), 'A tip for the details');
+    key(page.querySelector('[data-bind="tools.enabled"]'));
+    assert(tip.classList.contains('on') && tip.textContent.includes('脚本也全部停下'), 'No tip for the 小工具 switch: ' + tip.textContent);
+    // 查找设置: a row by a word of its hidden line (the pick shows the line), a plugin by its name (the keyboard on the card's name, no tip).
+    const box = doc.getElementById('settingsSearch'), hits = () => [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(x => x.textContent);
+    const find = async (text) => { box.focus(); box.value = text; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle(); return hits(); };
+    assert((await find('脚本也全部停下'))[0] === '小工具', 'By a row\'s line: ' + hits().join('|'));
+    plKey(box, 'Enter');
+    await settle();
+    assert(tip.classList.contains('on') && tip.textContent.includes('脚本也全部停下'), 'The pick of a row did not show its line');
+    assert((await find('author-c'))[0] === 'Plugin c', 'By a plugin\'s author: ' + hits().join('|'));
+    plKey(box, 'Enter');
+    await settle();
+    assert(doc.activeElement.matches('.pl-row[data-plugin="c"] .t') && !tip.classList.contains('on'), 'The pick of a plugin: ' + doc.activeElement.outerHTML.slice(0, 80) + ' tip=' + tip.classList.contains('on'));
+    assert(!errors().length, 'Page errors: ' + JSON.stringify(errors()));
+    delete current().plugins;
+    doc = await reset();
+  });
   await test('Plugin cards in every language: no text is cut or wider than its card, a long name wraps', async () => {
     doc = await reset();
     plCards();
