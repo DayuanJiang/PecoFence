@@ -41,6 +41,9 @@ pub(super) struct Usage {
     startup_ms: u64,
     /// The watchdog started this run because the one before ended with a crash's exit code.
     restarted: bool,
+    /// The local day of this start: only that day's report says how the start went and how
+    /// the run before it ended.
+    start_day: String,
 }
 
 /// The local date (`2026-11-14`) and the second of the day, for the recorder.
@@ -111,6 +114,7 @@ impl App {
             written: Instant::now(),
             startup_ms: self.started.elapsed().as_millis() as u64,
             restarted: args.restarted_after_crash.is_some(),
+            start_day: local_now().0,
         });
         let Some(last_app) = self.sync_usage() else {
             // Off before this start (unticked in Setup, say): a file an earlier installation
@@ -247,29 +251,125 @@ impl App {
         // The private commit: the working set is handed back whenever the program is idle.
         let memory_mb = pecofence_platform::memstats::MemoryStats::current()
             .map_or(0, |m| m.private_commit as u64 >> 20);
-        let startup_ms = run.startup_ms;
-        let (crashed, cut_off) = self.previous_run_end();
-        // The exit code tells a crash also when the run had no time to log it.
-        let (crashed, cut_off) = (crashed || run.restarted, cut_off && !run.restarted);
+        let (crashed, cut_off, words) = self.previous_run_end();
+        let start = Start {
+            day: run.start_day.clone(),
+            startup_ms: run.startup_ms,
+            // The exit code tells a crash also when the run had no time to log it.
+            crashed: crashed || run.restarted,
+            cut_off: cut_off && !run.restarted,
+            words,
+        };
         let edition = feedback::install_kind(self.portable);
         let windows = format!("10.0.{}", desktop::os_build());
         recorder::update(move |report| {
+            // What a start of another version found that day is left to that version.
+            let before = match report.app == env!("CARGO_PKG_VERSION") {
+                true => report.health.take(),
+                false => serde_json::json!({ "memoryMB": report.health["memoryMB"] }),
+            };
+            report.health = health(&before, &report.day, &start, memory_mb);
             report.app = env!("CARGO_PKG_VERSION").to_string();
             report.edition = edition;
             report.windows = windows;
             report.language = pecofence_core::i18n::language().tag().to_string();
             report.settings = settings.into();
             report.state = state;
-            // Whether a start of the day found that the run before it crashed, or that it was
-            // cut off (hung and ended, ended from Task Manager, power lost).
-            let crashed = crashed || report.health["crashed"] == true;
-            let cut_off = cut_off || report.health["cutOff"] == true;
-            // The most the program held at one of the day's writes.
-            let memory_mb = memory_mb.max(report.health["memoryMB"].as_u64().unwrap_or(0));
-            report.health = serde_json::json!({
-                "startupMs": startup_ms, "memoryMB": memory_mb,
-                "crashed": crashed, "cutOff": cut_off,
-            });
         });
+    }
+}
+
+/// What this run's start tells a report.
+struct Start {
+    day: String,
+    startup_ms: u64,
+    crashed: bool,
+    cut_off: bool,
+    /// `feedback::end_words` of the run before it.
+    words: Vec<(&'static str, &'static str)>,
+}
+
+/// The `health` of the report of `day`, which held `before`: the most memory the program held
+/// at one of the day's writes, and on the day of the start how long the start took, whether a
+/// start of that day found that the run before it crashed or was cut off (hung and ended,
+/// ended from Task Manager, power lost), and the words about the last such run. A day the
+/// program only ran on says nothing about a start.
+fn health(
+    before: &serde_json::Value,
+    day: &str,
+    start: &Start,
+    memory_mb: u64,
+) -> serde_json::Value {
+    let memory_mb = memory_mb.max(before["memoryMB"].as_u64().unwrap_or(0));
+    if day != start.day {
+        return serde_json::json!({ "memoryMB": memory_mb });
+    }
+    let mut health = serde_json::json!({
+        "startupMs": start.startup_ms, "memoryMB": memory_mb,
+        "crashed": start.crashed || before["crashed"] == true,
+        "cutOff": start.cut_off || before["cutOff"] == true,
+    });
+    for name in ["crashKind", "crashIn", "stoppedIn"] {
+        let word = start
+            .words
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, w)| *w);
+        // An earlier start's words stay only while this start found a normal end.
+        let kept = before[name].as_str().filter(|_| start.words.is_empty());
+        if let Some(word) = word.or(kept) {
+            health[name] = word.into();
+        }
+    }
+    health
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn health_says_how_a_start_went_only_on_the_day_of_that_start() {
+        let start = |words: &[(&'static str, &'static str)], crashed, cut_off| Start {
+            day: "2026-11-27".into(),
+            startup_ms: 420,
+            crashed,
+            cut_off,
+            words: words.to_vec(),
+        };
+        let crash = [
+            ("crashKind", "exception"),
+            ("crashIn", "other"),
+            ("stoppedIn", "shell_menu"),
+        ];
+        let found_crash = start(&crash, true, false);
+        let first = health(&json!({}), "2026-11-27", &found_crash, 31);
+        assert_eq!(
+            first,
+            json!({ "startupMs": 420, "memoryMB": 31, "crashed": true, "cutOff": false,
+                "crashKind": "exception", "crashIn": "other", "stoppedIn": "shell_menu" })
+        );
+        // Written again by the same run: the same, with the most memory.
+        assert_eq!(health(&first, "2026-11-27", &found_crash, 12), first);
+        // The next start of the day found a normal end: the day still says what the first found.
+        let normal = start(&[], false, false);
+        assert_eq!(health(&first, "2026-11-27", &normal, 12), first);
+        // One that found a run cut off: both flags, and the words of this last one alone.
+        let cut = health(
+            &first,
+            "2026-11-27",
+            &start(&[("stoppedIn", "asleep")], false, true),
+            40,
+        );
+        assert_eq!(
+            cut,
+            json!({ "startupMs": 420, "memoryMB": 40, "crashed": true, "cutOff": true,
+                "stoppedIn": "asleep" })
+        );
+        // The program runs on past midnight: the next day had no start and says nothing of one.
+        let next = health(&json!({}), "2026-11-28", &found_crash, 33);
+        assert_eq!(next, json!({ "memoryMB": 33 }));
+        assert_eq!(health(&next, "2026-11-28", &found_crash, 30), next);
     }
 }

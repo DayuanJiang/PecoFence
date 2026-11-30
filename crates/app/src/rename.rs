@@ -29,19 +29,6 @@ pub enum RenameTarget {
     PluginLine(FenceId, usize),
 }
 
-/// Why an active rename session closed. Only a keyboard close (`Enter` or `Esc` in the box)
-/// while the popup still owned the foreground returns keyboard focus to the fence behind it;
-/// clicking another window, opening a replacement box or programmatic closes never steal focus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CloseReason {
-    Keyboard,
-    External,
-}
-
-fn should_restore_focus(reason: CloseReason, had_keyboard: bool) -> bool {
-    reason == CloseReason::Keyboard && had_keyboard
-}
-
 struct RenameSession {
     /// The tip under the box that says why Enter did not take the name (`show_hint`); made
     /// when first needed. Before `window`: it goes first.
@@ -98,6 +85,10 @@ struct ItemBox {
     /// A plugin's box of several lines: Enter starts a new line, the box keeps its height and
     /// scrolls (the note editor's control and keys).
     breaks: bool,
+    /// A row's name box (list and details views) is as wide as the name it holds, as File
+    /// Explorer's: the narrowest and the widest it may be in px, the widest being the name
+    /// column. (0, 0): the box keeps the width it opened with.
+    row_w: (i32, i32),
 }
 
 /// A fence title or a tab's caption as it is drawn (`FenceWindow::title_text_place`): `x` px
@@ -169,6 +160,7 @@ fn title_box_place(r: RECT, dpi: u32, title: &TitlePlace) -> (RECT, ItemBox) {
         max_lines: 1,
         align,
         breaks: false,
+        row_w: (0, 0),
     };
     (rect, item_box)
 }
@@ -295,6 +287,7 @@ pub fn begin_line_input(
         max_lines: 1,
         align: TitleAlign::Left,
         breaks: lines > 1,
+        row_w: (0, 0),
     };
     let face = pecofence_platform::fonts::text_face();
     // The control breaks lines at "\r\n" only.
@@ -389,10 +382,11 @@ pub fn rename_hidden_suffix(display_name: &str, file_name: &str, is_folder: bool
 
 /// A name no file can have: empty once Win32 drops trailing dots and spaces, or holding a
 /// reserved character or one of the 32 control characters Windows refuses (a NUL would end
-/// the name early in the rename call).
+/// the name early in the rename call). The DEL character (what Ctrl+Backspace typed into an
+/// EDIT control) is refused as well: Windows would take it, and no one could see or type it.
 pub fn invalid_file_name(name: &str) -> bool {
     let name = name.trim().trim_end_matches(['.', ' ']);
-    name.is_empty() || has_reserved_char(name) || name.chars().any(|c| c < ' ')
+    name.is_empty() || has_reserved_char(name) || name.chars().any(|c| c < ' ' || c == '\u{7f}')
 }
 
 /// The characters Explorer refuses in a file name.
@@ -477,6 +471,7 @@ fn item_box_place(
                 max_lines: ITEM_BOX_MAX_LINES,
                 align: TitleAlign::Center,
                 breaks: false,
+                row_w: (0, 0),
             }
         }
         None => {
@@ -496,6 +491,7 @@ fn item_box_place(
                 max_lines: 1,
                 align: TitleAlign::Left,
                 breaks: false,
+                row_w: (min_w.min(r.right - r.left), r.right - r.left),
             }
         }
     };
@@ -512,6 +508,28 @@ pub fn item_rename_h(text_scale: f32) -> f32 {
 /// show keeps the caret in view instead. Rows keep their one line.
 fn fit_item_box(window: &Window, ctl: &edit::EditControl, b: &ItemBox) {
     if b.max_lines <= 1 {
+        // A row's name: the box is as wide as the name, with room for the caret and the next
+        // letter, between its narrowest width and the name column (the list view's column is
+        // the whole row: a box across the fence for a name of five letters).
+        let (narrowest, widest) = b.row_w;
+        if widest > 0 {
+            let r = window.window_rect();
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            let want =
+                (ctl.text_width() + 2 * b.edit_x + ctl.line_height()).clamp(narrowest, widest);
+            if want != w {
+                tracing::debug!(
+                    from = w,
+                    to = want,
+                    widest,
+                    "row rename box follows its text"
+                );
+                let _ = window.set_bounds(r.left, r.top, want, h);
+                ctl.set_bounds(b.edit_x, (h - b.line_h) / 2, want - 2 * b.edit_x, b.line_h);
+                ctl.scroll_caret();
+                paint::invalidate(window.hwnd());
+            }
+        }
         return;
     }
     let count = ctl.line_count();
@@ -585,7 +603,7 @@ fn begin_rename_at(
     // title's.
     let font = item_box.map(|(_, face, weight)| (face, weight));
     let item_box = item_box.map(|(b, _, _)| b);
-    end_active_with(false, CloseReason::External);
+    end_active(false);
     CLASS.with(|c| {
         if c.borrow().is_none() {
             *c.borrow_mut() = WindowClass::register(RENAME_CLASS, ClassOptions::default()).ok();
@@ -605,7 +623,7 @@ fn begin_rename_at(
         move |hwnd: HWND, message: u32, wparam: usize, _lparam: isize| -> Option<isize> {
             match message {
                 msg::WM_COMMAND if msg::hi_u16(wparam) == edit::EN_KILLFOCUS => {
-                    end_active_with(true, CloseReason::External);
+                    end_active(true);
                     Some(0)
                 }
                 // The text changed: an icon's name box follows its lines, and the hint about
@@ -764,12 +782,46 @@ fn begin_rename_at(
     });
     // Painted now and on screen before the caller takes the name off the icon or the title:
     // painted when the message loop was next idle, the box came one to two frames after the
-    // name had gone. Windows shows a new window a frame after its first paint, so this waits
-    // for that frame (16 ms at 60 Hz).
+    // name had gone. Windows shows a new window a frame after its first paint. A title's and
+    // a plugin row's box wait for that frame here (16 ms at 60 Hz). An icon's box does not:
+    // the App takes the name off the icon when a worker has seen the frame
+    // (`notify_when_shown`). Waiting here held the UI thread for that long, 61 ms on the test
+    // boxes, and the box showed two refreshes later than the name box of Windows' desktop.
     let shown = ACTIVE.with(|a| a.borrow().as_ref().map(|s| s.window.hwnd()));
     if let Some(hwnd) = shown {
         window::paint_now(hwnd);
+        if !matches!(target, RenameTarget::Item(_)) {
+            dwm::wait_for_frame();
+        }
+    }
+}
+
+/// Posts `WM_APP_NAME_BOX_SHOWN` to `control` once Windows has put the windows on screen
+/// again, from a worker thread that waits for that frame: the name box painted just now is
+/// on screen then.
+pub fn notify_when_shown(control: HWND) {
+    let control = control.0 as isize;
+    let spawned = std::thread::Builder::new()
+        .name("pecofence-name-box".into())
+        .spawn(move || {
+            dwm::wait_for_frame();
+            window::post_message(
+                HWND(control as *mut core::ffi::c_void),
+                crate::commands::WM_APP_NAME_BOX_SHOWN,
+                0,
+                0,
+            );
+        });
+    if let Err(error) = spawned {
+        // No thread: the frame is waited for here, as before.
+        tracing::warn!(%error, "name box: no worker to wait for its frame");
         dwm::wait_for_frame();
+        window::post_message(
+            HWND(control as *mut core::ffi::c_void),
+            crate::commands::WM_APP_NAME_BOX_SHOWN,
+            0,
+            0,
+        );
     }
 }
 
@@ -791,12 +843,14 @@ fn on_key(vk: u32) -> bool {
                     s.submit = vk == msg::VK_RETURN;
                 }
             });
-            end_active_with(true, CloseReason::Keyboard);
+            end_active(true);
         }
         return ends;
     }
+    // Tab takes the name as Enter does (on Windows' desktop too); it did nothing.
+    const VK_TAB: u32 = 0x09;
     match vk {
-        k if k == msg::VK_RETURN => {
+        k if k == msg::VK_RETURN || k == VK_TAB => {
             // Explorer keeps the editor open on a name with a reserved character; the App says
             // why. An emptied box commits as before (`rename_item_file` keeps the name then).
             let kept = ACTIVE.with(|a| {
@@ -804,19 +858,26 @@ fn on_key(vk: u32) -> bool {
                 let Some(s) = a.as_ref() else {
                     return false;
                 };
-                if matches!(s.target, RenameTarget::Item(_)) && has_reserved_char(&s.edit.text()) {
+                let RenameTarget::Item(item) = s.target else {
+                    return false;
+                };
+                let name = s.edit.text().replace(['\r', '\n'], "");
+                if has_reserved_char(&name) {
                     s.queue.push(Command::RenameItemInvalid);
-                    return true;
+                } else {
+                    // The App looks at the name first: one another file has keeps the box
+                    // open with the reason under it, any other closes it (`end_active`).
+                    s.queue.push(Command::RenameItemEnter { item, name });
                 }
-                false
+                true
             });
             if !kept {
-                end_active_with(true, CloseReason::Keyboard);
+                end_active(true);
             }
             true
         }
         k if k == msg::VK_ESCAPE => {
-            end_active_with(false, CloseReason::Keyboard);
+            end_active(false);
             true
         }
         _ => false,
@@ -827,24 +888,83 @@ fn on_key(vk: u32) -> bool {
 /// the user is looking; it goes when the text changes or the box closes. False when no name
 /// box is open.
 pub fn show_hint(text: &str) -> bool {
-    ACTIVE.with(|a| {
+    // The tip is out of the session while it is made and shown: showing it can let the name
+    // box paint, and the paint asks the session for the box's colours.
+    let taken = ACTIVE.with(|a| {
         let mut a = a.borrow_mut();
-        let Some(s) = a.as_mut() else {
-            return false;
-        };
-        let hwnd = s.window.hwnd();
-        if s.hint.is_none() {
-            s.hint = Tooltip::create(hwnd, s.dark)
-                .map_err(|e| tracing::warn!(error = %e, "name box: no window for its hint"))
-                .ok();
+        let s = a.as_mut()?;
+        Some((s.window.hwnd(), s.dark, s.hint.take()))
+    });
+    let Some((hwnd, dark, tip)) = taken else {
+        return false;
+    };
+    let tip = tip.or_else(|| {
+        Tooltip::create(hwnd, dark)
+            .map_err(|e| tracing::warn!(error = %e, "name box: no window for its hint"))
+            .ok()
+    });
+    let Some(mut tip) = tip else {
+        return false;
+    };
+    let r = window::window_rect(hwnd);
+    tip.show(text, r.left, r.bottom + 4, r.top - 4);
+    tracing::debug!(at = ?(r.left, r.bottom + 4), "name box: hint shown under it");
+    ACTIVE.with(|a| {
+        if let Some(s) = a.borrow_mut().as_mut() {
+            s.hint = Some(tip);
         }
-        let r = window::window_rect(hwnd);
-        let Some(tip) = s.hint.as_mut() else {
-            return false;
-        };
-        tip.show(text, r.left, r.bottom + 4, r.top - 4);
-        tracing::debug!(at = ?(r.left, r.bottom + 4), "name box: hint shown under it");
-        true
+    });
+    true
+}
+
+/// The most UTF-16 units the name box of a file in a folder whose path is `folder_len` units
+/// long may take, with `hidden_len` units of an extension that is not shown: 255 for the file
+/// name and 259 for the whole path, as Explorer's name box stops (a longer name failed at Enter
+/// with the system's error text, and the typed name was lost). `current_len`: the name the box
+/// opens with. Where that is longer already than the path would leave, the file lives past 259
+/// characters (long paths are on, or a program that knows them made it) and can be renamed
+/// there: only the name's own 255 hold, where the box used to take one character.
+pub fn name_limit(folder_len: usize, hidden_len: usize, current_len: usize) -> usize {
+    let by_name = 255usize.saturating_sub(hidden_len).max(1);
+    let by_path = 259usize
+        .saturating_sub(folder_len + 1)
+        .saturating_sub(hidden_len);
+    if by_path < current_len {
+        by_name
+    } else {
+        by_name.min(by_path).max(1)
+    }
+}
+
+/// Puts `text` into the open name box in place of what it holds, the caret after it (a typed
+/// name that comes back with the box).
+pub fn set_active_text(text: &str) {
+    // The control tells its owner about the change: nothing of the session is borrowed then.
+    let edit = ACTIVE.with(|a| a.borrow().as_ref().map(|s| s.edit.handle()));
+    if let Some(edit) = edit {
+        edit.select(0, usize::MAX);
+        edit.replace_selection(text);
+    }
+}
+
+/// The open name box takes at most `units` UTF-16 units from here on (typing and pasting).
+pub fn limit_active(units: usize) {
+    ACTIVE.with(|a| {
+        if let Some(s) = a.borrow().as_ref() {
+            s.edit.set_limit(units);
+            tracing::debug!(units, "name box: longest name it takes");
+        }
+    });
+}
+
+/// The text in the open name box of `item` now, without line breaks; None when that icon's
+/// name box is not the one that is open.
+pub fn active_item_text(item: ItemId) -> Option<String> {
+    ACTIVE.with(|a| {
+        let a = a.borrow();
+        let s = a.as_ref()?;
+        matches!(s.target, RenameTarget::Item(i) if i == item)
+            .then(|| s.edit.text().replace(['\r', '\n'], ""))
     })
 }
 
@@ -863,10 +983,6 @@ pub fn active_fence() -> Option<FenceId> {
 
 /// Finishes the active session (if any). `commit` pushes the new title or item name.
 pub fn end_active(commit: bool) {
-    end_active_with(commit, CloseReason::External);
-}
-
-fn end_active_with(commit: bool, reason: CloseReason) {
     // `try_with`: when the app quits with a name box open, the box is destroyed while the
     // thread-local is torn down, and its EN_KILLFOCUS comes back here (a panic at exit before).
     let session = ACTIVE.try_with(|a| a.borrow_mut().take()).ok().flatten();
@@ -874,7 +990,6 @@ fn end_active_with(commit: bool, reason: CloseReason) {
         // Closed by its own keys (Enter, Esc), not by a click elsewhere: the keyboard is still
         // here and goes on to the fence below. Read before the popup is destroyed.
         let had_keyboard = desktop::foreground_window() == s.window.hwnd();
-        let restore_focus = should_restore_focus(reason, had_keyboard);
         if commit && !s.committed {
             s.committed = true;
             let text = s.edit.text();
@@ -889,7 +1004,7 @@ fn end_active_with(commit: bool, reason: CloseReason) {
                     s.queue.push(Command::RenameItemCommit {
                         item,
                         name,
-                        restore_focus: restore_focus.then_some(s.fence),
+                        restore_focus: had_keyboard.then_some(s.fence),
                     })
                 }
                 RenameTarget::PluginLine(fence, row) => {
@@ -911,7 +1026,7 @@ fn end_active_with(commit: bool, reason: CloseReason) {
                     s.queue.push(Command::ItemRenameCancelled {
                         fence: s.fence,
                         item,
-                        restore_focus,
+                        restore_focus: had_keyboard,
                     });
                 }
                 RenameTarget::PluginLine(fence, row) => {
@@ -930,15 +1045,8 @@ fn end_active_with(commit: bool, reason: CloseReason) {
         }
         match s.target {
             RenameTarget::Fence(fence) | RenameTarget::PluginLine(fence, _) => {
-                tracing::debug!(
-                    %fence,
-                    commit,
-                    ?reason,
-                    had_keyboard,
-                    restore_focus,
-                    "fence name box closed"
-                );
-                if restore_focus {
+                tracing::debug!(%fence, commit, had_keyboard, "fence name box closed");
+                if had_keyboard {
                     s.queue.push(Command::FocusFence(fence));
                 }
             }
@@ -947,9 +1055,7 @@ fn end_active_with(commit: bool, reason: CloseReason) {
                     fence = %s.fence,
                     %item,
                     commit,
-                    ?reason,
                     had_keyboard,
-                    restore_focus,
                     "item name box closed"
                 );
             }
@@ -962,9 +1068,8 @@ fn end_active_with(commit: bool, reason: CloseReason) {
 #[cfg(test)]
 mod tests {
     use super::{
-        CloseReason, ITEM_BOX_MAX_LINES, TitlePlace, box_colors, has_reserved_char,
-        invalid_file_name, item_box_place, rename_hidden_suffix, rename_select_len,
-        should_restore_focus, title_box_place,
+        ITEM_BOX_MAX_LINES, TitlePlace, box_colors, has_reserved_char, invalid_file_name,
+        item_box_place, rename_hidden_suffix, rename_select_len, title_box_place,
     };
     use pecofence_core::TitleAlign;
     use pecofence_platform::RECT;
@@ -1160,6 +1265,27 @@ mod tests {
     }
 
     #[test]
+    fn the_name_box_stops_where_the_path_is_full() {
+        // A file on the desktop (C:\Users\pf\Desktop, 19) with a hidden .txt: 259 - 20 - 4.
+        assert_eq!(super::name_limit(19, 4, 8), 235);
+        // A short folder: the file name's own 255, less the hidden extension.
+        assert_eq!(super::name_limit(2, 4, 8), 251);
+        assert_eq!(super::name_limit(2, 0, 8), 255);
+        // A deep folder that the name still fits: what the path leaves.
+        assert_eq!(super::name_limit(250, 4, 3), 4);
+    }
+
+    #[test]
+    fn a_file_past_the_longest_path_keeps_a_name_box_that_takes_a_name() {
+        // The folder alone is longer than 259: the box took one character, so the file could
+        // not be renamed in a fence at all (File Explorer renames it).
+        assert_eq!(super::name_limit(300, 4, 12), 251);
+        assert_eq!(super::name_limit(300, 0, 12), 255);
+        // The folder fits, the name it has does not: the same.
+        assert_eq!(super::name_limit(250, 4, 12), 251);
+    }
+
+    #[test]
     fn names_no_file_can_have_are_invalid() {
         assert!(invalid_file_name(""));
         assert!(invalid_file_name("   "));
@@ -1169,6 +1295,7 @@ mod tests {
         assert!(invalid_file_name("what?"));
         assert!(invalid_file_name("note.txt\0junk"));
         assert!(invalid_file_name("a\tb"));
+        assert!(invalid_file_name("abc def\u{7f}"));
         assert!(!invalid_file_name("note"));
         assert!(!invalid_file_name("report.txt"));
         // Trailing dots and spaces are dropped by Win32, not refused.
@@ -1219,13 +1346,5 @@ mod tests {
             rename_select_len("报告.docx", r"C:\d\报告.docx", false),
             Some(2)
         );
-    }
-
-    #[test]
-    fn rename_only_restores_focus_after_keyboard_close_with_foreground() {
-        assert!(should_restore_focus(CloseReason::Keyboard, true));
-        assert!(!should_restore_focus(CloseReason::Keyboard, false));
-        assert!(!should_restore_focus(CloseReason::External, true));
-        assert!(!should_restore_focus(CloseReason::External, false));
     }
 }

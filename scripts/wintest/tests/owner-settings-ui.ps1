@@ -1,6 +1,6 @@
 # The settings page after the review of 2026-11-12 (drop-down lists, 查找设置, the keyboard in the
 # nav, swatch rows and tile captions at the default size, the smallest window, text contrast, the
-# rule editor, the example themes, wording, 视图 and 排序方式 on 栅栏, the nav's selected row).
+# rule editor, the theme cards, wording, 视图 and 排序方式 on 栅栏, the nav's selected row).
 # A debug build (build.sh --debug, run.sh --bin target/wintest-bin-debug): the page is read over
 # CDP, the keys and clicks are real.
 $mine = '季度报告 第三季度.docx', '照片.jpg', '预算表 2026 年度汇总（最终版）.xlsx'
@@ -39,15 +39,14 @@ function FindSetting($text) {
   return @(Js "(() => { const b = document.getElementById('settingsSearch'); b.focus(); b.value = $q; b.dispatchEvent(new Event('input', { bubbles: true })); return [...document.querySelectorAll('#settingsSearchList [role=option] b')].map(x => x.textContent); })()")
 }
 
-Case 'the example themes show at the first click on 自定义'
+Case 'a ready-made theme is one click on its card'
+# theme-cards.ps1 has the rest (every card, the list of theme files, the old example files).
 $before = @(Explorers).Count
-PageClick 'label.tile-custom'
-$names = JsWait "(() => { const s = document.getElementById('customTheme'); return !s.disabled && s.options.length === 3 ? [...s.options].map(o => o.text).join('|') : null; })()" 8
-Check 'the list shows the three examples' ([bool]$names) "list=$names; help=$(Js "document.getElementById('customThemeHelp').textContent")"
+PageClick '.tile:has(input[value="builtin:warm"])'; Start-Sleep -Milliseconds 1200
 $theme = (PfJson settings get).customTheme
-Check 'the first one is in use' ((Js "document.getElementById('customTheme').value") -and $theme) "customTheme=$theme"
-Check 'no Explorer window opened' (@(Explorers).Count -eq $before) "$(@(Explorers) -join '; ')"
-Shot 'themes-first-click'
+Check 'the card of 暖色 applies it' ($theme -eq 'builtin:warm' -and (Js "document.querySelector('input[name=themeStyle]:checked').value") -eq 'builtin:warm') "customTheme=$theme"
+Check 'no Explorer window opened and no themes folder was made' (@(Explorers).Count -eq $before -and -not (Test-Path "$PfApp\config\themes")) "$(@(Explorers) -join '; ')"
+Shot 'themes-card-click'
 PageClick 'label.tile-fluent'; Start-Sleep -Milliseconds 600
 
 Case 'drop-down lists: the page draws the open list, the keys are the system''s'

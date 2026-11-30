@@ -81,6 +81,10 @@ pub(super) struct Plugins {
     /// The plugin whose install warning the page shows again (the index changed what it may do
     /// while the warning was open): in the one state sent right after the refused 安装.
     ask: Option<String>,
+    /// Usage statistics: the settings window was open when the index was last asked for.
+    asked_open: bool,
+    /// Usage statistics: `plugin_store` was recorded in this run (once is enough).
+    told_unread: bool,
     done: Arc<Mutex<Vec<Done>>>,
 }
 
@@ -135,13 +139,40 @@ fn test_url(test_instance: bool) -> Option<String> {
     url.filter(|u| test_instance && u.starts_with("http://127.0.0.1:"))
 }
 
-/// The first address that answers (each gets 8 s).
-fn get_first(urls: &[String]) -> Result<Vec<u8>, String> {
+/// Why an address gave no index or file, in fixed words: an error's own text names the address,
+/// which the log shared with feedback leaves out (feedback #233: six failed installs, no reason).
+fn failure(error: &str) -> &'static str {
+    if error.starts_with("no answer from ") || error.contains(" took longer than ") {
+        "no answer in time"
+    } else if error.starts_with("HTTP ") {
+        "another status than 200"
+    } else if error.starts_with("WinHttp") {
+        "no connection"
+    } else if error.contains("signature") {
+        "signature"
+    } else if error.starts_with("an older index") {
+        "older than the one kept"
+    } else {
+        "not as expected"
+    }
+}
+
+/// The status of an answer that was not 200 ("HTTP 404 from …").
+fn status_of(error: &str) -> Option<u32> {
+    error.strip_prefix("HTTP ")?.split(' ').next()?.parse().ok()
+}
+
+/// The first address that answers with at most `max` bytes (each gets `wait`).
+fn get_first(urls: &[String], max: usize, wait: std::time::Duration) -> Result<Vec<u8>, String> {
     let mut errors = Vec::new();
-    for url in urls {
-        match super::updates::get_in_time(url, "") {
+    for (i, url) in urls.iter().enumerate() {
+        match super::updates::get_within(url, "", max, wait) {
             Ok(body) => return Ok(body),
-            Err(e) => errors.push(e),
+            Err(e) => {
+                let (address, reason, status) = (i + 1, failure(&e), status_of(&e));
+                tracing::warn!(url, address, reason, ?status, error = %e, "plugins: file not taken from this address");
+                errors.push(e);
+            }
         }
     }
     Err(errors.join("; "))
@@ -151,12 +182,14 @@ fn get_first(urls: &[String]) -> Result<Vec<u8>, String> {
 /// wrong or missing signature, or a serial lower than `serial` of the index kept, counts as no
 /// index there).
 fn fetch_index(test: Option<String>, serial: u64) -> Result<(Index, Vec<u8>), (bool, String)> {
-    let urls = test
-        .clone()
-        .map_or_else(|| list::index_urls().to_vec(), |u| vec![u]);
+    let urls = test.clone().map_or_else(
+        || list::index_urls().to_vec(),
+        |u| list::test_index_urls(&u),
+    );
     let (mut errors, mut came) = (Vec::new(), false);
-    for url in urls {
-        let got = super::updates::get_in_time(&url, "").and_then(|bytes| {
+    for (i, url) in urls.into_iter().enumerate() {
+        let got = super::updates::get_within(&url, "", list::MAX_INDEX, super::updates::INDEX_WAIT);
+        let got = got.and_then(|bytes| {
             came = true;
             let sig = super::updates::get_in_time(&format!("{url}.sig"), "");
             match sig {
@@ -181,7 +214,10 @@ fn fetch_index(test: Option<String>, serial: u64) -> Result<(Index, Vec<u8>), (b
                 return Ok((index, bytes));
             }
             Err(e) => {
-                tracing::warn!(url, error = %e, "plugins: index not taken from this address");
+                // The address by its place in the list (1 to 3 index-3.json from GitHub,
+                // jsDelivr and the website, 4 to 6 index.json from the same).
+                let (address, reason, status) = (i + 1, failure(&e), status_of(&e));
+                tracing::warn!(url, address, reason, ?status, error = %e, "plugins: index not taken from this address");
                 errors.push(e);
             }
         }
@@ -208,14 +244,26 @@ fn download(
             Some(index) => vec![list::test_file_url(index, commit, id, name)],
             None => list::file_urls(commit, id, name).to_vec(),
         };
-        let bytes = get_first(&urls).map_err(|e| (false, e))?;
+        // Up to the size the index gives it (a plugin file may have 5 MB), with time for it. A
+        // larger answer is not the index's file either.
+        let (max, wait) = (file.size as usize, super::updates::wait_for(file.size));
+        let differs = || {
+            (
+                true,
+                format!("{name}: size or SHA-256 differs from the index"),
+            )
+        };
+        let bytes = get_first(&urls, max, wait).map_err(|e| {
+            if pecofence_platform::http::larger_than(&e, max) {
+                differs()
+            } else {
+                (false, e)
+            }
+        })?;
         if bytes.len() as u64 != file.size
             || pecofence_platform::http::sha256_hex(&bytes) != file.sha256
         {
-            return Err((
-                true,
-                format!("{name}: size or SHA-256 differs from the index"),
-            ));
+            return Err(differs());
         }
         // The index checked the name: parts of letters, digits, '.', '_' and '-'.
         let path = dir.join(name);
@@ -416,12 +464,27 @@ impl App {
         p.usable().then(|| crate::web_plugin::Plugin {
             id: id.to_string(),
             dir: p.dir.clone(),
-            network: p.manifest.permissions.network.clone(),
+            // The page reaches internet hosts itself; this computer, the local network and
+            // IPv6 addresses only through pf.http, which keeps their rules (interface 3).
+            network: (p.manifest.permissions.network.iter())
+                .filter(|h| pecofence_core::plugins::page_reaches(h))
+                .cloned()
+                .collect(),
             links: p.manifest.permissions.links.clone(),
             background: p.manifest.permissions.background,
             clipboard_read: p.manifest.permissions.clipboard.reads(),
             media: p.manifest.permissions.media.reads(),
             apps: !p.manifest.permissions.apps.is_empty(),
+            asks: crate::web_plugin::Asks {
+                camera: p.manifest.permissions.camera,
+                microphone: p.manifest.permissions.microphone,
+                location: p.manifest.permissions.location,
+                notify: p.manifest.permissions.notify,
+                screen: p.manifest.permissions.screen,
+                webrtc: p.manifest.permissions.webrtc,
+            },
+            pointer: p.manifest.permissions.pointer,
+            focus: p.manifest.permissions.focus,
         })
     }
 
@@ -488,8 +551,22 @@ impl App {
         self.migrate_tools(true);
     }
 
+    /// Usage statistics: `name` with plugin `id` and a fixed `word` after it ("" for none).
+    /// Only an id the store's index lists is recorded, its `-` written `_`; any other plugin
+    /// (one put into the folder by hand) counts as `unlisted`.
+    fn count_plugin(&self, name: &'static str, id: &str, word: &'static str) {
+        let index = self.plugins.index.as_ref();
+        let id = match index.is_some_and(|i| i.get(id).is_some()) {
+            true => id.replace('-', "_"),
+            false => "unlisted".to_string(),
+        };
+        let dot = if word.is_empty() { "" } else { "." };
+        pecofence_core::usage::event_named(name, &format!("{id}{dot}{word}"));
+    }
+
     /// Asks for the plugin index (also each time 设置 › 小工具 is shown).
     pub(super) fn fetch_plugins(&mut self) {
+        self.plugins.asked_open |= self.settings.is_some();
         if self.plugins.status == Status::Loading {
             return;
         }
@@ -543,6 +620,7 @@ impl App {
                     }
                     self.plugins.index = Some(index);
                     self.plugins.status = Status::Ready;
+                    self.plugins.asked_open = false;
                     self.apply_plugin_index();
                     self.migrate_tools(true);
                 }
@@ -553,6 +631,12 @@ impl App {
                     } else {
                         Status::Offline
                     };
+                    // Usage statistics: the user looked at the list and the store gave none.
+                    if std::mem::take(&mut self.plugins.asked_open) && !self.plugins.told_unread {
+                        self.plugins.told_unread = true;
+                        let word = if came { "unverified" } else { "offline" };
+                        pecofence_core::usage::event_with("plugin_store", word);
+                    }
                 }
                 Done::Downloaded(id, n, by_user, result) => {
                     self.plugin_downloaded(&id, n, by_user, result);
@@ -596,6 +680,7 @@ impl App {
             // Its code is gone (a take-down took it, a download after the listing again failed):
             // it comes again whatever failed.txt says, until it is there.
             let gone = !mine.ready;
+            let stand_in = entry.stand_in;
             tracing::info!(
                 id,
                 installed = mine.manifest.version,
@@ -604,10 +689,13 @@ impl App {
                 disabled,
                 failed,
                 gone,
+                stand_in,
                 "plugins: update check"
             );
             match why {
                 Some(why) if !disabled => self.disable_plugin(&id, &why),
+                // index.json's stand-in (no index-3.json was read): only its take-down counts.
+                _ if stand_in => {}
                 None if disabled => self.relist_plugin(&id, kind, failed),
                 None if gone || (kind == Update::Auto && !failed) => {
                     self.start_plugin_download(&id, false)
@@ -624,7 +712,8 @@ impl App {
         let Some(index) = &self.plugins.index else {
             return;
         };
-        let (Some(entry), commit) = (index.get(id).cloned(), index.commit.clone()) else {
+        // Never from a stand-in of index.json: its manifest and files are not the plugin's.
+        let (Some(entry), commit) = (index.offer(id).cloned(), index.commit.clone()) else {
             return;
         };
         if self.plugins.busy.contains_key(id) {
@@ -701,10 +790,31 @@ impl App {
             return;
         }
         let before = self.plugin(id).map(|p| p.manifest.version.clone());
+        // The commands before: an update gives a shortcut only to a command it brings or whose
+        // shortcut it changed.
+        let commands_before = self
+            .plugin(id)
+            .map(|p| p.manifest.permissions.commands.clone());
         let result =
             result.and_then(|version| self.switch_plugin(id, &temp, &version, before.as_deref()));
         let _ = std::fs::remove_dir_all(&temp);
         let fences = self.plugin_fences(id);
+        // Usage statistics: how an install the user asked for ended, and an update by itself.
+        match &result {
+            Ok(()) if by_user => self.count_plugin("plugin_install", id, "done"),
+            Ok(()) if before.is_some() => self.count_plugin("plugin_update", id, ""),
+            Err((true, _)) if by_user => self.count_plugin("plugin_install", id, "failed.check"),
+            Err((_, why)) if by_user => {
+                let word = match failure(why) {
+                    "no answer in time" | "another status than 200" | "no connection" => {
+                        "failed.network"
+                    }
+                    _ => "failed.other",
+                };
+                self.count_plugin("plugin_install", id, word);
+            }
+            _ => {}
+        }
         match result {
             Err((refused, why)) => {
                 tracing::warn!(
@@ -731,8 +841,10 @@ impl App {
                     fences = fences.len(),
                     "plugins: installed, its fences start again"
                 );
-                // A web plugin's page, its rules and its main.js are the new version's.
+                // A web plugin's page, its rules and its main.js are the new version's; a
+                // command the update brings with its own shortcut gets it where it has none.
                 for fence in fences {
+                    self.seed_plugin_keys(fence, commands_before.as_deref());
                     self.restart_web_page(fence);
                     self.start_script(fence);
                 }
@@ -923,6 +1035,9 @@ impl App {
         let made = self.plugin_fence_at(id, x, y);
         tracing::info!(id, made = made.is_some(), "plugins: fence added");
         self.tool_clear_of = None;
+        if let Some(fence) = made {
+            self.seed_plugin_keys(fence, None);
+        }
     }
 
     /// A fence of plugin `id` titled after it, placed near (`x`, `y`).
@@ -955,6 +1070,7 @@ impl App {
         if !ready {
             return self.show_plugin(id, None);
         }
+        self.count_plugin("plugin_fence", id, "menu");
         self.plugin_fence_at(id, x, y);
     }
 
@@ -998,6 +1114,7 @@ impl App {
         }
         let cancelled = self.plugins.busy.remove(id);
         tracing::info!(id, fences = fences.len(), ?cancelled, "plugins: uninstall");
+        self.count_plugin("plugin_uninstall", id, "");
         self.plugins.trial.remove(id);
         for fence in fences {
             self.close_plugin_input(fence);
@@ -1159,6 +1276,15 @@ impl App {
             .and_then(|i| i.as_str())
             .filter(|i| list::valid_id(i));
         tracing::info!(action = name, id, "plugins: page action");
+        // Usage statistics: 安装 or 更新插件 was clicked (its warning opens), and the warning was
+        // closed without its OK.
+        if let ("pluginAsked" | "pluginDeclined", Some(id)) = (name, id) {
+            let word = match name {
+                "pluginAsked" => "started",
+                _ => "failed.refused",
+            };
+            return self.count_plugin("plugin_install", id, word);
+        }
         match (name, id) {
             ("pluginsRefresh", _) => self.fetch_plugins(),
             ("pluginInstall", Some(_)) if self.held_scripts_wait() => {
@@ -1168,7 +1294,7 @@ impl App {
                 // The warning showed this version and these permissions; when the index has
                 // changed them since, the warning is shown again.
                 let shown = v.get("shown").and_then(|s| s.as_str());
-                let now = self.plugins.index.as_ref().and_then(|i| i.get(id));
+                let now = self.plugins.index.as_ref().and_then(|i| i.offer(id));
                 let now = now.map(|e| list::shown_key(&e.manifest));
                 if shown.is_none() || shown != now.as_deref() {
                     tracing::warn!(
@@ -1184,7 +1310,10 @@ impl App {
                     self.start_plugin_download(id, true);
                 }
             }
-            ("pluginAdd", Some(id)) if self.plugin(id).is_some() => self.add_plugin_fence(id),
+            ("pluginAdd", Some(id)) if self.plugin(id).is_some() => {
+                self.count_plugin("plugin_fence", id, "page");
+                self.add_plugin_fence(id)
+            }
             ("pluginUninstall", Some(id)) => {
                 // The page's dialog asked, unless it named fewer notes than there are now.
                 let shown = v["notes"].as_u64().unwrap_or(0) as usize;
@@ -1216,10 +1345,12 @@ impl App {
         let offered = index.map(|i| i.plugins.as_slice()).unwrap_or_default();
         let others = offered
             .iter()
-            .filter(|e| e.disabled.is_none() && !installed.contains_key(&e.manifest.id))
+            .filter(|e| {
+                e.disabled.is_none() && !e.stand_in && !installed.contains_key(&e.manifest.id)
+            })
             .map(|e| (None, Some(&e.manifest)));
         let rows = installed.values().map(|p| {
-            let offered = index.and_then(|i| i.get(&p.manifest.id));
+            let offered = index.and_then(|i| i.offer(&p.manifest.id));
             (Some(p), offered.map(|e| &e.manifest))
         });
         let texts = |t: &BTreeMap<String, String>| list::pick(t, lang).to_string();
@@ -1265,6 +1396,10 @@ impl App {
                     "commands": p.commands.iter().map(|c| list::pick(&c.title, lang)).collect::<Vec<_>>(),
                     "media": format!("{:?}", p.media).to_lowercase(), "apps": p.apps, "local": p.local,
                     "clipboard": format!("{:?}", p.clipboard).to_lowercase(),
+                    // Interface 3: what the warning names besides.
+                    "screen": p.screen, "pointer": p.pointer, "focus": p.focus, "camera": p.camera,
+                    "microphone": p.microphone, "location": p.location, "webrtc": p.webrtc,
+                    "commandKeys": p.commands.iter().filter_map(|c| Some([c.key.clone()?, list::pick(&c.title, lang).to_string()])).collect::<Vec<_>>(),
                     "state": state, "reason": reason, "page": index.is_some(),
                     "notes": mine.map(|_| self.plugin_notes(id)),
                     "settings": settings, "fences": fences, "shown": list::shown_key(m),
@@ -1283,6 +1418,53 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failed_address_is_logged_with_a_reason_in_fixed_words() {
+        use super::{failure, status_of};
+        let cases = [
+            (
+                "no answer from https://a/b within 8 s",
+                "no answer in time",
+                None,
+            ),
+            (
+                "https://a/b took longer than 120 s",
+                "no answer in time",
+                None,
+            ),
+            (
+                "HTTP 404 from https://a/b",
+                "another status than 200",
+                Some(404),
+            ),
+            ("WinHttpSendRequest: 0x80072EFE", "no connection", None),
+            (
+                "no signature: HTTP 404 from https://a/b.sig",
+                "signature",
+                None,
+            ),
+            ("the signature does not match", "signature", None),
+            (
+                "an older index (serial 3, the one kept has 5)",
+                "older than the one kept",
+                None,
+            ),
+            (
+                "https://a/b is larger than 10 bytes",
+                "not as expected",
+                None,
+            ),
+            ("expected value at line 1 column 1", "not as expected", None),
+        ];
+        for (error, reason, status) in cases {
+            assert_eq!(
+                (failure(error), status_of(error)),
+                (reason, status),
+                "{error}"
+            );
+        }
+    }
+
     #[test]
     fn a_file_written_whole_replaces_the_one_before_and_leaves_no_temporary_file() {
         let dir = std::env::temp_dir().join(format!("pf-whole-{}", std::process::id()));

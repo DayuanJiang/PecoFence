@@ -3,6 +3,7 @@
 //! app's `notice.rs` owns the window). Sizes follow the Windows 11
 //! toast: 360 DIPs wide, Body Strong 14 title, Body 14 message, a 32 DIP button.
 
+use crate::motion::ButtonState;
 use crate::theme::{Theme, font_icons, font_text, with_alpha};
 use windows_canvas::{
     ColorF, DrawingSession, FontWeight, ParagraphAlignment, Rect, RoundedRect, TextAlignment,
@@ -21,7 +22,7 @@ const BUTTON_GAP: f32 = 8.0;
 const CLOSE_GLYPH: &str = "\u{E8BB}";
 
 /// What the pointer is over.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NoticeHit {
     #[default]
     None,
@@ -32,6 +33,16 @@ pub enum NoticeHit {
     /// The plain button left of the accent one ([`NoticeCard::with_secondary`]).
     Secondary,
     Close,
+}
+
+/// How far each part of a card is into its hover and pressed looks at a draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NoticeLooks {
+    /// The card's own hover fill (a card with one button acts like that button).
+    pub card: f32,
+    pub button: ButtonState,
+    pub secondary: ButtonState,
+    pub close: ButtonState,
 }
 
 /// Rectangles in DIPs, origin at the card's top-left.
@@ -230,11 +241,10 @@ impl NoticeCard {
         s: &DrawingSession<'_>,
         layout: &NoticeLayout,
         theme: &Theme,
-        hover: NoticeHit,
-        pressed: NoticeHit,
+        looks: &NoticeLooks,
     ) -> Result<()> {
-        // The part the mouse button is held on, while the pointer is still over it.
-        let down = |hit: NoticeHit| pressed == hit && hover == hit;
+        // A part's hover fill gives way to its pressed fill as far as the press has come.
+        let over = |b: ButtonState| b.hover * (1.0 - b.pressed);
         let card = Rect::new(0.0, 0.0, WIDTH, layout.height);
         s.clear(ColorF {
             r: 0.0,
@@ -246,10 +256,10 @@ impl NoticeCard {
             &RoundedRect::uniform(card, theme.corner_radius),
             &s.create_solid_brush(with_alpha(theme.solid_fill, 1.0))?,
         );
-        if hover == NoticeHit::Card && layout.secondary.is_none() {
+        if looks.card > 0.0 && layout.secondary.is_none() {
             s.fill_rounded_rect(
                 &RoundedRect::uniform(card, theme.corner_radius),
-                &s.create_solid_brush(theme.subtle_hover)?,
+                &s.create_solid_brush(with_alpha(theme.subtle_hover, looks.card))?,
             );
         }
         let inset = Rect::new(0.5, 0.5, WIDTH - 0.5, layout.height - 0.5);
@@ -291,13 +301,8 @@ impl NoticeCard {
             }
         };
         // WinUI's accent button: 90 % under the pointer, 80 % while pressed.
-        let fill = if down(NoticeHit::Button) {
-            with_alpha(accent, 0.8)
-        } else if hover == NoticeHit::Button {
-            with_alpha(accent, 0.9)
-        } else {
-            accent
-        };
+        let dim = 0.1 * looks.button.hover;
+        let fill = with_alpha(accent, 1.0 - (dim + (0.2 - dim) * looks.button.pressed));
         s.fill_rounded_rect(
             &RoundedRect::uniform(layout.button, 4.0),
             &s.create_solid_brush(fill)?,
@@ -313,10 +318,13 @@ impl NoticeCard {
         if let (Some(text), Some(rect)) = (&self.secondary, &layout.secondary) {
             let shape = RoundedRect::uniform(*rect, 4.0);
             s.fill_rounded_rect(&shape, &s.create_solid_brush(theme.layer_fill)?);
-            if down(NoticeHit::Secondary) {
-                s.fill_rounded_rect(&shape, &s.create_solid_brush(theme.subtle_pressed)?);
-            } else if hover == NoticeHit::Secondary {
-                s.fill_rounded_rect(&shape, &s.create_solid_brush(theme.subtle_hover)?);
+            for (fill, strength) in [
+                (theme.subtle_hover, over(looks.secondary)),
+                (theme.subtle_pressed, looks.secondary.pressed),
+            ] {
+                if strength > 0.0 {
+                    s.fill_rounded_rect(&shape, &s.create_solid_brush(with_alpha(fill, strength))?);
+                }
             }
             let inset = Rect::new(
                 rect.left + 0.5,
@@ -337,16 +345,16 @@ impl NoticeCard {
             );
         }
 
-        if hover == NoticeHit::Close {
-            let fill = if down(NoticeHit::Close) {
-                theme.subtle_pressed
-            } else {
-                theme.subtle_hover
-            };
-            s.fill_rounded_rect(
-                &RoundedRect::uniform(layout.close, 4.0),
-                &s.create_solid_brush(fill)?,
-            );
+        for (fill, strength) in [
+            (theme.subtle_hover, over(looks.close)),
+            (theme.subtle_pressed, looks.close.pressed),
+        ] {
+            if strength > 0.0 {
+                s.fill_rounded_rect(
+                    &RoundedRect::uniform(layout.close, 4.0),
+                    &s.create_solid_brush(with_alpha(fill, strength))?,
+                );
+            }
         }
         s.draw_text(
             CLOSE_GLYPH,

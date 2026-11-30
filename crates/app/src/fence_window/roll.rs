@@ -148,6 +148,12 @@ pub(super) fn shadow_interval_ms(cost: Duration) -> u128 {
     (cost.as_micros() * 6 / 1000).clamp(SHADOW_FRAME_MS, SHADOW_MIN_INTERVAL_MS)
 }
 
+/// How much of a fence shows while it is dragged over the title it would join as a tab.
+const MERGE_CARRY_OPACITY: f32 = 0.55;
+
+/// How far ahead the shadow of an animated plate looks (`shadow_step_rect`): one frame at 60 Hz.
+const SHADOW_STEP_AHEAD: Duration = Duration::from_millis(17);
+
 /// Shows a fence's shadow window just below it. Called with no view borrow held.
 pub(super) fn show_shadow(shadow: HWND, fence: HWND) {
     desktop::show_no_activate(shadow);
@@ -159,6 +165,7 @@ impl FenceViewState {
     pub(super) fn sync_idle_fade(&mut self, now: Instant) -> bool {
         // Off (the default) and at full strength: nothing to work out, per frame or per draw.
         if self.behavior.idle_opacity.get() >= 1.0
+            && !self.merge_carry
             && self.idle_opacity_applied == 1.0
             && self.idle_fade.target() == 1.0
         {
@@ -186,7 +193,9 @@ impl FenceViewState {
             || self.drop_tab.is_some()
             || self.behavior.floating.get()
             || self.menu_open;
-        let target = if self.bare() || engaged {
+        let target = if self.merge_carry {
+            MERGE_CARRY_OPACITY
+        } else if self.bare() || engaged {
             1.0
         } else {
             self.behavior.idle_opacity.get()
@@ -208,6 +217,19 @@ impl FenceViewState {
             self.frames.request();
         }
         busy
+    }
+
+    /// A title drag of this fence is over another fence's title (`on`) or has left it: while
+    /// the drop would make it a tab there it shows through (`MERGE_CARRY_OPACITY`, 167 ms
+    /// each way), so the lit title it would join is seen under it. A drop beside the other
+    /// fence keeps it solid.
+    pub(super) fn merge_carry(&mut self, on: bool) {
+        if self.merge_carry == on {
+            return;
+        }
+        self.merge_carry = on;
+        tracing::debug!(fence = %self.fence_id, on, "title drag over a merge target: the dragged fence shows through");
+        self.sync_idle_fade(Instant::now());
     }
 
     pub(super) fn update_shadow(&mut self) {
@@ -253,7 +275,43 @@ impl FenceViewState {
     pub(super) fn update_shadow_now(&mut self) {
         window::kill_timer(self.hwnd, TIMER_SHADOW);
         self.shadow_timer = false;
-        let r = self.plate_rect();
+        let mut r = self.plate_rect();
+        // A plate that moves its bottom edge: the shadow ends straight at the height of
+        // `shadow_step_rect`, without the edge under the body (`ShadowWindow::set_cut`).
+        let mut cut_extra = 0;
+        if self.height_animating() {
+            self.shadow_settles = None;
+            r = self.shadow_step_rect(r);
+            if !self.anim_upward {
+                cut_extra = self.shadow.pad_px(self.dpi) * 2;
+                self.shadow.set_cut(Some(r.bottom - r.top));
+                r.bottom += cut_extra;
+            } else {
+                self.shadow.set_cut(None);
+            }
+        } else if self.shadow_steps.take().is_some()
+            && self
+                .shadow
+                .shown_size()
+                .is_some_and(|(w, h)| w < r.right - r.left || h < r.bottom - r.top)
+        {
+            // An animation that made the plate larger has just landed: the plate's last step
+            // can still be a frame late, so the shadow takes its final size two frames on.
+            self.shadow_settles = Some(Instant::now() + SHADOW_STEP_AHEAD * 2);
+        }
+        if let Some(at) = self.shadow_settles {
+            let now = Instant::now();
+            if now < at {
+                self.shadow_timer = true;
+                let wait = at.duration_since(now).as_millis().max(1) as u32;
+                window::set_timer(self.hwnd, TIMER_SHADOW, wait);
+                return;
+            }
+            self.shadow_settles = None;
+        }
+        if !self.height_animating() {
+            self.shadow.set_cut(None);
+        }
         let resized = self.shadow.body_size() != Some((r.right - r.left, r.bottom - r.top));
         // A roll, an auto-height settle or the glide of a title row that shows on hover brings
         // a new bitmap with every frame: they go through one DIB section, tall enough for the
@@ -262,10 +320,9 @@ impl FenceViewState {
         let tallest = (self.height_animating() || gliding).then(|| {
             let h = r.bottom - r.top;
             let whole = if gliding { h + self.plate_inset_px } else { h };
-            whole.max(
-                self.height_target_px()
-                    .map_or(h, |t| t - self.plate_inset_px + self.square_top_px()),
-            )
+            whole.max(self.height_target_px().map_or(h, |t| {
+                t - self.plate_inset_px + self.square_top_px() + cut_extra
+            }))
         });
         self.shadow.keep_upload(tallest);
         let started = Instant::now();
@@ -276,6 +333,58 @@ impl FenceViewState {
             self.shadow_cost = now.duration_since(started);
         }
         self.shadow_uploaded = Some(now);
+    }
+
+    /// The shadow's rect for one step of a height (or width) animation whose plate is `r`: the
+    /// smaller of this step, the step before and the step that comes next. The plate (the
+    /// compositor) and the shadow (a layered window) reach the screen on their own, and now
+    /// and then, on a PC without a GPU in every frame, one of them is a frame late: a shadow
+    /// still at the larger size stood under a plate that was already shorter, with bare
+    /// desktop between the two (motion-09). A shadow that is never ahead of the plate on the
+    /// way up nor behind it on the way down hides behind the plate when that happens.
+    fn shadow_step_rect(&mut self, r: RECT) -> RECT {
+        let cur = (r.right - r.left, r.bottom - r.top);
+        let now = Instant::now();
+        let (before, at, gap) = match self.shadow_steps {
+            // Asked again within one step (WM_MOVE and WM_SIZE of one resize).
+            Some((step, before, at, gap)) if step == cur => (before, at, gap),
+            Some((step, _, at, _)) => (step, now, now.duration_since(at)),
+            None => (
+                self.shadow.shown_size().unwrap_or(cur),
+                now,
+                SHADOW_STEP_AHEAD,
+            ),
+        };
+        self.shadow_steps = Some((cur, before, at, gap));
+        // The size the animation has one frame from now: one and a half times as long as the
+        // last frame took (a frame at 60 Hz at least, three at most), so a step that comes a
+        // little late is covered too. (The tweens are of the window; the plate is as much
+        // shorter as it is now.)
+        let soon = at + gap.clamp(SHADOW_STEP_AHEAD, SHADOW_STEP_AHEAD * 3) * 3 / 2;
+        let win = self.behavior.frame_rect(self.hwnd);
+        let off = (win.bottom - win.top) - cur.1;
+        let next_h = self
+            .roll_anim
+            .as_ref()
+            .map(|a| a.height)
+            .or(self.height_anim)
+            .map_or(cur.1, |t| t.value_at(soon).round() as i32 - off);
+        let next_w = self
+            .roll_anim
+            .as_ref()
+            .and_then(|a| a.width)
+            .map_or(cur.0, |t| t.value_at(soon).round() as i32);
+        let w = cur.0.min(before.0).min(next_w).max(1);
+        let h = cur.1.min(before.1).min(next_h).max(1);
+        let mut out = r;
+        out.right = r.left + w;
+        // The edge the animation keeps still.
+        if self.anim_upward {
+            out.top = r.bottom - h;
+        } else {
+            out.bottom = r.top + h;
+        }
+        out
     }
 
     /// Screen rect of the visible plate: the window, minus a title row that title on hover
@@ -794,15 +903,129 @@ impl FenceViewState {
         pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
     }
 
+    /// How long after a hover expansion began a click where the pointer rested on the arrow
+    /// still counts as the arrow's: the click was on its way before the row moved.
+    const ARROW_REST_FOR: Duration = Duration::from_millis(1000);
+
+    /// The press at client px (`x`, `y`) is the one a pointer resting on the roll arrow was
+    /// there for: a hover expansion began under it less than a second ago, took the title row
+    /// away (the fence had no room below, or opens upward), and the pointer has not moved
+    /// since. It keeps the fence open, as a click on the arrow of a hover-expanded fence does.
+    pub(super) fn rested_on_arrow(&self, x: i32, y: i32) -> bool {
+        let Some(((ax, ay), at)) = self.peek_arrow_at else {
+            return false;
+        };
+        if !self.peeking || self.chevron_at(x, y) {
+            return false;
+        }
+        let pt = window::client_to_screen(self.hwnd, pecofence_platform::POINT { x, y });
+        let (dx, dy) = window::drag_threshold();
+        let rested = (pt.x - ax).abs() <= dx && (pt.y - ay).abs() <= dy;
+        let waited = at.elapsed();
+        let counts = rested && waited < Self::ARROW_REST_FOR;
+        tracing::debug!(
+            fence = %self.fence_id,
+            rested,
+            waited_ms = waited.as_millis() as u64,
+            counts,
+            "press in a hover-expanded fence whose arrow left the resting pointer"
+        );
+        counts
+    }
+
+    /// How long after a click on the arrow opened the fence a press at the same place, the
+    /// pointer unmoved, still counts as the second click on the arrow.
+    const ARROW_CLICK_FOR: Duration = Duration::from_secs(5);
+
+    /// The press at client px (`x`, `y`) comes from a pointer that has not moved since its
+    /// click on the roll arrow opened the fence, and the title row has gone from under it
+    /// (向上展开, a row at the bottom of the screen): on no icon and no control, it is the
+    /// second click on the arrow, which rolls the fence up again.
+    pub(super) fn arrow_click_rest(&self, x: i32, y: i32) -> bool {
+        let Some(((ax, ay), at)) = self.arrow_click_at else {
+            return false;
+        };
+        // A pointer left where it was for longer than this was not there for a second click.
+        if at.elapsed() >= Self::ARROW_CLICK_FOR {
+            return false;
+        }
+        if self.peeking || self.roll_target() || self.chevron_at(x, y) || self.title_row_at(x, y) {
+            return false;
+        }
+        let pt = window::client_to_screen(self.hwnd, pecofence_platform::POINT { x, y });
+        let (dx, dy) = window::drag_threshold();
+        let rested = (pt.x - ax).abs() <= dx && (pt.y - ay).abs() <= dy;
+        let on_icon = self.hit_item(x, y).is_some();
+        tracing::debug!(
+            fence = %self.fence_id,
+            rested,
+            on_icon,
+            "press in a fence whose arrow left the pointer when its click opened it"
+        );
+        rested && !on_icon
+    }
+
+    /// The pointer is at the screen point `pt`: once it has moved from where it clicked the
+    /// arrow, a press is a press on what is under it.
+    pub(super) fn forget_arrow_click(&mut self, pt: (i32, i32)) {
+        if let Some(((ax, ay), _)) = self.arrow_click_at {
+            let (dx, dy) = window::drag_threshold();
+            if (pt.0 - ax).abs() > dx || (pt.1 - ay).abs() > dy {
+                self.arrow_click_at = None;
+            }
+        }
+    }
+
     /// The pointer has left the fence (or the fence opens): a hover peek may start again.
     pub(super) fn lift_peek_block(&mut self, reason: &'static str) {
         if std::mem::take(&mut self.peek_blocked) {
             tracing::debug!(fence = %self.fence_id, reason, "hover peek allowed again");
         }
+        // The row that kept its width under the pointer narrows now (at once, as when its
+        // name changes; a roll still in flight does it when it lands).
+        if std::mem::take(&mut self.compact_hold) && self.compacts() {
+            tracing::debug!(fence = %self.fence_id, reason, "rolled row narrows to its title");
+            self.queue.push(Command::RolledWidthStale(self.fence_id));
+        }
+    }
+
+    /// A fence that rests rolled up takes another width (`settle_rolled_size`): the row
+    /// travels there in 167 ms on the curve of a roll-up, as its width does when a fence
+    /// rolls up to its title or to its tab column. False when it takes the width at once:
+    /// Windows' animations are off, or the window does not show.
+    pub(super) fn start_rolled_width_anim(&mut self, from_w: i32, to_w: i32) -> bool {
+        if !self.motion.enabled() || !desktop::is_visible(self.hwnd) {
+            return false;
+        }
+        let now = Instant::now();
+        let h = self.rolled_h_px() as f32;
+        // The height's tween carries the end of the run (`tick` lands when it is done).
+        self.roll_anim = Some(RollAnim {
+            height: self.motion.tween(h, h, motion::FAST, Curve::Smooth, now),
+            width: Some(self.motion.tween(
+                from_w as f32,
+                to_w as f32,
+                motion::FAST,
+                Curve::Smooth,
+                now,
+            )),
+            rolled_at_end: true,
+        });
+        tracing::debug!(
+            fence = %self.fence_id,
+            from_w,
+            to_w,
+            "rolled row travels to its new width"
+        );
+        self.frames.request();
+        true
     }
 
     pub(super) fn start_roll_anim(&mut self, rolled: bool) {
         self.hide_tip();
+        if rolled {
+            self.arrow_click_at = None;
+        }
         if !rolled {
             self.lift_peek_block("the fence opens");
         }
@@ -889,6 +1112,22 @@ impl FenceViewState {
             h
         };
         let mid_roll = self.roll_anim.is_some();
+        // Where the roll starts, where it goes and what decided that (#262: a hover peek opened
+        // 94 px too low and nothing in the log said from where or how tall).
+        tracing::debug!(
+            fence = %self.fence_id,
+            rolled,
+            peeking = self.peeking,
+            from = ?(cur.left, cur.top, cur_w, cur_h),
+            to_h,
+            to_w = ?to_w,
+            upward = self.anim_upward,
+            side = ?side,
+            rooms = ?self.expand_rooms_px(),
+            expanded_h = self.expanded_h_px,
+            mid_roll,
+            "roll starts"
+        );
         if rolled {
             // WinUI Expander: the content cross-fades out (83 ms linear) while the height
             // collapses; the surface stays at its expanded size and the shrinking HWND
@@ -947,6 +1186,11 @@ impl FenceViewState {
             width: to_w.map(|w| self.motion.tween(cur_w as f32, w as f32, dur, curve, now)),
             rolled_at_end: rolled,
         });
+        // A fence that gets smaller: its shadow sets out a frame before the plate does
+        // (`shadow_step_rect`), so the first step finds no shadow standing below the plate.
+        if to_h < cur_h || to_w.is_some_and(|w| w < cur_w) {
+            self.update_shadow_now();
+        }
         // Chevron angle (and anything else reading the roll progress) moves with the height:
         // same duration and curve, continuous when a roll is reversed mid-flight.
         self.roll_t
@@ -998,6 +1242,10 @@ impl FenceViewState {
                     now,
                 ));
             }
+        }
+        // Gets shorter: the shadow sets out a frame before the plate (`shadow_step_rect`).
+        if to_h < cur_h {
+            self.update_shadow_now();
         }
         let (w, ch) = self.content_panel.size_px();
         let target_ch = (to_h - self.content_y).max(1);

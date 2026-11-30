@@ -13,10 +13,10 @@
 #   note-*     a link under the pointer, a check box under the pointer while the note is edited
 #   peek       the Peek search box with a list
 #   settings   the settings page (follows the colour mode)
-# run.sh --extra ui/themes --var Look=<look>,<look>... [--var Scale=150]
-#   a look is <style>-<mode>-<wallpaper>: style fluent | glass | warm | frosted | rounded (the
-#   three example theme files), mode light | dark, wallpaper bright | dark | grey | photo (the
-#   Windows 11 picture). In a Hyper-V guest set $Look in a copy of this file.
+# run.sh --var Look=<look>,<look>... [--var Scale=150]
+#   a look is <style>-<mode>-<wallpaper>: style fluent | glass | solid | frosted | warm |
+#   midnight (the ready-made themes), mode light | dark, wallpaper bright | dark | grey | photo
+#   (the Windows 11 picture). In a Hyper-V guest set $Look in a copy of this file.
 # The checks are few and plain (the thing is on screen); the pictures are what is judged.
 if (-not (Get-Variable Look -ErrorAction SilentlyContinue)) { $Look = 'fluent-dark-bright' }
 if (-not (Get-Variable Scale -ErrorAction SilentlyContinue)) { $Scale = 100 }
@@ -228,8 +228,6 @@ Pf settings set theme light | Out-Null
 Pf settings set themeStyle fluent | Out-Null
 Pf fence set inbox desktopLayout false | Out-Null
 Pf fence move inbox --rect '1340,330,240,200' | Out-Null
-New-Item -ItemType Directory -Force "$PfApp\config\themes" | Out-Null
-foreach ($t in 'warm', 'frosted-glass', 'rounded') { if ($PfExtra -and (Test-Path "$PfExtra\$t.json")) { Copy-Item "$PfExtra\$t.json" "$PfApp\config\themes\$t.json" -Force } }
 # Fence rects are given in screen pixels here; if the CLI takes them in DIPs, divide.
 Pf fence create --title 季度报告 --rect '40,70,440,230' | Out-Null
 Start-Sleep -Milliseconds 800
@@ -283,9 +281,7 @@ foreach ($look in ($Look -split ',')) {
   switch ($style) {
     'fluent' { Pf settings set customTheme null | Out-Null; Pf settings set themeStyle fluent | Out-Null }
     'glass' { Pf settings set customTheme null | Out-Null; Pf settings set themeStyle liquidGlass | Out-Null }
-    'warm' { Pf settings set customTheme warm --string | Out-Null }
-    'frosted' { Pf settings set customTheme frosted-glass --string | Out-Null }
-    'rounded' { Pf settings set customTheme rounded --string | Out-Null }
+    default { Pf settings set customTheme "builtin:$style" --string | Out-Null }
   }
   # PecoFence looks at the wallpaper every 5 seconds.
   Start-Sleep -Seconds 8

@@ -150,6 +150,12 @@
      main, so a page that fits does not flash a scrollbar. */
   :where(:root.shown) .page.on > :not(.page-header) { animation: page-in var(--normal) var(--decelerate); }
   @keyframes page-in { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: none; } }
+  /* The window opens: the navigation and the page's title fade in (167 ms) while what is
+     under the title rises. After the frame in the page's plain colour they stood there whole
+     in one frame: the page popped in. Only at the opening: the title of a page that is shown
+     later stands, as above. */
+  :where(:root.opening) :is(nav, .page.on > .page-header) { animation: open-in var(--fast) linear; }
+  @keyframes open-in { from { opacity: 0; } }
   /* 栅栏: the settings of another fence come in like a page (a name of its own, so that the
      class restarts it). */
   #fenceBody.swap { animation: fence-in var(--normal) var(--decelerate); }
@@ -197,6 +203,7 @@
   .group > .card:last-child, .rows > .card:last-child { border-bottom-left-radius: var(--r-card); border-bottom-right-radius: var(--r-card); }
   .rows { display: flex; flex-direction: column; gap: 1px; }
   .card.child, .rows > .card { min-height: 52px; padding-left: 57px; }
+  #desktopIconsPic { flex: none; }
   .stack { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 12px; }
   .stack > .l { flex: none; }
 
@@ -331,8 +338,16 @@
   button[aria-pressed=true]:disabled { background: var(--control-disabled); color: var(--text-disabled); border-color: var(--control-stroke); }
 
   /* Theme style tiles double as the live preview of the icon settings below them. */
-  .style-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; padding-left: 40px; }
-  .theme-files { display: flex; flex-direction: column; gap: 6px; padding-left: 40px; } .theme-files[hidden] { display: none; }
+  /* Three cards a row, as wide as when there were three; the ready-made themes fill a second row. */
+  .style-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(120px, (100% - 16px) / 3), 1fr)); grid-auto-rows: 1fr; gap: 8px; padding-left: 40px; }
+  /* 「用主题文件自己做一个」: one quiet line under the cards that opens the list of theme files. */
+  .own-theme { padding-left: 40px; }
+  .own-theme > summary { display: inline-flex; align-items: center; gap: 6px; list-style: none; border-radius: var(--r-control); }
+  .own-theme > summary::-webkit-details-marker { display: none; }
+  .own-theme > summary:hover { color: var(--text); }
+  .own-theme > summary .chev { font-size: 10px; transition: transform var(--fast) var(--collapse); }
+  .own-theme[open] > summary .chev { transform: rotate(180deg); transition: transform var(--slow) var(--decelerate); }
+  .theme-files { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; }
   .theme-files .actions { justify-content: flex-start; }
   .card .s.style-note { padding-left: 40px; } .card .s.style-note[hidden] { display: none; }
   .tile { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 6px 6px 10px; border-radius: 6px;
@@ -350,7 +365,6 @@
     background: repeating-linear-gradient(0deg, transparent 0 23px, #ffffff0d 23px 24px), repeating-linear-gradient(90deg, transparent 0 23px, #ffffff0d 23px 24px), var(--wall); }
   .mini-fence { position: relative; width: 84%; max-width: 230px; overflow: hidden; display: flex; flex-direction: column; }
   .tile-fluent .mini-fence { border-radius: 8px; background: var(--mini-panel); backdrop-filter: blur(14px) saturate(120%); border: 1px solid var(--mini-stroke); box-shadow: 0 8px 16px #0000003d; }
-  .tile-custom .mini-fence { border-radius: 8px; background: var(--mini-panel); border: 1px dashed var(--control-strong); }
   .tile-glass .mini-fence { border-radius: 16px; box-shadow: 0 12px 22px -8px #15162250, 0 3px 6px -2px #15162224; }
   .tile-glass .mini-fence::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 2;
     padding: 1px; background: linear-gradient(145deg, #fffffff5, #ffffff25 36%, #53566338 58%, #ffffffcc 88%);
@@ -369,7 +383,8 @@
   .tile { container-type: inline-size; }
   @container (max-width: 150px) { .file-icon.sheet { display: none; } }
   .file-icon::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--preview-tint, transparent); opacity: var(--preview-tint-strength, .6); mix-blend-mode: color; }
-  #desktopPreview.chameleon .file-icon { filter: saturate(.35); opacity: .65; }
+  /* The strength the fences draw (CALM_ICON in crates/render/src/fence_chrome.rs); the tile under the pointer shows full colours, as a fence does. */
+  #desktopPreview.chameleon .tile:not(:hover) .file-icon { filter: saturate(.7); opacity: .9; }
 
   .swatches { display: flex; flex-wrap: wrap; gap: 8px; }
   /* Eleven swatches and the text share one line at the default window width. */
@@ -559,7 +574,7 @@
     .brand { justify-content: center; padding: 8px 0 16px; }
     .brand-name, .nav-text, .nav-footer, .nav-search { display: none; } nav a { justify-content: center; padding: 8px 0; }
     main { padding: 16px 12px 24px; } .card { padding: 12px; } .card.child, .rows > .card, #pluginList > .card.child { padding-left: 12px; }
-    .style-tiles, .theme-files, .chips, .fb-kinds, .fb-field { padding-left: 0; } .newrule, .cond-list, .fb-preview { padding-left: 12px; }
+    .style-tiles, .own-theme, .chips, .fb-kinds, .fb-field { padding-left: 0; } .newrule, .cond-list, .fb-preview { padding-left: 12px; }
     .about-head { gap: 14px; } .about-head .brand-mark { width: 44px; height: 44px; }
   }
   /* Liquid Glass keeps the Fluent sheet (an opaque window has nothing to refract); only the
@@ -717,16 +732,17 @@
           <label class="tile tile-glass"><input type="radio" name="themeStyle" value="liquidGlass">
             <span class="shot" aria-hidden="true"><span class="mini-fence"><span class="preview-title">工作空间</span><span class="mini-items"><span class="file-icon folder ic">&#xE8B7;</span><span class="file-icon ic">&#xE8A5;</span><span class="file-icon sheet ic">&#xE9F9;</span></span></span></span>
             <span class="cap">Liquid Glass · 液态玻璃</span></label>
-          <label class="tile tile-custom"><input type="radio" name="themeStyle" value="custom">
-            <span class="shot" aria-hidden="true"><span class="mini-fence"><span class="preview-title">工作空间</span><span class="mini-items"><span class="file-icon folder ic">&#xE8B7;</span><span class="file-icon ic">&#xE8A5;</span><span class="file-icon sheet ic">&#xE9F9;</span></span></span></span>
-            <span class="cap">自定义 · 主题文件</span></label>
         </div>
         <div class="s style-note" id="liveWallpaperNote" aria-live="polite" hidden></div>
-        <div class="theme-files" id="customThemeRow" hidden>
-          <div class="actions"><select id="customTheme" aria-label="主题文件"></select><button id="openThemes">打开主题文件夹</button><button id="themeGuide">写法说明</button></div>
-          <div class="s" id="customThemeHelp"></div>
-          <div class="s error" id="customThemeError" aria-live="polite" hidden></div>
-        </div></div>
+        <details class="own-theme" id="ownTheme"><summary class="s"><span>用主题文件自己做一个</span><span class="ic chev">&#xE70D;</span></summary>
+          <div class="theme-files">
+            <div class="actions"><select id="customTheme" aria-label="主题文件"></select><button id="openThemes">打开主题文件夹</button><button id="themeGuide">写法说明</button></div>
+            <div class="s" id="customThemeHelp"></div>
+            <div class="s error" id="customThemeError" aria-live="polite" hidden></div>
+          </div></details></div>
+      <div class="card" id="liveRealtimeCard"><div class="l"><span class="ic" data-alt="&#xE7C4;">&#xE7C4;</span><div><div class="t">动态壁纸实时渲染</div><div class="s">Liquid Glass 栅栏里显示正在播放的壁纸；关闭后显示壁纸的静止截图或半透明玻璃</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="liveWallpaper.realtime"></div></div>
+      <div class="card" id="liveFpsCard"><div class="l"><span class="ic">&#xE9D9;</span><div><div class="t">实时帧率</div><div class="s">每秒从动态壁纸取多少帧</div></div></div>
+        <select data-bind="liveWallpaper.fps"><option value="15">15 fps</option><option value="30">30 fps</option><option value="60">60 fps</option></select></div>
       <div class="card"><div class="l"><span class="ic" data-alt="&#xE793;">&#xE7A1;</span><div><div class="t">颜色模式</div></div></div>
         <select data-bind="theme"><option value="followWindowsMode">跟随 Windows 模式</option><option value="followAppMode">跟随应用模式</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE700;</span><div><div class="t">菜单颜色</div><div class="s">托盘菜单，以及栅栏和图标的右键菜单</div></div></div>
@@ -750,7 +766,7 @@
         <div class="card child"><div class="l"><div><div class="t">图标着色强度</div></div></div>
           <select id="iconTintStrength"><option value="0.35">弱</option><option value="0.6">中</option><option value="0.9">强</option></select></div>
       </div>
-      <div class="card"><div class="l"><span class="ic">&#xE793;</span><div><div class="t">图标融入背景</div><div class="s">降低图标饱和度和不透明度，让桌面看起来更清爽</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="icons.chameleon"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE793;</span><div><div class="t">图标融入背景</div><div class="s">图标颜色淡一点，桌面更清爽。鼠标移进栅栏时，里面的图标恢复原色</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="icons.chameleon"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE71B;</span><div><div class="t">显示快捷方式箭头</div><div class="s">和 Windows 桌面一样，在快捷方式图标的左下角显示小箭头</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="icons.shortcutArrows"></div></div>
       <h3>桌面与启动</h3>
       <div class="card"><div class="l"><span class="ic">&#xE7E8;</span><div><div class="t">随 Windows 启动</div><div class="s" hidden></div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="autostart"></div></div>
@@ -760,13 +776,14 @@
       </div>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE8A9;</span><div><div class="t" id="desktopIconsTitle">Windows 桌面图标</div><div class="s" id="desktopIconsHelp"></div></div></div>
-          <select id="desktopIcons" aria-labelledby="desktopIconsTitle" aria-describedby="desktopIconsHelp"><option value="hide">隐藏，项目放在栅栏里</option><option value="showWithInbox">显示，也显示“桌面”栅栏</option><option value="showNoInbox">显示，不显示“桌面”栅栏</option></select></div>
+          <select id="desktopIcons" aria-labelledby="desktopIconsTitle" aria-describedby="desktopIconsHelp"><option value="hide">隐藏（推荐）</option><option value="showWithInbox">显示，也显示“桌面”栅栏</option><option value="showNoInbox">显示，不显示“桌面”栅栏</option></select></div>
+        <div class="card child" id="desktopIconsPicCard"><div class="l"><div id="desktopIconsPic" aria-hidden="true"></div><div><div class="t" id="desktopIconsPicTitle"></div><div class="s" id="desktopIconsPicHelp"></div></div></div></div>
         <div class="card child" id="keepIconsCard"><div class="l"><div><div class="t">退出 PecoFence 时保持 Windows 桌面图标隐藏</div><div class="s">打开后，下次登录时桌面图标不会闪现。PecoFence 没有运行时桌面上没有图标；要恢复，右键桌面选“查看”→“显示桌面图标”</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="keepIconsHidden"></div></div>
       </div>
-      <div class="card"><div class="l"><span class="ic">&#xE8B3;</span><div><div class="t">在桌面空白处拖出矩形时显示“新建栅栏”按钮</div><div class="s">在矩形右下角显示“新建栅栏”和“在此显示文件夹…”，几秒后消失。关闭后拖出矩形只用来框选</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="offerNewFence"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE8B3;</span><div><div class="t">在桌面空白处拖出矩形时显示“新建栅栏”按钮</div><div class="s">松开鼠标后在矩形旁边显示“新建栅栏”和“在此显示文件夹…”，几秒后消失。关闭后拖出矩形只用来框选</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="offerNewFence"></div></div>
       <div class="card" id="perDesktopCard"><div class="l"><span class="ic">&#xE7C4;</span><div><div class="t">每个虚拟桌面各用一套栅栏</div><div class="s">打开后，新建的栅栏只在当前虚拟桌面显示。已有的栅栏不变，可以在栅栏右键菜单或“栅栏”页里改</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="perDesktopFences"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE82F;</span><div><div class="t">功能提示</div><div class="s">用得上某个功能时提示一次，例如栅栏多了可以收起、常开的文件夹可以放到桌面上。每条只出现一次</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="featureTips"></div></div>
-      <div class="card"><div class="l"><span class="ic">&#xE7A7;</span><div><div class="t">撤销提示</div><div class="s">删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。关闭后不再显示，在栅栏上按 Ctrl+Z 照样能撤销</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="undoNotices"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE7A7;</span><div><div class="t">撤销提示</div><div class="s">第一次删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。之后不再显示，在栅栏上按 Ctrl+Z 照样能撤销。关闭后一次也不显示</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="undoNotices"></div></div>
       <h3>隐藏栅栏</h3>
       <div class="card"><div class="l"><span class="ic">&#xE890;</span><div><div class="t">双击桌面空白处隐藏或显示栅栏</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="quickHide.enabled"></div></div>
       <div class="card" id="wdHotkeyCard"><div class="l"><span class="ic">&#xE7F4;</span><div><div class="t" id="wdHotkeyTitle">临时显示 Windows 桌面</div><div class="s" id="wdHotkeyHelp" aria-live="polite"></div></div></div>
@@ -1005,8 +1022,8 @@
       <div class="card" id="updateAutoCard" hidden><div class="l"><span class="ic">&#xE823;</span><div><div class="t">自动检查更新</div><div class="s">每天检查一次有没有新版本，有新版本时提醒一次</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="autoCheckUpdates"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE9D2;</span><div><div class="t">帮助改进 PecoFence</div><div class="s">发送匿名的使用统计，例如用了哪些功能。文件名、路径和你输入的文字不会发送。</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="usageStats"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE897;</span><div><div class="t">使用手册</div><div class="s">每个功能都有动画演示</div></div></div><button id="openManual">打开</button></div>
-      <div class="card"><div class="l"><span class="ic">&#xE734;</span><div><div class="t">喜欢 PecoFence 吗？</div><div class="s">你的支持能让更多人发现它。</div></div></div>
-        <div class="actions"><button id="rateStore" hidden>在 Microsoft Store 评分</button><button id="starRepo">在 GitHub 点 Star</button></div></div>
+      <div class="card" id="rateCard" hidden><div class="l"><span class="ic">&#xE719;</span><div><div class="t">给 PecoFence 评分</div><div class="s">在 Microsoft Store 给它打个分，几秒钟就好。</div></div></div><button id="rateStore">去评分</button></div>
+      <div class="card"><div class="l"><span class="ic">&#xE734;</span><div><div class="t">喜欢 PecoFence 吗？</div><div class="s">你的支持能让更多人发现它。</div></div></div><button id="starRepo">在 GitHub 点 Star</button></div>
       <h3 id="feedbackHeading">反馈</h3>
       <p class="page-lede">遇到问题或有什么想法，写在这里发给开发者，每条都会看。</p>
       <div class="fb-note" id="fbCrashNote" role="note" hidden><span class="ic">&#xE7BA;</span><span>PecoFence 上次意外关闭了，那次的日志会一起发送。如果还记得当时在做什么，请写在下面。</span></div>
@@ -1235,80 +1252,102 @@
     // there and why. A wallpaper whose picture cannot be read gives a see-through pane, one
     // that can be read a frosted still picture.
     const live = glass ? state.liveWallpaper : null, note = document.getElementById('liveWallpaperNote');
+    // 实时帧率 has a say only while 动态壁纸实时渲染 is on.
+    document.getElementById('liveRealtimeCard').hidden = !glass;
+    document.getElementById('liveFpsCard').hidden = !glass || !(settings.liveWallpaper && settings.liveWallpaper.realtime);
     note.hidden = !live;
-    note.textContent = !live ? '' : live.readable
-      ? t("动态壁纸播放时，Liquid Glass 用壁纸的静止截图做成磨砂玻璃。想让壁纸本身透出来，到“栅栏”页把不透明度改成“更透明”")
+    note.textContent = !live ? '' : (live.readable
+      ? live.realtime
+        ? t("动态壁纸播放时，Liquid Glass 实时显示壁纸画面。想让壁纸本身透出来，到“栅栏”页把不透明度改成“更透明”")
+        : t("动态壁纸播放时，Liquid Glass 用壁纸的静止截图做成磨砂玻璃。想让壁纸本身透出来，到“栅栏”页把不透明度改成“更透明”")
       : live.player
         ? tf("{0} 的壁纸画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响", live.player)
-        : t("这种动态壁纸的画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响");
+        : t("这种动态壁纸的画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响"))
+      // The switch is off and Windows lets this wallpaper be shown as it plays: say where it is.
+      + (live.offerRealtime ? t("。打开下面的“动态壁纸实时渲染”，栅栏里就显示正在播放的壁纸") : '');
     preview.classList.toggle('chameleon', !!settings.icons.chameleon);
     preview.style.setProperty('--preview-icon-size', previewIconPx(settings.iconSize || 48) + 'px');
     preview.style.setProperty('--preview-tint', settings.icons.tintRgb ? '#' + rgbToHex(settings.icons.tintRgb) : 'transparent');
     preview.style.setProperty('--preview-tint-strength', settings.icons.tintStrength);
     preview.style.setProperty('--preview-title-align', settings.titleAlign || 'left');
   }
-  // 主题风格: Fluent, Liquid Glass or 自定义 (a theme file of the themes folder, `customTheme`).
-  // 自定义 shows its row of files under the tiles and picks the first file at once. With no file
-  // yet, the host writes the three example themes into a themes folder that does not exist
-  // (`quiet`: no Explorer window) and the first one is used when its list arrives; a folder the
-  // user emptied stays empty and the row says how to add a file (the tile stays chosen on this
-  // page until another is).
-  let themeCustomOpen = false;
+  // 主题风格: Fluent, Liquid Glass and the ready-made themes the host lists (`readyThemes`), a
+  // card each, drawn from the theme's own values. A card of a ready-made theme sets
+  // `customTheme` to `builtin:<name>`. A theme file of the user's own (`customTheme` without
+  // that start) is chosen in the list under 「用主题文件自己做一个」; the line is open while a file
+  // is in use, and then no card is chosen.
+  const READY = 'builtin:';
+  const ownThemeFile = () => { const name = state.settings.customTheme || ''; return name.startsWith(READY) ? '' : name; };
   function bindThemeStyle() {
-    const custom = !!state.settings.customTheme || themeCustomOpen;
-    const value = custom ? 'custom' : state.settings.themeStyle || 'fluent';
+    readyTiles();
+    const own = ownThemeFile();
+    const value = own ? '' : state.settings.customTheme || state.settings.themeStyle || 'fluent';
     document.querySelectorAll('input[name=themeStyle]').forEach(radio => {
       radio.checked = radio.value === value;
       radio.onchange = () => {
         if (!radio.checked) return;
-        if (radio.value === 'custom') {
-          themeCustomOpen = true;
-          const first = (state.customThemes || [])[0];
-          if (first && !state.settings.customTheme) {
-            state.settings.customTheme = first;
-            bindThemeStyle(); bindCustomTheme();
-            commit('customTheme');
-          } else {
-            if (!first) send({ type: 'action', name: 'openThemesFolder', quiet: true });
-            bindThemeStyle(); bindCustomTheme();
-          }
-          return;
-        }
-        themeCustomOpen = false;
-        state.settings.themeStyle = radio.value;
-        state.settings.customTheme = null;
+        const ready = radio.value.startsWith(READY);
+        if (!ready) state.settings.themeStyle = radio.value;
+        state.settings.customTheme = ready ? radio.value : null;
         bindThemeStyle(); bindCustomTheme();
-        commit('themeStyle');
+        commit(ready ? 'customTheme' : 'themeStyle');
       };
     });
-    reveal(document.getElementById('customThemeRow'), custom);
+    if (own) document.getElementById('ownTheme').open = true;
+  }
+  // The cards of the ready-made themes: copies of the Fluent card (with Liquid Glass's rim for
+  // a theme on that base), made again when the list or the language changes. Each preview
+  // takes its theme's values in the page's colour mode: the plate (`glassLayerFill` over
+  // `tint`), the corner, the edge, the shadow, the frosting and the title colour.
+  function readyTiles() {
+    const host = document.getElementById('desktopPreview'), ready = state.readyThemes || [];
+    const key = document.documentElement.lang + ready.map(r => r.name).join();
+    if (host.dataset.ready !== key) {
+      host.dataset.ready = key;
+      host.querySelectorAll('.tile-ready').forEach(tile => tile.remove());
+      const names = { solid: t("纯色"), frosted: t("磨砂玻璃"), warm: t("暖色"), midnight: t("夜蓝") };
+      for (const { name, theme } of ready) {
+        const tile = host.querySelector('.tile-fluent').cloneNode(true);
+        tile.className = 'tile tile-ready ' + (theme.base === 'liquidGlass' ? 'tile-glass' : 'tile-fluent');
+        tile.querySelector('input').value = READY + name;
+        tile.querySelector('.cap').textContent = names[name] || name;
+        host.append(tile);
+      }
+    }
+    const mode = document.documentElement.classList.contains('light') ? 'light' : 'dark';
+    host.querySelectorAll('.tile-ready').forEach((tile, i) => {
+      const theme = ready[i].theme, v = { ...theme, ...theme[mode] }, glass = theme.base === 'liquidGlass';
+      const fence = tile.querySelector('.mini-fence').style, wash = c => `linear-gradient(${c}, ${c})`;
+      fence.borderRadius = (v.cornerRadius ?? (glass ? 16 : 8)) + 'px';
+      fence.background = glass ? v.tint || '' : [v.glassLayerFill, v.tint].filter(Boolean).map(wash).concat('var(--mini-panel)').join();
+      if (glass) fence.backdropFilter = `blur(${(v.blur || 0) / 2}px)`;
+      else fence.borderColor = v.glassRimTop || '';
+      // The cards draw a shadow twice as deep as a fence's, as the Fluent card does.
+      fence.boxShadow = v.shadowOpacity == null ? '' : `0 ${(v.shadowOffset ?? 4) * 2}px ${(v.shadowBlur ?? 8) * 2}px rgb(0 0 0 / ${Math.min(1, v.shadowOpacity * 1.5)})`;
+      tile.querySelector('.preview-title').style.color = v.titleColor || v.textPrimary || '';
+    });
   }
   // The theme files of the themes folder; a chosen file that is gone stays listed with its error.
   function bindCustomTheme() {
     const names = [...(state.customThemes || [])];
-    // 自定义 chosen while the folder had no theme files: the first file that appears is used, as a
-    // click on the tile would.
-    if (themeCustomOpen && !state.settings.customTheme && names.length) {
-      state.settings.customTheme = names[0];
-      bindThemeStyle();
-      commit('customTheme');
-    }
-    const select = document.getElementById('customTheme'), chosen = state.settings.customTheme || '';
+    const select = document.getElementById('customTheme'), chosen = ownThemeFile();
     if (chosen && !names.includes(chosen)) names.push(chosen);
     // Rebuilt only when the list changed: every host state passes through here, and a rebuild
-    // closes the list while it is open.
+    // closes the list while it is open. The first row stands for no theme file in use.
     const listed = [...select.options].map(o => o.text);
-    const wanted = names.length ? names : [t("还没有主题文件")];
+    const wanted = [names.length ? t("选一个主题文件") : t("还没有主题文件"), ...names];
     if (listed.join('\n') !== wanted.join('\n')) {
-      select.replaceChildren(...(names.length ? names.map(name => new Option(name, name)) : [new Option(wanted[0], '')]));
+      select.replaceChildren(new Option(wanted[0], ''), ...names.map(name => new Option(name, name)));
+      select.options[0].hidden = names.length > 0;
     }
     select.value = chosen;
     select.disabled = !names.length;
     document.getElementById('customThemeHelp').textContent = names.length
       ? t("主题文件放在 themes 文件夹里，文件保存后栅栏立即更新")
-      : t("themes 文件夹是空的。点“打开主题文件夹”放入主题文件，或看“写法说明”");
+      : t("还没有主题文件。点“打开主题文件夹”放一个进去，或看“写法说明”");
     select.onchange = () => {
-      state.settings.customTheme = select.value || null;
+      if (!select.value) return;
+      state.settings.customTheme = select.value;
       bindThemeStyle();
       commit('customTheme');
     };
@@ -1331,6 +1370,8 @@
         return option;
       }));
     }
+    // The list is kept while the fonts stay the same; its first row follows the language.
+    select.options[0].text = t("默认");
     select.value = chosen;
     select.onchange = () => {
       state.settings.font = select.value || null;
@@ -1789,6 +1830,13 @@
     el.revealTimer = setTimeout(() => el.classList.remove('reveal'), motion('--slow') + 67);
   }
   const keyToggle = (el) => { el.onkeydown = (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); el.click(); } }; };
+  // An open list has the keys (the keyboard is on one of its options): Enter takes the choice
+  // and Esc closes the list, and neither is the 好 or the 取消 of the editor around it.
+  // (`:open` is unknown to a runtime whose lists the system draws.)
+  function inOpenList(e) {
+    const s = e.target instanceof Element && e.target.closest('select');
+    try { return !!s && s.matches(':open'); } catch { return false; }
+  }
   // closed lists: a styled list (appearance: base-select) opens on an arrow key and ignores
   // Home and End, where the system list changes the choice in place. Keep the system's keys.
   if (CSS.supports('appearance', 'base-select')) document.addEventListener('keydown', e => {
@@ -1869,14 +1917,19 @@
     const clip = { write: t("写入剪贴板"), read: t("读取剪贴板"), readwrite: t("读取和写入剪贴板") }[p.clipboard];
     const d = [p.network.length && [tf("联网：{0}", '\u0001'), p.network], p.links.length && [tf("在浏览器里打开这些网站：{0}", '\u0001'), p.links],
       clip, p.background && t("栅栏隐藏时继续运行"), (p.folders === 'read' || p.folders === true) && t("读取你选的文件夹，只读不写"),
-      p.folders === 'readwrite' && t("读写你选的文件夹（装好后由你来选）"), p.notify && t("显示提示，发出提示音"),
+      p.folders === 'readwrite' && t("读写你选的文件夹（装好后由你来选）"),
+      p.folders === 'any' && t("读写你选的文件夹，任何类型的文件都能写（装好后由你来选）"), p.notify && t("显示提示，发出提示音"),
       p.system.length && [tf("启动这些程序：{0}", '\u0001'), p.system], p.layer === 'web' && t("用网页显示内容，占用内存较多"),
       p.launch && t("打开你放进这个栅栏的文件、文件夹和程序"), p.drop.length && t("你拖到它上面的文件和文字，它能读取"),
       p.commands.length && [tf("有这些命令：{0}。可以在插件详情里给它们设快捷键", '\u0001'), p.commands],
       p.media === 'read' && t("看到正在播放的歌曲或视频：名字、歌手、专辑和封面"), p.media === 'control' && t("看到正在播放的歌曲或视频：名字、歌手、专辑和封面，并能暂停和切歌"),
       p.apps && p.apps.length && [tf("知道这些程序是否在运行、是否在最前面：{0}", '\u0001'), p.apps],
       ...(p.local?.loopback || []).map(l => [tf("连接这台电脑上的 {0}（端口 {1}）", '\u0001', l.port), [l.app]]),
-      ...(p.local?.lan || []).map(l => tf("连接你在设置里填写的局域网设备（端口 {0}）", l.port))].filter(Boolean);
+      ...(p.local?.lan || []).map(l => tf("连接你在设置里填写的局域网设备（端口 {0}）", l.port)),
+      p.screen && t("能看到你的屏幕：每次开始时，由你选择共享哪个屏幕或窗口"), p.pointer && t("知道鼠标在屏幕上的位置"),
+      p.focus && t("知道键盘焦点和输入光标在哪里"), p.camera && t("能使用摄像头"), p.microphone && t("能使用麦克风"),
+      p.location && t("能知道这台电脑的位置"), p.webrtc && t("能通过公网和其他电脑直接连接"),
+      ...(p.commandKeys || []).map(([key, title]) => [tf("自带快捷键 {0}：{1}", '\u0001', title), [key]])].filter(Boolean);
     return d.length ? d : [t("只显示内容，不联网，也不读剪贴板")];
   }
   // `el` with `text`, its \u0001 replaced by the names, each kept whole.
@@ -1892,7 +1945,7 @@
     // Plain buttons in the list: blue only for 更新插件, which waits for the user.
     const asks = p.state === 'install' || p.state === 'confirm', b = plEl('button', p.state === 'confirm' && !state.plugins.held ? 'accent' : '');
     const [text, act] = {
-      install: [t("安装"), () => plConfirm(p)], confirm: [t("更新插件"), () => plConfirm(p)],
+      install: [t("安装"), () => plAsked(p)], confirm: [t("更新插件"), () => plAsked(p)],
       add: [t("添加到桌面"), () => send({ type: 'action', name: 'pluginAdd', id: p.id })],
       disabled: [t("卸载"), () => plAskUninstall(p)],
       busy: [t("正在下载…"), null], newer: [t("需要更新 PecoFence"), null], installed: [t("已在桌面上"), null],
@@ -2038,11 +2091,14 @@
       c.append(l); list.append(c);
     }
     // The index did not come, or came without passing its check (its signature, an older one).
+    // It comes first: under a long list kept from an earlier read nobody saw it (feedback #237).
     if (pl.status === 'offline' || pl.status === 'unverified') {
-      const c = plEl('div', 'card child'), l = plEl('div', 'l'), r = plEl('button', '', t("重试"));
-      l.append(plEl('div', 's', pl.status === 'offline' ? t("暂时连不上插件目录") : t("插件目录没有通过校验，暂时不用它")));
+      const c = plEl('div', 'card child'), l = plEl('div', 'l'), box = plEl('div'), r = plEl('button', '', t("重试"));
+      if (pl.status === 'offline') box.append(plEl('div', 't', t("连不上插件商店")), plEl('div', 's', t("便签、时钟这些小工具要从商店下载，现在装不了。请检查网络，然后点“重试”。")));
+      else box.append(plEl('div', 's', t("插件目录没有通过校验，暂时不用它")));
+      l.append(box);
       r.onclick = () => send({ type: 'action', name: 'pluginsRefresh' });
-      c.append(l, r); list.append(c);
+      c.append(l, r); list.prepend(c);
     }
     if (pl.held) list.append(plEl('div', 'card child s caution', t("已导入配置。其中的脚本还没有运行。确认这些脚本可信后，在“小工具”页打开“小工具”开关。")));
     // Opened from a fence's menu: its details (插件详情) or its fence's settings (插件设置).
@@ -2079,6 +2135,8 @@
     document.getElementById('plBack').hidden = false;
     document.getElementById('plCancel').focus();
   }
+  // Usage statistics: the button was clicked, and (plClose) the warning closed without its OK.
+  function plAsked(p) { send({ type: 'action', name: 'pluginAsked', id: p.id }); plConfirm(p); }
   // 安装 and a 更新 that asks for more: the warning first.
   function plConfirm(p, changed) {
     plAsk = p; plDrop = null;
@@ -2108,6 +2166,7 @@
     document.getElementById('plBack').hidden = true;
     if (install && plAsk) send({ type: 'action', name: 'pluginInstall', id: plAsk.id, shown: plAsk.shown });
     if (install && plDrop) send({ type: 'action', name: 'pluginUninstall', id: plDrop.id, confirmed: true, notes: plDrop.notes || 0 });
+    if (!install && plAsk) send({ type: 'action', name: 'pluginDeclined', id: plAsk.id });
     plAsk = null; plDrop = null;
   }
   document.getElementById('plCancel').onclick = () => plClose(false);
@@ -2843,7 +2902,7 @@
     };
     form.querySelector('[data-act=cancel]').onclick = close;
     // Esc leaves like Cancel; an Esc that ends an IME composition stays with the IME.
-    form.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); close(); } });
+    form.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.isComposing && !inOpenList(e)) { e.preventDefault(); close(); } });
     form.querySelector('[data-act=save]').onclick = () => {
       const changed = readRule(form);
       const r = changed && state.rules.list.find(x => x.id === editing.id);
@@ -3177,7 +3236,8 @@
   document.getElementById('repairIcons').onclick = () => send({ type: 'action', name: 'repairIcons' });
   document.getElementById('quitApp').onclick = () => send({ type: 'action', name: 'quit' });
 
-  // 关于 → 更新: an installed copy downloads and runs the new setup, a ZIP opens the release page
+  // 关于 → 更新: an installed copy downloads and runs the new setup, a ZIP copy replaces its own
+  // files with the release's zip (`installs`); a copy that does neither opens the release page
   // (the site's download section when the release was read from the site's copy).
   let update = null;
   const renderUpdate = () => {
@@ -3187,7 +3247,7 @@
     document.getElementById('updateAutoCard').hidden = !update;
     if (!update) return;
     const s = update.state, version = update.version;
-    const install = update.edition === 'installer' && update.hasSetup;
+    const install = update.installs;
     const status = document.getElementById('updateStatus');
     status.textContent =
       s === 'checking' ? t("正在检查更新…")
@@ -3242,6 +3302,21 @@
   // A 「桌面」 fence arranged like the desktop (像桌面一样排列) never shows beside the Windows
   // icons (its icons would be there twice, see State::hidden_fences): 「显示，也显示“桌面”栅栏」
   // is greyed and the help line says why.
+  // The small picture of the choice: coloured squares are files in a fence, the grey one a
+  // file in no fence. With the Windows icons shown every file of a fence stands on the
+  // desktop too, joined to its twin in the fence by a dashed line.
+  function desktopIconsPicture(shown, inboxFence) {
+    const colors = ['#4f9cf9', '#36b37e', '#f5a623'], grey = 'var(--text3)', rows = [13, 28, 43], last = 69;
+    const sq = (x, y, fill) => `<rect x="${x}" y="${y}" width="13" height="13" rx="3" fill="${fill}"/>`;
+    const fence = (y, h) => `<rect x="120.5" y="${y}.5" width="44" height="${h}" rx="5" fill="var(--card)" stroke="var(--control-strong)"/>`;
+    const same = (y) => `<line x1="27" y1="${y + 6.5}" x2="132" y2="${y + 6.5}" stroke="var(--accent)" stroke-dasharray="3 2"/>`;
+    let s = '<rect x="0.5" y="0.5" width="175" height="99" rx="6" fill="var(--accent)" fill-opacity=".14" stroke="var(--control-strong)"/><rect x="1" y="88" width="174" height="11" fill="var(--text3)" fill-opacity=".3"/>';
+    s += fence(3, 57) + '<rect x="127" y="7" width="20" height="3" rx="1.5" fill="var(--text3)"/>' + rows.map((y, i) => sq(136, y, colors[i])).join('');
+    if (inboxFence) s += fence(64, 22) + sq(136, last, grey);
+    if (shown) s += rows.map((y, i) => same(y) + sq(10, y, colors[i])).join('') + (inboxFence ? same(last) : '');
+    if (shown || !inboxFence) s += sq(10, last, grey);
+    return `<svg width="176" height="100" viewBox="0 0 176 100" style="display:block">${s}</svg>`;
+  }
   function bindDesktopIcons() {
     const s = state.settings, select = document.getElementById('desktopIcons');
     const arranged = (state.fences || []).some(f => f.kind === 'inbox' && f.desktopLayout);
@@ -3249,11 +3324,20 @@
     select.querySelector('option[value=showWithInbox]').disabled = arranged;
     select.value = value;
     document.getElementById('desktopIconsHelp').textContent = {
-      hide: t("桌面项目只显示在栅栏里，没有归类的放进“桌面”栅栏；回收站等系统图标也在“桌面”栅栏里"),
-      showWithInbox: t("Windows 桌面照常显示所有图标，栅栏里的项目在桌面上也看得到；没有归类的项目同时出现在“桌面”栅栏里"),
+      hide: t("Windows 自己的图标不显示，桌面上的文件都由 PecoFence 显示"),
+      showWithInbox: t("Windows 照常显示桌面上的所有文件，PecoFence 的栅栏也显示它们"),
+      showNoInbox: t("Windows 照常显示桌面上的所有文件，PecoFence 的栅栏也显示它们"),
+    }[value];
+    document.getElementById('desktopIconsPic').innerHTML = desktopIconsPicture(value !== 'hide', value === 'showWithInbox' || (value === 'hide' && !arranged));
+    document.getElementById('desktopIconsPicTitle').textContent = value === 'hide' ? t("每个文件只显示一次") : t("栅栏里的文件会显示两次");
+    document.getElementById('desktopIconsPicHelp').textContent = {
+      hide: arranged
+        ? t("归了类的在栅栏里，其他的在桌面上。回收站等系统图标也由 PecoFence 显示")
+        : t("归了类的在栅栏里，其他的在“桌面”栅栏里。回收站等系统图标也在“桌面”栅栏里"),
+      showWithInbox: t("栅栏里一个图标，Windows 桌面上还有一个，两个图标是同一个文件。没有归类的文件也在“桌面”栅栏里再显示一次"),
       showNoInbox: arranged
-        ? t("“桌面”栅栏像桌面一样排列时，它的图标已经在 Windows 桌面上，所以不显示它；要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”")
-        : t("Windows 桌面照常显示所有图标，栅栏里的项目在桌面上也看得到；不显示“桌面”栅栏"),
+        ? t("栅栏里一个图标，Windows 桌面上还有一个，两个图标是同一个文件。“桌面”栅栏像桌面一样排列时不显示。要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”")
+        : t("栅栏里一个图标，Windows 桌面上还有一个，两个图标是同一个文件。不显示“桌面”栅栏"),
     }[value];
     reveal(document.getElementById('keepIconsCard'), value === 'hide');
     select.onchange = () => {
@@ -3878,7 +3962,7 @@
   if (EDITOR && CSS.supports('appearance', 'base-select')) new MutationObserver(seFit).observe(document.getElementById('seWindow'), { childList: true, subtree: true });
   // Enter is 好 (a button takes its own Enter); Esc is 取消.
   if (EDITOR) document.addEventListener('keydown', e => {
-    if (!se || e.isComposing) return;
+    if (!se || e.isComposing || inOpenList(e)) return;
     if (e.key === 'Escape') { e.preventDefault(); seCancel(); }
     else if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
       if (document.activeElement && document.activeElement.tagName === 'BUTTON') return;
@@ -3898,7 +3982,13 @@
   function drawnSoon() {
     requestAnimationFrame(() => requestAnimationFrame(() => {
       document.documentElement.classList.add('ready', 'shown');
-      if (!drawnSent) { drawnSent = true; requestAnimationFrame(() => send({ type: 'drawn' })); }
+      if (!drawnSent) {
+        drawnSent = true;
+        // The entrance of the opening (`open-in`), taken off again once it has run.
+        document.documentElement.classList.add('opening');
+        setTimeout(() => document.documentElement.classList.remove('opening'), 500);
+        requestAnimationFrame(() => send({ type: 'drawn' }));
+      }
     }));
   }
 
@@ -3949,7 +4039,7 @@
       }
       document.getElementById('ver').textContent = 'v' + m.version;
       // Only the Store edition has the Store's rating dialog.
-      document.getElementById('rateStore').hidden = !m.storeEdition;
+      document.getElementById('rateCard').hidden = !m.storeEdition;
       renderWorkspaceSummary(m.fences.length, m.itemCount);
       document.getElementById('cfgPath').textContent = m.configPath;
       bindAll(); bindThemeStyle(); bindCustomTheme(); bindFont(); bindDesktopIcons(); bindRollExpand(); bindIconTint(); renderDependents(); renderFences(); renderRules(); renderLayout(); renderTools(); updateKind(); renderAppearance(); renderDesktopIconsStatus(); renderStartupNote(); renderWindowsDesktopHotkey();
@@ -3976,6 +4066,9 @@
     }
     else if (m.type === 'showFeedback') showFeedback(!!m.crash);
     else if (m.type === 'toast') toast(m.text, !!m.error, m.undo ? () => send({ type: 'action', name: m.undo }) : null);
+    // The window is closing: a box that is being typed in (栅栏名称) saves as it does when it
+    // loses the keyboard. The host waits for `closed`, which comes after what the box sent.
+    else if (m.type === 'closing') { const a = document.activeElement; if (a && a !== document.body && a.blur) a.blur(); send({ type: 'closed' }); }
     else if (m.type === 'pickedColor') pickedColor(m.target, m.hex);
     else if (m.type === 'update') { update = m.update; renderUpdate(); }
     else if (m.type === 'peekHotkeyResult') { peekRecorder.result(m); renderPeekHotkey(); }

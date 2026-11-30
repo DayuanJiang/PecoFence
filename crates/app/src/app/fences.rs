@@ -560,12 +560,52 @@ impl App {
         // Windows not shown yet count too (startup creates them hidden), so the first arrange
         // is already the right one; a fence with no window (为空时自动隐藏) takes no cells, nor
         // one of another virtual desktop.
+        // A fence that only a hover expansion pushed out of its way counts where it rests as
+        // well: it is back there in a moment. Counted where the push left it, the icons it
+        // passed over went to other cells, and with 自由摆放 they stayed there for good, for a
+        // pointer that had only rested on a title.
+        let pushed = self.ctx.behavior.pushed.borrow().clone();
+        let peeks = |h: &HWND| {
+            self.fences
+                .values()
+                .any(|w| w.hwnd() == *h && w.hover_expanded())
+        };
+        let by_a_peek = |p: &crate::fence_window::Pushed| {
+            p.by.iter().any(peeks)
+                && p.by
+                    .iter()
+                    .all(|h| peeks(h) || pushed.iter().any(|q| q.hwnd == *h))
+        };
+        let mut kept = 0;
         let covered: Vec<RECT> = self
             .fences
             .iter()
             .filter(|(fid, _)| **fid != id && self.on_current_desktop(**fid))
-            .map(|(_, o)| o.resting_rect())
+            .map(|(_, o)| {
+                let r = o.resting_rect();
+                let hwnd = o.hwnd();
+                match pushed
+                    .iter()
+                    .find(|p| p.hwnd == hwnd && p.top == r.top && by_a_peek(p))
+                {
+                    Some(p) => {
+                        kept += 1;
+                        RECT {
+                            top: r.top - p.dy,
+                            bottom: r.bottom - p.dy,
+                            ..r
+                        }
+                    }
+                    None => r,
+                }
+            })
             .collect();
+        if kept > 0 {
+            tracing::debug!(
+                fences = kept,
+                "desktop icons keep their cells under fences a hover expansion pushed"
+            );
+        }
         // 自由摆放: the cells the icons were saved at on these monitors (not while a folder
         // opened inside 「桌面」 is shown: its entries stand down the columns).
         let mut free = self
@@ -593,7 +633,7 @@ impl App {
         }
         let menu_at = self
             .desktop_menu_at
-            .filter(|(at, _)| at.elapsed() < MENU_PLACE_FOR)
+            .filter(|(until, _)| Instant::now() < *until)
             .map(|(_, pt)| (pt.x, pt.y));
         w.set_desktop_area(Some(crate::fence_window::DesktopArea {
             work,
@@ -608,10 +648,29 @@ impl App {
     }
 
     pub(super) fn apply_auto_height(&mut self, id: FenceId) {
+        self.fit_auto_height(id, false);
+    }
+
+    /// The icons of an auto-height fence made room for dragged icons of another fence, or that
+    /// room closed (`DropRoomResized`): the window follows, and nothing is recorded or saved.
+    /// The height with a room is a look during a drag. The fence's size stays the one it had,
+    /// until a drop into the room makes that height its own (`drop_room_height`).
+    pub(super) fn follow_drop_room(&mut self, id: FenceId) {
+        self.fit_auto_height(id, true);
+    }
+
+    /// `room`: for `follow_drop_room`; else the fence's own height, recorded and saved.
+    fn fit_auto_height(&mut self, id: FenceId, room: bool) {
         let id = self.state.host_of(id);
         let Some(w) = self.fences.get(&id) else {
             return;
         };
+        // The icons stand apart for a drag: the height is the room's business until it closes
+        // or the dragged icons land (`follow_drop_room`).
+        if !room && w.has_drop_room() {
+            tracing::debug!(fence = %id, "auto height waits: the icons make room for a drag");
+            return;
+        }
         // Another layout is being shown (a display change, a snapshot restore, an import): the
         // window still stands where the old one had it, or is on its way to its new place, and
         // a rect saved now would go into the new layout. A fence put on the other monitor went
@@ -658,14 +717,43 @@ impl App {
         if let Some(limit) = self.growth_limit_above(id, &r) {
             h = h.min(r.bottom - limit.min(r.top));
         }
-        if r.bottom - r.top == h {
+        // The height it has, or the one its height animation ends at: a room for dragged icons
+        // that opens and closes within one frame asks for the old height while the window
+        // still has it, and the animation towards the room's height would go on.
+        let heading = (w.animation_end_height_px()).map_or(r.bottom - r.top, |(end, _)| end);
+        if room {
+            let open = w.has_drop_room();
+            self.drop_room_height = open.then_some(id);
+            tracing::debug!(
+                fence = %id,
+                open,
+                from = heading,
+                to = h,
+                "auto height follows a room for dragged icons: the window only, nothing is saved"
+            );
+            if heading != h {
+                w.apply_height(h, true);
+            }
+            return;
+        }
+        // The window took this height for a room and the dragged icons landed in it: it is
+        // the fence's own height now, and was never recorded.
+        let unrecorded = self.drop_room_height == Some(id);
+        if unrecorded {
+            self.drop_room_height = None;
+        }
+        if heading == h && !unrecorded {
             return;
         }
         // is_rolled() = rolled_up || peeking: during a hover peek this keeps f.rolled_up = true
         // (only the expanded height is recorded), so an auto-height pass can never persist a
         // transient peek as "expanded".
         let rolled = w.is_rolled();
-        let rect = w.apply_height(h, true);
+        let rect = if heading == h {
+            r
+        } else {
+            w.apply_height(h, true)
+        };
         self.record_bounds(id, rect, rolled, h, "auto height");
         self.schedule_save();
     }
@@ -972,6 +1060,7 @@ impl App {
     /// one), so larger and back again leaves it as it was, unless the user sized it meanwhile.
     pub(super) fn apply_icon_size(&mut self, fence: FenceId, size: u32) {
         let host = self.state.host_of(fence);
+        let scrolled = self.fence_scrolls(fence);
         let old_size = self.state.fence(fence).map(|f| f.view.icon_size);
         let rest_h = self
             .fences
@@ -989,7 +1078,8 @@ impl App {
         let fits = self
             .state
             .fence(host)
-            .is_some_and(|f| !f.view.auto_height && f.tool.is_none());
+            .is_some_and(|f| !f.view.auto_height && f.tool.is_none())
+            && !scrolled;
         if let (true, Some(old_size), Some(h)) = (fits, old_size, rest_h)
             && old_size != size
             && !self.icon_size_heights.contains_key(&host)
@@ -1011,7 +1101,7 @@ impl App {
                 }
             }
             _ => {
-                self.fit_height_to_content(fence);
+                self.fit_height_after_cells(fence, scrolled);
             }
         }
         // The height this step left, which the next step expects to find.
@@ -1135,6 +1225,61 @@ impl App {
         Some(id)
     }
 
+    /// 「桌面」's "+N" mark was clicked: the icons that found no cell on the screen go into a new
+    /// fence at the bottom right of that screen, together with the icons the new fence stands
+    /// on (they would find no cell either). One Ctrl+Z puts them all back and takes the fence
+    /// away; the fence's name box opens as for any new fence.
+    pub(super) fn spill_to_new_fence(&mut self, items: Vec<ItemId>) {
+        let Some(inbox) = self.state.inbox_id() else {
+            return;
+        };
+        let Some(r) = self.fences.get(&inbox).map(|w| w.rect()) else {
+            return;
+        };
+        let Some(wa) = self.work_area_at((r.left + r.right) / 2, (r.top + r.bottom) / 2) else {
+            return;
+        };
+        if items.is_empty() {
+            return;
+        }
+        let rect = self.place_new_fence(4, 300.0, wa.right - 1, wa.bottom - 1, None);
+        let Some(id) = self.create_fence_at(rect, None) else {
+            return;
+        };
+        let asked = items.len();
+        let mut taken = items;
+        let mut moved = self.move_items_unrecorded(&taken, id);
+        // The cells under the new fence are gone: the icons that stood there are left out now.
+        self.arrange_desktop_fence();
+        let under = self
+            .fences
+            .get(&inbox)
+            .map(|w| w.left_out_items())
+            .unwrap_or_default();
+        if !under.is_empty() {
+            moved += self.move_items_unrecorded(&under, id);
+            taken.extend(under.iter().copied());
+            self.arrange_desktop_fence();
+        }
+        tracing::info!(
+            fence = %id,
+            asked,
+            under = under.len(),
+            moved,
+            ?rect,
+            "icons without a cell on the desktop put into a new fence"
+        );
+        self.note_spill_fence_for_undo(id, taken);
+        let after_fade = self
+            .fences
+            .get(&id)
+            .is_some_and(|w| w.rename_after_fade_in());
+        if !after_fade {
+            self.begin_rename(id);
+        }
+        self.schedule_save();
+    }
+
     /// A fence made from a menu: its title opens for editing, as Explorer's 新建文件夹 does.
     pub(super) fn create_fence_with_rename(&mut self, rect: RECT) {
         if let Some(id) = self.create_fence_at(rect, None) {
@@ -1194,81 +1339,88 @@ impl App {
         let Some(w) = self.window_for(fence) else {
             return;
         };
-        if !fence_in_sight(w) {
+        // A fence of ours on its way out over it is no other program in the way: the window
+        // that has just merged into this one fades out where it was dropped. Let go right
+        // over the target, it kept the keyboard from it, and the Ctrl+Z that takes the merge
+        // back went to Windows' desktop.
+        let over = window_over_title(w);
+        let leaving = self.dying.iter().any(|d| d.hwnd() == over);
+        if over != w.hwnd() && !leaving {
             tracing::debug!(%fence, why, "keyboard stays: another window covers the fence");
             return;
         }
-        let got = w.take_keyboard();
+        let mut got = w.take_keyboard();
+        // Explorer's desktop has the foreground and this process was not where the last input
+        // went (files of another program let go beside the fence: the desktop took the drop),
+        // so Windows refuses the plain switch. The foreground is claimed, as after a
+        // rectangle drawn on the desktop (`window::claim_foreground`), and the fence takes
+        // the keyboard: Delete and F2 then act on what was dropped, as after a drop on the
+        // fence itself.
+        if !got && self.peek.is_none() && self.desktop_in_front(desktop::foreground_window()) {
+            let claimed = window::claim_foreground(w.hwnd());
+            got = claimed && w.take_keyboard();
+            tracing::info!(%fence, why, claimed, got, "the desktop has the foreground: the fence claims it for the keyboard");
+        }
+        if leaving {
+            tracing::info!(%fence, why, got, "fence takes the keyboard under a fence that is leaving");
+        }
         tracing::debug!(%fence, why, got, "fence takes the keyboard");
     }
 
-    /// Returns the keyboard to `fence`'s window after an item rename popup closed with Enter
-    /// or Esc (#184). Unlike `give_keyboard`, a desktop-arranged 「桌面」 fence has no title bar
-    /// (`SetWindowRgn` covers only its icon cells), so visibility is probed at the renamed
-    /// item's cell instead of the window's top-center. Skips without stealing focus when
-    /// another popup / Peek is active, the fence is hidden / rolled (including temporarily
-    /// hover-expanded rolled fences) / faded under another fence / on another tab, or another
-    /// window covers the fence, reconciling `win_active` so hover-select never stalls.
-    pub(super) fn give_keyboard_after_item_rename(
+    /// An icon's name box has closed. `keyboard`: it closed with the keyboard in it (Enter,
+    /// Esc), and holds the icon's fence and where the icon is on screen (`item_probe`). That
+    /// fence then takes the keyboard, as after a fence's name box (`give_keyboard`), so a
+    /// second F2 or the arrow keys go on in it (#184): Windows gives the keyboard back to the
+    /// fence only when the fence had it before the box opened. It stays where it is while
+    /// another box of ours is open, during a Peek (the dimmer hands the keys to the fences),
+    /// and when the fence does not show at the icon: another window covers it there, it
+    /// rolled up or was hidden, or another tab is on show.
+    /// Then every fence's selection colour follows the window that really is in front: a
+    /// fence stays "active" while its name box has the keyboard, and Windows tells it nothing
+    /// when the box closes because the user went elsewhere.
+    pub(super) fn after_item_name_box(
         &mut self,
-        fence: FenceId,
-        item: ItemId,
+        keyboard: Option<(FenceId, Option<(i32, i32)>)>,
         why: &'static str,
     ) {
-        let Some(w) = self.window_for(fence) else {
-            self.reconcile_fence_activation();
-            return;
-        };
-        let rename_open = crate::rename::active_target().is_some();
-        let note_edit_open = crate::note_edit::is_open();
-        let filter_open = crate::filter_box::active_fence().is_some();
-        let peek_active = self.peek.is_some();
-        let shows_content = w.shows_content();
-        let rolled = w.is_rolled();
-        let covered_faded = w.covered_faded();
-        let tab_matches = w.active_fence() == fence;
-        let in_sight = !rename_open
-            && !note_edit_open
-            && !filter_open
-            && !peek_active
-            && shows_content
-            && !rolled
-            && !covered_faded
-            && tab_matches
-            && item_rename_fence_in_sight(w, item);
-        let decision = item_rename_focus_decision(ItemRenameFocusInput {
-            rename_open,
-            note_edit_open,
-            filter_open,
-            peek_active,
-            shows_content,
-            rolled,
-            covered_faded,
-            tab_matches,
-            in_sight,
-        });
-        match decision {
-            ItemRenameFocusDecision::Restore => {
-                let got = w.take_keyboard();
-                tracing::debug!(
-                    %fence,
-                    %item,
-                    why,
-                    got,
-                    "fence takes the keyboard after item rename"
-                );
-            }
-            ItemRenameFocusDecision::Skip(reason) => {
-                tracing::debug!(
-                    %fence,
-                    %item,
-                    why,
-                    reason,
-                    "keyboard stays after item rename"
-                );
+        if let Some((fence, probe)) = keyboard
+            && let Some(w) = self.window_for(fence)
+        {
+            let stays = if crate::rename::active_target().is_some() {
+                Some("another name box is open")
+            } else if crate::note_edit::is_open() {
+                Some("a note editor is open")
+            } else if crate::filter_box::active_fence().is_some() {
+                Some("a filter box is open")
+            } else if self.peek.is_some() {
+                Some("a Peek is on")
+            } else if !probe.is_some_and(|(x, y)| {
+                desktop::root_ancestor(desktop::window_from_point(x, y)) == w.hwnd()
+            }) {
+                Some("the fence does not show at the icon")
+            } else {
+                None
+            };
+            match stays {
+                Some(reason) => {
+                    tracing::debug!(%fence, why, reason, "keyboard stays after an icon's name box")
+                }
+                None => {
+                    let got = w.take_keyboard();
+                    tracing::debug!(%fence, why, got, "fence takes the keyboard after an icon's name box");
+                }
             }
         }
         self.reconcile_fence_activation();
+    }
+
+    /// The middle of what shows of `item`'s cell in `fence`'s window (screen px), where
+    /// `after_item_name_box` looks for the fence. The middle of the title row, where
+    /// `fence_in_sight` looks, is no part of 「桌面」 arranged like the desktop: its window is
+    /// cut to its icons' cells.
+    pub(super) fn item_probe(&self, fence: FenceId, item: ItemId) -> Option<(i32, i32)> {
+        let w = self.window_for(fence)?;
+        visible_cell_probe(w.item_cell_rect(item)?, w.rect())
     }
 
     /// The fence window nearest to `gone` (the rect of a window that was just deleted) takes
@@ -1437,6 +1589,7 @@ impl App {
         to.note_desktop_landing(&crate::commands::DesktopDrop {
             cursor: middle,
             centres,
+            bare: false,
         });
     }
 
@@ -1818,57 +1971,16 @@ pub(super) fn fence_limit_text() -> String {
 /// settings page while a program covers the desktop). The fence under it stays out of the
 /// keyboard's way: taking the foreground would bring it up over that program.
 fn fence_in_sight(w: &FenceWindow) -> bool {
+    window_over_title(w) == w.hwnd()
+}
+
+/// The top-level window at the middle of the fence's title row: the fence itself when it shows
+/// there.
+fn window_over_title(w: &FenceWindow) -> HWND {
     let r = w.rect();
     let dpi = monitors::dpi_for_window(w.hwnd()).max(96) as i32;
     let at = desktop::window_from_point((r.left + r.right) / 2, r.top + 12 * dpi / 96);
-    desktop::root_ancestor(at) == w.hwnd()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ItemRenameFocusInput {
-    pub(super) rename_open: bool,
-    pub(super) note_edit_open: bool,
-    pub(super) filter_open: bool,
-    pub(super) peek_active: bool,
-    pub(super) shows_content: bool,
-    pub(super) rolled: bool,
-    pub(super) covered_faded: bool,
-    pub(super) tab_matches: bool,
-    pub(super) in_sight: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ItemRenameFocusDecision {
-    Restore,
-    Skip(&'static str),
-}
-
-pub(super) fn item_rename_focus_decision(input: ItemRenameFocusInput) -> ItemRenameFocusDecision {
-    if input.rename_open {
-        return ItemRenameFocusDecision::Skip("open name box");
-    }
-    if input.note_edit_open {
-        return ItemRenameFocusDecision::Skip("open note editor");
-    }
-    if input.filter_open {
-        return ItemRenameFocusDecision::Skip("open filter box");
-    }
-    if input.peek_active {
-        return ItemRenameFocusDecision::Skip("peek active");
-    }
-    if !input.shows_content || input.rolled {
-        return ItemRenameFocusDecision::Skip("fence hidden or rolled");
-    }
-    if input.covered_faded {
-        return ItemRenameFocusDecision::Skip("fence faded under another fence");
-    }
-    if !input.tab_matches {
-        return ItemRenameFocusDecision::Skip("another tab is active");
-    }
-    if !input.in_sight {
-        return ItemRenameFocusDecision::Skip("another window covers the fence");
-    }
-    ItemRenameFocusDecision::Restore
+    desktop::root_ancestor(at)
 }
 
 /// Midpoint of `cell` clipped to `bounds`, or `None` when the intersection is empty.
@@ -1883,24 +1995,6 @@ pub(super) fn visible_cell_probe(cell: RECT, bounds: RECT) -> Option<(i32, i32)>
     let x = left + ((i64::from(right) - i64::from(left)) / 2) as i32;
     let y = top + ((i64::from(bottom) - i64::from(top)) / 2) as i32;
     Some((x, y))
-}
-
-/// Visibility probe scoped to item-rename focus restoration: normal fences keep using
-/// `fence_in_sight`, while a desktop-arranged 「桌面」 fence (`SetWindowRgn` union of icon
-/// cells) probes inside the renamed item's visible cell so `keyboard_to_nearest_fence` keeps
-/// its existing `fence_in_sight` semantics untouched.
-fn item_rename_fence_in_sight(w: &FenceWindow, item: ItemId) -> bool {
-    if !w.is_desktop_arranged() {
-        return fence_in_sight(w);
-    }
-    let Some(cell) = w.item_cell_rect(item) else {
-        return false;
-    };
-    let Some((x, y)) = visible_cell_probe(cell, w.rect()) else {
-        return false;
-    };
-    let at = desktop::window_from_point(x, y);
-    desktop::root_ancestor(at) == w.hwnd()
 }
 
 /// Whether Ctrl+wheel changes the icon size. A locked fence keeps its size: a stray Ctrl+wheel

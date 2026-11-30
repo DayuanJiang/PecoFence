@@ -14,6 +14,23 @@ fn a_scrolling_fence_keeps_the_scrollbar_strip_clear() {
     assert_eq!(render::label_inset(true), 3.0);
 }
 
+/// The details header's chevron points where File Explorer's does: up for the order that has
+/// the smallest value on top. 修改日期 and 大小 start with the newest and the largest, so their
+/// first order shows it pointing down and 倒序 pointing up (feedback #217).
+#[test]
+fn the_sort_chevron_points_as_in_explorer() {
+    use pecofence_core::model::SortMode;
+    for (sort, first_points_down) in [
+        (SortMode::Name, false),
+        (SortMode::Type, false),
+        (SortMode::Date, true),
+        (SortMode::Size, true),
+    ] {
+        assert_eq!(render::sort_descending(sort, false), first_points_down);
+        assert_eq!(render::sort_descending(sort, true), !first_points_down);
+    }
+}
+
 /// A 600 px fence grabbed 500 px from its left edge on a 200 % monitor is dragged onto a 100 %
 /// one: WM_DPICHANGED halves it to 300 px, and the cursor must keep holding the same point of
 /// it (250 px in), not sit 200 px to the right of the window.
@@ -354,6 +371,23 @@ fn narrow_tab_strips_cannot_cover_the_chevron_or_count() {
     }
 }
 
+/// Feedback #221: the rolled item count stays only where every tab fits before it. Five tabs
+/// in a 240 DIP fence take the count's room (the strip then ends where it ends in the open
+/// fence); two tabs in a 400 DIP fence keep the count; a lock glyph needs its 16 DIPs too.
+#[test]
+fn rolled_count_gives_way_to_a_strip_that_scrolls() {
+    let count = pecofence_render::fence_chrome::ROLLED_COUNT_W;
+    let five = tab_strip_span(&[56.0; 5], None);
+    assert!(!strip_leaves_count_room(five, 240.0, 0.0, count));
+    let two = tab_strip_span(&[56.0; 2], None);
+    assert!(strip_leaves_count_room(two, 400.0, 0.0, count));
+    // Exactly the room: 8 + span + 44 + count.
+    let exact = TAB_LEFT + two + TAB_RIGHT_RESERVE + count;
+    assert!(strip_leaves_count_room(two, exact, 0.0, count));
+    assert!(!strip_leaves_count_room(two, exact, 16.0, count));
+    assert!(!strip_leaves_count_room(two, exact - 1.0, 0.0, count));
+}
+
 /// A scrolled title-row strip keeps every pill at its natural width, `TAB_GAP` apart, and the
 /// merge gap opens a slot in it.
 #[test]
@@ -545,9 +579,10 @@ fn shell_drop_landed_lists_new_desktop_entries() {
 #[test]
 fn right_drag_choices_follow_source_and_target() {
     let all = [DropEffect::Move, DropEffect::Copy, DropEffect::Link];
+    // In File Explorer's order: copy, move, shortcut.
     assert_eq!(
         right_drag_choices(&all, dragdrop::ALL_EFFECTS),
-        all.to_vec()
+        vec![DropEffect::Copy, DropEffect::Move, DropEffect::Link]
     );
     assert_eq!(
         right_drag_choices(&all, DropEffect::Copy.to_raw() | DropEffect::Link.to_raw()),
@@ -583,6 +618,33 @@ fn right_drag_choices_follow_source_and_target() {
         ),
         DropEffect::Link
     );
+}
+
+/// A link dropped in never tells its source "moved".
+#[test]
+fn a_dropped_link_reports_link_or_copy_never_move() {
+    let (copy, mv, link) = (
+        DropEffect::Copy.to_raw(),
+        DropEffect::Move.to_raw(),
+        DropEffect::Link.to_raw(),
+    );
+    assert_eq!(link_effect(copy | link), DropEffect::Link);
+    assert_eq!(link_effect(copy | mv), DropEffect::Copy);
+    assert_eq!(link_effect(dragdrop::ALL_EFFECTS), DropEffect::Link);
+    assert_eq!(link_effect(mv), DropEffect::None);
+}
+
+/// A picture dragged off a web page carries its address and the picture: it is no link.
+#[test]
+fn a_link_is_only_a_link_without_a_file_beside_it() {
+    assert!(link_only(&[]));
+    assert!(link_only(&["PecoFence.url".to_string()]));
+    assert!(link_only(&["Page.URL".to_string()]));
+    assert!(!link_only(&["photo.png".to_string()]));
+    assert!(!link_only(&[
+        "Page.url".to_string(),
+        "photo.jpg".to_string()
+    ]));
 }
 
 /// Wheel distance follows SPI_GETWHEELSCROLLLINES: N rows per notch in List / Details, one
@@ -2230,4 +2292,78 @@ fn hover_select_mode_follows_real_foreground_and_peek() {
     // During a Peek the dimmer holds foreground and every fence selects via focus_session.
     assert_eq!(hover_select_mode(true, false, false, false), (true, true));
     assert_eq!(hover_select_mode(true, false, true, false), (false, false));
+}
+
+/// The second click that renames must be on the name's text, as on Windows' desktop: the box
+/// tested is the text's width around the label's centre (3 px beside it) and its lines, so the
+/// room beside the two letters of 「ab」 and the unused second line only select.
+#[test]
+fn a_names_text_box_is_as_wide_as_the_text_and_as_tall_as_its_lines() {
+    let label = RECT {
+        left: 100,
+        top: 200,
+        right: 172,
+        bottom: 232,
+    };
+    // 「ab」: 14 px wide, one line of 16 px.
+    let r = hit::label_text_box(label, 14, 16, 3);
+    assert_eq!(
+        (r.left, r.right),
+        (126, 146),
+        "14 px around the centre 136, 3 beside"
+    );
+    assert_eq!(
+        (r.top, r.bottom),
+        (200, 216),
+        "one line, not the label's two"
+    );
+    // A name that fills the label: the box is the label's width, never more.
+    let r = hit::label_text_box(label, 80, 32, 3);
+    assert_eq!((r.left, r.right), (100, 172));
+    // An unfolded name of four lines reaches below the label box.
+    let r = hit::label_text_box(label, 60, 64, 3);
+    assert_eq!(r.bottom, 264);
+}
+
+/// A cancelled title drag: the fence keeps the size a roll gave it during the drag; on a
+/// monitor with another scale the size Windows scaled it to is taken back to the scale of the
+/// press (review 2, S14: Esc after a drag from a 100 % to a 150 % monitor left it 1.5 times as
+/// large).
+#[test]
+fn a_cancelled_title_drag_takes_the_other_monitors_scale_out_of_the_size() {
+    use handler::size_after_cancel;
+    // Same monitor: what the window has now (a roll landed: 140 px grew to 260).
+    assert_eq!(
+        size_after_cancel((300, 140), (300, 260), 96, 96),
+        (300, 260)
+    );
+    assert_eq!(
+        size_after_cancel((300, 260), (300, 260), 144, 144),
+        (300, 260)
+    );
+    // Dragged from 100 % to 150 %: Windows made it 450 x 390, it goes back as 300 x 260.
+    assert_eq!(
+        size_after_cancel((300, 260), (450, 390), 96, 144),
+        (300, 260)
+    );
+    // The scaling rounds: within 2 px it is the size at the press.
+    assert_eq!(
+        size_after_cancel((301, 261), (452, 392), 96, 144),
+        (301, 261)
+    );
+    // Both: grabbed at 140 px while it opened, landed at 260 (390 on the 150 % monitor).
+    assert_eq!(
+        size_after_cancel((300, 140), (450, 390), 96, 144),
+        (300, 260)
+    );
+    // 150 % to 100 %.
+    assert_eq!(
+        size_after_cancel((450, 390), (300, 260), 144, 96),
+        (450, 390)
+    );
+    // A scale that cannot be read changes nothing.
+    assert_eq!(
+        size_after_cancel((300, 260), (450, 390), 0, 144),
+        (450, 390)
+    );
 }

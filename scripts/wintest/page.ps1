@@ -86,8 +86,11 @@ function PageType([string]$sel, [string]$text, [int]$i = 0) {
   if ($text -eq '') { [G]::Press(0x2E) } else { [G]::Type($text) }
   Start-Sleep -Milliseconds 250
 }
-# Picks an option of a <select> by keyboard: a click on its label's caption focuses it (a click
-# on the select opens a popup whose keys proved unreliable), then arrow keys on the closed select.
+# Picks an option of a <select> by keyboard: a click on its label's caption, then arrow keys.
+# On the WebView2 runtimes of the older boxes that click focuses the closed list (a click on the
+# select itself opens a popup whose keys proved unreliable). WebView2 158.0.4370.45 (a box made
+# 2026-11-26) opens the list on that click, with the keyboard in it, and every PagePick failed
+# with "did not focus": there the same keys walk the open list and Enter takes the choice.
 function PagePick([string]$sel, [string]$value, [int]$i = 0) {
   $q = $sel | ConvertTo-Json; $vq = $value | ConvertTo-Json
   $ix = Js "(() => { const s = document.querySelectorAll($q)[$i]; return s ? [s.selectedIndex, [...s.options].findIndex(o => o.value === $vq)] : null; })()"
@@ -97,10 +100,13 @@ function PagePick([string]$sel, [string]$value, [int]$i = 0) {
   if (-not $lab) { throw "no label around $sel [$i]" }
   $o = ClientOrigin ([G]::FindWindowW($script:PageClass, [NullString]::Value))
   [G]::Click([int]($o.X + $lab.x), [int]($o.Y + $lab.y)); Start-Sleep -Milliseconds 300
-  if (-not (Js "document.activeElement === document.querySelectorAll($q)[$i]")) { throw "a click on the caption did not focus $sel [$i]" }
+  # `:open` is unknown to the older runtimes, where the list stays closed.
+  $st = Js "(() => { const s = document.querySelectorAll($q)[$i]; let open = false; try { open = s.matches(':open'); } catch (e) {} return { focused: document.activeElement === s, open: open }; })()"
+  if (-not $st.focused -and -not $st.open) { throw "a click on the caption neither focused nor opened $sel [$i]" }
   $n = $ix[1] - $ix[0]
   $vk = if ($n -gt 0) { 0x28 } else { 0x26 }
   for ($k = 0; $k -lt [Math]::Abs($n); $k++) { [G]::Press($vk); Start-Sleep -Milliseconds 80 }
+  if ($st.open) { Start-Sleep -Milliseconds 150; [G]::Press(0x0D) }
   Start-Sleep -Milliseconds 250
   $now = Js "document.querySelectorAll($q)[$i].value"
   if ($now -ne $value) { throw "picked '$now' instead of '$value' in $sel [$i]" }
@@ -119,6 +125,8 @@ function PfSettings([string]$ReadyJs = 'true') {
   # the browser comes into the frame a frame or two after the page is ready.
   $ok = [bool](JsWait "!!document.documentElement && document.documentElement.classList.contains('ready') && ($ReadyJs)" 20)
   Start-Sleep -Milliseconds 150
+  # Which WebView2 runs the page, once per job: its version decides how the page takes input.
+  if (-not $script:PageRuntimeLogged) { $script:PageRuntimeLogged = $true; Log "settings page runtime: $("$(Js 'navigator.userAgent')" -replace '^.*(Edg/[0-9.]+).*$', '$1')" }
   return $ok
 }
 

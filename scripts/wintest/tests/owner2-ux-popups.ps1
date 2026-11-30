@@ -61,6 +61,9 @@ function UpPartN() {
   $t1 = [L]::Text($n)
   Check 'the undo card names the deleted fence' ($n -ne [IntPtr]::Zero -and $t1 -match '临时甲') "title='$t1'"
   if ($Record) { RecMark '接着删除栅栏“临时乙”' }
+  # The undo card shows once: made new, so this delete is one whose card is due while the
+  # first card is still up (as the first 立即应用 would be), and the card takes its texts.
+  UndoCardsNew
   UpMenuDelete '临时乙' | Out-Null
   Start-Sleep -Milliseconds 1200
   $n2 = UpNotice
@@ -105,6 +108,7 @@ function UpPartN() {
   Chord 0x11 0x5A; Start-Sleep -Milliseconds 1200
   Check 'Ctrl+Z then brings back the older fence too' ($null -ne (UpFence '临时甲')) "临时甲=$($null -ne (UpFence '临时甲'))"
   # A new card after one that left by its button: it shows, and x still fades it out.
+  UndoCardsNew
   UpMenuDelete '临时甲' | Out-Null
   $n3 = UpWaitNotice
   Start-Sleep -Milliseconds 700
@@ -114,6 +118,7 @@ function UpPartN() {
   Check 'x closes the card' ((UpNotice) -eq [IntPtr]::Zero) "notice=$(UpNotice)"
   # With Windows' animations off the card goes at once.
   [Anim]::Set($false); Start-Sleep -Milliseconds 800
+  UndoCardsNew
   UpMenuDelete '临时乙' | Out-Null
   $n4 = UpWaitNotice
   Start-Sleep -Milliseconds 700
@@ -245,9 +250,12 @@ function UpPartT() {
   Pf fence create --title '短名' --rect '800,300,220,180' | Out-Null
   Start-Sleep -Seconds 2
   $tipOf = { @(ProcTops 'tooltips_class32' 'pecofence' | ForEach-Object { try { [Windows.Automation.AutomationElement]::FromHandle($_).Current.Name } catch { '?' } }) -join ' / ' }
+  # A tooltip that is to come is waited for, 5 s at most: read once 1.5 s after the pointer
+  # came to rest, it was not up yet on a slow box (it stood there half a second later).
+  $tipWait = { param($want) $t = ''; for ($k = 0; $k -lt 20 -and $t -ne $want; $k++) { Start-Sleep -Milliseconds 250; $t = & $tipOf }; return $t }
   [G]::MoveTo(700, 600); Start-Sleep -Milliseconds 300
-  [G]::MoveTo(560, 314); Start-Sleep -Milliseconds 1500
-  $t = & $tipOf
+  [G]::MoveTo(560, 314)
+  $t = & $tipWait $long
   Crop 't-cut-title' 480 280 420 220 | Out-Null
   Check 'a title cut with an ellipsis shows all of it in a tooltip' ($t -eq $long) "tip='$t'"
   [G]::MoveTo(860, 314); Start-Sleep -Milliseconds 1500
@@ -260,8 +268,8 @@ function UpPartT() {
   # The arrow at the right of the title (it shows while the pointer is in the fence).
   $f = UpFence '短名'
   [G]::MoveTo($f.windowRect.x + 100, $f.windowRect.y + 100); Start-Sleep -Milliseconds 400
-  [G]::MoveTo($f.windowRect.x + $f.windowRect.w - 20, $f.windowRect.y + 14); Start-Sleep -Milliseconds 1500
-  $t = & $tipOf
+  [G]::MoveTo($f.windowRect.x + $f.windowRect.w - 20, $f.windowRect.y + 14)
+  $t = & $tipWait '收起'
   Crop 't-arrow' 780 280 300 220 | Out-Null
   Check 'the arrow of an open fence says 收起' ($t -eq '收起') "tip='$t'"
   [G]::MoveTo(700, 600); Start-Sleep -Milliseconds 400
@@ -269,8 +277,8 @@ function UpPartT() {
   Pf settings set rollUp.clickToExpand true | Out-Null
   Start-Sleep -Milliseconds 1200
   # Not the very point of before: a move back to the same screen point arms no tip.
-  [G]::MoveTo($f.windowRect.x + $f.windowRect.w - 17, $f.windowRect.y + 16); Start-Sleep -Milliseconds 1500
-  $t = & $tipOf
+  [G]::MoveTo($f.windowRect.x + $f.windowRect.w - 17, $f.windowRect.y + 16)
+  $t = & $tipWait '展开'
   Check 'the arrow of a rolled-up fence says 展开' ($t -eq '展开') "tip='$t'"
   [G]::MoveTo(700, 600); Start-Sleep -Milliseconds 400
   [Anim]::Set($anim)
@@ -510,9 +518,15 @@ function UpPartO() {
   Start-Sleep -Milliseconds 800
   $o = [G]::FindWindowW('PecoFence.MarqueeOffer', [NullString]::Value); $or = Rect $o
   Check 'the two buttons show under the rectangle' ($o -ne [IntPtr]::Zero -and [G]::IsWindowVisible($o)) "buttons $($or.L),$($or.T),$($or.R),$($or.B)"
-  # Where the rectangle really is: the largest of its windows is its inside.
-  $band = @([W]::Tops('PecoFence.MarqueeBand') | Sort-Object { $q = Rect $_; -(($q.R - $q.L) * ($q.B - $q.T)) }) | Select-Object -First 1
-  $bandR = if ($band) { Rect $band } else { $null }
+  # Where the rectangle really is: its four edge windows (the largest window is the wash, which
+  # covers all the monitors and is cut to the rectangle); each edge reaches 1 px outside it.
+  $edges = @([W]::Tops('PecoFence.MarqueeBand') | ForEach-Object { Rect $_ } | Sort-Object { -(($_.R - $_.L) * ($_.B - $_.T)) } | Select-Object -Skip 1)
+  $bandR = if ($edges.Count -eq 4) {
+    [pscustomobject]@{
+      L = ($edges | ForEach-Object { $_.L } | Measure-Object -Minimum).Minimum + 1; T = ($edges | ForEach-Object { $_.T } | Measure-Object -Minimum).Minimum + 1
+      R = ($edges | ForEach-Object { $_.R } | Measure-Object -Maximum).Maximum - 1; B = ($edges | ForEach-Object { $_.B } | Measure-Object -Maximum).Maximum - 1
+    }
+  } else { $null }
   Check 'the rectangle stays with the buttons' ($null -ne $bandR -and ($bandR.R - $bandR.L) -ge 200) "rectangle $(if ($bandR) { "$($bandR.L),$($bandR.T),$($bandR.R),$($bandR.B)" } else { 'none' })"
   RecMark 'the pointer leaves; the buttons go after 3 s'
   [G]::MoveTo($fr[0] - 200, $fr[1] + 100)

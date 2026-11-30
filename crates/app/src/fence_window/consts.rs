@@ -3,6 +3,12 @@
 use super::*;
 
 pub(super) const RESIZE_BORDER_DIP: f32 = 6.0;
+/// On a PC that draws without a graphics card: the most icons that glide or fade at once in
+/// a fence's view (`prune_content_motion`); more take their places without the motion. A
+/// screen of 1920 x 1080 shows about 250 cells, so this is most of a screenful there.
+pub(super) const MOTION_MAX_ICONS: usize = 200;
+/// How far 「桌面」's "+N" mark stands from the right and bottom edges of the work area (DIPs).
+pub(super) const SPILL_MARK_INSET: f32 = 8.0;
 /// How far along an edge its corner reaches (the diagonal resize): a normal window's corner
 /// answers for about this much of each edge.
 pub(super) const RESIZE_CORNER_DIP: f32 = 16.0;
@@ -40,6 +46,12 @@ pub(super) const TIMER_SCROLL_REPEAT: usize = 41;
 /// A drag resting on a rolled fence's title unrolls it after the hover delay (Explorer's
 /// navigation pane spring-loads a collapsed folder under a drag the same way).
 pub(super) const TIMER_DRAG_PEEK: usize = 42;
+/// A dragged icon rested on a place between the icons, which make room (`DropGap`).
+pub(super) const TIMER_DROP_ROOM: usize = 63;
+/// How long the pointer rests on a place before the icons make room there.
+pub(super) const DROP_ROOM_DWELL_MS: u32 = 120;
+/// How far the pointer may drift meanwhile and still count as resting.
+pub(super) const DROP_ROOM_REST_DIP: f32 = 6.0;
 pub(super) const TIMER_VISIBILITY_FINISH: usize = 43;
 pub(super) const TIMER_CONTENT_FINISH: usize = 44;
 /// The pointer rests on another tab with `rollUp.switchTabOnHover` on: switch to it after the

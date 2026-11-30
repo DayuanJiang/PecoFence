@@ -347,6 +347,21 @@ impl FenceViewState {
         } else {
             HashMap::new()
         };
+        // The icons that made room for a drag stand in the cells of that room: they go on from
+        // there (a drop here puts them where they already are).
+        self.gap_wait = None;
+        let gap = self.gap.take();
+        if let Some(gap) = gap
+            && animate
+        {
+            let preview = self.layout_of(width_dip, gap.cells(self.items.len()));
+            for (i, item) in self.items.iter().enumerate() {
+                if let Some(c) = old_pos.get_mut(&item.id) {
+                    let pc = preview.cell(gap.cell_of(i));
+                    (c.x, c.y) = (pc.x, pc.y);
+                }
+            }
+        }
         // 自由摆放: every icon stands in a cell of its own, but `desktop_slots` pairs with the
         // items by their place in the list, and holds the old list's cells until
         // `arrange_desktop` places the new one (after this, in `set_items`). With an icon gone
@@ -469,6 +484,20 @@ impl FenceViewState {
             .filter(|(at, _)| animate && at.elapsed() < DROP_LANDING_MAX)
             .map(|(_, from)| from)
             .unwrap_or_default();
+        // The user's own drop (icons let go here, or dragged out of here a moment ago): the
+        // other icons make room or close up in the time the dropped ones take to arrive
+        // (167 ms), so the whole fence is at rest when they are. A change that came by itself
+        // (a new file, a rule, a sort) keeps the calmer 250 ms.
+        let dragged_out = self
+            .dragged_out
+            .take()
+            .is_some_and(|at| at.elapsed() < DROP_LANDING_MAX);
+        let own_drop = !landing.is_empty() || dragged_out;
+        let slide = if own_drop {
+            motion::FAST
+        } else {
+            motion::NORMAL
+        };
         let added = self
             .items
             .iter()
@@ -505,6 +534,21 @@ impl FenceViewState {
         }
         if !animate {
             self.snap_item_motion();
+            // 像桌面一样排列: the cells of the new list are placed here too. Without it the next
+            // draw still had the old list's cells, laid the icons beyond them out as a plain
+            // grid inside the window and drew every one of them: 1,000 files that came to the
+            // desktop at once stopped the fences for most of a second and took 600 MB.
+            if self.desktop.is_some()
+                && let Some((_, moved)) = self.arrange_desktop()
+            {
+                tracing::debug!(
+                    fence = %self.fence_id,
+                    moved,
+                    items = self.items.len(),
+                    "desktop cells placed for the new item list (no glide)"
+                );
+                self.desktop_slots_moved |= moved;
+            }
             // A whole new list from the filter box: the old page fades out under the new one
             // (the tab switch's cross-fade without its slide) instead of a cut.
             if fade_refill
@@ -654,20 +698,8 @@ impl FenceViewState {
                         motion.insert(
                             n.id,
                             ItemMotion {
-                                x: self.motion.tween(
-                                    fx,
-                                    c.x,
-                                    motion::NORMAL,
-                                    Curve::PointToPoint,
-                                    now,
-                                ),
-                                y: self.motion.tween(
-                                    fy,
-                                    c.y,
-                                    motion::NORMAL,
-                                    Curve::PointToPoint,
-                                    now,
-                                ),
+                                x: self.motion.tween(fx, c.x, slide, Curve::PointToPoint, now),
+                                y: self.motion.tween(fy, c.y, slide, Curve::PointToPoint, now),
                                 alpha,
                             },
                         );
@@ -707,6 +739,14 @@ impl FenceViewState {
                 "layout motion: icons arriving from a drop, new icons fading in 83 ms later"
             );
         }
+        if own_drop {
+            tracing::debug!(
+                landed,
+                dragged_out,
+                slide_ms = slide.as_millis() as u64,
+                "layout motion after the user's own drop: the other icons move as fast as the dropped ones"
+            );
+        }
         if far > 0 {
             tracing::debug!(
                 moving = motion.len(),
@@ -720,6 +760,7 @@ impl FenceViewState {
         // Removed items fade out from where they are drawn — the mid-glide position and the
         // current alpha, not the layout cell (WinUI AddDeleteThemeTransition fades in place);
         // a removal mid fade-out just keeps fading.
+        let calm = self.calm_icons();
         let icons = self.icons.borrow();
         for (id, o) in old {
             let Some(c) = old_pos.get(&id) else {
@@ -732,13 +773,14 @@ impl FenceViewState {
             if a0 <= 0.01 || !near(y, c.h) {
                 continue;
             }
+            let (icon_key, icon) = o.drawn_icon(&icons, calm);
             self.leaving.push(LeavingItem {
                 x,
                 y,
                 w: c.w,
                 h: c.h,
-                icon_key: o.draw_key(&icons),
-                icon: o.icon,
+                icon_key,
+                icon,
                 label_wide: o.label.is_some() && o.label_wide,
                 label: o.label.unwrap_or(o.name),
                 date: o.date_label.unwrap_or_default(),
@@ -762,12 +804,20 @@ impl FenceViewState {
         // New icons made the content longer than the fence: its scroll bar stood there at
         // once, about three frames before the icons, which wait for their pictures. It takes
         // their strength until they are in (`scrollbar_draw_in`).
-        self.sb_arrives = !had_bar && self.item_motion.values().any(|m| !m.alpha.is_done(now));
+        // Only when there is a bar now: icons that came into a fence with room for them set
+        // this too, and the log told of a scroll bar that was not there.
+        self.sb_arrives = !had_bar
+            && self.scrollbar_geometry().is_some()
+            && self.item_motion.values().any(|m| !m.alpha.is_done(now));
         if self.sb_arrives {
             tracing::debug!(
                 items = self.items.len(),
                 "new icons bring a scroll bar: it fades in with them"
             );
+        }
+        // The hover does not wait for the glides' end, as after a wheel notch.
+        if !self.item_motion.is_empty() {
+            let _ = self.hover_follows_layout();
         }
         if !self.item_motion.is_empty() || !self.leaving.is_empty() {
             self.frames.request();
@@ -936,6 +986,17 @@ impl FenceViewState {
         // A rolled-up fence and one with nothing in it keep the mark on their title row.
         if self.anchor_index.is_none() && !self.roll_target() && !self.items.is_empty() {
             self.focus_visible = false;
+        }
+        // The icon whose name box is open left the fence (another program deleted or moved its
+        // file): the box goes too. It stayed over the empty place, and Enter then failed with
+        // the system's error text.
+        if let Some(id) = self.renaming
+            && !new.contains_key(&id)
+        {
+            tracing::debug!(
+                "the icon under the open name box is gone: the box closes, nothing is renamed"
+            );
+            self.queue.push(Command::EndItemRename { commit: false });
         }
         // The user's own Delete took the focused item away: its neighbour takes the focus and
         // the selection. The note stays while the focused item is one of them and still here

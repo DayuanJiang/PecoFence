@@ -44,16 +44,31 @@ pub(super) fn run_shell_paste(job: &ShellPaste) -> dragdrop::DropEffect {
     })
 }
 
-/// Outcome of an inline item rename (`App::rename_item_file`): either finished synchronously
-/// (carrying the item id to focus, which changes for a renamed portal item) or handed off to
-/// the shell's own prompt (elevation / access-denied fallback), which keeps keyboard focus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ItemRenameOutcome {
-    Finished(ItemId),
-    ShellPrompt,
+/// A launch that ended on its worker thread (`App::start_launch`).
+pub(super) struct Launched {
+    /// The fence item and the fence it was opened from; None for a path that is no item (a row
+    /// of the Peek search from the whole computer).
+    item: Option<(ItemId, FenceId)>,
+    path: PathBuf,
+    is_folder: bool,
+    error: Option<String>,
+    /// The thread downloaded an online-only shortcut and opened nothing: `launch_decided`
+    /// opens it, with this as its `inside`.
+    decide_again: Option<bool>,
+    /// 以管理员身份运行 that could not start the program (not a refused prompt): its notice is
+    /// due (`App::run_as_admin`).
+    admin_failed: bool,
 }
 
 /// Why [`App::rename_item_to`] declined.
+/// What 新建 in a fence makes.
+pub(super) enum NewItem<'a> {
+    Folder,
+    Text,
+    /// One of the kinds of Explorer's own 新建.
+    Kind(&'a pecofence_platform::shell_new::NewKind),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RenameError {
     /// Namespace item, or no path / parent folder to rename within.
@@ -137,6 +152,20 @@ impl App {
     /// Fence menu "新建 ▸": create the file/folder on the real desktop and remember which fence
     /// asked for it; the watcher's next Added event routes it there and opens rename.
     pub(super) fn create_desktop_item(&mut self, fence: FenceId, folder: bool) {
+        self.create_desktop_item_of(
+            fence,
+            if folder {
+                NewItem::Folder
+            } else {
+                NewItem::Text
+            },
+        );
+    }
+
+    /// The same for any kind 新建 offers: a folder, a text document, or one of the kinds of
+    /// Explorer's own 新建 (an empty file, a copy of its template, or its starting bytes).
+    pub(super) fn create_desktop_item_of(&mut self, fence: FenceId, what: NewItem) {
+        let folder = matches!(what, NewItem::Folder);
         let portal_dir = self.state.portal_path(fence);
         // Ctrl+Shift+N in a smart or tool fence: it has no folder to make it in and would not
         // show a desktop item routed to it.
@@ -150,10 +179,18 @@ impl App {
         let Some(dir) = portal_dir.clone().or_else(shell::user_desktop) else {
             return;
         };
-        let (base, ext) = if folder {
-            (pecofence_core::i18n::text("新建文件夹"), "")
-        } else {
-            (pecofence_core::i18n::text("新建 文本文档"), ".txt")
+        let (base, ext) = match what {
+            NewItem::Folder => (pecofence_core::i18n::text("新建文件夹").to_string(), ""),
+            NewItem::Text => (
+                pecofence_core::i18n::text("新建 文本文档").to_string(),
+                ".txt",
+            ),
+            // A name Windows gives may hold what a file name cannot.
+            NewItem::Kind(kind) => (
+                pecofence_core::i18n::format("新建 {0}", std::slice::from_ref(&kind.name))
+                    .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], " "),
+                kind.ext.as_str(),
+            ),
         };
         let mut path = dir.join(format!("{base}{ext}"));
         let mut n = 2;
@@ -161,15 +198,29 @@ impl App {
             path = dir.join(format!("{base} ({n}){ext}"));
             n += 1;
         }
-        let created = if folder {
-            std::fs::create_dir(&path)
-        } else {
+        use pecofence_platform::shell_new::NewContent;
+        let created = match what {
+            NewItem::Folder => std::fs::create_dir(&path),
             // `create_new`: a file another program put there since the check is not truncated.
-            std::fs::File::create_new(&path).map(drop)
+            NewItem::Text
+            | NewItem::Kind(pecofence_platform::shell_new::NewKind {
+                content: NewContent::Empty,
+                ..
+            }) => std::fs::File::create_new(&path).map(drop),
+            NewItem::Kind(kind) => std::fs::File::create_new(&path).and_then(|mut file| {
+                use std::io::Write;
+                match &kind.content {
+                    NewContent::Data(bytes) => file.write_all(bytes),
+                    NewContent::Template(from) => {
+                        std::fs::read(from).and_then(|b| file.write_all(&b))
+                    }
+                    NewContent::Empty => Ok(()),
+                }
+            }),
         };
         match created {
             Ok(()) => {
-                tracing::info!(path = %path.display(), %fence, "created item from fence menu");
+                tracing::info!(path = %path.display(), %fence, kind = ext, "created item from fence menu");
                 self.note_created_for_undo(vec![path.clone()]);
                 if let Some(dir) = portal_dir {
                     // A portal has no desktop PendingRoute. Refresh it now and start the
@@ -241,21 +292,21 @@ impl App {
         }
         self.route_places
             .retain(|p, _| self.pending_routes.iter().any(|r| r.path == *p));
+        // The files of one drop or paste that landed together go to their fence in one move
+        // (the same fence and the same place between its icons), so the fence they leave and
+        // the one they come to are laid out and drawn once. One move per file did that for
+        // every file: 200 pasted files kept the fences busy for 2 s, 500 for over 20 s.
+        let mut runs: Vec<(FenceId, Option<ItemId>, bool, Vec<ItemId>)> = Vec::new();
         for (id, fence, rename) in landed {
             // Let go between the icons of the fence: in front of the icon the line stood
             // before, wherever that icon is by now (after the others when it is gone), and
             // gliding in from where it was let go.
             let place = places.remove(&id);
-            let at = place.as_ref().and_then(|p| p.before).and_then(|anchor| {
-                self.state
-                    .fence(fence)
-                    .and_then(|f| self.state.items_of(f).iter().position(|it| it.id == anchor))
-            });
+            let anchor = place.as_ref().and_then(|p| p.before);
             if let Some(place) = &place {
                 tracing::debug!(
                     %fence,
-                    anchor = place.before.is_some(),
-                    at = ?at,
+                    anchor = anchor.is_some(),
                     glide = place.from.is_some(),
                     "routed icon lands where it was let go"
                 );
@@ -263,12 +314,26 @@ impl App {
                     w.set_drop_landing(id, from);
                 }
             }
-            let moved = self.move_items_placed(&[id], fence, at);
+            match runs.last_mut() {
+                Some((f, a, r, ids)) if *f == fence && *a == anchor && !*r && !rename => {
+                    ids.push(id)
+                }
+                _ => runs.push((fence, anchor, rename, vec![id])),
+            }
+        }
+        for (fence, anchor, rename, ids) in runs {
+            let at = anchor.and_then(|anchor| {
+                self.state
+                    .fence(fence)
+                    .and_then(|f| self.state.items_of(f).iter().position(|it| it.id == anchor))
+            });
+            let moved = self.move_items_placed(&ids, fence, at);
+            tracing::debug!(%fence, files = ids.len(), moved, at = ?at, "landed files routed to their fence in one move");
             // Already in this fence when it came back (the rules filed it here, or the fence
             // still knew it from before): nothing moved, only its place changes.
             if moved == 0
                 && let Some(index) = at
-                && self.state.reorder_items(fence, &[id], index)
+                && self.state.reorder_items(fence, &ids, index)
             {
                 self.refresh_fence(fence);
                 self.schedule_save();
@@ -277,7 +342,7 @@ impl App {
                 // The rules may have filed the item here already: then nothing moved, the
                 // window does not list it yet, and the label the edit box needs has no rect.
                 self.refresh_fence(fence);
-                self.begin_item_rename(fence, id);
+                self.begin_item_rename(fence, ids[0]);
             }
         }
     }
@@ -289,7 +354,7 @@ impl App {
     /// of the click; with no fence there that can take them they stay in 「桌面」. One new empty
     /// file or folder (what 新建 makes) gets its name box, as Windows starts renaming it.
     pub(super) fn route_to_menu_monitor(&mut self, added: &[PathBuf]) {
-        let Some((at, pt)) = self.desktop_menu_at else {
+        let Some((until, pt)) = self.desktop_menu_at else {
             return;
         };
         let Some(inbox) = self.state.inbox_id() else {
@@ -328,10 +393,7 @@ impl App {
                 }
             }),
         };
-        if new.is_empty()
-            || inbox_rect.is_some_and(on_wa)
-            || at.elapsed() >= super::fences::MENU_PLACE_FOR
-        {
+        if new.is_empty() || inbox_rect.is_some_and(on_wa) || Instant::now() >= until {
             return;
         }
         // Plain fences that show their items on that monitor now: not a folder, smart or tool
@@ -475,6 +537,9 @@ impl App {
                 routed,
                 copy: false,
                 what: "moved out of portal to the desktop",
+                to,
+                same_name: Vec::new(),
+                made: Default::default(),
             },
         });
         self.refresh_portals();
@@ -506,6 +571,17 @@ impl App {
             return;
         }
         let current = it.display_name.clone();
+        // The longest name the box takes, as Explorer's does: what a file name may hold and
+        // what the folder's path leaves of 259 characters, less the extension that is not shown.
+        let max_len = it.path().map(|p| {
+            let (folder, file) = p.rsplit_once('\\').unwrap_or(("", p));
+            let hidden = crate::rename::rename_hidden_suffix(&current, file, it.is_folder);
+            crate::rename::name_limit(
+                folder.encode_utf16().count(),
+                hidden.encode_utf16().count(),
+                current.encode_utf16().count(),
+            )
+        });
         let select_end = crate::rename::rename_select_len(
             &current,
             it.key.as_path().unwrap_or(""),
@@ -536,9 +612,25 @@ impl App {
             self.queue.clone(),
             ink,
         );
-        // After the box is up and painted: the fence then draws the icon without its name.
-        // The other way round the name was gone for a frame before the box showed.
-        w.set_renaming(Some(item));
+        if let Some(units) = max_len {
+            crate::rename::limit_active(units);
+        }
+        // After the box is up and on screen the fence draws the icon without its name
+        // (`item_name_box_shown`). The other way round the name was gone for a frame before
+        // the box showed.
+        crate::rename::notify_when_shown(self.control.hwnd());
+    }
+
+    /// The name box of an icon is on screen (`rename::notify_when_shown`): its fence draws the
+    /// icon without its name from now on. Nothing when the box has closed meanwhile.
+    pub(super) fn item_name_box_shown(&mut self) {
+        let Some(crate::rename::RenameTarget::Item(item)) = crate::rename::active_target() else {
+            tracing::debug!("name box: it closed before it was on screen");
+            return;
+        };
+        if let Some(w) = crate::rename::active_fence().and_then(|fence| self.window_for(fence)) {
+            w.set_renaming(Some(item));
+        }
     }
 
     /// The inline rename edit closed (commit or cancel): labels may unfold again and a hover
@@ -567,7 +659,8 @@ impl App {
     /// a rename popup closes without handing focus back to the fence. While `PecoFence.Rename`
     /// was open, `on_activate` kept `win_active` true so the selection stayed accented; when
     /// focus then leaves for another program or the desktop, the fence receives no second
-    /// `WM_ACTIVATE(WA_INACTIVE)` and would otherwise stay stuck active.
+    /// `WM_ACTIVATE(WA_INACTIVE)` and would otherwise stay stuck active. While a file operation
+    /// of our own runs the fences keep their state (`on_timer_active_sync` reads it afterwards).
     pub(super) fn reconcile_fence_activation(&self) {
         if self.fileops_running > 0 {
             return;
@@ -589,22 +682,20 @@ impl App {
     }
 
     /// Renames the file behind an item to `name` (+ the hidden extension Explorer would keep).
-    /// The inline-edit path: problems are toasted; returns the item id to focus afterwards
-    /// (which may have been rekeyed in a folder portal) or `ShellPrompt` when an elevation /
-    /// shell prompt owns the interaction.
-    pub(super) fn rename_item_file(&mut self, item: ItemId, name: &str) -> ItemRenameOutcome {
+    /// The inline-edit path: problems are toasted, nothing is returned.
+    pub(super) fn rename_item_file(&mut self, item: ItemId, name: &str) {
         let Some(it) = self.state.item(item) else {
-            return ItemRenameOutcome::Finished(item);
+            return;
         };
         if it.is_namespace() {
-            return ItemRenameOutcome::Finished(item);
+            return;
         }
         let name = name.trim();
         // `old` is the file name (hidden extension included), not the displayed spelling. An
         // emptied box keeps the name, as in Explorer (else the hidden suffix alone, ".txt" or
         // ".lnk", would become the whole name).
         if name.is_empty() || name == it.display_name {
-            return ItemRenameOutcome::Finished(item);
+            return;
         }
         let file_name = it
             .path()
@@ -615,7 +706,6 @@ impl App {
         let old = it.path().map(PathBuf::from);
         let new_name = format!("{name}{suffix}");
         let portal = self.state.is_portal_item(item);
-        let mut outcome = ItemRenameOutcome::Finished(item);
         let toast = match self.rename_item_to(item, &new_name) {
             Ok(new) => {
                 // In a sorted fence the new name may send the icon out of view: the fence
@@ -625,7 +715,6 @@ impl App {
                 } else {
                     item
                 };
-                outcome = ItemRenameOutcome::Finished(id);
                 for w in self.fences.values() {
                     w.reveal_item(id);
                 }
@@ -653,9 +742,7 @@ impl App {
                     // The watcher reports the prompt's rename; it must not be refused for a
                     // deleted file's record at the new name (as in `rename_item_to`).
                     self.state.forget_orphan_at(&old.with_file_name(&new_name));
-                    if self.start_shell_rename(old, new_name, owner) {
-                        outcome = ItemRenameOutcome::ShellPrompt;
-                    }
+                    self.start_shell_rename(old, new_name, owner);
                     None
                 }
                 None => Some(pecofence_core::i18n::format("重命名失败：{0}", &[e])),
@@ -672,7 +759,150 @@ impl App {
         if let (Some(text), Some(t)) = (toast, &self.tray) {
             t.show_info("PecoFence", &text, true);
         }
-        outcome
+    }
+
+    /// Why `name` can never be the name of `item`, in the user's words: it holds a character
+    /// Windows refuses, or another file in the folder has it. None for a name that can be
+    /// taken or changes nothing.
+    pub(super) fn name_refused(&self, item: ItemId, name: &str) -> Option<String> {
+        let it = self.state.item(item)?;
+        let name = name.trim();
+        if it.is_namespace() || name.is_empty() || name == it.display_name {
+            return None;
+        }
+        if crate::rename::has_reserved_char(name) {
+            return Some(
+                pecofence_core::i18n::text("名称不能为空，也不能包含 \\ / : * ? \" < > |")
+                    .to_string(),
+            );
+        }
+        let old = PathBuf::from(it.path()?);
+        let file_name = old.file_name()?.to_string_lossy().into_owned();
+        let suffix =
+            crate::rename::rename_hidden_suffix(&it.display_name, &file_name, it.is_folder);
+        let new_name = format!("{name}{suffix}");
+        let new = old
+            .parent()?
+            .join(new_name.trim().trim_end_matches(['.', ' ']));
+        // The same file in another spelling (case, trailing dots) is no other file.
+        let same = ItemKey::from_path(&new.to_string_lossy())
+            == ItemKey::from_path(&old.to_string_lossy());
+        (!same && new.exists())
+            .then(|| pecofence_core::i18n::text("此文件夹中已有同名项目。").to_string())
+    }
+
+    /// A click on another icon or fence closed the name box of `item` over `name`, which
+    /// cannot be taken (`name_refused`) or changes the extension without the Enter that
+    /// confirms it (`extension_change`): the box opens again with the typed name and the reason
+    /// under it, as after Enter. The name was dropped and a notification in the corner said
+    /// why. Once for the same name (a second click elsewhere lets it go), and only while one
+    /// of PecoFence's own windows is in front: the box needs the keyboard. True when it opened.
+    pub(super) fn reopen_refused_name(&mut self, item: ItemId, name: &str) -> bool {
+        let refused = self.name_refused(item, name);
+        let extension = refused.is_none() && self.extension_change(item, name).is_some();
+        let Some(why) = refused.or_else(|| extension.then(Self::extension_hint)) else {
+            return false;
+        };
+        let asked = (item, name.to_string());
+        let again = self.refused_reopened.take().is_some_and(|a| a == asked);
+        let ours = desktop::window_pid(desktop::foreground_window()) == std::process::id();
+        let fence = self.state.portal_of_item(item).or_else(|| {
+            let f = self.state.fences().iter().find(|f| f.contains_item(item));
+            f.map(|f| f.id)
+        });
+        let free = crate::rename::active_target().is_none();
+        tracing::info!(
+            again,
+            ours,
+            free,
+            extension,
+            fence = fence.is_some(),
+            "a click elsewhere closed the name box over a name that cannot be taken as it is"
+        );
+        let Some(fence) = fence.filter(|_| !again && ours && free) else {
+            return false;
+        };
+        self.begin_item_rename(fence, item);
+        if !matches!(crate::rename::active_target(), Some(crate::rename::RenameTarget::Item(i)) if i == item)
+        {
+            return false;
+        }
+        crate::rename::set_active_text(name);
+        crate::rename::show_hint(&why);
+        if extension {
+            // The hint asks for one more Enter: that one takes the name.
+            self.ext_change_asked = Some((item, name.trim().to_string()));
+        }
+        self.refused_reopened = Some(asked);
+        true
+    }
+
+    /// The extensions before and after when `name`, typed into the name box of `item`, changes or
+    /// drops the extension the name shows; None when it does not (a folder, a name shown
+    /// without its extension, the same name).
+    pub(super) fn extension_change(
+        &self,
+        item: ItemId,
+        name: &str,
+    ) -> Option<(Option<String>, Option<String>)> {
+        let it = self.state.item(item)?;
+        let name = name.trim();
+        if it.is_namespace() || name.is_empty() || name == it.display_name {
+            return None;
+        }
+        let old = PathBuf::from(it.path()?);
+        let file_name = old.file_name()?.to_string_lossy().into_owned();
+        let suffix =
+            crate::rename::rename_hidden_suffix(&it.display_name, &file_name, it.is_folder);
+        let new_name = format!("{name}{suffix}");
+        let new = old
+            .parent()?
+            .join(new_name.trim().trim_end_matches(['.', ' ']));
+        // The same file in another spelling (case, trailing dots) is no other file.
+        let same = ItemKey::from_path(&new.to_string_lossy())
+            == ItemKey::from_path(&old.to_string_lossy());
+        let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
+        let (from, to) = (ext(&old), ext(&new));
+        if same || it.is_folder || !suffix.is_empty() || from.is_none() || from == to {
+            return None;
+        }
+        Some((from, to))
+    }
+
+    /// Why Enter in the name box of `item` cannot take `name` as typed, in the user's words;
+    /// None when the rename can go ahead (or changes nothing). Checked before the box closes,
+    /// so the typed name is not lost: it used to close, keep the old name and say so in a
+    /// Windows notification at the other end of the screen.
+    pub(super) fn name_box_problem(&mut self, item: ItemId, name: &str) -> Option<String> {
+        if let Some(why) = self.name_refused(item, name) {
+            return Some(why);
+        }
+        // A changed or dropped extension (only where the name shows it): the file may not
+        // open any more. Explorer asks in a dialog; here the first Enter says so under the
+        // box and the second one, with the same name, goes ahead.
+        let (from, to) = self.extension_change(item, name)?;
+        let asked = (item, name.trim().to_string());
+        if self.ext_change_asked.as_ref() == Some(&asked) {
+            tracing::info!(
+                ?from,
+                ?to,
+                "name box: the changed extension was confirmed by a second Enter"
+            );
+            self.ext_change_confirmed = Some(asked);
+            return None;
+        }
+        tracing::info!(
+            ?from,
+            ?to,
+            "name box: Enter changes the extension, asked once under the box"
+        );
+        self.ext_change_asked = Some(asked);
+        Some(Self::extension_hint())
+    }
+
+    fn extension_hint() -> String {
+        pecofence_core::i18n::text("改变扩展名可能让文件打不开。再按一次 Enter 就照这样改。")
+            .to_string()
     }
 
     /// The toast for a name no file can have (the inline editor's Enter and commit paths).
@@ -885,6 +1115,105 @@ impl App {
         }
     }
 
+    /// 以管理员身份运行 / Ctrl+Shift+Enter: one program, batch file or management console, or
+    /// one shortcut to it, starts with Windows' own UAC prompt (the files Explorer's menu has
+    /// the entry for, `shell::can_run_as_admin`). Only that program is elevated: PecoFence stays
+    /// as it is, and nothing is recorded to run the program elevated later. A refused prompt is
+    /// a cancel, not a fault.
+    ///
+    /// The start runs on a thread of its own, as an open does (`start_launch`): Windows' call
+    /// comes back only once the UAC prompt is answered (it may wait unseen in the taskbar),
+    /// and for a file that is only online once it is downloaded. On the UI thread no command
+    /// ran until then: with the prompt up, `pecofence-cli fence list` gave up after 16 s.
+    pub(super) fn run_as_admin(&mut self, fence: FenceId, items: &[ItemId]) {
+        let [item] = items else {
+            tracing::info!(
+                selected = items.len(),
+                "run as administrator: one item only"
+            );
+            return;
+        };
+        let Some(path) = self
+            .state
+            .item(*item)
+            .and_then(|it| it.path().map(PathBuf::from))
+        else {
+            return;
+        };
+        let ext = shell::log_ext(&path);
+        if shell::is_namespace_path(&path) || !shell::can_run_as_admin(&path) {
+            tracing::info!(
+                place = shell::path_place(&path),
+                file_ext = ext.as_str(),
+                "run as administrator: Windows has no such entry for this item"
+            );
+            return;
+        }
+        let owner = self
+            .window_for(fence)
+            .map(|w| w.hwnd())
+            .unwrap_or(self.control.hwnd());
+        let done = self.launches_done.clone();
+        let control = self.control.hwnd().0 as isize;
+        let owner = owner.0 as isize;
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-run-as-admin".into())
+            .spawn(move || {
+                // The shell's verbs want an STA.
+                let _sta = pecofence_platform::com::OleGuard::init();
+                let _loads = pecofence_platform::shell_menu::LoadWatch::new("RunAsAdmin");
+                let started = Instant::now();
+                let outcome =
+                    shell::run_as_admin(&path, Some(HWND(owner as *mut core::ffi::c_void)));
+                let ms = crate::share_log::millis(started.elapsed());
+                match outcome {
+                    Ok(what) => tracing::info!(
+                        place = shell::path_place(&path),
+                        file_ext = ext.as_str(),
+                        what,
+                        ms,
+                        "run as administrator: started"
+                    ),
+                    // The UAC prompt, or Windows' box about a shortcut whose target is gone.
+                    Err(e) if shell::is_user_cancelled(&e) => tracing::info!(
+                        place = shell::path_place(&path),
+                        file_ext = ext.as_str(),
+                        ms,
+                        "run as administrator: cancelled at Windows' prompt"
+                    ),
+                    Err(e) => {
+                        tracing::warn!(
+                            place = shell::path_place(&path),
+                            file_ext = ext.as_str(),
+                            error = %e,
+                            ms,
+                            "run as administrator failed"
+                        );
+                        // The notice comes from the UI thread (`drain_launches`).
+                        if let Ok(mut d) = done.lock() {
+                            d.push(Launched {
+                                item: None,
+                                path,
+                                is_folder: false,
+                                error: None,
+                                decide_again: None,
+                                admin_failed: true,
+                            });
+                        }
+                        window::post_message(
+                            HWND(control as *mut core::ffi::c_void),
+                            WM_APP_COMMAND,
+                            0,
+                            0,
+                        );
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "run as administrator: its thread failed to start");
+        }
+    }
+
     /// Ctrl+C / Ctrl+X: the files go on the clipboard exactly as Explorer puts them there (the
     /// shell's data object of the files with `Preferred DropEffect`, `clipboard::set_files`);
     /// cut items draw dimmed. The Recycle Bin and the other special items cannot be cut or
@@ -924,6 +1253,10 @@ impl App {
     /// The clipboard changed since our cut (Explorer pasted, another copy happened): undim.
     pub(super) fn check_cut_clipboard(&mut self) {
         if !self.cut_items.is_empty() && clipboard::sequence() != self.cut_clip_seq {
+            tracing::debug!(
+                items = self.cut_items.len(),
+                "the clipboard no longer holds our cut: the icons get their full look back"
+            );
             self.cut_items.clear();
             self.push_cut_items();
         }
@@ -969,6 +1302,26 @@ impl App {
             self.paste_shell_items(fence);
             return;
         };
+        // GitHub #270: files copied in a virtual machine and pasted on the host failed with
+        // 「系统找不到指定的文件」. Such a clipboard names files that are not on this disk and
+        // also carries their contents; Explorer then writes the contents out, so the paste
+        // goes through the shell as it does for a .zip's files.
+        let missing = paths.iter().filter(|p| !p.exists()).count();
+        if missing > 0 {
+            let through_shell = clipboard::shell_items().is_some();
+            tracing::info!(
+                %fence,
+                files = paths.len(),
+                missing,
+                cut,
+                through_shell,
+                "paste: files the clipboard names are not on the disk; through the shell when it carries their contents"
+            );
+            if through_shell {
+                self.paste_shell_items(fence);
+                return;
+            }
+        }
         let dest = self.state.portal_path(fence).or_else(shell::user_desktop);
         if !cut && let Some(dest) = dest.as_ref() {
             let dest_key = ItemKey::from_path(&dest.to_string_lossy());
@@ -980,13 +1333,14 @@ impl App {
                 let owner = self.window_for(fence).map(|w| w.hwnd());
                 let known = dir_entries(dest);
                 let running = self.fileops_running;
+                let made = fileops::MadePaths::default();
                 self.start_fileop(FileOp {
                     paths: paths.clone(),
                     dest: dest.clone(),
                     copy: true,
                     rename_on_collision: true,
                     owner,
-                    then: FileOpThen::Duplicate,
+                    then: FileOpThen::Duplicate { made: made.clone() },
                 });
                 if self.fileops_running > running {
                     // The copies go into the fence pasted into, whatever the rules say (as a
@@ -998,6 +1352,8 @@ impl App {
                         dir: dest.clone(),
                         known,
                         sources: paths,
+                        made,
+                        reports: 0,
                     });
                     self.pasted = Some(self.paste_started(fence, Vec::new()));
                 }
@@ -1020,7 +1376,15 @@ impl App {
                 Some(dest.as_ref()?.join(shell::transferred_name(p)?))
             })
             .collect();
-        self.pasted = Some(self.paste_started(fence, expected));
+        // In a folder fence a name that is taken in the folder waits for the answer to
+        // Windows' question: skipped, the file there is not the pasted one (`Pasted::held`).
+        // On the desktop the drop handler below finds those names itself.
+        let (held, expected): (Vec<PathBuf>, Vec<PathBuf>) = expected
+            .into_iter()
+            .partition(|p| portal && !paths.contains(p) && p.exists());
+        let mut pasted = self.paste_started(fence, expected);
+        pasted.held = held;
+        self.pasted = Some(pasted);
         let running = self.fileops_running;
         self.handle(Command::ExternalDrop {
             paths,
@@ -1030,6 +1394,7 @@ impl App {
             } else {
                 TransferMode::Copy
             },
+            place: None,
         });
         self.select_pasted();
         if cut {
@@ -1080,7 +1445,7 @@ impl App {
     }
 
     /// Is `front` Explorer's desktop window (Progman, a WorkerW, the view in them)?
-    fn desktop_in_front(&self, front: HWND) -> bool {
+    pub(super) fn desktop_in_front(&self, front: HWND) -> bool {
         self.anchor
             .try_borrow()
             .is_ok_and(|a| a.as_ref().is_some_and(|a| a.is_desktop_window(front)))
@@ -1211,6 +1576,7 @@ impl App {
             fence,
             if on_desktop { landed } else { Vec::new() },
             on_desktop,
+            None,
         );
         self.select_pasted();
     }
@@ -1219,30 +1585,70 @@ impl App {
     /// route for each (it bypasses the rules) and a place in the selection to come. Called
     /// before a desktop sync, so a copy never shows in the fence the rules would pick, and
     /// when the paste `done` has finished, which forgets that paste.
+    ///
+    /// Where the icon goes is decided by the names (`pasted_duplicates`): the folder's change
+    /// can come before the shell has reported the copy, and a route is all a name earns. What
+    /// is selected (and so what Delete or F2 act on next) are only the copies the shell has
+    /// reported for the operation, as what Ctrl+Z takes back (`FileOpThen::Duplicate`):
+    /// another program's 「报告 final.txt」 that came beside a copied 「报告.txt」 is not.
     pub(super) fn claim_pasted_duplicates(&mut self, done: Option<u64>) {
         let mut dups = std::mem::take(&mut self.paste_dups);
         for d in &mut dups {
-            let landed = pasted_duplicates(&d.known, &dir_entries(&d.dir), &d.sources);
-            if landed.is_empty() {
-                continue;
-            }
             let fence = d.fence;
             let virtual_fence = self.state.portal_path(fence).is_none();
-            tracing::info!(%fence, copies = landed.len(), virtual_fence, "pasted copies found");
-            for path in landed {
-                d.known.insert(path.clone());
-                if virtual_fence && !self.pending_routes.iter().any(|r| r.path == path) {
+            let started = Instant::now();
+            let by_name = pasted_duplicates(&d.known, &dir_entries(&d.dir), &d.sources);
+            // The reports that came since the last look, each looked at once: the copies are
+            // the ones in the paste's own folder (what a copied folder holds is reported too).
+            // The whole list was copied and compared item against item at every sync.
+            let dir_key = ItemKey::from_path(&d.dir.to_string_lossy());
+            let (reports, fresh): (usize, Vec<PathBuf>) = match d.made.lock() {
+                Ok(made) => {
+                    let fresh = (made.get(d.reports..).unwrap_or_default().iter())
+                        .filter(|(p, _)| {
+                            p.parent().is_some_and(|at| {
+                                ItemKey::from_path(&at.to_string_lossy()) == dir_key
+                            })
+                        })
+                        .map(|(p, _)| p.clone())
+                        .collect();
+                    (made.len(), fresh)
+                }
+                Err(_) => (d.reports, Vec::new()),
+            };
+            let new_reports = reports.saturating_sub(d.reports);
+            d.reports = reports;
+            if by_name.is_empty() && new_reports == 0 {
+                continue;
+            }
+            if let Some(p) = self.pasted.as_mut().filter(|p| p.fence == fence) {
+                p.paths.extend(fresh.iter().cloned());
+            }
+            let newly_selected = fresh.len();
+            let found = by_name.len();
+            for path in by_name.into_iter().chain(fresh) {
+                if d.known.insert(path.clone())
+                    && virtual_fence
+                    && !self.pending_routes.iter().any(|r| r.path == path)
+                {
                     self.pending_routes.push(PendingRoute {
                         fence,
-                        path: path.clone(),
+                        path,
                         since: Instant::now(),
                         rename: false,
                     });
                 }
-                if let Some(p) = self.pasted.as_mut().filter(|p| p.fence == fence) {
-                    p.paths.push(path);
-                }
             }
+            tracing::info!(
+                %fence,
+                by_name = found,
+                new_reports,
+                reports,
+                newly_selected,
+                virtual_fence,
+                ms = started.elapsed().as_secs_f32() * 1000.0,
+                "pasted copies found"
+            );
         }
         if let Some(serial) = done {
             dups.retain(|d| d.serial != serial);
@@ -1253,7 +1659,7 @@ impl App {
     /// The record of a paste into `fence` that starts now and will bring `paths`: it notes
     /// what the fence has selected, so `select_pasted` can tell whether the user selected
     /// something else since.
-    fn paste_started(&self, fence: FenceId, paths: Vec<PathBuf>) -> Pasted {
+    pub(super) fn paste_started(&self, fence: FenceId, paths: Vec<PathBuf>) -> Pasted {
         let left = self
             .window_for(fence)
             .filter(|w| w.active_fence() == fence)
@@ -1265,6 +1671,9 @@ impl App {
             chosen: Vec::new(),
             left,
             since: Instant::now(),
+            held: Vec::new(),
+            op: None,
+            beside: false,
         }
     }
 
@@ -1336,7 +1745,18 @@ impl App {
                 chosen = got;
             }
         }
-        let done = !copying && ids.len() >= keys.len() && ids.iter().all(|id| chosen.contains(id));
+        // A drop beside this fence that still takes files (`BesideDrop`) keeps the record:
+        // the later files join it while the selection is still what it left.
+        let claiming = p.beside
+            && self
+                .beside_drop
+                .as_ref()
+                .is_some_and(|c| c.fence == fence && Instant::now() < c.until);
+        let done = !copying
+            && !claiming
+            && p.held.is_empty()
+            && ids.len() >= keys.len()
+            && ids.iter().all(|id| chosen.contains(id));
         if done {
             self.pasted = None;
         } else if let Some(p) = self.pasted.as_mut()
@@ -1355,10 +1775,53 @@ impl App {
         self.push_cut_items();
     }
 
+    /// Before many items open at once (Enter on a selection, the item menu's 打开): up to
+    /// [`MANY_OPENS`] open without a question, as in File Explorer; beyond that Explorer opens
+    /// nothing, and the fences opened every one (179 programs within 3.7 s in a test, a slip of
+    /// Ctrl+A and Enter). They ask now, with 否 as the default button. True: open them.
+    pub(super) fn confirm_many_opens(&mut self, from: FenceId, count: usize) -> bool {
+        if count <= crate::commands::MANY_OPENS {
+            return true;
+        }
+        let owner = self
+            .window_for(from)
+            .map(|w| w.hwnd())
+            .unwrap_or(self.control.hwnd());
+        let prompt = pecofence_core::i18n::format("要打开这 {0} 个项目吗？", &[count.to_string()]);
+        let yes = window::confirm(owner, &prompt, pecofence_core::i18n::text("打开"));
+        tracing::info!(count, yes, "many items opened at once: asked first");
+        yes
+    }
+
+    /// Enter on more than [`MANY_OPENS`] selected items of `from`: asked, then each opens as
+    /// one of several does (a folder in Explorer), through the queue so that each open counts
+    /// as before.
+    pub(super) fn launch_many(&mut self, items: Vec<ItemId>, from: FenceId) {
+        if !self.confirm_many_opens(from, items.len()) {
+            return;
+        }
+        for item in items {
+            self.queue.push(Command::LaunchItem {
+                item,
+                from,
+                inside: false,
+            });
+        }
+    }
+
     /// Opens `item`, which the user picked in fence `from`. `inside`: a folder may open inside
     /// the fence; false opens it in Explorer (one of several items opened at once, a Peek search
     /// match).
     pub(super) fn launch(&mut self, item: ItemId, from: FenceId, inside: bool) {
+        self.launch_decided(item, from, inside, false);
+    }
+
+    /// [`Self::launch`]. `downloaded`: the item is a shortcut that was only online, and its
+    /// launch thread has just downloaded it and handed it back (`start_launch`). Before the
+    /// download nobody could read where it points, so what depends on that (a folder that
+    /// opens inside the fence, a program the Store edition opens another way) is decided here
+    /// once more, and the thread started now opens it without another round.
+    fn launch_decided(&mut self, item: ItemId, from: FenceId, inside: bool, downloaded: bool) {
         let Some((path, is_folder)) = self
             .state
             .item(item)
@@ -1422,14 +1885,158 @@ impl App {
                 return;
             }
         }
-        let _loads = pecofence_platform::shell_menu::LoadWatch::new("Launch");
-        match shell::shell_execute(&path, None, None) {
-            Ok(()) => {
-                self.note_opened(item);
-                self.folder_opened(item, from, &path, is_folder);
+        let again = (!downloaded).then_some(inside);
+        // A box Windows shows for this open (the shortcut's target is gone, the file cannot be
+        // found) belongs to PecoFence's own hidden window, as for a file opened from the Peek
+        // search: without an owner it stood in the taskbar as a window of its own, with a blank
+        // icon and the box's title.
+        let owner = self.control.hwnd();
+        self.start_launch(Some((item, from)), path, is_folder, Some(owner), again);
+    }
+
+    /// Opens `path` with the shell on a thread of its own; `drain_launches` takes the outcome
+    /// (`item`: the fence item it is and the fence it was opened from). The shell's call comes
+    /// back only once the program has started, and for a cloud file that is only online (a
+    /// program or a shortcut in a OneDrive folder) Windows downloads the file first: minutes
+    /// for a big one. On the UI thread no fence did anything until then (feedback #226: 375 s
+    /// in the reporter's log; 13 s in a test with a download of 15 s).
+    /// `again`: a shortcut that is only online is handed back once it is downloaded, for
+    /// `launch_decided` to decide with what it points to (`inside` as `launch` got it); None
+    /// opens it here.
+    pub(super) fn start_launch(
+        &mut self,
+        item: Option<(ItemId, FenceId)>,
+        path: PathBuf,
+        is_folder: bool,
+        owner: Option<HWND>,
+        again: Option<bool>,
+    ) {
+        let done = self.launches_done.clone();
+        let control = self.control.hwnd().0 as isize;
+        let owner = owner.map(|h| h.0 as isize);
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-launch".into())
+            .spawn(move || {
+                // The shell's verbs and the programs' own handlers want an STA.
+                let _sta = pecofence_platform::com::OleGuard::init();
+                let _loads = pecofence_platform::shell_menu::LoadWatch::new("Launch");
+                let started = Instant::now();
+                let owner = owner.map(|h| HWND(h as *mut core::ffi::c_void));
+                // A shortcut that is only online: the shell does not read such a file and says
+                // that no program opens it. Read here, Windows downloads it first.
+                let online_only = shell::is_online_only(&path);
+                let mut decide_again = None;
+                if online_only && shell::is_link(&path) {
+                    let read = std::fs::read(&path).map(|b| b.len());
+                    // Readable now: where it points decides how it opens (`launch_decided`).
+                    decide_again = again.filter(|_| read.is_ok());
+                    tracing::info!(
+                        ok = read.is_ok(),
+                        bytes = read.unwrap_or(0),
+                        ms = crate::share_log::millis(started.elapsed()),
+                        decided_again = decide_again.is_some(),
+                        "launch: an online-only shortcut was downloaded before it is opened"
+                    );
+                }
+                let error = if decide_again.is_some() {
+                    None
+                } else {
+                    shell::shell_execute(&path, None, owner)
+                        .err()
+                        .map(|e| e.to_string())
+                };
+                let ms = crate::share_log::millis(started.elapsed());
+                if ms >= 1000.0 && decide_again.is_none() {
+                    let ext = shell::log_ext(&path);
+                    tracing::info!(
+                        ms,
+                        ok = error.is_none(),
+                        online_only,
+                        file_ext = ext.as_str(),
+                        place = shell::path_place(&path),
+                        "launch: the shell took long to open the item (online_only: Windows downloaded the file first; a target on a computer that does not answer and a box of Windows left open take as long)"
+                    );
+                }
+                if let Ok(mut d) = done.lock() {
+                    d.push(Launched {
+                        item,
+                        path,
+                        is_folder,
+                        error,
+                        decide_again,
+                        admin_failed: false,
+                    });
+                }
+                window::post_message(
+                    HWND(control as *mut core::ffi::c_void),
+                    WM_APP_COMMAND,
+                    0,
+                    0,
+                );
+            });
+        match spawned {
+            Ok(_) => {
+                // Until `drain_launches` takes the outcome the pointer over the fences says
+                // that the double-click was taken (`Behavior::opening_in_background`).
+                let under_way = self.ctx.behavior.opening.get() + 1;
+                self.ctx.behavior.opening.set(under_way);
+                self.ctx.behavior.opening_since.set(Some(Instant::now()));
+                // Said anew for this open when the first look finds the plain arrow.
+                self.ctx.behavior.opening_plain.set(false);
+                tracing::debug!(
+                    under_way,
+                    "launch: started on a thread of its own; the pointer over the fences shows 'working in background' until it ends"
+                );
+                window::refresh_cursor();
             }
-            Err(e) => {
-                tracing::warn!(path = %path.display(), place = shell::path_place(&path), error = %e, "launch failed")
+            Err(e) => tracing::warn!(error = %e, "launch thread failed to start"),
+        }
+    }
+
+    /// The launches that ended (called from the command pump): an item that opened counts as
+    /// opened, a failure goes to the log.
+    pub(super) fn drain_launches(&mut self) {
+        let done: Vec<Launched> = self
+            .launches_done
+            .lock()
+            .map(|mut d| d.drain(..).collect())
+            .unwrap_or_default();
+        for l in done {
+            let Launched {
+                item,
+                path,
+                is_folder,
+                error,
+                decide_again,
+                admin_failed,
+            } = l;
+            if admin_failed {
+                self.toast(pecofence_core::i18n::text("无法以管理员身份运行。").to_string());
+                continue;
+            }
+            let under_way = self.ctx.behavior.opening.get().saturating_sub(1);
+            self.ctx.behavior.opening.set(under_way);
+            tracing::debug!(
+                under_way,
+                ok = error.is_none(),
+                "launch: ended; the pointer over the fences is the plain arrow again when none is under way"
+            );
+            window::refresh_cursor();
+            match (error, item, decide_again) {
+                // A downloaded shortcut: opened as `launch` opens one it can read.
+                (_, Some((item, from)), Some(inside)) => {
+                    self.launch_decided(item, from, inside, true)
+                }
+                (Some(error), _, _) => {
+                    tracing::warn!(path = %path.display(), place = shell::path_place(&path), %error, "launch failed")
+                }
+                (None, Some((item, from)), None) => {
+                    self.note_opened(item);
+                    self.folder_opened(item, from, &path, is_folder);
+                    // After the folder tip, which shows at the same moment when it is due.
+                    self.offer_rating_after_open();
+                }
+                (None, None, _) => {}
             }
         }
     }
@@ -1449,10 +2056,16 @@ impl App {
         }
     }
 
-    /// Counts an open of `item`; a fence sorted by open count reorders.
+    /// Counts an open of `item`; a fence sorted by open count reorders, at once when the
+    /// pointer is elsewhere and otherwise when the pointer has left it. With the pointer on
+    /// the fence (the icon was just double-clicked) the new order slid another icon under the
+    /// pointer within 0.4 s, and a second double-click on the same spot opened that one
+    /// (stress round 2026-11-27: three double-clicks on one spot opened three programs).
     fn note_opened(&mut self, item: ItemId) {
         self.state.note_opened(item);
-        // Persist lazily with the next save.
+        // Saved with the next save: another change's, the one-minute housekeeping's, or the
+        // one at the exit. A save 0.8 s after every opened file wrote the whole configuration
+        // once per file (200 files opened: 196 writes, 7.9 MB).
         let sorted: Vec<FenceId> = self
             .state
             .fences()
@@ -1461,9 +2074,38 @@ impl App {
             .map(|f| f.id)
             .collect();
         for f in sorted {
+            let pointer_on_it = self
+                .window_for(f)
+                .is_some_and(|w| w.pointer_inside() && w.active_fence() == f);
+            tracing::debug!(
+                fence = %f,
+                pointer_on_it,
+                waiting = self.resort_waiting.len(),
+                "opened from a fence sorted by open count: the new order comes now, or when the pointer has left the fence"
+            );
+            if !pointer_on_it {
+                self.refresh_fence(f);
+            } else if !self.resort_waiting.contains(&f) {
+                self.resort_waiting.push(f);
+            }
+        }
+    }
+
+    /// The pointer left the window of `fence`: the fences in it that waited with their new
+    /// order by open count (`note_opened`) take it now.
+    pub(super) fn resort_after_pointer_left(&mut self, fence: FenceId) {
+        if self.resort_waiting.is_empty() {
+            return;
+        }
+        let host = self.state.host_of(fence);
+        let (now, later): (Vec<FenceId>, Vec<FenceId>) = std::mem::take(&mut self.resort_waiting)
+            .into_iter()
+            .partition(|f| self.state.host_of(*f) == host);
+        self.resort_waiting = later;
+        for f in now {
+            tracing::debug!(fence = %f, "the pointer left the fence: its icons take the order by open count");
             self.refresh_fence(f);
         }
-        self.schedule_save();
     }
 
     /// Moves items into `to`. Virtual fences only change membership (files stay put), also while
@@ -1488,13 +2130,377 @@ impl App {
         }
     }
 
+    /// The user dragged `items` to display index `index` of their own fence (手动 order):
+    /// one step of Ctrl+Z, which puts the order back.
+    pub(super) fn reorder_items(&mut self, fence: FenceId, items: &[ItemId], index: usize) {
+        let before = self.state.manual_places(fence);
+        if self.state.reorder_items(fence, items, index) {
+            self.note_order_for_undo(fence, before, Vec::new());
+            self.refresh_fence(fence);
+            self.schedule_save();
+        }
+    }
+
+    /// Icons dropped on the bare desktop, or on the icons of a freely placed 「桌面」: back to
+    /// the inbox, as 「移出栅栏」 in the item menu does. The rules sent a shortcut straight
+    /// back to 「程序」, so it could not be taken out of its fence by dragging (feedback #49).
+    /// 自由摆放: they stay where they were dropped.
+    pub(super) fn move_items_to_inbox(
+        &mut self,
+        items: &[ItemId],
+        at: Option<crate::commands::DesktopDrop>,
+    ) {
+        // Only as many as the desktop has free cells for: the others stay in their fences.
+        let (items, at) = self.keep_room_on_desktop(items, at);
+        let items = &items[..];
+        if items.is_empty() {
+            return;
+        }
+        // Windows shows its own desktop icons (「Windows 桌面图标」 显示): each file's icon is
+        // on that desktop already, wherever Windows has it. Explorer puts them where they
+        // were let go, as a drag on the Windows desktop would.
+        if let Some(at) = at.as_ref().filter(|at| at.bare)
+            && !pecofence_platform::shell_icons::desktop_icons_hidden()
+        {
+            self.place_windows_icons(items, at);
+        }
+        // Files of a folder fence let go on the bare desktop: they are moved to the desktop
+        // and become new icons of 「桌面」 a moment later. They land where they were let go,
+        // as the new icons of a right-click on the desktop do (`desktop_menu_at`).
+        if let Some(at) = at.as_ref().filter(|at| at.bare)
+            && items.iter().any(|id| self.state.is_portal_item(*id))
+        {
+            tracing::info!(
+                cursor = ?at.cursor,
+                items = items.len(),
+                "files of a folder fence let go on the desktop: their icons will land at that point"
+            );
+            self.desktop_menu_at = Some((
+                Instant::now() + super::fences::MENU_PLACE_FOR,
+                POINT {
+                    x: at.cursor.0,
+                    y: at.cursor.1,
+                },
+            ));
+        }
+        let placed = self
+            .state
+            .inbox_id()
+            .zip(at)
+            .is_some_and(|(inbox, at)| self.drop_on_free_desktop(inbox, items, &at));
+        if !placed && let Some(inbox) = self.state.inbox_id() {
+            // 像桌面一样排列: icons of 「桌面」 itself dropped on the empty desktop beside
+            // them go to the end of the columns (sorted 手动), as on a desktop that
+            // arranges its icons.
+            let arranged = self
+                .fences
+                .get(&inbox)
+                .is_some_and(|w| w.is_desktop_arranged());
+            let own = self
+                .state
+                .fence(inbox)
+                .filter(|f| items.iter().all(|i| f.contains_item(*i)));
+            if let Some(end) = own.filter(|_| arranged).map(|f| f.items.len()) {
+                self.reorder_items(inbox, items, end);
+            } else {
+                tracing::debug!(items = items.len(), "dropped on the desktop: inbox");
+                self.move_items(items, inbox);
+            }
+        }
+        if let Some(inbox) = self.state.inbox_id() {
+            self.show_dropped(items, inbox);
+        }
+    }
+
+    /// 「桌面」 arranged like the desktop has only so many whole cells that no other fence
+    /// covers. Icons dragged there beyond that number went past the screen's right edge, as
+    /// on a full Windows desktop, where nobody saw them again. They stay in their fences now,
+    /// where the user sees them, and glide back to their cells from where they were let go.
+    /// Returns the icons that go to the desktop, and the drop with their places only.
+    fn keep_room_on_desktop(
+        &mut self,
+        items: &[ItemId],
+        at: Option<crate::commands::DesktopDrop>,
+    ) -> (Vec<ItemId>, Option<crate::commands::DesktopDrop>) {
+        let inbox = self.state.inbox_id();
+        let room = inbox
+            .and_then(|id| self.fences.get(&id))
+            .and_then(|w| w.desktop_room());
+        let (Some(inbox), Some(room)) = (inbox, room) else {
+            return (items.to_vec(), at);
+        };
+        let own = |id: &ItemId| {
+            self.state
+                .fence(inbox)
+                .is_some_and(|f| f.contains_item(*id))
+        };
+        let mut left = room;
+        let (mut go, mut stay) = (Vec::new(), Vec::new());
+        for id in items {
+            if own(id) {
+                go.push(*id);
+            } else if left > 0 {
+                left -= 1;
+                go.push(*id);
+            } else {
+                stay.push(*id);
+            }
+        }
+        if stay.is_empty() {
+            return (go, at);
+        }
+        tracing::info!(
+            dropped = items.len(),
+            free_cells = room,
+            stay = stay.len(),
+            "icons let go on a desktop without enough free cells: the ones without a cell stay in their fences"
+        );
+        let Some(at) = at else {
+            return (go, None);
+        };
+        // Back into their cells from where they were let go.
+        let mut back: Vec<(FenceId, Vec<(ItemId, (i32, i32))>)> = Vec::new();
+        for (fence, r) in self.state.item_places(&stay) {
+            let Some(centre) = at.centres.iter().find(|(id, _)| *id == r.item_id) else {
+                continue;
+            };
+            let host = self.state.host_of(fence);
+            match back.iter_mut().find(|(f, _)| *f == host) {
+                Some((_, list)) => list.push(*centre),
+                None => back.push((host, vec![*centre])),
+            }
+        }
+        for (host, centres) in back {
+            if let Some(w) = self.fences.get(&host) {
+                w.land_moved_icons(&crate::commands::DesktopDrop {
+                    cursor: at.cursor,
+                    centres,
+                    bare: false,
+                });
+            }
+        }
+        let centres = at
+            .centres
+            .iter()
+            .filter(|(id, _)| go.contains(id))
+            .copied()
+            .collect();
+        (go, Some(crate::commands::DesktopDrop { centres, ..at }))
+    }
+
+    /// Asks Explorer to put the Windows desktop icons of `items` where they were let go
+    /// (`at.centres`), on a worker thread: Explorer answers the calls itself. Items without a
+    /// file on the desktop (a folder fence's, which arrive later) are left out.
+    fn place_windows_icons(&self, items: &[ItemId], at: &crate::commands::DesktopDrop) {
+        let wanted: Vec<(String, (i32, i32))> = items
+            .iter()
+            .filter(|id| !self.state.is_portal_item(**id))
+            .filter_map(|id| {
+                let path = self.state.item(*id)?.path()?.to_string();
+                let middle = at.centres.iter().find(|(i, _)| i == id)?.1;
+                Some((path, middle))
+            })
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-desktop-place".into())
+            .spawn(move || {
+                let _com = pecofence_platform::com::MtaGuard::init();
+                match pecofence_platform::shell_icons::place_desktop_icons(&wanted) {
+                    Ok(placed) => tracing::info!(
+                        icons = wanted.len(),
+                        placed,
+                        first = ?wanted.first().map(|w| w.1),
+                        "icons let go on the Windows desktop: Explorer put its icons there"
+                    ),
+                    Err((step, error)) => tracing::info!(
+                        icons = wanted.len(),
+                        step,
+                        %error,
+                        "icons let go on the Windows desktop: Explorer did not place its icons"
+                    ),
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "no thread to place the Windows desktop icons");
+        }
+    }
+
+    /// The fence an icon let go on the bare desktop at `pt` (screen px) was meant for: the
+    /// nearest fence window whose edge is no further away than the gap fences keep between
+    /// them (the strip between two snapped fences, a slip of a few pixels past an edge). The
+    /// tab it shows takes the icons. None when no fence is that near, or the nearest one
+    /// shows a folder (its files would move), a tool or a search.
+    pub(super) fn fence_beside(&self, pt: (i32, i32)) -> Option<FenceId> {
+        let Some((far, gap, to, takes)) = self.fence_near(pt) else {
+            tracing::debug!(
+                ?pt,
+                "icons let go on the bare desktop: no fence beside the point"
+            );
+            return None;
+        };
+        tracing::info!(
+            ?pt,
+            fence = %to,
+            far_px = far,
+            gap_px = gap,
+            takes,
+            "icons let go on the desktop beside a fence: they go into it (unless it shows a folder, a tool or a search)"
+        );
+        takes.then_some(to)
+    }
+
+    /// [`Self::fence_beside`] without a word in the log, for a drag still held there: how far
+    /// the nearest fence is (px), the gap that counts, the tab it shows, and whether that tab
+    /// takes icons.
+    pub(super) fn fence_near(&self, pt: (i32, i32)) -> Option<(i32, i32, FenceId, bool)> {
+        let near = self
+            .fences
+            .iter()
+            .filter(|(_, w)| {
+                pecofence_platform::desktop::is_visible(w.hwnd())
+                    && !crate::anchor::is_desktop_fence(w.hwnd())
+            })
+            .map(|(id, w)| {
+                let r = w.rect();
+                let dx = (r.left - pt.0).max(pt.0 - (r.right - 1)).max(0);
+                let dy = (r.top - pt.1).max(pt.1 - (r.bottom - 1)).max(0);
+                (dx.max(dy), self.gap_px(w.hwnd()).max(4), *id)
+            })
+            .filter(|(far, gap, _)| far <= gap)
+            .min_by_key(|(far, _, _)| *far);
+        let (far, gap, host) = near?;
+        let to = self.state.active_tab_of(host);
+        let takes = self.state.move_target_folder(to).is_none()
+            && self.state.fence(to).is_some_and(|f| f.holds_items());
+        Some((far, gap, to, takes))
+    }
+
+    /// Icons the user dragged into `to` from another fence, or onto the desktop: they are
+    /// selected there with the first one scrolled into view, and that fence takes the
+    /// keyboard, as File Explorer selects the files dropped into a folder window and brings
+    /// it to the front. The user sees where they landed (a sorted fence puts them by name, a
+    /// long one after its last icon), and F2, Delete or Enter go on with them. During a Peek
+    /// the keys stay with the dimmer.
+    pub(super) fn show_dropped(&mut self, items: &[ItemId], to: FenceId) -> Vec<ItemId> {
+        let host = self.state.host_of(to);
+        let selected = self
+            .fences
+            .get(&host)
+            .map(|w| w.select_items(items))
+            .unwrap_or_default();
+        tracing::debug!(
+            fence = %to,
+            dropped = items.len(),
+            selected = selected.len(),
+            peek = self.peek.is_some(),
+            "icons dropped into a fence: selected there, the fence takes the keyboard"
+        );
+        if !selected.is_empty() {
+            self.keys_to_dropped(to);
+        }
+        selected
+    }
+
+    /// Files dragged out of a folder fence into `to`, or out of any fence into a folder
+    /// fence, are carried there by a file operation and show later, as new icons
+    /// (`show_dropped` finds none of the dragged ones there). They are selected when they
+    /// show, as files dropped by another program are (`dropped_files_expected`), and `to`
+    /// takes the keys now. `selected`: the dragged icons that are there already.
+    pub(super) fn dropped_files_coming(
+        &mut self,
+        to: FenceId,
+        coming: Vec<PathBuf>,
+        selected: Vec<ItemId>,
+    ) {
+        if coming.is_empty() {
+            return;
+        }
+        if selected.is_empty() {
+            // What was selected there before is not what the keys are meant for.
+            if let Some(w) = self.window_for(to) {
+                w.end_item_selection();
+            }
+        }
+        tracing::info!(
+            fence = %to,
+            files = coming.len(),
+            there_already = selected.len(),
+            "icons dropped into a fence travel as files: selected when they show, the fence takes the keyboard"
+        );
+        let mut record = self.paste_started(to, coming);
+        record.chosen = selected;
+        self.pasted = Some(record);
+        self.keys_to_dropped(to);
+    }
+
+    /// Where the files of `items` will be once a drop into `to` has carried them there: in the
+    /// folder a folder fence shows, or on the desktop for the files of a folder fence dropped
+    /// into another fence. Without the names that are taken there already (the file that is
+    /// there may stay, when the user answers "skip"), and without the icons that only change
+    /// their fence.
+    pub(super) fn dropped_files_paths(&self, items: &[ItemId], to: FenceId) -> Vec<PathBuf> {
+        let folder = self.state.move_target_folder(to);
+        let into = match &folder {
+            Some(folder) => Some(folder.clone()),
+            None if self.state.fence(to).is_some_and(|f| f.holds_items()) => shell::user_desktop(),
+            None => None,
+        };
+        let Some(into) = into else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter(|id| folder.is_some() || self.state.is_portal_item(**id))
+            .filter_map(|id| self.state.item(*id))
+            .filter(|it| !it.is_namespace())
+            .filter_map(|it| it.path().map(PathBuf::from))
+            .filter(|p| p.parent() != Some(into.as_path()))
+            .filter_map(|p| p.file_name().map(|n| into.join(n)))
+            .filter(|p| !p.exists())
+            .collect()
+    }
+
+    /// The fence icons were just dropped into takes the keys: F2, Delete or Enter go on with
+    /// what was dropped. During a Peek the dimmer keeps the keyboard and hands the keys to the
+    /// fence clicked last, which is the one the icons were dragged out of: from now on to
+    /// this one. Also for what another program dropped (`dropped_files_expected`).
+    pub(super) fn keys_to_dropped(&mut self, to: FenceId) {
+        let host = self.state.host_of(to);
+        if self.peek.is_some() {
+            if let Some(w) = self.fences.get(&host) {
+                crate::peek::set_key_fence(w.hwnd());
+            }
+            return;
+        }
+        // 「桌面」 arranged like the desktop has no title row for `give_keyboard` to see it at:
+        // the icons were let go on it, so it is in sight.
+        let on_desktop = self
+            .fences
+            .get(&host)
+            .is_some_and(|w| w.is_desktop_arranged());
+        if on_desktop && crate::rename::active_target().is_none() && !crate::note_edit::is_open() {
+            let got = self.fences.get(&host).is_some_and(|w| w.take_keyboard());
+            tracing::debug!(fence = %to, got, "icons dropped on the desktop: 「桌面」 takes the keyboard");
+        } else {
+            self.give_keyboard(host, "icons dropped into it");
+        }
+    }
+
     /// [`Self::move_items`] without the undo step; returns how many fence entries moved.
     pub(super) fn move_items_unrecorded(&mut self, items: &[ItemId], to: FenceId) -> usize {
         self.move_items_placed(items, to, None)
     }
 
     /// [`Self::move_items_at`] without the undo step; returns how many fence entries moved.
-    fn move_items_placed(&mut self, items: &[ItemId], to: FenceId, at: Option<usize>) -> usize {
+    pub(super) fn move_items_placed(
+        &mut self,
+        items: &[ItemId],
+        to: FenceId,
+        at: Option<usize>,
+    ) -> usize {
         // A smart or tool fence takes nothing: refused before a folder fence's file is moved
         // out to the desktop on its way there.
         if self.state.move_target_folder(to).is_none()

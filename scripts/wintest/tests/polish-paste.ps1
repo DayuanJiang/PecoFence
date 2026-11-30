@@ -22,10 +22,18 @@ function PpClean() {
 }
 function CtrlKey($vk, $ms = 500) { Chord 0x11 $vk; Start-Sleep -Milliseconds $ms }
 # What the fence's dump line says about the selection: how many icons, and the keyboard cursor.
-function PpSel($t) {
-  $d = DumpOf $t 3
-  $f = if ($d -and $d.raw -match ' focused=Some\("((?:[^"\\]|\\.)*)"\)') { $Matches[1] } else { '' }
-  return @{ n = [int](DumpVal $d 'selected'); focus = $f; text = "selected=$(DumpVal $d 'selected') focused='$f'" }
+# The fence's selection as its next dump in the log has it. n is -1 when no dump was read in $sec
+# seconds. After D1's 6 GB copy the box writes the file out for 40 to 50 s and the log reaches the
+# disk only then (2026-11-28, ec2-31 and ec2-36: "config saved; the disk kept the save waiting
+# ms=39298"; D1 read nothing in 3 s and said "selected= focused=''", with the selection right in
+# every dump of that time), so D1 waits up to 120 s for its two reads.
+function PpSel($t, $sec = 3) {
+  $took = [Diagnostics.Stopwatch]::StartNew()
+  $d = DumpOf $t $sec
+  if (-not $d) { return @{ n = -1; focus = ''; text = "no dump of '$t' was read in $sec s" } }
+  $late = if ($took.ElapsedMilliseconds -gt 1000) { " (read after $($took.ElapsedMilliseconds) ms)" } else { '' }
+  $f = if ($d.raw -match ' focused=Some\("((?:[^"\\]|\\.)*)"\)') { $Matches[1] } else { '' }
+  return @{ n = [int](DumpVal $d 'selected'); focus = $f; text = "selected=$(DumpVal $d 'selected') focused='$f'$late" }
 }
 # File names the fence's selection puts on the clipboard with Ctrl+C (which icons are selected).
 function PpCopied() {
@@ -449,11 +457,11 @@ if ($Part -match 'D') {
   $s1 = PpWaitSel 'PpLate' 'pp 大文件*'
   $early = Test-Path -LiteralPath "$PfDesk\pp 小文件.txt"
   [G]::Click($other[0], $other[1]); Start-Sleep -Milliseconds 500
-  $mine = PpSel 'PpLate'
+  $mine = PpSel 'PpLate' 120
   Check 'D1 setup: the first file is selected, the second is still to come, then another icon is clicked' ($s1.n -eq 1 -and $s1.focus -like 'pp 大文件*' -and -not $early -and $mine.n -eq 1 -and $mine.focus -like 'pp 清单*') "first arrival: $($s1.text); second already there: $early; after the click: $($mine.text)"
   $came = PpWaitFile 'pp 小文件.txt'
   Start-Sleep -Milliseconds 2500
-  $s = PpSel 'PpLate'
+  $s = PpSel 'PpLate' 120
   $in = WaitItemFence 'pp 小文件.txt' 'PpLate' 8
   Shot 'D1-click-kept'
   Check 'D1 the clicked icon stays the only one selected when the second file arrives' ($came -and $in -eq 'PpLate' -and $s.n -eq 1 -and $s.focus -like 'pp 清单*') "second file is in '$in'; $($s.text)"

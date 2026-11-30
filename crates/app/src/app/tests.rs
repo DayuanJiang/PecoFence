@@ -1,4 +1,5 @@
 use super::dnd::url_shortcut_base_name;
+use super::fileops::{foreground_after_progress, top_made};
 use super::items::{pasted_duplicates, pasted_to_select};
 
 /// Files of one paste that arrive one after the other: a later one joins the pasted icons
@@ -1146,6 +1147,36 @@ mod ipc {
 /// network place or to a drive that is not there is left alone, and the disk is asked about a
 /// target on a fixed drive only.
 #[test]
+fn the_prewarm_takes_one_file_of_each_other_kind() {
+    use super::prewarm_more_kinds;
+    use std::path::{Path, PathBuf};
+    let files: Vec<PathBuf> = [
+        r"C:\d\a.url",
+        r"C:\d\b.PNG",
+        r"C:\d\c.png",
+        r"C:\d\folder",
+        r"C:\d\gone.zip",
+        r"C:\d\e.txt",
+        r"C:\d\f.docx",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
+    let there = |p: &Path| !p.to_string_lossy().contains("gone");
+    let names = |v: Vec<&Path>| -> Vec<String> {
+        v.into_iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect()
+    };
+    // The kind of the first menu is not built again; a kind once, whatever its case; no
+    // folder, nothing that is not there.
+    let more = prewarm_more_kinds(&files, Some(Path::new(r"C:\d\x.URL")), 6, there);
+    assert_eq!(names(more), ["b.PNG", "e.txt", "f.docx"]);
+    let more = prewarm_more_kinds(&files, None, 2, there);
+    assert_eq!(names(more), ["a.url", "b.PNG"]);
+}
+
+#[test]
 fn the_shell_menu_prewarm_takes_a_shortcut_to_a_local_file() {
     use super::{prewarm_passes_over, prewarm_pick};
     use std::path::Path;
@@ -1213,95 +1244,63 @@ fn the_shell_menu_prewarm_takes_a_shortcut_to_a_local_file() {
     assert_eq!(file, None);
 }
 
+/// Every command is on one of two lists: recorded as a usage event, under its name in
+/// `docs/USAGE_STATS.md`, or left out by `not_recorded`. A new command fails here until it is
+/// put on one; one that the program queues by itself belongs on the skip list (0.5.0 recorded
+/// six of those, and they filled a day's 2,000 events).
 #[test]
-fn item_rename_focus_restore_checks_popups_peek_visibility_and_tab() {
-    use super::fences::{
-        ItemRenameFocusDecision, ItemRenameFocusInput, item_rename_focus_decision,
+fn every_command_is_recorded_under_a_listed_name_or_skipped() {
+    let part = |text: &'static str, from: &str, to: &str| {
+        let text = &text[text.find(from).expect(from)..];
+        &text[..text.find(to).expect(to)]
     };
-
-    let ready = ItemRenameFocusInput {
-        rename_open: false,
-        note_edit_open: false,
-        filter_open: false,
-        peek_active: false,
-        shows_content: true,
-        rolled: false,
-        covered_faded: false,
-        tab_matches: true,
-        in_sight: true,
+    let commands = part(
+        include_str!("../commands.rs"),
+        "pub enum Command {",
+        "\n}\n",
+    );
+    let skipped = part(include_str!("mod.rs"), "fn not_recorded(", "\n}\n");
+    let listed = part(
+        include_str!("../../../../docs/USAGE_STATS.md"),
+        "**A command of the program**",
+        "\n\n",
+    );
+    let listed: Vec<&str> = listed.split('`').skip(1).step_by(2).collect();
+    // A variant starts a line of the enum, four spaces in.
+    let variants: Vec<&str> = commands
+        .lines()
+        .filter_map(|line| line.strip_prefix("    "))
+        .filter(|line| line.starts_with(|c: char| c.is_ascii_uppercase()))
+        .map(|line| {
+            line.split(|c: char| !c.is_ascii_alphanumeric())
+                .next()
+                .unwrap()
+        })
+        .collect();
+    assert!(variants.len() > 100, "{variants:?}");
+    let event = |variant: &str| {
+        let mut name = String::new();
+        for c in variant.chars() {
+            if c.is_ascii_uppercase() && !name.is_empty() {
+                name.push('_');
+            }
+            name.push(c.to_ascii_lowercase());
+        }
+        name
     };
-    assert_eq!(
-        item_rename_focus_decision(ready),
-        ItemRenameFocusDecision::Restore
-    );
-    assert_eq!(
-        item_rename_focus_decision(ItemRenameFocusInput {
-            rename_open: true,
-            ..ready
-        }),
-        ItemRenameFocusDecision::Skip("open name box")
-    );
-    assert_eq!(
-        item_rename_focus_decision(ItemRenameFocusInput {
-            note_edit_open: true,
-            ..ready
-        }),
-        ItemRenameFocusDecision::Skip("open note editor")
-    );
-    assert_eq!(
-        item_rename_focus_decision(ItemRenameFocusInput {
-            filter_open: true,
-            ..ready
-        }),
-        ItemRenameFocusDecision::Skip("open filter box")
-    );
-    assert_eq!(
-        item_rename_focus_decision(ItemRenameFocusInput {
-            peek_active: true,
-            ..ready
-        }),
-        ItemRenameFocusDecision::Skip("peek active")
-    );
-    assert_eq!(
-        item_rename_focus_decision(ItemRenameFocusInput {
-            shows_content: false,
-            ..ready
-        }),
-        ItemRenameFocusDecision::Skip("fence hidden or rolled")
-    );
-    // Covers both persistently rolled fences and rolled fences temporarily hover-expanded
-    // (`shows_content == true` while `is_rolled() == true`).
-    assert_eq!(
-        item_rename_focus_decision(ItemRenameFocusInput {
-            shows_content: true,
-            rolled: true,
-            ..ready
-        }),
-        ItemRenameFocusDecision::Skip("fence hidden or rolled")
-    );
-    // A fence faded out under another fence opened on top keeps its Win32 HWND visible, so
-    // `covered_faded` must block focus restoration even when the probe point is uncovered.
-    assert_eq!(
-        item_rename_focus_decision(ItemRenameFocusInput {
-            covered_faded: true,
-            ..ready
-        }),
-        ItemRenameFocusDecision::Skip("fence faded under another fence")
-    );
-    assert_eq!(
-        item_rename_focus_decision(ItemRenameFocusInput {
-            tab_matches: false,
-            ..ready
-        }),
-        ItemRenameFocusDecision::Skip("another tab is active")
-    );
-    assert_eq!(
-        item_rename_focus_decision(ItemRenameFocusInput {
-            in_sight: false,
-            ..ready
-        }),
-        ItemRenameFocusDecision::Skip("another window covers the fence")
-    );
+    for variant in &variants {
+        let skip = skipped.contains(&format!("Command::{variant}("))
+            || skipped.contains(&format!("Command::{variant} "))
+            || skipped.contains(&format!("Command::{variant}\n"));
+        assert!(
+            skip || listed.contains(&event(variant).as_str()),
+            "{variant}: on neither list"
+        );
+    }
+    // And the page lists no name that no command has.
+    for name in &listed {
+        assert!(variants.iter().any(|v| event(v) == *name), "{name}");
+    }
 }
 
 #[test]
@@ -1376,4 +1375,55 @@ fn desktop_arranged_item_probe_uses_clipped_cell_midpoint() {
         bottom: 100,
     };
     assert_eq!(visible_cell_probe(empty, bounds), None);
+}
+
+/// A hidden progress window gives the foreground back to the window that was in front, else to
+/// the operation's owner, else to the desktop. A fence that Windows has disabled for the
+/// operation's question (永久删除 asks first) keeps the desktop out: the question comes to the
+/// front by itself, and the desktop in front would end the fence's selection.
+/// The undo list of a paste: what the shell reports of a copied folder's contents is no copy of
+/// its own, and that is told by the reported paths alone (review 2, S15: it was told by the
+/// paste's folder, looked up in a record that could be gone or spelled another way, and then
+/// every copy was dropped and Ctrl+Z did nothing).
+#[test]
+fn the_copies_of_a_paste_are_the_reported_items_without_what_a_copied_folder_holds() {
+    let item = |p: &str| (PathBuf::from(p), None);
+    let paths = |v: Vec<(PathBuf, Option<std::time::SystemTime>)>| -> Vec<PathBuf> {
+        v.into_iter().map(|(p, _)| p).collect()
+    };
+    let made = top_made(vec![
+        item(r"Z:\share\报告 - Copy.txt"),
+        item(r"Z:\share\资料 - Copy"),
+        item(r"Z:\share\资料 - Copy\a.txt"),
+        item(r"Z:\share\资料 - Copy\深\b.txt"),
+        // A sibling whose name only begins like the folder's is no part of it.
+        item(r"Z:\share\资料 - Copy (2).txt"),
+    ]);
+    assert_eq!(
+        paths(made),
+        vec![
+            PathBuf::from(r"Z:\share\报告 - Copy.txt"),
+            PathBuf::from(r"Z:\share\资料 - Copy"),
+            PathBuf::from(r"Z:\share\资料 - Copy (2).txt"),
+        ]
+    );
+    assert!(top_made(Vec::new()).is_empty());
+}
+
+#[test]
+fn a_fence_disabled_for_a_question_does_not_pass_the_foreground_to_the_desktop() {
+    let (gone, usable, disabled) = ((false, false), (true, true), (true, false));
+    assert_eq!(foreground_after_progress([usable, usable, usable]), Some(0));
+    assert_eq!(foreground_after_progress([gone, usable, usable]), Some(1));
+    assert_eq!(foreground_after_progress([gone, gone, usable]), Some(2));
+    assert_eq!(
+        foreground_after_progress([disabled, disabled, usable]),
+        None
+    );
+    assert_eq!(foreground_after_progress([disabled, gone, usable]), None);
+    assert_eq!(
+        foreground_after_progress([disabled, usable, usable]),
+        Some(1)
+    );
+    assert_eq!(foreground_after_progress([gone, gone, gone]), None);
 }

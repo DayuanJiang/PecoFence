@@ -84,6 +84,11 @@ pub fn set_system_backdrop(hwnd: HWND, backdrop: SystemBackdrop) -> Result<()> {
     set_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &value)
 }
 
+/// The colour (a COLORREF) of the 1 px border DWM draws around a top-level window.
+pub fn set_border_color(hwnd: HWND, colorref: u32) -> Result<()> {
+    set_attribute(hwnd, DWMWA_BORDER_COLOR, &colorref)
+}
+
 /// Removes the 1px accent/gray border DWM draws around top-level windows.
 pub fn set_border_color_none(hwnd: HWND) -> Result<()> {
     let value: u32 = DWMWA_COLOR_NONE;

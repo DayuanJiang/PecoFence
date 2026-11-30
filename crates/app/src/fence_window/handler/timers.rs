@@ -298,6 +298,11 @@ pub(super) fn on_timer_peek_open(
                 return Some(0);
             }
             v.peeking = true;
+            let pt = window::cursor_pos();
+            let c = window::screen_to_client(hwnd, pt);
+            v.peek_arrow_at = v
+                .chevron_at(c.x, c.y)
+                .then(|| ((pt.x, pt.y), Instant::now()));
             if v.expanded_h_px <= v.title_h_px() {
                 v.expanded_h_px = v.title_h_px() + (200.0 * v.scale()) as i32;
             }
@@ -346,6 +351,21 @@ pub(super) fn on_timer_drag_peek(
             v.hover_raised = true;
             h.queue.push(Command::RaiseForHover(hwnd));
         }
+    }
+    Some(0)
+}
+
+/// A dragged icon rested on a place between the icons: they make room.
+pub(super) fn on_timer_drop_room(h: &HandlerCtx, hwnd: HWND) -> Option<isize> {
+    window::kill_timer(hwnd, TIMER_DROP_ROOM);
+    if let Ok(mut guard) = h.view.try_borrow_mut()
+        && let Some(v) = guard.as_mut()
+        && let Some((at, _)) = v.gap_wait.take()
+        && v.drop_insert == Some(at)
+        && !v.retired
+    {
+        v.open_gap(Some(at), true);
+        let _ = v.redraw();
     }
     Some(0)
 }

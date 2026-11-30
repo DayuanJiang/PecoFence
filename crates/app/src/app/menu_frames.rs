@@ -24,6 +24,9 @@ struct MenuFrames {
     work: Duration,
     /// The last frame found nothing moving any more: the run ended then.
     ended: Option<Instant>,
+    /// A hotkey pressed while the menu was open (its `WM_HOTKEY`), sent again when the menu
+    /// has closed.
+    hotkey: Option<(usize, isize)>,
 }
 
 thread_local! {
@@ -53,6 +56,7 @@ impl App {
                 max_frame: Duration::ZERO,
                 work: Duration::ZERO,
                 ended: None,
+                hotkey: None,
             })
         });
         let cmd = show();
@@ -62,6 +66,11 @@ impl App {
         let Some(run) = MENU_FRAMES.with(|m| m.borrow_mut().take()) else {
             return cmd;
         };
+        // The key that closed the menu (`hotkey_in_menu`) does its work now that the App is
+        // free again: the message is handled once this command has returned.
+        if let Some((wparam, lparam)) = run.hotkey {
+            window::post_message(self.control.hwnd(), msg::WM_HOTKEY, wparam, lparam);
+        }
         if run.ticks > 0 {
             // The frames during the menu belong to the animation run in progress (or start
             // one), so its stutter line measures them rather than the whole menu as one gap.
@@ -93,6 +102,32 @@ impl App {
         }
         cmd
     }
+}
+
+/// A hotkey arrived while a popup menu holds the App (速览, 临时显示 Windows 桌面, a plugin's
+/// key): the menu closes and `track_menu` sends the key again, so one press does it. The key
+/// used to be dropped and only the menu closed. False when no menu is open: another modal
+/// loop holds the App, and the key is dropped as before.
+pub(super) fn hotkey_in_menu(wparam: usize, lparam: isize) -> bool {
+    MENU_FRAMES.with(|m| {
+        let Ok(mut guard) = m.try_borrow_mut() else {
+            return false;
+        };
+        let Some(run) = guard.as_mut() else {
+            tracing::info!(
+                id = wparam,
+                "hotkey dropped: the App is busy and no popup menu is open"
+            );
+            return false;
+        };
+        run.hotkey = Some((wparam, lparam));
+        tracing::info!(
+            id = wparam,
+            "hotkey while a popup menu is open: the menu closes, the key follows"
+        );
+        pecofence_platform::tray::end_menu();
+        true
+    })
 }
 
 /// A frame that found the App borrowed: ticks the fence windows `track_menu` registered.

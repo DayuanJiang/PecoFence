@@ -301,18 +301,23 @@ hidden when PecoFence exits, so they do not flash at the next sign-in; default o
 `hideInboxWhenIconsShown` (while `hideRealIcons` is off, the inbox
 fence shows no window and its items only show among the Windows desktop icons; a tab or a host of
 tabs stays; default off), `offerNewFence` (a rectangle drawn on empty desktop that touches no fence
-shows two small buttons at its bottom-right corner, 「新建栅栏」 and 「在此显示文件夹…」;
-default on), `featureTips` (「功能提示」: one-time cards in the corner when a
+and is large enough for one, 160 x 128 at 100 %, shows two small buttons beside the corner where
+the mouse button went up, 「新建栅栏」 and 「在此显示文件夹…」; default on), `featureTips` (「功能提示」: one-time cards in the corner when a
 feature would help, such as rolling up fences once there are many, showing a folder opened often on
 the desktop, or a rule for files of one type dragged into one fence; each shows once; default on),
 `undoNotices` (「撤销提示」: the card with 撤销 after a fence is deleted from its menu, after
-「立即应用」 of the rules and after a fence is sent to another virtual desktop, for 10 seconds;
-`false` shows none, and Ctrl+Z on a fence still undoes; default on),
+「立即应用」 of the rules and after a fence is sent to another virtual desktop, for 10 seconds,
+each of the three once ever; `false` shows none, and Ctrl+Z on a fence still undoes; default on),
 `showTrayIcon` (「显示托盘图标」: PecoFence's icon in the notification area of the taskbar; `false`
 takes it out at once, and it comes back only while a notification of PecoFence shows and in the
 two states whose notice names the tray menu (no Peek shortcut can be registered; the item menus
 are without their Windows entries after a crash); starting PecoFence again or `settings open-ui`
 opens the settings window then, where 「退出 PecoFence」 is under the switch; default on),
+`liveWallpaper.realtime` (「动态壁纸实时渲染」: Liquid Glass fences show the live wallpaper under
+them as it plays, where Windows lets PecoFence read the player's window (it does on Windows 11
+26H2); elsewhere, and with `false`, they show the still capture or the translucent pane as
+before; default off) and `liveWallpaper.fps` (「实时帧率」: `15`, `30` or `60`,
+how often a second the fences take the newest frame; default `30`),
 `autoCheckUpdates` (「自动检查更新」, installer and ZIP editions: a check of GitHub's latest release,
 or of the website's copy of it when GitHub gives no answer,
 about a minute after start and then once a day, and a card once per new version; default on),
@@ -334,9 +339,10 @@ mode's names where they read and takes the other ones where they would not, such
 light wallpaper; white and black
 also colour the titles, tabs and item counts of fences whose `titleColor` is `theme`, while a fence
 or tab with a `titleColor` of its own keeps it; default auto),
-`customTheme` (the name of a theme file in the `themes` folder next to `config.json`, without
-`.json`; while it loads, its base style takes the place of `themeStyle`; `null` = the built-in
-style; see [THEMES.md](THEMES.md)),
+`customTheme` (a ready-made theme, `builtin:solid`, `builtin:frosted`, `builtin:warm` or
+`builtin:midnight`, or the name of a theme file in the `themes` folder next to `config.json`,
+without `.json`; while it loads, its base style takes the place of `themeStyle`; `null` = the
+built-in style; see [THEMES.md](THEMES.md)),
 `font` (「字体」 on the settings page: the family of the fence titles, tabs and item names, such as
 `"Malgun Gothic"` or `"微软雅黑"`; it takes the place of the theme file's fonts and of Windows'
 fonts at their sizes and weights; a family that is not installed is left aside; `null` = 默认),
@@ -849,12 +855,13 @@ Everything talks to the running app except `describe`, `skill`, `paths`, `log` a
 - `paths` prints where the files are: `config` (from the running instance when one answers,
   `"source": "status"`; else the default `%APPDATA%\PecoFence\config.json`, `"source": "default"`),
   `configDir`, `backupsDir`, `log` (`%LOCALAPPDATA%\PecoFence\pecofence[.<instance>].log`),
-  `previousLog` (the last run's, `pecofence[.<instance>].prev.log`), `shareLog` (what the
+  `previousLog` (the last run's, or the earlier part of this run once its log reached 16 MB,
+  `pecofence[.<instance>].prev.log`), `shareLog` (what the
   feedback page may send, `pecofence[.<instance>].share.log`), `logDir`, and the `crashDumps`
   (`crash-*.dmp`) found there.
 - `log [-n N] [-f]` prints the last `N` lines of that log as plain text (the one command whose
-  stdout is not JSON) and, with `-f`, follows it like `tail -f` until Ctrl+C. A restarted app
-  starts a new file (the old one becomes `previousLog`); `-f` starts over from the top when
+  stdout is not JSON) and, with `-f`, follows it like `tail -f` until Ctrl+C. A restarted app, or
+  a log that reached 16 MB, starts a new file (the old one becomes `previousLog`); `-f` starts over from the top when
   that happens.
 - `config check [FILE]` parses and validates a `config.json` or `config export` file exactly like
   the app would (exit 1 with `validation_failed` when the app would refuse it), then lints what

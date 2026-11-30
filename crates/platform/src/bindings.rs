@@ -1,4 +1,16 @@
 #[inline]
+pub unsafe fn AccessibleObjectFromWindow<T>(hwnd: HWND, dwid: u32) -> windows_core::Result<T>
+where
+    T: windows_core::Interface,
+{
+    windows_core::link!("oleacc.dll" "system" fn AccessibleObjectFromWindow(hwnd : HWND, dwid : u32, riid : *const windows_core::GUID, ppvobject : *mut *mut core::ffi::c_void) -> windows_core::HRESULT);
+    let mut result__ = core::ptr::null_mut();
+    unsafe {
+        AccessibleObjectFromWindow(hwnd, dwid, &T::IID, &mut result__)
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+    }
+}
+#[inline]
 pub unsafe fn AddClipboardFormatListener(hwnd: HWND) -> windows_core::BOOL {
     windows_core::link!("user32.dll" "system" fn AddClipboardFormatListener(hwnd : HWND) -> windows_core::BOOL);
     unsafe { AddClipboardFormatListener(hwnd) }
@@ -519,6 +531,23 @@ where
             lpparam.unwrap_or(core::mem::zeroed()) as _,
         )
     }
+}
+#[inline]
+pub unsafe fn D3DKMTCloseAdapter(param0: *const D3DKMT_CLOSEADAPTER) -> windows_core::NTSTATUS {
+    windows_core::link!("gdi32.dll" "system" fn D3DKMTCloseAdapter(param0 : *const D3DKMT_CLOSEADAPTER) -> windows_core::NTSTATUS);
+    unsafe { D3DKMTCloseAdapter(param0) }
+}
+#[inline]
+pub unsafe fn D3DKMTEnumAdapters2(param0: *mut D3DKMT_ENUMADAPTERS2) -> windows_core::NTSTATUS {
+    windows_core::link!("gdi32.dll" "system" fn D3DKMTEnumAdapters2(param0 : *mut D3DKMT_ENUMADAPTERS2) -> windows_core::NTSTATUS);
+    unsafe { D3DKMTEnumAdapters2(param0 as _) }
+}
+#[inline]
+pub unsafe fn D3DKMTQueryAdapterInfo(
+    param0: *mut D3DKMT_QUERYADAPTERINFO,
+) -> windows_core::NTSTATUS {
+    windows_core::link!("gdi32.dll" "system" fn D3DKMTQueryAdapterInfo(param0 : *mut D3DKMT_QUERYADAPTERINFO) -> windows_core::NTSTATUS);
+    unsafe { D3DKMTQueryAdapterInfo(param0 as _) }
 }
 #[inline]
 pub unsafe fn DefSubclassProc(hwnd: HWND, umsg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1500,6 +1529,11 @@ pub unsafe fn IsClipboardFormatAvailable(format: u32) -> windows_core::BOOL {
     unsafe { IsClipboardFormatAvailable(format) }
 }
 #[inline]
+pub unsafe fn IsHungAppWindow(hwnd: HWND) -> windows_core::BOOL {
+    windows_core::link!("user32.dll" "system" fn IsHungAppWindow(hwnd : HWND) -> windows_core::BOOL);
+    unsafe { IsHungAppWindow(hwnd) }
+}
+#[inline]
 pub unsafe fn IsIconic(hwnd: HWND) -> windows_core::BOOL {
     windows_core::link!("user32.dll" "system" fn IsIconic(hwnd : HWND) -> windows_core::BOOL);
     unsafe { IsIconic(hwnd) }
@@ -1752,6 +1786,67 @@ where
 {
     windows_core::link!("kernel32.dll" "system" fn OutputDebugStringW(lpoutputstring : windows_core::PCWSTR));
     unsafe { OutputDebugStringW(lpoutputstring.param().abi()) }
+}
+#[inline]
+pub unsafe fn PdhAddEnglishCounterW<P1>(
+    hquery: PDH_HQUERY,
+    szfullcounterpath: P1,
+    dwuserdata: usize,
+    phcounter: *mut PDH_HCOUNTER,
+) -> PDH_STATUS
+where
+    P1: windows_core::Param<windows_core::PCWSTR>,
+{
+    windows_core::link!("pdh.dll" "system" fn PdhAddEnglishCounterW(hquery : PDH_HQUERY, szfullcounterpath : windows_core::PCWSTR, dwuserdata : usize, phcounter : *mut PDH_HCOUNTER) -> PDH_STATUS);
+    unsafe {
+        PdhAddEnglishCounterW(
+            hquery,
+            szfullcounterpath.param().abi(),
+            dwuserdata,
+            phcounter as _,
+        )
+    }
+}
+#[inline]
+pub unsafe fn PdhCloseQuery(hquery: PDH_HQUERY) -> PDH_STATUS {
+    windows_core::link!("pdh.dll" "system" fn PdhCloseQuery(hquery : PDH_HQUERY) -> PDH_STATUS);
+    unsafe { PdhCloseQuery(hquery as _) }
+}
+#[inline]
+pub unsafe fn PdhCollectQueryData(hquery: PDH_HQUERY) -> PDH_STATUS {
+    windows_core::link!("pdh.dll" "system" fn PdhCollectQueryData(hquery : PDH_HQUERY) -> PDH_STATUS);
+    unsafe { PdhCollectQueryData(hquery as _) }
+}
+#[inline]
+pub unsafe fn PdhGetFormattedCounterArrayW(
+    hcounter: PDH_HCOUNTER,
+    dwformat: u32,
+    lpdwbuffersize: *mut u32,
+    lpdwitemcount: *mut u32,
+    itembuffer: Option<*mut PDH_FMT_COUNTERVALUE_ITEM_W>,
+) -> PDH_STATUS {
+    windows_core::link!("pdh.dll" "system" fn PdhGetFormattedCounterArrayW(hcounter : PDH_HCOUNTER, dwformat : u32, lpdwbuffersize : *mut u32, lpdwitemcount : *mut u32, itembuffer : *mut PDH_FMT_COUNTERVALUE_ITEM_W) -> PDH_STATUS);
+    unsafe {
+        PdhGetFormattedCounterArrayW(
+            hcounter,
+            dwformat,
+            lpdwbuffersize as _,
+            lpdwitemcount as _,
+            itembuffer.unwrap_or(core::mem::zeroed()) as _,
+        )
+    }
+}
+#[inline]
+pub unsafe fn PdhOpenQueryW<P0>(
+    szdatasource: P0,
+    dwuserdata: usize,
+    phquery: *mut PDH_HQUERY,
+) -> PDH_STATUS
+where
+    P0: windows_core::Param<windows_core::PCWSTR>,
+{
+    windows_core::link!("pdh.dll" "system" fn PdhOpenQueryW(szdatasource : windows_core::PCWSTR, dwuserdata : usize, phquery : *mut PDH_HQUERY) -> PDH_STATUS);
+    unsafe { PdhOpenQueryW(szdatasource.param().abi(), dwuserdata, phquery as _) }
 }
 #[inline]
 pub unsafe fn PeekMessageW(
@@ -2988,6 +3083,11 @@ pub unsafe fn UpdateWindow(hwnd: HWND) -> windows_core::BOOL {
     unsafe { UpdateWindow(hwnd) }
 }
 #[inline]
+pub unsafe fn VariantClear(pvarg: *mut VARIANTARG) -> windows_core::HRESULT {
+    windows_core::link!("oleaut32.dll" "system" fn VariantClear(pvarg : *mut VARIANTARG) -> windows_core::HRESULT);
+    unsafe { VariantClear(pvarg) }
+}
+#[inline]
 pub unsafe fn WaitForMultipleObjects(
     lphandles: &[HANDLE],
     bwaitall: bool,
@@ -3283,6 +3383,7 @@ pub const CC_RGBINIT: i32 = 1;
 pub const CF_DIB: i32 = 8;
 pub const CF_HDROP: i32 = 15;
 pub const CF_UNICODETEXT: i32 = 13;
+pub const CHILDID_SELF: i32 = 0;
 #[repr(C, packed(1))]
 #[cfg(target_arch = "x86")]
 #[derive(Clone, Copy, Default)]
@@ -3685,6 +3786,193 @@ pub struct D3DCOLORVALUE {
     pub g: f32,
     pub b: f32,
     pub a: f32,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct D3DKMT_ADAPTERINFO {
+    pub hAdapter: D3DKMT_HANDLE,
+    pub AdapterLuid: LUID,
+    pub NumOfSources: u32,
+    pub bPrecisePresentRegionsPreferred: windows_core::BOOL,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct D3DKMT_ADAPTERREGISTRYINFO {
+    pub AdapterString: [u16; 260],
+    pub BiosString: [u16; 260],
+    pub DacType: [u16; 260],
+    pub ChipType: [u16; 260],
+}
+impl Default for D3DKMT_ADAPTERREGISTRYINFO {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct D3DKMT_ADAPTERTYPE {
+    pub Anonymous: D3DKMT_ADAPTERTYPE_0,
+}
+impl Default for D3DKMT_ADAPTERTYPE {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union D3DKMT_ADAPTERTYPE_0 {
+    pub Anonymous: D3DKMT_ADAPTERTYPE_0_0,
+    pub Value: u32,
+}
+impl Default for D3DKMT_ADAPTERTYPE_0 {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct D3DKMT_ADAPTERTYPE_0_0 {
+    pub _bitfield: u32,
+}
+impl D3DKMT_ADAPTERTYPE_0_0 {
+    pub fn RenderSupported(&self) -> bool {
+        self._bitfield & 1 != 0
+    }
+    pub fn set_RenderSupported(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !1) | (value as u32);
+    }
+    pub fn DisplaySupported(&self) -> bool {
+        (self._bitfield >> 1) & 1 != 0
+    }
+    pub fn set_DisplaySupported(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 1)) | ((value as u32) << 1);
+    }
+    pub fn SoftwareDevice(&self) -> bool {
+        (self._bitfield >> 2) & 1 != 0
+    }
+    pub fn set_SoftwareDevice(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 2)) | ((value as u32) << 2);
+    }
+    pub fn PostDevice(&self) -> bool {
+        (self._bitfield >> 3) & 1 != 0
+    }
+    pub fn set_PostDevice(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 3)) | ((value as u32) << 3);
+    }
+    pub fn HybridDiscrete(&self) -> bool {
+        (self._bitfield >> 4) & 1 != 0
+    }
+    pub fn set_HybridDiscrete(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 4)) | ((value as u32) << 4);
+    }
+    pub fn HybridIntegrated(&self) -> bool {
+        (self._bitfield >> 5) & 1 != 0
+    }
+    pub fn set_HybridIntegrated(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 5)) | ((value as u32) << 5);
+    }
+    pub fn IndirectDisplayDevice(&self) -> bool {
+        (self._bitfield >> 6) & 1 != 0
+    }
+    pub fn set_IndirectDisplayDevice(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 6)) | ((value as u32) << 6);
+    }
+    pub fn Paravirtualized(&self) -> bool {
+        (self._bitfield >> 7) & 1 != 0
+    }
+    pub fn set_Paravirtualized(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 7)) | ((value as u32) << 7);
+    }
+    pub fn ACGSupported(&self) -> bool {
+        (self._bitfield >> 8) & 1 != 0
+    }
+    pub fn set_ACGSupported(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 8)) | ((value as u32) << 8);
+    }
+    pub fn SupportSetTimingsFromVidPn(&self) -> bool {
+        (self._bitfield >> 9) & 1 != 0
+    }
+    pub fn set_SupportSetTimingsFromVidPn(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 9)) | ((value as u32) << 9);
+    }
+    pub fn Detachable(&self) -> bool {
+        (self._bitfield >> 10) & 1 != 0
+    }
+    pub fn set_Detachable(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 10)) | ((value as u32) << 10);
+    }
+    pub fn ComputeOnly(&self) -> bool {
+        (self._bitfield >> 11) & 1 != 0
+    }
+    pub fn set_ComputeOnly(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 11)) | ((value as u32) << 11);
+    }
+    pub fn Prototype(&self) -> bool {
+        (self._bitfield >> 12) & 1 != 0
+    }
+    pub fn set_Prototype(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 12)) | ((value as u32) << 12);
+    }
+    pub fn RuntimePowerManagement(&self) -> bool {
+        (self._bitfield >> 13) & 1 != 0
+    }
+    pub fn set_RuntimePowerManagement(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 13)) | ((value as u32) << 13);
+    }
+    pub fn TestOnly(&self) -> bool {
+        (self._bitfield >> 14) & 1 != 0
+    }
+    pub fn set_TestOnly(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 14)) | ((value as u32) << 14);
+    }
+    pub fn SingleAdapterHybridMode(&self) -> bool {
+        (self._bitfield >> 15) & 1 != 0
+    }
+    pub fn set_SingleAdapterHybridMode(&mut self, value: bool) {
+        self._bitfield = (self._bitfield & !(1 << 15)) | ((value as u32) << 15);
+    }
+    pub fn Reserved(&self) -> u32 {
+        self._bitfield >> 16
+    }
+    pub fn set_Reserved(&mut self, value: u32) {
+        self._bitfield = (self._bitfield & !(65535 << 16)) | ((value & 65535) << 16);
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct D3DKMT_ADAPTER_PERFDATA {
+    pub PhysicalAdapterIndex: u32,
+    pub MemoryFrequency: u64,
+    pub MaxMemoryFrequency: u64,
+    pub MaxMemoryFrequencyOC: u64,
+    pub MemoryBandwidth: u64,
+    pub PCIEBandwidth: u64,
+    pub FanRPM: u32,
+    pub Power: u32,
+    pub Temperature: u32,
+    pub PowerStateOverride: u8,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct D3DKMT_CLOSEADAPTER {
+    pub hAdapter: D3DKMT_HANDLE,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct D3DKMT_ENUMADAPTERS2 {
+    pub NumAdapters: u32,
+    pub pAdapters: *mut D3DKMT_ADAPTERINFO,
+}
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct D3DKMT_HANDLE(pub u32);
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct D3DKMT_QUERYADAPTERINFO {
+    pub hAdapter: D3DKMT_HANDLE,
+    pub Type: KMTQUERYADAPTERINFOTYPE,
+    pub pPrivateDriverData: *mut core::ffi::c_void,
+    pub PrivateDriverDataSize: u32,
 }
 pub const DATE_SHORTDATE: i32 = 1;
 #[repr(C)]
@@ -4566,6 +4854,387 @@ pub const HWND_MESSAGE: HWND = HWND(-3 as _);
 pub const HWND_NOTOPMOST: HWND = HWND(-2 as _);
 pub const HWND_TOP: HWND = HWND(0 as _);
 pub const HWND_TOPMOST: HWND = HWND(-1 as _);
+windows_core::imp::define_interface!(
+    IAccessible,
+    IAccessible_Vtbl,
+    0x618736e0_3c3d_11cf_810c_00aa00389b71
+);
+impl core::ops::Deref for IAccessible {
+    type Target = IDispatch;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+windows_core::imp::interface_hierarchy!(IAccessible, windows_core::IUnknown, IDispatch);
+impl IAccessible {
+    pub(crate) unsafe fn accParent(&self) -> windows_core::Result<IDispatch> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accParent)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
+    pub(crate) unsafe fn accChildCount(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accChildCount)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub(crate) unsafe fn accChild(&self, varchild: &VARIANT) -> windows_core::Result<IDispatch> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accChild)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(varchild),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
+    pub(crate) unsafe fn accName(
+        &self,
+        varchild: &VARIANT,
+    ) -> windows_core::Result<windows_core::BSTR> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accName)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(varchild),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn accValue(
+        &self,
+        varchild: &VARIANT,
+    ) -> windows_core::Result<windows_core::BSTR> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accValue)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(varchild),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn accDescription(
+        &self,
+        varchild: &VARIANT,
+    ) -> windows_core::Result<windows_core::BSTR> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accDescription)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(varchild),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn accRole(&self, varchild: &VARIANT) -> windows_core::Result<VARIANT> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accRole)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(varchild),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn accState(&self, varchild: &VARIANT) -> windows_core::Result<VARIANT> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accState)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(varchild),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn accHelp(
+        &self,
+        varchild: &VARIANT,
+    ) -> windows_core::Result<windows_core::BSTR> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accHelp)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(varchild),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn accHelpTopic(
+        &self,
+        pszhelpfile: *mut windows_core::BSTR,
+        varchild: &VARIANT,
+    ) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accHelpTopic)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute(pszhelpfile),
+                core::mem::transmute_copy(varchild),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub(crate) unsafe fn accKeyboardShortcut(
+        &self,
+        varchild: &VARIANT,
+    ) -> windows_core::Result<windows_core::BSTR> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accKeyboardShortcut)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(varchild),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn accFocus(&self) -> windows_core::Result<VARIANT> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accFocus)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn accSelection(&self) -> windows_core::Result<VARIANT> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accSelection)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn accDefaultAction(
+        &self,
+        varchild: &VARIANT,
+    ) -> windows_core::Result<windows_core::BSTR> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accDefaultAction)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(varchild),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn accSelect(
+        &self,
+        flagsselect: i32,
+        varchild: &VARIANT,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).accSelect)(
+                windows_core::Interface::as_raw(self),
+                flagsselect,
+                core::mem::transmute_copy(varchild),
+            )
+        }
+    }
+    pub(crate) unsafe fn accLocation(
+        &self,
+        pxleft: *mut i32,
+        pytop: *mut i32,
+        pcxwidth: *mut i32,
+        pcyheight: *mut i32,
+        varchild: &VARIANT,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).accLocation)(
+                windows_core::Interface::as_raw(self),
+                pxleft as _,
+                pytop as _,
+                pcxwidth as _,
+                pcyheight as _,
+                core::mem::transmute_copy(varchild),
+            )
+        }
+    }
+    pub(crate) unsafe fn accNavigate(
+        &self,
+        navdir: i32,
+        varstart: &VARIANT,
+    ) -> windows_core::Result<VARIANT> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accNavigate)(
+                windows_core::Interface::as_raw(self),
+                navdir,
+                core::mem::transmute_copy(varstart),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn accHitTest(&self, xleft: i32, ytop: i32) -> windows_core::Result<VARIANT> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).accHitTest)(
+                windows_core::Interface::as_raw(self),
+                xleft,
+                ytop,
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn accDoDefaultAction(&self, varchild: &VARIANT) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).accDoDefaultAction)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(varchild),
+            )
+        }
+    }
+    pub(crate) unsafe fn SetaccName(
+        &self,
+        varchild: &VARIANT,
+        szname: &windows_core::BSTR,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetaccName)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(varchild),
+                core::mem::transmute_copy(szname),
+            )
+        }
+    }
+    pub(crate) unsafe fn SetaccValue(
+        &self,
+        varchild: &VARIANT,
+        szvalue: &windows_core::BSTR,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetaccValue)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(varchild),
+                core::mem::transmute_copy(szvalue),
+            )
+        }
+    }
+}
+#[repr(C)]
+pub struct IAccessible_Vtbl {
+    pub base__: IDispatch_Vtbl,
+    pub accParent: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub accChildCount:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+    pub accChild: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        VARIANT,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub accName: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        VARIANT,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub accValue: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        VARIANT,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub accDescription: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        VARIANT,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub accRole: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        VARIANT,
+        *mut VARIANT,
+    ) -> windows_core::HRESULT,
+    pub accState: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        VARIANT,
+        *mut VARIANT,
+    ) -> windows_core::HRESULT,
+    pub accHelp: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        VARIANT,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub accHelpTopic: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+        VARIANT,
+        *mut i32,
+    ) -> windows_core::HRESULT,
+    pub accKeyboardShortcut: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        VARIANT,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub accFocus:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut VARIANT) -> windows_core::HRESULT,
+    pub accSelection:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut VARIANT) -> windows_core::HRESULT,
+    pub accDefaultAction: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        VARIANT,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub accSelect:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i32, VARIANT) -> windows_core::HRESULT,
+    pub accLocation: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut i32,
+        *mut i32,
+        *mut i32,
+        *mut i32,
+        VARIANT,
+    ) -> windows_core::HRESULT,
+    pub accNavigate: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        i32,
+        VARIANT,
+        *mut VARIANT,
+    ) -> windows_core::HRESULT,
+    pub accHitTest: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        i32,
+        i32,
+        *mut VARIANT,
+    ) -> windows_core::HRESULT,
+    pub accDoDefaultAction:
+        unsafe extern "system" fn(*mut core::ffi::c_void, VARIANT) -> windows_core::HRESULT,
+    pub SetaccName: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        VARIANT,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub SetaccValue: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        VARIANT,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+impl windows_core::RuntimeName for IAccessible {}
 windows_core::imp::define_interface!(
     IAdviseSink,
     IAdviseSink_Vtbl,
@@ -6314,6 +6983,7 @@ impl windows_core::RuntimeName for ID2D1StrokeStyle {}
 pub const IDC_ARROW: windows_core::PCWSTR = windows_core::PCWSTR(32512 as _);
 pub const IDC_HAND: windows_core::PCWSTR = windows_core::PCWSTR(32649 as _);
 pub const IDC_IBEAM: windows_core::PCWSTR = windows_core::PCWSTR(32513 as _);
+pub const IDC_NO: windows_core::PCWSTR = windows_core::PCWSTR(32648 as _);
 pub const IDC_SIZEALL: windows_core::PCWSTR = windows_core::PCWSTR(32646 as _);
 pub const IDC_SIZENESW: windows_core::PCWSTR = windows_core::PCWSTR(32643 as _);
 pub const IDC_SIZENS: windows_core::PCWSTR = windows_core::PCWSTR(32645 as _);
@@ -18853,6 +19523,10 @@ pub const KEY_QUERY_VALUE: i32 = 1;
 pub const KEY_READ: i32 = 131097;
 pub const KEY_SET_VALUE: i32 = 2;
 pub const KF_FLAG_DEFAULT: KNOWN_FOLDER_FLAG = 0;
+pub const KMTQAITYPE_ADAPTERPERFDATA: KMTQUERYADAPTERINFOTYPE = 62;
+pub const KMTQAITYPE_ADAPTERREGISTRYINFO: KMTQUERYADAPTERINFOTYPE = 8;
+pub const KMTQAITYPE_ADAPTERTYPE: KMTQUERYADAPTERINFOTYPE = 15;
+pub type KMTQUERYADAPTERINFOTYPE = i32;
 pub type KNOWNFOLDERID = windows_core::GUID;
 pub type KNOWN_FOLDER_FLAG = u32;
 pub const LOAD_LIBRARY_SEARCH_SYSTEM32: i32 = 2048;
@@ -19808,6 +20482,8 @@ impl Default for NUMA_NODE_RELATIONSHIP_0 {
         unsafe { core::mem::zeroed() }
     }
 }
+pub const OBJID_CARET: i32 = -8;
+pub const OBJID_CLIENT: i32 = -4;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OLEMENUGROUPWIDTHS {
@@ -19885,6 +20561,49 @@ pub type PCHAR = *mut i8;
 pub type PCONTEXT = *mut CONTEXT;
 #[cfg(target_arch = "aarch64")]
 pub type PCONTEXT = *mut ARM64_NT_CONTEXT;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PDH_FMT_COUNTERVALUE {
+    pub CStatus: u32,
+    pub Anonymous: PDH_FMT_COUNTERVALUE_0,
+}
+impl Default for PDH_FMT_COUNTERVALUE {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union PDH_FMT_COUNTERVALUE_0 {
+    pub longValue: i32,
+    pub doubleValue: f64,
+    pub largeValue: i64,
+    pub AnsiStringValue: windows_core::PCSTR,
+    pub WideStringValue: windows_core::PCWSTR,
+}
+impl Default for PDH_FMT_COUNTERVALUE_0 {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PDH_FMT_COUNTERVALUE_ITEM_W {
+    pub szName: windows_core::PWSTR,
+    pub FmtValue: PDH_FMT_COUNTERVALUE,
+}
+impl Default for PDH_FMT_COUNTERVALUE_ITEM_W {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+pub const PDH_FMT_DOUBLE: u32 = 512;
+pub const PDH_FMT_NOCAP100: u32 = 32768;
+pub type PDH_HCOUNTER = HANDLE;
+pub type PDH_HQUERY = HANDLE;
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PDH_STATUS(pub i32);
 pub type PEXCEPTION_POINTERS = *mut EXCEPTION_POINTERS;
 pub type PEXCEPTION_RECORD = *mut EXCEPTION_RECORD;
 pub type PFUNCTION_TABLE_ACCESS_ROUTINE64 =
@@ -20863,6 +21582,7 @@ pub struct VARIANT_0_0_0_0 {
     pub pvRecord: *mut core::ffi::c_void,
     pub pRecInfo: core::mem::ManuallyDrop<Option<IRecordInfo>>,
 }
+pub type VARIANTARG = VARIANT;
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct VARIANT_BOOL(pub i16);
@@ -20907,6 +21627,7 @@ pub struct VS_FIXEDFILEINFO {
     pub dwFileDateMS: u32,
     pub dwFileDateLS: u32,
 }
+pub const VT_DISPATCH: VARENUM = 9;
 pub const VT_I4: VARENUM = 3;
 pub const VirtualDesktopManager: windows_core::GUID =
     windows_core::GUID::from_u128(0xaa509086_5ca9_4c25_8f95_589d3c07b48a);

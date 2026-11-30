@@ -1,9 +1,10 @@
-//! The two small buttons a rectangle dragged on the empty desktop offers at its bottom-right
-//! corner (the app's `marquee_offer.rs` owns the window): 「在此显示文件夹…」 in the subtle
-//! style, then 「＋ 新建栅栏」 in the accent colour at the corner. Fluent buttons have 4 DIP
+//! The two small buttons a rectangle dragged on the empty desktop offers beside the corner
+//! where the mouse was released (the app's `marquee_offer.rs` owns the window): 「在此显示文件夹…」
+//! in the subtle style, then 「＋ 新建栅栏」 in the accent colour. Fluent buttons have 4 DIP
 //! corners, Liquid Glass ones are pills.
 
-use crate::theme::{Theme, font_icons, font_text, with_alpha};
+use crate::motion::ButtonState;
+use crate::theme::{Theme, font_icons, font_text, lerp, with_alpha};
 use windows_canvas::{
     ColorF, DrawingSession, FontWeight, ParagraphAlignment, Rect, RoundedRect, TextAlignment,
     TextFormat, TextLayout, WordWrapping,
@@ -21,7 +22,7 @@ const ADD_GLYPH: &str = "\u{E710}";
 const FOLDER_GLYPH: &str = "\u{E8B7}";
 
 /// What the pointer is over.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum OfferHit {
     #[default]
     None,
@@ -110,8 +111,8 @@ impl OfferButtons {
         s: &DrawingSession<'_>,
         layout: &OfferLayout,
         theme: &Theme,
-        hover: OfferHit,
-        pressed: OfferHit,
+        folder: ButtonState,
+        new_fence: ButtonState,
     ) -> Result<()> {
         s.clear(ColorF {
             r: 0.0,
@@ -130,15 +131,18 @@ impl OfferButtons {
             &RoundedRect::uniform(r, radius),
             &s.create_solid_brush(with_alpha(theme.solid_fill, 1.0))?,
         );
-        if pressed == OfferHit::Folder {
+        // Under the pointer and pressed: each look as far in as its 83 ms have brought it.
+        let over = folder.hover * (1.0 - folder.pressed);
+        if over > 0.0 {
             s.fill_rounded_rect(
                 &RoundedRect::uniform(r, radius),
-                &s.create_solid_brush(theme.subtle_pressed)?,
+                &s.create_solid_brush(with_alpha(theme.subtle_hover, over))?,
             );
-        } else if hover == OfferHit::Folder {
+        }
+        if folder.pressed > 0.0 {
             s.fill_rounded_rect(
                 &RoundedRect::uniform(r, radius),
-                &s.create_solid_brush(theme.subtle_hover)?,
+                &s.create_solid_brush(with_alpha(theme.subtle_pressed, folder.pressed))?,
             );
         }
         let inset = Rect::new(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5);
@@ -147,22 +151,35 @@ impl OfferButtons {
             &s.create_solid_brush(theme.stroke)?,
             1.0,
         );
-        let ink = s.create_solid_brush(theme.text_primary)?;
+        // Pressed, its label dims as a standard button's does.
+        let ink = s.create_solid_brush(lerp(
+            theme.text_primary,
+            theme.text_secondary,
+            folder.pressed,
+        ))?;
         self.draw_label(s, r, FOLDER_GLYPH, &self.folder, &ink)?;
 
         // 新建栅栏: accent, with the text colour WinUI puts on it (as the notice's button).
         let r = layout.new_fence;
         let accent = theme.accent;
-        let fill = match (pressed, hover) {
-            (OfferHit::NewFence, _) => with_alpha(accent, 0.8),
-            (_, OfferHit::NewFence) => with_alpha(accent, 0.9),
-            _ => accent,
+        let dark_text = 0.2126 * accent.r + 0.7152 * accent.g + 0.0722 * accent.b > 0.5;
+        // Under the pointer and pressed as WinUI's accent button looks over its layer: the
+        // accent 10 % and 20 % towards white (towards black for the light accent of dark
+        // mode). The accent at 90 % and 80 % alpha let the wallpaper through instead, and
+        // the button changed by 2 to 5 levels of 255: it showed no answer to the pointer.
+        let towards = if dark_text { 0.0 } else { 1.0 };
+        let mixed = |k: f32| ColorF {
+            r: accent.r + (towards - accent.r) * k,
+            g: accent.g + (towards - accent.g) * k,
+            b: accent.b + (towards - accent.b) * k,
+            a: accent.a,
         };
+        let over = 0.1 * new_fence.hover;
+        let fill = mixed(over + (0.2 - over) * new_fence.pressed);
         s.fill_rounded_rect(
             &RoundedRect::uniform(r, radius),
             &s.create_solid_brush(fill)?,
         );
-        let dark_text = 0.2126 * accent.r + 0.7152 * accent.g + 0.0722 * accent.b > 0.5;
         let c = if dark_text { 0.0 } else { 1.0 };
         let on_accent = s.create_solid_brush(ColorF {
             r: c,
