@@ -7,7 +7,8 @@
 //! desktop (`Progman` on Windows 11 24H2+), so its top-level window is read: it holds the
 //! player and Explorer's icons, which is what glass over the desktop would show anyway.
 //! Where Windows refuses the window (it does up to Windows 11 24H2) there is no stream, and
-//! the fences look as they do without one.
+//! the fences look as they do without one. Before Windows 11 26H2 it is not asked at all
+//! (`asked_here`): Windows 10 ends the program inside the question.
 
 use crate::bindings::{HWND, RECT};
 use crate::capture_bindings::*;
@@ -22,8 +23,51 @@ pub const REFUSED: &str = "the window cannot be read with Windows.Graphics.Captu
 /// textures could not be made (memory, a busy device). That can pass: ask again later.
 pub const UNAVAILABLE: &str = "a capture session could not be started just now";
 
-/// A capture item for `hwnd`, when Windows.Graphics.Capture accepts the window.
+/// The first Windows build on which Windows.Graphics.Capture is asked about a window: Windows
+/// 11 26H2, the only one measured to hand a wallpaper player's window out. Builds 26100 and
+/// 20348 answer 0x80070057 for it. On Windows 10 20H2 (build 19042 with GraphicsCapture.dll
+/// 10.0.19041.488) the same question throws a C++ exception inside GraphicsCapture.dll that
+/// nothing there catches, and Rust cannot catch it either: 0.5.2 asked once per player window
+/// under Liquid Glass, also with 动态壁纸实时渲染 off, and ended 0.8 s after it found the
+/// player, at every start (feedback #265). So below this build nothing here calls into
+/// Windows.Graphics.Capture.
+const FIRST_BUILD: u32 = 26300;
+
+/// Whether a Windows of this build is asked ([`FIRST_BUILD`]).
+fn asks(build: u32) -> bool {
+    build >= FIRST_BUILD
+}
+
+/// Whether Windows.Graphics.Capture is asked on this PC. Where it is not, [`offered`] says no
+/// and [`GpuCapturer::new`] says [`REFUSED`] without a call into it. The first call writes
+/// the decision to the log.
+pub fn asked_here() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let build = crate::desktop::os_build();
+        let asked = asks(build);
+        let reason = if asked {
+            "this Windows build hands a wallpaper player's window out"
+        } else {
+            "older Windows builds refuse a wallpaper player's window, and Windows 10 ends the program inside the question"
+        };
+        tracing::info!(
+            build,
+            first_build = FIRST_BUILD,
+            asked,
+            reason,
+            "real-time live wallpaper: whether Windows.Graphics.Capture is asked on this Windows build"
+        );
+        asked
+    })
+}
+
+/// A capture item for `hwnd`, when Windows.Graphics.Capture accepts the window. Every way
+/// into Windows.Graphics.Capture starts here: none where [`asked_here`] says no.
 unsafe fn item(hwnd: HWND) -> Option<GraphicsCaptureItem> {
+    if !asked_here() {
+        return None;
+    }
     static INTEROP: windows_core::imp::FactoryCache<
         GraphicsCaptureItem,
         IGraphicsCaptureItemInterop,
@@ -34,8 +78,8 @@ unsafe fn item(hwnd: HWND) -> Option<GraphicsCaptureItem> {
 }
 
 /// Whether Windows.Graphics.Capture hands `hwnd` out, itself or the top-level window it is
-/// in: one or two calls, no session. For telling the user that 动态壁纸实时渲染 would work
-/// here while it is switched off.
+/// in: one or two calls, no session; none and no where [`asked_here`] says no. For telling
+/// the user that 动态壁纸实时渲染 would work here while it is switched off.
 pub fn offered(hwnd: HWND) -> bool {
     let root = crate::desktop::root_ancestor(hwnd);
     // SAFETY: `item` only asks the interop factory about a window handle.
@@ -404,4 +448,22 @@ fn create_texture(device: &ID3D11Device, width: u32, height: u32) -> Option<ID3D
     .ok()
     .ok()?;
     texture
+}
+
+#[cfg(test)]
+mod tests {
+    use super::asks;
+
+    /// Feedback #265: Windows 10 20H2 threw inside GraphicsCapture.dll when asked. Only the
+    /// build measured to hand a player's window out is asked, and the ones after it.
+    #[test]
+    fn only_windows_11_26h2_and_later_is_asked() {
+        // Windows 10 20H2 and 22H2, Server 2022, Windows 11 23H2, 24H2 and 25H2.
+        for build in [0, 19042, 19045, 20348, 22631, 26100, 26200] {
+            assert!(!asks(build), "build {build}");
+        }
+        for build in [26300, 27000] {
+            assert!(asks(build), "build {build}");
+        }
+    }
 }

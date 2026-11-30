@@ -4242,37 +4242,7 @@ fn prewarm_pick<'a>(
 
 /// On the prewarm worker: `prewarm_pick` with the real disk, and the log line that says what
 /// was taken and why shortcuts were left alone (kinds and reasons only, no names or paths).
-/// One file of each kind (extension) among `files` that `main` does not stand for, in their
-/// order, `max` at most: the prewarm builds their menus after the first one, so that the first
-/// right-click on a picture or an archive does not wait for that kind's own menu entries.
-/// `is_local_file` asks the disk (a file on a fixed drive).
-fn prewarm_more_kinds<'a>(
-    files: &'a [PathBuf],
-    main: Option<&Path>,
-    max: usize,
-    is_local_file: impl Fn(&Path) -> bool,
-) -> Vec<&'a Path> {
-    let kind = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
-    let mut seen = vec![main.and_then(kind)];
-    let mut out = Vec::new();
-    for file in files {
-        if out.len() == max {
-            break;
-        }
-        let k = kind(file);
-        if k.is_none() || seen.contains(&k) || !is_local_file(file) {
-            continue;
-        }
-        seen.push(k);
-        out.push(file.as_path());
-    }
-    out
-}
-
-/// How many more kinds of files the prewarm builds a menu for.
-const PREWARM_MORE_KINDS: usize = 6;
-
-fn prewarm_file(shortcuts: &[PathBuf], files: &[PathBuf], items: usize) -> Vec<PathBuf> {
+fn prewarm_file(shortcuts: &[PathBuf], files: &[PathBuf], items: usize) -> Option<PathBuf> {
     let started = Instant::now();
     let passes_over = |link: &Path| {
         if !link.is_file() {
@@ -4297,17 +4267,5 @@ fn prewarm_file(shortcuts: &[PathBuf], files: &[PathBuf], items: usize) -> Vec<P
         us = started.elapsed().as_micros() as u64,
         "shell menu prewarm: the file it is made for, by kind"
     );
-    let Some((main, _)) = file else {
-        return Vec::new();
-    };
-    let more = prewarm_more_kinds(files, Some(main), PREWARM_MORE_KINDS, |p| {
-        shell::drive_kind(p) == "fixed" && p.is_file()
-    });
-    tracing::info!(
-        kinds = ?more.iter().filter_map(|p| p.extension()).collect::<Vec<_>>(),
-        "shell menu prewarm: one file of each other kind follows"
-    );
-    let mut all = vec![main.to_path_buf()];
-    all.extend(more.into_iter().map(Path::to_path_buf));
-    all
+    file.map(|(p, _)| p.to_path_buf())
 }
