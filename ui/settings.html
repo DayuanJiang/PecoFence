@@ -498,11 +498,41 @@
   .page-lede { margin: -4px 2px 16px; color: var(--text2); }
   .fb-note { display: flex; gap: 12px; align-items: flex-start; padding: 12px 16px; margin-bottom: 4px; border-radius: var(--r-card); background: var(--caution-bg); border: 1px solid var(--card-stroke); }
   .fb-note .ic { color: var(--caution); font-size: 16px; line-height: 20px; }
-  /* 插件 in 设置 › 小工具: a row per plugin opens into its details; 安装 asks first. */
-  .pl-row { cursor: pointer; }
-  /* No icon is drawn left of a plugin's name: its rows start where the cards' text does. */
+  /* 插件 in 设置 › 小工具: a card per plugin, three in a row at most (as the theme tiles), fewer in
+     a narrow window. From the top: the picture (the store's screenshot.png, 16:10, the whole
+     picture fitted into its area), the name, author and version, at most two lines of the
+     description, the tags and the button; 安装 asks first. A click on a card, or Enter or Space on
+     its name, opens its details: a panel across the list under the row of its card (`dense`
+     lets the cards after it stay in that row; Tab goes from the card through its panel before
+     the cards to its right). */
+  #pluginList { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(176px, (100% - 16px) / 3), 1fr)); grid-auto-flow: row dense; gap: 8px; }
+  #pluginList > .card { border-radius: var(--r-card); }
   #pluginList > .card.child { padding-left: 16px; }
-  .pl-row .pl-meta { color: var(--text2); font-size: 12px; }
+  #pluginList > :not(.pl-row) { grid-column: 1 / -1; }
+  #pluginList > .card.child.pl-row { cursor: pointer; flex-direction: column; flex-wrap: nowrap; align-items: stretch; justify-content: flex-start; gap: 8px; padding: 8px 8px 10px; }
+  #pluginList > .pl-row > * { margin-left: 0; }
+  #pluginList > .pl-row.open { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  #pluginList > .pl-row:has(.t:focus-visible) { outline: 2px solid var(--text); outline-offset: 1px; }
+  .pl-row > .l { flex: 1 1 auto; align-items: flex-start; }
+  .pl-row > .l > div { width: 100%; }
+  .pl-row .t { outline: none; }
+  .pl-row .pl-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; text-wrap: wrap; }
+  .pl-row > button { width: 100%; height: auto; min-height: 32px; white-space: normal; }
+  /* A picture's area: the plugin glyph stands in for a plugin without a picture and for one
+     that did not come; it is empty while the picture is on its way. */
+  .pl-pic { position: relative; aspect-ratio: 16 / 10; display: grid; place-items: center; overflow: hidden; border-radius: 4px; border: 1px solid var(--card-stroke); background: var(--subtle); color: var(--text3); }
+  .pl-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  /* Drawn by CSS: a card's text starts with the plugin's name. */
+  .pl-pic .ic { font-size: 28px; } .pl-pic .ic::before { content: "\EA86"; }
+  /* The top of a card's details: the picture at up to 320 px (a 640 x 400 picture is never
+     enlarged up to 200 %), beside it the name, author and version, the whole description, the
+     tags and the card's button. */
+  .pl-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 16px; margin-bottom: 12px; }
+  .pl-head > .pl-pic { flex: 0 1 320px; }
+  .pl-head > div:last-child { flex: 1 1 200px; min-width: 0; }
+  .pl-head .pl-title { font-size: 14px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+  .pl-head .s { text-wrap: wrap; }
+  .pl-head button { margin-top: 8px; }
   .pl-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
   .pl-tags span { font-size: 12px; line-height: 18px; padding: 0 6px; border-radius: 4px; background: var(--subtle); color: var(--text2); }
   .pl-tags span.more { background: var(--caution-bg); color: var(--caution); }
@@ -527,12 +557,7 @@
   .pl-dialog .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
   /* The warning fades in as the smart fence editor does. */
   .pl-back:not([hidden]) { animation: se-in var(--fast) var(--decelerate); }
-  /* A plugin row opens and closes as a card with a chevron does (333 ms open, 167 ms close). */
-  .pl-row .chev { font-size: 12px; color: var(--text2); }
-  .pl-row[aria-expanded=true] .chev { transform: rotate(180deg); }
-  .pl-row.pl-opening .chev { animation: pl-chev var(--slow) var(--decelerate); }
-  .pl-row.pl-closing .chev { transform: none; transition: transform var(--fast) var(--collapse); }
-  @keyframes pl-chev { from { transform: none; } }
+  /* A card's details open and close as a card with a chevron does (333 ms open, 167 ms close). */
   .pl-detail { interpolate-size: allow-keywords; overflow-y: clip; }
   .pl-detail.pl-opening { animation: pl-open var(--slow) var(--decelerate); }
   .pl-detail.pl-closing { animation: pl-close var(--fast) var(--collapse) forwards; }
@@ -601,6 +626,7 @@
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } ::details-content { transition: none !important; } ::picker(select) { transition: none !important; } }
   @media (forced-colors: active) {
     .card { border-color: CanvasText; }
+    #pluginList > .card.child.pl-row.open { border: 2px solid Highlight; padding: 7px 7px 9px; } .pl-pic { border-color: CanvasText; }
     .toggle, .swatch, .slider input, .slider-ticks { forced-color-adjust: none; }
     .slider input::-webkit-slider-runnable-track { background: linear-gradient(to right, Highlight var(--fill, 0), ButtonText var(--fill, 0)); }
     .slider input::-webkit-slider-thumb { border-color: ButtonFace; background: Highlight; box-shadow: 0 0 0 1px ButtonText; }
@@ -992,7 +1018,7 @@
       </div>
       <div id="pluginsPart">
         <h3 id="plugins">插件</h3>
-        <p class="page-lede">插件只能做它列出的事，每个版本都经过自动检查和审查。点一行看详情。</p>
+        <p class="page-lede">插件只能做它列出的事，每个版本都经过自动检查和审查。点一个插件看详情。</p>
         <div class="group" id="pluginList"></div>
       </div>
       <div class="group">
@@ -1510,6 +1536,7 @@
     document.querySelector('main').scrollTop = 0;
     send({ type: 'page', name });
     if (name === 'about') requestFeedbackInfo();
+    if (name === 'tools') plAskPictures(true);
     ringFence();
     viewSoon();
   }
@@ -1660,7 +1687,7 @@
     const hits = [];
     document.querySelectorAll('main section.page .card').forEach((card, order) => {
       const title = card.querySelector('.t')?.textContent.trim();
-      if (!title || !shownOnItsPage(card) || card.matches('.rows > .card, #ruleList .card')) return;
+      if (!title || !shownOnItsPage(card) || card.matches('.rows > .card, #ruleList .card, .pl-detail')) return;
       const page = card.closest('section.page');
       let heading = '';
       for (let el = card.closest('.group') || card; el && !heading; el = el.previousElementSibling) if (el.tagName === 'H3') heading = el.textContent;
@@ -1755,7 +1782,8 @@
     if (!hit) return;
     closeSearch(false);
     showPage(hit.page);
-    const card = hit.card;
+    // A plugin's card is drawn anew with every state: the one of that plugin now.
+    const card = hit.card.isConnected ? hit.card : document.querySelector(`#pluginList .pl-row[data-plugin="${CSS.escape(hit.card.dataset.plugin || '')}"]`) || hit.card;
     card.scrollIntoView({ block: 'center' });
     document.querySelectorAll('.card.found, .card.fading').forEach(c => c.classList.remove('found', 'fading'));
     clearTimeout(foundTimer);
@@ -1765,7 +1793,8 @@
       card.classList.remove('found');
       foundTimer = setTimeout(() => card.classList.remove('fading'), motion('--slow') + 100);
     }, 1500);
-    const control = card.querySelector('.toggle:not([aria-disabled=true]), select:not([hidden]):not(:disabled), button:not(:disabled), input:not([type=hidden]):not(:disabled)');
+    // A plugin's card: its name, which opens the details (its button would install it).
+    const control = card.querySelector('.t[role=button], .toggle:not([aria-disabled=true]), select:not([hidden]):not(:disabled), button:not(:disabled), input:not([type=hidden]):not(:disabled)');
     if (control) control.focus({ preventScroll: true });
     // Found by a word of its line: the line shows, so the pick says why.
     const mark = cardInfo(card);
@@ -1997,6 +2026,38 @@
     renderPlugins();
   }
   // 插件: the host sends the list. Text the authors wrote goes in through textContent only.
+  // A plugin's picture comes by itself: the list names its SHA-256 (p.picture); while 小工具 is
+  // shown the page asks for the pictures it lacks (pluginPictures, in the list's order) and the
+  // host answers each with a pluginPicture message (data: the PNG in base64, null when it did
+  // not come). plPics keeps them while the window lives: a redraw of the list needs no new ask.
+  const plPics = new Map(), plPicAsked = new Set();
+  let plShown = [];
+  // `again` (the page is shown again, 重试): pictures that did not come are asked for once more.
+  function plAskPictures(again) {
+    if (again) for (const [sha, url] of plPics) if (!url) { plPics.delete(sha); plPicAsked.delete(sha); }
+    if (!document.getElementById('page-tools').classList.contains('on')) return;
+    const want = plShown.filter(p => p.picture && !plPicAsked.has(p.picture));
+    if (!want.length) return;
+    for (const p of want) plPicAsked.add(p.picture);
+    send({ type: 'action', name: 'pluginPictures', ids: want.map(p => p.id) });
+  }
+  // A picture's area (data-picture: the SHA-256): the picture, fitted whole; nothing while it is
+  // on its way; the plugin glyph when the plugin has none, it did not come or it does not decode.
+  function plPicture(box) {
+    const url = plPics.get(box.dataset.picture), glyph = () => { const g = plEl('span', 'ic'); g.setAttribute('aria-hidden', 'true'); box.replaceChildren(g); };
+    if (!url) return box.dataset.picture && url !== null ? box.replaceChildren() : glyph();
+    const img = plEl('img');
+    img.alt = box.dataset.alt || ''; img.decoding = 'sync'; img.onerror = glyph; img.src = url;
+    box.replaceChildren(img);
+  }
+  // `alt`: the large picture of the details is named after its plugin; a card's is decoration.
+  function plPictureBox(p, alt) {
+    const box = plEl('div', 'pl-pic');
+    if (p.picture) box.dataset.picture = p.picture;
+    if (alt) box.dataset.alt = alt;
+    plPicture(box);
+    return box;
+  }
   const plOpen = new Set();
   let plOpenSeq = 0, plAsk = null, plPending = false, plFocus = null, plOpening = null, plDrop = null;
   function plEl(tag, cls, text) {
@@ -2146,29 +2207,46 @@
     const again = pl.ask && pl.list.find(x => x.id === pl.ask && (x.state === 'install' || x.state === 'confirm'));
     // Shown once: a later redraw of the list (a row opened) does not bring it back after 取消.
     if (again) { plConfirm(again, true); pl.ask = null; }
+    // The list is drawn anew: what had the keyboard in a card or in its details (the name, a
+    // button, a switch) gets it back, so Enter on a name leaves the next Tab where it was.
+    const stops = 'button, [tabindex="0"], input, select', held = list.contains(a) && a.closest('.pl-row, .pl-detail');
+    const keep = held && [held.classList.contains('pl-row') ? '.pl-row' : '.pl-detail', held.dataset.plugin, [...held.querySelectorAll(stops)].indexOf(a)];
     list.replaceChildren();
-    // By the shown name, so a row stays where it is when it is installed.
+    // By the shown name, so a card stays where it is when it is installed.
     const lang = document.documentElement.lang || undefined;
-    for (const p of [...pl.list].sort((a, b) => a.name.localeCompare(b.name, lang))) {
-      const row = plEl('div', 'card child pl-row'), l = plEl('div', 'l'), box = plEl('div');
-      row.setAttribute('aria-expanded', plOpen.has(p.id));
+    plShown = [...pl.list].sort((a, b) => a.name.localeCompare(b.name, lang));
+    for (const p of plShown) {
+      const row = plEl('div', 'card child pl-row'), l = plEl('div', 'l');
+      // What a card and the top of its details both show under the name.
+      const about = (box, desc) => {
+        box.append(plEl('div', 's pl-meta', p.author + ' · ' + p.version), plEl('div', desc, p.description));
+        const tags = plEl('div', 'pl-tags');
+        // Grey tags; only 启动程序 (a program that can do anything the account can) stays yellow.
+        for (const tag of plTags(p)) tags.append(plEl('span', tag === t("启动程序") ? 'more' : '', tag));
+        if (tags.childElementCount) box.append(tags);
+        if (p.state === 'confirm') box.append(plEl('div', 's caution', t("有更新，需要你确认")));
+        if (p.state === 'disabled') box.append(plEl('div', 's caution', tf("已下架：{0}", p.reason || '')));
+        return box;
+      };
+      row.dataset.plugin = p.id;
+      row.classList.toggle('open', plOpen.has(p.id));
+      // The name is the card's button for the keyboard and a screen reader, and alone the title
+      // 查找设置 lists.
       const title = plEl('div', 't', p.name);
-      title.append(plEl('span', 'pl-meta', ' · ' + p.author + ' · ' + p.version));
-      box.append(title, plEl('div', 's', p.description));
-      const tags = plEl('div', 'pl-tags');
-      // Grey tags; only 启动程序 (a program that can do anything the account can) stays yellow.
-      for (const tag of plTags(p)) tags.append(plEl('span', tag === t("启动程序") ? 'more' : '', tag));
-      if (tags.childElementCount) box.append(tags);
-      if (p.state === 'confirm') box.append(plEl('div', 's caution', t("有更新，需要你确认")));
-      if (p.state === 'disabled') box.append(plEl('div', 's caution', tf("已下架：{0}", p.reason || '')));
-      l.append(box); row.append(l, plButton(p), plEl('span', 'ic chev', '\uE70D'));
+      title.setAttribute('role', 'button'); title.tabIndex = 0; title.setAttribute('aria-expanded', plOpen.has(p.id));
+      keyToggle(title);
+      l.append(about(plEl('div'), 's pl-desc')); l.firstChild.prepend(title);
+      row.append(plPictureBox(p), l, plButton(p));
       row.onclick = () => plToggle(p.id, row);
       list.append(row);
       if (!plOpen.has(p.id)) continue;
-      const d = plEl('div', 'card child pl-detail');
-      if (plOpening === p.id) { row.classList.add('pl-opening'); d.classList.add('pl-opening'); }
+      const d = plEl('div', 'card child pl-detail'), head = plEl('div', 'pl-head'), top = plEl('div');
+      if (plOpening === p.id) d.classList.add('pl-opening');
       d.dataset.plugin = p.id;
-      d.append(plEl('div', 't', t("它会做的事")));
+      top.append(plEl('div', 'pl-title', p.name));
+      head.append(plPictureBox(p, p.name), about(top, 's'));
+      top.append(plButton(p));
+      d.append(head, plEl('div', 't', t("它会做的事")));
       const ul = plEl('ul', 's');
       for (const x of plLines(p)) ul.append(plLi(x));
       d.append(ul);
@@ -2181,6 +2259,13 @@
       plKeysMade();
     }
     plOpening = null;
+    if (keep) {
+      const [kind, id, i] = keep, el = list.querySelector(`${kind}[data-plugin="${CSS.escape(id)}"]`) || list.querySelector(`.pl-row[data-plugin="${CSS.escape(id)}"]`);
+      const to = el && (el.querySelectorAll(stops)[i] || el.querySelector(stops));
+      if (to) to.focus({ preventScroll: true });
+      // A button that is off now (安装 became 正在下载…) takes no focus: the card's name does.
+      if (el && document.activeElement !== to) list.querySelector(`.pl-row[data-plugin="${CSS.escape(id)}"] .t`).focus({ preventScroll: true });
+    }
     // An empty list says why: the index is still on its way, or it lists no plugin.
     if (!pl.list.length && pl.status !== 'offline' && pl.status !== 'unverified') {
       const c = plEl('div', 'card child'), l = plEl('div', 'l');
@@ -2194,18 +2279,19 @@
       if (pl.status === 'offline') box.append(plEl('div', 't', t("连不上插件商店")), plEl('div', 's', t("便签、时钟这些小工具要从商店下载，现在装不了。请检查网络，然后点“重试”。")));
       else box.append(plEl('div', 's', t("插件目录没有通过校验，暂时不用它")));
       l.append(box);
-      r.onclick = () => send({ type: 'action', name: 'pluginsRefresh' });
+      r.onclick = () => { plAskPictures(true); send({ type: 'action', name: 'pluginsRefresh' }); };
       c.append(l, r); list.prepend(c);
     }
     if (pl.held) list.append(plEl('div', 'card child s caution', t("已导入配置。其中的脚本还没有运行。确认这些脚本可信后，在“小工具”页打开“小工具”开关。")));
     // Opened from a fence's menu: its details (插件详情) or its fence's settings (插件设置).
     if (plFocus) {
       const [id, fence] = plFocus, f = fence && list.querySelector(`[data-fence="${CSS.escape(fence)}"]`);
-      const target = f || list.querySelector(`[data-plugin="${CSS.escape(id)}"]`);
+      const target = f || list.querySelector(`.pl-detail[data-plugin="${CSS.escape(id)}"]`);
       // The row comes later while the list is still loading: it is looked for again then.
       if (target) { plFocus = null; target.scrollIntoView({ block: 'center' }); }
       if (f) { f.classList.add('pl-flash'); setTimeout(() => f.classList.remove('pl-flash'), 1500); }
     }
+    plAskPictures();
   }
   document.getElementById('pluginList').addEventListener('focusout', () => setTimeout(() => { if (plPending) renderPlugins(); }));
   // A row opens with the cards' motion; it closes once its closing motion has ended.
@@ -2215,7 +2301,7 @@
     let closed = false;
     const done = () => { if (!closed) { closed = true; plOpen.delete(id); renderPlugins(); } };
     if (!d) return done();
-    row.classList.add('pl-closing'); d.classList.add('pl-closing');
+    d.classList.add('pl-closing');
     if (!d.getAnimations().length) return done();
     d.addEventListener('animationend', done, { once: true });
     setTimeout(done, 400);
@@ -4146,6 +4232,11 @@
       bindAll(); bindThemeStyle(); bindCustomTheme(); bindFont(); bindDesktopIcons(); bindRollExpand(); bindIconTint(); renderDependents(); renderFences(); renderRules(); renderLayout(); renderTools(); updateKind(); renderAppearance(); renderDesktopIconsStatus(); renderStartupNote(); renderWindowsDesktopHotkey();
       update = m.update; renderUpdate();
       drawnSoon();
+    } else if (m.type === 'pluginPicture') {
+      // Only the areas that wait for it change: the list is not drawn again (a setting may be
+      // being typed).
+      plPics.set(m.sha256, m.data ? 'data:image/png;base64,' + m.data : null);
+      document.querySelectorAll(`#pluginList .pl-pic[data-picture="${CSS.escape(m.sha256)}"]`).forEach(plPicture);
     } else if (m.type === 'workspaceSummary') {
       if (!state) return;
       state.itemCount = m.itemCount;

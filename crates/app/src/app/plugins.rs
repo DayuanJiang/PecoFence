@@ -7,6 +7,10 @@
 //! start, offline too. Downloads run on threads of their own and come back through
 //! `drain_plugins`. What is installed is read into `Plugins::installed` at start and after each
 //! change, so drawing a plugin fence reads no files.
+//! A plugin's picture (the index's `screenshot.png`) is not installed: 设置 › 小工具 asks for the
+//! pictures of the plugins it lists, and a thread hands each over from
+//! `<config>\plugins-pictures\<sha256>.png`, downloading it first when that file is not the
+//! index's (`pictures_job`).
 
 use super::{App, HWND};
 use pecofence_core::FenceId;
@@ -96,6 +100,9 @@ enum Done {
     /// why) when a file is not the reviewed one, Err(false, why) when the network or the disk
     /// failed.
     Downloaded(String, u64, bool, Result<String, (bool, String)>),
+    /// A picture for the settings page (its plugin, its SHA-256 in the index): the PNG in
+    /// base64, or None when it did not come or is not the index's.
+    Picture(String, String, Option<String>),
 }
 
 /// What a fence's script path names when it is a plugin: `plugin:<id>`.
@@ -279,6 +286,111 @@ fn download(
         return Err((true, "plugin.json differs from the index".into()));
     }
     Ok(manifest.version)
+}
+
+/// Hands the settings page the pictures `wanted` (plugin, the index's file, its addresses), in
+/// that order, each through `done`. A picture comes from `dir` when the file there is the
+/// index's; else it is downloaded, checked ([`list::picture_refused`]) and written there, in
+/// place: a torn file fails the check at its next read and comes again. The address that gave
+/// the picture before is asked first. When no address answers for a picture, the pictures left
+/// are not downloaded (each would wait as long): they come from `dir` or not at all. Nothing is
+/// handed over once `window`, the settings window, is gone. First, the files in `dir` that are
+/// not in `keep` (pictures the index no longer names) are deleted.
+fn pictures_job(
+    wanted: Vec<(String, list::FileEntry, Vec<String>)>,
+    dir: &Path,
+    keep: &[String],
+    window: isize,
+    done: &dyn Fn(Done),
+) {
+    use pecofence_core::page_csp::base64;
+    use pecofence_platform::http;
+    let old = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let stale = |f: &std::fs::DirEntry| !keep.contains(&f.file_name().to_string_lossy().into());
+    let removed = (old.filter(stale))
+        .filter(|f| std::fs::remove_file(f.path()).is_ok())
+        .count();
+    if removed > 0 {
+        tracing::info!(
+            removed,
+            "plugins: pictures the index no longer names removed"
+        );
+    }
+    let (mut first, mut dead, total) = (0, false, wanted.len());
+    for (n, (id, file, urls)) in wanted.into_iter().enumerate() {
+        let left = total - n;
+        if !pecofence_platform::desktop::is_window(HWND(window as *mut core::ffi::c_void)) {
+            return tracing::info!(
+                left,
+                "plugins: settings window closed, pictures left unfetched"
+            );
+        }
+        let path = dir.join(list::picture_file(&file.sha256));
+        let refused = |b: &[u8]| list::picture_refused(&file, b, &http::sha256_hex(b));
+        let cached = std::fs::read(&path).ok().filter(|b| match refused(b) {
+            Some(reason) => {
+                tracing::warn!(id, reason, "plugins: cached picture refused");
+                false
+            }
+            None => true,
+        });
+        if let Some(bytes) = cached {
+            let size = bytes.len();
+            tracing::info!(id, size, "plugins: picture from the cache");
+            done(Done::Picture(id, file.sha256, Some(base64(&bytes))));
+            continue;
+        }
+        if dead {
+            done(Done::Picture(id, file.sha256, None));
+            continue;
+        }
+        // An answer that is no picture (another status, more bytes than the index lists) says
+        // the network is there: only this picture is given up.
+        let (max, wait) = (file.size as usize, super::updates::wait_for(file.size));
+        let mut reached = false;
+        let got = (0..urls.len()).find_map(|k| {
+            let at = (first + k) % urls.len();
+            let e = match super::updates::get_within(&urls[at], "", max, wait) {
+                Ok(bytes) => return Some((at, bytes)),
+                Err(e) => e,
+            };
+            let (url, address, reason, status) = (&urls[at], at + 1, failure(&e), status_of(&e));
+            reached |= status.is_some() || http::larger_than(&e, max);
+            tracing::warn!(url, address, reason, ?status, error = %e, "plugins: picture not taken from this address");
+            None
+        });
+        let Some((at, bytes)) = got else {
+            done(Done::Picture(id, file.sha256, None));
+            if !reached {
+                // No address answered: each picture left would wait as long.
+                dead = true;
+                let left = left - 1;
+                tracing::warn!(
+                    left,
+                    "plugins: no address answered for a picture, those left come from the cache only"
+                );
+            }
+            continue;
+        };
+        first = at;
+        let picture = match refused(&bytes) {
+            Some(reason) => {
+                tracing::warn!(id, reason, "plugins: picture refused");
+                None
+            }
+            None => {
+                let saved =
+                    std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, &bytes));
+                if let Err(e) = &saved {
+                    tracing::warn!(id, error = %e, "plugins: picture not kept");
+                }
+                let (size, saved, address) = (bytes.len(), saved.is_ok(), at + 1);
+                tracing::info!(id, size, saved, address, "plugins: picture downloaded");
+                Some(base64(&bytes))
+            }
+        };
+        done(Done::Picture(id, file.sha256, picture));
+    }
 }
 
 /// Removes `dir`, trying again for a second: a script that was just stopped may still have it
@@ -573,22 +685,25 @@ impl App {
         self.plugins.status = Status::Loading;
         let test = test_url(self.instance.is_some());
         let serial = self.plugins.index.as_ref().map_or(0, |i| i.serial);
-        self.run_plugin_job(move || Done::Index(fetch_index(test, serial)));
+        self.run_plugin_job(move |done| done(Done::Index(fetch_index(test, serial))));
         self.push_settings_state();
     }
 
-    fn run_plugin_job(&self, job: impl FnOnce() -> Done + Send + 'static) {
+    /// Runs `job` on a thread of its own; each result it reports comes back through
+    /// `drain_plugins`.
+    fn run_plugin_job(&self, job: impl FnOnce(&dyn Fn(Done)) + Send + 'static) {
         let done = self.plugins.done.clone();
         let control = self.control.hwnd().0 as isize;
         let spawned = std::thread::Builder::new()
             .name("pecofence-plugins".into())
             .spawn(move || {
-                let result = job();
-                if let Ok(mut d) = done.lock() {
-                    d.push(result);
-                }
-                let control = HWND(control as *mut core::ffi::c_void);
-                window::post_message(control, super::WM_APP_COMMAND, 0, 0);
+                job(&|result| {
+                    if let Ok(mut d) = done.lock() {
+                        d.push(result);
+                    }
+                    let control = HWND(control as *mut core::ffi::c_void);
+                    window::post_message(control, super::WM_APP_COMMAND, 0, 0);
+                })
             });
         if let Err(e) = spawned {
             tracing::warn!(error = %e, "plugins: thread failed to start");
@@ -607,8 +722,17 @@ impl App {
             Ok(mut d) if !d.is_empty() => std::mem::take(&mut *d),
             _ => return,
         };
+        // A picture changes nothing the state holds: it goes to the page by itself.
+        let mut changed = false;
         for d in done {
+            changed |= !matches!(d, Done::Picture(..));
             match d {
+                Done::Picture(id, sha256, data) => {
+                    if let Some(h) = &self.settings {
+                        let picture = serde_json::json!({ "type": "pluginPicture", "id": id, "sha256": sha256, "data": data });
+                        h.post_json(&picture.to_string());
+                    }
+                }
                 Done::Index(Ok((index, bytes))) => {
                     tracing::info!(plugins = index.plugins.len(), serial = index.serial, commit = %index.commit, "plugins: index read");
                     // Written whole: a torn file would read as no index at the next start, and an
@@ -644,7 +768,37 @@ impl App {
                 }
             }
         }
-        self.push_settings_state();
+        if changed {
+            self.push_settings_state();
+        }
+    }
+
+    /// The page's `pluginPictures` (小工具 is shown and lists plugins whose pictures it lacks):
+    /// the pictures of the plugins `ids`, in that order, each as a `pluginPicture` message.
+    pub(super) fn send_plugin_pictures(&mut self, v: &serde_json::Value) {
+        let (Some(index), Some(host)) = (&self.plugins.index, &self.settings) else {
+            return;
+        };
+        let test = test_url(self.instance.is_some());
+        let ids = v["ids"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let wanted: Vec<_> = (ids.iter().filter_map(|id| id.as_str()))
+            .filter_map(|id| {
+                let file = index.offer(id)?.picture()?.clone();
+                let urls = match &test {
+                    Some(feed) => vec![list::test_file_url(feed, &index.commit, id, &file.name)],
+                    None => list::file_urls(&index.commit, id, &file.name).to_vec(),
+                };
+                Some((id.to_string(), file, urls))
+            })
+            .collect();
+        let (asked, listed) = (ids.len(), wanted.len());
+        tracing::info!(asked, listed, "plugins: pictures asked");
+        if wanted.is_empty() {
+            return;
+        }
+        let dir = self.plugins.root.with_file_name("plugins-pictures");
+        let (keep, window) = (index.picture_files(), host.hwnd().0 as isize);
+        self.run_plugin_job(move |done| pictures_job(wanted, &dir, &keep, window, done));
     }
 
     /// Takes down what the index marks disabled and updates what may update by itself.
@@ -755,9 +909,9 @@ impl App {
             version = entry.manifest.version,
             "plugins: download"
         );
-        self.run_plugin_job(move || {
+        self.run_plugin_job(move |done| {
             let result = download(&entry, &commit, test.as_deref(), &temp);
-            Done::Downloaded(id, n, by_user, result)
+            done(Done::Downloaded(id, n, by_user, result))
         });
     }
 
@@ -1401,6 +1555,8 @@ impl App {
                     "microphone": p.microphone, "location": p.location, "webrtc": p.webrtc,
                     "commandKeys": p.commands.iter().filter_map(|c| Some([c.key.clone()?, list::pick(&c.title, lang).to_string()])).collect::<Vec<_>>(),
                     "state": state, "reason": reason, "page": index.is_some(),
+                    // The SHA-256 of its picture in the index; the page asks for the picture.
+                    "picture": index.and_then(|i| i.offer(id)?.picture()).map(|f| &f.sha256),
                     "notes": mine.map(|_| self.plugin_notes(id)),
                     "settings": settings, "fences": fences, "shown": list::shown_key(m),
                 }))

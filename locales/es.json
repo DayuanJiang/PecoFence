@@ -1098,7 +1098,7 @@
   "打开“允许插件使用 Windows 底层功能”后才能用这些功能。": "Estas funciones solo van después de activar «Dejar que los plugins usen funciones del sistema de Windows».",
   "打开后，声明了要启动程序的插件可以启动它列出的程序。关着时这些插件照常运行，只是不能启动程序": "Activado, los plugins que declaran programas pueden iniciar los programas que indican. Desactivado, esos plugins funcionan como siempre pero no inician programas",
   "插件": "Plugins",
-  "插件只能做它列出的事，每个版本都经过自动检查和审查。点一行看详情。": "Un plugin solo puede hacer lo que indica, y cada versión pasa una revisión automática y otra humana. Haz clic en una fila para ver los detalles.",
+  "插件只能做它列出的事，每个版本都经过自动检查和审查。点一个插件看详情。": "Un plugin solo puede hacer lo que indica, y cada versión pasa una revisión automática y otra humana. Haz clic en un plugin para ver los detalles.",
   "插件只能做这里列出的事，每个版本都经过自动检查和审查。": "Un plugin solo puede hacer lo que se indica aquí, y cada versión pasa una revisión automática y otra humana.",
   "插件设置": "Ajustes del plugin",
   "显示提示，发出提示音": "Muestra avisos y reproduce su sonido",

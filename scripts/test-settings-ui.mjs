@@ -109,6 +109,14 @@ function bridge() {
           if (readable) state.rules = structuredClone(message.rules);
           else setTimeout(() => { window.testRefresh(); receive({ data: { type: 'toast', text: '没能保存这次改动，规则已恢复原样', error: true } }); }, 0);
         }
+        // The host's pictures of the asked plugins: testPictures has the PNG (base64) of a
+        // SHA-256; a picture that is not there does not come.
+        if (message.name === 'pluginPictures') {
+          for (const id of message.ids) {
+            const sha256 = (state.plugins.list.find(p => p.id === id) || {}).picture;
+            if (sha256) setTimeout(() => receive({ data: { type: 'pluginPicture', id, sha256, data: (window.testPictures || {})[sha256] || null } }), 0);
+          }
+        }
         // The host's pinyin of the asked characters (a few, enough for the tests).
         if (message.name === 'pinyin') {
           const table = { 隐: 'yin', 藏: 'cang', 自: 'zi', 动: 'dong', 滚: 'gun', 条: 'tiao', 开: 'kai', 机: 'ji', 启: 'qi', 标: 'biao', 题: 'ti', 栏: 'lan' };
@@ -494,9 +502,9 @@ async function runTests() {
     rows()[0].click();
     await settle();
     assert(back.hidden, 'The warning came back after its cancel');
-    // A plugin row has no empty icon space: its text starts at the card's padding.
-    const pad = frame.contentWindow.getComputedStyle(rows()[1]).paddingLeft;
-    assert(pad === '16px', 'Plugin row padding: ' + pad);
+    // A plugin's card has the same room left and right of its picture and text.
+    const pads = frame.contentWindow.getComputedStyle(rows()[1]);
+    assert(pads.paddingLeft === '8px' && pads.paddingRight === '8px', 'Plugin card padding: ' + pads.paddingLeft + ' ' + pads.paddingRight);
     // With the switch on, the paragraph does not ask for it; a plugin without programs has none.
     current().settings.tools.allowSystem = true;
     frame.contentWindow.testRefresh();
@@ -574,6 +582,267 @@ async function runTests() {
     const lede = doc.querySelector('#page-tools .page-lede');
     assert(lede && lede.textContent.includes('插件商店') && lede.textContent.includes('照常能用'), 'Lede: ' + (lede && lede.textContent));
     delete current().plugins;
+    doc = await reset();
+  });
+  // The plugin cards (设置 › 小工具): seven plugins, in the list's order (by name) a to g. a, c, g
+  // have a 640 x 400 picture, b a 260 x 150 one, e a tall one; d has none; f's does not come.
+  const plPerms = { network: [], links: [], system: [], clipboard: 'none', background: false, folders: false, notify: false,
+    launch: false, drop: [], commands: [], media: 'none', apps: [], local: { loopback: [], lan: [] } };
+  const plPng = (w, h, colour) => {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const x = c.getContext('2d');
+    x.fillStyle = colour; x.fillRect(0, 0, w, h);
+    return c.toDataURL('image/png').split(',')[1];
+  };
+  const plCards = () => {
+    const sizes = { a: [640, 400], b: [260, 150], c: [640, 400], e: [200, 400], g: [640, 400] };
+    const plugin = (id, more) => ({ ...plPerms, id, name: 'Plugin ' + id, description: ('What plugin ' + id + ' shows in its fence. ').repeat(id === 'b' ? 6 : 1).trim(),
+      author: 'author-' + id, version: '1.0.' + id.charCodeAt(0), installed: false, layer: 'light', state: 'install', reason: null, page: true,
+      settings: [], fences: [], shown: id, picture: id === 'd' ? null : 'sha-' + id, ...more });
+    frame.contentWindow.testPictures = Object.fromEntries(Object.entries(sizes).map(([id, [w, h]]) => ['sha-' + id, plPng(w, h, '#3a7')]));
+    current().plugins = { status: 'ready', held: false, open: null, list: 'gfedcba'.split('').map(id => plugin(id, id === 'c' ? {
+      installed: true, state: 'installed', network: ['wttr.in'], settings: [{ key: 'city', type: 'text', label: '城市', options: [] }],
+      fences: [{ id: 'f-1', title: '东京', values: { city: 'Tokyo' }, items: [], keys: [] }] } : {})) };
+  };
+  const plRows = () => [...doc.querySelectorAll('#pluginList .pl-row')];
+  const plAsks = (from = 0) => frame.contentWindow.testMessages.slice(from).filter(m => m.name === 'pluginPictures');
+  const plKey = (el, key) => el.dispatchEvent(new frame.contentWindow.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  await test('Plugin cards: three in a row at most, fewer in a narrow window, the whole picture in a 16:10 area, a glyph where there is none', async () => {
+    doc = await reset();
+    plCards();
+    frame.contentWindow.testRefresh();
+    await settle();
+    doc.querySelector('[data-page=tools]').click();
+    const pic = (i) => plRows()[i].querySelector('.pl-pic');
+    // Before the host answers: a picture on its way leaves its area empty, a plugin without one has the glyph.
+    assert(plRows().length === 7 && plRows().map(r => r.dataset.plugin).join('') === 'abcdefg', 'Cards: ' + plRows().map(r => r.dataset.plugin).join(''));
+    assert(!pic(0).childElementCount && pic(3).querySelector('.ic[aria-hidden=true]') && !pic(3).querySelector('img'), 'Before the pictures come: ' + pic(0).innerHTML + ' | ' + pic(3).innerHTML);
+    // A card's text starts with its plugin's name, with a picture, a glyph (drawn by CSS) or neither: the desktop tests find a card by it.
+    const starts = () => plRows().every(r => r.textContent.startsWith('Plugin ' + r.dataset.plugin));
+    assert(starts(), 'A card\'s text does not start with the name: ' + plRows().map(r => r.textContent.slice(0, 12)).join(' | '));
+    await settle(); await settle();
+    const columns = () => new Set(plRows().map(r => r.offsetLeft)).size;
+    try {
+      for (const [width, want] of [[960, 3], [1920, 3], [736, 2], [704, 2], [420, 1]]) {
+        frame.style.width = width + 'px'; await settle();
+        assert(columns() === want, width + ' px wide: ' + columns() + ' columns, not ' + want);
+        for (const r of plRows()) {
+          const box = r.querySelector('.pl-pic').getBoundingClientRect(), card = r.getBoundingClientRect();
+          assert(Math.abs(box.width / box.height - 1.6) < 0.02, width + ' px: the picture area of ' + r.dataset.plugin + ' is ' + box.width + ' x ' + box.height);
+          assert(box.width <= 330 && box.left >= card.left && box.right <= card.right, width + ' px: picture area ' + box.width + ' wide in a card of ' + card.width);
+          assert(r.scrollWidth <= r.clientWidth + 1, width + ' px: card ' + r.dataset.plugin + ' is wider than itself');
+        }
+      }
+    } finally { frame.style.width = ''; await settle(); }
+    // The whole picture, whatever its shape: the image fills the area and is fitted inside it.
+    for (const [i, w, h] of [[0, 640, 400], [1, 260, 150], [4, 200, 400]]) {
+      const img = pic(i).querySelector('img'), box = pic(i).getBoundingClientRect(), at = img && img.getBoundingClientRect();
+      assert(img && img.complete && img.naturalWidth === w && img.naturalHeight === h, 'Picture of card ' + i + ': ' + (img && img.naturalWidth));
+      assert(frame.contentWindow.getComputedStyle(img).objectFit === 'contain' && Math.abs(at.width - (box.width - 2)) < 1 && Math.abs(at.height - (box.height - 2)) < 1, 'Picture of card ' + i + ' is not fitted into its area');
+      assert(img.alt === '', 'A card\'s picture has a name: ' + img.alt);
+    }
+    assert(starts(), 'With the pictures there, a card\'s text does not start with the name');
+    // None in the index (d), not come (f): the glyph. A file that does not decode: the glyph too.
+    for (const i of [3, 5]) assert(pic(i).querySelector('.ic') && !pic(i).querySelector('img'), 'No glyph on card ' + i + ': ' + pic(i).innerHTML);
+    frame.contentWindow.testHost({ type: 'pluginPicture', id: 'g', sha256: 'sha-g', data: btoa('\x89PNG\r\n\x1a\nnot a picture') });
+    await settle(); await settle();
+    assert(pic(6).querySelector('.ic') && !pic(6).querySelector('img'), 'A picture that does not decode shows no glyph: ' + pic(6).innerHTML);
+    // A card: the name alone as its title, author and version under it, at most two lines of the description, the button across it.
+    const b = plRows()[1], desc = b.querySelector('.pl-desc'), line = parseFloat(frame.contentWindow.getComputedStyle(desc).lineHeight);
+    assert(b.querySelector('.t').textContent === 'Plugin b' && b.querySelector('.pl-meta').textContent === 'author-b · 1.0.98', 'Title and author: ' + b.querySelector('.l').textContent);
+    assert(desc.clientHeight <= 2 * line + 1 && desc.scrollHeight > desc.clientHeight, 'The description is not cut after two lines: ' + desc.clientHeight);
+    const button = b.querySelector('button').getBoundingClientRect(), card = b.getBoundingClientRect();
+    assert(button.width >= card.width - 20 && Math.abs(button.bottom - (card.bottom - 11)) < 2, 'The button is not across the bottom of its card');
+    assert(new Set(plRows().slice(0, 3).map(r => r.getBoundingClientRect().height)).size === 1, 'The cards of a row differ in height');
+    delete current().plugins;
+    doc = await reset();
+  });
+  await test('Plugin pictures: asked for once, while 小工具 is shown, in the list\'s order; a redraw keeps them; one that did not come is asked for again', async () => {
+    doc = await reset();
+    plCards();
+    frame.contentWindow.testRefresh();
+    await settle();
+    assert(!plAsks().length, 'Pictures asked for on another page: ' + JSON.stringify(plAsks()));
+    doc.querySelector('[data-page=tools]').click();
+    await settle();
+    assert(plAsks().length === 1 && plAsks()[0].ids.join('') === 'abcefg', 'The first ask: ' + JSON.stringify(plAsks()));
+    await settle();
+    // A state that comes later: nothing is asked again, and no picture is gone for a frame.
+    let from = frame.contentWindow.testMessages.length;
+    frame.contentWindow.testRefresh();
+    const shown = plRows().map(r => { const img = r.querySelector('.pl-pic img'); return img && img.complete && img.naturalWidth > 0 ? r.dataset.plugin : ''; }).join('');
+    assert(shown === 'abceg', 'Right after a redraw these cards have their picture: ' + shown);
+    await settle();
+    assert(!plAsks(from).length, 'Asked again after a redraw: ' + JSON.stringify(plAsks(from)));
+    // Another hash for a plugin (the index was read again): that picture alone is asked for.
+    frame.contentWindow.testPictures['sha-a2'] = plPng(320, 200, '#a37');
+    current().plugins.list.find(p => p.id === 'a').picture = 'sha-a2';
+    frame.contentWindow.testRefresh();
+    assert(!plRows()[0].querySelector('.pl-pic').childElementCount, 'The old picture stays for a new hash');
+    await settle(); await settle();
+    assert(plAsks(from).length === 1 && plAsks(from)[0].ids.join() === 'a' && plRows()[0].querySelector('img').naturalWidth === 320, 'A changed picture: ' + JSON.stringify(plAsks(from)));
+    // The page is shown again: only the picture that did not come is asked for; so after 重试.
+    from = frame.contentWindow.testMessages.length;
+    doc.querySelector('[data-page=general]').click();
+    doc.querySelector('[data-page=tools]').click();
+    await settle();
+    assert(plAsks(from).length === 1 && plAsks(from)[0].ids.join() === 'f', 'Shown again: ' + JSON.stringify(plAsks(from)));
+    current().plugins.status = 'offline';
+    frame.contentWindow.testRefresh();
+    await settle();
+    from = frame.contentWindow.testMessages.length;
+    [...doc.querySelectorAll('#pluginList button')].find(x => x.textContent === '重试').click();
+    await settle();
+    const names = frame.contentWindow.testMessages.slice(from).map(m => m.name).join();
+    assert(plAsks(from).length === 1 && plAsks(from)[0].ids.join() === 'f' && names.includes('pluginsRefresh'), '重试: ' + names);
+    // A picture that comes while a setting is typed: the box keeps the keyboard and its text.
+    current().plugins.status = 'ready';
+    frame.contentWindow.testRefresh();
+    await settle();
+    plRows()[2].click();
+    await settle();
+    const city = doc.querySelector('#pluginList .pl-form input[type=text]');
+    city.focus(); city.value = 'Kyo';
+    frame.contentWindow.testHost({ type: 'pluginPicture', id: 'f', sha256: 'sha-f', data: plPng(640, 400, '#37a') });
+    await settle();
+    assert(doc.activeElement === city && city.value === 'Kyo' && plRows()[5].querySelector('img'), 'A picture that came redrew the list');
+    city.blur();
+    delete current().plugins;
+    doc = await reset();
+  });
+  await test('Plugin details: a click, Enter or Space opens them under the row of the card with all a row showed; the keyboard stays where it was', async () => {
+    doc = await reset();
+    plCards();
+    frame.contentWindow.testRefresh();
+    await settle();
+    doc.querySelector('[data-page=tools]').click();
+    await settle(); await settle();
+    const list = doc.getElementById('pluginList'), stops = 'button, [tabindex="0"], input, select';
+    const name = (id) => list.querySelector(`.pl-row[data-plugin="${id}"] .t`), panel = (id) => list.querySelector(`.pl-detail[data-plugin="${id}"]`);
+    const closing = () => new Promise(resolve => setTimeout(resolve, 420));
+    // The name is the card's button: one Tab stop that says whether the details are open.
+    for (const r of plRows()) {
+      const n = r.querySelector('.t');
+      assert(n.getAttribute('role') === 'button' && n.tabIndex === 0 && n.getAttribute('aria-expanded') === 'false' && !r.hasAttribute('aria-expanded'), 'The name of ' + r.dataset.plugin + ' is no button');
+    }
+    // Every way of opening, on a fresh list each: the card in the middle of the second row.
+    const ways = { click: () => name('e').closest('.pl-row').click(), Enter: () => plKey(name('e'), 'Enter'), Space: () => plKey(name('e'), ' ') };
+    for (const [way, open] of Object.entries(ways)) {
+      name('e').focus();
+      open();
+      await settle();
+      const d = panel('e'), card = name('e').closest('.pl-row');
+      assert(d && name('e').getAttribute('aria-expanded') === 'true' && card.classList.contains('open'), way + ': the details did not open');
+      assert(doc.activeElement === name('e'), way + ': the keyboard left the card, it is on ' + (doc.activeElement.className || doc.activeElement.tagName));
+      // Under the row of its card, across the list; the cards of that row stay in it.
+      const row = ['d', 'e', 'f'].map(id => name(id).closest('.pl-row').getBoundingClientRect()), at = d.getBoundingClientRect(), all = list.getBoundingClientRect();
+      assert(row.every(r => r.top === row[0].top) && at.top >= Math.max(...row.map(r => r.bottom)) && at.top < name('g').closest('.pl-row').getBoundingClientRect().top, way + ': the details are not under the row of their card');
+      assert(Math.abs(at.width - all.width) < 1, way + ': the details are ' + at.width + ' wide in a list of ' + all.width);
+      // Tab goes from the card's name to its button, then through its details, then to the next card.
+      const order = [...list.querySelectorAll(stops)], i = order.indexOf(name('e'));
+      assert(order[i + 1] === card.querySelector('button') && d.contains(order[i + 2]) && order.indexOf(name('f')) > order.indexOf([...d.querySelectorAll(stops)].at(-1)), way + ': Tab order');
+      // What they hold: the picture named after its plugin and at most 320 px wide, name, author and version, the whole description, the button, what it does, the page link.
+      const img = d.querySelector('.pl-head .pl-pic img'), text = d.textContent;
+      assert(img && img.alt === 'Plugin e' && img.complete && d.querySelector('.pl-head .pl-pic').getBoundingClientRect().width <= 322, way + ': the large picture');
+      assert(d.querySelector('.pl-title').textContent === 'Plugin e' && !d.querySelector('.pl-head .t') && text.includes('author-e · 1.0.101') && text.includes('What plugin e shows in its fence.'), way + ': ' + text);
+      assert(d.querySelector('.pl-head button').textContent === '安装' && text.includes('它会做的事') && text.includes('只显示内容，不联网，也不读剪贴板') && text.includes('在 GitHub 上看介绍'), way + ': ' + text);
+      // Every action in them: the button asks as the card's does, the link goes to the host, a state that comes leaves the keyboard on the button it was on.
+      d.querySelector('.pl-head button').click();
+      assert(!doc.getElementById('plBack').hidden && doc.getElementById('plTitle').textContent.includes('Plugin e'), way + ': the button of the details did not ask');
+      doc.getElementById('plCancel').click();
+      const link = [...panel('e').querySelectorAll('button')].find(x => x.textContent === '在 GitHub 上看介绍');
+      link.click();
+      assert(frame.contentWindow.testMessages.at(-1).name === 'pluginPage' && frame.contentWindow.testMessages.at(-1).id === 'e', way + ': the page link');
+      link.focus();
+      frame.contentWindow.testRefresh();
+      await settle();
+      assert(doc.activeElement.textContent === '在 GitHub 上看介绍' && panel('e').contains(doc.activeElement), way + ': a new state took the keyboard off the button');
+      // Closing by the same way; the keyboard is on the name again.
+      name('e').focus();
+      open();
+      await closing();
+      assert(!panel('e') && doc.activeElement === name('e') && name('e').getAttribute('aria-expanded') === 'false', way + ': the details did not close with the keyboard on the name');
+    }
+    // The card's own button opens no details.
+    name('a').closest('.pl-row').querySelector('button').click();
+    assert(!panel('a') && !doc.getElementById('plBack').hidden, 'The card\'s button');
+    doc.getElementById('plCancel').click();
+    // An installed plugin: its long description whole, its fence's settings and 卸载 as before; two details open at once.
+    name('b').click(); await settle();
+    name('c').click(); await settle();
+    const desc = panel('b').querySelector('.pl-head .s:not(.pl-meta)');
+    assert(panel('b') && panel('c') && desc.scrollHeight <= desc.clientHeight + 1 && desc.textContent.length > 150, 'Two details, the whole description');
+    const c = panel('c').textContent;
+    assert(c.includes('联网：wttr.in') && c.includes('栅栏“东京”的设置') && c.includes('卸载') && panel('c').querySelector('.pl-head button').textContent === '已在桌面上' && panel('c').querySelector('.pl-form[data-fence="f-1"]'), 'Details of an installed plugin: ' + c);
+    // A button that is off after a new state (安装 became 正在下载…): the keyboard goes to the card's name.
+    name('a').closest('.pl-row').querySelector('button').focus();
+    current().plugins.list.find(p => p.id === 'a').state = 'busy';
+    frame.contentWindow.testRefresh();
+    await settle();
+    assert(doc.activeElement === name('a'), 'The keyboard was on a button that is off now and is on ' + (doc.activeElement.className || doc.activeElement.tagName));
+    // 插件详情 in a fence's menu and 新建便签 without 便签 installed: the details of that plugin, with 安装 on top.
+    current().plugins.open = [7, 'g', null];
+    frame.contentWindow.testRefresh();
+    await settle();
+    assert(panel('g') && panel('g').querySelector('.pl-head button').textContent === '安装', 'Opened by the host');
+    delete current().plugins;
+    doc = await reset();
+  });
+  await test('查找设置 lists a plugin by its name alone; a pick puts the keyboard on the card\'s name; open details are no hit', async () => {
+    doc = await reset();
+    plCards();
+    frame.contentWindow.testRefresh();
+    await settle();
+    doc.querySelector('[data-page=tools]').click();
+    await settle();
+    plRows()[4].click();
+    await settle();
+    const box = doc.getElementById('settingsSearch'), hits = () => [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(x => x.textContent);
+    const find = async (text) => { box.focus(); box.value = text; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle(); return hits(); };
+    // Every word of the search is in every card here; the name's own match comes first, and a title is the name alone.
+    assert((await find('Plugin e'))[0] === 'Plugin e' && hits().every(x => /^Plugin [a-g]$/.test(x)), 'By name: ' + hits().join('|'));
+    plKey(box, 'Enter');
+    await settle();
+    const on = doc.activeElement;
+    assert(on.matches('.pl-row[data-plugin="e"] .t') && doc.getElementById('plBack').hidden, 'The pick put the keyboard on ' + on.outerHTML.slice(0, 160));
+    assert((await find('author-b')).join('|') === 'Plugin b', 'By author: ' + hits().join('|'));
+    assert(!(await find('它会做的事')).length, 'Open details are a hit: ' + hits().join('|'));
+    plKey(box, 'Escape');
+    delete current().plugins;
+    doc = await reset();
+  });
+  await test('Plugin cards in every language: no text is cut or wider than its card, a long name wraps', async () => {
+    doc = await reset();
+    plCards();
+    const states = ['install', 'add', 'installed', 'confirm', 'busy', 'newer', 'disabled'];
+    current().plugins.list.forEach((p, i) => Object.assign(p, { state: states[i], installed: i > 0 && i < 4 || i === 6, reason: 'Sends data it does not declare', network: ['a.example'], clipboard: 'read', background: true, system: ['a.exe'], layer: 'web' }));
+    current().plugins.list[0].name = 'Bildschirmfarbtemperaturregler für mehrere Monitore und Arbeitsbereiche';
+    const catalogs = JSON.parse(doc.getElementById('fixture-catalogs').textContent);
+    doc.querySelector('[data-page=tools]').click();
+    try {
+      for (const width of [960, 736]) {
+        frame.style.width = width + 'px';
+        for (const language of ['zh-CN', ...Object.keys(catalogs)]) {
+          Object.assign(current(), { locale: language, translations: catalogs[language] || {} });
+          frame.contentWindow.testRefresh();
+          await settle();
+          for (const r of plRows()) {
+            const card = r.getBoundingClientRect(), where = language + ' at ' + width + ' px, card ' + r.dataset.plugin + ': ';
+            for (const el of r.querySelectorAll('.t, .s, .pl-tags span, button')) {
+              const at = el.getBoundingClientRect();
+              assert(at.left >= card.left && at.right <= card.right + 0.5 && at.bottom <= card.bottom + 0.5, where + '"' + el.textContent + '" leaves its card');
+              assert(el.scrollWidth <= el.clientWidth + 1 || el.matches('.pl-tags span'), where + '"' + el.textContent + '" is cut');
+            }
+            const b = r.querySelector('button');
+            assert(b.scrollHeight <= b.clientHeight + 1, where + 'the text of "' + b.textContent + '" is taller than its button');
+          }
+          assert(doc.querySelector('#page-tools #pluginsPart .page-lede').textContent.trim().length > 20, language + ': the sentence over the list');
+        }
+      }
+    } finally { frame.style.width = ''; }
+    delete current().plugins;
+    Object.assign(current(), { locale: 'zh-CN', translations: {} });
     doc = await reset();
   });
   await test('文字大小 for notes and script fences, not for a clock or an ordinary fence', async () => {
