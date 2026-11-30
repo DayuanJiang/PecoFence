@@ -509,7 +509,8 @@
      that did not come; it is empty while the picture is on its way. */
   .pl-pic { position: relative; aspect-ratio: 16 / 10; display: grid; place-items: center; overflow: hidden; border-radius: 4px; border: 1px solid var(--card-stroke); background: var(--subtle); color: var(--text3); }
   .pl-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-  .pl-pic .ic { font-size: 28px; }
+  /* Drawn by CSS: a card's text starts with the plugin's name. */
+  .pl-pic .ic { font-size: 28px; } .pl-pic .ic::before { content: "\EA86"; }
   /* The top of a card's details: the picture at up to 320 px (a 640 x 400 picture is never
      enlarged up to 200 %), beside it the name, author and version, the whole description, the
      tags and the card's button. */
@@ -1958,7 +1959,7 @@
   // A picture's area (data-picture: the SHA-256): the picture, fitted whole; nothing while it is
   // on its way; the plugin glyph when the plugin has none, it did not come or it does not decode.
   function plPicture(box) {
-    const url = plPics.get(box.dataset.picture), glyph = () => { const g = plEl('span', 'ic', '\uEA86'); g.setAttribute('aria-hidden', 'true'); box.replaceChildren(g); };
+    const url = plPics.get(box.dataset.picture), glyph = () => { const g = plEl('span', 'ic'); g.setAttribute('aria-hidden', 'true'); box.replaceChildren(g); };
     if (!url) return box.dataset.picture && url !== null ? box.replaceChildren() : glyph();
     const img = plEl('img');
     img.alt = box.dataset.alt || ''; img.decoding = 'sync'; img.onerror = glyph; img.src = url;

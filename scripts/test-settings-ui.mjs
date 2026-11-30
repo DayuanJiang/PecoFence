@@ -618,6 +618,9 @@ async function runTests() {
     // Before the host answers: a picture on its way leaves its area empty, a plugin without one has the glyph.
     assert(plRows().length === 7 && plRows().map(r => r.dataset.plugin).join('') === 'abcdefg', 'Cards: ' + plRows().map(r => r.dataset.plugin).join(''));
     assert(!pic(0).childElementCount && pic(3).querySelector('.ic[aria-hidden=true]') && !pic(3).querySelector('img'), 'Before the pictures come: ' + pic(0).innerHTML + ' | ' + pic(3).innerHTML);
+    // A card's text starts with its plugin's name, with a picture, a glyph (drawn by CSS) or neither: the desktop tests find a card by it.
+    const starts = () => plRows().every(r => r.textContent.startsWith('Plugin ' + r.dataset.plugin));
+    assert(starts(), 'A card\'s text does not start with the name: ' + plRows().map(r => r.textContent.slice(0, 12)).join(' | '));
     await settle(); await settle();
     const columns = () => new Set(plRows().map(r => r.offsetLeft)).size;
     try {
@@ -639,6 +642,7 @@ async function runTests() {
       assert(frame.contentWindow.getComputedStyle(img).objectFit === 'contain' && Math.abs(at.width - (box.width - 2)) < 1 && Math.abs(at.height - (box.height - 2)) < 1, 'Picture of card ' + i + ' is not fitted into its area');
       assert(img.alt === '', 'A card\'s picture has a name: ' + img.alt);
     }
+    assert(starts(), 'With the pictures there, a card\'s text does not start with the name');
     // None in the index (d), not come (f): the glyph. A file that does not decode: the glyph too.
     for (const i of [3, 5]) assert(pic(i).querySelector('.ic') && !pic(i).querySelector('img'), 'No glyph on card ' + i + ': ' + pic(i).innerHTML);
     frame.contentWindow.testHost({ type: 'pluginPicture', id: 'g', sha256: 'sha-g', data: btoa('\x89PNG\r\n\x1a\nnot a picture') });
