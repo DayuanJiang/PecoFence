@@ -182,7 +182,7 @@ pub(super) fn apply_menu_colors(menu: pecofence_core::MenuColor, mode: ThemeMode
 pub(super) fn apply_menu_style(style: pecofence_core::MenuStyle) {
     let reason = pecofence_platform::menu_w11::forced_classic().unwrap_or("none");
     tracing::info!(?style, reason, "menu style set");
-    pecofence_platform::menu_w11::set_classic(style == pecofence_core::MenuStyle::Classic);
+    pecofence_platform::menu_w11::set_classic(style == pecofence_core::MenuStyle::Compact);
 }
 
 pub(super) fn pick_theme_mode(setting: ThemeSetting, args: &Args) -> ThemeMode {

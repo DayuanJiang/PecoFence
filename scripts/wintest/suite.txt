@@ -514,7 +514,7 @@ stress-perf-W      1   ec2    debug   stress-perf.ps1                --var Part=
 review3-marquee    3   ec2    debug   review3-marquee.ps1
 # Feedback #258 (0.5.2): the text of the fence menu and the tray menu is in Windows' own menu font with the font smoothing Windows is set to (English menus were in Microsoft YaHei UI with ClearType forced); a Chinese menu keeps the Han face (parts F and S fail on 0.5.2).
 fb258-menu-font    1   ec2    release fb258-menu-font.ps1
-# 菜单样式 (the owner's request after feedback #258): the command line and the settings page switch the fence menu and the tray menu between the look of Windows 11's menus and Windows' classic menus, from the next menu on; kept over a restart; PECOFENCE_CLASSIC_MENUS still forces classic and the row is off with the reason.
+# 菜单样式 (the owner's request after feedback #258): the command line and the settings page switch the fence menu and the tray menu between 「Windows 11」 (the look of Windows 11's menus) and 「紧凑」 (the menus Windows draws), from the next menu on; kept over a restart; PECOFENCE_CLASSIC_MENUS still forces classic and the row is off with the reason.
 menu-style-switch  2   ec2    debug   menu-style-switch.ps1
 # 设置窗口的说明文字: the rows' lines of text are tips of info marks (real pointer and keyboard, 简体中文 and Deutsch, light and dark).
 settings-info-tips 5   ec2    debug   settings-info-tips.ps1

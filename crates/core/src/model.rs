@@ -189,8 +189,8 @@ pub struct Settings {
     /// entries Windows adds, their tips), on their own or following `theme`.
     #[serde(default)]
     pub menu_color: MenuColor,
-    /// 菜单样式: the fence menu and the tray menu in the look of Windows 11's menus, or as
-    /// Windows' classic menus.
+    /// 菜单样式: the fence menu and the tray menu in the look of Windows 11's menus, or
+    /// compact, as Windows draws its own menus.
     #[serde(default)]
     pub menu_style: MenuStyle,
     /// Whole-fence opacity while idle (0.1..1); 1 disables hover fading.
@@ -630,8 +630,8 @@ pub enum MenuStyle {
     /// Rows 32 DIPs tall with a rounded highlight, as Windows 11 draws its own menus.
     #[default]
     Windows11,
-    /// The menus Windows draws: the compact ones of every version before 0.5.2.
-    Classic,
+    /// 紧凑. The menus Windows draws: the compact ones of every version before 0.5.2.
+    Compact,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3486,13 +3486,13 @@ mod tests {
                 theme_style: ThemeStyle::LiquidGlass,
                 label_color: LabelColor::White,
                 menu_color: MenuColor::Light,
-                menu_style: MenuStyle::Classic,
+                menu_style: MenuStyle::Compact,
                 ..legacy.clone()
             };
             let json = serde_json::to_value(&settings).unwrap();
             assert_eq!(json["themeStyle"], "liquidGlass");
             assert_eq!(json["menuColor"], "light");
-            assert_eq!(json["menuStyle"], "classic");
+            assert_eq!(json["menuStyle"], "compact");
             assert_eq!(json["labelColor"], "white");
             assert_eq!(serde_json::from_value::<Settings>(json).unwrap(), settings);
         }

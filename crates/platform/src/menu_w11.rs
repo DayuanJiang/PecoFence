@@ -15,7 +15,7 @@
 //! corners and a border in the themed outline's colour ([`shape_windows`]).
 //!
 //! The item menu keeps Windows' drawing: most of its rows are Windows' and other programs'.
-//! So do all menus with 菜单样式 set to 经典 ([`set_classic`]), on Windows 10, under a
+//! So do all menus with 菜单样式 set to 紧凑 ([`set_classic`]), on Windows 10, under a
 //! high-contrast theme and with the environment variable `PECOFENCE_CLASSIC_MENUS` set
 //! ([`classic_reason`]).
 
@@ -286,7 +286,7 @@ thread_local! {
     static HOOK: Cell<usize> = const { Cell::new(0) };
 }
 
-/// 菜单样式 is 经典 ([`set_classic`]).
+/// 菜单样式 is 紧凑 ([`set_classic`]).
 static CLASSIC_SETTING: AtomicBool = AtomicBool::new(false);
 
 /// 菜单样式: the fence menu and the tray menu are Windows' classic menus (true) or in Windows
@@ -304,7 +304,7 @@ pub(crate) fn classic_reason() -> Option<&'static str> {
         Some(_) => Some("a high-contrast theme: its colours are Windows' to draw"),
         None => CLASSIC_SETTING
             .load(Ordering::Relaxed)
-            .then_some("the setting menuStyle is classic"),
+            .then_some("the setting menuStyle is compact"),
     }
 }
 

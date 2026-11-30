@@ -1,5 +1,5 @@
 # 菜单样式 (asked by the owner after feedback #258): Settings › 常规 › 外观 has a row under 菜单颜色 with
-# Windows 11 (the default) and 经典. With 经典 the fence menu and the tray menu are the menus Windows
+# Windows 11 (the default) and 紧凑. With 紧凑 the fence menu and the tray menu are the menus Windows
 # draws, as up to 0.5.1; before, only the environment variable PECOFENCE_CLASSIC_MENUS did that.
 #   the command line sets it, and the next menu that opens has the other look (no restart)
 #   the settings page has the row, saves the choice, and the next menu follows
@@ -52,13 +52,13 @@ Start-Sleep -Seconds 5
 Check 'the default is windows11' ((MsSetting) -eq 'windows11') (MsSetting)
 $t = MsTray; $f = MsFence
 Check 'Windows 11: the tray menu and the fence menu have rows 32 DIPs apart in the look of Windows 11''s menus' ((MsIsW11 $t) -and (MsIsW11 $f)) "tray $($t.dip) DIPs, fence $($f.dip) DIPs; $($f.look)"
-$out = "$(Pf settings set menuStyle classic 2>&1)"
-Check 'the command line takes menuStyle classic' ((MsSetting) -eq 'classic') $out
+$out = "$(Pf settings set menuStyle compact 2>&1)"
+Check 'the command line takes menuStyle compact' ((MsSetting) -eq 'compact') $out
 $t = MsTray; $f = MsFence
-Check '经典: the next tray menu and fence menu are Windows'' classic menus, without a restart' ((MsIsClassic $t) -and (MsIsClassic $f)) "tray $($t.dip) DIPs, fence $($f.dip) DIPs; $($f.look)"
-Check '经典: the log says the setting made them classic' ($f.look -match 'reason="?the setting menuStyle is classic' -and $f.look -match 'forced=false') $f.look
+Check '紧凑: the next tray menu and fence menu are Windows'' classic menus, without a restart' ((MsIsClassic $t) -and (MsIsClassic $f)) "tray $($t.dip) DIPs, fence $($f.dip) DIPs; $($f.look)"
+Check '紧凑: the log says the setting made them so' ($f.look -match 'reason="?the setting menuStyle is compact' -and $f.look -match 'forced=false') $f.look
 $set = MsLog 'menu style set'
-Check 'the log has the change of the setting' ($set -match 'style=Classic') $set
+Check 'the log has the change of the setting' ($set -match 'style=Compact') $set
 Pf settings set menuStyle windows11 | Out-Null
 $t = MsTray
 Check 'Windows 11 again: the next tray menu has the look back' (MsIsW11 $t) "tray $($t.dip) DIPs; $($t.look)"
@@ -67,12 +67,12 @@ if ($PfDebugBuild) {
   Case 'the settings page has the row and saves the choice'
   Check 'settings open over CDP' (PfSettings)
   $card = Js "(() => { const s = document.querySelector('[data-bind=menuStyle]'); if (!s) return null; const c = s.closest('.card'); return { title: c.querySelector('.t').textContent, line: c.querySelector('.s').hidden ? '' : c.querySelector('.s').textContent, above: !!(c.previousElementSibling && c.previousElementSibling.querySelector('[data-bind=menuColor]')), options: [...s.options].map(o => o.value + '=' + o.textContent).join(' | '), value: s.value, off: s.disabled }; })()"
-  Check 'the row 菜单样式 is right under 菜单颜色, with Windows 11 and 经典, Windows 11 chosen, no line of text under its title' ($card -and $card.title -eq '菜单样式' -and $card.line -eq '' -and $card.above -and $card.options -eq 'windows11=Windows 11 | classic=经典' -and $card.value -eq 'windows11' -and -not $card.off) "$($card | ConvertTo-Json -Compress)"
+  Check 'the row 菜单样式 is right under 菜单颜色, with Windows 11 and 紧凑, Windows 11 chosen, no line of text under its title' ($card -and $card.title -eq '菜单样式' -and $card.line -eq '' -and $card.above -and $card.options -eq 'windows11=Windows 11 | compact=紧凑' -and $card.value -eq 'windows11' -and -not $card.off) "$($card | ConvertTo-Json -Compress)"
   $r = PageRect '[data-bind=menuStyle]'
   if ($r) { Crop 'page-menu-style' ($r.x - 560) ($r.y - 110) 760 220 | Out-Null }
-  Js "(() => { const s = document.querySelector('[data-bind=menuStyle]'); s.value = 'classic'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null
+  Js "(() => { const s = document.querySelector('[data-bind=menuStyle]'); s.value = 'compact'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null
   Start-Sleep -Milliseconds 900
-  Check 'choosing 经典 on the page saves it' ((MsSetting) -eq 'classic') (MsSetting)
+  Check 'choosing 紧凑 on the page saves it' ((MsSetting) -eq 'compact') (MsSetting)
   $t = MsTray
   Check 'after the page: the next tray menu is the classic one' (MsIsClassic $t) "tray $($t.dip) DIPs; $($t.look)"
   [Mss]::PostMessageW([G]::FindWindowW('PecoFence.Settings', [NullString]::Value), 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
@@ -80,12 +80,12 @@ if ($PfDebugBuild) {
 }
 
 Case 'the choice is kept over a restart'
-Pf settings set menuStyle classic | Out-Null
+Pf settings set menuStyle compact | Out-Null
 PfQuit
 PfStart -Lang 'zh-CN'
 Start-Sleep -Seconds 5
 $t = MsTray
-Check 'after a restart the setting is classic and the tray menu is the classic one' ((MsSetting) -eq 'classic' -and (MsIsClassic $t)) "setting $(MsSetting), tray $($t.dip) DIPs; $($t.look)"
+Check 'after a restart the setting is compact and the tray menu is the classic one' ((MsSetting) -eq 'compact' -and (MsIsClassic $t)) "setting $(MsSetting), tray $($t.dip) DIPs; $($t.look)"
 
 Case 'PECOFENCE_CLASSIC_MENUS makes the menus classic whatever the setting says'
 Pf settings set menuStyle windows11 | Out-Null
@@ -100,7 +100,7 @@ Check 'the log names the variable and says the setting had no say' ($t.look -mat
 if ($PfDebugBuild) {
   Check 'settings open over CDP' (PfSettings)
   $card = Js "(() => { const s = document.querySelector('[data-bind=menuStyle]'); const c = s.closest('.card'); return { line: c.querySelector('.s').hidden ? '' : c.querySelector('.s').textContent, off: s.disabled, grey: c.classList.contains('disabled') }; })()"
-  Check 'the row is off, and the line under its title says why' ($card.off -and $card.grey -and $card.line -eq '设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是经典样式') "$($card | ConvertTo-Json -Compress)"
+  Check 'the row is off, and the line under its title says why' ($card.off -and $card.grey -and $card.line -eq '设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式') "$($card | ConvertTo-Json -Compress)"
   $r = PageRect '[data-bind=menuStyle]'
   if ($r) { Crop 'page-menu-style-forced' ($r.x - 560) ($r.y - 110) 760 220 | Out-Null }
   [Mss]::PostMessageW([G]::FindWindowW('PecoFence.Settings', [NullString]::Value), 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null

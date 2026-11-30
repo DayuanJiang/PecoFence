@@ -1128,19 +1128,19 @@ async function runTests() {
     const patch = frame.contentWindow.testMessages.filter(m => m.type === 'patchSettings').at(-1);
     assert(patch && patch.settings.menuColor === 'light', 'Not posted: ' + JSON.stringify(patch && patch.settings.menuColor));
   });
-  await test('菜单样式 offers Windows 11 and 经典, posts the choice, and is off with the reason where the menus are classic anyway', async () => {
+  await test('菜单样式 offers Windows 11 and 紧凑, posts the choice, and is off with the reason where the menus are compact anyway', async () => {
     doc = await reset();
     const sel = doc.querySelector('[data-bind=menuStyle]'), card = doc.getElementById('menuStyleCard'), note = card.querySelector('.s');
-    assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'windows11=Windows 11,classic=经典', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
+    assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'windows11=Windows 11,compact=紧凑', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
     assert(sel.value === 'windows11' && !sel.disabled && !card.classList.contains('disabled'), 'Default not shown, or off: ' + sel.value);
     assert(card.previousElementSibling.querySelector('[data-bind=menuColor]'), 'Not right under 菜单颜色');
     assert(note.hidden && note.textContent === '', 'A line under the title: ' + note.textContent);
     const plain = doc.querySelector('[data-bind=theme]').closest('.card');
     assert(card.offsetHeight === plain.offsetHeight, 'Not as tall as a row without a line (颜色模式): ' + card.offsetHeight + ' / ' + plain.offsetHeight);
-    sel.value = 'classic'; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle();
+    sel.value = 'compact'; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle();
     const patch = frame.contentWindow.testMessages.filter(m => m.type === 'patchSettings').at(-1);
-    assert(patch && patch.settings.menuStyle === 'classic', 'Not posted: ' + JSON.stringify(patch && patch.settings.menuStyle));
-    for (const [why, says] of [['windows10', 'Windows 10 的菜单都是经典样式'], ['highContrast', '高对比度主题下，菜单都是经典样式'], ['env', '设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是经典样式']]) {
+    assert(patch && patch.settings.menuStyle === 'compact', 'Not posted: ' + JSON.stringify(patch && patch.settings.menuStyle));
+    for (const [why, says] of [['windows10', 'Windows 10 的菜单都是紧凑样式'], ['highContrast', '高对比度主题下，菜单都是紧凑样式'], ['env', '设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式']]) {
       current().menuStyleForced = why; frame.contentWindow.testRefresh(); await settle();
       assert(sel.disabled && card.classList.contains('disabled') && !note.hidden && note.textContent === says, why + ': disabled ' + sel.disabled + ', line: ' + note.textContent);
     }

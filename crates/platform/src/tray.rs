@@ -657,7 +657,7 @@ impl PopupMenu {
 
     /// This menu holds only PecoFence's own entries: where Windows 11 draws its own menus in
     /// its new look, the rows of this menu and of its submenus are drawn in that look too
-    /// (`menu_w11`); with 菜单样式 set to 经典, on Windows 10, under a high-contrast theme and
+    /// (`menu_w11`); with 菜单样式 set to 紧凑, on Windows 10, under a high-contrast theme and
     /// with `PECOFENCE_CLASSIC_MENUS` set they stay Windows' to draw.
     pub fn windows_11_look(&self) -> &Self {
         self.windows_11_look.set(true);
