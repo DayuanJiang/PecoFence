@@ -8,6 +8,10 @@
 #     good one last. First opening, the details by mouse and by keyboard, a second opening with
 #     the feed stopped, a picture that changes while the page is open and the old file's removal,
 #     a changed cache file, the settings window closed during a job, usage statistics untouched.
+#   Part lang (suite line): a local feed with four plugins: one with both pictures (screenshot.png
+#     and the Chinese screenshot.zh.png of the entry's pictures.zh), one with the English one only,
+#     one with the Chinese one only, one without. zh-CN, a switch to English, 繁體中文 and 日本語 with
+#     the page open, a restart with the feed stopped.
 #   Part live (manual, needs the internet): the real store. First opening, a second opening with
 #     the store out of reach (its address a dead port, as tests/store-unreachable.ps1 does; a
 #     network that hangs is not played), an install from a card, details, the smallest and a wide
@@ -52,9 +56,12 @@ function Publish([int]$n, [int]$aWidth = 640) {
       'jpeg' { MakePicture $shot 640 400 $red -Jpeg }
       'wide' { MakePicture $shot 4097 8 $red }
       'none' { }
+      'both' { MakePicture $shot 640 400 $red; MakePicture "$dir\screenshot.zh.png" 600 375 ($red + 9) }
+      'zh' { MakePicture "$dir\screenshot.zh.png" 600 375 ($red + 9) }
       default { MakePicture $shot 640 400 $red }
     }
-    $files = @(foreach ($f in Get-ChildItem $dir -File) { [ordered]@{ name = $f.Name; size = $f.Length; sha256 = (Sha $f.FullName) } })
+    # The Chinese picture is not among the files: the entry's pictures.zh names it.
+    $files = @(foreach ($f in @(Get-ChildItem $dir -File | Where-Object { $_.Name -ne 'screenshot.zh.png' })) { [ordered]@{ name = $f.Name; size = $f.Length; sha256 = (Sha $f.FullName) } })
     $pic = $files | Where-Object { $_.name -eq 'screenshot.png' }
     if ($pic) { $listed[$k] = $pic.sha256 }
     # After the index has its size and hash: the index lists 7 bytes more (short), the file gets 7 bytes more (long), its last bytes change (changed).
@@ -62,6 +69,8 @@ function Publish([int]$n, [int]$aWidth = 640) {
     if ($kind -eq 'long') { Add-Content -LiteralPath $shot -Value 'longer!' -NoNewline -Encoding Ascii }
     if ($kind -eq 'changed') { $bytes = [IO.File]::ReadAllBytes($shot); $bytes[$bytes.Length - 20] = $bytes[$bytes.Length - 20] -bxor 0xFF; [IO.File]::WriteAllBytes($shot, $bytes) }
     $m.files = $files
+    $zh = Get-Item "$dir\screenshot.zh.png" -ErrorAction SilentlyContinue
+    if ($zh) { $m.pictures = @{ zh = [ordered]@{ name = $zh.Name; size = $zh.Length; sha256 = (Sha $zh.FullName) } }; $listed["$k.zh"] = $m.pictures.zh.sha256 }
     $m
   }
   [IO.File]::WriteAllText("$Feed\index.json", ([ordered]@{ format = 1; serial = $script:Serial; commit = $commit; plugins = @($entries) } | ConvertTo-Json -Depth 8))
@@ -199,6 +208,67 @@ if ($Part -eq 'feed') {
   StopFeed
   $events = @(PfUsageEvents)
   Check 'F7 the pictures record nothing: the page shown, no plugin event' (@($events | Where-Object { $_ -match 'picture' -or $_ -match '^plugin_(install|update|uninstall|fence)' }).Count -eq 0 -and @($events | Where-Object { $_ -eq 'settings.page tools' }).Count -ge 1) (($events | Select-Object -Unique) -join ', ')
+}
+
+if ($Part -eq 'lang') {
+  trap { PfTrap $_; continue }
+  # The English pictures are 640 x 400, the Chinese ones 600 x 375.
+  $script:Kinds = [ordered]@{ a = 'both'; b = 'en'; c = 'zh'; d = 'none' }
+  Case 'G1 a Chinese interface shows the Chinese picture, or the one picture the plugin has'
+  # A feed of its own: no file of an earlier part of this steps file.
+  Remove-Item $Feed, 'C:\pf\run\pfeed.log' -Recurse -Force -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force $Feed | Out-Null
+  StartFeed
+  $listed = Publish 1
+  $env:PECOFENCE_PLUGINS_URL = 'http://127.0.0.1:8733/index.json'
+  PfStart -Lang zh-CN
+  $script:Config = Split-Path (PfJson status).configPath
+  $ok = ToolsPage
+  $shown = PicsDone
+  Check 'G1 zh-CN: the Chinese picture where the plugin has one, else its English one, the glyph without any' ($ok -and $shown -eq 'a:600x375 b:640x400 c:600x375 d:glyph') $shown
+  $hash = [string](Js "document.querySelector('.pl-row[data-plugin=pfp-a] .pl-pic').dataset.picture")
+  Check 'G1 the card of the plugin with both names the SHA-256 of the Chinese one' ($hash -eq $listed['a.zh'] -and $hash -ne $listed['a']) $hash
+  $want = @(@('a.zh', 'b', 'c.zh') | ForEach-Object { "$($listed[$_]).png" } | Sort-Object)
+  Check 'G1 three pictures downloaded and kept; the English one of the plugin with both is not fetched' ((N 'plugins: picture downloaded.*saved=true') -eq 3 -and ((Cache) -join ' ') -eq ($want -join ' ')) "downloaded=$(N 'plugins: picture downloaded') $((Cache) -join ' ')"
+  $fed = @(Get-Content 'C:\pf\run\pfeed.log' | Where-Object { $_ -match 'screenshot' } | ForEach-Object { ($_ -split ' ')[1] -replace '^/a+1/plugins/pfp-', '' })
+  Check 'G1 the feed was asked for these three files' (($fed -join ' ') -eq 'a/screenshot.zh.png b/screenshot.png c/screenshot.zh.png') ($fed -join ' ')
+  ListShot 'lang-zh-CN'
+
+  Case 'G2 the language changes while the page is open'
+  Pf settings set language en | Out-Null
+  $a = JsWait "(() => { const i = document.querySelector('.pl-row[data-plugin=pfp-a] .pl-pic img'); return i && i.complete && i.naturalWidth === 640; })()" 30
+  $shown = PicsDone
+  Check 'G2 English: the English picture where the plugin has one, else its Chinese one' ([bool]$a -and $shown -eq 'a:640x400 b:640x400 c:600x375 d:glyph') $shown
+  $asked = PfWaitLog 'plugins: pictures asked asked=1' 5
+  $files = Cache
+  Check 'G2 one picture was asked for and downloaded; the Chinese one of that plugin stays in the folder' ([bool]$asked -and (N 'plugins: picture downloaded') -eq 4 -and $files.Count -eq 4 -and $files -contains "$($listed['a']).png" -and $files -contains "$($listed['a.zh']).png") "$asked downloaded=$(N 'plugins: picture downloaded') files=$($files.Count)"
+  ListShot 'lang-en'
+  $asks = N 'plugins: pictures asked'
+  Pf settings set language zh-TW | Out-Null
+  $a = JsWait "(() => { const i = document.querySelector('.pl-row[data-plugin=pfp-a] .pl-pic img'); return i && i.complete && i.naturalWidth === 600; })()" 30
+  $tw = PicsDone
+  Pf settings set language ja | Out-Null
+  $b = JsWait "(() => { const i = document.querySelector('.pl-row[data-plugin=pfp-a] .pl-pic img'); return i && i.complete && i.naturalWidth === 640; })()" 30
+  $ja = PicsDone
+  Check 'G2 繁體中文 shows the Chinese pictures, 日本語 the English ones' ([bool]$a -and [bool]$b -and $tw -eq 'a:600x375 b:640x400 c:600x375 d:glyph' -and $ja -eq 'a:640x400 b:640x400 c:600x375 d:glyph') "zh-TW $tw | ja $ja"
+  Check 'G2 the page had both by then: nothing more was asked or downloaded' ((N 'plugins: pictures asked') -eq $asks -and (N 'plugins: picture downloaded') -eq 4) "asked=$((N 'plugins: pictures asked') - $asks) downloaded=$(N 'plugins: picture downloaded')"
+
+  Case 'G3 a restart with the feed stopped: both languages from the folder'
+  PageClose
+  PfQuit
+  StopFeed
+  PfStart -Lang en
+  # Counted from here: after a restart the earlier log is there once more.
+  $hits = N 'plugins: picture from the cache'; $down = N 'plugins: picture downloaded'
+  $ok = ToolsPage
+  $en = PicsDone
+  Pf settings set language zh-CN | Out-Null
+  $a = JsWait "(() => { const i = document.querySelector('.pl-row[data-plugin=pfp-a] .pl-pic img'); return i && i.complete && i.naturalWidth === 600; })()" 30
+  $zh = PicsDone
+  Check 'G3 English, then 简体中文: each shows its pictures' ($ok -and [bool]$a -and $en -eq 'a:640x400 b:640x400 c:600x375 d:glyph' -and $zh -eq 'a:600x375 b:640x400 c:600x375 d:glyph') "en $en | zh-CN $zh"
+  Check 'G3 the four pictures came from the folder, none was downloaded' ((N 'plugins: picture from the cache') - $hits -eq 4 -and (N 'plugins: picture downloaded') -eq $down -and (Cache).Count -eq 4) "cache hits=$((N 'plugins: picture from the cache') - $hits) downloaded=$((N 'plugins: picture downloaded') - $down) files=$((Cache).Count)"
+  PageClose
+  PfQuit
 }
 
 if ($Part -eq 'live') {

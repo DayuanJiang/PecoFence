@@ -551,6 +551,18 @@ pub struct Entry {
     /// never for an install or an update ([`Index::offer`]).
     #[serde(default, rename = "standIn")]
     pub stand_in: bool,
+    /// The plugin's pictures besides `screenshot.png` of its files.
+    #[serde(default)]
+    pub pictures: Pictures,
+}
+
+/// An entry's pictures that are not among its files: PecoFence 0.5.0 to 0.5.2 refuse a light
+/// plugin whose files have another name, and ignore this field.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Pictures {
+    /// The Chinese picture, [`PICTURE_ZH`].
+    #[serde(default)]
+    pub zh: Option<FileEntry>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -576,14 +588,24 @@ impl Index {
 
 /// A plugin's picture among its files: 设置 › 小工具 shows it; an install leaves it out.
 pub const PICTURE: &str = "screenshot.png";
+/// The same picture with Chinese texts, of the entry's `pictures.zh`.
+pub const PICTURE_ZH: &str = "screenshot.zh.png";
 /// The most pixels a side of a picture may have. A PNG within its 300 KB can declare tens of
 /// thousands a side, which the settings page would decode into gigabytes.
 pub const PICTURE_SIDE: u32 = 4096;
 
 impl Entry {
-    /// The plugin's picture as the index lists it.
-    pub fn picture(&self) -> Option<&FileEntry> {
-        self.files.iter().find(|f| f.name == PICTURE)
+    /// The plugin's picture for the interface language `lang`, as the index lists it: the
+    /// Chinese one for zh-CN and zh-TW, `screenshot.png` for every other language; a plugin
+    /// with one of the two shows that one in every language.
+    pub fn picture(&self, lang: &str) -> Option<&FileEntry> {
+        let english = self.files.iter().find(|f| f.name == PICTURE);
+        let chinese = self.pictures.zh.as_ref();
+        if lang.starts_with("zh") {
+            chinese.or(english)
+        } else {
+            english.or(chinese)
+        }
     }
 }
 
@@ -621,7 +643,8 @@ impl Index {
     pub fn picture_files(&self) -> Vec<String> {
         let listed = self.plugins.iter().filter(|e| !e.stand_in);
         listed
-            .filter_map(|e| Some(picture_file(&e.picture()?.sha256)))
+            .flat_map(|e| (e.files.iter().filter(|f| f.name == PICTURE)).chain(&e.pictures.zh))
+            .map(|f| picture_file(&f.sha256))
             .collect()
     }
 }
@@ -938,6 +961,11 @@ pub fn check_entry(e: &Entry) -> Result<(), String> {
     }
     if e.files.len() > MAX_FILES || total > MAX_TOTAL {
         return Err(format!("{id}: too many files or bytes"));
+    }
+    let max = FILES.iter().find(|f| f.0 == PICTURE).map_or(0, |f| f.1);
+    let bad = |f: &FileEntry| f.name != PICTURE_ZH || f.size > max || !is_hex(&f.sha256, 64);
+    if e.pictures.zh.iter().any(bad) {
+        return Err(format!("{id}: {PICTURE_ZH} too big or without a SHA-256"));
     }
     if e.manifest.api < 3 && !files_of_api2(e) {
         return Err(format!("{id}: files over the sizes of api 2 need api 3"));
@@ -1340,7 +1368,7 @@ mod tests {
             dropped,
             ["big: screenshot.png too big or without a SHA-256"]
         );
-        let picture = |id: &str| i.get(id).unwrap().picture().map(|f| f.sha256.as_str());
+        let picture = |id: &str| i.get(id).unwrap().picture("en").map(|f| f.sha256.as_str());
         assert_eq!(picture("shown"), Some(HASH));
         assert_eq!(picture("plain"), None);
         assert_eq!(
@@ -1348,6 +1376,58 @@ mod tests {
             [format!("{HASH}.png"), format!("{other}.png")]
         );
         assert_eq!(picture_file(HASH), format!("{HASH}.png"));
+    }
+
+    #[test]
+    fn the_picture_follows_the_interface_language() {
+        let (en, zh) = (HASH.replace('d', "e"), HASH.replace('d', "f"));
+        let file = |name: &str, sha: &str| json!({ "name": name, "size": 9, "sha256": sha });
+        let with = |id: &str, english: bool, chinese: Option<serde_json::Value>| {
+            let mut v = entry(id);
+            if english {
+                v["files"].as_array_mut().unwrap().push(file(PICTURE, &en));
+            }
+            if let Some(chinese) = chinese {
+                v["pictures"] = json!({ "zh": chinese });
+            }
+            v
+        };
+        let good = file(PICTURE_ZH, &zh);
+        let mut big = good.clone();
+        big["size"] = (300 * 1024 + 1).into();
+        let plugins = vec![
+            with("both", true, Some(good.clone())),
+            with("english", true, None),
+            with("chinese", false, Some(good.clone())),
+            with("plain", false, None),
+            // Another name (the name goes into an address), over 300 KB, no SHA-256: left out.
+            with("named", true, Some(file("../main.js", &zh))),
+            with("big", true, Some(big)),
+            with("unhashed", true, Some(file(PICTURE_ZH, "abc"))),
+        ];
+        let (i, dropped) = parse_index(&index(plugins)).unwrap();
+        let why = |id: &str| format!("{id}: screenshot.zh.png too big or without a SHA-256");
+        assert_eq!(dropped, [why("named"), why("big"), why("unhashed")]);
+        let picture = |id: &str, lang: &str| {
+            let file = i.get(id).unwrap().picture(lang);
+            file.map(|f| (f.name.as_str(), f.sha256.as_str()))
+        };
+        let (english, chinese) = (Some((PICTURE, &en[..])), Some((PICTURE_ZH, &zh[..])));
+        for lang in ["zh-CN", "zh-TW"] {
+            assert_eq!(picture("both", lang), chinese, "{lang}");
+            assert_eq!(picture("english", lang), english, "{lang}");
+        }
+        for lang in ["en", "ja", "de", "ko"] {
+            assert_eq!(picture("both", lang), english, "{lang}");
+            assert_eq!(picture("english", lang), english, "{lang}");
+        }
+        for lang in ["zh-CN", "zh-TW", "en", "ja"] {
+            assert_eq!(picture("chinese", lang), chinese, "{lang}");
+            assert_eq!(picture("plain", lang), None, "{lang}");
+        }
+        // The cache keeps both pictures of a plugin: a language switch downloads nothing twice.
+        let (en, zh) = (format!("{en}.png"), format!("{zh}.png"));
+        assert_eq!(i.picture_files(), [en.clone(), zh.clone(), en, zh]);
     }
 
     #[test]

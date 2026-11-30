@@ -779,11 +779,11 @@ impl App {
         let (Some(index), Some(host)) = (&self.plugins.index, &self.settings) else {
             return;
         };
-        let test = test_url(self.instance.is_some());
+        let (test, lang) = (test_url(self.instance.is_some()), i18n::language().tag());
         let ids = v["ids"].as_array().map(Vec::as_slice).unwrap_or_default();
         let wanted: Vec<_> = (ids.iter().filter_map(|id| id.as_str()))
             .filter_map(|id| {
-                let file = index.offer(id)?.picture()?.clone();
+                let file = index.offer(id)?.picture(lang)?.clone();
                 let urls = match &test {
                     Some(feed) => vec![list::test_file_url(feed, &index.commit, id, &file.name)],
                     None => list::file_urls(&index.commit, id, &file.name).to_vec(),
@@ -1556,7 +1556,7 @@ impl App {
                     "commandKeys": p.commands.iter().filter_map(|c| Some([c.key.clone()?, list::pick(&c.title, lang).to_string()])).collect::<Vec<_>>(),
                     "state": state, "reason": reason, "page": index.is_some(),
                     // The SHA-256 of its picture in the index; the page asks for the picture.
-                    "picture": index.and_then(|i| i.offer(id)?.picture()).map(|f| &f.sha256),
+                    "picture": index.and_then(|i| i.offer(id)?.picture(lang)).map(|f| &f.sha256),
                     "notes": mine.map(|_| self.plugin_notes(id)),
                     "settings": settings, "fences": fences, "shown": list::shown_key(m),
                 }))

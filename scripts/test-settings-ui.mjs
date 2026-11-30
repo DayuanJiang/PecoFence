@@ -682,6 +682,14 @@ async function runTests() {
     assert(!plRows()[0].querySelector('.pl-pic').childElementCount, 'The old picture stays for a new hash');
     await settle(); await settle();
     assert(plAsks(from).length === 1 && plAsks(from)[0].ids.join() === 'a' && plRows()[0].querySelector('img').naturalWidth === 320, 'A changed picture: ' + JSON.stringify(plAsks(from)));
+    // The first hash again (the interface language was switched and switched back: the host names the plugin's other picture): the page still has it, so it shows at once and nothing is asked.
+    from = frame.contentWindow.testMessages.length;
+    current().plugins.list.find(p => p.id === 'a').picture = 'sha-a';
+    frame.contentWindow.testRefresh();
+    const back = plRows()[0].querySelector('.pl-pic img');
+    assert(back && back.complete && back.naturalWidth === 640, 'The picture the page had before is not shown at once');
+    await settle();
+    assert(!plAsks(from).length, 'A picture the page has was asked for again: ' + JSON.stringify(plAsks(from)));
     // The page is shown again: only the picture that did not come is asked for; so after 重试.
     from = frame.contentWindow.testMessages.length;
     doc.querySelector('[data-page=general]').click();

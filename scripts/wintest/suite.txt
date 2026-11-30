@@ -115,6 +115,8 @@ plugin-media       2   ec2    debug   plugin-media.ps1
 plugin-ui          3   ec2    debug   plugin-ui.ps1
 # The pictures of the plugin cards (the index's screenshot.png) against a local feed: which pictures show and which are refused and why, the kept files, a second opening with the feed stopped, a picture that changes while the page is open, a changed kept file, the settings window closed during a job, the details by mouse and keyboard.
 plugin-pictures    4   ec2    debug   plugin-pictures.ps1
+# A plugin's Chinese picture (screenshot.zh.png, the entry's pictures.zh): a Chinese interface shows it, the others screenshot.png, a plugin with one of the two shows that one; a language switch with the page open; both kept in the folder.
+plugin-pictures-lang 2 ec2    debug   plugin-pictures.ps1            --var Part=lang
 plugin-local       2   ec2    debug   plugin-local.ps1
 plugin-folders     3   ec2    debug   plugin-folders.ps1
 plugin-drag        5   ec2    debug   plugin-drag.ps1
