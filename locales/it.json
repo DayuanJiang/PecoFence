@@ -1047,7 +1047,6 @@
   "托盘菜单，以及栅栏和图标的右键菜单": "Il menu dell’area di notifica e i menu contestuali dei riquadri e delle icone",
   "菜单样式": "Stile dei menu",
   "经典": "Classico",
-  "栅栏菜单和托盘菜单的样子。经典菜单更紧凑": "L’aspetto del menu dei riquadri e del menu dell’area di notifica. I menu classici sono più compatti",
   "Windows 10 的菜单都是经典样式": "In Windows 10 tutti i menu sono classici",
   "高对比度主题下，菜单都是经典样式": "Con un tema a contrasto elevato tutti i menu sono classici",
   "设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是经典样式": "La variabile di ambiente PECOFENCE_CLASSIC_MENUS è impostata, quindi tutti i menu sono classici",

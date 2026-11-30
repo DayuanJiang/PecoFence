@@ -5,7 +5,8 @@
 #   the settings page has the row, saves the choice, and the next menu follows
 #   the choice is kept over a restart
 #   PECOFENCE_CLASSIC_MENUS still makes the menus classic whatever the setting says: the log says so
-#   (forced=true) and the row on the page is off with the reason under its title
+#   (forced=true) and the row on the page is off with the reason under its title (the only time the row
+#   has a line of text there)
 # A debug build (the page is read over CDP):
 #   run.sh --bin target/wintest-bin-debug scripts/wintest/tests/menu-style-switch.ps1     (about 2 minutes)
 # On a release build the page checks are left out. On 0.5.2 the command line refuses menuStyle.
@@ -65,8 +66,8 @@ Check 'Windows 11 again: the next tray menu has the look back' (MsIsW11 $t) "tra
 if ($PfDebugBuild) {
   Case 'the settings page has the row and saves the choice'
   Check 'settings open over CDP' (PfSettings)
-  $card = Js "(() => { const s = document.querySelector('[data-bind=menuStyle]'); if (!s) return null; const c = s.closest('.card'); return { title: c.querySelector('.t').textContent, line: c.querySelector('.s').textContent, above: !!(c.previousElementSibling && c.previousElementSibling.querySelector('[data-bind=menuColor]')), options: [...s.options].map(o => o.value + '=' + o.textContent).join(' | '), value: s.value, off: s.disabled }; })()"
-  Check 'the row 菜单样式 is right under 菜单颜色, with Windows 11 and 经典, Windows 11 chosen' ($card -and $card.title -eq '菜单样式' -and $card.above -and $card.options -eq 'windows11=Windows 11 | classic=经典' -and $card.value -eq 'windows11' -and -not $card.off) "$($card | ConvertTo-Json -Compress)"
+  $card = Js "(() => { const s = document.querySelector('[data-bind=menuStyle]'); if (!s) return null; const c = s.closest('.card'); return { title: c.querySelector('.t').textContent, line: c.querySelector('.s').hidden ? '' : c.querySelector('.s').textContent, above: !!(c.previousElementSibling && c.previousElementSibling.querySelector('[data-bind=menuColor]')), options: [...s.options].map(o => o.value + '=' + o.textContent).join(' | '), value: s.value, off: s.disabled }; })()"
+  Check 'the row 菜单样式 is right under 菜单颜色, with Windows 11 and 经典, Windows 11 chosen, no line of text under its title' ($card -and $card.title -eq '菜单样式' -and $card.line -eq '' -and $card.above -and $card.options -eq 'windows11=Windows 11 | classic=经典' -and $card.value -eq 'windows11' -and -not $card.off) "$($card | ConvertTo-Json -Compress)"
   $r = PageRect '[data-bind=menuStyle]'
   if ($r) { Crop 'page-menu-style' ($r.x - 560) ($r.y - 110) 760 220 | Out-Null }
   Js "(() => { const s = document.querySelector('[data-bind=menuStyle]'); s.value = 'classic'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null
@@ -98,7 +99,7 @@ Check 'with the variable set and the setting on Windows 11 the tray menu is the 
 Check 'the log names the variable and says the setting had no say' ($t.look -match 'PECOFENCE_CLASSIC_MENUS is set' -and $t.look -match 'forced=true') $t.look
 if ($PfDebugBuild) {
   Check 'settings open over CDP' (PfSettings)
-  $card = Js "(() => { const s = document.querySelector('[data-bind=menuStyle]'); const c = s.closest('.card'); return { line: c.querySelector('.s').textContent, off: s.disabled, grey: c.classList.contains('disabled') }; })()"
+  $card = Js "(() => { const s = document.querySelector('[data-bind=menuStyle]'); const c = s.closest('.card'); return { line: c.querySelector('.s').hidden ? '' : c.querySelector('.s').textContent, off: s.disabled, grey: c.classList.contains('disabled') }; })()"
   Check 'the row is off, and the line under its title says why' ($card.off -and $card.grey -and $card.line -eq '设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是经典样式') "$($card | ConvertTo-Json -Compress)"
   $r = PageRect '[data-bind=menuStyle]'
   if ($r) { Crop 'page-menu-style-forced' ($r.x - 560) ($r.y - 110) 760 220 | Out-Null }

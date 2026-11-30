@@ -820,16 +820,18 @@ async function runTests() {
     assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'windows11=Windows 11,classic=经典', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
     assert(sel.value === 'windows11' && !sel.disabled && !card.classList.contains('disabled'), 'Default not shown, or off: ' + sel.value);
     assert(card.previousElementSibling.querySelector('[data-bind=menuColor]'), 'Not right under 菜单颜色');
-    assert(note.textContent === '栅栏菜单和托盘菜单的样子。经典菜单更紧凑', 'Line under the title: ' + note.textContent);
+    assert(note.hidden && note.textContent === '', 'A line under the title: ' + note.textContent);
+    const plain = doc.querySelector('[data-bind=theme]').closest('.card');
+    assert(card.offsetHeight === plain.offsetHeight, 'Not as tall as a row without a line (颜色模式): ' + card.offsetHeight + ' / ' + plain.offsetHeight);
     sel.value = 'classic'; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle();
     const patch = frame.contentWindow.testMessages.filter(m => m.type === 'patchSettings').at(-1);
     assert(patch && patch.settings.menuStyle === 'classic', 'Not posted: ' + JSON.stringify(patch && patch.settings.menuStyle));
     for (const [why, says] of [['windows10', 'Windows 10 的菜单都是经典样式'], ['highContrast', '高对比度主题下，菜单都是经典样式'], ['env', '设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是经典样式']]) {
       current().menuStyleForced = why; frame.contentWindow.testRefresh(); await settle();
-      assert(sel.disabled && card.classList.contains('disabled') && note.textContent === says, why + ': disabled ' + sel.disabled + ', line: ' + note.textContent);
+      assert(sel.disabled && card.classList.contains('disabled') && !note.hidden && note.textContent === says, why + ': disabled ' + sel.disabled + ', line: ' + note.textContent);
     }
     current().menuStyleForced = null; frame.contentWindow.testRefresh(); await settle();
-    assert(!sel.disabled && !card.classList.contains('disabled') && note.textContent === '栅栏菜单和托盘菜单的样子。经典菜单更紧凑', 'Not on again: ' + note.textContent);
+    assert(!sel.disabled && !card.classList.contains('disabled') && note.hidden && note.textContent === '', 'Not on again: ' + note.textContent);
   });
   await test('字体 lists 默认 and the installed families, each in its face, and posts the choice (feedback #208)', async () => {
     doc = await reset();
