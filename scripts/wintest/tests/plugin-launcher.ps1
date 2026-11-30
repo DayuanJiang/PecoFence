@@ -285,7 +285,7 @@ if ($Part -eq 'A') {
     Js "window.chrome.webview.postMessage({ type: 'action', name: 'pluginsRefresh' })" | Out-Null
     PageClick 'nav a[data-page=tools]'; Start-Sleep -Seconds 3
     $box = "plk-$fid-show"
-    Js "(() => { for (let i = 0; i < 12; i++) { const r = [...document.querySelectorAll('#pluginList .pl-row')].find(r => r.getAttribute('aria-expanded') !== 'true'); if (!r) break; r.click(); } const b = document.getElementById('$box'); if (b) b.scrollIntoView({ block: 'center' }); return !!b; })()" | Out-Null
+    Js "(() => { for (let i = 0; i < 12; i++) { const r = [...document.querySelectorAll('#pluginList .pl-row')].find(r => !(r.classList.contains('open') || r.getAttribute('aria-expanded') === 'true')); if (!r) break; r.click(); } const b = document.getElementById('$box'); if (b) b.scrollIntoView({ block: 'center' }); return !!b; })()" | Out-Null
     Start-Sleep -Milliseconds 500; PageClick "#$box"; Start-Sleep -Milliseconds 500
     Key $vk
     $help = Js "(document.getElementById('${box}Help') || {}).innerText"

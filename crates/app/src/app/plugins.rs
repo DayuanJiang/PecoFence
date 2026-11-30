@@ -293,9 +293,9 @@ fn download(
 /// index's; else it is downloaded, checked ([`list::picture_refused`]) and written there, in
 /// place: a torn file fails the check at its next read and comes again. The address that gave
 /// the picture before is asked first. When no address answers for a picture, the pictures left
-/// are not tried (each would wait as long), and none is fetched once `window`, the settings
-/// window, is gone. First, the files in `dir` that are not in `keep` (pictures the index no
-/// longer names) are deleted.
+/// are not downloaded (each would wait as long): they come from `dir` or not at all. Nothing is
+/// handed over once `window`, the settings window, is gone. First, the files in `dir` that are
+/// not in `keep` (pictures the index no longer names) are deleted.
 fn pictures_job(
     wanted: Vec<(String, list::FileEntry, Vec<String>)>,
     dir: &Path,
@@ -316,9 +316,9 @@ fn pictures_job(
             "plugins: pictures the index no longer names removed"
         );
     }
-    let (mut first, mut wanted) = (0, wanted.into_iter());
-    while let Some((id, file, urls)) = wanted.next() {
-        let left = wanted.len() + 1;
+    let (mut first, mut dead, total) = (0, false, wanted.len());
+    for (n, (id, file, urls)) in wanted.into_iter().enumerate() {
+        let left = total - n;
         if !pecofence_platform::desktop::is_window(HWND(window as *mut core::ffi::c_void)) {
             return tracing::info!(
                 left,
@@ -329,11 +329,7 @@ fn pictures_job(
         let refused = |b: &[u8]| list::picture_refused(&file, b, &http::sha256_hex(b));
         let cached = std::fs::read(&path).ok().filter(|b| match refused(b) {
             Some(reason) => {
-                tracing::warn!(
-                    id,
-                    reason,
-                    "plugins: cached picture refused, downloaded again"
-                );
+                tracing::warn!(id, reason, "plugins: cached picture refused");
                 false
             }
             None => true,
@@ -342,6 +338,10 @@ fn pictures_job(
             let size = bytes.len();
             tracing::info!(id, size, "plugins: picture from the cache");
             done(Done::Picture(id, file.sha256, Some(base64(&bytes))));
+            continue;
+        }
+        if dead {
+            done(Done::Picture(id, file.sha256, None));
             continue;
         }
         // An answer that is no picture (another status, more bytes than the index lists) says
@@ -361,16 +361,16 @@ fn pictures_job(
         });
         let Some((at, bytes)) = got else {
             done(Done::Picture(id, file.sha256, None));
-            if reached {
-                continue;
+            if !reached {
+                // No address answered: each picture left would wait as long.
+                dead = true;
+                let left = left - 1;
+                tracing::warn!(
+                    left,
+                    "plugins: no address answered for a picture, those left come from the cache only"
+                );
             }
-            // No address answered: each picture left would wait as long.
-            let left = left - 1;
-            tracing::warn!(
-                left,
-                "plugins: no address answered for a picture, pictures left untried"
-            );
-            return wanted.for_each(|(id, file, _)| done(Done::Picture(id, file.sha256, None)));
+            continue;
         };
         first = at;
         let picture = match refused(&bytes) {

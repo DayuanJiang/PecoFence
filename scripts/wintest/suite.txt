@@ -113,6 +113,8 @@ plugin-launcher    5   ec2    debug   plugin-launcher.ps1
 plugin-seeing      4   ec2    debug   plugin-seeing.ps1
 plugin-media       2   ec2    debug   plugin-media.ps1
 plugin-ui          3   ec2    debug   plugin-ui.ps1
+# The pictures of the plugin cards (the index's screenshot.png) against a local feed: which pictures show and which are refused and why, the kept files, a second opening with the feed stopped, a picture that changes while the page is open, a changed kept file, the settings window closed during a job, the details by mouse and keyboard.
+plugin-pictures    4   ec2    debug   plugin-pictures.ps1
 plugin-local       2   ec2    debug   plugin-local.ps1
 plugin-folders     3   ec2    debug   plugin-folders.ps1
 plugin-drag        5   ec2    debug   plugin-drag.ps1
@@ -372,6 +374,8 @@ index3-fallback    2   ec2    release plugin-index3.ps1             --var Part=f
 # The live plugin store (the published index, not a test feed): the old tools move to the store's plugins; a debug build also lists the store and installs Translator and Emoji Picker. Needs the internet: run it after a change of the store's tools.
 plugin-live-old    1   manual release plugin-live.ps1                --var Part=old
 plugin-live-new    1   manual debug   plugin-live.ps1                --var Part=new
+# The plugin cards with the real store: first opening, a second one with the store out of reach, an install from a card, details, window sizes, languages and colour modes. Needs the internet.
+plugin-pictures-live 4 manual debug   plugin-pictures.ps1            --var Part=live
 index3-old         2   manual release plugin-index3.ps1             --var Part=old
 # Round 2026-11-27: the wheel over a note that is a plugin's (feedback #233) and over one without a plugin, in every state; the Peek's shortcuts for a clicked file under every way of opening it (feedback #240); a key right after Delete (Windows' hidden progress window took it, Esc ended PecoFence).
 fb-note-wheel      1   ec2    release fb-note-wheel.ps1

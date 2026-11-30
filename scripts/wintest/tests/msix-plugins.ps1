@@ -55,7 +55,7 @@ function InstallVia($name) {
   return $d
 }
 function UninstallVia($name, $id) {
-  Js "(() => { const r = [...document.querySelectorAll('#pluginList .pl-row')].find(r => r.textContent.startsWith('$name')); if (r.getAttribute('aria-expanded') !== 'true') r.click(); return true; })()" | Out-Null
+  Js "(() => { const r = [...document.querySelectorAll('#pluginList .pl-row')].find(r => r.textContent.startsWith('$name')); if (!(r.classList.contains('open') || r.getAttribute('aria-expanded') === 'true')) r.click(); return true; })()" | Out-Null
   Start-Sleep -Milliseconds 600
   Js "[...document.querySelectorAll('#pluginList .pl-detail[data-plugin=$id] button')].find(b => b.textContent === 'Uninstall').click()" | Out-Null
   Start-Sleep -Milliseconds 400
