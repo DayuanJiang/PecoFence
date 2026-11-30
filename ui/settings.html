@@ -517,6 +517,7 @@
   .pl-head > .pl-pic { flex: 0 1 320px; }
   .pl-head > div:last-child { flex: 1 1 200px; min-width: 0; }
   .pl-head .pl-title { font-size: 14px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+  .pl-head .s { text-wrap: wrap; }
   .pl-head button { margin-top: 8px; }
   .pl-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
   .pl-tags span { font-size: 12px; line-height: 18px; padding: 0 6px; border-radius: 4px; background: var(--subtle); color: var(--text2); }
@@ -611,7 +612,7 @@
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } ::details-content { transition: none !important; } ::picker(select) { transition: none !important; } }
   @media (forced-colors: active) {
     .card { border-color: CanvasText; }
-    #pluginList > .pl-row.open { border-color: Highlight; box-shadow: inset 0 0 0 1px Highlight; } .pl-pic { border-color: CanvasText; }
+    #pluginList > .card.child.pl-row.open { border: 2px solid Highlight; padding: 7px 7px 9px; } .pl-pic { border-color: CanvasText; }
     .toggle, .swatch, .slider input, .slider-ticks { forced-color-adjust: none; }
     .slider input::-webkit-slider-runnable-track { background: linear-gradient(to right, Highlight var(--fill, 0), ButtonText var(--fill, 0)); }
     .slider input::-webkit-slider-thumb { border-color: ButtonFace; background: Highlight; box-shadow: 0 0 0 1px ButtonText; }
