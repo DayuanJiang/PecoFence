@@ -184,6 +184,18 @@
   /* A row that a master switch greys out changes with that switch, not ahead of it. */
   .card .t, .card .s, .switch-label { transition: color var(--fast) linear; }
   .card.disabled .t, .card.disabled .s { color: var(--text-disabled); }
+  /* A row's explanation is not shown in the row: an info mark after the title shows it as a tip
+     (showInfo in the script). The line stays in the document as .s.more: the row's controls are
+     described by it and 查找设置 reads it. A line that is a warning, a state or a reason has no
+     .more and shows in the row as before; the mark goes while there is no line behind it. */
+  .card .s.more, .card .info:not(:has(+ .s.more:not(:empty):not([hidden]))) { display: none; }
+  /* The title is inline so the mark follows its last word; a word joiner keeps the two on a line. */
+  .card .t:has(+ .info) { display: inline; } .card .t:has(+ .info)::after { content: "\2060"; }
+  .card .l > div:has(> .info) { text-wrap: pretty; }
+  .card .info { display: inline-block; width: 20px; height: 20px; margin-left: 4px; border-radius: var(--r-control); vertical-align: top; text-align: center; color: var(--text3); }
+  .card .info::before { content: "\E946"; font: 14px/20px "Segoe Fluent Icons", "Segoe MDL2 Assets"; }
+  .card .info:hover, .card .info.open { color: var(--text); background: var(--subtle); }
+  .card.disabled .info { color: var(--text-disabled); }
   .card.disabled button.accent:disabled { color: var(--text-disabled); background: var(--control-disabled); border-color: var(--control-stroke); }
   /* A card or row that another setting shows or hides (see reveal()): it grows open and closes
      with the expander's timing, so what is under it glides instead of jumping. `hidden` is set
@@ -254,10 +266,11 @@
   .slider-track.live .slider-bubble, .slider input:focus-visible ~ .slider-bubble { opacity: 1; }
   /* The tip of an icon button or of a cut text, drawn by the page (`pageTip` in the script) in
      the colours of the slider's value tip. */
-  #pageTip { position: fixed; z-index: 70; left: 0; top: 0; max-width: 320px; padding: 5px 9px 7px; border-radius: 4px; border: 1px solid var(--tip-stroke); background: var(--tip);
+  #pageTip, #infoTip { position: fixed; z-index: 70; left: 0; top: 0; max-width: 320px; padding: 5px 9px 7px; border-radius: 4px; border: 1px solid var(--tip-stroke); background: var(--tip);
     color: var(--text); box-shadow: 0 4px 8px #00000024; font-size: 12px; line-height: 16px; overflow-wrap: anywhere; pointer-events: none; opacity: 0; visibility: hidden;
     transition: opacity var(--faster) linear, visibility 0s var(--faster); }
-  #pageTip.on { opacity: 1; visibility: visible; transition: opacity var(--faster) linear; }
+  #infoTip { max-width: min(380px, 100vw - 16px); text-wrap: pretty; }
+  #pageTip.on, #infoTip.on { opacity: 1; visibility: visible; transition: opacity var(--faster) linear; }
 
   input[type=time], input[type=text], input[type=number], input[type=email], select, button { height: 32px; border-radius: var(--r-control); background: var(--control);
     border: 1px solid var(--control-stroke); border-bottom-color: var(--control-stroke-bottom); font-size: 14px; max-width: 100%; }
@@ -747,7 +760,7 @@
         <select data-bind="theme"><option value="followWindowsMode">跟随 Windows 模式</option><option value="followAppMode">跟随应用模式</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE700;</span><div><div class="t">菜单颜色</div><div class="s">托盘菜单，以及栅栏和图标的右键菜单</div></div></div>
         <select data-bind="menuColor"><option value="followMode">跟随颜色模式</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
-      <div class="card" id="menuStyleCard"><div class="l"><span class="ic">&#xE8FD;</span><div><div class="t">菜单样式</div><div class="s" hidden></div></div></div>
+      <div class="card" id="menuStyleCard"><div class="l"><span class="ic">&#xE8FD;</span><div><div class="t">菜单样式</div><div class="s keep" hidden></div></div></div>
         <select data-bind="menuStyle"><option value="windows11">Windows 11</option><option value="classic">经典</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE8D3;</span><div><div class="t">文字颜色</div><div class="s">图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：每个栅栏按它背后壁纸的明暗选深色或浅色</div></div></div>
         <select data-bind="labelColor"><option value="auto">自动</option><option value="white">白色</option><option value="black">黑色</option></select></div>
@@ -771,7 +784,7 @@
       <div class="card"><div class="l"><span class="ic">&#xE793;</span><div><div class="t">图标融入背景</div><div class="s">图标颜色淡一点，桌面更清爽。鼠标移进栅栏时，里面的图标恢复原色</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="icons.chameleon"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE71B;</span><div><div class="t">显示快捷方式箭头</div><div class="s">和 Windows 桌面一样，在快捷方式图标的左下角显示小箭头</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="icons.shortcutArrows"></div></div>
       <h3>桌面与启动</h3>
-      <div class="card"><div class="l"><span class="ic">&#xE7E8;</span><div><div class="t">随 Windows 启动</div><div class="s" hidden></div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="autostart"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE7E8;</span><div><div class="t">随 Windows 启动</div><div class="s keep" hidden></div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="autostart"></div></div>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE90E;</span><div><div class="t">显示托盘图标</div><div class="s">关闭后，任务栏角落不再显示 PecoFence 的图标，有通知要提醒你时才暂时出现。要打开设置，再启动一次 PecoFence；要退出，点下面的“退出”</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="showTrayIcon"></div></div>
         <div class="card child" id="quitCard" hidden><div class="l"><div><div class="t">退出 PecoFence</div><div class="s">托盘图标隐藏后，从这里退出</div></div></div><button id="quitApp">退出</button></div>
@@ -857,7 +870,7 @@
       <div class="card" id="fenceAutoHeight"><div class="l"><span class="ic">&#xE745;</span><div><div class="t">自动高度</div><div class="s">高度跟随内容行数，内容增减时平滑过渡</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="autoHeight"></div></div>
       <div id="fenceSmartGroup">
       <h3>搜索条件</h3>
-      <div class="card" id="smartSummaryCard"><div class="l"><span class="ic">&#xE721;</span><div><div class="t" id="smartSummary"></div><div class="s" id="smartStatus"></div></div></div>
+      <div class="card" id="smartSummaryCard"><div class="l"><span class="ic">&#xE721;</span><div><div class="t" id="smartSummary"></div><div class="s keep" id="smartStatus"></div></div></div>
         <div class="actions"><button id="smartEverythingBtn" hidden></button><button id="smartRefresh">立即刷新</button><button class="accent" id="smartEdit">编辑条件…</button></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE721;</span><div><div class="t">标题前显示放大镜</div><div class="s">一眼看出这个栅栏会自己更新</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="portalTitleIcon"></div></div>
       </div>
@@ -1009,7 +1022,7 @@
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE78C;</span><div><div class="t">导出 / 导入配置文件</div><div class="s">导出为 JSON 以便迁移到另一台电脑；导入前自动保存快照</div></div></div>
           <div class="actions"><button id="cfgExport">导出…</button><button id="cfgImport">导入…</button></div></div>
-        <div class="card"><div class="l"><span class="ic">&#xE8A5;</span><div><div class="t">配置文件</div><div class="s"><code id="cfgPath"></code></div></div></div><button id="openCfg">打开配置文件夹</button></div>
+        <div class="card"><div class="l"><span class="ic">&#xE8A5;</span><div><div class="t">配置文件</div><div class="s keep"><code id="cfgPath"></code></div></div></div><button id="openCfg">打开配置文件夹</button></div>
         <div class="rows" id="backupList"></div>
       </div>
     </section>
@@ -1020,9 +1033,9 @@
         <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M27 8H14a6 6 0 0 0-6 6v13M37 8h13a6 6 0 0 1 6 6v13M8 37v13a6 6 0 0 0 6 6h13M56 37v13a6 6 0 0 1-6 6H37" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round"/><rect x="22" y="22" width="8" height="8" rx="2" fill="currentColor"/><rect x="35" y="22" width="8" height="8" rx="2" fill="currentColor" opacity=".65"/><rect x="22" y="35" width="8" height="8" rx="2" fill="currentColor" opacity=".65"/><rect x="35" y="35" width="8" height="8" rx="2" fill="currentColor"/></svg>
         <div><div class="name">PecoFence <span id="ver"></span></div><div class="s">开源的 Windows 桌面整理工具</div><div class="s">Apache 2.0 许可证</div><div class="s" id="memDetail">—</div></div>
       </div>
-      <div class="card" id="updateCard" hidden><div class="l"><span class="ic">&#xE895;</span><div><div class="t">更新</div><div class="s" id="updateStatus"></div></div></div><div class="actions"><button id="updateSite" hidden>打开下载页</button><button id="updateAction"></button></div></div>
+      <div class="card" id="updateCard" hidden><div class="l"><span class="ic">&#xE895;</span><div><div class="t">更新</div><div class="s keep" id="updateStatus"></div></div></div><div class="actions"><button id="updateSite" hidden>打开下载页</button><button id="updateAction"></button></div></div>
       <div class="card" id="updateAutoCard" hidden><div class="l"><span class="ic">&#xE823;</span><div><div class="t">自动检查更新</div><div class="s">每天检查一次有没有新版本，有新版本时提醒一次</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="autoCheckUpdates"></div></div>
-      <div class="card"><div class="l"><span class="ic">&#xE9D2;</span><div><div class="t">帮助改进 PecoFence</div><div class="s">发送匿名的使用统计，例如用了哪些功能。文件名、路径和你输入的文字不会发送。</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="usageStats"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE9D2;</span><div><div class="t">帮助改进 PecoFence</div><div class="s keep">发送匿名的使用统计，例如用了哪些功能。文件名、路径和你输入的文字不会发送。</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="usageStats"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE897;</span><div><div class="t">使用手册</div><div class="s">每个功能都有动画演示</div></div></div><button id="openManual">打开</button></div>
       <div class="card" id="rateCard" hidden><div class="l"><span class="ic">&#xE719;</span><div><div class="t">给 PecoFence 评分</div><div class="s">在 Microsoft Store 给它打个分，几秒钟就好。</div></div></div><button id="rateStore">去评分</button></div>
       <div class="card"><div class="l"><span class="ic">&#xE734;</span><div><div class="t">喜欢 PecoFence 吗？</div><div class="s">你的支持能让更多人发现它。</div></div></div><button id="starRepo">在 GitHub 点 Star</button></div>
@@ -1039,7 +1052,7 @@
         <label class="fb-field">内容<textarea id="fbMessage" maxlength="5000" placeholder="说说遇到了什么情况，或者希望怎么改进"></textarea><span class="fb-count" id="fbCount" aria-hidden="true">0 / 5000</span></label>
         <label class="fb-field">邮箱（选填，需要回复时填写）<input type="email" id="fbEmail" maxlength="254" placeholder="name@example.com" autocomplete="email"></label>
       </div>
-      <div class="card"><div class="l"><span class="ic">&#xE9D9;</span><div><div class="t" id="fbAttachTitle">附带诊断日志（不含个人信息）</div><div class="s" id="fbAttachHelp">包括版本号、Windows 版本、缩放比例、语言和运行日志，不包含文件名、路径和栅栏名称</div></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE9D9;</span><div><div class="t" id="fbAttachTitle">附带诊断日志（不含个人信息）</div><div class="s keep" id="fbAttachHelp">包括版本号、Windows 版本、缩放比例、语言和运行日志，不包含文件名、路径和栅栏名称</div></div></div>
         <div class="toggle on" role="switch" tabindex="0" aria-checked="true" aria-labelledby="fbAttachTitle" aria-describedby="fbAttachHelp" id="fbAttach"></div></div>
       <details class="card fb-preview-box" id="fbPreviewBox">
         <summary><div class="l"><span class="ic">&#xE7B3;</span><div><div class="t">查看要发送的内容</div></div></div><span class="ic chev">&#xE70D;</span></summary>
@@ -1048,11 +1061,12 @@
       <div class="fb-foot"><div class="s">反馈只会发给 PecoFence 开发者。</div>
         <button type="button" class="accent" id="fbSend"><span class="idle">发送</span><span class="busy">正在发送…</span></button></div>
       <h3>疑难解答</h3>
-      <div class="card"><div class="l"><span class="ic">&#xE90F;</span><div><div class="t">修复 Windows 桌面图标</div><div class="s" id="desktopIconsStatus"></div></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE90F;</span><div><div class="t">修复 Windows 桌面图标</div><div class="s keep" id="desktopIconsStatus"></div></div></div>
         <div class="actions"><button id="repairIcons">恢复显示桌面图标</button><button id="hideIconsAgain">重新隐藏桌面图标</button></div></div>
     </section>
   </main>
 </div>
+<template id="infoMark"><span class="info" role="img" aria-label="说明"></span></template>
 <div id="seWindow"></div>
 <div class="infobar" id="toast" role="status"><span class="ic" aria-hidden="true"></span><span id="toastText"></span><button id="toastUndo" hidden>撤销</button></div>
 <script>
@@ -1069,6 +1083,12 @@
     toggle.replaceWith(wrap);
     wrap.prepend(toggle);
     wrap.addEventListener('click', e => { if (e.target !== toggle) toggle.click(); });
+  });
+  // A row's explanation goes behind an info mark after its title (the .info rules). A line
+  // marked .keep stays in its row: data, a state, a reason, or what is sent.
+  document.querySelectorAll('main .card .t + .s:not(.keep)').forEach(line => {
+    line.classList.add('more');
+    line.before(document.getElementById('infoMark').content.firstChild.cloneNode());
   });
   const translateStatic = i18n.capture(document);
   translateStatic();
@@ -1465,6 +1485,11 @@
     el.setAttribute('aria-labelledby', title.id);
     if (help) { help.id = 'setting-help-' + i; el.setAttribute('aria-describedby', help.id); }
   });
+  // A line behind its mark describes every control of its row (a button's row had none).
+  document.querySelectorAll('main .card .s.more').forEach((line, i) => {
+    line.id ||= 'row-help-' + i;
+    for (const c of line.closest('.card').querySelectorAll('button, select, input, .toggle, [role=radiogroup]')) if (!c.hasAttribute('aria-describedby')) c.setAttribute('aria-describedby', line.id);
+  });
   const fenceTintSwatches = document.getElementById('fenceTintSwatches');
   fenceTintSwatches.setAttribute('aria-labelledby', fenceTintSwatches.closest('.card').querySelector('.t').id);
   document.getElementById('iconTint').setAttribute('aria-label', t("图标着色"));
@@ -1741,6 +1766,9 @@
     }, 1500);
     const control = card.querySelector('.toggle:not([aria-disabled=true]), select:not([hidden]):not(:disabled), button:not(:disabled), input:not([type=hidden]):not(:disabled)');
     if (control) control.focus({ preventScroll: true });
+    // Found by a word of its line: the line shows, so the pick says why.
+    const mark = cardInfo(card);
+    if (hit.where && mark && hit.where.text === mark.nextElementSibling.textContent.trim()) showInfo(mark, true);
   }
   searchBox.addEventListener('input', renderSearch);
   searchBox.addEventListener('focus', () => { askPinyin(); if (searchBox.value.trim()) renderSearch(); });
@@ -1830,6 +1858,45 @@
   }).observe(document.documentElement, { attributes: true, attributeFilter: ['title'], subtree: true });
   // A press, a key or the wheel hides the tip, as Windows' tips go; the browser's own stays away.
   for (const ev of ['pointerdown', 'keydown', 'wheel']) addEventListener(ev, hidePageTip, true);
+  // An info mark's tip (a box of its own, drawn as the tips above) is its row's line, over the
+  // row (under it when there is no room over it), so it never covers the row's own control. It
+  // shows while the pointer is on the mark, while a control of the row has the keyboard focus,
+  // and after a click or tap on the mark (pinned) until a press elsewhere, a key or the wheel.
+  // The marks are no Tab stops.
+  const infoTip = pageTip.cloneNode();
+  infoTip.id = 'infoTip';
+  document.body.append(infoTip);
+  let infoOn = null, infoPinned = false;
+  for (const ev of ['pointerdown', 'keydown', 'wheel']) addEventListener(ev, hideInfo, true);
+  function placeInfo() {
+    const card = infoOn.closest('.card').getBoundingClientRect(), w = infoTip.offsetWidth, h = infoTip.offsetHeight, over = card.top - h - 4;
+    const x = Math.max(4, Math.min(innerWidth - w - 4, infoOn.parentElement.getBoundingClientRect().left));
+    const y = over >= 4 || innerHeight - card.bottom < h + 8 ? Math.max(4, over) : card.bottom + 4;
+    infoTip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  }
+  function showInfo(mark, pinned) {
+    if (!mark || !mark.offsetWidth) return;
+    hideInfo();
+    infoOn = mark; infoPinned = !!pinned;
+    mark.classList.add('open');
+    infoTip.textContent = mark.nextElementSibling.textContent;
+    placeInfo();
+    infoTip.classList.add('on');
+  }
+  function hideInfo() {
+    if (!infoOn) return;
+    infoOn.classList.remove('open');
+    infoOn = null; infoPinned = false;
+    infoTip.classList.remove('on');
+  }
+  const cardInfo = el => el.closest && el.closest('main .card')?.querySelector('.info');
+  document.addEventListener('pointerover', e => { if (e.target.matches?.('.info') && !infoPinned) showInfo(e.target); });
+  document.addEventListener('pointerout', e => { if (e.target === infoOn && !infoPinned) hideInfo(); });
+  document.addEventListener('click', e => { if (e.target.matches?.('.info')) showInfo(e.target, true); });
+  document.addEventListener('focusin', e => { if (e.target.matches(':focus-visible') && !infoPinned) showInfo(cardInfo(e.target)); });
+  document.addEventListener('focusout', () => { if (!infoPinned) hideInfo(); });
+  // The tip follows its row while the page scrolls, and when a page has come in (its motion).
+  for (const ev of ['scroll', 'animationend']) document.querySelector('main').addEventListener(ev, () => { if (infoOn) placeInfo(); }, { passive: true });
   const get = (obj, path) => path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
   const set = (obj, path, v) => { const ks = path.split('.'); let o = obj; for (let i = 0; i < ks.length - 1; i++) o = o[ks[i]]; o[ks[ks.length - 1]] = v; };
   // Shows or hides a card that depends on another setting, with a motion (the .reveal rules).
@@ -2262,7 +2329,8 @@
       else if (r.recording && quiet) { help = t("没有反应？这个组合键可能已被其他程序占用，请换一个"); tone = 'caution'; }
       else if (r.recording) { help = t("请按下组合键，按 Esc 取消"); tone = ''; }
       helpEl.textContent = help;
-      helpEl.className = 's' + (tone ? ' ' + tone : '');
+      // A warning or the prompt of a recording shows in the row; the plain line is the mark's.
+      helpEl.className = 's' + (tone ? ' ' + tone : v.help && !r.recording ? ' more' : '');
     };
     r.start = () => {
       if (r.recording || box.disabled) return;
@@ -2584,6 +2652,8 @@
     nameCard.classList.toggle('disabled', !iconsShown);
     document.getElementById('fenceLabelLines').disabled = !iconsShown;
     nameCard.querySelector('.s').textContent = iconsShown ? t("不显示时只显示图标，鼠标悬停在图标上可以看到名称") : t("只用于图标视图");
+    // The reason of the greyed row shows in the row.
+    nameCard.querySelector('.s').classList.toggle('more', iconsShown);
     document.getElementById('fencePortalHeading').textContent = t("栅栏页\x04文件夹");
     const tintSel = document.querySelector('[data-fence=tint]');
     const palette = `<option value="">${esc(t("无"))}</option>` + (state.tintPalette || []).map(c => `<option value="${esc(c.hex)}">${esc(t(c.name))}</option>`).join('');

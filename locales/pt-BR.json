@@ -1183,5 +1183,6 @@
   "要打开这 {0} 个项目吗？": "Abrir estes {0} itens?",
   "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Ao desfazer, um arquivo não pôde ir para a Lixeira e não foi excluído. Você pode excluí-lo manualmente.",
   "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "O nome não foi alterado: o novo nome muda a extensão, e isso precisa ser confirmado com Enter na caixa do nome.",
-  "{0} 个图标放不下，点击把它们放进新栅栏": "{0} ícones não cabem. Clique para colocá-los em um novo grupo"
+  "{0} 个图标放不下，点击把它们放进新栅栏": "{0} ícones não cabem. Clique para colocá-los em um novo grupo",
+  "说明": "Mais informações"
 }

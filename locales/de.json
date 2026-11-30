@@ -1183,5 +1183,6 @@
   "要打开这 {0} 个项目吗？": "Diese {0} Elemente öffnen?",
   "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Rückgängig: Eine Datei konnte nicht in den Papierkorb und wurde deshalb nicht gelöscht. Sie können sie selbst löschen.",
   "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "Name nicht geändert: Der neue Name ändert die Erweiterung. Bestätigen Sie das im Namensfeld mit der Eingabetaste.",
-  "{0} 个图标放不下，点击把它们放进新栅栏": "{0} Symbole passen nicht. Klicken, um sie in einen neuen Bereich zu legen"
+  "{0} 个图标放不下，点击把它们放进新栅栏": "{0} Symbole passen nicht. Klicken, um sie in einen neuen Bereich zu legen",
+  "说明": "Mehr Informationen"
 }

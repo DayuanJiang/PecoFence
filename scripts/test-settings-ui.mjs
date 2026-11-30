@@ -3826,6 +3826,169 @@ async function runTests() {
     } finally { frame.style.width = was; }
     doc = await reset();
   });
+  // The explanations of the rows: behind an info mark, shown as a tip.
+  const infoTip = () => doc.getElementById('infoTip');
+  const tipOn = () => infoTip().classList.contains('on');
+  const rectOf = el => el.getBoundingClientRect();
+  const apart = (a, b) => a.bottom <= b.top || a.top >= b.bottom || a.right <= b.left || a.left >= b.right;
+  const pointer = (el, type) => el.dispatchEvent(new frame.contentWindow.PointerEvent(type, { bubbles: true, cancelable: true }));
+  const markOf = sel => doc.querySelector(sel).closest('.card').querySelector('.info');
+  await test('Info marks: a row\'s explanation is behind a mark; data, states and what is sent stay in the row', async () => {
+    doc = await reset();
+    const lines = [...doc.querySelectorAll('main .card .s.more')], marks = [...doc.querySelectorAll('main .card .info')];
+    assert(lines.length >= 80 && marks.length === lines.length && marks.every(m => m.nextElementSibling.matches('.s.more') && m.previousElementSibling.matches('.t')), 'Marks and lines: ' + marks.length + ' / ' + lines.length);
+    const shown = [];
+    for (const page of doc.querySelectorAll('.page')) {
+      doc.querySelector('nav a[data-page=' + page.id.replace('page-', '') + ']').click();
+      shown.push(...[...page.querySelectorAll('.card .s.more')].filter(s => s.offsetHeight).map(s => s.textContent));
+      // A mark shows exactly where a line with text is behind it.
+      for (const m of page.querySelectorAll('.card .info')) {
+        const line = m.nextElementSibling, has = !line.hidden && !!line.textContent;
+        assert(!m.closest('.card').offsetHeight || !!m.offsetWidth === has, 'Mark of ' + m.previousElementSibling.textContent + ' shown: ' + !!m.offsetWidth);
+      }
+    }
+    assert(!shown.length, 'Lines still in their rows: ' + shown.join(' | '));
+    // The title's text is the title alone (查找设置 reads it), the mark is named and no Tab stop.
+    const language = doc.querySelector('[data-bind=language]').closest('.card'), mark = language.querySelector('.info');
+    assert(language.querySelector('.t').textContent === '显示语言' && mark.getAttribute('aria-label') === '说明' && mark.getAttribute('role') === 'img' && mark.tabIndex === -1, 'Mark: ' + mark.outerHTML);
+    // The controls of the row are described by the hidden line, a button's row too.
+    const described = el => doc.getElementById(el.getAttribute('aria-describedby') || '-')?.textContent || '';
+    assert(described(doc.querySelector('[data-bind=language]')).includes('立即切换界面语言'), 'The language list is not described by its line');
+    assert(described(doc.getElementById('fenceDock')).includes('贴到屏幕顶边'), 'The 停靠 button is not described by its line');
+    // The row is as high as a row without a line, its title in the middle as there.
+    doc.querySelector('[data-page=general]').click();
+    const plain = doc.querySelector('[data-bind=theme]').closest('.card'), mid = c => { const t = rectOf(c.querySelector('.t')), r = rectOf(c); return Math.round(t.top + t.height / 2 - r.top); };
+    assert(language.offsetHeight === plain.offsetHeight && language.offsetHeight === 68 && Math.abs(mid(language) - mid(plain)) <= 1, 'Row heights ' + language.offsetHeight + ' / ' + plain.offsetHeight + ', title middles ' + mid(language) + ' / ' + mid(plain));
+    // What stays in the row: what is sent, data and states.
+    doc.querySelector('[data-page=about]').click();
+    const stats = doc.querySelector('[data-bind=usageStats]').closest('.card'), sent = stats.querySelector('.s');
+    assert(sent.offsetHeight && sent.textContent.includes('文件名、路径和你输入的文字不会发送') && !stats.querySelector('.info'), 'The line of 帮助改进 PecoFence is not in its row');
+    assert(doc.getElementById('fbAttachHelp').offsetHeight && !doc.getElementById('fbAttachHelp').closest('.card').querySelector('.info'), 'The line of 附带诊断日志 is not in its row');
+    assert(doc.getElementById('desktopIconsStatus').offsetHeight, 'The state of the Windows icons is not in its row');
+    doc.querySelector('[data-page=layout]').click();
+    assert(doc.getElementById('cfgPath').offsetHeight && doc.querySelector('#snapList .s').offsetHeight && doc.querySelector('#backupList .s').offsetHeight, 'A path or a date is not in its row');
+    // The mark's name follows the language.
+    change(doc, 'language', 'de'); await settle();
+    assert(mark.getAttribute('aria-label') === 'Mehr Informationen', 'German name: ' + mark.getAttribute('aria-label'));
+    change(doc, 'language', 'zh-CN'); await settle();
+    doc = await reset();
+  });
+  await test('Info marks: the tip shows on hover, pinned by a click or tap until a press elsewhere or Esc, and while a control of the row has the keyboard focus', async () => {
+    doc = await reset();
+    const mark = markOf('[data-bind=showTrayIcon]'), card = mark.closest('.card'), line = mark.nextElementSibling.textContent;
+    card.scrollIntoView({ block: 'center' });
+    // Hover: at once, the row's line, over or under the row and inside the window.
+    pointer(mark, 'pointerover');
+    const win = frame.contentWindow, tip = rectOf(infoTip());
+    assert(tipOn() && infoTip().textContent === line && mark.classList.contains('open'), 'Hover shows no tip: ' + infoTip().textContent);
+    assert(apart(tip, rectOf(card)) && tip.left >= 0 && tip.top >= 0 && tip.right <= win.innerWidth && tip.bottom <= win.innerHeight, 'Tip at ' + JSON.stringify(tip) + ', row at ' + JSON.stringify(rectOf(card)));
+    assert(infoTip().getAttribute('role') === 'tooltip', 'The tip is no tooltip');
+    pointer(mark, 'pointerout');
+    assert(!tipOn() && !mark.classList.contains('open'), 'The tip stayed after the pointer left');
+    // A click (a tap ends in one): pinned while the pointer leaves, it follows the page, and a press elsewhere closes it.
+    pointer(mark, 'pointerover'); pointer(mark, 'pointerdown'); mark.click();
+    pointer(mark, 'pointerout');
+    assert(tipOn(), 'A click did not pin the tip');
+    const main = doc.querySelector('main'), before = rectOf(infoTip()).top;
+    main.scrollTop += 24; main.dispatchEvent(new win.Event('scroll'));
+    assert(Math.abs(before - rectOf(infoTip()).top - 24) <= 1, 'The pinned tip did not follow the page: ' + before + ' to ' + rectOf(infoTip()).top);
+    pointer(doc.querySelector('h2'), 'pointerdown');
+    assert(!tipOn(), 'A press elsewhere left the tip');
+    // Esc closes a pinned tip; the wheel too.
+    mark.click();
+    key(doc.body, 'Escape', 27);
+    assert(!tipOn(), 'Esc left the tip');
+    mark.click();
+    main.dispatchEvent(new win.WheelEvent('wheel', { bubbles: true, deltaY: 40 }));
+    assert(!tipOn(), 'The wheel left the tip');
+    // Keyboard: the tip shows while a control of the row has the focus; the mark is no Tab stop.
+    const toggle = doc.querySelector('[data-bind=showTrayIcon]');
+    toggle.focus();
+    assert(toggle.matches(':focus-visible') && tipOn() && infoTip().textContent === line, 'The focus on the row\'s switch shows no tip');
+    toggle.blur();
+    assert(!tipOn(), 'The tip stayed after the focus left');
+    // A row without a line has no mark and no tip.
+    doc.querySelector('[data-bind=theme]').focus();
+    assert(!tipOn() && !doc.querySelector('[data-bind=theme]').closest('.card').querySelector('.info'), 'A row without a line shows a tip');
+    doc.activeElement.blur();
+    // A warning shows in the row and the mark goes: a shortcut another program holds.
+    current().windowsDesktopHotkey = { chosen: { mods: 3, vk: 68, keys: ['Ctrl', 'Alt', 'D'], label: 'Ctrl+Alt+D' }, registered: false };
+    frame.contentWindow.testRefresh(); await settle();
+    const help = doc.getElementById('wdHotkeyHelp');
+    assert(help.classList.contains('error') && help.offsetHeight && help.textContent.includes('已被其他程序占用') && !markOf('#wdHotkey').offsetWidth, 'The warning of a taken shortcut is not in its row: ' + help.className);
+    current().windowsDesktopHotkey = { chosen: null, registered: false };
+    frame.contentWindow.testRefresh(); await settle();
+    assert(!help.offsetHeight && markOf('#wdHotkey').offsetWidth, 'The plain line of the shortcut came back into the row');
+    // The reason of a greyed row shows in the row: icon names of a list fence.
+    doc.querySelector('[data-page=fences]').click();
+    change(doc, 'fenceSel', 'fence-b'); await settle();
+    const names = doc.getElementById('fenceNameLines');
+    assert(names.classList.contains('disabled') && names.querySelector('.s').offsetHeight && names.querySelector('.s').textContent === '只用于图标视图' && !names.querySelector('.info').offsetWidth, 'The reason of the greyed row is not in the row');
+    change(doc, 'fenceSel', 'fence-a'); await settle();
+    assert(!names.querySelector('.s').offsetHeight && names.querySelector('.info').offsetWidth, 'The line of 图标名称 is not behind its mark again');
+    doc = await reset();
+  });
+  await test('Info marks: every tip stays inside the window and off its own row, at the smallest window too, with German and Russian texts', async () => {
+    doc = await reset();
+    try {
+      for (const [language, width, height] of [['zh-CN', 944, 621], ['de', 704, 441], ['ru', 704, 441], ['de', 944, 621]]) {
+        frame.style.width = width + 'px'; frame.style.height = height + 'px';
+        change(doc, 'language', language); await settle();
+        const win = frame.contentWindow, bad = [];
+        let seen = 0;
+        for (const page of doc.querySelectorAll('.page')) {
+          doc.querySelector('nav a[data-page=' + page.id.replace('page-', '') + ']').click();
+          for (const mark of page.querySelectorAll('.card .info')) {
+            if (!mark.offsetWidth) continue;
+            const card = mark.closest('.card'), title = mark.previousElementSibling;
+            card.scrollIntoView({ block: 'center' });
+            mark.click();
+            const tip = rectOf(infoTip()), name = language + ' ' + width + ' ' + title.textContent;
+            seen++;
+            if (!tipOn() || !infoTip().textContent) bad.push(name + ': no tip');
+            else if (tip.left < 0 || tip.top < 0 || tip.right > win.innerWidth || tip.bottom > win.innerHeight) bad.push(name + ': outside the window ' + [tip.left, tip.top, tip.right, tip.bottom].map(Math.round));
+            else if (!apart(tip, rectOf(card))) bad.push(name + ': on its own row');
+            // The mark stands on the title's last line, never alone on a line of its own.
+            const last = [...title.getClientRects()].at(-1), m = rectOf(mark);
+            if (m.top >= last.bottom - 2) bad.push(name + ': the mark is alone on a line');
+            pointer(doc.body, 'pointerdown');
+          }
+        }
+        assert(seen >= 55 && !bad.length, language + ' at ' + width + ': ' + seen + ' tips, ' + bad.length + ' wrong: ' + bad.slice(0, 6).join(' | '));
+      }
+    } finally { frame.style.width = ''; frame.style.height = ''; }
+    doc = await reset();
+  });
+  await test('查找设置 finds a row by a word of its hidden line, shows the words in the list and opens the line with the pick', async () => {
+    doc = await reset();
+    const box = doc.getElementById('settingsSearch'), list = doc.getElementById('settingsSearchList');
+    const type = text => { box.focus(); box.value = text; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); };
+    const rows = () => [...list.querySelectorAll('[role=option]')];
+    type('Backspace');
+    const hit = rows().find(r => r.querySelector('b').textContent === '双击文件夹或文件夹快捷方式时在此栅栏内打开');
+    assert(hit && hit.querySelector('small mark')?.textContent === 'Backspace', 'Not found by its hidden line, or the words are not shown: ' + rows().map(r => r.textContent).join(' | '));
+    // Enter: the row's page, and the line as its tip, so the pick says why.
+    for (let i = 0; i < rows().indexOf(hit); i++) key(box, 'ArrowDown', 40);
+    key(box, 'Enter', 13);
+    // (The page comes in with a motion of 250 ms; the tip is put to its row again when it ends.)
+    await new Promise(resolve => setTimeout(resolve, 400));
+    const card = doc.getElementById('fenceOpenFolders');
+    assert(doc.getElementById('page-fences').classList.contains('on') && card.classList.contains('found'), 'The pick did not open its row');
+    assert(tipOn() && infoTip().textContent.includes('Backspace') && apart(rectOf(infoTip()), rectOf(card)), 'The line of the picked row does not show: on ' + tipOn() + ', text ' + infoTip().textContent + ', tip ' + JSON.stringify(rectOf(infoTip())) + ', row ' + JSON.stringify(rectOf(card)));
+    // A click on a hit does the same.
+    pointer(doc.body, 'pointerdown');
+    type('管理员权限');
+    const every = rows().find(r => r.querySelector('small').textContent.includes('管理员权限'));
+    assert(every, 'Not found by a state\'s line: ' + rows().map(r => r.textContent).join(' | '));
+    every.dispatchEvent(new frame.contentWindow.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    every.click(); await settle();
+    assert(tipOn() && infoTip().textContent.includes('管理员权限'), 'A click on the hit did not show the line');
+    pointer(doc.body, 'pointerdown');
+    // A hit by its title opens no pinned tip of another row.
+    type('标题对齐'); key(box, 'Enter', 13); await settle();
+    assert(!tipOn(), 'A row without a line shows a tip after the pick');
+    doc = await reset();
+  });
   await test('No description on a page ends with one character alone on its last line', async () => {
     doc = await reset();
     const was = frame.style.width;
