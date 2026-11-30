@@ -313,6 +313,8 @@ o6-tray            3   ec2    debug   owner6-tray.ps1
 o6-livewall        4   ec2    release owner6-livewall.ps1
 o6-livewall-page   3   ec2    debug   owner6-livewall.ps1            --var Part=P
 o6-livewall-card   3   ec2    release owner6-livewall.ps1            --var Part=C
+# Feedback #265 (0.5.2): Windows.Graphics.Capture is asked only from Windows 11 26H2 on, and with the real-time switch off only for the settings page's line; before that build nothing of it is loaded.
+live-capture-gate  2   ec2    release live-capture-gate.ps1
 # Bing Wallpaper's desktop widget in the wallpaper layer is no live wallpaper; players under it are (#247).
 wallpaper-overlay  4   ec2    release wallpaper-overlay.ps1
 o8-pane-tint       2   ec2    release owner8-pane-tint.ps1
