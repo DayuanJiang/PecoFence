@@ -508,3 +508,5 @@ stress-perf-W      1   ec2    debug   stress-perf.ps1                --var Part=
 # when the page answers the close late; two fences 2 px apart each keep their own edge; a right-click and a double-click on the strip
 # outside an edge; a 「桌面」 with a few icons draws parts under the pointer (parts B to E fail on 1dea058b).
 review3-marquee    3   ec2    debug   review3-marquee.ps1
+# Feedback #258 (0.5.2): the text of the fence menu and the tray menu is in Windows' own menu font with the font smoothing Windows is set to (English menus were in Microsoft YaHei UI with ClearType forced); a Chinese menu keeps the Han face (parts F and S fail on 0.5.2).
+fb258-menu-font    1   ec2    release fb258-menu-font.ps1

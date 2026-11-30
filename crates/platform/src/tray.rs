@@ -692,7 +692,7 @@ impl PopupMenu {
             &crate::menu_w11::Look {
                 dpi,
                 dark,
-                text_face: crate::fonts::han_text_face(),
+                han_face: crate::fonts::han_menu_face(),
                 check: handle(&marks[0]),
                 dot: handle(&marks[1]),
                 arrow: handle(&marks[2]),
