@@ -1,8 +1,14 @@
 // 7.1 从插件商店添加小工具 (lesson id tools): 设置 → 小工具 (ui/settings.html #page-tools): the
 // 小工具 switch (on; the page's lede and the 用自己的脚本 row are left out to make room), then 插件,
-// the store's plugins sorted by name, each row titled
-// 「名称 · 作者 · 版本」 over its description, grey tags for what reaches past the fence (联网), and
-// a button (安装, 正在下载… while it downloads, 已在桌面上 once its fence is there). 安装 opens the
+// the store's plugins sorted by name as cards, three in a row: the picture (the store's
+// screenshot.png, the whole picture fitted into a 16:10 area; assets/plugins has the pictures
+// of 便签, 时钟 and 天气, 待办 has none and shows the plugin glyph), the name, the author and
+// version, two lines of the description, grey tags for what reaches past the fence (联网), and a
+// button across the card (安装, 正在下载… while it downloads, 已在桌面上 once its fence is there).
+// The page first scrolls down to the list. A click on a card opens its details across the list
+// under the row of the card (the card gets an accent edge): the picture, name, author and
+// version, the whole description, the same button, 「它会做的事」 with the plugin's lines and
+// 「在 GitHub 上看介绍」. 安装 opens the
 // install warning (plConfirm): 「安装“待办”？」, 「作者 {0}，审查过的版本是 {1}。」, a box with
 // 「它会做：」 and the plugin's lines (grey when it only shows content, yellow when it reaches past
 // its fence: 天气 联网：wttr.in), then 取消 / 安装并添加. The 待办 plugin (plugins/todo) draws a
@@ -15,26 +21,31 @@
     const { E, ramp, lerp, pathAt, el, put, size, show, text, fence, pointer, drawPointer,
         taskbar, loopFade, T } = PM;
 
-    const D = 10.4;
+    const D = 13.4;
     const WIN = { x: 18, y: 16, w: 488, h: 392 };
     // The app makes plugin fences 280 x 240 DIP; scaled here to share the right side of the stage.
     const TODO = { x: 532, y: 16, w: 246, h: 168, title: '待办' };
     const WEATHER = { x: 532, y: 196, w: 246, h: 190, title: '天气' };
     const AUTHOR = 'DayuanJiang', VERSION = '1.0.0';
-    // The store's rows in the page's order (by name); `does` (or `net`, a host it connects to) is
-    // the install warning's list.
+    // The store's cards in the page's order (by name); `pic`: the plugin has a picture in the
+    // store; `does` (or `net`, a host it connects to) is the list of the install warning and
+    // of the details.
     const PLUGINS = [
-        { id: 'notes', name: '便签', s: '桌面上的便签。以 [ ] 开头的行是待办，可以直接勾选。' },
+        { id: 'notes', name: '便签', s: '桌面上的便签。以 [ ] 开头的行是待办，可以直接勾选。', pic: true },
         { id: 'todo', name: '待办', s: '栅栏里的待办清单：输入一件事，做完打勾。内容只存在这台电脑上。', does: ['只显示内容，不联网，也不读剪贴板'] },
-        { id: 'clock', name: '时钟', s: '按 Windows 的格式显示时间和日期，字号随栅栏大小变化。' },
-        { id: 'weather', name: '天气', s: '现在、今天和明天的天气，数据来自 wttr.in，每 30 分钟更新一次。', tags: ['联网'], net: 'wttr.in', reaches: true },
+        { id: 'clock', name: '时钟', s: '按 Windows 的格式显示时间和日期，字号随栅栏大小变化。', pic: true },
+        { id: 'weather', name: '天气', s: '现在、今天和明天的天气，数据来自 wttr.in，每 30 分钟更新一次。', tags: ['联网'], net: 'wttr.in', reaches: true, pic: true },
     ];
+    const PER_ROW = 3, GAP = 4;
     const TASKS = ['交周报', '订会议室'];
     const WEATHER_ROWS = ['Tokyo  18°C  多云', '体感 17°C，湿度 62%，风 9 km/h', '今天 12 到 19°C，明天 13 到 21°C，降雨概率 40%'];
 
-    const INSTALL1 = 1.0, OK1 = 2.1, TODO_IN = 2.6, FOCUS = 3.3, TYPE1 = 3.45, ENTER1 = 4.15,
-        TYPE2 = 4.3, ENTER2 = 5.05, TICK = 5.8, INSTALL2 = 6.8, OK2 = 7.8, WEATHER_IN = 8.3, OUTPUT = 8.9;
-    const FADE = .12, DOWNLOAD = .5;
+    // The page scrolls to the list (SCROLL1), a click opens 待办's details (OPEN), then as before;
+    // the page scrolls on to 天气's card (SCROLL2) and at the end back to the first row (SCROLL3).
+    const SCROLL1 = .25, OPEN = 1.3, INSTALL1 = 3.0, OK1 = 4.1, TODO_IN = 4.6, FOCUS = 5.3, TYPE1 = 5.45, ENTER1 = 6.15,
+        TYPE2 = 6.3, ENTER2 = 7.05, TICK = 7.8, SCROLL2 = 8.35, INSTALL2 = 9.3, OK2 = 10.3, WEATHER_IN = 10.8, OUTPUT = 11.4,
+        SCROLL3 = 11.8;
+    const FADE = .12, DOWNLOAD = .5, GROW = .333;
     let PATH, CLICKS, NOTES;
     const at = t => pathAt(t, PATH);
     const lang = () => document.documentElement.lang || 'zh-CN';
@@ -54,32 +65,68 @@
         pl.n.style.height = 'auto';
         pl.h = Math.max(15, pl.n.offsetHeight + 2);
         size(pl.n, g.cardW, pl.h);
-        const rows = {};
-        PLUGINS.forEach((p, i) => {
-            const h = p.tags ? 52 : 38;
-            const c = SM.card(g, { t: p.name, s: p.s, h, textW: g.cardW - 24, gap: i === PLUGINS.length - 1 ? 0 : 1 });
-            // the name, then 「 · 作者 · 版本」 in the secondary colour, the description under it
-            c.t.style.top = '5px';
-            c.s.style.top = '20px';
-            el('span', 'tl-meta', c.t, ` · ${AUTHOR} · ${VERSION}`);
+        // A picture's area: the store's picture, or the plugin glyph.
+        const picture = (parent, p) => {
+            const box = el('div', 'tl-pic', parent);
+            if (p.pic) {
+                const img = el('img', null, box);
+                img.src = 'assets/plugins/' + p.id + '.png';
+                img.alt = '';
+            } else el('span', 'set-ic', box, '\uEA86');
+            return box;
+        };
+        // What a card and the top of its details show under the name.
+        const about = (parent, p, desc) => {
+            el('div', 'tl-by', parent, `${AUTHOR} · ${VERSION}`);
+            el('div', desc, parent, T(p.s));
             if (p.tags) {
-                const tags = el('div', 'tl-tags', c.n);
-                tags.style.top = '35px';
+                const tags = el('div', 'tl-tags', parent);
                 p.tags.forEach(x => el('span', null, tags, T(x)));
             }
-            const b = SM.button(c, '安装', 52);
-            b.label = '安装';
-            // the widest of the button's three labels, so the row's text never moves
-            b.wAll = Math.max(...['安装', '正在下载…', '已在桌面上'].map(s => {
-                text(b.v, T(s));
-                return Math.ceil(SM.natW(b.v)) + 16;
-            }), b.w);
-            text(b.v, T('安装'));
-            b.w0 = b.w;
-            rows[p.id] = { c, b, p };
+        };
+        // A block as tall as what is in it (layout px; `guess` while the stage is not laid out).
+        const fit = (b, guess) => {
+            b.n.style.height = 'auto';
+            b.h = b.n.offsetHeight || guess;
+            size(b.n, g.cardW, b.h);
+        };
+        const cards = {}, rows = [];
+        let det = null;
+        PLUGINS.forEach((p, i) => {
+            if (i % PER_ROW === 0) rows.push(SM.block(g, 'tl-row', 0, GAP));
+            const row = rows[rows.length - 1];
+            const n = el('div', 'tl-card', row.n);
+            // a card is a third of the list wide, also in a row that is not full
+            n.style.width = ((g.cardW - (PER_ROW - 1) * GAP) / PER_ROW).toFixed(2) + 'px';
+            const pic = picture(n, p);
+            el('div', 'tl-name', n, T(p.name));
+            about(n, p, 'tl-desc');
+            cards[p.id] = { n, pic, p, row, btns: [el('div', 'tl-btn', n, T('安装'))] };
+            // the details of 待办, under the row of its card
+            if (p.id === 'todo') det = SM.block(g, 'tl-detail', 0, GAP);
         });
-        g.contentH = SM.stack(g) + 10;
-        return { g, rows };
+        rows.forEach(row => fit(row, 160));
+        const body = el('div', 'tl-dbody', det.n), head = el('div', 'tl-dhead', body), todo = cards.todo.p;
+        picture(head, todo);
+        const side = el('div', null, head);
+        el('div', 'tl-dname', side, T(todo.name));
+        about(side, todo, 'tl-ddesc');
+        cards.todo.btns.push(el('div', 'tl-btn', side, T('安装')));
+        el('div', 'tl-dt', body, T('它会做的事'));
+        const ul = el('ul', null, body);
+        todo.does.forEach(x => el('li', null, ul, T(x)));
+        el('div', 'tl-btn', body, T('在 GitHub 上看介绍'));
+        fit(det, 150);
+        det.full = det.h;
+        det.on = false;
+        SM.stack(g);
+        // How far the page is scrolled at the list: its sentence on top, or the first row on top
+        // where a translation's longer details would end below the window otherwise. And at the
+        // row of 天气 with the details open over it.
+        const first = rows[0], last = cards.weather.row;
+        const s1 = first.y + first.h + GAP + det.full + 6 - w.mainH > pl.y - 2 ? first.y - 4 : pl.y - 2;
+        const s2 = Math.max(s1, last.y + det.full + GAP + last.h + 8 - w.mainH);
+        return { g, cards, det, s1, s2 };
     }
 
     // The install warning over the window: a dimmed window, the dialog in the middle of its page.
@@ -148,29 +195,36 @@
         r.ptr = pointer(S);
         taskbar(root);
 
-        // targets. SM.at misses a card's CSS left, as in title-hover.js: measure the real offset once.
-        const scale = root.getBoundingClientRect().width / 800 || 1;
-        const b0 = P.rows.todo.b;
-        const dx = (b0.n.getBoundingClientRect().left - root.getBoundingClientRect().left) / scale - SM.box(b0).x;
-        const fix = q => ({ ...q, x: q.x + dx });
-        const install1 = fix(SM.at(P.rows.todo.b));
-        const install2 = fix(SM.at(P.rows.weather.b));
+        // targets: the stage centre of a card's part as the page lies now (not scrolled, the
+        // details closed); `dy` is how far it has moved by the time it is clicked.
+        const scale = root.getBoundingClientRect().width / 800 || 1, origin = root.getBoundingClientRect();
+        const mid = (n, dy) => {
+            const q = n.getBoundingClientRect();
+            return { x: (q.left + q.width / 2 - origin.left) / scale, y: (q.top + q.height / 2 - origin.top) / scale + dy };
+        };
+        const card = mid(P.cards.todo.pic, -P.s1);
+        const install1 = mid(P.cards.todo.btns[0], -P.s1);
+        const install2 = mid(P.cards.weather.btns[0], P.det.full + GAP - P.s2);
         const ok1 = r.dlg1.okAt, ok2 = r.dlg2.okAt;
         const addAt = { x: TODO.x + 70, y: TODO.y + 32 + 14 };
         const boxAt = { x: TODO.x + 14 + 6.5, y: TODO.y + 32 + 34 + 8.5 };
 
         PATH = [
-            [0, 330, 380], [0.3, 330, 380],
-            [0.85, install1.x, install1.y], [1.25, install1.x, install1.y],   // 待办 › 安装
-            [1.85, ok1.x, ok1.y], [2.3, ok1.x, ok1.y],                        // 安装并添加
-            [3.1, addAt.x, addAt.y], [3.5, addAt.x, addAt.y],                 // the line to type into
-            [4.6, addAt.x + 60, addAt.y + 70], [5.3, addAt.x + 60, addAt.y + 70],   // aside while typing
-            [5.65, boxAt.x, boxAt.y], [6.0, boxAt.x, boxAt.y],               // tick the first task
-            [6.6, install2.x, install2.y], [7.0, install2.x, install2.y],     // 天气 › 安装
-            [7.6, ok2.x, ok2.y], [8.0, ok2.x, ok2.y],                         // 安装并添加
-            [8.8, 519, 380], [D, 519, 380],                                   // rest below the fences
+            [0, 330, 300], [0.7, 330, 300],                                   // the page scrolls to the list
+            [1.15, card.x, card.y], [1.6, card.x, card.y],                    // the 待办 card: its details
+            [2.4, card.x, card.y],
+            [2.85, install1.x, install1.y], [3.25, install1.x, install1.y],   // 待办 › 安装
+            [3.85, ok1.x, ok1.y], [4.3, ok1.x, ok1.y],                        // 安装并添加
+            [5.1, addAt.x, addAt.y], [5.5, addAt.x, addAt.y],                 // the line to type into
+            [6.6, addAt.x + 60, addAt.y + 70], [7.3, addAt.x + 60, addAt.y + 70],   // aside while typing
+            [7.65, boxAt.x, boxAt.y], [8.0, boxAt.x, boxAt.y],               // tick the first task
+            [8.4, 330, 300], [8.85, 330, 300],                                // the page scrolls to 天气
+            [9.15, install2.x, install2.y], [9.5, install2.x, install2.y],    // 天气 › 安装
+            [10.1, ok2.x, ok2.y], [10.5, ok2.x, ok2.y],                       // 安装并添加
+            [11.0, 330, 300], [12.25, 330, 300],                              // the page scrolls back
+            [12.8, 519, 380], [D, 519, 380],                                  // rest below the fences
         ];
-        CLICKS = [{ t: INSTALL1 }, { t: OK1 }, { t: FOCUS }, { t: TICK }, { t: INSTALL2 }, { t: OK2 }];
+        CLICKS = [{ t: OPEN }, { t: INSTALL1 }, { t: OK1 }, { t: FOCUS }, { t: TICK }, { t: INSTALL2 }, { t: OK2 }];
         NOTES = [[TYPE1 + .2, ENTER2 + .3, '按 Enter 加上', TODO.x + TODO.w, TODO.y + TODO.h + 8, 'abs', 'right']];
         return r;
     }
@@ -182,20 +236,24 @@
         put(f.n, f.x, f.y, o, ` scale(${s.toFixed(4)})`);
     }
 
-    // The row's button: 安装, then 正在下载… from the click on 安装并添加, then 已在桌面上, greyed.
-    function drawRow(row, t, install, ok, p) {
-        const b = row.b;
-        const label = t < ok ? '安装' : t < ok + DOWNLOAD ? '正在下载…' : '已在桌面上';
-        if (label !== b.label) {
-            text(b.v, T(label));
-            b.label = label;
-            b.w = label === '安装' ? b.w0 : b.wAll;
-            size(b.n, b.w, b.h);
-            // the row's text ends 8 px before the button, whichever label it shows
-            SM.stack(row.c.pg);
-        }
-        b.n.classList.toggle('tl-dis', label !== '安装');
-        SM.drawButton(b, label === '安装' ? p : null, install != null && t >= install - .08 && t < install + .03);
+    // Whether stage point q is on element n as it lies now.
+    function on(n, q) {
+        if (!q) return false;
+        const stage = n.closest('.stage-inner'), s = stage.getBoundingClientRect(), b = n.getBoundingClientRect();
+        const k = s.width / 800 || 1, x = (b.left - s.left) / k, y = (b.top - s.top) / k;
+        return q.x >= x && q.x <= x + b.width / k && q.y >= y && q.y <= y + b.height / k;
+    }
+
+    // A card's button (and the same button in its details): 安装, then 正在下载… from the click on
+    // 安装并添加, then 已在桌面上, greyed. `ok` null: a plugin the lesson does not install.
+    function drawButtons(card, t, install, ok, p) {
+        const label = ok == null || t < ok ? '安装' : t < ok + DOWNLOAD ? '正在下载…' : '已在桌面上';
+        card.btns.forEach((b, i) => {
+            text(b, T(label));
+            b.classList.toggle('tl-dis', label !== '安装');
+            b.classList.toggle('hot', label === '安装' && on(b, p));
+            b.classList.toggle('down', i === 0 && install != null && t >= install - .08 && t < install + .03);
+        });
     }
 
     function drawDialog(dlg, t, open, ok, p) {
@@ -218,12 +276,22 @@
         const p = at(t);
         const P = r.page;
 
+        // the page: scrolled to the list, later to the row of 天气; 待办's details grow open under
+        // its row (333 ms, as the app's cards) and its card gets the accent edge
+        P.g.scroll = lerp(0, P.s1, ramp(t, SCROLL1, SCROLL1 + .4, E.p2p))
+            + (P.s2 - P.s1) * (ramp(t, SCROLL2, SCROLL2 + .45, E.p2p) - ramp(t, SCROLL3, SCROLL3 + .45, E.p2p));
+        P.det.on = t >= OPEN;
+        P.det.h = P.det.full * ramp(t, OPEN, OPEN + GROW);
+        size(P.det.n, P.g.cardW, P.det.h);
+        P.cards.todo.n.classList.toggle('open', t >= OPEN);
+        SM.stack(P.g);
         SM.drawNav(r.w, t, [[0, 'tools']], [], p);
         const dialogOpen = (t >= INSTALL1 && t < OK1) || (t >= INSTALL2 && t < OK2);
         const q = dialogOpen ? null : p;
-        drawRow(P.rows.todo, t, INSTALL1, OK1, q);
-        drawRow(P.rows.weather, t, INSTALL2, OK2, q);
-        for (const id of ['notes', 'clock']) SM.drawButton(P.rows[id].b, q, false);
+        drawButtons(P.cards.todo, t, INSTALL1, OK1, q);
+        drawButtons(P.cards.weather, t, INSTALL2, OK2, q);
+        for (const id of ['notes', 'clock']) drawButtons(P.cards[id], t, null, null, q);
+        for (const c of Object.values(P.cards)) c.n.classList.toggle('hot', on(c.n, q));
         drawDialog(r.dlg1, t, INSTALL1 + .03, OK1, p);
         drawDialog(r.dlg2, t, INSTALL2 + .03, OK2, p);
 
@@ -257,5 +325,5 @@
         drawPointer(r.ptr, t, p, { clicks: CLICKS, chips: [], at });
     }
 
-    PM.register('tools', { duration: D, poster: 9.6, build, render });
+    PM.register('tools', { duration: D, poster: 12.9, build, render });
 })();

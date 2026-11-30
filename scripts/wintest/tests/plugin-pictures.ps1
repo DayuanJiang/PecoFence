@@ -14,6 +14,9 @@
 #     window, zh-CN and en, light and dark. --var Tag=150 names the pictures of a 150 % session.
 #   Part shots (manual, any debug build, needs the internet): the list of the real store as the
 #     build shows it, cropped to the settings window, for before / after pictures.
+#   Part readme (manual, needs the internet): the README's picture docs/assets/plugins.png: the
+#     English settings window at the plugin cards and, right of it, the To-do plugin's fence
+#     with two tasks, one ticked. The crop readme-plugins.png (1330 x 777) is scaled to 1170 x 684.
 #   run.sh --box ec2-N --bin target/wintest-bin-debug [--var Part=live] tests/plugin-pictures.ps1
 if (-not $Part) { $Part = 'feed' }
 if (-not $Tag) { $Tag = '100' }
@@ -291,5 +294,43 @@ if ($Part -eq 'shots') {
   ListShot "$Tag-zh-dark"
   Pf settings set theme light | Out-Null; Pf settings set language en | Out-Null; Start-Sleep -Seconds 2
   ListShot "$Tag-en-light"
+  PfQuit
+}
+
+if ($Part -eq 'readme') {
+  trap { PfTrap $_; continue }
+  Case 'the picture of the README: the plugin cards and a To-do fence'
+  PfStart -Lang en
+  $script:Config = Split-Path (PfJson status).configPath
+  $ok = ToolsPage
+  PfWaitLog 'plugins: index read' 60 | Out-Null
+  PicsDone 60 | Out-Null
+  PageClick '.pl-row[data-plugin=todo] button'; Start-Sleep -Milliseconds 800
+  PageClick '#plOk'
+  $got = $null; for ($i = 0; $i -lt 240 -and -not $got; $i++) { $got = Get-Content "$script:Config\plugins\todo\current.txt" -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 250 }
+  Start-Sleep -Seconds 3
+  $todo = @(PluginFences 'todo')[0]
+  # The To-do fence under the fences of the first run, at the right edge; the settings window left of them.
+  $others = @(@(PfJson fence list) | Where-Object { $_ -and $_.id -and $_.id -ne $todo.id -and $_.windowRect -and $_.windowRect.x -ge 1200 })
+  $below = 12 + [int](($others | ForEach-Object { $_.windowRect.y + $_.windowRect.h } | Measure-Object -Maximum).Maximum)
+  Pf fence move $todo.id --rect "1290,$below,280,240" | Out-Null; Start-Sleep -Seconds 1
+  $h = WaitWin 'PecoFence.Settings' 2
+  [L]::MoveWindow($h, 299, 100, 960, 660, $true) | Out-Null; Start-Sleep -Milliseconds 800
+  # Two tasks typed into the fence's top line, the first one ticked.
+  $wr = (FenceGet $todo.id).windowRect
+  [G]::Click([int]($wr.x + 90), [int]($wr.y + 36 + 16)); Start-Sleep -Milliseconds 500
+  [G]::Type('Buy milk'); Start-Sleep -Milliseconds 300; [G]::Press(0x0D); Start-Sleep -Milliseconds 600
+  [G]::Click([int]($wr.x + 90), [int]($wr.y + 36 + 16)); Start-Sleep -Milliseconds 500
+  [G]::Type('Call the bank'); Start-Sleep -Milliseconds 300; [G]::Press(0x0D); Start-Sleep -Milliseconds 800
+  Shot 'readme-before-tick'
+  [G]::Click([int]($wr.x + 22), [int]($wr.y + 36 + 34 + 12)); Start-Sleep -Milliseconds 800
+  $out = FenceOut $todo.id
+  Check 'To-do is installed from its card and holds two tasks' ($ok -and [bool]$got -and "$out" -match 'Call the bank' -and "$out" -match 'Buy milk') "version=$got below=$below fence=$($wr.x),$($wr.y),$($wr.w),$($wr.h) output=$($out -replace "\s+", ' ')"
+  # The page at the cards; the pointer away from the picture.
+  [G]::Click(299 + 480, 100 + 12); Start-Sleep -Milliseconds 300
+  Js "(() => { const m = document.querySelector('main'), e = document.getElementById('plugins'); m.scrollTop += e.getBoundingClientRect().top - m.getBoundingClientRect().top - 12; return true; })()" | Out-Null
+  [G]::MoveTo(1240, 840); Start-Sleep -Milliseconds 900
+  Crop 'readme-plugins' 270 0 1330 777 | Out-Null
+  Shot 'readme-screen'
   PfQuit
 }
