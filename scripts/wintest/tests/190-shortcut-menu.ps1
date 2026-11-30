@@ -105,7 +105,8 @@ $m = RClickItem 'Work' 'Alpha Folder'; $texts = MenuTexts $m; $loc = @(LocationR
 Check 'a folder: Open file location once, enabled' ($loc.Count -eq 1 -and -not ($loc[0].state -band 3)) "menu: $texts"
 CloseMenus
 $m = RClickItem 'inbox' 'Recycle Bin'; $texts = MenuTexts $m; $loc = @(LocationRows $m)
-Check 'the Recycle Bin: Open file location once, greyed' ($loc.Count -eq 1 -and ($loc[0].state -band 3)) "menu: $texts"
+# It has no folder to open: the entry stays out (it stood there greyed until the stress round's menus-17).
+Check 'the Recycle Bin: no Open file location' ($loc.Count -eq 0) "menu: $texts"
 CloseMenus
 
 Case 'two selected (shortcut and file)'

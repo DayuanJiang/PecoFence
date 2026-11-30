@@ -12,8 +12,8 @@ use pecofence_platform::window::{
     self, ClassOptions, StandardCursor, Window, WindowBuilder, WindowClass, style,
 };
 use pecofence_platform::{HWND, RECT, desktop, dwm, monitors, msg};
-use pecofence_render::motion::{self, Curve, Motion, Tween};
-use pecofence_render::notice::{NoticeCard, NoticeHit, NoticeLayout, WIDTH};
+use pecofence_render::motion::{self, ButtonFades, Curve, Motion, Tween};
+use pecofence_render::notice::{NoticeCard, NoticeHit, NoticeLayout, NoticeLooks, WIDTH};
 use pecofence_render::{ContainerVisual, DesktopWindowTarget, Panel, RenderStack, Theme};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,6 +24,8 @@ const CLASS: &str = "PecoFence.Notice";
 const TIMER_DISMISS: usize = 1;
 /// Steps the 167 ms fade in / out of the card together with its shadow (a layered window).
 const TIMER_FADE: usize = 2;
+/// Draws the card while the hover and pressed looks of its parts are on their way (83 ms).
+const TIMER_LOOKS: usize = 3;
 /// How long the notice stays when the pointer leaves it alone.
 const SHOW_FOR_MS: u32 = 30_000;
 /// How long a card that offers 撤销 stays ([`Notice::stay_for`]): Ctrl+Z still undoes after it.
@@ -94,6 +96,8 @@ struct View {
     /// The button (or ×) the mouse button went down on, until it comes up or the pointer
     /// leaves the card: it shows pressed while the pointer is over it.
     pressed: NoticeHit,
+    /// How far each part is into its hover and pressed looks.
+    looks: ButtonFades<NoticeHit>,
     /// When the card last took other texts where it stands (`Notice::set_content`). A click
     /// within the double-click time after it is the second half of a double-click on the
     /// button that brought them: it would press the new card's button, which stands at the
@@ -116,6 +120,8 @@ struct View {
     held: bool,
     /// How long the card stays when the pointer leaves it alone, in ms.
     show_for_ms: u32,
+    /// Nobody touched the card and its time ran out ([`Notice::timed_out`]).
+    timed_out: bool,
 }
 
 impl View {
@@ -138,11 +144,47 @@ impl View {
 
     /// False on device loss.
     fn draw(&self) -> bool {
+        let now = Instant::now();
+        let looks = NoticeLooks {
+            card: self.looks.state(NoticeHit::Card, now).hover,
+            button: self.looks.state(NoticeHit::Button, now),
+            secondary: self.looks.state(NoticeHit::Secondary, now),
+            close: self.looks.state(NoticeHit::Close, now),
+        };
         let drawn = self.panel.draw(self.dpi, |s, _, _| {
-            self.card
-                .draw(s, &self.layout, &self.theme, self.hover, self.pressed)
+            self.card.draw(s, &self.layout, &self.theme, &looks)
         });
         !matches!(drawn, Ok(false))
+    }
+
+    /// The pointer came onto a part or left it, or a button went down or came up: the part's
+    /// look goes there in 83 ms (at once with Windows' animations off), drawn by
+    /// `TIMER_LOOKS` until it has arrived, as the buttons beside a drawn rectangle do
+    /// (`marquee_offer`). A part shows pressed while the pointer is still over it.
+    fn looks_changed(&mut self, hwnd: HWND) -> bool {
+        let (hover, pressed, now) = (self.hover, self.pressed, Instant::now());
+        tracing::debug!(
+            ?hover,
+            ?pressed,
+            animated = self.motion.enabled(),
+            "notice: the looks of its parts go to their new state"
+        );
+        self.looks.sync(
+            self.motion.enabled(),
+            &[
+                NoticeHit::Card,
+                NoticeHit::Button,
+                NoticeHit::Secondary,
+                NoticeHit::Close,
+            ],
+            |k| hover == k,
+            |k| pressed == k && hover == k,
+            now,
+        );
+        if self.looks.busy(now) {
+            window::set_timer(hwnd, TIMER_LOOKS, 16);
+        }
+        self.redraw()
     }
 
     /// The card took its texts less than a double-click ago (see `swapped`).
@@ -317,6 +359,7 @@ impl Notice {
             dpi,
             hover: NoticeHit::None,
             pressed: NoticeHit::None,
+            looks: ButtonFades::default(),
             swapped: None,
             root,
             motion: ctx.motion.clone(),
@@ -327,6 +370,7 @@ impl Notice {
             left: false,
             held: false,
             show_for_ms: SHOW_FOR_MS,
+            timed_out: false,
         }));
         shared.borrow_mut().redraw();
         *view.borrow_mut() = Some(shared.clone());
@@ -395,7 +439,7 @@ impl Notice {
             v.card = card;
             v.layout = layout;
             v.panel.resize(rect.right - rect.left, h)?;
-            v.redraw();
+            v.looks_changed(hwnd);
             (rect, v.dpi)
         };
         tracing::debug!(
@@ -452,6 +496,12 @@ impl Notice {
             KEY_CARD.set(0);
         }
         got
+    }
+
+    /// The card left by itself when its time ran out; false after × or Esc, which report
+    /// [`NoticeEvent::Dismissed`] too.
+    pub fn timed_out(&self) -> bool {
+        self.view.borrow().timed_out
     }
 
     /// A button or × of this card has the keyboard.
@@ -578,7 +628,7 @@ fn handle(
             v.hover = hit;
             // A failure means the device is gone and the app has not rebuilt the stack yet;
             // its rebuild redraws the card (`Notice::redraw`).
-            v.redraw();
+            v.looks_changed(hwnd);
         }
     };
     // A card that is fading out, or kept for the next card's texts, takes no input.
@@ -615,7 +665,7 @@ fn handle(
                 NoticeHit::Button | NoticeHit::Secondary | NoticeHit::Close
             ) {
                 v.pressed = hit;
-                v.redraw();
+                v.looks_changed(hwnd);
             }
             Some(0)
         }
@@ -633,7 +683,7 @@ fn handle(
             {
                 let mut v = view.borrow_mut();
                 if std::mem::replace(&mut v.pressed, NoticeHit::None) != NoticeHit::None {
-                    v.redraw();
+                    v.looks_changed(hwnd);
                 }
             }
             let inert_body = hit == NoticeHit::Card && view.borrow().layout.has_secondary();
@@ -704,7 +754,16 @@ fn handle(
                 window::set_timer(hwnd, TIMER_DISMISS, HOVER_RECHECK_MS);
             } else {
                 window::kill_timer(hwnd, TIMER_DISMISS);
+                view.borrow_mut().timed_out = true;
                 fade_out(hwnd, view);
+            }
+            Some(0)
+        }
+        msg::WM_TIMER if wparam == TIMER_LOOKS => {
+            let mut v = view.borrow_mut();
+            v.redraw();
+            if !v.looks.busy(Instant::now()) {
+                window::kill_timer(hwnd, TIMER_LOOKS);
             }
             Some(0)
         }

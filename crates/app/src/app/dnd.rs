@@ -44,6 +44,150 @@ pub fn url_shortcut_base_name(name: Option<&str>, url: &str) -> String {
     }
 }
 
+/// `EVENT_SYSTEM_CAPTURESTART`: a window took the mouse.
+const SYSTEM_CAPTURESTART: u32 = 0x0008;
+/// `EVENT_SYSTEM_CAPTUREEND`: a window let go of the mouse.
+const SYSTEM_CAPTUREEND: u32 = 0x0009;
+/// The class of the hidden window `DoDragDrop` captures the mouse with for the length of a
+/// drag (OLE's clipboard window of the dragging thread): File Explorer, browsers and every
+/// program that drags through OLE end their drags with a release by it.
+const DRAG_CAPTURE_CLASS: &str = "CLIPBRDWNDCLASS";
+use pecofence_platform::winevent::{SYSTEM_MENUPOPUPEND, SYSTEM_MENUPOPUPSTART};
+/// How long a mouse release over the bare desktop stands for a drop there
+/// (`watch_desktop_drops`): the dropped files show on the desktop well within it.
+pub(super) const DROP_PLACE_FOR: Duration = Duration::from_secs(3);
+/// The longest a drop on the bare desktop goes on taking the files that keep arriving (each
+/// one within `DROP_PLACE_FOR` of the one before): a stream of new desktop files that never
+/// pauses is not one drop for ever.
+pub(super) const DROP_CLAIM_MAX: Duration = Duration::from_secs(120);
+/// A menu that opens this close to such a release is the one a right-button drag ends in.
+const DROP_MENU_WITHIN: Duration = Duration::from_secs(1);
+/// No menu stays open this long: a count of open menus older than this is a lost one.
+const DROP_MENU_STALE: Duration = Duration::from_secs(600);
+
+/// Files dragged out of another program onto the bare desktop are taken by Explorer's desktop:
+/// PecoFence only sees new files there, and put their icons into the first free cell, far
+/// from where they were let go (the Windows desktop leaves them there). This hook hears every
+/// window of another program let go of the mouse. When that window is the one Windows' drag
+/// and drop holds the mouse with (`DRAG_CAPTURE_CLASS`), the left button is up and the pointer
+/// is over the bare desktop, a drag ended there, and the icons that are new in the next
+/// seconds go to that place (`Command::NewDesktopIconsAt`, guessed). Any other release there
+/// (a text selection or a window resize that ends over the desktop) is no drop and changes
+/// nothing. The desktop's own drags do not count; a drag ended with Esc has the button still
+/// down.
+///
+/// A right-button drag ends in the desktop's menu (复制到当前位置, 移动到当前位置 ...), and the
+/// files come only when a row is picked, however long the menu stood: a menu that opened with
+/// the release makes the place stand again from the moment it closes.
+///
+/// The same hook tells the fences' grab frames when a drag of another program starts and
+/// ends (`shadow::set_drag`): they take no drop, so they are away for as long as it lasts.
+pub(super) fn watch_desktop_drops(
+    queue: CommandQueue,
+) -> Option<pecofence_platform::winevent::WinEventHook> {
+    // The last release taken for a drop, and the menus open in other programs (a submenu
+    // counts too) with the time the first of them opened.
+    let mut let_go: Option<(Instant, pecofence_platform::POINT)> = None;
+    let mut menus = 0u32;
+    let mut menu_since: Option<Instant> = None;
+    // The window that holds the mouse for a drag of another program that is on.
+    let mut dragging: Option<HWND> = None;
+    let hook = pecofence_platform::winevent::WinEventHook::install(
+        SYSTEM_MENUPOPUPSTART,
+        SYSTEM_CAPTUREEND,
+        Box::new(move |event, captured| {
+            match event {
+                SYSTEM_MENUPOPUPSTART => {
+                    // A count that never came back to zero (a program ended with its menu
+                    // open) starts again.
+                    if menu_since.is_none_or(|t| t.elapsed() > DROP_MENU_STALE) {
+                        menus = 0;
+                    }
+                    if menus == 0 {
+                        menu_since = Some(Instant::now());
+                    }
+                    menus += 1;
+                    return;
+                }
+                SYSTEM_MENUPOPUPEND => {
+                    menus = menus.saturating_sub(1);
+                    if menus > 0 {
+                        return;
+                    }
+                    if let (Some(menu), Some((at, pt))) = (menu_since.take(), let_go.take()) {
+                        let apart = menu.max(at) - menu.min(at);
+                        let ms_open = menu.elapsed().as_millis() as u64;
+                        let taken = apart <= DROP_MENU_WITHIN;
+                        tracing::debug!(
+                            x = pt.x,
+                            y = pt.y,
+                            ms_open,
+                            taken,
+                            "a menu that opened with a release over the bare desktop closed: what it makes goes where the files were let go"
+                        );
+                        if taken {
+                            queue.push(Command::NewDesktopIconsAt { pt, guessed: true });
+                        }
+                    }
+                    return;
+                }
+                SYSTEM_CAPTURESTART => {
+                    // A drag of another program is on: the fences' grab frames are out of
+                    // its way until it ends (`shadow::set_drag`).
+                    if desktop::class_name(captured) == DRAG_CAPTURE_CLASS {
+                        dragging = Some(captured);
+                        crate::shadow::set_drag(crate::shadow::DRAG_FOREIGN, true);
+                    }
+                    return;
+                }
+                SYSTEM_CAPTUREEND => {}
+                _ => return,
+            }
+            // The drag has ended, dropped or not: its window let go of the mouse. The window
+            // is known from the start of the drag, for by now it may be gone (its program
+            // ended) and have no class to ask for. An end that is not heard at all is
+            // noticed by `shadow::watch_foreign_drag`.
+            let drag =
+                dragging == Some(captured) || desktop::class_name(captured) == DRAG_CAPTURE_CLASS;
+            if !drag {
+                return;
+            }
+            // What is under the pointer is asked while the grab frames are still out of the
+            // way: they are back at once (`shadow::set_drag`), and one of them under a file
+            // let go just beside a fence is not the desktop.
+            let pt = window::cursor_pos();
+            let under = desktop::class_name(desktop::root_ancestor(desktop::window_from_point(
+                pt.x, pt.y,
+            )));
+            dragging = None;
+            crate::shadow::set_drag(crate::shadow::DRAG_FOREIGN, false);
+            if window::key_down_async(msg::VK_LBUTTON) {
+                return;
+            }
+            if !matches!(
+                under.as_str(),
+                "Progman" | "WorkerW" | "SHELLDLL_DefView" | "SysListView32"
+            ) {
+                return;
+            }
+            if desktop::window_thread(captured) == desktop::window_thread(desktop::shell_window()) {
+                return;
+            }
+            tracing::debug!(
+                x = pt.x,
+                y = pt.y,
+                "a drag of another program ended over the bare desktop: new icons of the next seconds go there"
+            );
+            let_go = Some((Instant::now(), pt));
+            queue.push(Command::NewDesktopIconsAt { pt, guessed: true });
+        }),
+    );
+    if let Err(error) = &hook {
+        tracing::warn!(%error, "drops on the bare desktop are not heard: the hook failed");
+    }
+    hook.ok()
+}
+
 impl App {
     /// Moves real files into a portal's folder (drop from Explorer, drag from another fence,
     /// menu "移动到栅栏"). Uses the shell so collisions/undo behave like Explorer.
@@ -138,6 +282,7 @@ impl App {
                 dest,
                 copy,
                 sources: paths,
+                made: Default::default(),
             },
         });
     }
@@ -154,6 +299,53 @@ impl App {
         self.start_shell_delete(paths, owner, permanent);
     }
 
+    /// Files of another program were let go on `to` and will show at `expected` (the desktop,
+    /// or a folder fence's folder): they are selected there once they show and the first is
+    /// scrolled into view, as File Explorer does with what is dropped into a window (the
+    /// record a paste keeps, `select_pasted`). Those of `routed` (on their way to the desktop
+    /// for a virtual fence) also land where they were let go: in front of the icon the
+    /// insertion line stood before, gliding in from the pointer (`RoutePlace`).
+    /// `held`: the ones whose name is taken at the destination. The file that stands there is
+    /// not the dropped one until Windows has replaced it (`Pasted::held`).
+    pub(super) fn dropped_files_expected(
+        &mut self,
+        to: FenceId,
+        expected: Vec<PathBuf>,
+        held: Vec<PathBuf>,
+        routed: &[PathBuf],
+        place: Option<crate::commands::DropPlace>,
+    ) {
+        let before = place.and_then(|p| p.at).and_then(|i| {
+            self.state
+                .fence(to)
+                .and_then(|f| self.state.items_of(f).get(i).map(|it| it.id))
+        });
+        let from = place.and_then(|p| p.from);
+        if before.is_some() || from.is_some() {
+            for path in routed {
+                self.route_places
+                    .insert(path.clone(), RoutePlace { before, from });
+            }
+        }
+        tracing::info!(
+            fence = %to,
+            files = expected.len(),
+            routed = routed.len(),
+            index = place.and_then(|p| p.at).map_or(-1, |i| i as i64),
+            anchor = before.is_some(),
+            glide = from.is_some(),
+            "dropped files: selected when they show, placed where they were let go"
+        );
+        let mut pasted = self.paste_started(to, expected);
+        pasted.held = held;
+        self.pasted = Some(pasted);
+        // The fence takes the keyboard, as Windows' desktop does when files are dropped on
+        // it: Delete, F2 and Ctrl+Z then reach what was just dropped. During a Peek the dimmer
+        // keeps the keyboard and hands the keys to this fence from now on. The same as for
+        // icons of our own dropped there (`keys_to_dropped`).
+        self.keys_to_dropped(to);
+    }
+
     /// The shell's folder drop target took a drop onto `to` (Outlook mail, a Start-menu app): a
     /// portal or folder target only needs its listing refreshed; for a virtual fence what the
     /// shell put on the desktop (`landed`) goes straight into `to` (a PendingRoute bypasses the
@@ -163,6 +355,7 @@ impl App {
         to: FenceId,
         landed: Vec<PathBuf>,
         on_desktop: bool,
+        place: Option<crate::commands::DropPlace>,
     ) {
         tracing::info!(%to, landed = landed.len(), "shell drop finished");
         if on_desktop && landed.is_empty() {
@@ -173,6 +366,11 @@ impl App {
         if landed.is_empty() {
             self.refresh_portals();
             return;
+        }
+        if place.is_some() {
+            // Let go on the fence with the mouse (a paste keeps its own record): selected when
+            // it shows, at the place it was let go.
+            self.dropped_files_expected(to, landed.clone(), Vec::new(), &landed, place);
         }
         for path in landed {
             self.pending_routes.push(PendingRoute {
@@ -199,6 +397,7 @@ impl App {
         name: Option<String>,
         to: FenceId,
         folder: Option<PathBuf>,
+        place: Option<crate::commands::DropPlace>,
     ) {
         let portal_dir = self.state.portal_path(to);
         let on_desktop = folder.is_none() && portal_dir.is_none();
@@ -225,6 +424,15 @@ impl App {
                     // Not a desktop item: the portals showing that folder list it.
                     self.refresh_portals();
                     return;
+                }
+                if place.is_some() {
+                    self.dropped_files_expected(
+                        to,
+                        vec![path.clone()],
+                        Vec::new(),
+                        std::slice::from_ref(&path),
+                        place,
+                    );
                 }
                 self.pending_routes.push(PendingRoute {
                     fence: to,

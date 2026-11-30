@@ -124,6 +124,12 @@ impl LayeredImage {
     /// (`SourceConstantAlpha`): 255 shows the image as is, smaller values fade the whole window
     /// without re-rendering it.
     pub fn present(&self, hwnd: HWND, x: i32, y: i32, alpha: u8) -> Result<()> {
+        self.present_top(hwnd, x, y, alpha, self.rows)
+    }
+
+    /// [`Self::present`] with only the image's first `rows` rows (all of them when it has
+    /// fewer): the window is that tall and the image is cut off there.
+    pub fn present_top(&self, hwnd: HWND, x: i32, y: i32, alpha: u8, rows: i32) -> Result<()> {
         // SAFETY: the memory DC still has the DIB selected (both live as long as `self`); the
         // screen DC is released before returning.
         unsafe {
@@ -131,7 +137,7 @@ impl LayeredImage {
             let dst = POINT { x, y };
             let size = SIZE {
                 cx: self.width,
-                cy: self.rows,
+                cy: rows.clamp(1, self.rows),
             };
             let src = POINT { x: 0, y: 0 };
             let blend = BLENDFUNCTION {

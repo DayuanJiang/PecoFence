@@ -422,10 +422,12 @@ impl App {
                 .collect();
             let names = names.join(pecofence_core::i18n::text("、"));
             self.note_desktops_for_undo(host, before.unwrap_or_default());
-            let card = self.offer_undo_desktops(host, &title, &names);
+            // The first time only: the card, or Windows' notification while another card is up.
+            let first = self.undo_notice_due("fence sent to another desktop");
+            let card = first && self.offer_undo_desktops(host, &title, &names);
             tracing::info!(fence = %host, card, reason, "notice: the fence now shows on another desktop");
-            if !card
-                && self.state.config.settings.undo_notices
+            if first
+                && !card
                 && let Some(t) = &self.tray
             {
                 t.show_info(

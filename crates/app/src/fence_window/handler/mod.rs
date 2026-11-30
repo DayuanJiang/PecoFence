@@ -28,6 +28,18 @@ pub(super) fn focus_session(view: &RefCell<Option<FenceViewState>>, hwnd: HWND) 
     if peeking {
         // The dimmer passes the keys on to this fence instead.
         crate::peek::set_key_fence(hwnd);
+        // The search box has the keyboard (a Peek by double Ctrl opens with it, feedback #240)
+        // and the user pressed a button here: the keys leave the box for the dimmer. Not for a
+        // fence that takes the keys without a press (hover select, Tab): typing goes on.
+        const VK_RBUTTON: u32 = 0x02;
+        let pressed = window::key_down(msg::VK_LBUTTON) || window::key_down(VK_RBUTTON);
+        if pressed
+            && crate::peek_search::has_keyboard()
+            && let Ok(guard) = view.try_borrow()
+            && let Some(v) = guard.as_ref()
+        {
+            v.queue.push(Command::PeekKeysToFence);
+        }
     } else {
         window::bring_to_front(hwnd);
     }
@@ -54,6 +66,20 @@ pub(in crate::fence_window) fn desktop_surface_class(class: &str) -> bool {
     matches!(class, anchor::FENCE_CLASS | "Progman" | "WorkerW")
 }
 
+/// Single-click hover-select eligibility: returns `(can_select, needs_take_keyboard)` from the
+/// real foreground state so a stale cached `win_active` flag cannot block keyboard claiming or
+/// hover-select behind another program.
+pub(in crate::fence_window) fn hover_select_mode(
+    floating: bool,
+    is_foreground: bool,
+    note_edit_open: bool,
+    desktop_has_keyboard: bool,
+) -> (bool, bool) {
+    let active = !floating && is_foreground;
+    let elsewhere = !active && !note_edit_open && (floating || desktop_has_keyboard);
+    (active || elsewhere, elsewhere)
+}
+
 /// Opens `ids` as Enter does: a lone folder in a fence that navigates folders opens in place,
 /// anything else is launched.
 pub(super) fn open_items(v: &FenceViewState, queue: &CommandQueue, ids: Vec<ItemId>) {
@@ -69,6 +95,10 @@ pub(super) fn open_items(v: &FenceViewState, queue: &CommandQueue, ids: Vec<Item
         Some(path) => queue.push(Command::PortalEnter {
             fence: v.active,
             path,
+        }),
+        None if ids.len() > crate::commands::MANY_OPENS => queue.push(Command::LaunchItems {
+            items: ids,
+            from: v.active,
         }),
         None => {
             // Several folders cannot all open inside the fence: Explorer gets each.
@@ -115,12 +145,74 @@ pub(super) fn finish_drag_cancel(
             group,
         } => {
             clear_hint(hinted);
-            put_back(view, hwnd, rect);
+            // A roll that landed during the drag has given the fence its size: the place goes
+            // back, the size stays (the bottom edge where the roll kept that one still). Put
+            // back whole, a fence grabbed while it opened kept the passing height for good.
+            let now = window::window_rect(hwnd);
+            let (w, height) = size_after_cancel(
+                (rect.right - rect.left, rect.bottom - rect.top),
+                (now.right - now.left, now.bottom - now.top),
+                dpi_at(&rect),
+                monitors::dpi_for_window(hwnd),
+            );
+            let keeps_bottom = view
+                .try_borrow()
+                .is_ok_and(|g| g.as_ref().is_some_and(|v| v.anim_upward));
+            let top = if keeps_bottom {
+                rect.bottom - height
+            } else {
+                rect.top
+            };
+            let back = RECT {
+                left: rect.left,
+                top,
+                right: rect.left + w,
+                bottom: top + height,
+            };
+            if back != rect {
+                tracing::info!(
+                    at_press = ?(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top),
+                    back = ?(back.left, back.top, w, height),
+                    "title drag cancelled: the fence goes back with the size a roll gave it meanwhile"
+                );
+            }
+            put_back(view, hwnd, back);
             restore_members(&group);
             leave_if_pointer_gone(hwnd);
         }
         DragCancel::Tab => {}
     }
+}
+
+/// The scale (DPI) of the monitor the middle of `rect` is on.
+pub(super) fn dpi_at(rect: &RECT) -> u32 {
+    let (x, y) = ((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+    monitors::query(monitors::monitor_from_point(x, y)).map_or(0, |m| m.dpi)
+}
+
+/// The size a cancelled title drag puts the fence back with. `press`: its size when the drag
+/// began, `now`: its size at the cancel. The two differ when a roll landed during the drag
+/// (the fence keeps what the roll gave it) and when the fence is on a monitor with another
+/// scale by now, where Windows has scaled the window: that is taken out again, and a size
+/// within 2 px of the one at the press is that one (the scaling rounds).
+pub(super) fn size_after_cancel(
+    press: (i32, i32),
+    now: (i32, i32),
+    dpi_press: u32,
+    dpi_now: u32,
+) -> (i32, i32) {
+    if dpi_press == dpi_now || dpi_press == 0 || dpi_now == 0 {
+        return now;
+    }
+    let back = |v: i32, at_press: i32| {
+        let v = (v as f32 * dpi_press as f32 / dpi_now as f32).round() as i32;
+        if (v - at_press).abs() <= 2 {
+            at_press
+        } else {
+            v
+        }
+    };
+    (back(now.0, press.0), back(now.1, press.1))
 }
 
 /// A title drag held the capture, so no WM_MOUSELEAVE came while the pointer left the window;
@@ -209,6 +301,9 @@ pub(super) struct HandlerCtx {
     pub(super) group: RefCell<Vec<GroupMember>>,
     /// WM_MOVING messages of the system move loop in progress (for its debug line at the end).
     pub(super) movings: Cell<u32>,
+    /// The title drag in the system move loop began while the fence was rolling: the loop's
+    /// rectangle has the height of that moment, so each move takes the window's own size.
+    pub(super) roll_in_move: Cell<bool>,
 }
 
 impl FenceWindow {
@@ -238,6 +333,7 @@ impl FenceWindow {
             merge_at: Cell::new((i32::MIN, i32::MIN)),
             group: RefCell::new(Vec::new()),
             movings: Cell::new(0),
+            roll_in_move: Cell::new(false),
         };
         let trace_test_input = cfg!(debug_assertions)
             && pecofence_core::brand::var_os("PECOFENCE_UI_TEST_WINDOWS").is_some();
@@ -402,6 +498,9 @@ impl FenceWindow {
                     }
                     msg::WM_TIMER if wparam == TIMER_PEEK_OPEN => {
                         timers::on_timer_peek_open(h, hwnd, wparam, lparam)
+                    }
+                    msg::WM_TIMER if wparam == TIMER_DROP_ROOM => {
+                        timers::on_timer_drop_room(h, hwnd)
                     }
                     msg::WM_TIMER if wparam == TIMER_DRAG_PEEK => {
                         timers::on_timer_drag_peek(h, hwnd, wparam, lparam)

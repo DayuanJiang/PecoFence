@@ -148,6 +148,9 @@ impl Host for Fake {
                 "up": true, "gateway": true, "physical": true, "addresses": ["192.168.1.20"]
             }])),
             "sys.battery" => Ok(json!({ "percent": 80, "plugged": true })),
+            "sys.gpu" => Ok(json!([
+                { "name": "NVIDIA GeForce RTX 3060", "load": 23, "temperature": 56 }
+            ])),
             "run" => Ok(json!({ "code": 0, "output": "" })),
             // The picked folder, empty at first, and what the plugin writes there, with the
             // app's checks of the path (crates/app/src/app/light_host.rs).

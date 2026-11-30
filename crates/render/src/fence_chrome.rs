@@ -5,6 +5,7 @@
 use crate::backdrop::Image;
 use crate::bitmaps::BitmapCache;
 use crate::gpu_bindings as b;
+use crate::name_pictures::{Drawn, NamePictures, NameText, halo_ways};
 use crate::panel::Clip;
 use crate::text::TextLayouts;
 use crate::text_shadow::TextShadows;
@@ -67,6 +68,9 @@ struct TitleFonts {
     tab_lists: [TextFormat; 4],
     face: Option<String>,
     weight: i32,
+    /// Widths of titles measured in `titles` (`title_width`), by size and text: a title row
+    /// drawn again asks for the same one, and a measurement lays the text out.
+    widths: RefCell<std::collections::HashMap<(u8, String), f32>>,
 }
 
 /// A note or script fence's text at one 文字大小: the lines, and the glyphs (check mark, open
@@ -125,6 +129,8 @@ pub struct FenceChrome {
     row_fonts: RefCell<Vec<((u32, bool, bool), TextFormat)>>,
     /// The blurred masks of a theme's soft text shadow, shared by all fences.
     text_shadows: RefCell<TextShadows>,
+    /// The names of the icons as pictures (`name_pictures`), for all fences together.
+    name_pictures: RefCell<NamePictures>,
     /// Labels and row names shaped for an earlier frame, shared by all fences.
     text_layouts: RefCell<TextLayouts>,
     /// The rows of the note laid out last, with the key of what they were laid out from
@@ -170,12 +176,15 @@ pub enum Backdrop<'a> {
         wallpaper: &'a Rc<Vec<crate::MonitorBackdrop>>,
         rect: [i32; 4],
         scale: f32,
+        /// A live wallpaper frame for this monitor: it replaces the still wallpaper.
+        live: Option<crate::gpu_glass::LiveGlass<'a>>,
     },
     /// DWM paints the material (system Acrylic); only a light tint layer is drawn here.
     SystemMaterial,
 }
 
 /// One icon cell to draw, in content-local DIPs (already scrolled).
+#[derive(Clone, Copy)]
 pub struct ItemCell<'a> {
     pub x: f32,
     pub y: f32,
@@ -203,6 +212,9 @@ pub struct ItemCell<'a> {
     pub alpha: f32,
     /// Icon bitmap opacity 0..=1 while it cross-fades in over the loading tile (167 ms).
     pub icon_alpha: f32,
+    /// Icon size factor about its middle: below 1 while an icon that was just opened dips
+    /// and comes back (the answer to a double-click).
+    pub icon_scale: f32,
     /// The selected / focused item's full name (Windows desktop: the focused icon's label
     /// unfolds past the two-line limit, overlapping the row below). Painted last.
     pub full_label: Option<(&'a str, u32)>,
@@ -252,6 +264,8 @@ pub struct RowCell<'a> {
     pub alpha: f32,
     /// Icon cross-fade (see [`ItemCell::icon_alpha`]).
     pub icon_alpha: f32,
+    /// The dip of an icon that was just opened (see [`ItemCell::icon_scale`]).
+    pub icon_scale: f32,
 }
 
 /// Overlay scrollbar in content DIPs (WinUI ScrollBar). `width` runs 2 (resting indicator)
@@ -488,6 +502,10 @@ pub struct TitleState {
     /// The plate's top edge lies on the screen edge (a fence docked to the top): its top
     /// corners are square there, as a drawer's are at the edge it hangs from.
     pub edge_top: bool,
+    /// The fence is open only by a hover expansion (1 while it peeks): a click on the chevron
+    /// keeps it open, so the chevron stays the one of a rolled fence and turns when the click
+    /// comes (1 → 0, 167 ms).
+    pub peek: f32,
 }
 
 /// The visible span of a scrolled tab strip (DIPs). An end with more pills behind it fades out
@@ -1089,6 +1107,7 @@ fn header_foreground(
         material,
         wallpaper,
         rect,
+        live,
         ..
     } = backdrop
     {
@@ -1118,6 +1137,7 @@ fn header_foreground(
                 ],
                 opacity,
                 tint,
+                live.as_ref(),
             )
             .with_label_color(theme.label_color);
     }
@@ -1172,6 +1192,7 @@ fn draw_plate(
             wallpaper,
             rect,
             scale,
+            live,
         } => {
             // A folded title row moves the lens (and its bezel) down to the plate top. While
             // the row glides, the lens is built for the height it ends at and stretched.
@@ -1190,6 +1211,7 @@ fn draw_plate(
                 radius,
                 opacity.min(1.0) * plate_a,
                 hover,
+                live.as_ref(),
             );
             if let Err(error) = result {
                 if windows_canvas::is_device_lost(error.code()) {
@@ -1323,16 +1345,17 @@ fn draw_plate(
         Backdrop::Glass(..) | Backdrop::MicaLike(..) | Backdrop::GpuGlass { .. }
     );
     if sampled_material && !theme.liquid_glass {
-        let sheen = session.create_linear_gradient(
-            Vector2::new(0.0, plate_top),
-            Vector2::new(width, height.max(plate_top + 1.0)),
+        let sheen = bitmaps.linear_gradient(
+            session,
+            (0.0, plate_top),
+            (width, height.max(plate_top + 1.0)),
             &[
                 GradientStop::new(0.0, with_alpha(theme.glass_rim_top, 0.16 * plate_a)),
                 GradientStop::new(0.48, ColorF::TRANSPARENT),
                 GradientStop::new(1.0, with_alpha(theme.glass_rim_bottom, 0.12 * plate_a)),
             ],
         )?;
-        session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &sheen);
+        session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &*sheen);
     }
 
     // A single 1 px rim, lit from the upper left and snapped to device pixels at every DPI.
@@ -1355,9 +1378,10 @@ fn draw_plate(
             drawn?;
         }
     } else if sampled_material {
-        let rim = session.create_linear_gradient(
-            Vector2::new(0.0, plate_top),
-            Vector2::new(width * 0.65, height.max(plate_top + 1.0)),
+        let rim = bitmaps.linear_gradient(
+            session,
+            (0.0, plate_top),
+            (width * 0.65, height.max(plate_top + 1.0)),
             &[
                 GradientStop::new(
                     0.0,
@@ -1373,7 +1397,7 @@ fn draw_plate(
                 GradientStop::new(1.0, with_alpha(theme.glass_rim_bottom, plate_a)),
             ],
         )?;
-        session.draw_rounded_rect(&rim_rect, &rim, px.hair());
+        session.draw_rounded_rect(&rim_rect, &*rim, px.hair());
     } else {
         let stroke = session.create_solid_brush(with_alpha(theme.stroke, plate_a))?;
         session.draw_rounded_rect(&rim_rect, &stroke, px.hair());
@@ -1503,6 +1527,14 @@ pub fn chevron_angle(roll_t: f32) -> f32 {
     180.0 * roll_t.clamp(0.0, 1.0)
 }
 
+/// The roll progress the chevron shows: the roll's own, or the rolled end while the fence is
+/// open only by a hover expansion (`peek` 1). There a click on the chevron keeps the fence
+/// open, as its tip and the fence menu say (展开): with the glyph of an open fence the click
+/// changed nothing on screen.
+pub fn chevron_turn(roll_t: f32, peek: f32) -> f32 {
+    roll_t.max(peek).clamp(0.0, 1.0)
+}
+
 /// How selected a row of a left tab column looks (0..=1): the shown tab while the fence is
 /// `expanded` (1 - roll progress; a collapsed column shows its tabs alike), a dragged tab always.
 pub fn rail_selected(active: bool, dragging: bool, expanded: f32) -> f32 {
@@ -1538,6 +1570,7 @@ const NOISE_BITMAP_KEY: &str = "backdrop:noise";
 /// SelectedPointerOver): dark accent 0x33 -> 0x40, light 0x29 -> 0x36.
 const HOT_SELECTED_LIFT: f32 = 0x0D as f32 / 255.0;
 
+#[derive(Clone, Copy)]
 pub struct ContentDraw<'a> {
     pub items: &'a [ItemCell<'a>],
     /// Section headers between the row blocks of grouped items.
@@ -1575,6 +1608,137 @@ pub struct ContentDraw<'a> {
     /// Hover and selection plates end here (surface DIPs): a fence that scrolls keeps
     /// `SCROLL_STRIP` clear for the thumb. `f32::INFINITY` = no limit.
     pub plates_right: f32,
+    /// A small capsule with a short text at a place of its own (「桌面」's "+N": that many
+    /// icons found no cell on the screen), drawn over the items.
+    pub corner_mark: Option<CornerMark<'a>>,
+    /// Icons are gliding to other places: every name is drawn as text. A kept picture is for
+    /// one part of a pixel, and a name in motion stands at another one in every frame, so
+    /// each frame made new pictures and none was used twice (`name_pictures`).
+    pub names_as_text: bool,
+}
+
+/// See [`ContentDraw::corner_mark`]: its text, where it is (surface DIPs, as
+/// [`FenceChrome::corner_mark_size`] sizes it) and whether the pointer is over it.
+#[derive(Clone, Copy)]
+pub struct CornerMark<'a> {
+    pub text: &'a str,
+    pub rect: Rect,
+    pub hover: bool,
+}
+
+/// Height of a corner mark and the room at each side of its text (DIPs).
+const CORNER_MARK_H: f32 = 20.0;
+const CORNER_MARK_PAD: f32 = 8.0;
+
+/// How far outside its rectangle a cell may leave ink (DIPs): the keyboard ring, and the halo
+/// and soft shadow of its name, which a theme file can make as wide as 3 + 4 + three times 8.
+pub fn cell_ink_margin(theme: &Theme) -> f32 {
+    let reach = |fx: &TextFx| {
+        let shadow = fx.shadow.map_or(0.0, |_| {
+            fx.shadow_offset.unwrap_or(TextFx::SHADOW_OFFSET)
+                + 3.0 * fx.shadow_blur.unwrap_or(TextFx::SHADOW_BLUR)
+        });
+        fx.halo_width.unwrap_or(TextFx::HALO_WIDTH) + shadow
+    };
+    (4.0 + reach(&theme.text_fx[0]).max(reach(&theme.text_fx[1]))).max(8.0)
+}
+
+impl ItemCell<'_> {
+    /// A number that differs when the cell would be drawn differently (the things every cell
+    /// shares are in [`ContentDraw::shared_signature`]). The icon counts by its key and by
+    /// which image it is.
+    pub fn signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for v in [
+            self.x,
+            self.y,
+            self.w,
+            self.h,
+            self.hover,
+            self.selection,
+            self.drop_target,
+            self.alpha,
+            self.icon_alpha,
+            self.icon_scale,
+            self.label_inset,
+        ] {
+            v.to_bits().hash(&mut h);
+        }
+        self.icon_key.hash(&mut h);
+        // Which picture: where it is kept, its size and a few of its pixels. The address
+        // alone can be that of a picture that was dropped (an icon loaded again at the same
+        // place): the cell counted as unchanged and kept the old icon in a part draw.
+        if let Some(i) = self.icon {
+            (i as *const Image as usize, i.width, i.height).hash(&mut h);
+            for byte in i.bgra.iter().step_by((i.bgra.len() / 16).max(1)).take(16) {
+                byte.hash(&mut h);
+            }
+        }
+        self.label.hash(&mut h);
+        (self.pressed, self.focused, self.dimmed, self.failed).hash(&mut h);
+        self.full_label.hash(&mut h);
+        h.finish()
+    }
+
+    /// Where the cell may leave ink (left, top, right, bottom in DIPs): its rectangle with
+    /// `margin` around it ([`cell_ink_margin`]), and the lines of an unfolded name under it.
+    pub fn ink(&self, line_h: f32, margin: f32) -> [f32; 4] {
+        let unfolded = self
+            .full_label
+            .map_or(0.0, |(_, lines)| lines as f32 * line_h);
+        [
+            self.x - margin,
+            self.y - margin,
+            self.x + self.w + margin,
+            self.y + self.h + unfolded + margin,
+        ]
+    }
+}
+
+impl ContentDraw<'_> {
+    /// A number that differs when anything but the cells themselves, the theme and the
+    /// scrollbar would be drawn differently: the scale, the surface's size, the name font and
+    /// what the content shows besides its items. The theme and the scrollbar are compared as
+    /// they are (`Theme` and `ScrollbarDraw` are `PartialEq`): formatted into a string and
+    /// hashed, the theme cost an allocation and some microseconds at every draw.
+    pub fn shared_signature(&self, scale: f32, width: f32, height: f32, font: u64) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for v in [
+            scale,
+            width,
+            height,
+            self.icon_size,
+            self.line_h,
+            self.icon_top,
+            self.label_gap,
+            self.drop_highlight,
+            self.insert_caret_alpha,
+            self.selection_inactive,
+            self.items_bottom,
+            self.plates_right,
+            self.empty_text_height.unwrap_or(-1.0),
+        ] {
+            v.to_bits().hash(&mut h);
+        }
+        (font, self.label_lines).hash(&mut h);
+        for g in self.group_headers {
+            (g.y.to_bits(), g.h.to_bits(), g.text).hash(&mut h);
+        }
+        self.empty_text.map(|(t, a)| (t, a.to_bits())).hash(&mut h);
+        self.empty_action.map(|a| (a.label, a.hover)).hash(&mut h);
+        for r in [
+            self.marquee,
+            self.insert_caret,
+            self.corner_mark.map(|m| m.rect),
+        ] {
+            r.map(|r| [r.left, r.top, r.right, r.bottom].map(f32::to_bits))
+                .hash(&mut h);
+        }
+        self.corner_mark.map(|m| (m.text, m.hover)).hash(&mut h);
+        h.finish()
+    }
 }
 
 /// The brushes an item-state pass needs, created once per content draw. The per-item alphas
@@ -1968,18 +2132,8 @@ impl FenceChrome {
             self.draw_text_shadow(session, &layout, text, format, rect, shadow);
         }
         if let Some((halo, width)) = fx.halo {
-            let (w, d) = (width, width * std::f32::consts::FRAC_1_SQRT_2);
-            let ways = [
-                (-w, 0.0),
-                (w, 0.0),
-                (0.0, -w),
-                (0.0, w),
-                (-d, -d),
-                (d, -d),
-                (-d, d),
-                (d, d),
-            ];
-            for (dx, dy) in &ways[..if width > 1.0 { 8 } else { 4 }] {
+            let (ways, n) = halo_ways(width);
+            for (dx, dy) in &ways[..n] {
                 let at = Vector2::new(rect.left + dx, rect.top + dy);
                 session.draw_text_layout(at, &layout, halo);
             }
@@ -2065,10 +2219,14 @@ impl FenceChrome {
         );
     }
 
-    /// Drawing has gone quiet: lets go of what only new text shadows need (the masks stay).
+    /// Drawing has gone quiet: lets go of what only new text shadows and new pictures of
+    /// names need (the masks and the pictures stay).
     pub fn trim(&self) {
         if let Ok(mut shadows) = self.text_shadows.try_borrow_mut() {
             shadows.trim();
+        }
+        if let Ok(mut names) = self.name_pictures.try_borrow_mut() {
+            names.trim();
         }
     }
 
@@ -2086,6 +2244,10 @@ impl FenceChrome {
         // The rows of the note laid out last hold the old device's memory in the same way.
         if let Ok(mut rows) = self.note_rows_cache.try_borrow_mut() {
             *rows = None;
+        }
+        // The pictures of the names are bitmaps of the old device.
+        if let Ok(mut names) = self.name_pictures.try_borrow_mut() {
+            names.clear();
         }
         if let Ok(mut layouts) = self.text_layouts.try_borrow_mut() {
             let n = layouts.len();
@@ -2212,6 +2374,7 @@ impl FenceChrome {
             clock_fonts: RefCell::default(),
             row_fonts: RefCell::default(),
             text_shadows: RefCell::default(),
+            name_pictures: RefCell::default(),
             text_layouts: RefCell::default(),
             note_rows_cache: RefCell::default(),
         };
@@ -2258,6 +2421,7 @@ impl FenceChrome {
             tab_lists: set(FontWeight::NORMAL.0, TextAlignment::Leading)?,
             face: face.map(str::to_string),
             weight,
+            widths: RefCell::new(std::collections::HashMap::new()),
         })
     }
 
@@ -2358,6 +2522,15 @@ impl FenceChrome {
         Ok(true)
     }
 
+    /// A number that differs when the name font does (family, size, weight).
+    pub fn label_font_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let font = self.label_font.borrow();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&font.family, font.size.to_bits(), font.weight).hash(&mut h);
+        h.finish()
+    }
+
     /// Label text format (a cheap COM clone; borrow it for one fit / draw).
     pub fn label_format(&self) -> TextFormat {
         self.label_font.borrow().format.clone()
@@ -2382,6 +2555,23 @@ impl FenceChrome {
     pub fn title_font(&self) -> (Option<String>, i32) {
         let fonts = self.title_fonts.borrow();
         (fonts.face.clone(), fonts.weight)
+    }
+
+    /// Width of `title` on one line at title size `size`, in DIPs (kept per text and size).
+    fn title_width(&self, title: &str, size: u8) -> f32 {
+        const KEPT: usize = 256;
+        let fonts = self.title_fonts.borrow();
+        let key = (size.min(3), title.to_string());
+        if let Some(w) = fonts.widths.borrow().get(&key) {
+            return *w;
+        }
+        let w = crate::text::measure_width(title, &fonts.titles[usize::from(size.min(3))]);
+        let mut widths = fonts.widths.borrow_mut();
+        if widths.len() >= KEPT {
+            widths.clear();
+        }
+        widths.insert(key, w);
+        w
     }
 
     /// Title at 12 / 14 / 16 / 18 px for the per-fence "title size" option (0 to 3).
@@ -3220,7 +3410,8 @@ impl FenceChrome {
         // A locked fence keeps the lock glyph's slot before the chevron: the count, a smart
         // fence's capsule and a filter tag are laid out in a row that much narrower.
         let lock_w = deco.lock_w();
-        let title_width = crate::text::measure_width(title, &self.title_format(style.title_size))
+        let title_width = self
+            .title_width(title, style.title_size)
             .min((width - deco.title_x() - TITLE_RIGHT_RESERVE - lock_w).max(1.0));
         let sample_x = aligned_x(
             style.title_align,
@@ -3286,7 +3477,7 @@ impl FenceChrome {
         // user hid it.
         let chevron_shown = if style.hide_count_and_chevron {
             0.0
-        } else if rolled_up || roll_t > 0.0 {
+        } else if rolled_up || roll_t > 0.0 || state.peek > 0.0 {
             1.0
         } else {
             state.hover.clamp(0.0, 1.0)
@@ -3807,7 +3998,8 @@ impl FenceChrome {
             box_r.left + box_r.width() / 2.0,
             box_r.top + box_r.height() / 2.0,
         );
-        session.set_transform(&(Matrix3x2::rotation_around(chevron_angle(roll_t), centre) * saved));
+        let turn = chevron_turn(roll_t, state.peek);
+        session.set_transform(&(Matrix3x2::rotation_around(chevron_angle(turn), centre) * saved));
         session.draw_text(glyph, &self.glyph_format, &box_r, &brush);
         session.set_transform(&saved);
         Ok(())
@@ -4230,6 +4422,7 @@ impl FenceChrome {
                 }
                 let icon_x = cols.name_x;
                 let icon_y = row.y + (row.h - rows.icon_size) / 2.0;
+                let icon_box = rows.icon_size * row.icon_scale;
                 draw_item_icon(
                     session,
                     theme,
@@ -4241,9 +4434,9 @@ impl FenceChrome {
                     row.dimmed,
                     alpha,
                     row.icon_alpha,
-                    icon_x,
-                    icon_y,
-                    rows.icon_size,
+                    icon_x + (rows.icon_size - icon_box) / 2.0,
+                    icon_y + (rows.icon_size - icon_box) / 2.0,
+                    icon_box,
                     3.0,
                 )?;
                 let text_x = icon_x + rows.icon_size + 8.0;
@@ -4493,6 +4686,9 @@ impl FenceChrome {
         let selected_stroke = session.create_solid_brush(theme.selection_stroke)?;
         let label = session.create_solid_brush(theme.text_primary)?;
         let label_dim = session.create_solid_brush(theme.text_secondary)?;
+        if let Ok(mut names) = self.name_pictures.try_borrow_mut() {
+            names.next_frame();
+        }
 
         let mut paint_items = || -> Result<()> {
             // "按时间分组" section headers: secondary caption at the title's left edge, then an
@@ -4530,6 +4726,7 @@ impl FenceChrome {
             // The cell whose label unfolds is painted after every other cell: like the desktop's
             // focused icon it overdraws the row below.
             let mut deferred: Option<&ItemCell<'_>> = None;
+            let mut waiting: Vec<&ItemCell<'_>> = Vec::new();
             for cell in content.items {
                 if cell.y + cell.h < 0.0 || cell.y > height {
                     continue;
@@ -4538,9 +4735,24 @@ impl FenceChrome {
                     deferred = Some(cell);
                     continue;
                 }
-                self.draw_cell(
+                if self.draw_cell(
                     session, theme, bitmaps, &state, px, content, cell, &label, &label_dim, None,
-                )?;
+                    true,
+                )? {
+                    waiting.push(cell);
+                }
+            }
+            // The names without a picture yet: the pictures are made together, then each name
+            // is drawn (from its picture, or as text when it got none).
+            if !waiting.is_empty() {
+                if let Ok(mut names) = self.name_pictures.try_borrow_mut() {
+                    names.make(session);
+                }
+                for cell in waiting {
+                    self.draw_cell_name(
+                        session, theme, &state, content, cell, &label, &label_dim, None, false,
+                    );
+                }
             }
             if let Some(cell) = deferred {
                 // The caller measured the unfolded text when it fitted it (`fit_lines_counted`):
@@ -4548,6 +4760,7 @@ impl FenceChrome {
                 let unfold = cell.full_label.map(|(text, lines)| (text, lines.max(1)));
                 self.draw_cell(
                     session, theme, bitmaps, &state, px, content, cell, &label, &label_dim, unfold,
+                    false,
                 )?;
             }
             Ok(())
@@ -4608,7 +4821,40 @@ impl FenceChrome {
                 self.draw_empty_action(session, theme, &rect, &action)?;
             }
         }
+        if let Some(mark) = &content.corner_mark {
+            // On the bare wallpaper, whatever its colours: a dark capsule with white text, a
+            // little denser under the pointer.
+            let plate = if mark.hover { 0.72 } else { 0.5 };
+            session.fill_rounded_rect(
+                &RoundedRect::uniform(mark.rect, CORNER_MARK_H / 2.0),
+                &session.create_solid_brush(ColorF {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: plate,
+                })?,
+            );
+            session.draw_text(
+                mark.text,
+                &self.badge_format,
+                &mark.rect,
+                &session.create_solid_brush(ColorF {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 1.0,
+                })?,
+            );
+        }
         Ok(())
+    }
+
+    /// Width and height (DIPs) of a corner mark that reads `text`.
+    pub fn corner_mark_size(&self, text: &str) -> (f32, f32) {
+        (
+            (crate::text::measure_width(text, &self.badge_format) + 2.0 * CORNER_MARK_PAD).ceil(),
+            CORNER_MARK_H,
+        )
     }
 }
 
@@ -6826,6 +7072,8 @@ impl FenceChrome {
     /// One icon cell: state layers, icon box and label. `unfold` = (full name, line count):
     /// the label grows to that many lines and the state pill grows with it (Windows desktop
     /// focused-icon behaviour); the content surface clips whatever runs past the bottom.
+    /// True: the name was not drawn, it waits for its picture (`may_wait`; see
+    /// [`Self::draw_cell_name`]).
     #[allow(clippy::too_many_arguments)]
     fn draw_cell(
         &self,
@@ -6839,10 +7087,11 @@ impl FenceChrome {
         label: &Brush,
         label_dim: &Brush,
         unfold: Option<(&str, u32)>,
-    ) -> Result<()> {
+        may_wait: bool,
+    ) -> Result<bool> {
         let alpha = cell.alpha.clamp(0.0, 1.0);
         if alpha <= 0.0 {
-            return Ok(());
+            return Ok(false);
         }
         // Without labels nothing unfolds: the state pill would stretch into the next row with
         // no text in it.
@@ -6875,8 +7124,9 @@ impl FenceChrome {
             cell.focused && alpha >= 1.0,
             cell.drop_target * alpha,
         );
-        let icon_x = cell.x + (cell.w - content.icon_size) / 2.0;
-        let icon_y = cell.y + content.icon_top;
+        let icon_box = content.icon_size * cell.icon_scale;
+        let icon_x = cell.x + (cell.w - icon_box) / 2.0;
+        let icon_y = cell.y + content.icon_top + (content.icon_size - icon_box) / 2.0;
         draw_item_icon(
             session,
             theme,
@@ -6890,15 +7140,41 @@ impl FenceChrome {
             cell.icon_alpha,
             icon_x,
             icon_y,
-            content.icon_size,
+            icon_box,
             4.0,
         )?;
         if content.label_lines == 0 {
-            return Ok(());
+            return Ok(false);
         }
+        Ok(self.draw_cell_name(
+            session, theme, state, content, cell, label, label_dim, unfold, may_wait,
+        ))
+    }
+
+    /// The name of an icon cell under its icon (`unfold` as for [`Self::draw_cell`], already
+    /// without a fence that shows no names). A name at rest with nothing under it is copied
+    /// from its kept picture (`name_pictures`). True: there is no picture yet and `may_wait`,
+    /// so nothing was drawn; the caller has the pictures made (`NamePictures::make`) and
+    /// calls this again without `may_wait`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_cell_name(
+        &self,
+        session: &DrawingSession<'_>,
+        theme: &Theme,
+        state: &StateBrushes,
+        content: &ContentDraw<'_>,
+        cell: &ItemCell<'_>,
+        label: &Brush,
+        label_dim: &Brush,
+        unfold: Option<(&str, u32)>,
+        may_wait: bool,
+    ) -> bool {
+        let alpha = cell.alpha.clamp(0.0, 1.0);
+        let base_lines = content.label_lines as f32;
+        let lines = unfold.map_or(base_lines, |(_, n)| (n as f32).max(base_lines));
         let label_rect = Rect::from_xywh(
             cell.x + cell.label_inset,
-            icon_y + content.icon_size + content.label_gap,
+            cell.y + content.icon_top + content.icon_size + content.label_gap,
             (cell.w - cell.label_inset * 2.0).max(1.0),
             content.line_h * lines,
         );
@@ -6919,16 +7195,45 @@ impl FenceChrome {
         // transparent plate). It does not frost or darken the glass between icons.
         let fx = (theme.liquid_glass || theme.text_halo)
             .then(|| state.legible.fx(theme, theme.text_primary, alpha, false));
-        self.draw_caption(
-            session,
-            text,
-            &self.label_font.borrow().format,
-            &label_rect,
-            brush,
-            fx,
-        );
-
-        Ok(())
+        let fonts = self.label_font.borrow();
+        // Nothing under the name (no state plate, no drop wash), full strength and no soft
+        // shadow: the picture is the same pixels as the text drawn again.
+        let plain = alpha >= 1.0
+            && unfold.is_none()
+            && cell.hover <= 0.0
+            && cell.selection <= 0.0
+            && cell.drop_target <= 0.0
+            && !cell.pressed
+            && !cell.focused
+            && content.drop_highlight <= 0.0
+            && !content.names_as_text
+            && fx.is_none_or(|f| f.shadow.is_none());
+        if plain
+            && let Ok(layout) = self.layout(text, &fonts.format, &label_rect)
+            && let Ok(mut names) = self.name_pictures.try_borrow_mut()
+        {
+            let ink = if cell.dimmed {
+                theme.text_secondary
+            } else {
+                theme.text_primary
+            };
+            let halo = fx
+                .and_then(|f| f.halo)
+                .map(|(_, width)| (halo_color(theme, theme.text_primary, 1.0, false), width));
+            let name = NameText {
+                layout: &layout,
+                text,
+                format: &fonts.format,
+            };
+            let origin = Vector2::new(label_rect.left, label_rect.top);
+            match names.draw(session, name, origin, ink, halo, may_wait) {
+                Drawn::Yes => return false,
+                Drawn::Waits => return true,
+                Drawn::No => {}
+            }
+        }
+        self.draw_caption(session, text, &fonts.format, &label_rect, brush, fx);
+        false
     }
 }
 
@@ -7882,6 +8187,11 @@ mod tests {
         // Overshooting curves stay inside the half turn.
         assert_eq!(chevron_angle(1.2), 180.0);
         assert_eq!(chevron_angle(-0.1), 0.0);
+        // Open by a hover expansion: the glyph of a rolled fence; kept open by a click: it turns.
+        assert_eq!(chevron_angle(chevron_turn(0.0, 1.0)), 180.0);
+        assert_eq!(chevron_angle(chevron_turn(0.0, 0.5)), 90.0);
+        assert_eq!(chevron_angle(chevron_turn(0.0, 0.0)), 0.0);
+        assert_eq!(chevron_angle(chevron_turn(1.0, 0.0)), 180.0);
     }
 
     /// The column's chevron is centred in the room under the tabs; while the window is shorter

@@ -2,8 +2,8 @@
 #   MC1  a dropped icon arrives from the pointer (167 ms) instead of sliding from its old slot or
 #        fading in at its cell (reorder, another fence, several icons, the shell's stack picture)
 #   MC6  a new icon whose cell another icon is still sliding out of fades in 83 ms later
-#   UX7  icons of another fence dropped between the icons of a 手动 fence show the insertion
-#        line and land there (icons, list, details); Ctrl+Z puts them back
+#   UX7  icons of another fence dropped between the icons of a 手动 fence: the icons make
+#        room and they land there (icons, list, details); Ctrl+Z puts them back
 #   UX6  a drag that starts in a fence shows the target's text beside the badge ("Move to Bravo")
 #   follow-up: an icon dragged out of a folder fence and let go between the icons of a 手动
 #        fence lands there too, once its file is on the desktop, and Ctrl+Z puts the file back
@@ -198,18 +198,21 @@ if ($Part -match 'I') {
   Layout
   $b = FR 'Bravo'
 
-  Case 'UX7 icons of another fence show the insertion line'
+  Case 'UX7 icons of another fence: the icons make room where they will land'
   $from = CellPt 'Alpha' 0; $c3 = CellPt 'Bravo' 3; $c4 = CellPt 'Bravo' 4
   $pitch = $c4[0] - $c3[0]
   # The line stands on the left edge of the fourth cell (the place after the three icons); the
   # pointer rests a cell further right, so the drag picture does not cover it.
   $lineX = [int]($c3[0] - $pitch / 2)
   $flat = ColumnContrast ($lineX - 10) ($b.y + 60) 20 60 'i-line-before'
+  $roomPos = LogPos
   Hold $from[0] $from[1] $c4[0] $c4[1] 900
   $line = ColumnContrast ($lineX - 10) ($b.y + 60) 20 60 'i-line-hold'
   Shot 'i-hold-end'
   [G]::Press(0x1B); Start-Sleep -Milliseconds 300; MUp; Start-Sleep -Milliseconds 600
-  Check 'UX7 insertion line where the icon will land (a column of its own colour)' ($line -ge 40 -and $flat -lt 20) "column contrast before the drag $flat, while holding $line"
+  # Sample for dndin-14 (option B): the room says where, no line is drawn.
+  $rooms = @(LogSince $roomPos 'they make room there').Count
+  Check 'UX7 the icons make room where the icon will land, without an insertion line' ($rooms -ge 1 -and $line -lt 20 -and $flat -lt 20) "rooms made $rooms; column contrast before the drag $flat, while holding $line"
   Check 'UX7 Esc cancels: nothing moved' ((Order 'Bravo') -eq 'b1 发票 | b2 行程安排 | b3 清单') (Order 'Bravo')
 
   Case 'UX7 dropped between two icons'

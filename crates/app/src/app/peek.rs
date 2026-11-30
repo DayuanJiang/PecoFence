@@ -619,8 +619,29 @@ impl App {
         crate::peek_search::raise();
         // The dimmer's focus handoff runs on another thread and can land after the search box
         // took the keyboard (double Ctrl opens both at once): give it back to the box, or
-        // Enter, Backspace and the arrows would go to the dimmer.
-        crate::peek_search::focus();
+        // Enter, Backspace and the arrows would go to the dimmer. Once a fence was clicked in
+        // this Peek the dimmer has the keyboard for that fence (`peek_keys_to_fence`).
+        if !crate::peek::has_key_fence() {
+            crate::peek_search::focus();
+        }
+    }
+
+    /// A mouse button went down in a fence while the search box had the keyboard (a Peek by
+    /// double Ctrl opens with the box; feedback #240: Delete on the file just clicked went to
+    /// the empty box). The dimmer takes the keyboard and hands the keys on to that fence, as
+    /// in a Peek without the box; the box stays open, and typing goes back into it
+    /// (`peek_search_type`).
+    pub(super) fn peek_keys_to_fence(&mut self) {
+        let peeking = self.peek.as_ref().filter(|p| !p.is_closing());
+        // A note's editor or a name box the same press opened has the keyboard by now.
+        let from_box = crate::peek_search::has_keyboard();
+        let taken = from_box && peeking.is_some_and(|p| p.take_keys_from_box());
+        tracing::info!(
+            peeking = peeking.is_some(),
+            from_box,
+            taken,
+            "peek: a fence was pressed while the search box had the keyboard; the keys go to that fence"
+        );
     }
 
     /// `pecofence-cli peek start --search`: Peek with `text` in its search box (started when it
@@ -647,7 +668,9 @@ impl App {
             return;
         }
         if crate::peek_search::is_open() {
+            // The dimmer had the keyboard for a clicked fence: typing is for the box again.
             crate::peek_search::append(text);
+            crate::peek_search::focus();
         } else {
             self.open_peek_search(text);
         }

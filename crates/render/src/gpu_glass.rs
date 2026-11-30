@@ -8,6 +8,46 @@ use std::{
 use windows_canvas::{DrawingSession, Matrix3x2, Rect, Vector2};
 use windows_core::{Interface, Result};
 
+/// How much Liquid Glass frosts a live wallpaper frame, in DIPs. The still path applies the
+/// same blur on the CPU (`MonitorRecipe::show_live`).
+pub const LIVE_FROST_DIP: f32 = 3.0;
+
+/// A live wallpaper window's latest frame, on the renderer's Direct3D device.
+#[derive(Clone, Copy, Debug)]
+pub struct LiveTexture {
+    /// The frame's `ID3D11Texture2D`, as a raw pointer. Valid until the capturer's next frame
+    /// and only on the thread that draws.
+    pub texture: usize,
+    /// The window rectangle the frame covers (virtual-screen pixels).
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The live texture Liquid Glass shows instead of the wallpaper, and the frost it gets.
+#[derive(Clone, Copy)]
+pub struct LiveGlass<'a> {
+    pub texture: LiveTexture,
+    /// Gaussian blur sigma in screen pixels (`LIVE_FROST_DIP` × DPI scale).
+    pub frost_sigma: f32,
+    /// Rows of the picture, spread evenly from the top of the frame's window to its bottom
+    /// and as wide as the frame: what the text colours over it are picked from. None until
+    /// the first rows have come from the graphics card.
+    pub sample: Option<&'a Image>,
+}
+
+impl LiveGlass<'_> {
+    /// The live picture under the screen rectangle (`x`, `y`, `w`, `h`), for picking a text
+    /// colour as from a still wallpaper's sample: the rows of `sample` that lie in it.
+    pub fn sample_under(&self, [x, y, w, h]: [i32; 4]) -> Option<Image> {
+        let rows = self.sample?;
+        let window = &self.texture;
+        let row = |y: i32| (y - window.top) * rows.height as i32 / (window.height as i32).max(1);
+        Some(rows.crop(x - window.left, row(y), w, (row(y + h) - row(y)).max(1)))
+    }
+}
+
 fn property<T: Copy>(effect: &b::ID2D1Effect, index: i32, kind: i32, value: &T) -> Result<()> {
     // Only POD scalar/float arrays are passed by this module.
     let bytes = unsafe { std::slice::from_raw_parts((value as *const T).cast(), size_of::<T>()) };
@@ -89,12 +129,55 @@ struct Upload {
 pub struct WallpaperCache {
     /// Most recent first.
     entries: Vec<Upload>,
+    /// Live frames wrapped for Direct2D, by their texture pointer. A stream reuses two
+    /// textures, so this stays small; a bitmap keeps its texture alive, so they are dropped
+    /// when a stream ends (`forget_live`) and with a new device.
+    live: HashMap<usize, b::ID2D1Bitmap1>,
     pub uploads: u64,
 }
 
 impl WallpaperCache {
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.live.clear();
+    }
+
+    /// A stream ended: lets go of the bitmaps over its textures, which free their memory once
+    /// the fences have drawn without them.
+    pub fn forget_live(&mut self) {
+        self.live.clear();
+    }
+
+    /// A Direct2D bitmap over a live frame's texture. It stays valid while the stream lives:
+    /// both are on this device, and the stream reuses the texture rather than freeing it.
+    fn live_bitmap(
+        &mut self,
+        context: &b::ID2D1DeviceContext,
+        pointer: usize,
+    ) -> Result<b::ID2D1Bitmap1> {
+        if let Some(bitmap) = self.live.get(&pointer) {
+            return Ok(bitmap.clone());
+        }
+        let raw = pointer as *mut core::ffi::c_void;
+        // SAFETY: the capturer keeps the texture alive; it lives on this D2D device's D3D
+        // device, which `CreateBitmapFromDxgiSurface` requires.
+        let texture = unsafe { b::ID3D11Texture2D::from_raw_borrowed(&raw) }.ok_or_else(|| {
+            windows_core::Error::from_hresult(windows_core::HRESULT(0x80070057u32 as i32))
+        })?;
+        let surface: b::IDXGISurface = texture.cast()?;
+        let properties = b::D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: b::D2D1_PIXEL_FORMAT {
+                format: b::DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: b::D2D1_ALPHA_MODE_IGNORE,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: b::D2D1_BITMAP_OPTIONS_NONE,
+            ..Default::default()
+        };
+        let bitmap = unsafe { context.CreateBitmapFromDxgiSurface(&surface, Some(&properties)) }?;
+        self.live.insert(pointer, bitmap.clone());
+        Ok(bitmap)
     }
 
     /// Releases the textures of sets nobody holds any more (a replaced wallpaper, or every
@@ -248,6 +331,14 @@ fn light_matrix(level: f32) -> [f32; 20] {
 struct Effects {
     source: Option<Rc<Wallpaper>>,
     border: b::ID2D1Effect,
+    /// A live wallpaper frame, moved to its screen position; `border` reads it while a live
+    /// frame is shown, so the lens finds the picture's edge pixels beyond its edges too.
+    live_transform: b::ID2D1Effect,
+    /// Gaussian blur between `border` and `position` while a live frame is shown.
+    frost: b::ID2D1Effect,
+    /// `position` reads `frost` (live) instead of `border` (still wallpaper).
+    live_mode: bool,
+    frost_sigma: Option<u32>,
     position: b::ID2D1Effect,
     displace: b::ID2D1Effect,
     light: b::ID2D1Effect,
@@ -281,6 +372,15 @@ impl Effects {
             b::D2D1_BORDER_EDGE_MODE_CLAMP,
         )?;
         let position = effect(&b::CLSID_D2D12DAffineTransform)?;
+        // Only a live wallpaper frame goes through this: the still wallpaper was blurred on
+        // the CPU already.
+        let frost = effect(&b::CLSID_D2D1GaussianBlur)?;
+        enumeration(
+            &frost,
+            b::D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
+            b::D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED,
+        )?;
+        let live_transform = effect(&b::CLSID_D2D12DAffineTransform)?;
         let displace = effect(&b::CLSID_D2D1DisplacementMap)?;
         enumeration(
             &displace,
@@ -323,6 +423,7 @@ impl Effects {
         let ring_scale = effect(&b::CLSID_D2D12DAffineTransform)?;
         unsafe {
             position.SetInput(0, &border.GetOutput()?, true);
+            frost.SetInput(0, &border.GetOutput()?, true);
             displace.SetInput(0, &position.GetOutput()?, true);
             saturate.SetInput(0, &displace.GetOutput()?, true);
             rim.SetInput(0, &saturate.GetOutput()?, true);
@@ -339,6 +440,10 @@ impl Effects {
         Ok(Self {
             source: None,
             border,
+            live_transform,
+            frost,
+            live_mode: false,
+            frost_sigma: None,
             position,
             displace,
             light,
@@ -443,6 +548,19 @@ impl Effects {
         }
         Ok(())
     }
+
+    fn set_frost(&mut self, sigma: f32) -> Result<()> {
+        let sigma = sigma.max(0.0);
+        if self.frost_sigma != Some(sigma.to_bits()) {
+            scalar(
+                &self.frost,
+                b::D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
+                sigma,
+            )?;
+            self.frost_sigma = Some(sigma.to_bits());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -455,6 +573,9 @@ pub struct GpuGlass {
     stats: Stats,
     controls: HashMap<u128, Control>,
     text_inks: HashMap<u128, (bool, u64)>,
+    /// Where each row's ink was picked over a live frame: its area on screen, the opacity and
+    /// the tint (`row_inks_changed`).
+    ink_areas: HashMap<u128, ([i32; 4], f32, Option<windows_canvas::ColorF>)>,
     lens: Lens,
 }
 
@@ -496,6 +617,7 @@ impl GpuGlass {
         radius: f32,
         opacity: f32,
         hover: f32,
+        live: Option<&LiveGlass>,
     ) -> Result<()> {
         if self.failed {
             return Err(windows_core::Error::from_hresult(windows_core::HRESULT(
@@ -514,7 +636,7 @@ impl GpuGlass {
         session.set_transform(&Matrix3x2::identity());
         self.origin_y = origin_y;
         let result = self.draw_inner(
-            session, cache, sources, rect, rest_h, origin_y, scale, radius, opacity, hover,
+            session, cache, sources, rect, rest_h, origin_y, scale, radius, opacity, hover, live,
         );
         session.set_transform(&saved);
         if let Err(error) = &result {
@@ -538,6 +660,7 @@ impl GpuGlass {
         area: [i32; 4],
         opacity: f32,
         tint: Option<windows_canvas::ColorF>,
+        live: Option<&LiveGlass>,
     ) -> crate::Theme {
         if self.failed {
             return theme;
@@ -546,12 +669,34 @@ impl GpuGlass {
         if let Some(control) = self.controls.get_mut(&key) {
             control.frame = self.stats.frames;
         }
-        let sample = crate::liquid_glass::foreground_sample(sources, area);
+        // Over a live wallpaper's frame the ink follows the picture as it is now.
+        let sample = (live.and_then(|live| live.sample_under(area)))
+            .unwrap_or_else(|| crate::liquid_glass::foreground_sample(sources, area));
         let previous = self.text_inks.get(&key).map(|(dark, _)| *dark);
         let foreground = theme.over_glass_with_previous_ink(&sample, opacity, tint, previous);
         self.text_inks
             .insert(key, (foreground.text_primary.r < 0.5, self.stats.frames));
+        if live.is_some() && (0x10000..0x40000).contains(&key) {
+            self.ink_areas.insert(key, (area, opacity, tint));
+        }
         foreground
+    }
+
+    /// Whether a row drawn over a live frame would pick the other ink from `live`'s sample as
+    /// it is now: only then is the content worth drawing again. The rows that would are
+    /// forgotten here; the redraw brings back those still shown.
+    pub fn row_inks_changed(&mut self, theme: crate::Theme, live: &LiveGlass) -> bool {
+        let (mut changed, inks) = (false, &self.text_inks);
+        self.ink_areas.retain(|key, &mut (area, opacity, tint)| {
+            let (Some(&(dark, _)), Some(sample)) = (inks.get(key), live.sample_under(area)) else {
+                return false;
+            };
+            let now = theme.over_glass_with_previous_ink(&sample, opacity, tint, Some(dark));
+            let same = (now.text_primary.r < 0.5) == dark;
+            changed |= !same;
+            same
+        });
+        changed
     }
 
     /// A small lens samples the already-refracted fence surface, before its opacity and
@@ -663,20 +808,70 @@ impl GpuGlass {
         radius: f32,
         opacity: f32,
         hover: f32,
+        live: Option<&LiveGlass>,
     ) -> Result<()> {
         let context: b::ID2D1DeviceContext = session.raw().cast()?;
-        let source = cache.get(&context, sources)?;
         if self.effects.is_none() {
             self.effects = Some(Effects::new(&context)?);
         }
         let effects = self.effects.as_mut().unwrap();
-        if effects
-            .source
-            .as_ref()
-            .is_none_or(|old| !Rc::ptr_eq(old, &source))
-        {
-            unsafe { effects.border.SetInput(0, &source.image, true) };
-            effects.source = Some(source);
+        match live {
+            Some(live) => {
+                // The frame covers the player window at native size; move it to its screen
+                // position, then let `position` shift it to the plate as the wallpaper is.
+                let bitmap = cache.live_bitmap(&context, live.texture.texture)?;
+                let image: b::ID2D1Image = bitmap.cast()?;
+                unsafe {
+                    effects.live_transform.SetInput(0, &image, true);
+                }
+                matrix(
+                    &effects.live_transform,
+                    [
+                        1.0,
+                        0.0,
+                        0.0,
+                        1.0,
+                        live.texture.left as f32,
+                        live.texture.top as f32,
+                    ],
+                )?;
+                effects.set_frost(live.frost_sigma)?;
+                if !effects.live_mode {
+                    unsafe {
+                        effects
+                            .border
+                            .SetInput(0, &effects.live_transform.GetOutput()?, true);
+                        effects
+                            .position
+                            .SetInput(0, &effects.frost.GetOutput()?, true);
+                    }
+                    effects.source = None;
+                    effects.live_mode = true;
+                }
+            }
+            None => {
+                let source = cache.get(&context, sources)?;
+                if effects
+                    .source
+                    .as_ref()
+                    .is_none_or(|old| !Rc::ptr_eq(old, &source))
+                {
+                    unsafe { effects.border.SetInput(0, &source.image, true) };
+                    effects.source = Some(source);
+                }
+                if effects.live_mode {
+                    unsafe {
+                        effects
+                            .position
+                            .SetInput(0, &effects.border.GetOutput()?, true);
+                        // The frame's texture belongs to a stream that may have ended.
+                        effects
+                            .live_transform
+                            .SetInput(0, None::<&b::ID2D1Image>, true);
+                    }
+                    effects.live_mode = false;
+                }
+            }
         }
         let w = rect[2].max(1) as u32;
         let h = rect[3].max(1) as u32;

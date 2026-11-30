@@ -244,6 +244,42 @@ fn down_slack(a: &Slot, b: &Slot) -> i32 {
     (b.base - (a.base + rest_h)).clamp(0, b.gap)
 }
 
+/// What an open fence keeps under its title row when the fences below leave it no room
+/// (`FenceViewState::bounded_height_px`).
+const OPEN_FLOOR_PX: i32 = 40;
+
+/// The highest top each fence can have: its resting one, or lower when the fences resting
+/// above it push it and cannot get out of its way. An open fence gives way down to its title
+/// row and `OPEN_FLOOR_PX`, no further, so the next fence in a column of open ones stands
+/// under that. Measured from its resting top alone, the third fence of such a column was
+/// given more room than there was and opened over the title row of the fourth, which could
+/// then not be clicked.
+fn highest_tops(slots: &[Slot]) -> Vec<i32> {
+    let mut order: Vec<usize> = (0..slots.len()).collect();
+    order.sort_by_key(|&i| slots[i].base);
+    let mut highest: Vec<i32> = slots.iter().map(|s| s.base).collect();
+    for k in 0..order.len() {
+        let j = order[k];
+        let a = &slots[j];
+        let Some((work, ..)) = a.work else {
+            continue;
+        };
+        for &i in &order[..k] {
+            let b = &slots[i];
+            let above = b.pushes
+                && b.work.map(|w| w.0) == Some(work)
+                && a.left < b.right
+                && b.left < a.right
+                && a.base >= b.base + b.title_h;
+            if above {
+                let least = b.rest_h.min(b.title_h + OPEN_FLOOR_PX);
+                highest[j] = highest[j].max(highest[i] + least + down_slack(b, a));
+            }
+        }
+    }
+    highest
+}
+
 /// How tall each fence that pushes may be, from its resting top: down to where the fences
 /// resting under its title row, slid down as far as they can go (each at its resting gap under
 /// the next, the lowest one at the bottom of the work area; fixed ones not at all), leave room
@@ -258,6 +294,7 @@ fn rooms_below(slots: &[Slot]) -> (Vec<(HWND, i32)>, Vec<HWND>) {
     order.sort_by_key(|&i| std::cmp::Reverse(slots[i].base));
     // The lowest top each fence can be pushed to.
     let mut deepest = vec![0; slots.len()];
+    let highest = highest_tops(slots);
     let mut rooms = Vec::new();
     let mut waiting = Vec::new();
     for k in 0..order.len() {
@@ -290,10 +327,12 @@ fn rooms_below(slots: &[Slot]) -> (Vec<(HWND, i32)>, Vec<HWND>) {
             _ => a.base,
         };
         // From its resting top: a fence that is itself pushed down rises back there as it
-        // gets taller (`stack` keeps it inside the work area). Only where a fence below sets
-        // the limit: one with nothing under it opens as before.
-        if a.pushes && limited {
-            rooms.push((a.hwnd, reach - a.base));
+        // gets taller (`stack` keeps it inside the work area), as far as the open fences above
+        // it can give way (`highest_tops`). Only where a fence below sets the limit, or the
+        // fences above keep it lower than it rests (the last of a column of open ones ends at
+        // the work area then, under the one above): any other opens as before.
+        if a.pushes && (limited || highest[j] > a.base) {
+            rooms.push((a.hwnd, reach - highest[j]));
         }
         if a.pushes && held_below {
             waiting.push(a.hwnd);
@@ -803,8 +842,10 @@ mod tests {
             f.work = Some((0, 0, 852));
         }
         assert_eq!(room_below(&s, 1), Some(124));
-        // The fence at the bottom of the stack has no fence under it: no limit is kept.
-        assert_eq!(room_below(&s, 2), None);
+        // The fence at the bottom of the stack has no fence under it: its room ends at the work
+        // area, from where the open fence above lets it rise to (that one keeps 76 px): more
+        // than its 280, so it is not held short.
+        assert_eq!(room_below(&s, 2), Some(852 - (440 + 76 + 8)));
         // Open to that room, the push fits.
         get(&mut s, 1).h = 124;
         stack(&mut s, true);
@@ -1051,6 +1092,49 @@ mod tests {
         assert_eq!(room(&s, 2), Some(936 - 544));
         // Nothing above: the whole work area.
         assert_eq!(room(&[upward(1, 0, 900, TITLE, TITLE)], 1), Some(936));
+    }
+
+    /// A column of four fences whose title rows rest 44 px apart from 408 on a work area that
+    /// ends at 852, each 260 px when open (stress round 2026-11-27, fence-05). The first three
+    /// are open: each has what the ones above it cannot give up taken off its room, so the
+    /// third stops above the fourth's title row. It was given 312 px, opened in full and
+    /// covered that row.
+    #[test]
+    fn a_column_of_open_fences_leaves_the_title_row_below_them_clear() {
+        let mut s = vec![
+            slot(1, 0, 408, 260, 260),
+            slot(2, 0, 452, 260, 260),
+            slot(3, 0, 496, 260, 260),
+            slot(4, 0, 540, TITLE, TITLE),
+        ];
+        for f in &mut s {
+            f.work = Some((0, 0, 852));
+        }
+        // The fourth's row can go down to 816; the first two keep 76 px each.
+        assert_eq!(highest_tops(&s), vec![408, 492, 576, 660]);
+        assert_eq!(room_below(&s, 3), Some(808 - 576));
+        // The fourth, with nothing under it: down to the work area from where it can rise to.
+        assert_eq!(room_below(&s, 4), Some(852 - 660));
+        assert_eq!(room_below(&s, 2), Some(540 - 492));
+        assert_eq!(room_below(&s, 1), Some(444 - 408));
+        // Fitted to those rooms (76 px at least), nothing overlaps and the row is in sight.
+        for (n, h) in [(1, 76), (2, 76), (3, 232)] {
+            get(&mut s, n).h = h;
+        }
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[1, 2, 3, 4]), vec![408, 492, 576, 816]);
+        // A rolled fence above takes nothing off: the room is measured from the resting top.
+        let mut s = vec![
+            slot(1, 0, 408, TITLE, TITLE),
+            slot(2, 0, 452, 260, 260),
+            slot(3, 0, 496, TITLE, TITLE),
+        ];
+        for f in &mut s {
+            f.work = Some((0, 0, 700));
+        }
+        // (The open one keeps 76 px, so the rolled one under it can rise to 536.)
+        assert_eq!(highest_tops(&s), vec![408, 452, 536]);
+        assert_eq!(room_below(&s, 2), Some(700 - 36 - 8 - 452));
     }
 
     #[test]
