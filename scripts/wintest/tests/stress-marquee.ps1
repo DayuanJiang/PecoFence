@@ -504,7 +504,7 @@ function PartH() {
   # Closes 5 ms apart, from before the browser is there to after its page is in the window.
   # A close 0.15 to 0.2 s after the page was handed to the browser ended PecoFence inside
   # WebView2 when the page's load came to its end (0xc0000005 at EmbeddedBrowserWebView.dll,
-  # 0.5.2 and 0.5.3: 2 of 81 closes sent 0.25 to 0.65 s after the window showed). This part
+  # since 0.4.0: about 5 of 100 closes sent 0.25 to 0.5 s after the window showed). This part
   # sent 30 closes at 0.23 to 0.37 s before, which met it only on boxes with a slow disk.
   $crashes = 0; $at = @(); $n = 0
   for ($d = 230; $d -le 520; $d += 5) {
