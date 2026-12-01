@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- 查找设置: after Esc closed the list of results, Enter no longer opens the result of the search before (PR #292 by @snowyukitty). Search for a setting of another page, 导出 say, press Esc and then Enter: the box was empty and the list gone, and the window still went to 布局与备份 and put the keyboard on 「导出…」. Enter and the arrow keys now act only while the list shows. A box emptied with Backspace also no longer names a row of the closed list as the chosen one to a screen reader. Checks: one test of the settings page test.
+
 ## 0.5.4
 
 - 「菜单样式」 in Settings › 常规 › 外观, right under 「菜单颜色」: 「Windows 11」 (as before) or 「紧凑」 (the owner's request after feedback #258: the Windows 11 look of the fence menu and the tray menu, new in 0.5.2, had only an environment variable to switch it off). With 「紧凑」 these two menus are the ones Windows draws, as in 0.5.1 and before: rows 22 pixels apart at 100 % where the Windows 11 look has 32, the text 12 pixels tall where it has 14. A user whose other menus are the classic ones (StartAllBack, for one) gets PecoFence's menus as compact as those. The choice holds from the next menu that opens (`pecofence-cli settings set menuStyle compact`). On Windows 10, under a high-contrast theme and with the environment variable `PECOFENCE_CLASSIC_MENUS` set the menus are compact anyway: the row is greyed there and the line under its title says why. The log says how a menu was drawn and why (`popup menu look` with `reason` and `forced`; `menu style set` at the start and at a change). Checks: suite line `menu-style-switch`, the settings page test of the row.
