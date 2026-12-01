@@ -1537,6 +1537,7 @@
     send({ type: 'page', name });
     if (name === 'about') requestFeedbackInfo();
     if (name === 'tools') plAskPictures(true);
+    if (name !== 'fences') fencePicked = false;
     ringFence();
     viewSoon();
   }
@@ -2682,6 +2683,7 @@
   // 「栅栏」 page: one fence at a time; every control posts a single setFence and the host
   // answers with a fresh state, so nothing here mutates `state` itself.
   let fenceSel = null;
+  let fencePicked = false;
   const fenceById = (id) => (state.fences || []).find(f => f.id === id);
   // The desktops of a fence that shows only on some of them (nothing with a single desktop,
   // where the page hides that choice too).
@@ -2705,10 +2707,14 @@
     const fences = state.fences || [];
     const options = fences.map(f => `<option value="${esc(f.id)}">${esc(fenceOption(f))}</option>`).join('');
     if (sel.innerHTML !== options) sel.innerHTML = options;
-    if (!fences.some(f => f.id === fenceSel)) fenceSel = fences.length ? fences[0].id : null;
+    if (!fences.some(f => f.id === fenceSel)) {
+      fenceSel = fences[0]?.id ?? null;
+      fencePicked = false;
+    }
     sel.value = fenceSel || '';
     sel.onchange = () => {
       fenceSel = sel.value;
+      fencePicked = true;
       // Another fence: its values are drawn at once (a switch that differs must not slide as if
       // it were being changed), and the body of the page comes in again like a page does.
       document.documentElement.classList.remove('ready');
@@ -2717,6 +2723,7 @@
       body.classList.remove('swap'); void body.offsetWidth; body.classList.add('swap');
       drawnSoon();
     };
+    ringFence();
     const f = fenceById(fenceSel);
     document.getElementById('fenceBadge').textContent = tf("{0} 个栅栏", fences.length);
     // No fence: nothing to pick, the card under the title says how to make one.
@@ -2815,7 +2822,6 @@
     const vdOn = desktops.find(d => bound.some(b => b.toUpperCase() === d.id.toUpperCase()));
     vdSel.value = vdOn ? vdOn.id : '';
     vdSel.onchange = () => setFence(f.id, 'virtualDesktops', vdSel.value || 'all');
-    ringFence();
   }
   // 「应用到所有栅栏」: the options of one group of this fence go to every other fence, as
   // Explorer's 「应用到文件夹」 gives one folder's view to all; the notice's 撤销 sets back what
@@ -2876,12 +2882,14 @@
     if (spec.match === 'any' && rest.length > 1) rest[0] = t("任一条件：") + rest[0];
     return [where, ...rest];
   }
-  // While 「栅栏」 is open, the fence it edits wears the desktop's selection ring.
+  // Mark a deliberately chosen fence on the desktop while its settings page is open.
   function ringFence() {
-    send({ type: 'ringFence', id: document.getElementById('page-fences').classList.contains('on') ? fenceSel : null });
+    const active = document.getElementById('page-fences').classList.contains('on');
+    send({ type: 'ringFence', id: active && fencePicked ? fenceSel : null });
   }
   function showFence(id) {
     fenceSel = id;
+    fencePicked = true;
     showPage('fences');
     if (state) renderFences();
     document.getElementById('fenceSel').focus({ preventScroll: true });
