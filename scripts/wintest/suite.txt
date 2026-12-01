@@ -543,3 +543,7 @@ fb252-wallpaper    4   manual release fb252-wps-wallpaper-layer.ps1
 share-no-notices   3   manual release fb267-share-no-notices.ps1
 # Feedback #253: a Store app dragged out of the Start menu's list of all apps onto a fence lands in that fence (on 7e36b258 in the fence the rules pick for a new program: Windows writes its shortcut after the drop, under another name than the drag described); a classic program does too, a second time as 「(2)」.
 start-menu-drop    1   ec2    release fb253-start-menu-drop.ps1
+# Issues round 2026-12-01, where two fixes meet: a fence without a title row (GitHub #283) that another program minimizes (feedback #254) comes back at its place without a row, rolled up with it.
+round1201-meeting  2   ec2    release round1201-meeting.ps1
+# The same round: in a folder fence on a share (feedback #267) an icon is opened (GitHub #284) while the menu object of the last icon menu is kept (feedback #251). Needs the share \\localhost\pfmeet (the steps' header).
+round1201-meeting-share 3 manual release round1201-meeting.ps1          --var Part=S
