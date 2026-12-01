@@ -169,7 +169,7 @@
         // moved up to fit above the taskbar.
         MENU = { x: Math.min(GRAB.x + 2, SW - 4 - r.menu.w), y: GRAB.y + 2, a: RC + .05, b: PICK + .03 };
         const addRow = MENU.y + rowY(r.menu, '添加到桌面');
-        SUB = { x: MENU.x - r.sub.w + 4, y: Math.min(addRow - 17, SH - 28 - r.sub.h - 2), a: SUB_AT, b: PICK + .03 };
+        SUB = { x: MENU.x - r.sub.w + 4, y: Math.min(addRow - 14, SH - 28 - r.sub.h - 2), a: SUB_AT, b: PICK + .03 };
         const pick = [SUB.x + 70, SUB.y + rowY(r.sub, '新建智能栅栏…')];
 
         // pointer targets inside the editor, measured where they are drawn
