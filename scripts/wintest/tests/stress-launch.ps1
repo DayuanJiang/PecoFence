@@ -9,7 +9,7 @@
 #                 --var Fresh=1: Explorer starts again first, as after a job that restarted it. PecoFence then
 #                 takes its start for one at sign-in and asks every icon again 30 s later (3 to 4 minutes)
 #   --var Part=G  a box Windows shows for an open has no taskbar button of its own (launch-08)
-#   --var Part=P  the icon that is opened dips to 86 % and is back within 0.25 s; one cell drawn per frame (launch-12)
+#   --var Part=P  the icon that is opened stays still (0.5.2 to 0.5.4 made it dip to 86 % and come back, launch-12: taken out)
 #   --var UiScale=1.5 for parts A, B, D, E, G on a box at 150 %
 #   --var Rec=before|after records the clip of parts B, C, D, E and P (shots\rec-<part>-<Rec>).
 # The opens are counted by a small test program the steps compile (C:\pf\run\probe.exe): it writes its
@@ -465,9 +465,10 @@ if ($Part -eq 'G') {
 }
 
 if ($Part -eq 'P') {
-  # launch-12: the icon that is opened dips to 86 % and is back within 0.25 s.
+  # The icon that is opened stays still, as in 0.5.1 and on Windows' own desktop. 0.5.2 to 0.5.4
+  # made it dip to 86 % and come back within 0.25 s (launch-12); the owner had it taken out.
   if ($Rec) {
-    Case 'P the icon answers the double-click (recorded)'
+    Case 'P the icon that is double-clicked (recorded)'
     Apps 3
     LtStart '420,60,560,230'
     $p = CellPt LT 1
@@ -482,79 +483,45 @@ if ($Part -eq 'P') {
     Check 'P the program opens' (((ProbeCount) - $n0) -eq 1) "opened $((ProbeCount) - $n0)"
   } else {
     # The programs end at once and show no window, so the fence keeps the keyboard and nothing
-    # but the dip changes its picture. 40 icons: a frame of the dip must draw one cell of them.
+    # else changes the picture of the icon's place.
     Apps 3 ' --quick'
-    4..40 | ForEach-Object { Set-Content ("$PfDesk\lt-doc {0:D2}.txt" -f $_) 'x' }
     LtStart '300,60,900,520'
-    function LogCount() { return @(Get-Content (PfLogPath) -Encoding UTF8).Count }
-    # What the app log says of the last open since line $from: the decision, and the content
-    # draws of this fence in the 400 ms after it.
-    function Dip($from) {
-      Start-Sleep -Milliseconds 1500
-      $all = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $from)
-      $d = @($all | Where-Object { $_ -match 'open: whether the opened icon dips' }) | Select-Object -Last 1
-      $r = [pscustomobject]@{ line = "$d"; dips = ("$d" -match 'dips=true'); draws = @(); text = '' }
-      if (-not $d -or "$d" -notmatch 'fence=([0-9a-f-]+)') { return $r }
-      $id = $Matches[1]; $t0 = [datetimeoffset]::Parse(($d -split ' ')[0])
-      $r.draws = @($all | Where-Object { $_ -match 'content draw' -and $_ -match $id } | ForEach-Object {
-          $t = ([datetimeoffset]::Parse(($_ -split ' ')[0]) - $t0).TotalMilliseconds
-          if ($t -ge 0 -and $t -le 400) {
-            [pscustomobject]@{ at = [int]$t; part = $(if ($_ -match 'part="?(\w+)') { $Matches[1] }); pieces = $(if ($_ -match 'pieces=(\d+)') { [int]$Matches[1] }); cost = $(if ($_ -match ' ms=([\d.]+)') { [double]$Matches[1] }) }
-          } })
-      $r.text = "draws $($r.draws.Count): $(@($r.draws | ForEach-Object { "$($_.at):$($_.part)/$($_.pieces)" }) -join ' '); longest $(@($r.draws | ForEach-Object { $_.cost } | Sort-Object | Select-Object -Last 1)) ms; $($d -replace '^.*open: ', '')"
-      return $r
-    }
     # The changes of the watched place after $t0, as "ms:pixels".
     function Changes($t0) { return @([LW]::WatchStop() | Where-Object { $_ -match 'pixels' } | ForEach-Object { $f = $_ -split $TAB; [pscustomobject]@{ at = [int][LW]::Ms($t0, [long]$f[0]); n = [int]$f[2] } } | Where-Object { $_.at -ge 0 }) }
     function ChText($c) { if (-not $c) { return 'none' }; return (@($c | ForEach-Object { "$($_.at):$($_.n)" }) -join ' ') }
+    # The press itself changes the picture (the selection and the look under the pointer fade
+    # in, the pressed look goes: seen up to 0.134 s after a single click); from 0.17 s after it
+    # the place must stand still. The dip moved the icon until 0.25 s.
+    function Still($c) { return (@($c | Where-Object { $_.at -ge 170 -and $_.at -le 320 }).Count -eq 0) }
 
-    Case 'P a double-click: the icon dips and comes back'
+    Case 'P a double-click: the icon stays still'
     $p = CellPt LT 1
     ParkMouse; Start-Sleep -Milliseconds 500
-    $from = LogCount; $n0 = ProbeCount
+    $n0 = ProbeCount
     [LW]::WatchStart($p[0] - 40, $p[1] - 32, 80, 100)
     [LW]::Settle = 60; $t0 = [LW]::Clicks($p[0], $p[1], 2, 40, 130, 0, 0, 0, 0); [LW]::Settle = 150
     Start-Sleep -Milliseconds 340
     $ch = Changes $t0
     [LW]::Strip("$PfShots\P-strip.png", $t0, 20)
     ParkMouse
-    $d = Dip $from
+    ProbeWait ($n0 + 1) 3 | Out-Null
     Check 'P the double-click opens the program' (((ProbeCount) - $n0) -eq 1) "opened $((ProbeCount) - $n0)"
-    Check 'P the log says that the icon dips, by the double-click' ($d.dips -and $d.line -match 'by="?double-click') $d.text
-    Check 'P the icon changes on screen in the quarter second after the second press' (@($ch | Where-Object { $_.at -le 330 }).Count -ge 4) "changes of the icon's place (ms:pixels): $(ChText $ch)"
-    $dip = @($d.draws | Where-Object { $_.at -le 300 })
-    Check 'P every frame of the dip draws the opened icon''s cell and no other (40 icons in the fence)' ($dip.Count -ge 6 -and @($dip | Where-Object { $_.part -ne 'cells' -or $_.pieces -gt 2 }).Count -eq 0) $d.text
-    Check 'P a frame of the dip takes under 2 ms of work' ($dip.Count -gt 0 -and @($dip | Where-Object { $_.cost -ge 2 }).Count -eq 0) $d.text
+    Check 'P the icon''s place does not change from 0.17 to 0.32 s after the second press' (Still $ch) "changes of the icon's place after the second press (ms:pixels): $(ChText $ch)"
 
-    Case 'P Enter on one icon: the same, and the icon stands as before afterwards'
+    Case 'P Enter on a selected icon: nothing in its place changes'
     $p = CellPt LT 2
     [G]::Click($p[0], $p[1]); ParkMouse; Start-Sleep -Milliseconds 900
     $box = @(($p[0] - 40), ($p[1] - 32), 80, 100)
     $g0 = [LW]::Grab($box[0], $box[1], $box[2], $box[3])
-    $from = LogCount; $n0 = ProbeCount
+    $n0 = ProbeCount
     [LW]::WatchStart($box[0], $box[1], $box[2], $box[3])
     $t0 = [LW]::Q(); [G]::Press(0x0D)
     Start-Sleep -Milliseconds 700
     $ch = Changes $t0
     $g1 = [LW]::Grab($box[0], $box[1], $box[2], $box[3])
-    $d = Dip $from
     Check 'P Enter opens the program' (((ProbeCount) - $n0) -eq 1) "opened $((ProbeCount) - $n0)"
-    Check 'P the log says that the icon dips, by Enter' ($d.dips -and $d.line -match 'by="?Enter') $d.text
-    Check 'P the icon changes on screen and is still again 0.35 s after Enter' (@($ch | Where-Object { $_.at -le 350 }).Count -ge 4 -and @($ch | Where-Object { $_.at -gt 350 }).Count -eq 0) "changes (ms:pixels): $(ChText $ch)"
-    Check 'P after the dip the icon looks as before Enter' ([LW]::Diff($g0, $g1) -eq 0) "pixels that differ: $([LW]::Diff($g0, $g1))"
-
-    Case 'P Enter on two icons: both open, none dips'
-    $q = CellPt LT 0
-    [G]::KeyDown(0x11); [G]::Click($q[0], $q[1]); [G]::KeyUp(0x11); ParkMouse; Start-Sleep -Milliseconds 900
-    $wr = (FenceGet LT).windowRect
-    $from = LogCount; $n0 = ProbeCount
-    [LW]::WatchStart($wr.x + 4, $wr.y + 40, 280, 100)
-    $t0 = [LW]::Q(); [G]::Press(0x0D)
-    Start-Sleep -Milliseconds 700
-    $ch = Changes $t0
-    $d = Dip $from
-    Check 'P Enter on two icons opens both' (((ProbeCount) - $n0) -eq 2) "opened $((ProbeCount) - $n0)"
-    Check 'P two icons opened at once: the log says no dip, and nothing moves' ($d.line -match 'icons=2' -and -not $d.dips -and $ch.Count -eq 0) "changes (ms:pixels): $(ChText $ch); $($d.text)"
+    Check 'P no frame of the icon''s place differs in the 0.7 s after Enter' ($ch.Count -eq 0) "changes (ms:pixels): $(ChText $ch)"
+    Check 'P the icon looks as before Enter' ([LW]::Diff($g0, $g1) -eq 0) "pixels that differ: $([LW]::Diff($g0, $g1))"
 
     Case 'P the list and the details view'
     foreach ($view in 'list', 'details') {
@@ -562,13 +529,12 @@ if ($Part -eq 'P') {
       $wr = (FenceGet LT).windowRect
       # The title takes the press, Home goes to the first row.
       [G]::Click($wr.x + 200, $wr.y + 14); Start-Sleep -Milliseconds 400; [G]::Press(0x24); ParkMouse; Start-Sleep -Milliseconds 900
-      $from = LogCount; $n0 = ProbeCount
+      $n0 = ProbeCount
       [LW]::WatchStart($wr.x + 4, $wr.y + 40, 60, 90)
       $t0 = [LW]::Q(); [G]::Press(0x0D)
       Start-Sleep -Milliseconds 700
       $ch = Changes $t0
-      $d = Dip $from
-      Check "P $view view: Enter opens the first row's program and its icon dips" ((((ProbeCount) - $n0) -eq 1) -and $d.dips -and @($ch | Where-Object { $_.at -le 350 }).Count -ge 4 -and @($ch | Where-Object { $_.at -gt 350 }).Count -eq 0) "opened $((ProbeCount) - $n0); changes (ms:pixels): $(ChText $ch); $($d.text)"
+      Check "P $view view: Enter opens the first row's program and nothing in its place changes" ((((ProbeCount) - $n0) -eq 1) -and $ch.Count -eq 0) "opened $((ProbeCount) - $n0); changes (ms:pixels): $(ChText $ch)"
     }
     Pf fence set LT layout icons | Out-Null; Start-Sleep -Seconds 2
 
@@ -577,29 +543,15 @@ if ($Part -eq 'P') {
     $seen = PfWaitLog 'click to open setting changed' 4
     DeskClick | Out-Null
     $p = CellPt LT 1
-    $from = LogCount; $n0 = ProbeCount
+    $n0 = ProbeCount
     [LW]::WatchStart($p[0] - 40, $p[1] - 32, 80, 100)
     [LW]::Settle = 60; $t0 = [LW]::Clicks($p[0], $p[1], 1, 40, 0, 0, 0, 0, 0); [LW]::Settle = 150
     Start-Sleep -Milliseconds 340
     $ch = Changes $t0
     ParkMouse
-    $d = Dip $from
+    ProbeWait ($n0 + 1) 3 | Out-Null
     [Th]::SetSingleClick($false); Start-Sleep -Seconds 2
-    Check 'P one click opens the program and its icon dips' ([bool]$seen -and (((ProbeCount) - $n0) -eq 1) -and $d.dips -and $d.line -match 'by="?single click' -and @($ch | Where-Object { $_.at -le 330 }).Count -ge 4) "setting seen: $([bool]$seen); opened $((ProbeCount) - $n0); changes (ms:pixels): $(ChText $ch); $($d.text)"
-
-    Case 'P with Windows'' animations off nothing moves'
-    [Anim]::Set($false); Start-Sleep -Milliseconds 1200
-    DeskClick | Out-Null
-    $p = CellPt LT 1
-    [G]::Click($p[0], $p[1]); ParkMouse; Start-Sleep -Milliseconds 900
-    $from = LogCount; $n0 = ProbeCount
-    [LW]::WatchStart($p[0] - 40, $p[1] - 32, 80, 100)
-    $t0 = [LW]::Q(); [G]::Press(0x0D)
-    Start-Sleep -Milliseconds 700
-    $ch = Changes $t0
-    $d = Dip $from
-    [Anim]::Set($true); Start-Sleep -Milliseconds 800
-    Check 'P animations off: the program opens, the log says no dip, the icon stands still' ((((ProbeCount) - $n0) -eq 1) -and $d.line -match 'animations=false' -and -not $d.dips -and $ch.Count -eq 0) "opened $((ProbeCount) - $n0); changes (ms:pixels): $(ChText $ch); $($d.text)"
+    Check 'P one click opens the program and the icon''s place does not change from 0.17 to 0.32 s after it' ([bool]$seen -and (((ProbeCount) - $n0) -eq 1) -and (Still $ch)) "setting seen: $([bool]$seen); opened $((ProbeCount) - $n0); changes (ms:pixels): $(ChText $ch)"
   }
   KillProbes
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- An icon that is opened stays still again (the owner: 「直接去掉」). 0.5.2 to 0.5.4 made the icon dip to 86 % of its size and come back within a quarter of a second after a double-click, Enter or a single click (stress round 2026-11-27, launch-12). Windows' own desktop does not do that, and the owner did not want it: the dip is taken out whole, with its timer, its state, its log line (`open: whether the opened icon dips and comes back`) and the size factor it gave every icon's draw, in the icons, list and details views. As in 0.5.1, what shows that an open is under way is the selection and, while the opened item is on its way, the pointer as Windows' 后台运行 arrow, which stays. Check: part P of `stress-launch` (suite line `st-launch-still`, before `st-launch-dip`) now holds that the icon's place does not change after the press.
+
 ## 0.5.4
 
 - 「菜单样式」 in Settings › 常规 › 外观, right under 「菜单颜色」: 「Windows 11」 (as before) or 「紧凑」 (the owner's request after feedback #258: the Windows 11 look of the fence menu and the tray menu, new in 0.5.2, had only an environment variable to switch it off). With 「紧凑」 these two menus are the ones Windows draws, as in 0.5.1 and before: rows 22 pixels apart at 100 % where the Windows 11 look has 32, the text 12 pixels tall where it has 14. A user whose other menus are the classic ones (StartAllBack, for one) gets PecoFence's menus as compact as those. The choice holds from the next menu that opens (`pecofence-cli settings set menuStyle compact`). On Windows 10, under a high-contrast theme and with the environment variable `PECOFENCE_CLASSIC_MENUS` set the menus are compact anyway: the row is greyed there and the line under its title says why. The log says how a menu was drawn and why (`popup menu look` with `reason` and `forced`; `menu style set` at the start and at a change). Checks: suite line `menu-style-switch`, the settings page test of the row.

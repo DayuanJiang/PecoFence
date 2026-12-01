@@ -465,7 +465,8 @@ st-launch-pointer  3   ec2    release stress-launch.ps1              --var Part=
 st-launch-box      1   ec2    release stress-launch.ps1              --var Part=G
 # GitHub #284, feedback #268 (0.5.2, 0.5.3): the UAC prompt of a program opened from a fence is in front, for every way of opening (pf's own prompt: the box needs no other state).
 uac-prompt         3   uac    release 284-uac-prompt.ps1
-st-launch-dip      1   ec2    release stress-launch.ps1              --var Part=P
+# An icon that is opened stays still (the dip of 0.5.2 to 0.5.4 is gone): by a double-click, Enter, in the list and details views, by Windows' single click.
+st-launch-still    1   ec2    release stress-launch.ps1              --var Part=P
 stress-menus       5   ec2    release stress-menus.ps1
 # Stress round 2026-11-27, looks of the icons in a fence (launch-13 on).
 st-looks-rename    1   ec2    release stress-looks.ps1               --var Part=R
