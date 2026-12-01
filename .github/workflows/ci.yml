@@ -35,6 +35,8 @@ jobs:
         run: python scripts/check-readme-translations.py
       - name: Website builds
         run: python scripts/build-site.py --out .cache/site-check
+      - name: Website plugin copy check
+        run: python scripts/test-site-plugins.py
       - name: Test (core)
         run: cargo test --workspace
       - name: Release build
