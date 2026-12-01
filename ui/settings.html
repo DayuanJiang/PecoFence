@@ -1746,18 +1746,17 @@
     send({ type: 'action', name: 'pinyin', chars });
   }
   function renderSearch() {
-    const query = searchBox.value;
+    const query = searchBox.value.trim();
+    if (!query) { closeSearch(false); return; }
     searchHits = searchSettings(query);
     searchActive = 0;
-    const open = !!query.trim();
-    searchList.hidden = !open;
-    searchBox.setAttribute('aria-expanded', String(open));
-    if (!open) return;
+    searchList.hidden = false;
+    searchBox.setAttribute('aria-expanded', 'true');
     const r = searchBox.getBoundingClientRect();
     searchList.style.left = r.left + 'px';
     searchList.style.top = r.bottom + 4 + 'px';
     if (!searchHits.length) {
-      searchList.innerHTML = `<div class="none">${esc(tf("没有找到与“{0}”有关的设置", query.trim()))}</div>`;
+      searchList.innerHTML = `<div class="none">${esc(tf("没有找到与“{0}”有关的设置", query))}</div>`;
       searchBox.removeAttribute('aria-activedescendant');
       return;
     }
@@ -1803,7 +1802,7 @@
   searchBox.addEventListener('input', renderSearch);
   searchBox.addEventListener('focus', () => { askPinyin(); if (searchBox.value.trim()) renderSearch(); });
   searchBox.addEventListener('keydown', e => {
-    if (e.isComposing) return;
+    if (e.isComposing || (searchList.hidden && e.key !== 'Escape')) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); moveSearch(1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); moveSearch(-1); }
     else if (e.key === 'Enter') { e.preventDefault(); openSearchHit(searchHits[searchActive]); }
