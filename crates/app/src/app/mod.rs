@@ -481,6 +481,9 @@ pub struct App {
     /// Portal folders whose watcher could not be started after a long wait (an unreachable
     /// network share): how many times, and when to try again (see `ensure_portal_watchers`).
     watcher_retry: HashMap<PathBuf, (u32, Instant)>,
+    /// Folders on a share that were listed on a thread of their own: when the last listing
+    /// began, and whether it is still under way (`read_share_portal`).
+    share_reads: HashMap<PathBuf, (Instant, bool)>,
     /// `TIMER_PORTAL_BACK` is set: a folder shown in a fence is gone (see `sync.rs`).
     portal_back_armed: bool,
     /// Per window: the tab, icon size and height before its icon size changed, and the height
@@ -915,6 +918,8 @@ pub(super) struct Activity {
     pub(super) drags_out: u32,
     /// Desktop folder watchers started again (their folder came back, or they exited).
     pub(super) watchers_restarted: u32,
+    /// Listings of folders on a share made away from the UI thread (`read_share_portal`).
+    pub(super) share_reads: u32,
     pub(super) worst_command_ms: f64,
     pub(super) worst_command: String,
 }
@@ -2392,6 +2397,7 @@ impl App {
             fence_filters: HashMap::new(),
             portal_forward: HashMap::new(),
             watcher_retry: HashMap::new(),
+            share_reads: HashMap::new(),
             portal_back_armed: false,
             icon_size_heights: HashMap::new(),
             apply_to_all_rects: Vec::new(),
@@ -3073,7 +3079,13 @@ impl App {
         // GitHub #251: the share of a core since the last line; a quiet hour that used some
         // writes the line too.
         let cpu = self.busy.take_hour_share();
-        if a.animation_runs + a.slow_commands + a.drops + a.drags_out + icon_failures > 0
+        if a.animation_runs
+            + a.slow_commands
+            + a.drops
+            + a.drags_out
+            + a.share_reads
+            + icon_failures
+            > 0
             || cpu.is_some_and(|p| p >= 0.5)
         {
             tracing::info!(
@@ -3087,6 +3099,7 @@ impl App {
                 drops = a.drops,
                 drags_out = a.drags_out,
                 watchers_restarted = a.watchers_restarted,
+                share_reads = a.share_reads,
                 icon_failures,
                 "activity"
             );
