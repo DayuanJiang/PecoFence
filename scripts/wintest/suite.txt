@@ -234,10 +234,13 @@ issues-conflict    5   ec2    release issues-crash.ps1               --var Part=
 shellext-load      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=A
 shellext-hang      2   ec2    release shellext-fault.ps1             --extra @shellext --var Part=H
 shellext-stall     2   ec2    debug   shellext-fault.ps1             --extra @shellext --var Part=S
-# Feedback #251 (0.5.1): the log splits the wait for an icon's menu into its parts and, from 0.1 s on, names the DLLs the UI thread was in: a test extension that takes 0.4 s is named with 0.4 s; Windows' menu object of the last icon menu is kept as File Explorer keeps the selected icon's, so a folder's menu 8 s later does not wait for Windows' helper processes again (parts T and K fail on 0.5.3). Part L: released after five minutes. Part R measures a box with real programs' extensions.
+# Feedback #251 (0.5.1): the log splits the wait for an icon's menu into its parts and says when the menu was on screen (a test extension that takes 0.4 s shows in both); Windows' menu object of the last icon menu is kept as File Explorer keeps the selected icon's, so a folder's menu 8 s later does not wait for Windows' helper processes again (parts T and K fail on 0.5.3). Part L: released after five minutes. Part R measures a box with real programs' extensions.
 menu-wait          2   ec2    release 251-menu-wait.ps1              --extra @shellext
 menu-wait-long     7   manual release 251-menu-wait.ps1              --var Part=L
 menu-wait-real     2   manual release 251-menu-wait.ps1              --var Part=R
+# Feedback #276 (0.5.4 only): no thread looks at the UI thread while an icon menu is built (menu-wait's part T checks that). By hand: a test extension whose helper DLL is loaded and unloaded while the menu is built (0.5.4 ended in two of eight runs, about once in 280,000 unloads), and 200 menus in a row, made for a box with real programs' menu extensions.
+menu-wait-unload   2   manual release 251-menu-wait.ps1              --extra @shellext --var Part=U
+menu-wait-many     4   manual release 251-menu-wait.ps1              --var Part=M
 # Feedback #269 (0.5.2): a program's handler for its own kind of file that faults is not called by the start; the menu built in the background is for one file.
 shellext-kind      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=K
 owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scripts/wintest/assets/old-examples

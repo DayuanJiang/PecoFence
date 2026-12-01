@@ -9,6 +9,11 @@
 //!              `<entry> hang`: that entry point never returns
 //!              `<entry> slow <ms>`: that entry point takes that long and then goes on as
 //!              usual (a slow extension, feedback #251)
+//!              `<entry> unload <ms> [<us>]`: for that long the entry point loads a copy of
+//!              this DLL (`pf_shellext_spin.dll` beside it, made by the steps), runs a
+//!              function of it for `us` microseconds (200), 48 calls deep, and unloads it
+//!              again, over and over: an extension whose helper DLL comes and goes while
+//!              the menu is built (feedback #276)
 //! Entry points: DllMain (while the DLL is loaded), DllGetClassObject, Initialize,
 //! QueryContextMenu, InvokeCommand, CopyCallback.
 //!
@@ -56,6 +61,9 @@ const CLSID_FAULT: Guid = Guid(
 unsafe extern "system" {
     fn GetModuleFileNameW(module: isize, buffer: *mut u16, size: u32) -> u32;
     fn GetCurrentThreadId() -> u32;
+    fn LoadLibraryW(name: *const u16) -> isize;
+    fn FreeLibrary(module: isize) -> i32;
+    fn GetProcAddress(module: isize, name: *const u8) -> Option<unsafe extern "system" fn(u32)>;
 }
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -119,6 +127,37 @@ fn enter(entry: &str, detail: &str) {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(3600));
         }
+    }
+    if wait == Some("unload") {
+        // For that long: a copy of this DLL under another name is loaded, a function of it
+        // runs for a moment and the copy is unloaded again, as an extension that loads a
+        // helper DLL for one call does.
+        let ms = words.next().and_then(|w| w.parse::<u64>().ok()).unwrap_or(0);
+        let spin_us = words.next().and_then(|w| w.parse::<u32>().ok()).unwrap_or(200);
+        let helper: Vec<u16> = folder()
+            .join("pf_shellext_spin.dll")
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        let mut rounds = 0u32;
+        while std::time::Instant::now() < end {
+            // SAFETY: plain FFI calls; the name ends with a zero.
+            unsafe {
+                let module = LoadLibraryW(helper.as_ptr());
+                if module == 0 {
+                    break;
+                }
+                if let Some(spin) = GetProcAddress(module, c"pf_spin".as_ptr().cast()) {
+                    spin(spin_us);
+                }
+                FreeLibrary(module);
+            }
+            rounds += 1;
+        }
+        log(entry, &format!("helper DLL loaded and unloaded {rounds} times in {ms} ms"));
+        return;
     }
     if wait == Some("slow") {
         let ms = words.next().and_then(|w| w.parse::<u64>().ok()).unwrap_or(0);
@@ -340,10 +379,40 @@ unsafe extern "system" fn copy(
 pub unsafe extern "system" fn DllMain(module: isize, reason: u32, _: *mut c_void) -> i32 {
     const DLL_PROCESS_ATTACH: u32 = 1;
     if reason == DLL_PROCESS_ATTACH {
+        // The copy loaded by `unload` (pf_shellext_spin.dll) records nothing.
+        let mut name = [0u16; 520];
+        // SAFETY: buffer of the stated length.
+        let n = unsafe { GetModuleFileNameW(module, name.as_mut_ptr(), 520) };
+        if String::from_utf16_lossy(&name[..n as usize]).ends_with("_spin.dll") {
+            return 1;
+        }
         MODULE.store(module, Ordering::Relaxed);
         enter("DllMain", "");
     }
     1
+}
+
+/// Runs for `us` microseconds, 48 calls deep in this DLL (the helper copy's function, see
+/// `unload`): a thread stopped meanwhile has that many return addresses of this DLL on its
+/// stack.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn pf_spin(us: u32) {
+    nested(48, us);
+}
+
+#[inline(never)]
+fn nested(depth: u32, us: u32) -> u32 {
+    if depth == 0 {
+        let end = std::time::Instant::now() + std::time::Duration::from_micros(us as u64);
+        while std::time::Instant::now() < end {
+            std::hint::spin_loop();
+        }
+        return 0;
+    }
+    // Called through a pointer the compiler cannot see through, with work after the call:
+    // every level stays a call of its own.
+    let next: fn(u32, u32) -> u32 = std::hint::black_box(nested);
+    std::hint::black_box(next(depth - 1, us)) + 1
 }
 
 #[unsafe(no_mangle)]
