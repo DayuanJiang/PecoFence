@@ -1,8 +1,10 @@
 // 7.1 从插件商店添加小工具 (lesson id tools): 设置 → 小工具 (ui/settings.html #page-tools): the
 // 小工具 switch (on; the page's lede and the 用自己的脚本 row are left out to make room), then 插件,
 // the store's plugins sorted by name as cards, three in a row: the picture (the store's
-// screenshot.png, the whole picture fitted into a 16:10 area; assets/plugins has the pictures
-// of 便签, 时钟 and 天气, 待办 has none and shows the plugin glyph), the name, the author and
+// picture, the whole of it fitted into a 16:10 area; assets/plugins has the pictures of 便签,
+// 时钟 and 天气 as JPEG files, the Chinese ones (.zh.jpg, the store's screenshot.zh.png) for the
+// lessons in 简体中文 and 繁體中文 and the English ones (the store's screenshot.png) for the
+// others; 待办 has none and shows the plugin glyph), the name, the author and
 // version, two lines of the description, grey tags for what reaches past the fence (联网), and a
 // button across the card (安装, 正在下载… while it downloads, 已在桌面上 once its fence is there).
 // The page first scrolls down to the list. A click on a card opens its details across the list
@@ -67,7 +69,7 @@
             const box = el('div', 'tl-pic', parent);
             if (p.pic) {
                 const img = el('img', null, box);
-                img.src = 'assets/plugins/' + p.id + '.png';
+                img.src = 'assets/plugins/' + p.id + (lang().startsWith('zh') ? '.zh' : '') + '.jpg';
                 img.alt = '';
             } else el('span', 'set-ic', box, '\uEA86');
             return box;
