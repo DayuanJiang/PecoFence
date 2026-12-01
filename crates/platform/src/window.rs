@@ -1340,6 +1340,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         if let Some(result) = crate::menu_w11::owner_draw(msg, lparam.0) {
             return LRESULT(result);
         }
+        // The popup menu this window owns has drawn itself and waits for the user.
+        const WM_ENTERIDLE: u32 = 0x0121;
+        const MSGF_MENU: usize = 2;
+        if msg == WM_ENTERIDLE && wparam.0 == MSGF_MENU {
+            crate::tray::menu_idle();
+        }
         // A shell context menu being tracked on this thread gets first pick of menu messages.
         let forwarded = crate::shell_menu::forward_menu_message(msg, wparam.0, lparam.0);
         if forwarded.is_some() {

@@ -7,6 +7,8 @@
 //!   fault.txt  `<entry> [<wait ms>]`: that entry point waits and then reads from an address
 //!              that is never mapped (an access violation), only inside pecofence.exe;
 //!              `<entry> hang`: that entry point never returns
+//!              `<entry> slow <ms>`: that entry point takes that long and then goes on as
+//!              usual (a slow extension, feedback #251)
 //! Entry points: DllMain (while the DLL is loaded), DllGetClassObject, Initialize,
 //! QueryContextMenu, InvokeCommand, CopyCallback.
 //!
@@ -117,6 +119,12 @@ fn enter(entry: &str, detail: &str) {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(3600));
         }
+    }
+    if wait == Some("slow") {
+        let ms = words.next().and_then(|w| w.parse::<u64>().ok()).unwrap_or(0);
+        log(entry, &format!("taking {ms} ms"));
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        return;
     }
     if let Some(ms) = wait.and_then(|w| w.parse::<u64>().ok()) {
         log(entry, &format!("waiting {ms} ms before the fault"));
