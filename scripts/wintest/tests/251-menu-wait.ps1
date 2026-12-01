@@ -250,14 +250,15 @@ if ($Part -match 'K' -or $Part -match 'L') {
     Start-Sleep -Seconds 3
     $hostsL = @(Get-Process dllhost -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
     $wl = MenuWait 'MW' 'mw 文件夹 2'
-    $helpersL = @($script:MenuHosts | Where-Object { $hostsL -notcontains $_ })
+    # The helpers of this menu: those that were not there before the first folder menu.
+    $helpersL = @($script:MenuHosts | Where-Object { $hosts -notcontains $_ })
     $line = PfWaitLog 'menu object of the last icon menu released' 400
     Check 'L the log says that the menu object was released' ([bool]$line) ("$line" -replace '^\S+\s+\S+\s+\S+\s+', '')
     $s = Num $line 's'
     Check 'L it was kept for five to six and a half minutes' ($s -ge 300 -and $s -le 390) "kept for $s s"
     Start-Sleep -Seconds 20
     $aliveL = @($helpersL | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count
-    Check 'L the helper processes end after that' ($helpersL.Count -eq 0 -or $aliveL -eq 0) "started: $($helpersL.Count), still running: $aliveL"
+    Check 'L the helper processes end after that' ($helpersL.Count -eq 0 -or $aliveL -eq 0) "helper processes of the kept menu: $($helpersL.Count), still running: $aliveL"
     Remove-Item -LiteralPath (Join-Path $PfDesk 'mw 文件夹 2') -Recurse -Force -ErrorAction SilentlyContinue
   } else {
     # PecoFence exits with a menu kept: the helper processes end with it.
