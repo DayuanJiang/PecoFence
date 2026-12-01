@@ -468,6 +468,22 @@ pub fn set_topmost(hwnd: HWND, on: bool) -> Result<()> {
     unsafe { SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, ANCHOR_FLAGS).ok() }
 }
 
+/// Places a normal window below visible topmost windows without activating it. Hidden helper
+/// windows (such as IMEs) can have the topmost style even below ordinary app windows, so they
+/// cannot define the insertion point. Inserting after a topmost window also makes it topmost.
+pub fn raise_below_topmost_windows(hwnd: HWND) -> Result<()> {
+    let foreground = root_ancestor(foreground_window());
+    let last_topmost = top_level_windows()
+        .into_iter()
+        .take_while(|&w| w != foreground || is_topmost(w))
+        .filter(|&w| is_topmost(w) && has_visible_surface(w))
+        .last();
+    match last_topmost {
+        Some(last_topmost) => insert_after(hwnd, last_topmost),
+        None => set_topmost(hwnd, true),
+    }
+}
+
 /// Raises `hwnd` to the top of whichever band (topmost / normal) it is in.
 pub fn raise_in_band(hwnd: HWND) -> Result<()> {
     // SAFETY: plain FFI call.

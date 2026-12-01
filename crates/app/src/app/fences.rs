@@ -1043,6 +1043,17 @@ impl App {
             .map(|(id, _)| *id)
     }
 
+    pub(super) fn can_raise_hover_front(&self, hwnd: HWND) -> bool {
+        let roll_up = &self.state.config.settings.roll_up;
+        roll_up.hover_peek
+            && !roll_up.click_to_expand
+            && self.fences.iter().any(|(id, window)| {
+                window.hwnd() == hwnd
+                    && self.state.fence(*id).is_some_and(|f| f.raise_on_hover)
+                    && window.hover_expanded_at_top()
+            })
+    }
+
     /// Shows `fence`'s grid (icon size, label lines, spacing, alignment, layout) in its window,
     /// when it is the tab on show.
     pub(super) fn show_grid(&self, fence: FenceId) {

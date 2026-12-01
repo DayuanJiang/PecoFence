@@ -430,6 +430,8 @@
   "边框不再可拖动缩放；标题仍可点击、右键、双击。鼠标移到栅栏上时，标题栏里会显示一个锁的图标": "Non puoi più trascinare il bordo per ridimensionare il riquadro; puoi comunque fare clic, clic destro o doppio clic sul titolo. Con il puntatore sul riquadro, nella barra del titolo compare un lucchetto",
   "其他栅栏隐藏时，这个栅栏仍留在桌面上": "Quando fai doppio clic sul desktop per nascondere i riquadri, questo resta visibile",
   "贴到屏幕顶边并收起，鼠标悬停时展开，像一个下拉抽屉": "Aggancia e comprimi il riquadro sul bordo superiore dello schermo; passa il puntatore sopra per espanderlo come un cassetto a scomparsa",
+  "悬停展开时显示在窗口前面": "Porta in primo piano al passaggio del puntatore",
+  "停靠在屏幕顶部时，悬停展开的栅栏会临时显示在普通窗口前面，键盘焦点留在原窗口": "Quando si espande al passaggio del puntatore, un riquadro agganciato in alto appare temporaneamente sopra le finestre normali. Il focus della tastiera resta nella finestra attiva.",
   "关闭后双击子文件夹改为在资源管理器中打开": "Se disattivata, le sottocartelle si aprono in Esplora file con un doppio clic",
   "在栅栏里显示文件夹的内容，点向上箭头或按 Backspace 回到原来的图标": "Mostra il contenuto della cartella nel riquadro; la freccia su o Backspace riportano le sue icone",
   "在标题前显示一个小文件夹图标": "Mostra una piccola icona di cartella prima del titolo",

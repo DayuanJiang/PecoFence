@@ -837,6 +837,8 @@ pub struct FenceViewState {
     pub(super) edge_top: bool,
     /// Temporarily expanded by hovering a rolled fence (state stays "rolled" for persistence).
     pub(super) peeking: bool,
+    /// The current temporary expansion came from pointer hover, rather than a drag or search.
+    pub(super) pointer_peek: bool,
     /// A hover peek (or a file drag) opened it and raised it above the other fences
     /// (`Command::RaiseForHover`): the roll-up that follows puts it back.
     pub(super) hover_raised: bool,

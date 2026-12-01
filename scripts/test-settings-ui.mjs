@@ -1070,6 +1070,20 @@ async function runTests() {
     assert(!doc.getElementById('fenceNameLines').classList.contains('disabled') && doc.querySelector('[data-fence=labelLines]').value === '0', 'No-labels choice not shown');
     assert([...doc.querySelectorAll('#fenceLabelLines option')].map(o => o.value + o.textContent).join() === '0不显示,1一行,2两行,3三行', 'Icon label choices wrong');
   });
+  await test('Docked fence hover raise is an opt-in switch below docking and posts to the selected fence', async () => {
+    doc.querySelector('[data-page=fences]').click();
+    change(doc, 'fenceSel', 'fence-a');
+    const toggle = doc.querySelector('[data-fence=raiseOnHover]');
+    assert(toggle.getAttribute('aria-checked') === 'false', 'An older fence starts with hover raise enabled');
+    assert(toggle.closest('.card').previousElementSibling.querySelector('#fenceDock'), 'The switch is separated from docking');
+    toggle.click();
+    await settle();
+    const message = frame.contentWindow.testMessages.filter(m => m.type === 'setFence').at(-1);
+    assert(message.id === 'fence-a' && message.prop === 'raiseOnHover' && message.value === true, 'Hover raise was not sent for the selected fence');
+    assert(toggle.getAttribute('aria-checked') === 'true', 'The host refresh lost the enabled switch');
+    toggle.click();
+    await settle();
+  });
   await test('Fence controls post setFence and keep the selection across a host refresh', async () => {
     const messages = () => frame.contentWindow.testMessages.filter(m => m.type === 'setFence');
     change(doc, 'fenceSel', 'fence-a');

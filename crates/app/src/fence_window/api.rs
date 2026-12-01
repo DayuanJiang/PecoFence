@@ -411,6 +411,7 @@ impl FenceWindow {
             plate_alpha: 1.0,
             edge_top: false,
             peeking: false,
+            pointer_peek: false,
             hover_raised: false,
             peek_blocked: false,
             peek_arrow_at: None,
@@ -1319,6 +1320,7 @@ impl FenceWindow {
                     v.search_expanded = true;
                 } else if v.rolled_up && v.roll_anim.is_none() && !v.retired {
                     v.peeking = true;
+                    v.pointer_peek = false;
                     v.search_expanded = true;
                     if v.expanded_h_px <= v.title_h_px() {
                         v.expanded_h_px = v.title_h_px() + (200.0 * v.scale()) as i32;
@@ -2375,11 +2377,19 @@ impl FenceWindow {
         self.view.borrow().as_ref().is_some_and(|v| v.peeking)
     }
 
+    pub fn hover_expanded_at_top(&self) -> bool {
+        self.view
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.peeking && v.pointer_peek && v.at_edge_top())
+    }
+
     /// Ends a peek without rolling back (the fence stays expanded).
     pub fn commit_expanded(&self) {
         self.with_view(|v| {
             v.peeking = false;
             v.rolled_up = false;
+            v.queue.push(Command::EndHoverFront(v.hwnd));
             tracing::info!(fence = %v.fence_id, "hover expansion kept open: the chevron turns");
             // The chevron turns from the rolled glyph to the open one: the click's answer.
             let _ = v.redraw_chrome_only();
@@ -2390,6 +2400,9 @@ impl FenceWindow {
     pub fn set_rolled(&self, rolled: bool) {
         self.end_zoom();
         self.with_view(|v| {
+            if v.peeking && !rolled {
+                v.queue.push(Command::EndHoverFront(v.hwnd));
+            }
             v.peeking = false;
             if v.rolled_up == rolled && v.roll_anim.is_none() {
                 return;

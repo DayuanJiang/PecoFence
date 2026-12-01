@@ -958,7 +958,9 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::FocusFence(_)
             | Command::RaiseFence(_)
             | Command::RaiseForHover(_)
+            | Command::ResumeHoverFront(_)
             | Command::EndHoverRaise(_)
+            | Command::EndHoverFront(_)
             | Command::ZoomEnded(_)
             | Command::DropRoomResized(_)
             | Command::PortalPointerIn(_)
@@ -3857,8 +3859,16 @@ impl App {
             Command::CancelCut => self.cancel_cut(),
             Command::EndItemSelection { except } => self.end_item_selection(except),
             Command::RaiseForHover(hwnd) => {
+                let above_windows = self.can_raise_hover_front(hwnd);
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
-                    a.raise_for_hover(hwnd);
+                    a.raise_for_hover(hwnd, above_windows);
+                }
+            }
+            Command::ResumeHoverFront(hwnd) => {
+                if self.can_raise_hover_front(hwnd)
+                    && let Some(a) = self.anchor.borrow_mut().as_mut()
+                {
+                    a.raise_hover_front(hwnd);
                 }
             }
             Command::ZoomEnded(fence) => self.apply_auto_height(fence),
@@ -3866,6 +3876,11 @@ impl App {
             Command::EndHoverRaise(hwnd) => {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.end_hover_raise(hwnd);
+                }
+            }
+            Command::EndHoverFront(hwnd) => {
+                if let Some(a) = self.anchor.borrow_mut().as_mut() {
+                    a.end_hover_front(hwnd);
                 }
             }
             Command::RaiseFence(hwnd) => {

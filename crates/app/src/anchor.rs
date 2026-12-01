@@ -407,6 +407,8 @@ pub struct DesktopAnchor {
     /// Fences a hover peek brought to the top (`raise_for_hover`), with the place in `fences` they
     /// go back to when the peek ends.
     hover_raised: Vec<(HWND, usize)>,
+    /// A docked fence and its shadow temporarily at the bottom of the topmost band.
+    hover_front: Option<(HWND, Option<HWND>)>,
     show_desktop_active: bool,
     /// When show desktop began (how long it lasted goes into the log when it ends).
     show_desktop_since: Option<Instant>,
@@ -660,6 +662,7 @@ impl DesktopAnchor {
             sentinel,
             fences: Vec::new(),
             hover_raised: Vec::new(),
+            hover_front: None,
             show_desktop_active: false,
             show_desktop_since: None,
             show_desktop_under: None,
@@ -817,6 +820,9 @@ impl DesktopAnchor {
         self.fences.retain(|(h, _)| *h != hwnd);
         self.off_desktop.remove(&(hwnd.0 as isize));
         self.hover_raised.retain(|(h, _)| *h != hwnd);
+        if self.hover_front.is_some_and(|(f, _)| f == hwnd) {
+            self.clear_hover_front();
+        }
     }
 
     /// Windows 10, a virtual-desktop switch seen by the foreground poll: the desktop's clicks are
@@ -853,6 +859,7 @@ impl DesktopAnchor {
     pub fn set_off_desktop(&mut self, hwnd: HWND, off: bool) {
         if off {
             self.off_desktop.insert(hwnd.0 as isize);
+            self.end_hover_front(hwnd);
         } else {
             self.off_desktop.remove(&(hwnd.0 as isize));
         }
@@ -874,7 +881,7 @@ impl DesktopAnchor {
     /// A hover peek (or a file drag resting on the title) opened rolled fence `hwnd`: it goes
     /// above the other fences while it is open, so a neighbour the push could not clear (it
     /// stops at the bottom of the screen) does not cover it (#197). `end_hover_raise` puts it back.
-    pub fn raise_for_hover(&mut self, hwnd: HWND) {
+    pub fn raise_for_hover(&mut self, hwnd: HWND, above_windows: bool) {
         let Some(pos) = self.fences.iter().position(|(h, _)| *h == hwnd) else {
             return;
         };
@@ -887,12 +894,77 @@ impl DesktopAnchor {
             "fence raised for a hover peek"
         );
         self.move_to_top(hwnd, "hover peek raise");
+        if above_windows {
+            self.raise_hover_front(hwnd);
+        }
+    }
+
+    pub fn raise_hover_front(&mut self, hwnd: HWND) {
+        if self.peeking
+            || self.show_desktop_active
+            || self.hover_front.is_some_and(|(f, _)| f == hwnd)
+            || self.off_desktop.contains(&(hwnd.0 as isize))
+            || self.quick_hides(hwnd, self.windows_desktop)
+            || !desktop::is_visible(hwnd)
+            || desktop::is_topmost(hwnd)
+        {
+            return;
+        }
+        let Some(&(_, shadow)) = self.fences.iter().find(|(f, _)| *f == hwnd) else {
+            return;
+        };
+        if shadow.is_some_and(desktop::is_topmost) {
+            return;
+        }
+        if let Some((previous, _)) = self.hover_front {
+            self.end_hover_front(previous);
+        }
+        // HWND_TOP can succeed while leaving a normal window below another app's foreground
+        // window. The bottom of the topmost band leaves already pinned windows above the fence.
+        let mut raised = Ok(());
+        self.with_anchoring(|_| {
+            raised = desktop::raise_below_topmost_windows(hwnd)
+                .and_then(|()| shadow.map_or(Ok(()), |sh| desktop::insert_after(sh, hwnd)));
+        });
+        self.hover_front = Some((hwnd, shadow));
+        if let Err(error) = raised {
+            tracing::debug!(?hwnd, %error, "could not raise docked fence on hover");
+            self.clear_hover_front();
+            self.reanchor("hover raise failed");
+        } else if !desktop::is_topmost(hwnd) || shadow.is_some_and(|sh| !desktop::is_topmost(sh)) {
+            tracing::debug!(?hwnd, "docked fence did not enter the topmost band");
+            self.clear_hover_front();
+            self.reanchor("hover raise not applied");
+        }
+    }
+
+    fn clear_hover_front(&mut self) {
+        if let Some((fence, shadow)) = self.hover_front.take() {
+            self.with_anchoring(|_| {
+                for hwnd in std::iter::once(fence).chain(shadow) {
+                    if desktop::is_topmost(hwnd)
+                        && let Err(error) = desktop::set_topmost(hwnd, false)
+                    {
+                        tracing::debug!(?hwnd, %error, "could not demote docked fence after hover");
+                    }
+                }
+            });
+        }
+    }
+
+    pub fn end_hover_front(&mut self, hwnd: HWND) {
+        if self.hover_front.is_some_and(|(f, _)| f == hwnd) {
+            self.clear_hover_front();
+            self.reanchor("hover front end");
+        }
     }
 
     /// The peek that raised `hwnd` rolled it up again: back to its old place among the fences
     /// (unless a click raised it for good meanwhile).
     pub fn end_hover_raise(&mut self, hwnd: HWND) {
+        let was_in_front = self.hover_front.is_some_and(|(f, _)| f == hwnd);
         let Some(i) = self.hover_raised.iter().position(|(h, _)| *h == hwnd) else {
+            self.end_hover_front(hwnd);
             return;
         };
         let (_, at) = self.hover_raised.remove(i);
@@ -903,7 +975,10 @@ impl DesktopAnchor {
         let at = at.min(self.fences.len());
         self.fences.insert(at, entry);
         tracing::info!(from = pos, to = at, "fence put back after a hover peek");
-        if at != pos {
+        if was_in_front {
+            self.clear_hover_front();
+        }
+        if at != pos || was_in_front {
             self.keep_desktop_fence_lowest();
             self.reanchor("hover peek end");
         }
@@ -972,6 +1047,19 @@ impl DesktopAnchor {
         v
     }
 
+    fn is_hover_front_window(&self, hwnd: HWND) -> bool {
+        self.hover_front
+            .is_some_and(|(f, shadow)| hwnd == f || shadow == Some(hwnd))
+    }
+
+    fn desktop_block(&self) -> Vec<HWND> {
+        let mut windows = self.all_windows();
+        if self.hover_front.is_some() {
+            windows.retain(|&w| !self.is_hover_front_window(w));
+        }
+        windows
+    }
+
     /// Peek or show desktop in progress: keep every fence (and shadow) in the topmost band,
     /// ordered like `fences` (last = on top). Used instead of host insertion while `peeking`
     /// or while the raised desktop would cover the fences (no normal window can go above it),
@@ -1029,6 +1117,7 @@ impl DesktopAnchor {
         }
         let resolved = desktop::resolve_icon_host(self.generation);
         if resolved != self.host {
+            self.clear_hover_front();
             tracing::info!(
                 reason,
                 old = ?self.host,
@@ -1040,6 +1129,7 @@ impl DesktopAnchor {
         }
         let started = Instant::now();
         let Some(host) = self.host else {
+            self.clear_hover_front();
             tracing::warn!("no icon host found; falling back to HWND_BOTTOM");
             self.with_anchoring(|s| {
                 for w in s.all_windows() {
@@ -1066,6 +1156,9 @@ impl DesktopAnchor {
             // Each fence is inserted directly above the host, so the *last* one placed ends up
             // lowest. Iterate in reverse: the end of `fences` (newest / last raised) is on top.
             for (f, shadow) in s.fences.clone().into_iter().rev() {
+                if s.is_hover_front_window(f) {
+                    continue;
+                }
                 match place(f) {
                     Ok(above) => placed_above = placed_above.or(above),
                     Err(e) => {
@@ -1241,6 +1334,7 @@ impl DesktopAnchor {
                 self.note_raised_not_front(host, foreground, reason);
             }
             if raised && self.is_desktop_window(foreground) {
+                self.clear_hover_front();
                 self.show_desktop_active = true;
                 self.show_desktop_since = Some(Instant::now());
                 if let Some(callback) = self.on_desktop_front.as_ref() {
@@ -1381,7 +1475,7 @@ impl DesktopAnchor {
     /// ours are below it (`is_anchored` is false); `None` when they are all in place.
     fn first_intruder(&self) -> Option<HWND> {
         let h = self.host?;
-        let ours = self.all_windows();
+        let ours = self.desktop_block();
         let windows = desktop::top_level_windows();
         let host_index = windows.iter().position(|&w| w == h.host)?;
         let mut remaining = ours.len();
@@ -1391,7 +1485,10 @@ impl DesktopAnchor {
                 if remaining == 0 {
                     return None;
                 }
-            } else if desktop::has_visible_surface(cursor) && !is_drag_overlay(cursor) {
+            } else if !self.is_hover_front_window(cursor)
+                && desktop::has_visible_surface(cursor)
+                && !is_drag_overlay(cursor)
+            {
                 return Some(cursor);
             }
         }
@@ -1424,7 +1521,7 @@ impl DesktopAnchor {
     /// Are all our windows directly above the host (contiguous block ending at host)?
     fn is_anchored(&self) -> bool {
         let Some(h) = self.host else { return false };
-        let ours = self.all_windows();
+        let ours = self.desktop_block();
         let windows = desktop::top_level_windows();
         let Some(host_index) = windows.iter().position(|&w| w == h.host) else {
             return false;
@@ -1436,7 +1533,10 @@ impl DesktopAnchor {
                 if remaining == 0 {
                     return true;
                 }
-            } else if desktop::has_visible_surface(cursor) && !is_drag_overlay(cursor) {
+            } else if !self.is_hover_front_window(cursor)
+                && desktop::has_visible_surface(cursor)
+                && !is_drag_overlay(cursor)
+            {
                 return false;
             }
         }
@@ -1697,6 +1797,7 @@ impl DesktopAnchor {
         }
         self.peeking = on;
         if on {
+            self.clear_hover_front();
             self.with_anchoring(|s| {
                 for w in over {
                     let _ = desktop::set_topmost(*w, true);
@@ -2325,6 +2426,12 @@ impl DesktopAnchor {
             }
             set_fence_visible(w, shadow, !hide);
         }
+        if hide
+            && let Some((f, _)) = self.hover_front
+            && (every || !self.quick_hide_excluded.contains(&(f.0 as isize)))
+        {
+            self.end_hover_front(f);
+        }
         if !hide {
             // Shown during a peek: ending it must not hide them again.
             self.peek_shown.clear();
@@ -2634,6 +2741,9 @@ impl DesktopAnchor {
                 let current = pecofence_platform::wallpaper::desktop_id();
                 if current != self.poll_desktop {
                     let before = std::mem::replace(&mut self.poll_desktop, current);
+                    if let Some((fence, _)) = self.hover_front {
+                        self.end_hover_front(fence);
+                    }
                     if before.is_some() && current.is_some() {
                         self.follow_desktop_after_switch();
                     }

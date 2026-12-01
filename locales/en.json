@@ -431,6 +431,8 @@
   "边框不再可拖动缩放；标题仍可点击、右键、双击。鼠标移到栅栏上时，标题栏里会显示一个锁的图标": "The fence can't be moved or resized; you can still click, right-click and double-click the title. A lock icon shows in the title bar while the pointer is over the fence",
   "其他栅栏隐藏时，这个栅栏仍留在桌面上": "When you double-click the desktop to hide fences, this one stays",
   "贴到屏幕顶边并收起，鼠标悬停时展开，像一个下拉抽屉": "Dock and roll up at the top; hover to expand like a drawer",
+  "悬停展开时显示在窗口前面": "Bring to front on hover",
+  "停靠在屏幕顶部时，悬停展开的栅栏会临时显示在普通窗口前面，键盘焦点留在原窗口": "At the top of the screen, a fence that expands on hover temporarily appears above normal windows. Keyboard focus stays in the current window.",
   "关闭后双击子文件夹改为在资源管理器中打开": "When off, double-clicking a subfolder opens it in File Explorer",
   "在栅栏里显示文件夹的内容，点向上箭头或按 Backspace 回到原来的图标": "Shows the folder's contents in the fence; the up arrow or Backspace brings back its icons",
   "在标题前显示一个小文件夹图标": "Show a small folder icon before the title",

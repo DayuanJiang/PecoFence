@@ -64,6 +64,7 @@ pub(super) const FENCE_PROPS: &[&str] = &[
     "autoHeight",
     "locked",
     "expandUpward",
+    "raiseOnHover",
     "excludeFromQuickHide",
     "opacity",
     "tint",
@@ -190,6 +191,7 @@ pub(super) enum FenceProp {
     Locked(bool),
     /// 向上展开: the bottom edge stays put when the height changes.
     ExpandUpward(bool),
+    RaiseOnHover(bool),
     ExcludeFromQuickHide(bool),
     /// None = the global default; otherwise a preset (`OPACITY_CLEAR` / `_SOLID` / `_NONE`).
     Opacity(Option<f32>),
@@ -335,6 +337,7 @@ pub(super) fn parse_fence_prop(
         "autoHeight" => FenceProp::AutoHeight(as_bool()?),
         "locked" => FenceProp::Locked(as_bool()?),
         "expandUpward" => FenceProp::ExpandUpward(as_bool()?),
+        "raiseOnHover" => FenceProp::RaiseOnHover(as_bool()?),
         "excludeFromQuickHide" => FenceProp::ExcludeFromQuickHide(as_bool()?),
         "opacity" => {
             const ALLOWED: &[&str] = &["default", "clear", "solid", "transparent"];
@@ -1012,6 +1015,7 @@ impl App {
             "autoHeight": h.view.auto_height,
             "locked": h.locked,
             "expandUpward": h.expand_upward,
+            "raiseOnHover": h.raise_on_hover,
             "excludeFromQuickHide": h.exclude_from_quick_hide,
             "opacity": opacity,
             "tint": tint.map(hex),
@@ -1248,6 +1252,16 @@ impl App {
             FenceProp::AutoHeight(on) => self.set_fence_auto_height(fence, on),
             FenceProp::Locked(on) => self.set_fence_locked(fence, on),
             FenceProp::ExpandUpward(on) => self.set_fence_expand_upward(fence, on),
+            FenceProp::RaiseOnHover(on) => {
+                self.state.set_raise_on_hover(host, on);
+                if !on
+                    && let Some(w) = self.fences.get(&host)
+                    && let Some(a) = self.anchor.borrow_mut().as_mut()
+                {
+                    a.end_hover_front(w.hwnd());
+                }
+                self.schedule_save();
+            }
             FenceProp::ExcludeFromQuickHide(on) => self.set_fence_quick_hide_excluded(fence, on),
             FenceProp::Opacity(op) => self.set_fence_opacity(fence, op),
             FenceProp::Tint(tint) => self.set_fence_tint(fence, tint),
