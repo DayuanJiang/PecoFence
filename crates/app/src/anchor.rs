@@ -450,6 +450,9 @@ pub struct DesktopAnchor {
     placed_above: Option<isize>,
     /// The last window found covering the fences (`note_covered`), logged once.
     covered_by: Option<isize>,
+    /// The desktop stands above the fences without having the foreground
+    /// (`check_show_desktop`): logged once until that ends.
+    raised_not_front: bool,
     /// The window the last `on_foreground` was about (the poll compares with it).
     last_foreground: isize,
     /// Looks at the foreground left after a virtual-desktop switch (`TIMER_FOREGROUND_AFTER_SWITCH`).
@@ -666,6 +669,7 @@ impl DesktopAnchor {
             topmost_refused: false,
             placed_above: None,
             covered_by: None,
+            raised_not_front: false,
             last_foreground: 0,
             switch_looks: 0,
             poll_desktop: pecofence_platform::wallpaper::desktop_id(),
@@ -1206,7 +1210,19 @@ impl DesktopAnchor {
     fn check_show_desktop(&mut self, host: Option<IconHost>, reason: &'static str) {
         let foreground = desktop::foreground_window();
         if !self.show_desktop_active {
-            if Self::desktop_is_raised_over_us(host) && self.is_desktop_window(foreground) {
+            let raised = Self::desktop_is_raised_over_us(host);
+            if !raised || self.is_desktop_window(foreground) {
+                self.raised_not_front = false;
+            } else if reason == "periodic check" && !self.raised_not_front {
+                // Not show desktop as Explorer does it (it gives the desktop the foreground
+                // when it raises it): the fences stay where they are. Said once until it ends,
+                // and by the periodic check only: on the way out of show desktop the desktop
+                // is still raised for a moment after another window came to the front.
+                // Feedback #254's log could not tell what was in front or where the fences stood.
+                self.raised_not_front = true;
+                self.note_raised_not_front(host, foreground, reason);
+            }
+            if raised && self.is_desktop_window(foreground) {
                 self.show_desktop_active = true;
                 self.show_desktop_since = Some(Instant::now());
                 if let Some(callback) = self.on_desktop_front.as_ref() {
@@ -1235,6 +1251,40 @@ impl DesktopAnchor {
         {
             self.end_show_desktop("another window came to the front");
         }
+    }
+
+    /// The desktop window is above some of our windows while `foreground`, not the desktop, is
+    /// in front: one line with that window's class, how many fences are below the desktop and
+    /// how many are minimized (minimized windows may stand below it), and Explorer's desktop
+    /// windows in their order.
+    fn note_raised_not_front(
+        &self,
+        host: Option<IconHost>,
+        foreground: HWND,
+        reason: &'static str,
+    ) {
+        let front = desktop::root_ancestor(foreground);
+        let windows = desktop::top_level_windows();
+        let host_index = host.and_then(|h| windows.iter().position(|&w| w == h.host));
+        let below = self
+            .fences
+            .iter()
+            .filter(|(f, _)| windows.iter().position(|w| w == f) > host_index)
+            .count();
+        let minimized = self
+            .fences
+            .iter()
+            .filter(|(f, _)| desktop::is_iconic(*f))
+            .count();
+        tracing::info!(
+            reason,
+            class = %desktop::class_name(front),
+            fences = self.fences.len(),
+            below,
+            minimized,
+            layers = %desktop::describe_desktop_windows(),
+            "show desktop: not taken as one, the desktop is above the fences while another window is in front"
+        );
     }
 
     /// A window of another program that shows over the raised desktop where a fence is, while
@@ -1767,11 +1817,12 @@ impl DesktopAnchor {
                         tracing::warn!(hwnd = ?w, error = %e, "uncloaking a fence failed");
                     }
                 }
-                if (!desktop::is_visible(w) || desktop::is_iconic(w))
+                let (hidden, minimized) = (!desktop::is_visible(w), desktop::is_iconic(w));
+                if (hidden || minimized)
                     && !self.quick.fences_hidden
                     && !self.off_desktop.contains(&(w.0 as isize))
                 {
-                    tracing::info!(hwnd = ?w, "fence hidden/minimized; showing");
+                    tracing::info!(hwnd = ?w, hidden, minimized, reason, "fence hidden/minimized; showing");
                     desktop::show_no_activate(w);
                 }
             }

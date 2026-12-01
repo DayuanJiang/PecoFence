@@ -41,6 +41,8 @@ desktop-input-A    2   ec2    release desktop-clicks-and-focus.ps1   --var Part=
 desktop-input-B    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=B
 desktop-input-C    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=C
 showdesk-nofocus   1   ec2    release show-desktop-window-without-focus.ps1
+# Feedback #254: another program minimizes the fences; each one restores itself.
+fence-minimized    1   ec2    release fb254-fence-minimized.ps1
 showdesk-dblclick  1   vm     release owner-showdesktop-dblclick.ps1
 showdesk-win10     4   vm     release issues-vm-win10-ontop.ps1
 menu-sendto        2   vm     release issues-vm-sendto.ps1
