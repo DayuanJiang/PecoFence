@@ -20,10 +20,14 @@
 #   done; sleep 0.3; done
 #   run.sh --var 'Share=\\172.31.47.1\quiet' --var ShareUser=scan --var SharePw=... tests/fb267-share-no-notices.ps1
 # Part F (--var Block=1, three minutes more): the server stops answering for a while.
+# --var Rec=before / after records parts A, B and E for the before / after animation.
 if (-not (Get-Variable Share -ErrorAction SilentlyContinue)) { $Share = '' }
 if (-not (Get-Variable ShareUser -ErrorAction SilentlyContinue)) { $ShareUser = '' }
 if (-not (Get-Variable SharePw -ErrorAction SilentlyContinue)) { $SharePw = '' }
 if (-not (Get-Variable Block -ErrorAction SilentlyContinue)) { $Block = '' }
+if (-not (Get-Variable Rec -ErrorAction SilentlyContinue)) { $Rec = '' }
+if ($Rec) { . C:\pf\kit\rec.ps1 }
+function RecM($text) { if ($Rec) { RecMark $text } }
 
 function FenceFiles($fid) { return @(@(PfJson item list --fence $fid) | Where-Object { $_ -and $_.fileName } | ForEach-Object { "$($_.fileName)" }) }
 # Seconds until the fence lists (or no longer lists) the file; -1 when it did not within $sec.
@@ -69,6 +73,8 @@ Check 'the fence shows the two files of the folder' ($first.Count -eq 2 -and $fi
 ParkMouse
 
 Case 'A a file that comes while the pointer is elsewhere'
+if ($Rec) { RecStart "fb267-$Rec" -X 280 -Y 160 -W 480 -H 360 -Fps 10; Start-Sleep -Milliseconds 400 }
+RecM 'A file is scanned into the folder on the share'
 Scanner "make fb267-$tag/scan-001.txt"
 $a = WaitListed $id 'scan-001.txt' $true 80
 Check 'A a new file on the share shows within a minute' ($a -ge 0) "listed after $a s (-1: not within 80 s); files=$(@(FenceFiles $id) -join ', ')"
@@ -76,12 +82,14 @@ Check 'A a new file on the share shows within a minute' ($a -ge 0) "listed after
 Case 'B the pointer comes onto the fence'
 # Right after a minute's read (or 80 s of waiting): the next one is most of a minute away. The
 # pointer asks again once the last listing is 10 s old (Windows keeps a listing that long).
+RecM 'Another file is scanned, then the pointer comes onto the fence'
 Scanner "make fb267-$tag/scan-002.txt"
 Start-Sleep -Seconds 11
 PointerOnto $id
 $b = WaitListed $id 'scan-002.txt' $true 6
 Check 'B a new file shows as the pointer comes onto the fence' ($b -ge 0) "listed after $b s (-1: not within 6 s)"
 ParkMouse
+RecM 'A file is deleted on the share, then the pointer comes again'
 Scanner "del fb267-$tag/old-1.txt"
 Start-Sleep -Seconds 11
 PointerOnto $id
@@ -92,11 +100,13 @@ Case 'E F5'
 # The pointer stays on the fence (no new entry): only F5 asks.
 $wr = (FenceGet $id).windowRect
 [G]::Click([int]($wr.x + $wr.w / 2), [int]($wr.y + $wr.h - 40)); Start-Sleep -Milliseconds 400
+RecM 'One more file is scanned, then F5'
 Scanner "make fb267-$tag/scan-f5.txt"
 Start-Sleep -Milliseconds 1500
 [G]::Press(0x74)
 $e = WaitListed $id 'scan-f5.txt' $true 6
 Check 'E F5 shows a file that came a moment ago' ($e -ge 0) "listed after $e s (-1: not within 6 s)"
+if ($Rec) { Start-Sleep -Seconds 2; RecStop }
 ParkMouse
 
 Case 'C a mapped drive letter'
@@ -105,7 +115,8 @@ cmd /c "net use Y: $Share /user:$ShareUser $SharePw 2>&1" | Out-Null
 New-Item -ItemType Directory -Force "Y:\fb267-$tag-y" | Out-Null
 Set-Content -LiteralPath "Y:\fb267-$tag-y\y-old.txt" 'a'
 $idy = "$((PfJson fence create --portal "Y:\fb267-$tag-y" --title 'ScansY' --rect '800,180,440,320').fence.id)"
-Start-Sleep -Seconds 3
+# Windows keeps the listing the new fence just made for 10 s: the file comes after that.
+Start-Sleep -Seconds 11
 Scanner "make fb267-$tag-y/y-new.txt"
 Start-Sleep -Milliseconds 1500
 PointerOnto $idy
