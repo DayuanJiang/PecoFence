@@ -2480,8 +2480,21 @@ impl DesktopAnchor {
         };
         let Some(dir) = exe.parent() else { return };
         let wd = dir.join("pecofence-watchdog.exe");
-        if !wd.exists() {
-            tracing::warn!(path = %wd.display(), "watchdog executable missing; no crash protection");
+        // Not there, or there and not to be looked at (another program keeps it away): the
+        // log tells the two apart, with Windows' error. Feedback #276: access denied when the
+        // file was started, and three minutes later this line.
+        if let Err(e) = std::fs::metadata(&wd) {
+            let reason = if e.kind() == std::io::ErrorKind::NotFound {
+                "the file is not there"
+            } else {
+                "the file cannot be looked at"
+            };
+            tracing::warn!(
+                path = %wd.display(),
+                error = %e,
+                reason,
+                "watchdog executable missing; no crash protection"
+            );
             return;
         }
         let pid = pecofence_platform::process::current_pid().to_string();
@@ -2500,13 +2513,18 @@ impl DesktopAnchor {
                 std::thread::sleep(Duration::from_millis(ms));
             }
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            match pecofence_platform::process::spawn_detached(&wd, &args) {
+            // How long Windows took over the call: at once when Windows itself refuses, a
+            // second or more when another program looks at the file first (feedback #276).
+            let called = Instant::now();
+            let outcome = pecofence_platform::process::spawn_detached(&wd, &args);
+            let ms = called.elapsed().as_millis() as u64;
+            match outcome {
                 Ok(wpid) => {
-                    tracing::info!(watchdog_pid = wpid, background, "watchdog started");
+                    tracing::info!(watchdog_pid = wpid, background, ms, "watchdog started");
                     Some(wpid)
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, "watchdog spawn failed");
+                    tracing::warn!(error = %e, background, ms, "watchdog spawn failed");
                     None
                 }
             }
