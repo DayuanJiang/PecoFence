@@ -42,6 +42,7 @@ fb226-cloud	109
 fb230-shortcut	46
 fb258-menu-font	39
 fence-menus	70
+fence-minimized	32
 fileop-key-away	70
 fileop-key-delete	147
 fileop-key-drop	160
@@ -58,6 +59,8 @@ free-place-size	91
 free-place-windows	108
 free-placement	97
 gh180-paste	112
+gh269-rail-upward	40
+gh283-hidden-title	84
 i1120-peek-drop	116
 i1120-peek-key	48
 icons-twice-A	108
@@ -86,6 +89,7 @@ live-capture-gate	57
 marquee-fill	44
 matrix	287
 menu-style-switch	67
+menu-wait	87
 menus-foreground	294
 new-icons-drops	83
 o2-desktop	43
@@ -230,6 +234,7 @@ roll-resize-hit	20
 roll-screen-follows	70
 rolled-AB	217
 rolled-CD	137
+round1201-meeting	34
 row-blank	87
 rules	151
 runas-menu	51
@@ -284,6 +289,7 @@ st-scroll-pixels	72
 st-scroll-rows	77
 st-scroll-time	40
 stack-expand-207	122
+start-menu-drop	55
 store-unreachable	81
 stress-dndin	200
 stress-dndout-A	219
@@ -297,7 +303,7 @@ stress-fileops-N	277
 stress-fileops-Q	79
 stress-fileops-Y	154
 stress-marquee-A	98
-stress-marquee-B	158
+stress-marquee-B	217
 stress-marquee-C	60
 stress-marquee-D	158
 stress-menus	268
@@ -333,6 +339,7 @@ tool-text-page	44
 tool-text-scripts	95
 tools-030	69
 type-filter	203
+uac-prompt	101
 undo-notices	131
 undo-page	25
 unit	57
