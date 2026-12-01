@@ -238,12 +238,23 @@ administrator (`tests/265-run-as-admin.ps1`):
 
 ```bash
 scripts/wintest/uac.sh admin-on ec2-2      # pf an administrator whom UAC does not ask, signed in again
+scripts/wintest/uac.sh approval-on ec2-2   # pf an administrator whom UAC asks (the prompt with Yes and No)
 scripts/wintest/uac.sh admin-off ec2-2     # back to a standard user: always put it back
 scripts/wintest/uac.sh answer ec2-2 Escape & # presses the key at each prompt the steps announce
 ```
 
 `answer` sends the key through the RDP client's X display (xdotool), the one way into the secure
-desktop; the steps write `C:\pf\run\uac-wait-<name>.txt` right before the action that asks.
+desktop; the steps write `C:\pf\run\uac-wait-<name>.txt` right before the action that asks
+(the key comes 4 s later), or `uac-now-<name>.txt` once the prompt is up (the key comes at
+once). For `uac-end-<name>.txt` it ends consent.exe as Administrator: a prompt that waits
+minimized in the taskbar gets no key, and pf may not end it. A `uac` line of `suite.txt` gets
+`uac.sh answer <box> Escape` beside its run.
+
+Where a prompt is can be read from pf's session (`tests/284-uac-prompt.ps1`): while it has the
+screen, pf cannot open the input desktop (`OpenInputDesktop` fails with error 5); while it
+waits, consent.exe has a minimized window on pf's own desktop, its taskbar button. pf's own
+prompt (a standard user is asked for an administrator's password) is placed as an
+administrator's is, so the box needs no other state for it.
 
 ## Memory on the home PC (before every release)
 

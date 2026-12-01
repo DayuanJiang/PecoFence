@@ -2,7 +2,8 @@
 #   name     a short name for the table
 #   min      about how long the job runs (minutes); suite.sh starts the longest first
 #   where    ec2 (any EC2 box), vm (a Hyper-V guest, --vm), resize (an EC2 box whose RDP size or
-#            scale changes mid-run, tests/free-placement.sh), unit (unit.sh), manual (skipped,
+#            scale changes mid-run, tests/free-placement.sh), uac (an EC2 box whose UAC prompts
+#            "uac.sh answer" ends from the dev box while the steps run), unit (unit.sh), manual (skipped,
 #            the reason is in the steps file's header), signed (skipped unless --signed: the
 #            setup edition turns autostart on, which Defender flags on unsigned builds)
 #   build    release or debug (the settings page over CDP needs debug)
@@ -450,6 +451,8 @@ st-launch-alt      1   ec2    release stress-launch.ps1              --var Part=
 st-launch-folder4  1   ec2    release stress-launch.ps1              --var Part=E
 st-launch-pointer  3   ec2    release stress-launch.ps1              --var Part=F
 st-launch-box      1   ec2    release stress-launch.ps1              --var Part=G
+# GitHub #284, feedback #268 (0.5.2, 0.5.3): the UAC prompt of a program opened from a fence is in front, for every way of opening (pf's own prompt: the box needs no other state).
+uac-prompt         3   uac    release 284-uac-prompt.ps1
 st-launch-dip      1   ec2    release stress-launch.ps1              --var Part=P
 stress-menus       5   ec2    release stress-menus.ps1
 # Stress round 2026-11-27, looks of the icons in a fence (launch-13 on).
