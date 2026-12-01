@@ -842,6 +842,9 @@ mod tests {
         assert!(why.contains("a data name"), "{why}");
         assert!(refused(json!(["https://a.com/p.jpg"])).is_some());
         assert!(refused(json!(["https://b.com/p.jpg", "meal.jpg"])).is_some());
+        // The ports no request may reach are refused for a save too.
+        let why = refused(json!(["https://a.com:9222/p.jpg", "meal.jpg"])).unwrap();
+        assert!(why.contains("may not be reached"), "{why}");
         // A redirect to a host that is not listed is refused, and a 303 keeps it a save.
         let ok = json!({ "status": 200, "headers": {}, "body": "" });
         let fake = Fake {

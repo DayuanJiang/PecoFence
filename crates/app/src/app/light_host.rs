@@ -741,14 +741,14 @@ impl AppHost {
     /// cannot store other files, and the picture's decoder meets nothing it was not made for.
     fn save_picture(&self, fence: FenceId, name: &str, bytes: &[u8]) -> Result<(), String> {
         if !is_picture(bytes) {
-            tracing::info!(%fence, bytes = bytes.len(), "plugin: a downloaded file refused, not a PNG, JPEG, GIF or WebP picture");
+            tracing::info!(%fence, file = name, bytes = bytes.len(), "plugin: a downloaded file refused, not a PNG, JPEG, GIF or WebP picture");
             return Err("pf.http.save: the answer is not a PNG, JPEG, GIF or WebP picture".into());
         }
         let file = self.data_dir(fence)?.join(name);
         self.write_data(fence, &file, bytes.len() as u64, |dir| {
             replace_file(dir, &file, bytes, false)
         })?;
-        tracing::info!(%fence, bytes = bytes.len(), "plugin: a picture saved into its data folder");
+        tracing::info!(%fence, file = name, bytes = bytes.len(), "plugin: a picture saved into its data folder");
         Ok(())
     }
 
