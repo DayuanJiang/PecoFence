@@ -341,6 +341,10 @@ o6-align-page      3   ec2    debug   owner6-align.ps1               --var Part=
 # Feedback #208: 显示标题栏 不显示 and 字体 (Malgun Gothic, Microsoft YaHei, Georgia, a missing font, 默认).
 fb208-title-font   4   ec2    release fb208-title-font.ps1
 fb208-title-page   2   ec2    debug   fb208-title-font.ps1           --var Part=P
+# GitHub #283: 「不显示」 leaves the open fence without a title row: it stands one gap under the fence above it.
+gh283-hidden-title 3  ec2    release gh283-hidden-title.ps1
+# GitHub #269 item 1: a left tab column that rests at the bottom edge (向上展开, 标题对齐 → 靠右) keeps its rows in place.
+gh269-rail-upward  1   ec2    release gh269-rail-upward.ps1
 o6-align-scale     3   resize release free-placement.ps1             --part S --steps owner6-align.ps1
 # Usage statistics: operations appear in usage.json, nothing typed does, an upload, the switch.
 usage-stats        4   ec2    release usage.ps1

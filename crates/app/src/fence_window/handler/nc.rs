@@ -94,8 +94,9 @@ pub(super) fn on_nchittest(
 pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: bool) -> isize {
     let scale = v.scale();
     let border = (RESIZE_BORDER_DIP * scale).round() as i32;
-    // Beside a left tab column there is no title row: the column is the title bar.
-    let title_h = if v.tabs_on_rail() { 0 } else { v.title_h_px() };
+    // Beside a left tab column there is no title row: the column is the title bar. A fence
+    // with 「不显示」 has none while it is open (`row_gone`).
+    let title_h = if v.tabs_on_rail() { 0 } else { v.row_h_px() };
     let left = x - rect.left;
     let top = y - rect.top;
     let right = rect.right - x;
@@ -173,6 +174,10 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
         right_border,
         corner,
     ) {
+        // Without a title row the top edge is what moves the fence (GitHub #283: the place
+        // of the row did, and that place is the icons' now); the other edges and all four
+        // corners size it as before.
+        Some(msg::HTTOP) if v.row_gone() => msg::HTCAPTION,
         Some(code) => code,
         None if top < title_h || in_rail => msg::HTCAPTION,
         None => msg::HTCLIENT,
@@ -220,7 +225,7 @@ pub(super) fn on_ncmousemove(
         // Beside a left tab column the column is the title bar (the only caption area there).
         let top = window::window_rect(hwnd).top;
         let is_title = wparam as isize == msg::HTCAPTION
-            && (v.tabs_on_rail() || msg::hi_i16(lparam) - top < v.title_h_px());
+            && (v.tabs_on_rail() || msg::hi_i16(lparam) - top < v.row_h_px());
         let (item, title) = v.set_hover(None, is_title);
         if title {
             let _ = v.redraw_chrome_only();
