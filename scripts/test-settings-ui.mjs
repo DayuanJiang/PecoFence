@@ -355,6 +355,8 @@ async function runTests() {
       assert(select.value === String(gap), `Host gap ${gap} must stay selected, got "${select.value}"`);
       assert(select.selectedOptions[0].textContent === `${gap} px`, 'Custom gap is missing its unit');
       assert(select.querySelectorAll('[data-custom]').length === 1, 'Stale or duplicate custom gap');
+      const sizes = [...select.options].map(o => Number(o.value));
+      assert(sizes.every((v, i) => !i || sizes[i - 1] < v), `Gap ${gap} is out of order in the list: ${sizes}`);
     }
     for (const gap of [1, 2, 0]) {
       select.value = String(gap);

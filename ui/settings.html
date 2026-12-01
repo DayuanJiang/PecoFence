@@ -2001,7 +2001,12 @@
           ensureOption(el, v, Math.round(cur * 100) + '%'); el.value = v;
         } else {
           const value = String(cur);
-          if (path === 'snapping.gapPx') ensureOption(el, value, tf("{0} px", cur));
+          if (path === 'snapping.gapPx') {
+            ensureOption(el, value, tf("{0} px", cur));
+            // A gap that is no preset stands among the presets by its size: 5 px after 4 px.
+            const custom = el.querySelector('[data-custom]');
+            if (custom) el.insertBefore(custom, [...el.options].find(o => Number(o.value) > cur) || null);
+          }
           el.value = value;
         }
         el.onchange = () => { const v = el.value; set(root, p, isNaN(v) || v === '' ? v : Number(v)); commit(path); };
