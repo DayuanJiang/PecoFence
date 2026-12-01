@@ -37,7 +37,7 @@ done
 mkdir -p "$OUT"
 T0=$(date +%s)
 
-# The jobs: ec2 and resize lines go to the box queue, vm lines (and with --in-vm the ec2 ones)
+# The jobs: ec2, resize and uac lines go to the box queue, vm lines (and with --in-vm the ec2 ones)
 # to the guest queue, unit to the first box; longest first.
 : > "$OUT/queue-ec2"; : > "$OUT/queue-vm"; : > "$OUT/skipped"
 grep -v -E '^\s*(#|$)' "$KIT/suite.txt" | sort -k2,2nr | while read -r name min where build file opts; do
@@ -69,6 +69,12 @@ run_one() {  # target name where build file opts
     case "$where" in
       unit) "$KIT/unit.sh" --box "$target" --out "$OUT/$name" ;;
       resize) "$KIT/tests/free-placement.sh" --box "$target" $opts --bin "$bin" --out "$OUT/$name" ;;
+      uac)
+        # The steps' UAC prompts are ended from here: no program in pf's session can do it.
+        "$KIT/uac.sh" answer "$target" Escape 1200 > "$OUT/$name.uac.txt" 2>&1 &
+        local answer=$!
+        "$KIT/run.sh" --box "$target" --bin "$bin" --out "$OUT/$name" $opts "$KIT/tests/$file"
+        kill "$answer" 2>/dev/null ;;
       vm|ec2)
         if [[ "$target" == ec2-* ]]; then
           "$KIT/run.sh" --box "$target" --bin "$bin" --out "$OUT/$name" $opts "$KIT/tests/$file"
