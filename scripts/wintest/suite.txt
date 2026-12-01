@@ -229,6 +229,8 @@ issues-conflict    5   ec2    release issues-crash.ps1               --var Part=
 shellext-load      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=A
 shellext-hang      2   ec2    release shellext-fault.ps1             --extra @shellext --var Part=H
 shellext-stall     2   ec2    debug   shellext-fault.ps1             --extra @shellext --var Part=S
+# Feedback #269 (0.5.2): a program's handler for its own kind of file that faults is not called by the start; the menu built in the background is for one file.
+shellext-kind      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=K
 owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scripts/wintest/assets/old-examples
 script-cells       1   ec2    release pr223-cells.ps1
 script-cell-gate   1   ec2    release pr223-cell-gate.ps1
@@ -317,6 +319,8 @@ o6-tray            3   ec2    debug   owner6-tray.ps1
 o6-livewall        4   ec2    release owner6-livewall.ps1
 o6-livewall-page   3   ec2    debug   owner6-livewall.ps1            --var Part=P
 o6-livewall-card   3   ec2    release owner6-livewall.ps1            --var Part=C
+# Feedback #265 (0.5.2): Windows.Graphics.Capture is asked only from Windows 11 26H2 on, and with the real-time switch off only for the settings page's line; before that build nothing of it is loaded.
+live-capture-gate  2   ec2    release live-capture-gate.ps1
 # Bing Wallpaper's desktop widget in the wallpaper layer is no live wallpaper; players under it are (#247).
 wallpaper-overlay  4   ec2    release wallpaper-overlay.ps1
 o8-pane-tint       2   ec2    release owner8-pane-tint.ps1
