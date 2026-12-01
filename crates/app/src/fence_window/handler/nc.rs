@@ -657,7 +657,19 @@ pub(super) fn on_ncrbuttonup(
     None
 }
 
-pub(super) fn on_size(h: &HandlerCtx, hwnd: HWND, _wparam: usize, lparam: isize) -> Option<isize> {
+/// `WM_SIZE`'s wparam for a window that was minimized.
+const SIZE_MINIMIZED: usize = 1;
+
+pub(super) fn on_size(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) -> Option<isize> {
+    // A fence has no minimize box and no taskbar button, yet another program can minimize it
+    // (one that puts every window away; Windows' own Show desktop and Win+M leave a tool
+    // window alone). It then stayed a title-sized stub in the lower left corner of the desktop
+    // with nothing to bring it back (feedback #254). Nothing is laid out for the stub: the
+    // fence restores itself once this message is done (`misc::on_app_unminimize`).
+    if wparam == SIZE_MINIMIZED {
+        window::post_message(hwnd, WM_APP_UNMINIMIZE, 0, 0);
+        return Some(0);
+    }
     let HandlerCtx {
         view, in_size_move, ..
     } = h;
