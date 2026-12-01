@@ -536,8 +536,10 @@ stress-perf-W      1   ec2    debug   stress-perf.ps1                --var Part=
 review3-marquee    3   ec2    debug   review3-marquee.ps1
 # Feedback #258 (0.5.2): the text of the fence menu and the tray menu is in Windows' own menu font with the font smoothing Windows is set to (English menus were in Microsoft YaHei UI with ClearType forced); a Chinese menu keeps the Han face (parts F and S fail on 0.5.2).
 fb258-menu-font    1   ec2    release fb258-menu-font.ps1
-# 菜单样式 (the owner's request after feedback #258): the command line and the settings page switch the fence menu and the tray menu between 「Windows 11」 (the look of Windows 11's menus) and 「紧凑」 (the menus Windows draws), from the next menu on; kept over a restart; PECOFENCE_CLASSIC_MENUS still forces classic and the row is off with the reason.
+# 菜单样式 (the owner's request after feedback #258): the command line and the settings page switch the fence menu and the tray menu between 「紧凑」 (the menus Windows draws; the default) and 「Windows 11」 (the look of Windows 11's menus), from the next menu on; kept over a restart; PECOFENCE_CLASSIC_MENUS still forces classic and the row is off with the reason.
 menu-style-switch  2   ec2    debug   menu-style-switch.ps1
+# 菜单样式 is 「紧凑」 by default (the owner's decision of 2026-12-02): on a first start the fence menu, the tray menu and the menu of an icon have the same rows; the Windows 11 look that 0.5.4 saved as its default is read as 紧凑 once, a pick afterwards holds; 紧凑 saved by 0.5.4 and a file of 0.5.3 without the key (part D fails on 0.5.4; the migration needs a build numbered 0.5.5 or later, an earlier one checks that the file is left alone).
+menu-default       3   ec2    release menu-default.ps1
 # 设置窗口的说明文字: the rows' lines of text are tips of info marks (real pointer and keyboard, 简体中文 and Deutsch, light and dark).
 settings-info-tips 5   ec2    debug   settings-info-tips.ps1
 # Feedback #252 (with #168, GitHub #187): the wallpaper stayed black after WPS Office opened a file while Windows' icons are hidden (WPS's two 0x052C messages to Progman hide Explorer's wallpaper layer); PecoFence asks Explorer for the layer again. Manual: a Windows Server 2019 or 2022 box with pf on the console session (no RDP), see the steps file's header (parts A, B and W fail on 0.5.3).

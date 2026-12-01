@@ -180,10 +180,23 @@ that 0.5.1 keeps of the later version's configuration still has them.
 ## Going back to 0.5.3
 
 0.5.3 opens the configuration a later version saved with everything in it. It does not know
-菜单样式, and its first save drops the choice: with 紧凑 chosen, the fence menu and the tray menu
-are in the Windows 11 look again when you return to the later version. The backup copy that
-0.5.3 keeps of the later version's configuration (`backups\<date>-0.5.4.json`) still has the
-choice: restore it in Settings → 布局与备份, or choose 紧凑 again.
+菜单样式, and its first save drops the choice. When you return to the later version, the fence
+menu and the tray menu are in that version's default look again: the Windows 11 look in 0.5.4,
+紧凑 in every version after it. The backup copy that 0.5.3 keeps of the later version's
+configuration (`backups\<date>-0.5.4.json`) still has the choice: restore it in Settings →
+布局与备份, or choose again.
+
+## Going back to 0.5.4
+
+菜单样式 is 「Windows 11」 by default in 0.5.4 and 「紧凑」 in every version after it. 0.5.4 knows
+both, so the menus look there as they did in the later version. 0.5.4 wrote 「Windows 11」 into
+every configuration at its first save, whether or not it was chosen, so a later version reads
+「Windows 11」 in a configuration that 0.5.4 saved as 「紧凑」, once: what is chosen after that
+holds over every later update. A return to 0.5.4 makes the configuration one that 0.5.4 saved
+again: if you had chosen 「Windows 11」, choose it once more when you are back in the later
+version (Settings › 常规 › 外观 › 菜单样式), or restore the backup copy that 0.5.4 kept of the
+later version's configuration (Settings → 布局与备份). The log says at every start where the
+value came from (`menu style at start`: `source=Default`, `MigratedOnce` or `Chosen`).
 
 A fence whose 显示标题栏 is 不显示 has the empty place of its title row again in 0.5.3: its icons
 stand 36 pixels lower there (at 100 %). They are back at the top edge with the later version.

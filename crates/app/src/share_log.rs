@@ -754,9 +754,11 @@ mod tests {
         ("reason", "reason"),          // `&'static str` reasons (reanchor / sync)
         ("report", "?report"),         // SyncReport: counts
         ("source", "source"),          // fixed names of the file the settings came from
+        ("source", "?report.menu_style"), // MenuStyleFrom: Default, MigratedOnce, Chosen
         ("stack", "%frames.join(\"\\n\")"), // crashlog: `module+rva` per frame
         ("storage", "state.storage_kind()"), // fixed names of the config folder's kind
         ("style", "?style"),           // backdrop style enum
+        ("style", "?config.settings.menu_style"), // MenuStyle enum
         ("verb", "verb"),              // shell verb (canonical name)
         ("verb", "%verb"),
         ("wanted", "%h"),          // Hotkey
