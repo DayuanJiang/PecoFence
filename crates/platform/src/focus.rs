@@ -6,6 +6,12 @@
 //! document) UI Automation is asked for the focused element: two calls on interfaces written out
 //! here, no generated bindings.
 //!
+//! A control that has neither caret (File Explorer's address and search boxes, Windows Terminal,
+//! XAML and WinUI text boxes, Word) still tells where its insertion point is through the UI
+//! Automation text patterns, as the Windows Magnifier and Narrator read it. When the system caret
+//! and MSAA's give none, [`text`] asks the focused element for it: the caret range of its
+//! TextPattern2, else the end of the selection of its TextPattern.
+//!
 //! A [`Reader`] lives on one worker thread with COM initialized ([`crate::com::MtaGuard`], made
 //! before the reader so that it outlives it): MSAA and UI Automation ask the focused program, and
 //! one that does not answer must not hold up the UI thread.
@@ -70,12 +76,33 @@ type FocusSeen = (
 pub struct Reader {
     automation: Option<uia::Com>,
     last: Option<FocusSeen>,
+    /// UI Automation for the text patterns (made the first time the caret has no other source).
+    text: Option<IUIAutomation>,
+    /// The window whose focused element had no text caret, and when: it is not asked again for
+    /// [`FOCUS_AGAIN`] (a button, a list: nothing to find, and each ask makes the program answer).
+    no_text_caret: Option<(isize, std::time::Instant)>,
 }
 
 impl Reader {
     /// The focus and the caret of the foreground thread, asked of the window in front now.
     pub fn read(&mut self) -> Reading {
         read(self)
+    }
+
+    /// The caret of the focused element's text pattern, for a window whose system caret and MSAA
+    /// caret say none. Asked at every read while the element has one (the caret moves with each
+    /// key), and only every [`FOCUS_AGAIN`] while it has none.
+    fn text_caret(&mut self, window: HWND) -> Option<ScreenRect> {
+        let key = window.0 as isize;
+        if let Some((w, at)) = self.no_text_caret
+            && w == key
+            && at.elapsed() < FOCUS_AGAIN
+        {
+            return None;
+        }
+        let found = text::caret(&mut self.text);
+        self.no_text_caret = found.is_none().then(|| (key, std::time::Instant::now()));
+        found
     }
 
     /// The focused element (and where it came from), looked up again when the window or the
@@ -141,7 +168,10 @@ fn read(reader: &mut Reader) -> Reading {
         Some(r) => (Some(r), "gui"),
         None => match msaa_caret(window) {
             Some(r) => (Some(r), "msaa"),
-            None => (None, "none"),
+            None => match reader.text_caret(window) {
+                Some(r) => (Some(r), "uia"),
+                None => (None, "none"),
+            },
         },
     };
     let (focus, focus_by) = reader.focus(window, caret);
@@ -343,5 +373,159 @@ mod uia {
             return None;
         }
         ScreenRect::from_rect(r).filter(|s| s.width > 0 && s.height > 0)
+    }
+}
+
+/// The caret of the focused element through UI Automation's text patterns, from the most exact
+/// source down: the caret range of a TextPattern2, then the end of the selection of a
+/// TextPattern (where the caret is when the selection was made forward, and the insertion point
+/// itself when it is empty). It is for the controls that keep no system caret and no MSAA caret.
+mod text {
+    use super::*;
+    use windows_core::Interface;
+
+    /// `UIA_TextPatternId` and `UIA_TextPattern2Id`.
+    const TEXT_PATTERN: i32 = 10014;
+    const TEXT_PATTERN2: i32 = 10024;
+    /// `TextPatternRangeEndpoint_Start` and `TextUnit_Character`.
+    const RANGE_START: i32 = 0;
+    const TEXT_UNIT_CHARACTER: i32 = 0;
+
+    /// A rectangle in screen pixels: `[left, top, right, bottom]`.
+    type Edges = [i32; 4];
+
+    /// The insertion point of the focused element, a thin rectangle. `automation` is made on the
+    /// first call.
+    pub(super) fn caret(automation: &mut Option<IUIAutomation>) -> Option<ScreenRect> {
+        if automation.is_none() {
+            // SAFETY: plain COM call; the class is in-process in Windows itself.
+            *automation = unsafe {
+                CoCreateInstance::<_, IUIAutomation>(
+                    &CUIAutomation,
+                    None::<&windows_core::IUnknown>,
+                    CLSCTX_INPROC_SERVER,
+                )
+            }
+            .map_err(
+                |e| tracing::debug!(error = %e, "focus: no UI Automation object for the caret"),
+            )
+            .ok();
+        }
+        let ui = automation.as_ref()?;
+        // SAFETY: plain COM calls on a live interface and the element it just gave.
+        let element = unsafe { ui.GetFocusedElement() }.ok()?;
+        let e = caret2(&element).or_else(|| selection_end(&element))?;
+        // A caret that is drawn has a height, and a width of at least one pixel, as the system
+        // caret's and MSAA's have: the range's edge has none.
+        ScreenRect::from_rect(RECT {
+            left: e[0],
+            top: e[1],
+            right: e[2].max(e[0] + 1),
+            bottom: e[3],
+        })
+        .filter(|r| r.height > 0)
+    }
+
+    /// The caret range of a TextPattern2, when the control has the keyboard focus.
+    fn caret2(element: &IUIAutomationElement) -> Option<Edges> {
+        // SAFETY: plain COM calls on live interfaces; the pattern is asked of the focused element.
+        unsafe {
+            let p = element.GetCurrentPattern(PATTERNID(TEXT_PATTERN2)).ok()?;
+            let pattern = p.cast::<IUIAutomationTextPattern2>().ok()?;
+            let mut active = windows_core::BOOL(0);
+            let range = pattern.GetCaretRange(&mut active).ok()?;
+            active.as_bool().then(|| range_end(&range)).flatten()
+        }
+    }
+
+    /// The end of the selection of a TextPattern.
+    fn selection_end(element: &IUIAutomationElement) -> Option<Edges> {
+        // SAFETY: plain COM calls on live interfaces; the pattern is asked of the focused element.
+        unsafe {
+            let p = element.GetCurrentPattern(PATTERNID(TEXT_PATTERN)).ok()?;
+            let pattern = p.cast::<IUIAutomationTextPattern>().ok()?;
+            let selection = pattern.GetSelection().ok()?;
+            if selection.Length().ok()? < 1 {
+                return None;
+            }
+            range_end(&selection.GetElement(0).ok()?)
+        }
+    }
+
+    /// A rectangle with an area or at least a place: an empty one at 0,0 is "nowhere".
+    fn usable(r: Edges) -> Option<Edges> {
+        (r[2] >= r[0] && r[3] >= r[1] && (r[2] > r[0] || r[3] > r[1] || r[0] != 0 || r[1] != 0))
+            .then_some(r)
+    }
+
+    /// A thin rectangle at the end of a text range: the right edge of the last rectangle it
+    /// covers (a selection of several words or lines ends where the caret is, not in its
+    /// middle). A range with none (the insertion point between two characters) takes the left
+    /// edge of the character after it, or at the end of the text, where typing goes, the right
+    /// edge of the one before.
+    ///
+    /// # Safety
+    /// `range` is a live text range.
+    unsafe fn range_end(range: &IUIAutomationTextRange) -> Option<Edges> {
+        // SAFETY: the caller's.
+        unsafe {
+            if let Some(last) = rects_of(range).last() {
+                return usable([last[2], last[1], last[2], last[3]]);
+            }
+            // The character after the insertion point (on a copy: the range stays as it is).
+            if let Ok(after) = range.Clone() {
+                let _ = after.ExpandToEnclosingUnit(TEXT_UNIT_CHARACTER);
+                if let Some(first) = rects_of(&after).first() {
+                    return usable([first[0], first[1], first[0], first[3]]);
+                }
+            }
+            // None: the end of the text. The character before it ends where the caret is.
+            let before = range.Clone().ok()?;
+            before
+                .MoveEndpointByUnit(RANGE_START, TEXT_UNIT_CHARACTER, -1)
+                .ok()?;
+            let last = *rects_of(&before).last()?;
+            usable([last[2], last[1], last[2], last[3]])
+        }
+    }
+
+    /// The rectangles of a range, one per line (a SAFEARRAY of doubles: left, top, width,
+    /// height, ...).
+    ///
+    /// # Safety
+    /// `range` is a live text range.
+    unsafe fn rects_of(range: &IUIAutomationTextRange) -> Vec<Edges> {
+        let mut out = Vec::new();
+        // SAFETY: the array is the range's to give; it is read between a lock and an unlock, and
+        // destroyed once, as the caller owns it.
+        unsafe {
+            let Ok(array) = range.GetBoundingRectangles() else {
+                return out;
+            };
+            if array.is_null() {
+                return out;
+            }
+            let low = SafeArrayGetLBound(array, 1);
+            let high = SafeArrayGetUBound(array, 1);
+            let mut data: *mut core::ffi::c_void = core::ptr::null_mut();
+            if let (Ok(low), Ok(high)) = (low, high)
+                && high >= low
+                && SafeArrayAccessData(array, &mut data).is_ok()
+            {
+                let count = (high - low + 1) as usize;
+                let values = std::slice::from_raw_parts(data as *const f64, count);
+                out.extend(values.as_chunks::<4>().0.iter().filter_map(|q| {
+                    usable([
+                        q[0].floor() as i32,
+                        q[1].floor() as i32,
+                        (q[0] + q[2]).ceil() as i32,
+                        (q[1] + q[3]).ceil() as i32,
+                    ])
+                }));
+                let _ = SafeArrayUnaccessData(array);
+            }
+            let _ = SafeArrayDestroy(array);
+        }
+        out
     }
 }

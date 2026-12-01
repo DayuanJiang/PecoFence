@@ -1139,3 +1139,17 @@
     VT_I4
     VT_DISPATCH
     IsHungAppWindow
+    // ---- plugins: pf.caret through UI Automation text patterns (focus.rs)
+    CUIAutomation
+    IUIAutomation
+    IUIAutomationElement
+    IUIAutomationTextPattern
+    IUIAutomationTextPattern2
+    IUIAutomationTextRange
+    IUIAutomationTextRangeArray
+    SAFEARRAY
+    SafeArrayGetLBound
+    SafeArrayGetUBound
+    SafeArrayAccessData
+    SafeArrayUnaccessData
+    SafeArrayDestroy
