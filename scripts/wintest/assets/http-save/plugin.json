@@ -1,0 +1,17 @@
+{
+  "id": "http-save",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": { "en": "Saved pictures", "zh-CN": "保存图片" },
+  "description": {
+    "en": "A test plugin: pf.http.save from a stand-in service of this computer.",
+    "zh-CN": "测试用的插件：从本机的替身服务用 pf.http.save 保存图片。"
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.0",
+  "permissions": {
+    "network": ["example.com"],
+    "local": { "loopback": [{ "port": 18731, "app": "Test pictures" }] }
+  }
+}
