@@ -344,6 +344,30 @@ async function runTests() {
     assert(icons.filter(i => i === select().closest('.card').querySelector('.ic').textContent).length === 1, 'The card shares its icon with another card of the page');
     doc = await reset();
   });
+  await test('Fence gap shows custom values and posts small presets as numbers', async () => {
+    doc = await reset();
+    const win = frame.contentWindow;
+    const select = doc.querySelector('[data-bind="snapping.gapPx"]');
+    assert(select.value === '8', 'The default gap must be 8');
+    for (const gap of [5, 5, 64]) {
+      current().settings.snapping.gapPx = gap;
+      win.testRefresh(); await settle();
+      assert(select.value === String(gap), `Host gap ${gap} must stay selected, got "${select.value}"`);
+      assert(select.selectedOptions[0].textContent === `${gap} px`, 'Custom gap is missing its unit');
+      assert(select.querySelectorAll('[data-custom]').length === 1, 'Stale or duplicate custom gap');
+    }
+    for (const gap of [1, 2, 0]) {
+      select.value = String(gap);
+      assert(select.value === String(gap), `The ${gap} px preset is missing`);
+      select.dispatchEvent(new win.Event('change', { bubbles: true }));
+      await settle();
+      const patch = win.testMessages.filter(m => m.type === 'patchSettings').at(-1);
+      assert(patch?.settings.snapping.gapPx === gap, `The ${gap} px preset must post a number`);
+      win.testRefresh(); await settle();
+      assert(select.value === String(gap) && !select.querySelector('[data-custom]'), 'The preset must replace the custom gap');
+    }
+    doc = await reset();
+  });
   await test('Notification icons render glyphs rather than escaped code text', async () => {
     const toast = doc.getElementById('toast');
     const icon = toast.querySelector('.ic');
