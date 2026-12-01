@@ -405,7 +405,7 @@ delete-then-key    1   ec2    release delete-then-key.ps1
 marquee-fill       1   ec2    release fb216-marquee-fill.ps1
 # Stress round 2026-11-27, the desktop rectangle and the settings window: the smallest rectangle that offers a fence, a locked fence under it, Esc while it is drawn, Ctrl on loose icons, the buttons when another window comes to the front and under the pointer, the cost of a 1000 Hz mouse; the settings window closed by a message while it loads, a fence name typed and the window closed.
 stress-marquee-A   3   ec2    release stress-marquee.ps1             --var Part=ABCDEJKS
-stress-marquee-B   4   ec2    release stress-marquee.ps1             --var Part=FGHIL
+stress-marquee-B   5   ec2    release stress-marquee.ps1             --var Part=FGHIL
 stress-marquee-C   2   ec2    release stress-marquee.ps1             --var Part=M
 stress-marquee-D   4   ec2    release stress-marquee.ps1             --var Part=NPQR
 # The details view's sort chevron and the order of the files after one and two clicks on each header, against a File Explorer window with the same files (feedback #217).

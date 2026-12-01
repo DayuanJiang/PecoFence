@@ -135,6 +135,9 @@ enum Closing {
     Asked,
     /// The wait is over: the next `WM_CLOSE` destroys the window.
     Now,
+    /// Hidden: the close came while the page was loading (`parked`). The window is destroyed,
+    /// and its browser closed, once the page is in the window (`reveal`).
+    Loading,
 }
 
 /// `WM_TIMER` id of the host window: brings in the browser of a page that never said `drawn`.
@@ -352,6 +355,39 @@ impl SettingsHost {
                             }
                             Some(0)
                         }
+                        // A close while the page loads. The browser closed 0.15 to 0.2 s after
+                        // the page was handed to it ended PecoFence a few tenths of a second
+                        // later, inside WebView2, when the page's load came to its end there
+                        // (0xc0000005 at EmbeddedBrowserWebView.dll+0x5964a, runtime
+                        // 158.0.4370.45; 2 of 81 closes sent 0.25 to 0.65 s after the window
+                        // showed, in 0.5.2 and 0.5.3 alike). The window hides at once; it is
+                        // destroyed, and the browser closed, when the page is in the window
+                        // (`reveal`: the page says it has drawn, or `REVEAL_TIMER`).
+                        msg::WM_CLOSE
+                            if state.try_borrow().is_ok_and(|s| {
+                                s.parked && s.controller.is_some() && s.closing != Closing::Now
+                            }) =>
+                        {
+                            match state.try_borrow_mut() {
+                                Ok(mut s) => {
+                                    let first = s.closing != Closing::Loading;
+                                    s.closing = Closing::Loading;
+                                    drop(s);
+                                    if first {
+                                        desktop::hide_window(hwnd);
+                                        tracing::info!(
+                                            ?kind,
+                                            "settings: close asked while the page loads; hidden, the window goes once the page is in it"
+                                        );
+                                    }
+                                }
+                                // In use by a message being handled: asked again in a moment.
+                                Err(_) => {
+                                    window::set_timer(hwnd, CLOSE_AGAIN_TIMER, CLOSE_AGAIN_MS);
+                                }
+                            }
+                            Some(0)
+                        }
                         // A name typed on the page (栅栏名称) is saved when its box loses the
                         // keyboard, and a close took the window with the name unsaved. The
                         // page is told to finish its edit, the window hides at once and goes
@@ -380,7 +416,7 @@ impl SettingsHost {
                                 // The timer's: Windows destroys the window.
                                 (Closing::Now, _) => None,
                                 // Asked again while it waits.
-                                (Closing::Asked, _) => Some(0),
+                                (Closing::Asked | Closing::Loading, _) => Some(0),
                                 // No page yet, or none on screen: nothing to wait for.
                                 (Closing::No, None) => None,
                                 (Closing::No, Some(page)) => {
@@ -882,7 +918,23 @@ fn reveal(hwnd: HWND, state: &Rc<RefCell<HostState>>) {
     if !std::mem::take(&mut s.parked) {
         return;
     }
-    drop(s);
+    // Asked to close while the page loaded: the load is over, the window goes now. Shown
+    // again meanwhile (the tray icon, a menu, the command line): it stays.
+    if s.closing == Closing::Loading {
+        let reopened = desktop::is_visible(hwnd);
+        s.closing = if reopened { Closing::No } else { Closing::Now };
+        drop(s);
+        tracing::info!(
+            reopened,
+            "settings: the page is loaded; the window asked to close while it loaded goes now unless it was opened again"
+        );
+        if !reopened {
+            window::post_message(hwnd, msg::WM_CLOSE, 0, 0);
+            return;
+        }
+    } else {
+        drop(s);
+    }
     let (w, h) = window::client_size_of(hwnd);
     if let Some(c) = state.borrow().controller.as_ref() {
         let _ = c.set_bounds(0, 0, w, h);
