@@ -55,6 +55,14 @@ const MARQUEE_WATCH_MS: u32 = 16;
 const MARQUEE_REPORT_EVERY: Duration = Duration::from_millis(6);
 
 const RETRY_DELAYS_MS: [u32; 6] = [50, 150, 350, 750, 1500, 1200];
+/// How long the checks look for Explorer's wallpaper layer after the icon view left Progman
+/// (`watch_wallpaper_layer`).
+const WALLPAPER_LAYER_WATCH: Duration = Duration::from_secs(10);
+/// The layer is not looked for before the watch is this old: show desktop moves the icon view
+/// too and is recognised a moment after the move.
+const WALLPAPER_LAYER_SETTLE: Duration = Duration::from_millis(150);
+/// How long Explorer has to show the layer after it was asked, before the log says it did not.
+const WALLPAPER_LAYER_ANSWER: Duration = Duration::from_secs(3);
 /// Retries of a failed "hide desktop icons" request (logon: Explorer's desktop not ready yet),
 /// one per TIMER_ANCHOR_CHECK tick (~30 s at the 2 s cadence) before giving up.
 const HIDE_ICONS_MAX_ATTEMPTS: u32 = 15;
@@ -471,6 +479,13 @@ pub struct DesktopAnchor {
     reorder_hook: Option<(u32, WinEventHook)>,
     /// This anchor's own cell, for the callback of a reorder hook installed later.
     cell: std::rc::Weak<RefCell<Option<DesktopAnchor>>>,
+    /// When the icon view left Progman (`watch_wallpaper_layer`): the checks look for
+    /// Explorer's wallpaper layer for a while from then on.
+    wallpaper_layer_watch: Option<Instant>,
+    /// The layer showed at a check of this watch.
+    wallpaper_layer_seen: bool,
+    /// When Explorer was asked to show its wallpaper layer again; the outcome goes into the log.
+    wallpaper_layer_asked: Option<Instant>,
 }
 
 /// The fence a shell dialog of this process was opened from, and the dialog once the poll saw
@@ -674,6 +689,9 @@ impl DesktopAnchor {
             last_foreground_at: Instant::now(),
             reorder_hook: None,
             cell: Rc::downgrade(&cell),
+            wallpaper_layer_watch: None,
+            wallpaper_layer_seen: false,
+            wallpaper_layer_asked: None,
         };
         // The hook reports only changes of the foreground. With the desktop, the taskbar or no
         // window in front (a start at sign-in, a restart after the process whose fence was in
@@ -1709,6 +1727,9 @@ impl DesktopAnchor {
             }
         }
         let resolved = desktop::resolve_icon_host(self.generation);
+        let left_progman = self.host.map(|h| h.kind)
+            == Some(desktop::HostKind::ProgmanNotYetRaised)
+            && resolved.map(|h| h.kind) == Some(desktop::HostKind::WorkerW);
         if resolved != self.host && self.show_desktop_active {
             // Explorer restarted: the raised desktop went with it.
             self.end_show_desktop("icon host changed");
@@ -1751,6 +1772,10 @@ impl DesktopAnchor {
                     self.place_topmost_band();
                 }
             }
+            if left_progman {
+                self.watch_wallpaper_layer(reason);
+            }
+            self.check_wallpaper_layer(reason);
             return;
         }
         self.sync_reorder_hook();
@@ -1775,6 +1800,102 @@ impl DesktopAnchor {
                     desktop::show_no_activate(w);
                 }
             }
+        }
+        if left_progman {
+            self.watch_wallpaper_layer(reason);
+        }
+        self.check_wallpaper_layer(reason);
+    }
+
+    /// Windows 10 and Windows 11 up to 23H2. The icon view left Progman for a WorkerW. Show
+    /// desktop does that, and so does a program that asks Explorer to split the desktop. WPS
+    /// Office asks when it opens a file, to copy the wallpaper for the blur behind its windows
+    /// (message 0x052C with 0, 0 to Progman), and takes it back a moment later (0x052C with
+    /// 1, 0), which hides the layer Explorer draws the wallpaper in from then on. With Windows'
+    /// icons shown the icon view draws the wallpaper instead. With the icons hidden, as
+    /// PecoFence keeps them, nothing does: the wallpaper is black, with the fences and the
+    /// taskbar on it, until the icons are shown again (feedback #252 and #168, GitHub #187;
+    /// measured on Windows Server 2019 with WPS Office 12.1.0.29690, and with Windows' own
+    /// 「显示桌面图标」 switched off and PecoFence not running). The checks of the next seconds
+    /// look for that layer (`check_wallpaper_layer`).
+    fn watch_wallpaper_layer(&mut self, reason: &'static str) {
+        self.wallpaper_layer_watch = Some(Instant::now());
+        self.wallpaper_layer_seen = false;
+        tracing::info!(
+            reason,
+            show_desktop = self.show_desktop_active,
+            icons_hidden = shell_icons::desktop_icons_hidden(),
+            layer_shows = desktop::wallpaper_layer_shows(),
+            "the icon view left Progman; Explorer's wallpaper layer is watched"
+        );
+        self.retry_soon();
+    }
+
+    /// During the watch: Explorer's wallpaper layer is hidden while Windows' icons are hidden.
+    /// Explorer is asked once to show it again, with the message live wallpaper players send;
+    /// the icons stay hidden. A later check logs whether the layer came back. Show desktop
+    /// itself has no such layer and draws the wallpaper all the same: recognised without the
+    /// layer having shown, it ends the watch. A split with the desktop in front reads as show
+    /// desktop too; there the layer showed first, and Explorer is asked when it goes away.
+    fn check_wallpaper_layer(&mut self, reason: &'static str) {
+        if let Some(asked) = self.wallpaper_layer_asked {
+            let shows = desktop::wallpaper_layer_shows();
+            if shows || asked.elapsed() >= WALLPAPER_LAYER_ANSWER {
+                self.wallpaper_layer_asked = None;
+                tracing::info!(
+                    reason,
+                    shows,
+                    ms = asked.elapsed().as_millis() as u64,
+                    layers = %desktop::describe_desktop_windows(),
+                    "Explorer's wallpaper layer after it was asked for"
+                );
+            }
+        }
+        let Some(since) = self.wallpaper_layer_watch else {
+            return;
+        };
+        let in_worker = self.host.map(|h| h.kind) == Some(desktop::HostKind::WorkerW);
+        if since.elapsed() >= WALLPAPER_LAYER_WATCH || !in_worker {
+            self.wallpaper_layer_watch = None;
+            tracing::debug!(
+                reason,
+                in_worker,
+                "wallpaper layer watch over; nothing asked"
+            );
+            return;
+        }
+        if desktop::wallpaper_layer_shows() {
+            self.wallpaper_layer_seen = true;
+            return;
+        }
+        if self.show_desktop_active && !self.wallpaper_layer_seen {
+            // Show desktop itself moved the icon view: the watch must not outlast it, or its
+            // end, with the icon view still in the WorkerW, would read as a hidden layer.
+            self.wallpaper_layer_watch = None;
+            tracing::debug!(
+                reason,
+                "wallpaper layer watch over: show desktop moved the icon view"
+            );
+            return;
+        }
+        if since.elapsed() < WALLPAPER_LAYER_SETTLE || !shell_icons::desktop_icons_hidden() {
+            return;
+        }
+        self.wallpaper_layer_watch = None;
+        // Posted: the line below still describes the windows as they were found.
+        let asked = desktop::ask_for_wallpaper_layer();
+        tracing::info!(
+            reason,
+            asked,
+            watched_ms = since.elapsed().as_millis() as u64,
+            show_desktop = self.show_desktop_active,
+            layer_seen = self.wallpaper_layer_seen,
+            layers = %desktop::describe_desktop_windows(),
+            "Explorer's wallpaper layer is hidden while Windows' icons are hidden: nothing draws the wallpaper; Explorer is asked to show it again"
+        );
+        if asked {
+            self.wallpaper_layer_asked = Some(Instant::now());
+            self.retry_soon();
         }
     }
 
