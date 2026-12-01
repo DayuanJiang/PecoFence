@@ -186,9 +186,10 @@ tint), `titleColor` theme/tint/white/black/`"#RRGGBB"`, `titleSize` small/normal
 boxes and clickable rows, 12/14/18/24 DIPs; normal by default; other fences refuse it, and a
 clock's text follows the size of its fence instead),
 `titleOnHover` default/hover/always/never (hover: the title row folds away until the pointer is over the
-fence; never: it stays away under the pointer too, and its place still moves the fence and opens the fence
-menu; a rolled-up fence and a Peek still show it, and so does the pointer on a fence whose tabs run
-along the top, as with hover; default follows `rollUp.titleOnHover`), `transparentOnHover` (a fence whose `opacity` is
+fence; never: the open fence has no title row, its content starts at its top edge and that edge moves
+it; rolled up it is its title row, and a rename or a fence dragged onto its top brings the row for that
+time; a fence whose tabs run along the top keeps the row, which the pointer brings as with hover;
+default follows `rollUp.titleOnHover`), `transparentOnHover` (a fence whose `opacity` is
 transparent stays transparent while the pointer is over it: no glass, rim or shadow, and a title
 row hidden by `titleOnHover` stays hidden, though it still moves the fence; off by default; no
 effect at another opacity), `layout` icons/list/details,

@@ -2,7 +2,8 @@
 #   name     a short name for the table
 #   min      about how long the job runs (minutes); suite.sh starts the longest first
 #   where    ec2 (any EC2 box), vm (a Hyper-V guest, --vm), resize (an EC2 box whose RDP size or
-#            scale changes mid-run, tests/free-placement.sh), unit (unit.sh), manual (skipped,
+#            scale changes mid-run, tests/free-placement.sh), uac (an EC2 box whose UAC prompts
+#            "uac.sh answer" ends from the dev box while the steps run), unit (unit.sh), manual (skipped,
 #            the reason is in the steps file's header), signed (skipped unless --signed: the
 #            setup edition turns autostart on, which Defender flags on unsigned builds)
 #   build    release or debug (the settings page over CDP needs debug)
@@ -41,6 +42,8 @@ desktop-input-A    2   ec2    release desktop-clicks-and-focus.ps1   --var Part=
 desktop-input-B    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=B
 desktop-input-C    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=C
 showdesk-nofocus   1   ec2    release show-desktop-window-without-focus.ps1
+# Feedback #254: another program minimizes the fences; each one restores itself.
+fence-minimized    1   ec2    release fb254-fence-minimized.ps1
 showdesk-dblclick  1   vm     release owner-showdesktop-dblclick.ps1
 showdesk-win10     4   vm     release issues-vm-win10-ontop.ps1
 menu-sendto        2   vm     release issues-vm-sendto.ps1
@@ -118,6 +121,8 @@ plugin-pictures    4   ec2    debug   plugin-pictures.ps1
 # A plugin's Chinese picture (screenshot.zh.png, the entry's pictures.zh): a Chinese interface shows it, the others screenshot.png, a plugin with one of the two shows that one; a language switch with the page open; both kept in the folder.
 plugin-pictures-lang 2 ec2    debug   plugin-pictures.ps1            --var Part=lang
 plugin-local       2   ec2    debug   plugin-local.ps1
+# pf.http.save (PR #256): a PNG and a JPEG of a stand-in service saved into the plugin's data folder byte for byte and shown in a row; a redirect, an HTML page, a 404, an answer over 10 MB, a name with a path and a host outside the manifest.
+plugin-http-save   1   ec2    release plugin-http-save.ps1
 plugin-folders     3   ec2    debug   plugin-folders.ps1
 plugin-drag        5   ec2    debug   plugin-drag.ps1
 plugin-drag-mon    3   manual debug   plugin-drag-monitors.ps1
@@ -229,6 +234,10 @@ issues-conflict    5   ec2    release issues-crash.ps1               --var Part=
 shellext-load      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=A
 shellext-hang      2   ec2    release shellext-fault.ps1             --extra @shellext --var Part=H
 shellext-stall     2   ec2    debug   shellext-fault.ps1             --extra @shellext --var Part=S
+# Feedback #251 (0.5.1): the log splits the wait for an icon's menu into its parts and, from 0.1 s on, names the DLLs the UI thread was in: a test extension that takes 0.4 s is named with 0.4 s; Windows' menu object of the last icon menu is kept as File Explorer keeps the selected icon's, so a folder's menu 8 s later does not wait for Windows' helper processes again (parts T and K fail on 0.5.3). Part L: released after five minutes. Part R measures a box with real programs' extensions.
+menu-wait          2   ec2    release 251-menu-wait.ps1              --extra @shellext
+menu-wait-long     7   manual release 251-menu-wait.ps1              --var Part=L
+menu-wait-real     2   manual release 251-menu-wait.ps1              --var Part=R
 # Feedback #269 (0.5.2): a program's handler for its own kind of file that faults is not called by the start; the menu built in the background is for one file.
 shellext-kind      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=K
 owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scripts/wintest/assets/old-examples
@@ -334,6 +343,10 @@ o6-align-page      3   ec2    debug   owner6-align.ps1               --var Part=
 # Feedback #208: 显示标题栏 不显示 and 字体 (Malgun Gothic, Microsoft YaHei, Georgia, a missing font, 默认).
 fb208-title-font   4   ec2    release fb208-title-font.ps1
 fb208-title-page   2   ec2    debug   fb208-title-font.ps1           --var Part=P
+# GitHub #283: 「不显示」 leaves the open fence without a title row: it stands one gap under the fence above it.
+gh283-hidden-title 3  ec2    release gh283-hidden-title.ps1
+# GitHub #269 item 1: a left tab column that rests at the bottom edge (向上展开, 标题对齐 → 靠右) keeps its rows in place.
+gh269-rail-upward  1   ec2    release gh269-rail-upward.ps1
 o6-align-scale     3   resize release free-placement.ps1             --part S --steps owner6-align.ps1
 # Usage statistics: operations appear in usage.json, nothing typed does, an upload, the switch.
 usage-stats        4   ec2    release usage.ps1
@@ -394,7 +407,7 @@ delete-then-key    1   ec2    release delete-then-key.ps1
 marquee-fill       1   ec2    release fb216-marquee-fill.ps1
 # Stress round 2026-11-27, the desktop rectangle and the settings window: the smallest rectangle that offers a fence, a locked fence under it, Esc while it is drawn, Ctrl on loose icons, the buttons when another window comes to the front and under the pointer, the cost of a 1000 Hz mouse; the settings window closed by a message while it loads, a fence name typed and the window closed.
 stress-marquee-A   3   ec2    release stress-marquee.ps1             --var Part=ABCDEJKS
-stress-marquee-B   4   ec2    release stress-marquee.ps1             --var Part=FGHIL
+stress-marquee-B   5   ec2    release stress-marquee.ps1             --var Part=FGHIL
 stress-marquee-C   2   ec2    release stress-marquee.ps1             --var Part=M
 stress-marquee-D   4   ec2    release stress-marquee.ps1             --var Part=NPQR
 # The details view's sort chevron and the order of the files after one and two clicks on each header, against a File Explorer window with the same files (feedback #217).
@@ -450,6 +463,8 @@ st-launch-alt      1   ec2    release stress-launch.ps1              --var Part=
 st-launch-folder4  1   ec2    release stress-launch.ps1              --var Part=E
 st-launch-pointer  3   ec2    release stress-launch.ps1              --var Part=F
 st-launch-box      1   ec2    release stress-launch.ps1              --var Part=G
+# GitHub #284, feedback #268 (0.5.2, 0.5.3): the UAC prompt of a program opened from a fence is in front, for every way of opening (pf's own prompt: the box needs no other state).
+uac-prompt         3   uac    release 284-uac-prompt.ps1
 st-launch-dip      1   ec2    release stress-launch.ps1              --var Part=P
 stress-menus       5   ec2    release stress-menus.ps1
 # Stress round 2026-11-27, looks of the icons in a fence (launch-13 on).
@@ -524,3 +539,13 @@ fb258-menu-font    1   ec2    release fb258-menu-font.ps1
 menu-style-switch  2   ec2    debug   menu-style-switch.ps1
 # 设置窗口的说明文字: the rows' lines of text are tips of info marks (real pointer and keyboard, 简体中文 and Deutsch, light and dark).
 settings-info-tips 5   ec2    debug   settings-info-tips.ps1
+# Feedback #252 (with #168, GitHub #187): the wallpaper stayed black after WPS Office opened a file while Windows' icons are hidden (WPS's two 0x052C messages to Progman hide Explorer's wallpaper layer); PecoFence asks Explorer for the layer again. Manual: a Windows Server 2019 or 2022 box with pf on the console session (no RDP), see the steps file's header (parts A, B and W fail on 0.5.3).
+fb252-wallpaper    4   manual release fb252-wps-wallpaper-layer.ps1
+# Feedback #267: a folder fence on a share whose server sends no change notices shows a file that comes later within a minute, as the pointer comes onto the fence and on F5 (on 7e36b258 never, F5 or not); with --var Block=1 the fences go on answering while the server does not. Manual: a Samba share and a loop on its server that stands in for the scanner (the steps file's header).
+share-no-notices   3   manual release fb267-share-no-notices.ps1
+# Feedback #253: a Store app dragged out of the Start menu's list of all apps onto a fence lands in that fence (on 7e36b258 in the fence the rules pick for a new program: Windows writes its shortcut after the drop, under another name than the drag described); a classic program does too, a second time as 「(2)」.
+start-menu-drop    1   ec2    release fb253-start-menu-drop.ps1
+# Issues round 2026-12-01, where two fixes meet: a fence without a title row (GitHub #283) that another program minimizes (feedback #254) comes back at its place without a row, rolled up with it.
+round1201-meeting  2   ec2    release round1201-meeting.ps1
+# The same round: in a folder fence on a share (feedback #267) an icon is opened (GitHub #284) while the menu object of the last icon menu is kept (feedback #251). Needs the share \\localhost\pfmeet (the steps' header).
+round1201-meeting-share 3 manual release round1201-meeting.ps1          --var Part=S

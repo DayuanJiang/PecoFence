@@ -34,7 +34,9 @@ $E = '#ruleList .rule.editing'
 
 # Client coordinates (100 %, 1600x900) the release run clicks, measured in the debug run.
 # The page scrolls by wheel: to the bottom for the rule rows, back to the top for Apply now.
-$Fixed = @{ nav = '120,254'; edit2 = '699,297'; apply = '827,294' }
+# (Measured again 2026-12-01: the rows of the page have no line of text under their titles
+# since the info marks, so the page is shorter above the rules and Apply now stands higher.)
+$Fixed = @{ nav = '120,254'; edit2 = '699,329'; apply = '827,258' }
 function FixedClick($name) {
   $h = [G]::FindWindowW('PecoFence.Settings', [NullString]::Value)
   $o = ClientOrigin $h
