@@ -9,6 +9,8 @@
 //!              `<entry> hang`: that entry point never returns
 //!              `<entry> slow <ms>`: that entry point takes that long and then goes on as
 //!              usual (a slow extension, feedback #251)
+//!   popup.txt  a number: the handler's entry is a submenu of that many entries with a
+//!              separator after it, as the cascaded menu of an archiver (feedback #275)
 //! Entry points: DllMain (while the DLL is loaded), DllGetClassObject, Initialize,
 //! QueryContextMenu, InvokeCommand, CopyCallback.
 //!
@@ -60,6 +62,8 @@ unsafe extern "system" {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn InsertMenuW(menu: isize, position: u32, flags: u32, id: usize, text: *const u16) -> i32;
+    fn AppendMenuW(menu: isize, flags: u32, id: usize, text: *const u16) -> i32;
+    fn CreatePopupMenu() -> isize;
 }
 
 /// This DLL's module handle, from `DllMain`.
@@ -121,7 +125,10 @@ fn enter(entry: &str, detail: &str) {
         }
     }
     if wait == Some("slow") {
-        let ms = words.next().and_then(|w| w.parse::<u64>().ok()).unwrap_or(0);
+        let ms = words
+            .next()
+            .and_then(|w| w.parse::<u64>().ok())
+            .unwrap_or(0);
         log(entry, &format!("taking {ms} ms"));
         std::thread::sleep(std::time::Duration::from_millis(ms));
         return;
@@ -291,7 +298,45 @@ unsafe extern "system" fn query_menu(
     if flags & CMF_DEFAULTONLY != 0 {
         return 0;
     }
-    let text: Vec<u16> = "PF fault test\0".encode_utf16().collect();
+    const MF_POPUP: u32 = 0x10;
+    const MF_SEPARATOR: u32 = 0x800;
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let entries = std::fs::read_to_string(folder().join("popup.txt"))
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        .filter(|n| (1..=64).contains(n));
+    if let Some(entries) = entries {
+        // SAFETY: the shell's menu and a submenu made here, which the shell's menu owns
+        // from the insert on; the texts outlive the calls.
+        unsafe {
+            let sub = CreatePopupMenu();
+            for k in 0..entries {
+                let text = wide(&format!("PF popup entry {}", k + 1));
+                AppendMenuW(sub, 0, (first + k) as usize, text.as_ptr());
+            }
+            let text = wide("PF popup test");
+            InsertMenuW(
+                menu,
+                index,
+                MF_BYPOSITION | MF_POPUP,
+                sub as usize,
+                text.as_ptr(),
+            );
+            InsertMenuW(
+                menu,
+                index + 1,
+                MF_BYPOSITION | MF_SEPARATOR,
+                0,
+                std::ptr::null(),
+            );
+        }
+        log(
+            "QueryContextMenu",
+            &format!("a submenu of {entries} entries"),
+        );
+        return entries as Hresult;
+    }
+    let text = wide("PF fault test");
     // SAFETY: the shell's menu; the text outlives the call.
     unsafe { InsertMenuW(menu, index, MF_BYPOSITION, first as usize, text.as_ptr()) };
     // One command id used.

@@ -238,6 +238,9 @@ shellext-stall     2   ec2    debug   shellext-fault.ps1             --extra @sh
 menu-wait          2   ec2    release 251-menu-wait.ps1              --extra @shellext
 menu-wait-long     7   manual release 251-menu-wait.ps1              --var Part=L
 menu-wait-real     2   manual release 251-menu-wait.ps1              --var Part=R
+# Feedback #275 (0.5.3): a row of the icon menu that opens a submenu of 8 to 15 entries is no separator: another program's cascaded menu (the test extension with popup.txt) stays next to a separator in both menu styles and its entries run, and 「移动到栅栏」 stays with nine fences (7 of 17 checks fail on 0.5.4). Part R: the real Bandizip and 7-Zip.
+submenu-kept       2   ec2    release 275-submenu-kept.ps1           --extra @shellext
+submenu-kept-real  1   manual release 275-submenu-kept.ps1           --var Part=R
 # Feedback #269 (0.5.2): a program's handler for its own kind of file that faults is not called by the start; the menu built in the background is for one file.
 shellext-kind      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=K
 owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scripts/wintest/assets/old-examples
