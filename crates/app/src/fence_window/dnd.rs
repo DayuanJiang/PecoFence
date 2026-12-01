@@ -1279,6 +1279,7 @@ impl DropHandler for FenceDropHandler {
                         DropEffect::None
                     });
                     tracing::info!(?effect, folder = %dest.display(), "drop handed to the shell");
+                    tracing::debug!(?names, "shell drop: the names its source described");
                     if effect != DropEffect::None {
                         let landed = before
                             .map(|b| shell_drop_landed(&dest, &b, &dir_entries(&dest), &names))
