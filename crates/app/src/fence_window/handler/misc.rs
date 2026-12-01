@@ -111,6 +111,36 @@ pub(super) fn on_app_set_visible(
     Some(1)
 }
 
+/// Another program minimized this fence (`nc::on_size`): it comes back where it was, without
+/// taking the foreground. One that is hidden on purpose (it belongs to another virtual desktop,
+/// it is on its way out, quick hide) is left as it is: the next show restores it.
+pub(super) fn on_app_unminimize(h: &HandlerCtx, hwnd: HWND) -> Option<isize> {
+    let on_purpose = h
+        .view
+        .try_borrow()
+        .ok()
+        .and_then(|g| g.as_ref().map(|v| v.retired || v.off_desktop))
+        .unwrap_or(false);
+    let minimized = desktop::is_iconic(hwnd);
+    let visible = desktop::is_visible(hwnd);
+    let restored = minimized && visible && !on_purpose;
+    // The window in front says which program put the windows away (or what it left in front).
+    let front = desktop::root_ancestor(desktop::foreground_window());
+    tracing::info!(
+        ?hwnd,
+        minimized,
+        visible,
+        on_purpose,
+        restored,
+        class = %desktop::class_name(front),
+        "fence minimized by another program"
+    );
+    if restored {
+        desktop::show_no_activate(hwnd);
+    }
+    Some(0)
+}
+
 pub(super) fn on_app_tab_swap_done(
     h: &HandlerCtx,
     _hwnd: HWND,

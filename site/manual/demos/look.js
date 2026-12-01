@@ -73,7 +73,10 @@
         });
         r.topCard = SM.card(f, { ic: '\uE737', t: '只给标题栏上色', s: '关闭后，整个栅栏都会染上色调', textW: 200 });
         r.topTog = SM.toggle(r.topCard);
-        SM.select(SM.card(f, { ic: '\uE8D2', t: '标题颜色', s: '要跟随色调，请先选一种色调', textW: 190 }), '跟随主题', 100);
+        // 标题颜色's line is the reason why 跟随色调 is greyed: it shows in the row while the fence has
+        // no 色调 (layout takes it away once 绿 is picked).
+        r.tc = SM.card(f, { ic: '\uE8D2', t: '标题颜色', s: '要跟随色调，请先选一种色调', keep: true, textW: 190 });
+        SM.select(r.tc, '跟随主题', 100);
         r.size = SM.select(SM.card(f, { ic: '\uE8E9', t: '标题字号', s: '栅栏标题和标签页文字的大小', textW: 190 }), '标准', 100);
         SM.select(SM.card(f, { ic: '\uE737', t: '显示标题栏', s: '鼠标悬停时显示：平时隐藏标题栏，鼠标移到栅栏上才出现', textW: f.cardW - 34 - 120 - 24 }),
             '跟随常规设置', 120);
@@ -105,6 +108,9 @@
 
     function layout(r, s) {
         r.topCard.on = s.tint;
+        // With a 色调 nothing is greyed in 标题颜色: no line, the title in the middle of the row.
+        show(r.tc.s, !s.tint);
+        r.tc.t.style.top = (s.tint ? 12.5 : 6) + 'px';
         r.fen.scroll = s.scroll;
         SM.stack(r.gen);
         SM.stack(r.fen);

@@ -1487,6 +1487,9 @@ impl FenceWindow {
                 if !on {
                     v.resume_peek_close();
                 }
+                // A fence without a title row (「不显示」) has it for the popup: the content
+                // stands under it until the name is given.
+                v.sync_head();
                 // Title on hover / 全透明: the title row and plate stay up under the popup.
                 let _ = v.redraw_chrome_only();
             }
@@ -1713,6 +1716,11 @@ impl FenceWindow {
             if rail_changed {
                 let _ = v.redraw();
             }
+            // 「不显示」: the second tab brings the title row (it holds the strip), and the
+            // last but one takes it away again.
+            if !same_set {
+                v.sync_head();
+            }
         });
     }
 
@@ -1736,6 +1744,7 @@ impl FenceWindow {
             v.sync_rail();
             v.rail_grow = v.tabs_on_rail();
             let _ = v.redraw();
+            v.sync_head();
         });
     }
 
@@ -1809,6 +1818,8 @@ impl FenceWindow {
                 };
                 v.merge_t
                     .retarget(to, v.anim_dur(dur), Curve::Linear, Instant::now());
+                // A fence without a title row (「不显示」) shows it as the place to drop on.
+                v.sync_head();
                 changed = true;
             }
             if changed {
@@ -2803,7 +2814,13 @@ impl FenceWindow {
         self.with_view(|v| {
             if v.title_hidden != hidden {
                 v.title_hidden = hidden;
-                tracing::debug!(fence = %v.title, hidden, "title row never shown set");
+                tracing::info!(
+                    fence = %v.fence_id,
+                    hidden,
+                    rowless = v.rowless(),
+                    "title row never shown set: without tabs along the top the open fence has no title row"
+                );
+                v.sync_head();
                 let _ = v.redraw();
             }
         });
@@ -3037,6 +3054,12 @@ impl FenceWindow {
                 v.update_shadow();
             });
         }
+    }
+
+    /// Height above the content of the open fence, device px (`FenceViewState::open_head_px`:
+    /// nothing beside a left tab column and in a fence with 「不显示」).
+    pub fn open_head_px(&self) -> Option<i32> {
+        self.view.borrow().as_ref().map(|v| v.open_head_px())
     }
 
     /// Width of the left tab column in DIPs (0 without one).

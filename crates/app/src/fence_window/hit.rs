@@ -215,6 +215,10 @@ impl FenceViewState {
     /// portal's root the glyph is the same button, opening the folder instead
     /// ([`Self::glyph_opens_folder`]).
     pub(super) fn up_button_at(&self, x_px: i32, y_px: i32) -> bool {
+        // No title row in the window (`row_gone`): the icons are where its buttons would be.
+        if self.row_gone() {
+            return false;
+        }
         let opens = self.glyph_opens_folder();
         if !self.deco.up_button && !opens {
             return false;
@@ -296,7 +300,11 @@ impl FenceViewState {
     /// virtual desktops; its infotip names them)? A tab strip has it on every pill, where the
     /// tab's own infotip names them.
     pub(super) fn desktop_glyph_at(&self, x_px: i32, y_px: i32) -> bool {
-        if !self.deco.desktop_icon || self.title_row_strip() || self.tabs_on_rail() {
+        if !self.deco.desktop_icon
+            || self.title_row_strip()
+            || self.tabs_on_rail()
+            || self.row_gone()
+        {
             return false;
         }
         let scale = self.scale();
@@ -424,7 +432,7 @@ impl FenceViewState {
         if self.tabs_on_rail() {
             x_px >= 0 && x_px < self.content_x
         } else {
-            y_px >= 0 && y_px < self.title_h_px()
+            y_px >= 0 && y_px < self.row_h_px()
         }
     }
 
@@ -466,6 +474,9 @@ impl FenceViewState {
     /// Is the client-pixel point on a filter tag that shows only part of the filter (its
     /// infotip names all of it)?
     pub(super) fn cut_filter_tag_at(&self, x_px: i32, y_px: i32) -> bool {
+        if self.row_gone() {
+            return false;
+        }
         let scale = self.scale();
         let (x, y) = (x_px as f32 / scale, y_px as f32 / scale);
         match (self.filter_tag_fit(), self.filter_tag_ref()) {
@@ -482,6 +493,9 @@ impl FenceViewState {
 
     /// Is the client-pixel point on the × of the filter tag (筛选, a single title)?
     pub(super) fn filter_tag_clear_at(&self, x_px: i32, y_px: i32) -> bool {
+        if self.row_gone() {
+            return false;
+        }
         let scale = self.scale();
         let (x, y) = (x_px as f32 / scale, y_px as f32 / scale);
         self.filter_tag_box().is_some_and(|r| {
@@ -510,7 +524,12 @@ impl FenceViewState {
         }
         let r = if self.tabs_on_rail() {
             let rows_end = self.rail_rows_end();
-            TitleDeco::rail_chevron_box(self.rail_w(), h_px as f32 / scale, rows_end)
+            TitleDeco::rail_chevron_box(
+                self.rail_w(),
+                h_px as f32 / scale,
+                rows_end,
+                self.rail_rows_start(),
+            )
         } else {
             TitleDeco::chevron_box(w_px as f32 / scale, self.theme.title_height)
         };
@@ -545,6 +564,7 @@ impl FenceViewState {
             || self.bare()
             || self.column_collapsed
             || !self.pointer_reveals()
+            || self.row_gone()
         {
             return false;
         }
@@ -552,7 +572,12 @@ impl FenceViewState {
         let (w_px, h_px) = self.chrome_panel.size_px();
         let r = if self.tabs_on_rail() {
             let rows_end = self.rail_rows_end();
-            TitleDeco::rail_lock_box(self.rail_w(), h_px as f32 / scale, rows_end)
+            TitleDeco::rail_lock_box(
+                self.rail_w(),
+                h_px as f32 / scale,
+                rows_end,
+                self.rail_rows_start(),
+            )
         } else {
             TitleDeco::lock_box(w_px as f32 / scale, self.theme.title_height)
         };
@@ -566,7 +591,12 @@ impl FenceViewState {
         let Some(count) = self.title_count.as_deref() else {
             return false;
         };
-        if self.title_row_strip() || self.tabs_on_rail() || self.bare() || self.column_collapsed {
+        if self.title_row_strip()
+            || self.tabs_on_rail()
+            || self.bare()
+            || self.column_collapsed
+            || self.row_gone()
+        {
             return false;
         }
         let scale = self.scale();
@@ -834,7 +864,7 @@ impl FenceViewState {
             + layout
                 .content_height()
                 .max(layout.top_pad() * 2.0 + layout.row_step());
-        self.head_px() + (content * self.scale()).ceil() as i32 + FIT_SLACK_PX
+        self.open_head_px() + (content * self.scale()).ceil() as i32 + FIT_SLACK_PX
     }
 
     /// Window height (device px) that shows every row of the left tab column, the free strip

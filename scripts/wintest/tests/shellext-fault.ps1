@@ -411,7 +411,14 @@ if ($dll -and $Part -match 'F') {
   Check 'F the process ends with the exception''s code and the watchdog starts PecoFence again' ($w['code'] -eq 'C0000005' -and $restarted -and [int]$w['fences'] -ge 0) "after the click: exit $($w['exit']) ms (code $($w['code'])), new process $($w['born']) ms, its first fence $($w['fences']) ms"
   # The watchdog starts PecoFence first, and that run takes over the hidden icons: Windows'
   # own icons do not show in between (they did for 0.3 s), and the fences are back sooner.
-  Check 'F the fences are back within a second of the click, and Windows'' own icons never show in between' ([int]$w['icons'] -lt 0 -and [int]$w['fences'] -ge 0 -and [int]$w['fences'] -lt 1000) "first fence $($w['fences']) ms after the click; Windows' icons seen at $($w['icons']) ms (-1 = never)"
+  # Counted from the crash line. How long Windows takes to build the menu up to the faulting
+  # extension is the box's: 0.2 s on a box that has run for a while, 0.4 to 0.5 s in the first
+  # such job, 2.6 s as the first job after the box started, 0.8 and 1.3 s on boxes made from
+  # an image, and the same for 0.5.2, 0.5.3 and main (2026-12-01; this check counted from the
+  # click with a bound of 1 s and failed there). From the crash line to the first fence it
+  # took 215 to 243 ms in all 19 of those runs.
+  $back = if ($crashMs -ge 0 -and [int]$w['fences'] -ge 0) { [int]$w['fences'] - $crashMs } else { -1 }
+  Check 'F the fences are back within half a second of the crash, and Windows'' own icons never show in between' ([int]$w['icons'] -lt 0 -and $back -ge 0 -and $back -lt 500) "first fence $back ms after the crash line ($($w['fences']) ms after the click, the crash line at $crashMs ms); Windows' icons seen at $($w['icons']) ms (-1 = never)"
   # Left to Windows Error Reporting, the dead process stayed 1 to 2 s on this box (about 50 s
   # on the PC of GitHub #167).
   $dead = [int]$w['exit'] - $crashMs

@@ -490,7 +490,10 @@ impl FenceViewState {
         if self.tabs_on_rail() {
             // The column fills from its top (标题对齐 may move the rows down, below). A merge
             // opens one row there.
-            let shift = start - TAB_LEFT;
+            // Rows at the end of a column that rests at the fence's bottom edge follow that
+            // edge while the fence collapses or expands (`rail_end_lift`).
+            let lift = self.rail_end_lift();
+            let shift = start - TAB_LEFT - lift;
             let room = (end - start).max(0.0);
             // The rows shrink as far as a caption needs (`RAIL_ROW_MIN`). A column still too
             // short for them (the fence cannot grow, or was sized shorter by hand) scrolls
@@ -545,7 +548,12 @@ impl FenceViewState {
                             len,
                             (start, end),
                             (span, gapped),
-                            self.roll_t.value_at(Instant::now()),
+                            // Rows that follow the bottom edge stay at the column's end.
+                            if self.rail_chevron_first() {
+                                0.0
+                            } else {
+                                self.roll_t.value_at(Instant::now())
+                            },
                         )
                     }
                 };
@@ -610,9 +618,10 @@ impl FenceViewState {
     fn tab_strip_bounds(&self) -> (f32, f32) {
         if self.tabs_on_rail() {
             // Under the free strip at the top, above the room the collapse chevron takes (a
-            // column the fence is collapsed to has no chevron).
-            let bottom = self.rail_len() - self.rail_bottom();
-            return (RAIL_TOP, bottom.max(RAIL_TOP));
+            // column the fence is collapsed to has no chevron); the other way round when the
+            // chevron sits above the rows.
+            let (top, bottom) = self.rail_rooms();
+            return (top, (self.rail_len() - bottom).max(top));
         }
         let width = self.chrome_panel.size_px().0 as f32 / self.scale();
         // Rolled: the item count sits before the chevron; the strip must end before it. The
@@ -778,13 +787,58 @@ impl FenceViewState {
             .round()
     }
 
-    /// Height above the content: the title row, or nothing beside a left tab column (the
-    /// column is the fence's title bar).
-    pub(super) fn head_px(&self) -> i32 {
-        if self.tabs_on_rail() {
+    /// Height above the content of the open fence at rest: the title row, or nothing beside a
+    /// left tab column (the column is the fence's title bar) and in a fence without a title
+    /// row (`rowless`). What the fence's height is fitted with.
+    pub(super) fn open_head_px(&self) -> i32 {
+        if self.tabs_on_rail() || self.rowless() {
             0
         } else {
             self.title_h_px()
+        }
+    }
+
+    /// Height above the content now: `open_head_px`, and the title row of a fence without
+    /// one while that row is out over the open fence (its title is being renamed, a fence is
+    /// dragged over it to merge): the content stands under it for that time.
+    pub(super) fn head_px(&self) -> i32 {
+        if self.rowless() && !self.roll_target() && self.title_visible_target() {
+            self.title_h_px()
+        } else {
+            self.open_head_px()
+        }
+    }
+
+    /// Height of the title row's place at the top of the window now (hit tests): the row's,
+    /// or nothing where the window has none (`row_gone`). A left tab column is asked apart.
+    pub(super) fn row_h_px(&self) -> i32 {
+        if self.row_gone() {
+            0
+        } else {
+            self.title_h_px()
+        }
+    }
+
+    /// The content stands where `head_px` says: called where the title row of a fence without
+    /// one comes out or goes (`rowless`), and where 「不显示」 or the tabs change. A rolled-up
+    /// fence and one whose height is moving are laid out when they land.
+    pub(super) fn sync_head(&mut self) {
+        let head = self.head_px();
+        if self.content_y == head || self.rolled_up || self.height_animating() {
+            return;
+        }
+        tracing::debug!(
+            fence = %self.fence_id,
+            from = self.content_y,
+            to = head,
+            rowless = self.rowless(),
+            renaming = self.title_renaming,
+            merge_hint = self.merge_hint,
+            "content moves: the title row above it came or went"
+        );
+        let (w, h) = self.chrome_panel.size_px();
+        if let Err(e) = self.layout_panels(w, h).and_then(|_| self.redraw()) {
+            tracing::error!(error = %e, "layout after the title row changed failed");
         }
     }
 
@@ -800,14 +854,59 @@ impl FenceViewState {
         }
     }
 
-    /// Room under the last row of the left tab column (DIPs): the chevron's, or once the fence
-    /// is collapsed to the column (it has no chevron then) the same strip as above the first.
-    fn rail_bottom(&self) -> f32 {
+    /// Room above the first and under the last row of the left tab column (DIPs): the free
+    /// strip and the chevron's room, the other way round when the chevron sits above the rows
+    /// (`rail_chevron_first`), and the free strip on both sides once the fence is collapsed to
+    /// the column (it has no chevron then).
+    fn rail_rooms(&self) -> (f32, f32) {
         if self.column_collapsed {
-            RAIL_COLLAPSED_BOTTOM
+            (RAIL_TOP, RAIL_COLLAPSED_BOTTOM)
+        } else if self.rail_chevron_first() {
+            (RAIL_BOTTOM, RAIL_TOP)
         } else {
-            RAIL_BOTTOM
+            (RAIL_TOP, RAIL_BOTTOM)
         }
+    }
+
+    /// The column's collapse chevron sits above its rows: the rows stand at the column's end
+    /// (标题对齐 → 靠右) and the column rests at the fence's bottom edge (向上展开, opened
+    /// upward). Collapsed, that column ends 8 DIPs under its last row; with the chevron's room
+    /// (44 DIPs) under the rows of the open column they stood 36 DIPs higher there, and a
+    /// pointer that had clicked a tab was on the chevron afterwards (GitHub #269).
+    pub(super) fn rail_chevron_first(&self) -> bool {
+        self.tabs_on_rail()
+            && self.row_bottom
+            && self.behavior.title_align.get() == pecofence_core::TitleAlign::Right
+    }
+
+    /// How far the rows of such a column (`rail_chevron_first`) stand above their place in
+    /// the open column while the fence collapses or expands (DIPs): they are laid out in the
+    /// open column (`rail_len`) and the window's top edge is the one that moves, so they stay
+    /// with the bottom edge. 0 at rest.
+    fn rail_end_lift(&self) -> f32 {
+        if !self.rail_chevron_first() {
+            return 0.0;
+        }
+        let h = self.chrome_panel.size_px().1.max(0) as f32 / self.scale();
+        (self.rail_len() - h).max(0.0)
+    }
+
+    /// Where the first row of a column whose chevron sits above its rows starts (DIPs down the
+    /// window), or where the part in view starts when the column scrolls; None for a column
+    /// with the chevron under its rows.
+    pub(super) fn rail_rows_start(&self) -> Option<f32> {
+        if !self.rail_chevron_first() {
+            return None;
+        }
+        let start = self
+            .tab_rects()
+            .iter()
+            .map(|(y, _)| *y)
+            .fold(f32::MAX, f32::min);
+        Some(
+            self.tab_strip_clip()
+                .map_or(start, |clip| start.max(clip.left)),
+        )
     }
 
     /// Window width (device px) of a rolled fence: its expanded width, the left column's, or
@@ -1164,7 +1263,7 @@ impl FenceViewState {
             // The column stays when the fence collapses to it.
             x_px >= 0 && x_px < self.rail_px() && y_px >= 0
         } else {
-            y_px >= 0 && y_px < self.title_h_px()
+            y_px >= 0 && y_px < self.row_h_px()
         };
         if !on_strip {
             return None;

@@ -2428,13 +2428,28 @@ impl AppState {
             return false;
         };
         let started = std::time::Instant::now();
-        let was_missing = self.portal_missing.contains(&id);
-        let old_items = self.evict_portal_members(id);
-        let known = KnownNames::of(&old_items);
         let entries = shell::enumerate_folder(&dir);
         // A folder that is gone lists as empty; the fence must say which of the two it is. Only
         // an empty listing asks (one more round trip on an unreachable share otherwise).
         let missing = entries.is_empty() && !dir.is_dir();
+        self.set_portal_listing(id, &dir, entries, missing, started)
+    }
+
+    /// Shows `entries` as what `dir`, the folder portal `id` shows, holds (`missing`: the
+    /// folder is gone). The listing is made by [`Self::refresh_portal`], or away from the UI
+    /// thread for a folder on a share (`App::read_share_portal`); `started`: when it began.
+    /// Returns true when the items changed.
+    pub fn set_portal_listing(
+        &mut self,
+        id: FenceId,
+        dir: &Path,
+        entries: Vec<DesktopEntry>,
+        missing: bool,
+        started: std::time::Instant,
+    ) -> bool {
+        let was_missing = self.portal_missing.contains(&id);
+        let old_items = self.evict_portal_members(id);
+        let known = KnownNames::of(&old_items);
         if missing {
             self.portal_missing.insert(id);
         } else {
@@ -2443,7 +2458,7 @@ impl AppState {
         let unnamed = entries.iter().filter(|e| known.get(e).is_none()).count();
         // A first read (startup, a subfolder entered) names the whole folder in one go.
         let listed = if unnamed > 2 {
-            shell::display_names_in(&dir)
+            shell::display_names_in(dir)
         } else {
             HashMap::new()
         };
@@ -2461,7 +2476,7 @@ impl AppState {
         let changed = old_items != new_items || missing != was_missing;
         let ms = crate::share_log::millis(started.elapsed());
         if changed {
-            tracing::info!(%id, folder = %dir.display(), count = ids.len(), ms, "portal refreshed");
+            tracing::info!(%id, folder = %dir.display(), place = shell::path_place(dir), count = ids.len(), ms, "portal refreshed");
         } else {
             tracing::debug!(%id, count = ids.len(), ms, "portal re-read, unchanged");
         }
