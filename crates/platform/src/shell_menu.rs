@@ -201,6 +201,24 @@ impl ShellContextMenu {
         removed
     }
 
+    /// The menu was shown and has closed, and the caller keeps this object for a while:
+    /// menu messages are no longer routed to it.
+    pub fn rest(&self) {
+        self.leave_active();
+    }
+
+    fn leave_active(&self) {
+        ACTIVE.with(|a| {
+            let mut slot = a.borrow_mut();
+            if slot
+                .as_ref()
+                .is_some_and(|m| m.as_raw() == self.menu.as_raw())
+            {
+                *slot = None;
+            }
+        });
+    }
+
     /// Canonical verbs of the shell's top-level items in `hmenu`, in menu order; items without
     /// one (submenus such as 发送到, most extensions) are left out.
     pub fn verbs(&self, hmenu: HMENU) -> Vec<String> {
@@ -328,15 +346,7 @@ impl ShellContextMenu {
 
 impl Drop for ShellContextMenu {
     fn drop(&mut self) {
-        ACTIVE.with(|a| {
-            let mut slot = a.borrow_mut();
-            if slot
-                .as_ref()
-                .is_some_and(|m| m.as_raw() == self.menu.as_raw())
-            {
-                *slot = None;
-            }
-        });
+        self.leave_active();
     }
 }
 

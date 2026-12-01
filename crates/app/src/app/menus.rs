@@ -54,6 +54,9 @@ const CMD_ITEM_FREE_PLACEMENT: u32 = 118;
 const CMD_ITEM_EXT_RULE: u32 = 110;
 const CMD_FENCE_OPEN_FOLDER: u32 = 332;
 const CMD_ITEM_MOVE_BASE: u32 = 200;
+/// How long Windows' menu object of the last icon menu is kept when no other icon menu
+/// follows (`App::kept_item_menu`).
+const KEPT_ITEM_MENU_FOR: Duration = Duration::from_secs(300);
 /// From this wait on, between the command of an icon's menu and the menu on screen, the log
 /// says whose code the UI thread was in meanwhile.
 const SLOW_ITEM_MENU: Duration = Duration::from_millis(100);
@@ -614,9 +617,11 @@ impl App {
             {
                 window::post_message(self.control.hwnd(), WM_APP_FS_CHANGED, 1, 0);
             }
+            // A Windows entry ran: this menu's object goes as before, and an older one with it.
+            self.keep_item_menu(None);
             return;
         }
-        drop(shell_menu);
+        self.keep_item_menu(shell_menu);
         match cmd {
             CMD_ITEM_OPEN if !self.confirm_many_opens(fence, items.len()) => {}
             CMD_ITEM_OPEN => {
@@ -688,6 +693,37 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Keeps Windows' menu object of the icon menu that just closed (see `kept_item_menu`)
+    /// in place of the one kept before; `None` (a menu without Windows' part, or one whose
+    /// Windows entry ran) keeps nothing.
+    fn keep_item_menu(&mut self, shell_menu: Option<ShellContextMenu>) {
+        if let Some(sm) = &shell_menu {
+            sm.rest();
+        }
+        let kept = shell_menu.is_some();
+        let replaced = self.kept_item_menu.take().is_some();
+        self.kept_item_menu = shell_menu.map(|sm| (sm, Instant::now()));
+        tracing::debug!(
+            kept,
+            replaced,
+            "item menu: Windows' menu object stays until the next icon menu"
+        );
+    }
+
+    /// Lets go of the kept menu object once the last icon menu is `KEPT_ITEM_MENU_FOR` old.
+    pub(super) fn release_old_item_menu(&mut self) {
+        if let Some((_, closed)) = &self.kept_item_menu
+            && closed.elapsed() >= KEPT_ITEM_MENU_FOR
+        {
+            let s = closed.elapsed().as_secs();
+            self.kept_item_menu = None;
+            tracing::info!(
+                s,
+                "item menu: Windows' menu object of the last icon menu released, no icon menu since"
+            );
         }
     }
 

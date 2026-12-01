@@ -7,9 +7,17 @@
 #      names nobody; the log a user sends with a report keeps the lines
 #   R  a box with real programs' menu extensions (`--var Part=R`, no checks of its own beyond
 #      a table in job.log): the wait per kind of icon, measured from the click, with the parts
-#      and the modules the log names, and Explorer's own classic menu for the same files
+#      and the modules the log names; `--var Rounds=4` right-clicks per icon, `--var Gap=6000`
+#      ms between two right-clicks (the helper processes Windows starts for some entries end
+#      a few seconds after a menu, so menus in quick succession are quicker than a user's)
+#   K  File Explorer keeps Windows' menu object of the selected icon, and the helper processes
+#      Windows starts for some of its entries (在终端中打开) with it: a folder's menu 8 s after
+#      its first one finds them running and does not wait for them again (fails on 0.5.3); the
+#      file and the folder of the kept menu can still be renamed and deleted from outside
+#   L  (`--var Part=L`, 7 minutes) the kept object is released after five minutes without
+#      another icon menu, and the helper processes end
 #   run.sh --extra target/wintest-shellext scripts/wintest/tests/251-menu-wait.ps1
-if (-not $Part) { $Part = 'T' }
+if (-not $Part) { $Part = 'TK' }
 trap { PfTrap $_; continue }
 
 Add-Type @'
@@ -66,12 +74,16 @@ function LogNow($regex) { return @(Get-Content (PfLogPath) -Encoding UTF8 -Error
 function Num($line, $field) { if ("$line" -match " $field=(-?[0-9.]+)") { return [double]$Matches[1] }; return -1 }
 # One right-click on an icon: the wait measured from the click, and what the log says of it.
 function MenuWait($fence, $name) {
-  $before = @(LogNow 'item menu on screen|item menu closed before').Count
+  $before = @(LogNow 'popup menu closed').Count
   $pt = ItemPt $fence $name
   $click = [MenuClock251]::RClickToMenu($pt[0], $pt[1], $script:PfPid, 20000)
+  # The helper processes Windows runs for the menu's entries, while the menu is open.
+  $script:MenuHosts = @(Get-Process dllhost -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
   Start-Sleep -Milliseconds 700
   [G]::Press(0x1B); Start-Sleep -Milliseconds 400; CloseMenus
-  for ($i = 0; $i -lt 25 -and @(LogNow 'item menu on screen|item menu closed before').Count -le $before; $i++) { Start-Sleep -Milliseconds 200 }
+  # The lines of this menu follow its `popup menu closed` line at once.
+  for ($i = 0; $i -lt 25 -and @(LogNow 'popup menu closed').Count -le $before; $i++) { Start-Sleep -Milliseconds 200 }
+  Start-Sleep -Milliseconds 300
   $built = @(LogNow 'item menu built') | Select-Object -Last 1
   $shown = @(LogNow 'item menu on screen') | Select-Object -Last 1
   $all = @(LogNow '.')
@@ -126,7 +138,11 @@ if ($Part -match 'T') {
   $q = MenuWait 'MW' 'mw 预算'
   Log "T quick: click=$($q.click) ms | $($q.built -replace '^\S+\s+\S+\s+\S+\s+', '') | $($q.shown -replace '^\S+\s+\S+\s+\S+\s+', '') | $(ModText $q.mods)"
   $qms = Num $q.shown 'ms'
-  Check 'T a menu under 0.1 s names no module' ($qms -ge 0 -and $qms -lt 100 -and $q.shown -match 'slow=false' -and @($q.mods).Count -eq 0) "log: $qms ms; from the click: $($q.click) ms; modules named: $(@($q.mods).Count)"
+  # Without the test extension's wait the menu is quick on a box of the kit; on a box where other
+  # programs' extensions take it to 0.1 s all the same, the modules are named as above.
+  $quiet = ($qms -ge 0 -and $qms -lt 100 -and $q.shown -match 'slow=false' -and @($q.mods).Count -eq 0)
+  $named = ($qms -ge 100 -and $q.shown -match 'slow=true' -and @($q.mods).Count -gt 0)
+  Check 'T only a menu that took 0.1 s or more names modules' ($quiet -or $named) "log: $qms ms; from the click: $($q.click) ms; modules named: $(@($q.mods).Count)"
 
   Case 'T the log a user sends'
   $share = @(Get-Content (ShareLog) -Encoding UTF8)
@@ -163,8 +179,10 @@ if ($Part -match 'R') {
   $shownNames = @(@(PfJson item list --fence MW) | Where-Object { $_ -and $_.name } | ForEach-Object { $_.name })
   Log "R icons: $($shownNames -join ', ')"
   $rounds = if ($Rounds) { [int]$Rounds } else { 4 }
+  $gap = if ($Gap) { [int]$Gap } else { 0 }
   foreach ($n in $shownNames) {
     for ($k = 1; $k -le $rounds; $k++) {
+      Start-Sleep -Milliseconds $gap
       $w = MenuWait 'MW' $n
       Log "R WAIT name=[$n] round=$k click=$($w.click) | $($w.built -replace '^.*item menu built', 'built') | $($w.shown -replace '^.*item menu on screen', 'on screen') | $(ModText $w.mods)"
     }
@@ -173,6 +191,85 @@ if ($Part -match 'R') {
   Log "R extensions loaded: $($loaded -join ', ')"
   Check 'R every icon gave a menu' (@(LogNow 'item menu on screen').Count -ge $shownNames.Count * $rounds) "menus on screen: $(@(LogNow 'item menu on screen').Count) of $($shownNames.Count * $rounds)"
   PfQuit
+}
+
+if ($Part -match 'K' -or $Part -match 'L') {
+  # File Explorer keeps Windows' menu object of the selected icon, and with it the helper
+  # processes Windows starts for some entries (在终端中打开 of Windows Terminal runs in a
+  # dllhost.exe); released, they end a few seconds later and the next menu waits for them
+  # to start again.
+  Case 'K the helper processes of an icon menu stay for the next one'
+  New-Item -ItemType Directory -Force (Join-Path $PfDesk 'mw 文件夹') | Out-Null
+  DeskFile 'mw 笔记.txt' | Out-Null
+  PfStart
+  Pf settings set featureTips false | Out-Null
+  ClearFences | Out-Null
+  Pf fence create --title MW --rect '200,200,300,200' | Out-Null
+  Start-Sleep -Seconds 2
+  Pf item move (Join-Path $PfDesk 'mw 文件夹') (Join-Path $PfDesk 'mw 笔记.txt') --to MW | Out-Null
+  Pf fence set MW sort name | Out-Null
+  $script:PfPid = (Get-Process pecofence | Select-Object -First 1).Id
+  $null = PfWaitLog 'shell menu prewarmed|shell menu prewarm failed|shell menu not prewarmed' 60
+  # No helper of an earlier menu is left: they end within some seconds.
+  Start-Sleep -Seconds 12
+  $hosts = @(Get-Process dllhost -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+  $w1 = MenuWait 'MW' 'mw 文件夹'
+  $helpers = @($script:MenuHosts | Where-Object { $hosts -notcontains $_ })
+  Start-Sleep -Seconds 8
+  $alive = @($helpers | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count
+  $w2 = MenuWait 'MW' 'mw 文件夹'
+  # Right after it, for comparison: the helpers surely run.
+  $w3 = MenuWait 'MW' 'mw 文件夹'
+  Log "K folder menu: first $($w1.click) ms, 8 s later $($w2.click) ms, right after that $($w3.click) ms; helper processes started by the first: $($helpers.Count), still running before the second: $alive | $(ModText $w1.mods) || $(ModText $w2.mods)"
+  if ($helpers.Count -eq 0) {
+    Check 'K (Windows starts no helper process for a folder menu on this box: nothing to keep)' $true "first $($w1.click) ms, second $($w2.click) ms"
+  } else {
+    Check 'K the helper processes of the folder menu still run 8 s after it closed' ($alive -eq $helpers.Count) "started: $($helpers.Count), still running: $alive"
+    Check 'K a right-click on the folder 8 s later is as quick as one right after it' ($w2.click -ge 0 -and $w3.click -ge 0 -and $w2.click -le $w3.click + 80) "8 s later: $($w2.click) ms; right after that: $($w3.click) ms; the first: $($w1.click) ms"
+  }
+  # The kept object holds no file: the icon's file and folder can be renamed and deleted by
+  # another program while PecoFence keeps their menu.
+  $null = MenuWait 'MW' 'mw 笔记'
+  $f = Join-Path $PfDesk 'mw 笔记.txt'
+  Rename-Item -LiteralPath $f 'mw 笔记 2.txt' -ErrorAction SilentlyContinue
+  $fRenamed = Test-Path -LiteralPath (Join-Path $PfDesk 'mw 笔记 2.txt')
+  Remove-Item -LiteralPath (Join-Path $PfDesk 'mw 笔记 2.txt') -Force -ErrorAction SilentlyContinue
+  $fGone = -not (Test-Path -LiteralPath (Join-Path $PfDesk 'mw 笔记 2.txt')) -and -not (Test-Path -LiteralPath $f)
+  $null = MenuWait 'MW' 'mw 文件夹'
+  $d = Join-Path $PfDesk 'mw 文件夹'
+  Rename-Item -LiteralPath $d 'mw 文件夹 2' -ErrorAction SilentlyContinue
+  $dRenamed = Test-Path -LiteralPath (Join-Path $PfDesk 'mw 文件夹 2')
+  Check 'K the file of a kept menu can be renamed and deleted from outside, its folder renamed' ($fRenamed -and $fGone -and $dRenamed) "file renamed=$fRenamed deleted=$fGone; folder renamed=$dRenamed"
+  Start-Sleep -Seconds 2
+  $mem = Get-Process -Id $script:PfPid
+  Log "K memory with a kept menu: private $([int]($mem.PrivateMemorySize64 / 1MB)) MB, working set $([int]($mem.WorkingSet64 / 1MB)) MB, threads $($mem.Threads.Count)"
+
+  if ($Part -match 'L') {
+    # About six minutes: the object goes when no icon menu followed for five.
+    Case 'L the kept menu object is released after five minutes'
+    Start-Sleep -Seconds 3
+    $hostsL = @(Get-Process dllhost -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    $wl = MenuWait 'MW' 'mw 文件夹 2'
+    $helpersL = @($script:MenuHosts | Where-Object { $hostsL -notcontains $_ })
+    $line = PfWaitLog 'menu object of the last icon menu released' 400
+    Check 'L the log says that the menu object was released' ([bool]$line) ("$line" -replace '^\S+\s+\S+\s+\S+\s+', '')
+    $s = Num $line 's'
+    Check 'L it was kept for five to six and a half minutes' ($s -ge 300 -and $s -le 390) "kept for $s s"
+    Start-Sleep -Seconds 20
+    $aliveL = @($helpersL | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count
+    Check 'L the helper processes end after that' ($helpersL.Count -eq 0 -or $aliveL -eq 0) "started: $($helpersL.Count), still running: $aliveL"
+    Remove-Item -LiteralPath (Join-Path $PfDesk 'mw 文件夹 2') -Recurse -Force -ErrorAction SilentlyContinue
+  } else {
+    # PecoFence exits with a menu kept: the helper processes end with it.
+    $null = MenuWait 'MW' 'mw 文件夹 2'
+    $last = @($script:MenuHosts | Where-Object { $hosts -notcontains $_ })
+    PfQuit
+    Start-Sleep -Seconds 15
+    $left = @($last | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count
+    Check 'K after PecoFence has exited the helper processes end' ($left -eq 0) "helper processes of the last menu: $($last.Count), still running 15 s after the exit: $left"
+  }
+  if (Get-Process pecofence -ErrorAction SilentlyContinue) { PfQuit }
+  Remove-Item -LiteralPath (Join-Path $PfDesk 'mw 文件夹 2') -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Case 'cleanup'

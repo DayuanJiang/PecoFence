@@ -26,7 +26,9 @@ const MAX_FRAMES: usize = 256;
 /// Windows files nearly every call passes through. A look that finds Windows files only
 /// counts for the innermost one that is not among these, so the line says which part of
 /// Windows worked (`windows.storage.dll`, `propsys.dll`) rather than `ntdll.dll` every time.
-const PLUMBING: [&str; 14] = [
+/// COM's own file is not among them: a wait for another process, such as the helper Windows
+/// starts for a packaged app's menu command, then shows as `combase.dll`.
+const PLUMBING: [&str; 12] = [
     "ntdll.dll",
     "kernelbase.dll",
     "kernel32.dll",
@@ -36,9 +38,7 @@ const PLUMBING: [&str; 14] = [
     "gdi32full.dll",
     "ucrtbase.dll",
     "msvcrt.dll",
-    "combase.dll",
     "rpcrt4.dll",
-    "ole32.dll",
     "advapi32.dll",
     "sechost.dll",
 ];
