@@ -113,7 +113,7 @@ function BoxText($dlg) {
 # Opens the details of plugin row `name` (when closed) and clicks its 卸载; the question the
 # page's dialog asks ('' when it did not open). UninstallYes answers it.
 function UninstallVia($name, $id) {
-  Js "(() => { const r = [...document.querySelectorAll('#pluginList .pl-row')].find(r => r.textContent.startsWith('$name')); if (r.getAttribute('aria-expanded') !== 'true') r.click(); return true; })()" | Out-Null
+  Js "(() => { const r = [...document.querySelectorAll('#pluginList .pl-row')].find(r => r.textContent.startsWith('$name')); if (!(r.classList.contains('open') || r.getAttribute('aria-expanded') === 'true')) r.click(); return true; })()" | Out-Null
   Start-Sleep -Milliseconds 600
   Js "[...document.querySelectorAll('#pluginList .pl-detail[data-plugin=$id] button')].find(b => b.textContent === 'Uninstall').click()" | Out-Null
   Start-Sleep -Milliseconds 400
@@ -136,7 +136,7 @@ PfStart -Lang en
 $script:Config = Split-Path (PfJson status).configPath
 $ok = ToolsPage
 Check 'the feed runs, the settings page is reachable' ($script:FeedProc -and -not $script:FeedProc.HasExited -and $ok) "config=$script:Config"
-Check 'the tools page lists both plugins with 安装' (@((PluginRows) -split ' / ' | Where-Object { $_ -match '^PF (Test|Bad) .*Install' }).Count -eq 2) (PluginRows)
+Check 'the tools page lists both plugins with 安装' (@((PluginRows) -split ' / ' | Where-Object { $_ -match '^PF (Test|Bad).*Install' }).Count -eq 2) (PluginRows)
 
 Case '设置 › 小工具: the 小工具 switch, the own script, the plugin list and the switch for Windows functions'
 $p = Js "(() => ({ rows: [...document.querySelectorAll('#page-tools .card.child:not(.pl-row) .t')].map(t => t.textContent), binds: [...document.querySelectorAll('#page-tools .toggle')].map(t => t.dataset.bind), head: document.getElementById('plugins').textContent }))()"
@@ -152,7 +152,7 @@ Shot 'plugin-fence-v1'
 Check 'installed into plugins\pf-test\1.0.0, one fence titled after the plugin' ((Installed) -eq '1.0.0' -and $f.Count -eq 1 -and $f[0].title -eq 'PF Test' -and $line) "fences=$($f.Count) $line"
 Start-Sleep -Seconds 3; $f = @(PluginFences pf-test)
 Check 'the fence runs main.js' ($f[0].script.output -match 'pf-test 1\.0\.0') "output=$($f[0].script.output)"
-Check 'the row now offers nothing to install' (@((PluginRows) -split ' / ' | Where-Object { $_ -match '^PF Test .*On the desktop' }).Count -eq 1) (PluginRows)
+Check 'the row now offers nothing to install' (@((PluginRows) -split ' / ' | Where-Object { $_ -match '^PF Test.*On the desktop' }).Count -eq 1) (PluginRows)
 
 Case 'a file whose SHA-256 is not the index''s is refused'
 $d = InstallVia 'PF Bad'
@@ -471,7 +471,7 @@ Offer 'pf-test' 'PF Test' '2.1.0' @{ network = @('example.com') } -Slow; Publish
 Refresh
 $started = PfWaitLog 'plugins: download.*2\.1\.0' 5
 # Its details are still open from the settings form.
-Js "(() => { const r = [...document.querySelectorAll('#pluginList .pl-row')].find(r => r.textContent.startsWith('PF Test')); if (r.getAttribute('aria-expanded') !== 'true') r.click(); return true; })()" | Out-Null
+Js "(() => { const r = [...document.querySelectorAll('#pluginList .pl-row')].find(r => r.textContent.startsWith('PF Test')); if (!(r.classList.contains('open') || r.getAttribute('aria-expanded') === 'true')) r.click(); return true; })()" | Out-Null
 Start-Sleep -Milliseconds 600
 Js "[...document.querySelectorAll('#pluginList .pl-detail[data-plugin=pf-test] button')].find(b => b.textContent === 'Uninstall').click()" | Out-Null
 Start-Sleep -Milliseconds 400

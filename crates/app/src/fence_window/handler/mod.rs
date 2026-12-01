@@ -460,6 +460,7 @@ impl FenceWindow {
                     }
                     msg::WM_SHOWWINDOW => misc::on_showwindow(h, hwnd, wparam, lparam),
                     WM_APP_SET_VISIBLE => misc::on_app_set_visible(h, hwnd, wparam, lparam),
+                    WM_APP_UNMINIMIZE => misc::on_app_unminimize(h, hwnd),
                     WM_APP_TAB_SWAP_DONE => misc::on_app_tab_swap_done(h, hwnd, wparam, lparam),
                     WM_APP_TAB_RAIL => misc::on_app_tab_rail(h, hwnd, wparam, lparam),
                     WM_APP_DESKTOP_SHAPE => misc::on_app_desktop_shape(h, hwnd, wparam, lparam),

@@ -111,9 +111,10 @@ use fences::work_areas;
 use fileops::{FileOp, FileOpThen};
 use peek::peek_hotkey_label;
 use visuals::{
-    StartupBackdrops, apply_menu_colors, backdrop_mode_for, custom_theme_names, fence_style_for,
-    icon_variant_for, load_custom_theme, pick_theme_mode, ready_themes_json, shadow_style_for,
-    text_size_index, theme_for, tray_icon_image, verify_wallpaper_later, write_starter_theme,
+    StartupBackdrops, apply_menu_colors, apply_menu_style, backdrop_mode_for, custom_theme_names,
+    fence_style_for, icon_variant_for, load_custom_theme, pick_theme_mode, ready_themes_json,
+    shadow_style_for, text_size_index, theme_for, tray_icon_image, verify_wallpaper_later,
+    write_starter_theme,
 };
 use wallpaper_refresh::{
     BackdropCache, FIRST_CHECK_MS, RefreshSchedule, WallpaperReader, supersedes,
@@ -480,6 +481,9 @@ pub struct App {
     /// Portal folders whose watcher could not be started after a long wait (an unreachable
     /// network share): how many times, and when to try again (see `ensure_portal_watchers`).
     watcher_retry: HashMap<PathBuf, (u32, Instant)>,
+    /// Folders on a share that were listed on a thread of their own: when the last listing
+    /// began, and whether it is still under way (`read_share_portal`).
+    share_reads: HashMap<PathBuf, (Instant, bool)>,
     /// `TIMER_PORTAL_BACK` is set: a folder shown in a fence is gone (see `sync.rs`).
     portal_back_armed: bool,
     /// Per window: the tab, icon size and height before its icon size changed, and the height
@@ -789,6 +793,15 @@ pub struct App {
     show_extensions: bool,
     /// The names were asked again once in this run (at the first housekeeping).
     names_asked_again: bool,
+    /// Windows' menu object of the icon menu shown last, and when that menu closed. Windows
+    /// starts helper processes for some entries (在终端中打开 of Windows Terminal, WPS Office's
+    /// packaged entries), which end a few seconds after the menu object is released; the
+    /// next menu then waits for them to start again, 0.2 s for a folder on a test PC, at
+    /// every right-click. File Explorer keeps the menu object of the selected icon, so a
+    /// second right-click on it finds the helpers running. This keeps it the same way: until
+    /// the next icon menu is built (which takes its place when it closes), or for
+    /// `KEPT_ITEM_MENU_FOR` at most. None after a menu whose Windows entry was chosen.
+    kept_item_menu: Option<(ShellContextMenu, Instant)>,
     cut_clip_seq: u32,
     /// A paste of cut files is still being moved by a worker thread: the serial of that file
     /// operation and the clipboard sequence number at the paste. The clipboard is emptied when
@@ -914,6 +927,8 @@ pub(super) struct Activity {
     pub(super) drags_out: u32,
     /// Desktop folder watchers started again (their folder came back, or they exited).
     pub(super) watchers_restarted: u32,
+    /// Listings of folders on a share made away from the UI thread (`read_share_portal`).
+    pub(super) share_reads: u32,
     pub(super) worst_command_ms: f64,
     pub(super) worst_command: String,
 }
@@ -1117,6 +1132,7 @@ impl App {
 
         let theme_mode = pick_theme_mode(state.config.settings.theme, &args);
         apply_menu_colors(state.config.settings.menu_color, theme_mode, "start");
+        apply_menu_style(state.config.settings.menu_style);
         let accent = systheme::accent_palette();
         let loaded = load_custom_theme(&state);
         let custom_theme_error = loaded.as_ref().err().cloned();
@@ -2390,6 +2406,7 @@ impl App {
             fence_filters: HashMap::new(),
             portal_forward: HashMap::new(),
             watcher_retry: HashMap::new(),
+            share_reads: HashMap::new(),
             portal_back_armed: false,
             icon_size_heights: HashMap::new(),
             apply_to_all_rects: Vec::new(),
@@ -2529,6 +2546,7 @@ impl App {
             undone_delete: None,
             show_extensions: pecofence_platform::shell_icons::show_extensions(),
             names_asked_again: false,
+            kept_item_menu: None,
             cut_clip_seq: 0,
             cut_paste: None,
             windows_places: desktop_import::WindowsPlaces::default(),
@@ -2949,6 +2967,7 @@ impl App {
     }
 
     fn housekeeping(&mut self) {
+        self.release_old_item_menu();
         self.check_busy();
         self.check_cut_clipboard();
         // Once in a run, off the start-up path: names kept from a run before the setting changed.
@@ -3071,7 +3090,13 @@ impl App {
         // GitHub #251: the share of a core since the last line; a quiet hour that used some
         // writes the line too.
         let cpu = self.busy.take_hour_share();
-        if a.animation_runs + a.slow_commands + a.drops + a.drags_out + icon_failures > 0
+        if a.animation_runs
+            + a.slow_commands
+            + a.drops
+            + a.drags_out
+            + a.share_reads
+            + icon_failures
+            > 0
             || cpu.is_some_and(|p| p >= 0.5)
         {
             tracing::info!(
@@ -3085,6 +3110,7 @@ impl App {
                 drops = a.drops,
                 drags_out = a.drags_out,
                 watchers_restarted = a.watchers_restarted,
+                share_reads = a.share_reads,
                 icon_failures,
                 "activity"
             );
@@ -4179,6 +4205,9 @@ impl App {
         self.end_peek_now();
         self.commit_open_note();
         self.state.save_and_wait("exit");
+        // Released here: the helper processes of its entries end with it. Left to the end
+        // of the process they stayed for minutes, until Windows noticed that it was gone.
+        self.kept_item_menu = None;
         self.fences.clear();
         self.dying.clear();
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
@@ -4242,37 +4271,7 @@ fn prewarm_pick<'a>(
 
 /// On the prewarm worker: `prewarm_pick` with the real disk, and the log line that says what
 /// was taken and why shortcuts were left alone (kinds and reasons only, no names or paths).
-/// One file of each kind (extension) among `files` that `main` does not stand for, in their
-/// order, `max` at most: the prewarm builds their menus after the first one, so that the first
-/// right-click on a picture or an archive does not wait for that kind's own menu entries.
-/// `is_local_file` asks the disk (a file on a fixed drive).
-fn prewarm_more_kinds<'a>(
-    files: &'a [PathBuf],
-    main: Option<&Path>,
-    max: usize,
-    is_local_file: impl Fn(&Path) -> bool,
-) -> Vec<&'a Path> {
-    let kind = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
-    let mut seen = vec![main.and_then(kind)];
-    let mut out = Vec::new();
-    for file in files {
-        if out.len() == max {
-            break;
-        }
-        let k = kind(file);
-        if k.is_none() || seen.contains(&k) || !is_local_file(file) {
-            continue;
-        }
-        seen.push(k);
-        out.push(file.as_path());
-    }
-    out
-}
-
-/// How many more kinds of files the prewarm builds a menu for.
-const PREWARM_MORE_KINDS: usize = 6;
-
-fn prewarm_file(shortcuts: &[PathBuf], files: &[PathBuf], items: usize) -> Vec<PathBuf> {
+fn prewarm_file(shortcuts: &[PathBuf], files: &[PathBuf], items: usize) -> Option<PathBuf> {
     let started = Instant::now();
     let passes_over = |link: &Path| {
         if !link.is_file() {
@@ -4297,17 +4296,5 @@ fn prewarm_file(shortcuts: &[PathBuf], files: &[PathBuf], items: usize) -> Vec<P
         us = started.elapsed().as_micros() as u64,
         "shell menu prewarm: the file it is made for, by kind"
     );
-    let Some((main, _)) = file else {
-        return Vec::new();
-    };
-    let more = prewarm_more_kinds(files, Some(main), PREWARM_MORE_KINDS, |p| {
-        shell::drive_kind(p) == "fixed" && p.is_file()
-    });
-    tracing::info!(
-        kinds = ?more.iter().filter_map(|p| p.extension()).collect::<Vec<_>>(),
-        "shell menu prewarm: one file of each other kind follows"
-    );
-    let mut all = vec![main.to_path_buf()];
-    all.extend(more.into_iter().map(Path::to_path_buf));
-    all
+    file.map(|(p, _)| p.to_path_buf())
 }

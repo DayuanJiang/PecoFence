@@ -69,11 +69,11 @@ function EnsurePf() {
 }
 function Drag($x1, $y1, $x2, $y2) {
   [G]::MoveTo($x1, $y1); Start-Sleep -Milliseconds 150
-  MDown; Start-Sleep -Milliseconds 200
+  MDown; Nap 200
   Glide $x1 $y1 ($x1 + 14) ($y1 + 14) 3 30
   Glide ($x1 + 14) ($y1 + 14) $x2 $y2 14 30
-  Start-Sleep -Milliseconds 400
-  [G]::MoveTo($x2 + 1, $y2 + 1); Start-Sleep -Milliseconds 300
+  Nap 400
+  [G]::MoveTo($x2 + 1, $y2 + 1); Nap 300
   MUp
 }
 function ExOpen($path, $x, $y, $w, $h) {

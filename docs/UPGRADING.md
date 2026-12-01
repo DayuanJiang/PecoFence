@@ -173,6 +173,21 @@ With one of them chosen, the fences show Fluent or Liquid Glass there, and Setti
 says the theme file has an error: choose a style there. The choice comes back with the later
 version unless it was changed meanwhile.
 
+0.5.1 does not know 动态壁纸实时渲染 either: its first save drops the switch and 实时帧率, so
+both are back at their defaults (off, 30) when you return to the later version. The backup copy
+that 0.5.1 keeps of the later version's configuration still has them.
+
+## Going back to 0.5.3
+
+0.5.3 opens the configuration a later version saved with everything in it. It does not know
+菜单样式, and its first save drops the choice: with 紧凑 chosen, the fence menu and the tray menu
+are in the Windows 11 look again when you return to the later version. The backup copy that
+0.5.3 keeps of the later version's configuration (`backups\<date>-0.5.4.json`) still has the
+choice: restore it in Settings → 布局与备份, or choose 紧凑 again.
+
+A fence whose 显示标题栏 is 不显示 has the empty place of its title row again in 0.5.3: its icons
+stand 36 pixels lower there (at 100 %). They are back at the top edge with the later version.
+
 ## Going back to an earlier version from a later one
 
 Versions after 0.3.1 record at every save which version made it (`savedBy` in

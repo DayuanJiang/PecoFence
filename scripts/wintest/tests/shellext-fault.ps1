@@ -29,11 +29,16 @@
 #      run.sh --bin target/wintest-bin-debug --var Part=S) does not end the run
 #   O  a crash in PecoFence's own code (the test script's `crash` line) is left to Windows
 #      Error Reporting as before: Windows records it, the process ends when that is done
+#   K  an extension registered for one kind of file that faults whenever that kind's menu is
+#      built (feedback #269: AutoCAD's handler for its drawings): the menu built in the
+#      background after a start is for one file only, so the start does not call it; 0.5.2
+#      went on to one file of each other kind, ended there two seconds after the start and
+#      came back with the Windows part of all item menus off
 #   L  the log says once per run which operation loaded the extension, and the log a user
 #      sends with a report keeps the DLL's name
 # Parts: run.sh --var Part=D ... (default: all). About 4 minutes.
 $PfAllowLogErrors = $true
-if (-not $Part) { $Part = 'LDCFMAHO' }
+if (-not $Part) { $Part = 'LDCFMAHOK' }
 trap { PfTrap $_; continue }
 
 Add-Type @'
@@ -406,7 +411,14 @@ if ($dll -and $Part -match 'F') {
   Check 'F the process ends with the exception''s code and the watchdog starts PecoFence again' ($w['code'] -eq 'C0000005' -and $restarted -and [int]$w['fences'] -ge 0) "after the click: exit $($w['exit']) ms (code $($w['code'])), new process $($w['born']) ms, its first fence $($w['fences']) ms"
   # The watchdog starts PecoFence first, and that run takes over the hidden icons: Windows'
   # own icons do not show in between (they did for 0.3 s), and the fences are back sooner.
-  Check 'F the fences are back within a second of the click, and Windows'' own icons never show in between' ([int]$w['icons'] -lt 0 -and [int]$w['fences'] -ge 0 -and [int]$w['fences'] -lt 1000) "first fence $($w['fences']) ms after the click; Windows' icons seen at $($w['icons']) ms (-1 = never)"
+  # Counted from the crash line. How long Windows takes to build the menu up to the faulting
+  # extension is the box's: 0.2 s on a box that has run for a while, 0.4 to 0.5 s in the first
+  # such job, 2.6 s as the first job after the box started, 0.8 and 1.3 s on boxes made from
+  # an image, and the same for 0.5.2, 0.5.3 and main (2026-12-01; this check counted from the
+  # click with a bound of 1 s and failed there). From the crash line to the first fence it
+  # took 215 to 243 ms in all 19 of those runs.
+  $back = if ($crashMs -ge 0 -and [int]$w['fences'] -ge 0) { [int]$w['fences'] - $crashMs } else { -1 }
+  Check 'F the fences are back within half a second of the crash, and Windows'' own icons never show in between' ([int]$w['icons'] -lt 0 -and $back -ge 0 -and $back -lt 500) "first fence $back ms after the crash line ($($w['fences']) ms after the click, the crash line at $crashMs ms); Windows' icons seen at $($w['icons']) ms (-1 = never)"
   # Left to Windows Error Reporting, the dead process stayed 1 to 2 s on this box (about 50 s
   # on the PC of GitHub #167).
   $dead = [int]$w['exit'] - $crashMs
@@ -667,6 +679,63 @@ if ($Part -match 'O') {
   Start-Sleep -Seconds 3
   if (-not [W]::IconsVisible()) { [W]::ToggleIcons(); Start-Sleep -Seconds 1 }
   Remove-Item "$env:LOCALAPPDATA\PecoFence\crash-*.dmp" -ErrorAction SilentlyContinue
+}
+
+if ($dll -and $Part -match 'K') {
+  Case 'K a menu extension of one kind of file that faults whenever that kind''s menu is built'
+  # The extension only for .pfk files, as a program registers a handler for its own documents
+  # (feedback #269: AutoCAD's for its drawings); its entries for every file and folder go.
+  foreach ($k in $ExtKeys) { & reg.exe delete $k /f 2>$null | Out-Null }
+  & reg.exe add 'HKCU\Software\Classes\.pfk' /ve /d 'PfFaultKind' /f | Out-Null
+  & reg.exe add 'HKCU\Software\Classes\PfFaultKind\shellex\ContextMenuHandlers\PfFaultTest' /ve /d $ExtClsid /f | Out-Null
+  ExtDisarm
+  Remove-Item $SxMarker -ErrorAction SilentlyContinue
+  PfStart
+  Pf settings set featureTips false | Out-Null
+  ClearFences | Out-Null
+  # A shortcut to a program (the file the background menu is built for) beside a file of that
+  # kind and a text file.
+  $kn = @('sx k0 notepad.lnk', 'sx k1 图纸.pfk', 'sx k2 预算.txt')
+  DeskLink $kn[0] | Out-Null
+  SxFence 'SxK' '300,200,520,170' $kn
+  PfQuit
+  Start-Sleep -Seconds 2
+  Remove-Item $Stamp -ErrorAction SilentlyContinue
+  # Set to fault whenever its menu is built, before the start.
+  ExtArm 'QueryContextMenu'
+  SxPlain
+  $p1 = Get-Process pecofence | Select-Object -First 1
+  # Twelve seconds: the background menu is built two seconds after the start.
+  $watch = [SxMon]::Watch($p1.Id, 12)
+  Log "watch: $watch"
+  $w = @{}; foreach ($kv in ($watch -split ' ')) { $a = $kv -split '=', 2; $w[$a[0]] = $a[1] }
+  $p2 = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
+  $same = [bool]($p2 -and $p2.Id -eq $p1.Id)
+  $prev = "$env:LOCALAPPDATA\PecoFence\pecofence.$PfInst.prev.log"
+  $crashLine = @(@($prev, (PfLogPath)) | Where-Object { Test-Path $_ } | ForEach-Object { Get-Content $_ -Encoding UTF8 } | Where-Object { $_ -cmatch 'CRASH \(unhandled exception\)' }) | Select-Object -Last 1
+  $warm = SxNewLog 'shell menu (pre|not pre)warmed|shell menu prewarm failed'
+  Check 'K the start builds no menu of that kind: PecoFence runs on and the extension is not called' ($same -and [int]$w['exit'] -lt 0 -and -not $crashLine -and $warm -match 'shell menu prewarmed' -and @(ExtCalls).Count -eq 0) "same process=$same; exit $($w['exit']) ms after the start was seen (-1 = never), code $($w['code']); crash line: $(if ($crashLine -match '(code=.*?) dump=') { $Matches[1] } else { 'none' }); log: $(if ($warm -match '(shell menu.*)$') { $Matches[1] }); extension calls: $((ExtCalls) -join ', ')"
+  # Nothing was taken from the menus: a right-click on the text file has Windows' entries.
+  $p = CellPt 'SxK' 2
+  [G]::RClick($p[0], $p[1])
+  $m = MenuWin 8
+  $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
+  CloseMenus
+  Start-Sleep -Milliseconds 500
+  $off = SxNewLog 'item menus are built without the Windows part'
+  Check 'K the item menus keep their Windows part' ($texts -match 'Send to' -and -not $off -and -not (Test-Path $SxMarker)) "marker there=$(Test-Path $SxMarker); log: $(if ($off -match '(item menus.*)$') { $Matches[1] } else { 'no line about menus without the Windows part' }); menu: $texts"
+  ExtDisarm
+  if (PfAlive) { PfQuit }
+  Get-Process pecofence, pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 3
+  if (-not [W]::IconsVisible()) { [W]::ToggleIcons(); Start-Sleep -Seconds 1 }
+  Remove-Item $Stamp, $SxMarker -ErrorAction SilentlyContinue
+  Remove-Item "$env:LOCALAPPDATA\PecoFence\crash-*.dmp" -ErrorAction SilentlyContinue
+  SxClean
+  # The kind's keys go, the entries for every file and folder are back for the cleanup's count.
+  & reg.exe delete 'HKCU\Software\Classes\PfFaultKind' /f 2>$null | Out-Null
+  & reg.exe delete 'HKCU\Software\Classes\.pfk' /f 2>$null | Out-Null
+  foreach ($k in $ExtKeys) { & reg.exe add $k /ve /d $ExtClsid /f | Out-Null }
 }
 
 Case 'cleanup'

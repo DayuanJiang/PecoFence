@@ -167,6 +167,9 @@ function GoToSnapshots() {
   Chord 0x11 0x46; Start-Sleep -Milliseconds 400
   Chord 0x11 0x41; [G]::Type('快照'); Start-Sleep -Milliseconds 900
   [G]::Press(0x0D); Start-Sleep -Milliseconds 3000
+  # The pick leaves the keyboard on the row's control, whose info tip shows until a key: Shift
+  # closes it, so the keys tried next change nothing by closing it.
+  [G]::Press(0x10); Start-Sleep -Milliseconds 500
 }
 function PartK() {
   trap { PfTrap $_; continue }
@@ -261,7 +264,8 @@ function PartR() {
   if ($Rec) { Start-Sleep -Milliseconds 1500; RecStop }
   Check 'R reopened at the place and size it was closed with' ((RectText $again) -eq (RectText $leftRect) -and (RectText $leftRect) -eq '60,40 1200x780') "closed at $(RectText $leftRect), reopened at $(RectText $again); the first open was at $(RectText $first)"
   Check 'R reopened on the page it was closed on' ($ok -and $now.page -eq 'peek' -and $left.page -eq 'peek') "closed on $($left.page), reopened on $($now.page)"
-  Check 'R reopened scrolled as it was' ($left.scroll -ge 200 -and [math]::Abs($now.scroll - $left.scroll) -le 2) "closed at scroll $($left.scroll), reopened at $($now.scroll)"
+  # (The page is shorter since its rows' lines are tips: it scrolls 199 px in this window.)
+  Check 'R reopened scrolled as it was' ($left.scroll -ge 100 -and [math]::Abs($now.scroll - $left.scroll) -le 2) "closed at scroll $($left.scroll), reopened at $($now.scroll)"
 
   Case 'R: 栅栏选项… still shows that fence, beside it'
   CloseSettings; Start-Sleep -Seconds 1

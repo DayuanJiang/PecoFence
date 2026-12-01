@@ -13,6 +13,17 @@ const DELETE_HOLD: Duration = Duration::from_millis(1500);
 /// How often a gone folder shown in a fence is looked for (`check_missing_portals`).
 const PORTAL_BACK_MS: u32 = 1500;
 
+/// How long Windows answers the listing of a folder on a share from the copy it has (the SMB
+/// client's directory cache): the pointer coming onto a fence again sooner asks for nothing.
+const SHARE_LISTING_KEPT: Duration = Duration::from_secs(10);
+
+/// True for a folder on a share (`\\server\share`, a mapped network drive). Its server may send
+/// no change notices at all (a scanner's or a NAS's share), and asking for it can keep the
+/// caller waiting until the network gives up.
+fn on_share(dir: &Path) -> bool {
+    matches!(shell::drive_kind(dir), "network" | "unc")
+}
+
 /// Starts a watcher on `dir` whose batches land in `pending` and poke the control window.
 pub(super) fn start_watcher(
     dir: &Path,
@@ -133,6 +144,11 @@ impl App {
             }
         }
         self.portal_watchers.retain(|_, (_, w)| w.is_running());
+        // A folder on a share is read again, whatever its watcher says.
+        let ids: Vec<FenceId> = self.state.fences().iter().map(|f| f.id).collect();
+        for id in ids {
+            self.read_share_portal(id, "minute");
+        }
         // A watcher follows its folder when the folder is renamed or moved away, and keeps
         // running there: a local portal whose folder is no longer the one at its path drops
         // it and reads the path again (missing, or the new folder made there).
@@ -185,6 +201,7 @@ impl App {
     /// before the user acts on icons whose files are no longer there. One file-system call
     /// per entry of the pointer, for folders on fixed drives only.
     pub(super) fn portal_pointer_in(&mut self, fence: FenceId) {
+        self.read_share_portal(fence, "pointer");
         let moved = self
             .portal_watchers
             .get(&fence)
@@ -193,6 +210,123 @@ impl App {
             tracing::info!(%fence, "folder shown in a fence is no longer at its path; noticed as the pointer came onto it");
             self.revive_watchers();
         }
+    }
+
+    /// Lists the folder `id` shows again when it is on a share: once a minute
+    /// (`revive_watchers`), as the pointer comes onto the fence, and on F5. False when the
+    /// folder is not on a share.
+    ///
+    /// Windows answers every listing of a folder on a share from the copy it has, in every
+    /// program, for as long as a watch that was started after that copy is under way; a server
+    /// that sends no change notices (a scanner's or a NAS's share) never ends that watch. A
+    /// fence on such a folder showed what was there when PecoFence started, and F5 changed
+    /// nothing (feedback #267). So the watch of ours is ended, a new one started and the folder
+    /// listed after it, which Windows asks the server for. Both happen on a thread of their
+    /// own: a share that no longer answers keeps them waiting until the network gives up, and
+    /// the fences go on meanwhile. One listing per folder at a time. `by`: what asked.
+    pub(super) fn read_share_portal(&mut self, id: FenceId, by: &'static str) -> bool {
+        let Some(dir) = self.state.portal_path(id).filter(|d| on_share(d)) else {
+            return false;
+        };
+        if let Some((began, under_way)) = self.share_reads.get(&dir) {
+            let waited = began.elapsed();
+            if *under_way {
+                // A listing asked for a moment ago serves (another fence on the same folder);
+                // one that takes seconds gets a line.
+                if waited >= Duration::from_secs(5) {
+                    tracing::info!(%id, by, waited_s = waited.as_secs(), "folder on a share is still being read; not asked again");
+                }
+                return true;
+            }
+            if by == "pointer" && waited < SHARE_LISTING_KEPT {
+                return true;
+            }
+        }
+        // A watch that has ended (the server takes none) is left to `revive_watchers`: no
+        // watch is under way then, and the listing is the server's.
+        let watches = self.portal_watchers.len();
+        self.portal_watchers
+            .retain(|_, (d, w)| *d != dir || !w.is_running());
+        let rewatch = self.portal_watchers.len() < watches;
+        tracing::debug!(%id, by, rewatch, "folder on a share is read again");
+        let started = Instant::now();
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        let pending = self.fs_pending.clone();
+        let folder = dir.clone();
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-share-read".into())
+            .spawn(move || {
+                let control_hwnd = HWND(control as *mut core::ffi::c_void);
+                let watcher = rewatch.then(|| {
+                    start_watcher(&folder, control_hwnd, pending).map_err(|e| e.to_string())
+                });
+                let entries = shell::enumerate_folder(&folder);
+                // As `AppState::refresh_portal` tells a folder that is gone from an empty one.
+                let missing = entries.is_empty() && !folder.is_dir();
+                let job: super::light_host::UiJob = Box::new(move |app: &mut App| {
+                    app.share_portal_read(folder, watcher, entries, missing, started)
+                });
+                Self::post_job(&jobs, control, job);
+            });
+        match spawned {
+            Ok(_) => {
+                self.share_reads.insert(dir, (started, true));
+                self.activity.share_reads += 1;
+            }
+            Err(e) => tracing::warn!(error = %e, "folder on a share: no thread to read it"),
+        }
+        true
+    }
+
+    /// The watch and the listing `read_share_portal` asked for have come: every fence that
+    /// shows `dir` now takes the listing (two fences on one folder share its items).
+    fn share_portal_read(
+        &mut self,
+        dir: PathBuf,
+        watcher: Option<std::result::Result<DirWatcher, String>>,
+        entries: Vec<shell::DesktopEntry>,
+        missing: bool,
+        started: Instant,
+    ) {
+        if let Some(read) = self.share_reads.get_mut(&dir) {
+            read.1 = false;
+        }
+        let ids: Vec<FenceId> = self
+            .state
+            .fences()
+            .iter()
+            .filter(|f| self.state.portal_path(f.id).as_deref() == Some(dir.as_path()))
+            .map(|f| f.id)
+            .collect();
+        match watcher {
+            Some(Ok(w)) => {
+                if let Some(first) = ids.first() {
+                    self.watcher_retry.remove(&dir);
+                    self.portal_watchers.insert(*first, (dir.clone(), w));
+                }
+            }
+            Some(Err(e)) => {
+                tracing::warn!(place = shell::path_place(&dir), error = %e, "portal watcher failed");
+                // As in `ensure_portal_watchers`: a share that kept the try waiting is tried
+                // again later and later.
+                if started.elapsed() > Duration::from_secs(1) {
+                    self.back_off_watcher(dir.clone());
+                }
+            }
+            None => {}
+        }
+        let mut changed = Vec::new();
+        for id in ids {
+            if self
+                .state
+                .set_portal_listing(id, &dir, entries.clone(), missing, started)
+            {
+                changed.push(id);
+            }
+        }
+        // Another fence on the same folder, or a watch that had ended, gets its watch here.
+        self.ensure_portal_watchers();
+        self.refresh_portal_fences(&changed);
     }
 
     /// While a fence shows a folder that is gone (deleted, renamed away, an undo yet to come),
@@ -672,7 +806,10 @@ impl App {
         let active = self.state.active_tab_of(host);
         let portal = self.state.portal_path(active).is_some();
         if portal {
-            self.state.refresh_portal(active);
+            // A folder on a share is listed away from this thread, behind a new watch.
+            if !self.read_share_portal(active, "f5") {
+                self.state.refresh_portal(active);
+            }
             // A watcher that exited with its folder is started again now that the user asks,
             // an unreachable folder's too.
             self.portal_watchers.retain(|_, (_, w)| w.is_running());

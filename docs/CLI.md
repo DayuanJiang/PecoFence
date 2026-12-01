@@ -186,9 +186,10 @@ tint), `titleColor` theme/tint/white/black/`"#RRGGBB"`, `titleSize` small/normal
 boxes and clickable rows, 12/14/18/24 DIPs; normal by default; other fences refuse it, and a
 clock's text follows the size of its fence instead),
 `titleOnHover` default/hover/always/never (hover: the title row folds away until the pointer is over the
-fence; never: it stays away under the pointer too, and its place still moves the fence and opens the fence
-menu; a rolled-up fence and a Peek still show it, and so does the pointer on a fence whose tabs run
-along the top, as with hover; default follows `rollUp.titleOnHover`), `transparentOnHover` (a fence whose `opacity` is
+fence; never: the open fence has no title row, its content starts at its top edge and that edge moves
+it; rolled up it is its title row, and a rename or a fence dragged onto its top brings the row for that
+time; a fence whose tabs run along the top keeps the row, which the pointer brings as with hover;
+default follows `rollUp.titleOnHover`), `transparentOnHover` (a fence whose `opacity` is
 transparent stays transparent while the pointer is over it: no glass, rim or shadow, and a title
 row hidden by `titleOnHover` stays hidden, though it still moves the fence; off by default; no
 effect at another opacity), `layout` icons/list/details,
@@ -301,8 +302,8 @@ hidden when PecoFence exits, so they do not flash at the next sign-in; default o
 `hideInboxWhenIconsShown` (while `hideRealIcons` is off, the inbox
 fence shows no window and its items only show among the Windows desktop icons; a tab or a host of
 tabs stays; default off), `offerNewFence` (a rectangle drawn on empty desktop that touches no fence
-shows two small buttons at its bottom-right corner, 「新建栅栏」 and 「在此显示文件夹…」;
-default on), `featureTips` (「功能提示」: one-time cards in the corner when a
+and is large enough for one, 160 x 128 at 100 %, shows two small buttons beside the corner where
+the mouse button went up, 「新建栅栏」 and 「在此显示文件夹…」; default on), `featureTips` (「功能提示」: one-time cards in the corner when a
 feature would help, such as rolling up fences once there are many, showing a folder opened often on
 the desktop, or a rule for files of one type dragged into one fence; each shows once; default on),
 `undoNotices` (「撤销提示」: the card with 撤销 after a fence is deleted from its menu, after
@@ -330,6 +331,10 @@ while `peek.enabled` is on; default off), `quickHide.enabled`,
 `menuColor` (「菜单颜色」: followMode/light/dark: the colours of every popup menu of PecoFence, the
 tray menu and the fence and item menus with the entries Windows adds, and their tips; followMode
 takes the light or dark of `theme`; Windows 10 before 1903 keeps light menus; default followMode),
+`menuStyle` (「菜单样式」: windows11/compact: the fence menu and the tray menu in the look of Windows
+11's menus, or compact, as Windows draws its own menus; from the next menu that opens; on
+Windows 10, under a high-contrast theme and with the environment variable `PECOFENCE_CLASSIC_MENUS`
+set the menus are compact whatever it says; default windows11),
 `idleOpacity` (「闲置时的不透明度」: the strength a fence fades to while the pointer is not over it and
 nothing is being done in it, 0.1 to 1; 1 = fences never fade, the default; the settings page offers 1,
 0.7, 0.45 and 0.25),
@@ -855,12 +860,13 @@ Everything talks to the running app except `describe`, `skill`, `paths`, `log` a
 - `paths` prints where the files are: `config` (from the running instance when one answers,
   `"source": "status"`; else the default `%APPDATA%\PecoFence\config.json`, `"source": "default"`),
   `configDir`, `backupsDir`, `log` (`%LOCALAPPDATA%\PecoFence\pecofence[.<instance>].log`),
-  `previousLog` (the last run's, `pecofence[.<instance>].prev.log`), `shareLog` (what the
+  `previousLog` (the last run's, or the earlier part of this run once its log reached 16 MB,
+  `pecofence[.<instance>].prev.log`), `shareLog` (what the
   feedback page may send, `pecofence[.<instance>].share.log`), `logDir`, and the `crashDumps`
   (`crash-*.dmp`) found there.
 - `log [-n N] [-f]` prints the last `N` lines of that log as plain text (the one command whose
-  stdout is not JSON) and, with `-f`, follows it like `tail -f` until Ctrl+C. A restarted app
-  starts a new file (the old one becomes `previousLog`); `-f` starts over from the top when
+  stdout is not JSON) and, with `-f`, follows it like `tail -f` until Ctrl+C. A restarted app, or
+  a log that reached 16 MB, starts a new file (the old one becomes `previousLog`); `-f` starts over from the top when
   that happens.
 - `config check [FILE]` parses and validates a `config.json` or `config export` file exactly like
   the app would (exit 1 with `validation_failed` when the app would refuse it), then lints what

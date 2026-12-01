@@ -838,6 +838,9 @@ impl App {
         self.state
             .set_title_on_hover(host, on, row == TitleRow::Never);
         self.apply_fence_appearance(host);
+        // 「不显示」 takes the title row out of the open fence, and another choice puts it back:
+        // a fence with 自动高度 is that much shorter or taller.
+        self.apply_auto_height(host);
         self.schedule_save();
     }
 

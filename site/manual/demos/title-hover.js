@@ -27,7 +27,7 @@
         { ic: '\uE90E', t: '显示托盘图标', s: '关闭后，任务栏角落不再显示 PecoFence 的图标，有通知要提醒你时才暂时出现。要打开设置，再启动一次 PecoFence；要退出，点下面的“退出”', on: true },
         { ic: '\uE8A9', t: 'Windows 桌面图标', s: 'Windows 自己的图标不显示，桌面上的文件都由 PecoFence 显示', v: '隐藏（推荐）', o: { gap: 1 } },
         { t: '退出 PecoFence 时保持 Windows 桌面图标隐藏', s: '打开后，下次登录时桌面图标不会闪现。PecoFence 没有运行时桌面上没有图标；要恢复，右键桌面选“查看”→“显示桌面图标”', on: false, o: { indent: 22 } },
-        { ic: '\uE8B3', t: '在桌面空白处拖出矩形时显示“新建栅栏”按钮', s: '在矩形右下角显示“新建栅栏”和“在此显示文件夹…”，几秒后消失。关闭后拖出矩形只用来框选', on: true },
+        { ic: '\uE8B3', t: '在桌面空白处拖出矩形时显示“新建栅栏”按钮', s: '松开鼠标后在矩形旁边显示“新建栅栏”和“在此显示文件夹…”，几秒后消失。关闭后拖出矩形只用来框选', on: true },
         { ic: '\uE7C4', t: '每个虚拟桌面各用一套栅栏', s: '打开后，新建的栅栏只在当前虚拟桌面显示。已有的栅栏不变，可以在栅栏右键菜单或“栅栏”页里改', on: false },
         { ic: '\uE82F', t: '功能提示', s: '用得上某个功能时提示一次，例如栅栏多了可以收起、常开的文件夹可以放到桌面上。每条只出现一次', on: true },
     ];
@@ -99,14 +99,13 @@
         SM.h3(g, '隐藏栅栏');
         toggleCard(g, QUICK_HIDE);
         // the shortcut box and 包含 Win 键 go under the text, as the page wraps them when narrow
-        const wd = SM.card(g, { ...WINDOWS_DESKTOP, h: 64, textW: g.cardW - 34 - 12 });
+        const wd = SM.card(g, { ...WINDOWS_DESKTOP, h: 51, textW: g.cardW - 34 - 12 });
         wd.t.style.top = '7px';
-        wd.s.style.top = '22px';
         wd.n.querySelector('.set-ic').style.top = '8px';
-        const winKey = SM.ctrl(wd, 'set-chk', 40, 13, { right: 10, top: 41, label: null });
+        const winKey = SM.ctrl(wd, 'set-chk', 40, 13, { right: 10, top: 28, label: null });
         el('i', null, winKey.n);
         SM.grow(winKey, Math.ceil(SM.natW(el('span', null, winKey.n, T('包含 Win 键')))) + 16);
-        SM.button(wd, '未设置', 120, { right: 22 + winKey.w, top: 37 }).v.style.color = '#8a8a8a';
+        SM.button(wd, '未设置', 120, { right: 22 + winKey.w, top: 24 }).v.style.color = '#8a8a8a';
         selectCard(g, { ic: '\uE7C4', t: '显示桌面 (Win+D) 时', v: '保持栅栏可见' });
 
         SM.h3(g, '收起与展开');
@@ -142,8 +141,9 @@
             const c = SM.ctrl(tint, 'set-sw' + (hex ? '' : ' none on'), 15, 15, { right: 10 + (SWATCHES.length - 1 - i) * 19.5, label: null });
             if (hex) c.n.style.background = '#' + hex;
         });
-        // 只给标题栏上色 shows only with a tint, 标签页颜色 only with tabs
-        SM.select(SM.card(f, { ic: '', t: '标题颜色', s: '要跟随色调，请先选一种色调', textW: 190 }), '跟随主题', 100);
+        // 只给标题栏上色 shows only with a tint, 标签页颜色 only with tabs. The line of 标题颜色 is the
+        // reason why 跟随色调 is greyed for a fence without a 色调: it shows in the row (keep).
+        SM.select(SM.card(f, { ic: '', t: '标题颜色', s: '要跟随色调，请先选一种色调', keep: true, textW: 190 }), '跟随主题', 100);
         SM.select(SM.card(f, { ic: '', t: '标题字号', s: '栅栏标题和标签页文字的大小', textW: 190 }), '标准', 100);
         const mode = SM.select(SM.card(f, { ic: '', t: '显示标题栏', s: '鼠标悬停时显示：平时隐藏标题栏，鼠标移到栅栏上才出现',
             textW: f.cardW - 34 - 120 - 24 }), OPTIONS[0], 120);

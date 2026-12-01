@@ -25,6 +25,7 @@
         min: svg('0 0 10 10', `<path d="M.5 5h9" ${stroke} stroke-width="1"/>`),
         max: svg('0 0 10 10', `<rect x="1" y="1" width="8" height="8" rx="1" ${stroke} stroke-width="1"/>`),
         close: svg('0 0 10 10', `<path d="m1 1 8 8M9 1 1 9" ${stroke} stroke-width="1"/>`),
+        info: svg('0 0 12 12', `<circle cx="6" cy="6" r="5" ${stroke} stroke-width="1"/><path d="M6 5.5v3" ${stroke} stroke-width="1.1"/><circle cx="6" cy="3.6" r=".7" fill="currentColor"/>`),
         ok: svg('0 0 12 12', '<circle cx="6" cy="6" r="6" fill="#0f7b0f"/><path d="m3.4 6.2 1.7 1.7 3.5-3.6" fill="none" ' +
             'stroke="#fff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>'),
     };
@@ -175,9 +176,12 @@
         return b;
     };
 
-    // A settings card: optional glyph, title and description, controls added with ctrl().
+    // A settings card: optional glyph and title, controls added with ctrl(). `s` is the row's
+    // explanation: as on the page it does not show in the row, an info mark after the title
+    // stands for it (the page shows it as that mark's tip). With `keep` the line shows under the
+    // title, as the page keeps it: data, a state, a list's own text.
     // `textW` keeps the text clear of the controls on the right.
-    function card(pg, { ic, t, s, h = 40, textW = 190, indent = 0, gap = 3 }) {
+    function card(pg, { ic, t, s, keep = false, h = 40, textW = 190, indent = 0, gap = 3 }) {
         const b = block(pg, 'set-card', h, gap);
         const x0 = ic ? 34 : 12 + indent;
         b.x0 = x0;
@@ -186,18 +190,23 @@
             const g = el('span', 'set-ic', b.n, ic);
             g.style.top = (h / 2 - 6.5) + 'px';
         }
-        const ty = s ? h / 2 - 14 : h / 2 - 7.5;
+        const line = s != null && keep;
+        const ty = line ? h / 2 - 14 : h / 2 - 7.5;
         if (t != null) {
             b.t = el('div', 'set-t', b.n, T(t));
             b.t.style.left = x0 + 'px';
             b.t.style.top = ty + 'px';
             b.t.style.width = textW + 'px';
         }
-        if (s != null) {
+        if (line) {
             b.s = el('div', 'set-s', b.n, T(s));
             b.s.style.left = x0 + 'px';
             b.s.style.top = (ty + 15) + 'px';
             b.s.style.width = textW + 'px';
+        } else if (s != null && t != null) {
+            b.info = el('span', 'set-info', b.n);   // placed after the title's last character by fitText
+            b.info.innerHTML = ICON.info;
+            b.info.title = T(s);
         }
         return b;
     }
@@ -215,11 +224,19 @@
         for (const n of [b.t, b.s]) {
             if (!n) continue;
             const top = parseFloat(n.style.top) || 0, bottom = top + 15;
-            let lim = b.textW;
+            let lim = b.textW, room = b.pg.cardW - b.x0 - 6;   // room: to the card's edge or a control on the line
             for (const c of b.ctrls) {
                 if (!FIT.some(k => c.n.classList.contains(k)) || c.top >= bottom || c.top + c.h <= top) continue;
                 const x = c.left != null ? c.left : b.pg.cardW - c.right - c.w;
-                if (x > b.x0) lim = Math.min(lim, x - b.x0 - (GAP[c.n.classList[0]] || 0));
+                if (x > b.x0) room = Math.min(room, x - b.x0 - (GAP[c.n.classList[0]] || 0));
+            }
+            lim = Math.min(lim, room);
+            // The info mark follows the title's last character, in the room beside the title; the
+            // title gives way only when the two do not fit.
+            if (n === b.t && b.info) {
+                lim = Math.min(lim, room - 14);
+                b.tw = b.tw || natW(n);
+                Object.assign(b.info.style, { left: b.x0 + Math.min(b.tw || lim, Math.max(0, lim)) + 3 + 'px', top: top + 2 + 'px' });
             }
             n.style.width = Math.max(0, lim) + 'px';
         }

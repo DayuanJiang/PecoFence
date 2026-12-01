@@ -484,23 +484,35 @@ impl App {
         let key = match (player, file) {
             (Some(name), _) => name.to_string(),
             (None, Some(file)) => file.to_string_lossy().to_ascii_lowercase(),
-            (None, None) => class,
+            (None, None) => class.clone(),
         };
-        // Asked once per window: Windows' answer for a window does not change.
-        let offered = match self.live_offer.get() {
-            Some((asked, offered)) if asked == live.hwnd => offered,
-            _ => {
-                let offered = live_capture::offered(hwnd);
-                self.live_offer.set(Some((live.hwnd, offered)));
-                offered
-            }
-        };
+        // The settings page's line points to the switch where it would work. With the switch
+        // off that line is all Windows.Graphics.Capture is asked for: only while the page is
+        // open and a graphics card draws the fences (0.5.2 asked at every start, which ended
+        // the program on Windows 10, feedback #265). Asked once per window: Windows' answer
+        // for a window does not change.
+        let offer = self.settings.is_some()
+            && !self.state.config.settings.live_wallpaper.realtime
+            && !self.ctx.stack.software()
+            && match self.live_offer.get() {
+                Some((asked, offered)) if asked == live.hwnd => offered,
+                _ => {
+                    let asked = live_capture::asked_here();
+                    let offered = asked && live_capture::offered(hwnd);
+                    tracing::info!(
+                        %class,
+                        asked,
+                        offered,
+                        "real-time live wallpaper: whether Windows hands the player's window out, for the settings page's line"
+                    );
+                    self.live_offer.set(Some((live.hwnd, offered)));
+                    offered
+                }
+            };
         Some(LiveNote {
             unreadable: self.live_unreadable(live),
             realtime: self.live_streamable(live.hwnd),
-            offer: !self.state.config.settings.live_wallpaper.realtime
-                && offered
-                && !self.ctx.stack.software(),
+            offer,
             player,
             key,
             monitor: live.monitor,
@@ -634,6 +646,9 @@ impl App {
                 (Some((hwnd, _)), known) => {
                     let entry = known.unwrap_or_else(|| {
                         let class = desktop::class_name(hwnd);
+                        // The log says once whether this Windows is asked for a real-time
+                        // stream at all (the build decides; nothing is asked here).
+                        live_capture::asked_here();
                         tracing::info!(
                             monitor = ?m.rect,
                             class = %class,

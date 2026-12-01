@@ -657,8 +657,8 @@ impl PopupMenu {
 
     /// This menu holds only PecoFence's own entries: where Windows 11 draws its own menus in
     /// its new look, the rows of this menu and of its submenus are drawn in that look too
-    /// (`menu_w11`); on Windows 10, under a high-contrast theme and with
-    /// `PECOFENCE_CLASSIC_MENUS` set they stay Windows' to draw.
+    /// (`menu_w11`); with 菜单样式 set to 紧凑, on Windows 10, under a high-contrast theme and
+    /// with `PECOFENCE_CLASSIC_MENUS` set they stay Windows' to draw.
     pub fn windows_11_look(&self) -> &Self {
         self.windows_11_look.set(true);
         self
@@ -670,7 +670,9 @@ impl PopupMenu {
             return;
         }
         if let Some(reason) = crate::menu_w11::classic_reason() {
-            tracing::info!(look = "classic", reason, "popup menu look");
+            // `forced`: the menus are classic whatever 菜单样式 says.
+            let forced = crate::menu_w11::forced_classic().is_some();
+            tracing::info!(look = "classic", reason, forced, "popup menu look");
             return;
         }
         let monitor = crate::monitors::query(crate::monitors::monitor_from_point(x, y));
@@ -692,7 +694,7 @@ impl PopupMenu {
             &crate::menu_w11::Look {
                 dpi,
                 dark,
-                text_face: crate::fonts::han_text_face(),
+                han_face: crate::fonts::han_menu_face(),
                 check: handle(&marks[0]),
                 dot: handle(&marks[1]),
                 arrow: handle(&marks[2]),
@@ -987,6 +989,7 @@ impl PopupMenu {
                 MENU_FOREGROUND_CHECK_MS,
                 Some(check_menu_foreground),
             );
+            MENU_ON_SCREEN.with(|at| at.set(None));
             let shown = Instant::now();
             let cmd = TrackPopupMenuEx(
                 self.hmenu,
@@ -1005,9 +1008,14 @@ impl PopupMenu {
             MENU_TIME_US.fetch_add(open.as_micros() as u64, Ordering::Relaxed);
             let _ = PostMessageW(Some(owner), WM_NULL as u32, WPARAM(0), LPARAM(0));
             let lost = MENU_FOREGROUND_LOST.with(|n| n.get()) >= MENU_FOREGROUND_CHECKS;
+            // From the call to the menu's first idle moment: drawn, with nothing left to do.
+            let on_screen_ms = menu_on_screen_at().map_or(-1, |at| {
+                at.saturating_duration_since(shown).as_millis() as i64
+            });
             tracing::info!(
                 cmd = cmd.0,
                 open_ms = open.as_millis() as u64,
+                on_screen_ms,
                 foreground_step = foreground_step.unwrap_or(0),
                 check_timer = timer != 0,
                 closed_for_lost_foreground = lost,
@@ -1028,6 +1036,27 @@ impl PopupMenu {
         crate::menu_w11::end();
         cmd
     }
+}
+
+thread_local! {
+    /// When the popup menu this thread showed last was idle for the first time; `None` while
+    /// it is still being made ready and when it closed before that.
+    static MENU_ON_SCREEN: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// The open popup menu has nothing left to do for the first time (its owner's
+/// `WM_ENTERIDLE`): it is on screen, and what the user waited for after the click is over.
+pub(crate) fn menu_idle() {
+    if MENU_ON_SCREEN.with(|at| at.get()).is_none() {
+        MENU_ON_SCREEN.with(|at| at.set(Some(Instant::now())));
+        crate::menu_time::on_screen();
+    }
+}
+
+/// When the popup menu this thread showed last was on screen (see [`menu_idle`]); `None`
+/// when it closed before that.
+pub fn menu_on_screen_at() -> Option<Instant> {
+    MENU_ON_SCREEN.with(|at| at.get())
 }
 
 /// The mouse buttons for the log: as this thread's key state has them / as they are.

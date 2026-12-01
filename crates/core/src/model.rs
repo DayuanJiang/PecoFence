@@ -189,6 +189,10 @@ pub struct Settings {
     /// entries Windows adds, their tips), on their own or following `theme`.
     #[serde(default)]
     pub menu_color: MenuColor,
+    /// 菜单样式: the fence menu and the tray menu in the look of Windows 11's menus, or
+    /// compact, as Windows draws its own menus.
+    #[serde(default)]
+    pub menu_style: MenuStyle,
     /// Whole-fence opacity while idle (0.1..1); 1 disables hover fading.
     #[serde(
         default = "default_idle_opacity",
@@ -248,9 +252,9 @@ pub struct Settings {
     /// type dragged into one fence). Off shows none of them; the first start's tips stay.
     #[serde(default = "default_true")]
     pub feature_tips: bool,
-    /// 撤销提示: after a fence delete, 「立即应用」 of the rules or a fence sent to another
-    /// virtual desktop, a card with 撤销 shows in the corner for 10 seconds. Off shows none;
-    /// Ctrl+Z on a fence still undoes.
+    /// 撤销提示: the first fence delete, the first 「立即应用」 of the rules and the first fence
+    /// sent to another virtual desktop each show a card with 撤销 in the corner for 10 seconds,
+    /// once ever. Off shows none; Ctrl+Z on a fence still undoes.
     #[serde(default = "default_true")]
     pub undo_notices: bool,
     /// 自动检查更新 (installer and ZIP editions): about a minute after start and then once a day,
@@ -548,6 +552,7 @@ impl Default for Settings {
             zoom: Zoom::default(),
             theme: ThemeSetting::FollowWindowsMode,
             menu_color: MenuColor::FollowMode,
+            menu_style: MenuStyle::Windows11,
             idle_opacity: 1.0,
             theme_style: ThemeStyle::Fluent,
             custom_theme: None,
@@ -614,6 +619,19 @@ pub enum MenuColor {
     FollowMode,
     Light,
     Dark,
+}
+
+/// 菜单样式. The item menu is Windows' classic menu in both: most of its entries are Windows'
+/// and other programs'. So are all menus on Windows 10 and under a high-contrast theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum MenuStyle {
+    /// Rows 32 DIPs tall with a rounded highlight, as Windows 11 draws its own menus.
+    #[default]
+    Windows11,
+    /// 紧凑. The menus Windows draws: the compact ones of every version before 0.5.2.
+    Compact,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1162,8 +1180,11 @@ pub struct AppearanceOverride {
     /// `rollUp.titleOnHover`).
     #[serde(default)]
     pub title_on_hover: Option<bool>,
-    /// 「显示标题栏」 → 「不显示」 (feedback #208): the title row never shows, the pointer does
-    /// not bring it either; its place still moves the fence. `title_on_hover` is then unused.
+    /// 「显示标题栏」 → 「不显示」 (feedback #208, GitHub #283): the open fence has no title row,
+    /// its content starts at its top edge and that edge moves the fence. Rolled up it is its
+    /// title row; a rename or a fence held over its top to merge brings the row for that time;
+    /// with tabs along the top the row's place stays and the pointer brings it.
+    /// `title_on_hover` is then unused.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub title_hidden: bool,
     /// The tint washes only the title row instead of the whole glass.
@@ -3448,9 +3469,11 @@ mod tests {
         json.as_object_mut().unwrap().remove("labelColor");
         json.as_object_mut().unwrap().remove("customTheme");
         json.as_object_mut().unwrap().remove("menuColor");
+        json.as_object_mut().unwrap().remove("menuStyle");
         let legacy: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(legacy.theme_style, ThemeStyle::Fluent);
         assert_eq!(legacy.menu_color, MenuColor::FollowMode);
+        assert_eq!(legacy.menu_style, MenuStyle::Windows11);
         assert_eq!(legacy.custom_theme, None);
         assert_eq!(legacy.title_align, TitleAlign::Left);
         assert_eq!(legacy.tab_bar, TabBar::Top);
@@ -3466,11 +3489,13 @@ mod tests {
                 theme_style: ThemeStyle::LiquidGlass,
                 label_color: LabelColor::White,
                 menu_color: MenuColor::Light,
+                menu_style: MenuStyle::Compact,
                 ..legacy.clone()
             };
             let json = serde_json::to_value(&settings).unwrap();
             assert_eq!(json["themeStyle"], "liquidGlass");
             assert_eq!(json["menuColor"], "light");
+            assert_eq!(json["menuStyle"], "compact");
             assert_eq!(json["labelColor"], "white");
             assert_eq!(serde_json::from_value::<Settings>(json).unwrap(), settings);
         }

@@ -135,12 +135,20 @@ function TrayIconRect() {
   Log ("tray: no PecoFence icon; taskbar names: " + (($all | Where-Object { $_.Current.Name } | ForEach-Object { "$($_.Current.Name) [$($_.Current.ControlType.ProgrammaticName)]" }) -join ' | '))
   return $null
 }
+# A right-click that opens no menu is made once more: on a box that was just launched the
+# click after the hidden icons' window opened reached nobody (2026-12-01, shellext-menu-off:
+# PecoFence's log has no tray message in those 6 s, the window stood open with the icon in it).
 function TrayMenu() {
   [G]::MoveTo(700, 450); Start-Sleep -Milliseconds 200
-  $r = TrayIconRect
-  if (-not $r) { return [IntPtr]::Zero }
-  [G]::RClick([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
-  return (MenuWin 5)
+  for ($try = 0; $try -lt 2; $try++) {
+    $r = TrayIconRect
+    if (-not $r) { return [IntPtr]::Zero }
+    [G]::RClick([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
+    $m = MenuWin 5
+    if ($m -ne [IntPtr]::Zero) { return $m }
+    Log "tray: the right-click at $([int]($r.X + $r.Width / 2)),$([int]($r.Y + $r.Height / 2)) opened no menu"
+  }
+  return [IntPtr]::Zero
 }
 function TrayPick($regex) {
   $m = TrayMenu

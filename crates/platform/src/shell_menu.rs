@@ -201,6 +201,24 @@ impl ShellContextMenu {
         removed
     }
 
+    /// The menu was shown and has closed, and the caller keeps this object for a while:
+    /// menu messages are no longer routed to it.
+    pub fn rest(&self) {
+        self.leave_active();
+    }
+
+    fn leave_active(&self) {
+        ACTIVE.with(|a| {
+            let mut slot = a.borrow_mut();
+            if slot
+                .as_ref()
+                .is_some_and(|m| m.as_raw() == self.menu.as_raw())
+            {
+                *slot = None;
+            }
+        });
+    }
+
     /// Canonical verbs of the shell's top-level items in `hmenu`, in menu order; items without
     /// one (submenus such as 发送到, most extensions) are left out.
     pub fn verbs(&self, hmenu: HMENU) -> Vec<String> {
@@ -328,15 +346,7 @@ impl ShellContextMenu {
 
 impl Drop for ShellContextMenu {
     fn drop(&mut self) {
-        ACTIVE.with(|a| {
-            let mut slot = a.borrow_mut();
-            if slot
-                .as_ref()
-                .is_some_and(|m| m.as_raw() == self.menu.as_raw())
-            {
-                *slot = None;
-            }
-        });
+        self.leave_active();
     }
 }
 
@@ -392,7 +402,15 @@ pub fn prepare_handler_cache() {
 /// freeze started (see there). A shortcut's menu is built from its target's, so a shortcut to
 /// a folder is a folder here: `pick` chooses the file on the worker (it may read shortcut
 /// targets and ask the disk; COM is initialized), None when no file fits.
-pub fn prewarm(pick: impl FnOnce() -> Vec<std::path::PathBuf> + Send + 'static, after: Duration) {
+/// One file and no more: 0.5.2 went on to one file of each other kind in the fences, and a
+/// kind's own handlers then ran two seconds after every start without the user having touched
+/// a file of that kind. Where one of them faults (AutoCAD's property handler for its
+/// drawings, feedback #269) the run ended there, and the next one left Windows' part out of
+/// every item menu.
+pub fn prewarm(
+    pick: impl FnOnce() -> Option<std::path::PathBuf> + Send + 'static,
+    after: Duration,
+) {
     let spawned = std::thread::Builder::new()
         .name("shell menu prewarm".into())
         .spawn(move || {
@@ -403,8 +421,7 @@ pub fn prewarm(pick: impl FnOnce() -> Vec<std::path::PathBuf> + Send + 'static, 
                 return;
             }
             let _sta = crate::com::OleGuard::init();
-            let paths = pick();
-            let Some(path) = paths.first() else {
+            let Some(path) = pick() else {
                 tracing::info!("shell menu not prewarmed: no file on the desktop fits");
                 return;
             };
@@ -413,34 +430,15 @@ pub fn prewarm(pick: impl FnOnce() -> Vec<std::path::PathBuf> + Send + 'static, 
             let before = loaded_modules();
             // SAFETY: plain FFI call.
             PREWARM_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
-            let build = |path: &Path| -> Result<u32> {
-                let mut menu = ShellContextMenu::for_paths(&[path])?;
+            let built = (|| -> Result<u32> {
+                let mut menu = ShellContextMenu::for_paths(&[path.as_path()])?;
                 // SAFETY: a menu of our own, destroyed below; ids as the item menu hands out.
                 let hmenu = unsafe { CreatePopupMenu() };
                 let n = menu.populate(hmenu, 0, 0x1000, 0x6FFF, false);
                 // SAFETY: as above.
                 let _ = unsafe { DestroyMenu(hmenu) };
                 n
-            };
-            let built = build(path);
-            // Then one file of each other kind in the fences (`pick` gives them after the
-            // first): a kind's own entries bring modules of their own, and the first
-            // right-click on a picture waited 0.6 s for them, on an archive 0.3 s (stress
-            // round 2026-11-27, menus-14).
-            let mut more = 0;
-            if built.is_ok() {
-                for other in &paths[1..] {
-                    let one = Instant::now();
-                    let ok = build(other).is_ok();
-                    more += u32::from(ok);
-                    tracing::debug!(
-                        kind = ?other.extension(),
-                        ok,
-                        ms = one.elapsed().as_millis() as u64,
-                        "shell menu prewarm: one more kind"
-                    );
-                }
-            }
+            })();
             PREWARM_THREAD.store(0, Ordering::Relaxed);
             let mut pinned = 0;
             for module in loaded_modules() {
@@ -461,9 +459,7 @@ pub fn prewarm(pick: impl FnOnce() -> Vec<std::path::PathBuf> + Send + 'static, 
             }
             let ms = started.elapsed().as_millis() as u64;
             match built {
-                Ok(shell_ids) => {
-                    tracing::info!(ms, shell_ids, pinned, more, "shell menu prewarmed")
-                }
+                Ok(shell_ids) => tracing::info!(ms, shell_ids, pinned, "shell menu prewarmed"),
                 Err(e) => tracing::warn!(ms, pinned, error = %e, "shell menu prewarm failed"),
             }
         });
