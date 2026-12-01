@@ -67,12 +67,13 @@ impl App {
     pub(super) fn grid_steps(&self, id: FenceId, scale: f32) -> Option<GridSteps> {
         let shown = self.state.fence(self.state.active_tab_of(id))?;
         let metrics = GridSpec::of(&shown.view).metrics(self.ctx.chrome.label_line_h());
-        // A left tab column sits before the first icon column, and replaces the title row.
-        let rail = self.fences.get(&id).map_or(0.0, |w| w.tab_rail_dip());
-        let title_h = if rail > 0.0 {
-            0.0
-        } else {
-            (self.ctx.theme.borrow().title_height * scale).round()
+        // A left tab column sits before the first icon column, and replaces the title row; a
+        // fence with 「不显示」 has none either.
+        let window = self.fences.get(&id);
+        let rail = window.map_or(0.0, |w| w.tab_rail_dip());
+        let title_h = match window.and_then(|w| w.open_head_px()) {
+            Some(head) => head as f32,
+            None => (self.ctx.theme.borrow().title_height * scale).round(),
         };
         let cells = self.state.config.settings.snapping.size_to_cells;
         let line_h = self.ctx.chrome.label_line_h();

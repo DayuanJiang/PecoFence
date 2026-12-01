@@ -986,8 +986,9 @@ impl FenceViewState {
             let dur = self.anim_dur(motion::FAST);
             self.plate_reveal.retarget(plate, dur, Curve::Linear, now);
         }
-        // 像桌面一样排列 has no title row: nothing above the plate, no title.
-        let (plate_top, plate_top_rest) = if self.bare() {
+        // 像桌面一样排列 has no title row: nothing above the plate, no title. Neither has a
+        // fence with 「不显示」 (`rowless`): its row, when it is out, lies on the plate.
+        let (plate_top, plate_top_rest) = if self.bare() || self.rowless() {
             (0.0, 0.0)
         } else {
             let folded = |reveal: f32| self.theme.title_height * (1.0 - reveal.clamp(0.0, 1.0));
@@ -998,7 +999,7 @@ impl FenceViewState {
         };
         let plate_clear = 1.0 - self.plate_reveal.value_at(now).clamp(0.0, 1.0);
         let shown = (!self.bare()) as u8 as f32;
-        let lock_shown = self.locked && self.pointer_reveals();
+        let lock_shown = self.locked && self.pointer_reveals() && !self.row_gone();
         // Open only by a hover expansion: the chevron keeps the rolled glyph (the roll's own
         // progress is 1 as the peek begins, so nothing jumps) and turns once a click keeps
         // the fence open, with the timing of a roll-up.
@@ -1248,9 +1249,15 @@ impl FenceViewState {
             _ => color,
         };
         let style = FenceStyle {
+            // 只给标题栏上色 in a window without a title row: nothing to wash.
+            tint: self
+                .style
+                .tint
+                .filter(|_| !(self.style.tint_title_only && self.row_gone())),
             title_align: self.behavior.title_align.get(),
             tab_rail: self.rail_w(),
             hide_count_and_chevron: self.behavior.hide_count_and_chevron.get(),
+            rail_chevron_first: self.rail_chevron_first(),
             title_color: on_band(self.style.title_color),
             ..self.style
         };
