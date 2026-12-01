@@ -177,12 +177,14 @@
     }
 
     // items: 'label' | '-' | {t, sub, key, dis, check}; a menu with a ticked item keeps a
-    // column for the tick before every label, as Windows does
+    // column for the tick before every label, as Windows does. Rows 22 px apart: the menus
+    // Windows draws, which the fence menu and the tray menu are by default (菜单样式 紧凑) and
+    // an icon's menu always is.
     function menu(parent, items, width) {
         const n = el('div', 'menu', parent);
         n.style.minWidth = width + 'px';   // grows when a translation is longer
         const rows = [];
-        let y = 4;
+        let y = 3;
         for (const it of items) {
             if (it === '-') {
                 el('div', 'menu-sep', n);
@@ -198,11 +200,11 @@
             el('span', null, r, T(o.t));
             if (o.key) el('span', 'menu-key', r, T(o.key));
             if (o.sub) el('span', 'menu-sub', r);
-            rows.push({ r, t: o.t, y0: y, y1: y + 26, dis: !!o.dis });
-            y += 26;
+            rows.push({ r, t: o.t, y0: y, y1: y + 22, dis: !!o.dis });
+            y += 22;
         }
         // w = the drawn width (measured once laid out), for hover hit-testing
-        return { n, rows, h: y + 4, get w() { return n.offsetWidth || width; } };
+        return { n, rows, h: y + 3, get w() { return n.offsetWidth || width; } };
     }
 
     // Shown over [a, b]; `up` menus (tray) grow from below like Windows' taskbar menus.
