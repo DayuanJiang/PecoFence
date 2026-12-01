@@ -89,8 +89,13 @@ impl App {
             .retain(|id, (path, _)| portals.iter().any(|(pid, p)| pid == id && p == path));
         self.watcher_retry
             .retain(|dir, _| portals.iter().any(|(_, p)| p == dir));
+        self.share_reads
+            .retain(|dir, (_, under_way)| *under_way || portals.iter().any(|(_, p)| p == dir));
         for (id, dir) in portals {
+            // A folder on a share that is being listed gets its watch with the listing
+            // (`read_share_portal`).
             if self.portal_watchers.contains_key(&id)
+                || self.share_reads.get(&dir).is_some_and(|read| read.1)
                 || self
                     .watcher_retry
                     .get(&dir)
@@ -118,14 +123,20 @@ impl App {
                     // a folder waits twice as long before each further try, up to an hour. A
                     // local folder that is gone fails at once and is tried every time.
                     if started.elapsed() > Duration::from_secs(1) {
-                        let failures = self.watcher_retry.get(&dir).map_or(1, |(n, _)| n + 1);
-                        let wait = Duration::from_secs(60 << failures.min(6));
-                        self.watcher_retry
-                            .insert(dir, (failures, Instant::now() + wait));
+                        self.back_off_watcher(dir);
                     }
                 }
             }
         }
+    }
+
+    /// The watch on `dir` could not be started after a long wait: the next try waits twice
+    /// as long as the one before, up to an hour.
+    pub(super) fn back_off_watcher(&mut self, dir: PathBuf) {
+        let failures = self.watcher_retry.get(&dir).map_or(1, |(n, _)| n + 1);
+        let wait = Duration::from_secs(60 << failures.min(6));
+        self.watcher_retry
+            .insert(dir, (failures, Instant::now() + wait));
     }
 
     /// 「在桌面显示文件夹」 submenu shared by the tray and fence menus: Documents, Downloads,

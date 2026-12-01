@@ -3,7 +3,7 @@
 # clock and the weather to the top left, partly under it. The window is tried where it opens by
 # itself, at the left edge of the screen and at the right edge. The tools are plugins now:
 # stand-ins of notes, clock, weather, github and pc-status are installed (no plugin index is
-# reached), and each row's 添加到桌面 makes its fence. A note from the tray menu (a notes
+# reached), and each card's 添加到桌面 makes its fence. A note from the tray menu (a notes
 # plugin fence) and one from the CLI keep their place. The page of a release build is clicked
 # by its labels (OCR). The steps expect the box's 1600x900 screen: the window then leaves 320 px
 # on each side.
@@ -33,19 +33,61 @@ function Under($f, $h) {
 function CheckClear($what, $f) {
   Check "$what is not under the Settings window" ((Under $f $s) -eq 0) "$what=$(ToolText $f) settings=$(WinText $s) covered=$(Under $f $s) px"
 }
-# The centre of the button $label in the row titled $title of the Tools page.
-# The plugin rows go below the page's fold: the page is scrolled to its top first, and down when
-# the row is not in sight.
-function RowButton($title, $label) {
+# Where the plugin card named $name starts on the Tools page: the left end and the middle height
+# of its name, which is a line of its own in the card. OCR may read the names of the cards of
+# one row as one line, so the name is looked for as a run of words that is the whole name.
+function CardName($name) {
+  $sr = Rect $s
+  $x = $sr.L + 260; $y = $sr.T + 30
+  $r = OcrRead $x $y ($sr.R - $x) ($sr.B - $y) 'card-name'
+  if (-not $r) { return $null }
+  $n = @($name -split ' ').Count
+  foreach ($line in $r.Lines) {
+    $words = @($line.Words)
+    for ($i = 0; $i + $n -le $words.Count; $i++) {
+      $run = @($words[$i..($i + $n - 1)])
+      # By its letters' case too: the page's own sentences have "the clock", "notes and clocks".
+      if ((($run | ForEach-Object { $_.Text }) -join ' ') -cne $name) { continue }
+      $b = $run[0].BoundingRect
+      # The crop was enlarged twice for OCR.
+      $pt = @([int]($x + $b.X / 2), [int]($y + ($b.Y + $b.Height / 2) / 2))
+      Log "CardName '$name' -> $($pt -join ',') (in '$($line.Text)')"
+      return $pt
+    }
+  }
+  return $null
+}
+# The centre of the button $label of the plugin card named $title on the Tools page: the plugins
+# are cards, three in a row, each with its button across its foot. With -Row: of the row titled
+# $title (用自己的脚本 is a row, its button at the right). The cards go below the page's fold:
+# the page is scrolled to its top first, then down a little at a time until the name and its
+# button are in sight.
+function RowButton($title, $label, [switch]$Row) {
   $sr = Rect $s
   Wheel ($sr.L + 600) ($sr.T + 400) 10; Start-Sleep -Milliseconds 600
-  $t = OcrFind $title ($sr.L + 260) $sr.T 520 ($sr.B - $sr.T)
-  if (-not $t) {
-    Wheel ($sr.L + 600) ($sr.T + 400) -6; Start-Sleep -Milliseconds 600
-    $t = OcrFind $title ($sr.L + 260) $sr.T 520 ($sr.B - $sr.T)
+  $find = {
+    if ($Row) {
+      $t = OcrFind $title ($sr.L + 260) $sr.T 520 ($sr.B - $sr.T)
+      if ($t) { return (OcrFind $label ($sr.R - 280) ($t[1] - 24) 280 90) }
+    } else {
+      $t = CardName $title
+      if ($t) { return (OcrFind $label ($t[0] - 12) ($t[1] + 30) 215 110) }
+    }
+    return $null
   }
-  if (-not $t) { return $null }
-  return (OcrFind $label ($sr.R - 280) ($t[1] - 24) 280 90)
+  for ($k = 0; $k -lt 10; $k++) {
+    $b = & $find
+    if ($b) {
+      # The page may still be moving (a scroll, a card that came in above): the button counts
+      # once it is read at the same height twice.
+      Start-Sleep -Milliseconds 400
+      $again = & $find
+      if ($again -and [math]::Abs($again[1] - $b[1]) -le 2) { return $again }
+      continue
+    }
+    Wheel ($sr.L + 600) ($sr.T + 400) -2; Start-Sleep -Milliseconds 700
+  }
+  return $null
 }
 # Clicks that button and returns the tool fence it made.
 function AddTool($title, $label = '^Add to desktop$') {
@@ -55,8 +97,8 @@ function AddTool($title, $label = '^Add to desktop$') {
   [G]::Click($b[0], $b[1])
   return (NewTool $before)
 }
-# The notes plugin's row: its fence.
-function AddNote($text) { return (AddTool '^Notes\W+Dayuan') }
+# The notes plugin's card: its fence.
+function AddNote($text) { return (AddTool 'Notes') }
 # 新建便签 of the tray menu: a fence of the notes plugin. The tray's overflow window is opened
 # first and left to settle: the menu's place follows the icon while it slides in.
 function TrayNote() {
@@ -89,6 +131,9 @@ Log "settings window as it opens: $(WinText $s) on a ${screenW}x$([G]::GetSystem
 foreach ($f in @(PfJson fence list)) { if ($f -and $f.id) { Log "fence '$($f.title)' [$($f.kind)] $(ToolText (FenceGet $f.id))" } }
 $nav = OcrFind '^Tools$' $sr.L $sr.T 260 ($sr.B - $sr.T)
 [G]::Click($nav[0], $nav[1]); Start-Sleep -Seconds 2
+# No store answers in this test: the card that says so comes in above the plugin cards a moment
+# after the page shows and moves them down.
+for ($i = 0; $i -lt 20 -and -not (OcrFind 'reach the plugin store' $sr.L $sr.T ($sr.R - $sr.L) ($sr.B - $sr.T)); $i++) { Start-Sleep -Seconds 1 }
 $note = AddNote 'first run'
 Shot 'place-1-first-run'
 $half = if ($note) { $note.windowRect.w * $note.windowRect.h / 2 } else { 0 }
@@ -97,8 +142,8 @@ Check 'with fences on both sides of the window, the window covers less than half
 Case 'the window where it opens by itself'
 ClearFences | Out-Null
 $note = AddNote 'as it opens'
-$clock = AddTool '^Clock\W+Dayuan'
-$weather = AddTool '^Weather\W+Dayuan'
+$clock = AddTool 'Clock'
+$weather = AddTool 'Weather'
 Start-Sleep -Seconds 1
 Shot 'place-2-as-it-opens'
 CheckClear 'the note' $note
@@ -110,12 +155,12 @@ Case 'the window at the left edge of the screen'
 ClearFences | Out-Null
 MoveSettings 0
 $sr = Rect $s
-$git = AddTool '^GitHub activity\W+Dayuan'
-$status = AddTool '^PC status\W+Dayuan'
+$git = AddTool 'GitHub activity'
+$status = AddTool 'PC status'
 # 用自己的脚本: its file dialog names the script.
 Set-Content C:\pf\run\place.ps1 -Value 'Write-Output "placed"' -Encoding UTF8
 $before = ToolIds
-$b = RowButton '^Your own script$' 'Choose script'
+$b = RowButton '^Your own script' 'Choose script' -Row
 [G]::Click($b[0], $b[1])
 $dlg = [IntPtr]::Zero
 for ($i = 0; $i -lt 40 -and $dlg -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $dlg = @(ProcTops '#32770' 'pecofence') | Select-Object -First 1; if (-not $dlg) { $dlg = [IntPtr]::Zero } }
@@ -134,8 +179,8 @@ ClearFences | Out-Null
 MoveSettings ($screenW - ($sr.R - $sr.L))
 $sr = Rect $s
 $note = AddNote 'right edge'
-$clock = AddTool '^Clock\W+Dayuan'
-$weather = AddTool '^Weather\W+Dayuan'
+$clock = AddTool 'Clock'
+$weather = AddTool 'Weather'
 Start-Sleep -Seconds 1
 Shot 'place-4-right-edge'
 CheckClear 'the note' $note

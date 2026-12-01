@@ -639,7 +639,20 @@ function ClearFences() {
   }
   Start-Sleep -Milliseconds 600
   Log "ClearFences: deleted $n"
+  DeskFront
   return $n
+}
+# The Start menu's or Search's window in front, also the hidden one that holds the keyboard
+# while Start loads: a press on a fence does not take the keyboard from it (the icon is
+# selected, the keys go to Start), a click on the desktop does. On boxes fresh from an image
+# that window had the foreground when a job began (polish-undo), or took it each time the
+# fence in front was deleted (polish-drop), and every key of the steps went there.
+function DeskFront() {
+  $fg = Fg
+  if ($fg -match "^(StartAndCortanaFocusHoldingTank |Windows\.UI\.Core\.CoreWindow '(Search|Start)')") {
+    $p = DeskClick
+    Log "the Start menu's window was in front ($fg): the desktop was clicked at $($p -join ','); in front now: $(Fg)"
+  }
 }
 
 # pecofence-cli against the running test instance; returns its output as one string.

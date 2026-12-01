@@ -141,8 +141,9 @@
             const c = SM.ctrl(tint, 'set-sw' + (hex ? '' : ' none on'), 15, 15, { right: 10 + (SWATCHES.length - 1 - i) * 19.5, label: null });
             if (hex) c.n.style.background = '#' + hex;
         });
-        // 只给标题栏上色 shows only with a tint, 标签页颜色 only with tabs
-        SM.select(SM.card(f, { ic: '', t: '标题颜色', s: '要跟随色调，请先选一种色调', textW: 190 }), '跟随主题', 100);
+        // 只给标题栏上色 shows only with a tint, 标签页颜色 only with tabs. The line of 标题颜色 is the
+        // reason why 跟随色调 is greyed for a fence without a 色调: it shows in the row (keep).
+        SM.select(SM.card(f, { ic: '', t: '标题颜色', s: '要跟随色调，请先选一种色调', keep: true, textW: 190 }), '跟随主题', 100);
         SM.select(SM.card(f, { ic: '', t: '标题字号', s: '栅栏标题和标签页文字的大小', textW: 190 }), '标准', 100);
         const mode = SM.select(SM.card(f, { ic: '', t: '显示标题栏', s: '鼠标悬停时显示：平时隐藏标题栏，鼠标移到栅栏上才出现',
             textW: f.cardW - 34 - 120 - 24 }), OPTIONS[0], 120);

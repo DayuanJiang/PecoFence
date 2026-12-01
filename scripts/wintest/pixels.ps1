@@ -230,11 +230,20 @@ function OcrClick($want, $x = 0, $y = 0, $w = 0, $h = 0) {
   return $true
 }
 # The toast at the bottom right, read by OCR until it says `$want` (or $sec run out).
+# A toast slides in from the right: a picture taken on its way has the start of every line and
+# not its end (2026-12-01, shellext-menu-off: 'Windows entries in icon m' matched, the check then
+# missed the module's name at the end of the text). So the toast is read once more when it has
+# come in, and that text is the answer.
 function ToastOcr($want = 'PecoFence', $sec = 8) {
   $t = ''
   for ($i = 0; $i -lt $sec; $i++) {
     $t = OcrText 1200 640 400 210 "toast-$i"
-    if ($t -match $want) { return $t }
+    if ($t -match $want) {
+      Start-Sleep -Milliseconds 700
+      $whole = OcrText 1200 640 400 210 "toast-$i-whole"
+      if ($whole -match $want) { return $whole }
+      return $t
+    }
     Start-Sleep -Milliseconds 700
   }
   return $t

@@ -387,6 +387,101 @@ pub fn post_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) {
     }
 }
 
+/// The owner handed to the shell for one open (`ShellExecuteEx`'s `hwnd`): a hidden window
+/// made for that open.
+///
+/// Windows hangs two things on the owner. A box it shows for the open (「快捷方式存在问题」 for
+/// a shortcut whose target is gone) is owned by it: without an owner the box stood in the
+/// taskbar as a window of its own, and owned by a fence it switches that fence off until it
+/// is closed. And the UAC prompt of a program that asks for administrator rights comes to the
+/// front only when the owner is the foreground window or belongs to it: with PecoFence's own
+/// hidden window as the owner the prompt waited minimized in the taskbar while a fence was in
+/// front (GitHub #284, 0.5.2 and 0.5.3).
+///
+/// So the hidden window belongs to the foreground window when that is a window of the calling
+/// thread (a fence, the Peek's dimmer), which stays in front. When it is not (a search row
+/// was opened: the Peek has ended and the window in front before it is back), the hidden
+/// window takes the foreground itself, which Windows allows the program the last key or click
+/// went to. Made on the UI thread and used on the thread that opens; dropped (on either
+/// thread) it asks the hidden window to close, which the UI thread's message loop then does.
+pub struct OpenOwner {
+    hwnd: isize,
+    hidden: bool,
+    /// The hidden window belongs to the foreground window.
+    of_front: bool,
+    /// The hidden window took the foreground.
+    took_front: bool,
+}
+
+impl OpenOwner {
+    /// `fallback`: the owner when the hidden window cannot be made; the hidden window is at
+    /// its place, so that a box Windows places by its owner comes up where it did with
+    /// `fallback` as the owner.
+    pub fn new(fallback: HWND) -> Self {
+        let class = to_wide("STATIC");
+        // SAFETY: plain FFI calls; the class name outlives them. The window is of a system
+        // class, whose window procedure destroys it on WM_CLOSE.
+        unsafe {
+            let front = GetForegroundWindow();
+            let of_front =
+                !front.0.is_null() && GetWindowThreadProcessId(front, None) == GetCurrentThreadId();
+            let mut at = RECT::default();
+            let _ = GetWindowRect(fallback, &mut at);
+            let hidden = CreateWindowExW(
+                WS_EX_TOOLWINDOW as u32,
+                PCWSTR(class.as_ptr()),
+                PCWSTR::null(),
+                WS_POPUP,
+                at.left,
+                at.top,
+                at.right - at.left,
+                at.bottom - at.top,
+                of_front.then_some(front),
+                None,
+                None,
+                None,
+            );
+            if hidden.0.is_null() {
+                return Self {
+                    hwnd: fallback.0 as isize,
+                    hidden: false,
+                    of_front: false,
+                    took_front: false,
+                };
+            }
+            Self {
+                hwnd: hidden.0 as isize,
+                hidden: true,
+                of_front,
+                took_front: !of_front && SetForegroundWindow(hidden).as_bool(),
+            }
+        }
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        HWND(self.hwnd as *mut core::ffi::c_void)
+    }
+
+    /// For the log: the hidden window belongs to the foreground window.
+    pub fn of_front(&self) -> bool {
+        self.of_front
+    }
+
+    /// For the log: the hidden window took the foreground (the foreground window was not this
+    /// thread's). Both false: the UAC prompt of this open may wait in the taskbar.
+    pub fn took_front(&self) -> bool {
+        self.took_front
+    }
+}
+
+impl Drop for OpenOwner {
+    fn drop(&mut self) {
+        if self.hidden {
+            post_message(self.hwnd(), WM_CLOSE as u32, 0, 0);
+        }
+    }
+}
+
 /// Captures the mouse for `hwnd`.
 pub fn set_capture(hwnd: HWND) {
     // SAFETY: plain FFI call.
@@ -1244,6 +1339,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // A row of the fence menu or the tray menu, drawn in Windows 11's look.
         if let Some(result) = crate::menu_w11::owner_draw(msg, lparam.0) {
             return LRESULT(result);
+        }
+        // The popup menu this window owns has drawn itself and waits for the user.
+        const WM_ENTERIDLE: u32 = 0x0121;
+        const MSGF_MENU: usize = 2;
+        if msg == WM_ENTERIDLE && wparam.0 == MSGF_MENU {
+            crate::tray::menu_idle();
         }
         // A shell context menu being tracked on this thread gets first pick of menu messages.
         let forwarded = crate::shell_menu::forward_menu_message(msg, wparam.0, lparam.0);

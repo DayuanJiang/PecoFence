@@ -32,6 +32,9 @@ pub const WM_APP_TAB_SWAP_DONE: u32 = msg::WM_APP + 9;
 /// Sent to a fence window by the desktop anchor: wparam 1 = show (fade in), 0 = hide (fade
 /// out, then `ShowWindow(SW_HIDE)`). The fence manages its shadow itself; returns 1.
 pub const WM_APP_SET_VISIBLE: u32 = msg::WM_APP + 10;
+/// Posted by a fence window to itself when another program minimized it (`WM_SIZE` with
+/// `SIZE_MINIMIZED`): it restores itself once that message is done.
+pub const WM_APP_UNMINIMIZE: u32 = msg::WM_APP + 25;
 /// Posted to the control window after Peek's background focus handoff completes. `wparam` is
 /// the dimmer HWND, so a stale completion from an earlier Peek can be ignored.
 pub const WM_APP_PEEK_FOCUSED: u32 = msg::WM_APP + 11;

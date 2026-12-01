@@ -783,18 +783,30 @@ impl FenceViewState {
                     .unwrap_or_else(|| self.behavior.title_on_hover.get()))
     }
 
+    /// 「不显示」 gives the fence no title row at all while it is open (GitHub #283): its plate
+    /// and its content start at the window's top edge, so it stands one gap from the fence
+    /// above it (the row's place, kept empty, made that 36 DIPs more). Not with tabs along the
+    /// top: that row holds them, and it comes with the pointer. A left tab column and
+    /// 像桌面一样排列 have no title row to begin with.
+    pub(super) fn rowless(&self) -> bool {
+        self.title_hidden && !self.bare() && !self.tabs_on_rail() && !self.title_row_strip()
+    }
+
+    /// The window has no title row now: a `rowless` fence, except where its row is out
+    /// (`title_visible_target`: rolled up, its title being renamed, a fence dragged over it
+    /// to merge).
+    pub(super) fn row_gone(&self) -> bool {
+        self.rowless() && !self.title_visible_target()
+    }
+
     /// Whether the title row is shown right now (title-on-hover rule): also while another
     /// fence is dragged over it to merge and while the title is being renamed. With 「不显示」
-    /// the pointer brings it only where it brings a hover-only row past 鼠标移入时保持透明:
-    /// in a rolled-up fence opened by the pointer and while the fence floats (Peek), and in a
-    /// fence whose tabs run along the top: the row holds them, and tabs nobody sees would
-    /// still take presses meant to move the fence.
+    /// the pointer brings it only in a fence whose tabs run along the top: the row holds
+    /// them, and tabs nobody sees would still take presses meant to move the fence. Every
+    /// other fence with 「不显示」 has no row for the pointer to bring (`rowless`), in a hover
+    /// peek and in a Peek too.
     pub(super) fn title_visible_target(&self) -> bool {
-        let pointer = self.pointer_reveals()
-            && (!self.title_hidden
-                || self.title_row_strip()
-                || self.peeking
-                || self.behavior.floating.get());
+        let pointer = self.pointer_reveals() && (!self.title_hidden || self.title_row_strip());
         !self.title_on_hover()
             || pointer
             || self.roll_target()
@@ -1143,8 +1155,11 @@ impl FenceViewState {
             if self.script.is_some() {
                 self.queue.push(Command::ToolShownChanged);
             }
-            // Rasterise the content once at its final size; the growing HWND reveals it.
+            // Rasterise the content once at its final size; the growing HWND reveals it. It
+            // starts where it does in the open fence: at the top edge of one without a title
+            // row (`rowless`).
             let w = to_w.unwrap_or_else(|| self.chrome_panel.size_px().0);
+            self.content_y = self.head_px();
             let top = self.content_y;
             let _ = self
                 .content_panel
