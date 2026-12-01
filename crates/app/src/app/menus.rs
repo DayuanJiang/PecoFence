@@ -54,6 +54,55 @@ const CMD_ITEM_FREE_PLACEMENT: u32 = 118;
 const CMD_ITEM_EXT_RULE: u32 = 110;
 const CMD_FENCE_OPEN_FOLDER: u32 = 332;
 const CMD_ITEM_MOVE_BASE: u32 = 200;
+/// From this wait on, between the command of an icon's menu and the menu on screen, the log
+/// says whose code the UI thread was in meanwhile.
+const SLOW_ITEM_MENU: Duration = Duration::from_millis(100);
+/// How many modules a slow icon menu names in the log, the largest shares first.
+const ITEM_MENU_MODULES: usize = 8;
+
+/// Says how long an icon's menu took from its command to the screen (`built`: the part
+/// until it was built), and for a wait of `SLOW_ITEM_MENU` or more whose code the UI thread
+/// was in meanwhile: one line per module, a menu extension of another program by its DLL.
+fn log_item_menu_wait(
+    watch: pecofence_platform::menu_time::Watch,
+    started: Instant,
+    built: Duration,
+) {
+    let (shares, per_look) = watch.finish();
+    let ms = crate::share_log::millis;
+    let Some(on_screen) = pecofence_platform::tray::menu_on_screen_at() else {
+        tracing::info!(
+            build_ms = ms(built),
+            "item menu closed before it was on screen"
+        );
+        return;
+    };
+    let wait = on_screen.saturating_duration_since(started);
+    let looks: u32 = shares.iter().map(|s| s.looks).sum();
+    let slow = wait >= SLOW_ITEM_MENU;
+    tracing::info!(
+        ms = ms(wait),
+        build_ms = ms(built),
+        show_ms = ms(wait.saturating_sub(built)),
+        looks,
+        slow,
+        "item menu on screen"
+    );
+    if !slow {
+        return;
+    }
+    for share in shares.iter().take(ITEM_MENU_MODULES) {
+        let (file, owner) = (&share.module, share.owner);
+        tracing::info!(
+            module = %file,
+            module_owner = owner,
+            ms = ms(per_look * share.looks),
+            looks = share.looks,
+            "item menu wait by module"
+        );
+    }
+}
+
 /// Command-id range handed to Explorer's `IContextMenu`.
 const CMD_SHELL_FIRST: u32 = 0x1000;
 const CMD_SHELL_LAST: u32 = 0x6FFF;
@@ -522,7 +571,11 @@ impl App {
         if items.is_empty() {
             return;
         }
+        // What the user waits for: from here to the menu on screen.
+        let started = Instant::now();
+        let watch = pecofence_platform::menu_time::Watch::start();
         let (menu, shell_menu, paths) = self.build_item_menu(fence, &items, lead);
+        let built = started.elapsed();
         let owner = self
             .window_for(fence)
             .map(|w| w.hwnd())
@@ -530,6 +583,7 @@ impl App {
         // Saved first, as for the tray menu.
         self.state.save_if_dirty();
         let cmd = self.track_menu("item", || menu.show_context(owner, x, y));
+        log_item_menu_wait(watch, started, built);
         if let Some(sm) = shell_menu.as_ref()
             && sm.contains(cmd)
         {
@@ -714,6 +768,8 @@ impl App {
             );
         }
         let paths = self.shell_paths_of(&ordered);
+        // The parts of the build, for the log: each is the time since `started` at its end.
+        let paths_done = started.elapsed();
         let _loads = pecofence_platform::shell_menu::LoadWatch::new("ItemMenu");
         // Not after a crash in a menu extension, until the tray menu turns it back on.
         let mut shell_menu = if self.windows_menu_off() {
@@ -722,13 +778,17 @@ impl App {
         } else {
             ShellContextMenu::for_paths(&paths.iter().map(|p| p.as_path()).collect::<Vec<_>>()).ok()
         };
+        let bound = started.elapsed();
+        let mut queried = bound;
         let mut shell_items = 0;
         // Windows' own 打开文件所在的位置 is there (a shortcut): ours stays out.
         let mut target_location = false;
         let mut populated = false;
         if let Some(sm) = shell_menu.as_mut() {
             let extended = window::key_down(msg::VK_SHIFT);
-            match sm.populate(menu.handle(), 0, CMD_SHELL_FIRST, CMD_SHELL_LAST, extended) {
+            let asked = sm.populate(menu.handle(), 0, CMD_SHELL_FIRST, CMD_SHELL_LAST, extended);
+            queried = started.elapsed();
+            match asked {
                 Ok(n) => {
                     shell_items = n;
                     populated = true;
@@ -749,6 +809,7 @@ impl App {
                 Err(e) => tracing::warn!(error = %e, "shell context menu unavailable"),
             }
         }
+        let verbs_done = started.elapsed();
         menu.insert_from(0);
         // PecoFence's own entries have a glyph each, as in the fence menu and the tray menu.
         menu.item(
@@ -947,12 +1008,29 @@ impl App {
         }
         menu.tidy_separators();
         if populated {
+            // Where the build's time went: finding the files, binding Windows' menu object,
+            // Windows' and the menu extensions' entries (QueryContextMenu), reading the
+            // entries' verbs, PecoFence's own entries.
+            let total = started.elapsed();
+            let ms = crate::share_log::millis;
+            let (paths_ms, bind_ms, query_ms, verbs_ms, own_ms) = (
+                ms(paths_done),
+                ms(bound - paths_done),
+                ms(queried - bound),
+                ms(verbs_done - queried),
+                ms(total - verbs_done),
+            );
             if target_location {
                 tracing::info!(
                     items = items.len(),
                     shell_ids = shell_items,
                     own_location = false,
-                    ms = started.elapsed().as_millis() as u64,
+                    ms = total.as_millis() as u64,
+                    paths_ms,
+                    bind_ms,
+                    query_ms,
+                    verbs_ms,
+                    own_ms,
                     "item menu built: Windows' open file location (shortcut target) replaces ours"
                 );
             } else {
@@ -960,7 +1038,12 @@ impl App {
                     items = items.len(),
                     shell_ids = shell_items,
                     own_location = true,
-                    ms = started.elapsed().as_millis() as u64,
+                    ms = total.as_millis() as u64,
+                    paths_ms,
+                    bind_ms,
+                    query_ms,
+                    verbs_ms,
+                    own_ms,
                     "item menu built"
                 );
             }
