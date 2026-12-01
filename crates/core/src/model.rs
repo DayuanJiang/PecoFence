@@ -1180,8 +1180,11 @@ pub struct AppearanceOverride {
     /// `rollUp.titleOnHover`).
     #[serde(default)]
     pub title_on_hover: Option<bool>,
-    /// 「显示标题栏」 → 「不显示」 (feedback #208): the title row never shows, the pointer does
-    /// not bring it either; its place still moves the fence. `title_on_hover` is then unused.
+    /// 「显示标题栏」 → 「不显示」 (feedback #208, GitHub #283): the open fence has no title row,
+    /// its content starts at its top edge and that edge moves the fence. Rolled up it is its
+    /// title row; a rename or a fence held over its top to merge brings the row for that time;
+    /// with tabs along the top the row's place stays and the pointer brings it.
+    /// `title_on_hover` is then unused.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub title_hidden: bool,
     /// The tint washes only the title row instead of the whole glass.
