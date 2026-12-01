@@ -12,6 +12,11 @@ REPO=${WINTEST_REPO:-$(cd "$KIT/../.." && pwd)}
 cd "$REPO" || exit 2
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=/usr/bin/gcc CC_aarch64_unknown_linux_gnu=/usr/bin/gcc
 export XWIN_ACCEPT_LICENSE=1
+# As in build.sh: an own cargo-xwin cache folder per checkout, the SDK stays shared.
+if [ -d "$HOME/.cache/cargo-xwin/xwin" ]; then
+  export XWIN_CACHE_DIR=$REPO/target/xwin-cache
+  mkdir -p "$XWIN_CACHE_DIR" && ln -sfn "$HOME/.cache/cargo-xwin/xwin" "$XWIN_CACHE_DIR/xwin"
+fi
 EX=$REPO/target/wintest-unit
 rm -rf "$EX"; mkdir -p "$EX/exe"
 cargo xwin test --no-run --target x86_64-pc-windows-msvc --workspace --message-format=json 2>/dev/null \
