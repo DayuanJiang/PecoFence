@@ -184,6 +184,18 @@
   /* A row that a master switch greys out changes with that switch, not ahead of it. */
   .card .t, .card .s, .switch-label { transition: color var(--fast) linear; }
   .card.disabled .t, .card.disabled .s { color: var(--text-disabled); }
+  /* A row's explanation is not shown in the row: an info mark after the title shows it as a tip
+     (showInfo in the script). The line stays in the document as .s.more: the row's controls are
+     described by it and 查找设置 reads it. A line that is a warning, a state or a reason has no
+     .more and shows in the row as before; the mark goes while there is no line behind it. */
+  .card .s.more, .card .info:not(:has(+ .s.more:not(:empty):not([hidden]))) { display: none; }
+  /* The title is inline so the mark follows its last word; a word joiner keeps the two on a line. */
+  .card .t:has(+ .info) { display: inline; } .card .t:has(+ .info)::after { content: "\2060"; }
+  .card .l > div:has(> .info) { text-wrap: pretty; }
+  .card .info { display: inline-block; width: 20px; height: 20px; margin-left: 4px; border-radius: var(--r-control); vertical-align: top; text-align: center; color: var(--text3); }
+  .card .info::before { content: "\E946"; font: 14px/20px "Segoe Fluent Icons", "Segoe MDL2 Assets"; }
+  .card .info:hover, .card .info.open { color: var(--text); background: var(--subtle); }
+  .card.disabled .info { color: var(--text-disabled); }
   .card.disabled button.accent:disabled { color: var(--text-disabled); background: var(--control-disabled); border-color: var(--control-stroke); }
   /* A card or row that another setting shows or hides (see reveal()): it grows open and closes
      with the expander's timing, so what is under it glides instead of jumping. `hidden` is set
@@ -254,10 +266,11 @@
   .slider-track.live .slider-bubble, .slider input:focus-visible ~ .slider-bubble { opacity: 1; }
   /* The tip of an icon button or of a cut text, drawn by the page (`pageTip` in the script) in
      the colours of the slider's value tip. */
-  #pageTip { position: fixed; z-index: 70; left: 0; top: 0; max-width: 320px; padding: 5px 9px 7px; border-radius: 4px; border: 1px solid var(--tip-stroke); background: var(--tip);
+  #pageTip, #infoTip { position: fixed; z-index: 70; left: 0; top: 0; max-width: 320px; padding: 5px 9px 7px; border-radius: 4px; border: 1px solid var(--tip-stroke); background: var(--tip);
     color: var(--text); box-shadow: 0 4px 8px #00000024; font-size: 12px; line-height: 16px; overflow-wrap: anywhere; pointer-events: none; opacity: 0; visibility: hidden;
     transition: opacity var(--faster) linear, visibility 0s var(--faster); }
-  #pageTip.on { opacity: 1; visibility: visible; transition: opacity var(--faster) linear; }
+  #infoTip { max-width: min(380px, 100vw - 16px); text-wrap: pretty; }
+  #pageTip.on, #infoTip.on { opacity: 1; visibility: visible; transition: opacity var(--faster) linear; }
 
   input[type=time], input[type=text], input[type=number], input[type=email], select, button { height: 32px; border-radius: var(--r-control); background: var(--control);
     border: 1px solid var(--control-stroke); border-bottom-color: var(--control-stroke-bottom); font-size: 14px; max-width: 100%; }
@@ -485,11 +498,41 @@
   .page-lede { margin: -4px 2px 16px; color: var(--text2); }
   .fb-note { display: flex; gap: 12px; align-items: flex-start; padding: 12px 16px; margin-bottom: 4px; border-radius: var(--r-card); background: var(--caution-bg); border: 1px solid var(--card-stroke); }
   .fb-note .ic { color: var(--caution); font-size: 16px; line-height: 20px; }
-  /* 插件 in 设置 › 小工具: a row per plugin opens into its details; 安装 asks first. */
-  .pl-row { cursor: pointer; }
-  /* No icon is drawn left of a plugin's name: its rows start where the cards' text does. */
+  /* 插件 in 设置 › 小工具: a card per plugin, three in a row at most (as the theme tiles), fewer in
+     a narrow window. From the top: the picture (the store's screenshot.png, 16:10, the whole
+     picture fitted into its area), the name, author and version, at most two lines of the
+     description, the tags and the button; 安装 asks first. A click on a card, or Enter or Space on
+     its name, opens its details: a panel across the list under the row of its card (`dense`
+     lets the cards after it stay in that row; Tab goes from the card through its panel before
+     the cards to its right). */
+  #pluginList { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(176px, (100% - 16px) / 3), 1fr)); grid-auto-flow: row dense; gap: 8px; }
+  #pluginList > .card { border-radius: var(--r-card); }
   #pluginList > .card.child { padding-left: 16px; }
-  .pl-row .pl-meta { color: var(--text2); font-size: 12px; }
+  #pluginList > :not(.pl-row) { grid-column: 1 / -1; }
+  #pluginList > .card.child.pl-row { cursor: pointer; flex-direction: column; flex-wrap: nowrap; align-items: stretch; justify-content: flex-start; gap: 8px; padding: 8px 8px 10px; }
+  #pluginList > .pl-row > * { margin-left: 0; }
+  #pluginList > .pl-row.open { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  #pluginList > .pl-row:has(.t:focus-visible) { outline: 2px solid var(--text); outline-offset: 1px; }
+  .pl-row > .l { flex: 1 1 auto; align-items: flex-start; }
+  .pl-row > .l > div { width: 100%; }
+  .pl-row .t { outline: none; }
+  .pl-row .pl-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; text-wrap: wrap; }
+  .pl-row > button { width: 100%; height: auto; min-height: 32px; white-space: normal; }
+  /* A picture's area: the plugin glyph stands in for a plugin without a picture and for one
+     that did not come; it is empty while the picture is on its way. */
+  .pl-pic { position: relative; aspect-ratio: 16 / 10; display: grid; place-items: center; overflow: hidden; border-radius: 4px; border: 1px solid var(--card-stroke); background: var(--subtle); color: var(--text3); }
+  .pl-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  /* Drawn by CSS: a card's text starts with the plugin's name. */
+  .pl-pic .ic { font-size: 28px; } .pl-pic .ic::before { content: "\EA86"; }
+  /* The top of a card's details: the picture at up to 320 px (a 640 x 400 picture is never
+     enlarged up to 200 %), beside it the name, author and version, the whole description, the
+     tags and the card's button. */
+  .pl-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 16px; margin-bottom: 12px; }
+  .pl-head > .pl-pic { flex: 0 1 320px; }
+  .pl-head > div:last-child { flex: 1 1 200px; min-width: 0; }
+  .pl-head .pl-title { font-size: 14px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+  .pl-head .s { text-wrap: wrap; }
+  .pl-head button { margin-top: 8px; }
   .pl-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
   .pl-tags span { font-size: 12px; line-height: 18px; padding: 0 6px; border-radius: 4px; background: var(--subtle); color: var(--text2); }
   .pl-tags span.more { background: var(--caution-bg); color: var(--caution); }
@@ -514,12 +557,7 @@
   .pl-dialog .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
   /* The warning fades in as the smart fence editor does. */
   .pl-back:not([hidden]) { animation: se-in var(--fast) var(--decelerate); }
-  /* A plugin row opens and closes as a card with a chevron does (333 ms open, 167 ms close). */
-  .pl-row .chev { font-size: 12px; color: var(--text2); }
-  .pl-row[aria-expanded=true] .chev { transform: rotate(180deg); }
-  .pl-row.pl-opening .chev { animation: pl-chev var(--slow) var(--decelerate); }
-  .pl-row.pl-closing .chev { transform: none; transition: transform var(--fast) var(--collapse); }
-  @keyframes pl-chev { from { transform: none; } }
+  /* A card's details open and close as a card with a chevron does (333 ms open, 167 ms close). */
   .pl-detail { interpolate-size: allow-keywords; overflow-y: clip; }
   .pl-detail.pl-opening { animation: pl-open var(--slow) var(--decelerate); }
   .pl-detail.pl-closing { animation: pl-close var(--fast) var(--collapse) forwards; }
@@ -588,6 +626,7 @@
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } ::details-content { transition: none !important; } ::picker(select) { transition: none !important; } }
   @media (forced-colors: active) {
     .card { border-color: CanvasText; }
+    #pluginList > .card.child.pl-row.open { border: 2px solid Highlight; padding: 7px 7px 9px; } .pl-pic { border-color: CanvasText; }
     .toggle, .swatch, .slider input, .slider-ticks { forced-color-adjust: none; }
     .slider input::-webkit-slider-runnable-track { background: linear-gradient(to right, Highlight var(--fill, 0), ButtonText var(--fill, 0)); }
     .slider input::-webkit-slider-thumb { border-color: ButtonFace; background: Highlight; box-shadow: 0 0 0 1px ButtonText; }
@@ -747,6 +786,8 @@
         <select data-bind="theme"><option value="followWindowsMode">跟随 Windows 模式</option><option value="followAppMode">跟随应用模式</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE700;</span><div><div class="t">菜单颜色</div><div class="s">托盘菜单，以及栅栏和图标的右键菜单</div></div></div>
         <select data-bind="menuColor"><option value="followMode">跟随颜色模式</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
+      <div class="card" id="menuStyleCard"><div class="l"><span class="ic">&#xE8FD;</span><div><div class="t">菜单样式</div><div class="s keep" hidden></div></div></div>
+        <select data-bind="menuStyle"><option value="windows11">Windows 11</option><option value="compact">紧凑</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE8D3;</span><div><div class="t">文字颜色</div><div class="s">图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：每个栅栏按它背后壁纸的明暗选深色或浅色</div></div></div>
         <select data-bind="labelColor"><option value="auto">自动</option><option value="white">白色</option><option value="black">黑色</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE8E4;</span><div><div class="t">标题对齐</div></div></div>
@@ -769,7 +810,7 @@
       <div class="card"><div class="l"><span class="ic">&#xE793;</span><div><div class="t">图标融入背景</div><div class="s">图标颜色淡一点，桌面更清爽。鼠标移进栅栏时，里面的图标恢复原色</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="icons.chameleon"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE71B;</span><div><div class="t">显示快捷方式箭头</div><div class="s">和 Windows 桌面一样，在快捷方式图标的左下角显示小箭头</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="icons.shortcutArrows"></div></div>
       <h3>桌面与启动</h3>
-      <div class="card"><div class="l"><span class="ic">&#xE7E8;</span><div><div class="t">随 Windows 启动</div><div class="s" hidden></div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="autostart"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE7E8;</span><div><div class="t">随 Windows 启动</div><div class="s keep" hidden></div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="autostart"></div></div>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE90E;</span><div><div class="t">显示托盘图标</div><div class="s">关闭后，任务栏角落不再显示 PecoFence 的图标，有通知要提醒你时才暂时出现。要打开设置，再启动一次 PecoFence；要退出，点下面的“退出”</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="showTrayIcon"></div></div>
         <div class="card child" id="quitCard" hidden><div class="l"><div><div class="t">退出 PecoFence</div><div class="s">托盘图标隐藏后，从这里退出</div></div></div><button id="quitApp">退出</button></div>
@@ -855,7 +896,7 @@
       <div class="card" id="fenceAutoHeight"><div class="l"><span class="ic">&#xE745;</span><div><div class="t">自动高度</div><div class="s">高度跟随内容行数，内容增减时平滑过渡</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="autoHeight"></div></div>
       <div id="fenceSmartGroup">
       <h3>搜索条件</h3>
-      <div class="card" id="smartSummaryCard"><div class="l"><span class="ic">&#xE721;</span><div><div class="t" id="smartSummary"></div><div class="s" id="smartStatus"></div></div></div>
+      <div class="card" id="smartSummaryCard"><div class="l"><span class="ic">&#xE721;</span><div><div class="t" id="smartSummary"></div><div class="s keep" id="smartStatus"></div></div></div>
         <div class="actions"><button id="smartEverythingBtn" hidden></button><button id="smartRefresh">立即刷新</button><button class="accent" id="smartEdit">编辑条件…</button></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE721;</span><div><div class="t">标题前显示放大镜</div><div class="s">一眼看出这个栅栏会自己更新</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="portalTitleIcon"></div></div>
       </div>
@@ -977,7 +1018,7 @@
       </div>
       <div id="pluginsPart">
         <h3 id="plugins">插件</h3>
-        <p class="page-lede">插件只能做它列出的事，每个版本都经过自动检查和审查。点一行看详情。</p>
+        <p class="page-lede">插件只能做它列出的事，每个版本都经过自动检查和审查。点一个插件看详情。</p>
         <div class="group" id="pluginList"></div>
       </div>
       <div class="group">
@@ -1007,7 +1048,7 @@
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE78C;</span><div><div class="t">导出 / 导入配置文件</div><div class="s">导出为 JSON 以便迁移到另一台电脑；导入前自动保存快照</div></div></div>
           <div class="actions"><button id="cfgExport">导出…</button><button id="cfgImport">导入…</button></div></div>
-        <div class="card"><div class="l"><span class="ic">&#xE8A5;</span><div><div class="t">配置文件</div><div class="s"><code id="cfgPath"></code></div></div></div><button id="openCfg">打开配置文件夹</button></div>
+        <div class="card"><div class="l"><span class="ic">&#xE8A5;</span><div><div class="t">配置文件</div><div class="s keep"><code id="cfgPath"></code></div></div></div><button id="openCfg">打开配置文件夹</button></div>
         <div class="rows" id="backupList"></div>
       </div>
     </section>
@@ -1018,9 +1059,9 @@
         <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M27 8H14a6 6 0 0 0-6 6v13M37 8h13a6 6 0 0 1 6 6v13M8 37v13a6 6 0 0 0 6 6h13M56 37v13a6 6 0 0 1-6 6H37" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round"/><rect x="22" y="22" width="8" height="8" rx="2" fill="currentColor"/><rect x="35" y="22" width="8" height="8" rx="2" fill="currentColor" opacity=".65"/><rect x="22" y="35" width="8" height="8" rx="2" fill="currentColor" opacity=".65"/><rect x="35" y="35" width="8" height="8" rx="2" fill="currentColor"/></svg>
         <div><div class="name">PecoFence <span id="ver"></span></div><div class="s">开源的 Windows 桌面整理工具</div><div class="s">Apache 2.0 许可证</div><div class="s" id="memDetail">—</div></div>
       </div>
-      <div class="card" id="updateCard" hidden><div class="l"><span class="ic">&#xE895;</span><div><div class="t">更新</div><div class="s" id="updateStatus"></div></div></div><div class="actions"><button id="updateSite" hidden>打开下载页</button><button id="updateAction"></button></div></div>
+      <div class="card" id="updateCard" hidden><div class="l"><span class="ic">&#xE895;</span><div><div class="t">更新</div><div class="s keep" id="updateStatus"></div></div></div><div class="actions"><button id="updateSite" hidden>打开下载页</button><button id="updateAction"></button></div></div>
       <div class="card" id="updateAutoCard" hidden><div class="l"><span class="ic">&#xE823;</span><div><div class="t">自动检查更新</div><div class="s">每天检查一次有没有新版本，有新版本时提醒一次</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="autoCheckUpdates"></div></div>
-      <div class="card"><div class="l"><span class="ic">&#xE9D2;</span><div><div class="t">帮助改进 PecoFence</div><div class="s">发送匿名的使用统计，例如用了哪些功能。文件名、路径和你输入的文字不会发送。</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="usageStats"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE9D2;</span><div><div class="t">帮助改进 PecoFence</div><div class="s keep">发送匿名的使用统计，例如用了哪些功能。文件名、路径和你输入的文字不会发送。</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="usageStats"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE897;</span><div><div class="t">使用手册</div><div class="s">每个功能都有动画演示</div></div></div><button id="openManual">打开</button></div>
       <div class="card" id="rateCard" hidden><div class="l"><span class="ic">&#xE719;</span><div><div class="t">给 PecoFence 评分</div><div class="s">在 Microsoft Store 给它打个分，几秒钟就好。</div></div></div><button id="rateStore">去评分</button></div>
       <div class="card"><div class="l"><span class="ic">&#xE734;</span><div><div class="t">喜欢 PecoFence 吗？</div><div class="s">你的支持能让更多人发现它。</div></div></div><button id="starRepo">在 GitHub 点 Star</button></div>
@@ -1037,7 +1078,7 @@
         <label class="fb-field">内容<textarea id="fbMessage" maxlength="5000" placeholder="说说遇到了什么情况，或者希望怎么改进"></textarea><span class="fb-count" id="fbCount" aria-hidden="true">0 / 5000</span></label>
         <label class="fb-field">邮箱（选填，需要回复时填写）<input type="email" id="fbEmail" maxlength="254" placeholder="name@example.com" autocomplete="email"></label>
       </div>
-      <div class="card"><div class="l"><span class="ic">&#xE9D9;</span><div><div class="t" id="fbAttachTitle">附带诊断日志（不含个人信息）</div><div class="s" id="fbAttachHelp">包括版本号、Windows 版本、缩放比例、语言和运行日志，不包含文件名、路径和栅栏名称</div></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE9D9;</span><div><div class="t" id="fbAttachTitle">附带诊断日志（不含个人信息）</div><div class="s keep" id="fbAttachHelp">包括版本号、Windows 版本、缩放比例、语言和运行日志，不包含文件名、路径和栅栏名称</div></div></div>
         <div class="toggle on" role="switch" tabindex="0" aria-checked="true" aria-labelledby="fbAttachTitle" aria-describedby="fbAttachHelp" id="fbAttach"></div></div>
       <details class="card fb-preview-box" id="fbPreviewBox">
         <summary><div class="l"><span class="ic">&#xE7B3;</span><div><div class="t">查看要发送的内容</div></div></div><span class="ic chev">&#xE70D;</span></summary>
@@ -1046,11 +1087,12 @@
       <div class="fb-foot"><div class="s">反馈只会发给 PecoFence 开发者。</div>
         <button type="button" class="accent" id="fbSend"><span class="idle">发送</span><span class="busy">正在发送…</span></button></div>
       <h3>疑难解答</h3>
-      <div class="card"><div class="l"><span class="ic">&#xE90F;</span><div><div class="t">修复 Windows 桌面图标</div><div class="s" id="desktopIconsStatus"></div></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE90F;</span><div><div class="t">修复 Windows 桌面图标</div><div class="s keep" id="desktopIconsStatus"></div></div></div>
         <div class="actions"><button id="repairIcons">恢复显示桌面图标</button><button id="hideIconsAgain">重新隐藏桌面图标</button></div></div>
     </section>
   </main>
 </div>
+<template id="infoMark"><span class="info" role="img" aria-label="说明"></span></template>
 <div id="seWindow"></div>
 <div class="infobar" id="toast" role="status"><span class="ic" aria-hidden="true"></span><span id="toastText"></span><button id="toastUndo" hidden>撤销</button></div>
 <script>
@@ -1068,8 +1110,15 @@
     wrap.prepend(toggle);
     wrap.addEventListener('click', e => { if (e.target !== toggle) toggle.click(); });
   });
+  // A row's explanation goes behind an info mark after its title (the .info rules). A line
+  // marked .keep stays in its row: data, a state, a reason, or what is sent.
+  document.querySelectorAll('main .card .t + .s:not(.keep)').forEach(line => {
+    line.classList.add('more');
+    line.before(document.getElementById('infoMark').content.firstChild.cloneNode());
+  });
   const translateStatic = i18n.capture(document);
   translateStatic();
+  fitMarks();
   const switchLabels = () => document.querySelectorAll('.switch-label').forEach(label => {
     label.children[0].textContent = t("开");
     label.children[1].textContent = t("关");
@@ -1252,6 +1301,16 @@
     // there and why. A wallpaper whose picture cannot be read gives a see-through pane, one
     // that can be read a frosted still picture.
     const live = glass ? state.liveWallpaper : null, note = document.getElementById('liveWallpaperNote');
+    // 菜单样式 has no say where the menus are compact anyway (the host's `menuStyleForced`).
+    const forced = state.menuStyleForced, menuStyle = document.querySelector('[data-bind=menuStyle]');
+    menuStyle.disabled = !!forced;
+    document.getElementById('menuStyleCard').classList.toggle('disabled', !!forced);
+    // The line under the title is there only while the row is off, and says why.
+    const menuStyleWhy = document.querySelector('#menuStyleCard .s');
+    menuStyleWhy.hidden = !forced;
+    menuStyleWhy.textContent = forced === 'windows10' ? t("Windows 10 的菜单都是紧凑样式")
+      : forced === 'highContrast' ? t("高对比度主题下，菜单都是紧凑样式")
+      : forced === 'env' ? t("设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式") : '';
     // 实时帧率 has a say only while 动态壁纸实时渲染 is on.
     document.getElementById('liveRealtimeCard').hidden = !glass;
     document.getElementById('liveFpsCard').hidden = !glass || !(settings.liveWallpaper && settings.liveWallpaper.realtime);
@@ -1453,6 +1512,11 @@
     el.setAttribute('aria-labelledby', title.id);
     if (help) { help.id = 'setting-help-' + i; el.setAttribute('aria-describedby', help.id); }
   });
+  // A line behind its mark describes every control of its row (a button's row had none).
+  document.querySelectorAll('main .card .s.more').forEach((line, i) => {
+    line.id ||= 'row-help-' + i;
+    for (const c of line.closest('.card').querySelectorAll('button, select, input, .toggle, [role=radiogroup]')) if (!c.hasAttribute('aria-describedby')) c.setAttribute('aria-describedby', line.id);
+  });
   const fenceTintSwatches = document.getElementById('fenceTintSwatches');
   fenceTintSwatches.setAttribute('aria-labelledby', fenceTintSwatches.closest('.card').querySelector('.t').id);
   document.getElementById('iconTint').setAttribute('aria-label', t("图标着色"));
@@ -1472,6 +1536,7 @@
     document.querySelector('main').scrollTop = 0;
     send({ type: 'page', name });
     if (name === 'about') requestFeedbackInfo();
+    if (name === 'tools') plAskPictures(true);
     ringFence();
     viewSoon();
   }
@@ -1622,7 +1687,7 @@
     const hits = [];
     document.querySelectorAll('main section.page .card').forEach((card, order) => {
       const title = card.querySelector('.t')?.textContent.trim();
-      if (!title || !shownOnItsPage(card) || card.matches('.rows > .card, #ruleList .card')) return;
+      if (!title || !shownOnItsPage(card) || card.matches('.rows > .card, #ruleList .card, .pl-detail')) return;
       const page = card.closest('section.page');
       let heading = '';
       for (let el = card.closest('.group') || card; el && !heading; el = el.previousElementSibling) if (el.tagName === 'H3') heading = el.textContent;
@@ -1717,7 +1782,8 @@
     if (!hit) return;
     closeSearch(false);
     showPage(hit.page);
-    const card = hit.card;
+    // A plugin's card is drawn anew with every state: the one of that plugin now.
+    const card = hit.card.isConnected ? hit.card : document.querySelector(`#pluginList .pl-row[data-plugin="${CSS.escape(hit.card.dataset.plugin || '')}"]`) || hit.card;
     card.scrollIntoView({ block: 'center' });
     document.querySelectorAll('.card.found, .card.fading').forEach(c => c.classList.remove('found', 'fading'));
     clearTimeout(foundTimer);
@@ -1727,8 +1793,12 @@
       card.classList.remove('found');
       foundTimer = setTimeout(() => card.classList.remove('fading'), motion('--slow') + 100);
     }, 1500);
-    const control = card.querySelector('.toggle:not([aria-disabled=true]), select:not([hidden]):not(:disabled), button:not(:disabled), input:not([type=hidden]):not(:disabled)');
+    // A plugin's card: its name, which opens the details (its button would install it).
+    const control = card.querySelector('.t[role=button], .toggle:not([aria-disabled=true]), select:not([hidden]):not(:disabled), button:not(:disabled), input:not([type=hidden]):not(:disabled)');
     if (control) control.focus({ preventScroll: true });
+    // Found by a word of its line: the line shows, so the pick says why.
+    const mark = cardInfo(card);
+    if (hit.where && mark && hit.where.text === mark.nextElementSibling.textContent.trim()) showInfo(mark, true);
   }
   searchBox.addEventListener('input', renderSearch);
   searchBox.addEventListener('focus', () => { askPinyin(); if (searchBox.value.trim()) renderSearch(); });
@@ -1818,6 +1888,62 @@
   }).observe(document.documentElement, { attributes: true, attributeFilter: ['title'], subtree: true });
   // A press, a key or the wheel hides the tip, as Windows' tips go; the browser's own stays away.
   for (const ev of ['pointerdown', 'keydown', 'wheel']) addEventListener(ev, hidePageTip, true);
+  // An info mark's tip (a box of its own, drawn as the tips above) is its row's line, over the
+  // row (under it when there is no room over it), so it never covers the row's own control. It
+  // shows while the pointer is on the mark, while a control of the row has the keyboard focus,
+  // and after a click or tap on the mark (pinned) until a press elsewhere, a key or the wheel.
+  // The marks are no Tab stops.
+  const infoTip = pageTip.cloneNode();
+  infoTip.id = 'infoTip';
+  document.body.append(infoTip);
+  let infoOn = null, infoPinned = false, infoByKey = false;
+  for (const ev of ['pointerdown', 'keydown', 'wheel']) addEventListener(ev, e => { infoByKey = e.type === 'keydown'; hideInfo(); }, true);
+  function placeInfo() {
+    const card = infoOn.closest('.card').getBoundingClientRect(), w = infoTip.offsetWidth, h = infoTip.offsetHeight, over = card.top - h - 4;
+    const x = Math.max(4, Math.min(innerWidth - w - 4, infoOn.parentElement.getBoundingClientRect().left));
+    const y = over >= 4 || innerHeight - card.bottom < h + 8 ? Math.max(4, over) : card.bottom + 4;
+    infoTip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  }
+  function showInfo(mark, pinned) {
+    if (!mark || !mark.offsetWidth) return;
+    hideInfo();
+    infoOn = mark; infoPinned = !!pinned;
+    mark.classList.add('open');
+    infoTip.textContent = mark.nextElementSibling.textContent;
+    placeInfo();
+    infoTip.classList.add('on');
+  }
+  // A title that ends in a full-width mark (）？) ends in that mark's blank half: its info mark
+  // moves in by it and stands as near the text as on the other rows.
+  function fitMarks() {
+    const pen = document.createElement('canvas').getContext('2d');
+    for (const mark of document.querySelectorAll('main .card .info')) {
+      const title = mark.previousElementSibling, last = title.textContent.trim().slice(-1);
+      let blank = 0;
+      if (/[\u3000-\u303f\uff00-\uff65]/.test(last)) {
+        pen.font = getComputedStyle(title).font;
+        const m = pen.measureText(last);
+        blank = Math.max(0, Math.round(m.width - m.actualBoundingBoxRight) - 1);
+      }
+      mark.style.marginLeft = blank ? 4 - blank + 'px' : '';
+    }
+  }
+  function hideInfo() {
+    if (!infoOn) return;
+    infoOn.classList.remove('open');
+    infoOn = null; infoPinned = false;
+    infoTip.classList.remove('on');
+  }
+  const cardInfo = el => el.closest && el.closest('main .card')?.querySelector('.info');
+  document.addEventListener('pointerover', e => { if (e.target.matches?.('.info') && !infoPinned) showInfo(e.target); });
+  document.addEventListener('pointerout', e => { if (e.target === infoOn && !infoPinned) hideInfo(); });
+  document.addEventListener('click', e => { if (e.target.matches?.('.info')) showInfo(e.target, true); });
+  // (A text box has the keyboard's focus ring after a click too: the tip is for the focus a key
+  // brought there, a click into the box is for typing.)
+  document.addEventListener('focusin', e => { if (e.target.matches(':focus-visible') && (infoByKey || !e.target.matches('input, textarea')) && !infoPinned) showInfo(cardInfo(e.target)); });
+  document.addEventListener('focusout', () => { if (!infoPinned) hideInfo(); });
+  // The tip follows its row while the page scrolls, and when a page has come in (its motion).
+  for (const ev of ['scroll', 'animationend']) document.querySelector('main').addEventListener(ev, () => { if (infoOn) placeInfo(); }, { passive: true });
   const get = (obj, path) => path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
   const set = (obj, path, v) => { const ks = path.split('.'); let o = obj; for (let i = 0; i < ks.length - 1; i++) o = o[ks[i]]; o[ks[ks.length - 1]] = v; };
   // Shows or hides a card that depends on another setting, with a motion (the .reveal rules).
@@ -1900,6 +2026,38 @@
     renderPlugins();
   }
   // 插件: the host sends the list. Text the authors wrote goes in through textContent only.
+  // A plugin's picture comes by itself: the list names its SHA-256 (p.picture); while 小工具 is
+  // shown the page asks for the pictures it lacks (pluginPictures, in the list's order) and the
+  // host answers each with a pluginPicture message (data: the PNG in base64, null when it did
+  // not come). plPics keeps them while the window lives: a redraw of the list needs no new ask.
+  const plPics = new Map(), plPicAsked = new Set();
+  let plShown = [];
+  // `again` (the page is shown again, 重试): pictures that did not come are asked for once more.
+  function plAskPictures(again) {
+    if (again) for (const [sha, url] of plPics) if (!url) { plPics.delete(sha); plPicAsked.delete(sha); }
+    if (!document.getElementById('page-tools').classList.contains('on')) return;
+    const want = plShown.filter(p => p.picture && !plPicAsked.has(p.picture));
+    if (!want.length) return;
+    for (const p of want) plPicAsked.add(p.picture);
+    send({ type: 'action', name: 'pluginPictures', ids: want.map(p => p.id) });
+  }
+  // A picture's area (data-picture: the SHA-256): the picture, fitted whole; nothing while it is
+  // on its way; the plugin glyph when the plugin has none, it did not come or it does not decode.
+  function plPicture(box) {
+    const url = plPics.get(box.dataset.picture), glyph = () => { const g = plEl('span', 'ic'); g.setAttribute('aria-hidden', 'true'); box.replaceChildren(g); };
+    if (!url) return box.dataset.picture && url !== null ? box.replaceChildren() : glyph();
+    const img = plEl('img');
+    img.alt = box.dataset.alt || ''; img.decoding = 'sync'; img.onerror = glyph; img.src = url;
+    box.replaceChildren(img);
+  }
+  // `alt`: the large picture of the details is named after its plugin; a card's is decoration.
+  function plPictureBox(p, alt) {
+    const box = plEl('div', 'pl-pic');
+    if (p.picture) box.dataset.picture = p.picture;
+    if (alt) box.dataset.alt = alt;
+    plPicture(box);
+    return box;
+  }
   const plOpen = new Set();
   let plOpenSeq = 0, plAsk = null, plPending = false, plFocus = null, plOpening = null, plDrop = null;
   function plEl(tag, cls, text) {
@@ -2049,29 +2207,46 @@
     const again = pl.ask && pl.list.find(x => x.id === pl.ask && (x.state === 'install' || x.state === 'confirm'));
     // Shown once: a later redraw of the list (a row opened) does not bring it back after 取消.
     if (again) { plConfirm(again, true); pl.ask = null; }
+    // The list is drawn anew: what had the keyboard in a card or in its details (the name, a
+    // button, a switch) gets it back, so Enter on a name leaves the next Tab where it was.
+    const stops = 'button, [tabindex="0"], input, select', held = list.contains(a) && a.closest('.pl-row, .pl-detail');
+    const keep = held && [held.classList.contains('pl-row') ? '.pl-row' : '.pl-detail', held.dataset.plugin, [...held.querySelectorAll(stops)].indexOf(a)];
     list.replaceChildren();
-    // By the shown name, so a row stays where it is when it is installed.
+    // By the shown name, so a card stays where it is when it is installed.
     const lang = document.documentElement.lang || undefined;
-    for (const p of [...pl.list].sort((a, b) => a.name.localeCompare(b.name, lang))) {
-      const row = plEl('div', 'card child pl-row'), l = plEl('div', 'l'), box = plEl('div');
-      row.setAttribute('aria-expanded', plOpen.has(p.id));
+    plShown = [...pl.list].sort((a, b) => a.name.localeCompare(b.name, lang));
+    for (const p of plShown) {
+      const row = plEl('div', 'card child pl-row'), l = plEl('div', 'l');
+      // What a card and the top of its details both show under the name.
+      const about = (box, desc) => {
+        box.append(plEl('div', 's pl-meta', p.author + ' · ' + p.version), plEl('div', desc, p.description));
+        const tags = plEl('div', 'pl-tags');
+        // Grey tags; only 启动程序 (a program that can do anything the account can) stays yellow.
+        for (const tag of plTags(p)) tags.append(plEl('span', tag === t("启动程序") ? 'more' : '', tag));
+        if (tags.childElementCount) box.append(tags);
+        if (p.state === 'confirm') box.append(plEl('div', 's caution', t("有更新，需要你确认")));
+        if (p.state === 'disabled') box.append(plEl('div', 's caution', tf("已下架：{0}", p.reason || '')));
+        return box;
+      };
+      row.dataset.plugin = p.id;
+      row.classList.toggle('open', plOpen.has(p.id));
+      // The name is the card's button for the keyboard and a screen reader, and alone the title
+      // 查找设置 lists.
       const title = plEl('div', 't', p.name);
-      title.append(plEl('span', 'pl-meta', ' · ' + p.author + ' · ' + p.version));
-      box.append(title, plEl('div', 's', p.description));
-      const tags = plEl('div', 'pl-tags');
-      // Grey tags; only 启动程序 (a program that can do anything the account can) stays yellow.
-      for (const tag of plTags(p)) tags.append(plEl('span', tag === t("启动程序") ? 'more' : '', tag));
-      if (tags.childElementCount) box.append(tags);
-      if (p.state === 'confirm') box.append(plEl('div', 's caution', t("有更新，需要你确认")));
-      if (p.state === 'disabled') box.append(plEl('div', 's caution', tf("已下架：{0}", p.reason || '')));
-      l.append(box); row.append(l, plButton(p), plEl('span', 'ic chev', '\uE70D'));
+      title.setAttribute('role', 'button'); title.tabIndex = 0; title.setAttribute('aria-expanded', plOpen.has(p.id));
+      keyToggle(title);
+      l.append(about(plEl('div'), 's pl-desc')); l.firstChild.prepend(title);
+      row.append(plPictureBox(p), l, plButton(p));
       row.onclick = () => plToggle(p.id, row);
       list.append(row);
       if (!plOpen.has(p.id)) continue;
-      const d = plEl('div', 'card child pl-detail');
-      if (plOpening === p.id) { row.classList.add('pl-opening'); d.classList.add('pl-opening'); }
+      const d = plEl('div', 'card child pl-detail'), head = plEl('div', 'pl-head'), top = plEl('div');
+      if (plOpening === p.id) d.classList.add('pl-opening');
       d.dataset.plugin = p.id;
-      d.append(plEl('div', 't', t("它会做的事")));
+      top.append(plEl('div', 'pl-title', p.name));
+      head.append(plPictureBox(p, p.name), about(top, 's'));
+      top.append(plButton(p));
+      d.append(head, plEl('div', 't', t("它会做的事")));
       const ul = plEl('ul', 's');
       for (const x of plLines(p)) ul.append(plLi(x));
       d.append(ul);
@@ -2084,6 +2259,13 @@
       plKeysMade();
     }
     plOpening = null;
+    if (keep) {
+      const [kind, id, i] = keep, el = list.querySelector(`${kind}[data-plugin="${CSS.escape(id)}"]`) || list.querySelector(`.pl-row[data-plugin="${CSS.escape(id)}"]`);
+      const to = el && (el.querySelectorAll(stops)[i] || el.querySelector(stops));
+      if (to) to.focus({ preventScroll: true });
+      // A button that is off now (安装 became 正在下载…) takes no focus: the card's name does.
+      if (el && document.activeElement !== to) list.querySelector(`.pl-row[data-plugin="${CSS.escape(id)}"] .t`).focus({ preventScroll: true });
+    }
     // An empty list says why: the index is still on its way, or it lists no plugin.
     if (!pl.list.length && pl.status !== 'offline' && pl.status !== 'unverified') {
       const c = plEl('div', 'card child'), l = plEl('div', 'l');
@@ -2097,18 +2279,19 @@
       if (pl.status === 'offline') box.append(plEl('div', 't', t("连不上插件商店")), plEl('div', 's', t("便签、时钟这些小工具要从商店下载，现在装不了。请检查网络，然后点“重试”。")));
       else box.append(plEl('div', 's', t("插件目录没有通过校验，暂时不用它")));
       l.append(box);
-      r.onclick = () => send({ type: 'action', name: 'pluginsRefresh' });
+      r.onclick = () => { plAskPictures(true); send({ type: 'action', name: 'pluginsRefresh' }); };
       c.append(l, r); list.prepend(c);
     }
     if (pl.held) list.append(plEl('div', 'card child s caution', t("已导入配置。其中的脚本还没有运行。确认这些脚本可信后，在“小工具”页打开“小工具”开关。")));
     // Opened from a fence's menu: its details (插件详情) or its fence's settings (插件设置).
     if (plFocus) {
       const [id, fence] = plFocus, f = fence && list.querySelector(`[data-fence="${CSS.escape(fence)}"]`);
-      const target = f || list.querySelector(`[data-plugin="${CSS.escape(id)}"]`);
+      const target = f || list.querySelector(`.pl-detail[data-plugin="${CSS.escape(id)}"]`);
       // The row comes later while the list is still loading: it is looked for again then.
       if (target) { plFocus = null; target.scrollIntoView({ block: 'center' }); }
       if (f) { f.classList.add('pl-flash'); setTimeout(() => f.classList.remove('pl-flash'), 1500); }
     }
+    plAskPictures();
   }
   document.getElementById('pluginList').addEventListener('focusout', () => setTimeout(() => { if (plPending) renderPlugins(); }));
   // A row opens with the cards' motion; it closes once its closing motion has ended.
@@ -2118,7 +2301,7 @@
     let closed = false;
     const done = () => { if (!closed) { closed = true; plOpen.delete(id); renderPlugins(); } };
     if (!d) return done();
-    row.classList.add('pl-closing'); d.classList.add('pl-closing');
+    d.classList.add('pl-closing');
     if (!d.getAnimations().length) return done();
     d.addEventListener('animationend', done, { once: true });
     setTimeout(done, 400);
@@ -2250,7 +2433,8 @@
       else if (r.recording && quiet) { help = t("没有反应？这个组合键可能已被其他程序占用，请换一个"); tone = 'caution'; }
       else if (r.recording) { help = t("请按下组合键，按 Esc 取消"); tone = ''; }
       helpEl.textContent = help;
-      helpEl.className = 's' + (tone ? ' ' + tone : '');
+      // A warning or the prompt of a recording shows in the row; the plain line is the mark's.
+      helpEl.className = 's' + (tone ? ' ' + tone : v.help && !r.recording ? ' more' : '');
     };
     r.start = () => {
       if (r.recording || box.disabled) return;
@@ -2572,6 +2756,8 @@
     nameCard.classList.toggle('disabled', !iconsShown);
     document.getElementById('fenceLabelLines').disabled = !iconsShown;
     nameCard.querySelector('.s').textContent = iconsShown ? t("不显示时只显示图标，鼠标悬停在图标上可以看到名称") : t("只用于图标视图");
+    // The reason of the greyed row shows in the row.
+    nameCard.querySelector('.s').classList.toggle('more', iconsShown);
     document.getElementById('fencePortalHeading').textContent = t("栅栏页\x04文件夹");
     const tintSel = document.querySelector('[data-fence=tint]');
     const palette = `<option value="">${esc(t("无"))}</option>` + (state.tintPalette || []).map(c => `<option value="${esc(c.hex)}">${esc(t(c.name))}</option>`).join('');
@@ -4004,6 +4190,7 @@
       const languageChanged = i18n.set(m.locale || 'zh-CN', m.translations);
       translateStatic();
       if (languageChanged) {
+        fitMarks();
         // Replace only checkbox captions, preserving in-progress rule input.
         for (const [id, labels] of [['nrCats', CATS()], ['nrWeek', WEEKDAYS()]]) {
           document.querySelectorAll('#' + id + ' label').forEach((label, index) => {
@@ -4045,6 +4232,11 @@
       bindAll(); bindThemeStyle(); bindCustomTheme(); bindFont(); bindDesktopIcons(); bindRollExpand(); bindIconTint(); renderDependents(); renderFences(); renderRules(); renderLayout(); renderTools(); updateKind(); renderAppearance(); renderDesktopIconsStatus(); renderStartupNote(); renderWindowsDesktopHotkey();
       update = m.update; renderUpdate();
       drawnSoon();
+    } else if (m.type === 'pluginPicture') {
+      // Only the areas that wait for it change: the list is not drawn again (a setting may be
+      // being typed).
+      plPics.set(m.sha256, m.data ? 'data:image/png;base64,' + m.data : null);
+      document.querySelectorAll(`#pluginList .pl-pic[data-picture="${CSS.escape(m.sha256)}"]`).forEach(plPicture);
     } else if (m.type === 'workspaceSummary') {
       if (!state) return;
       state.itemCount = m.itemCount;

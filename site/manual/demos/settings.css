@@ -83,6 +83,9 @@
 .set-t, .set-s { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .set-t { font-size: 11.5px; line-height: 15px }
 .set-s { color: #5d5d5d; font-size: 9.5px; line-height: 13px }
+/* the info mark after a title (the page's .info): its row's explanation is its tip there */
+.set-info { width: 11px; height: 11px; color: #6e6e6e }
+.set-info svg { left: 0; top: 0; width: 11px; height: 11px }
 
 /* controls */
 

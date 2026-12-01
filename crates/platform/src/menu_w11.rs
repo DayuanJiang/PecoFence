@@ -15,12 +15,14 @@
 //! corners and a border in the themed outline's colour ([`shape_windows`]).
 //!
 //! The item menu keeps Windows' drawing: most of its rows are Windows' and other programs'.
-//! So do all menus on Windows 10, under a high-contrast theme and with the environment
-//! variable `PECOFENCE_CLASSIC_MENUS` set ([`classic_reason`]).
+//! So do all menus with 菜单样式 set to 紧凑 ([`set_classic`]), on Windows 10, under a
+//! high-contrast theme and with the environment variable `PECOFENCE_CLASSIC_MENUS` set
+//! ([`classic_reason`]).
 
 use core::ffi::c_void;
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 type H = *mut c_void;
 
@@ -100,6 +102,39 @@ struct HighContrast {
     flags: u32,
     default_scheme: *mut u16,
 }
+/// `LOGFONTW`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LogFont {
+    height: i32,
+    width: i32,
+    escapement: i32,
+    orientation: i32,
+    weight: i32,
+    italic: u8,
+    underline: u8,
+    strike_out: u8,
+    char_set: u8,
+    out_precision: u8,
+    clip_precision: u8,
+    quality: u8,
+    pitch_and_family: u8,
+    face_name: [u16; 32],
+}
+/// `NONCLIENTMETRICSW`.
+#[repr(C)]
+struct NonClientMetrics {
+    cb_size: u32,
+    sizes: [i32; 5],
+    caption_font: LogFont,
+    small_caption_sizes: [i32; 2],
+    small_caption_font: LogFont,
+    menu_sizes: [i32; 2],
+    menu_font: LogFont,
+    status_font: LogFont,
+    message_font: LogFont,
+    padded_border_width: i32,
+}
 /// `BLENDFUNCTION`: `AC_SRC_OVER`, no flags, the constant alpha, `AC_SRC_ALPHA`.
 #[repr(C)]
 struct Blend {
@@ -119,7 +154,7 @@ windows_core::link!("user32.dll" "system" fn ReleaseDC(hwnd: H, hdc: H) -> i32);
 windows_core::link!("user32.dll" "system" fn FillRect(hdc: H, rect: *const Rect, brush: H) -> i32);
 windows_core::link!("user32.dll" "system" fn DrawTextW(hdc: H, text: *const u16, len: i32, rect: *mut Rect, format: u32) -> i32);
 windows_core::link!("user32.dll" "system" fn SystemParametersInfoW(action: u32, param: u32, data: *mut c_void, win_ini: u32) -> i32);
-windows_core::link!("gdi32.dll" "system" fn CreateFontW(height: i32, width: i32, escapement: i32, orientation: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out_precision: u32, clip_precision: u32, quality: u32, pitch: u32, face: *const u16) -> H);
+windows_core::link!("gdi32.dll" "system" fn CreateFontIndirectW(font: *const LogFont) -> H);
 windows_core::link!("gdi32.dll" "system" fn SelectObject(hdc: H, object: H) -> H);
 windows_core::link!("gdi32.dll" "system" fn DeleteObject(object: H) -> i32);
 windows_core::link!("gdi32.dll" "system" fn GetObjectW(object: H, size: i32, out: *mut c_void) -> i32);
@@ -168,7 +203,7 @@ const DT_NOCLIP: u32 = 0x100;
 const DT_NOPREFIX: u32 = 0x800;
 const TRANSPARENT: i32 = 1;
 const NULL_PEN: i32 = 8;
-const CLEARTYPE_QUALITY: u32 = 5;
+const SPI_GETNONCLIENTMETRICS: u32 = 0x29;
 const SPI_GETHIGHCONTRAST: u32 = 0x42;
 const HCF_HIGHCONTRASTON: u32 = 1;
 /// Windows 11's first build.
@@ -219,7 +254,8 @@ struct Row {
 pub(crate) struct Look<'a> {
     pub dpi: u32,
     pub dark: bool,
-    pub text_face: &'a str,
+    /// The face of the rows' text where it is not that of Windows' menu font ([`text_font`]).
+    pub han_face: Option<&'a str>,
     /// The check mark, the dot of one choice of several and the submenu arrow: premultiplied
     /// 32-bit bitmaps (null: not drawn).
     pub check: H,
@@ -250,15 +286,37 @@ thread_local! {
     static HOOK: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Why this PC's menus all stay in Windows' classic drawing; None where the fence menu and the
-/// tray menu take Windows 11's look.
+/// 菜单样式 is 紧凑 ([`set_classic`]).
+static CLASSIC_SETTING: AtomicBool = AtomicBool::new(false);
+
+/// 菜单样式: the fence menu and the tray menu are Windows' classic menus (true) or in Windows
+/// 11's look, from the next menu that opens.
+pub fn set_classic(classic: bool) {
+    CLASSIC_SETTING.store(classic, Ordering::Relaxed);
+}
+
+/// Why this PC's menus all stay in Windows' classic drawing, in the log's words; None where the
+/// fence menu and the tray menu take Windows 11's look.
 pub(crate) fn classic_reason() -> Option<&'static str> {
+    match forced_classic() {
+        Some("env") => Some("PECOFENCE_CLASSIC_MENUS is set"),
+        Some("windows10") => Some("Windows 10: its own menus are the classic ones"),
+        Some(_) => Some("a high-contrast theme: its colours are Windows' to draw"),
+        None => CLASSIC_SETTING
+            .load(Ordering::Relaxed)
+            .then_some("the setting menuStyle is compact"),
+    }
+}
+
+/// What keeps the menus classic whatever 菜单样式 says, by a name the settings page knows:
+/// `env` (PECOFENCE_CLASSIC_MENUS), `windows10` or `highContrast`. None: the setting decides.
+pub fn forced_classic() -> Option<&'static str> {
     static SWITCH: OnceLock<bool> = OnceLock::new();
     if *SWITCH.get_or_init(|| std::env::var_os("PECOFENCE_CLASSIC_MENUS").is_some()) {
-        return Some("PECOFENCE_CLASSIC_MENUS is set");
+        return Some("env");
     }
     if crate::desktop::os_build() < WINDOWS_11_BUILD {
-        return Some("Windows 10: its own menus are the classic ones");
+        return Some("windows10");
     }
     let mut info = HighContrast {
         cb_size: size_of::<HighContrast>() as u32,
@@ -270,7 +328,7 @@ pub(crate) fn classic_reason() -> Option<&'static str> {
         SystemParametersInfoW(SPI_GETHIGHCONTRAST, info.cb_size, (&raw mut info).cast(), 0) != 0
             && info.flags & HCF_HIGHCONTRASTON != 0
     };
-    on.then_some("a high-contrast theme: its colours are Windows' to draw")
+    on.then_some("highContrast")
 }
 
 /// Colours as COLORREFs (greys: the same in every byte order).
@@ -324,29 +382,10 @@ fn row_height(menus: &[(i32, i32)], scale: f32, max_height: i32) -> i32 {
 /// Returns the GDI objects made for it, to delete when the menu has closed.
 pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
     let scale = look.dpi as f32 / 96.0;
-    let face: Vec<u16> = look.text_face.encode_utf16().chain(Some(0)).collect();
-    // SAFETY: plain FFI calls; the face name outlives the call.
-    let (font, back) = unsafe {
-        (
-            CreateFontW(
-                -(TEXT_PX * scale).round() as i32,
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                CLEARTYPE_QUALITY,
-                0,
-                face.as_ptr(),
-            ),
-            CreateSolidBrush(colors(look.dark).back),
-        )
-    };
+    let (font, family, weight, smoothing) =
+        text_font((TEXT_PX * scale).round() as i32, look.han_face);
+    // SAFETY: plain FFI call.
+    let back = unsafe { CreateSolidBrush(colors(look.dark).back) };
     ROWS.with(|r| r.borrow_mut().clear());
     SHAPED.with(|w| w.borrow_mut().clear());
     let mut menus = Vec::new();
@@ -396,9 +435,59 @@ pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
         row_px = row_h,
         full_row_px = (ROW_H * scale).round() as i32,
         work_area_px = look.max_height,
+        text_px = (TEXT_PX * scale).round() as i32,
+        family = family.as_str(),
+        han_face = look.han_face.is_some(),
+        weight,
+        smoothing,
         "popup menu look"
     );
     vec![font, back]
+}
+
+/// The font of the rows' text, `px` pixels tall: Windows' own menu font (`lfMenuFont`), so its
+/// face, weight and font smoothing are the ones the user has for every menu Windows draws, as
+/// PecoFence's menus had them up to 0.5.1; in the face `han` where one is given. Returns the font,
+/// its family's name, its weight and its `lfQuality` (0: the font smoothing Windows is set to).
+///
+/// Up to 0.5.2 the text was always in the Han face with ClearType asked for: an English menu was
+/// set in Microsoft YaHei UI, whatever font smoothing the user had chosen (feedback #258).
+fn text_font(px: i32, han: Option<&str>) -> (H, String, i32, u8) {
+    // SAFETY: an all-zero NONCLIENTMETRICSW is a valid value; the out-pointer is a sized local.
+    let mut metrics: NonClientMetrics = unsafe { core::mem::zeroed() };
+    metrics.cb_size = size_of::<NonClientMetrics>() as u32;
+    // SAFETY: plain FFI call filling the sized local.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETNONCLIENTMETRICS,
+            metrics.cb_size,
+            (&raw mut metrics).cast(),
+            0,
+        ) != 0
+    };
+    let mut font = metrics.menu_font;
+    let face = match han {
+        Some(han) => Some(han),
+        // Windows gave no menu font: its usual one.
+        None if !read || font.face_name[0] == 0 => Some("Segoe UI"),
+        None => None,
+    };
+    if let Some(face) = face {
+        font.face_name = [0; 32];
+        for (to, from) in font.face_name[..31].iter_mut().zip(face.encode_utf16()) {
+            *to = from;
+        }
+    }
+    if font.weight <= 0 {
+        font.weight = 400;
+    }
+    font.height = -px;
+    font.width = 0;
+    let len = font.face_name.iter().position(|c| *c == 0).unwrap_or(32);
+    let family = String::from_utf16_lossy(&font.face_name[..len]);
+    // SAFETY: plain FFI call with a filled LOGFONTW.
+    let handle = unsafe { CreateFontIndirectW(&font) };
+    (handle, family, font.weight, font.quality)
 }
 
 /// Makes the rows of one menu owner-drawn, then those of its submenus; `menus` gets each

@@ -712,6 +712,8 @@ mod tests {
         ("effect", "?effect"), // DropEffect enum
         ("effect", "?outcome.effect"), // DropEffect enum (a drag out of a plugin row)
         ("family", "%f.family"), // installed font family
+        // menu_w11: the family of the menus' text, Windows' menu font or a Han UI face.
+        ("family", "family.as_str()"),
         // shell::log_ext: an extension of up to 10 ASCII letters and digits, `other`, `none`.
         ("file_ext", "ext.as_str()"),
         ("target_ext", "target_ext.as_deref()"),

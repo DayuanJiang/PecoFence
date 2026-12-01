@@ -767,8 +767,15 @@ function WheelAt($h, $cx, $cy, $notches) { $o = ClientOrigin $h; [G]::MoveTo($o.
 # the Windows move loop see it), the wheel (notches < 0 = towards the user).
 function MDown() { [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) }
 function MUp() { [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+# A wait that answers nothing. Start-Sleep waits the way an STA thread does (powershell.exe runs
+# the steps on one): calls and sent messages of other programs are answered inside it. While
+# Explorer started the drag of an item the steps had found through UI Automation, the steps
+# stood still in the sleep after the first move and never came back: the job ran into its time
+# limit with no failed row (plugin-local on 0.5.2: 5 of 9 runs; 0 of 18 with Nap). Every wait
+# between a press and its release is a Nap.
+function Nap([int]$ms) { [Threading.Thread]::Sleep($ms) }
 function Glide($x0, $y0, $x1, $y1, $steps = 12, $ms = 25) {
-  for ($i = 1; $i -le $steps; $i++) { [G]::MoveTo([int]($x0 + ($x1 - $x0) * $i / $steps), [int]($y0 + ($y1 - $y0) * $i / $steps)); Start-Sleep -Milliseconds $ms }
+  for ($i = 1; $i -le $steps; $i++) { [G]::MoveTo([int]($x0 + ($x1 - $x0) * $i / $steps), [int]($y0 + ($y1 - $y0) * $i / $steps)); Nap $ms }
 }
 function Wheel($x, $y, $notches) {
   [G]::MoveTo($x, $y); Start-Sleep -Milliseconds 80
@@ -793,11 +800,11 @@ function DblClick($x, $y) {
 }
 function DragTo($x1, $y1, $x2, $y2, $steps = 15) {
   [G]::MoveTo($x1, $y1); Start-Sleep -Milliseconds 150
-  [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
+  [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Nap 200
   for ($s = 1; $s -le $steps; $s++) {
-    [G]::MoveTo([int]($x1 + ($x2 - $x1) * $s / $steps), [int]($y1 + ($y2 - $y1) * $s / $steps)); Start-Sleep -Milliseconds 40
+    [G]::MoveTo([int]($x1 + ($x2 - $x1) * $s / $steps), [int]($y1 + ($y2 - $y1) * $s / $steps)); Nap 40
   }
-  Start-Sleep -Milliseconds 400
+  Nap 400
   [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 800
 }
 

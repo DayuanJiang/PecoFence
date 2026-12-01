@@ -223,7 +223,6 @@
   "图标对齐": "Symbolausrichtung",
   "一行排不满时，居中把空出的宽度平分到左右两边；右对齐让每一行从右边排起；只用于图标视图": "Ist eine Reihe nicht voll, verteilt „Zentriert“ den freien Platz auf beide Seiten. „Rechts“ füllt jede Reihe vom rechten Rand aus. Nur in der Symbolansicht",
   "图标之间的距离，以“标准”为基准": "Abstand zwischen den Symbolen, bezogen auf „Standard“",
-  "紧凑": "Kompakt",
   "宽松": "Weit",
   "图标名称": "Symbolunterschriften",
   "图标名称\u0004不显示": "Ausgeblendet",
@@ -1045,6 +1044,11 @@
   "发送匿名的使用统计，例如用了哪些功能。文件名、路径和你输入的文字不会发送。": "Sendet anonyme Nutzungsstatistiken, zum Beispiel welche Funktionen genutzt werden. Dateinamen, Pfade und alles, was du eingibst, werden nie gesendet.",
   "菜单颜色": "Menüfarbe",
   "托盘菜单，以及栅栏和图标的右键菜单": "Das Menü im Infobereich und die Kontextmenüs der Bereiche und Symbole",
+  "菜单样式": "Menüstil",
+  "紧凑": "Kompakt",
+  "Windows 10 的菜单都是紧凑样式": "Unter Windows 10 sind alle Menüs kompakt",
+  "高对比度主题下，菜单都是紧凑样式": "Bei einem Design mit hohem Kontrast sind alle Menüs kompakt",
+  "设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式": "Die Umgebungsvariable PECOFENCE_CLASSIC_MENUS ist gesetzt, daher sind alle Menüs kompakt",
   "跟随颜色模式": "Farbmodus übernehmen",
   "所有栅栏用同样的外观": "Gleiche Darstellung für alle Bereiche",
   "把上面的不透明度、色调、标题颜色、标题字号和标题栏设置用到其他栅栏": "Gibt den anderen Bereichen die Deckkraft, den Farbton, die Titelfarbe, die Titelschriftgröße und die Titelleiste von oben",
@@ -1093,7 +1097,7 @@
   "打开“允许插件使用 Windows 底层功能”后才能用这些功能。": "Diese Funktionen gehen erst, wenn Sie „Plugins Windows-Systemfunktionen nutzen lassen“ einschalten.",
   "打开后，声明了要启动程序的插件可以启动它列出的程序。关着时这些插件照常运行，只是不能启动程序": "Wenn eingeschaltet, können Plugins, die Programme angeben, diese Programme starten. Ausgeschaltet laufen diese Plugins normal, starten aber keine Programme",
   "插件": "Plugins",
-  "插件只能做它列出的事，每个版本都经过自动检查和审查。点一行看详情。": "Ein Plugin kann nur tun, was es angibt, und jede Version wird automatisch geprüft und begutachtet. Klicken Sie auf eine Zeile für Details.",
+  "插件只能做它列出的事，每个版本都经过自动检查和审查。点一个插件看详情。": "Ein Plugin kann nur tun, was es angibt, und jede Version wird automatisch geprüft und begutachtet. Klicken Sie auf ein Plugin für Details.",
   "插件只能做这里列出的事，每个版本都经过自动检查和审查。": "Ein Plugin kann nur tun, was hier steht, und jede Version wird automatisch geprüft und begutachtet.",
   "插件设置": "Plugin-Einstellungen",
   "显示提示，发出提示音": "Zeigt Hinweise und spielt ihren Ton ab",
@@ -1178,5 +1182,6 @@
   "要打开这 {0} 个项目吗？": "Diese {0} Elemente öffnen?",
   "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Rückgängig: Eine Datei konnte nicht in den Papierkorb und wurde deshalb nicht gelöscht. Sie können sie selbst löschen.",
   "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "Name nicht geändert: Der neue Name ändert die Erweiterung. Bestätigen Sie das im Namensfeld mit der Eingabetaste.",
-  "{0} 个图标放不下，点击把它们放进新栅栏": "{0} Symbole passen nicht. Klicken, um sie in einen neuen Bereich zu legen"
+  "{0} 个图标放不下，点击把它们放进新栅栏": "{0} Symbole passen nicht. Klicken, um sie in einen neuen Bereich zu legen",
+  "说明": "Mehr Informationen"
 }

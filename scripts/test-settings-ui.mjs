@@ -18,7 +18,7 @@ const fixture = {
   settings: {
     language: 'zh-CN', idleOpacity: 1,
     autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
-    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', themeStyle: 'fluent', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
+    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'windows11', themeStyle: 'fluent', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
@@ -108,6 +108,14 @@ function bridge() {
           const readable = !window.testRefuseRules && message.rules.list.every(r => r.allOf.every(c => c.cond !== 'idleDays' || c.value.min <= 4294967295));
           if (readable) state.rules = structuredClone(message.rules);
           else setTimeout(() => { window.testRefresh(); receive({ data: { type: 'toast', text: '没能保存这次改动，规则已恢复原样', error: true } }); }, 0);
+        }
+        // The host's pictures of the asked plugins: testPictures has the PNG (base64) of a
+        // SHA-256; a picture that is not there does not come.
+        if (message.name === 'pluginPictures') {
+          for (const id of message.ids) {
+            const sha256 = (state.plugins.list.find(p => p.id === id) || {}).picture;
+            if (sha256) setTimeout(() => receive({ data: { type: 'pluginPicture', id, sha256, data: (window.testPictures || {})[sha256] || null } }), 0);
+          }
         }
         // The host's pinyin of the asked characters (a few, enough for the tests).
         if (message.name === 'pinyin') {
@@ -494,9 +502,9 @@ async function runTests() {
     rows()[0].click();
     await settle();
     assert(back.hidden, 'The warning came back after its cancel');
-    // A plugin row has no empty icon space: its text starts at the card's padding.
-    const pad = frame.contentWindow.getComputedStyle(rows()[1]).paddingLeft;
-    assert(pad === '16px', 'Plugin row padding: ' + pad);
+    // A plugin's card has the same room left and right of its picture and text.
+    const pads = frame.contentWindow.getComputedStyle(rows()[1]);
+    assert(pads.paddingLeft === '8px' && pads.paddingRight === '8px', 'Plugin card padding: ' + pads.paddingLeft + ' ' + pads.paddingRight);
     // With the switch on, the paragraph does not ask for it; a plugin without programs has none.
     current().settings.tools.allowSystem = true;
     frame.contentWindow.testRefresh();
@@ -574,6 +582,320 @@ async function runTests() {
     const lede = doc.querySelector('#page-tools .page-lede');
     assert(lede && lede.textContent.includes('插件商店') && lede.textContent.includes('照常能用'), 'Lede: ' + (lede && lede.textContent));
     delete current().plugins;
+    doc = await reset();
+  });
+  // The plugin cards (设置 › 小工具): seven plugins, in the list's order (by name) a to g. a, c, g
+  // have a 640 x 400 picture, b a 260 x 150 one, e a tall one; d has none; f's does not come.
+  const plPerms = { network: [], links: [], system: [], clipboard: 'none', background: false, folders: false, notify: false,
+    launch: false, drop: [], commands: [], media: 'none', apps: [], local: { loopback: [], lan: [] } };
+  const plPng = (w, h, colour) => {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const x = c.getContext('2d');
+    x.fillStyle = colour; x.fillRect(0, 0, w, h);
+    return c.toDataURL('image/png').split(',')[1];
+  };
+  const plCards = () => {
+    const sizes = { a: [640, 400], b: [260, 150], c: [640, 400], e: [200, 400], g: [640, 400] };
+    const plugin = (id, more) => ({ ...plPerms, id, name: 'Plugin ' + id, description: ('What plugin ' + id + ' shows in its fence. ').repeat(id === 'b' ? 6 : 1).trim(),
+      author: 'author-' + id, version: '1.0.' + id.charCodeAt(0), installed: false, layer: 'light', state: 'install', reason: null, page: true,
+      settings: [], fences: [], shown: id, picture: id === 'd' ? null : 'sha-' + id, ...more });
+    frame.contentWindow.testPictures = Object.fromEntries(Object.entries(sizes).map(([id, [w, h]]) => ['sha-' + id, plPng(w, h, '#3a7')]));
+    current().plugins = { status: 'ready', held: false, open: null, list: 'gfedcba'.split('').map(id => plugin(id, id === 'c' ? {
+      installed: true, state: 'installed', network: ['wttr.in'], settings: [{ key: 'city', type: 'text', label: '城市', options: [] }],
+      fences: [{ id: 'f-1', title: '东京', values: { city: 'Tokyo' }, items: [], keys: [] }] } : {})) };
+  };
+  const plRows = () => [...doc.querySelectorAll('#pluginList .pl-row')];
+  const plAsks = (from = 0) => frame.contentWindow.testMessages.slice(from).filter(m => m.name === 'pluginPictures');
+  const plKey = (el, key) => el.dispatchEvent(new frame.contentWindow.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  await test('Plugin cards: three in a row at most, fewer in a narrow window, the whole picture in a 16:10 area, a glyph where there is none', async () => {
+    doc = await reset();
+    plCards();
+    frame.contentWindow.testRefresh();
+    await settle();
+    doc.querySelector('[data-page=tools]').click();
+    const pic = (i) => plRows()[i].querySelector('.pl-pic');
+    // Before the host answers: a picture on its way leaves its area empty, a plugin without one has the glyph.
+    assert(plRows().length === 7 && plRows().map(r => r.dataset.plugin).join('') === 'abcdefg', 'Cards: ' + plRows().map(r => r.dataset.plugin).join(''));
+    assert(!pic(0).childElementCount && pic(3).querySelector('.ic[aria-hidden=true]') && !pic(3).querySelector('img'), 'Before the pictures come: ' + pic(0).innerHTML + ' | ' + pic(3).innerHTML);
+    // A card's text starts with its plugin's name, with a picture, a glyph (drawn by CSS) or neither: the desktop tests find a card by it.
+    const starts = () => plRows().every(r => r.textContent.startsWith('Plugin ' + r.dataset.plugin));
+    assert(starts(), 'A card\'s text does not start with the name: ' + plRows().map(r => r.textContent.slice(0, 12)).join(' | '));
+    await settle(); await settle();
+    const columns = () => new Set(plRows().map(r => r.offsetLeft)).size;
+    try {
+      for (const [width, want] of [[960, 3], [1920, 3], [736, 2], [704, 2], [420, 1]]) {
+        frame.style.width = width + 'px'; await settle();
+        assert(columns() === want, width + ' px wide: ' + columns() + ' columns, not ' + want);
+        for (const r of plRows()) {
+          const box = r.querySelector('.pl-pic').getBoundingClientRect(), card = r.getBoundingClientRect();
+          assert(Math.abs(box.width / box.height - 1.6) < 0.02, width + ' px: the picture area of ' + r.dataset.plugin + ' is ' + box.width + ' x ' + box.height);
+          assert(box.width <= 330 && box.left >= card.left && box.right <= card.right, width + ' px: picture area ' + box.width + ' wide in a card of ' + card.width);
+          assert(r.scrollWidth <= r.clientWidth + 1, width + ' px: card ' + r.dataset.plugin + ' is wider than itself');
+        }
+      }
+    } finally { frame.style.width = ''; await settle(); }
+    // The whole picture, whatever its shape: the image fills the area and is fitted inside it.
+    for (const [i, w, h] of [[0, 640, 400], [1, 260, 150], [4, 200, 400]]) {
+      const img = pic(i).querySelector('img'), box = pic(i).getBoundingClientRect(), at = img && img.getBoundingClientRect();
+      assert(img && img.complete && img.naturalWidth === w && img.naturalHeight === h, 'Picture of card ' + i + ': ' + (img && img.naturalWidth));
+      assert(frame.contentWindow.getComputedStyle(img).objectFit === 'contain' && Math.abs(at.width - (box.width - 2)) < 1 && Math.abs(at.height - (box.height - 2)) < 1, 'Picture of card ' + i + ' is not fitted into its area');
+      assert(img.alt === '', 'A card\'s picture has a name: ' + img.alt);
+    }
+    assert(starts(), 'With the pictures there, a card\'s text does not start with the name');
+    // None in the index (d), not come (f): the glyph. A file that does not decode: the glyph too.
+    for (const i of [3, 5]) assert(pic(i).querySelector('.ic') && !pic(i).querySelector('img'), 'No glyph on card ' + i + ': ' + pic(i).innerHTML);
+    frame.contentWindow.testHost({ type: 'pluginPicture', id: 'g', sha256: 'sha-g', data: btoa('\x89PNG\r\n\x1a\nnot a picture') });
+    await settle(); await settle();
+    assert(pic(6).querySelector('.ic') && !pic(6).querySelector('img'), 'A picture that does not decode shows no glyph: ' + pic(6).innerHTML);
+    // A card: the name alone as its title, author and version under it, at most two lines of the description, the button across it.
+    const b = plRows()[1], desc = b.querySelector('.pl-desc'), line = parseFloat(frame.contentWindow.getComputedStyle(desc).lineHeight);
+    assert(b.querySelector('.t').textContent === 'Plugin b' && b.querySelector('.pl-meta').textContent === 'author-b · 1.0.98', 'Title and author: ' + b.querySelector('.l').textContent);
+    assert(desc.clientHeight <= 2 * line + 1 && desc.scrollHeight > desc.clientHeight, 'The description is not cut after two lines: ' + desc.clientHeight);
+    const button = b.querySelector('button').getBoundingClientRect(), card = b.getBoundingClientRect();
+    assert(button.width >= card.width - 20 && Math.abs(button.bottom - (card.bottom - 11)) < 2, 'The button is not across the bottom of its card');
+    assert(new Set(plRows().slice(0, 3).map(r => r.getBoundingClientRect().height)).size === 1, 'The cards of a row differ in height');
+    delete current().plugins;
+    doc = await reset();
+  });
+  await test('Plugin pictures: asked for once, while 小工具 is shown, in the list\'s order; a redraw keeps them; one that did not come is asked for again', async () => {
+    doc = await reset();
+    plCards();
+    frame.contentWindow.testRefresh();
+    await settle();
+    assert(!plAsks().length, 'Pictures asked for on another page: ' + JSON.stringify(plAsks()));
+    doc.querySelector('[data-page=tools]').click();
+    await settle();
+    assert(plAsks().length === 1 && plAsks()[0].ids.join('') === 'abcefg', 'The first ask: ' + JSON.stringify(plAsks()));
+    await settle();
+    // A state that comes later: nothing is asked again, and no picture is gone for a frame.
+    let from = frame.contentWindow.testMessages.length;
+    frame.contentWindow.testRefresh();
+    const shown = plRows().map(r => { const img = r.querySelector('.pl-pic img'); return img && img.complete && img.naturalWidth > 0 ? r.dataset.plugin : ''; }).join('');
+    assert(shown === 'abceg', 'Right after a redraw these cards have their picture: ' + shown);
+    await settle();
+    assert(!plAsks(from).length, 'Asked again after a redraw: ' + JSON.stringify(plAsks(from)));
+    // Another hash for a plugin (the index was read again): that picture alone is asked for.
+    frame.contentWindow.testPictures['sha-a2'] = plPng(320, 200, '#a37');
+    current().plugins.list.find(p => p.id === 'a').picture = 'sha-a2';
+    frame.contentWindow.testRefresh();
+    assert(!plRows()[0].querySelector('.pl-pic').childElementCount, 'The old picture stays for a new hash');
+    await settle(); await settle();
+    assert(plAsks(from).length === 1 && plAsks(from)[0].ids.join() === 'a' && plRows()[0].querySelector('img').naturalWidth === 320, 'A changed picture: ' + JSON.stringify(plAsks(from)));
+    // The first hash again (the interface language was switched and switched back: the host names the plugin's other picture): the page still has it, so it shows at once and nothing is asked.
+    from = frame.contentWindow.testMessages.length;
+    current().plugins.list.find(p => p.id === 'a').picture = 'sha-a';
+    frame.contentWindow.testRefresh();
+    const back = plRows()[0].querySelector('.pl-pic img');
+    assert(back && back.complete && back.naturalWidth === 640, 'The picture the page had before is not shown at once');
+    await settle();
+    assert(!plAsks(from).length, 'A picture the page has was asked for again: ' + JSON.stringify(plAsks(from)));
+    // The page is shown again: only the picture that did not come is asked for; so after 重试.
+    from = frame.contentWindow.testMessages.length;
+    doc.querySelector('[data-page=general]').click();
+    doc.querySelector('[data-page=tools]').click();
+    await settle();
+    assert(plAsks(from).length === 1 && plAsks(from)[0].ids.join() === 'f', 'Shown again: ' + JSON.stringify(plAsks(from)));
+    current().plugins.status = 'offline';
+    frame.contentWindow.testRefresh();
+    await settle();
+    from = frame.contentWindow.testMessages.length;
+    [...doc.querySelectorAll('#pluginList button')].find(x => x.textContent === '重试').click();
+    await settle();
+    const names = frame.contentWindow.testMessages.slice(from).map(m => m.name).join();
+    assert(plAsks(from).length === 1 && plAsks(from)[0].ids.join() === 'f' && names.includes('pluginsRefresh'), '重试: ' + names);
+    // A picture that comes while a setting is typed: the box keeps the keyboard and its text.
+    current().plugins.status = 'ready';
+    frame.contentWindow.testRefresh();
+    await settle();
+    plRows()[2].click();
+    await settle();
+    const city = doc.querySelector('#pluginList .pl-form input[type=text]');
+    city.focus(); city.value = 'Kyo';
+    frame.contentWindow.testHost({ type: 'pluginPicture', id: 'f', sha256: 'sha-f', data: plPng(640, 400, '#37a') });
+    await settle();
+    assert(doc.activeElement === city && city.value === 'Kyo' && plRows()[5].querySelector('img'), 'A picture that came redrew the list');
+    city.blur();
+    delete current().plugins;
+    doc = await reset();
+  });
+  await test('Plugin details: a click, Enter or Space opens them under the row of the card with all a row showed; the keyboard stays where it was', async () => {
+    doc = await reset();
+    plCards();
+    frame.contentWindow.testRefresh();
+    await settle();
+    doc.querySelector('[data-page=tools]').click();
+    await settle(); await settle();
+    const list = doc.getElementById('pluginList'), stops = 'button, [tabindex="0"], input, select';
+    const name = (id) => list.querySelector(`.pl-row[data-plugin="${id}"] .t`), panel = (id) => list.querySelector(`.pl-detail[data-plugin="${id}"]`);
+    const closing = () => new Promise(resolve => setTimeout(resolve, 420));
+    // The name is the card's button: one Tab stop that says whether the details are open.
+    for (const r of plRows()) {
+      const n = r.querySelector('.t');
+      assert(n.getAttribute('role') === 'button' && n.tabIndex === 0 && n.getAttribute('aria-expanded') === 'false' && !r.hasAttribute('aria-expanded'), 'The name of ' + r.dataset.plugin + ' is no button');
+    }
+    // Every way of opening, on a fresh list each: the card in the middle of the second row.
+    const ways = { click: () => name('e').closest('.pl-row').click(), Enter: () => plKey(name('e'), 'Enter'), Space: () => plKey(name('e'), ' ') };
+    for (const [way, open] of Object.entries(ways)) {
+      name('e').focus();
+      open();
+      await settle();
+      const d = panel('e'), card = name('e').closest('.pl-row');
+      assert(d && name('e').getAttribute('aria-expanded') === 'true' && card.classList.contains('open'), way + ': the details did not open');
+      assert(doc.activeElement === name('e'), way + ': the keyboard left the card, it is on ' + (doc.activeElement.className || doc.activeElement.tagName));
+      // Under the row of its card, across the list; the cards of that row stay in it.
+      const row = ['d', 'e', 'f'].map(id => name(id).closest('.pl-row').getBoundingClientRect()), at = d.getBoundingClientRect(), all = list.getBoundingClientRect();
+      assert(row.every(r => r.top === row[0].top) && at.top >= Math.max(...row.map(r => r.bottom)) && at.top < name('g').closest('.pl-row').getBoundingClientRect().top, way + ': the details are not under the row of their card');
+      assert(Math.abs(at.width - all.width) < 1, way + ': the details are ' + at.width + ' wide in a list of ' + all.width);
+      // Tab goes from the card's name to its button, then through its details, then to the next card.
+      const order = [...list.querySelectorAll(stops)], i = order.indexOf(name('e'));
+      assert(order[i + 1] === card.querySelector('button') && d.contains(order[i + 2]) && order.indexOf(name('f')) > order.indexOf([...d.querySelectorAll(stops)].at(-1)), way + ': Tab order');
+      // What they hold: the picture named after its plugin and at most 320 px wide, name, author and version, the whole description, the button, what it does, the page link.
+      const img = d.querySelector('.pl-head .pl-pic img'), text = d.textContent;
+      assert(img && img.alt === 'Plugin e' && img.complete && d.querySelector('.pl-head .pl-pic').getBoundingClientRect().width <= 322, way + ': the large picture');
+      assert(d.querySelector('.pl-title').textContent === 'Plugin e' && !d.querySelector('.pl-head .t') && text.includes('author-e · 1.0.101') && text.includes('What plugin e shows in its fence.'), way + ': ' + text);
+      assert(d.querySelector('.pl-head button').textContent === '安装' && text.includes('它会做的事') && text.includes('只显示内容，不联网，也不读剪贴板') && text.includes('在 GitHub 上看介绍'), way + ': ' + text);
+      // Every action in them: the button asks as the card's does, the link goes to the host, a state that comes leaves the keyboard on the button it was on.
+      d.querySelector('.pl-head button').click();
+      assert(!doc.getElementById('plBack').hidden && doc.getElementById('plTitle').textContent.includes('Plugin e'), way + ': the button of the details did not ask');
+      doc.getElementById('plCancel').click();
+      const link = [...panel('e').querySelectorAll('button')].find(x => x.textContent === '在 GitHub 上看介绍');
+      link.click();
+      assert(frame.contentWindow.testMessages.at(-1).name === 'pluginPage' && frame.contentWindow.testMessages.at(-1).id === 'e', way + ': the page link');
+      link.focus();
+      frame.contentWindow.testRefresh();
+      await settle();
+      assert(doc.activeElement.textContent === '在 GitHub 上看介绍' && panel('e').contains(doc.activeElement), way + ': a new state took the keyboard off the button');
+      // Closing by the same way; the keyboard is on the name again.
+      name('e').focus();
+      open();
+      await closing();
+      assert(!panel('e') && doc.activeElement === name('e') && name('e').getAttribute('aria-expanded') === 'false', way + ': the details did not close with the keyboard on the name');
+    }
+    // The card's own button opens no details.
+    name('a').closest('.pl-row').querySelector('button').click();
+    assert(!panel('a') && !doc.getElementById('plBack').hidden, 'The card\'s button');
+    doc.getElementById('plCancel').click();
+    // An installed plugin: its long description whole, its fence's settings and 卸载 as before; two details open at once.
+    name('b').click(); await settle();
+    name('c').click(); await settle();
+    const desc = panel('b').querySelector('.pl-head .s:not(.pl-meta)');
+    assert(panel('b') && panel('c') && desc.scrollHeight <= desc.clientHeight + 1 && desc.textContent.length > 150, 'Two details, the whole description');
+    const c = panel('c').textContent;
+    assert(c.includes('联网：wttr.in') && c.includes('栅栏“东京”的设置') && c.includes('卸载') && panel('c').querySelector('.pl-head button').textContent === '已在桌面上' && panel('c').querySelector('.pl-form[data-fence="f-1"]'), 'Details of an installed plugin: ' + c);
+    // A button that is off after a new state (安装 became 正在下载…): the keyboard goes to the card's name.
+    name('a').closest('.pl-row').querySelector('button').focus();
+    current().plugins.list.find(p => p.id === 'a').state = 'busy';
+    frame.contentWindow.testRefresh();
+    await settle();
+    assert(doc.activeElement === name('a'), 'The keyboard was on a button that is off now and is on ' + (doc.activeElement.className || doc.activeElement.tagName));
+    // 插件详情 in a fence's menu and 新建便签 without 便签 installed: the details of that plugin, with 安装 on top.
+    current().plugins.open = [7, 'g', null];
+    frame.contentWindow.testRefresh();
+    await settle();
+    assert(panel('g') && panel('g').querySelector('.pl-head button').textContent === '安装', 'Opened by the host');
+    delete current().plugins;
+    doc = await reset();
+  });
+  await test('查找设置 lists a plugin by its name alone; a pick puts the keyboard on the card\'s name; open details are no hit', async () => {
+    doc = await reset();
+    plCards();
+    frame.contentWindow.testRefresh();
+    await settle();
+    doc.querySelector('[data-page=tools]').click();
+    await settle();
+    plRows()[4].click();
+    await settle();
+    const box = doc.getElementById('settingsSearch'), hits = () => [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(x => x.textContent);
+    const find = async (text) => { box.focus(); box.value = text; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle(); return hits(); };
+    // Every word of the search is in every card here; the name's own match comes first, and a title is the name alone.
+    assert((await find('Plugin e'))[0] === 'Plugin e' && hits().every(x => /^Plugin [a-g]$/.test(x)), 'By name: ' + hits().join('|'));
+    plKey(box, 'Enter');
+    await settle();
+    const on = doc.activeElement;
+    assert(on.matches('.pl-row[data-plugin="e"] .t') && doc.getElementById('plBack').hidden, 'The pick put the keyboard on ' + on.outerHTML.slice(0, 160));
+    assert((await find('author-b')).join('|') === 'Plugin b', 'By author: ' + hits().join('|'));
+    assert(!(await find('它会做的事')).length, 'Open details are a hit: ' + hits().join('|'));
+    plKey(box, 'Escape');
+    delete current().plugins;
+    doc = await reset();
+  });
+  await test('小工具 with info marks and plugin cards: the three rows have their marks, a card and its details have none and keep their lines; the search and the keyboard treat each as its own', async () => {
+    doc = await reset();
+    plCards();
+    current().plugins.status = 'offline';
+    frame.contentWindow.testRefresh();
+    await settle();
+    doc.querySelector('[data-page=tools]').click();
+    await settle(); await settle();
+    const page = doc.getElementById('page-tools'), list = doc.getElementById('pluginList'), tip = doc.getElementById('infoTip');
+    const errors = () => frame.contentWindow.testMessages.filter(m => m.name === 'pageError');
+    // The page's own rows: a mark each, the line behind it.
+    const marks = [...page.querySelectorAll('.card .info')].filter(m => m.offsetWidth > 0);
+    assert(marks.map(m => m.previousElementSibling.textContent).join('|') === '小工具|用自己的脚本|允许插件使用 Windows 底层功能', 'Marks on the page: ' + marks.map(m => m.previousElementSibling.textContent).join('|'));
+    assert(marks.every(m => m.nextElementSibling.matches('.s.more') && m.nextElementSibling.offsetHeight === 0), 'A line of a marked row shows in its row');
+    // The list: no mark, no hidden line; the card of the store out of reach, a card and the details show their lines.
+    plRows()[2].click();
+    await settle();
+    assert(!list.querySelector('.info, .s.more'), 'A mark or a hidden line in the plugin list');
+    const shown = (el) => el && el.offsetHeight > 0 && el.textContent.trim().length > 0;
+    const offline = list.firstElementChild, card = plRows()[2], panel = list.querySelector('.pl-detail[data-plugin="c"]');
+    assert(shown(offline.querySelector('.t')) && shown(offline.querySelector('.s')), 'The card of the store out of reach lost its line');
+    assert(shown(card.querySelector('.pl-meta')) && shown(card.querySelector('.pl-desc')) && shown(panel.querySelector('.pl-head .pl-meta')) && shown(panel.querySelector('ul.s')) && shown(panel.querySelector('.pl-form .t')), 'A card or its details lost a line');
+    // The keyboard on a card's name or in its details: no tip (they have no mark); on a row's switch: its tip.
+    const key = (el) => { plKey(doc.body, 'Tab'); el.focus(); };
+    key(card.querySelector('.t'));
+    assert(!tip.classList.contains('on'), 'A tip for a plugin card');
+    key(panel.querySelector('button'));
+    assert(!tip.classList.contains('on'), 'A tip for the details');
+    key(page.querySelector('[data-bind="tools.enabled"]'));
+    assert(tip.classList.contains('on') && tip.textContent.includes('脚本也全部停下'), 'No tip for the 小工具 switch: ' + tip.textContent);
+    // 查找设置: a row by a word of its hidden line (the pick shows the line), a plugin by its name (the keyboard on the card's name, no tip).
+    const box = doc.getElementById('settingsSearch'), hits = () => [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(x => x.textContent);
+    const find = async (text) => { box.focus(); box.value = text; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle(); return hits(); };
+    assert((await find('脚本也全部停下'))[0] === '小工具', 'By a row\'s line: ' + hits().join('|'));
+    plKey(box, 'Enter');
+    await settle();
+    assert(tip.classList.contains('on') && tip.textContent.includes('脚本也全部停下'), 'The pick of a row did not show its line');
+    assert((await find('author-c'))[0] === 'Plugin c', 'By a plugin\'s author: ' + hits().join('|'));
+    plKey(box, 'Enter');
+    await settle();
+    assert(doc.activeElement.matches('.pl-row[data-plugin="c"] .t') && !tip.classList.contains('on'), 'The pick of a plugin: ' + doc.activeElement.outerHTML.slice(0, 80) + ' tip=' + tip.classList.contains('on'));
+    assert(!errors().length, 'Page errors: ' + JSON.stringify(errors()));
+    delete current().plugins;
+    doc = await reset();
+  });
+  await test('Plugin cards in every language: no text is cut or wider than its card, a long name wraps', async () => {
+    doc = await reset();
+    plCards();
+    const states = ['install', 'add', 'installed', 'confirm', 'busy', 'newer', 'disabled'];
+    current().plugins.list.forEach((p, i) => Object.assign(p, { state: states[i], installed: i > 0 && i < 4 || i === 6, reason: 'Sends data it does not declare', network: ['a.example'], clipboard: 'read', background: true, system: ['a.exe'], layer: 'web' }));
+    current().plugins.list[0].name = 'Bildschirmfarbtemperaturregler für mehrere Monitore und Arbeitsbereiche';
+    const catalogs = JSON.parse(doc.getElementById('fixture-catalogs').textContent);
+    doc.querySelector('[data-page=tools]').click();
+    try {
+      for (const width of [960, 736]) {
+        frame.style.width = width + 'px';
+        for (const language of ['zh-CN', ...Object.keys(catalogs)]) {
+          Object.assign(current(), { locale: language, translations: catalogs[language] || {} });
+          frame.contentWindow.testRefresh();
+          await settle();
+          for (const r of plRows()) {
+            const card = r.getBoundingClientRect(), where = language + ' at ' + width + ' px, card ' + r.dataset.plugin + ': ';
+            for (const el of r.querySelectorAll('.t, .s, .pl-tags span, button')) {
+              const at = el.getBoundingClientRect();
+              assert(at.left >= card.left && at.right <= card.right + 0.5 && at.bottom <= card.bottom + 0.5, where + '"' + el.textContent + '" leaves its card');
+              assert(el.scrollWidth <= el.clientWidth + 1 || el.matches('.pl-tags span'), where + '"' + el.textContent + '" is cut');
+            }
+            const b = r.querySelector('button');
+            assert(b.scrollHeight <= b.clientHeight + 1, where + 'the text of "' + b.textContent + '" is taller than its button');
+          }
+          assert(doc.querySelector('#page-tools #pluginsPart .page-lede').textContent.trim().length > 20, language + ': the sentence over the list');
+        }
+      }
+    } finally { frame.style.width = ''; }
+    delete current().plugins;
+    Object.assign(current(), { locale: 'zh-CN', translations: {} });
     doc = await reset();
   });
   await test('文字大小 for notes and script fences, not for a clock or an ordinary fence', async () => {
@@ -813,6 +1135,25 @@ async function runTests() {
     sel.value = 'light'; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle();
     const patch = frame.contentWindow.testMessages.filter(m => m.type === 'patchSettings').at(-1);
     assert(patch && patch.settings.menuColor === 'light', 'Not posted: ' + JSON.stringify(patch && patch.settings.menuColor));
+  });
+  await test('菜单样式 offers Windows 11 and 紧凑, posts the choice, and is off with the reason where the menus are compact anyway', async () => {
+    doc = await reset();
+    const sel = doc.querySelector('[data-bind=menuStyle]'), card = doc.getElementById('menuStyleCard'), note = card.querySelector('.s');
+    assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'windows11=Windows 11,compact=紧凑', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
+    assert(sel.value === 'windows11' && !sel.disabled && !card.classList.contains('disabled'), 'Default not shown, or off: ' + sel.value);
+    assert(card.previousElementSibling.querySelector('[data-bind=menuColor]'), 'Not right under 菜单颜色');
+    assert(note.hidden && note.textContent === '', 'A line under the title: ' + note.textContent);
+    const plain = doc.querySelector('[data-bind=theme]').closest('.card');
+    assert(card.offsetHeight === plain.offsetHeight, 'Not as tall as a row without a line (颜色模式): ' + card.offsetHeight + ' / ' + plain.offsetHeight);
+    sel.value = 'compact'; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle();
+    const patch = frame.contentWindow.testMessages.filter(m => m.type === 'patchSettings').at(-1);
+    assert(patch && patch.settings.menuStyle === 'compact', 'Not posted: ' + JSON.stringify(patch && patch.settings.menuStyle));
+    for (const [why, says] of [['windows10', 'Windows 10 的菜单都是紧凑样式'], ['highContrast', '高对比度主题下，菜单都是紧凑样式'], ['env', '设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式']]) {
+      current().menuStyleForced = why; frame.contentWindow.testRefresh(); await settle();
+      assert(sel.disabled && card.classList.contains('disabled') && !note.hidden && note.textContent === says, why + ': disabled ' + sel.disabled + ', line: ' + note.textContent);
+    }
+    current().menuStyleForced = null; frame.contentWindow.testRefresh(); await settle();
+    assert(!sel.disabled && !card.classList.contains('disabled') && note.hidden && note.textContent === '', 'Not on again: ' + note.textContent);
   });
   await test('字体 lists 默认 and the installed families, each in its face, and posts the choice (feedback #208)', async () => {
     doc = await reset();
@@ -3805,6 +4146,197 @@ async function runTests() {
       }
       assert(lines.length === 1 || lines.at(-1).length >= 3, 'In a 640 px window the text breaks as: ' + lines.join(' / '));
     } finally { frame.style.width = was; }
+    doc = await reset();
+  });
+  // The explanations of the rows: behind an info mark, shown as a tip.
+  const infoTip = () => doc.getElementById('infoTip');
+  const tipOn = () => infoTip().classList.contains('on');
+  const rectOf = el => el.getBoundingClientRect();
+  const apart = (a, b) => a.bottom <= b.top || a.top >= b.bottom || a.right <= b.left || a.left >= b.right;
+  const pointer = (el, type) => el.dispatchEvent(new frame.contentWindow.PointerEvent(type, { bubbles: true, cancelable: true }));
+  const markOf = sel => doc.querySelector(sel).closest('.card').querySelector('.info');
+  await test('Info marks: a row\'s explanation is behind a mark; data, states and what is sent stay in the row', async () => {
+    doc = await reset();
+    const lines = [...doc.querySelectorAll('main .card .s.more')], marks = [...doc.querySelectorAll('main .card .info')];
+    assert(lines.length >= 80 && marks.length === lines.length && marks.every(m => m.nextElementSibling.matches('.s.more') && m.previousElementSibling.matches('.t')), 'Marks and lines: ' + marks.length + ' / ' + lines.length);
+    const shown = [];
+    for (const page of doc.querySelectorAll('.page')) {
+      doc.querySelector('nav a[data-page=' + page.id.replace('page-', '') + ']').click();
+      shown.push(...[...page.querySelectorAll('.card .s.more')].filter(s => s.offsetHeight).map(s => s.textContent));
+      // A mark shows exactly where a line with text is behind it.
+      for (const m of page.querySelectorAll('.card .info')) {
+        const line = m.nextElementSibling, has = !line.hidden && !!line.textContent;
+        assert(!m.closest('.card').offsetHeight || !!m.offsetWidth === has, 'Mark of ' + m.previousElementSibling.textContent + ' shown: ' + !!m.offsetWidth);
+      }
+    }
+    assert(!shown.length, 'Lines still in their rows: ' + shown.join(' | '));
+    // The title's text is the title alone (查找设置 reads it), the mark is named and no Tab stop.
+    const language = doc.querySelector('[data-bind=language]').closest('.card'), mark = language.querySelector('.info');
+    assert(language.querySelector('.t').textContent === '显示语言' && mark.getAttribute('aria-label') === '说明' && mark.getAttribute('role') === 'img' && mark.tabIndex === -1, 'Mark: ' + mark.outerHTML);
+    // The controls of the row are described by the hidden line, a button's row too.
+    const described = el => doc.getElementById(el.getAttribute('aria-describedby') || '-')?.textContent || '';
+    assert(described(doc.querySelector('[data-bind=language]')).includes('立即切换界面语言'), 'The language list is not described by its line');
+    assert(described(doc.getElementById('fenceDock')).includes('贴到屏幕顶边'), 'The 停靠 button is not described by its line');
+    // The row is as high as a row without a line, its title in the middle as there.
+    doc.querySelector('[data-page=general]').click();
+    const plain = doc.querySelector('[data-bind=theme]').closest('.card'), mid = c => { const t = rectOf(c.querySelector('.t')), r = rectOf(c); return Math.round(t.top + t.height / 2 - r.top); };
+    assert(language.offsetHeight === plain.offsetHeight && language.offsetHeight === 68 && Math.abs(mid(language) - mid(plain)) <= 1, 'Row heights ' + language.offsetHeight + ' / ' + plain.offsetHeight + ', title middles ' + mid(language) + ' / ' + mid(plain));
+    // A title that ends in a full-width mark: its info mark is as near the text as on the other rows.
+    const pen = doc.createElement('canvas').getContext('2d');
+    const gap = m => {
+      const title = m.previousElementSibling, last = title.textContent.slice(-1);
+      pen.font = frame.contentWindow.getComputedStyle(title).font;
+      const blank = /[\u3000-\u303f\uff00-\uff65]/.test(last) ? pen.measureText(last).width - pen.measureText(last).actualBoundingBoxRight : 0;
+      return rectOf(m).left - ([...title.getClientRects()].at(-1).right - blank);
+    };
+    doc.querySelector('[data-page=peek]').click();
+    const wide = markOf('[data-bind="tools.everything"]'), usual = markOf('[data-bind="peek.dim"]');
+    assert(wide.previousElementSibling.textContent.endsWith('）') && Math.abs(gap(wide) - gap(usual)) <= 1.5 && gap(usual) >= 3, 'Gap after （Everything）: ' + gap(wide).toFixed(1) + ', after a plain title: ' + gap(usual).toFixed(1));
+    doc.querySelector('[data-page=about]').click();
+    const asks = markOf('#starRepo');
+    assert(asks.previousElementSibling.textContent.endsWith('？') && Math.abs(gap(asks) - gap(markOf('#openManual'))) <= 1.5, 'Gap after 吗？: ' + gap(asks).toFixed(1) + ', after a plain title: ' + gap(markOf('#openManual')).toFixed(1));
+    // What stays in the row: what is sent, data and states.
+    doc.querySelector('[data-page=about]').click();
+    const stats = doc.querySelector('[data-bind=usageStats]').closest('.card'), sent = stats.querySelector('.s');
+    assert(sent.offsetHeight && sent.textContent.includes('文件名、路径和你输入的文字不会发送') && !stats.querySelector('.info'), 'The line of 帮助改进 PecoFence is not in its row');
+    assert(doc.getElementById('fbAttachHelp').offsetHeight && !doc.getElementById('fbAttachHelp').closest('.card').querySelector('.info'), 'The line of 附带诊断日志 is not in its row');
+    assert(doc.getElementById('desktopIconsStatus').offsetHeight, 'The state of the Windows icons is not in its row');
+    doc.querySelector('[data-page=layout]').click();
+    assert(doc.getElementById('cfgPath').offsetHeight && doc.querySelector('#snapList .s').offsetHeight && doc.querySelector('#backupList .s').offsetHeight, 'A path or a date is not in its row');
+    // The mark's name follows the language.
+    change(doc, 'language', 'de'); await settle();
+    assert(mark.getAttribute('aria-label') === 'Mehr Informationen', 'German name: ' + mark.getAttribute('aria-label'));
+    change(doc, 'language', 'zh-CN'); await settle();
+    doc = await reset();
+  });
+  await test('Info marks: the tip shows on hover, pinned by a click or tap until a press elsewhere or Esc, and while a control of the row has the keyboard focus', async () => {
+    doc = await reset();
+    const mark = markOf('[data-bind=showTrayIcon]'), card = mark.closest('.card'), line = mark.nextElementSibling.textContent;
+    card.scrollIntoView({ block: 'center' });
+    // Hover: at once, the row's line, over or under the row and inside the window.
+    pointer(mark, 'pointerover');
+    const win = frame.contentWindow, tip = rectOf(infoTip());
+    assert(tipOn() && infoTip().textContent === line && mark.classList.contains('open'), 'Hover shows no tip: ' + infoTip().textContent);
+    assert(apart(tip, rectOf(card)) && tip.left >= 0 && tip.top >= 0 && tip.right <= win.innerWidth && tip.bottom <= win.innerHeight, 'Tip at ' + JSON.stringify(tip) + ', row at ' + JSON.stringify(rectOf(card)));
+    assert(infoTip().getAttribute('role') === 'tooltip', 'The tip is no tooltip');
+    pointer(mark, 'pointerout');
+    assert(!tipOn() && !mark.classList.contains('open'), 'The tip stayed after the pointer left');
+    // A click (a tap ends in one): pinned while the pointer leaves, it follows the page, and a press elsewhere closes it.
+    pointer(mark, 'pointerover'); pointer(mark, 'pointerdown'); mark.click();
+    pointer(mark, 'pointerout');
+    assert(tipOn(), 'A click did not pin the tip');
+    const main = doc.querySelector('main'), before = rectOf(infoTip()).top;
+    main.scrollTop += 24; main.dispatchEvent(new win.Event('scroll'));
+    assert(Math.abs(before - rectOf(infoTip()).top - 24) <= 1, 'The pinned tip did not follow the page: ' + before + ' to ' + rectOf(infoTip()).top);
+    pointer(doc.querySelector('h2'), 'pointerdown');
+    assert(!tipOn(), 'A press elsewhere left the tip');
+    // Esc closes a pinned tip; the wheel too.
+    mark.click();
+    key(doc.body, 'Escape', 27);
+    assert(!tipOn(), 'Esc left the tip');
+    mark.click();
+    main.dispatchEvent(new win.WheelEvent('wheel', { bubbles: true, deltaY: 40 }));
+    assert(!tipOn(), 'The wheel left the tip');
+    // Keyboard: the tip shows while a control of the row has the focus; the mark is no Tab stop.
+    const toggle = doc.querySelector('[data-bind=showTrayIcon]');
+    key(doc.body, 'Tab', 9);
+    toggle.focus();
+    assert(toggle.matches(':focus-visible') && tipOn() && infoTip().textContent === line, 'The focus on the row\'s switch shows no tip');
+    toggle.blur();
+    assert(!tipOn(), 'The tip stayed after the focus left');
+    // A text box: a click into it is for typing and shows no tip; the focus a key brings does.
+    doc.querySelector('[data-page=layout]').click();
+    const name = doc.getElementById('snapName');
+    pointer(name, 'pointerdown'); name.focus();
+    assert(name.matches(':focus-visible') && !tipOn(), 'A click into a text box shows the row\'s tip');
+    name.blur();
+    key(doc.body, 'Tab', 9); name.focus();
+    assert(tipOn() && infoTip().textContent === markOf('#snapName').nextElementSibling.textContent, 'The focus a key brought to a text box shows no tip');
+    key(name, 'a', 65);
+    assert(!tipOn(), 'The tip stayed while typing');
+    name.blur();
+    doc.querySelector('[data-page=general]').click();
+    // A row without a line has no mark and no tip.
+    key(doc.body, 'Tab', 9);
+    doc.querySelector('[data-bind=theme]').focus();
+    assert(!tipOn() && !doc.querySelector('[data-bind=theme]').closest('.card').querySelector('.info'), 'A row without a line shows a tip');
+    doc.activeElement.blur();
+    // A warning shows in the row and the mark goes: a shortcut another program holds.
+    current().windowsDesktopHotkey = { chosen: { mods: 3, vk: 68, keys: ['Ctrl', 'Alt', 'D'], label: 'Ctrl+Alt+D' }, registered: false };
+    frame.contentWindow.testRefresh(); await settle();
+    const help = doc.getElementById('wdHotkeyHelp');
+    assert(help.classList.contains('error') && help.offsetHeight && help.textContent.includes('已被其他程序占用') && !markOf('#wdHotkey').offsetWidth, 'The warning of a taken shortcut is not in its row: ' + help.className);
+    current().windowsDesktopHotkey = { chosen: null, registered: false };
+    frame.contentWindow.testRefresh(); await settle();
+    assert(!help.offsetHeight && markOf('#wdHotkey').offsetWidth, 'The plain line of the shortcut came back into the row');
+    // The reason of a greyed row shows in the row: icon names of a list fence.
+    doc.querySelector('[data-page=fences]').click();
+    change(doc, 'fenceSel', 'fence-b'); await settle();
+    const names = doc.getElementById('fenceNameLines');
+    assert(names.classList.contains('disabled') && names.querySelector('.s').offsetHeight && names.querySelector('.s').textContent === '只用于图标视图' && !names.querySelector('.info').offsetWidth, 'The reason of the greyed row is not in the row');
+    change(doc, 'fenceSel', 'fence-a'); await settle();
+    assert(!names.querySelector('.s').offsetHeight && names.querySelector('.info').offsetWidth, 'The line of 图标名称 is not behind its mark again');
+    doc = await reset();
+  });
+  await test('Info marks: every tip stays inside the window and off its own row, at the smallest window too, with German and Russian texts', async () => {
+    doc = await reset();
+    try {
+      for (const [language, width, height] of [['zh-CN', 944, 621], ['de', 704, 441], ['ru', 704, 441], ['de', 944, 621]]) {
+        frame.style.width = width + 'px'; frame.style.height = height + 'px';
+        change(doc, 'language', language); await settle();
+        const win = frame.contentWindow, bad = [];
+        let seen = 0;
+        for (const page of doc.querySelectorAll('.page')) {
+          doc.querySelector('nav a[data-page=' + page.id.replace('page-', '') + ']').click();
+          for (const mark of page.querySelectorAll('.card .info')) {
+            if (!mark.offsetWidth) continue;
+            const card = mark.closest('.card'), title = mark.previousElementSibling;
+            card.scrollIntoView({ block: 'center' });
+            mark.click();
+            const tip = rectOf(infoTip()), name = language + ' ' + width + ' ' + title.textContent;
+            seen++;
+            if (!tipOn() || !infoTip().textContent) bad.push(name + ': no tip');
+            else if (tip.left < 0 || tip.top < 0 || tip.right > win.innerWidth || tip.bottom > win.innerHeight) bad.push(name + ': outside the window ' + [tip.left, tip.top, tip.right, tip.bottom].map(Math.round));
+            else if (!apart(tip, rectOf(card))) bad.push(name + ': on its own row');
+            // The mark stands on the title's last line, never alone on a line of its own.
+            const last = [...title.getClientRects()].at(-1), m = rectOf(mark);
+            if (m.top >= last.bottom - 2) bad.push(name + ': the mark is alone on a line');
+            pointer(doc.body, 'pointerdown');
+          }
+        }
+        assert(seen >= 55 && !bad.length, language + ' at ' + width + ': ' + seen + ' tips, ' + bad.length + ' wrong: ' + bad.slice(0, 6).join(' | '));
+      }
+    } finally { frame.style.width = ''; frame.style.height = ''; }
+    doc = await reset();
+  });
+  await test('查找设置 finds a row by a word of its hidden line, shows the words in the list and opens the line with the pick', async () => {
+    doc = await reset();
+    const box = doc.getElementById('settingsSearch'), list = doc.getElementById('settingsSearchList');
+    const type = text => { box.focus(); box.value = text; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); };
+    const rows = () => [...list.querySelectorAll('[role=option]')];
+    type('Backspace');
+    const hit = rows().find(r => r.querySelector('b').textContent === '双击文件夹或文件夹快捷方式时在此栅栏内打开');
+    assert(hit && hit.querySelector('small mark')?.textContent === 'Backspace', 'Not found by its hidden line, or the words are not shown: ' + rows().map(r => r.textContent).join(' | '));
+    // Enter: the row's page, and the line as its tip, so the pick says why.
+    for (let i = 0; i < rows().indexOf(hit); i++) key(box, 'ArrowDown', 40);
+    key(box, 'Enter', 13);
+    // (The page comes in with a motion of 250 ms; the tip is put to its row again when it ends.)
+    await new Promise(resolve => setTimeout(resolve, 400));
+    const card = doc.getElementById('fenceOpenFolders');
+    assert(doc.getElementById('page-fences').classList.contains('on') && card.classList.contains('found'), 'The pick did not open its row');
+    assert(tipOn() && infoTip().textContent.includes('Backspace') && apart(rectOf(infoTip()), rectOf(card)), 'The line of the picked row does not show: on ' + tipOn() + ', text ' + infoTip().textContent + ', tip ' + JSON.stringify(rectOf(infoTip())) + ', row ' + JSON.stringify(rectOf(card)));
+    // A click on a hit does the same.
+    pointer(doc.body, 'pointerdown');
+    type('管理员权限');
+    const every = rows().find(r => r.querySelector('small').textContent.includes('管理员权限'));
+    assert(every, 'Not found by a state\'s line: ' + rows().map(r => r.textContent).join(' | '));
+    every.dispatchEvent(new frame.contentWindow.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    every.click(); await settle();
+    assert(tipOn() && infoTip().textContent.includes('管理员权限'), 'A click on the hit did not show the line');
+    pointer(doc.body, 'pointerdown');
+    // A hit by its title opens no pinned tip of another row.
+    type('标题对齐'); key(box, 'Enter', 13); await settle();
+    assert(!tipOn(), 'A row without a line shows a tip after the pick');
     doc = await reset();
   });
   await test('No description on a page ends with one character alone on its last line', async () => {

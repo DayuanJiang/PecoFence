@@ -228,7 +228,6 @@
   "图标对齐": "Allineamento delle icone",
   "一行排不满时，居中把空出的宽度平分到左右两边；右对齐让每一行从右边排起；只用于图标视图": "Se una riga non è piena, «Al centro» divide lo spazio libero tra i due lati. «A destra» riempie ogni riga dal bordo destro. Solo nella visualizzazione a icone",
   "图标之间的距离，以“标准”为基准": "Spazio tra le icone, rispetto a «Standard»",
-  "紧凑": "Compatta",
   "宽松": "Ampia",
   "图标名称": "Etichette delle icone",
   "图标名称\u0004不显示": "Nascoste",
@@ -1045,6 +1044,11 @@
   "发送匿名的使用统计，例如用了哪些功能。文件名、路径和你输入的文字不会发送。": "Invia statistiche di utilizzo anonime, ad esempio quali funzioni vengono usate. I nomi dei file, i percorsi e ciò che scrivi non vengono mai inviati.",
   "菜单颜色": "Colore dei menu",
   "托盘菜单，以及栅栏和图标的右键菜单": "Il menu dell’area di notifica e i menu contestuali dei riquadri e delle icone",
+  "菜单样式": "Stile dei menu",
+  "紧凑": "Compatto",
+  "Windows 10 的菜单都是紧凑样式": "In Windows 10 tutti i menu sono compatti",
+  "高对比度主题下，菜单都是紧凑样式": "Con un tema a contrasto elevato tutti i menu sono compatti",
+  "设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式": "La variabile di ambiente PECOFENCE_CLASSIC_MENUS è impostata, quindi tutti i menu sono compatti",
   "跟随颜色模式": "Segui la modalità colore",
   "所有栅栏用同样的外观": "Stesso aspetto per tutti i riquadri",
   "把上面的不透明度、色调、标题颜色、标题字号和标题栏设置用到其他栅栏": "Dà agli altri riquadri l’opacità, la tonalità, il colore e la dimensione del titolo e le impostazioni della barra del titolo qui sopra",
@@ -1093,7 +1097,7 @@
   "打开“允许插件使用 Windows 底层功能”后才能用这些功能。": "Queste funzioni vanno solo dopo aver attivato «Consenti ai plugin di usare le funzioni di sistema di Windows».",
   "打开后，声明了要启动程序的插件可以启动它列出的程序。关着时这些插件照常运行，只是不能启动程序": "Se attivo, i plugin che dichiarano programmi possono avviare i programmi elencati. Se disattivo, questi plugin funzionano come sempre ma non avviano programmi",
   "插件": "Plugin",
-  "插件只能做它列出的事，每个版本都经过自动检查和审查。点一行看详情。": "Un plugin può fare solo ciò che elenca, e ogni versione passa un controllo automatico e una revisione. Fai clic su una riga per i dettagli.",
+  "插件只能做它列出的事，每个版本都经过自动检查和审查。点一个插件看详情。": "Un plugin può fare solo ciò che elenca, e ogni versione passa un controllo automatico e una revisione. Fai clic su un plugin per i dettagli.",
   "插件只能做这里列出的事，每个版本都经过自动检查和审查。": "Un plugin può fare solo ciò che è elencato qui, e ogni versione passa un controllo automatico e una revisione.",
   "插件设置": "Impostazioni del plugin",
   "显示提示，发出提示音": "Mostra avvisi e ne riproduce il suono",
@@ -1178,5 +1182,6 @@
   "要打开这 {0} 个项目吗？": "Aprire questi {0} elementi?",
   "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Annullando, un file non poteva andare nel Cestino e non è stato eliminato. Puoi eliminarlo tu stesso.",
   "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "Il nome non è stato cambiato: il nuovo nome cambia l'estensione, e questo va confermato con Invio nella casella del nome.",
-  "{0} 个图标放不下，点击把它们放进新栅栏": "{0} icone non ci stanno. Fai clic per metterle in un nuovo riquadro"
+  "{0} 个图标放不下，点击把它们放进新栅栏": "{0} icone non ci stanno. Fai clic per metterle in un nuovo riquadro",
+  "说明": "Ulteriori informazioni"
 }

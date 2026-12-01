@@ -169,21 +169,21 @@ function DragProbe($x1, $y1, $x2, $y2, $keys = @(), [switch]$Right, $name = '', 
   $down = 2; $up = 4
   if ($Right) { $down = 8; $up = 0x10 }
   [G]::MoveTo($x1, $y1); Start-Sleep -Milliseconds 200
-  [G]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 220
+  [G]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero); Nap 220
   Glide $x1 $y1 ($x1 + 14) ($y1 + 14) 3 30
-  foreach ($k in $keys) { [G]::KeyDown($k); Start-Sleep -Milliseconds 40 }
+  foreach ($k in $keys) { [G]::KeyDown($k); Nap 40 }
   Glide ($x1 + 14) ($y1 + 14) $x2 $y2 $steps 30
-  Start-Sleep -Milliseconds 250
-  [G]::MoveTo($x2 + 1, $y2 + 1); Start-Sleep -Milliseconds $hold
+  Nap 250
+  [G]::MoveTo($x2 + 1, $y2 + 1); Nap $hold
   $r = @{ badge = ''; cursor = '' }
   $save = ''; if ($name) { $save = "$PfShots\$name-cur.png" }
   $r.cursor = [Cur]::Kind($save, $PfShots)
   if ($name) { $r.badge = ((OcrText ([math]::Max(0, $x2 - 60)) ([math]::Max(0, $y2 - 30)) 460 170 $name) -replace '\s+', ' ').Trim() }
-  if ($end -eq 'esc') { [G]::Press(0x1B); Start-Sleep -Milliseconds 350; [G]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero) }
+  if ($end -eq 'esc') { [G]::Press(0x1B); Nap 350; [G]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero) }
   elseif ($end -eq 'drop') { [G]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero) }
-  Start-Sleep -Milliseconds 300
-  if ($end -ne 'hold') { foreach ($k in $keys) { [G]::KeyUp($k); Start-Sleep -Milliseconds 30 } }
-  Start-Sleep -Milliseconds 500
+  Nap 300
+  if ($end -ne 'hold') { foreach ($k in $keys) { [G]::KeyUp($k); Nap 30 } }
+  Nap 500
   return $r
 }
 function LogPos() { $p = PfLogPath; if (-not (Test-Path $p)) { return 0 }; $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite'); $n = $fs.Length; $fs.Close(); return $n }

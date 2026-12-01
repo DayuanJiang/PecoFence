@@ -3,8 +3,9 @@
 #   N: after a crash inside ExplorerPatcher while a menu was built, the notice names the Windows
 #      menu entries that are off now and the tray menu that brings them back (any build).
 #   W: Settings › 布局与备份 in Simplified Chinese at the window's default size: the description of
-#      the 导出 / 导入配置文件 card is one line (it broke inside the word 电脑). Debug build: the
-#      page is read over CDP.
+#      the 导出 / 导入配置文件 card is one line (it broke inside the word 电脑). Since the rows'
+#      descriptions are tips of their info marks, the line is read in the tip, with the pointer
+#      on the mark. Debug build: the page is read over CDP.
 #   J: the text of an empty fence 150 px wide in Japanese is one line (the last character stood
 #      alone on a second line).
 trap { PfTrap $_; continue }
@@ -42,13 +43,16 @@ if ($Part -match 'W') {
     Start-Sleep -Seconds 1
     Js "(document.getElementById('cfgExport').closest('.card').scrollIntoView({ block: 'center', behavior: 'instant' }), true)" | Out-Null
     Start-Sleep -Seconds 1
+    # The description shows as the tip of the row's info mark: the pointer goes on the mark.
+    $m = PageRect '.card:has(#cfgExport) .info'
+    [G]::MoveTo($m.cx, $m.cy); Start-Sleep -Milliseconds 800
     # The lines of the description: the distinct tops of its text boxes.
-    $lines = Js "(() => { const e = document.getElementById('cfgExport').closest('.card').querySelector('.s'); const r = document.createRange(); r.selectNodeContents(e); const tops = new Set(); for (const b of r.getClientRects()) tops.add(Math.round(b.top / 4)); return tops.size; })()"
-    $text = Js "document.getElementById('cfgExport').closest('.card').querySelector('.s').textContent"
+    $lines = Js "(() => { const e = document.getElementById('infoTip'); if (!e.classList.contains('on')) return 0; const r = document.createRange(); r.selectNodeContents(e); const tops = new Set(); for (const b of r.getClientRects()) tops.add(Math.round(b.top / 4)); return tops.size; })()"
+    $text = Js "document.getElementById('infoTip').textContent"
     $h = WaitWin 'PecoFence.Settings' 5
     $r = Rect $h
     Crop 'w-layout' $r.L $r.T ($r.R - $r.L) ($r.B - $r.T) | Out-Null
-    Check 'W the description is on one line' ([int]$lines -eq 1) "lines=$lines text=$text"
+    Check 'W the description is on one line' ([int]$lines -eq 1 -and $text -match '导入前自动保存快照') "lines=$lines text=$text"
     CloseWindows
     PfQuit
   }

@@ -95,7 +95,7 @@ PageClick '[data-bind=showTrayIcon]'
 $ms = TrayWait $false
 Check 'a click on the switch removes the icon' ($ms -ge 0 -and $ms -lt 1500 -and (TraySetting) -eq 'false') "gone after $ms ms; showTrayIcon=$(TraySetting)"
 Check 'the app logged the decision' ([bool](T6Log 'tray icon shown or hidden.*shown=false')) "$(T6Log 'tray icon shown or hidden')"
-$quit = JsWait "(() => { const q = document.getElementById('quitCard'); return !q.hidden && q.getBoundingClientRect().height > 20 ? q.innerText : null; })()" 5
+$quit = JsWait "(() => { const q = document.getElementById('quitCard'); return !q.hidden && q.getBoundingClientRect().height > 20 ? q.textContent : null; })()" 5
 Check 'the page shows 退出 PecoFence under the switch now' ("$quit" -match '退出 PecoFence' -and "$quit" -match '从这里退出') "card='$quit'"
 # The 栅栏 page without fences and 临时显示 Windows 桌面 named the tray menu with the icon hidden.
 function T6TrayTexts() { return @(Js "(() => ['fenceEmptyText', 'wdHotkeyHelp'].map(id => { const e = document.getElementById(id); return e ? e.textContent : '(no element ' + id + ')'; }))()") }

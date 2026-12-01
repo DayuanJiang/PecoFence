@@ -48,13 +48,13 @@ function ExPick($hw, [string]$leaf) {
 function Drag($x1, $y1, $x2, $y2, $shot = '') {
   if ($null -eq $x1 -or $null -eq $x2) { Log "Drag: no point ($x1,$y1 to $x2,$y2)"; return }
   [G]::MoveTo($x1, $y1); Start-Sleep -Milliseconds 200
-  MDown; Start-Sleep -Milliseconds 200
+  MDown; Nap 200
   Glide $x1 $y1 ($x1 + 12) ($y1 + 12) 4 30
   Glide ($x1 + 12) ($y1 + 12) $x2 $y2 16 35
-  Start-Sleep -Milliseconds 500
-  [G]::MoveTo($x2 + 1, $y2 + 1); Start-Sleep -Milliseconds 500
+  Nap 500
+  [G]::MoveTo($x2 + 1, $y2 + 1); Nap 500
   if ($shot) { Shot $shot }
-  MUp; Start-Sleep -Milliseconds 1500
+  MUp; Nap 1500
 }
 function Out() { return (FenceOut $script:Fid) }
 function WaitOut($regex, $sec = 8) { for ($i = 0; $i -lt $sec * 2; $i++) { if ((Out) -match $regex) { return $true }; Start-Sleep -Milliseconds 500 }; return $false }

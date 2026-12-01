@@ -70,12 +70,28 @@ def fetch(url):
         return response.read().decode("utf-8")
 
 
+def store_files(target):
+    """The files of the plugin store's copy in `target` that index-3.json lists, checked: each
+    plugin's "files" and the pictures its "pictures" names (the Chinese screenshot.zh.png, which
+    is not among the files). Raises when one is missing or is not the listed one; returns the
+    index and how many files there are."""
+    index = json.loads((target / "index-3.json").read_bytes())
+    files = 0
+    for plugin in index["plugins"]:
+        for listed in plugin["files"] + list(plugin.get("pictures", {}).values()):
+            path = target / index["commit"] / "plugins" / plugin["id"] / listed["name"]
+            if hashlib.sha256(path.read_bytes()).hexdigest() != listed["sha256"]:
+                raise ValueError(f"{path.relative_to(target)} is not the file index-3.json lists")
+            files += 1
+    return index, files
+
+
 def plugin_store(out):
     """<out>/plugins: the plugin store at the app's third address (SITE and file_urls in
     crates/core/src/plugins.rs), for networks that reach neither GitHub nor jsDelivr. It is the
     plugin repository's branch "index" as it is: index-3.json, index.json, their .sig files and
     <commit>/plugins/<id>/<files>. Raises when a file the index lists is missing or is not the
-    listed one; returns what it copied."""
+    listed one (`store_files`); returns what it copied."""
     target = out / "plugins"
     subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", "index", f"{PLUGINS}.git", str(target)],
                    check=True, timeout=300)
@@ -83,14 +99,7 @@ def plugin_store(out):
     for name in ("index-3.json", "index-3.json.sig", "index.json", "index.json.sig"):
         if not (target / name).is_file():
             raise ValueError(f"the branch has no {name}")
-    index = json.loads((target / "index-3.json").read_bytes())
-    files = 0
-    for plugin in index["plugins"]:
-        for listed in plugin["files"]:
-            path = target / index["commit"] / "plugins" / plugin["id"] / listed["name"]
-            if hashlib.sha256(path.read_bytes()).hexdigest() != listed["sha256"]:
-                raise ValueError(f"{path.relative_to(target)} is not the file index-3.json lists")
-            files += 1
+    index, files = store_files(target)
     return f"{len(index['plugins'])} plugins, {files} files at {index['commit']}, serial {index['serial']}"
 
 

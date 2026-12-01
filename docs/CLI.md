@@ -330,6 +330,10 @@ while `peek.enabled` is on; default off), `quickHide.enabled`,
 `menuColor` (「菜单颜色」: followMode/light/dark: the colours of every popup menu of PecoFence, the
 tray menu and the fence and item menus with the entries Windows adds, and their tips; followMode
 takes the light or dark of `theme`; Windows 10 before 1903 keeps light menus; default followMode),
+`menuStyle` (「菜单样式」: windows11/compact: the fence menu and the tray menu in the look of Windows
+11's menus, or compact, as Windows draws its own menus; from the next menu that opens; on
+Windows 10, under a high-contrast theme and with the environment variable `PECOFENCE_CLASSIC_MENUS`
+set the menus are compact whatever it says; default windows11),
 `idleOpacity` (「闲置时的不透明度」: the strength a fence fades to while the pointer is not over it and
 nothing is being done in it, 0.1 to 1; 1 = fences never fade, the default; the settings page offers 1,
 0.7, 0.45 and 0.25),

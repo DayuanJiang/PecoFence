@@ -140,14 +140,71 @@
     white-space: normal;
 }
 
-/* a row: 「名称 · 作者 · 版本」, the author and version in the secondary colour; grey tags under the
-   description for what reaches past the fence */
-.stage-inner .tl-meta { position: static; color: #5d5d5d; font-size: 9.5px }
-.tl-tags { left: 12px; display: flex; gap: 3px }
+/* the plugins as cards, three in a row (#pluginList of ui/settings.html): the picture area
+   (16:10, the whole picture fitted into it; the plugin glyph where a plugin has none), the name,
+   the author and version, two lines of the description, grey tags for what reaches past the
+   fence, the button across the card. An open card has the accent edge. */
+.tl-row { left: 0; display: flex; align-items: stretch; gap: 4px }
+.stage-inner .tl-row *, .stage-inner .tl-detail * { position: relative }
+.tl-card {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 4px 4px 5px;
+    border-radius: 4px;
+    background: #fbfbfb;
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06);
+}
+.tl-card.hot { background: #f6f6f6 }
+.tl-card.open { box-shadow: inset 0 0 0 1.5px #005fb8 }
+.tl-pic {
+    aspect-ratio: 16 / 10;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, .035);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06);
+    color: #6e6e6e;
+}
+.stage-inner .tl-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
+.tl-pic .set-ic { font-size: 15px }
+.tl-name { font-size: 11.5px; line-height: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.tl-by, .tl-desc, .tl-ddesc { color: #5d5d5d; font-size: 9.5px; line-height: 13px }
+.tl-by { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.tl-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+.tl-tags { left: 0; display: flex; gap: 3px }
 .stage-inner .tl-tags span { position: static; padding: 0 4px; border-radius: 3px; background: rgba(0, 0, 0, .055); color: #5d5d5d; font-size: 9px; line-height: 13px }
-
+/* a card's button: one line of 22 px, two when a translation is longer than the card */
+.tl-btn {
+    min-height: 22px;
+    padding: 4px 6px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, .7);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06), inset 0 -1px 0 rgba(0, 0, 0, .16);
+    font-size: 11px;
+    line-height: 14px;
+    text-align: center;
+}
+.tl-card .tl-btn { margin-top: auto }
+.tl-btn.hot { background: rgba(249, 249, 249, .5) }
+.tl-btn.down { background: rgba(249, 249, 249, .3); color: #5d5d5d }
 /* a button that cannot be pressed (正在下载…, 已在桌面上) */
-.set-btn.tl-dis, .set-btn.tl-dis.hot { background: rgba(249, 249, 249, .3); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06); color: rgba(0, 0, 0, .36) }
+.tl-btn.tl-dis { background: rgba(249, 249, 249, .3); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06); color: rgba(0, 0, 0, .36) }
+
+/* a card's details, across the list under the row of the card: the picture, beside it the name,
+   the author and version, the whole description and the card's button; then what it does */
+.tl-detail { left: 0; overflow: hidden; border-radius: 4px; background: #fbfbfb; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06) }
+.tl-dbody { padding: 6px 8px 8px }
+.tl-dhead { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 6px }
+.tl-dhead .tl-pic { flex: none; width: 38% }
+.tl-dhead > div:last-child { flex: 1; min-width: 0 }
+.tl-dname { font-size: 11.5px; font-weight: 600; line-height: 15px }
+.tl-detail .tl-btn { display: inline-block; min-width: 52px; margin-top: 4px }
+.tl-dt { font-size: 11.5px; line-height: 15px }
+.tl-detail ul { margin: 2px 0 2px; padding-left: 14px; color: #5d5d5d; font-size: 9.5px; line-height: 13px }
+.stage-inner .tl-detail li { display: list-item }
 
 /* the install warning: the window dimmed, the dialog in the middle of the page */
 .tl-back { background: rgba(0, 0, 0, .3); border-radius: 8px; z-index: 5 }
