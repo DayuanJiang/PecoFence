@@ -37,7 +37,7 @@ function WaitSaved([string]$fid, [scriptblock]$ok, $sec = 10) { for ($i = 0; $i 
 function OpenPlugin([string]$id, [string]$name) {
   PageClick 'nav a[data-page=tools]'; Start-Sleep -Seconds 2
   $i = [int](Js "[...document.querySelectorAll('#pluginList .pl-row')].findIndex(r => r.textContent.startsWith('$name'))")
-  if ((Js "document.querySelectorAll('#pluginList .pl-row')[$i].getAttribute('aria-expanded')") -ne 'true') { PageClick '#pluginList .pl-row' $i; Start-Sleep -Seconds 1 }
+  if (-not [bool](Js "(() => { const r = document.querySelectorAll('#pluginList .pl-row')[$i]; return r.classList.contains('open') || r.getAttribute('aria-expanded') === 'true'; })()")) { PageClick '#pluginList .pl-row' $i; Start-Sleep -Seconds 1 }
   return (Js "(() => { const d = document.querySelector('#pluginList .pl-detail[data-plugin=`"$id`"]'); return d ? d.innerText : ''; })()")
 }
 # The selector of fence `fid`'s form, and `what` in it.

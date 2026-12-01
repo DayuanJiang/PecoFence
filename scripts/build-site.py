@@ -4,8 +4,10 @@ Renders site/template.html and site/404.html once per language in site/i18n/, an
 language's animated manual (site/manual, scripts/manual_i18n.py) with the same header
 and footer (site/partials). Copies site/assets and the localized README hero images,
 and writes CNAME, robots.txt and sitemap.xml for GitHub Pages, and update.json, the app's
-second source for its update check, from the latest published release on GitHub (the one step
-that needs the network). No dependencies beyond the standard library.
+second source for its update check, from the latest published release on GitHub, and plugins/,
+the app's third address of the plugin store, from the plugin repository (the two steps that need
+the network). No dependencies beyond the standard library; the plugin store's copy is fetched
+with git.
 """
 import argparse
 import datetime
@@ -15,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -39,6 +42,16 @@ FEATURE_LESSONS = {"search": "search", "dialog": "dialog-jump", "groups": "creat
                    "rules": "rules", "portal": "portal", "hide": "hide", "smart": "smart", "vdesk": "vdesk",
                    "place": "free-place", "undo": "undo"}
 STORE = "https://apps.microsoft.com/detail/9MV6WG3XNWSX"
+# The plugin repository, whose branch "index" holds the signed plugin list and the plugins' files
+# (REPO in crates/core/src/plugins.rs).
+PLUGINS = "https://github.com/DayuanJiang/PecoFence-plugins"
+# Cloudflare Pages' headers for the plugin store's copy: the app checks every file's SHA-256, so
+# nothing on the way may rewrite one (Cloudflare changes HTML pages it serves, for example the
+# mail addresses in them), and a plugin's page never opens as a page of this site.
+HEADERS = """/plugins/*
+  Content-Type: application/octet-stream
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+"""
 PLACEHOLDER = re.compile(r"\{\{(t|raw):([\w.]+)\}\}|\{\{(\w+)\}\}")
 OG_LOCALES = {
     "en": "en_US", "zh-CN": "zh_CN", "zh-TW": "zh_TW", "ja": "ja_JP", "ko": "ko_KR",
@@ -57,17 +70,52 @@ def fetch(url):
         return response.read().decode("utf-8")
 
 
+def store_files(target):
+    """The files of the plugin store's copy in `target` that index-3.json lists, checked: each
+    plugin's "files" and the pictures its "pictures" names (the Chinese screenshot.zh.png, which
+    is not among the files). Raises when one is missing or is not the listed one; returns the
+    index and how many files there are."""
+    index = json.loads((target / "index-3.json").read_bytes())
+    files = 0
+    for plugin in index["plugins"]:
+        for listed in plugin["files"] + list(plugin.get("pictures", {}).values()):
+            path = target / index["commit"] / "plugins" / plugin["id"] / listed["name"]
+            if hashlib.sha256(path.read_bytes()).hexdigest() != listed["sha256"]:
+                raise ValueError(f"{path.relative_to(target)} is not the file index-3.json lists")
+            files += 1
+    return index, files
+
+
+def plugin_store(out):
+    """<out>/plugins: the plugin store at the app's third address (SITE and file_urls in
+    crates/core/src/plugins.rs), for networks that reach neither GitHub nor jsDelivr. It is the
+    plugin repository's branch "index" as it is: index-3.json, index.json, their .sig files and
+    <commit>/plugins/<id>/<files>. Raises when a file the index lists is missing or is not the
+    listed one (`store_files`); returns what it copied."""
+    target = out / "plugins"
+    subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", "index", f"{PLUGINS}.git", str(target)],
+                   check=True, timeout=300)
+    shutil.rmtree(target / ".git")
+    for name in ("index-3.json", "index-3.json.sig", "index.json", "index.json.sig"):
+        if not (target / name).is_file():
+            raise ValueError(f"the branch has no {name}")
+    index, files = store_files(target)
+    return f"{len(index['plugins'])} plugins, {files} files at {index['commit']}, serial {index['serial']}"
+
+
 def latest_release(repository, languages, origin):
     """update.json: what the app asks when GitHub's API gives it no answer (`parse_site_update`
     in crates/core/src/updates.rs). It is built from the latest *published* release, read from
     GitHub now, never from this checkout's version: a version shows up here only once its
     installers exist. `notes` holds the first point of that tag's Store notes per language (the
-    line of the app's update card); the app builds the setup's address and the page itself."""
+    line of the app's update card); the app builds the setup's address and the page itself.
+    `zip` is the size of the portable ZIP in bytes: the ZIP edition replaces its own files with
+    that file and takes no download of another size."""
     name = repository.removeprefix("https://github.com/")
     release = json.loads(fetch(f"https://api.github.com/repos/{name}/releases/latest"))
     tag = release["tag_name"]
     version = tag.removeprefix("v")
-    assets = {asset["name"] for asset in release["assets"]}
+    assets = {asset["name"]: asset["size"] for asset in release["assets"]}
     if f"pecofence-v{version}-x64-portable.zip" not in assets:
         raise ValueError(f"release {tag} has no portable ZIP")
     notes = {}
@@ -88,6 +136,7 @@ def latest_release(repository, languages, origin):
         if line:
             notes[code] = line
     return {"version": version, "setup": f"pecofence-v{version}-x64-setup.exe" in assets,
+            "zip": assets[f"pecofence-v{version}-x64-portable.zip"],
             "page": f"{origin}/#download", "notes": notes}
 
 
@@ -173,6 +222,7 @@ def main():
     asset_version = hashlib.sha256(
         (SITE / "assets/base.css").read_bytes() + (SITE / "assets/site.css").read_bytes()
         + (SITE / "assets/site.js").read_bytes() + (SITE / "assets/mark.svg").read_bytes()
+        + (SITE / "assets/compare.css").read_bytes()
     ).hexdigest()[:10]
     languages = config["languages"]
     english = json.loads((SITE / "i18n/en.json").read_text(encoding="utf-8"))
@@ -197,9 +247,22 @@ def main():
         f'<link rel="alternate" hreflang="{lang["code"]}" href="{origin}/{lang["dir"]}">' for lang in languages
     ) + f'\n<link rel="alternate" hreflang="x-default" href="{origin}/">'
 
+    # The comparison page exists only for the languages that have site/compare/<code>.json.
+    compare_languages = [lang for lang in languages if (SITE / "compare" / f"{lang['code']}.json").exists()]
+    compare_template = (SITE / "compare.html").read_text(encoding="utf-8")
+
     urls = []
     for language in languages:
         code, directory = language["code"], language["dir"]
+        compare = (json.loads((SITE / "compare" / f"{code}.json").read_text(encoding="utf-8"))
+                   if language in compare_languages else None)
+
+        def compare_links(home, current=""):
+            # The header's and the footer's link to the comparison page, empty where the language has none.
+            if not compare:
+                return {"compare_nav": "", "compare_link": ""}
+            link = f'href="{home}compare/"{current}>{html.escape(compare["nav"])}</a>'
+            return {"compare_nav": f'<a class="nav-compare" {link}', "compare_link": f"<li><a {link}</li>"}
         hero = ROOT / "docs/assets" / f"hero-{code}.png"
         if not hero.is_file():
             raise SystemExit(f"Missing localized share image: {hero}")
@@ -262,11 +325,20 @@ def main():
             "feature_tabs": feature_tabs(strings),
             "details": detail_items(strings),
             "tools": detail_items(strings, "tool", TOOLS, TOOL_ICONS),
+            # The home page's band that leads to the comparison page.
+            "compare_band": (
+                '  <section class="section container compare-band-section" aria-labelledby="compare-band-title">\n'
+                '    <div class="compare-band">\n'
+                f'      <div><h2 id="compare-band-title">{html.escape(compare["band_title"])}</h2>'
+                f'<p>{html.escape(compare["band_text"])}</p></div>\n'
+                f'      <a class="button" href="compare/">{html.escape(compare["band_button"])}'
+                '<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>\n'
+                '    </div>\n  </section>\n') if compare else "",
             "year": str(datetime.date.today().year),
             "v": asset_version,
         }
         # Header and footer as on the home page (links relative to it) ...
-        chrome = {"home": "", "manual": "manual/", "manual_current": "",
+        chrome = {"home": "", "manual": "manual/", "manual_current": "", **compare_links(""),
                   "language_options": language_options(lambda lang: f"{root}{lang['dir']}")}
         values["header"] = render(header, {**values, **chrome}, strings)
         values["footer"] = render(footer, {**values, **chrome}, strings)
@@ -279,6 +351,7 @@ def main():
         # The 404 page Cloudflare Pages shows for a missing path under <dir>. It can be
         # served at any depth, so its links start at the site root.
         chrome = {"root": "/", "home": f"/{directory}", "manual": f"/{directory}manual/", "manual_current": "",
+                  **compare_links(f"/{directory}"),
                   "language_options": language_options(lambda lang: f"/{lang['dir']}")}
         parts = {"header": render(header, {**values, **chrome}, strings),
                  "footer": render(footer, {**values, **chrome}, strings)}
@@ -288,6 +361,7 @@ def main():
         # ... and on the manual at <dir>manual/, one level down.
         up = "../" + root
         chrome = {"root": up, "home": "../", "manual": "./", "manual_current": ' aria-current="page"',
+                  **compare_links("../"),
                   "language_options": language_options(lambda lang: f"{up}{lang['dir']}manual/")}
         parts = {
             "head": "\n".join(
@@ -311,6 +385,41 @@ def main():
         manual_i18n.build(out / directory / "manual", code, data, manual_i18n.fill(parts))
         urls.append(f"{origin}/{directory}manual/")
 
+        # The comparison page at <dir>compare/, also one level down.
+        if compare:
+            escape = html.escape
+            # The language picker lists only the languages that have this page.
+            options = "\n".join(
+                f'        <option value="{lang["code"]}" data-href="{up}{lang["dir"]}compare/"'
+                f'{" selected" if lang is language else ""}>{escape(lang["name"])}</option>'
+                for lang in compare_languages)
+            chrome = {"root": up, "home": "../", "manual": "../manual/", "manual_current": "",
+                      **compare_links("../", ' aria-current="page"'), "language_options": options}
+            page_values = {
+                **values, **chrome,
+                "canonical": f"{origin}/{directory}compare/",
+                "alternates": "\n".join(
+                    [f'<link rel="alternate" hreflang="{lang["code"]}" href="{origin}/{lang["dir"]}compare/">'
+                     for lang in compare_languages]
+                    + [f'<link rel="alternate" hreflang="x-default" href="{origin}/compare/">']),
+                "header": render(header, {**values, **chrome}, strings),
+                "footer": render(footer, {**values, **chrome}, strings),
+                "c_table": "      <thead><tr>" + "".join(f"<th>{escape(name)}</th>" for name in compare["columns"])
+                           + "</tr></thead>\n      <tbody>\n" + "\n".join(
+                    "        <tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in row) + "</tr>"
+                    for row in compare["rows"]) + "\n      </tbody>",
+                "c_extras": "\n".join(f"    <li>{escape(text)}</li>" for text in compare["extras"]),
+                "c_faq": "\n".join(f'  <div class="compare-question"><h3>{escape(q)}</h3><p>{escape(a)}</p></div>'
+                                   for q, a in compare["faq"]),
+            }
+            for key in ("title", "description", "h1", "lead", "checked", "table_title", "extras_title",
+                        "faq_title", "get", "manual", "source"):
+                page_values[f"c_{key}"] = escape(compare[key])
+            target = out / directory / "compare" / "index.html"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(render(compare_template, page_values, strings), encoding="utf-8", newline="\n")
+            urls.append(f"{origin}/{directory}compare/")
+
     # The app's second source for its update check. A deployment replaces the whole site, so
     # --strict fails without it rather than publish a site that lost the file.
     try:
@@ -320,6 +429,15 @@ def main():
         print(f"update.json: version {update['version']}, lines for {len(update['notes'])} languages")
     except (OSError, ValueError, KeyError) as error:
         problems.append(f"update.json not written, the latest release could not be read from GitHub: {error}")
+
+    # The plugin store's copy, for the same reason: --strict fails without it, and the site keeps
+    # the copy it has.
+    try:
+        print(f"plugins/: {plugin_store(out)}")
+        (out / "_headers").write_text(HEADERS, encoding="utf-8", newline="\n")
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        shutil.rmtree(out / "plugins", ignore_errors=True)
+        problems.append(f"plugins/ not written, the plugin store could not be copied from {PLUGINS}: {error}")
 
     (out / "CNAME").write_text(config["domain"] + "\n", encoding="utf-8")
     (out / ".nojekyll").write_text("", encoding="utf-8")

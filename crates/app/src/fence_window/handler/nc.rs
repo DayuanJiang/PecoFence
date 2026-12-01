@@ -80,7 +80,12 @@ pub(super) fn on_nchittest(
     let Some(v) = guard.as_ref() else {
         return Some(msg::HTCLIENT);
     };
-    Some(hit_code(v, &window::window_rect(hwnd), x, y, v.locked))
+    let hit = hit_code(v, &window::window_rect(hwnd), x, y, v.locked);
+    // The roll animation owns the window bounds until it lands.
+    if v.roll_anim.is_some() && (msg::HTLEFT..=msg::HTBOTTOMRIGHT).contains(&hit) {
+        return Some(msg::HTCLIENT);
+    }
+    Some(hit)
 }
 
 /// What WM_NCHITTEST answers for the screen point (`x`, `y`) of the fence at `rect`. `locked` is
@@ -211,6 +216,7 @@ pub(super) fn on_ncmousemove(
         v.set_mouse_inside(true);
         // A title press on a locked fence that turns into a drag: the lock glyph pulses.
         v.note_lock_drag((msg::lo_i16(lparam), msg::hi_i16(lparam)));
+        v.forget_arrow_click((msg::lo_i16(lparam), msg::hi_i16(lparam)));
         // Beside a left tab column the column is the title bar (the only caption area there).
         let top = window::window_rect(hwnd).top;
         let is_title = wparam as isize == msg::HTCAPTION
@@ -380,7 +386,7 @@ pub(super) fn on_nclbuttondown(
     behavior.roll_quick.set(false);
     if let Some(v) = view.borrow_mut().as_mut() {
         v.suppress_dblclk = false;
-        v.hide_tip();
+        v.hide_tip_now("press on the title row");
         v.cancel_pending_rename();
     }
     queue.push(Command::RaiseFence(hwnd));
@@ -395,6 +401,7 @@ pub(super) fn on_nclbuttondown(
                     // or rolls it up again (the drag handed over on a move is refused by
                     // WM_SYSCOMMAND, which pulses the lock glyph). Without it, a move past the
                     // drag threshold with the button held pulses the glyph (`note_lock_drag`).
+                    v.lock_refused = false;
                     v.lock_press = (!behavior.click_to_expand.get()).then_some(LockPress {
                         at: start,
                         leave_only: false,
@@ -624,7 +631,14 @@ pub(super) fn on_ncrbuttonup(
     if !h.ncrbutton_press.replace(false) {
         return Some(0);
     }
-    if wparam as isize == msg::HTCAPTION {
+    // The ring that sizes the fence (6 DIPs wide, the top of the title row too) opens the
+    // fence menu like the title: a right-click there did nothing.
+    let hit = wparam as isize;
+    let border = (msg::HTLEFT..=msg::HTBOTTOMRIGHT).contains(&hit);
+    if border {
+        tracing::debug!(hit, "fence menu from a right-click on the sizing border");
+    }
+    if hit == msg::HTCAPTION || border {
         // The peek must not open under the TrackPopupMenuEx loop.
         window::kill_timer(hwnd, TIMER_PEEK_OPEN);
         peek_armed.set(false);
@@ -791,6 +805,8 @@ pub(super) fn on_entersizemove(
     // is a hotkey (WM_HOTKEY reaches `cancel_move`; `on_moving` reads the right button).
     if caption.is_some() {
         hotkey::register(hwnd, HOTKEY_MOVE_ESC, 0, msg::VK_ESCAPE);
+        // A right press from before the drag is not one that cancels it.
+        let _ = window::secondary_button_pressed_async();
         window::set_timer(hwnd, TIMER_MOVE_RBUTTON, 30);
     }
     // A title drag (not a resize) of a selected fence takes the rest of the selection along.
@@ -805,6 +821,23 @@ pub(super) fn on_entersizemove(
         moving: caption.is_some(),
         group: h.group.borrow().iter().map(|m| m.hwnd).collect(),
     });
+    // A title drag that begins while the fence rolls: the system loop moves the rectangle it
+    // took at the press, with the passing height the window had then, and went back to that
+    // height on every move, also after the roll had landed. The fence stayed that short, the
+    // height was saved as its own, and with 向上展开 on the taskbar its title row could end
+    // under the taskbar (the state GitHub #262 reports). `on_moving` takes the window's own
+    // size for such a loop.
+    let rolling = view
+        .try_borrow()
+        .is_ok_and(|g| g.as_ref().is_some_and(|v| v.roll_anim.is_some()));
+    h.roll_in_move.set(rolling && caption.is_some());
+    if h.roll_in_move.get() {
+        tracing::info!(
+            fence = %h.fence_id,
+            rect = ?(r.left, r.top, r.right - r.left, r.bottom - r.top),
+            "title drag began while the fence rolls: it keeps the size the roll gives it"
+        );
+    }
     rect_at_enter.set(r);
     grab_offset.set((start_x - r.left, start_y - r.top));
     h.grab_dpi.set(monitors::dpi_for_window(hwnd));
@@ -850,6 +883,11 @@ pub(super) fn on_exitsizemove(
         .replace(None)
         .is_some_and(|m| m.moving && m.hwnd == hwnd);
     hide_drag_feedback(&h.behavior);
+    if let Ok(mut guard) = view.try_borrow_mut()
+        && let Some(v) = guard.as_mut()
+    {
+        v.merge_carry(false);
+    }
     let rect = window::window_rect(hwnd);
     let at_enter = rect_at_enter.get();
     // Cancelled while the pointer was over a monitor with another scale, the move loop can
@@ -973,11 +1011,11 @@ pub(super) fn on_syscommand(
 ) -> Option<isize> {
     let HandlerCtx { view, .. } = h;
     let cmd = (wparam & 0xFFF0) as u32;
-    let locked = view
+    let (locked, rolling) = view
         .try_borrow()
         .ok()
-        .and_then(|g| g.as_ref().map(|v| v.locked))
-        .unwrap_or(false);
+        .and_then(|g| g.as_ref().map(|v| (v.locked, v.roll_anim.is_some())))
+        .unwrap_or_default();
     if locked && (cmd == msg::SC_MOVE || cmd == msg::SC_SIZE) {
         // Refused: the lock glyph pulses so the fence reads as locked, not as stuck.
         if let Ok(mut guard) = view.try_borrow_mut()
@@ -985,6 +1023,10 @@ pub(super) fn on_syscommand(
         {
             v.pulse_lock("move or size command on a locked fence");
         }
+        return Some(0);
+    }
+    // An edge hit just before the animation started may already have queued SC_SIZE.
+    if cmd == msg::SC_SIZE && rolling {
         return Some(0);
     }
     if cmd == msg::SC_MOVE || cmd == msg::SC_SIZE {
@@ -1152,12 +1194,12 @@ pub(super) fn on_moving(
     let rect = unsafe { &mut *(lparam as *mut RECT) };
     h.movings.set(h.movings.get() + 1);
     // The loop does not pass a right press on to WM_RBUTTONDOWN: read the button itself.
-    if !h.move_cancelled.get() && window::secondary_button_down_async() {
+    if !h.move_cancelled.get() && window::secondary_button_pressed_async() {
         cancel_move(h, hwnd);
     }
     if h.move_cancelled.get() {
         // Cancelled (`cancel_move`): the loop keeps asking until the button is released.
-        *rect = rect_at_enter.get();
+        *rect = cancelled_rect(h, hwnd);
         return Some(1);
     }
     let group = h.group.borrow().clone();
@@ -1172,7 +1214,13 @@ pub(super) fn on_moving(
     // Start from where the cursor says the window is (grab offset kept), not
     // from the previous, possibly snapped, position.
     let pt = window::cursor_pos();
-    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    // The loop's own size, or the window's while a roll changes it (`roll_in_move`).
+    let sized = if h.roll_in_move.get() {
+        window::window_rect(hwnd)
+    } else {
+        *rect
+    };
+    let (w, h) = (sized.right - sized.left, sized.bottom - sized.top);
     let (gx, gy) = grab_offset_for_dpi(grab_offset.get(), grab_dpi, monitors::dpi_for_window(hwnd));
     rect.left = pt.x - gx;
     rect.top = pt.y - gy;
@@ -1222,6 +1270,14 @@ pub(super) fn on_moving(
         })
         .unwrap_or((8.0, (0, 0)));
     update_drag_feedback(behavior, hwnd, rect, hang, merge, &guides, radius);
+    // Over another fence's title the drop makes this fence a tab there, where a few pixels
+    // lower it lands beside it: both showed the same white outline. Now the dragged fence
+    // shows through while the drop would merge.
+    if let Ok(mut guard) = view.try_borrow_mut()
+        && let Some(v) = guard.as_mut()
+    {
+        v.merge_carry(merge.is_some());
+    }
     // Re-sent while the pointer moves along a target's strip so the
     // insertion gap follows it (cheap: the target ignores an unchanged slot).
     let target_changed = merge_target.replace(target) != target;
@@ -1249,6 +1305,11 @@ pub(super) fn cancel_move(h: &HandlerCtx, hwnd: HWND) {
         return;
     }
     hide_drag_feedback(&h.behavior);
+    if let Ok(mut guard) = h.view.try_borrow_mut()
+        && let Some(v) = guard.as_mut()
+    {
+        v.merge_carry(false);
+    }
     if h.merge_target.replace(0) != 0 {
         h.queue.push(Command::MergeHint {
             target: HWND(std::ptr::null_mut()),
@@ -1257,7 +1318,50 @@ pub(super) fn cancel_move(h: &HandlerCtx, hwnd: HWND) {
     }
     let group = h.group.borrow().clone();
     restore_members(&group);
-    super::put_back(&h.view, hwnd, h.rect_at_enter.get());
+    let back = cancelled_rect(h, hwnd);
+    let at = h.rect_at_enter.get();
+    tracing::info!(
+        fence = %h.fence_id,
+        rolled_meanwhile = h.roll_in_move.get(),
+        at_press = ?(at.left, at.top, at.right - at.left, at.bottom - at.top),
+        back = ?(back.left, back.top, back.right - back.left, back.bottom - back.top),
+        "title drag cancelled: the fence goes back"
+    );
+    super::put_back(&h.view, hwnd, back);
+}
+
+/// Where a cancelled title drag puts the window back: the rect the press found it at. A drag
+/// that began while the fence rolled (`roll_in_move`) found it at a passing height: the place
+/// goes back, the size is the one the roll has given it by now (the edge the roll keeps still
+/// stays where it was). With the passing height put back, a fence grabbed while it opened
+/// stayed that short for good and the height was saved as its own.
+fn cancelled_rect(h: &HandlerCtx, hwnd: HWND) -> RECT {
+    let at = h.rect_at_enter.get();
+    if !h.roll_in_move.get() {
+        return at;
+    }
+    let now = window::window_rect(hwnd);
+    let (w, height) = super::size_after_cancel(
+        (at.right - at.left, at.bottom - at.top),
+        (now.right - now.left, now.bottom - now.top),
+        super::dpi_at(&at),
+        monitors::dpi_for_window(hwnd),
+    );
+    let keeps_bottom = h
+        .view
+        .try_borrow()
+        .is_ok_and(|g| g.as_ref().is_some_and(|v| v.anim_upward));
+    let top = if keeps_bottom {
+        at.bottom - height
+    } else {
+        at.top
+    };
+    RECT {
+        left: at.left,
+        top,
+        right: at.left + w,
+        bottom: top + height,
+    }
 }
 
 /// TIMER_MOVE_RBUTTON: the right button pressed during a title drag cancels it, as in
@@ -1268,7 +1372,7 @@ pub(super) fn on_timer_move_rbutton(
     _wparam: usize,
     _lparam: isize,
 ) -> Option<isize> {
-    if !h.move_cancelled.get() && window::secondary_button_down_async() {
+    if !h.move_cancelled.get() && window::secondary_button_pressed_async() {
         cancel_move(h, hwnd);
     }
     Some(0)

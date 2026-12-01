@@ -7,6 +7,10 @@
 //! start, offline too. Downloads run on threads of their own and come back through
 //! `drain_plugins`. What is installed is read into `Plugins::installed` at start and after each
 //! change, so drawing a plugin fence reads no files.
+//! A plugin's picture (the index's `screenshot.png`) is not installed: 设置 › 小工具 asks for the
+//! pictures of the plugins it lists, and a thread hands each over from
+//! `<config>\plugins-pictures\<sha256>.png`, downloading it first when that file is not the
+//! index's (`pictures_job`).
 
 use super::{App, HWND};
 use pecofence_core::FenceId;
@@ -81,6 +85,10 @@ pub(super) struct Plugins {
     /// The plugin whose install warning the page shows again (the index changed what it may do
     /// while the warning was open): in the one state sent right after the refused 安装.
     ask: Option<String>,
+    /// Usage statistics: the settings window was open when the index was last asked for.
+    asked_open: bool,
+    /// Usage statistics: `plugin_store` was recorded in this run (once is enough).
+    told_unread: bool,
     done: Arc<Mutex<Vec<Done>>>,
 }
 
@@ -92,6 +100,9 @@ enum Done {
     /// why) when a file is not the reviewed one, Err(false, why) when the network or the disk
     /// failed.
     Downloaded(String, u64, bool, Result<String, (bool, String)>),
+    /// A picture for the settings page (its plugin, its SHA-256 in the index): the PNG in
+    /// base64, or None when it did not come or is not the index's.
+    Picture(String, String, Option<String>),
 }
 
 /// What a fence's script path names when it is a plugin: `plugin:<id>`.
@@ -135,13 +146,40 @@ fn test_url(test_instance: bool) -> Option<String> {
     url.filter(|u| test_instance && u.starts_with("http://127.0.0.1:"))
 }
 
-/// The first address that answers (each gets 8 s).
-fn get_first(urls: &[String]) -> Result<Vec<u8>, String> {
+/// Why an address gave no index or file, in fixed words: an error's own text names the address,
+/// which the log shared with feedback leaves out (feedback #233: six failed installs, no reason).
+fn failure(error: &str) -> &'static str {
+    if error.starts_with("no answer from ") || error.contains(" took longer than ") {
+        "no answer in time"
+    } else if error.starts_with("HTTP ") {
+        "another status than 200"
+    } else if error.starts_with("WinHttp") {
+        "no connection"
+    } else if error.contains("signature") {
+        "signature"
+    } else if error.starts_with("an older index") {
+        "older than the one kept"
+    } else {
+        "not as expected"
+    }
+}
+
+/// The status of an answer that was not 200 ("HTTP 404 from …").
+fn status_of(error: &str) -> Option<u32> {
+    error.strip_prefix("HTTP ")?.split(' ').next()?.parse().ok()
+}
+
+/// The first address that answers with at most `max` bytes (each gets `wait`).
+fn get_first(urls: &[String], max: usize, wait: std::time::Duration) -> Result<Vec<u8>, String> {
     let mut errors = Vec::new();
-    for url in urls {
-        match super::updates::get_in_time(url, "") {
+    for (i, url) in urls.iter().enumerate() {
+        match super::updates::get_within(url, "", max, wait) {
             Ok(body) => return Ok(body),
-            Err(e) => errors.push(e),
+            Err(e) => {
+                let (address, reason, status) = (i + 1, failure(&e), status_of(&e));
+                tracing::warn!(url, address, reason, ?status, error = %e, "plugins: file not taken from this address");
+                errors.push(e);
+            }
         }
     }
     Err(errors.join("; "))
@@ -151,12 +189,14 @@ fn get_first(urls: &[String]) -> Result<Vec<u8>, String> {
 /// wrong or missing signature, or a serial lower than `serial` of the index kept, counts as no
 /// index there).
 fn fetch_index(test: Option<String>, serial: u64) -> Result<(Index, Vec<u8>), (bool, String)> {
-    let urls = test
-        .clone()
-        .map_or_else(|| list::index_urls().to_vec(), |u| vec![u]);
+    let urls = test.clone().map_or_else(
+        || list::index_urls().to_vec(),
+        |u| list::test_index_urls(&u),
+    );
     let (mut errors, mut came) = (Vec::new(), false);
-    for url in urls {
-        let got = super::updates::get_in_time(&url, "").and_then(|bytes| {
+    for (i, url) in urls.into_iter().enumerate() {
+        let got = super::updates::get_within(&url, "", list::MAX_INDEX, super::updates::INDEX_WAIT);
+        let got = got.and_then(|bytes| {
             came = true;
             let sig = super::updates::get_in_time(&format!("{url}.sig"), "");
             match sig {
@@ -181,7 +221,10 @@ fn fetch_index(test: Option<String>, serial: u64) -> Result<(Index, Vec<u8>), (b
                 return Ok((index, bytes));
             }
             Err(e) => {
-                tracing::warn!(url, error = %e, "plugins: index not taken from this address");
+                // The address by its place in the list (1 to 3 index-3.json from GitHub,
+                // jsDelivr and the website, 4 to 6 index.json from the same).
+                let (address, reason, status) = (i + 1, failure(&e), status_of(&e));
+                tracing::warn!(url, address, reason, ?status, error = %e, "plugins: index not taken from this address");
                 errors.push(e);
             }
         }
@@ -208,14 +251,26 @@ fn download(
             Some(index) => vec![list::test_file_url(index, commit, id, name)],
             None => list::file_urls(commit, id, name).to_vec(),
         };
-        let bytes = get_first(&urls).map_err(|e| (false, e))?;
+        // Up to the size the index gives it (a plugin file may have 5 MB), with time for it. A
+        // larger answer is not the index's file either.
+        let (max, wait) = (file.size as usize, super::updates::wait_for(file.size));
+        let differs = || {
+            (
+                true,
+                format!("{name}: size or SHA-256 differs from the index"),
+            )
+        };
+        let bytes = get_first(&urls, max, wait).map_err(|e| {
+            if pecofence_platform::http::larger_than(&e, max) {
+                differs()
+            } else {
+                (false, e)
+            }
+        })?;
         if bytes.len() as u64 != file.size
             || pecofence_platform::http::sha256_hex(&bytes) != file.sha256
         {
-            return Err((
-                true,
-                format!("{name}: size or SHA-256 differs from the index"),
-            ));
+            return Err(differs());
         }
         // The index checked the name: parts of letters, digits, '.', '_' and '-'.
         let path = dir.join(name);
@@ -231,6 +286,111 @@ fn download(
         return Err((true, "plugin.json differs from the index".into()));
     }
     Ok(manifest.version)
+}
+
+/// Hands the settings page the pictures `wanted` (plugin, the index's file, its addresses), in
+/// that order, each through `done`. A picture comes from `dir` when the file there is the
+/// index's; else it is downloaded, checked ([`list::picture_refused`]) and written there, in
+/// place: a torn file fails the check at its next read and comes again. The address that gave
+/// the picture before is asked first. When no address answers for a picture, the pictures left
+/// are not downloaded (each would wait as long): they come from `dir` or not at all. Nothing is
+/// handed over once `window`, the settings window, is gone. First, the files in `dir` that are
+/// not in `keep` (pictures the index no longer names) are deleted.
+fn pictures_job(
+    wanted: Vec<(String, list::FileEntry, Vec<String>)>,
+    dir: &Path,
+    keep: &[String],
+    window: isize,
+    done: &dyn Fn(Done),
+) {
+    use pecofence_core::page_csp::base64;
+    use pecofence_platform::http;
+    let old = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let stale = |f: &std::fs::DirEntry| !keep.contains(&f.file_name().to_string_lossy().into());
+    let removed = (old.filter(stale))
+        .filter(|f| std::fs::remove_file(f.path()).is_ok())
+        .count();
+    if removed > 0 {
+        tracing::info!(
+            removed,
+            "plugins: pictures the index no longer names removed"
+        );
+    }
+    let (mut first, mut dead, total) = (0, false, wanted.len());
+    for (n, (id, file, urls)) in wanted.into_iter().enumerate() {
+        let left = total - n;
+        if !pecofence_platform::desktop::is_window(HWND(window as *mut core::ffi::c_void)) {
+            return tracing::info!(
+                left,
+                "plugins: settings window closed, pictures left unfetched"
+            );
+        }
+        let path = dir.join(list::picture_file(&file.sha256));
+        let refused = |b: &[u8]| list::picture_refused(&file, b, &http::sha256_hex(b));
+        let cached = std::fs::read(&path).ok().filter(|b| match refused(b) {
+            Some(reason) => {
+                tracing::warn!(id, reason, "plugins: cached picture refused");
+                false
+            }
+            None => true,
+        });
+        if let Some(bytes) = cached {
+            let size = bytes.len();
+            tracing::info!(id, size, "plugins: picture from the cache");
+            done(Done::Picture(id, file.sha256, Some(base64(&bytes))));
+            continue;
+        }
+        if dead {
+            done(Done::Picture(id, file.sha256, None));
+            continue;
+        }
+        // An answer that is no picture (another status, more bytes than the index lists) says
+        // the network is there: only this picture is given up.
+        let (max, wait) = (file.size as usize, super::updates::wait_for(file.size));
+        let mut reached = false;
+        let got = (0..urls.len()).find_map(|k| {
+            let at = (first + k) % urls.len();
+            let e = match super::updates::get_within(&urls[at], "", max, wait) {
+                Ok(bytes) => return Some((at, bytes)),
+                Err(e) => e,
+            };
+            let (url, address, reason, status) = (&urls[at], at + 1, failure(&e), status_of(&e));
+            reached |= status.is_some() || http::larger_than(&e, max);
+            tracing::warn!(url, address, reason, ?status, error = %e, "plugins: picture not taken from this address");
+            None
+        });
+        let Some((at, bytes)) = got else {
+            done(Done::Picture(id, file.sha256, None));
+            if !reached {
+                // No address answered: each picture left would wait as long.
+                dead = true;
+                let left = left - 1;
+                tracing::warn!(
+                    left,
+                    "plugins: no address answered for a picture, those left come from the cache only"
+                );
+            }
+            continue;
+        };
+        first = at;
+        let picture = match refused(&bytes) {
+            Some(reason) => {
+                tracing::warn!(id, reason, "plugins: picture refused");
+                None
+            }
+            None => {
+                let saved =
+                    std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, &bytes));
+                if let Err(e) = &saved {
+                    tracing::warn!(id, error = %e, "plugins: picture not kept");
+                }
+                let (size, saved, address) = (bytes.len(), saved.is_ok(), at + 1);
+                tracing::info!(id, size, saved, address, "plugins: picture downloaded");
+                Some(base64(&bytes))
+            }
+        };
+        done(Done::Picture(id, file.sha256, picture));
+    }
 }
 
 /// Removes `dir`, trying again for a second: a script that was just stopped may still have it
@@ -416,12 +576,27 @@ impl App {
         p.usable().then(|| crate::web_plugin::Plugin {
             id: id.to_string(),
             dir: p.dir.clone(),
-            network: p.manifest.permissions.network.clone(),
+            // The page reaches internet hosts itself; this computer, the local network and
+            // IPv6 addresses only through pf.http, which keeps their rules (interface 3).
+            network: (p.manifest.permissions.network.iter())
+                .filter(|h| pecofence_core::plugins::page_reaches(h))
+                .cloned()
+                .collect(),
             links: p.manifest.permissions.links.clone(),
             background: p.manifest.permissions.background,
             clipboard_read: p.manifest.permissions.clipboard.reads(),
             media: p.manifest.permissions.media.reads(),
             apps: !p.manifest.permissions.apps.is_empty(),
+            asks: crate::web_plugin::Asks {
+                camera: p.manifest.permissions.camera,
+                microphone: p.manifest.permissions.microphone,
+                location: p.manifest.permissions.location,
+                notify: p.manifest.permissions.notify,
+                screen: p.manifest.permissions.screen,
+                webrtc: p.manifest.permissions.webrtc,
+            },
+            pointer: p.manifest.permissions.pointer,
+            focus: p.manifest.permissions.focus,
         })
     }
 
@@ -488,30 +663,47 @@ impl App {
         self.migrate_tools(true);
     }
 
+    /// Usage statistics: `name` with plugin `id` and a fixed `word` after it ("" for none).
+    /// Only an id the store's index lists is recorded, its `-` written `_`; any other plugin
+    /// (one put into the folder by hand) counts as `unlisted`.
+    fn count_plugin(&self, name: &'static str, id: &str, word: &'static str) {
+        let index = self.plugins.index.as_ref();
+        let id = match index.is_some_and(|i| i.get(id).is_some()) {
+            true => id.replace('-', "_"),
+            false => "unlisted".to_string(),
+        };
+        let dot = if word.is_empty() { "" } else { "." };
+        pecofence_core::usage::event_named(name, &format!("{id}{dot}{word}"));
+    }
+
     /// Asks for the plugin index (also each time 设置 › 小工具 is shown).
     pub(super) fn fetch_plugins(&mut self) {
+        self.plugins.asked_open |= self.settings.is_some();
         if self.plugins.status == Status::Loading {
             return;
         }
         self.plugins.status = Status::Loading;
         let test = test_url(self.instance.is_some());
         let serial = self.plugins.index.as_ref().map_or(0, |i| i.serial);
-        self.run_plugin_job(move || Done::Index(fetch_index(test, serial)));
+        self.run_plugin_job(move |done| done(Done::Index(fetch_index(test, serial))));
         self.push_settings_state();
     }
 
-    fn run_plugin_job(&self, job: impl FnOnce() -> Done + Send + 'static) {
+    /// Runs `job` on a thread of its own; each result it reports comes back through
+    /// `drain_plugins`.
+    fn run_plugin_job(&self, job: impl FnOnce(&dyn Fn(Done)) + Send + 'static) {
         let done = self.plugins.done.clone();
         let control = self.control.hwnd().0 as isize;
         let spawned = std::thread::Builder::new()
             .name("pecofence-plugins".into())
             .spawn(move || {
-                let result = job();
-                if let Ok(mut d) = done.lock() {
-                    d.push(result);
-                }
-                let control = HWND(control as *mut core::ffi::c_void);
-                window::post_message(control, super::WM_APP_COMMAND, 0, 0);
+                job(&|result| {
+                    if let Ok(mut d) = done.lock() {
+                        d.push(result);
+                    }
+                    let control = HWND(control as *mut core::ffi::c_void);
+                    window::post_message(control, super::WM_APP_COMMAND, 0, 0);
+                })
             });
         if let Err(e) = spawned {
             tracing::warn!(error = %e, "plugins: thread failed to start");
@@ -530,8 +722,17 @@ impl App {
             Ok(mut d) if !d.is_empty() => std::mem::take(&mut *d),
             _ => return,
         };
+        // A picture changes nothing the state holds: it goes to the page by itself.
+        let mut changed = false;
         for d in done {
+            changed |= !matches!(d, Done::Picture(..));
             match d {
+                Done::Picture(id, sha256, data) => {
+                    if let Some(h) = &self.settings {
+                        let picture = serde_json::json!({ "type": "pluginPicture", "id": id, "sha256": sha256, "data": data });
+                        h.post_json(&picture.to_string());
+                    }
+                }
                 Done::Index(Ok((index, bytes))) => {
                     tracing::info!(plugins = index.plugins.len(), serial = index.serial, commit = %index.commit, "plugins: index read");
                     // Written whole: a torn file would read as no index at the next start, and an
@@ -543,6 +744,7 @@ impl App {
                     }
                     self.plugins.index = Some(index);
                     self.plugins.status = Status::Ready;
+                    self.plugins.asked_open = false;
                     self.apply_plugin_index();
                     self.migrate_tools(true);
                 }
@@ -553,6 +755,12 @@ impl App {
                     } else {
                         Status::Offline
                     };
+                    // Usage statistics: the user looked at the list and the store gave none.
+                    if std::mem::take(&mut self.plugins.asked_open) && !self.plugins.told_unread {
+                        self.plugins.told_unread = true;
+                        let word = if came { "unverified" } else { "offline" };
+                        pecofence_core::usage::event_with("plugin_store", word);
+                    }
                 }
                 Done::Downloaded(id, n, by_user, result) => {
                     self.plugin_downloaded(&id, n, by_user, result);
@@ -560,7 +768,37 @@ impl App {
                 }
             }
         }
-        self.push_settings_state();
+        if changed {
+            self.push_settings_state();
+        }
+    }
+
+    /// The page's `pluginPictures` (小工具 is shown and lists plugins whose pictures it lacks):
+    /// the pictures of the plugins `ids`, in that order, each as a `pluginPicture` message.
+    pub(super) fn send_plugin_pictures(&mut self, v: &serde_json::Value) {
+        let (Some(index), Some(host)) = (&self.plugins.index, &self.settings) else {
+            return;
+        };
+        let (test, lang) = (test_url(self.instance.is_some()), i18n::language().tag());
+        let ids = v["ids"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let wanted: Vec<_> = (ids.iter().filter_map(|id| id.as_str()))
+            .filter_map(|id| {
+                let file = index.offer(id)?.picture(lang)?.clone();
+                let urls = match &test {
+                    Some(feed) => vec![list::test_file_url(feed, &index.commit, id, &file.name)],
+                    None => list::file_urls(&index.commit, id, &file.name).to_vec(),
+                };
+                Some((id.to_string(), file, urls))
+            })
+            .collect();
+        let (asked, listed) = (ids.len(), wanted.len());
+        tracing::info!(asked, listed, "plugins: pictures asked");
+        if wanted.is_empty() {
+            return;
+        }
+        let dir = self.plugins.root.with_file_name("plugins-pictures");
+        let (keep, window) = (index.picture_files(), host.hwnd().0 as isize);
+        self.run_plugin_job(move |done| pictures_job(wanted, &dir, &keep, window, done));
     }
 
     /// Takes down what the index marks disabled and updates what may update by itself.
@@ -596,6 +834,7 @@ impl App {
             // Its code is gone (a take-down took it, a download after the listing again failed):
             // it comes again whatever failed.txt says, until it is there.
             let gone = !mine.ready;
+            let stand_in = entry.stand_in;
             tracing::info!(
                 id,
                 installed = mine.manifest.version,
@@ -604,10 +843,13 @@ impl App {
                 disabled,
                 failed,
                 gone,
+                stand_in,
                 "plugins: update check"
             );
             match why {
                 Some(why) if !disabled => self.disable_plugin(&id, &why),
+                // index.json's stand-in (no index-3.json was read): only its take-down counts.
+                _ if stand_in => {}
                 None if disabled => self.relist_plugin(&id, kind, failed),
                 None if gone || (kind == Update::Auto && !failed) => {
                     self.start_plugin_download(&id, false)
@@ -624,7 +866,8 @@ impl App {
         let Some(index) = &self.plugins.index else {
             return;
         };
-        let (Some(entry), commit) = (index.get(id).cloned(), index.commit.clone()) else {
+        // Never from a stand-in of index.json: its manifest and files are not the plugin's.
+        let (Some(entry), commit) = (index.offer(id).cloned(), index.commit.clone()) else {
             return;
         };
         if self.plugins.busy.contains_key(id) {
@@ -666,9 +909,9 @@ impl App {
             version = entry.manifest.version,
             "plugins: download"
         );
-        self.run_plugin_job(move || {
+        self.run_plugin_job(move |done| {
             let result = download(&entry, &commit, test.as_deref(), &temp);
-            Done::Downloaded(id, n, by_user, result)
+            done(Done::Downloaded(id, n, by_user, result))
         });
     }
 
@@ -701,10 +944,31 @@ impl App {
             return;
         }
         let before = self.plugin(id).map(|p| p.manifest.version.clone());
+        // The commands before: an update gives a shortcut only to a command it brings or whose
+        // shortcut it changed.
+        let commands_before = self
+            .plugin(id)
+            .map(|p| p.manifest.permissions.commands.clone());
         let result =
             result.and_then(|version| self.switch_plugin(id, &temp, &version, before.as_deref()));
         let _ = std::fs::remove_dir_all(&temp);
         let fences = self.plugin_fences(id);
+        // Usage statistics: how an install the user asked for ended, and an update by itself.
+        match &result {
+            Ok(()) if by_user => self.count_plugin("plugin_install", id, "done"),
+            Ok(()) if before.is_some() => self.count_plugin("plugin_update", id, ""),
+            Err((true, _)) if by_user => self.count_plugin("plugin_install", id, "failed.check"),
+            Err((_, why)) if by_user => {
+                let word = match failure(why) {
+                    "no answer in time" | "another status than 200" | "no connection" => {
+                        "failed.network"
+                    }
+                    _ => "failed.other",
+                };
+                self.count_plugin("plugin_install", id, word);
+            }
+            _ => {}
+        }
         match result {
             Err((refused, why)) => {
                 tracing::warn!(
@@ -731,8 +995,10 @@ impl App {
                     fences = fences.len(),
                     "plugins: installed, its fences start again"
                 );
-                // A web plugin's page, its rules and its main.js are the new version's.
+                // A web plugin's page, its rules and its main.js are the new version's; a
+                // command the update brings with its own shortcut gets it where it has none.
                 for fence in fences {
+                    self.seed_plugin_keys(fence, commands_before.as_deref());
                     self.restart_web_page(fence);
                     self.start_script(fence);
                 }
@@ -923,6 +1189,9 @@ impl App {
         let made = self.plugin_fence_at(id, x, y);
         tracing::info!(id, made = made.is_some(), "plugins: fence added");
         self.tool_clear_of = None;
+        if let Some(fence) = made {
+            self.seed_plugin_keys(fence, None);
+        }
     }
 
     /// A fence of plugin `id` titled after it, placed near (`x`, `y`).
@@ -955,6 +1224,7 @@ impl App {
         if !ready {
             return self.show_plugin(id, None);
         }
+        self.count_plugin("plugin_fence", id, "menu");
         self.plugin_fence_at(id, x, y);
     }
 
@@ -998,6 +1268,7 @@ impl App {
         }
         let cancelled = self.plugins.busy.remove(id);
         tracing::info!(id, fences = fences.len(), ?cancelled, "plugins: uninstall");
+        self.count_plugin("plugin_uninstall", id, "");
         self.plugins.trial.remove(id);
         for fence in fences {
             self.close_plugin_input(fence);
@@ -1159,6 +1430,15 @@ impl App {
             .and_then(|i| i.as_str())
             .filter(|i| list::valid_id(i));
         tracing::info!(action = name, id, "plugins: page action");
+        // Usage statistics: 安装 or 更新插件 was clicked (its warning opens), and the warning was
+        // closed without its OK.
+        if let ("pluginAsked" | "pluginDeclined", Some(id)) = (name, id) {
+            let word = match name {
+                "pluginAsked" => "started",
+                _ => "failed.refused",
+            };
+            return self.count_plugin("plugin_install", id, word);
+        }
         match (name, id) {
             ("pluginsRefresh", _) => self.fetch_plugins(),
             ("pluginInstall", Some(_)) if self.held_scripts_wait() => {
@@ -1168,7 +1448,7 @@ impl App {
                 // The warning showed this version and these permissions; when the index has
                 // changed them since, the warning is shown again.
                 let shown = v.get("shown").and_then(|s| s.as_str());
-                let now = self.plugins.index.as_ref().and_then(|i| i.get(id));
+                let now = self.plugins.index.as_ref().and_then(|i| i.offer(id));
                 let now = now.map(|e| list::shown_key(&e.manifest));
                 if shown.is_none() || shown != now.as_deref() {
                     tracing::warn!(
@@ -1184,7 +1464,10 @@ impl App {
                     self.start_plugin_download(id, true);
                 }
             }
-            ("pluginAdd", Some(id)) if self.plugin(id).is_some() => self.add_plugin_fence(id),
+            ("pluginAdd", Some(id)) if self.plugin(id).is_some() => {
+                self.count_plugin("plugin_fence", id, "page");
+                self.add_plugin_fence(id)
+            }
             ("pluginUninstall", Some(id)) => {
                 // The page's dialog asked, unless it named fewer notes than there are now.
                 let shown = v["notes"].as_u64().unwrap_or(0) as usize;
@@ -1216,10 +1499,12 @@ impl App {
         let offered = index.map(|i| i.plugins.as_slice()).unwrap_or_default();
         let others = offered
             .iter()
-            .filter(|e| e.disabled.is_none() && !installed.contains_key(&e.manifest.id))
+            .filter(|e| {
+                e.disabled.is_none() && !e.stand_in && !installed.contains_key(&e.manifest.id)
+            })
             .map(|e| (None, Some(&e.manifest)));
         let rows = installed.values().map(|p| {
-            let offered = index.and_then(|i| i.get(&p.manifest.id));
+            let offered = index.and_then(|i| i.offer(&p.manifest.id));
             (Some(p), offered.map(|e| &e.manifest))
         });
         let texts = |t: &BTreeMap<String, String>| list::pick(t, lang).to_string();
@@ -1265,7 +1550,13 @@ impl App {
                     "commands": p.commands.iter().map(|c| list::pick(&c.title, lang)).collect::<Vec<_>>(),
                     "media": format!("{:?}", p.media).to_lowercase(), "apps": p.apps, "local": p.local,
                     "clipboard": format!("{:?}", p.clipboard).to_lowercase(),
+                    // Interface 3: what the warning names besides.
+                    "screen": p.screen, "pointer": p.pointer, "focus": p.focus, "camera": p.camera,
+                    "microphone": p.microphone, "location": p.location, "webrtc": p.webrtc,
+                    "commandKeys": p.commands.iter().filter_map(|c| Some([c.key.clone()?, list::pick(&c.title, lang).to_string()])).collect::<Vec<_>>(),
                     "state": state, "reason": reason, "page": index.is_some(),
+                    // The SHA-256 of its picture in the index; the page asks for the picture.
+                    "picture": index.and_then(|i| i.offer(id)?.picture(lang)).map(|f| &f.sha256),
                     "notes": mine.map(|_| self.plugin_notes(id)),
                     "settings": settings, "fences": fences, "shown": list::shown_key(m),
                 }))
@@ -1283,6 +1574,53 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failed_address_is_logged_with_a_reason_in_fixed_words() {
+        use super::{failure, status_of};
+        let cases = [
+            (
+                "no answer from https://a/b within 8 s",
+                "no answer in time",
+                None,
+            ),
+            (
+                "https://a/b took longer than 120 s",
+                "no answer in time",
+                None,
+            ),
+            (
+                "HTTP 404 from https://a/b",
+                "another status than 200",
+                Some(404),
+            ),
+            ("WinHttpSendRequest: 0x80072EFE", "no connection", None),
+            (
+                "no signature: HTTP 404 from https://a/b.sig",
+                "signature",
+                None,
+            ),
+            ("the signature does not match", "signature", None),
+            (
+                "an older index (serial 3, the one kept has 5)",
+                "older than the one kept",
+                None,
+            ),
+            (
+                "https://a/b is larger than 10 bytes",
+                "not as expected",
+                None,
+            ),
+            ("expected value at line 1 column 1", "not as expected", None),
+        ];
+        for (error, reason, status) in cases {
+            assert_eq!(
+                (failure(error), status_of(error)),
+                (reason, status),
+                "{error}"
+            );
+        }
+    }
+
     #[test]
     fn a_file_written_whole_replaces_the_one_before_and_leaves_no_temporary_file() {
         let dir = std::env::temp_dir().join(format!("pf-whole-{}", std::process::id()));

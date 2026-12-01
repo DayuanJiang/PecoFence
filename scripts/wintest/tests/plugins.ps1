@@ -18,6 +18,10 @@
 # the third goes back (a web page's too); a plugin listed again whose download failed comes back
 # at the next index read; two plugin fences added from the settings page in a row are placed
 # clear of the other fences.
+# Usage statistics (docs/USAGE_STATS.md): an install asked for on the page is recorded as started,
+# then done, failed.check (a file that is not the reviewed one) or failed.refused (取消 at the
+# warning); an update by itself, an uninstall, a fence from the tray menu and from the page, and
+# an index that did not pass its check (once per start); with the plugin's id, no file name.
 # English UI. Debug build (CDP on the settings page). The signed index is the kit's
 # assets\signed-feed (index.json, index.json.sig and the plugin files, signed with the old
 # development key, which the app no longer takes: the release key's private half exists only as the
@@ -109,7 +113,7 @@ function BoxText($dlg) {
 # Opens the details of plugin row `name` (when closed) and clicks its 卸载; the question the
 # page's dialog asks ('' when it did not open). UninstallYes answers it.
 function UninstallVia($name, $id) {
-  Js "(() => { const r = [...document.querySelectorAll('#pluginList .pl-row')].find(r => r.textContent.startsWith('$name')); if (r.getAttribute('aria-expanded') !== 'true') r.click(); return true; })()" | Out-Null
+  Js "(() => { const r = [...document.querySelectorAll('#pluginList .pl-row')].find(r => r.textContent.startsWith('$name')); if (!(r.classList.contains('open') || r.getAttribute('aria-expanded') === 'true')) r.click(); return true; })()" | Out-Null
   Start-Sleep -Milliseconds 600
   Js "[...document.querySelectorAll('#pluginList .pl-detail[data-plugin=$id] button')].find(b => b.textContent === 'Uninstall').click()" | Out-Null
   Start-Sleep -Milliseconds 400
@@ -125,12 +129,14 @@ Offer 'pf-test' 'PF Test' '1.0.0'
 Offer 'pf-bad' 'PF Bad' '1.0.0' -Bad
 Publish 1
 $env:PECOFENCE_PLUGINS_URL = 'http://127.0.0.1:8731/index.json'
+# Nothing listens there: a test run records usage statistics, and an upload fails without harm.
+$env:PECOFENCE_USAGE_URL = 'http://127.0.0.1:9'
 if ($PfDebugBuild) { $env:PECOFENCE_WEBVIEW_ARGS = '--remote-debugging-port=9352' }
 PfStart -Lang en
 $script:Config = Split-Path (PfJson status).configPath
 $ok = ToolsPage
 Check 'the feed runs, the settings page is reachable' ($script:FeedProc -and -not $script:FeedProc.HasExited -and $ok) "config=$script:Config"
-Check 'the tools page lists both plugins with 安装' (@((PluginRows) -split ' / ' | Where-Object { $_ -match '^PF (Test|Bad) .*Install' }).Count -eq 2) (PluginRows)
+Check 'the tools page lists both plugins with 安装' (@((PluginRows) -split ' / ' | Where-Object { $_ -match '^PF (Test|Bad).*Install' }).Count -eq 2) (PluginRows)
 
 Case '设置 › 小工具: the 小工具 switch, the own script, the plugin list and the switch for Windows functions'
 $p = Js "(() => ({ rows: [...document.querySelectorAll('#page-tools .card.child:not(.pl-row) .t')].map(t => t.textContent), binds: [...document.querySelectorAll('#page-tools .toggle')].map(t => t.dataset.bind), head: document.getElementById('plugins').textContent }))()"
@@ -146,13 +152,15 @@ Shot 'plugin-fence-v1'
 Check 'installed into plugins\pf-test\1.0.0, one fence titled after the plugin' ((Installed) -eq '1.0.0' -and $f.Count -eq 1 -and $f[0].title -eq 'PF Test' -and $line) "fences=$($f.Count) $line"
 Start-Sleep -Seconds 3; $f = @(PluginFences pf-test)
 Check 'the fence runs main.js' ($f[0].script.output -match 'pf-test 1\.0\.0') "output=$($f[0].script.output)"
-Check 'the row now offers nothing to install' (@((PluginRows) -split ' / ' | Where-Object { $_ -match '^PF Test .*On the desktop' }).Count -eq 1) (PluginRows)
+Check 'the row now offers nothing to install' (@((PluginRows) -split ' / ' | Where-Object { $_ -match '^PF Test.*On the desktop' }).Count -eq 1) (PluginRows)
 
 Case 'a file whose SHA-256 is not the index''s is refused'
 $d = InstallVia 'PF Bad'
 $toast = PageToast
 Check 'nothing of pf-bad is left, the page says why' (-not (Test-Path "$script:Config\plugins\pf-bad") -and (Temps) -eq 0 -and $toast.text -match 'differ from the reviewed') ($toast | ConvertTo-Json -Compress)
 Check 'the log names the file' ([bool](PfWaitLog 'plugins: install or update failed.*refused=true.*main\.js: size or SHA-256' 5)) ''
+# 取消 at the warning, for the usage statistics.
+InstallVia 'PF Bad' -Cancel | Out-Null
 $script:Offer.Remove('pf-bad')
 
 Case 'the index signature: an index signed with another key or a wrong signature counts as no index'
@@ -206,10 +214,19 @@ Pf fence delete $third | Out-Null
 foreach ($x in @(Snaps | Where-Object { $s0 -notcontains "$($_.id)" })) { Pf snapshot delete "$($x.id)" | Out-Null }
 Start-Sleep -Seconds 5
 $kept = (Test-Path $cache) -and (Test-Path "$data\$third-history.json")
-PfQuit; PfStart -Lang en; Start-Sleep -Seconds 3
+PfQuit
+$u1 = @(PfUsageEvents); $u1text = Get-Content "$script:Config\usage.json" -Raw -ErrorAction SilentlyContinue
+PfStart -Lang en; Start-Sleep -Seconds 3
 $left = (Get-ChildItem $data -Name | Sort-Object) -join ' '
 Check 'kept until PecoFence starts again; then its view and data file are gone, the first fence''s and the one of no fence stay' ($kept -and -not (Test-Path $cache) -and $left -eq "$first-history.json shared.json") "kept=$kept view=$(Test-Path $cache) left=$left"
 Remove-Item "$data\$first-history.json", "$data\shared.json"
+
+Case 'usage statistics of the first run: the install, the refused file, 取消 at the warning, the index that did not pass its check'
+$pl = @($u1 | Where-Object { $_ -like 'plugin*' })
+Log "usage, first run: $($pl -join ', ')"
+Check 'the install is started and done; the file that is not the reviewed one is started and failed.check; 取消 is started and failed.refused' (($pl -join ',') -match '^plugin_install pf_test\.started,plugin_install pf_test\.done,plugin_install pf_bad\.started,plugin_install pf_bad\.failed\.check,plugin_install pf_bad\.started,plugin_install pf_bad\.failed\.refused,') ($pl -join ', ')
+Check 'the index that did not pass its check is one event for its two reads' (@($pl | Where-Object { $_ -eq 'plugin_store unverified' }).Count -eq 1 -and @($pl | Where-Object { $_ -like 'plugin_store*' }).Count -eq 1) ($pl -join ', ')
+Check 'usage.json has no file name, no address and no error text of the failed install' ($u1text -and $u1text -notmatch 'main\.js|SHA-256|127\.0\.0\.1|pf-bad|differs') "$($u1text.Length) characters"
 $ok = ToolsPage
 
 Case 'an update that asks for nothing more installs by itself and keeps the version before'
@@ -454,7 +471,7 @@ Offer 'pf-test' 'PF Test' '2.1.0' @{ network = @('example.com') } -Slow; Publish
 Refresh
 $started = PfWaitLog 'plugins: download.*2\.1\.0' 5
 # Its details are still open from the settings form.
-Js "(() => { const r = [...document.querySelectorAll('#pluginList .pl-row')].find(r => r.textContent.startsWith('PF Test')); if (r.getAttribute('aria-expanded') !== 'true') r.click(); return true; })()" | Out-Null
+Js "(() => { const r = [...document.querySelectorAll('#pluginList .pl-row')].find(r => r.textContent.startsWith('PF Test')); if (!(r.classList.contains('open') || r.getAttribute('aria-expanded') === 'true')) r.click(); return true; })()" | Out-Null
 Start-Sleep -Milliseconds 600
 Js "[...document.querySelectorAll('#pluginList .pl-detail[data-plugin=pf-test] button')].find(b => b.textContent === 'Uninstall').click()" | Out-Null
 Start-Sleep -Milliseconds 400
@@ -480,8 +497,18 @@ InstallVia 'PF Test' | Out-Null
 Start-Sleep -Seconds 3; $f = @(PluginFences pf-test)
 Check 'installing it runs those fences, no third fence' ($f.Count -eq 2 -and $f[0].script.output -match '2\.1\.0') "fences=$($f.Count) output=$($f[0].script.output)"
 
-Case 'a take-down in the saved index applies at start, offline'
+Case 'usage statistics of the second run: an update by itself, an update after its OK, fences from the tray menu and the page, uninstalls'
 PfQuit
+$pl = @(PfUsageEvents | Where-Object { $_ -like 'plugin*' } | Select-Object -Skip $pl.Count)
+Log "usage, second run: $($pl -join ', ')"
+$has = { param($e) @($pl | Where-Object { $_ -eq $e }).Count }
+Check 'each update that installed by itself is plugin_update; the one that waited for its OK is an install started and done' ((& $has 'plugin_update pf_test') -ge 3 -and ($pl -join ',') -match 'plugin_install pf_test\.started,plugin_install pf_test\.done') ($pl -join ', ')
+Check '新建便签 with the plugin installed is plugin_fence notes.menu (once: the first opened its row), 添加到桌面 is plugin_fence pf_place.page' ((& $has 'plugin_fence notes.menu') -eq 1 -and (& $has 'plugin_fence pf_place.page') -eq 1) ($pl -join ', ')
+Check 'every uninstall is plugin_uninstall with its plugin' ((& $has 'plugin_uninstall pf_note') -eq 1 -and (& $has 'plugin_uninstall pf_tick') -eq 1 -and (& $has 'plugin_uninstall pf_place') -eq 1 -and (& $has 'plugin_uninstall pf_test') -eq 1) ($pl -join ', ')
+Check 'an install the page asks for without a click on 安装 (taken down, needs a newer PecoFence) and an update that failed by itself record nothing' (@($pl | Where-Object { $_ -match 'pf_sys\.failed|pf_new|pf_tick\.failed|pf_ro\.failed' }).Count -eq 0) ($pl -join ', ')
+Check 'the older index served again is the one plugin_store event of this run' (@($pl | Where-Object { $_ -like 'plugin_store*' }).Count -eq 1 -and (& $has 'plugin_store unverified') -eq 1) ($pl -join ', ')
+
+Case 'a take-down in the saved index applies at start, offline'
 $script:Offer['pf-test'].disabled = 'Saved reason'; Publish 11
 Copy-Item "$Feed\index.json" "$script:Config\plugins\index.json" -Force
 StopFeed
@@ -492,3 +519,4 @@ if ($f.Count) { $r = $f[0].windowRect; $t = OcrText $r.x $r.y $r.w $r.h 'taken-d
 Check 'without the feed: main.js deleted, disabled.txt holds the reason, the fence says so' ($line -and -not (Test-Path "$script:Config\plugins\pf-test\2.1.0\main.js") -and (Get-Content "$script:Config\plugins\pf-test\disabled.txt") -eq 'Saved reason' -and $t -match 'Saved reason') "ocr: $t $line"
 PfQuit
 StopFeed
+Remove-Item Env:\PECOFENCE_USAGE_URL -ErrorAction SilentlyContinue

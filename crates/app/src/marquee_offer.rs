@@ -1,4 +1,6 @@
-//! After a rectangle on the empty desktop: two small buttons at its bottom-right corner,
+//! After a rectangle on the empty desktop: two small buttons beside the corner where the
+//! mouse button was released (they were always at the bottom-right corner: after a drag up
+//! and to the left that was 400 px and more from the pointer),
 //! 「在此显示文件夹…」 and 「＋ 新建栅栏」 (`pecofence_render::marquee_offer`). They take neither the
 //! foreground nor the keyboard, so Delete, Esc and a new drag keep working on the desktop;
 //! they fade out after [`SHOW_FOR_MS`] unless the pointer rests on them, and go at once on Esc
@@ -11,7 +13,7 @@ use pecofence_platform::window::{
 };
 use pecofence_platform::{HWND, RECT, desktop, monitors, msg};
 use pecofence_render::marquee_offer::{OfferButtons, OfferHit, OfferLayout};
-use pecofence_render::motion::{self, Curve, Motion, Tween};
+use pecofence_render::motion::{self, ButtonFades, Curve, Motion, Tween};
 use pecofence_render::{ContainerVisual, DesktopWindowTarget, Panel, RenderStack, Theme};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -26,6 +28,8 @@ const TIMER_POLL: usize = 1;
 const POLL_MS: u32 = 30;
 /// Steps the fade in and out.
 const TIMER_FADE: usize = 2;
+/// Draws the buttons while their hover and pressed looks are on their way (83 ms).
+const TIMER_LOOKS: usize = 3;
 /// Space between the rectangle's bottom edge and the buttons, in DIPs.
 const GAP: f32 = 8.0;
 const VK_LBUTTON: u32 = 0x01;
@@ -55,10 +59,14 @@ struct View {
     dpi: u32,
     hover: OfferHit,
     pressed: OfferHit,
+    /// How far each button is into its hover and pressed looks.
+    looks: ButtonFades<OfferHit>,
     root: ContainerVisual,
     motion: Rc<Motion>,
     fade: Option<Tween>,
     shown_at: Instant,
+    /// The window that was in front when the buttons came (the desktop, as a rule).
+    front_at_show: HWND,
     /// Fading out: the buttons no longer react.
     closing: bool,
     /// Sent to the app when the fade-out lands.
@@ -67,13 +75,40 @@ struct View {
 
 impl View {
     fn draw(&mut self) -> bool {
+        let now = Instant::now();
+        let folder = self.looks.state(OfferHit::Folder, now);
+        let new_fence = self.looks.state(OfferHit::NewFence, now);
         let drawn = |v: &Self| {
             v.panel.draw(v.dpi, |s, _, _| {
-                v.buttons.draw(s, &v.layout, &v.theme, v.hover, v.pressed)
+                v.buttons.draw(s, &v.layout, &v.theme, folder, new_fence)
             })
         };
         let ok = !matches!(drawn(self), Ok(false));
         ok || (self.panel.recreate(&self.stack).is_ok() && !matches!(drawn(self), Ok(false)))
+    }
+
+    /// The pointer came onto a button or left it, or a button went down or came up: its look
+    /// goes there in 83 ms (at once with Windows' animations off), drawn by `TIMER_LOOKS`
+    /// until it has arrived. The colours changed in one frame.
+    fn looks_changed(&mut self, hwnd: HWND) {
+        let (hover, pressed, now) = (self.hover, self.pressed, Instant::now());
+        tracing::debug!(
+            ?hover,
+            ?pressed,
+            animated = self.motion.enabled(),
+            "marquee offer: the buttons' looks go to their new state"
+        );
+        self.looks.sync(
+            self.motion.enabled(),
+            &[OfferHit::Folder, OfferHit::NewFence],
+            |k| hover == k,
+            |k| pressed == k,
+            now,
+        );
+        self.draw();
+        if self.looks.busy(now) {
+            window::set_timer(hwnd, TIMER_LOOKS, 16);
+        }
     }
 
     fn hit(&self, lparam: isize) -> OfferHit {
@@ -104,12 +139,16 @@ pub struct MarqueeOffer {
 }
 
 impl MarqueeOffer {
-    /// Shows the buttons under `rect`'s bottom-right corner (screen px), right edges lined up;
-    /// above the corner, inside the rectangle, when there is no room under it.
-    pub fn show(ctx: &FenceContext, rect: RECT) -> Result<Self> {
+    /// Shows the buttons beside the corner of `rect` (screen px) that `near`, the pointer at the
+    /// release, is at: under the rectangle at a bottom corner and over it at a top corner, the
+    /// edges on the pointer's side lined up; inside the rectangle when there is no room.
+    pub fn show(ctx: &FenceContext, rect: RECT, near: pecofence_platform::POINT) -> Result<Self> {
+        // The monitor of the corner the buttons stand beside: the rectangle's bottom-right
+        // corner put them on the other monitor after a drag to the left or up across two.
+        let (at_left, at_top) = release_corner(&rect, near);
         let monitor = monitors::query(monitors::monitor_from_point(
-            rect.right - 1,
-            rect.bottom - 1,
+            if at_left { rect.left } else { rect.right - 1 },
+            if at_top { rect.top } else { rect.bottom - 1 },
         ))
         .ok_or_else(windows_core::Error::empty)?;
         let dpi = monitor.dpi.max(96);
@@ -124,11 +163,18 @@ impl MarqueeOffer {
         );
         let gap = (GAP * scale).round() as i32;
         let work = monitor.work_area;
-        let mut y = rect.bottom + gap;
-        if y + h > work.bottom {
+        let mut y = if at_top {
+            rect.top - gap - h
+        } else {
+            rect.bottom + gap
+        };
+        if at_top && y < work.top {
+            y = rect.top + gap;
+        } else if !at_top && y + h > work.bottom {
             y = rect.bottom - gap - h;
         }
-        let x = (rect.right - w).clamp(work.left, (work.right - w).max(work.left));
+        let x = if at_left { rect.left } else { rect.right - w };
+        let x = x.clamp(work.left, (work.right - w).max(work.left));
         let y = y.clamp(work.top, (work.bottom - h).max(work.top));
 
         let class = WindowClass::register(OFFER_CLASS, ClassOptions::default())?;
@@ -167,10 +213,12 @@ impl MarqueeOffer {
             dpi,
             hover: OfferHit::None,
             pressed: OfferHit::None,
+            looks: ButtonFades::default(),
             root,
             motion: ctx.motion.clone(),
             fade: Some(Tween::at(0.0, Instant::now())),
             shown_at: Instant::now(),
+            front_at_show: desktop::foreground_window(),
             closing: false,
             outcome: None,
         }));
@@ -194,10 +242,27 @@ impl MarqueeOffer {
     }
 }
 
+/// Which corner of `rect` the point `near` (where the button went up) is nearest to: (the
+/// left one, the top one).
+fn release_corner(rect: &RECT, near: pecofence_platform::POINT) -> (bool, bool) {
+    (
+        near.x - rect.left < rect.right - near.x,
+        near.y - rect.top < rect.bottom - near.y,
+    )
+}
+
 impl Drop for MarqueeOffer {
     fn drop(&mut self) {
         self.window.hide();
     }
+}
+
+/// The desktop (Progman or a WorkerW of the shell) or a window of PecoFence itself is in
+/// front: the buttons stay.
+fn desktop_or_ours(front: HWND) -> bool {
+    let root = desktop::root_ancestor(front);
+    let cls = desktop::class_name(root);
+    cls == "Progman" || cls == "WorkerW" || desktop::window_pid(root) == std::process::id()
 }
 
 /// Fades out; the app hears `outcome` once the fade lands (a click is sent at once instead,
@@ -231,7 +296,7 @@ fn handle(
             let mut v = view.borrow_mut();
             if v.hover != hit {
                 v.hover = hit;
-                v.draw();
+                v.looks_changed(hwnd);
             }
             drop(v);
             window::track_mouse_leave(hwnd);
@@ -241,14 +306,14 @@ fn handle(
             let mut v = view.borrow_mut();
             if v.hover != OfferHit::None {
                 v.hover = OfferHit::None;
-                v.draw();
+                v.looks_changed(hwnd);
             }
             Some(0)
         }
         msg::WM_LBUTTONDOWN if !closing => {
             let mut v = view.borrow_mut();
             v.pressed = v.hit(lparam);
-            v.draw();
+            v.looks_changed(hwnd);
             Some(0)
         }
         msg::WM_LBUTTONUP if !closing => {
@@ -262,24 +327,28 @@ fn handle(
                 (OfferHit::Folder, OfferHit::Folder) => Some(OfferEvent::ShowFolder),
                 _ => None,
             };
+            // The button came up: its pressed look goes, also while the buttons fade out.
+            view.borrow_mut().looks_changed(hwnd);
             if let Some(event) = event {
                 // The buttons fade out (167 ms) while what the click made fades in; they
                 // were hidden in one frame here. The app keeps them alive meanwhile.
                 close(hwnd, view, None);
                 queue.push(Command::MarqueeOffer(event));
-            } else {
-                view.borrow_mut().draw();
             }
             Some(0)
         }
         msg::WM_TIMER if wparam == TIMER_POLL => {
-            let (over, age) = {
+            let (over, age, front_at_show) = {
                 let v = view.borrow();
                 let p = window::cursor_pos();
                 let r = window::window_rect(hwnd);
                 let over = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
-                (over, v.shown_at.elapsed().as_millis())
+                (over, v.shown_at.elapsed().as_millis(), v.front_at_show)
             };
+            // Another program's window came to the front without a press (Alt+Tab, a window
+            // that opened by itself): the buttons are topmost and went on floating over it.
+            let front = desktop::foreground_window();
+            let elsewhere = front != front_at_show && !front.0.is_null() && !desktop_or_ours(front);
             let esc = window::key_pressed_async(VK_ESCAPE);
             let pressed = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
                 .into_iter()
@@ -288,8 +357,26 @@ fn handle(
                 close(hwnd, view, Some(OfferEvent::Dismissed("Esc")));
             } else if pressed && !over {
                 close(hwnd, view, Some(OfferEvent::Dismissed("press elsewhere")));
+            } else if elsewhere {
+                tracing::info!(
+                    front = %desktop::class_name(front),
+                    "marquee offer: another window came to the front"
+                );
+                close(
+                    hwnd,
+                    view,
+                    Some(OfferEvent::Dismissed("another window in front")),
+                );
             } else if age >= SHOW_FOR_MS && !over {
                 close(hwnd, view, Some(OfferEvent::Dismissed("timeout")));
+            }
+            Some(0)
+        }
+        msg::WM_TIMER if wparam == TIMER_LOOKS => {
+            let mut v = view.borrow_mut();
+            v.draw();
+            if !v.looks.busy(Instant::now()) {
+                window::kill_timer(hwnd, TIMER_LOOKS);
             }
             Some(0)
         }
@@ -301,8 +388,8 @@ fn handle(
             };
             let opacity = fade.value_at(now);
             v.root.set_opacity(opacity);
-            // Leaving by themselves (not after a click, which hid them at once).
-            if v.closing && v.outcome.is_some() {
+            // Leaving, by themselves or after a click: the rectangle fades with them.
+            if v.closing {
                 let step = OfferEvent::Fading((opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
                 queue.push(Command::MarqueeOffer(step));
             }
@@ -323,5 +410,34 @@ fn handle(
         }
         msg::WM_CLOSE => Some(0),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod corner_tests {
+    use super::release_corner;
+    use pecofence_platform::{POINT, RECT};
+
+    #[test]
+    fn the_corner_is_the_one_where_the_button_went_up() {
+        // Drawn from the right monitor (x from 1920) to the left one, upwards.
+        let rect = RECT {
+            left: 1500,
+            top: 200,
+            right: 2300,
+            bottom: 700,
+        };
+        assert_eq!(
+            release_corner(&rect, POINT { x: 1500, y: 200 }),
+            (true, true)
+        );
+        assert_eq!(
+            release_corner(&rect, POINT { x: 2299, y: 699 }),
+            (false, false)
+        );
+        assert_eq!(
+            release_corner(&rect, POINT { x: 1500, y: 699 }),
+            (true, false)
+        );
     }
 }

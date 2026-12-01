@@ -12,7 +12,7 @@
     const D = 13.0;
     const WIN = { x: 16, y: 14, w: 504, h: 392 };
     const S1 = 40;                                // page scroll: the top cards (after the wheel)
-    let S0 = 222;                                 // the rules list + form; more when a translation wraps
+    let S0 = 209;                                 // the rules list + form; more when a translation wraps
 
     // ---- timeline ----
     const OPEN_AT = .95;                         // 新建规则 summary
@@ -82,11 +82,10 @@
         const apply = SM.card(pg, { ic: '\uE8AB', t: '立即对桌面上的全部项目应用规则', s: '手动放进栅栏的项目保持原位', textW: 240 });
         r.apply = SM.button(apply, '立即应用', 64);
         SM.h3(pg, '快速添加');
-        const tpl = SM.card(pg, { ic: '\uE8F4', t: '一键创建栅栏并添加规则', s: '“待清理”只归拢 30 天没用过的安装包和压缩包，不删除任何文件', h: 64, textW: 300 });
+        const tpl = SM.card(pg, { ic: '\uE8F4', t: '一键创建栅栏并添加规则', s: '“待清理”只归拢 30 天没用过的安装包和压缩包，不删除任何文件', h: 51, textW: 300 });
         tpl.t.style.top = '8px';
-        tpl.s.style.top = '23px';
         // template chips sized to their labels; they wrap onto more rows when a translation is long
-        let cx = 34, cy = 39;
+        let cx = 34, cy = 26;
         [['\uEB9F', '图片'], ['\uE8D6', '音乐'], ['\uE714', '视频'], ['\uE7FC', '游戏'], ['\uF012', '压缩包'], ['\uE7B8', '安装包'], ['\uEA99', '待清理']].forEach(([g, l]) => {
             const c = SM.ctrl(tpl, 'set-btn', 0, 20, { left: cx, top: cy, label: null });
             c.n.style.borderRadius = '10px';
@@ -102,14 +101,14 @@
             Object.assign(c.n.style, { left: cx + 'px', top: cy + 'px', width: wdt + 'px' });
             cx += wdt + 5;
         });
-        const chipExtra = cy - 39;
+        const chipExtra = cy - 26;
         tpl.h += chipExtra;
         PM.size(tpl.n, pg.cardW, tpl.h);
         r.listHead = SM.h3(pg, '规则列表');
 
         // rule rows: preset ×3 + the new one
         const row = ([name, conds]) => {
-            const b = SM.card(pg, { t: name, s: conds, h: 34, textW: 205, indent: 14 });
+            const b = SM.card(pg, { t: name, s: conds, keep: true, h: 34, textW: 205, indent: 14 });
             b.num = el('span', 'set-num', b.n);
             b.num.style.left = '6px';
             b.num.style.top = '10px';
@@ -172,7 +171,7 @@
         r.typeExtra = Math.max(0, y - 18);
         // the scroll shows the rules from the first row (the 规则列表 heading just above the view)
         // with the form open below them; type checkboxes that wrap further run past the bottom
-        S0 = 288 + chipExtra;
+        S0 = 275 + chipExtra;
         r.addCond = el('div', 'set-lbl set-link', d.n, T('添加条件'));
         r.addCond.style.left = COL[0] + 'px';
         r.addBtn = SM.button(d, '添加规则', 70, { accent: true, right: 12, top: 0 });

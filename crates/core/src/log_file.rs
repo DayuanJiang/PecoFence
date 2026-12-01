@@ -37,17 +37,42 @@ pub struct LogFile {
     tx: Sender<Msg>,
 }
 
+/// The first line of a file that [`background_capped`] started in the middle of a run.
+pub const CONTINUED: &str =
+    "(the log went on in a new file: the lines before this one are in the previous log)\n";
+
 /// Starts a thread that writes `file`. Without a thread to be had, the lines are dropped.
 pub fn background(file: File) -> LogFile {
+    background_capped(file, u64::MAX, || None)
+}
+
+/// [`background`] for a file that must not grow without end (a PC that is never switched off
+/// writes one log for weeks): once `max_bytes` are written and a line is complete, `next`
+/// gives the file to go on in (it puts the full one aside first), and that file begins with
+/// [`CONTINUED`]. Without a new file the lines go on in the old one for another `max_bytes`.
+pub fn background_capped(
+    file: File,
+    max_bytes: u64,
+    mut next: impl FnMut() -> Option<File> + Send + 'static,
+) -> LogFile {
     let (tx, rx) = channel();
     let spawned = std::thread::Builder::new()
         .name("pecofence-log".into())
         .spawn(move || {
             let mut file = file;
+            let mut written = 0u64;
             for msg in rx {
                 match msg {
                     Msg::Bytes(bytes) => {
                         let _ = file.write_all(&bytes);
+                        written += bytes.len() as u64;
+                        if written >= max_bytes && bytes.ends_with(b"\n") {
+                            written = 0;
+                            if let Some(new) = next() {
+                                file = new;
+                                let _ = file.write_all(CONTINUED.as_bytes());
+                            }
+                        }
                     }
                     Msg::Written(done) => {
                         let _ = done.send(());
@@ -125,6 +150,40 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let expected: String = (0..500).map(|i| format!("line {i}\n")).collect();
         assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn a_full_file_is_put_aside_and_the_lines_go_on_in_a_new_one() {
+        let path = temp_file("capped");
+        let full = temp_file("capped-previous");
+        let (p, f) = (path.clone(), full.clone());
+        // As the app does it: the full file becomes the previous log (renamed while the
+        // writer still holds it), and a new one starts under the same name.
+        let mut log = background_capped(File::create(&path).unwrap(), 1000, move || {
+            std::fs::rename(&p, &f).ok()?;
+            File::create(&p).ok()
+        });
+        // 150 lines of 10 bytes: the first 100 fill the file.
+        for i in 0..150 {
+            writeln!(log, "line {i:04}").unwrap();
+        }
+        assert!(log.written(Duration::from_secs(10)));
+        let first = std::fs::read_to_string(&full).unwrap();
+        let second = std::fs::read_to_string(&path).unwrap();
+        let expected_first: String = (0..100).map(|i| format!("line {i:04}\n")).collect();
+        let expected_second: String = std::iter::once(CONTINUED.to_string())
+            .chain((100..150).map(|i| format!("line {i:04}\n")))
+            .collect();
+        assert_eq!(first, expected_first);
+        assert_eq!(second, expected_second);
+        // No new file to be had: the lines stay in the one there is.
+        let path = temp_file("capped-stays");
+        let mut log = background_capped(File::create(&path).unwrap(), 100, || None);
+        for i in 0..30 {
+            writeln!(log, "line {i:04}").unwrap();
+        }
+        assert!(log.written(Duration::from_secs(10)));
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 30);
     }
 
     #[test]

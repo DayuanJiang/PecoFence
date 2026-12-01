@@ -16,6 +16,7 @@ pub(super) fn on_getdragimage(
     if lparam == 0 {
         return Some(0);
     }
+    let asked = Instant::now();
     let image = {
         let Ok(guard) = view.try_borrow() else {
             return Some(0);
@@ -25,6 +26,11 @@ pub(super) fn on_getdragimage(
             _ => None,
         }
     };
+    tracing::debug!(
+        ours = image.is_some(),
+        ms = crate::share_log::millis(asked.elapsed()),
+        "drag picture asked for by Windows"
+    );
     match image {
         Some(img) => {
             // SAFETY: lparam is the SHDRAGIMAGE* of this DI_GETDRAGIMAGE message.

@@ -16,6 +16,12 @@ These selected assets are part of the public documentation:
   download shows up by itself).
 - `vdesk.gif`, `free-place.gif`, `undo.gif`: the lessons on fences per virtual desktop, loose
   desktop icons and Ctrl+Z. The READMEs link them and show the six above.
+- `plugins.png`: a screenshot of the program on a test box, shared by every README language: the
+  English settings window at the plugin cards of the real store and, right of it, the To-do
+  plugin's fence with two tasks. Retake it after the cards or the store's pictures change, with
+  the steps part `readme` of `scripts/wintest/tests/plugin-pictures.ps1` on a debug build
+  (`run.sh --bin target/wintest-bin-debug --var Part=readme`, needs the internet); the crop
+  `readme-plugins.png` (1330×777) is scaled to 1170×684.
 
 The GIFs are the English user-manual animations (`site/manual/`), shared by every
 README language, at 800×450 and 12 fps with the step captions.

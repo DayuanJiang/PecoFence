@@ -5,10 +5,17 @@
 //! windows: the wash, painted by its class brush at a constant alpha, and the four edges, small
 //! bitmaps redrawn as the band grows. They sit directly above the desktop icon host, below the
 //! fences, where Explorer's own band would be.
+//!
+//! The wash window covers all the monitors for as long as the band shows and is cut to the
+//! band with a window region. Sized to the band at every move, it showed its new size late:
+//! Windows gives a layered window that changes size a new surface, and what is painted into
+//! it reaches the screen some frames after the edges, which are presented at once. While the
+//! pointer kept moving the border had no wash at the corner where the drag began, most of
+//! all dragged up and to the left (feedback #216).
 
 use pecofence_platform::layered::LayeredImage;
 use pecofence_platform::window::{self, ClassOptions, Window, WindowClass};
-use pecofence_platform::{HWND, RECT, desktop};
+use pecofence_platform::{HWND, RECT, desktop, monitors};
 use windows_core::Result;
 
 pub const MARQUEE_BAND_CLASS: &str = "PecoFence.MarqueeBand";
@@ -29,7 +36,10 @@ pub struct MarqueeBand {
     fill: Window,
     /// Top, bottom, left, right.
     edges: [Window; 4],
-    shown: bool,
+    /// The band's rect while it is on screen.
+    shown: Option<RECT>,
+    /// The strength the wash window was last given.
+    strength: Option<u8>,
     _class: WindowClass,
 }
 
@@ -59,25 +69,62 @@ impl MarqueeBand {
         Ok(Self {
             fill,
             edges: [make()?, make()?, make()?, make()?],
-            shown: false,
+            shown: None,
+            strength: None,
             _class: class,
         })
     }
 
     /// Spans `rect` (screen px) at `dpi`, just above the icon `host` when it first shows. The
     /// white line lies inside `rect`, the hairline just outside it. `strength` (0..=255) scales
-    /// the wash and the lines.
-    pub fn show(&mut self, rect: RECT, dpi: u32, host: Option<HWND>, strength: u8) {
+    /// the wash and the lines. `raised`: Windows shows the desktop (Win+D), which no normal
+    /// window can go above: the band joins the topmost band, as the fences do then. Placed
+    /// above the host it stayed behind the raised desktop: a rectangle drawn after Win+D
+    /// selected fences and offered a new one without showing at all.
+    pub fn show(&mut self, rect: RECT, dpi: u32, host: Option<HWND>, raised: bool, strength: u8) {
         let t = ((dpi.max(96) as f32 / 96.0).round() as i32).max(1);
         let (w, h) = (
             (rect.right - rect.left).max(1),
             (rect.bottom - rect.top).max(1),
         );
-        let _ = self.fill.set_bounds(rect.left, rect.top, w, h);
-        window::set_layered_alpha(
+        if self.shown.is_none() {
+            let all = monitors::enumerate()
+                .iter()
+                .map(|m| m.bounds)
+                .reduce(|a, b| RECT {
+                    left: a.left.min(b.left),
+                    top: a.top.min(b.top),
+                    right: a.right.max(b.right),
+                    bottom: a.bottom.max(b.bottom),
+                })
+                .unwrap_or(rect);
+            let _ = self.fill.set_bounds(
+                all.left,
+                all.top,
+                all.right - all.left,
+                all.bottom - all.top,
+            );
+        }
+        let area = self.fill.window_rect();
+        let (left, top) = (rect.left - area.left, rect.top - area.top);
+        window::set_window_region(
             self.fill.hwnd(),
-            (FILL_ALPHA as u32 * strength as u32 / 255) as u8,
+            Some(&[RECT {
+                left,
+                top,
+                right: left + w,
+                bottom: top + h,
+            }]),
         );
+        // Only when it changes: asked at every move it was 0.12 ms of each (the same
+        // strength for the whole of a drag).
+        if self.strength != Some(strength) {
+            self.strength = Some(strength);
+            window::set_layered_alpha(
+                self.fill.hwnd(),
+                (FILL_ALPHA as u32 * strength as u32 / 255) as u8,
+            );
+        }
         // Top and bottom span the corners outside the rect too (hairline there).
         let across = w + 2 * t;
         let edges = [
@@ -99,28 +146,33 @@ impl MarqueeBand {
                 tracing::warn!(error = %e, "marquee band edge present failed");
             }
         }
-        if !self.shown {
+        if self.shown.is_none() {
             for win in std::iter::once(&self.fill).chain(&self.edges) {
-                if let Some(host) = host {
+                if raised {
+                    let _ = desktop::set_topmost(win.hwnd(), true);
+                } else if let Some(host) = host {
+                    // Also takes a band that was topmost last time back out of that band.
                     let _ = desktop::insert_above(win.hwnd(), host);
                 }
                 win.show_no_activate();
             }
-            self.shown = true;
+            window::paint_now(self.fill.hwnd());
         }
+        self.shown = Some(rect);
     }
 
     pub fn hide(&mut self) {
-        if self.shown {
+        if self.shown.take().is_some() {
             for win in std::iter::once(&self.fill).chain(&self.edges) {
                 win.hide();
             }
-            self.shown = false;
+            // Hidden, the wash window keeps no surface the size of the monitors.
+            let _ = self.fill.set_bounds(0, 0, 1, 1);
         }
     }
 
     /// The band's rect while it is on screen, for test dumps.
     pub fn shown(&self) -> Option<RECT> {
-        self.shown.then(|| self.fill.window_rect())
+        self.shown
     }
 }

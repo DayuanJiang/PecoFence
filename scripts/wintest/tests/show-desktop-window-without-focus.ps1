@@ -79,4 +79,7 @@ Start-Sleep -Milliseconds 1500
 $sig = [Zs]::Sig()
 Check 'an always-on-top window that does not take the foreground leaves the fences floating' ($h -ne [IntPtr]::Zero -and $sig -cmatch '(^| )a ' -and $sig -cmatch '(^| )F' -and $sig -cnotmatch '(^| )f\d* ' -and $sig -cmatch 'fg=(Progman|WorkerW)') $sig
 NoFocusGone
+# Win+D again ends show desktop: left on, the desktop stayed raised for the jobs after this one
+# on the same box until one of them brought a window to the front.
+Chord 0x5B 0x44; Start-Sleep -Milliseconds 1500
 Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force

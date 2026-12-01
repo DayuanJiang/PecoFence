@@ -55,13 +55,13 @@ function ExPick($hw, [string[]]$leaves) {
 }
 function DragDrop($x1, $y1, $x2, $y2, $shot = '') {
   [G]::MoveTo($x1, $y1); Start-Sleep -Milliseconds 150
-  [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
+  [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Nap 200
   Glide $x1 $y1 ($x1 + 14) ($y1 + 14) 3 30
   Glide ($x1 + 14) ($y1 + 14) $x2 $y2 16 35
-  Start-Sleep -Milliseconds 500
-  [G]::MoveTo($x2 + 1, $y2 + 1); Start-Sleep -Milliseconds 500
+  Nap 500
+  [G]::MoveTo($x2 + 1, $y2 + 1); Nap 500
   if ($shot) { Shot $shot }
-  [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 1500
+  [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Nap 1500
 }
 function FenceRect() { return (FenceGet $script:Fid).windowRect }
 function FenceMid() { $r = FenceRect; return @([int]($r.x + $r.w / 2), [int]($r.y + $r.h / 2)) }
@@ -285,7 +285,7 @@ if ($Part -eq 'A') {
     Js "window.chrome.webview.postMessage({ type: 'action', name: 'pluginsRefresh' })" | Out-Null
     PageClick 'nav a[data-page=tools]'; Start-Sleep -Seconds 3
     $box = "plk-$fid-show"
-    Js "(() => { for (let i = 0; i < 12; i++) { const r = [...document.querySelectorAll('#pluginList .pl-row')].find(r => r.getAttribute('aria-expanded') !== 'true'); if (!r) break; r.click(); } const b = document.getElementById('$box'); if (b) b.scrollIntoView({ block: 'center' }); return !!b; })()" | Out-Null
+    Js "(() => { for (let i = 0; i < 12; i++) { const r = [...document.querySelectorAll('#pluginList .pl-row')].find(r => !(r.classList.contains('open') || r.getAttribute('aria-expanded') === 'true')); if (!r) break; r.click(); } const b = document.getElementById('$box'); if (b) b.scrollIntoView({ block: 'center' }); return !!b; })()" | Out-Null
     Start-Sleep -Milliseconds 500; PageClick "#$box"; Start-Sleep -Milliseconds 500
     Key $vk
     $help = Js "(document.getElementById('${box}Help') || {}).innerText"

@@ -35,6 +35,33 @@ use pecofence_platform::com::OleGuard;
 use pecofence_platform::window;
 use windows_core::Result;
 
+/// The ZIP edition replaced its own files (`app::updates`): the new exe is started as this
+/// process ends.
+pub(crate) static START_NEW_VERSION: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Starts this program's exe again with the same arguments. After an update of the ZIP edition
+/// the file at that place is the new version's; antivirus may hold it for a moment.
+fn start_new_version() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut error = None;
+    for _ in 0..20 {
+        let started = std::process::Command::new(&exe)
+            .args(std::env::args_os().skip(1))
+            .spawn();
+        match started {
+            Ok(_) => return,
+            Err(e) => error = Some(e),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    if let Some(e) = error {
+        tracing::warn!(error = %e, "update: the new version did not start; its files are in place");
+    }
+}
+
 fn parse_args() -> app::Args {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| args.iter().any(|a| a == name);
@@ -68,6 +95,10 @@ pub(crate) fn log_dir() -> Option<std::path::PathBuf> {
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
 }
+
+/// The size at which a log file is put aside as the previous one while the app runs (every
+/// roll of a fence, every menu writes a line or two: about 1 MB for 2,500 of them).
+const LOG_MAX_BYTES: u64 = 16 << 20;
 
 /// Starts this run's `current` log file, keeping the last run's as `previous` (a crash report
 /// needs the log of the run that crashed). A second instance (PECOFENCE_INSTANCE) keeps its own
@@ -117,15 +148,20 @@ fn init_logging(instance: Option<&str>) {
     let dir = log_dir();
     // Both files are written on threads of their own: a line never waits for the disk on
     // the thread that logs it (`pecofence_core::log_file`).
-    let file = dir
-        .as_deref()
-        .and_then(|d| start_log(d, instance, brand::LOG, brand::PREVIOUS_LOG))
-        .map(log_file::background);
-    let share = dir
-        .as_deref()
-        .and_then(|d| start_log(d, instance, brand::SHARE_LOG, brand::PREVIOUS_SHARE_LOG))
-        .map(log_file::background)
-        .map(share_log::ShareLayer::new);
+    // A file that reached `LOG_MAX_BYTES` becomes the previous log, as at a start, and the
+    // run goes on in a new one: a PC that is never switched off wrote one file for weeks.
+    let capped = |current: &'static str, previous: &'static str| {
+        let d = dir.clone()?;
+        let instance = instance.map(str::to_owned);
+        let file = start_log(&d, instance.as_deref(), current, previous)?;
+        Some(log_file::background_capped(
+            file,
+            LOG_MAX_BYTES,
+            move || start_log(&d, instance.as_deref(), current, previous),
+        ))
+    };
+    let file = capped(brand::LOG, brand::PREVIOUS_LOG);
+    let share = capped(brand::SHARE_LOG, brand::PREVIOUS_SHARE_LOG).map(share_log::ShareLayer::new);
     match file {
         Some(file) => {
             let file = std::sync::Mutex::new(file);
@@ -231,16 +267,18 @@ fn main() -> Result<()> {
         .map(str::to_string);
     let [current_name, legacy_name] =
         pecofence_core::brand::instance_mutex_names(instance_name.as_deref());
-    let Some(_instance) = window::SingleInstance::acquire(&current_name) else {
+    let Some(held) = window::SingleInstance::acquire(&current_name) else {
         // Started again from the Start menu or a shortcut: Windows 11 hides new tray icons
         // in the overflow, so show the running copy's settings rather than exit silently.
+        // With an argument it ends quietly with exit code 0: the ZIP edition of an older
+        // version starts the new exe this way (`--update-probe`) before it replaces its files.
         if std::env::args().len() == 1 {
             show_running_settings(instance.as_deref());
         }
         return Ok(());
     };
     // A pre-rename instance is running: exit it before starting PecoFence.
-    let Some(_legacy_instance) = window::SingleInstance::acquire(&legacy_name) else {
+    let Some(held_legacy) = window::SingleInstance::acquire(&legacy_name) else {
         return Ok(());
     };
 
@@ -251,6 +289,9 @@ fn main() -> Result<()> {
     if let Some(dir) = log_dir() {
         pecofence_platform::crashlog::install(dir, instance.as_deref().unwrap_or("main"));
     }
+
+    // Before the watchdog or anything else of the program folder is used.
+    app::finish_zip_update();
 
     let mut args = parse_args();
     args.instance = instance;
@@ -278,6 +319,10 @@ fn main() -> Result<()> {
         app.shutdown();
     }
     drop(cell);
+    // A new version of the ZIP edition that ends as it should runs: the old one's files go.
+    if !START_NEW_VERSION.load(std::sync::atomic::Ordering::Relaxed) {
+        app::confirm_zip_update();
+    }
     // The next start looks for this line: a log without it ended in a hang or a kill.
     tracing::info!(
         code,
@@ -286,5 +331,13 @@ fn main() -> Result<()> {
     );
     // The next start reads this line as a normal end (`feedback::log_ends_normally`).
     log_file::written(EXIT_WAIT);
+    if START_NEW_VERSION.load(std::sync::atomic::Ordering::Relaxed) {
+        // The new version starts once this one gave up its name: it would end as a second
+        // instance otherwise.
+        drop(held_legacy);
+        drop(held);
+        start_new_version();
+        log_file::written(EXIT_WAIT);
+    }
     std::process::exit(code);
 }

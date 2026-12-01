@@ -162,7 +162,11 @@ pub(super) fn flush_window_drag(
             drag.applied += 1;
         }
         drag.moved_once = true;
-        (v.queue.clone(), changed, drag.requests, drag.applied)
+        let (requests, applied, own) = (drag.requests, drag.applied, drag.hwnd == v.hwnd);
+        // As in the system's move loop (`nc::on_moving`): a fence dragged by its own title
+        // shows through while the drop would make it a tab. (Liquid Glass drags come this way.)
+        v.merge_carry(own && target != 0);
+        (v.queue.clone(), changed, requests, applied)
     };
     let moved = rect != old;
     if moved {

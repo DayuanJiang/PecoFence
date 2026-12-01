@@ -240,6 +240,22 @@ pub fn han_text_face() -> &'static str {
     pick(&FACE, preferred, text_face())
 }
 
+/// The face of PecoFence's own menus (`menu_w11`) while PecoFence speaks Chinese, Japanese or
+/// Korean: the Han face, since on an English Windows the fallback of Windows' menu font draws 下载
+/// in Japanese or Traditional forms. None in every other language: the menus are in Windows' own
+/// menu font, as Windows' menus and PecoFence's up to 0.5.1 are.
+pub fn han_menu_face() -> Option<&'static str> {
+    use pecofence_core::i18n::Language;
+    matches!(
+        pecofence_core::i18n::language(),
+        Language::SimplifiedChinese
+            | Language::TraditionalChinese
+            | Language::Japanese
+            | Language::Korean
+    )
+    .then(han_text_face)
+}
+
 /// Glyph font: Segoe Fluent Icons, or Segoe MDL2 Assets on Windows 10. The two fonts share
 /// their code points for everything this app draws except `Hide` (see `fluent_icons`).
 pub fn icon_face() -> &'static str {

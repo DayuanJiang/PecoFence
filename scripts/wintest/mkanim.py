@@ -80,9 +80,17 @@ class Side:
         return [(t, v) for t, v in self.metric if t <= ms]
 
 
-def draw_cursor(d, x, y, s, down):
+def draw_cursor(d, x, y, s, down, no=False):
     if down:
         d.ellipse([x - 14 * s, y - 14 * s, x + 14 * s, y + 14 * s], outline=(255, 196, 0), width=max(2, int(3 * s)))
+    if no:
+        # The "not allowed" pointer (rec.ps1 notes it): a ring with a bar across.
+        r, w = 9 * s, max(2, int(2.5 * s))
+        d.ellipse([x - r - 1, y - r - 1, x + r + 1, y + r + 1], fill=(255, 255, 255), outline=(255, 255, 255))
+        d.ellipse([x - r, y - r, x + r, y + r], outline=(0, 0, 0), width=w)
+        k = r * 0.68
+        d.line([x - k, y - k, x + k, y + k], fill=(0, 0, 0), width=w)
+        return
     pts = [(0, 0), (0, 17), (4.5, 13), (7.5, 20), (10, 19), (7, 12), (12.5, 12)]
     poly = [(x + px * s * 1.3, y + py * s * 1.3) for px, py in pts]
     d.polygon(poly, fill=(255, 255, 255), outline=(0, 0, 0))
@@ -171,7 +179,7 @@ def main():
             d.rectangle([x0 - 1, y0 - 1, x0 + pw, y0 + ph], outline=(200, 205, 214))
             cx, cy = (f[2] - crop[0]) * sc + x0, (f[3] - crop[1]) * sc + y0
             if x0 <= cx <= x0 + pw and y0 <= cy <= y0 + ph:
-                draw_cursor(d, cx, cy, max(0.8, sc * 1.6), f[4] != 0)
+                draw_cursor(d, cx, cy, max(0.8, sc * 1.6), f[4] & 3 != 0, f[4] & 4 != 0)
             for hl in spec.get("highlights", []):
                 if hl.get("side", "both") in ("both", "before" if k == 0 else "after") and (hl["step"] - 1 == i or (final and hl.get("keep", False))):
                     hx, hy, hw, hh = hl["rect"]

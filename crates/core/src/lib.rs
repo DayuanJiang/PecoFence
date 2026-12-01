@@ -13,6 +13,7 @@ pub mod log_file;
 pub mod matcher;
 pub mod model;
 pub mod note;
+pub mod page_csp;
 pub mod plugins;
 pub mod rules;
 pub mod script_output;
@@ -22,6 +23,7 @@ pub mod updates;
 pub mod usage;
 pub mod vdesk;
 pub mod web_address;
+pub mod zip_update;
 
 pub use config_store::{ConfigSaver, ConfigStore, Lint, LintLevel, LoadOutcome};
 pub use date_group::{CivilDate, DateBucket, date_bucket};

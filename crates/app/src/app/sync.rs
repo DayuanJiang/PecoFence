@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// How long a new shortcut stays out of the desktop syncs for its target to be read off the UI
+/// thread (`hold_unread_shortcuts`).
+const LNK_HOLD_MAX: Duration = Duration::from_secs(5);
+
+/// How long the fences wait for a delete of our own before they show its progress
+/// (`holds_for_own_delete`): 200 files take 1.2 s on the test boxes.
+const DELETE_HOLD: Duration = Duration::from_millis(1500);
+
 /// How often a gone folder shown in a fence is looked for (`check_missing_portals`).
 const PORTAL_BACK_MS: u32 = 1500;
 
@@ -240,6 +248,20 @@ impl App {
         }
     }
 
+    /// Whether a batch of folder changes waits for the delete of our own that is running:
+    /// every event in it is one of that delete's files going (or the batch is a bare notice,
+    /// the Recycle Bin's), and the delete has not been held for `DELETE_HOLD` yet.
+    fn holds_for_own_delete(&mut self, events: &[FsEvent]) -> bool {
+        if self.deleting.is_empty() {
+            self.delete_hold = None;
+            return false;
+        }
+        let own = events.iter().all(|e| {
+            matches!(e, FsEvent::Removed(p) | FsEvent::Modified(p) if self.deleting.contains(p))
+        });
+        own && self.delete_hold.get_or_insert_with(Instant::now).elapsed() < DELETE_HOLD
+    }
+
     /// `desktop`: the batch carries a shell notice or a menu's request, so the desktop is
     /// synced whatever folders its events name.
     pub(super) fn on_fs_changed(&mut self, desktop: bool) {
@@ -248,6 +270,31 @@ impl App {
             .lock()
             .map(|mut p| p.drain(..).collect())
             .unwrap_or_default();
+        // A delete of our own is running and this batch is nothing but its files going: the
+        // fences show it when the delete is done (`drain_fileops` comes here again), all its
+        // icons leaving together as in an Explorer window. They used to leave in lumps, one
+        // per batch (200 files: at 0.35 s, 0.85 s and 1.25 s). A delete that takes longer than
+        // `DELETE_HOLD` shows its progress batch by batch as before.
+        if self.holds_for_own_delete(&events) {
+            let held = events.len();
+            if let Ok(mut pending) = self.fs_pending.lock() {
+                pending.splice(0..0, events);
+            }
+            let left =
+                DELETE_HOLD.saturating_sub(self.delete_hold.map_or(DELETE_HOLD, |t| t.elapsed()));
+            window::set_timer(self.control.hwnd(), TIMER_FS, left.as_millis() as u32 + 10);
+            // The batch's request to sync the desktop (a shell notice, a menu) waits with it.
+            self.delete_held_desktop |= desktop;
+            tracing::debug!(
+                held,
+                desktop,
+                deleting = self.deleting.len(),
+                left_ms = left.as_millis() as u64,
+                "desktop change batch held: a delete of our own is still running"
+            );
+            return;
+        }
+        let desktop = desktop | std::mem::take(&mut self.delete_held_desktop);
         tracing::debug!(count = events.len(), "desktop change batch");
         // What a shell drop onto a virtual fence writes after the fact (a shortcut per item)
         // goes into that fence: the new shortcuts of the first batch that has any. Other files
@@ -272,6 +319,71 @@ impl App {
                     }
                 }
             }
+        }
+        // Files let go on the bare desktop a few pixels beside a fence were meant for that fence
+        // (`Command::NewDesktopIconsAt`): Explorer's desktop took the drop, so the files that
+        // are new on the desktop go into the fence, as files dropped on the fence itself. A
+        // copy of several files writes them one after another: each batch that brings some
+        // makes the claim stand for the next (`BesideDrop::until`). The first batch is
+        // selected and the fence takes the keyboard; the later ones join that selection only
+        // while its record is still there, that is, while the user has not selected anything
+        // else (`select_pasted`): they never take the selection or the keyboard back.
+        if let Some(mut claim) = self.beside_drop.take()
+            && Instant::now() < claim.until
+            && let Some(desktop) = shell::user_desktop()
+        {
+            let fence = claim.fence;
+            let new: Vec<PathBuf> = events
+                .iter()
+                .filter_map(|ev| match ev {
+                    FsEvent::Added(p)
+                        if p.parent() == Some(desktop.as_path())
+                            && !self.pending_routes.iter().any(|r| r.path == *p) =>
+                    {
+                        Some(p.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !new.is_empty() {
+                let first = claim.claimed.is_empty();
+                let joined = !first
+                    && self
+                        .pasted
+                        .as_ref()
+                        .is_some_and(|p| p.beside && p.fence == fence);
+                tracing::info!(
+                    %fence,
+                    files = new.len(),
+                    before = claim.claimed.len(),
+                    selected = first || joined,
+                    "new desktop files after a drop beside a fence: they go into it"
+                );
+                for path in &new {
+                    self.pending_routes.push(PendingRoute {
+                        fence,
+                        path: path.clone(),
+                        since: Instant::now(),
+                        rename: false,
+                    });
+                }
+                claim.claimed.extend(new.iter().cloned());
+                if first {
+                    self.dropped_files_expected(fence, new, Vec::new(), &[], None);
+                    if let Some(p) = self.pasted.as_mut() {
+                        p.beside = true;
+                    }
+                } else if let Some(p) = self
+                    .pasted
+                    .as_mut()
+                    .filter(|p| p.beside && p.fence == fence)
+                {
+                    // Its own record, not the one of a paste into the fence meanwhile.
+                    p.paths.extend(new);
+                }
+                claim.until = (Instant::now() + super::dnd::DROP_PLACE_FOR).min(claim.end);
+            }
+            self.beside_drop = Some(claim);
         }
         // Copies a paste is still making go into the fence pasted into, before the sync below
         // would file them by the rules.
@@ -331,6 +443,8 @@ impl App {
             crate::state::SyncReport::default()
         };
         let t_sync = t0.elapsed();
+        // Taken at each sync of this batch, so nothing an earlier sync left is shown later.
+        let arrived = self.state.take_arrived();
         self.route_pending_creation();
         let added: Vec<PathBuf> = events
             .iter()
@@ -382,6 +496,19 @@ impl App {
             for w in self.fences.values() {
                 w.redraw_if_pending_icons();
             }
+            // A new file that came after the others in a fence too short for all its icons
+            // stood below its edge and looked as if it never came (feedback #230): the fence
+            // scrolls to the last one that came.
+            if touches_desktop {
+                let mut seen = HashSet::new();
+                for (fence, item) in arrived.iter().rev() {
+                    if seen.insert(*fence)
+                        && let Some(w) = self.window_for(*fence)
+                    {
+                        w.reveal_arrived(*item);
+                    }
+                }
+            }
             tracing::debug!(
                 refresh_all_ms = t1.elapsed().as_secs_f32() * 1000.0,
                 "fs change refresh timing"
@@ -432,6 +559,7 @@ impl App {
             self.desktop_unavailable = false;
         }
         self.follow_moved_desktop(reason);
+        let started = Instant::now();
         let (mut entries, unread) = shell::enumerate_desktop_reporting();
         // With the real icons hidden, the Recycle Bin and the other special desktop items would
         // be unreachable: surface the ones Windows shows inside the inbox fence. When the
@@ -443,7 +571,21 @@ impl App {
             }
             entries.extend(shell::enumerate_special_desktop_items());
         }
+        self.hold_unread_shortcuts(reason, &mut entries);
+        let listed = started.elapsed();
+        // The files a paste or a drop is bringing go into their fence with this pass
+        // (`route_pending_creation` then only gives them their place between its icons).
+        if !self.pending_routes.is_empty() {
+            let routes = (self.pending_routes.iter())
+                .map(|r| (ItemKey::from_path(&r.path.to_string_lossy()), r.fence))
+                .collect();
+            self.state.set_routes_for_new(routes);
+        }
         let report = self.state.sync_desktop_partly_read(&entries, &unread);
+        if !self.pending_routes.is_empty() {
+            self.state.set_routes_for_new(HashMap::new());
+        }
+        let synced = started.elapsed() - listed;
         if let Some(at) = self.state.take_tmp_settle_at() {
             let wait_s = (at - pecofence_core::now_unix()).max(0) as u32;
             window::set_timer(self.control.hwnd(), TIMER_TMP_SETTLE, wait_s * 1000 + 500);
@@ -453,9 +595,74 @@ impl App {
             items = entries.len(),
             ?unread,
             ?report,
+            list_ms = listed.as_secs_f32() * 1000.0,
+            sync_ms = synced.as_secs_f32() * 1000.0,
             "desktop synced"
         );
         report
+    }
+
+    /// New shortcuts whose target is not read yet stay out of this pass: the rules ask for the
+    /// target (类型：程序), and reading it here made every fence stand still while Windows
+    /// looked at the new files (40 new shortcuts at once: 1.4 to 3.5 s). Their targets are read
+    /// off the UI thread (`lnk_targets`), and the pass after that files them
+    /// (`lnk_targets_read`). Only passes that follow a change on the desktop wait like this:
+    /// at the start and after an operation of our own everything is filed at once. A shortcut
+    /// whose target has not come within [`LNK_HOLD_MAX`] is read by the pass itself.
+    fn hold_unread_shortcuts(
+        &mut self,
+        reason: &'static str,
+        entries: &mut Vec<shell::DesktopEntry>,
+    ) {
+        let before = std::mem::take(&mut self.lnk_held);
+        let mut held: HashMap<PathBuf, Instant> = HashMap::new();
+        let mut waited_too_long = 0usize;
+        if self.state.config.rules.keep_updated
+            && matches!(reason, "fs change" | "housekeeping" | "tmp settled")
+        {
+            entries.retain(|e| {
+                // A shortcut of no bytes is still being written: the rules leave it out.
+                if e.is_folder
+                    || e.size == 0
+                    || e.origin == shell::EntryOrigin::Namespace
+                    || !e.file_name.to_lowercase().ends_with(".lnk")
+                    || self.state.live_item_by_path(&e.path).is_some()
+                {
+                    return true;
+                }
+                let path = e.path.to_string_lossy();
+                if lnk_targets::known(&path, Some(e.mtime)).is_some() {
+                    return true;
+                }
+                let since = before.get(&e.path).copied().unwrap_or_else(Instant::now);
+                if since.elapsed() > LNK_HOLD_MAX {
+                    waited_too_long += 1;
+                    return true;
+                }
+                lnk_targets::ask(&path, Some(e.mtime));
+                held.insert(e.path.clone(), since);
+                false
+            });
+        }
+        if !held.is_empty() || !before.is_empty() || waited_too_long > 0 {
+            tracing::debug!(
+                reason,
+                waiting = held.len(),
+                waited_before = before.len(),
+                waited_too_long,
+                "new shortcuts stay out of the sync until their targets are read off the UI thread"
+            );
+        }
+        if !held.is_empty() {
+            // Should no answer come (no thread for the drive), the pass after this wait reads
+            // them itself.
+            window::set_timer(
+                self.control.hwnd(),
+                lnk_targets::TIMER_LNK_HELD,
+                LNK_HOLD_MAX.as_millis() as u32 + 200,
+            );
+        }
+        self.lnk_held = held;
     }
 
     /// F5: re-read what this fence shows (portal folder or desktop) and its icons, like
@@ -474,7 +681,8 @@ impl App {
             }
             self.ensure_portal_watchers();
         } else {
-            shell::recycle_bin_changed();
+            // The user asks: the bin is asked at once, also while its worker rests.
+            shell::recycle_bin_changed_by_us();
             let report = self.sync_desktop_if_available("manual refresh");
             self.route_pending_creation();
             if report.changed() {

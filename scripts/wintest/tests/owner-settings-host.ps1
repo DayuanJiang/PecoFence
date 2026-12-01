@@ -25,6 +25,19 @@ public static class OwnerPx {
     }
     return n;
   }
+  // How many pixels inside x0..x1, y0..y1 are not between one colour and the same pixel of b: a
+  // channel more than tol outside the two. A frame of a fade from that colour to b has none.
+  public static int NotBetween(int[] a, int[] b, int w, int x0, int y0, int x1, int y1, int colour, int tol) {
+    int n = 0;
+    for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+      int p = a[y * w + x], q = b[y * w + x];
+      for (int s = 0; s <= 16; s += 8) {
+        int v = (p >> s) & 255, lo = System.Math.Min((q >> s) & 255, (colour >> s) & 255), hi = System.Math.Max((q >> s) & 255, (colour >> s) & 255);
+        if (v < lo - tol || v > hi + tol) { n++; break; }
+      }
+    }
+    return n;
+  }
   // How many pixels inside x0..x1, y0..y1 differ from one colour by more than thr in a channel.
   public static int OffColour(int[] a, int w, int x0, int y0, int x1, int y1, int colour, int thr) {
     int n = 0;
@@ -88,6 +101,9 @@ function OpenFrames($tag) {
     elseif ($dDesk -le 60) { $kinds += "$([Px]::Times[$i]):desktop" }
     elseif ($dNav -le 40) { $kinds += "$([Px]::Times[$i]):fading in ($dFinal px to go)" }
     elseif ([OwnerPx]::OffColour($px, $w, $x0, $y0, $x1, $y1, $sheet, 6) -le 60) { $kinds += "$([Px]::Times[$i]):background colour only" }
+    # The opening: the navigation and the title fade in from the background colour (167 ms; up
+    # to a tenth of the pixels may be off: text is drawn without ClearType while it fades).
+    elseif ([OwnerPx]::NotBetween($px, $final, $w, $x0, $y0, 236, $y1, $sheet, 16) -le (236 - $x0) * ($y1 - $y0) / 10) { $kinds += "$([Px]::Times[$i]):opening, the navigation fades in ($dNav px to go)" }
     elseif ($dNav -le 2000) { $plain++; $kinds += "$([Px]::Times[$i]):the page before it has the state (navigation column differs in $dNav px)"; if ($plain -le 2) { [Px]::Frames[$i].Save("$PfShots\open-$tag-no-state-$plain.png") } }
     else {
       $wrong++
@@ -95,7 +111,7 @@ function OpenFrames($tag) {
       $kinds += "$([Px]::Times[$i]):OTHER(differs from the finished window in $dFinal px, its navigation column in $dNav px, mean colour $($m -join ','))"
       if ($wrong -le 3) { [Px]::Frames[$i].Save("$PfShots\open-$tag-other-$wrong.png") }
     }
-    if ($firstPage -lt 0 -and $kinds[-1] -match ':(finished|fading)') { $firstPage = $vis + [Px]::Times[$i] }
+    if ($firstPage -lt 0 -and $kinds[-1] -match ':(finished|fading|opening)') { $firstPage = $vis + [Px]::Times[$i] }
   }
   [Px]::Strip("$PfShots\open-$tag-strip.png", 3)
   $ready = LastLogMs 'settings: page ready'
@@ -151,6 +167,9 @@ function GoToSnapshots() {
   Chord 0x11 0x46; Start-Sleep -Milliseconds 400
   Chord 0x11 0x41; [G]::Type('快照'); Start-Sleep -Milliseconds 900
   [G]::Press(0x0D); Start-Sleep -Milliseconds 3000
+  # The pick leaves the keyboard on the row's control, whose info tip shows until a key: Shift
+  # closes it, so the keys tried next change nothing by closing it.
+  [G]::Press(0x10); Start-Sleep -Milliseconds 500
 }
 function PartK() {
   trap { PfTrap $_; continue }
@@ -245,7 +264,8 @@ function PartR() {
   if ($Rec) { Start-Sleep -Milliseconds 1500; RecStop }
   Check 'R reopened at the place and size it was closed with' ((RectText $again) -eq (RectText $leftRect) -and (RectText $leftRect) -eq '60,40 1200x780') "closed at $(RectText $leftRect), reopened at $(RectText $again); the first open was at $(RectText $first)"
   Check 'R reopened on the page it was closed on' ($ok -and $now.page -eq 'peek' -and $left.page -eq 'peek') "closed on $($left.page), reopened on $($now.page)"
-  Check 'R reopened scrolled as it was' ($left.scroll -ge 200 -and [math]::Abs($now.scroll - $left.scroll) -le 2) "closed at scroll $($left.scroll), reopened at $($now.scroll)"
+  # (The page is shorter since its rows' lines are tips: it scrolls 199 px in this window.)
+  Check 'R reopened scrolled as it was' ($left.scroll -ge 100 -and [math]::Abs($now.scroll - $left.scroll) -le 2) "closed at scroll $($left.scroll), reopened at $($now.scroll)"
 
   Case 'R: 栅栏选项… still shows that fence, beside it'
   CloseSettings; Start-Sleep -Seconds 1

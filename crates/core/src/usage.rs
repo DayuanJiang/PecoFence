@@ -233,6 +233,7 @@ const REPORTED_SETTINGS: &[&str] = &[
     "language",
     "theme",
     "menuColor",
+    "menuStyle",
     "themeStyle",
     "labelColor",
     "titleAlign",
@@ -260,6 +261,8 @@ const REPORTED_SETTINGS: &[&str] = &[
     "idleOpacity",
     "autoCheckUpdates",
     "showTrayIcon",
+    "liveWallpaper.realtime",
+    "liveWallpaper.fps",
     "snapping.enabled",
     "snapping.gapPx",
     "snapping.sizeToCells",
@@ -281,7 +284,7 @@ const REPORTED_SETTINGS: &[&str] = &[
     "rules.unmatched",
 ];
 /// Settings that hold a text or a colour of the user's: a report only says `"set"` or
-/// `"unset"`.
+/// `"unset"` (and for `customTheme` the name of a ready-made theme, `"builtin:warm"`).
 const SET_OR_UNSET: &[&str] = &[
     "customTheme",
     "font",
@@ -303,7 +306,15 @@ pub fn settings_report(settings: &Settings, rules: &RuleSet) -> Map<String, Valu
         .iter()
         .map(|path| (path.to_string(), at(path).clone()));
     let text = SET_OR_UNSET.iter().map(|path| {
-        let set = if at(path).is_null() { "unset" } else { "set" };
+        let value = at(path);
+        // A ready-made theme is a choice from a list, as `themeStyle` is: its name goes out.
+        let ready = value.as_str().filter(|name| {
+            *path == "customTheme"
+                && name
+                    .strip_prefix(crate::READY_THEME_PREFIX)
+                    .is_some_and(|name| crate::READY_THEMES.contains(&name))
+        });
+        let set = ready.unwrap_or(if value.is_null() { "unset" } else { "set" });
         (path.to_string(), json!(set))
     });
     plain.chain(text).collect()
@@ -468,6 +479,13 @@ mod tests {
                 (&json!("set"), &json!("unset"))
             );
         }
+        // A ready-made theme goes out by its name; a text that only starts like one does not.
+        let mut theme_of = |name: &str| {
+            settings.custom_theme = Some(name.into());
+            settings_report(&settings, &RuleSet::default())["customTheme"].clone()
+        };
+        assert_eq!(theme_of("builtin:solid"), "builtin:solid");
+        assert_eq!(theme_of("builtin:MARKER"), "set");
         // Every path names a setting (a wrong one reads as null), in a form `settings.set`
         // can carry.
         for (path, value) in &plain {

@@ -537,9 +537,107 @@ impl<K: Hash + Eq + Copy> Fades<K> {
     }
 }
 
+/// How far a button is into its hover look and into its pressed look (0..=1 each) at a draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ButtonState {
+    pub hover: f32,
+    pub pressed: f32,
+}
+
+/// The hover and pressed looks of a set of buttons keyed by `K` (the two buttons beside a
+/// rectangle drawn on the desktop, the buttons of a corner card): each goes to its state in
+/// 83 ms, as the hover fill of a fence's icons and WinUI's button brushes do, and at once
+/// with Windows' animations off. They changed colour in one frame.
+pub struct ButtonFades<K> {
+    hover: Fades<K>,
+    pressed: Fades<K>,
+}
+
+impl<K: Hash + Eq + Copy> Default for ButtonFades<K> {
+    fn default() -> Self {
+        Self {
+            hover: Fades::new(FASTER, FASTER, Curve::Linear),
+            pressed: Fades::new(FASTER, FASTER, Curve::Linear),
+        }
+    }
+}
+
+impl<K: Hash + Eq + Copy> ButtonFades<K> {
+    /// Drives every button of `keys` towards what it is now: under the pointer when
+    /// `hover(key)`, held down when `pressed(key)`. `animate` is [`Motion::enabled`].
+    pub fn sync(
+        &mut self,
+        animate: bool,
+        keys: &[K],
+        hover: impl Fn(K) -> bool,
+        pressed: impl Fn(K) -> bool,
+        now: Instant,
+    ) {
+        for &key in keys {
+            self.hover.set(animate, key, hover(key) as u8 as f32, now);
+            self.pressed
+                .set(animate, key, pressed(key) as u8 as f32, now);
+        }
+        self.hover.prune(now, |_| true);
+        self.pressed.prune(now, |_| true);
+    }
+
+    pub fn state(&self, key: K, now: Instant) -> ButtonState {
+        ButtonState {
+            hover: self.hover.value(&key, now),
+            pressed: self.pressed.value(&key, now),
+        }
+    }
+
+    /// True while a look is still on its way (the owner keeps drawing).
+    pub fn busy(&self, now: Instant) -> bool {
+        self.hover.busy(now) || self.pressed.busy(now)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn button_looks_take_83_ms_and_snap_without_animations() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut b: ButtonFades<u8> = ButtonFades::default();
+        b.sync(true, &[1, 2], |k| k == 1, |_| false, t0);
+        // The draw that follows the pointer shows a fifth of the hover look already.
+        assert!((b.state(1, t0).hover - FADE_IN_FIRST).abs() < 1e-3);
+        assert_eq!(b.state(2, t0), ButtonState::default());
+        assert!(b.busy(t0));
+        let mid = t0 + ms(40);
+        let h = b.state(1, mid).hover;
+        assert!(h > 0.4 && h < 0.8, "{h}");
+        let end = t0 + FASTER;
+        assert_eq!(b.state(1, end).hover, 1.0);
+        assert!(!b.busy(end));
+        // Pressed, then the pointer goes to the other button: each look travels its own way.
+        b.sync(true, &[1, 2], |k| k == 1, |k| k == 1, end);
+        let half = end + ms(42);
+        assert!(b.state(1, half).pressed > 0.4 && b.state(1, half).pressed < 0.8);
+        b.sync(true, &[1, 2], |k| k == 2, |_| false, half);
+        let later = half + FASTER;
+        assert_eq!(b.state(1, later), ButtonState::default());
+        assert_eq!(b.state(2, later).hover, 1.0);
+        assert!(!b.busy(later));
+        // Windows' animations off: there at once.
+        let mut s: ButtonFades<u8> = ButtonFades::default();
+        s.sync(false, &[1], |_| true, |_| true, t0);
+        assert_eq!(
+            s.state(1, t0),
+            ButtonState {
+                hover: 1.0,
+                pressed: 1.0
+            }
+        );
+        assert!(!s.busy(t0));
+        s.sync(false, &[1], |_| false, |_| false, t0);
+        assert_eq!(s.state(1, t0), ButtonState::default());
+    }
 
     #[test]
     fn liquid_height_changes_smoothly_at_display_frame_intervals() {

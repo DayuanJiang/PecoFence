@@ -10,6 +10,10 @@ use windows_core::{Error, PCSTR, PCWSTR, Result};
 windows_core::link!("user32.dll" "system" fn GetMenuState(hmenu: HMENU, uid: u32, uflags: u32) -> u32);
 windows_core::link!("user32.dll" "system" fn GetMenuStringW(hmenu: HMENU, uiditem: u32, lpstring: windows_core::PWSTR, cchmax: i32, flags: u32) -> i32);
 windows_core::link!("user32.dll" "system" fn EndMenu() -> windows_core::BOOL);
+/// `MFT_RADIOCHECK`: a checked item shows a bullet, as Windows marks one choice of several.
+const MFT_RADIOCHECK: u32 = 0x200;
+windows_core::link!("user32.dll" "system" fn GetSubMenu(hmenu: HMENU, npos: i32) -> HMENU);
+windows_core::link!("user32.dll" "system" fn InsertMenuW(hmenu: HMENU, uposition: u32, uflags: u32, uidnewitem: usize, lpnewitem: PCWSTR) -> windows_core::BOOL);
 
 /// Microseconds spent in [`PopupMenu`]s so far (`TrackPopupMenuEx` waits for the user).
 static MENU_TIME_US: AtomicU64 = AtomicU64::new(0);
@@ -249,9 +253,10 @@ impl TrayIcon {
 
     /// Shows a toast/balloon notification. Windows shows one only for an icon that is in the
     /// notification area, so an unwanted icon is added for as long as the notification shows:
-    /// until [`Self::balloon_gone`] or [`Self::end_loan`].
+    /// until [`Self::balloon_gone`] or [`Self::end_loan`]. An empty `text` takes the
+    /// notification on screen away.
     pub fn show_info(&self, title: &str, text: &str, warning: bool) {
-        if !self.wanted.get() {
+        if !self.wanted.get() && !text.is_empty() {
             if let Err(e) = self.add() {
                 tracing::debug!(error = %e, "hidden tray icon not added for a notification");
             }
@@ -440,6 +445,14 @@ pub struct PopupMenu {
     bitmaps: RefCell<Vec<HBITMAP>>,
     /// Item tooltips from `tip`: the item id and its text.
     tips: RefCell<Vec<(u32, String)>>,
+    /// Access keys from `key`: the letter, and the item's command id or its submenu.
+    keys: RefCell<Vec<(char, MenuKey)>>,
+    /// Set by `windows_11_look` until the menu is shown.
+    windows_11_look: Cell<bool>,
+    /// Where the next item goes (`insert_from`); None appends.
+    at: Cell<Option<u32>>,
+    /// The position of the item added last, for `icon`, `tip` and `radio`.
+    last: Cell<Option<u32>>,
 }
 
 /// The tooltips of the menu shown now, with the tip window, while its `TrackPopupMenuEx` runs
@@ -451,6 +464,52 @@ struct MenuTips {
 
 thread_local! {
     static MENU_TIPS: RefCell<Option<MenuTips>> = const { RefCell::new(None) };
+    /// The access keys of the menu shown now (`PopupMenu::key`), for [`menu_char`].
+    static MENU_KEYS: RefCell<Vec<(char, MenuKey)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What an access key of [`PopupMenu::key`] stands for.
+#[derive(Clone, Copy, PartialEq)]
+enum MenuKey {
+    Command(u32),
+    /// A submenu's handle.
+    Submenu(usize),
+}
+
+/// `WM_MENUCHAR` of the open menu: a letter was pressed that no entry has as its access key.
+/// When it is the letter of one of our own entries in that menu (`PopupMenu::key`), the
+/// answer chooses the entry (`MNC_EXECUTE` with its position), as the letter would with an
+/// underlined access key: after a right-click, M renames and D deletes, as in Explorer.
+/// None for any other letter and for a greyed entry.
+pub fn menu_char(wparam: usize, lparam: isize) -> Option<isize> {
+    const MNC_EXECUTE: isize = 2;
+    let pressed = char::from_u32((wparam & 0xFFFF) as u32)?
+        .to_uppercase()
+        .next()?;
+    let hmenu = HMENU(lparam as *mut core::ffi::c_void);
+    let keys = MENU_KEYS.with(|k| k.try_borrow().map(|k| k.clone()).unwrap_or_default());
+    // SAFETY: plain FFI calls on the menu Windows names in the message.
+    unsafe {
+        let count = GetMenuItemCount(Some(hmenu)).max(0);
+        for pos in 0..count {
+            let here = if GetSubMenu(hmenu, pos).0.is_null() {
+                MenuKey::Command(GetMenuItemID(hmenu, pos))
+            } else {
+                MenuKey::Submenu(GetSubMenu(hmenu, pos).0 as usize)
+            };
+            if !keys.iter().any(|(c, key)| *c == pressed && *key == here) {
+                continue;
+            }
+            let greyed =
+                GetMenuState(hmenu, pos as u32, MF_BYPOSITION as u32) & MF_GRAYED as u32 != 0;
+            tracing::debug!(key = %pressed, pos, greyed, "popup menu: an access key of our own entry");
+            if greyed {
+                return None;
+            }
+            return Some((MNC_EXECUTE << 16) | pos as isize);
+        }
+    }
+    None
 }
 
 /// `WH_CALLWNDPROC` while a menu with tooltips is open: `WM_MENUSELECT` (sent to the menu's
@@ -517,6 +576,36 @@ impl PopupMenu {
             hmenu: unsafe { CreatePopupMenu() },
             bitmaps: RefCell::default(),
             tips: RefCell::default(),
+            keys: RefCell::default(),
+            windows_11_look: Cell::new(false),
+            at: Cell::new(None),
+            last: Cell::new(None),
+        }
+    }
+
+    /// The items added from now on go in at position `pos` and after one another, above what
+    /// the menu holds there already (the item menu's own entries above Windows' part).
+    pub fn insert_from(&self, pos: u32) -> &Self {
+        self.at.set(Some(pos));
+        self
+    }
+
+    /// The items added from now on go to the end again.
+    pub fn append_again(&self) -> &Self {
+        self.at.set(None);
+        self
+    }
+
+    /// Adds one row where the next item goes and notes its position.
+    fn add(&self, flags: u32, id: usize, text: PCWSTR) {
+        let pos = self.at.get().unwrap_or_else(|| self.len());
+        // SAFETY: plain FFI call on a menu we own; the caller's string outlives the call.
+        unsafe {
+            let _ = InsertMenuW(self.hmenu, pos, flags | MF_BYPOSITION as u32, id, text);
+        }
+        self.last.set(Some(pos));
+        if self.at.get().is_some() {
+            self.at.set(Some(pos + 1));
         }
     }
 
@@ -539,9 +628,99 @@ impl PopupMenu {
         if disabled {
             flags |= (MF_GRAYED | MF_DISABLED) as u32;
         }
-        // SAFETY: string outlives the call.
+        self.add(flags, id as usize, PCWSTR(w.as_ptr()));
+        self
+    }
+
+    /// Gives the item added last an access key that does not show: the letter chooses the
+    /// entry while this menu is open ([`menu_char`]), as the underlined letter of Explorer's
+    /// entry of the same name does. Windows' own entries keep their letters: the system asks
+    /// for ours only when no entry of the menu has the letter.
+    pub fn key(&self, letter: char) -> &Self {
+        let Some(pos) = self.last.get() else {
+            return self;
+        };
+        // SAFETY: plain FFI calls on a menu we own.
+        let key = unsafe {
+            let sub = GetSubMenu(self.hmenu, pos as i32);
+            if sub.0.is_null() {
+                MenuKey::Command(GetMenuItemID(self.hmenu, pos as i32))
+            } else {
+                MenuKey::Submenu(sub.0 as usize)
+            }
+        };
+        self.keys
+            .borrow_mut()
+            .push((letter.to_ascii_uppercase(), key));
+        self
+    }
+
+    /// This menu holds only PecoFence's own entries: where Windows 11 draws its own menus in
+    /// its new look, the rows of this menu and of its submenus are drawn in that look too
+    /// (`menu_w11`); with 菜单样式 set to 紧凑, on Windows 10, under a high-contrast theme and
+    /// with `PECOFENCE_CLASSIC_MENUS` set they stay Windows' to draw.
+    pub fn windows_11_look(&self) -> &Self {
+        self.windows_11_look.set(true);
+        self
+    }
+
+    /// Hands the rows to `menu_w11` for a menu about to open at `(x, y)`, or logs why not.
+    fn apply_look(&self, x: i32, y: i32) {
+        if !self.windows_11_look.replace(false) {
+            return;
+        }
+        if let Some(reason) = crate::menu_w11::classic_reason() {
+            // `forced`: the menus are classic whatever 菜单样式 says.
+            let forced = crate::menu_w11::forced_classic().is_some();
+            tracing::info!(look = "classic", reason, forced, "popup menu look");
+            return;
+        }
+        let monitor = crate::monitors::query(crate::monitors::monitor_from_point(x, y));
+        let dpi = monitor
+            .as_ref()
+            .map_or(USER_DEFAULT_SCREEN_DPI as u32, |m| m.dpi);
+        let dark = DARK_MENUS.load(Ordering::Relaxed);
+        let colors = crate::menu_w11::colors(dark);
+        let scaled = |dip: f32| (dip * dpi as f32 / 96.0).round() as i32;
+        let small = scaled(crate::menu_w11::SMALL_GLYPH);
+        let marks = [
+            glyph_bitmap('\u{E73E}', small, colors.text),
+            glyph_bitmap('\u{E915}', scaled(16.0), colors.text),
+            glyph_bitmap('\u{E76C}', small, colors.second),
+        ];
+        let handle = |b: &Option<HBITMAP>| b.map_or(core::ptr::null_mut(), |b| b.0);
+        let objects = crate::menu_w11::begin(
+            self.hmenu.0,
+            &crate::menu_w11::Look {
+                dpi,
+                dark,
+                han_face: crate::fonts::han_menu_face(),
+                check: handle(&marks[0]),
+                dot: handle(&marks[1]),
+                arrow: handle(&marks[2]),
+                max_height: monitor.map_or(i32::MAX, |m| m.work_area.bottom - m.work_area.top),
+            },
+        );
+        let mut bitmaps = self.bitmaps.borrow_mut();
+        bitmaps.extend(marks.into_iter().flatten());
+        bitmaps.extend(objects.into_iter().map(HBITMAP));
+    }
+
+    /// Marks the item added last as one choice of several: checked, it shows a bullet instead
+    /// of a check mark, as Explorer's 查看 and 排序方式 do.
+    pub fn radio(&self) -> &Self {
+        let Some(pos) = self.last.get() else {
+            return self;
+        };
+        let info = MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_FTYPE as u32,
+            fType: MFT_RADIOCHECK,
+            ..Default::default()
+        };
+        // SAFETY: plain FFI call on a menu we own.
         unsafe {
-            let _ = AppendMenuW(self.hmenu, flags, id as usize, PCWSTR(w.as_ptr()));
+            let _ = SetMenuItemInfoW(self.hmenu, pos, true, &info);
         }
         self
     }
@@ -549,7 +728,7 @@ impl PopupMenu {
     /// A tooltip for the item added last, shown beside it while it is highlighted: why a
     /// disabled item is off, say.
     pub fn tip(&self, text: &str) -> &Self {
-        let Some(pos) = self.len().checked_sub(1) else {
+        let Some(pos) = self.last.get() else {
             return self;
         };
         // SAFETY: plain FFI call on a menu we own.
@@ -574,7 +753,7 @@ impl PopupMenu {
     /// the cursor, where context and tray menus open: 16 DIP, the size the font is drawn
     /// crisp at. Like Windows' own menu icons it follows the DPI, not Settings › Text size.
     pub fn icon(&self, glyph: char) -> &Self {
-        let Some(pos) = self.len().checked_sub(1) else {
+        let Some(pos) = self.last.get() else {
             return self;
         };
         let mut cursor = POINT::default();
@@ -613,10 +792,7 @@ impl PopupMenu {
     }
 
     pub fn separator(&self) -> &Self {
-        // SAFETY: plain FFI call.
-        unsafe {
-            let _ = AppendMenuW(self.hmenu, MF_SEPARATOR as u32, 0, PCWSTR::null());
-        }
+        self.add(MF_SEPARATOR as u32, 0, PCWSTR::null());
         self
     }
 
@@ -628,16 +804,14 @@ impl PopupMenu {
         self.bitmaps.borrow_mut().extend(sub.bitmaps.take());
         // The hook of the menu shown looks a highlighted item's tip up by id, submenus' too.
         self.tips.borrow_mut().extend(sub.tips.take());
+        self.keys.borrow_mut().extend(sub.keys.take());
         std::mem::forget(sub);
-        // SAFETY: string outlives the call; submenu handle is now owned by the parent.
-        unsafe {
-            let _ = AppendMenuW(
-                self.hmenu,
-                (MF_STRING | MF_POPUP) as u32,
-                h.0 as usize,
-                PCWSTR(w.as_ptr()),
-            );
-        }
+        // The submenu handle is now owned by the parent.
+        self.add(
+            (MF_STRING | MF_POPUP) as u32,
+            h.0 as usize,
+            PCWSTR(w.as_ptr()),
+        );
         self
     }
 
@@ -783,6 +957,8 @@ impl PopupMenu {
         );
         // Items with tooltips: a hook on this thread sees the highlight move for as long as
         // the menu is open.
+        MENU_KEYS.with(|k| *k.borrow_mut() = self.keys.borrow().clone());
+        self.apply_look(x, y);
         let tips = self.tips.borrow().clone();
         let hook = if tips.is_empty() {
             None
@@ -850,6 +1026,8 @@ impl PopupMenu {
         }
         // The tip window goes with the state.
         MENU_TIPS.with(|t| t.borrow_mut().take());
+        MENU_KEYS.with(|k| k.borrow_mut().clear());
+        crate::menu_w11::end();
         cmd
     }
 }

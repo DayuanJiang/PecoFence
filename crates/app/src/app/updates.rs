@@ -1,6 +1,9 @@
 //! Settings → 关于 → 「检查更新」 for the installer and ZIP editions; the Store updates the app
 //! itself. Checking and downloading run on a worker thread. An installed copy then starts the
-//! new setup and exits; setup waits for it, installs and starts PecoFence again.
+//! new setup and exits; setup waits for it, installs and starts PecoFence again. A ZIP copy
+//! downloads the release's portable zip, puts its files in place of its own
+//! (`pecofence_core::zip_update`) and starts the new exe as it exits; when a step fails
+//! nothing is replaced, the release page opens and a card says so.
 //!
 //! A check asks GitHub's API first. Without a good answer within `ANSWER_WAIT` (a network that
 //! cannot reach GitHub, an error, a rate limit) it asks the project's website for its copy of
@@ -18,6 +21,7 @@
 
 use super::*;
 use pecofence_core::updates::{self, Release};
+use pecofence_core::zip_update;
 
 /// A named test instance's release API (`http://127.0.0.1:` only, and only with
 /// `PECOFENCE_INSTANCE`): the updater's end-to-end test serves a release from a local server.
@@ -40,6 +44,8 @@ const DAILY_CHECK_MS: u32 = 24 * 60 * 60 * 1000;
 const RETRY_CHECK_MS: u32 = 60 * 60 * 1000;
 /// After a resume, the network comes back first.
 const RESUME_CHECK_MS: u32 = 30_000;
+/// The ZIP edition keeps the old version's files until the new one has run this long.
+const CONFIRM_MS: u32 = 60_000;
 /// A resume checks when the last good check is older than this (seconds).
 const RESUME_CHECK_AFTER_S: i64 = 24 * 60 * 60;
 /// A card nobody was there for is offered once more after this (seconds; the next daily check).
@@ -50,14 +56,16 @@ const CARD_RETRY_MS: u32 = 10_000;
 const CARD_LINE_CHARS: usize = 110;
 
 /// The automatic check's delays: after start, between checks, the retry after a failure, the
-/// check after a resume. Debug builds take
-/// `PECOFENCE_TEST_UPDATE_MS=<after start>[,<between>[,<retry>[,<after a resume>]]]`.
-fn check_delays() -> [u32; 4] {
+/// check after a resume; and how long a new version of the ZIP edition runs before the old
+/// one's files go. Debug builds take
+/// `PECOFENCE_TEST_UPDATE_MS=<after start>[,<between>[,<retry>[,<after a resume>[,<confirm>]]]]`.
+fn check_delays() -> [u32; 5] {
     let delays = [
         FIRST_CHECK_MS,
         DAILY_CHECK_MS,
         RETRY_CHECK_MS,
         RESUME_CHECK_MS,
+        CONFIRM_MS,
     ];
     #[cfg(debug_assertions)]
     if let Ok(v) = pecofence_core::brand::var("PECOFENCE_TEST_UPDATE_MS") {
@@ -96,6 +104,16 @@ fn open_release_page(page: &str) {
     }
 }
 const MAX_SETUP_BYTES: usize = 64 * 1024 * 1024;
+/// How long the new exe of a zip may take to start once and end (antivirus reads it first).
+const PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The folder of the running exe: the ZIP edition's program folder.
+fn program_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()?
+        .parent()
+        .map(Path::to_path_buf)
+}
 
 #[derive(Default)]
 enum Status {
@@ -112,6 +130,8 @@ enum Status {
 enum Done {
     Checked(Option<Release>),
     Downloaded(PathBuf),
+    /// The ZIP edition's files are replaced.
+    Replaced,
 }
 
 #[derive(Default)]
@@ -130,6 +150,8 @@ pub(super) struct Updates {
     /// The card on screen: its version, the last input when it appeared, and whether this
     /// is its last offer.
     card_shown: Option<(String, Option<u32>, bool)>,
+    /// The card on screen says that the ZIP edition could not update itself.
+    failure_card: bool,
     /// What the card did for which version; read from `notices.json` once, kept here.
     record: Option<super::welcome::UpdateCardRecord>,
     /// The last automatic check failed and its one retry is armed.
@@ -172,11 +194,29 @@ fn source(test_instance: bool) -> (String, String, String) {
     }
 }
 
-/// `http::get` of one of a check's small files, waited for at most `ANSWER_WAIT`: the request
-/// runs on a thread of its own, and one that got no answer in time ends by itself later.
+/// `http::get` of one of a check's small files, waited for at most `ANSWER_WAIT`.
 pub(super) fn get_in_time(
     url: &str,
     headers: &'static str,
+) -> std::result::Result<Vec<u8>, String> {
+    get_within(url, headers, MAX_RELEASE_JSON, ANSWER_WAIT)
+}
+
+/// How long a download of `bytes` may take: `ANSWER_WAIT`, and a second more for each 128 KB
+/// (a 5 MB plugin file on a slow line). A plugin index may have up to `MAX_INDEX` bytes and
+/// waits 15 s.
+pub(super) fn wait_for(bytes: u64) -> std::time::Duration {
+    ANSWER_WAIT + std::time::Duration::from_secs(bytes / (128 * 1024))
+}
+pub(super) const INDEX_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// `http::get` of at most `max` bytes, waited for at most `wait`: the request runs on a thread
+/// of its own, and one that got no answer in time ends by itself later.
+pub(super) fn get_within(
+    url: &str,
+    headers: &'static str,
+    max: usize,
+    wait: std::time::Duration,
 ) -> std::result::Result<Vec<u8>, String> {
     let (answer, waiting) = std::sync::mpsc::channel();
     let address = url.to_string();
@@ -187,16 +227,13 @@ pub(super) fn get_in_time(
                 &address,
                 &user_agent(),
                 headers,
-                MAX_RELEASE_JSON,
+                max,
             ));
         })
         .map_err(|e| e.to_string())?;
-    waiting.recv_timeout(ANSWER_WAIT).unwrap_or_else(|_| {
-        Err(format!(
-            "no answer from {url} within {} s",
-            ANSWER_WAIT.as_secs()
-        ))
-    })
+    waiting
+        .recv_timeout(wait)
+        .unwrap_or_else(|_| Err(format!("no answer from {url} within {} s", wait.as_secs())))
 }
 
 /// The site's copy of the latest release (`update.json` at `site`), with the card's line in the
@@ -290,6 +327,202 @@ fn download(release: &Release) -> std::result::Result<Done, String> {
     Ok(Done::Downloaded(path))
 }
 
+/// The ZIP edition's update, on the worker, which holds the folder's lock: the zip is
+/// downloaded, unpacked beside the program and checked, then its files take the place of the
+/// program's. Before the swap nothing of the program is touched, and a swap that fails is
+/// undone; what was unpacked goes then. Files that could not be put back keep their backups:
+/// the update's folders stay, and the next start tries again.
+fn install_zip(
+    release: &Release,
+    dir: &Path,
+    mut lock: std::fs::File,
+) -> std::result::Result<Done, String> {
+    let started = Instant::now();
+    let replaced = unpack(release, dir)
+        .map_err(|e| (e, 0))
+        .and_then(|()| zip_update::apply(dir, &mut lock));
+    match &replaced {
+        Ok(files) => tracing::info!(files, "update: the new files are in place"),
+        Err((_, 0)) => {
+            zip_update::remove_leftovers(dir);
+        }
+        Err((_, not_back)) => {
+            tracing::warn!(
+                not_back,
+                "update: files of the old version could not be put back; their backups stay and the next start tries again"
+            );
+            pecofence_core::usage::event_with("update", "not_undone");
+        }
+    }
+    if replaced.is_err() {
+        // Windows needs a moment to show 「正在下载新版本…」; a failure reported before that
+        // could not take it away again, and it would cover the card that says what happened.
+        let shown = std::time::Duration::from_millis(1500);
+        std::thread::sleep(shown.saturating_sub(started.elapsed()));
+    }
+    replaced.map(|_| Done::Replaced).map_err(|(what, _)| what)
+}
+
+/// Downloads the release's zip, unpacks it into the folder's `TMP`, checks it and starts the
+/// new exe once.
+fn unpack(release: &Release, dir: &Path) -> std::result::Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let zip = release.zip.as_ref().ok_or("the release has no zip")?;
+    let tmp = dir.join(zip_update::TMP);
+    let bytes = pecofence_platform::http::get(&zip.url, &user_agent(), "", MAX_SETUP_BYTES)?;
+    if bytes.len() as u64 != zip.size {
+        return Err(format!(
+            "the zip has {} bytes, the release lists {}",
+            bytes.len(),
+            zip.size
+        ));
+    }
+    std::fs::write(tmp.join("new.zip"), &bytes).map_err(|e| format!("writing the zip: {e}"))?;
+    // Windows' own tar reads zip files and checks every file's CRC. It runs in the folder and
+    // is given no path: its arguments go through the ANSI code page.
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let tar = std::process::Command::new(Path::new(&windows).join("System32\\tar.exe"))
+        .args(["-xf", "new.zip"])
+        .current_dir(&tmp)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("tar: {e}"))?;
+    if !tar.status.success() {
+        let said = String::from_utf8_lossy(&tar.stderr);
+        return Err(format!("tar: {}", said.lines().next().unwrap_or_default()));
+    }
+    std::fs::remove_file(tmp.join("new.zip")).map_err(|e| format!("removing the zip: {e}"))?;
+    zip_update::stage(dir)?;
+    tracing::info!(bytes = bytes.len(), "update: the zip is unpacked");
+    probe(&dir.join(zip_update::NEW).join(zip_update::EXE))
+}
+
+/// Starts the new exe once before anything is replaced: as a second instance with an argument
+/// every version ends at once with exit code 0. Antivirus that still reads the file is waited
+/// for; one that blocks or removes it stops the update here.
+fn probe(exe: &Path) -> std::result::Result<(), String> {
+    let started = Instant::now();
+    let mut child = loop {
+        match std::process::Command::new(exe)
+            .arg("--update-probe")
+            .spawn()
+        {
+            Ok(child) => break child,
+            Err(e) if started.elapsed() > PROBE_WAIT => {
+                return Err(format!("the new exe does not start: {e}"));
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(500)),
+        }
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                tracing::info!(
+                    waited_ms = started.elapsed().as_millis() as u64,
+                    "update: the new exe starts"
+                );
+                return Ok(());
+            }
+            Ok(None) if started.elapsed() < PROBE_WAIT => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            other => {
+                let _ = child.kill();
+                return Err(format!("the new exe did not end well: {other:?}"));
+            }
+        }
+    }
+}
+
+/// What a start found of the last update, for the usage statistics and the card once the App
+/// is there: 1 the new version was undone, 2 files could not be put back.
+static START_FOUND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// At a start, before the program's files are used, when an update left its folders and no
+/// other process is at them. A swap that stopped half-way (a power cut) is undone; files that
+/// cannot be put back keep their backups for the next start. A finished swap stays as it is
+/// until this version is confirmed (`confirm_zip_update`); a second start before that means
+/// the new version does not get through its first minute, and the old one is put back.
+/// Anything else an update left is removed.
+pub(crate) fn finish_zip_update() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(dir) = program_dir() else {
+        return;
+    };
+    let folders = [zip_update::TMP, zip_update::NEW, zip_update::OLD];
+    if !folders.iter().any(|name| dir.join(name).exists()) {
+        return;
+    }
+    let Ok(mut lock) = zip_update::lock(&dir) else {
+        tracing::info!("update: another PecoFence is at this folder's update; left alone");
+        return;
+    };
+    if zip_update::unfinished(&dir, &mut lock) {
+        let (back, failed) = zip_update::roll_back(&dir, &mut lock);
+        tracing::warn!(
+            back,
+            failed,
+            "update: the last update stopped half-way; the old files are back"
+        );
+        if failed > 0 {
+            tracing::warn!("update: the backups of the files not put back stay; next start");
+            START_FOUND.store(2, Relaxed);
+            return;
+        }
+    } else if zip_update::unconfirmed(&dir, &mut lock) {
+        let starts = zip_update::note_start(&mut lock).unwrap_or(1);
+        if starts < 2 {
+            tracing::info!("update: the old version's files stay until this one is confirmed");
+            return;
+        }
+        // The new exe goes back to its folder while it runs; the next start tidies.
+        let (back, failed) = zip_update::roll_back(&dir, &mut lock);
+        tracing::warn!(
+            back,
+            failed,
+            "update: the new version did not get through its first minute twice; the old version is back"
+        );
+        START_FOUND.store(1, Relaxed);
+        return;
+    } else {
+        tracing::info!("update: removing what the last update left");
+    }
+    // The old version's files are in use until its process is gone.
+    let _ = std::thread::Builder::new()
+        .name("pecofence-update-tidy".into())
+        .spawn(move || {
+            let _lock = lock;
+            for _ in 0..20 {
+                if zip_update::remove_leftovers(&dir) {
+                    return tracing::info!("update: the last update's folders are removed");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            tracing::info!("update: the last update's folders are still in use; next start");
+        });
+}
+
+/// The new version of the ZIP edition has run for a minute, or ends as it should: it is
+/// confirmed, and the old version's files go.
+pub(crate) fn confirm_zip_update() {
+    let Some(dir) = program_dir() else {
+        return;
+    };
+    if !dir.join(zip_update::OLD).exists() {
+        return;
+    }
+    if let Ok(mut lock) = zip_update::lock(&dir)
+        && zip_update::unconfirmed(&dir, &mut lock)
+    {
+        let removed = zip_update::remove_leftovers(&dir);
+        tracing::info!(
+            removed,
+            "update: this version is confirmed; the old version's files go"
+        );
+    }
+}
+
 impl App {
     /// `None` for the Store edition, which shows no update controls.
     fn update_edition(&self) -> Option<&'static str> {
@@ -301,6 +534,22 @@ impl App {
             .and_then(|exe| exe.parent().map(|dir| dir.join("unins000.exe").is_file()))
             .unwrap_or(false);
         Some(if installed { "installer" } else { "zip" })
+    }
+
+    /// Whether 「更新」 installs `release` by itself: the installer edition with the release's
+    /// setup, the ZIP edition with its zip. A winget copy is winget's to upgrade.
+    fn installs(&self, release: &Release) -> bool {
+        match self.update_edition() {
+            Some("installer") => release.setup.is_some(),
+            Some(_) => {
+                release.zip.is_some()
+                    && program_dir().is_some_and(|dir| {
+                        let local = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
+                        !zip_update::winget_copy(&dir, Path::new(&local))
+                    })
+            }
+            None => false,
+        }
     }
 
     /// At startup: deletes setups a previous update downloaded (best effort: one still running
@@ -334,7 +583,7 @@ impl App {
             "edition": edition,
             "state": state,
             "version": release.map(|r| r.version.as_str()),
-            "hasSetup": release.is_some_and(|r| r.setup.is_some()),
+            "installs": release.is_some_and(|r| self.installs(r)),
         })
     }
 
@@ -389,13 +638,35 @@ impl App {
                 let lang = pecofence_core::i18n::language().tag();
                 self.run_update_job(Status::Checking, move || check(test_instance, lang));
             }
-            ("installUpdate", Status::Available(release))
-                if edition == "installer" && release.setup.is_some() =>
-            {
+            ("installUpdate", Status::Available(release)) if self.installs(release) => {
                 let release = release.clone();
-                tracing::info!(version = %release.version, "downloading update");
                 let job_release = release.clone();
-                self.run_update_job(Status::Downloading(release), move || download(&job_release));
+                if edition == "installer" {
+                    tracing::info!(version = %release.version, "downloading update");
+                    self.run_update_job(Status::Downloading(release), move || {
+                        download(&job_release)
+                    });
+                    return;
+                }
+                // The ZIP edition: a program folder that cannot be written (under Program
+                // Files, say), one on a drive where the exe cannot be replaced in one step
+                // (FAT, exFAT), one that another process is updating or whose last update is
+                // not undone yet gets the release page, as before.
+                let Some(dir) = program_dir() else {
+                    return;
+                };
+                match zip_update::prepare(&dir) {
+                    Ok(lock) => {
+                        tracing::info!(version = %release.version, "update: downloading the zip");
+                        self.run_update_job(Status::Downloading(release), move || {
+                            install_zip(&job_release, &dir, lock)
+                        });
+                    }
+                    Err(e) => {
+                        tracing::info!(error = %e, "update: this folder does not update itself; the release page instead");
+                        open_release_page(&release.page);
+                    }
+                }
             }
             ("openReleasePage", Status::Available(release)) => open_release_page(&release.page),
             // 「打开下载页」 beside a failed check or download: the site's download section.
@@ -419,6 +690,12 @@ impl App {
             let auto = checking && std::mem::take(&mut self.updates.auto);
             let outcome = match result {
                 Ok(Done::Downloaded(setup)) => self.start_setup(&setup).map(|()| None),
+                Ok(Done::Replaced) => {
+                    tracing::info!("update: exiting; the new version starts then");
+                    crate::START_NEW_VERSION.store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.queue.push(Command::Quit("update"));
+                    Ok(None)
+                }
                 Ok(Done::Checked(release)) => Ok(Some(release)),
                 Err(e) => Err(e),
             };
@@ -464,8 +741,13 @@ impl App {
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, checking, "update failed");
+                    let offered = self.updates.found.clone();
                     if checking {
                         Status::CheckFailed
+                    } else if let (Some("zip"), Some(release)) = (self.update_edition(), offered) {
+                        // Nothing was replaced: the release page, as before, and a card.
+                        self.zip_update_failed(Some(&release));
+                        Status::Available(release)
                     } else {
                         Status::DownloadFailed
                     }
@@ -484,7 +766,7 @@ impl App {
 
     /// Arms the automatic check: the first about a minute after start, then once a day.
     pub(super) fn arm_update_check(&self, first: bool) {
-        let [after_start, every, _, _] = check_delays();
+        let [after_start, every, ..] = check_delays();
         let ms = if first { after_start } else { every };
         window::set_timer(self.control.hwnd(), TIMER_UPDATE_CHECK, ms);
     }
@@ -544,7 +826,8 @@ impl App {
     }
 
     /// 「更新」 (the tray item, the card): the installer edition downloads and installs, the ZIP
-    /// edition opens the download page.
+    /// edition replaces its files with the release's zip; a release without the file, or a
+    /// winget copy, opens the download page.
     pub(super) fn update_now(&mut self, by: &'static str) {
         let Some(release) = self.updates.found.clone() else {
             return;
@@ -561,21 +844,24 @@ impl App {
             // A later check failed: the version found before is still the one offered.
             _ => self.updates.status = Status::Available(release.clone()),
         }
-        let install = self.update_edition() == Some("installer") && release.setup.is_some();
+        let install = self.installs(&release);
         tracing::info!(by, installs = install, version = %release.version, "update: update now");
-        // Nothing else shows until setup starts, and on a slow line that takes minutes.
-        if install && let Some(tray) = &self.tray {
+        self.on_update_action(if install {
+            "installUpdate"
+        } else {
+            "openReleasePage"
+        });
+        // Nothing else shows until setup or the new version starts, and on a slow line that
+        // takes minutes.
+        if self.update_downloading()
+            && let Some(tray) = &self.tray
+        {
             tray.show_info(
                 "PecoFence",
                 pecofence_core::i18n::text("正在下载新版本…"),
                 false,
             );
         }
-        self.on_update_action(if install {
-            "installUpdate"
-        } else {
-            "openReleasePage"
-        });
     }
 
     /// What the card did for which version: `notices.json` read once, then the copy here.
@@ -646,7 +932,7 @@ impl App {
             );
         }
         self.updates.card_waiting = false;
-        let install = self.update_edition() == Some("installer") && release.setup.is_some();
+        let install = self.installs(&release);
         let title = pecofence_core::i18n::format(
             "PecoFence {0} 已发布",
             std::slice::from_ref(&release.version),
@@ -673,7 +959,7 @@ impl App {
         } else {
             pecofence_core::i18n::text("去下载")
         };
-        // The ZIP edition's download is the release page: one button for it.
+        // A copy that does not install by itself downloads on the release page: one button.
         let whats_new = install.then(|| pecofence_core::i18n::text("查看新功能"));
         match crate::notice::Notice::show_with(
             &self.ctx,
@@ -725,11 +1011,20 @@ impl App {
         self.updates.notice.as_ref()
     }
 
+    /// The update card on screen is the one that says the ZIP edition could not update itself.
+    pub(super) fn update_failure_card(&self) -> bool {
+        self.updates.failure_card
+    }
+
     /// The card's buttons: 「更新」 / 「去下载」, 「查看新功能」 (the release page); × or the
     /// timeout leave it for later (the tray item stays).
     pub(super) fn on_update_notice(&mut self, event: crate::notice::NoticeEvent) {
         if let Some(notice) = self.updates.notice.take() {
             notice.leave();
+        }
+        if std::mem::take(&mut self.updates.failure_card) {
+            tracing::info!("update: the card about the failed update closed");
+            return;
         }
         self.record_update_card(event != crate::notice::NoticeEvent::Dismissed);
         match event {
@@ -746,11 +1041,78 @@ impl App {
         }
     }
 
+    /// Startup is done: a new version the ZIP edition just put in place is confirmed once it
+    /// has run for a minute, and what the start found of the last update is said.
+    pub(super) fn after_zip_update_start(&mut self) {
+        if program_dir().is_some_and(|dir| dir.join(zip_update::OLD).exists()) {
+            let wait = std::time::Duration::from_millis(u64::from(check_delays()[4]));
+            let _ = std::thread::Builder::new()
+                .name("pecofence-update-confirm".into())
+                .spawn(move || {
+                    std::thread::sleep(wait);
+                    confirm_zip_update();
+                });
+        }
+        match START_FOUND.swap(0, std::sync::atomic::Ordering::Relaxed) {
+            1 => {
+                pecofence_core::usage::event_with("update", "stepped_back");
+                if !self.notice_showing() {
+                    self.zip_update_failed(None);
+                }
+            }
+            2 => pecofence_core::usage::event_with("update", "not_undone"),
+            _ => {}
+        }
+    }
+
+    /// The ZIP edition could not replace its files, or put the old version back after the new
+    /// one did not run (no `release` then; the log has the step and the reason): the release
+    /// page opens, as before this edition updated itself, and a card says why.
+    fn zip_update_failed(&mut self, release: Option<&Release>) {
+        let (title, page) = match release {
+            Some(release) => (
+                pecofence_core::i18n::format(
+                    "PecoFence {0} 已发布",
+                    std::slice::from_ref(&release.version),
+                ),
+                release.page.clone(),
+            ),
+            None => (
+                "PecoFence".to_string(),
+                updates::site_download_page(pecofence_core::i18n::language().tag()),
+            ),
+        };
+        open_release_page(&page);
+        if let Some(notice) = self.updates.notice.take() {
+            notice.leave();
+        }
+        // 「正在下载新版本…」 sits in the card's corner and is no longer true.
+        if let Some(tray) = &self.tray {
+            tray.show_info("", "", false);
+        }
+        match crate::notice::Notice::show(
+            &self.ctx,
+            &title,
+            pecofence_core::i18n::text("没能自动更新，请在打开的页面下载新版本。"),
+            pecofence_core::i18n::text("知道了"),
+            crate::notice::locale(),
+            &self.notice_avoid_rects(),
+        ) {
+            Ok(notice) => {
+                self.updates.notice = Some(notice);
+                self.updates.failure_card = true;
+                tracing::info!("update: the card about the failed update shown");
+            }
+            Err(e) => tracing::warn!(error = %e, "the card about the failed update not shown"),
+        }
+    }
+
     /// Hands over to setup and exits. `/UPDATE=` lists this process and its watchdogs: setup
     /// waits for them before its running-app check and starts PecoFence again when done.
     fn start_setup(&mut self, setup: &Path) -> std::result::Result<(), String> {
         let mut wait = vec![pecofence_platform::process::current_pid()];
-        if let Some(a) = self.anchor.borrow().as_ref() {
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.settle_watchdog(true);
             wait.extend_from_slice(a.watchdog_pids());
         }
         let wait: Vec<String> = wait.iter().map(u32::to_string).collect();

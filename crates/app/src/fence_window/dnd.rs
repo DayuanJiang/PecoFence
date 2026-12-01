@@ -41,6 +41,9 @@ pub(super) struct DropSpot {
     /// An internal drag over its own fence — its own tab pill, or a content area that cannot
     /// reorder (sorted / portal): no-op, "not allowed" cursor, no highlight.
     pub(super) self_drop: bool,
+    /// The pointer is on an icon that is asked whether it takes the drop (a program's
+    /// shortcut): the room the icons made for the drag stays as it is meanwhile.
+    pub(super) on_item: bool,
 }
 
 /// What the data object being dragged over us carries.
@@ -81,6 +84,27 @@ pub(super) fn classify_drop(
         _ if !internal && *shell_items => DropKind::Shell,
         _ => DropKind::None,
     }
+}
+
+/// A drag that carries an address: is it only a link? A browser gives a link with a virtual
+/// file named `<page title>.url`; a picture dragged off a page carries its address too, next
+/// to the picture itself (`photo.png` with its contents). That one is a file: the Windows
+/// desktop saves the picture, and so does the shell's drop target a fence hands it to.
+pub(super) fn link_only(virtual_names: &[String]) -> bool {
+    virtual_names
+        .iter()
+        .all(|n| n.to_ascii_lowercase().ends_with(".url"))
+}
+
+/// The effect to report for a link dropped in: it becomes a new `.url` file and nothing of
+/// the source's is taken, so Link when the source offers it, else Copy. Never Move: a source
+/// that is told "moved" deletes what was dragged (the general fallback order of
+/// `dragdrop::resolve` is Move, Copy, Link).
+pub(super) fn link_effect(allowed: u32) -> DropEffect {
+    [DropEffect::Link, DropEffect::Copy]
+        .into_iter()
+        .find(|e| e.to_raw() & allowed != 0)
+        .unwrap_or(DropEffect::None)
 }
 
 /// The effect to show for a shell drop: Explorer's modifiers for a copy from elsewhere (plain
@@ -205,7 +229,8 @@ pub(super) fn transfer_mode(effect: DropEffect) -> Option<TransferMode> {
 /// The effects a right-button drag can pick from, in Explorer's menu order, limited to what
 /// the source allows and this target performs (`candidates`).
 pub(super) fn right_drag_choices(candidates: &[DropEffect], allowed: u32) -> Vec<DropEffect> {
-    [DropEffect::Move, DropEffect::Copy, DropEffect::Link]
+    // File Explorer's order: 复制到当前位置, 移动到当前位置, 在当前位置创建快捷方式.
+    [DropEffect::Copy, DropEffect::Move, DropEffect::Link]
         .into_iter()
         .filter(|e| candidates.contains(e) && e.to_raw() & allowed != 0)
         .collect()
@@ -240,7 +265,7 @@ pub(super) const CMD_RDRAG_COPY: u32 = 2;
 pub(super) const CMD_RDRAG_LINK: u32 = 3;
 pub(super) const CMD_RDRAG_CANCEL: u32 = 4;
 
-/// Explorer's right-button-drag menu at the drop point (移动到当前位置 / 复制到当前位置 /
+/// Explorer's right-button-drag menu at the drop point (复制到当前位置 / 移动到当前位置 /
 /// 在当前位置创建快捷方式 / 取消; the effect the modifiers would have produced is the bold
 /// default). Runs a menu loop **with no borrow held**; returns the chosen effect, `None` for
 /// 取消 / Esc / a click elsewhere.
@@ -357,6 +382,19 @@ pub(super) fn drop_description(
             insert,
         ),
         DropEffect::None => (DropImage::Invalid, "", String::new()),
+    }
+}
+
+/// A sort order as the fence menu names it (「按名称」), for the badge of icons held over
+/// their own sorted fence.
+fn sort_label(sort: SortMode) -> &'static str {
+    match sort {
+        SortMode::Manual => "",
+        SortMode::Name => pecofence_core::i18n::text("按名称"),
+        SortMode::Type => pecofence_core::i18n::text("按类型"),
+        SortMode::Date => pecofence_core::i18n::text("按修改日期"),
+        SortMode::Size => pecofence_core::i18n::text("按大小"),
+        SortMode::OpenCount => pecofence_core::i18n::text("按打开次数"),
     }
 }
 
@@ -529,13 +567,15 @@ impl FenceDropHandler {
                 let rect = window::window_rect(v.hwnd);
                 let i = v.drop_onto_item(pt.x - rect.left, pt.y - rect.top, internal.is_some())?;
                 let item = v.items.get(i)?;
-                // A shortcut, or a program file itself (a portable app's .exe).
+                // A shortcut, a program file itself (a portable app's .exe), or a compressed
+                // folder (.zip), which takes what is dropped on it.
                 (!item.is_folder
                     && (item
                         .path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
-                        || dragdrop::is_program_path(&item.path))
+                        || dragdrop::is_program_path(&item.path)
+                        || dragdrop::is_archive_path(&item.path))
                     && !internal
                         .as_ref()
                         .is_some_and(|d| d.items.contains(&item.id)))
@@ -548,6 +588,7 @@ impl FenceDropHandler {
             self.shortcut_hover = None;
             return None;
         };
+        let archive = dragdrop::is_archive_path(&path);
         // No view borrow across Shell calls: a drop handler can dispatch window messages.
         if self
             .shortcut_hover
@@ -562,6 +603,9 @@ impl FenceDropHandler {
                 .map(|d| item_kinds(&dragdrop::hdrop_paths(d)))
                 .unwrap_or_default();
             let reason = match &bound {
+                Ok(_) if dragdrop::is_archive_path(&path) => {
+                    "a zip file: the items are added to it"
+                }
                 Ok(_) => "a program: the items open with it",
                 Err(why) => why,
             };
@@ -598,6 +642,7 @@ impl FenceDropHandler {
             v.apply_drop_feedback(Some(DropSpot {
                 folder: (effect != DropEffect::None).then_some(i),
                 self_drop: true,
+                on_item: true,
                 ..DropSpot::default()
             }));
             v.update_drag_scroll(pt);
@@ -606,6 +651,9 @@ impl FenceDropHandler {
             effect,
             description: Some(if effect == DropEffect::None {
                 drop_description(effect, String::new())
+            } else if archive {
+                // 「复制到 <压缩包>」 (移动 with Shift), as for a folder.
+                drop_description(effect, name)
             } else {
                 (
                     DropImage::Label,
@@ -640,6 +688,11 @@ impl FenceDropHandler {
             return none;
         };
         let Some(pt) = pt else {
+            // The drag left: so did the pointer, unless it is still inside the window.
+            let (c, r) = (window::cursor_pos(), window::window_rect(v.hwnd));
+            if !(c.x >= r.left && c.x < r.right && c.y >= r.top && c.y < r.bottom) {
+                v.set_mouse_inside(false);
+            }
             v.drag_scroll = None;
             if v.snap_scroll() {
                 let _ = v.redraw_content();
@@ -655,6 +708,14 @@ impl FenceDropHandler {
                 ..none
             };
         };
+        // A drag over the fence is the pointer on it, and no mouse message says so while the
+        // drag goes on: a title row that shows only under the pointer comes out (its tabs can
+        // be aimed at), and a new file that arrives does not scroll the fence away under the
+        // dragged icons (`reveal_arrived`).
+        if !v.mouse_inside {
+            tracing::debug!(fence = %v.fence_id, "a drag came over the fence: the pointer counts as on it");
+            v.set_mouse_inside(true);
+        }
         if v.plugin_drop.is_some() && !over_other_tab(v, pt.x, pt.y) {
             let effect = plugin_effect(self.kind, allowed);
             let title = v.title.clone();
@@ -673,7 +734,12 @@ impl FenceDropHandler {
             };
         }
         let internal = Self::internal();
-        let spot = v.drop_spot_at(pt.x, pt.y, internal.as_ref());
+        let mut spot = v.drop_spot_at(pt.x, pt.y, internal.as_ref());
+        if internal.is_none() && self.kind != DropKind::None {
+            // What another program brings (files, a link, a picture of a web page) lands
+            // where it is let go, as our own icons do.
+            spot.insert = v.external_insertion(&spot, pt.x, pt.y);
+        }
         v.apply_drop_feedback(Some(spot));
         v.update_drag_dwell(self.behavior.hover_peek.get());
         v.update_drag_scroll(pt);
@@ -689,7 +755,7 @@ impl FenceDropHandler {
             // A link is written as a new file: into a folder item, but not into the bin.
             DropKind::Url if on_bin => DropEffect::None,
             // A browser usually offers COPY|LINK: Link when it may, else the best it allows.
-            DropKind::Url => dragdrop::resolve(DropEffect::Link, allowed),
+            DropKind::Url => link_effect(allowed),
             DropKind::Shell => {
                 if on_bin {
                     // A mail or a Start-menu app cannot be recycled.
@@ -738,8 +804,30 @@ impl FenceDropHandler {
         let own = internal.as_ref().is_some_and(|d| d.from == v.active);
         let own_place = v.places_freely() && spot.folder.is_none() && spot.tab.is_none();
         let reorder = own && (spot.insert.is_some() || own_place);
+        // Icons held over their own sorted fence: they cannot be put elsewhere in it, and
+        // the "not allowed" badge alone did not say why.
+        let sorted_own = own
+            && spot.self_drop
+            && spot.tab.is_none()
+            && spot.folder.is_none()
+            && !v.rolled_up
+            && v.sort != SortMode::Manual;
         let description = if reorder {
             (DropImage::Move, "", String::new())
+        } else if sorted_own {
+            (
+                DropImage::None,
+                pecofence_core::i18n::text("已%1排序，不能调整顺序"),
+                sort_label(v.sort).to_string(),
+            )
+        } else if on_bin && effect != DropEffect::None && key_state & dragdrop::MK_SHIFT != 0 {
+            // Shift on the Recycle Bin deletes for good (the drop asks first): the badge says
+            // so before the release, with File Explorer's warning sign and word.
+            (
+                DropImage::Warning,
+                pecofence_core::i18n::text("删除"),
+                String::new(),
+            )
         } else {
             drop_description(effect, insert)
         };
@@ -769,6 +857,7 @@ impl FenceDropHandler {
         if self.last_description.as_ref() == Some(&desc) {
             return;
         }
+        tracing::debug!(image = ?desc.0, text = desc.1, about = %desc.2, "drag badge changed");
         dragdrop::set_drop_description(data, desc.0, desc.1, &desc.2);
         self.last_description = Some(desc);
     }
@@ -853,7 +942,20 @@ impl DropHandler for FenceDropHandler {
         self.kind = classify_drop(
             internal,
             hdrop.as_deref(),
-            || dragdrop::has_inet_url(data),
+            || {
+                dragdrop::has_inet_url(data)
+                    && {
+                        let names = dragdrop::file_group_descriptor_names(data);
+                        let link = link_only(&names);
+                        if !link {
+                            tracing::info!(
+                                files = names.len(),
+                                "a drag with an address and a file's contents (a picture of a web page): taken as the file"
+                            );
+                        }
+                        link
+                    }
+            },
             || dragdrop::has_shell_items(data),
         );
         self.path_drag =
@@ -1043,7 +1145,10 @@ impl DropHandler for FenceDropHandler {
         // Resolve the target and clear the highlights under one borrow.
         let resolved = self.view.try_borrow_mut().ok().and_then(|mut g| {
             g.as_mut().filter(|v| !v.takes_no_drops()).map(|v| {
-                let spot = v.drop_spot_at(pt.x, pt.y, internal.as_ref());
+                let mut spot = v.drop_spot_at(pt.x, pt.y, internal.as_ref());
+                if internal.is_none() && kind != DropKind::None {
+                    spot.insert = v.external_insertion(&spot, pt.x, pt.y);
+                }
                 if let Some(at) = spot.insert {
                     let r = window::window_rect(v.hwnd);
                     let beside = v.hit_item(pt.x - r.left, pt.y - r.top);
@@ -1060,9 +1165,17 @@ impl DropHandler for FenceDropHandler {
                 if v.snap_scroll() {
                     let _ = v.redraw_content();
                 }
+                // Our own icons land between the others, in the room made for them: an
+                // auto-height fence keeps the height it took with the room.
+                if internal.is_some() && spot.insert.is_some() {
+                    v.open_gap(None, false);
+                }
                 v.apply_drop_feedback(None);
                 let free = v.places_freely();
-                (spot, v.active, tab_fence, folder, v.hwnd, dest, free)
+                let let_go = v.drop_point_dip(pt.x, pt.y);
+                (
+                    spot, v.active, tab_fence, folder, v.hwnd, dest, free, let_go,
+                )
             })
         });
         self.forget_data(false);
@@ -1080,7 +1193,7 @@ impl DropHandler for FenceDropHandler {
             }
         };
         let effect = 'resolve: {
-            let Some((spot, active, tab_fence, folder, hwnd, dest, free)) = resolved else {
+            let Some((spot, active, tab_fence, folder, hwnd, dest, free, let_go)) = resolved else {
                 break 'resolve DropEffect::None;
             };
             // No folder from the view: a virtual fence, whose files live on the desktop.
@@ -1089,6 +1202,12 @@ impl DropHandler for FenceDropHandler {
             let same_volume =
                 dragdrop::same_volume(self.source_volume.take().as_deref(), dest.as_deref());
             let to = tab_fence.unwrap_or(active);
+            // What another program brings, let go on the fence shown: its place in the order
+            // and where the pointer was. On another tab's pill: after that tab's icons.
+            let place = DropPlace {
+                at: spot.insert.filter(|_| to == active),
+                from: let_go.filter(|_| to == active),
+            };
             // Over its own fence, or over a pill that takes nothing (a smart fence's): whatever
             // the drag carries, nothing lands in the tab shown instead.
             if spot.self_drop {
@@ -1111,7 +1230,7 @@ impl DropHandler for FenceDropHandler {
                     {
                         break 'resolve DropEffect::None;
                     }
-                    let mut effect = dragdrop::resolve(DropEffect::Link, allowed);
+                    let mut effect = link_effect(allowed);
                     if effect == DropEffect::None {
                         break 'resolve DropEffect::None;
                     }
@@ -1128,6 +1247,7 @@ impl DropHandler for FenceDropHandler {
                         name,
                         to,
                         folder,
+                        place: Some(place),
                     });
                     effect
                 }
@@ -1167,6 +1287,7 @@ impl DropHandler for FenceDropHandler {
                             to,
                             landed,
                             on_desktop,
+                            place: Some(place),
                         });
                     }
                     effect
@@ -1211,6 +1332,7 @@ impl DropHandler for FenceDropHandler {
                                 .iter()
                                 .map(|(id, (dx, dy))| (*id, (pt.x + dx, pt.y + dy)))
                                 .collect(),
+                            bare: false,
                         };
                         self.queue.push(Command::MoveItemsToInbox {
                             items: d.items,
@@ -1315,7 +1437,21 @@ impl DropHandler for FenceDropHandler {
                             fence: active,
                             mode,
                         }),
-                        _ => self.queue.push(Command::ExternalDrop { paths, to, mode }),
+                        _ => {
+                            tracing::info!(
+                                files = paths.len(),
+                                ?mode,
+                                index = place.at.map_or(-1, |i| i as i64),
+                                glide = place.from.is_some(),
+                                "files of another program let go on a fence"
+                            );
+                            self.queue.push(Command::ExternalDrop {
+                                paths,
+                                to,
+                                mode,
+                                place: Some(place),
+                            })
+                        }
                     }
                     effect
                 }
@@ -1410,6 +1546,17 @@ impl FenceViewState {
     /// drop causes starts them there (`replace_items`) and they arrive from the pointer. The
     /// shell's stack picture (more icons than the in-place one shows) sits under the pointer.
     pub(super) fn note_drop_landing(&mut self, d: &InternalDrag, sx: i32, sy: i32) {
+        // The pointer rests where the icons were let go. A move to that very point arms no
+        // tip (`tip_move_at`): Windows sends one when the drag has ended and the fence posts
+        // one when the icons have come to rest, and the tip of the icon just dropped came up
+        // 0.4 s after the release. Windows' desktop shows none until the pointer moves.
+        self.tip_move_at = Some((sx, sy));
+        tracing::debug!(
+            fence = %self.fence_id,
+            x = sx,
+            y = sy,
+            "icons let go on this fence: no info tip until the pointer moves"
+        );
         if !self.motion.enabled() || self.rolled_up {
             return;
         }
@@ -1435,6 +1582,35 @@ impl FenceViewState {
             "drop landing noted: the icons start where they were let go"
         );
         self.drop_landing = Some((Instant::now(), from));
+    }
+
+    /// Files of another program over the icons of this fence at screen point (sx, sy): the
+    /// place in the 手动 order they would take, as icons of another fence do (the caret shows
+    /// it). None on a tab pill, on a folder or program that takes them, in a sorted or folder
+    /// fence and on a 「桌面」 that places its icons freely: there they go after the others.
+    pub(super) fn external_insertion(&self, spot: &DropSpot, sx: i32, sy: i32) -> Option<usize> {
+        if spot.tab.is_some() || spot.folder.is_some() || spot.self_drop || self.places_freely() {
+            return None;
+        }
+        let r = window::window_rect(self.hwnd);
+        self.insertion_at(sx - r.left, sy - r.top)
+    }
+
+    /// Screen point (sx, sy) in unscrolled content DIPs, as `note_drop_landing` keeps the
+    /// places of our own icons: where files of another program were let go, so that their
+    /// icons arrive from the pointer once the files are on the desktop. None when nothing
+    /// glides (Windows' animations off, a rolled-up fence).
+    pub(super) fn drop_point_dip(&self, sx: i32, sy: i32) -> Option<(f32, f32)> {
+        if !self.motion.enabled() || self.rolled_up {
+            return None;
+        }
+        let r = window::window_rect(self.hwnd);
+        let scale = self.scale();
+        let (cw, _) = self.content_size_px();
+        let fixed = self.layout(cw as f32 / scale).fixed_top();
+        let x = (sx - r.left - self.content_x) as f32 / scale;
+        let y = (sy - r.top - self.content_y) as f32 / scale - fixed + self.scroll_y;
+        Some((x, y))
     }
 
     /// 自由摆放: icons of another fence were let go on the bare desktop beside this 「桌面」. The
@@ -1530,15 +1706,12 @@ impl FenceViewState {
     /// Insertion index for reordering at a client-pixel point: only in a 手动-sorted virtual
     /// fence and only inside the item area.
     pub(super) fn insertion_at(&self, x_px: i32, y_px: i32) -> Option<usize> {
-        if self.rolled_up || self.sort != SortMode::Manual || self.is_portal {
+        if !self.takes_insertion(x_px, y_px) {
             return None;
         }
         let title_h = self.content_y;
-        let (cw, ch) = self.content_size_px();
+        let (cw, _) = self.content_size_px();
         let x_px = x_px - self.content_x;
-        if x_px < 0 || x_px >= cw || y_px < title_h || y_px >= title_h + ch {
-            return None;
-        }
         let scale = self.scale();
         let layout = self.layout(cw as f32 / scale);
         let x = x_px as f32 / scale;
@@ -1584,13 +1757,16 @@ impl FenceViewState {
     }
 
     /// The item a drag let go at a client-pixel point drops onto (a folder, a program), as
-    /// `hit_item`. Where the drag can also reorder (icons of our fences over a 手动 fence), only
-    /// the icon itself takes them; its name and the room beside it put the icons at that place in
-    /// the order. With the whole cell taking them, a fence of program shortcuts could hardly be
-    /// reordered: every drop opened the dragged file with the program under it (feedback #162).
+    /// `hit_item`. For icons of our fences over a fence that keeps icons (手动 or sorted), only
+    /// the icon itself takes them; its name and the room beside it put the icons at that place
+    /// in the order (手动), or into the fence where its sorting puts them. With the whole cell
+    /// taking them, a fence of program shortcuts could hardly be reordered, and nothing could
+    /// be moved into a full sorted one: every drop opened the dragged file with the program
+    /// under it (feedback #162, then the same for sorted fences). A folder fence and the
+    /// freely placed 「桌面」 keep the whole cell.
     pub(super) fn drop_onto_item(&self, x_px: i32, y_px: i32, internal: bool) -> Option<usize> {
         let i = self.hit_item(x_px, y_px)?;
-        if !internal || self.places_freely() || self.insertion_at(x_px, y_px).is_none() {
+        if !internal || self.places_freely() || self.is_portal {
             return Some(i);
         }
         self.on_item_icon(i, x_px, y_px).then_some(i)
@@ -1638,7 +1814,7 @@ impl FenceViewState {
         if let Some(d) = internal
             && !self.places_freely()
         {
-            match self.insertion_at(cx, cy) {
+            match self.room_insertion(cx, cy, d) {
                 Some(i) => spot.insert = Some(i),
                 // Its own fence takes its icons nowhere else; another fence's go after the
                 // others (a sorted fence, the title row).
@@ -1656,6 +1832,254 @@ impl FenceViewState {
             let _ = self.redraw();
         } else if chrome_changed {
             let _ = self.redraw_chrome_only();
+        }
+    }
+
+    /// Do the icons of this fence make room for dragged icons (stress round, dndin-14)?
+    /// Not 「像桌面一样排列」 (its icons stand where they were put) and not a fence grouped
+    /// by date (the groups decide the place): those keep the caret.
+    pub(super) fn makes_room(&self) -> bool {
+        !self.bare() && !self.rolled_up && self.group_spans().is_empty()
+    }
+
+    /// Is a client-pixel point in the item area of a 手动-sorted virtual fence, where dragged
+    /// icons can be put between the others?
+    fn takes_insertion(&self, x_px: i32, y_px: i32) -> bool {
+        if self.rolled_up || self.sort != SortMode::Manual || self.is_portal {
+            return false;
+        }
+        let title_h = self.content_y;
+        let (cw, ch) = self.content_size_px();
+        let x_px = x_px - self.content_x;
+        x_px >= 0 && x_px < cw && y_px >= title_h && y_px < title_h + ch
+    }
+
+    /// The icons of drag `d` that stand in this fence: their indices, ascending. None when
+    /// the drag comes from another fence.
+    fn dragged_here(&self, d: &InternalDrag) -> Vec<usize> {
+        if d.from != self.active {
+            return Vec::new();
+        }
+        if let Some(g) = &self.gap {
+            return g.own.clone();
+        }
+        // The fence the drag started in has the dragged icons selected: asked at every move
+        // of the pointer, so the whole list is looked through only when that does not hold.
+        if self.ole_drag && self.selected.len() == d.items.len() {
+            let mut own: Vec<usize> = (self.selected.iter().copied())
+                .filter(|&i| self.items.get(i).is_some_and(|it| d.items.contains(&it.id)))
+                .collect();
+            if own.len() == d.items.len() {
+                own.sort_unstable();
+                return own;
+            }
+        }
+        let ids: HashSet<ItemId> = d.items.iter().copied().collect();
+        (self.items.iter().enumerate())
+            .filter(|(_, it)| ids.contains(&it.id))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Where a drag of our own puts its icons at a client-pixel point of a 手动 fence. Where
+    /// the icons make room the cell under the pointer is the room, so the dragged picture
+    /// stands in it; elsewhere the nearest cell boundary, where the caret shows.
+    pub(super) fn room_insertion(&self, x_px: i32, y_px: i32, d: &InternalDrag) -> Option<usize> {
+        if !self.makes_room() {
+            return self.insertion_at(x_px, y_px);
+        }
+        if !self.takes_insertion(x_px, y_px) {
+            return None;
+        }
+        let own = self.dragged_here(d);
+        let rest = self.items.len() - own.len();
+        let scale = self.scale();
+        let (cw, _) = self.content_size_px();
+        let preview = self.layout_of(cw as f32 / scale, rest + d.items.len());
+        let x = (x_px - self.content_x) as f32 / scale;
+        let y = (y_px - self.content_y) as f32 / scale - preview.fixed_top();
+        if y < 0.0 {
+            return None;
+        }
+        let Some(cell) = preview.hit_test(x, y + self.scroll_y, rest + d.items.len()) else {
+            // Beside the cells (the padding, the room after the last icon): the nearest
+            // boundary, as without a room.
+            return self.insertion_at(x_px, y_px);
+        };
+        // The display index that leaves `cell` icons before the dragged ones.
+        Some(nth_not_in(&own, cell.min(rest)).min(self.items.len()))
+    }
+
+    /// The icons make room where a drag of our own would put
+    /// its icons (`insert`) once the pointer has rested there for `DROP_ROOM_DWELL_MS` (a drag
+    /// that crosses the fence or is still on its way moves nothing), and close it when the drag leaves or ends.
+    /// They glide with the standard motion and take their places at once with animations off.
+    /// `hold`: the pointer is on an icon that takes the drop (a folder, a program): the room
+    /// stays as it is, so that icon does not glide away from under the pointer.
+    /// Returns whether this fence shows the place by making room (then no caret).
+    pub(super) fn set_drop_gap(&mut self, insert: Option<usize>, hold: bool) -> bool {
+        let internal = FenceDropHandler::internal().is_some();
+        let room = insert.is_some() && internal && self.makes_room();
+        let wanted = insert.filter(|_| room);
+        let held = wanted.is_none() && hold && internal && self.gap.is_some();
+        if held || wanted == self.gap.as_ref().map(|g| g.at) {
+            if self.gap_wait.take().is_some() {
+                window::kill_timer(self.hwnd, TIMER_DROP_ROOM);
+            }
+        } else if wanted.is_none() {
+            if self.gap_wait.take().is_some() {
+                window::kill_timer(self.hwnd, TIMER_DROP_ROOM);
+            }
+            self.open_gap(None, true);
+        } else if let Some(at) = wanted {
+            // The pointer has to rest: the wait starts again when it comes to another place
+            // or goes on by more than a few pixels. A folder approached from the icon beside
+            // it would otherwise glide away just before the pointer reaches it. With
+            // animations off too: the icons then change places at once after the rest. (They
+            // did so at every move of the pointer, and a folder, a program or a zip file
+            // stepped aside the moment the pointer came into its cell: the icon let go on
+            // its place landed beside it.)
+            let c = window::cursor_pos();
+            let rest = (DROP_ROOM_REST_DIP * self.scale()) as i32;
+            let resting = self.gap_wait.is_some_and(|(waits, p)| {
+                waits == at && (p.0 - c.x).abs().max((p.1 - c.y).abs()) <= rest
+            });
+            if !resting {
+                self.gap_wait = Some((at, (c.x, c.y)));
+                window::set_timer(self.hwnd, TIMER_DROP_ROOM, DROP_ROOM_DWELL_MS);
+            }
+        }
+        room
+    }
+
+    /// Makes the room before display index `at`, moves it there from another place, or closes
+    /// it (`None`). Only the icons that stand, or will stand, within one viewport of the
+    /// visible part glide (as in `replace_items`); the others take their places at once.
+    /// `refit`: an auto-height fence follows the room with its height; not when the room
+    /// closes because the dragged icons land in it (the fence keeps the height it took).
+    pub(super) fn open_gap(&mut self, at: Option<usize>, refit: bool) {
+        let drag = FenceDropHandler::internal();
+        let wanted = match (at, &drag) {
+            (Some(at), Some(d)) => Some((at, d)),
+            _ => None,
+        };
+        if wanted.map(|(at, _)| at) == self.gap.as_ref().map(|g| g.at) {
+            return;
+        }
+        let len = self.items.len();
+        // The order a drop here gives (`AppState::reorder_items`, `move_items_at`): the
+        // dragged icons before display index `at`, counted without the dragged ones.
+        let new = wanted.map(|(at, d)| {
+            let own = self.dragged_here(d);
+            let before = own.iter().filter(|&&i| i < at).count();
+            DropGap {
+                at,
+                room: at.saturating_sub(before).min(len - own.len()),
+                n: d.items.len(),
+                own,
+            }
+        });
+        let scale = self.scale();
+        let (cw, _) = self.content_size_px();
+        let width = cw as f32 / scale;
+        let layout = self.layout(width);
+        let view_h = self.scroll_view_h(&layout);
+        let old_preview = self.gap_layout(width);
+        let new_preview = new.as_ref().map(|g| self.layout_of(width, g.cells(len)));
+        // The room of another fence's icons may have pushed rows out of view, and the wheel
+        // or the edge scroll of the drag went to them: when it closes, the content ends
+        // above the scroll offset. The redraw would put the offset back and the icons
+        // jumped by that much in one frame before they glide. The offset goes there now and
+        // every icon starts from where it stands on screen (as `replace_items` does when
+        // rows are deleted at the end of the content).
+        let scroll_back = if new.is_none() && self.scroll_anim.is_none() {
+            (self.scroll_y - layout.max_scroll(view_h)).max(0.0)
+        } else {
+            0.0
+        };
+        self.scroll_y -= scroll_back;
+        // An icon stands at most a room's width from its own cell, before and after.
+        let reach = |g: Option<&DropGap>| g.map_or(0, |g| g.n + g.own.len());
+        let reach = reach(self.gap.as_ref()).max(reach(new.as_ref()));
+        let near = super::render::band_range(
+            &layout,
+            len,
+            self.scroll_y - view_h,
+            self.scroll_y + scroll_back + 2.0 * view_h,
+        );
+        let range = near.start.saturating_sub(reach)..(near.end + reach).min(len);
+        let dragged: Vec<usize> = (self.gap.iter().chain(new.iter()))
+            .flat_map(|g| g.own.iter().copied())
+            .filter(|i| !range.contains(i))
+            .collect();
+        let now = Instant::now();
+        let (mut looked_at, mut gliding) = (0usize, 0usize);
+        for i in range.chain(dragged) {
+            looked_at += 1;
+            let id = self.items[i].id;
+            let c = layout.cell(i);
+            let prev = self.item_motion.get(&id).copied();
+            let from = prev.map_or_else(
+                || self.rest_origin(i, &c, old_preview.as_ref()),
+                |m| (m.x.value_at(now), m.y.value_at(now)),
+            );
+            let from = (from.0, from.1 - scroll_back);
+            let to = match (&new, &new_preview) {
+                (Some(g), Some(p)) => {
+                    let pc = p.cell(g.cell_of(i));
+                    (pc.x, pc.y)
+                }
+                _ => (c.x, c.y),
+            };
+            if (from.0 - to.0).abs() <= 0.5 && (from.1 - to.1).abs() <= 0.5 {
+                continue;
+            }
+            let glide = |a: f32, b: f32| {
+                self.motion
+                    .tween(a, b, motion::FAST, Curve::PointToPoint, now)
+            };
+            let m = super::items::ItemMotion {
+                x: glide(from.0, to.0),
+                y: glide(from.1, to.1),
+                alpha: prev.map_or(Tween::at(1.0, now), |m| m.alpha),
+            };
+            self.item_motion.insert(id, m);
+            gliding += 1;
+        }
+        tracing::debug!(
+            fence = %self.fence_id,
+            at = ?new.as_ref().map(|g| g.at),
+            cell = ?new.as_ref().map(|g| g.room),
+            dragged = new.as_ref().map_or(0, |g| g.n),
+            icons = len,
+            looked_at,
+            gliding,
+            scroll_back,
+            animated = self.motion.enabled(),
+            "drag over a place between the icons: {}",
+            if new.is_some() { "they make room there" } else { "the room closes" }
+        );
+        // An auto-height fence is as tall as its icons. With a room for icons of another
+        // fence it grows to the height it has after the drop (its last row went out of view
+        // behind a scroll bar until then), and goes back when the room closes.
+        let cells = |g: Option<&DropGap>| g.map_or(len, |g| g.cells(len));
+        let (cells_before, cells_now) = (cells(self.gap.as_ref()), cells(new.as_ref()));
+        self.gap = new;
+        if self.auto_height && cells_before != cells_now {
+            tracing::debug!(
+                fence = %self.fence_id,
+                cells_before,
+                cells_now,
+                refit,
+                "room for dragged icons in an auto-height fence: {}",
+                if refit { "its height follows" } else { "the icons land in it, the height stays" }
+            );
+            if refit {
+                self.queue.push(Command::DropRoomResized(self.fence_id));
+            }
+        }
+        if gliding > 0 {
+            self.frames.request();
         }
     }
 
@@ -1680,11 +2104,22 @@ impl FenceViewState {
         let now = Instant::now();
         let plate_before = self.plate_visible_target();
         let chrome_changed = self.drop_tab != tab;
-        let content_changed =
-            self.drop_item != folder || self.drop_insert != insert || self.drop_hover != wash;
+        let content_changed = self.drop_item != folder || self.drop_hover != wash;
+        let insert_moved = self.drop_insert != insert;
         self.drop_tab = tab;
         self.drop_item = folder;
         self.drop_insert = insert;
+        let hold = spot.is_some_and(|s| s.tab.is_none() && (s.folder.is_some() || s.on_item));
+        let room_before = self.gap.as_ref().map(|g| g.at);
+        let room = self.set_drop_gap(insert, hold);
+        // A new place between the icons moves the caret. Where the icons make room instead
+        // there is no caret, and nothing new to draw until the room is there (its timer
+        // draws it): every cell the pointer crossed drew the whole content once, 1.0 ms on a
+        // fence of 1920 x 1140 px and 2.5 ms with Liquid Glass.
+        let caret_idle = self.caret_alpha.target() == 0.0 && self.caret_alpha.is_done(now);
+        let content_changed = content_changed
+            || room_before != self.gap.as_ref().map(|g| g.at)
+            || (insert_moved && !(room && caret_idle));
         if self.drop_hover != wash {
             // Fluent fade in (83 ms) / direct exit (167 ms) for the fence-wide wash + ring.
             self.drop_hover = wash;
@@ -1701,7 +2136,9 @@ impl FenceViewState {
         if insert.is_some() {
             self.caret_shown = insert;
         }
-        let caret_to = insert.is_some() as u8 as f32;
+        // The room the icons make says where the drop goes: the caret shows only where they
+        // make none (a fence grouped by date).
+        let caret_to = (insert.is_some() && !room) as u8 as f32;
         if (self.caret_alpha.target() - caret_to).abs() > f32::EPSILON {
             self.caret_alpha
                 .retarget(caret_to, self.anim_dur(motion::FASTER), Curve::Linear, now);
@@ -1765,7 +2202,8 @@ impl FenceViewState {
     /// DefView answers this way for a small selection footprint). None = let the shell use its
     /// default image — the thumbnail stack with the item-count badge — which Explorer also
     /// falls back to for more than `DRAG_IMAGE_MAX_ITEMS` items or a footprint wider / taller
-    /// than `DRAG_IMAGE_MAX_DIP`, so the image never blankets the drop target.
+    /// than `DRAG_IMAGE_MAX_DIP`, so the image never blankets the drop target. In 列表 and
+    /// 详细信息 a row's picture is cut at that width (icon and the start of the name).
     pub(super) fn render_drag_image(&self) -> Option<DragImage> {
         if self.rolled_up || self.selected.is_empty() {
             return None;
@@ -1789,7 +2227,10 @@ impl FenceViewState {
                 let c = layout.cell(i);
                 let (x, w) = match layout {
                     ItemLayout::Grid(_) => (c.x, c.w),
-                    ItemLayout::Rows { .. } => (0.0, width_dip),
+                    // A row's picture is its first part, no wider than the limit: the whole
+                    // row of a fence wider than that fell back to the shell's large card,
+                    // which covered four rows around the pointer.
+                    ItemLayout::Rows { .. } => (0.0, width_dip.min(DRAG_IMAGE_MAX_DIP)),
                 };
                 (
                     i,
@@ -1894,6 +2335,7 @@ impl FenceViewState {
                             drop_target: 0.0,
                             alpha: 1.0,
                             icon_alpha: 1.0,
+                            icon_scale: 1.0,
                             full_label: None,
                             label_inset: super::render::label_inset(item.label_wide),
                         }
@@ -1918,6 +2360,9 @@ impl FenceViewState {
                     selection_inactive: 0.0,
                     items_bottom: f32::INFINITY,
                     plates_right: f32::INFINITY,
+                    corner_mark: None,
+                    // A picture drawn once, for the drag: no kept pictures of names for it.
+                    names_as_text: true,
                 };
                 rt.draw(|session| {
                     session.set_transform(&transform);
@@ -1958,6 +2403,7 @@ impl FenceViewState {
                             drop_target: 0.0,
                             alpha: 1.0,
                             icon_alpha: 1.0,
+                            icon_scale: 1.0,
                         }
                     })
                     .collect();
@@ -1966,7 +2412,8 @@ impl FenceViewState {
                     group_headers: &[],
                     columns: RowColumns {
                         name_x: cols.name_x - l,
-                        name_w: cols.name_w,
+                        // The name ends with the picture.
+                        name_w: cols.name_w.min((bw - (cols.name_x - l)).max(0.0)),
                         date: cols.date.map(|(x, w)| (x - l, w)),
                         type_: cols.type_.map(|(x, w)| (x - l, w)),
                         size: cols.size.map(|(x, w)| (x - l, w)),

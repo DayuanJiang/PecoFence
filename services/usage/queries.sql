@@ -85,3 +85,39 @@ FROM (
 )
 GROUP BY theme
 ORDER BY installations DESC;
+
+
+-- 7. How the runs ended that a start found crashed or cut off, in the last 7 days (the three
+--    words are sent from version 0.5.2; a day's report has those of the last such run).
+SELECT app,
+       json_extract_scalar(health, '$.crashed') AS crashed,
+       json_extract_scalar(health, '$.crashKind') AS kind,
+       json_extract_scalar(health, '$.crashIn') AS code_of,
+       json_extract_scalar(health, '$.stoppedIn') AS stopped_in,
+       count(*) AS reports,
+       count(DISTINCT id) AS installations
+FROM pecofence_usage.reports
+WHERE day >= date_format(current_date - interval '7' day, '%Y-%m-%d')
+  AND json_extract_scalar(health, '$.stoppedIn') IS NOT NULL
+GROUP BY 1, 2, 3, 4, 5
+ORDER BY reports DESC;
+
+
+-- 8. Plugin installs asked for on Settings › 小工具 in the last 30 days, per plugin (from
+--    version 0.5.2). The key is '<plugin>.started' (安装 clicked, the warning opens),
+--    '<plugin>.done', or '<plugin>.failed.<refused|network|check|other>'.
+SELECT split_part(element_at(e, 3), '.', 1) AS plugin,
+       count_if(split_part(element_at(e, 3), '.', 2) = 'started') AS started,
+       count_if(split_part(element_at(e, 3), '.', 2) = 'done') AS done,
+       count_if(split_part(element_at(e, 3), '.', 2) = 'failed') AS failed,
+       count_if(split_part(element_at(e, 3), '.', 3) = 'refused') AS refused,
+       count_if(split_part(element_at(e, 3), '.', 3) = 'network') AS network,
+       count_if(split_part(element_at(e, 3), '.', 3) = 'check') AS check_failed,
+       count_if(split_part(element_at(e, 3), '.', 3) = 'other') AS other,
+       count(DISTINCT id) AS installations
+FROM pecofence_usage.reports
+CROSS JOIN UNNEST(events) AS t (e)
+WHERE day >= date_format(current_date - interval '30' day, '%Y-%m-%d')
+  AND e[2] = 'plugin_install'
+GROUP BY 1
+ORDER BY started DESC;

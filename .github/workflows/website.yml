@@ -1,5 +1,7 @@
 # Builds the product site and uploads it to the Cloudflare Pages project "pecofence"
-# (direct upload, no Git integration). Requires two repository secrets:
+# (direct upload, no Git integration). The build copies the plugin store into plugins/ (the app's
+# third address), so the plugin repository's index workflow starts this after each publish, as
+# the release workflow does after a release. Requires two repository secrets:
 #   CLOUDFLARE_API_TOKEN   token with "Cloudflare Pages: Edit" on the account
 #   CLOUDFLARE_ACCOUNT_ID  the account id shown by `wrangler whoami`
 name: Website

@@ -211,7 +211,7 @@ foreach ($combo in @(@('fluent', 'en'), @('liquidGlass', 'en'), @('fluent', 'zh-
   if ($lang -eq 'en') {
     $want = '^Roll up \| Rename \| - \| View \| Sort by \| New \| Paste \| Tabs \| - \| (Fit to content \| )?Lock position and size \| Fence options… \| Delete fence \| - \| Add to desktop$'
   } else {
-    $want = '^收起 \| 重命名… \| - \| 视图 \| 排序方式 \| 新建 \| 粘贴 \| 标签页 \| - \| (适应内容大小 \| )?锁定位置和大小 \| 栅栏选项… \| 删除栅栏 \| - \| 添加到桌面$'
+    $want = '^收起 \| 重命名 \| - \| 视图 \| 排序方式 \| 新建 \| 粘贴 \| (撤销 \| )?标签页 \| - \| (适应内容大小 \| )?锁定位置和大小 \| 栅栏选项… \| 删除栅栏 \| - \| 添加到桌面$'
   }
   Check "$style $lang fence menu in the new order" ((PlainLine $line) -match $want) $line
   Shot "m-$style-$lang-menu"
@@ -550,7 +550,8 @@ Shot 'p-search-en'
 PageType '#settingsSearch' ''
 Pf settings set language zh-CN | Out-Null
 $zh = JsWait "(() => { const t = document.querySelector('[data-bind=featureTips]'); return !!t && t.closest('.card').querySelector('.t').textContent === '功能提示'; })()" 10
-$zhText = Js "document.querySelector('[data-bind=featureTips]').closest('.card').innerText"
+# The description is the tip of the row's info mark: in the document, not drawn in the row.
+$zhText = Js "document.querySelector('[data-bind=featureTips]').closest('.card').textContent"
 Check 'in Chinese: 功能提示 with its description' ($zh -and $zhText -match '每条只出现一次') $zhText
 PageRect '[data-bind=featureTips]' | Out-Null
 Start-Sleep -Milliseconds 500

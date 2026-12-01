@@ -10,6 +10,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 pub const WM_APP_COMMAND: u32 = msg::WM_APP + 1;
+/// File Explorer opens up to this many selected files with Enter and none beyond that; the
+/// fences ask before they open more (`Command::LaunchItems`, the item menu's 打开).
+pub const MANY_OPENS: usize = 15;
 /// A folder watcher queued events; `wparam != 0` asks for a desktop sync whatever the batch
 /// holds (a menu verb that changed a namespace item).
 pub const WM_APP_FS_CHANGED: u32 = msg::WM_APP + 2;
@@ -37,8 +40,22 @@ pub const WM_APP_PEEK_FOCUSED: u32 = msg::WM_APP + 11;
 pub const WM_APP_SHELL_CHANGED: u32 = msg::WM_APP + 12;
 /// Posted by the worker that decoded another virtual desktop's wallpaper in advance.
 pub const WM_APP_PREWARM_DONE: u32 = msg::WM_APP + 13;
-/// wparam 0: the live wallpaper capture worker finished; 1: the desktop came to the front.
+/// wparam 0: the live wallpaper capture worker finished; 1: the desktop came to the front;
+/// 2: fences that were hidden show again (`fences_shown_again`).
 pub const WM_APP_LIVE_WALLPAPER: u32 = msg::WM_APP + 14;
+
+/// The control window, once the App runs.
+pub static CONTROL: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Fences that were hidden show again: a live wallpaper's stream is looked at right away,
+/// so their glass has the picture as it is now.
+pub fn fences_shown_again() {
+    let control = CONTROL.load(std::sync::atomic::Ordering::Relaxed);
+    if control != 0 {
+        let control = HWND(control as *mut core::ffi::c_void);
+        pecofence_platform::window::post_message(control, WM_APP_LIVE_WALLPAPER, 2, 0);
+    }
+}
 /// Sent to a fence window while another fence is dragged over it: returns the width in device
 /// px of its left tab column (0 without one). Such a fence has no title row; its column takes
 /// the merge drop instead, also while the fence is collapsed to it.
@@ -66,6 +83,10 @@ pub const WM_APP_SMART_FS: u32 = msg::WM_APP + 33;
 /// A save of the configuration failed on the saver thread (`state::saver_for`); the App takes
 /// the failure and says so on the tray.
 pub const WM_APP_SAVE_FAILED: u32 = msg::WM_APP + 23;
+/// An icon's name box is on screen: a worker thread waited for Windows' next frame after the
+/// box was painted (`rename::notify_when_shown`), and the fence may now draw the icon without
+/// its name.
+pub const WM_APP_NAME_BOX_SHOWN: u32 = msg::WM_APP + 24;
 /// A mouse press anywhere while a fence is zoomed (`fence_window/zoom.rs`; lParam the screen
 /// point, x in the low word and y in the high word).
 pub const WM_APP_ZOOM_PRESS: u32 = msg::WM_APP + 45;
@@ -86,6 +107,20 @@ pub enum TransferMode {
 pub struct DesktopDrop {
     pub cursor: (i32, i32),
     pub centres: Vec<(ItemId, (i32, i32))>,
+    /// Let go on the bare desktop, outside every fence window (not on the icons of 「桌面」).
+    pub bare: bool,
+}
+
+/// Where files of another program were let go on a fence (a real drop, not a paste): they are
+/// selected there once they show, as File Explorer selects what was dropped into a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropPlace {
+    /// Let go between the icons of a 手动 fence: the display index of the icon the insertion
+    /// line stood before. None = after the others.
+    pub at: Option<usize>,
+    /// The pointer at the release (unscrolled content DIPs of the fence's window): the icons
+    /// glide in from there. None with Windows' animations off, or on another tab's pill.
+    pub from: Option<(f32, f32)>,
 }
 
 #[derive(Debug)]
@@ -116,6 +151,18 @@ pub enum Command {
         from: FenceId,
         inside: bool,
     },
+    /// Open more than [`MANY_OPENS`] selected items of `from` at once (Enter): the app asks
+    /// first, then opens each as `LaunchItem` does.
+    LaunchItems {
+        items: Vec<ItemId>,
+        from: FenceId,
+    },
+    /// 以管理员身份运行 (Ctrl+Shift+Enter) on a selection: the single program, batch file or
+    /// shortcut to one starts through Windows' UAC prompt; anything else is ignored.
+    RunAsAdmin {
+        fence: FenceId,
+        items: Vec<ItemId>,
+    },
     /// Move `items` into `to` (internal drag or menu). `at`: dropped between the icons of a
     /// 手动 fence, they go before that display index (counted before they arrived); None = after
     /// the others.
@@ -142,6 +189,12 @@ pub enum Command {
     /// An OLE drag out of a fence ended with a Move/Copy performed by a foreign target: resync
     /// the desktop right away instead of waiting for the watcher.
     DragOutFinished,
+    /// Icons dragged out of a fence are held over the bare desktop at `pt` (screen px): the
+    /// App notes the fence beside that point that would take them (`Behavior::drag_beside`),
+    /// which the drag picture then names. Sent with `push_now` from the drop source.
+    DragOverDesktop {
+        pt: (i32, i32),
+    },
     /// Folder portal: open a subfolder inside the portal / go one level up.
     PortalEnter {
         fence: FenceId,
@@ -155,6 +208,9 @@ pub enum Command {
     /// The pointer came onto a fence: a folder it shows, or a folder a smart fence searches,
     /// that was renamed or deleted since is noticed now, before a click on one of its icons.
     PortalPointerIn(FenceId),
+    /// The pointer left a fence window: a fence sorted by open count that kept its order
+    /// while the pointer was on it takes the new one now (`App::note_opened`).
+    PointerLeftFence(FenceId),
     /// Tab / Shift+Tab in fence window `from`: the keyboard moves to the next / previous
     /// fence in reading order. A null `from` is the Peek's first Tab or arrow key, which no
     /// fence received: the first fence (the last one for Shift+Tab).
@@ -220,12 +276,24 @@ pub enum Command {
     /// 像桌面一样排列: the icons of 「桌面」 that glided or faded out are at rest; its window,
     /// which reached to them meanwhile, fits its cells again.
     DesktopIconsAtRest,
+    /// Files are about to appear on the desktop that were let go at `pt` of the bare desktop
+    /// (screen px): their icons go to the cell there, as what the desktop's menu makes goes
+    /// under the right-click. Known for a drag out of a fence that ended there with a copy or
+    /// a shortcut (Ctrl, Alt: Explorer makes the new file); `guessed` for a drag out of
+    /// another program, which is only heard as a mouse release over the bare desktop
+    /// (`watch_desktop_drops`) and stands for a few seconds.
+    NewDesktopIconsAt {
+        pt: pecofence_platform::POINT,
+        guessed: bool,
+    },
     /// Files dropped from Explorer onto a fence with the effect the drop reported (Explorer's
     /// modifier table: Ctrl copy, Alt / Ctrl+Shift shortcut, otherwise move).
     ExternalDrop {
         paths: Vec<PathBuf>,
         to: FenceId,
         mode: TransferMode,
+        /// Some for files let go on the fence with the mouse (`DropPlace`); None for a paste.
+        place: Option<DropPlace>,
     },
     /// A link dragged from a browser onto a fence: create an Internet Shortcut (.url) like
     /// Explorer does, and file it into `to` (or write it into `folder`, the folder item it was
@@ -235,6 +303,8 @@ pub enum Command {
         name: Option<String>,
         to: FenceId,
         folder: Option<PathBuf>,
+        /// Where it was let go on the fence (`DropPlace`).
+        place: Option<DropPlace>,
     },
     /// Files, a text or a link dropped on plugin fence `fence` (its plugin takes them), on its
     /// row `row`, or at `point` of its web page (DIPs): its `drop` event.
@@ -262,6 +332,8 @@ pub enum Command {
         to: FenceId,
         landed: Vec<PathBuf>,
         on_desktop: bool,
+        /// Where it was let go on the fence (`DropPlace`).
+        place: Option<DropPlace>,
     },
     /// Right-click on the Details header: column visibility menu at screen coordinates.
     HeaderMenu {
@@ -305,6 +377,8 @@ pub enum Command {
     ItemMenu {
         fence: FenceId,
         items: Vec<ItemId>,
+        /// The item under the pointer or with the keyboard focus, when it is one of `items`.
+        lead: Option<ItemId>,
         x: i32,
         y: i32,
     },
@@ -315,7 +389,7 @@ pub enum Command {
     /// A fence just made has faded in: its title opens for editing
     /// (`FenceWindow::rename_after_fade_in`).
     BeginFenceRename(FenceId),
-    /// F2 while the pointer is on a fence's title row: its name box opens, as 「重命名…」 in
+    /// F2 while the pointer is on a fence's title row: its name box opens, as 「重命名」 in
     /// its menu does.
     EditFenceName(FenceId),
     /// F2 / menu on a single selected item: open the inline rename popup.
@@ -324,13 +398,29 @@ pub enum Command {
         item: ItemId,
     },
     /// The rename popup committed a new display name for an item (file gets renamed).
+    /// `restore_focus` holds the fence of the item when the popup had the keyboard as it
+    /// closed (Enter, or the view scrolling under it), else None (a click elsewhere).
     RenameItemCommit {
         item: ItemId,
         name: String,
+        restore_focus: Option<FenceId>,
+    },
+    /// The item rename popup closed without committing (Esc, another name box opening).
+    /// `restore_focus`: it had the keyboard as it closed.
+    ItemRenameCancelled {
+        fence: FenceId,
+        item: ItemId,
+        restore_focus: bool,
     },
     /// Enter in the rename popup with a name holding a reserved character: the editor stays
     /// open, the App says why.
     RenameItemInvalid,
+    /// Enter in the rename popup of an item with any other name: the App closes the popup
+    /// (which commits), or keeps it open and says why under it (another file has the name).
+    RenameItemEnter {
+        item: ItemId,
+        name: String,
+    },
     /// Close the open inline rename popup (the view scrolled under it): commit or cancel.
     EndItemRename {
         commit: bool,
@@ -377,6 +467,12 @@ pub enum Command {
     WebPageReload {
         page: std::rc::Weak<crate::web_plugin::WebFence>,
         uri: String,
+    },
+    /// 网页层: a page shows a web notification (`notify`): PecoFence's corner card, as `pf.notify`.
+    WebNotification {
+        fence: FenceId,
+        title: String,
+        body: String,
     },
     /// 网页层: a page's browser or render process ended, or the page hung.
     WebPageFailed {
@@ -526,6 +622,11 @@ pub enum Command {
     },
     /// Offer a fence with these screen bounds (a desktop marquee that touched no fence).
     NewFenceRect(RECT),
+    /// 「桌面」's "+N" mark was clicked: these icons found no cell on the screen and go into a
+    /// new fence.
+    DesktopSpillClicked {
+        items: Vec<ItemId>,
+    },
     /// The buttons that offer were clicked, or went away.
     MarqueeOffer(crate::marquee_offer::OfferEvent),
     /// A press / drag / release on the empty desktop: selects the fences the marquee touches.
@@ -554,8 +655,12 @@ pub enum Command {
     /// thread waits for its answer (File Explorer's 「替换或跳过文件」, #238): the Peek ends at
     /// once, so its dimmer and the floating fences do not cover the question.
     PeekDropElsewhere,
-    /// Text typed during a Peek while the search box did not have the keyboard yet: opens the
-    /// box with it, or adds it to the box.
+    /// A mouse button went down in a fence during a Peek while the search box had the keyboard
+    /// (feedback #240): the keyboard goes to the dimmer, which hands the keys a fence uses
+    /// (Delete, F2, Ctrl+C / X / V, Enter, the arrows) on to that fence.
+    PeekKeysToFence,
+    /// Text typed during a Peek while the search box did not have the keyboard: opens the
+    /// box with it, or adds it to the box, which takes the keyboard.
     PeekSearchType(String),
     /// The Peek search box text changed.
     PeekSearchChanged,
@@ -614,6 +719,10 @@ pub enum Command {
     /// A zoom ended (`fence_window/zoom.rs`): the fence's auto height, which waited, is
     /// measured again.
     ZoomEnded(FenceId),
+    /// The icons of an auto-height fence made room for dragged icons of another fence, or
+    /// that room closed (`DropGap`): the window is as tall as its icons with the room
+    /// (`App::follow_drop_room`; the layout keeps the fence's own height).
+    DropRoomResized(FenceId),
     /// Details-view header click: sort by that column (again = reverse).
     SortColumn {
         fence: FenceId,

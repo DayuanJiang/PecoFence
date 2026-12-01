@@ -47,6 +47,7 @@ const CODE_TEXT_FIELDS: &[&str] = &[
     "by",
     "class",
     "command",
+    "controls",
     "effect",
     "family",
     "file_ext",
@@ -690,6 +691,8 @@ mod tests {
         ("class", "%desktop::class_name(h)"),
         // Explorer's desktop windows: class names, handles and counts.
         ("layers", "%desktop::describe_desktop_windows()"),
+        // dialogs::file_list_controls: window classes and control ids of a dialog's controls.
+        ("controls", "controls.as_deref()"),
         ("command", "name"), // `Command` variant name
         // A plugin's command id: from its reviewed plugin.json (letters, digits, -).
         ("command", "command"),
@@ -709,6 +712,8 @@ mod tests {
         ("effect", "?effect"), // DropEffect enum
         ("effect", "?outcome.effect"), // DropEffect enum (a drag out of a plugin row)
         ("family", "%f.family"), // installed font family
+        // menu_w11: the family of the menus' text, Windows' menu font or a Han UI face.
+        ("family", "family.as_str()"),
         // shell::log_ext: an extension of up to 10 ASCII letters and digits, `other`, `none`.
         ("file_ext", "ext.as_str()"),
         ("target_ext", "target_ext.as_deref()"),

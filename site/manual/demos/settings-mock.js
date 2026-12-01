@@ -25,6 +25,7 @@
         min: svg('0 0 10 10', `<path d="M.5 5h9" ${stroke} stroke-width="1"/>`),
         max: svg('0 0 10 10', `<rect x="1" y="1" width="8" height="8" rx="1" ${stroke} stroke-width="1"/>`),
         close: svg('0 0 10 10', `<path d="m1 1 8 8M9 1 1 9" ${stroke} stroke-width="1"/>`),
+        info: svg('0 0 12 12', `<circle cx="6" cy="6" r="5" ${stroke} stroke-width="1"/><path d="M6 5.5v3" ${stroke} stroke-width="1.1"/><circle cx="6" cy="3.6" r=".7" fill="currentColor"/>`),
         ok: svg('0 0 12 12', '<circle cx="6" cy="6" r="6" fill="#0f7b0f"/><path d="m3.4 6.2 1.7 1.7 3.5-3.6" fill="none" ' +
             'stroke="#fff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>'),
     };
@@ -175,9 +176,12 @@
         return b;
     };
 
-    // A settings card: optional glyph, title and description, controls added with ctrl().
+    // A settings card: optional glyph and title, controls added with ctrl(). `s` is the row's
+    // explanation: as on the page it does not show in the row, an info mark after the title
+    // stands for it (the page shows it as that mark's tip). With `keep` the line shows under the
+    // title, as the page keeps it: data, a state, a list's own text.
     // `textW` keeps the text clear of the controls on the right.
-    function card(pg, { ic, t, s, h = 40, textW = 190, indent = 0, gap = 3 }) {
+    function card(pg, { ic, t, s, keep = false, h = 40, textW = 190, indent = 0, gap = 3 }) {
         const b = block(pg, 'set-card', h, gap);
         const x0 = ic ? 34 : 12 + indent;
         b.x0 = x0;
@@ -186,18 +190,23 @@
             const g = el('span', 'set-ic', b.n, ic);
             g.style.top = (h / 2 - 6.5) + 'px';
         }
-        const ty = s ? h / 2 - 14 : h / 2 - 7.5;
+        const line = s != null && keep;
+        const ty = line ? h / 2 - 14 : h / 2 - 7.5;
         if (t != null) {
             b.t = el('div', 'set-t', b.n, T(t));
             b.t.style.left = x0 + 'px';
             b.t.style.top = ty + 'px';
             b.t.style.width = textW + 'px';
         }
-        if (s != null) {
+        if (line) {
             b.s = el('div', 'set-s', b.n, T(s));
             b.s.style.left = x0 + 'px';
             b.s.style.top = (ty + 15) + 'px';
             b.s.style.width = textW + 'px';
+        } else if (s != null && t != null) {
+            b.info = el('span', 'set-info', b.n);   // placed after the title's last character by fitText
+            b.info.innerHTML = ICON.info;
+            b.info.title = T(s);
         }
         return b;
     }
@@ -215,11 +224,19 @@
         for (const n of [b.t, b.s]) {
             if (!n) continue;
             const top = parseFloat(n.style.top) || 0, bottom = top + 15;
-            let lim = b.textW;
+            let lim = b.textW, room = b.pg.cardW - b.x0 - 6;   // room: to the card's edge or a control on the line
             for (const c of b.ctrls) {
                 if (!FIT.some(k => c.n.classList.contains(k)) || c.top >= bottom || c.top + c.h <= top) continue;
                 const x = c.left != null ? c.left : b.pg.cardW - c.right - c.w;
-                if (x > b.x0) lim = Math.min(lim, x - b.x0 - (GAP[c.n.classList[0]] || 0));
+                if (x > b.x0) room = Math.min(room, x - b.x0 - (GAP[c.n.classList[0]] || 0));
+            }
+            lim = Math.min(lim, room);
+            // The info mark follows the title's last character, in the room beside the title; the
+            // title gives way only when the two do not fit.
+            if (n === b.t && b.info) {
+                lim = Math.min(lim, room - 14);
+                b.tw = b.tw || natW(n);
+                Object.assign(b.info.style, { left: b.x0 + Math.min(b.tw || lim, Math.max(0, lim)) + 3 + 'px', top: top + 2 + 'px' });
             }
             n.style.width = Math.max(0, lim) + 'px';
         }
@@ -403,9 +420,10 @@
 
     // ---------- the 常规 page (top of it) ----------
 
-    // 语言 › 显示语言; 外观: 主题风格 tiles (the page's own Fluent / Liquid Glass / 自定义 previews),
-    // 颜色模式, 文字颜色, 标题对齐, 自动隐藏滚动条; 图标 › 默认图标大小. With `custom` the 自定义 tile
-    // is chosen and its row (the first theme file, 打开主题文件夹, 写法说明) shows in the same card.
+    // 语言 › 显示语言; 外观: 主题风格 tiles (the first row of the page's cards: Fluent, Liquid Glass
+    // and the ready-made theme 纯色; the page has 磨砂玻璃, 暖色 and 夜蓝 in a second row),
+    // 颜色模式, 文字颜色, 标题对齐, 自动隐藏滚动条; 图标 › 默认图标大小. With `custom` no tile is
+    // chosen and the row of theme files (a file, 打开主题文件夹, 写法说明) shows in the same card.
     // Returns the page and its three tiles (draw with drawTiles).
     function generalPage(w, { custom = false } = {}) {
         const g = page(w, 'general');
@@ -419,12 +437,12 @@
         style.t.style.top = '10px';
         style.n.querySelector('.set-ic').style.top = '11px';
         const tw = Math.floor((g.cardW - 34 - 12 - 16) / 3);
-        const tiles = [['fl', 'Fluent · 经典'], ['lg', 'Liquid Glass · 液态玻璃'], ['cu', '自定义 · 主题文件']].map(([k, cap], i) => {
+        const tiles = [['fl', 'Fluent · 经典'], ['lg', 'Liquid Glass · 液态玻璃'], ['so', '纯色']].map(([k, cap], i) => {
             const c = ctrl(style, 'set-tile', tw, TILE_H, { left: 34 + i * (tw + 8), top: 32, label: null });
             const shot = el('div', 'set-shot', c.n);
-            const mini = el('div', 'set-mini ' + (k === 'cu' ? 'fl' : k), shot);
-            // .tile-custom .mini-fence: the Fluent panel with a dashed outline in place of its shadow
-            if (k === 'cu') Object.assign(mini.style, { boxShadow: 'none', outline: '1px dashed #8a8a8a', outlineOffset: '-1px' });
+            const mini = el('div', 'set-mini ' + (k === 'so' ? 'fl' : k), shot);
+            // 纯色: the Fluent panel as an opaque plate with a thin edge and smaller corners
+            if (k === 'so') Object.assign(mini.style, { background: '#f3f3f3', borderRadius: '3px', outline: '1px solid rgba(0, 0, 0, .2)', outlineOffset: '-1px' });
             el('span', 'set-mini-t', mini, T('工作空间'));
             [['folder', '\uE8B7'], ['', '\uE8A5'], ['sheet', '\uE9F9']].forEach(([cls, gl], j) => {
                 const ic = el('span', 'set-mini-i set-ic ' + cls, mini, gl);
@@ -460,9 +478,9 @@
         stack(g);
         return { g, tiles };
     }
-    // liquidGlass picks the Liquid Glass tile, else Fluent; a page built with `custom` keeps 自定义.
+    // liquidGlass picks the Liquid Glass tile, else Fluent; a page built with `custom` has none on.
     function drawTiles(tiles, liquidGlass, p, hover = true) {
-        const on = tiles.custom ? 2 : liquidGlass ? 1 : 0;
+        const on = tiles.custom ? -1 : liquidGlass ? 1 : 0;
         tiles.forEach((c, i) => {
             c.n.classList.toggle('on', i === on);
             c.n.classList.toggle('hot', hover && over(c, p));

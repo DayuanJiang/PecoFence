@@ -7,12 +7,97 @@
 //! `marquee_offer.rs`), unless 「在桌面空白处拖出矩形时显示「新建栅栏」按钮」 is off.
 
 use super::*;
-use crate::anchor::{MARQUEE_MIN_PX, MarqueeEvent};
+use crate::anchor::MarqueeEvent;
+
+/// Smallest rectangle (DIPs) that offers a new fence: a title with two icons side by side
+/// under it. It was 48 device pixels each way: a small drag by habit brought the buttons up,
+/// and the fence made from it (64 x 50) held neither an icon nor its own name box.
+const OFFER_MIN_W: f32 = 160.0;
+const OFFER_MIN_H: f32 = 128.0;
+
+/// [`OFFER_MIN_W`] x [`OFFER_MIN_H`] in device pixels at `dpi`.
+fn offer_min_px(dpi: u32) -> (i32, i32) {
+    let scale = dpi.max(96) as f32 / 96.0;
+    (
+        (OFFER_MIN_W * scale).round() as i32,
+        (OFFER_MIN_H * scale).round() as i32,
+    )
+}
+
+/// A rectangle drawn on the empty desktop (screen px) has room for a fence one can use, at
+/// the scale of the monitor it was drawn on.
+fn large_enough_for_a_fence(rect: RECT) -> bool {
+    let dpi = monitors::query(monitors::monitor_from_point(rect.left, rect.top))
+        .map_or(monitors::system_dpi(), |m| m.dpi);
+    let (min_w, min_h) = offer_min_px(dpi);
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    let fits = w >= min_w && h >= min_h;
+    tracing::debug!(
+        w,
+        h,
+        min_w,
+        min_h,
+        dpi,
+        fits,
+        "desktop marquee touched nothing: room for a fence?"
+    );
+    fits
+}
+
+/// What the events of one desktop rectangle cost the UI thread (`App::on_desktop_marquee`).
+#[derive(Default)]
+pub(super) struct MarqueeWork {
+    reports: u32,
+    press: Duration,
+    moves: Duration,
+    longest: Duration,
+    /// Of `moves`: drawing the rectangle itself.
+    band: Duration,
+}
 
 impl App {
+    /// One event of a rectangle drawn on the desktop, and what it cost: the line at its end
+    /// says how many reports the rectangle had and where their time went.
     pub(super) fn on_desktop_marquee(&mut self, event: MarqueeEvent) {
+        let started = Instant::now();
+        let (press, moved, end) = (
+            matches!(event, MarqueeEvent::Pressed { .. }),
+            matches!(event, MarqueeEvent::Moved(_)),
+            matches!(
+                event,
+                MarqueeEvent::Released(_) | MarqueeEvent::Cancelled | MarqueeEvent::Escaped
+            ),
+        );
+        if press {
+            self.marquee_work = MarqueeWork::default();
+        }
+        self.desktop_marquee_event(event);
+        let spent = started.elapsed();
+        let w = &mut self.marquee_work;
+        if press {
+            w.press = spent;
+        } else if moved {
+            w.reports += 1;
+            w.moves += spent;
+            w.longest = w.longest.max(spent);
+        } else if end && w.reports > 0 {
+            let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+            tracing::debug!(
+                reports = w.reports,
+                press_ms = ms(w.press),
+                moves_ms = ms(w.moves),
+                longest_ms = ms(w.longest),
+                band_ms = ms(w.band),
+                end_ms = ms(spent),
+                "desktop marquee cadence"
+            );
+            w.reports = 0;
+        }
+    }
+
+    fn desktop_marquee_event(&mut self, event: MarqueeEvent) {
         match event {
-            MarqueeEvent::Pressed { additive } => {
+            MarqueeEvent::Pressed { additive, invert } => {
                 let kept = if additive {
                     self.ctx.behavior.selection.borrow().clone()
                 } else {
@@ -23,9 +108,19 @@ impl App {
                 self.set_fence_selection(kept.clone());
                 self.marquee_base = Some(kept);
                 if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
-                    w.begin_desktop_band(additive);
+                    w.begin_desktop_band(additive, invert);
                 }
-                self.hide_marquee_band();
+                // The rectangle the 「＋ 新建栅栏」 buttons stand beside stays for now: the press
+                // makes them leave, and it fades with them (`OfferEvent::Fading`). It went in
+                // the frame of the press, and the buttons stood without it for their fade.
+                self.marquee_band_drawn = false;
+                if self.marquee_offer.is_none() {
+                    self.hide_marquee_band();
+                } else {
+                    tracing::debug!(
+                        "desktop press while the new-fence buttons show: their rectangle leaves with them"
+                    );
+                }
                 self.marquee_draws_band = pecofence_platform::shell_icons::desktop_icons_hidden();
             }
             MarqueeEvent::Moved(rect) => {
@@ -35,6 +130,7 @@ impl App {
                 let selection = self.marquee_selection(rect);
                 self.set_fence_selection(selection);
                 if self.marquee_draws_band {
+                    self.marquee_band_drawn = true;
                     self.show_marquee_band(rect, crate::marquee_band::DRAWN);
                 }
             }
@@ -57,16 +153,16 @@ impl App {
                         );
                     }
                 }
-                let touched = banded || !self.fences_touching(rect).is_empty();
+                let touched = banded
+                    || !self.fences_touching(rect).is_empty()
+                    || self.locked_fence_under(rect);
                 let selection = self.marquee_selection(rect);
                 self.marquee_base = None;
                 let count = selection.len();
                 self.set_fence_selection(selection);
                 if touched {
                     tracing::info!(count, "fences selected on the desktop");
-                } else if rect.right - rect.left >= MARQUEE_MIN_PX
-                    && rect.bottom - rect.top >= MARQUEE_MIN_PX
-                {
+                } else if large_enough_for_a_fence(rect) {
                     if !self.state.config.settings.offer_new_fence {
                         tracing::info!("desktop marquee touched no fence; new fence offer is off");
                     } else if !self.desktop_icons_selected() {
@@ -94,6 +190,29 @@ impl App {
                     w.end_desktop_band();
                 }
             }
+            MarqueeEvent::Escaped => {
+                self.hide_marquee_band();
+                let kept = self.marquee_base.take().unwrap_or_default();
+                let fences = kept.len();
+                self.set_fence_selection(kept);
+                let mut icons = 0;
+                if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
+                    // A rectangle that touches no icon leaves the ones kept at the press.
+                    let nowhere = RECT {
+                        left: i32::MIN,
+                        top: i32::MIN,
+                        right: i32::MIN,
+                        bottom: i32::MIN,
+                    };
+                    w.band_desktop_items(nowhere);
+                    icons = w.end_desktop_band();
+                }
+                tracing::info!(
+                    fences,
+                    icons,
+                    "desktop marquee cancelled by Esc: the selection is as at the press"
+                );
+            }
             // As 「显示所有栅栏」 from the command line does in this mode: the icons go again and
             // every fence comes back (nothing happens when the mode ended meanwhile).
             MarqueeEvent::DoubleClickInWindowsDesktop => {
@@ -104,19 +223,19 @@ impl App {
                     ?pt,
                     "desktop menu opened there: the next new icons go under it"
                 );
-                self.desktop_menu_at = Some((Instant::now(), pt));
+                self.desktop_menu_at = Some((Instant::now() + super::fences::MENU_PLACE_FOR, pt));
             }
         }
     }
 
-    /// A marquee on the empty desktop that touched nothing: two small buttons at its
-    /// bottom-right corner offer a fence or a folder fence there. They take neither the
+    /// A marquee on the empty desktop that touched nothing: two small buttons beside the
+    /// corner where the pointer is now offer a fence or a folder fence there. They take neither the
     /// foreground nor the keyboard (the menu that came before took both, so Delete and a new
     /// drag did nothing until it was closed).
     pub(super) fn offer_new_fence(&mut self, rect: RECT) {
         self.marquee_offer = None;
         self.marquee_offer_leaving = None;
-        match crate::marquee_offer::MarqueeOffer::show(&self.ctx, rect) {
+        match crate::marquee_offer::MarqueeOffer::show(&self.ctx, rect, window::cursor_pos()) {
             Ok(offer) => self.marquee_offer = Some((offer, rect)),
             Err(e) => tracing::warn!(error = %e, "marquee offer not shown"),
         }
@@ -129,13 +248,23 @@ impl App {
         // (it stood to the end of their fade and went in one frame), unless a new rectangle
         // is being drawn already.
         if let OfferEvent::Fading(opacity) = event {
-            if self.marquee_base.is_none()
+            // The rectangle of the buttons that leave by themselves, or of the button just
+            // clicked: it went in the frame of the click, while the buttons took 167 ms.
+            let rect = match (&self.marquee_offer, &self.marquee_offer_leaving) {
+                (Some((_, rect)), _) | (None, Some((_, rect))) => Some(*rect),
+                (None, None) => None,
+            };
+            if (self.marquee_base.is_none() || !self.marquee_band_drawn)
                 && self.marquee_draws_band
-                && let Some((_, rect)) = self.marquee_offer.as_ref()
+                && let Some(rect) = rect
             {
-                let rect = *rect;
-                let strength = (crate::marquee_band::OFFERED as u32 * opacity as u32 / 255) as u8;
-                self.show_marquee_band(rect, strength);
+                if opacity == 0 {
+                    self.hide_marquee_band();
+                } else {
+                    let strength =
+                        (crate::marquee_band::OFFERED as u32 * opacity as u32 / 255) as u8;
+                    self.show_marquee_band(rect, strength);
+                }
             }
             return;
         }
@@ -144,13 +273,15 @@ impl App {
         };
         // After a click the buttons fade out by themselves while the fence fades in: they
         // stay alive until the next rectangle's buttons take their place (`offer_new_fence`).
-        if !matches!(event, OfferEvent::Dismissed(_)) {
-            self.marquee_offer_leaving = Some(offer);
-        }
         // The rectangle that stayed with the buttons goes with them, unless a new rectangle
-        // is being drawn already (its band is on screen now).
-        if self.marquee_base.is_none() {
-            self.hide_marquee_band();
+        // is being drawn already (its band is on screen now). After a click it fades with the
+        // buttons while the fence fades in or the folder picker opens (`OfferEvent::Fading`).
+        if matches!(event, OfferEvent::Dismissed(_)) {
+            if self.marquee_base.is_none() || !self.marquee_band_drawn {
+                self.hide_marquee_band();
+            }
+        } else {
+            self.marquee_offer_leaving = Some((offer, rect));
         }
         tracing::info!(?event, ?rect, "marquee offer answered");
         // Drawn beside another fence: the same gap as a fence dragged there.
@@ -160,14 +291,12 @@ impl App {
         };
         match event {
             OfferEvent::NewFence => self.create_fence_with_rename(rect),
-            OfferEvent::ShowFolder => match pecofence_platform::filedialog::pick_folder(
-                None,
-                pecofence_core::i18n::text("选择要在桌面显示的文件夹"),
-            ) {
-                Ok(Some(folder)) => self.create_portal_in(folder, rect),
-                Ok(None) => tracing::info!("show folder here: no folder picked"),
-                Err(e) => tracing::warn!(error = %e, "folder picker failed"),
-            },
+            // The picker opens where the rectangle was.
+            OfferEvent::ShowFolder => {
+                self.pick_folder_then(rect.left, rect.top, move |app, folder| {
+                    app.create_portal_in(folder, rect)
+                })
+            }
             OfferEvent::Dismissed(_) | OfferEvent::Fading(_) => {}
         }
     }
@@ -207,16 +336,27 @@ impl App {
                 }
             }
         }
-        let host = self
-            .anchor
-            .borrow()
-            .as_ref()
-            .and_then(|a| a.host())
-            .map(|h| h.host);
+        let (host, raised) = self.anchor.borrow().as_ref().map_or((None, false), |a| {
+            (a.host().map(|h| h.host), a.desktop_raised())
+        });
         let dpi = monitors::monitor_from_point(rect.left, rect.top);
         let dpi = monitors::query(dpi).map_or(monitors::system_dpi(), |m| m.dpi);
-        if let Some(band) = self.marquee_band.as_mut() {
-            band.show(rect, dpi, host, strength);
+        let Some(band) = self.marquee_band.as_mut() else {
+            return;
+        };
+        let first = band.shown().is_none();
+        let started = Instant::now();
+        band.show(rect, dpi, host, raised, strength);
+        self.marquee_work.band += started.elapsed();
+        // Over the raised desktop the band went to the top of the topmost band: the fences
+        // that float there go above it again, where they are when the desktop is not raised.
+        if first && raised {
+            tracing::debug!(
+                "desktop rectangle while Windows shows the desktop: it joins the topmost band, under the fences"
+            );
+            if let Some(a) = self.anchor.borrow_mut().as_mut() {
+                a.reanchor("desktop rectangle over the raised desktop");
+            }
         }
     }
 
@@ -266,6 +406,26 @@ impl App {
             (r.top, r.left)
         });
         hits
+    }
+
+    /// A showing, locked fence overlaps `rect` (screen px). A locked fence joins no selection,
+    /// but the rectangle over it is not on the empty desktop: it offers no new fence (the
+    /// fence made there took the locked fence's place and pushed it away).
+    fn locked_fence_under(&self, rect: RECT) -> bool {
+        let under = self.fences.iter().find(|(id, w)| {
+            let r = w.rect();
+            desktop::is_visible(w.hwnd())
+                && !w.is_desktop_arranged()
+                && self.state.fence(**id).is_some_and(|f| f.locked)
+                && r.left < rect.right
+                && rect.left < r.right
+                && r.top < rect.bottom
+                && rect.top < r.bottom
+        });
+        if let Some((id, _)) = under {
+            tracing::info!(fence = %id, "desktop marquee over a locked fence; no new fence offer");
+        }
+        under.is_some()
     }
 
     /// Replaces the selection, updating the rings of the fences that joined or left it.
@@ -330,5 +490,21 @@ impl App {
         if let Some(base) = self.marquee_base.as_mut() {
             base.retain(|(h, _)| *h != hwnd);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::offer_min_px;
+
+    /// The smallest rectangle that offers a new fence grows with the scale (it was 48 device
+    /// pixels at every scale: 24 DIPs on a 200 % screen).
+    #[test]
+    fn the_smallest_offered_rectangle_follows_the_scale() {
+        assert_eq!(offer_min_px(96), (160, 128));
+        assert_eq!(offer_min_px(144), (240, 192));
+        assert_eq!(offer_min_px(192), (320, 256));
+        // A monitor that reports no scale counts as 100 %.
+        assert_eq!(offer_min_px(0), (160, 128));
     }
 }

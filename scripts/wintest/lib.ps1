@@ -484,6 +484,14 @@ function PluginFences([string]$id) { return @(@((PfJson fence list)) | Where-Obj
 function FenceOut([string]$fid) { return "$((FenceGet $fid).script.output)" }
 # The rows of the plugin list in 设置 › 小工具 (CDP on the settings page), joined by ' / '.
 function PluginRows() { return (Js "[...document.querySelectorAll('#pluginList .pl-row')].map(r => r.textContent).join(' / ')") }
+# Today's usage statistics events as "name key", in order. usage.json is written when PecoFence
+# exits (PfQuit first), and a test run records only with $env:PECOFENCE_USAGE_URL set to a
+# 127.0.0.1 address before PfStart (nothing needs to listen there).
+function PfUsageEvents() {
+  $t = Get-Content "$PfApp\config\usage.json" -Raw -ErrorAction SilentlyContinue
+  if (-not $t) { return @() }
+  return @(@(($t | ConvertFrom-Json) | ForEach-Object { $_ })[-1].events | ForEach-Object { "$($_[1]) $($_[2])".Trim() })
+}
 # The number of lines matching the regex in every app log of this job.
 function LogCount($regex) { return @(PfLogAll | Where-Object { $_ -match $regex }).Count }
 
@@ -759,8 +767,15 @@ function WheelAt($h, $cx, $cy, $notches) { $o = ClientOrigin $h; [G]::MoveTo($o.
 # the Windows move loop see it), the wheel (notches < 0 = towards the user).
 function MDown() { [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) }
 function MUp() { [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+# A wait that answers nothing. Start-Sleep waits the way an STA thread does (powershell.exe runs
+# the steps on one): calls and sent messages of other programs are answered inside it. While
+# Explorer started the drag of an item the steps had found through UI Automation, the steps
+# stood still in the sleep after the first move and never came back: the job ran into its time
+# limit with no failed row (plugin-local on 0.5.2: 5 of 9 runs; 0 of 18 with Nap). Every wait
+# between a press and its release is a Nap.
+function Nap([int]$ms) { [Threading.Thread]::Sleep($ms) }
 function Glide($x0, $y0, $x1, $y1, $steps = 12, $ms = 25) {
-  for ($i = 1; $i -le $steps; $i++) { [G]::MoveTo([int]($x0 + ($x1 - $x0) * $i / $steps), [int]($y0 + ($y1 - $y0) * $i / $steps)); Start-Sleep -Milliseconds $ms }
+  for ($i = 1; $i -le $steps; $i++) { [G]::MoveTo([int]($x0 + ($x1 - $x0) * $i / $steps), [int]($y0 + ($y1 - $y0) * $i / $steps)); Nap $ms }
 }
 function Wheel($x, $y, $notches) {
   [G]::MoveTo($x, $y); Start-Sleep -Milliseconds 80
@@ -785,11 +800,11 @@ function DblClick($x, $y) {
 }
 function DragTo($x1, $y1, $x2, $y2, $steps = 15) {
   [G]::MoveTo($x1, $y1); Start-Sleep -Milliseconds 150
-  [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
+  [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Nap 200
   for ($s = 1; $s -le $steps; $s++) {
-    [G]::MoveTo([int]($x1 + ($x2 - $x1) * $s / $steps), [int]($y1 + ($y2 - $y1) * $s / $steps)); Start-Sleep -Milliseconds 40
+    [G]::MoveTo([int]($x1 + ($x2 - $x1) * $s / $steps), [int]($y1 + ($y2 - $y1) * $s / $steps)); Nap 40
   }
-  Start-Sleep -Milliseconds 400
+  Nap 400
   [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 800
 }
 
@@ -903,6 +918,12 @@ public static class W {
     return sb.ToString();
   }
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size);
+  // Whether the window is on screen: visible and not cloaked. Windows keeps the windows of its
+  // notifications, of Start and of Search visible and cloaks them while they are away.
+  public static bool Shows(IntPtr h) {
+    if (!IsWindowVisible(h)) return false;
+    int cloaked; return !(DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0);
+  }
   // Visible, uncloaked top-level windows with a size, top of the z-order first, down to the first
   // PecoFence fence: "process | class | title | rect" per line. Says what covered the screen.
   public static string Above() {
@@ -1054,6 +1075,19 @@ function FenceIds() {
   foreach ($f in @($j.fences) + @($j)) { if ($f -and $f.title) { $script:Id[$f.title] = "$($f.id)"; $script:IdTitle["$($f.id)"] = $f.title } }
 }
 function FenceGet($t) { $j = PfJson fence get $t; if ($j.fence) { return $j.fence }; return $j }
+
+# The undo cards (after a fence delete from its menu, 立即应用, a fence sent to another virtual
+# desktop) show once each; notices.json beside config.json keeps which were shown, and PecoFence
+# reads it each time. Steps that need such a card again in one job make the three new first, as
+# on fresh data.
+function UndoCardsNew() {
+  $f = Join-Path (Split-Path ((TJson paths).config)) 'notices.json'
+  if (-not (Test-Path $f)) { return }
+  $j = Get-Content $f -Raw | ConvertFrom-Json
+  foreach ($n in 'undoDeleteShown', 'undoRulesShown', 'undoDesktopsShown') { if ($j.PSObject.Properties[$n]) { $j.$n = $false } }
+  [IO.File]::WriteAllText($f, ($j | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+  Log 'undo cards: new again (notices.json)'
+}
 
 # Desktop files: one with that name (and a line of text), and the fence title of a desktop item.
 function DeskFile($name) { $p = Join-Path $PfDesk $name; Set-Content -LiteralPath $p -Value "hold-out $name" -Encoding ASCII; return $p }

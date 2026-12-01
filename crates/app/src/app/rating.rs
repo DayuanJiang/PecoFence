@@ -1,8 +1,12 @@
-//! Asking for a Microsoft Store rating, in the Store edition only: once, a week after the first
-//! start, a notice in the corner (`crate::notice`, 30 s) offers it, and clicking it opens the
-//! Store's own rating dialog. Windows keeps a window that a background app opens behind the
-//! active one, so the dialog only ever follows a click (the notice, or the button on the
-//! 「关于」 page).
+//! Asking for a Microsoft Store rating, in the Store edition only: from a week after the first
+//! start, a notice in the corner (`crate::notice`, 30 s) offers it right after the user opened
+//! an item from a fence, a moment they look at the desktop. Its button opens the Store's own
+//! rating dialog; the button or × ends the asking. A card that left by itself comes again
+//! three days later at the earliest, three cards in all; so does a card that a full-screen
+//! program or a presentation took away (`watch_rating_card`). Windows keeps a window that a
+//! background app opens behind the active one, so the dialog only ever follows a click (the
+//! notice, or the row 「给 PecoFence 评分」 on the 「关于」 page, which the Store edition
+//! always has).
 
 use super::*;
 use pecofence_platform::store::{self, RatingOutcome};
@@ -19,9 +23,14 @@ fn record_notice(card: &str, event: crate::notice::NoticeEvent) {
 }
 
 /// How long PecoFence is in use before it asks.
-const ASK_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-/// Not right after a start, which is usually the logon rush.
-const QUIET_AFTER_START: Duration = Duration::from_secs(10 * 60);
+const ASK_AFTER: u64 = 7 * 24 * 60 * 60;
+/// A card that left by itself is followed by the next one this much later at the earliest.
+const ASK_AGAIN_AFTER: u64 = 3 * 24 * 60 * 60;
+/// How many cards come in all when each one is left alone.
+const MAX_CARDS: u32 = 3;
+/// While the rating card shows: a look once a second at whether Windows still accepts
+/// notifications (`App::watch_rating_card`).
+pub(super) const TIMER_RATING_WATCH: usize = 136;
 /// Kept beside config.json, so each test instance has its own.
 const FILE: &str = "rating.json";
 
@@ -30,16 +39,28 @@ const FILE: &str = "rating.json";
 struct Saved {
     /// Unix seconds of the first start that knew about rating.
     first_seen: u64,
+    /// A card came up. Versions up to 0.5.1 know only this and ask once.
     asked: bool,
+    /// How many cards came up (a file of 0.5.1 or older has none: its `asked` is one card),
+    /// and when the last one did (unix seconds).
+    shown: u32,
+    last_shown: u64,
+    /// The card's button or × was pressed, or the row on the 「关于」 page: no more cards.
+    answered: bool,
+}
+
+impl Saved {
+    fn cards(&self) -> u32 {
+        self.shown.max(u32::from(self.asked))
+    }
 }
 
 pub(super) struct RatingPrompt {
     path: PathBuf,
     saved: Saved,
-    started: Instant,
     /// The rating notice while it is on screen.
     notice: Option<crate::notice::Notice>,
-    /// Showing the notice failed this run; do not retry every tick.
+    /// Showing the notice failed this run; do not retry at every open.
     failed: bool,
 }
 
@@ -49,11 +70,22 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Whether to ask now (apart from the edition and the user's notification state).
-fn due(now: u64, saved: &Saved, uptime: Duration) -> bool {
-    !saved.asked
-        && now.saturating_sub(saved.first_seen) >= ASK_AFTER.as_secs()
-        && uptime >= QUIET_AFTER_START
+/// Whether the record lets a card come now (the edition, the user's notification state and
+/// the moment are the caller's): nobody answered one, fewer than [`MAX_CARDS`] came, the first
+/// start is a week ago and the last card three days.
+fn due(now: u64, saved: &Saved) -> bool {
+    !saved.answered
+        && saved.cards() < MAX_CARDS
+        && now.saturating_sub(saved.first_seen) >= ASK_AFTER
+        && now.saturating_sub(saved.last_shown) >= ASK_AGAIN_AFTER
+}
+
+/// The Store edition, where a rating can be asked for. `PECOFENCE_RATING_PROMPT=now` makes
+/// any edition count as it (tests; without a package the Store's page opens instead of its
+/// rating dialog).
+pub(super) fn store_edition() -> bool {
+    pecofence_platform::process::is_packaged()
+        || pecofence_core::brand::var("PECOFENCE_RATING_PROMPT").is_ok_and(|v| v == "now")
 }
 
 impl RatingPrompt {
@@ -68,7 +100,6 @@ impl RatingPrompt {
         let mut prompt = Self {
             path,
             saved: saved.unwrap_or_default(),
-            started: Instant::now(),
             notice: None,
             failed: false,
         };
@@ -79,6 +110,17 @@ impl RatingPrompt {
             }
         }
         prompt
+    }
+
+    /// The card's button or ×, or the row on the 「关于」 page: no card comes again. `asked`
+    /// goes with it: the row can be used before any card came, and a 0.5.1 that the user goes
+    /// back to reads only `asked` (it would ask, and write the record back without `answered`).
+    fn answered(&mut self) {
+        if !self.saved.answered || !self.saved.asked {
+            self.saved.answered = true;
+            self.saved.asked = true;
+            self.save();
+        }
     }
 
     fn save(&self) {
@@ -95,23 +137,24 @@ impl RatingPrompt {
 }
 
 impl App {
-    /// Housekeeping: offer the rating once it is due. `PECOFENCE_RATING_PROMPT=now` offers it
-    /// on the next tick in any edition (tests; without a package the Store page opens instead).
-    pub(super) fn offer_rating_if_due(&mut self) {
-        let forced =
-            pecofence_core::brand::var("PECOFENCE_RATING_PROMPT").is_ok_and(|v| v == "now");
-        let ready = if forced {
-            !self.rating.saved.asked
-        } else {
-            pecofence_platform::process::is_packaged()
-                && due(
-                    unix_now(),
-                    &self.rating.saved,
-                    self.rating.started.elapsed(),
-                )
-                && store::user_accepts_notifications()
-        };
-        if !ready || self.rating.failed || self.notice_showing() {
+    /// An item of a fence has just opened: the user is at the desktop, so the rating is offered
+    /// now when it is due (`due`), Windows would show a notification and no other card is up.
+    pub(super) fn offer_rating_after_open(&mut self) {
+        let now = unix_now();
+        if !store_edition() || !due(now, &self.rating.saved) {
+            return;
+        }
+        let accepts = store::user_accepts_notifications();
+        let other_card = self.notice_showing();
+        let failed = self.rating.failed;
+        tracing::info!(
+            cards = self.rating.saved.cards(),
+            accepts,
+            other_card,
+            failed,
+            "rating card is due after an item was opened"
+        );
+        if !accepts || other_card || failed {
             return;
         }
         match crate::notice::Notice::show(
@@ -124,15 +167,52 @@ impl App {
         ) {
             Ok(notice) => {
                 self.rating.notice = Some(notice);
-                // Once, whether or not it is clicked.
-                self.rating.saved.asked = true;
+                window::set_timer(self.control.hwnd(), TIMER_RATING_WATCH, 1000);
+                let saved = &mut self.rating.saved;
+                saved.shown = saved.cards() + 1;
+                saved.last_shown = now;
+                saved.asked = true;
                 self.rating.save();
-                tracing::info!("offered a Store rating");
+                tracing::info!(
+                    card = self.rating.saved.shown,
+                    of = MAX_CARDS,
+                    "offered a Store rating"
+                );
             }
             Err(error) => {
                 self.rating.failed = true;
                 tracing::warn!(%error, "rating notice not shown");
             }
+        }
+    }
+
+    /// `TIMER_RATING_WATCH`, once a second while the rating card shows: when Windows does not
+    /// accept notifications any more (a game opened from the fence fills the screen, a
+    /// presentation began), the card goes at once. It counts as left alone: it comes again
+    /// later (`due`). The card about the Windows icons (`offer_icons_twice`) goes the same
+    /// way; that one was shown and does not come again.
+    pub(super) fn watch_rating_card(&mut self) {
+        let icons_twice = matches!(self.welcome, Some((_, welcome::Welcome::IconsTwice)));
+        if self.rating.notice.is_none() && !icons_twice {
+            return;
+        }
+        if store::user_accepts_notifications() {
+            window::set_timer(self.control.hwnd(), TIMER_RATING_WATCH, 1000);
+            return;
+        }
+        // Dropped, not faded out: nothing of it stays over the full-screen program.
+        if icons_twice {
+            self.welcome = None;
+            tracing::info!(
+                "icons twice card taken away: a full-screen program or a presentation came up"
+            );
+        }
+        if self.rating.notice.take().is_some() {
+            pecofence_core::usage::event_named("notice", "rating.timeout");
+            tracing::info!(
+                cards = self.rating.saved.cards(),
+                "rating card taken away: a full-screen program or a presentation came up"
+            );
         }
     }
 
@@ -173,7 +253,13 @@ impl App {
             return;
         }
         if self.update_notice().is_some_and(is) {
-            record_notice("update", event);
+            // The card after a ZIP update that failed counts apart from the update card.
+            let card = if self.update_failure_card() {
+                "update_failed"
+            } else {
+                "update"
+            };
+            record_notice(card, event);
             self.on_update_notice(event);
             return;
         }
@@ -181,7 +267,20 @@ impl App {
             tracing::debug!(?event, "notice event from a card that is gone");
             return;
         };
-        record_notice("rating", event);
+        // Left alone until its time ran out: it comes again (`due`).
+        let untouched = event == crate::notice::NoticeEvent::Dismissed && notice.timed_out();
+        if untouched {
+            pecofence_core::usage::event_named("notice", "rating.timeout");
+        } else {
+            record_notice("rating", event);
+            self.rating.answered();
+        }
+        tracing::info!(
+            ?event,
+            untouched,
+            cards = self.rating.saved.cards(),
+            "rating card ended"
+        );
         notice.leave();
         if event == crate::notice::NoticeEvent::Action {
             self.open_store_rating();
@@ -283,7 +382,19 @@ impl App {
 
     /// The Store's rating dialog, centred on the settings window when it is open, otherwise
     /// on the screen with the pointer. Falls back to the product's review page in the Store.
+    /// Whoever comes here (the card's button, the row on the 「关于」 page) is not asked again.
     pub(super) fn open_store_rating(&mut self) {
+        self.rating.answered();
+        // The test switch in another edition goes straight to the Store's page. (On a Windows
+        // without the Microsoft Store, such as the Server 2025 test boxes, the Store's own
+        // code faults when asked for the dialog: a read of address 0 in
+        // Windows.ApplicationModel.Store.dll, with a package and without, in 0.5.1 too.)
+        if !pecofence_platform::process::is_packaged() {
+            tracing::info!(
+                "store rating dialog unavailable without a package; opening the Store page"
+            );
+            return open_store_page();
+        }
         let owner = match &self.settings {
             Some(host) => host.hwnd(),
             None => {
@@ -315,13 +426,18 @@ impl App {
         });
         if let Err(error) = request {
             tracing::warn!(%error, "store rating dialog unavailable; opening the Store page");
-            let page = format!(
-                "ms-windows-store://review/?ProductId={}",
-                pecofence_core::brand::STORE_PRODUCT_ID
-            );
-            let _ = shell::shell_execute(Path::new(&page), None, None);
+            open_store_page();
         }
     }
+}
+
+/// The product's review page in the Store.
+fn open_store_page() {
+    let page = format!(
+        "ms-windows-store://review/?ProductId={}",
+        pecofence_core::brand::STORE_PRODUCT_ID
+    );
+    let _ = shell::shell_execute(Path::new(&page), None, None);
 }
 
 #[cfg(test)]
@@ -330,19 +446,66 @@ mod tests {
 
     const DAY: u64 = 24 * 60 * 60;
 
-    fn saved(first_seen: u64, asked: bool) -> Saved {
-        Saved { first_seen, asked }
+    /// `first_seen` 0; `cards` came, the last at `last_shown`.
+    fn saved(cards: u32, last_shown: u64, answered: bool) -> Saved {
+        Saved {
+            first_seen: 0,
+            asked: cards > 0,
+            shown: cards,
+            last_shown,
+            answered,
+        }
     }
 
     #[test]
-    fn asks_once_a_week_after_the_first_start_and_not_right_after_a_start() {
-        let settled = QUIET_AFTER_START;
-        assert!(!due(6 * DAY, &saved(0, false), settled));
-        assert!(due(7 * DAY, &saved(0, false), settled));
-        assert!(!due(7 * DAY, &saved(0, false), Duration::from_secs(60)));
-        assert!(!due(30 * DAY, &saved(0, true), settled));
+    fn a_card_left_alone_comes_again_three_days_later_three_times_in_all() {
+        // (now in days, cards so far, the last card's day, answered) -> a card may come
+        let table = [
+            // The first card: a week after the first start.
+            (6, 0, 0, false, false),
+            (7, 0, 0, false, true),
+            // Left alone: again three days after it, and once more three days after that.
+            (9, 1, 7, false, false),
+            (10, 1, 7, false, true),
+            (12, 2, 10, false, false),
+            (13, 2, 10, false, true),
+            // Three cards came: no fourth.
+            (100, 3, 13, false, false),
+            // The button or × was pressed, on whichever card.
+            (100, 1, 7, true, false),
+            (100, 2, 10, true, false),
+        ];
+        for (day, cards, last, answered, expected) in table {
+            assert_eq!(
+                due(day * DAY, &saved(cards, last * DAY, answered)),
+                expected,
+                "day {day}, {cards} cards, the last on day {last}, answered {answered}"
+            );
+        }
         // A clock set back does not underflow.
-        assert!(!due(0, &saved(7 * DAY, false), settled));
+        assert!(!due(
+            0,
+            &Saved {
+                first_seen: 7 * DAY,
+                ..Saved::default()
+            }
+        ));
+        assert!(!due(8 * DAY, &saved(1, 9 * DAY, false)));
+    }
+
+    /// 0.5.1 and older wrote `asked` when their one card showed, clicked or not, and nothing
+    /// else: that card counts as the first of the three.
+    #[test]
+    fn a_record_of_an_older_version_counts_as_one_card() {
+        let old: Saved = serde_json::from_str(r#"{ "firstSeen": 1, "asked": true }"#).unwrap();
+        assert_eq!((old.cards(), old.answered), (1, false));
+        assert!(due(30 * DAY, &old));
+        // And an older version reads this one's record: a card that came is `asked`.
+        let json = serde_json::to_string(&saved(2, 10 * DAY, false)).unwrap();
+        assert!(
+            json.contains(r#""asked":true"#) && json.contains(r#""firstSeen":0"#),
+            "{json}"
+        );
     }
 
     #[test]
@@ -355,9 +518,32 @@ mod tests {
         assert!(first.saved.first_seen > 0 && !first.saved.asked);
         let mut again = RatingPrompt::load(&dir, true);
         assert_eq!(again.saved.first_seen, first.saved.first_seen);
-        again.saved.asked = true;
+        again.saved.answered = true;
         again.save();
-        assert!(RatingPrompt::load(&dir, true).saved.asked);
+        assert!(RatingPrompt::load(&dir, true).saved.answered);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The row on the 「关于」 page can be used before any card came. A 0.5.1 that the user goes
+    /// back to reads only `firstSeen` and `asked`: without `asked` it would ask, and write the
+    /// record back without `answered`.
+    #[test]
+    fn an_answer_before_any_card_reads_as_asked_in_0_5_1() {
+        #[derive(Default, serde::Deserialize)]
+        #[serde(rename_all = "camelCase", default)]
+        struct Record051 {
+            first_seen: u64,
+            asked: bool,
+        }
+        let dir = std::env::temp_dir().join(format!("pecofence-answered-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut prompt = RatingPrompt::load(&dir, true);
+        prompt.answered();
+        let old: Record051 =
+            serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap();
+        assert!(old.asked && old.first_seen > 0);
+        let again = RatingPrompt::load(&dir, true);
+        assert!(again.saved.answered && !due(u64::MAX, &again.saved));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
