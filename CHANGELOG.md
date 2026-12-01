@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Settings › 常规 › 「栅栏间距」 has 1 px and 2 px, and a gap that is not in the list shows as itself (GitHub #269 item 4; PR #289 by @snowyukitty). The list went from 0 px straight to 4 px, though `pecofence-cli settings set snapping.gapPx` has always taken every whole number from 0 to 64; and with a gap set that way, 5 px say, the row showed an empty box. Such a gap now stands in the list by its size (5 px between 4 px and 8 px) until a preset is chosen. The gap is counted in DIPs and rounded to whole pixels at the screen's scale, so the half pixel the report also asked for is not offered. Checks: one test of the settings page test; suite line `settings-gap` (the real window, and fences dropped beside each other and at the screen's edge rest 1, 2 and 5 px apart).
+
 ## 0.5.4
 
 - 「菜单样式」 in Settings › 常规 › 外观, right under 「菜单颜色」: 「Windows 11」 (as before) or 「紧凑」 (the owner's request after feedback #258: the Windows 11 look of the fence menu and the tray menu, new in 0.5.2, had only an environment variable to switch it off). With 「紧凑」 these two menus are the ones Windows draws, as in 0.5.1 and before: rows 22 pixels apart at 100 % where the Windows 11 look has 32, the text 12 pixels tall where it has 14. A user whose other menus are the classic ones (StartAllBack, for one) gets PecoFence's menus as compact as those. The choice holds from the next menu that opens (`pecofence-cli settings set menuStyle compact`). On Windows 10, under a high-contrast theme and with the environment variable `PECOFENCE_CLASSIC_MENUS` set the menus are compact anyway: the row is greyed there and the line under its title says why. The log says how a menu was drawn and why (`popup menu look` with `reason` and `forced`; `menu style set` at the start and at a change). Checks: suite line `menu-style-switch`, the settings page test of the row.
