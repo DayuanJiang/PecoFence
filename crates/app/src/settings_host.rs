@@ -359,8 +359,8 @@ impl SettingsHost {
                         // the page was handed to it ended PecoFence a few tenths of a second
                         // later, inside WebView2, when the page's load came to its end there
                         // (0xc0000005 at EmbeddedBrowserWebView.dll+0x5964a, runtime
-                        // 158.0.4370.45; 2 of 81 closes sent 0.25 to 0.65 s after the window
-                        // showed, in 0.5.2 and 0.5.3 alike). The window hides at once; it is
+                        // 158.0.4370.45; about 5 of 100 closes sent 0.25 to 0.5 s after the window
+                        // showed, since 0.4.0 shows the frame before the page). The window hides at once; it is
                         // destroyed, and the browser closed, when the page is in the window
                         // (`reveal`: the page says it has drawn, or `REVEAL_TIMER`).
                         msg::WM_CLOSE
