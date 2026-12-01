@@ -57,21 +57,13 @@ const CMD_ITEM_MOVE_BASE: u32 = 200;
 /// How long Windows' menu object of the last icon menu is kept when no other icon menu
 /// follows (`App::kept_item_menu`).
 const KEPT_ITEM_MENU_FOR: Duration = Duration::from_secs(300);
-/// From this wait on, between the command of an icon's menu and the menu on screen, the log
-/// says whose code the UI thread was in meanwhile.
-const SLOW_ITEM_MENU: Duration = Duration::from_millis(100);
-/// How many modules a slow icon menu names in the log, the largest shares first.
-const ITEM_MENU_MODULES: usize = 8;
 
 /// Says how long an icon's menu took from its command to the screen (`built`: the part
-/// until it was built), and for a wait of `SLOW_ITEM_MENU` or more whose code the UI thread
-/// was in meanwhile: one line per module, a menu extension of another program by its DLL.
-fn log_item_menu_wait(
-    watch: pecofence_platform::menu_time::Watch,
-    started: Instant,
-    built: Duration,
-) {
-    let (shares, per_look) = watch.finish();
+/// until it was built). Times only: 0.5.4 also named the modules the wait was in, from a
+/// thread that looked at this thread's call stack every 4 ms. Those looks read the function
+/// tables of other programs' menu extensions, which Windows can unload at that moment, and
+/// such a read ended the program (feedback #276).
+fn log_item_menu_wait(started: Instant, built: Duration) {
     let ms = crate::share_log::millis;
     let Some(on_screen) = pecofence_platform::tray::menu_on_screen_at() else {
         tracing::info!(
@@ -81,29 +73,12 @@ fn log_item_menu_wait(
         return;
     };
     let wait = on_screen.saturating_duration_since(started);
-    let looks: u32 = shares.iter().map(|s| s.looks).sum();
-    let slow = wait >= SLOW_ITEM_MENU;
     tracing::info!(
         ms = ms(wait),
         build_ms = ms(built),
         show_ms = ms(wait.saturating_sub(built)),
-        looks,
-        slow,
         "item menu on screen"
     );
-    if !slow {
-        return;
-    }
-    for share in shares.iter().take(ITEM_MENU_MODULES) {
-        let (file, owner) = (&share.module, share.owner);
-        tracing::info!(
-            module = %file,
-            module_owner = owner,
-            ms = ms(per_look * share.looks),
-            looks = share.looks,
-            "item menu wait by module"
-        );
-    }
 }
 
 /// Command-id range handed to Explorer's `IContextMenu`.
@@ -576,7 +551,6 @@ impl App {
         }
         // What the user waits for: from here to the menu on screen.
         let started = Instant::now();
-        let watch = pecofence_platform::menu_time::Watch::start();
         let (menu, shell_menu, paths) = self.build_item_menu(fence, &items, lead);
         let built = started.elapsed();
         let owner = self
@@ -586,7 +560,7 @@ impl App {
         // Saved first, as for the tray menu.
         self.state.save_if_dirty();
         let cmd = self.track_menu("item", || menu.show_context(owner, x, y));
-        log_item_menu_wait(watch, started, built);
+        log_item_menu_wait(started, built);
         if let Some(sm) = shell_menu.as_ref()
             && sm.contains(cmd)
         {

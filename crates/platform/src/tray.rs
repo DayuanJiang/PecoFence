@@ -1049,7 +1049,6 @@ thread_local! {
 pub(crate) fn menu_idle() {
     if MENU_ON_SCREEN.with(|at| at.get()).is_none() {
         MENU_ON_SCREEN.with(|at| at.set(Some(Instant::now())));
-        crate::menu_time::on_screen();
     }
 }
 
