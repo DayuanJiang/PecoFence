@@ -4157,6 +4157,11 @@ async function runTests() {
   const markOf = sel => doc.querySelector(sel).closest('.card').querySelector('.info');
   await test('Info marks: a row\'s explanation is behind a mark; data, states and what is sent stay in the row', async () => {
     doc = await reset();
+    // The mock's 「桌面」 is arranged like the desktop, which greys a choice of Windows 桌面图标: the
+    // line beside the small picture is then a reason and shows in its row (the next test). Here
+    // every line is an explanation.
+    current().fences.find(f => f.kind === 'inbox').desktopLayout = false;
+    frame.contentWindow.testRefresh(); await settle();
     const lines = [...doc.querySelectorAll('main .card .s.more')], marks = [...doc.querySelectorAll('main .card .info')];
     assert(lines.length >= 80 && marks.length === lines.length && marks.every(m => m.nextElementSibling.matches('.s.more') && m.previousElementSibling.matches('.t')), 'Marks and lines: ' + marks.length + ' / ' + lines.length);
     const shown = [];
@@ -4276,6 +4281,23 @@ async function runTests() {
     assert(names.classList.contains('disabled') && names.querySelector('.s').offsetHeight && names.querySelector('.s').textContent === '只用于图标视图' && !names.querySelector('.info').offsetWidth, 'The reason of the greyed row is not in the row');
     change(doc, 'fenceSel', 'fence-a'); await settle();
     assert(!names.querySelector('.s').offsetHeight && names.querySelector('.info').offsetWidth, 'The line of 图标名称 is not behind its mark again');
+    // The reason of a greyed choice shows in the row too: 跟随色调 of 标题颜色 for a fence without a 色调.
+    const colour = doc.getElementById('fenceTitleColor'), why = colour.closest('.card').querySelector('.s');
+    change(doc, 'fenceSel', 'fence-b'); await settle();
+    assert(colour.querySelector('[value=tint]').disabled && why.offsetHeight && why.textContent === '要跟随色调，请先选一种色调' && !colour.closest('.card').querySelector('.info'), 'Why 跟随色调 is greyed is not in the row');
+    change(doc, 'fenceSel', 'inbox'); await settle();
+    assert(!colour.querySelector('[value=tint]').disabled && !why.offsetHeight, 'The line of 标题颜色 shows for a fence with a 色调');
+    // And 显示，也显示“桌面”栅栏 of Windows 桌面图标 while 「桌面」 is arranged like the desktop (the mock's state).
+    doc.querySelector('[data-page=general]').click();
+    const icons = doc.getElementById('desktopIcons'), picHelp = doc.getElementById('desktopIconsPicHelp'), picMark = picHelp.previousElementSibling;
+    assert(icons.value === 'showNoInbox' && icons.querySelector('[value=showWithInbox]').disabled && picHelp.offsetHeight && picHelp.textContent.includes('先在“栅栏”页关闭它的“像桌面一样排列”') && !picMark.offsetWidth,
+      'Why 显示，也显示“桌面”栅栏 is greyed is not in the row: ' + picHelp.className);
+    change(doc, 'desktopIcons', 'hide'); await settle();
+    assert(!picHelp.offsetHeight && picMark.matches('.info') && picMark.offsetWidth, 'Hidden icons: the line beside the picture is not behind its mark');
+    change(doc, 'desktopIcons', 'showNoInbox'); await settle();
+    current().fences.find(f => f.kind === 'inbox').desktopLayout = false;
+    frame.contentWindow.testRefresh(); await settle();
+    assert(!icons.querySelector('[value=showWithInbox]').disabled && !picHelp.offsetHeight && picMark.offsetWidth, 'No choice greyed: the line beside the picture is not behind its mark');
     doc = await reset();
   });
   await test('Info marks: every tip stays inside the window and off its own row, at the smallest window too, with German and Russian texts', async () => {
