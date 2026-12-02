@@ -5,7 +5,9 @@
 //! press in the page hands it the keyboard (`focus`).
 //!
 //! The plugin's files come from PecoFence at `pecofence-plugin://<id>/` (`SCHEME`: never the
-//! network or a proxy, a secure context with an origin per plugin), every response
+//! network or a proxy, a secure context with an origin per plugin; a file of a folder the user
+//! picked is served at `_files/<n>/<name>` once `pf.folder.url` made that address, see
+//! `pecofence_core::web_files`), every response
 //! with a fixed Content-Security-Policy whose `connect-src` lists only the plugin's `network`
 //! hosts (and the plugin's own files), and a Connection-Allowlist of the same hosts, which the
 //! browser applies to every connection (`Plugin::allowlist`). The camera, the microphone, the
@@ -18,7 +20,9 @@
 //! (`show`, `hide`, `resize`, `theme`, `settings`, ...) reach the page as messages too.
 
 use crate::commands::{Command, CommandQueue};
+use crate::file_stream;
 use pecofence_core::FenceId;
+use pecofence_core::web_files::Body;
 use pecofence_platform::{HWND, msg, window};
 use pecofence_render::ContainerVisual;
 use std::cell::{Cell, RefCell};
@@ -57,9 +61,9 @@ const CALLS: &str = "time.now time.format http.get http.post data.read data.writ
     data.remove clipboard.text clipboard.files clipboard.image clipboard.setText \
     clipboard.setFiles clipboard.setImage sys.cpu sys.memory sys.drives sys.ip sys.network \
     sys.battery sys.gpu open openSystem run folder.pick folder.list folder.read folder.write folder.mkdir \
-    folder.trash folder.writeBytes notify launch.list \
+    folder.trash folder.writeBytes folder.url folder.pickFile notify launch.list \
     launch.open launch.pick launch.remove media.current media.control apps.running apps.front \
-    drop.read drop.text drop.save pointer focus caret";
+    drop.read drop.text drop.save pointer focus caret mediakeys";
 
 /// A step of a drag over the page (`WebFence::page_drag`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +94,8 @@ pub struct Plugin {
     /// the caret are (`focus` event).
     pub pointer: bool,
     pub focus: bool,
+    /// Interface 3: it may take the keyboard's media keys (`pf.mediakeys`, event `mediakey`).
+    pub mediakeys: bool,
     pub asks: Asks,
 }
 
@@ -105,6 +111,9 @@ pub struct Asks {
     pub screen: bool,
     /// WebRTC: no Connection-Allowlist on its responses and the constructors left in the page.
     pub webrtc: bool,
+    /// Sound and video from internet addresses of the page's choice (internet radios): `<audio>`
+    /// and `<video>` only; the page's own requests still go to its `network` hosts alone.
+    pub streams: bool,
 }
 
 /// Why a page stopped (`Command::WebPageFailed`).
@@ -153,11 +162,18 @@ impl Plugin {
         } else {
             " 'unsafe-hashes'"
         };
+        // `streams`: a media element (`<audio>`, `<video>`) may play from any internet address;
+        // `connect-src` stays the plugin's hosts, so a script cannot fetch from anywhere.
+        let streams = if self.asks.streams {
+            " https: http:"
+        } else {
+            ""
+        };
         // 'self': the plugin may fetch its own files (a JSON of its own).
         format!(
             "default-src 'self'; script-src 'self'{scripts}{handlers}; \
              style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
-             font-src 'self' data: blob:; media-src 'self' data: blob:; worker-src 'self'; \
+             font-src 'self' data: blob:; media-src 'self' data: blob:{streams}; worker-src 'self'; \
              connect-src 'self'{connect}; frame-src 'none'; form-action 'none'"
         )
     }
@@ -173,7 +189,15 @@ impl Plugin {
             .iter()
             .map(|h| format!(" \"https://{h}/*\""))
             .collect();
-        format!("(response-origin{hosts}); redirects=allow")
+        // `streams`: its media elements connect to the radios' own servers, which nobody can
+        // list ahead, on any port (8000, 8443: most radios have one); what a script may
+        // connect to is still held by the CSP's `connect-src`.
+        let streams = if self.asks.streams {
+            " \"https://*:*/*\" \"http://*:*/*\""
+        } else {
+            ""
+        };
+        format!("(response-origin{hosts}{streams}); redirects=allow")
     }
 }
 
@@ -223,9 +247,19 @@ pub struct WebFence {
     /// the data object of the drag it let start last, until that drag ends over the fence.
     drag_inside: Cell<bool>,
     drag_data: RefCell<Option<windows_core::IUnknown>>,
+    /// The addresses `pf.folder.url` gave this page (they go with it).
+    files: Rc<RefCell<pecofence_core::web_files::Files>>,
 }
 
 impl WebFence {
+    /// `pf.folder.url`: the address of `path` (a real path inside a folder the user picked, of a
+    /// kind `web_files::type_of_path` knows), which this page's `<audio>`, `<video>` and `fetch`
+    /// may read, by `Range` too. It lives as long as the page does.
+    pub fn file_url(&self, path: PathBuf) -> String {
+        let rel = self.files.borrow_mut().add(path);
+        format!("{}{rel}", self.plugin.origin())
+    }
+
     /// Starts the page of `plugin` for the fence window `hwnd`; WebView2 makes its browser in the
     /// background and the page loads when it is ready (`ready`). `init` is what `pf` says about
     /// the fence at first; the page's calls and failures go to the app through `queue`.
@@ -262,6 +296,7 @@ impl WebFence {
             captured: Cell::new(false),
             drag_inside: Cell::new(false),
             drag_data: RefCell::new(None),
+            files: Rc::default(),
         });
         let options = ControllerOptions::new()
             .profile_name(format!("plugin-{}", web.plugin.id))
@@ -340,7 +375,7 @@ impl WebFence {
         let mut events = Vec::new();
         // The plugin's files, each with the fixed CSP.
         {
-            let (plugin, origin) = (self.plugin.clone(), origin.clone());
+            let (plugin, origin, files) = (self.plugin.clone(), origin.clone(), self.files.clone());
             // WebRTC (`webrtc`): its connections go to peers nobody knows ahead, which the
             // allowlist would refuse.
             let allow = (!plugin.asks.webrtc).then(|| plugin.allowlist());
@@ -353,6 +388,54 @@ impl WebFence {
                         .next()
                         .unwrap_or("");
                     let path = if path.is_empty() { "index.html" } else { path };
+                    // A file of a picked folder the page was given an address for.
+                    let file = files.borrow().get(path).map(Path::to_path_buf);
+                    if let Some(file) = file {
+                        let range = req
+                            .headers()
+                            .into_iter()
+                            .find(|(n, _)| n.eq_ignore_ascii_case("range"))
+                            .map(|(_, v)| v);
+                        let served = pecofence_core::web_files::serve(&file, range.as_deref());
+                        tracing::debug!(
+                            path,
+                            range = range.as_deref().unwrap_or("none"),
+                            status = served.status,
+                            bytes = served.length,
+                            "web plugin: a file of a picked folder"
+                        );
+                        let kind = pecofence_core::web_files::type_of_path(&file)
+                            .unwrap_or("application/octet-stream");
+                        // The browser takes the first answer's length for the file's (the address
+                        // is not http): a request that runs to the end of the file gets all of
+                        // it, read from the file as the browser takes it (`Body::File`).
+                        let length = served.length.to_string();
+                        let response = match served.body {
+                            Body::Bytes(bytes) => WebResourceResponse::new(bytes),
+                            Body::File { start } => match file_stream::open(&file, start) {
+                                // SAFETY: a stream `open` just made, which the response owns.
+                                Some(stream) => unsafe {
+                                    WebResourceResponse::new(Vec::new()).stream(stream)
+                                },
+                                None => WebResourceResponse::new(Vec::new()),
+                            },
+                        };
+                        let mut response = response
+                            .status(served.status, served.reason)
+                            .content_type(kind)
+                            .header("Content-Length", &length)
+                            .header("Accept-Ranges", "bytes")
+                            .header("Cache-Control", "no-cache")
+                            .header("X-Content-Type-Options", "nosniff")
+                            .header("Content-Security-Policy", &plugin.csp(&Default::default()));
+                        if let Some(range) = &served.content_range {
+                            response = response.header("Content-Range", range);
+                        }
+                        return Some(match &allow {
+                            Some(allow) => response.header("Connection-Allowlist", allow),
+                            None => response,
+                        });
+                    }
                     let plain = path.split('/').all(|p| {
                         !p.is_empty() && p != "." && p != ".." && !p.contains(['\\', ':', '%'])
                     });
@@ -1240,7 +1323,63 @@ fn profile_dir(data: &Path, id: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::drag_refusal;
+    use super::{Asks, Plugin, drag_refusal};
+
+    fn plugin(streams: bool) -> Plugin {
+        Plugin {
+            id: "demo".into(),
+            dir: Default::default(),
+            network: vec!["api.example.com".into()],
+            links: vec![],
+            background: false,
+            clipboard_read: false,
+            media: false,
+            apps: false,
+            pointer: false,
+            focus: false,
+            mediakeys: false,
+            asks: Asks {
+                streams,
+                ..Asks::default()
+            },
+        }
+    }
+
+    #[test]
+    fn streams_let_media_elements_reach_any_address_and_nothing_else() {
+        let inline = Default::default();
+        let (without, with) = (plugin(false), plugin(true));
+        let (a, b) = (without.csp(&inline), with.csp(&inline));
+        assert!(a.contains("media-src 'self' data: blob:;"), "{a}");
+        assert!(
+            b.contains("media-src 'self' data: blob: https: http:;"),
+            "{b}"
+        );
+        // A script's own requests stay the plugin's hosts either way.
+        let connect = "connect-src 'self' https://api.example.com wss://api.example.com;";
+        assert!(a.contains(connect) && b.contains(connect), "{a} {b}");
+        assert_eq!(
+            without.allowlist(),
+            "(response-origin \"https://api.example.com/*\"); redirects=allow"
+        );
+        assert_eq!(
+            with.allowlist(),
+            "(response-origin \"https://api.example.com/*\" \"https://*:*/*\" \"http://*:*/*\"); redirects=allow"
+        );
+    }
+
+    #[test]
+    fn a_wildcard_host_is_listed_as_written_by_the_csp_and_the_allowlist() {
+        let mut p = plugin(false);
+        p.network = vec!["archive.org".into(), "*.archive.org".into()];
+        let csp = p.csp(&Default::default());
+        let connect = "connect-src 'self' https://archive.org wss://archive.org https://*.archive.org wss://*.archive.org;";
+        assert!(csp.contains(connect), "{csp}");
+        assert_eq!(
+            p.allowlist(),
+            "(response-origin \"https://archive.org/*\" \"https://*.archive.org/*\"); redirects=allow"
+        );
+    }
 
     #[test]
     fn a_drag_out_of_a_page_carries_only_what_a_row_may() {
