@@ -97,9 +97,15 @@ def plugin_store(out):
     # Keep the checkout (including Git for Windows' read-only pack files) outside the site.
     with tempfile.TemporaryDirectory(prefix="pecofence-plugins-") as folder:
         target = Path(folder)
-        # Line ending conversion would change the bytes covered by the published signatures and hashes.
-        subprocess.run(["git", "-c", "core.autocrlf=false", "clone", "--quiet", "--depth", "1",
-                        "--branch", "index", f"{PLUGINS}.git", str(target)], check=True, timeout=300)
+        subprocess.run(["git", "clone", "--quiet", "--no-checkout", "--template=", "--depth", "1", "--branch", "index",
+                        f"{PLUGINS}.git", str(target)], check=True, timeout=300)
+        # The signatures and hashes cover the stored bytes. Clone-local attributes take precedence
+        # over attributes distributed with the feed or configured on the build machine.
+        info = target / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        (info / "attributes").write_text("* -text -filter -ident -working-tree-encoding\n",
+                                         encoding="ascii", newline="\n")
+        subprocess.run(["git", "-C", str(target), "checkout", "--quiet", "--force", "HEAD"], check=True, timeout=300)
         for name in ("index-3.json", "index-3.json.sig", "index.json", "index.json.sig"):
             if not (target / name).is_file():
                 raise ValueError(f"the branch has no {name}")

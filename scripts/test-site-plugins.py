@@ -30,7 +30,9 @@ def store(root, plugins):
         if pictures:
             entry["pictures"] = {key: listed(name) for key, name in pictures.items()}
         entries.append(entry)
-    (root / "index-3.json").write_text(json.dumps({"commit": COMMIT, "serial": 1, "plugins": entries}))
+    (root / "index-3.json").write_text(
+        json.dumps({"commit": COMMIT, "serial": 1, "plugins": entries}) + "\n", encoding="utf-8", newline="\n"
+    )
 
 
 def refused(root):
@@ -48,6 +50,7 @@ def check_checkout(root):
     other_index_files = ("index-3.json.sig", "index.json", "index.json.sig")
     for name in other_index_files:
         (source / name).write_bytes(b"fixture\n")
+    (source / ".gitattributes").write_bytes(b"*.sig text eol=crlf\n")
 
     def git(*args):
         subprocess.run(["git", "-C", str(source), *args], check=True, capture_output=True)
@@ -62,7 +65,13 @@ def check_checkout(root):
     out = root / "site"
     out.mkdir()
     relative = Path(COMMIT) / "plugins" / "plain" / "main.js"
-    checkout_config = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.autocrlf", "GIT_CONFIG_VALUE_0": "true"}
+    attributes = root / "user-attributes"
+    attributes.write_bytes(b"index*.json text eol=crlf\n")
+    checkout_config = {
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "core.autocrlf", "GIT_CONFIG_VALUE_0": "true",
+        "GIT_CONFIG_KEY_1": "core.attributesFile", "GIT_CONFIG_VALUE_1": str(attributes),
+    }
     with patch.object(build_site, "PLUGINS", source.with_suffix("").as_uri()), patch.dict(os.environ, checkout_config):
         build_site.plugin_store(out)
         for path in (relative, "index-3.json", *other_index_files):
