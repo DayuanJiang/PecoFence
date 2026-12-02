@@ -6,7 +6,15 @@
   if (select) {
     select.addEventListener("change", function () {
       var target = select.options[select.selectedIndex].getAttribute("data-href");
-      if (target) window.location.href = target + window.location.hash;
+      if (!target) return;
+      var hash = window.location.hash;
+      if (!hash && window.scrollY > 0) {
+        var currentLink = document.querySelector(".toc a.here");
+        var chapter = currentLink && document.getElementById(currentLink.hash.slice(1));
+        // The manual highlights the first chapter even before it comes into view.
+        if (chapter && chapter.getBoundingClientRect().top < window.innerHeight) hash = currentLink.hash;
+      }
+      window.location.href = target + hash;
     });
   }
 
