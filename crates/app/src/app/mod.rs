@@ -75,6 +75,7 @@ mod light;
 mod light_host;
 mod live_wallpaper;
 pub(crate) mod lnk_targets;
+pub(crate) mod local_plugin;
 mod media;
 mod menu_frames;
 mod menus;
@@ -2573,6 +2574,7 @@ impl App {
         };
         app.state.current_desktop = App::read_current_desktop();
         app._desktop_drop_watch = dnd::watch_desktop_drops(app.queue.clone());
+        app.restore_plugin_inventory();
         app.drop_plain_secrets();
         // Watch the wallpaper settings, virtual-desktop state and Explorer's copies of the
         // picture; any signal starts a bounded burst of fast reads, because the image may arrive
@@ -4095,6 +4097,7 @@ impl App {
                     }
                     self.settings_kept.deleted_snapshot = None;
                     self.settings_kept.restore_undo = None;
+                    self.clear_local_preview();
                     self.settings = None;
                     self.set_settings_ring(None);
                     self.resume_hotkeys();

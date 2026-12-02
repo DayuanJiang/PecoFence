@@ -76,6 +76,9 @@ pub struct Config {
     /// What each script fence (`FenceTool::Script`) runs, keyed by fence id (kept like `notes`).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub scripts: HashMap<FenceId, ScriptSpec>,
+    /// Installed store releases and user-selected local plugin directories.
+    #[serde(default, skip_serializing_if = "PluginInventory::is_empty")]
+    pub plugins: PluginInventory,
     /// Paths opened from the search box (lower case) and how often: they rank higher next time.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub search_history: std::collections::BTreeMap<String, u32>,
@@ -100,10 +103,50 @@ impl Default for Config {
             snapshots: Vec::new(),
             notes: HashMap::new(),
             scripts: HashMap::new(),
+            plugins: Default::default(),
             search_history: Default::default(),
             virtual_desktops: Vec::new(),
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PluginInventory {
+    #[serde(default)]
+    pub official: BTreeMap<String, StoreRelease>,
+    #[serde(default)]
+    pub local: BTreeMap<String, LocalRegistration>,
+}
+
+impl PluginInventory {
+    fn is_empty(&self) -> bool {
+        self.official.is_empty() && self.local.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct StoreRelease {
+    pub version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LocalRegistration {
+    /// Absent on registrations recovered from the older managed local copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<LocalSource>,
+    pub path: std::path::PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum LocalSource {
+    Dir,
+    #[serde(alias = "zip")]
+    Archive,
 }
 
 /// A named copy of every layout (fence geometry, membership, view flags) taken at `ts`.
@@ -344,6 +387,9 @@ impl LiveWallpaperSettings {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ToolSettings {
+    /// Default extraction parent for local plugin archives. Windows Documents when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_plugin_default_path: Option<String>,
     /// 小工具: note, clock and script fences. Off hides them all and stops every script; an
     /// imported configuration with script fences switches it off until the user turns it on
     /// (see `ScriptSpec::held`).
@@ -371,6 +417,7 @@ impl Default for ToolSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            local_plugin_default_path: None,
             clock_seconds: false,
             dialog_jump: false,
             everything: false,
@@ -3417,6 +3464,31 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn plugin_sources_round_trip_without_altering_script_records() {
+        let mut cfg = Config::default();
+        cfg.scripts
+            .insert(FenceId::new_v4(), ScriptSpec::new(r"D:\Scripts\hello.ps1"));
+        let mut old = serde_json::to_value(&cfg).unwrap();
+        let scripts = old["scripts"].clone();
+        assert!(old.get("plugins").is_none());
+        assert!(
+            old["settings"]["tools"]
+                .get("localPluginDefaultPath")
+                .is_none()
+        );
+        old["plugins"] = serde_json::json!({
+            "official": {"weather":{"version":"1.2.3"}},
+            "local":{"counter":{"source":"dir","path":"D:/counter"},"clock-test":{"source":"zip","path":"D:/clock"}}
+        });
+        let cfg: Config = serde_json::from_value(old).unwrap();
+        let saved = serde_json::to_value(cfg).unwrap();
+        assert_eq!(saved["scripts"], scripts);
+        assert_eq!(saved["plugins"]["local"]["clock-test"]["source"], "archive");
+        assert_eq!(saved["plugins"]["local"]["counter"]["source"], "dir");
+        assert_eq!(saved["plugins"]["official"]["weather"]["version"], "1.2.3");
     }
 
     #[test]

@@ -1446,12 +1446,15 @@ impl App {
         }
     }
 
-    /// The fence menu's 删除栅栏: asks first when icons or rules would go with the fence.
-    pub(super) fn delete_fence_from_menu(&mut self, fence: FenceId) {
+    /// Interactive removal from the fence menu or Settings; keep the initiating window focused.
+    pub(super) fn delete_fence_interactive(
+        &mut self,
+        fence: FenceId,
+        settings_window: Option<HWND>,
+    ) {
         if let Some(prompt) = self.delete_fence_prompt(fence) {
-            let owner = self
-                .window_for(fence)
-                .map(|w| w.hwnd())
+            let owner = settings_window
+                .or_else(|| self.window_for(fence).map(|w| w.hwnd()))
                 .unwrap_or(self.control.hwnd());
             if !window::confirm(owner, &prompt, pecofence_core::i18n::text("删除栅栏")) {
                 return;
@@ -1482,7 +1485,9 @@ impl App {
         self.note_deleted_for_undo(deleted);
         self.after_fence_deleted(fence);
         self.offer_undo_delete(fence, &title);
-        if let Some(gone) = gone {
+        if settings_window.is_none()
+            && let Some(gone) = gone
+        {
             self.keyboard_to_nearest_fence(gone);
         }
     }
@@ -1594,6 +1599,9 @@ impl App {
     }
 
     fn after_fence_deleted(&mut self, fence: FenceId) {
+        if self.state.config.scripts.contains_key(&fence) {
+            self.forget_script(fence);
+        }
         if let Some(w) = self.fences.remove(&fence) {
             self.retire_window(w);
         }

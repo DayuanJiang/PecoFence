@@ -1992,7 +1992,7 @@ impl App {
                     [(c - CMD_FENCE_SCRIPT_INTERVAL_BASE) as usize];
                 self.set_script_interval(fence, minutes);
             }
-            CMD_FENCE_DELETE => self.delete_fence_from_menu(fence),
+            CMD_FENCE_DELETE => self.delete_fence_interactive(fence, None),
             CMD_FENCE_HIDE_EMPTY => self.set_fence_hide_when_empty(fence, !f.hide_when_empty),
             CMD_FENCE_DESKTOP_LAYOUT => {
                 self.set_fence_desktop_layout(fence, !f.desktop_layout, "fence menu")

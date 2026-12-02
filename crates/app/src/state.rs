@@ -3535,6 +3535,26 @@ impl AppState {
             .any(|c| matches!(c, Cond::IdleDays { .. }))
     }
 
+    /// Every live layout containing a fence for this registration, excluding historical snapshots.
+    pub fn local_plugin_fences(&self, id: &str) -> Vec<(usize, FenceId)> {
+        let path = format!("plugin:{id}");
+        let mut found = Vec::new();
+        for (layout, entries) in self.config.layouts.iter().enumerate() {
+            for fence in &entries.fences {
+                if fence.tool == Some(pecofence_core::FenceTool::Script)
+                    && self
+                        .config
+                        .scripts
+                        .get(&fence.id)
+                        .is_some_and(|s| s.path == path)
+                {
+                    found.push((layout, fence.id));
+                }
+            }
+        }
+        found
+    }
+
     /// Deletes a fence; its items go back to the inbox. The inbox itself cannot be deleted.
     pub fn delete_fence(&mut self, id: FenceId) -> bool {
         self.delete_fence_keeping(id).is_some()
@@ -3542,29 +3562,40 @@ impl AppState {
 
     /// [`Self::delete_fence`], returning what [`Self::undelete_fence`] needs to put it back.
     pub fn delete_fence_keeping(&mut self, id: FenceId) -> Option<DeletedFence> {
-        let inbox = self.inbox_id()?;
+        self.delete_fence_in_layout(self.layout, id)
+    }
+
+    pub fn delete_fence_in_layout(&mut self, layout: usize, id: FenceId) -> Option<DeletedFence> {
+        let target = &mut self.config.layouts[layout];
+        let inbox = target
+            .fences
+            .iter()
+            .find(|f| f.kind == FenceKind::Inbox)?
+            .id;
         if inbox == id {
             return None;
         }
         // Out of its tab group first: a deleted host hands its place to the next tab, which
         // keeps the others (they would otherwise all open on the host's rect).
-        let tabs = self.detach_tab(id);
-        let index = self.fences().iter().position(|f| f.id == id)?;
-        let removed = self.config.layouts[self.layout].fences.remove(index);
+        let index = target.fences.iter().position(|f| f.id == id)?;
+        let tabs = target.detach_tab(id);
+        let removed = target.fences.remove(index);
         tracing::info!(
             %id,
             items = removed.items.len(),
             portal = removed.kind == FenceKind::FolderPortal,
             "fence deleted"
         );
-        self.portal_cwd.remove(&id);
-        self.opened_folders.remove(&id);
-        self.portal_missing.remove(&id);
-        self.evict_portal_members(id);
+        if layout == self.layout {
+            self.portal_cwd.remove(&id);
+            self.opened_folders.remove(&id);
+            self.portal_missing.remove(&id);
+            self.evict_portal_members(id);
+        }
         let ids: Vec<ItemId> = removed.items.iter().map(|r| r.item_id).collect();
         for item in ids {
             self.config
-                .assign(self.layout, item, inbox, AssignedBy::Migration);
+                .assign(layout, item, inbox, AssignedBy::Migration);
         }
         let rules: Vec<(usize, pecofence_core::rules::Rule)> = self
             .config
@@ -3580,7 +3611,7 @@ impl AppState {
             .list
             .retain(|r| r.target != Target::Fence(id));
         // Its tabs (if it hosted any) become windows again; a deleted tab leaves its host.
-        self.normalize_tabs();
+        self.config.layouts[layout].normalize_tabs();
         self.dirty = true;
         Some(DeletedFence {
             note: self.config.notes.get(&id).cloned(),
@@ -4031,6 +4062,64 @@ mod tests {
             assert_eq!(pair[1].top - pair[0].bottom, gap);
             assert_eq!(pair[1].left, pair[0].left);
         }
+    }
+
+    #[test]
+    fn removing_a_local_plugin_cleans_each_layout_and_preserves_snapshots() {
+        use pecofence_core::ScriptSpec;
+        let mut state = test_state();
+        let shared = state.new_fence("Clock", rect(20, 20, 200, 200)).unwrap();
+        let other = state.new_fence("Other", rect(250, 20, 200, 200)).unwrap();
+        for id in [shared, other] {
+            state.fence_mut(id).unwrap().tool = Some(pecofence_core::FenceTool::Script);
+        }
+        state
+            .config
+            .scripts
+            .insert(shared, ScriptSpec::new("plugin:clock"));
+        state
+            .config
+            .scripts
+            .insert(other, ScriptSpec::new("plugin:other"));
+        let mut second = state.config.layouts[state.layout].clone();
+        let mut extra = second
+            .fences
+            .iter()
+            .find(|f| f.id == shared)
+            .unwrap()
+            .clone();
+        extra.id = uuid::Uuid::new_v4();
+        state
+            .config
+            .scripts
+            .insert(extra.id, ScriptSpec::new("plugin:clock"));
+        second.fences.push(extra);
+        state.config.layouts.push(second);
+        state.save_snapshot("before removal");
+        let targets = state.local_plugin_fences("clock");
+        assert_eq!(targets.len(), 3);
+        for (layout, fence) in targets {
+            assert!(state.delete_fence_in_layout(layout, fence).is_some());
+        }
+        state.config.prune_notes();
+        assert!(state.local_plugin_fences("clock").is_empty());
+        assert_eq!(state.local_plugin_fences("other").len(), 2);
+        assert!(state.save_and_wait("local plugin removal regression"));
+        let saved: Config =
+            serde_json::from_slice(&std::fs::read(state.config_path_on_disk()).unwrap()).unwrap();
+        assert!(
+            saved
+                .layouts
+                .iter()
+                .all(|layout| layout.fences.iter().all(|f| f.id != shared)
+                    && layout.fences.iter().any(|f| f.id == other))
+        );
+        assert!(
+            state.config.snapshots[0]
+                .layouts
+                .iter()
+                .all(|l| l.fences.iter().any(|f| f.id == shared))
+        );
     }
 
     #[test]

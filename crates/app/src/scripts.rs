@@ -4,6 +4,7 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -162,16 +163,14 @@ fn spawn(path: &Path, env: &RunEnv, stdin: bool) -> Result<std::process::Child, 
     Err(Outcome::NotStarted(last_error))
 }
 
-/// Runs `path` once, at most [`TIMEOUT`], in its own folder and without a window.
-pub fn run(path: &Path, env: &RunEnv) -> Outcome {
-    run_within(path, env, TIMEOUT)
-}
-
-/// [`run`] with the time limit given (the tests give a slow CI machine more).
-fn run_within(path: &Path, env: &RunEnv, limit: Duration) -> Outcome {
+/// Runs once without a window. Removing the fence cancels the run and discards its output.
+pub fn run(path: &Path, env: &RunEnv, cancelled: &AtomicBool) -> Option<Outcome> {
+    if cancelled.load(Ordering::Relaxed) {
+        return None;
+    }
     let mut child = match spawn(path, env, false) {
         Ok(child) => child,
-        Err(outcome) => return outcome,
+        Err(outcome) => return Some(outcome),
     };
     // The programs the script starts go with it: when it ends (or is stopped) the job ends
     // them, so none keeps running or holds the output pipes open.
@@ -212,7 +211,7 @@ fn run_within(path: &Path, env: &RunEnv, limit: Duration) -> Outcome {
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if begun.elapsed() >= limit => {
+            Ok(None) if cancelled.load(Ordering::Relaxed) || begun.elapsed() >= TIMEOUT => {
                 match &job {
                     Some(job) => job.terminate(),
                     None => {
@@ -228,13 +227,16 @@ fn run_within(path: &Path, env: &RunEnv, limit: Duration) -> Outcome {
     };
     // Ends what the script left running, which closes the pipes so the readers finish.
     drop(job);
+    if cancelled.load(Ordering::Relaxed) {
+        return None;
+    }
     let Some(status) = status else {
-        return Outcome::TimedOut;
+        return Some(Outcome::TimedOut);
     };
     let wait = Duration::from_millis(1000);
     let stdout = clean(&decode(&out.recv_timeout(wait).unwrap_or_default()));
     let stderr = clean(&decode(&err.recv_timeout(wait).unwrap_or_default()));
-    if status.success() {
+    Some(if status.success() {
         Outcome::Done(stdout)
     } else if status.code() == Some(9009) {
         // Windows' "command not found": no such interpreter (the python.exe Store stub too).
@@ -245,7 +247,7 @@ fn run_within(path: &Path, env: &RunEnv, limit: Duration) -> Outcome {
             text: stdout,
             error: stderr,
         }
-    }
+    })
 }
 
 /// What a streaming script sends while it runs.
@@ -1171,13 +1173,41 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_running_script_stops_its_process_and_keeps_the_source() {
+        let dir = std::env::temp_dir().join(format!("pf-remove-script-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("running.ps1");
+        let source = "$lock = [IO.File]::Open((Join-Path $PSScriptRoot 'lock'), 'Create', 'Write', 'None')\nSet-Content (Join-Path $PSScriptRoot 'ready') 1\nStart-Sleep -Seconds 30";
+        std::fs::write(&path, source).unwrap();
+        let cancelled = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| run(&path, &RunEnv::default(), &cancelled));
+            let deadline = Instant::now() + TIMEOUT;
+            while !dir.join("ready").is_file() && !run.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(dir.join("ready").is_file(), "the script must have started");
+            assert!(std::fs::File::open(dir.join("lock")).is_err());
+            cancelled.store(true, Ordering::Relaxed);
+            assert_eq!(run.join().unwrap(), None);
+        });
+        assert!(std::fs::File::open(dir.join("lock")).is_ok());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn only_known_kinds_run() {
         assert!(command_for(Path::new(r"C:\a\b.ps1")).is_some());
         assert!(command_for(Path::new(r"C:\a\b.PY")).is_some());
         assert!(command_for(Path::new(r"C:\a\b.txt")).is_none());
         assert_eq!(
-            run(Path::new(r"C:\no\such\file.ps1"), &RunEnv::default()),
-            Outcome::Missing
+            run(
+                Path::new(r"C:\no\such\file.ps1"),
+                &RunEnv::default(),
+                &AtomicBool::new(false)
+            ),
+            Some(Outcome::Missing)
         );
     }
 }

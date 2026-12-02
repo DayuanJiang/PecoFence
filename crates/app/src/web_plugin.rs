@@ -357,7 +357,7 @@ impl WebFence {
                         !p.is_empty() && p != "." && p != ".." && !p.contains(['\\', ':', '%'])
                     });
                     let body = plain
-                        .then(|| std::fs::read(plugin.dir.join(path)).ok())
+                        .then(|| crate::app::local_plugin::read_asset(&plugin.dir, path).ok())
                         .flatten();
                     tracing::debug!(path, found = body.is_some(), "web plugin: file asked for");
                     let inline = match &body {
