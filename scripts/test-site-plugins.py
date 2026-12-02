@@ -1,11 +1,13 @@
-"""build-site.py's check of the plugin store's copy (store_files): every file an index entry
-lists is there and is the listed one, the pictures of its "pictures" field too.
+"""Check the website's plugin store copy, including its checkout and file hashes.
 Usage: python scripts/test-site-plugins.py"""
 import hashlib
 import importlib.util
 import json
+import os
+import subprocess
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("build_site", Path(__file__).with_name("build-site.py"))
 build_site = importlib.util.module_from_spec(spec)
@@ -21,7 +23,7 @@ def store(root, plugins):
         folder.mkdir(parents=True)
 
         def listed(name):
-            data = f"{plugin}/{name}".encode()
+            data = f"{plugin}/{name}\n".encode()
             (folder / name).write_bytes(data)
             return {"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
         entry = {"id": plugin, "files": [listed(name) for name in files]}
@@ -37,6 +39,46 @@ def refused(root):
     except (OSError, ValueError) as error:
         return type(error).__name__
     return None
+
+
+def check_checkout(root):
+    source = root / "fixture.git"
+    source.mkdir()
+    store(source, {"plain": (["main.js"], {})})
+    other_index_files = ("index-3.json.sig", "index.json", "index.json.sig")
+    for name in other_index_files:
+        (source / name).write_bytes(b"fixture\n")
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(source), *args], check=True, capture_output=True)
+
+    def commit():
+        git("-c", "core.autocrlf=false", "add", "--", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "Plugin index fixture")
+
+    git("init", "-q", "-b", "index")
+    commit()
+    out = root / "site"
+    out.mkdir()
+    relative = Path(COMMIT) / "plugins" / "plain" / "main.js"
+    checkout_config = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.autocrlf", "GIT_CONFIG_VALUE_0": "true"}
+    with patch.object(build_site, "PLUGINS", source.with_suffix("").as_uri()), patch.dict(os.environ, checkout_config):
+        build_site.plugin_store(out)
+        for path in (relative, "index-3.json", *other_index_files):
+            assert (out / "plugins" / path).read_bytes() == (source / path).read_bytes(), f"the checkout changed {path}"
+        assert not (out / "plugins" / ".git").exists(), "Git metadata was copied into the site"
+
+        (source / relative).write_bytes(b"does not match the index\n")
+        commit()
+        invalid = root / "invalid-site"
+        invalid.mkdir()
+        try:
+            build_site.plugin_store(invalid)
+        except ValueError:
+            assert not (invalid / "plugins").exists(), "the copy exposed a plugin that failed validation"
+        else:
+            raise AssertionError("the copy accepted a plugin that failed validation")
 
 
 def main():
@@ -57,7 +99,9 @@ def main():
         assert refused(root) is None
         (root / COMMIT / "plugins" / "plain" / "main.js").write_bytes(b"changed")
         assert refused(root) == "ValueError", "a changed file passed"
-    print("OK: the store copy's files and pictures are checked")
+    with tempfile.TemporaryDirectory() as folder:
+        check_checkout(Path(folder))
+    print("OK: the store copy preserves checked-out bytes and validates files and pictures")
 
 
 if __name__ == "__main__":

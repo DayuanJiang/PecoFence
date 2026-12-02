@@ -17,8 +17,10 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -92,14 +94,17 @@ def plugin_store(out):
     plugin repository's branch "index" as it is: index-3.json, index.json, their .sig files and
     <commit>/plugins/<id>/<files>. Raises when a file the index lists is missing or is not the
     listed one (`store_files`); returns what it copied."""
-    target = out / "plugins"
-    subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", "index", f"{PLUGINS}.git", str(target)],
-                   check=True, timeout=300)
-    shutil.rmtree(target / ".git")
-    for name in ("index-3.json", "index-3.json.sig", "index.json", "index.json.sig"):
-        if not (target / name).is_file():
-            raise ValueError(f"the branch has no {name}")
-    index, files = store_files(target)
+    # Keep the checkout (including Git for Windows' read-only pack files) outside the site.
+    with tempfile.TemporaryDirectory(prefix="pecofence-plugins-") as folder:
+        target = Path(folder)
+        # Line ending conversion would change the bytes covered by the published signatures and hashes.
+        subprocess.run(["git", "-c", "core.autocrlf=false", "clone", "--quiet", "--depth", "1",
+                        "--branch", "index", f"{PLUGINS}.git", str(target)], check=True, timeout=300)
+        for name in ("index-3.json", "index-3.json.sig", "index.json", "index.json.sig"):
+            if not (target / name).is_file():
+                raise ValueError(f"the branch has no {name}")
+        index, files = store_files(target)
+        shutil.copytree(target, out / "plugins", symlinks=True, ignore=shutil.ignore_patterns(".git"))
     return f"{len(index['plugins'])} plugins, {files} files at {index['commit']}, serial {index['serial']}"
 
 
@@ -199,6 +204,17 @@ def detail_items(strings, prefix="detail", names=DETAILS, icons=DETAIL_ICONS):
     )
 
 
+def remove_readonly_file(func, path, error):
+    # A previous Windows build may have left read-only Git pack files in the output.
+    if func is os.unlink and getattr(error, "winerror", None) == 5:
+        mode = os.lstat(path).st_mode
+        if stat.S_ISREG(mode) and not mode & stat.S_IWRITE:
+            os.chmod(path, mode | stat.S_IWRITE)
+            func(path)
+            return
+    raise error
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", default=str(ROOT / "dist/site"))
@@ -233,7 +249,7 @@ def main():
             raise SystemExit(f"Refusing to replace a directory outside the build workspace: {out}")
         if not (out / "index.html").exists():
             raise SystemExit(f"Refusing to replace a directory without a generated index.html: {out}")
-        shutil.rmtree(out)
+        shutil.rmtree(out, onexc=remove_readonly_file)
     shutil.copytree(SITE / "assets", out / "assets")
     # JSON Schemas referenced from config files (`$schema`); see docs/RELEASING.md.
     if (SITE / "schema").is_dir():
