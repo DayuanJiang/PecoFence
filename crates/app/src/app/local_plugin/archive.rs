@@ -1,6 +1,6 @@
 //! Decode supported containers to one ZIP entry reader. Windows bsdtar transcodes
 //! to stdout with stored entries; it never extracts a member to the filesystem.
-use super::{Prepared, Result, Stage, error, open_file, web_manifest};
+use super::{Prepared, Result, error, open_file, web_manifest};
 use pecofence_core::plugins::{self as list, MAX_TOTAL};
 use pecofence_platform::job::KillOnCloseJob;
 use std::fs::{self, File};
@@ -279,8 +279,8 @@ pub(super) fn prepare(source: PathBuf) -> Result<Prepared> {
     })
 }
 
-/// Keep handles to the staged files across publication and approval. On failure they
-/// still identify exactly the files from this attempt, even in an existing directory.
+/// The validated archive contents are buffered in Prepared. Keep handles to the
+/// new entries through approval so rollback removes only what this attempt created.
 #[derive(Default)]
 struct Publication {
     files: Vec<(PathBuf, File)>,
@@ -304,7 +304,7 @@ impl Publication {
         Ok(())
     }
 
-    fn publish(&mut self, dest: &Path, name: &str, index: usize) -> Result<()> {
+    fn publish(&mut self, dest: &Path, name: &str, bytes: &[u8]) -> Result<()> {
         let mut path = dest.to_owned();
         let mut parts = name.split('/').peekable();
         while let Some(part) = parts.next() {
@@ -318,22 +318,18 @@ impl Publication {
                 self.create_directory(&path)?;
             }
         }
-        pecofence_platform::shell::rename_open_no_replace(&self.files[index].1, &path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        self.files[index].0 = path;
-        Ok(())
-    }
-
-    fn stage(&mut self, stage: &Stage, bytes: &[u8]) -> Result<()> {
-        let path = stage.0.join(self.files.len().to_string());
+        // Create the final name exclusively. Renaming an open staging file here
+        // can hit a sharing violation while its destination directory is pinned.
         let mut file = File::options()
             .create_new(true)
             .write(true)
             .access_mode(0x4000_0000 | 0x10000) // GENERIC_WRITE | DELETE
-            .share_mode(1)
+            .share_mode(0) // Readers see complete files after approval.
             .open(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        let written = file.write_all(bytes).map_err(error);
+        let written = file
+            .write_all(bytes)
+            .map_err(|e| format!("{}: {e}", path.display()));
         self.files.push((path, file));
         written
     }
@@ -376,17 +372,12 @@ pub(super) fn extract(
         ));
     }
     let mut published = Publication::default();
-    let stage = Stage::new(parent).map_err(error)?;
-    let stage_lock = super::open_dir(&stage.0)?;
     let result = (|| {
-        for (_, bytes) in files {
-            published.stage(&stage, bytes)?;
-        }
         if !exists {
             published.create_directory(dest)?;
         }
-        for (index, (name, _)) in files.iter().enumerate() {
-            published.publish(dest, name, index)?;
+        for (name, bytes) in files {
+            published.publish(dest, name, bytes)?;
         }
         approve()
     })();
@@ -394,8 +385,6 @@ pub(super) fn extract(
         Ok(()) => Ok(dest.to_owned()),
         Err(reason) => {
             let reason = published.rollback(reason);
-            drop(stage_lock);
-            drop(stage);
             if let Some(left) = fs::read_dir(dest)
                 .ok()
                 .and_then(|mut entries| entries.next())

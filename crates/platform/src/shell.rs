@@ -2035,39 +2035,6 @@ pub fn delete_on_close(file: &std::fs::File) -> std::io::Result<()> {
 
 windows_core::link!("kernel32.dll" "system" fn SetFileInformationByHandle(handle: HANDLE, class: i32, info: *const u8, size: u32) -> i32);
 
-/// Publishes a staged file without releasing its exclusive write/delete access.
-pub fn rename_open_no_replace(file: &std::fs::File, to: &Path) -> std::io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
-    #[repr(C)]
-    struct RenameInfo {
-        flags: u32,
-        root: usize,
-        name_bytes: u32,
-        name: [u16; 1],
-    }
-    let name = long_path_wide(to);
-    let bytes = std::mem::size_of_val(name.as_slice());
-    let size = (std::mem::offset_of!(RenameInfo, name) + bytes).max(size_of::<RenameInfo>());
-    let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
-    let info = buffer.as_mut_ptr().cast::<RenameInfo>();
-    // SAFETY: the zeroed buffer is aligned and large enough for FILE_RENAME_INFO
-    // and the full absolute UTF-16 path. Zero flags refuse an existing target.
-    let ok = unsafe {
-        (*info).name_bytes = (bytes - 2) as u32; // exclude the terminating NUL
-        std::ptr::copy_nonoverlapping(
-            name.as_ptr(),
-            std::ptr::addr_of_mut!((*info).name).cast::<u16>(),
-            name.len(),
-        );
-        SetFileInformationByHandle(HANDLE(file.as_raw_handle()), 3, info.cast(), size as u32)
-    };
-    if ok != 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
 /// Opens an item with the shell (default verb), or runs `verb` (`"runas"`, `"properties"`,
 /// `"openas"`…). A file or a namespace item goes in as its id list, as Explorer opens it: as a
 /// path, one without an extension (a folder `Foo`, a file `README`) was completed with `.com`,

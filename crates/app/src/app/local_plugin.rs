@@ -17,23 +17,6 @@ pub(super) struct Prepared {
     files: Option<Vec<(String, Vec<u8>)>>,
 }
 
-pub(super) struct Stage(pub PathBuf);
-
-impl Stage {
-    fn new(root: &Path) -> std::io::Result<Self> {
-        let path = root.join(format!(".new-local-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Stage {
-    fn drop(&mut self) {
-        // Publication owns its individual files. Keep anything another process added.
-        let _ = fs::remove_dir(&self.0);
-    }
-}
-
 type Result<T> = std::result::Result<T, String>;
 
 fn error(e: impl std::fmt::Display) -> String {
