@@ -9,6 +9,8 @@
 //!              `<entry> hang`: that entry point never returns
 //!              `<entry> slow <ms>`: that entry point takes that long and then goes on as
 //!              usual (a slow extension, feedback #251)
+//!   invoke-info.txt  (any content) InvokeCommand also writes a line `InvokeInfo` with what
+//!              the host passed: size, flags, window class, directory, show command, point
 //! Entry points: DllMain (while the DLL is loaded), DllGetClassObject, Initialize,
 //! QueryContextMenu, InvokeCommand, CopyCallback.
 //!
@@ -59,6 +61,7 @@ unsafe extern "system" {
 }
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn GetClassNameW(window: isize, buffer: *mut u16, size: i32) -> i32;
     fn InsertMenuW(menu: isize, position: u32, flags: u32, id: usize, text: *const u16) -> i32;
 }
 
@@ -121,7 +124,10 @@ fn enter(entry: &str, detail: &str) {
         }
     }
     if wait == Some("slow") {
-        let ms = words.next().and_then(|w| w.parse::<u64>().ok()).unwrap_or(0);
+        let ms = words
+            .next()
+            .and_then(|w| w.parse::<u64>().ok())
+            .unwrap_or(0);
         log(entry, &format!("taking {ms} ms"));
         std::thread::sleep(std::time::Duration::from_millis(ms));
         return;
@@ -169,13 +175,72 @@ struct HookVtbl {
     base: UnknownVtbl,
     copy: unsafe extern "system" fn(This, isize, u32, u32, *const u16, u32, *const u16, u32) -> u32,
 }
-/// The start of CMINVOKECOMMANDINFO.
+/// CMINVOKECOMMANDINFOEX; the fields after `icon` are there when `size` says so.
 #[repr(C)]
 struct InvokeInfo {
     size: u32,
     mask: u32,
     window: isize,
     verb: *const u8,
+    parameters: *const u8,
+    directory: *const u8,
+    show: i32,
+    hot_key: u32,
+    icon: isize,
+    title: *const u8,
+    verb_w: *const u16,
+    parameters_w: *const u16,
+    directory_w: *const u16,
+    title_w: *const u16,
+    point: [i32; 2],
+}
+
+/// What the host passed to InvokeCommand, for `invoke-info.txt`.
+unsafe fn invoke_info(info: *const InvokeInfo) -> String {
+    // SAFETY: the shell hands a valid CMINVOKECOMMANDINFO of the size it states; the strings
+    // are null-terminated where they are not null.
+    unsafe {
+        let i = &*info;
+        let ansi = |p: *const u8| {
+            if p.is_null() || (p as usize) >> 16 == 0 {
+                return "(null)".to_string();
+            }
+            std::ffi::CStr::from_ptr(p.cast())
+                .to_string_lossy()
+                .into_owned()
+        };
+        let wide = |p: *const u16| {
+            if p.is_null() || (p as usize) >> 16 == 0 {
+                return "(null)".to_string();
+            }
+            let n = (0..).take_while(|&k| *p.add(k) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+        };
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(i.window, class.as_mut_ptr(), 64).max(0) as usize;
+        let ex = i.size as usize >= std::mem::size_of::<InvokeInfo>();
+        format!(
+            "size={} mask={:#x} window={:#x} class={} directory=[{}] show={} hotkey={} directoryW=[{}] parametersW=[{}] point={:?}",
+            i.size,
+            i.mask,
+            i.window,
+            String::from_utf16_lossy(&class[..n]),
+            ansi(i.directory),
+            i.show,
+            i.hot_key,
+            if ex {
+                wide(i.directory_w)
+            } else {
+                "(no EX)".into()
+            },
+            if ex {
+                wide(i.parameters_w)
+            } else {
+                "(no EX)".into()
+            },
+            if ex { i.point } else { [0, 0] },
+        )
+    }
 }
 
 /// A COM object without state: only its vtable. They live for the whole process, so the
@@ -305,6 +370,10 @@ unsafe extern "system" fn invoke(_: This, info: *const InvokeInfo) -> Hresult {
     if verb >> 16 != 0 {
         enter("InvokeCommand", "a verb by name");
         return E_FAIL;
+    }
+    if folder().join("invoke-info.txt").exists() {
+        // SAFETY: as above.
+        log("InvokeInfo", &unsafe { invoke_info(info) });
     }
     enter("InvokeCommand", &format!("command {verb}"));
     S_OK
