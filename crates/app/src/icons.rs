@@ -102,6 +102,34 @@ struct Request {
     /// The file has an icon of its own (as `wait_until_free` at first, but it stays): a generic
     /// picture for it is worth a line in the log, and a shortcut is then read by hand.
     own_icon: bool,
+    /// A re-check after the shell said that icons changed (`recheck_sources`): the file the
+    /// cached picture was read out of as it was then, and the time (a `FILETIME`) since which
+    /// a change of that file on disk counts. The picture is read again, from that file, only
+    /// when the file changed.
+    recheck_source: Option<(shell::IconSource, i64)>,
+}
+
+/// Whether the worker reads an icon out of `source` itself instead of asking the shell.
+/// `IShellItemImageFactory` answers from this process's copy of the system image list, which
+/// keeps the first picture it read for an icon file until the process ends: after a program
+/// was installed again with another icon, its shortcut showed the old one, also when the
+/// shortcut was written anew and after F5, while Explorer's desktop showed the new one
+/// (feedback #290). So once a file's stamp differs from the first one seen here (or a re-check
+/// after a shell notice found it changed: `changed`), its icons are read from the file from
+/// then on.
+fn reads_from_file(source: &shell::IconSource, changed: bool) -> bool {
+    static FIRST: OnceLock<Mutex<HashMap<PathBuf, Option<shell::FileStamp>>>> = OnceLock::new();
+    let mut first = FIRST
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let key = PathBuf::from(source.file.to_string_lossy().to_lowercase());
+    // None: from the file from now on.
+    let seen = first.entry(key).or_insert(Some(source.stamp));
+    if changed || seen.is_some_and(|stamp| stamp != source.stamp) {
+        *seen = None;
+    }
+    seen.is_none()
 }
 
 /// Says in the log that an icon came back empty, blank or generic, at info level once per file
@@ -245,6 +273,12 @@ struct Ready {
     /// After a failure: the file (or namespace item) is still there, so a retry makes sense.
     /// Checked on the worker: a path on an unreachable share blocks for the SMB timeout.
     still_there: bool,
+    /// The file the picture was read out of, for an item with an icon of its own
+    /// (`shell::icon_source`), as it was when the picture was made.
+    source: Option<shell::IconSource>,
+    /// A re-check found the picture's file as it was (`Request::recheck_source`): nothing
+    /// was read.
+    unchanged: bool,
 }
 
 /// Extraction outcomes since the last summary line (see `IconCache::drain_results`).
@@ -284,6 +318,9 @@ pub struct IconCache {
     recheck: Vec<Request>,
     /// Cache keys whose picture a re-check replaced, for `take_replaced`.
     replaced: Vec<(String, u32)>,
+    /// For each cached picture of an item with an icon of its own: the request that made it
+    /// and the file it was read out of (`recheck_sources`).
+    made: HashMap<(String, u32), (Request, shell::IconSource)>,
     tx: Sender<Request>,
     rx: Receiver<Ready>,
     /// Ids of the queued requests still wanted. A request dropped from `pending` while it
@@ -331,6 +368,60 @@ impl IconCache {
                         {
                             continue;
                         }
+                        let ready = |r: Ready| {
+                            let sent = done_tx.send(r).is_ok();
+                            if sent {
+                                window::post_message(
+                                    HWND(notify_raw as *mut core::ffi::c_void),
+                                    WM_APP_ICON_READY,
+                                    0,
+                                    0,
+                                );
+                            }
+                            sent
+                        };
+                        // A re-check after a shell notice: only a picture whose file changed
+                        // is read again.
+                        if let Some((was, since)) = &req.recheck_source {
+                            let now = shell::file_stamp(&was.file);
+                            let changed =
+                                now.is_some_and(|s| s != was.stamp || s.changed > *since);
+                            tracing::debug!(key = %req.key, changed, there = now.is_some(), "icon re-check after a shell notice: has its file changed");
+                            if !changed {
+                                let unchanged = Ready {
+                                    key: req.key,
+                                    size_px: req.size_px,
+                                    id: req.id,
+                                    image: None,
+                                    calm: None,
+                                    error: None,
+                                    still_there: false,
+                                    source: None,
+                                    unchanged: true,
+                                };
+                                if !ready(unchanged) {
+                                    break;
+                                }
+                                continue;
+                            }
+                        }
+                        let source = req
+                            .own_icon
+                            .then(|| shell::icon_source(&req.path))
+                            .flatten();
+                        let from_file = source
+                            .as_ref()
+                            .filter(|s| reads_from_file(s, req.recheck_source.is_some()))
+                            .and_then(|s| shell::icon_file_image(&s.file, s.index, req.size_px));
+                        if from_file.is_some() {
+                            let ext = shell::log_ext(&req.path);
+                            tracing::info!(
+                                file_ext = ext.as_str(),
+                                size_px = req.size_px,
+                                recheck = req.recheck_source.is_some(),
+                                "icon read from its own file: the file changed since Windows first read it in this run"
+                            );
+                        }
                         // A busy file counts as a failure, so it is asked for again later.
                         let busy = req.wait_until_free && shell::file_busy(&req.path);
                         if busy {
@@ -344,7 +435,7 @@ impl IconCache {
                                 ERROR_SHARING_VIOLATION,
                             )))
                         } else {
-                            bin.map_or_else(
+                            from_file.or(bin).map_or_else(
                                 || shell::shell_image(&req.path, req.size_px, req.icon_only),
                                 Ok,
                             )
@@ -393,26 +484,20 @@ impl IconCache {
                         let calm = image.as_ref().filter(|_| req.calm).map(calm_copy);
                         let still_there = image.is_none()
                             && (req.path.exists() || shell::is_namespace_path(&req.path));
-                        if done_tx
-                            .send(Ready {
-                                key: req.key,
-                                size_px: req.size_px,
-                                id: req.id,
-                                image,
-                                calm,
-                                error,
-                                still_there,
-                            })
-                            .is_err()
-                        {
+                        let done = Ready {
+                            key: req.key,
+                            size_px: req.size_px,
+                            id: req.id,
+                            image,
+                            calm,
+                            error,
+                            still_there,
+                            source,
+                            unchanged: false,
+                        };
+                        if !ready(done) {
                             break;
                         }
-                        window::post_message(
-                            HWND(notify_raw as *mut core::ffi::c_void),
-                            WM_APP_ICON_READY,
-                            0,
-                            0,
-                        );
                     }
                 });
         }
@@ -425,6 +510,7 @@ impl IconCache {
             recheck_at: Vec::new(),
             recheck: Vec::new(),
             replaced: Vec::new(),
+            made: HashMap::new(),
             tx,
             rx,
             live,
@@ -445,6 +531,7 @@ impl IconCache {
         self.variant = variant;
         self.map.clear();
         self.calm_map.clear();
+        self.made.clear();
         self.pending.clear();
         self.live_lock().clear();
         self.retry.clear();
@@ -524,6 +611,7 @@ impl IconCache {
                 own_icon: icon_only
                     && matches!(key, IconKey::ByContent { .. })
                     && !shell::is_namespace_path(path),
+                recheck_source: None,
             };
             self.send(&req);
             self.pending.insert(
@@ -594,6 +682,14 @@ impl IconCache {
             if f.recheck {
                 let req = f.req.clone();
                 self.pending.remove(&k);
+                if r.unchanged {
+                    continue;
+                }
+                if let Some(source) = r.source
+                    && self.map.contains_key(&k)
+                {
+                    self.made.insert(k.clone(), (req.clone(), source));
+                }
                 self.finish_recheck(k, req, r.image);
                 continue;
             }
@@ -634,6 +730,10 @@ impl IconCache {
             if (f.req.icon_only || !thumbnail_capable(&f.req.path)) && !self.recheck_at.is_empty() {
                 self.recheck.push(f.req.clone());
             }
+            match r.source {
+                Some(source) => self.made.insert(k.clone(), (f.req.clone(), source)),
+                None => self.made.remove(&k),
+            };
             self.pending.remove(&k);
             if self.calm
                 && let Some(img) = &r.image
@@ -670,9 +770,50 @@ impl IconCache {
             self.stats.replaced += 1;
             self.replaced.push(k);
         }
-        if !self.recheck_at.is_empty() {
+        if !self.recheck_at.is_empty() && req.recheck_source.is_none() {
             self.recheck.push(req);
         }
+    }
+
+    /// The shell says that icons changed (`shell_notify::icons_changed`): asks again for the
+    /// cached pictures of items with an icon of their own, each one only when the file it was
+    /// read out of has another stamp than then, or changed on disk after `since` (the last
+    /// such notice, a `FILETIME`: what Explorer had before it may have been old too). The
+    /// workers look at the files; a picture that comes back different replaces the one shown
+    /// (`take_replaced`). Returns how many pictures are looked at.
+    pub fn recheck_sources(&mut self, since: i64) -> usize {
+        let ask: Vec<((String, u32), Request)> = self
+            .made
+            .iter()
+            .filter(|(k, _)| self.map.contains_key(*k) && !self.pending.contains_key(*k))
+            .map(|(k, (req, source))| {
+                let req = Request {
+                    wait_until_free: false,
+                    recheck_source: Some((source.clone(), since)),
+                    ..req.clone()
+                };
+                (k.clone(), req)
+            })
+            .collect();
+        let asked = ask.len();
+        for (k, req) in ask {
+            self.next_id += 1;
+            let req = Request {
+                id: self.next_id,
+                calm: self.calm,
+                ..req
+            };
+            self.send(&req);
+            self.pending.insert(
+                k,
+                InFlight {
+                    req,
+                    attempts: RETRY_ATTEMPTS,
+                    recheck: true,
+                },
+            );
+        }
+        asked
     }
 
     /// Asks every icon and folder (not the thumbnails) again at `RECHECK_AFTER_START_S`.
@@ -776,6 +917,7 @@ impl IconCache {
             (k.starts_with(&prefix) && k[prefix.len()..].starts_with(['#'])) || k == prefix
         };
         self.map.retain(|(k, _), _| !hit(k));
+        self.made.retain(|(k, _), _| !hit(k));
         self.calm_map
             .retain(|k, _| !hit(k.rsplit_once('@').map_or(k.as_str(), |(k, _)| k)));
         self.drop_pending(|(k, _)| !hit(k));
@@ -790,6 +932,8 @@ impl IconCache {
     pub fn retain_needed(&mut self, needed: &HashSet<String>) -> usize {
         let before = self.map.len();
         self.map
+            .retain(|(k, px), _| needed.contains(&format!("{k}@{px}")));
+        self.made
             .retain(|(k, px), _| needed.contains(&format!("{k}@{px}")));
         self.calm_map.retain(|k, _| needed.contains(k));
         self.drop_unneeded_requests(needed);
@@ -1042,6 +1186,8 @@ mod tests {
             calm: None,
             error: None,
             still_there: false,
+            source: None,
+            unchanged: false,
         })
         .unwrap();
         assert_eq!(cache.drain_results(), 1);
@@ -1075,6 +1221,8 @@ mod tests {
             calm: None,
             error: None,
             still_there: false,
+            source: None,
+            unchanged: false,
         };
         // The first request is dropped in flight and asked again; only the second one counts.
         assert!(matches!(
@@ -1188,6 +1336,8 @@ mod tests {
             calm: None,
             error: Some(0x8000_000Au32 as i32),
             still_there: true,
+            source: None,
+            unchanged: false,
         })
         .unwrap();
         assert_eq!(cache.drain_results(), 0);
@@ -1224,6 +1374,8 @@ mod tests {
                 calm: None,
                 error: Some(ERROR_SHARING_VIOLATION),
                 still_there: true,
+                source: None,
+                unchanged: false,
             })
             .unwrap();
             assert_eq!(cache.drain_results(), 0);
@@ -1268,6 +1420,8 @@ mod tests {
                 calm: None,
                 error: None,
                 still_there: false,
+                source: None,
+                unchanged: false,
             })
             .unwrap();
             cache.drain_results();
@@ -1306,6 +1460,92 @@ mod tests {
         assert!(cache.map[&(keys[1].clone(), 48)].is_some());
         // Done: nothing left to ask, no timer.
         assert!(cache.flush_retries().is_none() && cache.recheck.is_empty());
+    }
+
+    /// Feedback #290: after a shell notice only the pictures read out of an icon file are
+    /// asked about; one whose file is as it was keeps its picture without being read, one
+    /// that comes back different replaces the picture shown.
+    #[test]
+    fn rechecks_after_a_shell_notice_ask_about_pictures_with_an_icon_file_only() {
+        let mut cache = IconCache::new(HWND::default());
+        let (done, rx) = channel();
+        cache.rx = rx;
+        let path = Path::new("C:\\pf-test-missing.lnk");
+        let source = |n: i64| shell::IconSource {
+            file: PathBuf::from("C:\\pf-test-missing.exe"),
+            index: 0,
+            stamp: shell::FileStamp {
+                written: n,
+                changed: n,
+            },
+        };
+        let keys: Vec<String> = (0..3).map(|i| format!("ext:.pf-source{i}")).collect();
+        let answer = |cache: &mut IconCache,
+                      k: &str,
+                      image: Option<u8>,
+                      source: Option<shell::IconSource>| {
+            let id = cache.pending[&(k.to_string(), 48)].req.id;
+            done.send(Ready {
+                key: k.to_string(),
+                size_px: 48,
+                id,
+                unchanged: image.is_none(),
+                image: image.map(|v| Image::solid(1, 1, [v; 3])),
+                calm: None,
+                error: None,
+                still_there: false,
+                source,
+            })
+            .unwrap();
+            cache.drain_results();
+        };
+        // The first two were read out of an icon file, the third has none.
+        for (k, src) in keys.iter().zip([Some(source(1)), Some(source(1)), None]) {
+            let key = IconKey::ByExt(k.trim_start_matches("ext:").to_string());
+            cache.get(&key, path, 48, 96, true);
+            answer(&mut cache, k, Some(1), src);
+        }
+        assert_eq!(cache.recheck_sources(7), 2);
+        assert!(!cache.pending.contains_key(&(keys[2].clone(), 48)));
+        let asked = &cache.pending[&(keys[0].clone(), 48)].req;
+        assert_eq!(asked.recheck_source, Some((source(1), 7)));
+        // The first one's file is as it was; the second one's changed and has another icon.
+        answer(&mut cache, &keys[0], None, None);
+        answer(&mut cache, &keys[1], Some(9), Some(source(2)));
+        let want: HashSet<String> = [format!("{}@48", keys[1])].into();
+        assert_eq!(cache.take_replaced(), want);
+        assert!(cache.pending.is_empty());
+        assert_eq!(cache.made[&(keys[0].clone(), 48)].1, source(1));
+        assert_eq!(cache.made[&(keys[1].clone(), 48)].1, source(2));
+        // A picture that is dropped is no longer asked about.
+        cache.invalidate(&IconKey::ByExt(".pf-source0".into()));
+        assert_eq!(cache.recheck_sources(8), 1);
+    }
+
+    /// Feedback #290: an icon file whose stamp differs from the first one seen is read from
+    /// the file from then on, whatever its stamp is later; so is one a re-check found changed.
+    #[test]
+    fn an_icon_file_that_changed_is_read_from_the_file_from_then_on() {
+        let source = |file: &str, n: i64| shell::IconSource {
+            file: PathBuf::from(file),
+            index: 0,
+            stamp: shell::FileStamp {
+                written: n,
+                changed: n,
+            },
+        };
+        let app = "C:\\pf-test-reads\\App.exe";
+        assert!(!reads_from_file(&source(app, 1), false));
+        assert!(!reads_from_file(
+            &source("c:\\PF-TEST-READS\\app.EXE", 1),
+            false
+        ));
+        assert!(reads_from_file(&source(app, 2), false));
+        assert!(reads_from_file(&source(app, 1), false));
+        let other = "C:\\pf-test-reads\\Other.exe";
+        assert!(!reads_from_file(&source(other, 1), false));
+        assert!(reads_from_file(&source(other, 1), true));
+        assert!(reads_from_file(&source(other, 1), false));
     }
 
     #[test]

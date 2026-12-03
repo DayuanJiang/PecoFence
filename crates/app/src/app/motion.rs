@@ -292,6 +292,20 @@ impl App {
         }
     }
 
+    /// TIMER_ICON_SOURCES: the shell said that icons changed (an installer is done, an image of
+    /// the system image list changed), which is when Explorer's desktop reads its icons again.
+    /// The fences' pictures of shortcuts, programs and icon files whose icon file changed are
+    /// read again from that file; the others are left alone (`IconCache::recheck_sources`).
+    pub(super) fn recheck_icon_sources(&mut self) {
+        let now = shell::filetime_now();
+        let since = std::mem::replace(&mut self.icon_sources_checked, now);
+        let looked_at = self.ctx.icons.borrow_mut().recheck_sources(since);
+        tracing::debug!(
+            looked_at,
+            "shell notice about icons: the files of the cached icons are looked at"
+        );
+    }
+
     pub(super) fn on_icons_ready(&mut self) {
         let (n, next_retry, replaced) = {
             let mut icons = self.ctx.icons.borrow_mut();
@@ -302,8 +316,9 @@ impl App {
             )
         };
         if !replaced.is_empty() {
-            // A re-check after a start at sign-in brought a different picture: the old one's
-            // GPU copy goes, and the windows showing it look it up again.
+            // A re-check (after a start at sign-in, after a shell notice about icons) brought a
+            // different picture: the old one's GPU copy goes, and the windows showing it look
+            // it up again.
             self.ctx
                 .bitmaps
                 .borrow_mut()

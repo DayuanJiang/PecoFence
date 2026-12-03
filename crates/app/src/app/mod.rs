@@ -201,6 +201,11 @@ const TIMER_LIVE_FRAME: usize = 150;
 /// `TaskbarCreated` arrived while the App was borrowed: renew the shell change registration
 /// shortly.
 const TIMER_SHELL_WATCH_RETRY: usize = 62;
+/// The shell said that icons changed (`shell_notify::icons_changed`): the pictures whose files
+/// changed are read again (`recheck_icon_sources`), `ICON_SOURCES_MS` after the last such
+/// notice (an installer sends several, and is still writing when the first one comes).
+const TIMER_ICON_SOURCES: usize = 76;
+const ICON_SOURCES_MS: u32 = 1500;
 /// The startup wallpaper worker finished late (see `StartupBackdrops`).
 const TIMER_STARTUP_BACKDROPS: usize = 63;
 /// The Store edition's startup switch was read (`WM_APP_STARTUP_TASK`); retried while the App
@@ -481,6 +486,10 @@ pub struct App {
     /// Portal folders whose watcher could not be started after a long wait (an unreachable
     /// network share): how many times, and when to try again (see `ensure_portal_watchers`).
     watcher_retry: HashMap<PathBuf, (u32, Instant)>,
+    /// When the icons' files were last looked at after a shell notice (a `FILETIME`; the start
+    /// before the first one): a file that changed on disk after it is read again at the next
+    /// notice (`recheck_icon_sources`).
+    icon_sources_checked: i64,
     /// Folders on a share that were listed on a thread of their own: when the last listing
     /// began, and whether it is still under way (`read_share_portal`).
     share_reads: HashMap<PathBuf, (Instant, bool)>,
@@ -1259,7 +1268,10 @@ impl App {
                                 // The shell's own notice (Recycle Bin filled or emptied, a
                                 // desktop namespace item toggled): release its payload and
                                 // treat it like a folder change.
-                                ShellChangeWatch::release(wparam, lparam);
+                                let event = ShellChangeWatch::release(wparam, lparam);
+                                if pecofence_platform::shell_notify::icons_changed(event) {
+                                    window::set_timer(hwnd, TIMER_ICON_SOURCES, ICON_SOURCES_MS);
+                                }
                                 // The Recycle Bin may have changed: ask it at the next sync.
                                 // Plain folder events leave the cached answer alone (asking
                                 // touches every fixed drive); without this channel the sync
@@ -1597,6 +1609,7 @@ impl App {
                                 | TIMER_LIVE_CAPTURED
                                 | TIMER_LIVE_FRAME
                                 | TIMER_SHELL_WATCH_RETRY
+                                | TIMER_ICON_SOURCES
                                 | TIMER_STARTUP_TASK
                                 | TIMER_TMP_SETTLE
                                 | TIMER_THEMES
@@ -1633,6 +1646,7 @@ impl App {
                                             TIMER_LIVE_CAPTURED => app.finish_live_capture(),
                                             TIMER_LIVE_FRAME => app.tick_live_streams(),
                                             TIMER_SHELL_WATCH_RETRY => app.renew_shell_watch(),
+                                            TIMER_ICON_SOURCES => app.recheck_icon_sources(),
                                             TIMER_STARTUP_TASK => app.finish_store_startup(),
                                             TIMER_TMP_SETTLE => app.sync_settled_tmp(),
                                             TIMER_THEMES => app.on_themes_changed(),
@@ -2406,6 +2420,7 @@ impl App {
             fence_filters: HashMap::new(),
             portal_forward: HashMap::new(),
             watcher_retry: HashMap::new(),
+            icon_sources_checked: shell::filetime_now(),
             share_reads: HashMap::new(),
             portal_back_armed: false,
             icon_size_heights: HashMap::new(),
