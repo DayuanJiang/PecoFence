@@ -294,12 +294,11 @@ impl App {
 
     /// TIMER_ICON_SOURCES: the shell said that icons changed (an installer is done, an image of
     /// the system image list changed), which is when Explorer's desktop reads its icons again.
-    /// The fences' pictures of shortcuts, programs and icon files whose icon file changed are
-    /// read again from that file; the others are left alone (`IconCache::recheck_sources`).
+    /// The fences' pictures of shortcuts, programs and icon files whose icon file is no longer
+    /// as it was are read again from that file; the others are left alone
+    /// (`IconCache::recheck_sources`).
     pub(super) fn recheck_icon_sources(&mut self) {
-        let now = shell::filetime_now();
-        let since = std::mem::replace(&mut self.icon_sources_checked, now);
-        let looked_at = self.ctx.icons.borrow_mut().recheck_sources(since);
+        let looked_at = self.ctx.icons.borrow_mut().recheck_sources();
         tracing::debug!(
             looked_at,
             "shell notice about icons: the files of the cached icons are looked at"

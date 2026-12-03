@@ -1,8 +1,8 @@
 # Feedback #290 (0.5.4): "I reinstalled an application (or installed a new version of it), and
 # that new version has a different desktop shortcut icon, but PecoFence keeps showing the older
 # icon." Windows hands a program's icon out of each process's own copy of its icon list, which
-# keeps the first picture read for an icon file until the process ends: the fence showed the
-# old icon after the program file was replaced, also when the shortcut was written again, after
+# is made when the process starts and keeps its pictures until the process ends: the fence showed
+# the old icon after the program file was replaced, also when the shortcut was written again, after
 # F5 and after the notice that makes Explorer's desktop read its icons again (SHCNE_ASSOCCHANGED,
 # which installers send); only a restart of PecoFence brought the new one.
 # Stand-ins: small programs built here with an icon of one colour (red, then lime), replaced as
@@ -120,6 +120,11 @@ $script:shot = 0
 
 Case 'setup: six programs with a red icon, their shortcuts in a fence'
 foreach ($a in 'A', 'B', 'C', 'D', 'E') { PutApp (Exe $a) 'Red' }
+# The new version is built before PecoFence starts (two seconds after the old one: a file's
+# icon is kept by the second it was written in): copied over the old one later, it carries times
+# from before the start, as a program copied out of a download folder does.
+Start-Sleep -Seconds 2
+PutApp "$dir\spare\spare.exe" 'Lime'
 PutApp "$PfDesk\$($names['F']).exe" 'Red'
 [IO.File]::WriteAllBytes("$dir\d.ico", (IcoBytes ([Drawing.Color]::Red)))
 foreach ($a in 'A', 'B', 'C', 'E') { PutLink (Lnk $a) (Exe $a) }

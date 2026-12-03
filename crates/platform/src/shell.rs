@@ -1037,13 +1037,24 @@ fn reg_string(root: HKEY, key: &str, name: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
-/// When a file was last written and when it last changed on disk (`FILETIME` units). An
-/// installer may give a new program file any written time (the day it was built); the changed
-/// time is Windows' own and moves whenever the file is replaced.
+/// When a file was last written, when it last changed on disk and when it was created
+/// (`FILETIME` units). No one of them tells alone that a file was replaced: an installer gives
+/// a new program file the day it was built as its written time (the changed time is then the
+/// moment of the installation), a copy takes the written and the changed time of the file it
+/// was copied from (the created time is then the moment of the copy, unless a file of that
+/// name was there or went less than 15 seconds before).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileStamp {
     pub written: i64,
     pub changed: i64,
+    pub created: i64,
+}
+
+impl FileStamp {
+    /// The latest of the three times.
+    pub fn latest(&self) -> i64 {
+        self.written.max(self.changed).max(self.created)
+    }
 }
 
 /// `FILE_BASIC_INFO` (winbase.h).
@@ -1092,6 +1103,7 @@ pub fn file_stamp(path: &Path) -> Option<FileStamp> {
     ok.as_bool().then_some(FileStamp {
         written: info.last_write,
         changed: info.change,
+        created: info.creation,
     })
 }
 
@@ -2991,10 +3003,11 @@ mod move_tests {
         std::fs::write(&ico, "yy").unwrap();
         let second = icon_source(&ico).unwrap();
         assert!(
-            second.stamp.changed > first.stamp.changed,
+            second.stamp.latest() > first.stamp.latest(),
             "{first:?} {second:?}"
         );
-        assert!(second.stamp.changed <= filetime_now());
+        assert_eq!(second.stamp.created, first.stamp.created);
+        assert!(second.stamp.latest() <= filetime_now());
         // A document has no icon file of its own.
         let txt = dir.join("a.txt");
         std::fs::write(&txt, "x").unwrap();

@@ -103,21 +103,27 @@ struct Request {
     /// picture for it is worth a line in the log, and a shortcut is then read by hand.
     own_icon: bool,
     /// A re-check after the shell said that icons changed (`recheck_sources`): the file the
-    /// cached picture was read out of as it was then, and the time (a `FILETIME`) since which
-    /// a change of that file on disk counts. The picture is read again, from that file, only
-    /// when the file changed.
-    recheck_source: Option<(shell::IconSource, i64)>,
+    /// cached picture was read out of, as it was then. The picture is read again, from that
+    /// file, only when the file is no longer as it was.
+    recheck_source: Option<shell::IconSource>,
 }
 
-/// Whether the worker reads an icon out of `source` itself instead of asking the shell.
-/// `IShellItemImageFactory` answers from this process's copy of the system image list, which
-/// keeps the first picture it read for an icon file until the process ends: after a program
-/// was installed again with another icon, its shortcut showed the old one, also when the
-/// shortcut was written anew and after F5, while Explorer's desktop showed the new one
-/// (feedback #290). So once a file's stamp differs from the first one seen here (or a re-check
-/// after a shell notice found it changed: `changed`), its icons are read from the file from
-/// then on.
-fn reads_from_file(source: &shell::IconSource, changed: bool) -> bool {
+/// When this run's icon cache was made (a `FILETIME`), which is before its first picture was
+/// asked of the shell.
+static RUN_STARTED: OnceLock<i64> = OnceLock::new();
+
+/// Whether the worker reads an icon out of the icon file itself instead of asking the shell.
+/// `IShellItemImageFactory` answers from this process's copy of the system image list, which is
+/// made when the process first asks and keeps the picture it has for an icon file until the
+/// process ends, whatever becomes of the file: after a program was installed again with
+/// another icon, its shortcut showed the old one, also when the shortcut was written anew, after
+/// F5 and after the notice that makes Explorer's desktop read its icons again (feedback #290).
+/// So the shell is asked only about an icon file that is as it was before this run started:
+/// none of its times is later than `run_started`, and its stamp is the first one seen in this
+/// run (a copy carries the times of the file it was copied from). Once a file fails that, or a
+/// re-check after a shell notice found it changed (`changed`), its icons are read from the
+/// file for the rest of the run.
+fn reads_from_file(source: &shell::IconSource, changed: bool, run_started: i64) -> bool {
     static FIRST: OnceLock<Mutex<HashMap<PathBuf, Option<shell::FileStamp>>>> = OnceLock::new();
     let mut first = FIRST
         .get_or_init(Default::default)
@@ -126,7 +132,10 @@ fn reads_from_file(source: &shell::IconSource, changed: bool) -> bool {
     let key = PathBuf::from(source.file.to_string_lossy().to_lowercase());
     // None: from the file from now on.
     let seen = first.entry(key).or_insert(Some(source.stamp));
-    if changed || seen.is_some_and(|stamp| stamp != source.stamp) {
+    if changed
+        || source.stamp.latest() > run_started
+        || seen.is_some_and(|stamp| stamp != source.stamp)
+    {
         *seen = None;
     }
     seen.is_none()
@@ -337,6 +346,7 @@ pub struct IconCache {
 impl IconCache {
     /// Spawns the worker threads; results wake `notify` with `WM_APP_ICON_READY`.
     pub fn new(notify: HWND) -> Self {
+        RUN_STARTED.get_or_init(shell::filetime_now);
         let (tx, work_rx) = channel::<Request>();
         let (done_tx, rx) = channel::<Ready>();
         let work_rx = Arc::new(Mutex::new(work_rx));
@@ -382,10 +392,9 @@ impl IconCache {
                         };
                         // A re-check after a shell notice: only a picture whose file changed
                         // is read again.
-                        if let Some((was, since)) = &req.recheck_source {
+                        if let Some(was) = &req.recheck_source {
                             let now = shell::file_stamp(&was.file);
-                            let changed =
-                                now.is_some_and(|s| s != was.stamp || s.changed > *since);
+                            let changed = now.is_some_and(|stamp| stamp != was.stamp);
                             tracing::debug!(key = %req.key, changed, there = now.is_some(), "icon re-check after a shell notice: has its file changed");
                             if !changed {
                                 let unchanged = Ready {
@@ -409,17 +418,23 @@ impl IconCache {
                             .own_icon
                             .then(|| shell::icon_source(&req.path))
                             .flatten();
+                        let run_started = *RUN_STARTED.get_or_init(shell::filetime_now);
                         let from_file = source
                             .as_ref()
-                            .filter(|s| reads_from_file(s, req.recheck_source.is_some()))
+                            .filter(|s| {
+                                reads_from_file(s, req.recheck_source.is_some(), run_started)
+                            })
                             .and_then(|s| shell::icon_file_image(&s.file, s.index, req.size_px));
+                        if req.own_icon {
+                            tracing::debug!(key = %req.key, icon_file = source.is_some(), from_file = from_file.is_some(), "icon of an item with an icon of its own: whether it has an icon file here, and whether the picture is read from it");
+                        }
                         if from_file.is_some() {
                             let ext = shell::log_ext(&req.path);
                             tracing::info!(
                                 file_ext = ext.as_str(),
                                 size_px = req.size_px,
                                 recheck = req.recheck_source.is_some(),
-                                "icon read from its own file: the file changed since Windows first read it in this run"
+                                "icon read from its own file: the file is not as it was when this run started"
                             );
                         }
                         // A busy file counts as a failure, so it is asked for again later.
@@ -777,11 +792,10 @@ impl IconCache {
 
     /// The shell says that icons changed (`shell_notify::icons_changed`): asks again for the
     /// cached pictures of items with an icon of their own, each one only when the file it was
-    /// read out of has another stamp than then, or changed on disk after `since` (the last
-    /// such notice, a `FILETIME`: what Explorer had before it may have been old too). The
-    /// workers look at the files; a picture that comes back different replaces the one shown
-    /// (`take_replaced`). Returns how many pictures are looked at.
-    pub fn recheck_sources(&mut self, since: i64) -> usize {
+    /// read out of is no longer as it was when the picture was made. The workers look at the
+    /// files; a picture that comes back different replaces the one shown (`take_replaced`).
+    /// Returns how many pictures are looked at.
+    pub fn recheck_sources(&mut self) -> usize {
         let ask: Vec<((String, u32), Request)> = self
             .made
             .iter()
@@ -789,7 +803,7 @@ impl IconCache {
             .map(|(k, (req, source))| {
                 let req = Request {
                     wait_until_free: false,
-                    recheck_source: Some((source.clone(), since)),
+                    recheck_source: Some(source.clone()),
                     ..req.clone()
                 };
                 (k.clone(), req)
@@ -1477,6 +1491,7 @@ mod tests {
             stamp: shell::FileStamp {
                 written: n,
                 changed: n,
+                created: n,
             },
         };
         let keys: Vec<String> = (0..3).map(|i| format!("ext:.pf-source{i}")).collect();
@@ -1505,10 +1520,10 @@ mod tests {
             cache.get(&key, path, 48, 96, true);
             answer(&mut cache, k, Some(1), src);
         }
-        assert_eq!(cache.recheck_sources(7), 2);
+        assert_eq!(cache.recheck_sources(), 2);
         assert!(!cache.pending.contains_key(&(keys[2].clone(), 48)));
         let asked = &cache.pending[&(keys[0].clone(), 48)].req;
-        assert_eq!(asked.recheck_source, Some((source(1), 7)));
+        assert_eq!(asked.recheck_source, Some(source(1)));
         // The first one's file is as it was; the second one's changed and has another icon.
         answer(&mut cache, &keys[0], None, None);
         answer(&mut cache, &keys[1], Some(9), Some(source(2)));
@@ -1519,33 +1534,53 @@ mod tests {
         assert_eq!(cache.made[&(keys[1].clone(), 48)].1, source(2));
         // A picture that is dropped is no longer asked about.
         cache.invalidate(&IconKey::ByExt(".pf-source0".into()));
-        assert_eq!(cache.recheck_sources(8), 1);
+        assert_eq!(cache.recheck_sources(), 1);
     }
 
-    /// Feedback #290: an icon file whose stamp differs from the first one seen is read from
-    /// the file from then on, whatever its stamp is later; so is one a re-check found changed.
+    /// Feedback #290: the shell is asked only about an icon file that is as it was before
+    /// this run started; any other is read from the file, from then on.
     #[test]
-    fn an_icon_file_that_changed_is_read_from_the_file_from_then_on() {
-        let source = |file: &str, n: i64| shell::IconSource {
+    fn an_icon_file_that_is_not_as_it_was_at_the_start_is_read_from_the_file() {
+        let source = |file: &str, written: i64, changed: i64, created: i64| shell::IconSource {
             file: PathBuf::from(file),
             index: 0,
             stamp: shell::FileStamp {
-                written: n,
-                changed: n,
+                written,
+                changed,
+                created,
             },
         };
+        let started = 100;
+        // As it was before the start, in any letter case.
         let app = "C:\\pf-test-reads\\App.exe";
-        assert!(!reads_from_file(&source(app, 1), false));
+        assert!(!reads_from_file(&source(app, 5, 90, 80), false, started));
         assert!(!reads_from_file(
-            &source("c:\\PF-TEST-READS\\app.EXE", 1),
-            false
+            &source("c:\\PF-TEST-READS\\app.EXE", 5, 90, 80),
+            false,
+            started
         ));
-        assert!(reads_from_file(&source(app, 2), false));
-        assert!(reads_from_file(&source(app, 1), false));
+        // Replaced by a copy that carries old times: another stamp than the first one seen.
+        assert!(reads_from_file(&source(app, 4, 70, 80), false, started));
+        // From the file from then on, also with the first stamp again.
+        assert!(reads_from_file(&source(app, 5, 90, 80), false, started));
+        // Installed after the start (written long ago, changed now), copied after the start
+        // (created now), built after the start (written now): each at its first sight.
+        for (name, (written, changed, created)) in [(5, 101, 80), (5, 90, 101), (101, 90, 80)]
+            .into_iter()
+            .enumerate()
+        {
+            let file = format!("C:\\pf-test-reads\\New{name}.exe");
+            assert!(reads_from_file(
+                &source(&file, written, changed, created),
+                false,
+                started
+            ));
+        }
+        // A re-check after a shell notice found the file changed.
         let other = "C:\\pf-test-reads\\Other.exe";
-        assert!(!reads_from_file(&source(other, 1), false));
-        assert!(reads_from_file(&source(other, 1), true));
-        assert!(reads_from_file(&source(other, 1), false));
+        assert!(!reads_from_file(&source(other, 5, 90, 80), false, started));
+        assert!(reads_from_file(&source(other, 5, 90, 80), true, started));
+        assert!(reads_from_file(&source(other, 5, 90, 80), false, started));
     }
 
     #[test]
