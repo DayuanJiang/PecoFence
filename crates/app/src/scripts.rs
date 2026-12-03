@@ -165,6 +165,15 @@ fn spawn(path: &Path, env: &RunEnv, stdin: bool) -> Result<std::process::Child, 
 
 /// Runs once without a window. Removing the fence cancels the run and discards its output.
 pub fn run(path: &Path, env: &RunEnv, cancelled: &AtomicBool) -> Option<Outcome> {
+    run_with_timeout(path, env, cancelled, TIMEOUT)
+}
+
+fn run_with_timeout(
+    path: &Path,
+    env: &RunEnv,
+    cancelled: &AtomicBool,
+    timeout: Duration,
+) -> Option<Outcome> {
     if cancelled.load(Ordering::Relaxed) {
         return None;
     }
@@ -211,7 +220,7 @@ pub fn run(path: &Path, env: &RunEnv, cancelled: &AtomicBool) -> Option<Outcome>
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if cancelled.load(Ordering::Relaxed) || begun.elapsed() >= TIMEOUT => {
+            Ok(None) if cancelled.load(Ordering::Relaxed) || begun.elapsed() >= timeout => {
                 match &job {
                     Some(job) => job.terminate(),
                     None => {
@@ -1177,21 +1186,38 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pf-remove-script-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("running.ps1");
-        let source = "$lock = [IO.File]::Open((Join-Path $PSScriptRoot 'lock'), 'Create', 'Write', 'None')\nSet-Content (Join-Path $PSScriptRoot 'ready') 1\nStart-Sleep -Seconds 30";
+        let lock = dir.join("lock");
+        let source = r#"$ErrorActionPreference = 'Stop'
+$lock = [IO.File]::Open("$PSScriptRoot\lock", 'CreateNew', 'Write', 'None')
+[Threading.Thread]::Sleep(-1)
+"#;
         std::fs::write(&path, source).unwrap();
         let cancelled = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            let run = scope.spawn(|| run(&path, &RunEnv::default(), &cancelled));
-            let deadline = Instant::now() + TIMEOUT;
-            while !dir.join("ready").is_file() && !run.is_finished() && Instant::now() < deadline {
+        let outcome = std::thread::scope(|scope| {
+            // Allow a cold PowerShell start on CI. The worker owns the only timeout.
+            let run = scope.spawn(|| {
+                run_with_timeout(
+                    &path,
+                    &RunEnv::default(),
+                    &cancelled,
+                    Duration::from_secs(60),
+                )
+            });
+            while !run.is_finished() {
+                if pecofence_platform::shell::file_busy(&lock) {
+                    cancelled.store(true, Ordering::Relaxed);
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            assert!(dir.join("ready").is_file(), "the script must have started");
-            assert!(std::fs::File::open(dir.join("lock")).is_err());
-            cancelled.store(true, Ordering::Relaxed);
-            assert_eq!(run.join().unwrap(), None);
+            run.join().unwrap()
         });
-        assert!(std::fs::File::open(dir.join("lock")).is_ok());
+        assert!(
+            cancelled.into_inner(),
+            "script exited before locking {lock:?}: {outcome:?}"
+        );
+        assert_eq!(outcome, None);
+        assert!(std::fs::File::open(lock).is_ok());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
         std::fs::remove_dir_all(dir).unwrap();
     }
