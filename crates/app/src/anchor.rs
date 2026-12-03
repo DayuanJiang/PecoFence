@@ -96,6 +96,20 @@ fn set_fence_visible(fence: HWND, shadow: Option<HWND>, show: bool) {
     }
 }
 
+/// Puts `hwnd` right behind `under`, a window that is always on top, as an always-on-top window
+/// itself. Windows makes a window always on top when it is placed in front of one that is, so
+/// with a fence or shadow of ours behind `under` already, this is one move. The first one has
+/// only ordinary windows behind it and stays ordinary: it goes by the front of the band
+/// (HWND_TOPMOST) and back, about a millisecond in front of the taskbar.
+fn sink_behind(hwnd: HWND, under: HWND) -> Result<()> {
+    desktop::insert_after(hwnd, under)?;
+    if !desktop::is_topmost(hwnd) {
+        desktop::set_topmost(hwnd, true)?;
+        desktop::insert_after(hwnd, under)?;
+    }
+    Ok(())
+}
+
 /// The taskbar (it keeps the foreground after a Windows 10 virtual-desktop switch).
 fn is_taskbar(class: &str) -> bool {
     class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd"
@@ -453,6 +467,8 @@ pub struct DesktopAnchor {
     anchor_refused: Option<(isize, i32)>,
     /// A topmost-band placement failed during this peek / show desktop (logged once).
     topmost_refused: bool,
+    /// This show desktop has logged which window the fences float under (`place_topmost_band`).
+    band_logged: bool,
     /// The window (of an elevated program) the fences go above because they may not go under
     /// it; logged when it starts and when it ends.
     placed_above: Option<isize>,
@@ -682,6 +698,7 @@ impl DesktopAnchor {
             on_desktop_front: None,
             anchor_refused: None,
             topmost_refused: false,
+            band_logged: false,
             placed_above: None,
             covered_by: None,
             raised_not_front: false,
@@ -977,13 +994,52 @@ impl DesktopAnchor {
     /// or while the raised desktop would cover the fences (no normal window can go above it),
     /// so windows created / detached / raised meanwhile end up above the dimmer or the desktop
     /// instead of behind it.
+    ///
+    /// During a Peek the fences stand at the front of that band, over its dimmer. During show
+    /// desktop they stand at its back, behind the taskbar and every other window that is
+    /// always on top, as before the desktop was raised: at the front, a fence that reaches the
+    /// bottom edge of the screen lay over a taskbar that hides itself (feedback #266), and any
+    /// fence lay over another program's always-on-top window.
     fn place_topmost_band(&mut self) {
         let mut refused = None;
+        // The always-on-top windows that are not ours, the one at the back first; none during
+        // a Peek.
+        let ours = self.all_windows();
+        let mut band: Vec<HWND> = Vec::new();
+        if !self.peeking {
+            band.extend(
+                desktop::top_level_windows()
+                    .into_iter()
+                    .take_while(|w| desktop::is_topmost(*w))
+                    .filter(|w| !ours.contains(w)),
+            );
+            band.reverse();
+        }
+        // `band[skipped]` is the window the fences go behind: the backmost one Windows lets us
+        // place a window after (one of a program run as administrator is refused, one that
+        // just closed is gone).
+        let mut skipped = 0;
         self.with_anchoring(|s| {
             for (f, shadow) in s.fences.clone() {
                 if s.peek_held.contains(&f) || s.peek_only.is_some_and(|only| only != f) {
                     continue;
                 }
+                // Show desktop: the shadow, then the fence in front of it, right behind that window.
+                let mut sunk = false;
+                while let Some(&under) = band.get(skipped) {
+                    sunk = shadow
+                        .into_iter()
+                        .chain(std::iter::once(f))
+                        .all(|h| sink_behind(h, under).is_ok());
+                    if sunk {
+                        break;
+                    }
+                    skipped += 1;
+                }
+                if sunk {
+                    continue;
+                }
+                // A Peek, or no always-on-top window to go behind: the front of the band.
                 for h in std::iter::once(f).chain(shadow) {
                     // Fences created during the peek (resync_windows) are not topmost yet.
                     if let Err(e) = desktop::set_topmost(h, true) {
@@ -1002,6 +1058,22 @@ impl DesktopAnchor {
             && !std::mem::replace(&mut self.topmost_refused, true)
         {
             tracing::warn!(error = %e, "topmost placement failed");
+        }
+        // Once per show desktop: what the fences float behind.
+        if !self.peeking && !std::mem::replace(&mut self.band_logged, true) {
+            match band.get(skipped) {
+                Some(&under) => tracing::info!(
+                    class = %desktop::class_name(under),
+                    always_on_top = band.len(),
+                    skipped,
+                    "show desktop: the fences float under the other always-on-top windows"
+                ),
+                None => tracing::info!(
+                    always_on_top = band.len(),
+                    skipped,
+                    "show desktop: no always-on-top window to go under, the fences float at the front"
+                ),
+            }
         }
     }
 
@@ -1356,6 +1428,7 @@ impl DesktopAnchor {
         self.show_desktop_active = false;
         self.show_desktop_under = None;
         self.topmost_refused = false;
+        self.band_logged = false;
         let front = desktop::root_ancestor(desktop::foreground_window());
         // A wallpaper that "went black" while a program opened after show desktop (#187) may be
         // Explorer rebuilding its desktop windows or the program's own window under fences
