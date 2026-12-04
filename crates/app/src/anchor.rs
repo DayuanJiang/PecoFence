@@ -461,6 +461,15 @@ pub struct DesktopAnchor {
     /// The desktop stands above the fences without having the foreground
     /// (`check_show_desktop`): logged once until that ends.
     raised_not_front: bool,
+    /// Show desktop ended for us because a window of Explorer's came to the front (the
+    /// taskbar: a click on the tray icon, its overflow, the tray menu) while Explorer keeps
+    /// the desktop raised: the fences stand at the top of the normal band, over it. Explorer
+    /// lowers the desktop when a window opens, and for a window of ours (Settings from the
+    /// tray icon) no foreground event says so. Until another program's window is in front or
+    /// show desktop begins again, Explorer's z-order changes are checked at once
+    /// (`on_shell_reorder`): the windows show desktop cannot minimize came back under the
+    /// fences and stayed there until the 2 s check (feedback #300).
+    parked_over_raised: bool,
     /// The window the last `on_foreground` was about (the poll compares with it).
     last_foreground: isize,
     /// Looks at the foreground left after a virtual-desktop switch (`TIMER_FOREGROUND_AFTER_SWITCH`).
@@ -520,6 +529,11 @@ pub struct WindowReport {
     pub peeking: bool,
     pub show_desktop: bool,
     pub host: Option<desktop::HostKind>,
+}
+
+/// A window of Explorer's own process: the taskbar, the tray's overflow, the desktop.
+fn is_explorer_window(root: HWND) -> bool {
+    !root.0.is_null() && desktop::window_pid(root) == desktop::window_pid(desktop::shell_window())
 }
 
 /// Windows 11's shell popups (snap layouts after Win+Up, the task switcher) take the foreground
@@ -685,6 +699,7 @@ impl DesktopAnchor {
             placed_above: None,
             covered_by: None,
             raised_not_front: false,
+            parked_over_raised: false,
             last_foreground: 0,
             switch_looks: 0,
             poll_desktop: pecofence_platform::wallpaper::desktop_id(),
@@ -783,6 +798,8 @@ impl DesktopAnchor {
             || self.is_desktop_window(desktop::foreground_window());
         if watching {
             self.ensure_anchored("desktop reordered");
+        } else if self.parked_over_raised {
+            self.ensure_anchored("desktop reordered after show desktop");
         }
     }
 
@@ -1242,6 +1259,7 @@ impl DesktopAnchor {
             }
             if raised && self.is_desktop_window(foreground) {
                 self.show_desktop_active = true;
+                self.parked_over_raised = false;
                 self.show_desktop_since = Some(Instant::now());
                 if let Some(callback) = self.on_desktop_front.as_ref() {
                     callback();
@@ -1366,11 +1384,16 @@ impl DesktopAnchor {
             .show_desktop_since
             .take()
             .map_or(0, |t| t.elapsed().as_millis() as u64);
+        // The taskbar in front does not make Explorer lower the desktop: `still_raised` with
+        // the taskbar's class says the fences now wait over the raised desktop.
+        let still_raised = Self::desktop_is_raised_over_us(self.host);
+        self.parked_over_raised = still_raised && is_explorer_window(front);
         tracing::info!(
             reason,
             class = %desktop::class_name(front),
             front_zoomed = desktop::is_zoomed(front),
             lasted_ms,
+            still_raised,
             layers = %desktop::describe_desktop_windows(),
             "show desktop ended"
         );
@@ -1455,6 +1478,11 @@ impl DesktopAnchor {
         if is_shell_popup(&cls) {
             tracing::debug!(%cls, "shell popup in front; foreground change ignored");
             return;
+        }
+        if !is_explorer_window(root) {
+            // Another program's window: Explorer lowers the desktop within the second after
+            // this event, which is watched anyway.
+            self.parked_over_raised = false;
         }
         if self.peeking {
             // Peek is a glance: the first foreign window that comes to the front ends it. Our
