@@ -620,6 +620,14 @@ pub fn validate(cfg: &Config) -> Result<(), String> {
     if cfg.schema_version == 0 || cfg.schema_version > SCHEMA_VERSION {
         return Err(format!("unsupported schemaVersion {}", cfg.schema_version));
     }
+    for id in cfg.plugins.official.keys().chain(cfg.plugins.local.keys()) {
+        if !crate::plugins::valid_id(id) || !crate::plugins::valid_plain_name(id) {
+            return Err(format!("invalid plugin ID: {id}"));
+        }
+        if cfg.plugins.official.contains_key(id) && cfg.plugins.local.contains_key(id) {
+            return Err(format!("plugin ID has two sources: {id}"));
+        }
+    }
     for layout in &cfg.layouts {
         if layout.fences.len() > MAX_FENCES {
             return Err(format!("too many fences: {}", layout.fences.len()));

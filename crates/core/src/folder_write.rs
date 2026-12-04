@@ -111,6 +111,15 @@ fn device(part: &str) -> bool {
         || numbered("lpt")
 }
 
+/// Ordinary Windows directory components, including dot-prefixed user directories.
+pub fn valid_directory_name(part: &str) -> bool {
+    !part.is_empty()
+        && !part.ends_with(['.', ' '])
+        && !device(part)
+        && !part.contains([':', '<', '>', '"', '|', '?', '*'])
+        && !part.chars().any(char::is_control)
+}
+
 /// Why the path text `path` names nothing a plugin may write: no drive or share, a part starting
 /// with a dot (`.git`, `.ssh`, `..`), a part ending in a dot or a space (Windows drops them), a
 /// colon past the drive (an alternate data stream) or another sign Windows refuses, a device name.

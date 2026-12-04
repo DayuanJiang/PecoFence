@@ -187,6 +187,7 @@ struct Live {
 
 /// One fence's page.
 pub struct WebFence {
+    pub(crate) programs: pecofence_plugin_host::ProgramOwner,
     pub plugin: Plugin,
     pub fence: FenceId,
     /// The visual the page is drawn into; the fence puts it into its content panel.
@@ -240,6 +241,7 @@ impl WebFence {
         at: Option<String>,
     ) -> Rc<Self> {
         let web = Rc::new_cyclic(|me| Self {
+            programs: Default::default(),
             visual: stack.compositor.create_container_visual(),
             plugin,
             fence,
@@ -357,7 +359,7 @@ impl WebFence {
                         !p.is_empty() && p != "." && p != ".." && !p.contains(['\\', ':', '%'])
                     });
                     let body = plain
-                        .then(|| std::fs::read(plugin.dir.join(path)).ok())
+                        .then(|| crate::app::local_plugin::read_asset(&plugin.dir, path).ok())
                         .flatten();
                     tracing::debug!(path, found = body.is_some(), "web plugin: file asked for");
                     let inline = match &body {

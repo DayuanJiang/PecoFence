@@ -339,8 +339,12 @@
   .hotkey-win { display: flex; align-items: center; gap: 8px; }
   .hotkey-win input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
   .disabled .hotkey-win { color: var(--text-disabled); }
-  .card .s.error { color: var(--error); } .card .s.caution { color: var(--caution); }
+  :is(.page, .card) .s.error { color: var(--error); } :is(.page, .card) .s.caution { color: var(--caution); }
   #toolsHeld { white-space: pre-line; margin-top: 4px; }
+  #ownScripts { flex-basis: 100%; min-width: 0; }
+  #ownScripts:empty { display: none; }
+  .own-script { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--card-stroke); }
+  .own-script .s { overflow-wrap: anywhere; user-select: text; }
   /* A line that waits (正在检查更新…, 正在下载新版本…) has the small ring Windows shows beside such
      a line: three quarters of a circle in the accent colour, one turn a second. With Windows'
      animations off it stands still. */
@@ -505,19 +509,31 @@
      its name, opens its details: a panel across the list under the row of its card (`dense`
      lets the cards after it stay in that row; Tab goes from the card through its panel before
      the cards to its right). */
-  #pluginList { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(176px, (100% - 16px) / 3), 1fr)); grid-auto-flow: row dense; gap: 8px; }
-  #pluginList > .card { border-radius: var(--r-card); }
-  #pluginList > .card.child { padding-left: 16px; }
-  #pluginList > :not(.pl-row) { grid-column: 1 / -1; }
-  #pluginList > .card.child.pl-row { cursor: pointer; flex-direction: column; flex-wrap: nowrap; align-items: stretch; justify-content: flex-start; gap: 8px; padding: 8px 8px 10px; }
-  #pluginList > .pl-row > * { margin-left: 0; }
-  #pluginList > .pl-row.open { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-  #pluginList > .pl-row:has(.t:focus-visible) { outline: 2px solid var(--text); outline-offset: 1px; }
+  #pluginsPart h4.pl-section { margin: 14px 0 8px; font-size: 14px; }
+  #plBy { overflow-wrap: anywhere; }
+  .pl-local-actions label { display: flex; gap: 6px; align-items: center; flex: 1 1 180px; }
+  #plDefaultPath { flex: 1; min-width: 6em; width: 100%; }
+  .pl-local-actions label span { white-space: nowrap; }
+  #plPathError, #plDestination { overflow-wrap: anywhere; }
+  .pl-local-actions { align-items: center; display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  #pluginsPart .pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(176px, (100% - 16px) / 3), 1fr)); grid-auto-flow: row dense; gap: 8px; }
+  #pluginsPart .pl-grid > .card { border-radius: var(--r-card); }
+  #pluginsPart .pl-grid > .card.child { padding-left: 16px; }
+  #pluginsPart .pl-grid > :not(.pl-row) { grid-column: 1 / -1; }
+  #pluginsPart .pl-grid > .card.child.pl-row { cursor: pointer; flex-direction: column; flex-wrap: nowrap; align-items: stretch; justify-content: flex-start; gap: 8px; padding: 8px 8px 10px; }
+  #pluginsPart .pl-grid > .pl-row > * { margin-left: 0; }
+  #pluginsPart .pl-grid > .pl-row.open { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  #pluginsPart .pl-grid > .pl-row:has(.t:focus-visible) { outline: 2px solid var(--text); outline-offset: 1px; }
   .pl-row > .l { flex: 1 1 auto; align-items: flex-start; }
   .pl-row > .l > div { width: 100%; }
   .pl-row .t { outline: none; }
   .pl-row .pl-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; text-wrap: wrap; }
-  .pl-row > button { width: 100%; height: auto; min-height: 32px; white-space: normal; }
+  .pl-row > button, .pl-action > button { width: 100%; height: auto; min-height: 32px; white-space: normal; }
+  .pl-action { display: flex; align-items: center; gap: 8px; }
+  .pl-action > button { flex: 1; min-width: 0; }
+  .pl-head .pl-action { margin-top: 8px; }
+  .pl-head .pl-action > button { margin-top: 0; }
+  .own-script .toggle[aria-disabled=true], .pl-action .toggle[aria-disabled=true] { opacity: .5; }
   /* A picture's area: the plugin glyph stands in for a plugin without a picture and for one
      that did not come; it is empty while the picture is on its way. */
   .pl-pic { position: relative; aspect-ratio: 16 / 10; display: grid; place-items: center; overflow: hidden; border-radius: 4px; border: 1px solid var(--card-stroke); background: var(--subtle); color: var(--text3); }
@@ -611,7 +627,7 @@
     nav { width: 56px; padding: 12px 6px; }
     .brand { justify-content: center; padding: 8px 0 16px; }
     .brand-name, .nav-text, .nav-footer, .nav-search { display: none; } nav a { justify-content: center; padding: 8px 0; }
-    main { padding: 16px 12px 24px; } .card { padding: 12px; } .card.child, .rows > .card, #pluginList > .card.child { padding-left: 12px; }
+    main { padding: 16px 12px 24px; } .card { padding: 12px; } .card.child, .rows > .card, #pluginsPart .pl-grid > .card.child { padding-left: 12px; }
     .style-tiles, .own-theme, .chips, .fb-kinds, .fb-field { padding-left: 0; } .newrule, .cond-list, .fb-preview { padding-left: 12px; }
     .about-head { gap: 14px; } .about-head .brand-mark { width: 44px; height: 44px; }
   }
@@ -626,7 +642,7 @@
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } ::details-content { transition: none !important; } ::picker(select) { transition: none !important; } }
   @media (forced-colors: active) {
     .card { border-color: CanvasText; }
-    #pluginList > .card.child.pl-row.open { border: 2px solid Highlight; padding: 7px 7px 9px; } .pl-pic { border-color: CanvasText; }
+    #pluginsPart .pl-grid > .card.child.pl-row.open { border: 2px solid Highlight; padding: 7px 7px 9px; } .pl-pic { border-color: CanvasText; }
     .toggle, .swatch, .slider input, .slider-ticks { forced-color-adjust: none; }
     .slider input::-webkit-slider-runnable-track { background: linear-gradient(to right, Highlight var(--fill, 0), ButtonText var(--fill, 0)); }
     .slider input::-webkit-slider-thumb { border-color: ButtonFace; background: Highlight; box-shadow: 0 0 0 1px ButtonText; }
@@ -1015,20 +1031,31 @@
       <p class="page-lede">便签、时钟、天气这些小工具来自插件商店，放在栅栏里，和普通栅栏一样可以移动、吸附和收起。连不上插件商店时，已有的便签和时钟照常能用。</p>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xEA86;</span><div><div class="t">小工具</div><div class="s">关闭后，桌面上的小工具都不显示，脚本也全部停下</div><div class="s caution" id="toolsHeld" hidden></div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.enabled"></div></div>
-        <div class="card child"><div class="l"><div><div class="t">用自己的脚本</div><div class="s">运行你选的脚本（PowerShell、Python、批处理等），把它打印的文字显示在栅栏里。脚本最多运行 10 秒（一直运行的除外），不弹出窗口。PecoFence 本身不会为脚本联网</div></div></div><div class="actions"><button id="scriptGuide">写法说明</button><button id="newScript">选择脚本…</button></div></div>
+        <div class="card child"><div class="l"><div><div class="t">用自己的脚本</div><div class="s">运行你选的脚本（PowerShell、Python、批处理等），把它打印的文字显示在栅栏里。脚本最多运行 10 秒（一直运行的除外），不弹出窗口。PecoFence 本身不会为脚本联网</div></div></div><div class="actions"><button id="scriptGuide">写法说明</button><button id="newScript">选择脚本…</button></div><div id="ownScripts"></div></div>
       </div>
       <div id="pluginsPart">
         <h3 id="plugins">插件</h3>
-        <p class="page-lede">插件只能做它列出的事，每个版本都经过自动检查和审查。点一个插件看详情。</p>
-        <div class="group" id="pluginList"></div>
+        <p class="page-lede">插件只能做它列出的事。只有商店插件的每个版本都经过官方检查和审查。点一个插件看详情。</p>
+        <h4 class="pl-section" id="plLocalTitle">本地插件</h4>
+        <div class="pl-local-actions">
+          <label><span>默认文件夹</span><input type="text" id="plDefaultPath" aria-describedby="plPathError" spellcheck="false"></label>
+          <button id="plBrowse">选择默认文件夹…</button>
+          <button id="plResetPath">重置</button>
+          <button id="plFolder">从文件夹加载…</button><button id="plArchive">从压缩包加载…</button>
+        </div>
+        <div id="plPathError" class="s" role="alert" hidden></div>
+        <div class="group pl-grid" id="plLocalList" role="group" aria-labelledby="plLocalTitle"></div>
+        <h4 class="pl-section" id="plStoreTitle">插件商店</h4>
+        <div class="group pl-grid" id="pluginList" role="group" aria-labelledby="plStoreTitle"></div>
       </div>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE7EF;</span><div><div class="t">允许插件使用 Windows 底层功能</div><div class="s">打开后，声明了要启动程序的插件可以启动它列出的程序。关着时这些插件照常运行，只是不能启动程序</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.allowSystem"></div></div>
       </div>
       <div class="pl-back" id="plBack" hidden><div class="pl-dialog" role="dialog" aria-modal="true" aria-labelledby="plTitle">
         <h4 id="plTitle"></h4><p id="plBy"></p>
+        <p id="plArchiveTarget" hidden><span>解压到</span> <strong id="plDestination"></strong> <button id="plChangeDest">选择文件夹…</button></p>
         <p class="caution" id="plChanged" hidden>插件目录刚刚更新了这个插件，请再看一遍它会做的事。</p>
-        <div class="pl-warn" id="plDoesBox"><p>它会做：</p><ul id="plDoes"></ul><p>插件只能做这里列出的事，每个版本都经过自动检查和审查。</p></div>
+        <div class="pl-warn" id="plDoesBox"><p>它会做：</p><ul id="plDoes"></ul><p id="plStoreReview">插件只能做这里列出的事，每个版本都经过自动检查和审查。</p></div>
         <div class="pl-warn strict" id="plSystem" hidden><p id="plSystemText"></p><p id="plSystemOff">打开“允许插件使用 Windows 底层功能”后才能用这些功能。</p></div>
         <p id="plToolsOn" hidden>安装后会打开“小工具”开关。</p>
         <div class="btns"><button id="plCancel">取消</button><button class="accent" id="plOk"></button></div>
@@ -1785,7 +1812,7 @@
     closeSearch(false);
     showPage(hit.page);
     // A plugin's card is drawn anew with every state: the one of that plugin now.
-    const card = hit.card.isConnected ? hit.card : document.querySelector(`#pluginList .pl-row[data-plugin="${CSS.escape(hit.card.dataset.plugin || '')}"]`) || hit.card;
+    const card = hit.card.isConnected ? hit.card : document.querySelector(`#pluginsPart .pl-row[data-plugin="${CSS.escape(hit.card.dataset.plugin || '')}"]`) || hit.card;
     card.scrollIntoView({ block: 'center' });
     document.querySelectorAll('.card.found, .card.fading').forEach(c => c.classList.remove('found', 'fading'));
     clearTimeout(foundTimer);
@@ -1992,7 +2019,10 @@
         el.classList.toggle('on', !!cur); el.setAttribute('aria-checked', String(!!cur));
         el.onclick = () => {
           if (el.closest('.card.disabled')) return;
-          set(root, p, !get(root, p)); const on = !!get(root, p); el.classList.toggle('on', on); el.setAttribute('aria-checked', String(on)); commit(path);
+          const on = !get(root, p);
+          el.classList.toggle('on', on); el.setAttribute('aria-checked', String(on));
+          if (path === 'tools.enabled') return setToolEnabled('master', null, on);
+          set(root, p, on); commit(path);
         };
         keyToggle(el);
       } else if (el.tagName === 'SELECT') {
@@ -2018,12 +2048,39 @@
   // and dimming apply without them. A child starting with '#' is a button's id.
   const DEPENDENT = [['snapping.guideLines', 'snapping.enabled'], ['#everythingAction', 'tools.everything']];
   // 「小工具」 page.
+  let ownScriptsKey;
+  function renderOwnScripts() {
+    const list = document.getElementById('ownScripts');
+    const scripts = (state.fences || []).filter(f => f.ownScriptPath);
+    const label = t("移除");
+    const tools = state.settings.tools;
+    const key = JSON.stringify([label, tools.enabled, tools.disabledScripts, scripts.map(f => [f.id, f.ownScriptPath])]);
+    if (key === ownScriptsKey) return;
+    ownScriptsKey = key;
+    const controls = 'button, [role=switch]';
+    const focusIndex = [...list.querySelectorAll(controls)].indexOf(document.activeElement);
+    list.replaceChildren(...scripts.map(f => {
+      const row = plEl('div', 'own-script'), info = plEl('div');
+      const path = f.ownScriptPath, name = path.split(/[\\/]/).pop();
+      info.append(plEl('div', 't', name), plEl('div', 's keep', path));
+      const remove = plEl('button', '', label);
+      remove.setAttribute('aria-label', label + ' ' + path);
+      remove.onclick = () => send({type: 'action', name: 'removeOwnScript', fence: f.id, path});
+      row.append(info, toolSwitch('script', f.id, path), remove);
+      return row;
+    }));
+    if (focusIndex >= 0) {
+      const buttons = list.querySelectorAll(controls);
+      (buttons[Math.min(focusIndex, buttons.length - 1)] || document.getElementById('newScript')).focus();
+    }
+  }
   function renderTools() {
     // Scripts of an imported configuration wait for the switch: its card says so and lists
     // them, so what would start is read before the switch is turned on.
     const held = state.heldScripts || [], heldEl = document.getElementById('toolsHeld');
     heldEl.hidden = !held.length;
     heldEl.textContent = held.length ? [t("已导入配置。其中的脚本还没有运行。确认这些脚本可信后，在“小工具”页打开“小工具”开关。"), ...held].join('\n') : '';
+    renderOwnScripts();
     renderEverything();
     renderPlugins();
   }
@@ -2062,11 +2119,71 @@
   }
   const plOpen = new Set();
   let plOpenSeq = 0, plAsk = null, plPending = false, plFocus = null, plOpening = null, plDrop = null;
+  const defaultPath = document.getElementById('plDefaultPath');
+  const pathError = document.getElementById('plPathError');
+  let pathEdited = false, localTrigger = null;
+  const saveDefaultPath = value => send({ type: 'action', name: 'pluginLocalPath', value });
+  defaultPath.oninput = () => { pathEdited = true; pathError.hidden = true; defaultPath.removeAttribute('aria-invalid'); };
+  defaultPath.onblur = () => {
+    if (pathEdited) {
+      defaultPath.value = defaultPath.value.trim();
+      saveDefaultPath(defaultPath.value);
+    }
+  };
+  document.getElementById('plBrowse').onclick = () => send({ type: 'action', name: 'pluginLocalBrowse' });
+  document.getElementById('plResetPath').onclick = () => saveDefaultPath('');
+  document.getElementById('plChangeDest').onclick = () => {
+    if (plAsk?.archive) send({type: 'action', name: 'pluginArchiveDestination', token: plAsk.token});
+  };
+  for (const [id, name] of [['plFolder', 'pluginLocalFolder'], ['plArchive', 'pluginLocalArchive']]) {
+    const button = document.getElementById(id);
+    button.onclick = () => { localTrigger = button; send({ type: 'action', name }); };
+  }
   function plEl(tag, cls, text) {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
     if (text != null) e.textContent = text;
     return e;
+  }
+  function settingSwitch(on, label, setValue, disabled = false) {
+    const control = plEl('div', 'toggle' + (on ? ' on' : ''));
+    control.setAttribute('role', 'switch');
+    control.setAttribute('aria-label', label);
+    control.setAttribute('aria-checked', String(on));
+    control.setAttribute('aria-disabled', String(disabled));
+    control.tabIndex = disabled ? -1 : 0;
+    control.onclick = e => {
+      e.stopPropagation();
+      if (disabled) return;
+      const enabled = control.classList.toggle('on');
+      control.setAttribute('aria-checked', String(enabled));
+      setValue(enabled);
+    };
+    keyToggle(control);
+    return control;
+  }
+  let toolSeq = 0;
+  const pendingTools = new Map();
+  const disabledField = {script: 'disabledScripts', plugin: 'disabledPlugins'};
+  function applyToolChoice(tools, {target, id, enabled}) {
+    if (target === 'master') { tools.enabled = enabled; return; }
+    const field = disabledField[target];
+    const disabled = new Set(tools[field]);
+    if (enabled) disabled.delete(id); else disabled.add(id);
+    tools[field] = [...disabled];
+  }
+  function setToolEnabled(target, id, enabled) {
+    const change = {type: 'setToolEnabled', target, id, enabled, seq: ++toolSeq};
+    pendingTools.set(change.seq, change);
+    applyToolChoice(state.settings.tools, change);
+    send(change);
+    renderOwnScripts();
+    renderPlugins();
+  }
+  function toolSwitch(target, id, label) {
+    const tools = state.settings.tools;
+    const on = tools.enabled && !tools[disabledField[target]]?.includes(id);
+    return settingSwitch(on, label, enabled => setToolEnabled(target, id, enabled), !tools.enabled);
   }
   // The tags in a plugin's row.
   const plTags = (p) => [p.network.length && t("联网"), p.clipboard !== 'none' && t("剪贴板"), p.background && t("后台运行"),
@@ -2101,20 +2218,24 @@
     return el;
   }
   const plLi = (x) => typeof x === 'string' ? plEl('li', '', x) : plFill(plEl('li'), ...x);
+  const plRemoveLabel = p => p.localSource ? t("移除") : t("卸载");
   function plButton(p) {
     // Plain buttons in the list: blue only for 更新插件, which waits for the user.
     const asks = p.state === 'install' || p.state === 'confirm', b = plEl('button', p.state === 'confirm' && !state.plugins.held ? 'accent' : '');
     const [text, act] = {
       install: [t("安装"), () => plAsked(p)], confirm: [t("更新插件"), () => plAsked(p)],
       add: [t("添加到桌面"), () => send({ type: 'action', name: 'pluginAdd', id: p.id })],
-      disabled: [t("卸载"), () => plAskUninstall(p)],
+      disabled: [plRemoveLabel(p), () => plAskUninstall(p)],
       busy: [t("正在下载…"), null], newer: [t("需要更新 PecoFence"), null], installed: [t("已在桌面上"), null],
     }[p.state] || [];
     if (!text) return '';
     b.textContent = text;
     b.disabled = !act || (asks && state.plugins.held);
     b.onclick = (e) => { e.stopPropagation(); act && act(); };
-    return b;
+    if (!p.installed || p.state === 'disabled') return b;
+    const actions = plEl('div', 'pl-action');
+    actions.append(b, toolSwitch('plugin', p.id, p.name));
+    return actions;
   }
   // One fence's settings: a switch or a choice is sent at once, a text or a number when its box
   // is left.
@@ -2127,10 +2248,7 @@
       const set = (value) => send({ type: 'action', name: 'pluginSetting', id: p.id, fence: f.id, key: s.key, value });
       let c;
       if (s.type === 'switch') {
-        c = plEl('div', 'toggle' + (v ? ' on' : ''));
-        c.setAttribute('role', 'switch'); c.tabIndex = 0; c.setAttribute('aria-checked', String(!!v));
-        c.onclick = () => { const on = !c.classList.contains('on'); c.classList.toggle('on', on); c.setAttribute('aria-checked', String(on)); set(on); };
-        keyToggle(c);
+        c = settingSwitch(!!v, s.label || s.key, set);
       } else if (s.type === 'choice') {
         c = plEl('select');
         for (const o of s.options) { const op = plEl('option', '', o.label || o.value); op.value = o.value; c.append(op); }
@@ -2198,8 +2316,11 @@
     }
   }
   function renderPlugins() {
-    const pl = state.plugins, list = document.getElementById('pluginList');
+    const pl = state.plugins, list = document.getElementById('pluginsPart');
+    const localList = document.getElementById('plLocalList'), storeList = document.getElementById('pluginList');
     if (!pl) return;
+    defaultPath.placeholder = pl.documents || '';
+    if (!pathEdited && document.activeElement !== defaultPath) defaultPath.value = state.settings?.tools?.localPluginDefaultPath || '';
     // A setting being typed keeps its box: the list is drawn again when it is left.
     const a = document.activeElement;
     if (list.contains(a) && a.matches('input, select, .hotkey-box.recording')) { plPending = true; return; }
@@ -2213,11 +2334,25 @@
     // button, a switch) gets it back, so Enter on a name leaves the next Tab where it was.
     const stops = 'button, [tabindex="0"], input, select', held = list.contains(a) && a.closest('.pl-row, .pl-detail');
     const keep = held && [held.classList.contains('pl-row') ? '.pl-row' : '.pl-detail', held.dataset.plugin, [...held.querySelectorAll(stops)].indexOf(a)];
-    list.replaceChildren();
+    localList.replaceChildren();
+    storeList.replaceChildren();
+    for (const p of pl.missingLocal || []) {
+      const row = plEl('div', 'card child');
+      const message = p.checking ? plEl('span', 'l s', p.id + ' · ' + p.localPath)
+        : plEl('span', 'l s caution', tf("请重新选择本地插件 {0} 的文件夹：{1}", p.id, p.localPath));
+      const remove = plEl('button', '', plRemoveLabel(p));
+      remove.onclick = () => plAskUninstall(p);
+      row.append(message, remove);
+      localList.append(row);
+    }
+    for (const [id, release] of pl.missingStore || []) {
+      storeList.append(plEl('div', 's', tf("尚待安装：{0}（{1}）", id, release.version)));
+    }
     // By the shown name, so a card stays where it is when it is installed.
     const lang = document.documentElement.lang || undefined;
     plShown = [...pl.list].sort((a, b) => a.name.localeCompare(b.name, lang));
     for (const p of plShown) {
+      const grid = p.localSource ? localList : storeList;
       const row = plEl('div', 'card child pl-row'), l = plEl('div', 'l');
       // What a card and the top of its details both show under the name.
       const about = (box, desc) => {
@@ -2240,7 +2375,7 @@
       l.append(about(plEl('div'), 's pl-desc')); l.firstChild.prepend(title);
       row.append(plPictureBox(p), l, plButton(p));
       row.onclick = () => plToggle(p.id, row);
-      list.append(row);
+      grid.append(row);
       if (!plOpen.has(p.id)) continue;
       const d = plEl('div', 'card child pl-detail'), head = plEl('div', 'pl-head'), top = plEl('div');
       if (plOpening === p.id) d.classList.add('pl-opening');
@@ -2256,8 +2391,8 @@
       if (p.settings.length && !p.fences.length) d.append(plEl('div', 's', t("添加到桌面后，可以在这里改每个栅栏的设置。")));
       const acts = plEl('div', 'actions');
       if (p.page) { const g = plEl('button', '', t("在 GitHub 上看介绍")); g.onclick = () => send({ type: 'action', name: 'pluginPage', id: p.id }); acts.append(g); }
-      if (p.installed && p.state !== 'disabled') { const u = plEl('button', '', t("卸载")); u.onclick = () => plAskUninstall(p); acts.append(u); }
-      d.append(acts); list.append(d);
+      if (p.installed && p.state !== 'disabled') { const u = plEl('button', '', plRemoveLabel(p)); u.onclick = () => plAskUninstall(p); acts.append(u); }
+      d.append(acts); grid.append(d);
       plKeysMade();
     }
     plOpening = null;
@@ -2269,10 +2404,10 @@
       if (el && document.activeElement !== to) list.querySelector(`.pl-row[data-plugin="${CSS.escape(id)}"] .t`).focus({ preventScroll: true });
     }
     // An empty list says why: the index is still on its way, or it lists no plugin.
-    if (!pl.list.length && pl.status !== 'offline' && pl.status !== 'unverified') {
+    if (!storeList.childElementCount && pl.status !== 'offline' && pl.status !== 'unverified') {
       const c = plEl('div', 'card child'), l = plEl('div', 'l');
       l.append(pl.status === 'loading' ? plEl('div', 's busy', t("正在读取插件目录…")) : plEl('div', 's', t("插件目录里还没有插件")));
-      c.append(l); list.append(c);
+      c.append(l); storeList.append(c);
     }
     // The index did not come, or came without passing its check (its signature, an older one).
     // It comes first: under a long list kept from an earlier read nobody saw it (feedback #237).
@@ -2282,9 +2417,9 @@
       else box.append(plEl('div', 's', t("插件目录没有通过校验，暂时不用它")));
       l.append(box);
       r.onclick = () => { plAskPictures(true); send({ type: 'action', name: 'pluginsRefresh' }); };
-      c.append(l, r); list.prepend(c);
+      c.append(l, r); storeList.prepend(c);
     }
-    if (pl.held) list.append(plEl('div', 'card child s caution', t("已导入配置。其中的脚本还没有运行。确认这些脚本可信后，在“小工具”页打开“小工具”开关。")));
+    if (pl.held) storeList.append(plEl('div', 'card child s caution', t("已导入配置。其中的脚本还没有运行。确认这些脚本可信后，在“小工具”页打开“小工具”开关。")));
     // Opened from a fence's menu: its details (插件详情) or its fence's settings (插件设置).
     if (plFocus) {
       const [id, fence] = plFocus, f = fence && list.querySelector(`[data-fence="${CSS.escape(fence)}"]`);
@@ -2295,11 +2430,11 @@
     }
     plAskPictures();
   }
-  document.getElementById('pluginList').addEventListener('focusout', () => setTimeout(() => { if (plPending) renderPlugins(); }));
+  document.getElementById('pluginsPart').addEventListener('focusout', () => setTimeout(() => { if (plPending) renderPlugins(); }));
   // A row opens with the cards' motion; it closes once its closing motion has ended.
   function plToggle(id, row) {
     if (!plOpen.has(id)) { plOpen.add(id); plOpening = id; return renderPlugins(); }
-    const d = document.querySelector(`#pluginList .pl-detail[data-plugin="${CSS.escape(id)}"]`);
+    const d = document.querySelector(`#pluginsPart .pl-detail[data-plugin="${CSS.escape(id)}"]`);
     let closed = false;
     const done = () => { if (!closed) { closed = true; plOpen.delete(id); renderPlugins(); } };
     if (!d) return done();
@@ -2311,12 +2446,11 @@
   // 卸载 asks in the same dialog as 安装.
   function plAskUninstall(p) {
     plAsk = null; plDrop = p;
-    document.getElementById('plTitle').textContent = t("卸载");
-    document.getElementById('plBy').textContent = p.notes
-      ? tf("卸载“{0}”？它的栅栏和它保存的数据都会删掉，包括 {1} 个便签里的文字。", p.name, p.notes)
-      : tf("卸载“{0}”？它的栅栏和它保存的数据都会删掉。", p.name);
+    document.getElementById("plArchiveTarget").hidden = true;
+    document.getElementById('plTitle').textContent = plRemoveLabel(p);
+    document.getElementById('plBy').textContent = p.removalPrompt;
     for (const id of ['plChanged', 'plDoesBox', 'plSystem', 'plToolsOn']) document.getElementById(id).hidden = true;
-    document.getElementById('plOk').textContent = t("卸载");
+    document.getElementById('plOk').textContent = plRemoveLabel(p);
     document.getElementById('plBack').hidden = false;
     document.getElementById('plCancel').focus();
   }
@@ -2334,8 +2468,13 @@
       || (p.local && (p.local.loopback.length || p.local.lan.length));
     document.getElementById('plDoesBox').classList.toggle('plain', !reaches);
     document.getElementById('plChanged').hidden = !changed;
-    document.getElementById('plTitle').textContent = p.state === 'confirm' ? tf("更新“{0}”？", p.name) : tf("安装“{0}”？", p.name);
-    document.getElementById('plBy').textContent = p.authorBefore
+    document.getElementById('plArchiveTarget').hidden = !p.archive;
+    document.getElementById('plDestination').textContent = p.destination || '';
+    document.getElementById('plTitle').textContent = p.token ? tf("加载“{0}”？", p.name) : p.state === 'confirm' ? tf("更新“{0}”？", p.name) : tf("安装“{0}”？", p.name);
+    document.getElementById('plStoreReview').hidden = !!p.token;
+    document.getElementById('plBy').textContent = p.token
+      ? tf("本地来源：{0}。作者：{1}。版本：{2}。未经官方审查。", p.sourcePath, p.authorBefore ? p.authorBefore + ' → ' + p.author : p.author, p.version)
+      : p.authorBefore
       ? tf("作者换了，原来是 {0}，现在是 {1}。审查过的版本是 {2}。", p.authorBefore, p.author, p.version)
       : tf("作者 {0}，审查过的版本是 {1}。", p.author, p.version);
     document.getElementById('plDoes').replaceChildren(...plLines(p).map(plLi));
@@ -2343,15 +2482,18 @@
     plFill(document.getElementById('plSystemText'), tf("请特别注意它要启动的程序：{0}。这些程序能做你的账号能做的任何事，只在你信任它的作者时安装。", '\u0001'), p.system);
     document.getElementById('plSystemOff').hidden = !!(state.settings && state.settings.tools && state.settings.tools.allowSystem);
     document.getElementById('plToolsOn').hidden = !!(state.settings && state.settings.tools && state.settings.tools.enabled);
-    document.getElementById('plOk').textContent = p.state === 'confirm' ? t("更新插件") : t("安装并添加");
+    document.getElementById('plOk').textContent = p.token ? t("加载") : p.state === 'confirm' ? t("更新插件") : t("安装并添加");
     document.getElementById('plBack').hidden = false;
     document.getElementById('plCancel').focus();
   }
   function plClose(install) {
     document.getElementById('plBack').hidden = true;
-    if (install && plAsk) send({ type: 'action', name: 'pluginInstall', id: plAsk.id, shown: plAsk.shown });
-    if (install && plDrop) send({ type: 'action', name: 'pluginUninstall', id: plDrop.id, confirmed: true, notes: plDrop.notes || 0 });
-    if (!install && plAsk) send({ type: 'action', name: 'pluginDeclined', id: plAsk.id });
+    if (plAsk?.token) {
+      send({ type: 'action', name: install ? 'pluginLocalInstall' : 'pluginLocalCancel', token: plAsk.token });
+      localTrigger?.focus();
+    } else if (install && plAsk) send({ type: 'action', name: 'pluginInstall', id: plAsk.id, shown: plAsk.shown });
+    if (install && plDrop) send({ type: 'action', name: 'pluginUninstall', id: plDrop.id, localPath: plDrop.localPath, confirmed: true, notes: plDrop.notes || 0 });
+    if (!install && plAsk && !plAsk.token) send({ type: 'action', name: 'pluginDeclined', id: plAsk.id });
     plAsk = null; plDrop = null;
   }
   document.getElementById('plCancel').onclick = () => plClose(false);
@@ -4196,7 +4338,13 @@
       // the switch on this page).
       const was = state && state.peekHotkey ? [state.settings.peek.enabled, state.peekHotkey.chosen] : null;
       if (was && m.peekHotkey && (was[0] !== m.settings.peek.enabled || !sameKey(was[1], m.peekHotkey.chosen))) peekRecorder.error = '';
+      // This snapshot predates a switch already confirmed by a newer full snapshot.
+      if ((m.toolAck || 0) < (state?.toolAck || 0)) return;
       state = m;
+      for (const [seq, change] of pendingTools) {
+        if (seq <= (m.toolAck || 0)) pendingTools.delete(seq);
+        else applyToolChoice(state.settings.tools, change);
+      }
       state.settings.language ||= 'zh-CN';
       const languageChanged = i18n.set(m.locale || 'zh-CN', m.translations);
       translateStatic();
@@ -4243,6 +4391,18 @@
       bindAll(); bindThemeStyle(); bindCustomTheme(); bindFont(); bindDesktopIcons(); bindRollExpand(); bindIconTint(); renderDependents(); renderFences(); renderRules(); renderLayout(); renderTools(); updateKind(); renderAppearance(); renderDesktopIconsStatus(); renderStartupNote(); renderWindowsDesktopHotkey();
       update = m.update; renderUpdate();
       drawnSoon();
+    } else if (m.type === 'localPluginPath') {
+      if (m.error && m.input !== defaultPath.value) return;
+      pathEdited = !!m.error;
+      pathError.className = m.error ? 's ' + m.tone : 's';
+      pathError.hidden = !m.error;
+      pathError.textContent = m.error || '';
+      defaultPath.setAttribute('aria-invalid', String(!!m.error));
+      if (!m.error) defaultPath.value = m.value || '';
+    } else if (m.type === 'localPluginDestination') {
+      if (plAsk?.token === m.token) document.getElementById('plDestination').textContent = m.path;
+    } else if (m.type === 'localPluginPreview') {
+      plConfirm(m.plugin, false);
     } else if (m.type === 'pluginPicture') {
       // Only the areas that wait for it change: the list is not drawn again (a setting may be
       // being typed).

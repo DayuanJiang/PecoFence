@@ -32,8 +32,39 @@ struct JobAccounting {
 pub struct KillOnCloseJob(HANDLE);
 
 impl KillOnCloseJob {
+    /// Start hidden and assign the process before any of its code can create children.
+    pub fn spawn_hidden(
+        &self,
+        command: &mut std::process::Command,
+    ) -> std::io::Result<std::process::Child> {
+        use std::os::windows::{io::AsRawHandle, process::CommandExt};
+        windows_core::link!("ntdll.dll" "system" fn NtResumeProcess(process: HANDLE) -> i32);
+        const CREATE_SUSPENDED: u32 = 4;
+        let mut child = command
+            .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW as u32)
+            .spawn()?;
+        let result = if self.assign(&child) {
+            // SAFETY: this is the live handle of our newly created, suspended child.
+            let status = unsafe { NtResumeProcess(HANDLE(child.as_raw_handle())) };
+            if status >= 0 {
+                return Ok(child);
+            }
+            std::io::Error::other(format!("resuming child failed (NTSTATUS {status:#x})"))
+        } else {
+            std::io::Error::last_os_error()
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(result)
+    }
+
     /// None when Windows refuses a job object.
     pub fn new() -> Option<Self> {
+        Self::with_memory_limit(0)
+    }
+
+    /// Zero leaves commit unrestricted, as for ordinary script fences.
+    pub fn with_memory_limit(bytes: usize) -> Option<Self> {
         // SAFETY: plain FFI; the info struct outlives the call and its size is passed.
         unsafe {
             let job = CreateJobObjectW(None, windows_core::PCWSTR::null());
@@ -42,6 +73,11 @@ impl KillOnCloseJob {
             }
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE as _;
+            if bytes != 0 {
+                const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x0200;
+                info.JobMemoryLimit = bytes;
+                info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+            }
             let ok = SetInformationJobObject(
                 job,
                 JobObjectExtendedLimitInformation,
@@ -65,6 +101,10 @@ impl KillOnCloseJob {
 
     /// A process of the job still runs (also the answer when Windows does not say).
     pub fn has_processes(&self) -> bool {
+        self.active_processes() != Some(0)
+    }
+
+    fn active_processes(&self) -> Option<u32> {
         let mut info = JobAccounting::default();
         // SAFETY: our own job handle; the struct outlives the call and its size is passed.
         let ok = unsafe {
@@ -76,7 +116,7 @@ impl KillOnCloseJob {
                 std::ptr::null_mut(),
             )
         };
-        !ok.as_bool() || info.active_processes > 0
+        ok.as_bool().then_some(info.active_processes)
     }
 
     /// Ends every process in the job now.
@@ -84,6 +124,16 @@ impl KillOnCloseJob {
         // SAFETY: our own job handle.
         unsafe {
             let _ = TerminateJobObject(self.0, 1);
+        }
+    }
+
+    /// A worker returning an exit acknowledgment must also release handles held by descendants.
+    pub fn terminate_and_wait(&self) {
+        // SAFETY: the job remains open throughout termination and accounting.
+        if unsafe { TerminateJobObject(self.0, 1) }.as_bool() {
+            while self.active_processes().is_some_and(|n| n > 0) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
         }
     }
 }

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod api;
 pub mod view;
-pub use api::{Host, MAX_ANSWER, Note, perform, refusal, url_host};
+pub use api::{Host, MAX_ANSWER, Note, ProgramOwner, ProgramScope, perform, refusal, url_host};
 pub use view::{Row, View};
 
 pub const MEMORY_LIMIT: usize = 8 * 1024 * 1024;
@@ -104,6 +104,7 @@ pub type Format = fn(i64, &str) -> String;
 #[derive(Default)]
 pub struct Start {
     pub fence: FenceId,
+    pub programs: Arc<ProgramScope>,
     /// The plugin's id and version, and what its installed manifest allows.
     pub id: String,
     pub version: String,
@@ -524,6 +525,7 @@ impl Plugin {
             // Everything that reaches the app: checked against the manifest, then done by the
             // host on a worker thread; the answer comes back as `Msg::Done`.
             let to = shared.clone();
+            let programs = s.programs;
             let call = move |ctx: Ctx<'_>, name: String, args: String| {
                 let mut args: Value = serde_json::from_str(&args).unwrap_or(json!([]));
                 let mut refused = refusal(&permissions, &name, &args);
@@ -569,10 +571,11 @@ impl Plugin {
                 s.calls.insert(number, name.clone());
                 let (host, permissions, tx, agent) =
                     (host.clone(), permissions.clone(), tx.clone(), agent.clone());
+                let programs = programs.clone();
                 let worker = std::thread::Builder::new()
                     .name("pecofence-plugin-call".into())
                     .spawn(move || {
-                        let result = perform(&*host, fence, &permissions, &agent, &name, args);
+                        let result = programs.perform(&*host, fence, &permissions, &agent, &name, args);
                         let _ = tx.send(Msg::Done(fence, number, result));
                     });
                 if worker.is_err() {
@@ -1074,6 +1077,7 @@ mod tests {
             shown,
             cache: None,
             number: 7,
+            programs: Default::default(),
         };
         tx.send(Command::Start(Box::new(start))).unwrap();
         for cmd in then {
@@ -1557,6 +1561,54 @@ mod tests {
         let out = outputs(code, true, 2700, vec![]);
         // The view's timer, the after, and 18 of the 25: 20 timers (the cancelled one is gone).
         assert_eq!(texts(&out), ["1 0 18 RangeError"]);
+    }
+
+    #[test]
+    fn main_js_program_calls_keep_the_scope_of_the_start_that_sent_them() {
+        struct Programs(std::sync::mpsc::Sender<bool>);
+        impl Host for Programs {
+            fn call(&self, _: FenceId, _: &str, _: Value) -> Result<Value, String> {
+                panic!("pf.run must carry its runtime")
+            }
+            fn run_program(
+                &self,
+                _: FenceId,
+                _: Value,
+                scope: &ProgramScope,
+            ) -> Result<Value, String> {
+                let result = scope.start(|| Ok(Value::Null));
+                self.0.send(result.is_ok()).unwrap();
+                result
+            }
+        }
+        let (observed, results) = channel();
+        let (commands, thread) = spawn(Arc::new(Programs(observed)), format, |_| {}).unwrap();
+        let fence = FenceId::new_v4();
+        let start = |owner: &ProgramOwner, number| Start {
+            fence,
+            number,
+            programs: owner.0.clone(),
+            shown: true,
+            permissions: Permissions {
+                system: vec!["ipconfig".into()],
+                ..Default::default()
+            },
+            code: "pf.on('start', () => pf.run('ipconfig', []).catch(() => {}));".into(),
+            ..Default::default()
+        };
+        let old = ProgramOwner::default();
+        let delayed = start(&old, 1);
+        drop(old);
+        let current = ProgramOwner::default();
+        for (instance, expected) in [(delayed, false), (start(&current, 2), true)] {
+            commands.send(Command::Start(Box::new(instance))).unwrap();
+            assert_eq!(
+                results.recv_timeout(Duration::from_secs(10)).unwrap(),
+                expected
+            );
+        }
+        commands.send(Command::Quit).unwrap();
+        thread.join().unwrap();
     }
 
     #[test]

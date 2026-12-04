@@ -82,8 +82,21 @@ function bridge() {
       addEventListener(_type, handler) { receive = handler; },
       postMessage(message) {
         window.testMessages.push(structuredClone(message));
+        if (message.type === 'setToolEnabled') {
+          const {target, enabled, id, seq} = message;
+          state.toolAck = seq;
+          if (target === 'master') state.settings.tools.enabled = enabled;
+          else {
+            const key = target === 'script' ? 'disabledScripts' : 'disabledPlugins';
+            const values = new Set(state.settings.tools[key]);
+            if (enabled) values.delete(id); else values.add(id);
+            state.settings.tools[key] = [...values];
+          }
+        }
         if (message.type === 'patchSettings') {
+          const {enabled, disabledScripts, disabledPlugins} = state.settings.tools;
           state.settings = structuredClone(message.settings);
+          Object.assign(state.settings.tools, {enabled, disabledScripts, disabledPlugins});
           state.locale = state.settings.language === 'system' ? 'en' : state.settings.language;
           state.translations = catalogs[state.locale] || {};
           state.desktopIconsHidden = state.settings.hideRealIcons;
@@ -209,7 +222,7 @@ function bridge() {
           state.snapshots.splice(window.testDeletedSnapshot.at, 0, window.testDeletedSnapshot.gone);
           window.testDeletedSnapshot = null;
         }
-        if (['ready', 'patchSettings', 'setRules', 'setFence', 'setFences'].includes(message.type) || message.type === 'action') {
+        if (['ready', 'patchSettings', 'setToolEnabled', 'setRules', 'setFence', 'setFences'].includes(message.type) || message.type === 'action') {
           setTimeout(window.testRefresh, 0);
         }
       },
@@ -389,16 +402,39 @@ async function runTests() {
     }
     const titles = [...page.querySelectorAll('.card.child .t')].map(t => t.textContent).join(' / ');
     assert(titles === '用自己的脚本', 'Rows: ' + titles);
-    const sent = (from) => frame.contentWindow.testMessages.slice(from).find(m => m.type === 'patchSettings');
+    const sent = (from) => frame.contentWindow.testMessages.slice(from).find(m => ['patchSettings','setToolEnabled'].includes(m.type));
     let before = frame.contentWindow.testMessages.length;
     doc.querySelector('[data-bind="tools.enabled"]').click();
-    assert(sent(before)?.settings.tools.enabled === true, 'The 小工具 switch not posted');
+    assert(sent(before)?.target === 'master' && sent(before).enabled === true, 'The 小工具 switch not posted');
     before = frame.contentWindow.testMessages.length;
     doc.querySelector('[data-bind="tools.allowSystem"]').click();
     assert(sent(before)?.settings.tools.allowSystem === true, 'The Windows functions switch not posted');
     const last = () => frame.contentWindow.testMessages.at(-1);
     doc.getElementById('newScript').click();
     assert(last().name === 'newScript', 'Own script not asked for');
+    const scripts = doc.getElementById('ownScripts'), path = 'C:\\My Scripts\\script1.ps1';
+    assert(!scripts.children.length, 'No entries before choosing a script');
+    current().fences.push(...['one', 'two'].map(id => ({...current().fences[0], id, tool: {kind:'script'}, ownScriptPath:path})));
+    current().fences.push({...current().fences[0], id:'plugin-fence', tool:{kind:'script'}});
+    frame.contentWindow.testRefresh();
+    await settle();
+    assert(scripts.children.length === 2 && [...scripts.children].every(row =>
+      row.querySelector('.t').textContent === 'script1.ps1' && row.querySelector('.s').textContent === path), 'Only custom fences show their file and full path');
+    let remove = scripts.lastElementChild.querySelector('button');
+    assert(remove.textContent === '移除', 'Remove action missing');
+    const scriptSwitch = scripts.lastElementChild.querySelector('[role=switch]');
+    const master = doc.querySelector('[data-bind="tools.enabled"]');
+    assert(scriptSwitch.nextElementSibling === remove && scriptSwitch.getBoundingClientRect().width === master.getBoundingClientRect().width, 'Each script uses the Tools switch beside Remove');
+    before = frame.contentWindow.testMessages.length;
+    scriptSwitch.click();
+    assert(sent(before)?.target === 'script' && sent(before).id === 'two' && sent(before).enabled === false && scripts.firstElementChild.querySelector('[role=switch]').getAttribute('aria-checked') === 'true', 'Pause only the chosen script registration');
+    remove = scripts.lastElementChild.querySelector('button');
+    remove.focus(); remove.click();
+    assert(last().name === 'removeOwnScript' && last().fence === 'two' && last().path === path, 'Remove only the chosen registration');
+    current().fences = current().fences.filter(f => f.id !== 'two');
+    frame.contentWindow.testRefresh();
+    await settle();
+    assert(scripts.children.length === 1 && doc.activeElement === scripts.querySelector('button'), 'Removing one registration keeps the other accessible');
     doc.getElementById('scriptGuide').click();
     assert(last().name === 'scriptGuide', 'Guide not asked for');
     // A note is no rule target.
@@ -516,6 +552,130 @@ async function runTests() {
     assert(sys.hidden && back.textContent.includes('用网页显示内容，占用内存较多'), 'Web plugin warning: ' + back.textContent);
     doc.getElementById('plCancel').click();
     assert(last().name !== 'pluginInstall' || last().id === 'runner', 'Cancel installed');
+    const local = doc.getElementById('plFolder'), pathInput = doc.getElementById('plDefaultPath');
+    current().plugins.documents = 'D:/Redirected/Documents';
+    current().settings.tools.localPluginDefaultPath = 'D:/Custom';
+    frame.contentWindow.testRefresh();
+    await settle();
+    assert(pathInput.value === 'D:/Custom', 'Show the saved path before reset');
+    assert(local.closest('#pluginsPart') && (local.compareDocumentPosition(doc.getElementById('pluginList')) & 4), 'Local sources must precede the cards');
+    const pathHelp = doc.getElementById('plPathError');
+    for (const [input, tone, error] of [['D:/Missing', 'caution', 'Missing folder'], ['D:/Bad?', 'error', 'Invalid path']]) {
+      pathInput.focus(); pathInput.value = '  ' + input + '  '; pathInput.dispatchEvent(new Event('input'));
+      assert(pathHelp.hidden && !pathInput.hasAttribute('aria-invalid'), 'Clear previous feedback while editing');
+      pathInput.blur();
+      assert(last().name === 'pluginLocalPath' && last().value === input, 'Trim path on blur');
+      frame.contentWindow.testHost({type:'localPluginPath', input, tone, error});
+      assert(pathInput.getAttribute('aria-invalid') === 'true' && pathInput.value === input, 'Rejected edit must remain visible');
+      assert(!pathHelp.hidden && pathHelp.textContent === error, 'Show the reason beside the field');
+      const style = frame.contentWindow.getComputedStyle(pathHelp);
+      const color = '#' + rgbHex(style.color.match(/\d+/g).map(Number)).toLowerCase();
+      assert(color === style.getPropertyValue('--' + tone).trim().toLowerCase(), 'Expected ' + tone + ' feedback, got ' + color);
+    }
+    const browse = doc.getElementById('plBrowse'), resetPath = doc.getElementById('plResetPath');
+    assert(pathInput.closest('label').nextElementSibling === browse && browse.nextElementSibling === resetPath &&
+      resetPath.nextElementSibling === local && local.nextElementSibling.id === 'plArchive', 'The folder field and its picker/reset precede both load buttons');
+    resetPath.click();
+    assert(last().name === 'pluginLocalPath' && last().value === '', 'Reset clears the saved override');
+    frame.contentWindow.testHost({type:'localPluginPath', value:null});
+    assert(pathInput.value === '' && pathInput.placeholder === current().plugins.documents && pathHelp.hidden, 'Reset shows Windows Documents and clears the previous error');
+    browse.click();
+    assert(last().name === 'pluginLocalBrowse', 'Choose default directory');
+    frame.contentWindow.testHost({type:'localPluginPath', value:'D:/Valid'});
+    assert(pathInput.value === 'D:/Valid' && pathHelp.hidden && pathInput.getAttribute('aria-invalid') === 'false', 'Accepted picker path clears feedback');
+    for (const [button, pick, accept] of [['plFolder', 'pluginLocalFolder', false], ['plArchive', 'pluginLocalArchive', true]]) {
+      doc.getElementById(button).click();
+      assert(last().name === pick, 'Wrong local picker');
+      frame.contentWindow.testHost({ type: 'localPluginPreview', plugin: {
+        ...current().plugins.list[2], token: 'preview', sourcePath: 'team-todos', archive: accept, destination: 'D:/Test/team-todos', network: ['todo.example']
+      }});
+      assert(!back.hidden && doc.getElementById('plBy').textContent.includes('team-todos') &&
+        doc.getElementById('plStoreReview').hidden && doc.getElementById('plDoes').textContent.includes('todo.example'), 'Local permissions or source missing');
+      assert(doc.getElementById('plArchiveTarget').hidden === !accept, 'Only archives show an extraction destination');
+      if (accept) {
+        doc.getElementById('plChangeDest').click();
+        assert(last().name === 'pluginArchiveDestination', 'Choose extraction destination');
+        frame.contentWindow.testHost({type:'localPluginDestination', token:'preview', path:'D:/Other/team-todos'});
+        assert(doc.getElementById('plDestination').textContent === 'D:/Other/team-todos', 'Archive destination override');
+      }
+      doc.getElementById(accept ? 'plOk' : 'plCancel').click();
+      assert(last().name === (accept ? 'pluginLocalInstall' : 'pluginLocalCancel') && last().token === 'preview', 'Wrong local confirmation');
+    }
+    const catalog = current().plugins.list;
+    current().plugins.list = [...catalog, ...['team-todos', 'office-clock'].map(id => ({
+      ...catalog[2], id, name: id, installed: true, state: 'add', page: false, localSource: true,
+      removalPrompt: '从 PecoFence 移除“' + id + '”？它的栅栏和保存的数据会被删除，源文件夹会保留。',
+    }))];
+    frame.contentWindow.testRefresh();
+    await settle();
+    const localGrid = doc.getElementById('plLocalList'), storeGrid = doc.getElementById('pluginList');
+    assert((localGrid.compareDocumentPosition(storeGrid) & 4) &&
+      [...localGrid.querySelectorAll('.pl-row')].map(e => e.dataset.plugin).join() === 'office-clock,team-todos' &&
+      storeGrid.querySelectorAll('.pl-row').length === catalog.length, 'Local and store cards must have independent grids');
+    const switchFor = (grid, id) => grid.querySelector('[data-plugin="' + id + '"] [role=switch]');
+    assert(!switchFor(storeGrid, 'runner') && switchFor(localGrid, 'office-clock').getAttribute('aria-disabled') === 'true', 'Only installed plugins can switch, and the master is off');
+    current().settings.tools.enabled = true;
+    frame.contentWindow.testRefresh();
+    await settle();
+    switchFor(localGrid, 'office-clock').click();
+    assert(current().settings.tools.disabledPlugins?.join() === 'office-clock' && !localGrid.querySelector('.pl-detail') &&
+      localGrid.querySelector('[data-plugin="team-todos"] [role=switch]').getAttribute('aria-checked') === 'true', 'Toggling a plugin leaves its card closed and its neighbour on');
+    const storeSwitch = switchFor(storeGrid, 'weather');
+    assert(storeSwitch.previousElementSibling.textContent === '已在桌面上' &&
+      storeSwitch.getBoundingClientRect().width === doc.querySelector('[data-bind="tools.enabled"]').getBoundingClientRect().width, 'The store status keeps the remaining width beside a standard switch');
+    storeSwitch.dispatchEvent(new frame.contentWindow.KeyboardEvent('keydown', {key: ' ', bubbles: true}));
+    assert(current().settings.tools.disabledPlugins.includes('weather') && current().settings.tools.disabledPlugins.includes('office-clock'), 'A store plugin and a local plugin can both be paused');
+    switchFor(localGrid, 'office-clock').click();
+    assert(current().settings.tools.disabledPlugins.join() === 'weather', 'Resuming a local plugin leaves the store plugin paused');
+    // Deliver the echo of A after B was clicked, before changing the master.
+    current().fences.push({...current().fences[0], id:'script-a', ownScriptPath:'D:/a.ps1', tool:{kind:'script'}});
+    frame.contentWindow.testRefresh();
+    doc.querySelector('#ownScripts [role=switch]').click();
+    const afterA = structuredClone(current());
+    switchFor(localGrid, 'office-clock').click();
+    frame.contentWindow.testHost(afterA);
+    assert(switchFor(localGrid, 'office-clock').getAttribute('aria-checked') === 'false', 'An older echo erased a pending plugin switch');
+    const toolsMaster = doc.querySelector('[data-bind="tools.enabled"]');
+    toolsMaster.click();
+    const system = doc.querySelector('[data-bind="tools.allowSystem"]');
+    const wantedSystem = system.getAttribute('aria-checked') !== 'true';
+    system.click();
+    toolsMaster.click();
+    frame.contentWindow.testRefresh();
+    assert(current().settings.tools.allowSystem === wantedSystem && current().settings.tools.enabled &&
+      doc.querySelector('#ownScripts [role=switch]').getAttribute('aria-checked') === 'false' &&
+      switchFor(localGrid, 'office-clock').getAttribute('aria-checked') === 'false' &&
+      switchFor(localGrid, 'team-todos').getAttribute('aria-checked') === 'true', 'After restoring the master, only C resumes');
+    switchFor(localGrid, 'team-todos').click();
+    const firstClick = structuredClone(current());
+    switchFor(localGrid, 'team-todos').click();
+    frame.contentWindow.testHost(firstClick);
+    assert(switchFor(localGrid, 'team-todos').getAttribute('aria-checked') === 'true', 'Latest click wins while its acknowledgment is pending');
+    frame.contentWindow.testRefresh();
+    frame.contentWindow.testHost(firstClick);
+    assert(switchFor(localGrid, 'team-todos').getAttribute('aria-checked') === 'true', 'An obsolete acknowledgment cannot rewind a confirmed click');
+    system.click();
+    localGrid.querySelector('[data-plugin="team-todos"]').click();
+    assert(localGrid.querySelector('.pl-detail[data-plugin="team-todos"]') && !storeGrid.querySelector('[data-plugin="team-todos"]'), 'Local details escaped their section');
+    const localRemove = localGrid.querySelector('.pl-detail .actions button');
+    assert(localRemove.textContent === '移除', 'A local plugin uses Remove');
+    localRemove.click();
+    assert(doc.getElementById('plTitle').textContent === '移除' && doc.getElementById('plOk').textContent === '移除' &&
+      doc.getElementById('plBy').textContent.includes('源文件夹会保留'), 'Local plugin removal confirmation');
+    doc.getElementById('plCancel').click();
+    current().plugins.list = catalog;
+    const missing = {id:'old-clock', localSource:true, localPath:'D:/Moved/clock', notes:2, removalPrompt:'Remove old-clock and its two notes?'};
+    current().plugins.missingLocal = [missing];
+    frame.contentWindow.testRefresh();
+    await settle();
+    assert(localGrid.textContent.includes(missing.localPath) && localGrid.querySelector('button').textContent === '移除', 'Missing source must remain removable');
+    localGrid.querySelector('button').click();
+    assert(doc.getElementById('plBy').textContent === missing.removalPrompt, 'Count notes from every layout');
+    doc.getElementById('plOk').click();
+    assert(last().name === 'pluginUninstall' && last().id === missing.id && last().localPath === missing.localPath && last().notes === 2, 'Remove only the selected missing registration');
+    delete current().plugins.missingLocal;
+    frame.contentWindow.testRefresh();
+    await settle();
     // An update by another author names the one before.
     const runner = current().plugins.list[1];
     current().plugins.list[1] = { ...runner, state: 'confirm', installed: true, authorBefore: 'first-author' };
