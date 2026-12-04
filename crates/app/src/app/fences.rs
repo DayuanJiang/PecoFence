@@ -95,6 +95,10 @@ impl App {
             .collect();
         for id in gone {
             if let Some(w) = self.fences.remove(&id) {
+                // A paused page stops now, even while the empty window fades out.
+                if w.web().is_some() && !self.state.config.script_enabled(w.active_fence()) {
+                    w.set_web(None);
+                }
                 self.retire_window(w);
             }
         }

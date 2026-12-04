@@ -540,6 +540,7 @@ fn check(a: Args) -> Result<bool, String> {
         shown: true,
         cache: None,
         number: 1,
+        programs: Default::default(),
     })));
     let wait = |part: f64| {
         let at = begun + Duration::from_secs_f64(a.seconds * part);

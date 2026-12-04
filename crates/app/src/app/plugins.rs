@@ -15,6 +15,7 @@
 use super::local_plugin;
 use super::{App, HWND};
 use pecofence_core::i18n;
+pub(super) use pecofence_core::plugins::plugin_id;
 use pecofence_core::plugins::{self as list, Entry, Index, Manifest, Update};
 use pecofence_core::{FenceId, LocalRegistration, LocalSource, PluginInventory, StoreRelease};
 use pecofence_platform::window;
@@ -160,11 +161,6 @@ impl LocalRestore {
         let m = local_plugin::from_dir(&self.path).ok()?;
         (m.id == self.id && list::shown_key(&m) == self.key).then(|| Box::new(m))
     }
-}
-
-/// What a fence's script path names when it is a plugin: `plugin:<id>`.
-pub(super) fn plugin_id(path: &str) -> Option<&str> {
-    path.strip_prefix("plugin:").filter(|id| list::valid_id(id))
 }
 
 /// `pf.settings` of a fence with settings `saved`: [`list::fence_settings`] and its `secret`
@@ -844,7 +840,7 @@ impl App {
     /// 网页层: the installed web plugin fence `fence` shows (none when it is taken down).
     pub(super) fn web_plugin_of(&self, fence: FenceId) -> Option<crate::web_plugin::Plugin> {
         let spec = self.state.config.scripts.get(&fence)?;
-        if spec.held || !self.state.config.settings.tools.enabled {
+        if spec.held || !self.state.config.script_enabled(fence) {
             return None;
         }
         let id = plugin_id(&spec.path)?;
@@ -1619,6 +1615,7 @@ impl App {
             self.delete_fence(fence);
         }
         crate::web_plugin::delete_profile(id);
+        self.state.config.settings.tools.disabled_plugins.remove(id);
         self.forget_light(id);
         let mut dirs = vec![self.plugins_data().join(id)];
         if !local {

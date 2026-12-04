@@ -222,7 +222,7 @@ fn run_with_timeout(
             Ok(Some(status)) => break Some(status),
             Ok(None) if cancelled.load(Ordering::Relaxed) || begun.elapsed() >= timeout => {
                 match &job {
-                    Some(job) => job.terminate(),
+                    Some(job) => job.terminate_and_wait(),
                     None => {
                         let _ = child.kill();
                     }
@@ -235,7 +235,9 @@ fn run_with_timeout(
         }
     };
     // Ends what the script left running, which closes the pipes so the readers finish.
-    drop(job);
+    if let Some(job) = job.filter(|j| j.has_processes()) {
+        job.terminate_and_wait();
+    }
     if cancelled.load(Ordering::Relaxed) {
         return None;
     }
@@ -548,6 +550,7 @@ fn status_screens(
                 stopped.recv_timeout(Duration::from_millis(300)),
                 Err(mpsc::RecvTimeoutError::Timeout)
             ) {
+                on_event(StreamEvent::Ended(Outcome::Done(String::new())));
                 return;
             }
             let mut ip = None;
@@ -568,9 +571,10 @@ fn status_screens(
                 ))));
                 match stopped.recv_timeout(Duration::from_secs(2)) {
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    _ => return,
+                    _ => break,
                 }
             }
+            on_event(StreamEvent::Ended(Outcome::Done(String::new())));
         })
         .map_err(|e| Outcome::NotStarted(e.to_string()))?;
     tracing::info!(
@@ -1188,7 +1192,8 @@ mod tests {
         let path = dir.join("running.ps1");
         let lock = dir.join("lock");
         let source = r#"$ErrorActionPreference = 'Stop'
-$lock = [IO.File]::Open("$PSScriptRoot\lock", 'CreateNew', 'Write', 'None')
+$lock = [IO.File]::Open("$PSScriptRoot\lock", 'OpenOrCreate', 'Write', 'None')
+if ($env:PECOFENCE_ACTION -eq 'resume') { Write-Output 'resumed'; exit 0 }
 [Threading.Thread]::Sleep(-1)
 "#;
         std::fs::write(&path, source).unwrap();
@@ -1218,6 +1223,19 @@ $lock = [IO.File]::Open("$PSScriptRoot\lock", 'CreateNew', 'Write', 'None')
         );
         assert_eq!(outcome, None);
         assert!(std::fs::File::open(lock).is_ok());
+        let resumed = RunEnv {
+            action: "resume".into(),
+            ..RunEnv::default()
+        };
+        assert_eq!(
+            run_with_timeout(
+                &path,
+                &resumed,
+                &AtomicBool::new(false),
+                Duration::from_secs(60)
+            ),
+            Some(Outcome::Done("resumed".into()))
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -1189,7 +1189,11 @@ impl AppState {
                     && f.kind == FenceKind::Inbox
                     && (settings.hide_inbox_when_icons_shown || f.desktop_layout);
                 // A tool that is switched off shows nothing (tool fences never join tabs).
-                let tool_off = f.tool.is_some_and(|t| !t.enabled(&settings.tools));
+                let tool_off = match f.tool {
+                    Some(FenceTool::Script) => !self.config.script_enabled(f.id),
+                    Some(tool) => !tool.enabled(&settings.tools),
+                    None => false,
+                };
                 tool_off
                     || ((empty || beside_windows_icons)
                         && f.tab_host.is_none()
@@ -3614,6 +3618,7 @@ impl AppState {
         self.config.layouts[layout].normalize_tabs();
         self.dirty = true;
         Some(DeletedFence {
+            script_disabled: self.config.settings.tools.disabled_scripts.contains(&id),
             note: self.config.notes.get(&id).cloned(),
             script: self.config.scripts.get(&id).cloned(),
             fence: removed,
@@ -3664,6 +3669,9 @@ impl AppState {
         }
         if let Some(spec) = d.script {
             self.config.scripts.entry(id).or_insert(spec);
+            if d.script_disabled {
+                self.config.settings.tools.disabled_scripts.insert(id);
+            }
         }
         self.normalize_tabs();
         self.dirty = true;
@@ -3725,6 +3733,7 @@ impl AppState {
 /// Everything [`AppState::undelete_fence`] needs to put a deleted fence back.
 #[derive(Clone, Debug)]
 pub struct DeletedFence {
+    script_disabled: bool,
     pub fence: Fence,
     /// Its place in the layout's fence list.
     index: usize,
@@ -4061,6 +4070,76 @@ mod tests {
         for pair in rects.windows(2) {
             assert_eq!(pair[1].top - pair[0].bottom, gap);
             assert_eq!(pair[1].left, pair[0].left);
+        }
+    }
+
+    #[test]
+    fn individual_tool_switches_survive_the_master_switch_and_restart() {
+        use pecofence_core::ScriptSpec;
+        let mut state = test_state();
+        let mut register = |path: &str| {
+            let id = state.new_fence(path, rect(20, 20, 200, 200)).unwrap();
+            state.fence_mut(id).unwrap().tool = Some(FenceTool::Script);
+            state.config.scripts.insert(id, ScriptSpec::new(path));
+            id
+        };
+        let first = register("test.ps1");
+        let second = register("test.ps1");
+        let clock = register("plugin:clock");
+        let other_clock = register("plugin:clock");
+        let active = register("plugin:calendar");
+        state.config.settings.tools.disabled_scripts.insert(first);
+        state
+            .config
+            .settings
+            .tools
+            .disabled_plugins
+            .insert("clock".into());
+        state.config = serde_json::from_slice(&serde_json::to_vec(&state.config).unwrap()).unwrap();
+        for master in [true, false, true] {
+            state.config.settings.tools.enabled = master;
+            let hidden = state.hidden_fences();
+            for (id, individual) in [
+                (first, false),
+                (second, true),
+                (clock, false),
+                (other_clock, false),
+                (active, true),
+            ] {
+                assert_eq!(state.config.script_enabled(id), master && individual);
+                assert_eq!(hidden.contains(&id), !(master && individual));
+            }
+        }
+    }
+
+    #[test]
+    fn undo_after_pruning_restores_the_individual_script_choice() {
+        for paused in [true, false] {
+            let mut state = test_state();
+            for i in 0..pecofence_core::MAX_SNAPSHOTS {
+                state.save_snapshot(&format!("Manual {i}"));
+            }
+            let id = state
+                .new_tool_fence("test", rect(20, 20, 200, 200), FenceTool::Script)
+                .unwrap();
+            state
+                .config
+                .scripts
+                .insert(id, pecofence_core::ScriptSpec::new("test.ps1"));
+            state.config.settings.tools.enabled = paused;
+            if paused {
+                state.config.settings.tools.disabled_scripts.insert(id);
+            }
+            let deleted = state.delete_fence_keeping(id).unwrap();
+            assert!(state.save_and_wait("remove before undo"));
+            assert!(!state.config.scripts.contains_key(&id));
+            assert!(!state.config.settings.tools.disabled_scripts.contains(&id));
+            assert!(state.undelete_fence(deleted));
+            assert_eq!(state.config.scripts[&id].path, "test.ps1");
+            assert!(!state.config.script_enabled(id));
+            state.config.settings.tools.enabled = true;
+            assert_eq!(state.config.script_enabled(id), !paused);
+            assert_eq!(state.hidden_fences().contains(&id), paused);
         }
     }
 

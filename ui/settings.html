@@ -343,7 +343,7 @@
   #toolsHeld { white-space: pre-line; margin-top: 4px; }
   #ownScripts { flex-basis: 100%; min-width: 0; }
   #ownScripts:empty { display: none; }
-  .own-script { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--card-stroke); }
+  .own-script { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--card-stroke); }
   .own-script .s { overflow-wrap: anywhere; user-select: text; }
   /* A line that waits (正在检查更新…, 正在下载新版本…) has the small ring Windows shows beside such
      a line: three quarters of a circle in the accent colour, one turn a second. With Windows'
@@ -513,7 +513,7 @@
   #plBy { overflow-wrap: anywhere; }
   .pl-local-actions label { display: flex; gap: 6px; align-items: center; flex: 1 1 180px; }
   #plDefaultPath { flex: 1; min-width: 6em; width: 100%; }
-  #plResetPath { margin-inline-start: auto; }
+  .pl-local-actions label span { white-space: nowrap; }
   #plPathError, #plDestination { overflow-wrap: anywhere; }
   .pl-local-actions { align-items: center; display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
   #pluginsPart .pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(176px, (100% - 16px) / 3), 1fr)); grid-auto-flow: row dense; gap: 8px; }
@@ -528,7 +528,12 @@
   .pl-row > .l > div { width: 100%; }
   .pl-row .t { outline: none; }
   .pl-row .pl-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; text-wrap: wrap; }
-  .pl-row > button { width: 100%; height: auto; min-height: 32px; white-space: normal; }
+  .pl-row > button, .pl-action > button { width: 100%; height: auto; min-height: 32px; white-space: normal; }
+  .pl-action { display: flex; align-items: center; gap: 8px; }
+  .pl-action > button { flex: 1; min-width: 0; }
+  .pl-head .pl-action { margin-top: 8px; }
+  .pl-head .pl-action > button { margin-top: 0; }
+  .own-script .toggle[aria-disabled=true], .pl-action .toggle[aria-disabled=true] { opacity: .5; }
   /* A picture's area: the plugin glyph stands in for a plugin without a picture and for one
      that did not come; it is empty while the picture is on its way. */
   .pl-pic { position: relative; aspect-ratio: 16 / 10; display: grid; place-items: center; overflow: hidden; border-radius: 4px; border: 1px solid var(--card-stroke); background: var(--subtle); color: var(--text3); }
@@ -1032,10 +1037,10 @@
         <p class="page-lede">插件只能做它列出的事。只有商店插件的每个版本都经过官方检查和审查。点一个插件看详情。</p>
         <h4 class="pl-section" id="plLocalTitle">本地插件</h4>
         <div class="pl-local-actions">
-          <button id="plFolder">从文件夹加载…</button><button id="plArchive">从压缩包加载…</button>
-          <label><span>默认路径</span><input type="text" id="plDefaultPath" aria-describedby="plPathError" spellcheck="false"></label>
-          <button id="plBrowse">选择文件夹…</button>
+          <label><span>默认文件夹</span><input type="text" id="plDefaultPath" aria-describedby="plPathError" spellcheck="false"></label>
+          <button id="plBrowse">选择默认文件夹…</button>
           <button id="plResetPath">重置</button>
+          <button id="plFolder">从文件夹加载…</button><button id="plArchive">从压缩包加载…</button>
         </div>
         <div id="plPathError" class="s" role="alert" hidden></div>
         <div class="group pl-grid" id="plLocalList" role="group" aria-labelledby="plLocalTitle"></div>
@@ -2012,7 +2017,10 @@
         el.classList.toggle('on', !!cur); el.setAttribute('aria-checked', String(!!cur));
         el.onclick = () => {
           if (el.closest('.card.disabled')) return;
-          set(root, p, !get(root, p)); const on = !!get(root, p); el.classList.toggle('on', on); el.setAttribute('aria-checked', String(on)); commit(path);
+          const on = !get(root, p);
+          el.classList.toggle('on', on); el.setAttribute('aria-checked', String(on));
+          if (path === 'tools.enabled') return setToolEnabled('master', null, on);
+          set(root, p, on); commit(path);
         };
         keyToggle(el);
       } else if (el.tagName === 'SELECT') {
@@ -2043,10 +2051,12 @@
     const list = document.getElementById('ownScripts');
     const scripts = (state.fences || []).filter(f => f.ownScriptPath);
     const label = t("移除");
-    const key = JSON.stringify([label, scripts.map(f => [f.id, f.ownScriptPath])]);
+    const tools = state.settings.tools;
+    const key = JSON.stringify([label, tools.enabled, tools.disabledScripts, scripts.map(f => [f.id, f.ownScriptPath])]);
     if (key === ownScriptsKey) return;
     ownScriptsKey = key;
-    const focusIndex = [...list.querySelectorAll('button')].indexOf(document.activeElement);
+    const controls = 'button, [role=switch]';
+    const focusIndex = [...list.querySelectorAll(controls)].indexOf(document.activeElement);
     list.replaceChildren(...scripts.map(f => {
       const row = plEl('div', 'own-script'), info = plEl('div');
       const path = f.ownScriptPath, name = path.split(/[\\/]/).pop();
@@ -2054,11 +2064,11 @@
       const remove = plEl('button', '', label);
       remove.setAttribute('aria-label', label + ' ' + path);
       remove.onclick = () => send({type: 'action', name: 'removeOwnScript', fence: f.id, path});
-      row.append(info, remove);
+      row.append(info, toolSwitch('script', f.id, path), remove);
       return row;
     }));
     if (focusIndex >= 0) {
-      const buttons = list.querySelectorAll('button');
+      const buttons = list.querySelectorAll(controls);
       (buttons[Math.min(focusIndex, buttons.length - 1)] || document.getElementById('newScript')).focus();
     }
   }
@@ -2133,6 +2143,46 @@
     if (text != null) e.textContent = text;
     return e;
   }
+  function settingSwitch(on, label, setValue, disabled = false) {
+    const control = plEl('div', 'toggle' + (on ? ' on' : ''));
+    control.setAttribute('role', 'switch');
+    control.setAttribute('aria-label', label);
+    control.setAttribute('aria-checked', String(on));
+    control.setAttribute('aria-disabled', String(disabled));
+    control.tabIndex = disabled ? -1 : 0;
+    control.onclick = e => {
+      e.stopPropagation();
+      if (disabled) return;
+      const enabled = control.classList.toggle('on');
+      control.setAttribute('aria-checked', String(enabled));
+      setValue(enabled);
+    };
+    keyToggle(control);
+    return control;
+  }
+  let toolSeq = 0;
+  const pendingTools = new Map();
+  const disabledField = {script: 'disabledScripts', plugin: 'disabledPlugins'};
+  function applyToolChoice(tools, {target, id, enabled}) {
+    if (target === 'master') { tools.enabled = enabled; return; }
+    const field = disabledField[target];
+    const disabled = new Set(tools[field]);
+    if (enabled) disabled.delete(id); else disabled.add(id);
+    tools[field] = [...disabled];
+  }
+  function setToolEnabled(target, id, enabled) {
+    const change = {type: 'setToolEnabled', target, id, enabled, seq: ++toolSeq};
+    pendingTools.set(change.seq, change);
+    applyToolChoice(state.settings.tools, change);
+    send(change);
+    renderOwnScripts();
+    renderPlugins();
+  }
+  function toolSwitch(target, id, label) {
+    const tools = state.settings.tools;
+    const on = tools.enabled && !tools[disabledField[target]]?.includes(id);
+    return settingSwitch(on, label, enabled => setToolEnabled(target, id, enabled), !tools.enabled);
+  }
   // The tags in a plugin's row.
   const plTags = (p) => [p.network.length && t("联网"), p.clipboard !== 'none' && t("剪贴板"), p.background && t("后台运行"),
     p.system.length && t("启动程序"), p.layer === 'web' && t("占用内存较多")].filter(Boolean);
@@ -2180,7 +2230,10 @@
     b.textContent = text;
     b.disabled = !act || (asks && state.plugins.held);
     b.onclick = (e) => { e.stopPropagation(); act && act(); };
-    return b;
+    if (!p.installed || p.state === 'disabled') return b;
+    const actions = plEl('div', 'pl-action');
+    actions.append(b, toolSwitch('plugin', p.id, p.name));
+    return actions;
   }
   // One fence's settings: a switch or a choice is sent at once, a text or a number when its box
   // is left.
@@ -2193,10 +2246,7 @@
       const set = (value) => send({ type: 'action', name: 'pluginSetting', id: p.id, fence: f.id, key: s.key, value });
       let c;
       if (s.type === 'switch') {
-        c = plEl('div', 'toggle' + (v ? ' on' : ''));
-        c.setAttribute('role', 'switch'); c.tabIndex = 0; c.setAttribute('aria-checked', String(!!v));
-        c.onclick = () => { const on = !c.classList.contains('on'); c.classList.toggle('on', on); c.setAttribute('aria-checked', String(on)); set(on); };
-        keyToggle(c);
+        c = settingSwitch(!!v, s.label || s.key, set);
       } else if (s.type === 'choice') {
         c = plEl('select');
         for (const o of s.options) { const op = plEl('option', '', o.label || o.value); op.value = o.value; c.append(op); }
@@ -4279,7 +4329,13 @@
       // the switch on this page).
       const was = state && state.peekHotkey ? [state.settings.peek.enabled, state.peekHotkey.chosen] : null;
       if (was && m.peekHotkey && (was[0] !== m.settings.peek.enabled || !sameKey(was[1], m.peekHotkey.chosen))) peekRecorder.error = '';
+      // This snapshot predates a switch already confirmed by a newer full snapshot.
+      if ((m.toolAck || 0) < (state?.toolAck || 0)) return;
       state = m;
+      for (const [seq, change] of pendingTools) {
+        if (seq <= (m.toolAck || 0)) pendingTools.delete(seq);
+        else applyToolChoice(state.settings.tools, change);
+      }
       state.settings.language ||= 'zh-CN';
       const languageChanged = i18n.set(m.locale || 'zh-CN', m.translations);
       translateStatic();

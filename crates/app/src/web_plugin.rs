@@ -187,6 +187,7 @@ struct Live {
 
 /// One fence's page.
 pub struct WebFence {
+    pub(crate) programs: pecofence_plugin_host::ProgramOwner,
     pub plugin: Plugin,
     pub fence: FenceId,
     /// The visual the page is drawn into; the fence puts it into its content panel.
@@ -240,6 +241,7 @@ impl WebFence {
         at: Option<String>,
     ) -> Rc<Self> {
         let web = Rc::new_cyclic(|me| Self {
+            programs: Default::default(),
             visual: stack.compositor.create_container_visual(),
             plugin,
             fence,

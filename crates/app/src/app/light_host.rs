@@ -522,9 +522,12 @@ impl AppHost {
     /// powershell.exe with RemoteSigned. Never a program marked as coming from the internet, nor
     /// one inside a folder the plugin may write (a folder picked in any of its fences, its data
     /// folder): it could have written the program there itself.
-    fn run(&self, fence: FenceId, args: &Value) -> Result<Value, String> {
-        use std::io::Read;
-        use std::os::windows::process::CommandExt;
+    fn run(
+        &self,
+        fence: FenceId,
+        args: &Value,
+        scope: &pecofence_plugin_host::ProgramScope,
+    ) -> Result<Value, String> {
         let on = self.on_ui(|app| Ok(app.state.config.settings.tools.allow_system))?;
         let program = args[0].as_str().unwrap_or_default();
         if !on {
@@ -568,24 +571,24 @@ impl AppHost {
         let list: Vec<String> = (args[1].as_array().into_iter().flatten())
             .map(text_of)
             .collect();
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         tracing::info!(%fence, program, args = list.len(), "pf.run: starting");
-        let mut child = program_command(&path)
-            .args(&list)
+        Self::run_command(program_command(&path).args(&list), program, fence, scope)
+    }
+
+    fn run_command(
+        command: &mut std::process::Command,
+        program: &str,
+        fence: FenceId,
+        scope: &pecofence_plugin_host::ProgramScope,
+    ) -> Result<Value, String> {
+        use std::io::Read;
+        command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(io)?;
-        // What the program starts goes with it: the job ends them all when the program ends
-        // or runs too long, which closes the pipes, so the readers below finish too.
-        let Some(job) = pecofence_platform::job::KillOnCloseJob::new().filter(|j| j.assign(&child))
-        else {
-            let _ = child.kill();
-            tracing::warn!(%fence, program, "pf.run: no job object, the program was ended");
-            return Err(format!("{program} could not be run (no job object)"));
-        };
+            .stderr(std::process::Stdio::piped());
+        let job = pecofence_platform::job::KillOnCloseJob::new()
+            .ok_or_else(|| format!("{program} could not be run (no job object)"))?;
+        let mut child = scope.start(|| job.spawn_hidden(command).map_err(io))?;
         let begun = Instant::now();
         // Both pipes are read to the end (a full pipe would stall the program); 1 MB is kept.
         let drain = |pipe: Option<Box<dyn Read + Send>>| {
@@ -619,14 +622,21 @@ impl AppHost {
                 break status.code();
             }
             if begun.elapsed() > RUN_TIME {
-                job.terminate();
+                job.terminate_and_wait();
                 let _ = child.wait();
                 tracing::info!(%fence, program, "pf.run: the program ran 30 s and was ended with what it started");
                 return Err(format!("{program} ran longer than 30 s and was ended"));
             }
-            std::thread::sleep(Duration::from_millis(50));
+            if scope.wait_cancelled(Duration::from_millis(50)) {
+                job.terminate_and_wait();
+                let _ = child.wait();
+                return Err("plugin stopped".into());
+            }
         };
         let left = job.has_processes();
+        if left {
+            job.terminate_and_wait();
+        }
         drop(job);
         let wait = Duration::from_secs(1);
         let mut bytes = out.recv_timeout(wait).unwrap_or_default();
@@ -1192,6 +1202,14 @@ fn replace_file(dir: &Path, file: &Path, bytes: &[u8], mark: bool) -> Result<(),
 }
 
 impl pecofence_plugin_host::Host for AppHost {
+    fn run_program(
+        &self,
+        fence: FenceId,
+        args: Value,
+        scope: &pecofence_plugin_host::ProgramScope,
+    ) -> Result<Value, String> {
+        self.run(fence, &args, scope)
+    }
     fn call(&self, fence: FenceId, name: &str, args: Value) -> Result<Value, String> {
         let arg = |i: usize| args[i].as_str().unwrap_or_default().to_string();
         match name {
@@ -1268,7 +1286,6 @@ impl pecofence_plugin_host::Host for AppHost {
             n if n.starts_with("drop.") => self.dropped(fence, name, &args),
             n if n.starts_with("clipboard.") => self.clipboard(fence, name, &args),
             n if n.starts_with("sys.") => Ok(self.sys(name)),
-            "run" => self.run(fence, &args),
             "folder.pick" => self.on_ui(move |app| Ok(app.pick_plugin_folder(fence))),
             "folder.list" | "folder.read" => self.folder(fence, name, &args),
             "folder.write" | "folder.writeBytes" | "folder.mkdir" | "folder.trash" => {
@@ -1348,6 +1365,66 @@ fn drop_text(bytes: Vec<u8>) -> Result<String, String> {
 mod tests {
     use super::*;
     use pecofence_plugin_host::Host;
+
+    #[test]
+    fn stopping_plugin_programs_releases_the_process_tree_and_rejects_late_starts() {
+        use pecofence_plugin_host::ProgramOwner;
+        let dir = temp("program-scopes");
+        let file = dir.join("hold.ps1");
+        std::fs::write(&file, r#"
+param($tag, $child)
+$ErrorActionPreference = 'Stop'
+$lock = [IO.File]::Open((Join-Path $PSScriptRoot $tag), 'Create', 'Write', 'None')
+if (!$child) {
+    & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $PSCommandPath "$tag-child" child
+}
+[Threading.Thread]::Sleep(-1)
+"#).unwrap();
+        let start = |owner: &ProgramOwner, label: &'static str, id| {
+            let programs = owner.0.clone();
+            let mut command = program_command(&file);
+            command.arg(label);
+            std::thread::spawn(move || AppHost::run_command(&mut command, label, id, &programs))
+        };
+        let busy = |name: &str| pecofence_platform::shell::file_busy(&dir.join(name));
+        let a = ProgramOwner::default();
+        let b = ProgramOwner::default();
+        let id = FenceId::new_v4();
+        let old_scope = a.0.clone();
+        let work_a = start(&a, "a", id);
+        let work_b = start(&b, "b", FenceId::new_v4());
+        while !(busy("a-child") && busy("b-child")) {
+            assert!(
+                !work_a.is_finished() && !work_b.is_finished(),
+                "program ended before acquiring its locks"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(a);
+        assert_eq!(work_a.join().unwrap().unwrap_err(), "plugin stopped");
+        assert!(!busy("a") && !busy("a-child") && busy("b-child"));
+        let replacement = ProgramOwner::default();
+        assert_eq!(
+            AppHost::run_command(program_command(&file).arg("late"), "late", id, &old_scope)
+                .unwrap_err(),
+            "plugin stopped"
+        );
+        assert!(!dir.join("late").exists());
+        let resumed = start(&replacement, "a", id);
+        while !busy("a-child") {
+            assert!(!resumed.is_finished() && !work_b.is_finished());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The master drops every remaining runtime, including the newly resumed one.
+        drop((replacement, b));
+        for work in [resumed, work_b] {
+            assert_eq!(work.join().unwrap().unwrap_err(), "plugin stopped");
+        }
+        for name in ["a", "a-child", "b", "b-child"] {
+            assert!(std::fs::File::open(dir.join(name)).is_ok(), "{name}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn gpu_counters_that_did_not_open_are_tried_again_a_minute_later() {

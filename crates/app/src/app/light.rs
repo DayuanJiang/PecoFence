@@ -83,6 +83,7 @@ pub(super) struct Light {
             (f32, f32),
             u32,
             Instant,
+            host::ProgramOwner,
         ),
     >,
     starts: u32,
@@ -237,6 +238,9 @@ impl App {
 
     /// Starts plugin `id`'s `main` for fence `fence` (again, when it ran).
     pub(super) fn start_light(&mut self, fence: FenceId, id: &str, main: &std::path::Path) {
+        if !self.state.config.script_enabled(fence) {
+            return;
+        }
         if self.hold_light(fence, Some((id, main))) {
             return;
         }
@@ -304,15 +308,18 @@ impl App {
         self.light.stopped.remove(&fence);
         self.light.starts += 1;
         let number = self.light.starts;
+        let owner = host::ProgramOwner::default();
+        let programs = owner.0.clone();
         self.light
             .running
-            .insert(fence, (None, shown, size, number, Instant::now()));
+            .insert(fence, (None, shown, size, number, Instant::now(), owner));
         let config = self.state.config_path_on_disk();
         let cache = config
             .parent()
             .map(|d| d.join("plugins-host").join(format!("{fence}.view.json")));
         self.light_send(host::Command::Start(Box::new(host::Start {
             fence,
+            programs,
             id: m.id.clone(),
             version: m.version.clone(),
             permissions: m.permissions.clone(),
@@ -495,6 +502,9 @@ impl App {
         }
         self.light.next_reply += 1;
         let number = self.light.next_reply;
+        let Some(programs) = page.upgrade().map(|web| web.programs.0.clone()) else {
+            return;
+        };
         let page = page.clone();
         (self.light.replies).insert(number, (page, request, Box::new(reply)));
         let api = self.light_host();
@@ -507,7 +517,7 @@ impl App {
         let worker = std::thread::Builder::new()
             .name("pecofence-plugin-call".into())
             .spawn(move || {
-                let result = host::perform(&*api, fence, &m.permissions, &agent, &name, args);
+                let result = programs.perform(&*api, fence, &m.permissions, &agent, &name, args);
                 let job: UiJob = Box::new(move |app: &mut App| {
                     if let Some((.., reply)) = app.light.replies.remove(&number) {
                         reply(result);

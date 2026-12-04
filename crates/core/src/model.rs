@@ -2,7 +2,7 @@
 
 use crate::geometry::{WorkArea, monitor_model};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -387,6 +387,12 @@ impl LiveWallpaperSettings {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ToolSettings {
+    /// Custom script fences paused by the user.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_scripts: BTreeSet<FenceId>,
+    /// Paused plugins, including any fences created for them in another layout.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_plugins: BTreeSet<String>,
     /// Default extraction parent for local plugin archives. Windows Documents when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_plugin_default_path: Option<String>,
@@ -418,6 +424,8 @@ impl Default for ToolSettings {
         Self {
             enabled: true,
             local_plugin_default_path: None,
+            disabled_scripts: BTreeSet::new(),
+            disabled_plugins: BTreeSet::new(),
             clock_seconds: false,
             dialog_jump: false,
             everything: false,
@@ -2170,6 +2178,20 @@ pub fn last_shown(layouts: &[Layout]) -> Option<usize> {
 }
 
 impl Config {
+    /// The master switch and the individual preference for this script fence.
+    pub fn script_enabled(&self, fence: FenceId) -> bool {
+        let tools = &self.settings.tools;
+        tools.enabled
+            && match self
+                .scripts
+                .get(&fence)
+                .and_then(|s| crate::plugins::plugin_id(&s.path))
+            {
+                Some(id) => !tools.disabled_plugins.contains(id),
+                None => !tools.disabled_scripts.contains(&fence),
+            }
+    }
+
     /// 在哪个虚拟桌面显示 is in use: some fence of a monitor layout or of a snapshot is bound to
     /// virtual desktops, or 「每个虚拟桌面各用一套栅栏」 is on. Only then is `virtual_desktops`
     /// (the desktops and their Task View names) kept in the file.
@@ -2274,7 +2296,10 @@ impl Config {
     /// a fence for any more (a snapshot that still has the fence brings it back with them).
     /// Returns how many went.
     pub fn prune_notes(&mut self) -> usize {
-        if self.notes.is_empty() && self.scripts.is_empty() {
+        if self.notes.is_empty()
+            && self.scripts.is_empty()
+            && self.settings.tools.disabled_scripts.is_empty()
+        {
             return 0;
         }
         let kept = |tool: FenceTool| -> HashSet<FenceId> {
@@ -2292,6 +2317,10 @@ impl Config {
         let before = self.notes.len() + self.scripts.len();
         self.notes.retain(|id, _| notes.contains(id));
         self.scripts.retain(|id, _| scripts.contains(id));
+        self.settings
+            .tools
+            .disabled_scripts
+            .retain(|id| scripts.contains(id));
         before - self.notes.len() - self.scripts.len()
     }
 
