@@ -44,6 +44,9 @@ desktop-input-C    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=
 showdesk-nofocus   1   ec2    release show-desktop-window-without-focus.ps1
 # Feedback #254: another program minimizes the fences; each one restores itself.
 fence-minimized    1   ec2    release fb254-fence-minimized.ps1
+# Feedback #266: the fences that float while the desktop is shown stay under the taskbar (one that
+# hides itself) and under other programs' always-on-top windows.
+showdesk-taskbar   2   ec2    release fb266-floating-under-taskbar.ps1
 showdesk-dblclick  1   vm     release owner-showdesktop-dblclick.ps1
 showdesk-win10     4   vm     release issues-vm-win10-ontop.ps1
 menu-sendto        2   vm     release issues-vm-sendto.ps1
