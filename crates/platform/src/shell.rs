@@ -1161,6 +1161,8 @@ pub fn icon_source(path: &Path) -> Option<IconSource> {
     }
     let stamp = file_stamp(&file)?;
     Some(IconSource { file, index, stamp })
+}
+
 /// Whether the user has picked a program for files of `path`'s kind in Windows (「始终」 in its
 /// "Open with" window, or 默认应用 in Settings); `None` for a path without an extension. For
 /// the log of an open: Windows opens a kind with the program the user picked. Without a pick
