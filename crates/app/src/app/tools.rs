@@ -7,6 +7,7 @@ use crate::fence_window::{ScriptRowView, ScriptView};
 use crate::scripts::Outcome;
 use pecofence_core::{FenceTool, ScriptSpec};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 /// The entries of 新建小工具 (tray and fence menus): 用自己的脚本…, 更多插件… and up to 8
@@ -17,8 +18,8 @@ pub(super) const TOOL_MENU_ENTRIES: u32 = 10;
 /// the fences whose script is running (with the script it runs), when each is next due, a
 /// click that came while its script ran, and the streaming scripts that keep running.
 pub(super) struct ScriptRuns {
-    last: HashMap<FenceId, (Outcome, i64)>,
-    running: HashMap<FenceId, String>,
+    last: HashMap<FenceId, (Outcome, i64, u64)>,
+    running: HashMap<FenceId, RunningScript>,
     due: HashMap<FenceId, Instant>,
     /// The runs clicks asked for while the script was running (their `action=`, None for a
     /// plain refresh), in order: each starts when the run before it ends.
@@ -26,7 +27,9 @@ pub(super) struct ScriptRuns {
     /// Streaming scripts: the script, the start's number (a late end of an earlier start is
     /// not this one's) and the process.
     streams: HashMap<FenceId, (String, u64, crate::scripts::Stream)>,
-    next_stream: u64,
+    /// A closed stream's reader still owns the process until Ended arrives.
+    stopping_streams: HashMap<FenceId, u64>,
+    next_start: u64,
     /// The runs PecoFence started by itself (the interval came round) and when: their footer
     /// goes on showing the last run's time until the run has taken [`QUIET_RUN`], so a
     /// script that answers at once does not make the footer blink at every run.
@@ -38,12 +41,91 @@ pub(super) struct ScriptRuns {
 /// How long a run PecoFence started by itself goes on without 「正在运行…」 in the footer.
 const QUIET_RUN: std::time::Duration = std::time::Duration::from_secs(1);
 
+struct RunningScript {
+    path: String,
+    start: u64,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl ScriptRuns {
+    fn ready_to_start(
+        &self,
+        config: &pecofence_core::Config,
+        fence: FenceId,
+        registered: bool,
+    ) -> bool {
+        registered
+            && config.script_enabled(fence)
+            && !self.stopping_streams.contains_key(&fence)
+            && !self
+                .running
+                .get(&fence)
+                .is_some_and(|run| run.cancelled.load(Ordering::Relaxed))
+    }
+
+    fn new_start(&mut self) -> u64 {
+        self.next_start += 1;
+        self.next_start
+    }
+
+    /// Keep ownership until the worker confirms its process has exited.
+    fn cancel(&mut self, fence: FenceId) {
+        self.stop_stream(fence);
+        if let Some(run) = self.running.get(&fence) {
+            run.cancelled.store(true, Ordering::Relaxed);
+        }
+        self.pending.remove(&fence);
+        self.quiet.remove(&fence);
+        self.last.remove(&fence);
+        self.due.remove(&fence);
+    }
+
+    fn finish(&mut self, fence: FenceId, start: u64) -> Option<RunningScript> {
+        if self.running.get(&fence)?.start != start {
+            return None;
+        }
+        self.running.remove(&fence)
+    }
+
+    fn stop_stream(&mut self, fence: FenceId) {
+        if let Some((_, start, stream)) = self.streams.remove(&fence) {
+            self.stopping_streams.insert(fence, start);
+            drop(stream);
+        }
+    }
+
+    fn stream_exited(&mut self, fence: FenceId, start: u64) -> bool {
+        if self.stopping_streams.get(&fence) != Some(&start) {
+            return false;
+        }
+        self.stopping_streams.remove(&fence);
+        true
+    }
+
+    fn prepare_refresh(&mut self, fence: FenceId, from: Option<u64>) -> bool {
+        if let Some(start) = from {
+            let current = self
+                .streams
+                .get(&fence)
+                .map(|(_, s, _)| *s)
+                .or_else(|| self.last.get(&fence).map(|(_, _, s)| *s));
+            if current != Some(start) {
+                return false;
+            }
+        }
+        self.stop_stream(fence);
+        self.due.remove(&fence);
+        true
+    }
+}
+
 /// What the script workers send back.
 enum ScriptMsg {
     /// A run ended (`ms` it took).
     Ran {
         id: FenceId,
-        outcome: Outcome,
+        start: u64,
+        outcome: Option<Outcome>,
         at: i64,
         ms: u128,
     },
@@ -55,7 +137,7 @@ enum ScriptMsg {
         at: i64,
     },
     /// A row's `run=` program ended and the row asked for `refresh=true`.
-    Refresh(FenceId),
+    Refresh(FenceId, u64),
 }
 
 impl Default for ScriptRuns {
@@ -67,7 +149,8 @@ impl Default for ScriptRuns {
             due: HashMap::new(),
             pending: HashMap::new(),
             streams: HashMap::new(),
-            next_stream: 0,
+            stopping_streams: HashMap::new(),
+            next_start: 0,
             quiet: HashMap::new(),
             tx,
             rx,
@@ -177,6 +260,21 @@ impl App {
             .unwrap_or_else(|| self.place_new_fence_dip(w, h, x, y, None))
     }
 
+    /// The file behind a custom script fence in the active layout.
+    pub(super) fn own_script_path(
+        &self,
+        fence: &pecofence_core::Fence,
+    ) -> Option<std::path::PathBuf> {
+        if fence.tool != Some(FenceTool::Script) {
+            return None;
+        }
+        let path = &self.state.config.scripts.get(&fence.id)?.path;
+        if path.is_empty() || path.starts_with("plugin:") {
+            return None;
+        }
+        std::path::absolute(path).ok()
+    }
+
     /// 脚本栅栏 for `fence get` / `fence list`: the script and its last run.
     pub(super) fn script_dto(&self, id: FenceId) -> Option<pecofence_ipc::ScriptDto> {
         let spec = self.state.config.scripts.get(&id)?;
@@ -204,7 +302,7 @@ impl App {
             });
         }
         let last = self.script_runs.last.get(&id);
-        let outcome = last.map(|(o, _)| match o {
+        let outcome = last.map(|(o, ..)| match o {
             Outcome::Done(_) => "done",
             Outcome::Failed { .. } => "failed",
             Outcome::TimedOut => "timedOut",
@@ -212,7 +310,7 @@ impl App {
             Outcome::Unsupported => "unsupported",
             Outcome::NotStarted(_) => "notStarted",
         });
-        let output = last.and_then(|(o, _)| match o {
+        let output = last.and_then(|(o, ..)| match o {
             Outcome::Done(t) => Some(t.clone()),
             // As before the two were kept apart: the error text of a run that printed nothing.
             Outcome::Failed { text, error, .. } => {
@@ -225,7 +323,7 @@ impl App {
             interval_minutes: spec.interval_minutes,
             outcome: outcome.map(str::to_string),
             output,
-            last_run: last.map(|(_, at)| *at),
+            last_run: last.map(|(_, at, _)| *at),
             // A streaming script runs as long as it is in `streams`.
             running: self.script_runs.running.contains_key(&id)
                 || self.script_runs.streams.contains_key(&id),
@@ -409,7 +507,7 @@ impl App {
                 .quiet
                 .get(&id)
                 .is_none_or(|begun| begun.elapsed() >= QUIET_RUN);
-        let Some((outcome, at)) = self.script_runs.last.get(&id) else {
+        let Some((outcome, at, _)) = self.script_runs.last.get(&id) else {
             // The first run: the body says that it runs, where the rows will be.
             return ScriptView {
                 rows: Vec::new(),
@@ -489,6 +587,7 @@ impl App {
             .iter()
             .filter(|f| f.tool == Some(FenceTool::Script))
             .map(|f| f.id)
+            .filter(|id| self.state.config.script_enabled(*id))
             .filter(|id| !self.script_runs.running.contains_key(id))
             .filter(|id| !self.script_runs.streams.contains_key(id))
             .filter(|id| !self.light_runs(*id))
@@ -539,10 +638,21 @@ impl App {
     /// Runs fence `id`'s script, telling it `action` (a clicked row's `action=`). A run still
     /// going keeps the click for when it ends; a streaming script gets the action on its input.
     pub(super) fn start_script_with(&mut self, id: FenceId, action: Option<String>) {
+        // A late refresh may arrive after removal while a snapshot still holds the script spec.
+        let registered = self
+            .state
+            .fence(id)
+            .is_some_and(|f| f.tool == Some(FenceTool::Script));
+        if !self
+            .script_runs
+            .ready_to_start(&self.state.config, id, registered)
+        {
+            return;
+        }
         let Some(spec) = self.state.config.scripts.get(&id).cloned() else {
             return;
         };
-        if spec.path.is_empty() || !self.state.config.settings.tools.enabled {
+        if spec.path.is_empty() {
             return;
         }
         if self.web_plugin_of(id).is_some() {
@@ -581,7 +691,16 @@ impl App {
             id,
             Instant::now() + interval.saturating_sub(std::time::Duration::from_secs(10)),
         );
-        self.script_runs.running.insert(id, spec.path.clone());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let start = self.script_runs.new_start();
+        self.script_runs.running.insert(
+            id,
+            RunningScript {
+                path: spec.path.clone(),
+                start,
+                cancelled: cancelled.clone(),
+            },
+        );
         let ext = path
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
@@ -600,9 +719,10 @@ impl App {
             .name("pecofence-script".into())
             .spawn(move || {
                 let begun = Instant::now();
-                let outcome = crate::scripts::run(&path, &env);
+                let outcome = crate::scripts::run(&path, &env, &cancelled);
                 let _ = tx.send(ScriptMsg::Ran {
                     id,
+                    start,
                     outcome,
                     at: pecofence_core::now_unix(),
                     ms: begun.elapsed().as_millis(),
@@ -630,8 +750,7 @@ impl App {
             .get(&id)
             .is_some_and(|(p, _, _)| *p == spec.path);
         if !running {
-            let start = self.script_runs.next_stream;
-            self.script_runs.next_stream += 1;
+            let start = self.script_runs.new_start();
             let env = self.script_env(id, String::new());
             let tx = self.script_runs.tx.clone();
             let control = self.control.hwnd().0 as isize;
@@ -661,7 +780,7 @@ impl App {
                     tracing::warn!(%id, outcome = outcome.kind(), "script fence stream did not start");
                     self.script_runs
                         .last
-                        .insert(id, (outcome, pecofence_core::now_unix()));
+                        .insert(id, (outcome, pecofence_core::now_unix(), start));
                     self.script_runs.due.insert(
                         id,
                         Instant::now()
@@ -762,7 +881,21 @@ impl App {
     /// Ends the streaming scripts whose fence went, lost its script or had the tool switched
     /// off.
     pub(super) fn sync_streams(&mut self) {
-        let on = self.state.config.settings.tools.enabled;
+        let paused: std::collections::HashSet<_> = self
+            .script_runs
+            .running
+            .keys()
+            .chain(self.script_runs.due.keys())
+            .chain(self.script_runs.streams.keys())
+            .chain(self.light.running.keys())
+            .chain(self.light.stopped.keys())
+            .copied()
+            .filter(|id| !self.state.config.script_enabled(*id))
+            .collect();
+        for id in paused {
+            self.close_plugin_input(id);
+            self.forget_script(id);
+        }
         let keep: Vec<(FenceId, bool)> = self
             .script_runs
             .streams
@@ -778,13 +911,13 @@ impl App {
                         .scripts
                         .get(id)
                         .is_some_and(|s| s.path == *path);
-                (*id, on && current)
+                (*id, current)
             })
             .collect();
         for (id, keep) in keep {
             if !keep {
-                self.script_runs.streams.remove(&id);
-                tracing::info!(%id, tool_on = on, "script fence stream ended by PecoFence");
+                self.script_runs.stop_stream(id);
+                tracing::info!(%id, "script fence stream ended by PecoFence");
             }
         }
         // A plugin whose fence went, shows something else now or had the tool switched off.
@@ -792,13 +925,13 @@ impl App {
             .filter(|id| {
                 let f = self.state.fence(**id);
                 let spec = self.state.config.scripts.get(id);
-                !on || f.is_none_or(|f| f.tool != Some(FenceTool::Script))
+                f.is_none_or(|f| f.tool != Some(FenceTool::Script))
                     || spec.is_none_or(|s| super::plugins::plugin_id(&s.path).is_none())
             })
             .copied()
             .collect();
         for id in gone {
-            tracing::info!(%id, tool_on = on, "plugin fence stopped by PecoFence");
+            tracing::info!(%id, "plugin fence stopped by PecoFence");
             self.stop_light(id);
         }
     }
@@ -810,14 +943,24 @@ impl App {
             match msg {
                 ScriptMsg::Ran {
                     id,
+                    start,
                     outcome,
                     at,
                     ms,
                 } => {
-                    let ran = self.script_runs.running.remove(&id);
+                    let Some(run) = self.script_runs.finish(id, start) else {
+                        continue;
+                    };
+                    if run.cancelled.load(Ordering::Relaxed) {
+                        self.start_script(id);
+                        continue;
+                    }
+                    let Some(outcome) = outcome else {
+                        continue;
+                    };
                     self.script_runs.quiet.remove(&id);
                     let current = self.state.config.scripts.get(&id).map(|s| s.path.as_str());
-                    if ran.as_deref() != current {
+                    if Some(run.path.as_str()) != current {
                         // The fence was given another script (or went) while this one ran: its
                         // result is not the fence's, run the new script instead.
                         tracing::info!(%id, outcome = outcome.kind(), "script fence result of the old script dropped");
@@ -842,7 +985,7 @@ impl App {
                             "script fence: a failed run shows its error line above its output"
                         );
                     }
-                    self.script_runs.last.insert(id, (outcome, at));
+                    self.script_runs.last.insert(id, (outcome, at, start));
                     shown.push(id);
                     let next = self
                         .script_runs
@@ -860,6 +1003,12 @@ impl App {
                     event,
                     at,
                 } => {
+                    if matches!(event, crate::scripts::StreamEvent::Ended(_))
+                        && self.script_runs.stream_exited(id, start)
+                    {
+                        self.start_script(id);
+                        continue;
+                    }
                     if self
                         .script_runs
                         .streams
@@ -870,7 +1019,9 @@ impl App {
                     }
                     match event {
                         crate::scripts::StreamEvent::Block(text) => {
-                            self.script_runs.last.insert(id, (Outcome::Done(text), at));
+                            self.script_runs
+                                .last
+                                .insert(id, (Outcome::Done(text), at, start));
                         }
                         crate::scripts::StreamEvent::Ended(outcome) => {
                             tracing::info!(%id, outcome = outcome.kind(), "script fence stream ended");
@@ -887,12 +1038,16 @@ impl App {
                                 Instant::now()
                                     + std::time::Duration::from_secs(u64::from(minutes) * 60),
                             );
-                            self.script_runs.last.insert(id, (outcome, at));
+                            self.script_runs.last.insert(id, (outcome, at, start));
                         }
                     }
                     shown.push(id);
                 }
-                ScriptMsg::Refresh(id) => self.refresh_script(id),
+                ScriptMsg::Refresh(id, start) => {
+                    if self.script_runs.prepare_refresh(id, Some(start)) {
+                        self.start_script(id);
+                    }
+                }
             }
         }
         shown.sort();
@@ -922,7 +1077,8 @@ impl App {
         use pecofence_core::script_output::{
             RowAction, ScriptLine, TargetKind, click_allowed, parse,
         };
-        let Some((Outcome::Done(text), at)) = self.script_runs.last.get(&fence).cloned() else {
+        let Some((Outcome::Done(text), at, start)) = self.script_runs.last.get(&fence).cloned()
+        else {
             return;
         };
         let mut row = match parse(&text).into_iter().nth(index) {
@@ -1042,7 +1198,7 @@ impl App {
                                     }
                                     std::thread::sleep(std::time::Duration::from_millis(100));
                                 }
-                                let _ = tx.send(ScriptMsg::Refresh(fence));
+                                let _ = tx.send(ScriptMsg::Refresh(fence, start));
                                 window::post_message(
                                     HWND(control as *mut core::ffi::c_void),
                                     crate::commands::WM_APP_SCRIPT_DONE,
@@ -1083,7 +1239,7 @@ impl App {
                 {
                     self.script_runs
                         .last
-                        .insert(fence, (Outcome::Done(flipped), at));
+                        .insert(fence, (Outcome::Done(flipped), at, start));
                     self.push_tool_view(self.state.host_of(fence));
                 }
                 self.start_script_with(fence, Some(action));
@@ -1159,10 +1315,10 @@ impl App {
         tracing::info!(%id, "script fence script changed");
         self.state.mark_dirty();
         self.schedule_save();
-        self.script_runs.last.remove(&id);
-        self.script_runs.due.remove(&id);
+        self.forget_script(id);
         self.start_script(id);
         self.push_tool_view(self.state.host_of(id));
+        self.push_settings_state();
         true
     }
 
@@ -1171,23 +1327,17 @@ impl App {
     /// Ends fence `id`'s streaming script (a plugin is updated, taken down or uninstalled).
     pub(super) fn stop_script(&mut self, id: FenceId) {
         self.stop_light(id);
-        if self.script_runs.streams.remove(&id).is_some() {
-            tracing::info!(%id, "script fence stream stopped");
-        }
+        self.script_runs.stop_stream(id);
     }
 
-    /// Fence `id` runs a plugin from now on (升级为插件): its script's runs are forgotten.
+    /// A removed or migrated fence has no script work left to run.
     pub(super) fn forget_script(&mut self, id: FenceId) {
-        self.stop_script(id);
-        self.script_runs.last.remove(&id);
-        self.script_runs.due.remove(&id);
+        self.stop_light(id);
+        self.script_runs.cancel(id);
     }
 
     pub(super) fn refresh_script(&mut self, id: FenceId) {
-        if self.script_runs.streams.remove(&id).is_some() {
-            tracing::info!(%id, "script fence stream restarted");
-        }
-        self.script_runs.due.remove(&id);
+        self.script_runs.prepare_refresh(id, None);
         self.start_script_with(id, None);
     }
 
@@ -1442,5 +1592,102 @@ impl App {
         {
             w.set_note(self.state.note_text(fence).map(str::to_string));
         }
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn rapid_switches_wait_for_the_exit_acknowledgment_and_recheck_registration() {
+        for (master, enabled, registered, should_restart) in [
+            (true, true, true, true),
+            (false, true, true, false),
+            (true, false, true, false),
+            (true, true, false, false),
+        ] {
+            let mut runs = ScriptRuns::default();
+            let mut config = pecofence_core::Config::default();
+            let fence = FenceId::new_v4();
+            let start = runs.new_start();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            config.scripts.insert(fence, ScriptSpec::new("a.ps1"));
+            runs.running.insert(
+                fence,
+                RunningScript {
+                    start,
+                    path: "a.ps1".into(),
+                    cancelled: cancelled.clone(),
+                },
+            );
+            runs.pending
+                .entry(fence)
+                .or_default()
+                .push_back(Some("old action".into()));
+            runs.cancel(fence);
+            assert!(cancelled.load(Ordering::Relaxed));
+            assert!(runs.pending.is_empty());
+            // First On arrives while the worker still owns its process.
+            assert!(!runs.ready_to_start(&config, fence, true));
+            config.settings.tools.enabled = master;
+            if !enabled {
+                config.settings.tools.disabled_scripts.insert(fence);
+            }
+            assert!(runs.finish(fence, start + 1).is_none());
+            assert!(runs.finish(fence, start).is_some());
+            assert_eq!(
+                runs.ready_to_start(&config, fence, registered),
+                should_restart
+            );
+            // An old completion cannot release a replacement or schedule it twice.
+            assert!(runs.finish(fence, start).is_none());
+        }
+    }
+
+    #[test]
+    fn a_delayed_row_refresh_only_restarts_the_stream_that_requested_it() {
+        use crate::scripts::{RunEnv, Stream, StreamEvent};
+        let mut runs = ScriptRuns::default();
+        let fence = FenceId::new_v4();
+        let file = std::env::temp_dir().join(format!("pf-refresh-{fence}.ps1"));
+        std::fs::write(&file, "[Threading.Thread]::Sleep(-1)").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let start_stream = |runs: &mut ScriptRuns| {
+            let start = runs.new_start();
+            let tx = tx.clone();
+            let stream = Stream::start(&file, &RunEnv::default(), move |event| {
+                if matches!(event, StreamEvent::Ended(_)) {
+                    let _ = tx.send(start);
+                }
+            })
+            .unwrap();
+            runs.streams.insert(fence, (path.clone(), start, stream));
+            start
+        };
+        let first = start_stream(&mut runs);
+        runs.last
+            .insert(fence, (Outcome::Done("row".into()), 1, first));
+        runs.cancel(fence);
+        let config = pecofence_core::Config::default();
+        assert!(!runs.ready_to_start(&config, fence, true));
+        let wait = std::time::Duration::from_secs(60);
+        assert!(runs.stream_exited(fence, rx.recv_timeout(wait).unwrap()));
+        assert!(runs.ready_to_start(&config, fence, true));
+        let second = start_stream(&mut runs);
+        let due = Instant::now();
+        runs.due.insert(fence, due);
+        assert!(!runs.prepare_refresh(fence, Some(first)));
+        assert_eq!(runs.due.get(&fence), Some(&due));
+        assert_eq!(runs.streams[&fence].1, second);
+        assert!(runs.prepare_refresh(fence, Some(second)));
+        assert!(runs.streams.is_empty() && runs.due.is_empty());
+        assert!(runs.stream_exited(fence, rx.recv_timeout(wait).unwrap()));
+        // A completed one-shot still has clickable output.
+        runs.last
+            .insert(fence, (Outcome::Done("row".into()), 2, second));
+        assert!(runs.prepare_refresh(fence, Some(second)));
+        std::fs::remove_file(file).unwrap();
     }
 }

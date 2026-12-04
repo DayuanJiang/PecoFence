@@ -1771,6 +1771,7 @@ impl App {
             rolled_up: host.rolled_up,
             locked: host.locked,
             expand_upward: host.expand_upward,
+            raise_on_hover: host.raise_on_hover,
             bottom_anchored: host.bottom_anchored,
             item_count: self.state.unsorted_held_items_of(f).count(),
             tab_host: f.tab_host,

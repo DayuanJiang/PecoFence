@@ -717,8 +717,12 @@ pub enum Command {
     /// A hover peek (or a file drag resting on its title) opened a rolled fence: above the
     /// other fences while it is open (#197).
     RaiseForHover(HWND),
+    /// The pointer came back to a fence before its hover expansion rolled up.
+    ResumeHoverFront(HWND),
     /// That peek rolled it up again: back to its place among the other fences.
     EndHoverRaise(HWND),
+    /// End the temporary placement above normal windows when the fence leaves the top edge.
+    EndHoverFront(HWND),
     /// A zoom ended (`fence_window/zoom.rs`): the fence's auto height, which waited, is
     /// measured again.
     ZoomEnded(FenceId),

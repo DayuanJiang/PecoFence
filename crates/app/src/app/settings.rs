@@ -127,6 +127,8 @@ pub(super) fn snapshot_label(name: &str) -> &str {
 /// What the settings window leaves for the next one of this run.
 #[derive(Default)]
 pub(super) struct SettingsKept {
+    /// Last switch message processed from the current settings document.
+    tool_ack: u64,
     /// Where the window was closed: its rectangle (screen px) and the scale of its monitor.
     pub closed_at: Option<(RECT, f32)>,
     /// The page it showed (a `data-page` of the navigation) and how far it was scrolled.
@@ -137,6 +139,21 @@ pub(super) struct SettingsKept {
     pub deleted_snapshot: Option<(usize, pecofence_core::Snapshot, pecofence_core::ToolData)>,
     /// The 「恢复快照前」 snapshot of the page's last restore, for the notice's 撤销.
     pub restore_undo: Option<uuid::Uuid>,
+}
+
+/// A normal form edit may have been sent before the latest switch acknowledgments.
+fn merge_form_settings(
+    current: &pecofence_core::Settings,
+    mut edit: pecofence_core::Settings,
+) -> pecofence_core::Settings {
+    edit.tools.enabled = current.tools.enabled;
+    edit.tools
+        .disabled_scripts
+        .clone_from(&current.tools.disabled_scripts);
+    edit.tools
+        .disabled_plugins
+        .clone_from(&current.tools.disabled_plugins);
+    edit
 }
 
 fn snapshot_limit_text() -> String {
@@ -216,7 +233,10 @@ impl App {
         // undo snapshot and are counted apart). Each is marked as held: the mark stays with the
         // script in snapshots and backups, and only the user's own turn of 小工具 takes it off.
         let file_scripts = if imported { cfg.hold_scripts() } else { 0 };
+        self.clear_local_preview();
+        self.drop_external_registrations();
         self.state.replace_config(cfg);
+        self.restore_plugin_inventory();
         self.drop_plain_secrets();
         if let Some(desk) = shell::user_desktop() {
             self.state.migrate_desktop_path(&desk);
@@ -684,6 +704,7 @@ impl App {
             "locale": localization["locale"],
             "translations": localization["translations"],
             "settings": self.state.config.settings,
+            "toolAck": self.settings_kept.tool_ack,
             "desktopIconsHidden": pecofence_platform::shell_icons::desktop_icons_hidden(),
             "rules": self.state.config.rules,
             "fences": fences,
@@ -922,6 +943,7 @@ impl App {
         };
         match v.get("type").and_then(|t| t.as_str()) {
             Some("ready") => {
+                self.settings_kept.tool_ack = 0;
                 // The first `ready` of a window: how long WebView2 took to show the page.
                 let ms = self
                     .settings
@@ -1020,12 +1042,61 @@ impl App {
                     .map(|id| self.state.host_of(id));
                 self.set_settings_ring(host);
             }
+            Some("setToolEnabled") => {
+                let (Some(seq), Some(enabled)) = (v["seq"].as_u64(), v["enabled"].as_bool()) else {
+                    return;
+                };
+                if seq <= self.settings_kept.tool_ack {
+                    return self.push_settings_state();
+                }
+                self.settings_kept.tool_ack = seq;
+                let mut settings = self.state.config.settings.clone();
+                let tools = &mut settings.tools;
+                let id = v["id"].as_str();
+                match v["target"].as_str() {
+                    Some("master") => tools.enabled = enabled,
+                    Some("script") => {
+                        let fence = id.and_then(|s| uuid::Uuid::parse_str(s).ok());
+                        let Some(fence) = fence
+                            .and_then(|id| self.state.fence(id))
+                            .filter(|f| self.own_script_path(f).is_some())
+                        else {
+                            return self.push_settings_state();
+                        };
+                        if enabled {
+                            tools.disabled_scripts.remove(&fence.id);
+                        } else {
+                            tools.disabled_scripts.insert(fence.id);
+                        }
+                    }
+                    Some("plugin") => {
+                        let Some(id) = id.filter(|id| self.plugin(id).is_some_and(|p| p.usable()))
+                        else {
+                            return self.push_settings_state();
+                        };
+                        if enabled {
+                            tools.disabled_plugins.remove(id);
+                        } else {
+                            tools.disabled_plugins.insert(id.to_owned());
+                        }
+                    }
+                    _ => return self.push_settings_state(),
+                }
+                if settings == self.state.config.settings {
+                    self.push_settings_state();
+                } else {
+                    self.apply_settings(settings, "settings");
+                }
+            }
             Some("patchSettings") => {
                 let Some(new_settings) = v.get("settings").cloned() else {
                     return;
                 };
                 match serde_json::from_value::<pecofence_core::Settings>(new_settings) {
-                    Ok(new_settings) => self.apply_settings(new_settings, "settings"),
+                    Ok(edit) => self.apply_settings(
+                        merge_form_settings(&self.state.config.settings, edit),
+                        "settings",
+                    ),
                     Err(e) => tracing::warn!(error = %e, "bad settings from page"),
                 }
             }
@@ -1066,6 +1137,22 @@ impl App {
                             "已按规则整理 {0} 个项目",
                             &[moved.to_string()],
                         ));
+                    }
+                }
+                Some("removeOwnScript") => {
+                    if let Some(fence) = v["fence"]
+                        .as_str()
+                        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                        && let Some(path) = self
+                            .state
+                            .fence(fence)
+                            .and_then(|f| self.own_script_path(f))
+                        && path.to_str() == v["path"].as_str()
+                    {
+                        self.delete_fence_interactive(
+                            fence,
+                            self.settings.as_ref().map(|h| h.hwnd()),
+                        );
                     }
                 }
                 Some(name @ ("newNote" | "newClock" | "newScript")) => {
@@ -1369,9 +1456,23 @@ impl App {
                 // Outside `on_plugin_action`: no state is pushed and nothing is counted.
                 Some("pluginPictures") => self.send_plugin_pictures(&v),
                 Some(
-                    name @ ("pluginsRefresh" | "pluginInstall" | "pluginAdd" | "pluginUninstall"
-                    | "pluginPage" | "pluginSetting" | "pluginKey" | "pluginItemRemove"
-                    | "pluginAsked" | "pluginDeclined"),
+                    name @ ("pluginsRefresh"
+                    | "pluginInstall"
+                    | "pluginAdd"
+                    | "pluginUninstall"
+                    | "pluginPage"
+                    | "pluginSetting"
+                    | "pluginKey"
+                    | "pluginItemRemove"
+                    | "pluginAsked"
+                    | "pluginDeclined"
+                    | "pluginLocalFolder"
+                    | "pluginLocalPath"
+                    | "pluginLocalBrowse"
+                    | "pluginArchiveDestination"
+                    | "pluginLocalArchive"
+                    | "pluginLocalInstall"
+                    | "pluginLocalCancel"),
                 ) => self.on_plugin_action(name, &v),
                 Some("openRepository") => {
                     let url = pecofence_core::brand::REPOSITORY_URL;
@@ -1821,6 +1922,21 @@ fn cli_command() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_settings_forms_preserve_individual_and_master_choices() {
+        let mut current = pecofence_core::Settings::default();
+        let mut edit = current.clone();
+        let fence = FenceId::new_v4();
+        current.tools.enabled = false;
+        current.tools.disabled_scripts.insert(fence);
+        current.tools.disabled_plugins.insert("clock".into());
+        edit.tools.allow_system = true;
+        let merged = merge_form_settings(&current, edit);
+        assert!(!merged.tools.enabled && merged.tools.allow_system);
+        assert!(merged.tools.disabled_scripts.contains(&fence));
+        assert!(merged.tools.disabled_plugins.contains("clock"));
+    }
 
     #[test]
     fn changed_settings_are_named_not_shown() {

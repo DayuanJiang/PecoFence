@@ -653,6 +653,11 @@ fn strip_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
 }
 
+/// The plugin ID encoded in a script fence path.
+pub fn plugin_id(path: &str) -> Option<&str> {
+    path.strip_prefix("plugin:").filter(|id| valid_id(id))
+}
+
 pub fn valid_id(id: &str) -> bool {
     let b = id.as_bytes();
     (3..=40).contains(&b.len())

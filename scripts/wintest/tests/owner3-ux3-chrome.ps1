@@ -2,7 +2,7 @@
 # strip, edges, shadow, drag feedback). Parts (run.sh --var Part=...):
 #   G  the alignment guides fade out at the release (they vanished in one frame); looks in
 #      light and dark mode, the landing outline
-#   K  a fence at the top edge of the screen has square top corners, round again when it leaves
+#   K  a docked fence has square top corners and can float above a normal window on hover
 #   T  a tab pulled out of its fence is drawn from its first frame
 #   F  a folder fence that is a tab: its name fades in with the icons of the subfolder
 #   N  the name box of a centred and a right-aligned title and of a tab with a glyph opens on
@@ -166,6 +166,89 @@ function PartK() {
   $r = Rect (FWin '抽屉')
   $cl = Lum ($r.L + 1) ($r.T + 1); $mid = Lum ($r.L + 40) ($r.T + 1)
   Check 'K dragged up against the edge: square again' ($r.T -eq 0 -and [Math]::Abs($cl - $mid) -le 25) "top $($r.T); brightness: left corner $cl, plate $mid"
+
+  Case 'K docked hover can rise above a normal window without activating the fence'
+  Add-Type -Name DockHoverWindows -Namespace Wintest -MemberDefinition @'
+[DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr window, int index);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+'@
+  $cover = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', 'Add-Type -AssemblyName System.Windows.Forms; $form = New-Object System.Windows.Forms.Form; $form.Text = ''Dock hover cover''; [System.Windows.Forms.Application]::Run($form)'
+  try {
+    $h = [IntPtr]::Zero
+    for ($i = 0; $i -lt 20 -and $h -eq [IntPtr]::Zero; $i++) {
+      Start-Sleep -Milliseconds 200
+      $h = [G]::FindWindowW([NullString]::Value, 'Dock hover cover')
+      $coverOwner = [uint32]0
+      [L]::GetWindowThreadProcessId($h, [ref]$coverOwner) | Out-Null
+      if ($coverOwner -ne $cover.Id) { $h = [IntPtr]::Zero }
+    }
+    if ($h -eq [IntPtr]::Zero) { throw 'Cover window did not appear' }
+    $x = $r.L + 100; $y = $r.T + 100
+    [L]::MoveWindow($h, ($r.L - 20), ($r.T + 60), 380, 260, $true) | Out-Null
+    # Keep the PowerShell host hidden and show the form explicitly.
+    if (-not [Wintest.DockHoverWindows]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, 0, 0, 0x0057)) { throw 'Could not show the cover window' }
+    [G]::Click($x, $y); Start-Sleep -Milliseconds 300
+    $coverClass = [L]::Cls($h)
+    foreach ($enabled in @($false, $true)) {
+      Pf fence set 抽屉 raiseOnHover ($enabled.ToString().ToLowerInvariant()) | Out-Null
+      [G]::MoveTo($x, ($r.T + 18)); Start-Sleep -Milliseconds 3600
+      $top = [W]::RootClassAt($x, $y)
+      $expected = if ($enabled) { 'PecoFence.Fence' } else { $coverClass }
+      $fence = FWin '抽屉'
+      $expanded = Rect $fence
+      $fenceTopmost = ([Wintest.DockHoverWindows]::GetWindowLongW($fence, -20) -band 0x0008) -ne 0
+      Check "K hover raise $enabled expands the fence and keeps the cover focused" ($expanded.B -gt $y -and $top -eq $expected -and $fenceTopmost -eq $enabled -and [G]::GetForegroundWindow() -eq $h) "bottom=$($expanded.B) top=$top expected=$expected fence topmost=$fenceTopmost; $(Fg)"
+      ParkMouse 1200 820; Start-Sleep -Milliseconds 1100
+      $fenceTopmost = ([Wintest.DockHoverWindows]::GetWindowLongW($fence, -20) -band 0x0008) -ne 0
+      Check "K hover raise $enabled leaves a rolled fence in the normal band" ((Rect $fence).B -lt $y -and -not $fenceTopmost) "fence topmost=$fenceTopmost"
+    }
+    [L]::MoveWindow($h, ($r.L - 20), $r.T, 380, 260, $true) | Out-Null
+    $top = [W]::RootClassAt($x, ($r.T + 18))
+    Check 'K leaving the docked fence restores its desktop layer' ($top -eq $coverClass) "top=$top expected=$coverClass"
+
+    [L]::MoveWindow($h, ($r.L - 20), ($r.T + 60), 700, 260, $true) | Out-Null
+    # Pin the cover before opening the fence, the same ordering used by PowerToys.
+    if (-not [Wintest.DockHoverWindows]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x0013)) { throw 'Could not pin the cover window' }
+    [G]::MoveTo($x, ($r.T + 18)); Start-Sleep -Milliseconds 1300
+    $top = [W]::RootClassAt($x, $y)
+    $fenceTopmost = ([Wintest.DockHoverWindows]::GetWindowLongW((FWin '抽屉'), -20) -band 0x0008) -ne 0
+    $expanded = Rect (FWin '抽屉')
+    Check 'K hovered fence enters the topmost band below an already pinned window' ($expanded.B -gt $y -and $top -eq $coverClass -and $fenceTopmost -and [G]::GetForegroundWindow() -eq $h) "bottom=$($expanded.B) top=$top fence topmost=$fenceTopmost; $(Fg)"
+    ParkMouse 1200 820; Start-Sleep -Milliseconds 900
+    $fenceTopmost = ([Wintest.DockHoverWindows]::GetWindowLongW((FWin '抽屉'), -20) -band 0x0008) -ne 0
+    $coverTopmost = ([Wintest.DockHoverWindows]::GetWindowLongW($h, -20) -band 0x0008) -ne 0
+    Check 'K rolling up demotes the fence and leaves the cover pinned' (-not $fenceTopmost -and $coverTopmost) "fence topmost=$fenceTopmost cover topmost=$coverTopmost"
+    if (-not [Wintest.DockHoverWindows]::SetWindowPos($h, [IntPtr](-2), 0, 0, 0, 0, 0x0013)) { throw 'Could not unpin the cover window' }
+
+    Case 'K returning before a docked hover collapses restores its front position'
+    $otherLeft = $r.R + 20
+    Pf fence create --title 邻抽屉 --rect "$otherLeft,300,220,240" | Out-Null
+    Pf fence dock-top 邻抽屉 | Out-Null
+    Pf fence set 邻抽屉 raiseOnHover true | Out-Null
+    Start-Sleep -Milliseconds 800
+    $other = Rect (FWin '邻抽屉')
+    $otherX = $other.L + 80
+    [G]::Click($x, $y)
+    [G]::MoveTo($x, ($r.T + 18)); Start-Sleep -Milliseconds 1000
+    $firstAbove = [W]::RootClassAt($x, $y)
+    [G]::MoveTo($otherX, ($other.T + 18))
+    $handoff = [Diagnostics.Stopwatch]::StartNew()
+    do {
+      $secondAbove = [W]::RootClassAt($otherX, $y)
+      if ($secondAbove -ne 'PecoFence.Fence') { Start-Sleep -Milliseconds 10 }
+    } while ($secondAbove -ne 'PecoFence.Fence' -and $handoff.ElapsedMilliseconds -lt 300)
+    [G]::MoveTo($x, ($r.T + 18))
+    $returnedExpanded = (Rect (FWin '抽屉')).B -gt $y
+    Start-Sleep -Milliseconds 90
+    $firstAgain = [W]::RootClassAt($x, $y)
+    Check 'K rapid return raises the still-open first fence again without moving focus' ($firstAbove -eq 'PecoFence.Fence' -and $secondAbove -eq 'PecoFence.Fence' -and $returnedExpanded -and $firstAgain -eq 'PecoFence.Fence' -and [G]::GetForegroundWindow() -eq $h) "first=$firstAbove second=$secondAbove first still open=$returnedExpanded returned=$firstAgain; $(Fg)"
+  } finally {
+    if (-not $cover.HasExited -and $h -ne [IntPtr]::Zero) {
+      $reply = [IntPtr]::Zero
+      [G]::SendMessageTimeoutW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero, 2, 3000, [ref]$reply) | Out-Null
+    }
+    Pf fence set 抽屉 raiseOnHover false | Out-Null
+  }
 }
 
 function PartT() {

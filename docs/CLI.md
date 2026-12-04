@@ -177,7 +177,9 @@ the next one to its left; icons view only; left by default), `autoHeight`,
 `locked`, `expandUpward` (rolled up, it opens upward from its title row where it fits
 above it, else downward, for fences resting on the taskbar; the row stays where it is;
 `bottomAnchored` in `fence get` says whether the bottom edge is the one that stays put, which
-`fence resize --h` and `fence fit` keep), `excludeFromQuickHide`, `opacity`
+`fence resize --h` and `fence fit` keep), `raiseOnHover` (off by default, temporarily raises a
+top-docked fence above normal windows when the pointer expands it, without taking keyboard focus;
+a tab uses its host window's setting), `excludeFromQuickHide`, `opacity`
 default/clear/solid/transparent (transparent: no glass, rim or shadow until the pointer is over the
 fence), `tint` `"#RRGGBB"` or `null`, `tintTitleOnly` (the tint washes only the title row),
 `tabColor` `"#RRGGBB"` or `null` (the bar under the fence's tab in a tab strip; `null` follows its

@@ -9,6 +9,61 @@ use pecofence_core::plugins::{
 };
 use pecofence_core::web_address::WebAddress;
 use serde_json::{Value, json};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+/// Workers keep a handle to the runtime that issued their pf.run, even across a restart.
+#[derive(Default)]
+pub struct ProgramScope {
+    cancelled: Mutex<bool>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+pub struct ProgramOwner(pub Arc<ProgramScope>);
+
+impl Drop for ProgramOwner {
+    fn drop(&mut self) {
+        *self.0.cancelled.lock().unwrap() = true;
+        self.0.wake.notify_all();
+    }
+}
+
+impl ProgramScope {
+    /// Serialize cancellation with the actual spawn. Never hold this lock while calling the UI.
+    pub fn start<T>(&self, spawn: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let cancelled = self.cancelled.lock().unwrap();
+        if *cancelled {
+            return Err("plugin stopped".into());
+        }
+        spawn()
+    }
+
+    pub fn wait_cancelled(&self, interval: Duration) -> bool {
+        let (cancelled, _) = self
+            .wake
+            .wait_timeout_while(self.cancelled.lock().unwrap(), interval, |stopped| {
+                !*stopped
+            })
+            .unwrap();
+        *cancelled
+    }
+
+    pub fn perform(
+        &self,
+        host: &dyn Host,
+        fence: FenceId,
+        permissions: &Permissions,
+        agent: &str,
+        name: &str,
+        args: Value,
+    ) -> Result<Value, String> {
+        if name == "run" {
+            return host.run_program(fence, args, self);
+        }
+        perform(host, fence, permissions, agent, name, args)
+    }
+}
 
 /// The most bytes an answer to `pf.http` may have (a light plugin's answer must also fit
 /// `MAX_ANSWER_JSON` in its engine, so this much reaches only a web page).
@@ -24,6 +79,14 @@ pub trait Host: Send + Sync + 'static {
     /// "sys.cpu", "data.read", "run", "notify", ...), `args` the call's arguments as a JSON array.
     /// Runs on a worker thread; Ok resolves the plugin's Promise, Err rejects it.
     fn call(&self, fence: FenceId, name: &str, args: Value) -> Result<Value, String>;
+    fn run_program(
+        &self,
+        fence: FenceId,
+        args: Value,
+        scope: &ProgramScope,
+    ) -> Result<Value, String> {
+        scope.start(|| self.call(fence, "run", args))
+    }
     /// Every pf call (allowed or refused) and every JavaScript run, for the checker; the app
     /// leaves it empty.
     fn note(&self, _fence: FenceId, _note: Note) {}

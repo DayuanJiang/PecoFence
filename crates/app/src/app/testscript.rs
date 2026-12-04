@@ -401,7 +401,7 @@ impl App {
                 }
                 ["menu-delete", title] => {
                     if let Some(id) = self.test_fence(title) {
-                        self.delete_fence_from_menu(id);
+                        self.delete_fence_interactive(id, None);
                     }
                 }
                 // 便签与待办: a note near (x, y), as the menus' 新建便签 makes it.

@@ -95,6 +95,10 @@ impl App {
             .collect();
         for id in gone {
             if let Some(w) = self.fences.remove(&id) {
+                // A paused page stops now, even while the empty window fades out.
+                if w.web().is_some() && !self.state.config.script_enabled(w.active_fence()) {
+                    w.set_web(None);
+                }
                 self.retire_window(w);
             }
         }
@@ -1043,6 +1047,17 @@ impl App {
             .map(|(id, _)| *id)
     }
 
+    pub(super) fn can_raise_hover_front(&self, hwnd: HWND) -> bool {
+        let roll_up = &self.state.config.settings.roll_up;
+        roll_up.hover_peek
+            && !roll_up.click_to_expand
+            && self.fences.iter().any(|(id, window)| {
+                window.hwnd() == hwnd
+                    && self.state.fence(*id).is_some_and(|f| f.raise_on_hover)
+                    && window.hover_expanded_at_top()
+            })
+    }
+
     /// Shows `fence`'s grid (icon size, label lines, spacing, alignment, layout) in its window,
     /// when it is the tab on show.
     pub(super) fn show_grid(&self, fence: FenceId) {
@@ -1446,12 +1461,15 @@ impl App {
         }
     }
 
-    /// The fence menu's 删除栅栏: asks first when icons or rules would go with the fence.
-    pub(super) fn delete_fence_from_menu(&mut self, fence: FenceId) {
+    /// Interactive removal from the fence menu or Settings; keep the initiating window focused.
+    pub(super) fn delete_fence_interactive(
+        &mut self,
+        fence: FenceId,
+        settings_window: Option<HWND>,
+    ) {
         if let Some(prompt) = self.delete_fence_prompt(fence) {
-            let owner = self
-                .window_for(fence)
-                .map(|w| w.hwnd())
+            let owner = settings_window
+                .or_else(|| self.window_for(fence).map(|w| w.hwnd()))
                 .unwrap_or(self.control.hwnd());
             if !window::confirm(owner, &prompt, pecofence_core::i18n::text("删除栅栏")) {
                 return;
@@ -1482,7 +1500,9 @@ impl App {
         self.note_deleted_for_undo(deleted);
         self.after_fence_deleted(fence);
         self.offer_undo_delete(fence, &title);
-        if let Some(gone) = gone {
+        if settings_window.is_none()
+            && let Some(gone) = gone
+        {
             self.keyboard_to_nearest_fence(gone);
         }
     }
@@ -1594,6 +1614,9 @@ impl App {
     }
 
     fn after_fence_deleted(&mut self, fence: FenceId) {
+        if self.state.config.scripts.contains_key(&fence) {
+            self.forget_script(fence);
+        }
         if let Some(w) = self.fences.remove(&fence) {
             self.retire_window(w);
         }

@@ -334,6 +334,8 @@ impl Notice {
         })?;
         let hwnd = window.hwnd();
         let _ = dwm::set_corner_preference(hwnd, dwm::CornerPreference::Round);
+        // The card already draws its own themed outline.
+        let _ = dwm::set_border_color_none(hwnd);
         let _ = dwm::set_immersive_dark_mode(
             hwnd,
             matches!(ctx.theme.borrow().mode, pecofence_render::ThemeMode::Dark),
