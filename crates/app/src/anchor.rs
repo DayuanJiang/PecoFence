@@ -507,6 +507,9 @@ pub struct DesktopAnchor {
     reorder_hook: Option<(u32, WinEventHook)>,
     /// This anchor's own cell, for the callback of a reorder hook installed later.
     cell: std::rc::Weak<RefCell<Option<DesktopAnchor>>>,
+    /// The classes of other programs' windows inside Explorer's desktop window that a click on
+    /// the desktop went to (`note_foreign_desktop_window`): each is logged once.
+    foreign_desktop_hits: Vec<String>,
     /// When the icon view left Progman (`watch_wallpaper_layer`): the checks look for
     /// Explorer's wallpaper layer for a while from then on.
     wallpaper_layer_watch: Option<Instant>,
@@ -725,6 +728,7 @@ impl DesktopAnchor {
             last_foreground_at: Instant::now(),
             reorder_hook: None,
             cell: Rc::downgrade(&cell),
+            foreign_desktop_hits: Vec::new(),
             wallpaper_layer_watch: None,
             wallpaper_layer_seen: false,
             wallpaper_layer_asked: None,
@@ -2172,8 +2176,34 @@ impl DesktopAnchor {
             "right button up while the desktop is in front"
         );
         if bare {
+            self.note_foreign_desktop_window(hit, "right button up");
             self.emit_marquee(MarqueeEvent::MenuAt(pt));
         }
+    }
+
+    /// A click on the desktop went to a window of another program that stands inside
+    /// Explorer's desktop window (a wallpaper player or a desktop widget puts its window
+    /// there). Over such a window Windows opens no desktop menu, since the click never reaches
+    /// Explorer's icon view, while a left press there still counts as one on the bare desktop
+    /// here (`is_desktop_window` looks at the top-level window): the rectangle is drawn and
+    /// the double-click hides the fences. Feedback #270: "a right-click on the empty desktop
+    /// does nothing" while the double-click worked and the fences' own menus opened; starting
+    /// PecoFence again did not help, a restart of the PC did. Logged once per class of such a
+    /// window, so that a report like that names the program's window.
+    fn note_foreign_desktop_window(&mut self, hit: HWND, what: &'static str) {
+        if desktop::window_pid(hit) == desktop::window_pid(desktop::shell_window()) {
+            return;
+        }
+        let class = desktop::class_name(hit);
+        if self.foreign_desktop_hits.contains(&class) {
+            return;
+        }
+        tracing::info!(
+            what,
+            class = %class,
+            "a click on the desktop went to a window of another program inside Explorer's desktop window: Windows opens no desktop menu over it"
+        );
+        self.foreign_desktop_hits.push(class);
     }
 
     /// No window is in front any more and the button is down: a press on the desktop that
@@ -2247,6 +2277,7 @@ impl DesktopAnchor {
             top = %desktop::class_name(root),
             "press taken as one on the bare desktop"
         );
+        self.note_foreign_desktop_window(hit, "left press");
         if !self.quick.fences_hidden {
             self.quick.marquee_origin = Some(pt);
             self.quick.marquee_live = false;

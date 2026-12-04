@@ -569,3 +569,5 @@ round1201-meeting  2   ec2    release round1201-meeting.ps1
 round1201-meeting-share 3 manual release round1201-meeting.ps1          --var Part=S
 # Feedback #290: a program installed again with another icon (stand-ins built in the steps: the program file replaced, its shortcut written again, uninstalled and installed, an .ico the shortcut names replaced, a program on the desktop itself) shows the new icon in the fence when the shortcut is written and, at the latest, when Windows' desktop shows it after the installer's SHCNE_ASSOCCHANGED; the icon of a program that was not replaced is not read again (on e91a7171 the old icons stay until PecoFence is started again).
 new-icon           1   ec2    release fb290-new-icon.ps1
+# Feedback #270: a window of another program inside Explorer's desktop window, above the icon view, takes the right-click on the empty desktop (no Windows menu) while a left press still counts as the bare desktop; the log names that window once per class (the three log checks fail on 0.5.4).
+fb270-foreign-win  1   ec2    release fb270-foreign-desktop-window.ps1
