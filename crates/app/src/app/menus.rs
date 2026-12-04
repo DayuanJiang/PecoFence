@@ -565,7 +565,18 @@ impl App {
             && sm.contains(cmd)
         {
             let verb = sm.verb(cmd).unwrap_or_default();
-            tracing::info!(cmd, %verb, count = paths.len(), "shell verb invoked");
+            // The folder of the icon the menu was made for, as Explorer's view gives its own.
+            let directory = paths
+                .first()
+                .and_then(|p| p.parent())
+                .filter(|d| d.is_absolute());
+            tracing::info!(
+                cmd,
+                %verb,
+                count = paths.len(),
+                in_folder = directory.is_some(),
+                "shell verb invoked"
+            );
             // Shift at the moment of choosing (Shift+click on 删除 = permanent, as in Explorer).
             let shift = window::key_down(msg::VK_SHIFT);
             // A dialog the verb opens (Properties, a confirmation) gives the fence the keyboard
@@ -575,7 +586,7 @@ impl App {
             }
             let location = verb.eq_ignore_ascii_case(SHELL_VERB_TARGET_LOCATION);
             let before = location.then(pecofence_platform::dialogs::explorer_windows);
-            if let Err(e) = sm.invoke(cmd, owner, POINT { x, y }, shift) {
+            if let Err(e) = sm.invoke(cmd, owner, POINT { x, y }, shift, directory) {
                 tracing::warn!(error = %e, %verb, "shell verb failed");
             } else if let Some(before) = before
                 && let [p] = &paths[..]
