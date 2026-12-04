@@ -221,13 +221,6 @@ fn run_with_timeout(
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if cancelled.load(Ordering::Relaxed) || begun.elapsed() >= timeout => {
-                match &job {
-                    Some(job) => job.terminate_and_wait(),
-                    None => {
-                        let _ = child.kill();
-                    }
-                }
-                let _ = child.wait();
                 break None;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
@@ -235,8 +228,21 @@ fn run_with_timeout(
         }
     };
     // Ends what the script left running, which closes the pipes so the readers finish.
-    if let Some(job) = job.filter(|j| j.has_processes()) {
-        job.terminate_and_wait();
+    if let Some(job) = job {
+        if (status.is_none() || job.has_processes())
+            && let Err(error) = job.terminate_and_wait()
+        {
+            return Some(Outcome::Failed {
+                code: None,
+                text: String::new(),
+                error: error.to_string(),
+            });
+        }
+    } else if status.is_none() {
+        let _ = child.kill();
+    }
+    if status.is_none() {
+        let _ = child.wait();
     }
     if cancelled.load(Ordering::Relaxed) {
         return None;

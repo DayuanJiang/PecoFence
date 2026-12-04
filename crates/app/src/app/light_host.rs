@@ -622,20 +622,20 @@ impl AppHost {
                 break status.code();
             }
             if begun.elapsed() > RUN_TIME {
-                job.terminate_and_wait();
-                let _ = child.wait();
+                job.terminate_and_wait().map_err(io)?;
+                child.wait().map_err(io)?;
                 tracing::info!(%fence, program, "pf.run: the program ran 30 s and was ended with what it started");
                 return Err(format!("{program} ran longer than 30 s and was ended"));
             }
             if scope.wait_cancelled(Duration::from_millis(50)) {
-                job.terminate_and_wait();
-                let _ = child.wait();
+                job.terminate_and_wait().map_err(io)?;
+                child.wait().map_err(io)?;
                 return Err("plugin stopped".into());
             }
         };
         let left = job.has_processes();
         if left {
-            job.terminate_and_wait();
+            job.terminate_and_wait().map_err(io)?;
         }
         drop(job);
         let wait = Duration::from_secs(1);
@@ -1372,18 +1372,19 @@ mod tests {
         let dir = temp("program-scopes");
         let file = dir.join("hold.ps1");
         std::fs::write(&file, r#"
-param($tag, $child)
+param($tag, $run, $child)
 $ErrorActionPreference = 'Stop'
 $lock = [IO.File]::Open((Join-Path $PSScriptRoot $tag), 'Create', 'Write', 'None')
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot "$tag-$run.ready"), '')
 if (!$child) {
-    & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $PSCommandPath "$tag-child" child
+    & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $PSCommandPath "$tag-child" $run child
 }
 [Threading.Thread]::Sleep(-1)
 "#).unwrap();
-        let start = |owner: &ProgramOwner, label: &'static str, id| {
+        let start = |owner: &ProgramOwner, label: &'static str, run: &str, id| {
             let programs = owner.0.clone();
             let mut command = program_command(&file);
-            command.arg(label);
+            command.args([label, run]);
             std::thread::spawn(move || AppHost::run_command(&mut command, label, id, &programs))
         };
         let busy = |name: &str| pecofence_platform::shell::file_busy(&dir.join(name));
@@ -1391,9 +1392,13 @@ if (!$child) {
         let b = ProgramOwner::default();
         let id = FenceId::new_v4();
         let old_scope = a.0.clone();
-        let work_a = start(&a, "a", id);
-        let work_b = start(&b, "b", FenceId::new_v4());
-        while !(busy("a-child") && busy("b-child")) {
+        let work_a = start(&a, "a", "first", id);
+        let work_b = start(&b, "b", "first", FenceId::new_v4());
+        while !(dir.join("a-child-first.ready").exists()
+            && dir.join("b-child-first.ready").exists()
+            && busy("a-child")
+            && busy("b-child"))
+        {
             assert!(
                 !work_a.is_finished() && !work_b.is_finished(),
                 "program ended before acquiring its locks"
@@ -1410,8 +1415,8 @@ if (!$child) {
             "plugin stopped"
         );
         assert!(!dir.join("late").exists());
-        let resumed = start(&replacement, "a", id);
-        while !busy("a-child") {
+        let resumed = start(&replacement, "a", "resumed", id);
+        while !dir.join("a-child-resumed.ready").exists() || !busy("a-child") {
             assert!(!resumed.is_finished() && !work_b.is_finished());
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -1421,7 +1426,8 @@ if (!$child) {
             assert_eq!(work.join().unwrap().unwrap_err(), "plugin stopped");
         }
         for name in ["a", "a-child", "b", "b-child"] {
-            assert!(std::fs::File::open(dir.join(name)).is_ok(), "{name}");
+            let opened = std::fs::File::open(dir.join(name));
+            assert!(opened.is_ok(), "{name}: {opened:?}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
