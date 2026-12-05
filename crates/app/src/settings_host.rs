@@ -116,7 +116,9 @@ impl WebEnvironment {
         {
             std::thread::sleep(std::time::Duration::from_millis(ms));
         }
-        let env = Environment::with_options(&options)?;
+        // WebView2 handles this thread's messages while it waits for its browser, here and
+        // when the controller is made: the fences go on drawing and take the pointer.
+        let env = window::pumping(|| Environment::with_options(&options))?;
         tracing::debug!("settings: WebView2 environment ready");
         Ok(Self { env })
     }
@@ -595,10 +597,10 @@ impl SettingsHost {
         }
         // SAFETY: `hwnd` is a live window owned by this thread and outlives the controller
         // (the controller is closed in WM_DESTROY).
-        let created = unsafe {
+        let created = window::pumping(|| unsafe {
             env.env
                 .create_controller_for_hwnd(pecofence_platform::hwnd_ptr(hwnd))
-        };
+        });
         let controller = match created {
             Ok(c) => c,
             // WebView2 gives up with an error when its window goes while it starts.

@@ -15,6 +15,9 @@
 #      opens the folder in Directory Opus, as registered and in the DDE form of old versions
 #   run.sh --extra target/wintest-shellext scripts/wintest/tests/icon-menu-verbs.ps1
 if (-not $Part) { $Part = 'V' }
+# The first icon menu loads the kit's test extension, which takes 0.4 to 0.5 s in that menu's
+# build (387 to 546 ms on the boxes). A stall of the UI thread still fails the job.
+$PfAllowSlowCommands = '^ItemMenu$'
 trap { PfTrap $_; continue }
 
 Add-Type @'
