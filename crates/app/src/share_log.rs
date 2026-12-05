@@ -687,6 +687,7 @@ mod tests {
         ("class", "%cls"),          // class of the window that ended a peek
         ("class", "%desktop::class_name(front)"), // class of the window in front
         ("class", "%desktop::class_name(by)"), // class of the window that covered the fences
+        ("class", "%desktop::class_name(under)"), // class of the window the floating fences go under
         // Class of the window the fences go above.
         ("class", "%desktop::class_name(h)"),
         // Explorer's desktop windows: class names, handles and counts.
@@ -754,9 +755,11 @@ mod tests {
         ("reason", "reason"),          // `&'static str` reasons (reanchor / sync)
         ("report", "?report"),         // SyncReport: counts
         ("source", "source"),          // fixed names of the file the settings came from
+        ("source", "?report.menu_style"), // MenuStyleFrom: Default, MigratedOnce, Chosen
         ("stack", "%frames.join(\"\\n\")"), // crashlog: `module+rva` per frame
         ("storage", "state.storage_kind()"), // fixed names of the config folder's kind
         ("style", "?style"),           // backdrop style enum
+        ("style", "?config.settings.menu_style"), // MenuStyle enum
         ("verb", "verb"),              // shell verb (canonical name)
         ("verb", "%verb"),
         ("wanted", "%h"),          // Hotkey

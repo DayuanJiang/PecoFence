@@ -96,6 +96,20 @@ fn set_fence_visible(fence: HWND, shadow: Option<HWND>, show: bool) {
     }
 }
 
+/// Puts `hwnd` right behind `under`, a window that is always on top, as an always-on-top window
+/// itself. Windows makes a window always on top when it is placed in front of one that is, so
+/// with a fence or shadow of ours behind `under` already, this is one move. The first one has
+/// only ordinary windows behind it and stays ordinary: it goes by the front of the band
+/// (HWND_TOPMOST) and back, about a millisecond in front of the taskbar.
+fn sink_behind(hwnd: HWND, under: HWND) -> Result<()> {
+    desktop::insert_after(hwnd, under)?;
+    if !desktop::is_topmost(hwnd) {
+        desktop::set_topmost(hwnd, true)?;
+        desktop::insert_after(hwnd, under)?;
+    }
+    Ok(())
+}
+
 /// The taskbar (it keeps the foreground after a Windows 10 virtual-desktop switch).
 fn is_taskbar(class: &str) -> bool {
     class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd"
@@ -453,6 +467,8 @@ pub struct DesktopAnchor {
     anchor_refused: Option<(isize, i32)>,
     /// A topmost-band placement failed during this peek / show desktop (logged once).
     topmost_refused: bool,
+    /// This show desktop has logged which window the fences float under (`place_topmost_band`).
+    band_logged: bool,
     /// The window (of an elevated program) the fences go above because they may not go under
     /// it; logged when it starts and when it ends.
     placed_above: Option<isize>,
@@ -461,6 +477,15 @@ pub struct DesktopAnchor {
     /// The desktop stands above the fences without having the foreground
     /// (`check_show_desktop`): logged once until that ends.
     raised_not_front: bool,
+    /// Show desktop ended for us because a window of Explorer's came to the front (the
+    /// taskbar: a click on the tray icon, its overflow, the tray menu) while Explorer keeps
+    /// the desktop raised: the fences stand at the top of the normal band, over it. Explorer
+    /// lowers the desktop when a window opens, and for a window of ours (Settings from the
+    /// tray icon) no foreground event says so. Until another program's window is in front or
+    /// show desktop begins again, Explorer's z-order changes are checked at once
+    /// (`on_shell_reorder`): the windows show desktop cannot minimize came back under the
+    /// fences and stayed there until the 2 s check (feedback #300).
+    parked_over_raised: bool,
     /// The window the last `on_foreground` was about (the poll compares with it).
     last_foreground: isize,
     /// Looks at the foreground left after a virtual-desktop switch (`TIMER_FOREGROUND_AFTER_SWITCH`).
@@ -482,6 +507,9 @@ pub struct DesktopAnchor {
     reorder_hook: Option<(u32, WinEventHook)>,
     /// This anchor's own cell, for the callback of a reorder hook installed later.
     cell: std::rc::Weak<RefCell<Option<DesktopAnchor>>>,
+    /// The classes of other programs' windows inside Explorer's desktop window that a click on
+    /// the desktop went to (`note_foreign_desktop_window`): each is logged once.
+    foreign_desktop_hits: Vec<String>,
     /// When the icon view left Progman (`watch_wallpaper_layer`): the checks look for
     /// Explorer's wallpaper layer for a while from then on.
     wallpaper_layer_watch: Option<Instant>,
@@ -520,6 +548,11 @@ pub struct WindowReport {
     pub peeking: bool,
     pub show_desktop: bool,
     pub host: Option<desktop::HostKind>,
+}
+
+/// A window of Explorer's own process: the taskbar, the tray's overflow, the desktop.
+fn is_explorer_window(root: HWND) -> bool {
+    !root.0.is_null() && desktop::window_pid(root) == desktop::window_pid(desktop::shell_window())
 }
 
 /// Windows 11's shell popups (snap layouts after Win+Up, the task switcher) take the foreground
@@ -682,9 +715,11 @@ impl DesktopAnchor {
             on_desktop_front: None,
             anchor_refused: None,
             topmost_refused: false,
+            band_logged: false,
             placed_above: None,
             covered_by: None,
             raised_not_front: false,
+            parked_over_raised: false,
             last_foreground: 0,
             switch_looks: 0,
             poll_desktop: pecofence_platform::wallpaper::desktop_id(),
@@ -693,6 +728,7 @@ impl DesktopAnchor {
             last_foreground_at: Instant::now(),
             reorder_hook: None,
             cell: Rc::downgrade(&cell),
+            foreign_desktop_hits: Vec::new(),
             wallpaper_layer_watch: None,
             wallpaper_layer_seen: false,
             wallpaper_layer_asked: None,
@@ -783,6 +819,8 @@ impl DesktopAnchor {
             || self.is_desktop_window(desktop::foreground_window());
         if watching {
             self.ensure_anchored("desktop reordered");
+        } else if self.parked_over_raised {
+            self.ensure_anchored("desktop reordered after show desktop");
         }
     }
 
@@ -977,13 +1015,52 @@ impl DesktopAnchor {
     /// or while the raised desktop would cover the fences (no normal window can go above it),
     /// so windows created / detached / raised meanwhile end up above the dimmer or the desktop
     /// instead of behind it.
+    ///
+    /// During a Peek the fences stand at the front of that band, over its dimmer. During show
+    /// desktop they stand at its back, behind the taskbar and every other window that is
+    /// always on top, as before the desktop was raised: at the front, a fence that reaches the
+    /// bottom edge of the screen lay over a taskbar that hides itself (feedback #266), and any
+    /// fence lay over another program's always-on-top window.
     fn place_topmost_band(&mut self) {
         let mut refused = None;
+        // The always-on-top windows that are not ours, the one at the back first; none during
+        // a Peek.
+        let ours = self.all_windows();
+        let mut band: Vec<HWND> = Vec::new();
+        if !self.peeking {
+            band.extend(
+                desktop::top_level_windows()
+                    .into_iter()
+                    .take_while(|w| desktop::is_topmost(*w))
+                    .filter(|w| !ours.contains(w)),
+            );
+            band.reverse();
+        }
+        // `band[skipped]` is the window the fences go behind: the backmost one Windows lets us
+        // place a window after (one of a program run as administrator is refused, one that
+        // just closed is gone).
+        let mut skipped = 0;
         self.with_anchoring(|s| {
             for (f, shadow) in s.fences.clone() {
                 if s.peek_held.contains(&f) || s.peek_only.is_some_and(|only| only != f) {
                     continue;
                 }
+                // Show desktop: the shadow, then the fence in front of it, right behind that window.
+                let mut sunk = false;
+                while let Some(&under) = band.get(skipped) {
+                    sunk = shadow
+                        .into_iter()
+                        .chain(std::iter::once(f))
+                        .all(|h| sink_behind(h, under).is_ok());
+                    if sunk {
+                        break;
+                    }
+                    skipped += 1;
+                }
+                if sunk {
+                    continue;
+                }
+                // A Peek, or no always-on-top window to go behind: the front of the band.
                 for h in std::iter::once(f).chain(shadow) {
                     // Fences created during the peek (resync_windows) are not topmost yet.
                     if let Err(e) = desktop::set_topmost(h, true) {
@@ -1002,6 +1079,22 @@ impl DesktopAnchor {
             && !std::mem::replace(&mut self.topmost_refused, true)
         {
             tracing::warn!(error = %e, "topmost placement failed");
+        }
+        // Once per show desktop: what the fences float behind.
+        if !self.peeking && !std::mem::replace(&mut self.band_logged, true) {
+            match band.get(skipped) {
+                Some(&under) => tracing::info!(
+                    class = %desktop::class_name(under),
+                    always_on_top = band.len(),
+                    skipped,
+                    "show desktop: the fences float under the other always-on-top windows"
+                ),
+                None => tracing::info!(
+                    always_on_top = band.len(),
+                    skipped,
+                    "show desktop: no always-on-top window to go under, the fences float at the front"
+                ),
+            }
         }
     }
 
@@ -1242,6 +1335,7 @@ impl DesktopAnchor {
             }
             if raised && self.is_desktop_window(foreground) {
                 self.show_desktop_active = true;
+                self.parked_over_raised = false;
                 self.show_desktop_since = Some(Instant::now());
                 if let Some(callback) = self.on_desktop_front.as_ref() {
                     callback();
@@ -1356,6 +1450,7 @@ impl DesktopAnchor {
         self.show_desktop_active = false;
         self.show_desktop_under = None;
         self.topmost_refused = false;
+        self.band_logged = false;
         let front = desktop::root_ancestor(desktop::foreground_window());
         // A wallpaper that "went black" while a program opened after show desktop (#187) may be
         // Explorer rebuilding its desktop windows or the program's own window under fences
@@ -1366,11 +1461,16 @@ impl DesktopAnchor {
             .show_desktop_since
             .take()
             .map_or(0, |t| t.elapsed().as_millis() as u64);
+        // The taskbar in front does not make Explorer lower the desktop: `still_raised` with
+        // the taskbar's class says the fences now wait over the raised desktop.
+        let still_raised = Self::desktop_is_raised_over_us(self.host);
+        self.parked_over_raised = still_raised && is_explorer_window(front);
         tracing::info!(
             reason,
             class = %desktop::class_name(front),
             front_zoomed = desktop::is_zoomed(front),
             lasted_ms,
+            still_raised,
             layers = %desktop::describe_desktop_windows(),
             "show desktop ended"
         );
@@ -1455,6 +1555,11 @@ impl DesktopAnchor {
         if is_shell_popup(&cls) {
             tracing::debug!(%cls, "shell popup in front; foreground change ignored");
             return;
+        }
+        if !is_explorer_window(root) {
+            // Another program's window: Explorer lowers the desktop within the second after
+            // this event, which is watched anyway.
+            self.parked_over_raised = false;
         }
         if self.peeking {
             // Peek is a glance: the first foreign window that comes to the front ends it. Our
@@ -2071,8 +2176,34 @@ impl DesktopAnchor {
             "right button up while the desktop is in front"
         );
         if bare {
+            self.note_foreign_desktop_window(hit, "right button up");
             self.emit_marquee(MarqueeEvent::MenuAt(pt));
         }
+    }
+
+    /// A click on the desktop went to a window of another program that stands inside
+    /// Explorer's desktop window (a wallpaper player or a desktop widget puts its window
+    /// there). Over such a window Windows opens no desktop menu, since the click never reaches
+    /// Explorer's icon view, while a left press there still counts as one on the bare desktop
+    /// here (`is_desktop_window` looks at the top-level window): the rectangle is drawn and
+    /// the double-click hides the fences. Feedback #270: "a right-click on the empty desktop
+    /// does nothing" while the double-click worked and the fences' own menus opened; starting
+    /// PecoFence again did not help, a restart of the PC did. Logged once per class of such a
+    /// window, so that a report like that names the program's window.
+    fn note_foreign_desktop_window(&mut self, hit: HWND, what: &'static str) {
+        if desktop::window_pid(hit) == desktop::window_pid(desktop::shell_window()) {
+            return;
+        }
+        let class = desktop::class_name(hit);
+        if self.foreign_desktop_hits.contains(&class) {
+            return;
+        }
+        tracing::info!(
+            what,
+            class = %class,
+            "a click on the desktop went to a window of another program inside Explorer's desktop window: Windows opens no desktop menu over it"
+        );
+        self.foreign_desktop_hits.push(class);
     }
 
     /// No window is in front any more and the button is down: a press on the desktop that
@@ -2146,6 +2277,7 @@ impl DesktopAnchor {
             top = %desktop::class_name(root),
             "press taken as one on the bare desktop"
         );
+        self.note_foreign_desktop_window(hit, "left press");
         if !self.quick.fences_hidden {
             self.quick.marquee_origin = Some(pt);
             self.quick.marquee_live = false;
@@ -2480,8 +2612,21 @@ impl DesktopAnchor {
         };
         let Some(dir) = exe.parent() else { return };
         let wd = dir.join("pecofence-watchdog.exe");
-        if !wd.exists() {
-            tracing::warn!(path = %wd.display(), "watchdog executable missing; no crash protection");
+        // Not there, or there and not to be looked at (another program keeps it away): the
+        // log tells the two apart, with Windows' error. Feedback #276: access denied when the
+        // file was started, and three minutes later this line.
+        if let Err(e) = std::fs::metadata(&wd) {
+            let reason = if e.kind() == std::io::ErrorKind::NotFound {
+                "the file is not there"
+            } else {
+                "the file cannot be looked at"
+            };
+            tracing::warn!(
+                path = %wd.display(),
+                error = %e,
+                reason,
+                "watchdog executable missing; no crash protection"
+            );
             return;
         }
         let pid = pecofence_platform::process::current_pid().to_string();
@@ -2500,13 +2645,18 @@ impl DesktopAnchor {
                 std::thread::sleep(Duration::from_millis(ms));
             }
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            match pecofence_platform::process::spawn_detached(&wd, &args) {
+            // How long Windows took over the call: at once when Windows itself refuses, a
+            // second or more when another program looks at the file first (feedback #276).
+            let called = Instant::now();
+            let outcome = pecofence_platform::process::spawn_detached(&wd, &args);
+            let ms = called.elapsed().as_millis() as u64;
+            match outcome {
                 Ok(wpid) => {
-                    tracing::info!(watchdog_pid = wpid, background, "watchdog started");
+                    tracing::info!(watchdog_pid = wpid, background, ms, "watchdog started");
                     Some(wpid)
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, "watchdog spawn failed");
+                    tracing::warn!(error = %e, background, ms, "watchdog spawn failed");
                     None
                 }
             }
