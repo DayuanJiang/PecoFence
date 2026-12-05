@@ -9,7 +9,8 @@
 //! * The UI thread waits for the helper only inside [`ShellHost::build`] and
 //!   [`ShellHost::expand`], until the deadline it is given and no longer; the deadline starts
 //!   at the click and covers a helper that has to be started first. While it waits it answers
-//!   the calls other threads send to its windows (`window::answer_sent_messages`). Starting
+//!   the calls other threads send to its windows (`window::answer_sent_messages`) and the COM
+//!   calls into its apartment (`window::Signal`): the helper makes some on its way. Starting
 //!   and ending processes and every write to a pipe happen on threads of this module.
 //! * Late is not dead: at a deadline the menu shows without Windows' entries and the helper is
 //!   kept; its late answer is dropped. A helper is replaced when it is still busy at the next
@@ -30,7 +31,7 @@ use pecofence_platform::{HWND, window};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 /// How long the UI thread waits for Windows' part of a menu, from the click.
@@ -42,8 +43,8 @@ const BUSY_LIMIT: Duration = Duration::from_secs(30);
 /// This many deaths within this time turn Windows' entries off.
 const DEATHS: usize = 3;
 const DEATHS_WITHIN: Duration = Duration::from_secs(600);
-/// One wait of the UI thread on the answer, between two looks at the calls sent to its windows.
-const WAIT_STEP: Duration = Duration::from_millis(10);
+/// The longest single wait of the UI thread on the answer; an answer ends it at once.
+const WAIT_STEP: Duration = Duration::from_millis(100);
 /// The log target of the lines a helper sends for the log. They are written by the helper's
 /// code with whatever its fields hold, so the shareable log leaves them out (`share_log`).
 pub const LOG_TARGET: &str = "pecofence::helper";
@@ -460,8 +461,8 @@ fn helper_command(mode: &[&str]) -> std::io::Result<Child> {
 
 struct Shared {
     state: Mutex<State>,
-    /// Signalled when [`State::answer`] is there.
-    answered: Condvar,
+    /// Set when [`State::answer`] may be there: at every change a thread of this module makes.
+    answered: window::Signal,
     /// Posts the message after which the UI thread calls [`ShellHost::events`].
     wake: Box<dyn Fn() + Send + Sync>,
 }
@@ -474,7 +475,7 @@ impl Shared {
     /// Runs `change` on the state from a thread of this module and tells the UI thread.
     fn update(&self, change: impl FnOnce(&mut State) -> bool) {
         let wake = change(&mut self.lock());
-        self.answered.notify_all();
+        self.answered.set();
         if wake {
             (self.wake)();
         }
@@ -645,7 +646,7 @@ impl ShellHost {
         Self {
             shared: Arc::new(Shared {
                 state: Mutex::new(state),
-                answered: Condvar::new(),
+                answered: window::Signal::new(),
                 wake,
             }),
         }
@@ -714,9 +715,12 @@ impl ShellHost {
                 }
                 return Err(Without::Late);
             }
-            let waited = self.shared.answered.wait_timeout(state, WAIT_STEP);
-            drop(waited.unwrap_or_else(|e| e.into_inner()));
-            window::answer_sent_messages();
+            drop(state);
+            // The helper may ask this thread on its way: for the files a copy in a fence put
+            // on the clipboard, say. Those calls are answered while it waits.
+            let left = deadline.saturating_duration_since(Instant::now());
+            let step = left.min(WAIT_STEP).as_millis() as u32 + 1;
+            self.shared.answered.wait_answering(step);
             state = self.shared.lock();
         }
     }

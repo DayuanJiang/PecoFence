@@ -394,6 +394,60 @@ pub fn answer_sent_messages() {
     }
 }
 
+/// A flag another thread sets and the UI thread waits for. While it waits it answers what
+/// others ask of it: the calls other threads send to its windows, and COM calls into its
+/// apartment. The shell helper builds a menu in its own process and asks this thread on the
+/// way for the files a copy in a fence put on the clipboard: left unanswered, every icon menu
+/// after a Ctrl+C waited its whole limit. The thread's own posted messages stay in its queue.
+pub struct Signal(HANDLE);
+
+// SAFETY: an event handle may be set and waited for on any thread.
+unsafe impl Send for Signal {}
+unsafe impl Sync for Signal {}
+
+impl Signal {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        windows_core::link!("kernel32.dll" "system" fn CreateEventW(security: *const core::ffi::c_void, manual: i32, set: i32, name: PCWSTR) -> HANDLE);
+        // SAFETY: plain FFI call; the handle is closed when this value goes.
+        Self(unsafe { CreateEventW(core::ptr::null(), 0, 0, PCWSTR::null()) })
+    }
+
+    pub fn set(&self) {
+        // SAFETY: plain FFI call on a handle we own.
+        unsafe {
+            let _ = SetEvent(self.0);
+        }
+    }
+
+    /// Waits until it is set, `ms` at most; true when it was set. On a thread with a
+    /// single-threaded apartment, which the UI thread is.
+    pub fn wait_answering(&self, ms: u32) -> bool {
+        windows_core::link!("ole32.dll" "system" fn CoWaitForMultipleHandles(flags: u32, timeout: u32, count: u32, handles: *const HANDLE, index: *mut u32) -> windows_core::HRESULT);
+        const RPC_S_CALLPENDING: i32 = 0x8001_010A_u32 as i32;
+        let mut index = 0u32;
+        // SAFETY: one live handle and an out value. In a single-threaded apartment the call
+        // runs COM's own wait, which lets calls into the apartment through.
+        let waited = unsafe { CoWaitForMultipleHandles(0, ms, 1, &self.0, &mut index) };
+        answer_sent_messages();
+        if waited.is_err() && waited.0 != RPC_S_CALLPENDING {
+            // No apartment on this thread: a plain wait, so that the caller's loop does not spin.
+            // SAFETY: plain FFI call on a handle we own.
+            return unsafe { WaitForSingleObject(self.0, ms) } == 0;
+        }
+        waited.is_ok()
+    }
+}
+
+impl Drop for Signal {
+    fn drop(&mut self) {
+        // SAFETY: the handle is ours and closed once.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 /// Lets process `pid` bring a window of its own to the front: a shell helper, for the window
 /// a command opens. Windows takes it from this process only while this process could take
 /// the foreground itself, which it can right after the user's click or key.
