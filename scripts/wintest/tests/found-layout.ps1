@@ -288,7 +288,7 @@ function TakenOver($old, $dir, $before, $backups, $tag) {
   Start-Sleep -Seconds 4
   $again = StateLines $script:CliExe "$tag-next-start"
   $m = @(Missing $old.lines $again | Where-Object { $_ -notmatch $Differ })
-  Check 'the next start reads it from %APPDATA% (source=config.json) with everything still there, and no card about a layout' ($h -ne [IntPtr]::Zero -and (Loaded) -match 'storage=appdata source=config\.json .*first_run=false' -and $m.Count -eq 0 -and (CardTitles) -notmatch $TFound -and (Found).Count -eq 0) "$(Loaded); cards: $(CardTitles); missing: $($m -join ' ; ')"
+  Check 'the next start reads it from %APPDATA% (source=config.json) with everything still there, and no card about a layout' ($h -ne [IntPtr]::Zero -and (Loaded) -match 'storage=appdata .*source=config\.json .*first_run=false' -and $m.Count -eq 0 -and (CardTitles) -notmatch $TFound -and (Found).Count -eq 0) "$(Loaded); cards: $(CardTitles); missing: $($m -join ' ; ')"
   Check 'and its backups are still those seven' (SameLines $backups (TreeList "$AppData\backups")) (BackupNames $AppData)
   CloseNotice | Out-Null
 }
@@ -338,7 +338,7 @@ function PartP() {
   ParkMouse
   Shot 'p2-first-start'
   $f = Found
-  Check 'the card comes up at the first start, alone, where the first tip would be' ($c -ne [IntPtr]::Zero -and (Cards).Count -eq 1 -and (Loaded) -match 'storage=appdata source=new .*first_run=true') "cards: $(CardTitles); $(Loaded)"
+  Check 'the card comes up at the first start, alone, where the first tip would be' ($c -ne [IntPtr]::Zero -and (Cards).Count -eq 1 -and (Loaded) -match 'storage=appdata .*source=new .*first_run=true') "cards: $(CardTitles); $(Loaded)"
   Check 'it names the portable edition, how many fences and the folder' ($text -match 'portable edition' -and $text -match "Fences: $($old.own)\b" -and $text -match 'Last saved: \d{4}-\d\d-\d\d \d\d:\d\d' -and $text -match 'config') $text
   Check 'the log tells where it looked: no Store folder, the log of the run before names the portable folder, no startup entry' (@($f -match '^looked for an earlier configuration source=store package .* outcome=no config\.json there').Count -eq 1 -and @($f -match "^looked for an earlier configuration source=log of the run before path=.*pecofence-old-portable\\config outcome=usable fences=$($old.own) saved=\d+").Count -eq 1 -and @($f -match '^this place names no folder source=startup entry').Count -eq 1 -and @($f -match "^search done usable=1 store=false fences=$($old.own)").Count -eq 1) ($f -join ' | ')
   CardPlain $c
