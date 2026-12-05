@@ -205,6 +205,16 @@ value came from (`menu style at start`: `source=Default`, `MigratedOnce` or `Cho
 removes is back while 0.5.4 runs. Nothing else of the later version is lost there: 0.5.4 opens
 its configuration with everything in it.
 
+## Going back to 0.5.5
+
+Local plugins (Settings › 小工具 › 本地插件) come after 0.5.5. 0.5.5 and earlier do not run them:
+their fences stay where they are and say 这个插件还没有安装. Such a version also saves
+`config.json` without the part `plugins`, where the later version keeps which folders are local
+plugins. Back in the later version the fences are still there and still empty: load each plugin
+once more with 从文件夹加载… (its own folder; for one that came from an archive, the folder it was
+unpacked into) and answer the question. Its fences, their settings and what it saved
+(`plugins-data\<id>`) are kept through the trip.
+
 ## Going back to an earlier version from a later one
 
 Versions after 0.3.1 record at every save which version made it (`savedBy` in
