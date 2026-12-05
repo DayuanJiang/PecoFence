@@ -4,10 +4,13 @@
 # a command took. A job fails on either, so a call that waits for a disk, a share or another
 # program on the UI thread shows in the suite the day it is written.
 #   run.sh --var GuardMs=500 ...    another threshold;  --var GuardMs=0   no guard
-# A steps file that stalls the UI thread on purpose says why in $PfAllowSlowUi.
+# A steps file that stalls the UI thread on purpose says why in $PfAllowSlowUi. One whose own
+# test program makes a command slow names the commands in $PfAllowSlowCommands (a regex, with
+# the reason in a comment beside it): those commands may take long, a stall still fails the job.
 if (-not (Get-Variable GuardMs -ErrorAction SilentlyContinue)) { $GuardMs = 300 }
 $GuardMs = [int]$GuardMs
 $PfAllowSlowUi = ''
+$PfAllowSlowCommands = ''
 if ($GuardMs -gt 0) { $env:PECOFENCE_HANG_MS = "$GuardMs" } else { Remove-Item Env:\PECOFENCE_HANG_MS -ErrorAction SilentlyContinue }
 
 # What the logs hold: one line per stall (how long, the command, the first frames of PecoFence's
@@ -24,7 +27,7 @@ function GuardFindings() {
         if ($lines[$j] -match 'UI thread responding again ms=(\d+)') { $total = $Matches[1]; break }
       }
       $found += "stall of $total ms in command $cmd at $($frames -join ' < ')"
-    } elseif ($l -match 'slow command ms=([\d.]+) command="?(\w+)' -and [double]$Matches[1] -ge $GuardMs) {
+    } elseif ($l -match 'slow command ms=([\d.]+) command="?(\w+)' -and [double]$Matches[1] -ge $GuardMs -and -not ($PfAllowSlowCommands -and $Matches[2] -match $PfAllowSlowCommands)) {
       $found += "command $($Matches[2]) took $([math]::Round([double]$Matches[1])) ms"
     }
   }

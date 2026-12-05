@@ -948,12 +948,9 @@ impl App {
                 tracing::info!(ok, "search: path copied");
             }
             CMD_CUT | CMD_COPY => {
-                let ok = clipboard::set_files(&[path.as_path()], cmd == CMD_CUT).is_ok();
-                tracing::info!(
-                    ok,
-                    cut = cmd == CMD_CUT,
-                    "search: file put on the clipboard"
-                );
+                // As a fence's Ctrl+C: a result on a share is looked for on a thread.
+                tracing::info!(cut = cmd == CMD_CUT, "search: file to the clipboard");
+                self.files_to_clipboard(vec![path.clone()], Vec::new(), cmd == CMD_CUT);
             }
             CMD_PROPERTIES => {
                 // Its window would be under the Peek, which stays topmost: the Peek ends first.

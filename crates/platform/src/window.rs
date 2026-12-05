@@ -593,6 +593,18 @@ pub fn track_mouse_leave(hwnd: HWND) {
     }
 }
 
+/// Runs `wait`, a call that handles this thread's messages until it is done (a question box
+/// waits for the user, WebView2 for its browser to start): the windows go on working
+/// meanwhile, so its time is no time a command kept them waiting (`tray::time_in_menus`
+/// takes it, and the App leaves that out of a command's time). A stall inside it is still one
+/// to the hang watch.
+pub fn pumping<T>(wait: impl FnOnce() -> T) -> T {
+    let started = std::time::Instant::now();
+    let out = wait();
+    crate::tray::add_pumped(started.elapsed());
+    out
+}
+
 /// Modal Yes / No warning box owned by `owner`; true only for Yes. No is the default button,
 /// so a stray Enter keeps things as they are. Pumps messages like any modal loop: call it
 /// with no `RefCell` borrow of window state held.
@@ -601,14 +613,14 @@ pub fn confirm(owner: HWND, text: &str, caption: &str) -> bool {
     let caption = to_wide(caption);
     let flags = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND;
     // SAFETY: both strings are NUL-terminated and outlive the call.
-    unsafe {
+    pumping(|| unsafe {
         MessageBoxW(
             Some(owner),
             PCWSTR(text.as_ptr()),
             PCWSTR(caption.as_ptr()),
             flags as u32,
         ) == IDYES
-    }
+    })
 }
 
 /// Modal warning box with OK owned by `owner`, for something the user did that cannot be done.
@@ -618,14 +630,14 @@ pub fn warn(owner: Option<HWND>, text: &str, caption: &str) {
     let caption = to_wide(caption);
     let flags = MB_OK | MB_ICONWARNING | MB_SETFOREGROUND;
     // SAFETY: both strings are NUL-terminated and outlive the call.
-    unsafe {
+    pumping(|| unsafe {
         MessageBoxW(
             owner,
             PCWSTR(text.as_ptr()),
             PCWSTR(caption.as_ptr()),
             flags as u32,
         );
-    }
+    })
 }
 
 /// Presses and releases `vk` as if typed (the modifiers held stay as they are): a shortcut
