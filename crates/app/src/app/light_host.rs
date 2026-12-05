@@ -1438,8 +1438,10 @@ mod tests {
         let dir = temp("bat");
         let bat = dir.join("echo.bat");
         std::fs::write(&bat, "@echo off\r\necho [%1]\r\n").unwrap();
+        use std::os::windows::process::CommandExt;
         let out = program_command(&bat)
             .arg("&echo INJECTED")
+            .creation_flags(crate::scripts::CREATE_NO_WINDOW)
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
@@ -1448,6 +1450,7 @@ mod tests {
         std::fs::write(&ps1, "Write-Output \"[$($args[0])]\"\r\n").unwrap();
         let out = program_command(&ps1)
             .arg("a; echo INJECTED")
+            .creation_flags(crate::scripts::CREATE_NO_WINDOW)
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
@@ -1465,10 +1468,12 @@ mod tests {
         let program = notes.join("drop.cmd");
         std::fs::write(&program, "@echo off\r\n").unwrap();
         let junction = dir.join("J");
+        use std::os::windows::process::CommandExt;
         let made = std::process::Command::new("cmd")
             .args(["/c", "mklink", "/J"])
             .arg(&junction)
             .arg(&notes)
+            .creation_flags(crate::scripts::CREATE_NO_WINDOW)
             .output()
             .unwrap();
         assert!(made.status.success(), "{made:?}");
@@ -1481,12 +1486,12 @@ mod tests {
         assert!(in_real_folder(&program, std::slice::from_ref(&junction)));
         // Its short 8.3 name, where the drive keeps short names.
         // The command line as written (raw_arg): `arg` would escape the quotes for cmd.
-        use std::os::windows::process::CommandExt;
         let short = std::process::Command::new("cmd")
             .raw_arg(format!(
                 "/c for %I in (\"{}\") do @echo %~sI",
                 program.display()
             ))
+            .creation_flags(crate::scripts::CREATE_NO_WINDOW)
             .output()
             .unwrap();
         let short = String::from_utf8_lossy(&short.stdout).trim().to_string();
@@ -1654,9 +1659,11 @@ mod tests {
         assert!(inside(r"C:\x", &[]).is_err());
         // A junction is followed: out of the folder refused, to a folder inside it allowed.
         let junction = |at: PathBuf, to: PathBuf| {
+            use std::os::windows::process::CommandExt;
             let made = std::process::Command::new("cmd")
                 .args(["/c", "mklink", "/J"])
                 .args([at, to])
+                .creation_flags(crate::scripts::CREATE_NO_WINDOW)
                 .output()
                 .unwrap();
             assert!(made.status.success(), "{made:?}");
