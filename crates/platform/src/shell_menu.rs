@@ -18,6 +18,11 @@ const WM_MENUCHAR: u32 = 0x0120;
 const GCS_VERBW: u32 = 0x0004;
 /// `CMF_OPTIMIZEFORINVOKE`: the menu is not shown, a verb is invoked by name right after.
 const CMF_OPTIMIZEFORINVOKE: u32 = 0x0800;
+/// `CMF_ASYNCVERBSTATE`: File Explorer builds the classic menu of an icon with it. Windows
+/// then asks a packaged app's command for its state without leave to be slow: one that fails
+/// has no row (Bandizip's packaged entry, made for the Windows 11 menu); one that answers
+/// E_PENDING gets a grey row and is asked again with leave once the menu is up.
+const CMF_ASYNCVERBSTATE: u32 = 0x0400;
 
 thread_local! {
     /// The shell menu currently shown by `TrackPopupMenuEx` on this thread (at most one).
@@ -161,7 +166,7 @@ impl ShellContextMenu {
         last: u32,
         extended: bool,
     ) -> Result<u32> {
-        let mut flags = CMF_NORMAL as u32;
+        let mut flags = CMF_NORMAL as u32 | CMF_ASYNCVERBSTATE;
         if extended {
             flags |= CMF_EXTENDEDVERBS as u32;
         }

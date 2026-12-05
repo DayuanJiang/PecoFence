@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The test menu command of pf_shellext_fault.dll as a packaged program registers one (see
+     src/lib.rs). build.sh copies this file beside the DLL; tests/packaged-command.ps1 registers
+     the folder as a loose package for pf (Add-AppxPackage -Register) and removes it again.
+     The executable is only there because a package needs one: nothing starts it. -->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  IgnorableNamespaces="uap rescap desktop4 desktop5 com">
+  <Identity Name="PecoFence.TestCommand" Publisher="CN=PecoFence Test" ProcessorArchitecture="x64" Version="1.0.0.0" />
+  <Properties>
+    <DisplayName>PF test command</DisplayName>
+    <PublisherDisplayName>PecoFence test</PublisherDisplayName>
+    <Logo>logo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.18362.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="EN-US" />
+  </Resources>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+  <Applications>
+    <Application Id="PfTestCommand" Executable="pf_old_dialog.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements AppListEntry="none" DisplayName="PF test command" Description="PF test command" BackgroundColor="transparent" Square150x150Logo="logo.png" Square44x44Logo="logo.png" />
+      <Extensions>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="PF test command">
+              <com:Class Id="7C0F1E5B-51B6-4E0C-9C55-70F5C0F3A167" Path="pf_shellext_fault.dll" ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop5:ItemType Type="*">
+              <desktop5:Verb Id="PfTestCommand" Clsid="7C0F1E5B-51B6-4E0C-9C55-70F5C0F3A167" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type="Directory">
+              <desktop5:Verb Id="PfTestCommand" Clsid="7C0F1E5B-51B6-4E0C-9C55-70F5C0F3A167" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>

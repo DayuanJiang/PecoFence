@@ -18,12 +18,28 @@
 //!              separator after it, as the cascaded menu of an archiver (feedback #275)
 //!   invoke-info.txt  (any content) InvokeCommand also writes a line `InvokeInfo` with what
 //!              the host passed: size, flags, window class, directory, show command, point
+//!   command.txt  how the menu command (below) answers when Windows asks for its state
+//!              without leave to be slow: `refuse-fast` fails (as the packaged command of
+//!              an archiver does to stay out of Explorer's classic menu), `pending-fast`
+//!              `pending-slow` and `pending-hidden` answer E_PENDING; with leave to be
+//!              slow it is there, after 1.5 s with `pending-slow`, and with
+//!              `pending-hidden` it says after 1.5 s that it is hidden
 //! Entry points: DllMain (while the DLL is loaded), DllGetClassObject, Initialize,
 //! QueryContextMenu, InvokeCommand, CopyCallback.
 //!
 //! Registered per user by the steps that use it (HKCU\Software\Classes\CLSID\{CLSID} with
 //! InprocServer32, and a `shellex\ContextMenuHandlers` / `shellex\CopyHookHandlers` entry),
 //! and removed by them again.
+//!
+//! A second class, {7C0F1E5B-51B6-4E0C-9C55-70F5C0F3A167}, is a menu command of the newer
+//! kind (IExplorerCommand) as a packaged program registers it: `package/AppxManifest.xml`
+//! declares it for every file and folder (windows.fileExplorerContextMenus), and the steps
+//! register that manifest as a loose package for pf (tests/packaged-command.ps1; the box
+//! needs developer mode, `run.sh --devmode`). Windows runs it in a helper process
+//! (dllhost.exe). Its row is `PF command test`; every question for its state is a line
+//! `CommandState` in calls.log, a click on the row a line `CommandInvoke`. Only a packaged
+//! command is asked without leave to be slow: one under a `shell\<verb>` key with
+//! `ExplorerCommandHandler` is asked with leave whatever the menu's flags.
 
 #![allow(non_snake_case, clippy::missing_safety_doc)]
 
@@ -38,6 +54,7 @@ const S_FALSE: Hresult = 1;
 const E_NOTIMPL: Hresult = 0x8000_4001u32 as i32;
 const E_NOINTERFACE: Hresult = 0x8000_4002u32 as i32;
 const E_FAIL: Hresult = 0x8000_4005u32 as i32;
+const E_PENDING: Hresult = 0x8000_000Au32 as i32;
 const CLASS_E_CLASSNOTAVAILABLE: Hresult = 0x8004_0111u32 as i32;
 
 #[repr(C)]
@@ -61,6 +78,25 @@ const CLSID_FAULT: Guid = Guid(
     [0x9C, 0x55, 0x70, 0xF5, 0xC0, 0xF3, 0xA1, 0x67],
 );
 
+/// {7C0F1E5B-51B6-4E0C-9C55-70F5C0F3A167}
+const CLSID_COMMAND: Guid = Guid(
+    0x7C0F_1E5B,
+    0x51B6,
+    0x4E0C,
+    [0x9C, 0x55, 0x70, 0xF5, 0xC0, 0xF3, 0xA1, 0x67],
+);
+/// IExplorerCommand, {A08CE4D0-FA25-44AB-B57C-C7B1C323E0B9}
+const IID_EXPLORER_COMMAND: Guid = Guid(
+    0xA08C_E4D0,
+    0xFA25,
+    0x44AB,
+    [0xB5, 0x7C, 0xC7, 0xB1, 0xC3, 0x23, 0xE0, 0xB9],
+);
+
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoTaskMemAlloc(bytes: usize) -> *mut c_void;
+}
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetModuleFileNameW(module: isize, buffer: *mut u16, size: u32) -> u32;
@@ -218,6 +254,19 @@ struct HookVtbl {
     base: UnknownVtbl,
     copy: unsafe extern "system" fn(This, isize, u32, u32, *const u16, u32, *const u16, u32) -> u32,
 }
+/// IExplorerCommand.
+#[repr(C)]
+struct CommandVtbl {
+    base: UnknownVtbl,
+    title: unsafe extern "system" fn(This, This, *mut *mut u16) -> Hresult,
+    icon: unsafe extern "system" fn(This, This, *mut *mut u16) -> Hresult,
+    tool_tip: unsafe extern "system" fn(This, This, *mut *mut u16) -> Hresult,
+    canonical_name: unsafe extern "system" fn(This, *mut Guid) -> Hresult,
+    state: unsafe extern "system" fn(This, This, i32, *mut u32) -> Hresult,
+    invoke: unsafe extern "system" fn(This, This, This) -> Hresult,
+    flags: unsafe extern "system" fn(This, *mut u32) -> Hresult,
+    sub_commands: unsafe extern "system" fn(This, *mut *mut c_void) -> Hresult,
+}
 /// CMINVOKECOMMANDINFOEX; the fields after `icon` are there when `size` says so.
 #[repr(C)]
 struct InvokeInfo {
@@ -313,6 +362,30 @@ static MENU: Object<MenuVtbl> = Object(&MenuVtbl {
     command_string,
 });
 static HOOK: Object<HookVtbl> = Object(&HookVtbl { base: BASE, copy });
+static COMMAND_FACTORY: Object<FactoryVtbl> = Object(&FactoryVtbl {
+    base: UnknownVtbl {
+        query: command_factory_query,
+        add_ref: one,
+        release: one,
+    },
+    create: command_create,
+    lock,
+});
+static COMMAND: Object<CommandVtbl> = Object(&CommandVtbl {
+    base: UnknownVtbl {
+        query: command_query,
+        add_ref: one,
+        release: one,
+    },
+    title: command_title,
+    icon: command_no_text,
+    tool_tip: command_no_text,
+    canonical_name: command_name,
+    state: command_state,
+    invoke: command_invoke,
+    flags: command_flags,
+    sub_commands: command_sub_commands,
+});
 const BASE: UnknownVtbl = UnknownVtbl {
     query,
     add_ref: one,
@@ -486,6 +559,132 @@ unsafe extern "system" fn copy(
     IDYES
 }
 
+unsafe extern "system" fn command_factory_query(
+    _: This,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> Hresult {
+    // SAFETY: COM hands valid pointers.
+    unsafe {
+        let known = *iid == IID_UNKNOWN || *iid == IID_CLASS_FACTORY;
+        *out = if known {
+            &COMMAND_FACTORY as *const _ as *mut c_void
+        } else {
+            std::ptr::null_mut()
+        };
+        if known { S_OK } else { E_NOINTERFACE }
+    }
+}
+
+unsafe extern "system" fn command_create(
+    _: This,
+    _outer: This,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> Hresult {
+    // SAFETY: forwards COM's pointers.
+    unsafe { command_query(std::ptr::null_mut(), iid, out) }
+}
+
+unsafe extern "system" fn command_query(
+    _: This,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> Hresult {
+    // SAFETY: COM hands valid pointers.
+    unsafe {
+        let known = *iid == IID_UNKNOWN || *iid == IID_EXPLORER_COMMAND;
+        *out = if known {
+            &COMMAND as *const _ as *mut c_void
+        } else {
+            std::ptr::null_mut()
+        };
+        if known { S_OK } else { E_NOINTERFACE }
+    }
+}
+
+unsafe extern "system" fn command_title(_: This, _items: This, out: *mut *mut u16) -> Hresult {
+    let text: Vec<u16> = "PF command test"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: a block of the text's size from the allocator the caller frees it with.
+    unsafe {
+        let block = CoTaskMemAlloc(text.len() * 2) as *mut u16;
+        if block.is_null() {
+            *out = std::ptr::null_mut();
+            return E_FAIL;
+        }
+        std::ptr::copy_nonoverlapping(text.as_ptr(), block, text.len());
+        *out = block;
+    }
+    S_OK
+}
+
+unsafe extern "system" fn command_no_text(_: This, _items: This, out: *mut *mut u16) -> Hresult {
+    // SAFETY: COM hands a valid pointer.
+    unsafe { *out = std::ptr::null_mut() };
+    E_NOTIMPL
+}
+
+unsafe extern "system" fn command_name(_: This, out: *mut Guid) -> Hresult {
+    // SAFETY: COM hands a valid pointer.
+    unsafe { *out = CLSID_COMMAND };
+    S_OK
+}
+
+/// The command is there (ECS_ENABLED) when Windows gives leave to be slow (after 1.5 s with
+/// `pending-slow`; hidden after 1.5 s with `pending-hidden`). Asked without it,
+/// `command.txt` decides: `refuse-fast` fails, the `pending-` ones answer E_PENDING.
+unsafe extern "system" fn command_state(
+    _: This,
+    _items: This,
+    ok_to_be_slow: i32,
+    out: *mut u32,
+) -> Hresult {
+    const ECS_HIDDEN: u32 = 2;
+    let mode = std::fs::read_to_string(folder().join("command.txt")).unwrap_or_default();
+    let mode = mode.trim();
+    let slow = ok_to_be_slow != 0;
+    let answer = match (slow, mode) {
+        (false, "refuse-fast") => E_FAIL,
+        (false, "pending-fast" | "pending-slow" | "pending-hidden") => E_PENDING,
+        _ => S_OK,
+    };
+    if slow && (mode == "pending-slow" || mode == "pending-hidden") {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
+    let state = if slow && mode == "pending-hidden" {
+        ECS_HIDDEN
+    } else {
+        0 // ECS_ENABLED
+    };
+    // SAFETY: COM hands a valid pointer.
+    unsafe { *out = state };
+    enter(
+        "CommandState",
+        &format!("okToBeSlow={slow} answer={answer:#x} state={state}"),
+    );
+    answer
+}
+
+unsafe extern "system" fn command_invoke(_: This, _items: This, _bind: This) -> Hresult {
+    enter("CommandInvoke", "");
+    S_OK
+}
+
+unsafe extern "system" fn command_flags(_: This, out: *mut u32) -> Hresult {
+    // SAFETY: COM hands a valid pointer. 0 is ECF_DEFAULT.
+    unsafe { *out = 0 };
+    S_OK
+}
+
+unsafe extern "system" fn command_sub_commands(_: This, out: *mut *mut c_void) -> Hresult {
+    // SAFETY: COM hands a valid pointer.
+    unsafe { *out = std::ptr::null_mut() };
+    E_NOTIMPL
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn DllMain(module: isize, reason: u32, _: *mut c_void) -> i32 {
     const DLL_PROCESS_ATTACH: u32 = 1;
@@ -534,6 +733,10 @@ pub unsafe extern "system" fn DllGetClassObject(
 ) -> Hresult {
     // SAFETY: COM hands valid pointers.
     unsafe {
+        if *clsid == CLSID_COMMAND {
+            log("DllGetClassObject", "the menu command");
+            return command_factory_query(std::ptr::null_mut(), iid, out);
+        }
         if *clsid != CLSID_FAULT {
             *out = std::ptr::null_mut();
             return CLASS_E_CLASSNOTAVAILABLE;

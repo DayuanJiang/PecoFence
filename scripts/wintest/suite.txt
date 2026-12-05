@@ -256,6 +256,8 @@ submenu-kept-real  1   manual release 275-submenu-kept.ps1           --var Part=
 # Mail of 2026-12-01 (Open in Directory Opus): a chosen entry of Windows or of another program gets the icon's folder as Explorer gives its own: %W in an entry's command line and the working directory of the program it starts, also of a script run with 使用 PowerShell 运行 (five checks fail on 0.5.4); %1 %L %V %I, a DDE entry and Windows' own entries as before. Part O: Directory Opus installed.
 icon-menu-verbs    1   ec2    release icon-menu-verbs.ps1            --extra @shellext
 icon-menu-verbs-opus 3 manual release icon-menu-verbs.ps1            --var Part=O
+# After feedback #275 (0.5.5): the menu of an icon is built with the flag File Explorer builds its classic menu with (CMF_ASYNCVERBSTATE), so a packaged program's command that refuses the quick question for its state has no row (Bandizip's packaged 「Bandizip」 row, which is for the Windows 11 menu), and one that answers late no longer holds the menu: its row is grey until the answer and then enabled or gone. The test command is the test extension's second class as a loose package (needs developer mode: --devmode); Explorer's own classic menu is asked first (3 of 6 checks per menu style and 2 more fail on 0.5.5: 8 of 25).
+packaged-command   3   ec2    release packaged-command.ps1           --extra @shellext --devmode
 # Feedback #269 (0.5.2): a program's handler for its own kind of file that faults is not called by the start; the menu built in the background is for one file.
 shellext-kind      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=K
 owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scripts/wintest/assets/old-examples
