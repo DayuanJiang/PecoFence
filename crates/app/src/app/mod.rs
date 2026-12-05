@@ -592,6 +592,8 @@ pub struct App {
     web_env: Option<WebEnvironment>,
     /// The environment was asked for without a wait (`load_hosts`): where its answer comes.
     web_env_made: Option<Rc<Cell<Option<windows_core::Result<WebEnvironment>>>>>,
+    /// The fence windows whose web plugin page starts once the environment is there.
+    web_env_wanted: Vec<FenceId>,
     settings_class: WindowClass,
     /// 智能栅栏编辑器: its window class and the editor while it is open (one at a time).
     editor_class: WindowClass,
@@ -2521,6 +2523,7 @@ impl App {
             settings_ring: None,
             web_env: None,
             web_env_made: None,
+            web_env_wanted: Vec::new(),
             settings_class,
             editor_class,
             smart_editor: None,

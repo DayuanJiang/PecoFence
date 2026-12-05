@@ -66,15 +66,8 @@ pub fn user_data_folder() -> PathBuf {
 }
 
 impl WebEnvironment {
-    /// Made with a wait that reads this thread's messages (a web plugin's page).
-    pub fn create() -> Result<Self> {
-        let env = Environment::with_options(&Self::options())?;
-        tracing::debug!("settings: WebView2 environment ready");
-        Ok(Self { env })
-    }
-
-    /// Made without a wait: `done` gets it from the message loop (the settings window and
-    /// the smart fence editor, whose command returns at once).
+    /// Made without a wait: `done` gets it from the message loop, so the command that needs
+    /// it (the settings window, the smart fence editor, a web plugin's page) returns at once.
     pub fn create_async(done: impl FnOnce(Result<Self>) + 'static) -> Result<()> {
         Environment::with_options_async(&Self::options(), move |env| {
             tracing::debug!(ok = env.is_ok(), "settings: WebView2 environment ready");

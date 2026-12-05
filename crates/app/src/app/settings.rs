@@ -604,18 +604,17 @@ impl App {
     }
 
     /// Brings the browser and the page into the settings window and the smart fence editor,
-    /// a step at each call and never waiting for WebView2: when a window's frame is on
-    /// screen, and at every answer of WebView2 (`Command::BrowserStep`). Waiting inside the
-    /// command that opened the window took 2.8 s the first time and 0.3 s later, with every
-    /// other command queued behind it.
+    /// and WebView2's environment to the web plugin fences that wait for it
+    /// (`start_web_fence`), a step at each call and never waiting for WebView2: when a
+    /// window's frame is on screen, when a web plugin's page is to start, and at every answer
+    /// of WebView2 (`Command::BrowserStep`). Waiting inside the command that opened the
+    /// window took 2.8 s the first time and 0.3 s later, with every other command queued
+    /// behind it.
     pub(super) fn load_hosts(&mut self) {
         if let Some(made) = self.web_env_made.as_ref().and_then(|answer| answer.take()) {
             self.web_env_made = None;
             match made {
-                // A web plugin's page may have made one meanwhile (`ensure_web_env`).
-                Ok(env) => {
-                    self.web_env.get_or_insert(env);
-                }
+                Ok(env) => self.web_env = Some(env),
                 Err(e) => {
                     self.web_env_failed(&e);
                     // The tray has said why; the empty frames go again.
@@ -625,7 +624,7 @@ impl App {
                     if let Some(ed) = self.smart_editor.take() {
                         ed.host.close();
                     }
-                    return;
+                    return self.web_env_missing();
                 }
             }
         }
@@ -646,6 +645,9 @@ impl App {
             }
             return;
         };
+        for host in std::mem::take(&mut self.web_env_wanted) {
+            self.queue.push(Command::StartWebFence(host));
+        }
         // A window that is gone stays until its `WindowGone` takes it.
         if let Some(e) = self.settings.as_mut().and_then(|h| h.load(env).err()) {
             if let Some(host) = self.settings.take() {
@@ -667,31 +669,6 @@ impl App {
     pub(super) fn own_window_opened(&self) {
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
             a.own_window_opened();
-        }
-    }
-
-    /// The WebView2 environment for a web plugin's page, which needs it at once: made here
-    /// with a wait when no window has made it yet (`load_hosts` asks for the same one without
-    /// a wait). False when it cannot be made (the tray says why).
-    pub(super) fn ensure_web_env(&mut self) -> bool {
-        if self.web_env.is_some() {
-            return true;
-        }
-        match WebEnvironment::create() {
-            Ok(env) => {
-                self.web_env = Some(env);
-                true
-            }
-            // WebView2's wait for its callback pumps messages and ends with an error when it
-            // takes a WM_QUIT (the session ends): quit after all.
-            Err(_) if window::quit_posted() => {
-                window::post_quit(0);
-                false
-            }
-            Err(e) => {
-                self.web_env_failed(&e);
-                false
-            }
         }
     }
 

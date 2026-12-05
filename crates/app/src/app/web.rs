@@ -54,11 +54,13 @@ impl App {
         {
             return;
         }
-        // Made once, as for the settings window (it pumps messages until the browser is there).
-        if !self.ensure_web_env() {
-            tracing::warn!(fence = %shown, plugin = plugin.id, "web plugin: no WebView2, the fence says so");
-            self.web_pages.stopped.insert(shown, Stop::NoWebView2);
-            return self.push_tool_view(host);
+        // Made once and without a wait, as for the settings window: `load_hosts` asks for it
+        // and starts this fence's page when it is there (`web_env_missing` when it cannot be).
+        if self.web_env.is_none() {
+            if !self.web_env_wanted.contains(&host) {
+                self.web_env_wanted.push(host);
+            }
+            return self.load_hosts();
         }
         let version = (self.web_env.as_ref()).map_or(String::new(), |e| e.env.browser_version());
         if !pecofence_core::plugins::webview2_enough(&version) {
@@ -94,6 +96,18 @@ impl App {
         w.set_web(Some(web));
         // Its page may watch the media session or the programs.
         self.sync_media();
+    }
+
+    /// WebView2's environment could not be made: the web plugin fences that waited for it
+    /// say so.
+    pub(super) fn web_env_missing(&mut self) {
+        for host in std::mem::take(&mut self.web_env_wanted) {
+            if let Some(shown) = self.fences.get(&host).map(|w| w.active_fence()) {
+                tracing::warn!(fence = %shown, "web plugin: no WebView2, the fence says so");
+                self.web_pages.stopped.insert(shown, Stop::NoWebView2);
+                self.push_tool_view(host);
+            }
+        }
     }
 
     /// `push_tool_view` of a web plugin fence: why its page stopped, or 正在运行… until the page
