@@ -590,6 +590,8 @@ pub struct App {
     /// The fence Settings › 「栅栏」 is editing, which wears the selection ring (`group.rs`).
     settings_ring: Option<FenceId>,
     web_env: Option<WebEnvironment>,
+    /// The environment was asked for without a wait (`load_hosts`): where its answer comes.
+    web_env_made: Option<Rc<Cell<Option<windows_core::Result<WebEnvironment>>>>>,
     settings_class: WindowClass,
     /// 智能栅栏编辑器: its window class and the editor while it is open (one at a time).
     editor_class: WindowClass,
@@ -994,6 +996,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::DeviceLost
             | Command::RedrawAll
             | Command::WindowGone(_)
+            | Command::BrowserStep
             | Command::FadeOutDone(_)
             | Command::ToolShownChanged
             | Command::SettingsActivated
@@ -2517,6 +2520,7 @@ impl App {
             tip_drags: HashMap::new(),
             settings_ring: None,
             web_env: None,
+            web_env_made: None,
             settings_class,
             editor_class,
             smart_editor: None,
@@ -4246,6 +4250,7 @@ impl App {
                 // Dropping the window destroys it (RevokeDragDrop + DestroyWindow).
                 self.dying.retain(|w| w.hwnd() != hwnd);
             }
+            Command::BrowserStep => self.load_hosts(),
             Command::SettingsMessage(json) => self.on_settings_message(&json),
             Command::EditorMessage(json) => self.on_editor_message(&json),
             Command::Notice(card, event) => {

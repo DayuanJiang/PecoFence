@@ -738,6 +738,9 @@ pub enum Command {
         fence: FenceId,
         sort: pecofence_core::SortMode,
     },
+    /// WebView2 answered the settings window or the smart fence editor (its environment, a
+    /// window's controller): `App::load_hosts` goes on.
+    BrowserStep,
     /// JSON message from the settings page.
     SettingsMessage(String),
     /// JSON message from the smart fence editor's page.
