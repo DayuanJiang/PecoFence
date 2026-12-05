@@ -42,6 +42,108 @@ static CACHE_READY: AtomicBool = AtomicBool::new(false);
 /// The thread on which `prewarm` is building its menu, 0 when none is.
 static PREWARM_THREAD: AtomicU32 = AtomicU32::new(0);
 
+/// The thread that has Windows make a menu object or its entries right now, 0 when none does.
+static HANDLER_TURN: AtomicU32 = AtomicU32::new(0);
+/// A thread that kept its turn for longer than `TURN_WAIT`: no one waits for it again.
+static TURN_OVERDUE: AtomicU32 = AtomicU32::new(0);
+/// The longest a caller waits for another thread's turn.
+const TURN_WAIT: Duration = Duration::from_secs(2);
+
+/// One thread at a time has Windows create the menu extensions of the installed programs:
+/// held around each call that binds Windows' menu object or fills it (`BindToHandler`,
+/// `QueryContextMenu`), on whatever thread: the UI thread (an icon's menu, the menu of a
+/// search result, a verb by name, the "runas" check of a shortcut to a shell item), the
+/// start's worker (`prewarm`) and the worker that runs such a shortcut as administrator.
+/// TortoiseSVN's extension starts its libraries in `DllGetClassObject` with a counter that is
+/// not safe for two threads right after its DLLs were loaded: the second thread reads through
+/// a null pointer and the process ends with 0xc0000005 (found 2026-12-05 in the unit tests,
+/// see `one_shell_menu_test_at_a_time`). In the program that needed a right-click in the
+/// tenth of a second in which the start's worker builds its menu.
+///
+/// The wait ends after `TURN_WAIT` whatever the other thread does (an extension that hangs
+/// there), and that thread is not waited for again. While it waits a thread answers the calls
+/// other threads send to its windows (`answer_sent_messages`), so an extension on the other
+/// thread that sends a message to a PecoFence window does not wait for this wait to end. The
+/// turn is not kept while a chosen entry runs or while the menu shows. A thread that has the
+/// turn takes it again at no cost (a menu message that comes in while it builds a menu).
+struct HandlerTurn(bool);
+
+impl HandlerTurn {
+    fn take(by: &'static str) -> Self {
+        // SAFETY: plain FFI call.
+        let me = unsafe { GetCurrentThreadId() };
+        let started = Instant::now();
+        let mut waited_for = 0;
+        let mut for_prewarm = false;
+        let mut gave_up = false;
+        let mine = loop {
+            match HANDLER_TURN.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => break true,
+                Err(holder) if holder == me => break false,
+                Err(holder) => {
+                    if TURN_OVERDUE.load(Ordering::Acquire) == holder {
+                        break false;
+                    }
+                    waited_for = holder;
+                    for_prewarm |= PREWARM_THREAD.load(Ordering::Relaxed) == holder;
+                    if started.elapsed() >= TURN_WAIT {
+                        TURN_OVERDUE.store(holder, Ordering::Release);
+                        gave_up = true;
+                        break false;
+                    }
+                    answer_sent_messages();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        };
+        if waited_for != 0 {
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            if gave_up {
+                tracing::warn!(
+                    ms,
+                    by,
+                    for_prewarm,
+                    on_prewarm = prewarming_here(),
+                    "shell menu: another thread has had Windows build a menu for too long; this one goes on beside it and no later one waits for it"
+                );
+            } else {
+                tracing::info!(
+                    ms,
+                    by,
+                    for_prewarm,
+                    on_prewarm = prewarming_here(),
+                    "shell menu: waited for its turn while another thread had Windows build a menu"
+                );
+            }
+        }
+        Self(mine)
+    }
+}
+
+impl Drop for HandlerTurn {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: plain FFI call.
+            let me = unsafe { GetCurrentThreadId() };
+            let _ = TURN_OVERDUE.compare_exchange(me, 0, Ordering::AcqRel, Ordering::Acquire);
+            HANDLER_TURN.store(0, Ordering::Release);
+        }
+    }
+}
+
+/// Lets Windows run the calls other threads sent to this thread's windows (`SendMessage` from
+/// another thread waits until the window's thread asks for messages). No posted message is
+/// taken out or handled.
+fn answer_sent_messages() {
+    const PM_NOREMOVE: u32 = 0;
+    const PM_QS_SENDMESSAGE: u32 = 0x0040 << 16;
+    let mut msg = MSG::default();
+    // SAFETY: a live out value; with these flags Windows only delivers sent messages.
+    unsafe {
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    }
+}
+
 /// Whether the calling thread is `prewarm`'s, in the middle of its menu: a crash here is a
 /// crash while Windows' menu for a file was built, as at a right-click (crashlog's line
 /// says `command=Prewarm`).
@@ -71,6 +173,7 @@ impl ShellContextMenu {
             if pidls.is_empty() {
                 return Err(Error::from_hresult(E_FAIL));
             }
+            let _turn = HandlerTurn::take("bind");
             // SAFETY: the array copies the id lists; BHID_SFUIObject yields the UI object of the
             // common parent folder for all items.
             unsafe {
@@ -100,13 +203,15 @@ impl ShellContextMenu {
         }
         let work_folders_out = WorkFoldersOut::new();
         let pidls = [pidl as LPCITEMIDLIST];
+        let turn = HandlerTurn::take("bind");
         // SAFETY: the array copies the id list; BHID_SFUIObject yields its UI object.
         let menu = unsafe {
             let array: IShellItemArray = SHCreateShellItemArrayFromIDLists(&pidls)?;
             array.BindToHandler(None, &BHID_SFUIObject)
-        }?;
+        };
+        drop(turn);
         Ok(Self {
-            menu,
+            menu: menu?,
             first: 0,
             end: 0,
             _work_folders_out: work_folders_out,
@@ -122,11 +227,13 @@ impl ShellContextMenu {
         // SAFETY: temporary menu owned and destroyed here.
         let hmenu = unsafe { CreatePopupMenu() };
         let found = (|| {
+            let turn = HandlerTurn::take("verb check");
             // SAFETY: hmenu is the menu created above.
             let hr = unsafe {
                 self.menu
                     .QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_OPTIMIZEFORINVOKE)
             };
+            drop(turn);
             crate::fpu::restore("QueryContextMenu");
             if hr.is_err() {
                 return false;
@@ -171,8 +278,10 @@ impl ShellContextMenu {
             flags |= CMF_EXTENDEDVERBS as u32;
         }
         wait_for_handler_cache();
+        let turn = HandlerTurn::take("menu");
         // SAFETY: hmenu is a valid menu owned by the caller.
         let hr = unsafe { self.menu.QueryContextMenu(hmenu, index, first, last, flags) };
+        drop(turn);
         crate::fpu::restore("QueryContextMenu");
         if hr.is_err() {
             return Err(Error::from_hresult(hr));
@@ -365,11 +474,14 @@ impl ShellContextMenu {
         // SAFETY: temporary menu owned and destroyed here.
         let hmenu = unsafe { CreatePopupMenu() };
         let result = (|| -> Result<()> {
+            // The turn is for the entries only: the verb below may show a window and take long.
+            let turn = HandlerTurn::take("verb by name");
             // SAFETY: hmenu is the menu created above.
             let hr = unsafe {
                 self.menu
                     .QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_OPTIMIZEFORINVOKE)
             };
+            drop(turn);
             crate::fpu::restore("QueryContextMenu");
             if hr.is_err() {
                 return Err(Error::from_hresult(hr));
@@ -1004,8 +1116,10 @@ impl Drop for WorkFoldersOut {
 /// global pool, and that thread reads through the null pool (CI of PR #299, 2026-12-05: the
 /// test program ended with 0xc0000005 while `binds_and_populates_for_a_file` and
 /// `a_namespace_shortcut_is_offered_only_with_the_runas_verb` ran side by side; reproduced on
-/// Windows Server 2022 with TortoiseSVN 1.15.0). PecoFence itself keeps the extensions loaded:
-/// the UI thread's apartment lasts, and the start's worker pins what it loaded (`prewarm`).
+/// Windows Server 2022 with TortoiseSVN 1.15.0). The program's own calls take turns too
+/// (`HandlerTurn`); this one also covers the end of the test's thread, where its apartment
+/// unloads the extensions, which the program's threads that build menus do not do: the UI
+/// thread's apartment lasts, and the start's worker pins what it loaded (`prewarm`).
 #[cfg(test)]
 pub(crate) fn one_shell_menu_test_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1051,6 +1165,46 @@ mod tests {
         with_missing.push(missing.as_path());
         assert!(folder_children(&with_missing).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The turn: a second thread waits until the first lets go, and the thread that has it
+    /// takes it again without waiting and without giving it away when the inner one ends.
+    #[test]
+    fn one_thread_at_a_time_has_the_turn_and_takes_it_again_itself() {
+        let outer = HandlerTurn::take("test");
+        assert!(outer.0, "a free turn (or one waited for) is this thread's");
+        // SAFETY: plain FFI call.
+        let me = unsafe { GetCurrentThreadId() };
+        assert_eq!(HANDLER_TURN.load(Ordering::Acquire), me);
+        {
+            let inner = HandlerTurn::take("test");
+            assert!(!inner.0, "taken again by its holder: not a second owner");
+        }
+        assert_eq!(
+            HANDLER_TURN.load(Ordering::Acquire),
+            me,
+            "the inner one gave nothing away"
+        );
+        let (about_to_wait, waiting) = std::sync::mpsc::channel();
+        let other = std::thread::spawn(move || {
+            let started = Instant::now();
+            about_to_wait.send(()).unwrap();
+            let turn = HandlerTurn::take("test");
+            (turn.0, started.elapsed())
+        });
+        waiting.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        drop(outer);
+        let (owned, waited) = other.join().unwrap();
+        assert!(owned, "the waiting thread got the turn");
+        assert!(
+            waited >= Duration::from_millis(60),
+            "it waited for the holder: {waited:?}"
+        );
+        assert!(
+            waited < TURN_WAIT,
+            "and not for the longest wait: {waited:?}"
+        );
     }
 
     /// Binds Explorer's menu for a real file and merges it into a fresh popup menu.
