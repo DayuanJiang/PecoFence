@@ -3242,7 +3242,9 @@ impl App {
                     })
                 };
                 let before = saved(&self.state);
+                let was_docked = self.docked_top(fence);
                 self.record_bounds(fence, rect, rolled, expanded, "user");
+                self.settings_follow_dock(fence, was_docked);
                 // A move or resize (a roll keeps the expanded rect): Ctrl+Z puts it back.
                 if let Some(before) = before
                     && saved(&self.state).is_some_and(|after| after != before)

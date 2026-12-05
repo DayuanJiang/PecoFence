@@ -950,7 +950,7 @@
       <div class="card" id="fenceDesktopLayout"><div class="l"><span class="ic">&#xE80A;</span><div><div class="t">像桌面一样排列</div><div class="s">图标像 Windows 桌面上一样从屏幕左上角一列一列往下排，绕开其他栅栏。关闭后“桌面”变回普通栅栏，可以移动和调整大小</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="desktopLayout"></div></div>
       <div class="card" id="fenceFreePlacement"><div class="l"><span class="ic" data-alt="&#xE759;">&#xE7C2;</span><div><div class="t">自由摆放</div><div class="s">图标拖到桌面上哪里，就停在哪个格子里，像 Windows 桌面关闭“自动排列图标”时一样。关闭后图标按顺序排列</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="freePlacement"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE74A;</span><div><div class="t">停靠到屏幕顶部</div><div class="s">贴到屏幕顶边并收起，鼠标悬停时展开，像一个下拉抽屉</div></div></div><button id="fenceDock">停靠</button></div>
-      <div class="card"><div class="l"><span class="ic">&#xE74A;</span><div><div class="t">悬停展开时显示在窗口前面</div><div class="s">停靠在屏幕顶部时，悬停展开的栅栏会临时显示在普通窗口前面，键盘焦点留在原窗口</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="raiseOnHover"></div></div>
+      <div class="card" id="fenceRaiseOnHover" hidden><div class="l"><span class="ic">&#xE74A;</span><div><div class="t">悬停展开时显示在窗口前面</div><div class="s">停靠在屏幕顶部时，悬停展开的栅栏会临时显示在普通窗口前面，键盘焦点留在原窗口</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="raiseOnHover"></div></div>
       <div class="card" id="fenceOpenFolders"><div class="l"><span class="ic">&#xE838;</span><div><div class="t">双击文件夹或文件夹快捷方式时在此栅栏内打开</div><div class="s">在栅栏里显示文件夹的内容，点向上箭头或按 Backspace 回到原来的图标</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="openFoldersInside"></div></div>
       <div id="fencePortalGroup">
       <h3 id="fencePortalHeading"></h3>
@@ -2746,6 +2746,9 @@
     document.getElementById('fenceAutoHeight').style.display = f.tool ? 'none' : '';
     // 文字大小: notes and script fences (a clock's text follows the fence size).
     document.getElementById('fenceTextSize').style.display = f.tool && (f.tool.kind === 'note' || f.tool.kind === 'script') ? '' : 'none';
+    // 悬停展开时显示在窗口前面 is about a fence docked at the top of the screen: it comes in under
+    // 停靠到屏幕顶部 when the fence is docked and goes when it is opened for good or moved away.
+    reveal(document.getElementById('fenceRaiseOnHover'), !!f.dockedTop);
     document.getElementById('fenceDesktopLayout').style.display = f.kind === 'inbox' ? '' : 'none';
     // 自由摆放 is a way of 像桌面一样排列 (a 「桌面」 with tabs stays a fence).
     reveal(document.getElementById('fenceFreePlacement'), f.kind === 'inbox' && !!f.desktopLayout && !f.tabbed);

@@ -1016,6 +1016,8 @@ impl App {
             "locked": h.locked,
             "expandUpward": h.expand_upward,
             "raiseOnHover": h.raise_on_hover,
+            // Docked at the top: only then the page shows 「悬停展开时显示在窗口前面」.
+            "dockedTop": self.docked_top(host_id),
             "excludeFromQuickHide": h.exclude_from_quick_hide,
             "opacity": opacity,
             "tint": tint.map(hex),
