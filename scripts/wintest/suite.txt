@@ -559,6 +559,8 @@ menu-style-switch  2   ec2    debug   menu-style-switch.ps1
 menu-default       3   ec2    release menu-default.ps1
 # 设置窗口的说明文字: the rows' lines of text are tips of info marks (real pointer and keyboard, 简体中文 and Deutsch, light and dark).
 settings-info-tips 5   ec2    debug   settings-info-tips.ps1
+# 栅栏间距 in Settings (GitHub #269 item 4, PR #289): 1 px and 2 px in the list, a gap that is no preset shows as itself by its size, fences rest 1, 2 and 5 px apart.
+settings-gap       1   ec2    debug   settings-gap.ps1
 # Feedback #252 (with #168, GitHub #187): the wallpaper stayed black after WPS Office opened a file while Windows' icons are hidden (WPS's two 0x052C messages to Progman hide Explorer's wallpaper layer); PecoFence asks Explorer for the layer again. Manual: a Windows Server 2019 or 2022 box with pf on the console session (no RDP), see the steps file's header (parts A, B and W fail on 0.5.3).
 fb252-wallpaper    4   manual release fb252-wps-wallpaper-layer.ps1
 # Feedback #267: a folder fence on a share whose server sends no change notices shows a file that comes later within a minute, as the pointer comes onto the fence and on F5 (on 7e36b258 never, F5 or not); with --var Block=1 the fences go on answering while the server does not. Manual: a Samba share and a loop on its server that stands in for the scanner (the steps file's header).
