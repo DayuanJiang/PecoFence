@@ -22,6 +22,16 @@ const PROGRESS_CLASS: &str = "OperationStatusWindow";
 /// the foreground back to the window that had it (`on_own_foreground`), for every file
 /// operation Windows runs here, whoever started it. A progress window that shows keeps the
 /// foreground.
+///
+/// Only the first time a progress window comes to the front is it the hidden one of the
+/// operation's start. An operation that takes more than a second brings the same window to
+/// the front again to show it, and for a few milliseconds the window is in front and not yet
+/// on screen (the event comes 1 ms before the window is in front, the window shows 3 to 20 ms
+/// later). A look in that moment took the foreground back for the fence (0.5.2 to 0.5.5: the
+/// UI thread had been busy for some milliseconds), and from then on the fence was the window
+/// in front without being the active one: the progress window showed behind it, and when the
+/// copy was over the fence kept its selection colour while Ctrl+C, Delete and F2 went nowhere
+/// until a click. So a window gives the foreground back once.
 pub(super) fn watch_progress_windows() -> Option<WinEventHook> {
     let hook = WinEventHook::install_own(
         winevent::SYSTEM_FOREGROUND,
@@ -36,16 +46,42 @@ pub(super) fn watch_progress_windows() -> Option<WinEventHook> {
     hook.ok()
 }
 
+thread_local! {
+    /// The progress windows that came to the front already (`first_coming`).
+    static CAME_TO_FRONT: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether `window` comes to the front for the first time. `seen` holds the windows that came
+/// before; the ones that are gone (`alive`) leave it.
+pub(super) fn first_coming(
+    seen: &mut Vec<isize>,
+    window: isize,
+    alive: impl Fn(isize) -> bool,
+) -> bool {
+    seen.retain(|&w| alive(w));
+    let first = !seen.contains(&window);
+    if first {
+        seen.push(window);
+    }
+    first
+}
+
 /// A window of this process came to the front (`watch_progress_windows`). A hidden progress
 /// window gives the foreground to the window that was in front right before it, ours or
 /// another program's (a file dropped from File Explorer leaves Explorer in front), if that
 /// window still shows and takes input; else to the window that owns the operation, else to the
-/// desktop.
+/// desktop. A progress window that comes to the front again is being shown by Windows and
+/// keeps the foreground.
 fn on_own_foreground(front: HWND) {
     if desktop::class_name(front) != PROGRESS_CLASS {
         crate::anchor::note_front(front);
         return;
     }
+    let first = CAME_TO_FRONT.with_borrow_mut(|seen| {
+        first_coming(seen, front.0 as isize, |w| {
+            desktop::is_window(HWND(w as *mut core::ffi::c_void))
+        })
+    });
     let shows = desktop::is_visible(front);
     let still_front = desktop::foreground_window() == front;
     let candidates = [
@@ -59,9 +95,13 @@ fn on_own_foreground(front: HWND) {
         (shown, shown && desktop::is_enabled(w))
     });
     let to = foreground_after_progress(states);
-    let given =
-        !shows && still_front && to.is_some_and(|i| window::claim_foreground(candidates[i]));
+    let given = first
+        && !shows
+        && still_front
+        && to.is_some_and(|i| window::claim_foreground(candidates[i]));
     tracing::info!(
+        // false: this window came to the front before; Windows is showing it now.
+        first,
         shows,
         still_front,
         // 0: the window in front before, 1: the operation's owner, 2: the desktop.
