@@ -29,14 +29,14 @@
 #      entries at the second right-click, no helper died); an answer after its limit does not
 #      touch the next menu; a submenu whose rows come after it opened; an entry its handler
 #      draws, with and without text
-#   P  属性 in a process of its own: 300 files, the Recycle Bin, This PC (Settings opens), and
-#      a property sheet handler that crashes
+#   P  属性 in a process of its own: 300 files, the Recycle Bin, This PC (Settings opens), a
+#      property sheet handler that crashes, and the keyboard back with the fence after a sheet
 #   S  a big 发送到 › Compressed (zipped) folder job, then a crash in the next menu: the zip is
 #      whole (needs 3 GB free)
 #   V  PecoFence run elevated (a Hyper-V guest: run-hyperv.sh --elevated --var Part=V): the
 #      helper is elevated, a menu and 属性 work
-# A UAC prompt from a Windows entry: tests/284-uac-prompt.ps1 (its "Merge" way). A second monitor
-# at another scale: by hand, with mon2.ps1.
+# A UAC prompt from a Windows entry: tests/284-uac-prompt.ps1 (its way "a Windows entry of the
+# menu"). A second monitor at another scale: by hand, with mon2.ps1.
 # Parts: run.sh --var Part=E ... (default: EHWTCLP). About 14 minutes in all.
 $PfAllowLogErrors = $true
 if (-not $Part) { $Part = 'EHWTCLP' }
