@@ -144,6 +144,9 @@ pub(super) struct SmartState {
     /// the desktop's batch: a change (or an overflow) there never syncs the desktop.
     watchers: HashMap<(FenceId, PathBuf), (bool, DirWatcher)>,
     changed: Arc<Mutex<HashSet<FenceId>>>,
+    /// Watches of folders on a share, which are started on a thread of their own: the tries
+    /// that failed so far, and when the next one is due (None: one is under way).
+    share_watches: HashMap<(FenceId, PathBuf), (u32, Option<Instant>)>,
     /// Fences to run again when `TIMER_SMART_SOON` fires, and whether a second run follows.
     soon: HashSet<FenceId>,
     again: bool,
@@ -180,6 +183,7 @@ impl Default for SmartState {
             in_flight: None,
             waiting: VecDeque::new(),
             watchers: HashMap::new(),
+            share_watches: HashMap::new(),
             changed: Arc::new(Mutex::new(HashSet::new())),
             soon: HashSet::new(),
             again: false,
@@ -832,27 +836,20 @@ impl App {
                     .iter()
                     .any(|(wid, wdir, sub)| wid == id && wdir == dir && sub == tree)
         });
+        (self.smart.share_watches)
+            .retain(|(id, dir), _| wanted.iter().any(|(wid, wdir, _)| wid == id && wdir == dir));
         for (id, dir, subfolders) in wanted {
             if self.smart.watchers.contains_key(&(id, dir.clone())) {
                 continue;
             }
-            let changed = self.smart.changed.clone();
-            let control = self.control.hwnd().0 as isize;
-            // Every event of this watcher lies in a folder of the fence: the fence is all it names.
-            let on_events = move |events: Vec<FsEvent>| {
-                if events.iter().any(|e| matches!(e, FsEvent::Overflow)) {
-                    tracing::info!(%id, "smart fence watcher overflowed; its search runs again");
-                }
-                if let Ok(mut c) = changed.lock() {
-                    c.insert(id);
-                }
-                window::post_message(
-                    HWND(control as *mut core::ffi::c_void),
-                    crate::commands::WM_APP_SMART_FS,
-                    0,
-                    0,
-                );
-            };
+            // Opening a folder on a share waits until the network gives up when its server
+            // does not answer, and this runs at every change and once a minute: such a fence
+            // kept every fence waiting for 53.9 s of each minute in a test.
+            if super::sync::on_share(&dir) {
+                self.watch_smart_share(id, dir, subfolders);
+                continue;
+            }
+            let on_events = self.smart_watch_events(id);
             let started = if subfolders {
                 DirWatcher::start_tree(&dir, on_events)
             } else {
@@ -866,6 +863,79 @@ impl App {
                 Err(e) => {
                     tracing::warn!(%id, dir = %dir.display(), error = %e, "smart fence watcher failed")
                 }
+            }
+        }
+    }
+
+    /// What a smart fence's watcher does with a batch. Every event of the watcher lies in a
+    /// folder of the fence: the fence is all it names.
+    fn smart_watch_events(&self, id: FenceId) -> impl Fn(Vec<FsEvent>) + Send + 'static {
+        let changed = self.smart.changed.clone();
+        let control = self.control.hwnd().0 as isize;
+        move |events: Vec<FsEvent>| {
+            if events.iter().any(|e| matches!(e, FsEvent::Overflow)) {
+                tracing::info!(%id, "smart fence watcher overflowed; its search runs again");
+            }
+            if let Ok(mut c) = changed.lock() {
+                c.insert(id);
+            }
+            window::post_message(
+                HWND(control as *mut core::ffi::c_void),
+                crate::commands::WM_APP_SMART_FS,
+                0,
+                0,
+            );
+        }
+    }
+
+    /// The watch of a smart fence's folder on a share, started on a thread of its own. One try
+    /// at a time; a try that failed is made again later and later, as a folder fence's
+    /// (`back_off_watcher`).
+    fn watch_smart_share(&mut self, id: FenceId, dir: PathBuf, subfolders: bool) {
+        let key = (id, dir.clone());
+        let failures = match self.smart.share_watches.get(&key) {
+            Some((_, None)) => return,
+            Some((_, Some(due))) if *due > Instant::now() => return,
+            tried => tried.map_or(0, |(n, _)| *n),
+        };
+        self.smart.share_watches.insert(key, (failures, None));
+        let on_events = self.smart_watch_events(id);
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        std::thread::spawn(move || {
+            let started = if subfolders {
+                DirWatcher::start_tree(&dir, on_events)
+            } else {
+                DirWatcher::start(&dir, on_events)
+            };
+            let started = started.map_err(|e| e.to_string());
+            let job: super::light_host::UiJob = Box::new(move |app: &mut App| {
+                app.smart_share_watched(id, dir, subfolders, started)
+            });
+            Self::post_job(&jobs, control, job);
+        });
+    }
+
+    /// The try of `watch_smart_share` is back.
+    fn smart_share_watched(
+        &mut self,
+        id: FenceId,
+        dir: PathBuf,
+        subfolders: bool,
+        started: std::result::Result<DirWatcher, String>,
+    ) {
+        let key = (id, dir.clone());
+        match started {
+            Ok(w) if w.is_running() => {
+                tracing::info!(%id, dir = %dir.display(), subfolders, "smart fence watcher started");
+                self.smart.share_watches.remove(&key);
+                self.smart.watchers.insert(key, (subfolders, w));
+            }
+            failed => {
+                let failures = self.smart.share_watches.get(&key).map_or(1, |(n, _)| n + 1);
+                let wait = Duration::from_secs(60 << failures.min(6));
+                tracing::warn!(%id, place = shell::path_place(&dir), error = failed.err().as_deref(), failures, wait_s = wait.as_secs(), "smart fence watcher on a share failed; it is tried again later");
+                let due = Some(Instant::now() + wait);
+                self.smart.share_watches.insert(key, (failures, due));
             }
         }
     }
@@ -1048,7 +1118,8 @@ impl App {
         let (Some(key), [folder]) = (spec.template.clone(), spec.folders.as_slice()) else {
             return;
         };
-        if Path::new(&folder).is_dir() {
+        // A folder on a share is not asked for here, once a minute on the UI thread.
+        if super::sync::on_share(Path::new(&folder)) || Path::new(&folder).is_dir() {
             return;
         }
         let found = Template::parse(&key)
