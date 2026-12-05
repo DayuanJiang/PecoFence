@@ -464,6 +464,7 @@ name = "pecofence-platform"
 version = "0.5.5"
 dependencies = [
  "pecofence-core",
+ "pecofence-ipc",
  "tracing",
  "windows-core",
  "windows-future",

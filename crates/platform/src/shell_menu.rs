@@ -7,6 +7,7 @@
 
 use crate::bindings::*;
 use crate::wide::to_wide;
+use pecofence_ipc::shell::{Entry, Picture, Sub};
 use std::cell::RefCell;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
@@ -39,99 +40,10 @@ const CACHE_WAIT: Duration = Duration::from_secs(2);
 /// `prepare_handler_cache` got the cache started (its library icon came back).
 static CACHE_READY: AtomicBool = AtomicBool::new(false);
 
-/// The thread on which `prewarm` is building its menu, 0 when none is.
+/// The thread on which [`prewarm_now`] is building its menu, 0 when none is.
 static PREWARM_THREAD: AtomicU32 = AtomicU32::new(0);
 
-/// The thread that has Windows make a menu object or its entries right now, 0 when none does.
-static HANDLER_TURN: AtomicU32 = AtomicU32::new(0);
-/// A thread that kept its turn for longer than `TURN_WAIT`: no one waits for it again.
-static TURN_OVERDUE: AtomicU32 = AtomicU32::new(0);
-/// The longest a caller waits for another thread's turn.
-const TURN_WAIT: Duration = Duration::from_secs(2);
-
-/// One thread at a time has Windows create the menu extensions of the installed programs:
-/// held around each call that binds Windows' menu object or fills it (`BindToHandler`,
-/// `QueryContextMenu`), on whatever thread: the UI thread (an icon's menu, the menu of a
-/// search result, a verb by name, the "runas" check of a shortcut to a shell item), the
-/// start's worker (`prewarm`) and the worker that runs such a shortcut as administrator.
-/// TortoiseSVN's extension starts its libraries in `DllGetClassObject` with a counter that is
-/// not safe for two threads right after its DLLs were loaded: the second thread reads through
-/// a null pointer and the process ends with 0xc0000005 (found 2026-12-05 in the unit tests,
-/// see `one_shell_menu_test_at_a_time`). In the program that needed a right-click in the
-/// tenth of a second in which the start's worker builds its menu.
-///
-/// The wait ends after `TURN_WAIT` whatever the other thread does (an extension that hangs
-/// there), and that thread is not waited for again. While it waits a thread answers the calls
-/// other threads send to its windows (`window::answer_sent_messages`), so an extension on the other
-/// thread that sends a message to a PecoFence window does not wait for this wait to end. The
-/// turn is not kept while a chosen entry runs or while the menu shows. A thread that has the
-/// turn takes it again at no cost (a menu message that comes in while it builds a menu).
-struct HandlerTurn(bool);
-
-impl HandlerTurn {
-    fn take(by: &'static str) -> Self {
-        // SAFETY: plain FFI call.
-        let me = unsafe { GetCurrentThreadId() };
-        let started = Instant::now();
-        let mut waited_for = 0;
-        let mut for_prewarm = false;
-        let mut gave_up = false;
-        let mine = loop {
-            match HANDLER_TURN.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => break true,
-                Err(holder) if holder == me => break false,
-                Err(holder) => {
-                    if TURN_OVERDUE.load(Ordering::Acquire) == holder {
-                        break false;
-                    }
-                    waited_for = holder;
-                    for_prewarm |= PREWARM_THREAD.load(Ordering::Relaxed) == holder;
-                    if started.elapsed() >= TURN_WAIT {
-                        TURN_OVERDUE.store(holder, Ordering::Release);
-                        gave_up = true;
-                        break false;
-                    }
-                    crate::window::answer_sent_messages();
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            }
-        };
-        if waited_for != 0 {
-            let ms = started.elapsed().as_secs_f64() * 1000.0;
-            if gave_up {
-                tracing::warn!(
-                    ms,
-                    by,
-                    for_prewarm,
-                    on_prewarm = prewarming_here(),
-                    "shell menu: another thread has had Windows build a menu for too long; this one goes on beside it and no later one waits for it"
-                );
-            } else {
-                tracing::info!(
-                    ms,
-                    by,
-                    for_prewarm,
-                    on_prewarm = prewarming_here(),
-                    "shell menu: waited for its turn while another thread had Windows build a menu"
-                );
-            }
-        }
-        Self(mine)
-    }
-}
-
-impl Drop for HandlerTurn {
-    fn drop(&mut self) {
-        if self.0 {
-            // SAFETY: plain FFI call.
-            let me = unsafe { GetCurrentThreadId() };
-            let _ = TURN_OVERDUE.compare_exchange(me, 0, Ordering::AcqRel, Ordering::Acquire);
-            HANDLER_TURN.store(0, Ordering::Release);
-        }
-    }
-}
-
-/// Whether the calling thread is `prewarm`'s, in the middle of its menu: a crash here is a
+/// Whether the calling thread is in the middle of [`prewarm_now`]'s menu: a crash here is a
 /// crash while Windows' menu for a file was built, as at a right-click (crashlog's line
 /// says `command=Prewarm`).
 pub(crate) fn prewarming_here() -> bool {
@@ -160,7 +72,6 @@ impl ShellContextMenu {
             if pidls.is_empty() {
                 return Err(Error::from_hresult(E_FAIL));
             }
-            let _turn = HandlerTurn::take("bind");
             // SAFETY: the array copies the id lists; BHID_SFUIObject yields the UI object of the
             // common parent folder for all items.
             unsafe {
@@ -190,13 +101,11 @@ impl ShellContextMenu {
         }
         let work_folders_out = WorkFoldersOut::new();
         let pidls = [pidl as LPCITEMIDLIST];
-        let turn = HandlerTurn::take("bind");
         // SAFETY: the array copies the id list; BHID_SFUIObject yields its UI object.
         let menu = unsafe {
             let array: IShellItemArray = SHCreateShellItemArrayFromIDLists(&pidls)?;
             array.BindToHandler(None, &BHID_SFUIObject)
         };
-        drop(turn);
         Ok(Self {
             menu: menu?,
             first: 0,
@@ -214,13 +123,11 @@ impl ShellContextMenu {
         // SAFETY: temporary menu owned and destroyed here.
         let hmenu = unsafe { CreatePopupMenu() };
         let found = (|| {
-            let turn = HandlerTurn::take("verb check");
             // SAFETY: hmenu is the menu created above.
             let hr = unsafe {
                 self.menu
                     .QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_OPTIMIZEFORINVOKE)
             };
-            drop(turn);
             crate::fpu::restore("QueryContextMenu");
             if hr.is_err() {
                 return false;
@@ -265,10 +172,8 @@ impl ShellContextMenu {
             flags |= CMF_EXTENDEDVERBS as u32;
         }
         wait_for_handler_cache();
-        let turn = HandlerTurn::take("menu");
         // SAFETY: hmenu is a valid menu owned by the caller.
         let hr = unsafe { self.menu.QueryContextMenu(hmenu, index, first, last, flags) };
-        drop(turn);
         crate::fpu::restore("QueryContextMenu");
         if hr.is_err() {
             return Err(Error::from_hresult(hr));
@@ -461,14 +366,11 @@ impl ShellContextMenu {
         // SAFETY: temporary menu owned and destroyed here.
         let hmenu = unsafe { CreatePopupMenu() };
         let result = (|| -> Result<()> {
-            // The turn is for the entries only: the verb below may show a window and take long.
-            let turn = HandlerTurn::take("verb by name");
             // SAFETY: hmenu is the menu created above.
             let hr = unsafe {
                 self.menu
                     .QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_OPTIMIZEFORINVOKE)
             };
-            drop(turn);
             crate::fpu::restore("QueryContextMenu");
             if hr.is_err() {
                 return Err(Error::from_hresult(hr));
@@ -553,80 +455,37 @@ pub fn prepare_handler_cache() {
     }
 }
 
-/// Builds the shell's menu for one file once on a worker thread, `after` from now, and
-/// drops it unseen: the first item menu after a start loads every menu extension of the
-/// installed programs, which took 0.5 to 0.9 s on a PC with many of them (the later menus 60 to
-/// 180 ms), and that loading is done here instead. The modules it loaded are pinned: the
-/// worker's COM apartment would unload the extensions again when it ends, while those the UI
-/// thread loads stay anyway. Only once `prepare_handler_cache` got the handler cache started,
-/// and only for a file: a folder's menu runs Windows' 「包含到库中」 helper, where the 0.2.4
-/// freeze started (see there). A shortcut's menu is built from its target's, so a shortcut to
-/// a folder is a folder here: `pick` chooses the file on the worker (it may read shortcut
-/// targets and ask the disk; COM is initialized), None when no file fits.
-/// One file and no more: 0.5.2 went on to one file of each other kind in the fences, and a
-/// kind's own handlers then ran two seconds after every start without the user having touched
-/// a file of that kind. Where one of them faults (AutoCAD's property handler for its
-/// drawings, feedback #269) the run ended there, and the next one left Windows' part out of
-/// every item menu.
-pub fn prewarm(
-    pick: impl FnOnce() -> Option<std::path::PathBuf> + Send + 'static,
-    after: Duration,
-) {
-    let spawned = std::thread::Builder::new()
-        .name("shell menu prewarm".into())
-        .spawn(move || {
-            std::thread::sleep(after);
-            wait_for_handler_cache();
-            if !CACHE_READY.load(Ordering::Acquire) {
-                tracing::info!("shell menu not prewarmed: the handler cache is not prepared");
-                return;
-            }
-            let _sta = crate::com::OleGuard::init();
-            let Some(path) = pick() else {
-                tracing::info!("shell menu not prewarmed: no file on the desktop fits");
-                return;
-            };
-            let _loads = LoadWatch::new("Prewarm");
-            let started = Instant::now();
-            let before = loaded_modules();
-            // SAFETY: plain FFI call.
-            PREWARM_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
-            let built = (|| -> Result<u32> {
-                let mut menu = ShellContextMenu::for_paths(&[path.as_path()])?;
-                // SAFETY: a menu of our own, destroyed below; ids as the item menu hands out.
-                let hmenu = unsafe { CreatePopupMenu() };
-                let n = menu.populate(hmenu, 0, 0x1000, 0x6FFF, false);
-                // SAFETY: as above.
-                let _ = unsafe { DestroyMenu(hmenu) };
-                n
-            })();
-            PREWARM_THREAD.store(0, Ordering::Relaxed);
-            let mut pinned = 0;
-            for module in loaded_modules() {
-                if before.contains(&module) {
-                    continue;
-                }
-                let mut out = HMODULE::default();
-                // SAFETY: `module` is the base address of a module loaded in this process.
-                let ok = unsafe {
-                    GetModuleHandleExW(
-                        (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN)
-                            as u32,
-                        PCWSTR(module.0 as *const u16),
-                        &mut out,
-                    )
-                };
-                pinned += ok.as_bool() as u32;
-            }
-            let ms = started.elapsed().as_millis() as u64;
-            match built {
-                Ok(shell_ids) => tracing::info!(ms, shell_ids, pinned, "shell menu prewarmed"),
-                Err(e) => tracing::warn!(ms, pinned, error = %e, "shell menu prewarm failed"),
-            }
-        });
-    if let Err(e) = spawned {
-        tracing::warn!(error = %e, "shell menu prewarm thread failed to start");
+/// Builds Windows' menu for `paths` once on the calling thread and lets go of it unseen: the
+/// first item menu after a start loads every menu extension of the installed programs, which
+/// took 0.5 to 0.9 s on a PC with many of them (the later menus 60 to 180 ms), and that
+/// loading is done here instead. For the shell helper, on the thread that builds its menus:
+/// what is loaded stays in that thread's apartment, which lasts as long as the process. Only
+/// once `prepare_handler_cache` got the handler cache started (`Ok(0)` otherwise). The
+/// caller chooses `paths`: PecoFence sends one file and never a folder, whose menu runs
+/// Windows' 「包含到库中」 helper, where the 0.2.4 freeze started (see there), and one file and
+/// no more, since a kind's own handlers would run without the user having touched a file of
+/// that kind (AutoCAD's property handler for its drawings, feedback #269).
+pub fn prewarm_now(paths: &[&Path]) -> Result<u32> {
+    wait_for_handler_cache();
+    if !CACHE_READY.load(Ordering::Acquire) {
+        tracing::info!("shell menu not prewarmed: the handler cache is not prepared");
+        return Ok(0);
     }
+    // SAFETY: plain FFI call.
+    PREWARM_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+    // Ids as the item menu hands out.
+    let built = MenuData::build(paths, 0x1000, 0x6FFF, false);
+    PREWARM_THREAD.store(0, Ordering::Relaxed);
+    built.map(|menu| menu.shell.end - menu.shell.first)
+}
+
+/// Builds nothing: the shell helper prewarms now ([`prewarm_now`]). Here until
+/// `pecofence.exe` no longer calls it.
+pub fn prewarm(
+    _pick: impl FnOnce() -> Option<std::path::PathBuf> + Send + 'static,
+    _after: Duration,
+) {
+    tracing::info!("shell menu not prewarmed in this process: the shell helper does it");
 }
 
 /// Says in the log which modules of other programs an operation brought into this process:
@@ -636,6 +495,8 @@ pub fn prewarm(
 pub struct LoadWatch {
     by: &'static str,
     before: Vec<HMODULE>,
+    /// [`names`](Self::names) handed the modules out: `drop` logs nothing.
+    told: bool,
 }
 
 impl LoadWatch {
@@ -643,23 +504,27 @@ impl LoadWatch {
         Self {
             by,
             before: loaded_modules(),
+            told: false,
         }
+    }
+
+    /// The file names of the other programs' modules loaded since this watch was made, every
+    /// one of them (the log line comes once per module and run). The shell helper sends them
+    /// to PecoFence, which writes the lines with `in=helper`; this watch then logs nothing.
+    pub fn names(mut self) -> Vec<String> {
+        self.told = true;
+        others_loaded_since(&self.before)
     }
 }
 
 impl Drop for LoadWatch {
     fn drop(&mut self) {
         static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        if self.told {
+            return;
+        }
         let by = self.by;
-        for module in loaded_modules() {
-            if self.before.contains(&module) {
-                continue;
-            }
-            let path = crate::crashlog::module_path(Some(module));
-            if crate::crashlog::module_owner(&path) != "other" {
-                continue;
-            }
-            let file = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+        for file in others_loaded_since(&self.before) {
             let mut logged = LOGGED.lock().unwrap_or_else(|e| e.into_inner());
             if logged.iter().any(|l| l.eq_ignore_ascii_case(&file)) {
                 continue;
@@ -669,6 +534,18 @@ impl Drop for LoadWatch {
             tracing::info!(module = %file, by, "shell extension loaded");
         }
     }
+}
+
+/// The file names of the modules of other programs that are loaded now and are not in
+/// `before`.
+fn others_loaded_since(before: &[HMODULE]) -> Vec<String> {
+    let new = loaded_modules().into_iter().filter(|m| !before.contains(m));
+    new.filter_map(|module| {
+        let path = crate::crashlog::module_path(Some(module));
+        let other = !path.is_empty() && crate::crashlog::module_owner(&path) == "other";
+        other.then(|| path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string())
+    })
+    .collect()
 }
 
 /// The modules loaded in this process (their base addresses).
@@ -715,7 +592,7 @@ fn wait_for_handler_cache() {
 /// so for a selection with both the shell bound nothing (delete, cut, copy and Explorer's menu
 /// did nothing); such a selection comes as items of the desktop itself, which merges the two
 /// folders as Explorer's desktop does.
-fn id_lists_for(paths: &[&Path]) -> Vec<LPCITEMIDLIST> {
+pub(crate) fn id_lists_for(paths: &[&Path]) -> Vec<LPCITEMIDLIST> {
     let parent = |p: &Path| p.parent().map(|d| d.to_string_lossy().to_lowercase());
     if paths.iter().any(|p| parent(p) != parent(paths[0]))
         && let Some(children) = desktop_children(paths)
@@ -868,6 +745,11 @@ pub fn forward_menu_message(msg: u32, wparam: usize, lparam: isize) -> Option<is
         return None;
     }
     let menu = ACTIVE.with(|a| a.borrow().clone())?;
+    menu_message(&menu, msg, wparam, lparam)
+}
+
+/// Hands a menu message to one menu object; `None` when it did not take it.
+fn menu_message(menu: &IContextMenu, msg: u32, wparam: usize, lparam: isize) -> Option<isize> {
     // SAFETY: plain COM calls on an interface we hold a reference to.
     unsafe {
         if let Ok(m3) = menu.cast::<IContextMenu3>() {
@@ -887,6 +769,208 @@ pub fn forward_menu_message(msg: u32, wparam: usize, lparam: isize) -> Option<is
         }
     }
     None
+}
+
+// ---- Windows' menu as data, for the shell helper
+
+/// Windows' menu for a set of items on a menu handle that is never shown, read out as rows:
+/// what the shell helper keeps of its last build. PecoFence shows the rows in a menu of its
+/// own, so no other program's menu extension runs in PecoFence.
+pub struct MenuData {
+    shell: ShellContextMenu,
+    hmenu: HMENU,
+    /// The submenus seen so far, each with its row's place in the menu above; a [`Sub::id`]
+    /// is the place in this list plus 1.
+    subs: Vec<(HMENU, u32)>,
+    /// The canonical verb of each command id: an extension is asked once per row, however
+    /// often the rows are read.
+    verbs: std::collections::HashMap<u32, String>,
+}
+
+impl MenuData {
+    /// Binds Windows' menu for `paths` and fills it with command ids `first..=last`, as an
+    /// icon's menu is filled ([`ShellContextMenu::populate`]), then tells the extensions that
+    /// the menu opens, as the window of a shown menu does.
+    pub fn build(paths: &[&Path], first: u32, last: u32, extended: bool) -> Result<Self> {
+        let shell = ShellContextMenu::for_paths(paths)?;
+        // SAFETY: a menu of our own, destroyed in `drop`.
+        let hmenu = unsafe { CreatePopupMenu() };
+        let (subs, verbs) = Default::default();
+        let mut data = Self {
+            shell,
+            hmenu,
+            subs,
+            verbs,
+        };
+        data.shell.populate(hmenu, 0, first, last, extended)?;
+        let opens = WM_INITMENUPOPUP as u32;
+        let _ = menu_message(&data.shell.menu, opens, hmenu.0 as usize, 0);
+        Ok(data)
+    }
+
+    /// The rows the menu itself (`sub` 0) or one of its submenus has now, the rows of the
+    /// submenus below it nested; `None` for a submenu that no read has seen.
+    pub fn rows(&mut self, sub: u32) -> Option<Vec<Entry>> {
+        let hmenu = match sub {
+            0 => self.hmenu,
+            n => self.subs.get(n as usize - 1)?.0,
+        };
+        let (shell, verbs) = (&self.shell, &mut self.verbs);
+        let mut verb = |id| {
+            let ask = || shell.verb(id).unwrap_or_default();
+            (shell.contains(id)).then(|| verbs.entry(id).or_insert_with(ask).clone())
+        };
+        Some(read_rows(hmenu, &mut self.subs, &mut verb))
+    }
+
+    /// The submenu `sub` opens: its extension fills it now (`WM_INITMENUPOPUP`). The rows it
+    /// has when the message returns; 发送到 gets its own over the next half second.
+    pub fn expand(&mut self, sub: u32) -> Option<Vec<Entry>> {
+        let (hmenu, at) = *self.subs.get((sub as usize).checked_sub(1)?)?;
+        let opens = WM_INITMENUPOPUP as u32;
+        let _ = menu_message(&self.shell.menu, opens, hmenu.0 as usize, at as isize);
+        self.rows(sub)
+    }
+
+    /// The menu object, to run an entry ([`ShellContextMenu::invoke`]).
+    pub fn shell(&self) -> &ShellContextMenu {
+        &self.shell
+    }
+}
+
+impl Drop for MenuData {
+    fn drop(&mut self) {
+        // SAFETY: the menu made in `build`; the menu object is let go after it, the order in
+        // which PecoFence closed a menu and kept its object.
+        let _ = unsafe { DestroyMenu(self.hmenu) };
+    }
+}
+
+/// The rows of `hmenu` as they are now. `subs` numbers the submenus ([`MenuData::subs`]);
+/// `verb` gives the canonical verb of a command id, `None` for an id outside the menu's range
+/// (such a row goes out with the id 0).
+fn read_rows(
+    hmenu: HMENU,
+    subs: &mut Vec<(HMENU, u32)>,
+    verb: &mut dyn FnMut(u32) -> Option<String>,
+) -> Vec<Entry> {
+    windows_core::link!("user32.dll" "system" fn GetMenuItemInfoW(menu: HMENU, item: u32, by_position: i32, info: *mut MENUITEMINFOW) -> windows_core::BOOL);
+    const MIIM_SUBMENU: i32 = 4;
+    const MIIM_CHECKMARKS: i32 = 8;
+    const MFT_OWNERDRAW: u32 = 0x100;
+    const MFT_RADIOCHECK: u32 = 0x200;
+    const MFS_GRAYED: u32 = 3;
+    // SAFETY: plain FFI call; a handle that is no menu any more counts as empty.
+    let count = unsafe { GetMenuItemCount(Some(hmenu)) }.max(0) as u32;
+    let mut rows = Vec::with_capacity(count as usize);
+    for pos in 0..count {
+        let mut text = [0u16; 512];
+        let mut info = MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: (MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING | MIIM_BITMAP)
+                as u32
+                | MIIM_CHECKMARKS as u32,
+            dwTypeData: PWSTR(text.as_mut_ptr()),
+            cch: text.len() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the text buffer's length is passed; `cch` comes back as the length written.
+        if !unsafe { GetMenuItemInfoW(hmenu, pos, 1, &mut info) }.as_bool() {
+            continue;
+        }
+        let verb_of = verb(info.wID);
+        let sub = (!info.hSubMenu.0.is_null()).then(|| {
+            let known = subs.iter().position(|s| s.0 == info.hSubMenu);
+            let at = known.unwrap_or_else(|| {
+                subs.push((info.hSubMenu, pos));
+                subs.len() - 1
+            });
+            subs[at].1 = pos;
+            Sub {
+                id: at as u32 + 1,
+                entries: read_rows(info.hSubMenu, subs, verb),
+            }
+        });
+        // An icon the old way (`SetMenuItemBitmaps`) stands where the check mark would.
+        let own = |b: HBITMAP| !(-1..=11).contains(&(b.0 as isize));
+        let bitmap = if own(info.hbmpItem) {
+            info.hbmpItem
+        } else {
+            info.hbmpUnchecked
+        };
+        rows.push(Entry {
+            id: if verb_of.is_some() { info.wID } else { 0 },
+            text: String::from_utf16_lossy(&text[..(info.cch as usize).min(text.len() - 1)]),
+            verb: verb_of.unwrap_or_default(),
+            separator: info.fType & MFT_SEPARATOR as u32 != 0,
+            grey: info.fState & MFS_GRAYED != 0,
+            checked: info.fState & MFS_CHECKED as u32 != 0,
+            radio: info.fType & MFT_RADIOCHECK != 0,
+            default: info.fState & MFS_DEFAULT as u32 != 0,
+            drawn: info.fType & MFT_OWNERDRAW != 0,
+            icon: bitmap_picture(bitmap),
+            sub,
+        });
+    }
+    rows
+}
+
+/// The pixels of a menu row's bitmap. `None` for no bitmap, for one that is not the row's own
+/// (`HBMMENU_CALLBACK` is -1, Windows' own pictures are 1 to 11) and for one larger than a
+/// menu icon is at any scale (64 pixels), so that a menu's line stays far below its limit.
+fn bitmap_picture(bitmap: HBITMAP) -> Option<Picture> {
+    windows_core::link!("gdi32.dll" "system" fn GetDIBits(hdc: HDC, hbm: HBITMAP, start: u32, lines: u32, bits: *mut core::ffi::c_void, info: *mut BITMAPINFO, usage: u32) -> i32);
+    if (-1..=11).contains(&(bitmap.0 as isize)) {
+        return None;
+    }
+    let mut b = BITMAP::default();
+    // SAFETY: plain GDI calls; the buffer holds `w * h` pixels of 32 bits, which is what the
+    // header asks for, rows from the top; the memory DC made here is deleted.
+    unsafe {
+        let size = size_of::<BITMAP>() as i32;
+        if GetObjectW(HANDLE(bitmap.0), size, Some((&raw mut b).cast())) == 0 {
+            return None;
+        }
+        let (w, h) = (b.bmWidth, b.bmHeight);
+        if !(1..=64).contains(&w) || !(1..=64).contains(&h) {
+            return None;
+        }
+        let mut bits = vec![0u8; (w * h * 4) as usize];
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB as u32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (dc, to) = (CreateCompatibleDC(None), bits.as_mut_ptr().cast());
+        let lines = GetDIBits(
+            dc,
+            bitmap,
+            0,
+            h as u32,
+            to,
+            &mut info,
+            DIB_RGB_COLORS as u32,
+        );
+        let _ = DeleteDC(dc);
+        if lines != h {
+            return None;
+        }
+        // A bitmap without an alpha channel (fewer than 32 bits, or every alpha 0) is opaque.
+        if b.bmBitsPixel != 32 || bits.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+            bits.as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .for_each(|p| p[3] = 255);
+        }
+        Picture::from_bgra(w as u32, h as u32, &bits)
+    }
 }
 
 // ---- Windows' Work Folders menu extension stays out of this process
@@ -1103,10 +1187,10 @@ impl Drop for WorkFoldersOut {
 /// global pool, and that thread reads through the null pool (CI of PR #299, 2026-12-05: the
 /// test program ended with 0xc0000005 while `binds_and_populates_for_a_file` and
 /// `a_namespace_shortcut_is_offered_only_with_the_runas_verb` ran side by side; reproduced on
-/// Windows Server 2022 with TortoiseSVN 1.15.0). The program's own calls take turns too
-/// (`HandlerTurn`); this one also covers the end of the test's thread, where its apartment
-/// unloads the extensions, which the program's threads that build menus do not do: the UI
-/// thread's apartment lasts, and the start's worker pins what it loaded (`prewarm`).
+/// Windows Server 2022 with TortoiseSVN 1.15.0; released 0.5.5 ended that way in 20 of 300
+/// starts, when a right-click met the menu built in the background). In the programs one
+/// thread builds every menu, the main thread of the shell helper, and its apartment lasts as
+/// long as its process.
 #[cfg(test)]
 pub(crate) fn one_shell_menu_test_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1154,44 +1238,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The turn: a second thread waits until the first lets go, and the thread that has it
-    /// takes it again without waiting and without giving it away when the inner one ends.
+    /// The read-out of a menu made by hand: texts, flags, ids inside and outside the range,
+    /// a submenu with its number and rows, and the pixels of a row's own bitmap.
     #[test]
-    fn one_thread_at_a_time_has_the_turn_and_takes_it_again_itself() {
-        let outer = HandlerTurn::take("test");
-        assert!(outer.0, "a free turn (or one waited for) is this thread's");
-        // SAFETY: plain FFI call.
-        let me = unsafe { GetCurrentThreadId() };
-        assert_eq!(HANDLER_TURN.load(Ordering::Acquire), me);
-        {
-            let inner = HandlerTurn::take("test");
-            assert!(!inner.0, "taken again by its holder: not a second owner");
+    fn rows_are_read_out_of_a_menu_handle() {
+        let pixels: [u8; 16] = [0, 0, 255, 255, 0, 128, 0, 128, 9, 9, 9, 9, 0, 0, 0, 0];
+        let state = |state: i32, bitmap: HBITMAP| MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: (MIIM_STATE | MIIM_BITMAP) as u32,
+            fState: state as u32,
+            hbmpItem: bitmap,
+            ..Default::default()
+        };
+        // SAFETY: menus and a bitmap of our own, destroyed below; the strings are literals.
+        let (menu, bitmap) = unsafe {
+            let (menu, sub) = (CreatePopupMenu(), CreatePopupMenu());
+            let bitmap = CreateBitmap(2, 2, 1, 32, Some(pixels.as_ptr().cast()));
+            let (string, popup) = (MF_STRING as u32, MF_POPUP as u32);
+            let _ = AppendMenuW(sub, string, 0x1005, windows_core::w!("inner"));
+            let _ = AppendMenuW(menu, string, 0x1001, windows_core::w!("&Open\tCtrl+O"));
+            let _ = AppendMenuW(menu, MF_SEPARATOR as u32, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, popup, sub.0 as usize, windows_core::w!("发送到"));
+            let _ = AppendMenuW(menu, string, 0x9000, windows_core::w!("outside"));
+            let _ = SetMenuItemInfoW(menu, 0, true, &state(MFS_DEFAULT | MFS_CHECKED, bitmap));
+            let _ = SetMenuItemInfoW(menu, 3, true, &state(MF_GRAYED, HBITMAP(-1isize as _)));
+            (menu, bitmap)
+        };
+        let mut subs = Vec::new();
+        let mut verb = |id: u32| (id >> 12 == 1).then(|| format!("verb{id:x}"));
+        let rows = read_rows(menu, &mut subs, &mut verb);
+        let again = read_rows(menu, &mut subs, &mut verb);
+        // SAFETY: made above.
+        unsafe {
+            let _ = DestroyMenu(menu);
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
         }
+        assert_eq!(rows, again, "a second read numbers the submenus the same");
+        assert_eq!(rows.len(), 4);
+        let open = &rows[0];
+        assert_eq!((open.id, open.text.as_str()), (0x1001, "&Open\tCtrl+O"));
+        assert_eq!(open.verb, "verb1001");
+        assert!(open.default && open.checked && !open.grey && !open.separator);
+        let icon = open.icon.as_ref().expect("the row's own bitmap");
+        assert_eq!((icon.w, icon.h), (2, 2));
+        assert_eq!(icon.pixels().unwrap(), pixels);
+        assert!(rows[1].separator && rows[1].id == 0 && rows[1].text.is_empty());
+        let sub = rows[2].sub.as_ref().expect("a submenu");
         assert_eq!(
-            HANDLER_TURN.load(Ordering::Acquire),
-            me,
-            "the inner one gave nothing away"
+            (rows[2].text.as_str(), sub.id, subs.len()),
+            ("发送到", 1, 1)
         );
-        let (about_to_wait, waiting) = std::sync::mpsc::channel();
-        let other = std::thread::spawn(move || {
-            let started = Instant::now();
-            about_to_wait.send(()).unwrap();
-            let turn = HandlerTurn::take("test");
-            (turn.0, started.elapsed())
-        });
-        waiting.recv().unwrap();
-        std::thread::sleep(Duration::from_millis(80));
-        drop(outer);
-        let (owned, waited) = other.join().unwrap();
-        assert!(owned, "the waiting thread got the turn");
-        assert!(
-            waited >= Duration::from_millis(60),
-            "it waited for the holder: {waited:?}"
-        );
-        assert!(
-            waited < TURN_WAIT,
-            "and not for the longest wait: {waited:?}"
-        );
+        let inner = &sub.entries[0];
+        assert_eq!((inner.id, inner.text.as_str()), (0x1005, "inner"));
+        let outside = &rows[3];
+        // An id outside the range has no id here; a callback bitmap is no icon.
+        assert_eq!((outside.id, outside.verb.as_str()), (0, ""));
+        assert!(outside.grey && outside.icon.is_none());
     }
 
     /// Binds Explorer's menu for a real file and merges it into a fresh popup menu.
