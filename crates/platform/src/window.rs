@@ -594,7 +594,7 @@ pub fn track_mouse_leave(hwnd: HWND) {
 }
 
 /// Runs `wait`, a call that handles this thread's messages until it is done (a question box
-/// waits for the user, WebView2 for its browser to start): the windows go on working
+/// waits for the user): the windows go on working
 /// meanwhile, so its time is no time a command kept them waiting (`tray::time_in_menus`
 /// takes it, and the App leaves that out of a command's time). A stall inside it is still one
 /// to the hang watch.
