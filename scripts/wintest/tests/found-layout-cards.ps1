@@ -42,7 +42,7 @@ function WaitAnyCard($sec = 12) {
   return [IntPtr]::Zero
 }
 function WaitNoCard($title, $sec = 6) {
-  for ($i = 0; $i -lt $sec * 5; $i++) { if (@(Cards | Where-Object { [L]::Text($_) -eq $title }).Count -eq 0) { return $true }; Start-Sleep -Milliseconds 200 }
+  for ($i = 0; $i -lt $sec * 5; $i++) { if (@(Cards | Where-Object { [L]::Text($_).StartsWith($title) }).Count -eq 0) { return $true }; Start-Sleep -Milliseconds 200 }
   return $false
 }
 function Found() { return @(Get-Content -LiteralPath (UserLog) -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'found layout' } | ForEach-Object { ($_ -replace '"', '') -replace '^.*found layout: ', '' }) }
@@ -62,12 +62,20 @@ function FirstStartIn($lang, [switch]$Log) {
     [IO.File]::WriteAllLines("$LocalData\pecofence.log", [string[]]@('2026-12-04T03:21:11.4Z  INFO pecofence::app: process started version="0.5.4"', $line))
   }
   Remove-Item Env:\PECOFENCE_INSTANCE, Env:\RUST_LOG -ErrorAction SilentlyContinue
+  # The desktop is the window in front, whatever an earlier job left there.
+  [G]::Click(700, 450); Start-Sleep -Milliseconds 300
   $env:PECOFENCE_TEST_UI_LANGUAGE = $lang
   $env:PECOFENCE_USAGE_URL = 'http://127.0.0.1:9'
   Start-Process "$Inst\pecofence.exe" -WorkingDirectory $Inst
   $h = WaitWin 'PecoFence.Control' 30 -Hidden
   return (WaitAnyCard 15)
 }
+# After a card went: which window is in front and what stands over the taskbar's Start button
+# (1600x900 at 100 %). A card that was clicked is the window in front; hidden as that, Windows
+# gave the front to the taskbar, whose Start button then showed the keyboard focus and its
+# tooltip (0.1.5 to 0.5.5).
+function FrontLine() { Start-Sleep -Milliseconds 1800; $w = (OcrText 540 790 200 62 'front-ocr') -replace '\s+', ' '; return "in front: $(Fg); words over the Start button: '$w'" }
+function FrontOk($line) { return ($line -notmatch 'in front: Shell_TrayWnd' -and $line -notmatch "words over the Start button: '.*Start") }
 function CardCrop($c, $name) { $r = Rect $c; Crop $name ([Math]::Max(0, $r.L - 12)) ([Math]::Max(0, $r.T - 12)) ($r.R - $r.L + 24) ($r.B - $r.T + 24) | Out-Null }
 
 Case 'setup: a debug build, and two folders with a configuration that has fences of the user''s'
@@ -135,6 +143,14 @@ if ($script:Scale -ne 1.0) {
   $tip = WaitAnyCard 8
   $rec = Get-Content "$AppData\notices.json" -Raw -Encoding UTF8 | ConvertFrom-Json
   Check '不用: the card goes, the first tip follows, nothing was copied, the card is on record' ($gone -and (CardTitles) -match '^Tip 1/' -and (FenceTitles) -eq 'Desktop, Files and documents, Folders, Programs' -and -not (Test-Path "$AppData\themes") -and $rec.foundLayoutOffered -eq $true) "gone=$gone cards: $(CardTitles); fences: $(FenceTitles); themes here: $(Test-Path "$AppData\themes")"
+  $fl = FrontLine
+  Check '不用: the taskbar is not the window in front afterwards, no tooltip over its Start button' (FrontOk $fl) $fl
+  $tipc = @(Cards)[0]
+  $r = Rect $tipc
+  [G]::Click($r.R - 24, $r.T + 24); Start-Sleep -Milliseconds 400; ParkMouse 700 450
+  $gone = WaitNoCard 'Tip' 5
+  $fl = FrontLine
+  Check 'the tip closed with ×: the same' ($gone -and (FrontOk $fl)) "gone=$gone; $fl"
   $c = FirstStartIn 'en' -Log
   $r = Rect $c
   [G]::Click($r.R - 76, $r.B - 32); Start-Sleep -Milliseconds 900; ParkMouse 700 450
@@ -143,6 +159,10 @@ if ($script:Scale -ne 1.0) {
   $f = Found
   $names = @(Get-ChildItem "$AppData\backups" -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name } | Sort-Object)
   Check '接着用: the fences of the earlier copy show, no tip follows, its backups and its theme file are here, its folder is as before' ($gone -and (Cards).Count -eq 0 -and (FenceTitles) -eq 'Desktop, Files and documents, Folders, Games, Programs, Work' -and ($names -join ',') -match '^2026-12-03\.json,2026-12-04\.json' -and (Test-Path "$AppData\themes\mine.json") -and @(Compare-Object $before @(TreeList "$Old\config")).Count -eq 0 -and @($f -match '^taken over store=false').Count -eq 1) "gone=$gone cards: $(CardTitles); fences: $(FenceTitles); backups: $($names -join ','); $(($f | Select-Object -Last 3) -join ' | ')"
+  $fl = FrontLine
+  Check '接着用: the taskbar is not the window in front afterwards, no tooltip over its Start button' (FrontOk $fl) $fl
+  ParkMouse 700 450
+  Shot 'after-take-over'
   QuitUser
   Remove-Item Env:\PECOFENCE_TEST_UI_LANGUAGE -ErrorAction SilentlyContinue
   Start-Process "$Inst\pecofence.exe" -WorkingDirectory $Inst

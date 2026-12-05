@@ -208,6 +208,11 @@ function CardAction($h) { $r = Rect $h; [G]::Click($r.R - 76, $r.B - 32); Start-
 function CardPlain($h) { $r = Rect $h; [G]::Click($r.R - 204, $r.B - 32); Start-Sleep -Milliseconds 900; ParkMouse 700 450 }
 function CardCross($h) { $r = Rect $h; [G]::Click($r.R - 24, $r.T + 24); Start-Sleep -Milliseconds 300; ParkMouse 700 450 }
 function CardText($h, $name) { $r = Rect $h; Crop $name ([Math]::Max(0, $r.L - 12)) ([Math]::Max(0, $r.T - 12)) ($r.R - $r.L + 24) ($r.B - $r.T + 24) | Out-Null; return ((OcrText $r.L $r.T ($r.R - $r.L) ($r.B - $r.T) "$name-ocr") -replace '\s+', ' ') }
+# After a card went: which window is in front and what stands over the taskbar's Start button.
+# A card that was clicked is the window in front; hidden as that, Windows gave the front to the
+# taskbar, whose Start button then showed the keyboard focus and its tooltip (0.1.5 to 0.5.5).
+function FrontLine() { Start-Sleep -Milliseconds 1800; $w = (OcrText 540 790 200 62 'front-ocr') -replace '\s+', ' '; return "in front: $(Fg); words over the Start button: '$w'" }
+function FrontOk($line) { return ($line -notmatch 'in front: Shell_TrayWnd' -and $line -notmatch "words over the Start button: '.*Start") }
 function FenceTitles() { return ((@(IpfJson fence list) | Where-Object { $_ -and $_.id } | ForEach-Object { $_.title } | Sort-Object) -join ', ') }
 function StartZip($dir) {
   Start-Process "$dir\pecofence.exe" -ArgumentList '--portable' -WorkingDirectory $dir
@@ -223,6 +228,9 @@ function StartStore() {
 }
 # The first start of the copy under test, once the configuration it made is on disk.
 function FirstStart() {
+  # The desktop is the window in front: the released copies' cards, closed by a click above,
+  # left the taskbar there.
+  [G]::Click(700, 450); Start-Sleep -Milliseconds 300
   $t = [DateTime]::UtcNow.AddSeconds(-2)
   $h = StartUser $ProgExe
   WaitSaved $AppData $t 10 | Out-Null
@@ -254,6 +262,8 @@ function TakenOver($old, $dir, $before, $backups, $tag) {
   Start-Sleep -Seconds 5
   ParkMouse
   Shot "$tag-taken-over"
+  $fl = FrontLine
+  Check '接着用: the taskbar is not the window in front afterwards, no tooltip over its Start button' (FrontOk $fl) $fl
   $now = StateLines $script:CliExe "$tag-new"
   # Two settings may differ by design: 随 Windows 启动 stays this copy's own, and 菜单样式
   # 「Windows 11」 saved by 0.5.4 as its default is read as 「紧凑」 once by 0.5.5 and later.
@@ -335,6 +345,8 @@ function PartP() {
   $gone = WaitNoCard $TFound 5
   $tip = WaitCard '^Tip 1/' 8
   Check '不用: the card goes, the first tip follows, the fences are those of a first start' ($gone -and $tip -ne [IntPtr]::Zero -and (FenceTitles) -eq $TFirst) "card gone=$gone; cards: $(CardTitles); fences: $(FenceTitles)"
+  $fl = FrontLine
+  Check '不用: the taskbar is not the window in front afterwards, no tooltip over its Start button' (FrontOk $fl) $fl
   Check 'nothing was copied: %APPDATA%\PecoFence holds its own backup of today, the portable folder is byte for byte as before' ((BackupNames $AppData) -eq (Today) -and -not (Test-Path "$AppData\plugins\notes") -and (SameLines $before (TreeList $pc))) "backups here: $(BackupNames $AppData); differ there: $((Missing (TreeList $pc) $before) -join ' ; ')"
   Check 'notices.json keeps that the card was shown, the log has the answer' ((Notices).foundLayoutOffered -eq $true -and @(LogLines 'welcome notice answered notice=FoundLayout\(Portable\) event=Declined').Count -eq 1) "notices.json: $((Notices | ConvertTo-Json -Compress)); $((LogLines 'welcome notice answered') -join ' | ')"
   CloseNotice | Out-Null
@@ -436,6 +448,8 @@ function PartS() {
   $gone = WaitNoCard $TFound 5
   $tip = WaitCard '^Tip 1/' 8
   Check '×: the card goes, the first tip follows, nothing was copied, the card is on record' ($gone -and $tip -ne [IntPtr]::Zero -and (BackupNames $AppData) -eq (Today) -and (FenceTitles) -eq $TFirst -and (Notices).foundLayoutOffered -eq $true -and @(LogLines 'welcome notice answered notice=FoundLayout\(Store\) event=Dismissed').Count -eq 1) "cards: $(CardTitles); backups here: $(BackupNames $AppData); fences: $(FenceTitles); $((LogLines 'welcome notice answered') -join ' | ')"
+  $fl = FrontLine
+  Check '×: the taskbar is not the window in front afterwards, no tooltip over its Start button' (FrontOk $fl) $fl
   CloseNotice | Out-Null
 
   Case 'S3 the card left alone for its 30 seconds'
@@ -449,6 +463,8 @@ function PartS() {
   $s = [int]((Get-Date) - $t0).TotalSeconds
   $tip = WaitCard '^Tip 1/' 8
   Check 'it leaves by itself after about 30 seconds: the first tip follows, nothing was copied, the card is on record' ($c -ne [IntPtr]::Zero -and $gone -and $s -ge 20 -and $s -le 36 -and $tip -ne [IntPtr]::Zero -and (BackupNames $AppData) -eq (Today) -and (Notices).foundLayoutOffered -eq $true -and (SameLines $before (TreeList $PkgRoam))) "gone after $s s more; cards: $(CardTitles); backups here: $(BackupNames $AppData); $((LogLines 'welcome notice answered') -join ' | ')"
+  $fl = FrontLine
+  Check 'left alone: the window in front is as before' (FrontOk $fl) $fl
   CloseNotice | Out-Null
 
   Case 'S4 接着用'
