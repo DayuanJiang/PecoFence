@@ -49,7 +49,7 @@ With `--fleet N` the run launches N boxes from the image (see "The boxes"), uses
 terminates them at the end; AWS bills them by the second, so more boxes cost about the same and
 the run ends sooner (2026-12-01, 359 lines: 48 boxes 18 minutes and 6.50 USD, 24 boxes 28 minutes
 and 5.10 USD; from about 60 boxes on the longest line, 10.6 minutes, sets the time). A line that
-fails on a fleet box runs once more there at once and shows as `name~2` in the table. The longest job comes first: by the seconds each line took in the last whole
+fails on a fleet box runs once more there at once and shows as `name~2` in the table. On fleet boxes `suite.sh` also passes `--var GuardStartMs=2000`: the guard's limit for PecoFence's own start is 1 s, and the first start on a box fresh from the image took 1.46 s once, since its disk fills from the image as it is read (give the same to `run.sh` on a box taken with `box.sh fleet`). The longest job comes first: by the seconds each line took in the last whole
 run (`suite-seconds.txt`), or by the minutes in `suite.txt` for a line that is not in there yet.
 After a whole run, refresh it: `cut -f1,3 <out>/times | sort > scripts/wintest/suite-seconds.txt`.
 `installers.sh` downloads the build under test from a CI run (default: the latest green run on
