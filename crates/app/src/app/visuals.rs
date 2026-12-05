@@ -1639,7 +1639,11 @@ impl App {
         if mode != self.theme_mode || force {
             apply_menu_colors(self.state.config.settings.menu_color, mode, "colour mode");
         }
+        let mode_changed = self.theme_mode != mode;
         self.theme_mode = mode;
+        if mode_changed {
+            self.notify_script_theme();
+        }
         self.accent = accent;
         *self.ctx.theme.borrow_mut() = theme;
         *self.ctx.backdrops.borrow_mut() = backdrops.clone();

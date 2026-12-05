@@ -457,6 +457,9 @@ impl App {
             (false, Some(status)) => (format!("{name} · {status}"), status),
             (false, None) => (name, String::new()),
         };
+        let hide_footer = matches!(outcome, Outcome::Done(_))
+            && self.script_runs.streams.contains_key(&id)
+            && crate::scripts::hides_footer(&self.script_file(&spec.path));
         // Only a finished run's output is read as rows with actions; an error shows as text.
         let rows = match outcome {
             Outcome::Done(_) => ScriptRowView::from_output(&text),
@@ -468,8 +471,8 @@ impl App {
         };
         ScriptView {
             rows,
-            footer: status,
-            footer_short: short,
+            footer: if hide_footer { String::new() } else { status },
+            footer_short: if hide_footer { String::new() } else { short },
             quiet: false,
             caption: None,
         }
@@ -681,6 +684,43 @@ impl App {
         }
     }
 
+    pub(super) fn notify_script_theme(&mut self) {
+        let ids: Vec<_> = self
+            .script_runs
+            .streams
+            .iter()
+            .filter(|(_, (path, _, _))| crate::scripts::notifies_theme(&self.script_file(path)))
+            .map(|(id, _)| *id)
+            .collect();
+        let value = if self.theme_mode == ThemeMode::Dark {
+            "dark"
+        } else {
+            "light"
+        };
+        let message = serde_json::json!({ "type": "theme", "value": value }).to_string();
+        for id in ids {
+            if let Some((_, _, stream)) = self.script_runs.streams.get_mut(&id) {
+                stream.send(&message);
+            }
+        }
+    }
+
+    pub(super) fn notify_script_size(&mut self, fence: FenceId) {
+        let Some((path, _, _)) = self.script_runs.streams.get(&fence) else {
+            return;
+        };
+        if !crate::scripts::notifies_size(&self.script_file(path)) {
+            return;
+        }
+        let width = self
+            .window_for(fence)
+            .map_or(0, |w| w.content_dips().0.round() as u32);
+        let message = serde_json::json!({ "type": "size", "width": width }).to_string();
+        if let Some((_, _, stream)) = self.script_runs.streams.get_mut(&fence) {
+            stream.send(&message);
+        }
+    }
+
     /// At start: removes the data folders (`scripts-data\<fence id>`) of script fences that are
     /// gone, with what their scripts kept there, and the plugin fences' files
     /// (`drop_files_of_deleted_fences`). A fence a layout or a snapshot still has keeps its folder. Nothing goes when
@@ -730,6 +770,9 @@ impl App {
                 "light"
             },
             fence: id.to_string(),
+            width: self
+                .window_for(id)
+                .map_or(0, |w| w.content_dips().0.round() as u32),
             language: pecofence_core::i18n::language().tag(),
         }
     }
@@ -933,6 +976,20 @@ impl App {
             },
             _ => return,
         };
+        if !double
+            && !dragging
+            && let (Some(value), Some(RowAction::Script(action))) = (&row.input, &row.action)
+        {
+            self.open_script_line(
+                fence,
+                index,
+                cell,
+                value.clone(),
+                row.text.clone(),
+                action.clone(),
+            );
+            return;
+        }
         if double {
             // The second click of a double-click runs the row's `dblaction=` and nothing else.
             let Some(action) = row.dbl_action.take() else {

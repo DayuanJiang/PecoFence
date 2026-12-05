@@ -26,9 +26,41 @@ pub(super) struct Held {
     starts: HashMap<FenceId, Option<(String, PathBuf)>>,
     notes: HashMap<FenceId, Option<String>>,
     lines: HashMap<(FenceId, usize), (Option<String>, bool, usize)>,
+    script_lines: HashMap<(FenceId, usize), String>,
 }
 
 impl App {
+    /// Opens a script row's inline editor in the same place as a plugin input.
+    pub(super) fn open_script_line(
+        &mut self,
+        fence: FenceId,
+        index: usize,
+        cell: usize,
+        value: String,
+        placeholder: String,
+        action: String,
+    ) {
+        let Some(w) = self.window_for(fence) else {
+            return;
+        };
+        let Some(rect) = w.script_row_screen_rect(index, cell) else {
+            return;
+        };
+        let text_size = self.state.fence(fence).map_or(1, super::text_size_index);
+        let font_dip = pecofence_render::fence_chrome::TOOL_TEXT_SIZES[usize::from(text_size)];
+        crate::rename::begin_line_input(
+            w.hwnd(),
+            rect,
+            (fence, index),
+            (value, placeholder),
+            (1, 4096),
+            self.queue.clone(),
+            w.label_ink(self.theme_mode),
+            font_dip,
+        );
+        self.held.script_lines.insert((fence, index), action);
+    }
+
     /// The rows fence `fence`'s plugin `view` turns into. A picture is a file in the plugin's
     /// data folder; a note makes the fence a note.
     pub(super) fn plugin_rows(&mut self, fence: FenceId, view: host::View) -> Vec<ScriptRowView> {
@@ -331,6 +363,13 @@ impl App {
         text: Option<String>,
         submit: bool,
     ) {
+        if let Some(action) = self.held.script_lines.remove(&(fence, index)) {
+            if let Some(text) = text {
+                let text = serde_json::to_string(&text).unwrap_or_default();
+                self.start_script_with(fence, Some(format!("{action}:{text}")));
+            }
+            return;
+        }
         // The input the box opened for, by its id (the row at `index` may be another by now).
         let open = self.held.lines.remove(&(fence, index));
         if let (Some(mut text), Some((id, many, max))) = (text, open) {

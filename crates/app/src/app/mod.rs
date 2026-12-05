@@ -3267,6 +3267,7 @@ impl App {
                 }
                 self.schedule_save();
                 self.apply_auto_height(fence);
+                self.notify_script_size(fence);
                 // Another fence moved or resized: the desktop-arranged one flows around it.
                 self.arrange_desktop_fence();
                 self.sync_light();
