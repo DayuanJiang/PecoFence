@@ -43,6 +43,9 @@ pub const WM_APP_PEEK_FOCUSED: u32 = msg::WM_APP + 11;
 pub const WM_APP_SHELL_CHANGED: u32 = msg::WM_APP + 12;
 /// Posted by the worker that decoded another virtual desktop's wallpaper in advance.
 pub const WM_APP_PREWARM_DONE: u32 = msg::WM_APP + 13;
+/// A thread of the shell helper's module left something for the UI thread
+/// (`ShellHost::events`, `ShellHost::changes`).
+pub const WM_APP_SHELL_HOST: u32 = msg::WM_APP + 36;
 /// wparam 0: the live wallpaper capture worker finished; 1: the desktop came to the front;
 /// 2: fences that were hidden show again (`fences_shown_again`).
 pub const WM_APP_LIVE_WALLPAPER: u32 = msg::WM_APP + 14;

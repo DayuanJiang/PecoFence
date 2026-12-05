@@ -55,6 +55,7 @@ const CODE_TEXT_FIELDS: &[&str] = &[
     "generation",
     "hotkey",
     "host_kind",
+    "in",
     "install",
     "language",
     "layers",
@@ -255,6 +256,8 @@ fn shared(meta: &Metadata<'_>) -> bool {
     *meta.level() <= Level::INFO
         && meta.target().starts_with("pecofence")
         && meta.target() != "pecofence::test"
+        // What a shell helper sends for the log is written with whatever its fields hold.
+        && meta.target() != crate::shell_host::LOG_TARGET
         && !meta
             .module_path()
             .is_some_and(|m| m.ends_with("::testscript"))
@@ -773,6 +776,13 @@ mod tests {
         // state::FolderFrom::as_str: fixed names of how the config folder was found.
         ("folder_from", "state.folder_from.as_str()"),
         ("folder_from", "self.state.folder_from.as_str()"),
+        // shell_host: the file name of a DLL another program's menu extension brought into
+        // the shell helper, and that it was there.
+        ("module", "module.as_str()"),
+        ("in", "\"helper\""),
+        // shell_host::Without: why an icon menu or Peek's menu has no Windows part.
+        ("reason", "?without"),
+        ("reason", "?reason"),
     ];
 
     struct Callsite {
