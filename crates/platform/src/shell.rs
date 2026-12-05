@@ -2319,6 +2319,32 @@ pub fn can_run_as_admin(path: &Path) -> bool {
                 || shortcut_elevatable_app(path)))
 }
 
+/// [`can_run_as_admin`] as far as it is decided without a menu: a file whose type has the
+/// "runas" verb, or a shortcut to such a file. For `pecofence.exe`, which has no item menu
+/// built in its own process: whether a shortcut to a packaged app ([`is_app_shortcut`]) may be
+/// elevated it reads from the verbs of the menu the shell helper built.
+pub fn can_run_as_admin_file(path: &Path) -> bool {
+    has_runas_verb(path)
+        || (path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+            && file_attributes(path) & ATTRS_NOT_HERE == 0
+            && shortcut_target_expanded(path).is_some_and(|t| has_runas_verb(&t)))
+}
+
+/// True when `path` is a shortcut to a packaged app: no file target, an item of the AppsFolder
+/// instead. Reads the link file; no menu extension is loaded for it.
+pub fn is_app_shortcut(path: &Path) -> bool {
+    match shortcut_app_idlist(path) {
+        Some(pidl) => {
+            // SAFETY: the id list came from `GetIDList` and is freed once.
+            unsafe { ILFree(Some(pidl)) };
+            true
+        }
+        None => false,
+    }
+}
+
 /// True when `path` is a packaged-app shortcut (no file-system target, an AppsFolder id list
 /// instead) whose shell item offers the "runas" verb. Builds the item's context menu once with
 /// `CMF_OPTIMIZEFORINVOKE` and reads its verbs; it is never shown.
@@ -2388,6 +2414,18 @@ pub fn run_as_admin(path: &Path, owner: Option<HWND>) -> Result<&'static str> {
         // SAFETY: the id list came from `GetIDList` and is freed once.
         unsafe { ILFree(Some(pidl)) };
         return result.map(|()| "packaged app");
+    }
+    execute_elevated(path, None, path.parent(), owner).map(|()| "file")
+}
+
+/// [`run_as_admin`] without its packaged-app way, which goes through the item's menu and so
+/// loads every menu extension: a shortcut's target or the file itself, by path. For
+/// `pecofence.exe`; a shortcut to a packaged app ([`is_app_shortcut`]) is started by the shell
+/// helper instead.
+pub fn run_as_admin_file(path: &Path, owner: Option<HWND>) -> Result<&'static str> {
+    if let Some((target, arguments, directory)) = shortcut_launch_info(path, owner)? {
+        return execute_elevated(&target, arguments.as_deref(), directory.as_deref(), owner)
+            .map(|()| "shortcut target");
     }
     execute_elevated(path, None, path.parent(), owner).map(|()| "file")
 }
