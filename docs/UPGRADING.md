@@ -183,8 +183,11 @@ that 0.5.1 keeps of the later version's configuration still has them.
 菜单样式, and its first save drops the choice. When you return to the later version, the fence
 menu and the tray menu are in that version's default look again: the Windows 11 look in 0.5.4,
 紧凑 in every version after it. The backup copy that 0.5.3 keeps of the later version's
-configuration (`backups\<date>-0.5.4.json`) still has the choice: restore it in Settings →
-布局与备份, or choose again.
+configuration (`backups\<date>-<later version>.json`, such as `2026-12-05-0.5.5.json`) still has
+the choice: restore it in Settings → 布局与备份, or choose again.
+
+A fence whose 显示标题栏 is 不显示 has the empty place of its title row again in 0.5.3: its icons
+stand 36 pixels lower there (at 100 %). They are back at the top edge with the later version.
 
 ## Going back to 0.5.4
 
@@ -198,8 +201,9 @@ version (Settings › 常规 › 外观 › 菜单样式), or restore the backup
 later version's configuration (Settings → 布局与备份). The log says at every start where the
 value came from (`menu style at start`: `source=Default`, `MigratedOnce` or `Chosen`).
 
-A fence whose 显示标题栏 is 不显示 has the empty place of its title row again in 0.5.3: its icons
-stand 36 pixels lower there (at 100 %). They are back at the top edge with the later version.
+0.5.4 can end at a right-click on an icon (its watchdog starts it again): the fault that 0.5.5
+removes is back while 0.5.4 runs. Nothing else of the later version is lost there: 0.5.4 opens
+its configuration with everything in it.
 
 ## Going back to an earlier version from a later one
 
