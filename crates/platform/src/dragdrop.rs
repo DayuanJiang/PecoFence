@@ -1087,23 +1087,44 @@ pub fn data_object_for_paths(paths: &[&Path]) -> Result<IDataObject> {
     if paths.is_empty() {
         return Err(windows_core::Error::from_hresult(E_INVALIDARG));
     }
-    let pidls = id_lists_of(paths);
-    let bound = (|| -> Result<IDataObject> {
-        if pidls.is_empty() {
-            return Err(windows_core::Error::from_hresult(E_FAIL));
+    data_object_for_parsed(&parse_files(paths))
+}
+
+/// The shell's id lists of a set of files ([`parse_files`]), freed with it.
+pub struct ParsedFiles(Vec<LPCITEMIDLIST>);
+
+// SAFETY: an id list is a block of the shell's memory that names an item; nothing in it belongs
+// to the thread that parsed it, and it is freed with `ILFree` from any thread.
+unsafe impl Send for ParsedFiles {}
+
+impl Drop for ParsedFiles {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            // SAFETY: each id list came from the shell's parse and is freed once, here.
+            unsafe { ILFree(Some(*p)) };
         }
-        // SAFETY: the array copies the id lists; BHID_DataObject yields the folder's data object
-        // for exactly these items.
-        unsafe {
-            let array: IShellItemArray = SHCreateShellItemArrayFromIDLists(&pidls)?;
-            array.BindToHandler(None, &BHID_DataObject)
-        }
-    })();
-    for p in pidls {
-        // SAFETY: each pidl came from SHParseDisplayName.
-        unsafe { ILFree(Some(p)) };
     }
-    bound
+}
+
+/// Has the shell find `paths` (unknown ones are skipped). For a file on a share the shell asks
+/// its server, which can take as long as the network waits: callers with such files do this on
+/// a thread of their own and make the data object ([`data_object_for_parsed`]) where they
+/// need it.
+pub fn parse_files(paths: &[&Path]) -> ParsedFiles {
+    ParsedFiles(id_lists_of(paths))
+}
+
+/// [`data_object_for_paths`] for files that are parsed already.
+pub fn data_object_for_parsed(files: &ParsedFiles) -> Result<IDataObject> {
+    if files.0.is_empty() {
+        return Err(windows_core::Error::from_hresult(E_FAIL));
+    }
+    // SAFETY: the array copies the id lists; BHID_DataObject yields the folder's data object
+    // for exactly these items.
+    unsafe {
+        let array: IShellItemArray = SHCreateShellItemArrayFromIDLists(&files.0)?;
+        array.BindToHandler(None, &BHID_DataObject)
+    }
 }
 
 /// A data object of `text` alone (`CF_UNICODETEXT`), with `url` also as a browser link
