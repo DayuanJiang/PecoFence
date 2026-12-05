@@ -619,9 +619,11 @@ impl App {
                 notify: p.manifest.permissions.notify,
                 screen: p.manifest.permissions.screen,
                 webrtc: p.manifest.permissions.webrtc,
+                streams: p.manifest.permissions.streams,
             },
             pointer: p.manifest.permissions.pointer,
             focus: p.manifest.permissions.focus,
+            mediakeys: p.manifest.permissions.mediakeys,
         })
     }
 
@@ -1579,7 +1581,7 @@ impl App {
                     "clipboard": format!("{:?}", p.clipboard).to_lowercase(),
                     // Interface 3: what the warning names besides.
                     "screen": p.screen, "pointer": p.pointer, "focus": p.focus, "camera": p.camera,
-                    "microphone": p.microphone, "location": p.location, "webrtc": p.webrtc,
+                    "microphone": p.microphone, "location": p.location, "webrtc": p.webrtc, "streams": p.streams, "mediakeys": p.mediakeys,
                     "commandKeys": p.commands.iter().filter_map(|c| Some([c.key.clone()?, list::pick(&c.title, lang).to_string()])).collect::<Vec<_>>(),
                     "state": state, "reason": reason, "page": index.is_some(),
                     // The SHA-256 of its picture in the index; the page asks for the picture.

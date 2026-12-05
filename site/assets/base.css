@@ -126,6 +126,14 @@ select {
     border-bottom: 1px solid #19243a09
 }
 
+/* The header stays on screen. Its controls lie inside html's scroll-padding-top, so Chromium
+   takes one that gets the focus for hidden and scrolls the page up by half a screen (a click on
+   the language box did that). The negative margin takes them out of that band. */
+.masthead a,
+.masthead select {
+    scroll-margin-top: -104px
+}
+
 .header-inner {
     min-height: 84px;
     display: flex;
@@ -209,6 +217,10 @@ select {
     border: 0;
     border-radius: 4px;
     font-size: 12px;
+    text-align: center;
+    /* As wide as the chosen name, so that the centred name stays beside the globe (browsers
+       without field-sizing keep the box as wide as the longest name). */
+    field-sizing: content;
     cursor: pointer;
     background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='m1 1 4 4 4-4' fill='none' stroke='%2369758a' stroke-width='1.4'/%3E%3C/svg%3E") no-repeat right center
 }

@@ -34,6 +34,8 @@ pub(super) struct Web {
     /// Per fence: its page's posts main.js has not had yet (`Arc::strong_count` - 1), and
     /// whether the last one was refused (logged once).
     posts: HashMap<FenceId, (Arc<()>, bool)>,
+    /// The page that has the keyboard's media keys (`pf.mediakeys`).
+    pub(super) media_keys: super::media_keys::MediaKeys,
 }
 
 impl App {
@@ -245,6 +247,7 @@ impl App {
     /// only in a click need a press in the page within the last second, and each press lets one
     /// through; `pf.launch.add` works only in main.js's `drop` handler (the page's `drop` event
     /// comes after main.js's). The page's `pf.drop.*` read the fence's last drop with files.
+    /// `pf.folder.url` is checked as `pf.folder.read` is; the address it answers is the page's.
     pub(super) fn web_call(
         &mut self,
         page: Weak<WebFence>,
@@ -300,6 +303,24 @@ impl App {
                 let uri = crate::web_plugin::short(args[0].as_str().unwrap_or(""));
                 tracing::info!(plugin, %fence, uri, "web plugin: navigation to another site refused in the page");
             }
+            // The page takes the keyboard's media keys or gives them back (`media_keys`).
+            "mediakeys" => {
+                let on = args.get(0).and_then(serde_json::Value::as_bool);
+                let allowed = self
+                    .light_manifest(fence)
+                    .is_some_and(|m| m.permissions.mediakeys);
+                match on.filter(|_| allowed) {
+                    Some(on) => {
+                        self.set_media_keys(fence, on);
+                        web.reply(&id, Ok(serde_json::Value::Null));
+                    }
+                    None => {
+                        tracing::info!(plugin, %fence, "web plugin: pf.mediakeys refused");
+                        let why = "pf.mediakeys needs permissions.mediakeys and true or false";
+                        web.reply(&id, Err(why.into()));
+                    }
+                }
+            }
             "menu" => {
                 let p = window::cursor_pos();
                 tracing::debug!(plugin, %fence, "web plugin: right-click on the page, the fence menu");
@@ -309,6 +330,20 @@ impl App {
                 tracing::info!(plugin, %fence, "web plugin: launch.add refused, only main.js adds items");
                 let why = "pf.launch.add works only in a drop handler of main.js";
                 web.reply(&id, Err(why.into()));
+            }
+            // The host checked the file (inside a picked folder, a kind a page may play or read);
+            // the page's own address for it is made here, where the page is.
+            "folder.url" => {
+                drop(web);
+                self.plugin_api(&page.clone(), fence, &call, args, move |result| {
+                    if let Some(web) = page.upgrade() {
+                        let url = result.and_then(|file| {
+                            let path = file["path"].as_str().ok_or("no path")?;
+                            Ok(web.file_url(path.into()).into())
+                        });
+                        web.reply(&id, url);
+                    }
+                });
             }
             name if name.starts_with("drop.") && self.last_drop(fence).is_none() => {
                 tracing::info!(plugin, %fence, call, "web plugin: pf.drop refused, no drop with files on the fence");

@@ -79,6 +79,31 @@ pub fn open_json(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> {
     }
 }
 
+/// "Open" for a file of the kinds `patterns` names (`*.m3u;*.pls`), which the dialog shows as its
+/// only type. `None` when the user cancelled.
+pub fn open_file_of(owner: Option<HWND>, title: &str, patterns: &str) -> Result<Option<PathBuf>> {
+    let title_w = to_wide(title);
+    let filter_name = to_wide(patterns);
+    let filter_spec = to_wide(patterns);
+    // SAFETY: COM object created here; all strings outlive the calls.
+    unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL as u32)?;
+        let base: IFileDialog = dialog.cast()?;
+        base.SetOptions(FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST)
+            .ok()?;
+        let spec = COMDLG_FILTERSPEC {
+            pszName: PCWSTR(filter_name.as_ptr()),
+            pszSpec: PCWSTR(filter_spec.as_ptr()),
+        };
+        base.SetFileTypes(1, &spec).ok()?;
+        base.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
+        if base.Show(owner).is_err() {
+            return Ok(None);
+        }
+        result_path(&base).map(Some)
+    }
+}
+
 /// "Open" for a script a script fence runs (脚本栅栏): PowerShell, Python, batch, JavaScript or a
 /// program. `None` when the user cancelled.
 pub fn open_script(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> {

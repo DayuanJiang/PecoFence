@@ -24,6 +24,7 @@ pub mod updates;
 pub mod usage;
 pub mod vdesk;
 pub mod web_address;
+pub mod web_files;
 pub mod zip_update;
 
 pub use config_store::{ConfigSaver, ConfigStore, Lint, LintLevel, LoadOutcome};

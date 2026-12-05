@@ -344,6 +344,32 @@ async function runTests() {
     assert(icons.filter(i => i === select().closest('.card').querySelector('.ic').textContent).length === 1, 'The card shares its icon with another card of the page');
     doc = await reset();
   });
+  await test('Fence gap shows custom values and posts small presets as numbers', async () => {
+    doc = await reset();
+    const win = frame.contentWindow;
+    const select = doc.querySelector('[data-bind="snapping.gapPx"]');
+    assert(select.value === '8', 'The default gap must be 8');
+    for (const gap of [5, 5, 64]) {
+      current().settings.snapping.gapPx = gap;
+      win.testRefresh(); await settle();
+      assert(select.value === String(gap), `Host gap ${gap} must stay selected, got "${select.value}"`);
+      assert(select.selectedOptions[0].textContent === `${gap} px`, 'Custom gap is missing its unit');
+      assert(select.querySelectorAll('[data-custom]').length === 1, 'Stale or duplicate custom gap');
+      const sizes = [...select.options].map(o => Number(o.value));
+      assert(sizes.every((v, i) => !i || sizes[i - 1] < v), `Gap ${gap} is out of order in the list: ${sizes}`);
+    }
+    for (const gap of [1, 2, 0]) {
+      select.value = String(gap);
+      assert(select.value === String(gap), `The ${gap} px preset is missing`);
+      select.dispatchEvent(new win.Event('change', { bubbles: true }));
+      await settle();
+      const patch = win.testMessages.filter(m => m.type === 'patchSettings').at(-1);
+      assert(patch?.settings.snapping.gapPx === gap, `The ${gap} px preset must post a number`);
+      win.testRefresh(); await settle();
+      assert(select.value === String(gap) && !select.querySelector('[data-custom]'), 'The preset must replace the custom gap');
+    }
+    doc = await reset();
+  });
   await test('Notification icons render glyphs rather than escaped code text', async () => {
     const toast = doc.getElementById('toast');
     const icon = toast.querySelector('.ic');
@@ -545,7 +571,7 @@ async function runTests() {
     doc = await reset();
     const perms = { network: [], links: [], system: [], clipboard: 'none', background: false, folders: 'any', notify: false,
       launch: false, drop: [], commands: ['显示放大镜'], media: 'none', apps: [], local: { loopback: [], lan: [] },
-      screen: true, pointer: true, focus: true, camera: true, microphone: true, location: true, webrtc: true,
+      screen: true, pointer: true, focus: true, camera: true, microphone: true, location: true, webrtc: true, streams: true, mediakeys: true,
       commandKeys: [['Ctrl+Shift+M', '显示放大镜']] };
     current().plugins = { status: 'ready', held: false, open: null, list: [
       { ...perms, id: 'magnifier', name: '放大镜', description: '放大鼠标附近', author: 'tester', version: '1.0.0', installed: false,
@@ -558,7 +584,7 @@ async function runTests() {
     const text = doc.getElementById('plBack').textContent;
     for (const line of ['读写你选的文件夹，任何类型的文件都能写', '能看到你的屏幕：每次开始时，由你选择共享哪个屏幕或窗口',
       '知道鼠标在屏幕上的位置', '知道键盘焦点和输入光标在哪里', '能使用摄像头', '能使用麦克风', '能知道这台电脑的位置',
-      '能通过公网和其他电脑直接连接', '自带快捷键 Ctrl+Shift+M：显示放大镜']) {
+      '能通过公网和其他电脑直接连接', '能播放任意网址上的声音和视频（如网络电台）', '播放时接管键盘的媒体键（播放/暂停、下一首、上一首、停止）', '自带快捷键 Ctrl+Shift+M：显示放大镜']) {
       assert(text.includes(line), 'The warning lacks ' + line + ': ' + text);
     }
     assert(!text.includes('只读不写') && !text.includes('读写你选的文件夹（装好后由你来选）'), 'Another folders line: ' + text);
@@ -3442,6 +3468,30 @@ async function runTests() {
       assert(found.length && (!title || found.includes(title)), language + ' ' + word + ' finds: ' + found.join(' | '));
     }
     doc = await reset();
+  });
+
+  await test('Settings search keys only act on visible results', async () => {
+    doc = await reset();
+    const box = doc.getElementById('settingsSearch'), list = doc.getElementById('settingsSearchList');
+    const type = text => {
+      box.value = text;
+      box.dispatchEvent(new (win().Event)('input', { bubbles: true }));
+    };
+    box.focus();
+    for (const clear of [() => press(box, 'Escape', 27), () => type('')]) {
+      type('导出');
+      assert(!list.hidden && list.querySelector('[role=option] b')?.textContent === '导出 / 导入配置文件', 'Search must find the export card');
+      clear();
+      assert(list.hidden && box.value === '' && box.getAttribute('aria-expanded') === 'false', 'Clearing a search must hide the results');
+      const arrowUnhandled = press(box, 'ArrowDown', 40);
+      const enterUnhandled = press(box, 'Enter', 13);
+      assert(doc.getElementById('page-general').classList.contains('on'), 'Enter opened a dismissed search result');
+      assert(doc.activeElement === box && !box.hasAttribute('aria-activedescendant'), 'A hidden result stayed active');
+      assert(arrowUnhandled && enterUnhandled, 'The closed list intercepted a key');
+    }
+    type('导出');
+    press(box, 'Enter', 13);
+    assert(doc.getElementById('page-layout').classList.contains('on'), 'Enter did not open the visible search result');
   });
 
   await test('Keyboard: the nav is one Tab stop, arrow keys move in it, Enter or Space shows the page', async () => {

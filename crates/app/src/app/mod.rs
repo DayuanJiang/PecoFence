@@ -77,6 +77,7 @@ mod light_host;
 mod live_wallpaper;
 pub(crate) mod lnk_targets;
 mod media;
+mod media_keys;
 mod menu_frames;
 mod menus;
 mod migrate;
@@ -1466,6 +1467,16 @@ impl App {
                                     hwnd,
                                     "not the desktop in front, or the App busy",
                                 );
+                            }
+                            Some(0)
+                        }
+                        msg::WM_HOTKEY if media_keys::ID_RANGE.contains(&(wparam as i32)) => {
+                            if let Ok(mut guard) = cell.try_borrow_mut()
+                                && let Some(app) = guard.as_mut()
+                            {
+                                app.media_key_pressed(wparam as i32);
+                            } else {
+                                menu_frames::hotkey_in_menu(wparam, lparam);
                             }
                             Some(0)
                         }
@@ -3045,6 +3056,7 @@ impl App {
 
     fn housekeeping(&mut self) {
         self.release_old_item_menu();
+        self.sync_media_keys();
         self.check_busy();
         self.check_cut_clipboard();
         // Once in a run, off the start-up path: names kept from a run before the setting changed.

@@ -799,6 +799,19 @@ impl AppHost {
             tracing::info!(%fence, name, why, "plugin folder call refused");
             format!("{name}: {why}")
         })?;
+        if name == "folder.url" {
+            // For a web page's `pf.folder.url`: the file's real path and the type it is served
+            // as (`App::web_call` makes the address); only a file of a kind a page may play,
+            // see, or read as lyrics, never a program, a script or a page.
+            let meta = std::fs::metadata(&path).map_err(io)?;
+            let kind = pecofence_core::web_files::type_of_path(&path)
+                .filter(|_| meta.is_file())
+                .ok_or_else(|| {
+                    format!("{asked} is not a sound, video, picture, lyrics or subtitles file")
+                })?;
+            tracing::debug!(%fence, kind, "plugin asked for the address of a picked folder's file");
+            return Ok(json!({ "path": path.to_string_lossy(), "type": kind }));
+        }
         if name == "folder.read" {
             let size = std::fs::metadata(&path).map_err(io)?.len();
             if size > MAX_FILE {
@@ -1270,7 +1283,11 @@ impl pecofence_plugin_host::Host for AppHost {
             n if n.starts_with("sys.") => Ok(self.sys(name)),
             "run" => self.run(fence, &args),
             "folder.pick" => self.on_ui(move |app| Ok(app.pick_plugin_folder(fence))),
-            "folder.list" | "folder.read" => self.folder(fence, name, &args),
+            "folder.pickFile" => {
+                let kinds = pecofence_core::web_files::pick_kinds(&args[0]).unwrap_or_default();
+                self.on_ui(move |app| Ok(app.pick_plugin_file(fence, &kinds)))
+            }
+            "folder.list" | "folder.read" | "folder.url" => self.folder(fence, name, &args),
             "folder.write" | "folder.writeBytes" | "folder.mkdir" | "folder.trash" => {
                 self.folder_change(fence, name, &args)
             }
