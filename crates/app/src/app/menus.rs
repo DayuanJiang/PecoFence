@@ -766,7 +766,7 @@ impl App {
                     pecofence_platform::dialogs::select_after_open(p.into(), false, before);
                 }
             }
-            CMD_ITEM_PROPERTIES => self.show_properties(fence, &items),
+            CMD_ITEM_PROPERTIES => self.show_properties(fence, &items, Some((x, y))),
             CMD_ITEM_CUT => self.clipboard_verb(fence, &items, true),
             CMD_ITEM_COPY => self.clipboard_verb(fence, &items, false),
             CMD_ITEM_TO_INBOX if self.state.smart_spec(fence).is_none() => {

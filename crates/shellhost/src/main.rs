@@ -569,7 +569,7 @@ fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>) -> ! {
     let took_front = owner.to_front_at(at.x, at.y);
     let (paths, pt) = (paths_of(&at.paths), POINT { x: at.x, y: at.y });
     let result = match verb {
-        shell::VERB_PROPERTIES => Ok(winshell::show_properties(&paths, owner.hwnd())),
+        shell::VERB_PROPERTIES => Ok(winshell::show_properties(&paths, owner.hwnd(), pt)),
         shell::VERB_RUNAS => winshell::run_app_shortcut_as_admin(paths[0], owner.hwnd(), pt),
         _ => Ok(false),
     };

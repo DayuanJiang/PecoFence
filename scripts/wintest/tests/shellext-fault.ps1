@@ -44,6 +44,10 @@
 # Parts: run.sh --var Part=D ... (default: all). About 4 minutes.
 $PfAllowLogErrors = $true
 if (-not $Part) { $Part = 'LDCFMAHOK' }
+# A, H and K have menus that wait for a helper the extension crashes or hangs (up to 5 s); S stalls
+# the UI thread for 45 s with the test script; O makes PecoFence's own code crash on the UI thread,
+# which then writes the crash's dump.
+if ($Part -match '[AHKSO]') { $PfAllowSlowUi = 'a menu waits for a shell helper that the test extension crashes or hangs, or the test script stalls or crashes the UI thread' }
 trap { PfTrap $_; continue }
 
 Add-Type @'

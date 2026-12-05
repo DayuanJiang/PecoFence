@@ -39,6 +39,8 @@
 #      another icon menu, and the helper processes end
 #   run.sh --extra target/wintest-shellext scripts/wintest/tests/251-menu-wait.ps1
 if (-not $Part) { $Part = 'TK' }
+# T and U make every menu 0.4 s slower with the test extension: that wait is what they measure.
+if ($Part -match '[TU]') { $PfAllowSlowUi = 'the test extension takes 0.4 s in every icon menu' }
 trap { PfTrap $_; continue }
 
 Add-Type @'
