@@ -8,8 +8,9 @@
 #      helper's hidden window in front; a build right after it is built; "idle" follows; "retire" ends an idle helper
 #   Z  a 发送到 zip job: "done" says busy, a build meanwhile is answered "failed" with busy, the retired helper
 #      lives until the zip is whole, says "idle" and ends
-#   V  the single-shot mode: 属性 of one file, of 300 files, of the Recycle Bin and of This PC; a sheet comes to
-#      the front and the process ends when it closes, or at once when its input closes
+#   V  the single-shot mode: 属性 of one file, of 300 files, of the Recycle Bin and of This PC; a sheet comes up
+#      at the point of its line (the pointer is elsewhere) and to the front, and the process ends when it closes,
+#      or at once when its input closes; a second ask for an open sheet opens nothing more
 #   W  a command that leaves a window open without a count on the process reference (属性 of two files chosen
 #      in the menu): the helper stays busy and a retired one alive until the window closes
 #   C  a packaged command's row comes grey and a "changed" enables or removes it
@@ -180,12 +181,14 @@ if ($Part -match 'Z') {
 if ($Part -match 'V') {
   Case 'V the single-shot mode: 属性'
   # One 属性: what came up, whether it was in front, whether the process stayed with it and ended after it.
-  function ShProps($paths, [switch]$CloseInput) {
+  function ShProps($paths, [switch]$CloseInput, [switch]$Again) {
+    [G]::MoveTo(1200, 600)
     $h = HelperStart "--verb properties --dumps `"$PfRun`""
     [G]::mouse_event(0, 0, 0, 0, [UIntPtr]::Zero); $null = [Sh.Fg]::AllowSetForegroundWindow($h.Id)
     HelperSend $h ('{"paths":' + (ConvertTo-Json @($paths) -Compress) + ',"x":400,"y":300}')
     $sheet = @(); for ($i = 0; $i -lt 40 -and -not $sheet.Count -and -not $h.HasExited; $i++) { Start-Sleep -Milliseconds 250; $sheet = @(ProcTops '#32770' 'pecofence-shell') }
     Start-Sleep -Milliseconds 3000
+    if ($Again) { $h2 = HelperStart "--verb properties --dumps `"$PfRun`""; HelperSend $h2 ('{"paths":' + (ConvertTo-Json @($paths) -Compress) + ',"x":800,"y":500}'); $again = $h2.WaitForExit(8000); $sheet = @(ProcTops '#32770' 'pecofence-shell'); if (-not $again) { Stop-Process -Id $h2.Id -Force } }
     $r = [pscustomobject]@{ sheets = $sheet.Count; sheet = "$(if ($sheet.Count) { [W]::Info($sheet[0]) })"; front = [W]::ProcOf([L]::GetForegroundWindow()); alive = (-not $h.HasExited); gone = $false; code = -1; ms = 0 }
     $t0 = Get-Date
     if ($CloseInput) { $h.StandardInput.Close() } else { foreach ($w in $sheet) { [W]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null } }
@@ -198,12 +201,14 @@ if ($Part -match 'V') {
   $files = @(1..300 | ForEach-Object { $f = "$many\sh $_.txt"; Set-Content -LiteralPath $f -Value 'x' -Encoding ASCII; $f })
   foreach ($t in @(@('one file', @($file)), @('300 files', $files), @('the Recycle Bin', @('::{645FF040-5081-101B-9F08-00AA002F954E}')))) {
     $r = ShProps $t[1]
-    Check "V 属性 of $($t[0]): the sheet comes to the front, the process stays while it is open and ends with 0 after it" ($r.sheets -eq 1 -and $r.front -eq 'pecofence-shell' -and $r.alive -and $r.gone -and $r.code -eq 0 -and $r.ms -ge 1500) "$($r | ConvertTo-Json -Compress)"
+    Check "V 属性 of $($t[0]): the sheet comes up at the point of the line (400,300; the pointer is at 1200,600) and to the front, the process stays while it is open and ends with 0 after it" ($r.sheets -eq 1 -and $r.sheet -match ' 400,300,' -and $r.front -eq 'pecofence-shell' -and $r.alive -and $r.gone -and $r.code -eq 0 -and $r.ms -ge 1500) "$($r | ConvertTo-Json -Compress)"
   }
   $settings = @(Get-Process SystemSettings -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
   $r = ShProps @('::{20D04FE0-3AEA-1069-A2D8-08002B30309D}')
   Check 'V 属性 of This PC (Settings, another program): the process ends by itself with 0' ($r.sheets -eq 0 -and -not $r.alive -and $r.code -eq 0) "$($r | ConvertTo-Json -Compress)"
   Get-Process SystemSettings -ErrorAction SilentlyContinue | Where-Object { $settings -notcontains $_.Id } | Stop-Process -Force -ErrorAction SilentlyContinue
+  $r = ShProps @($file) -Again
+  Check 'V a second ask for a sheet that is open: the second process ends by itself, the one sheet stays where it is' ($r.sheets -eq 1 -and $r.sheet -match ' 400,300,' -and $r.alive -and $r.code -eq 0) "$($r | ConvertTo-Json -Compress)"
   $r = ShProps @($file) -CloseInput
   Check 'V a single-shot process with a sheet open ends at once when its input closes' ($r.sheets -eq 1 -and $r.gone -and $r.ms -lt 1500 -and -not @(ProcTops '#32770' 'pecofence-shell').Count) "$($r | ConvertTo-Json -Compress)"
 }
