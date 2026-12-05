@@ -10,15 +10,35 @@
 //!   pecofence-shell --menu [--dumps <folder>]
 //!   pecofence-shell --verb properties|runas [--dumps <folder>]
 //!
-//! This is the skeleton the helper is built from: menu mode says `ready` and answers every
-//! request with `failed`; the single-shot mode reads its line and ends with `EXIT_FAILED`.
+//! One thread, the main thread, builds every menu and runs every command: two threads never
+//! ask Windows for a menu extension at once (TortoiseSVN's cannot take that). A reader thread
+//! hands it the requests, a ticker thread wakes it while there is something to watch.
 
 #![windows_subsystem = "windows"]
 
-use pecofence_ipc::shell::{self, Line, Request, Selection};
-use pecofence_platform::{crashlog, process};
-use std::io::{BufRead, BufReader, Write};
+use pecofence_ipc::shell::{self, Entry, Line, Request, Selection, Sub};
+use pecofence_platform::shell_helper::{self, HiddenOwner};
+use pecofence_platform::shell_menu::{self, LoadWatch, MenuData};
+use pecofence_platform::{POINT, com, crashlog, hangwatch, process, shell as winshell, window};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The rows of a menu are compared with what was sent this often for this long after a build
+/// or an expand (a packaged command answers late, 发送到 fills late), then every [`SLOW_MS`].
+const FAST_MS: u32 = 50;
+const FAST_FOR: Duration = Duration::from_secs(5);
+const SLOW_MS: u32 = 500;
+/// The menu object is let go this long after the last request that named it: Windows' own
+/// helper processes of packaged commands stay warm for the next menu meanwhile.
+const KEEP_MENU: Duration = Duration::from_secs(300);
+/// A command's work is over when the process reference has been at 0 for this long after
+/// `InvokeCommand` returned (measured: a copy takes its count 23 ms after the return).
+const IDLE_AFTER: Duration = Duration::from_secs(1);
+/// A single-shot process ends when the process reference has been at 0 for this long.
+const VERB_ENDS_AFTER: Duration = Duration::from_secs(2);
 
 /// The pipe to PecoFence. Every line goes out whole, under the lock: requests are answered on
 /// the main thread, and log lines come from any thread.
@@ -124,6 +144,12 @@ fn main() {
     if let Some(dumps) = arg_after(&args, shell::ARG_DUMPS) {
         crashlog::install(dumps.into(), "shell");
     }
+    // As pecofence.exe: screen points and icon sizes are in real pixels on every monitor.
+    let dpi_aware = window::set_process_dpi_awareness_v2();
+    let ole = com::OleGuard::init();
+    if !dpi_aware || ole.is_err() {
+        tracing::warn!(dpi_aware, ole = ole.is_ok(), "start: not all set up");
+    }
     let input = BufReader::new(input);
     if args.iter().any(|a| a == shell::ARG_MENU) {
         menu_mode(input, &out)
@@ -135,45 +161,393 @@ fn main() {
     }
 }
 
+/// What the main thread is woken for.
+enum Work {
+    Request(Request),
+    /// The ticker: time to look at the menu's rows, its age and the process reference.
+    Tick,
+}
+
+/// How often the ticker wakes the main thread, in milliseconds; 0: not at all.
+static PACE: AtomicU32 = AtomicU32::new(0);
+/// A tick is in the main thread's queue: no second one is queued behind a long command.
+static TICK_QUEUED: AtomicBool = AtomicBool::new(false);
+
+/// Starts the thread that sends [`Work::Tick`] every [`PACE`] milliseconds; [`set_pace`] wakes
+/// it. A helper with nothing to watch is not woken at all.
+fn start_ticker(work: Arc<com::StaSender<Work>>) -> std::thread::Thread {
+    let ticker = std::thread::spawn(move || {
+        loop {
+            match PACE.load(Ordering::Relaxed) {
+                0 => std::thread::park(),
+                ms => {
+                    std::thread::park_timeout(Duration::from_millis(ms.into()));
+                    if !TICK_QUEUED.swap(true, Ordering::AcqRel) {
+                        work.send(Work::Tick);
+                    }
+                }
+            }
+        }
+    });
+    ticker.thread().clone()
+}
+
+fn set_pace(ticker: &std::thread::Thread, ms: u32) {
+    if PACE.swap(ms, Ordering::Relaxed) != ms {
+        ticker.unpark();
+    }
+}
+
+fn paths_of(paths: &[String]) -> Vec<&Path> {
+    paths.iter().map(Path::new).collect()
+}
+
+fn millis(since: Instant) -> u32 {
+    since.elapsed().as_millis().min(u32::MAX.into()) as u32
+}
+
+/// Whether two reads of one level of a menu are the same rows. The rows inside a submenu are
+/// that submenu's level.
+fn same_rows(a: &[Entry], b: &[Entry]) -> bool {
+    let own = |e: &Entry| Entry {
+        sub: e.sub.as_ref().map(|s| Sub {
+            id: s.id,
+            entries: Vec::new(),
+        }),
+        ..e.clone()
+    };
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| own(x) == own(y))
+}
+
+/// The menu built last.
+struct Kept {
+    /// The id of its `build`: the menu's name in `expand`, `invoke`, `changed` and `done`.
+    id: u32,
+    data: MenuData,
+    /// The rows as PecoFence has them, per level (0: the menu itself, else a submenu that
+    /// was expanded).
+    sent: Vec<(u32, Vec<Entry>)>,
+    /// When a request named this menu last.
+    used: Instant,
+}
+
+struct Helper {
+    out: Out,
+    owner: HiddenOwner,
+    ticker: std::thread::Thread,
+    menu: Option<Kept>,
+    /// A command runs or what it started may still run: no `idle` was sent since.
+    busy: bool,
+    /// When a command last returned or the process reference was last above 0.
+    quiet_since: Instant,
+    /// `retire` came: no request follows, the process ends when it is idle.
+    retired: bool,
+}
+
+impl Helper {
+    fn serve(&mut self, request: Request) {
+        // For the `CRASH` line, should an extension end the process inside this request.
+        hangwatch::running(Some(match &request {
+            Request::Prewarm { .. } => "Prewarm",
+            Request::Build { .. } => "ItemMenu",
+            Request::Expand { .. } => "Submenu",
+            Request::Invoke { .. } => "MenuCommand",
+            Request::Retire => "Retire",
+        }));
+        match request {
+            Request::Prewarm { id, paths } => {
+                let (watch, started) = (LoadWatch::new("Prewarm"), Instant::now());
+                let result = shell_menu::prewarm_now(&paths_of(&paths));
+                let (ms, modules) = (millis(started), watch.names());
+                let loaded = modules.len();
+                match result {
+                    Ok(ids) => tracing::info!(id, ms, ids, loaded, "prewarm: menu built unseen"),
+                    Err(e) => tracing::warn!(id, ms, loaded, error = %e, "prewarm: no menu"),
+                }
+                self.out.send(&Line::Prewarmed { id, ms, modules });
+            }
+            Request::Build {
+                id,
+                paths,
+                extended,
+                first,
+                last,
+            } => self.build(id, &paths, extended, first, last),
+            Request::Expand { id, menu, sub } => {
+                let rows = self.menu.as_mut().filter(|k| k.id == menu).and_then(|k| {
+                    k.used = Instant::now();
+                    let rows = k.data.expand(sub)?;
+                    k.sent.retain(|(level, _)| *level != sub);
+                    k.sent.push((sub, rows.clone()));
+                    Some(rows)
+                });
+                match rows {
+                    Some(entries) => {
+                        tracing::info!(id, menu, sub, rows = entries.len(), "expand: answered");
+                        self.out.send(&Line::Expanded { id, entries });
+                    }
+                    None => self.fail(id, format!("expand: no submenu {sub} of menu {menu}")),
+                }
+            }
+            Request::Invoke {
+                id,
+                menu,
+                entry,
+                x,
+                y,
+                shift,
+                directory,
+            } => self.invoke(id, menu, entry, POINT { x, y }, shift, directory.as_deref()),
+            Request::Retire => {
+                self.retired = true;
+                let references = shell_helper::process_references();
+                tracing::info!(busy = self.busy, references, "retire: ends when idle");
+                if !self.busy {
+                    process::end_now(shell::EXIT_OK as u32)
+                }
+            }
+        }
+        hangwatch::running(None);
+        self.pace();
+    }
+
+    /// Answers `failed`, with the menu this helper has, which says why.
+    fn fail(&self, id: u32, error: String) {
+        let last = self.menu.as_ref().map(|k| k.id);
+        let error = format!("{error}; the last menu built: {last:?}");
+        tracing::warn!(id, %error, "request failed");
+        self.out.send(&Line::Failed { id, error });
+    }
+
+    fn build(&mut self, id: u32, paths: &[String], extended: bool, first: u32, last: u32) {
+        // The menu before goes first: its extensions are let go before they are asked again.
+        self.menu = None;
+        let (watch, started) = (LoadWatch::new("ItemMenu"), Instant::now());
+        let built = MenuData::build(&paths_of(paths), first, last, extended).map(|mut data| {
+            let rows = data.rows(0).unwrap_or_default();
+            (data, rows)
+        });
+        let (ms, modules, items) = (millis(started), watch.names(), paths.len());
+        let loaded = modules.len();
+        match built {
+            Ok((data, entries)) => {
+                let rows = entries.len();
+                tracing::info!(id, items, extended, rows, ms, loaded, "build: answered");
+                self.menu = Some(Kept {
+                    id,
+                    data,
+                    sent: vec![(0, entries.clone())],
+                    used: Instant::now(),
+                });
+                self.out.send(&Line::Built {
+                    id,
+                    entries,
+                    ms,
+                    modules,
+                });
+            }
+            Err(e) => self.fail(
+                id,
+                format!("build: {e} ({items} items, {ms} ms, {loaded} modules loaded)"),
+            ),
+        }
+    }
+
+    fn invoke(
+        &mut self,
+        id: u32,
+        menu: u32,
+        entry: u32,
+        at: POINT,
+        shift: bool,
+        directory: Option<&str>,
+    ) {
+        let kept = self.menu.as_mut().filter(|k| k.id == menu);
+        let Some(kept) = kept.filter(|k| k.data.shell().contains(entry)) else {
+            return self.fail(id, format!("invoke: no entry {entry} of menu {menu}"));
+        };
+        kept.used = Instant::now();
+        self.out.send(&Line::Accepted { id });
+        let took_front = self.owner.to_front_at(at.x, at.y);
+        self.busy = true;
+        let references = shell_helper::process_references();
+        tracing::info!(id, entry, took_front, references, "invoke: accepted");
+        let (owner, directory) = (self.owner.hwnd(), directory.map(Path::new));
+        let result = kept.data.shell().invoke(entry, owner, at, shift, directory);
+        let in_front = self.owner.in_front();
+        // PecoFence takes the keyboard back when the command opened no window.
+        process::allow_foreground_handoff();
+        let references = shell_helper::process_references();
+        self.quiet_since = Instant::now();
+        // A command that failed started nothing; any other may have (a copy takes its count
+        // on the process reference a moment after the return).
+        self.busy = result.is_ok() || references > 0;
+        let done = Line::Done {
+            menu,
+            entry,
+            error: result.err().map(|e| e.to_string()),
+            in_front,
+            busy: self.busy,
+        };
+        tracing::info!(id, references, ?done, "invoke: returned");
+        self.out.send(&done);
+    }
+
+    /// The rows that changed since they were sent, the menu's age, the end of busy.
+    fn tick(&mut self) {
+        if self.menu_unused().is_some_and(|t| t >= KEEP_MENU) {
+            tracing::info!("menu let go: no request named it for five minutes");
+            self.menu = None;
+        }
+        if let Some(kept) = &mut self.menu {
+            for (sub, sent) in &mut kept.sent {
+                let Some(now) = kept.data.rows(*sub).filter(|now| !same_rows(now, sent)) else {
+                    continue;
+                };
+                let (menu, sub, rows, before) = (kept.id, *sub, now.len(), sent.len());
+                tracing::info!(menu, sub, rows, before, "changed: other rows than sent");
+                self.out.send(&Line::Changed {
+                    menu,
+                    sub,
+                    entries: now.clone(),
+                });
+                *sent = now;
+            }
+        }
+        if self.busy {
+            if shell_helper::process_references() > 0 {
+                self.quiet_since = Instant::now();
+            } else if self.quiet_since.elapsed() >= IDLE_AFTER {
+                let retired = self.retired;
+                self.busy = false;
+                tracing::info!(retired, "idle: no process reference for a second");
+                self.out.send(&Line::Idle);
+                if self.retired {
+                    process::end_now(shell::EXIT_OK as u32)
+                }
+            }
+        }
+        self.pace();
+    }
+
+    /// How long ago a request named the menu.
+    fn menu_unused(&self) -> Option<Duration> {
+        self.menu.as_ref().map(|k| k.used.elapsed())
+    }
+
+    /// Sets how often [`tick`](Self::tick) runs from here on.
+    fn pace(&self) {
+        let watched = self.menu_unused().is_some_and(|t| t < FAST_FOR);
+        let ending = self.busy && shell_helper::process_references() == 0;
+        let ms = match (watched || ending, self.menu.is_some() || self.busy) {
+            (true, _) => FAST_MS,
+            (false, true) => SLOW_MS,
+            (false, false) => 0,
+        };
+        set_pace(&self.ticker, ms);
+    }
+}
+
 /// Serves requests until PecoFence closes the pipe, which ends this process at once: the
 /// helper never outlives PecoFence, however PecoFence ended.
 fn menu_mode(input: BufReader<std::fs::File>, out: &Out) -> ! {
+    // The first line, before any extension is loaded.
     out.send(&Line::Ready {
         version: shell::VERSION,
         pid: process::current_pid(),
         packaged: process::is_packaged(),
         elevated: process::is_elevated(process::current_pid()).unwrap_or(false),
     });
-    for line in input.lines() {
-        let Ok(line) = line else { break };
-        match shell::from_line::<Request>(&line) {
-            Ok(Request::Retire) => break,
-            Ok(
-                Request::Prewarm { id, .. }
-                | Request::Build { id, .. }
-                | Request::Expand { id, .. }
-                | Request::Invoke { id, .. },
-            ) => out.send(&Line::Failed {
-                id,
-                error: "the helper is a skeleton: nothing is built yet".into(),
-            }),
-            Err(error) => tracing::warn!(%error, "a line that is no request"),
+    shell_menu::prepare_handler_cache();
+    shell_helper::set_process_reference();
+    let (work, queue) = com::sta_channel();
+    let work = Arc::new(work);
+    let mut helper = Helper {
+        out: out.clone(),
+        owner: HiddenOwner::new(),
+        ticker: start_ticker(work.clone()),
+        menu: None,
+        busy: false,
+        quiet_since: Instant::now(),
+        retired: false,
+    };
+    std::thread::spawn(move || {
+        for line in input.lines() {
+            match line.as_deref().map(shell::from_line::<Request>) {
+                Ok(Ok(request)) => work.send(Work::Request(request)),
+                Ok(Err(error)) => tracing::warn!(%error, "a line that is no request"),
+                // Bytes that are no text: skipped as a line that is no request.
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                    tracing::warn!(error = %e, "a line that is no request")
+                }
+                Err(_) => break,
+            }
+        }
+        process::end_now(shell::EXIT_OK as u32)
+    });
+    // The wait pumps this thread's messages: the windows of commands and COM live on it.
+    loop {
+        match queue.recv() {
+            Work::Request(request) => helper.serve(request),
+            Work::Tick => {
+                TICK_QUEUED.store(false, Ordering::Release);
+                helper.tick();
+            }
         }
     }
-    process::end_now(0)
 }
 
-/// Reads the one line that says what the verb is for.
+/// The single-shot mode: one line that says what the verb is for, the verb, and the end when
+/// nothing it opened is left.
 fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>) -> ! {
     let mut line = String::new();
-    let selection = input
-        .read_line(&mut line)
-        .ok()
-        .and_then(|_| shell::from_line::<Selection>(&line).ok());
-    tracing::info!(
-        verb,
-        items = selection.map(|s| s.paths.len()),
-        "the helper is a skeleton: the verb is not run"
-    );
-    process::end_now(shell::EXIT_FAILED as u32)
+    let _ = input.read_line(&mut line);
+    let selection = shell::from_line::<Selection>(&line).ok();
+    let Some(at) = selection.filter(|s| !s.paths.is_empty()) else {
+        tracing::warn!(verb, "single-shot ends: no selection line");
+        process::end_now(shell::EXIT_FAILED as u32)
+    };
+    // From here the input only says that PecoFence is there: this process ends with it.
+    std::thread::spawn(move || {
+        let _ = input.read_to_end(&mut Vec::new());
+        process::end_now(shell::EXIT_OK as u32)
+    });
+    shell_helper::set_process_reference();
+    let (owner, watch) = (HiddenOwner::new(), LoadWatch::new("Properties"));
+    let took_front = owner.to_front_at(at.x, at.y);
+    let (paths, pt) = (paths_of(&at.paths), POINT { x: at.x, y: at.y });
+    let result = match verb {
+        shell::VERB_PROPERTIES => Ok(winshell::show_properties(&paths, owner.hwnd())),
+        shell::VERB_RUNAS => winshell::run_app_shortcut_as_admin(paths[0], owner.hwnd(), pt),
+        _ => Ok(false),
+    };
+    let (code, why) = match &result {
+        Ok(true) => (shell::EXIT_OK, "what it opened is closed"),
+        Ok(false) if verb == shell::VERB_RUNAS => (shell::EXIT_NO_VERB, "no such verb"),
+        Ok(false) => (shell::EXIT_FAILED, "Windows opened nothing"),
+        Err(e) if winshell::is_user_cancelled(e) => (shell::EXIT_CANCELLED, "UAC refused"),
+        Err(_) => (shell::EXIT_FAILED, "the verb failed"),
+    };
+    let (items, references) = (paths.len(), shell_helper::process_references());
+    tracing::info!(verb, items, took_front, references, "single-shot: called");
+    if code == shell::EXIT_OK {
+        // What the verb opened holds the process reference (This PC's 属性 opens Settings,
+        // another program: the count never rises). Waiting pumps this thread's messages.
+        let (work, queue) = com::sta_channel();
+        set_pace(&start_ticker(Arc::new(work)), 100);
+        let mut quiet_since = Instant::now();
+        while quiet_since.elapsed() < VERB_ENDS_AFTER {
+            let Work::Tick = queue.recv() else { continue };
+            TICK_QUEUED.store(false, Ordering::Release);
+            if shell_helper::process_references() > 0 {
+                quiet_since = Instant::now();
+            }
+        }
+    }
+    for module in watch.names() {
+        tracing::info!(%module, by = verb, "in" = "helper", "shell extension loaded");
+    }
+    let error = result.err().map(|e| e.to_string());
+    tracing::info!(verb, code, why, ?error, "single-shot ends");
+    process::end_now(code as u32)
 }
