@@ -1340,6 +1340,14 @@ impl App {
         if fences.is_empty() && by_user && first {
             self.add_plugin_fence(id);
         } else {
+            tracing::info!(
+                id,
+                by_user,
+                fences = fences.len(),
+                "plugins: installed, its fences start again"
+            );
+            // A web plugin's page, its rules and its main.js are the new version's; a command
+            // the update brings with its own shortcut gets it where it has none.
             for &fence in fences {
                 self.seed_plugin_keys(fence, commands_before);
                 self.restart_web_page(fence);
