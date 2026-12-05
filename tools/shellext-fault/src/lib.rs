@@ -5,7 +5,8 @@
 //! Beside the DLL:
 //!   calls.log  one line per call: time, host program, process and thread id, entry point
 //!   fault.txt  `<entry> [<wait ms>]`: that entry point waits and then reads from an address
-//!              that is never mapped (an access violation), only inside pecofence.exe;
+//!              that is never mapped (an access violation), only inside pecofence.exe and its
+//!              helper pecofence-shell.exe;
 //!              `<entry> hang`: that entry point never returns
 //!              `<entry> slow <ms>`: that entry point takes that long and then goes on as
 //!              usual (a slow extension, feedback #251)
@@ -154,14 +155,16 @@ fn log(entry: &str, detail: &str) {
 }
 
 /// Records the call; faults here when `fault.txt` names this entry point and the host is
-/// PecoFence (Explorer and every other program on the test box stay unharmed).
+/// PecoFence or its shell helper (Explorer and every other program on the test box stay
+/// unharmed).
 fn enter(entry: &str, detail: &str) {
     log(entry, detail);
     let Ok(text) = std::fs::read_to_string(folder().join("fault.txt")) else {
         return;
     };
     let mut words = text.split_whitespace();
-    if words.next() != Some(entry) || host() != "pecofence.exe" {
+    let ours = matches!(host().as_str(), "pecofence.exe" | "pecofence-shell.exe");
+    if words.next() != Some(entry) || !ours {
         return;
     }
     let wait = words.next();
