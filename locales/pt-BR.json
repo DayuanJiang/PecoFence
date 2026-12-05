@@ -409,6 +409,8 @@
   "边框不再可拖动缩放；标题仍可点击、右键、双击。鼠标移到栅栏上时，标题栏里会显示一个锁的图标": "Desativar redimensionamento; cliques e menu do título continuam disponíveis. Com o mouse sobre o grupo, a barra de título mostra um cadeado",
   "其他栅栏隐藏时，这个栅栏仍留在桌面上": "Este grupo continua na área de trabalho quando os outros são ocultados",
   "贴到屏幕顶边并收起，鼠标悬停时展开，像一个下拉抽屉": "Prende o grupo recolhido na borda superior; ele se abre ao passar o mouse, como uma gaveta",
+  "悬停展开时显示在窗口前面": "Trazer para frente ao passar o mouse",
+  "停靠在屏幕顶部时，悬停展开的栅栏会临时显示在普通窗口前面，键盘焦点留在原窗口": "Quando se expande ao passar o mouse, um grupo encaixado no topo aparece temporariamente acima das janelas normais. O foco do teclado permanece na janela atual.",
   "关闭后双击子文件夹改为在资源管理器中打开": "Quando desativado, o clique duplo abre as subpastas no Explorador de Arquivos",
   "在栅栏里显示文件夹的内容，点向上箭头或按 Backspace 回到原来的图标": "Mostra o conteúdo da pasta no grupo; a seta para cima ou Backspace traz os ícones de volta",
   "在标题前显示一个小文件夹图标": "Mostrar um pequeno ícone de pasta antes do título",

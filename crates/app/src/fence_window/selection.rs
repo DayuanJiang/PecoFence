@@ -725,6 +725,14 @@ impl FenceViewState {
         };
     }
 
+    /// Handles an actual mouse move into the window, including a return before it rolls up.
+    pub(super) fn note_pointer_move(&mut self) {
+        if !self.mouse_inside && self.peeking && self.pointer_peek {
+            self.queue.push(Command::ResumeHoverFront(self.hwnd));
+        }
+        self.set_mouse_inside(true);
+    }
+
     /// Tracks the mouse entering / leaving the window as a whole; redraws the chrome when the
     /// title-on-hover rule or a fully transparent plate changes what is shown.
     pub(super) fn set_mouse_inside(&mut self, inside: bool) {

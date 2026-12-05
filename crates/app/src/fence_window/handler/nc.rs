@@ -218,7 +218,7 @@ pub(super) fn on_ncmousemove(
     } = h;
     let mut guard = view.borrow_mut();
     if let Some(v) = guard.as_mut() {
-        v.set_mouse_inside(true);
+        v.note_pointer_move();
         // A title press on a locked fence that turns into a drag: the lock glyph pulses.
         v.note_lock_drag((msg::lo_i16(lparam), msg::hi_i16(lparam)));
         v.forget_arrow_click((msg::lo_i16(lparam), msg::hi_i16(lparam)));

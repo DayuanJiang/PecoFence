@@ -3212,6 +3212,10 @@ impl AppState {
         self.set_fence_field(id, |f| &mut f.expand_upward, on);
     }
 
+    pub fn set_raise_on_hover(&mut self, id: FenceId, on: bool) {
+        self.set_fence_field(id, |f| &mut f.raise_on_hover, on);
+    }
+
     /// Changes a fence's appearance override; one left at every default is dropped (None =
     /// follow the global settings).
     fn edit_appearance(

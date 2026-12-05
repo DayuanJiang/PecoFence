@@ -661,6 +661,7 @@ mod ipc {
             "titleOnHover",
             "transparentOnHover",
             "expandUpward",
+            "raiseOnHover",
             "portalTitleIcon",
         ] {
             assert!(allowed.as_array().unwrap().contains(&json!(p)), "{allowed}");
@@ -785,6 +786,10 @@ mod ipc {
         assert_eq!(
             parse_fence_prop("expandUpward", &json!(true)).unwrap(),
             FenceProp::ExpandUpward(true)
+        );
+        assert_eq!(
+            parse_fence_prop("raiseOnHover", &json!(true)).unwrap(),
+            FenceProp::RaiseOnHover(true)
         );
         assert_eq!(
             parse_fence_prop("expandUpward", &json!("up"))

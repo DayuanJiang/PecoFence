@@ -1440,6 +1440,9 @@ pub struct Fence {
     /// the expanded rect; rolled up, the title row sits at its bottom.
     #[serde(default)]
     pub expand_upward: bool,
+    /// While docked at the top, raise this window above normal windows on pointer hover.
+    #[serde(default)]
+    pub raise_on_hover: bool,
     /// With `expand_upward`: the bottom edge is the one that stays put (it last opened upward);
     /// rolled up, its title row sits at the bottom of `geometry` instead of at the top.
     #[serde(default)]
@@ -1502,6 +1505,7 @@ impl Fence {
             hide_title_icon: false,
             hide_when_empty: false,
             expand_upward: false,
+            raise_on_hover: false,
             bottom_anchored: false,
             desktop_layout: false,
             free_placement: false,
@@ -1766,6 +1770,7 @@ struct TabPlacement {
     /// 向上展开, and which end of `geometry` the rolled title row sits at.
     expand_upward: bool,
     bottom_anchored: bool,
+    raise_on_hover: bool,
 }
 
 impl TabPlacement {
@@ -1781,6 +1786,7 @@ impl TabPlacement {
             auto_height: fence.view.auto_height,
             expand_upward: fence.expand_upward,
             bottom_anchored: fence.bottom_anchored,
+            raise_on_hover: fence.raise_on_hover,
         }
     }
 
@@ -1794,6 +1800,7 @@ impl TabPlacement {
         fence.view.auto_height = self.auto_height;
         fence.expand_upward = self.expand_upward;
         fence.bottom_anchored = self.bottom_anchored;
+        fence.raise_on_hover = self.raise_on_hover;
     }
 }
 
@@ -1844,6 +1851,7 @@ impl Layout {
                         fence.view.auto_height = group.auto_height;
                         fence.expand_upward = group.expand_upward;
                         fence.bottom_anchored = group.bottom_anchored;
+                        fence.raise_on_hover = group.raise_on_hover;
                     }
                 } else {
                     fence.tab_host = Some(remaining_host);
@@ -2893,6 +2901,21 @@ mod tests {
         assert!(back.shows_on_desktop(Some("{0a1b}"), &[]));
         assert!(!back.shows_on_desktop(Some("{FFFF}"), &[]));
         assert!(back.shows_on_desktop(None, &[]));
+    }
+
+    #[test]
+    fn docked_hover_raise_is_opt_in_and_persists() {
+        let fence = Fence::new("Drawer", FenceKind::Virtual, note_geo());
+        let mut old = serde_json::to_value(&fence).unwrap();
+        old.as_object_mut().unwrap().remove("raiseOnHover");
+        let mut restored: Fence = serde_json::from_value(old).unwrap();
+        assert!(!restored.raise_on_hover);
+
+        restored.raise_on_hover = true;
+        let saved = serde_json::to_value(&restored).unwrap();
+        assert_eq!(saved["raiseOnHover"], true);
+        let restored: Fence = serde_json::from_value(saved).unwrap();
+        assert!(restored.raise_on_hover);
     }
 
     /// A fence without a tool writes no `tool` field, so files and snapshots of users who never
@@ -3963,6 +3986,7 @@ mod tests {
                         fences[0].rolled_up = rolled;
                         // Which end of the rect the rolled title row sits at goes with it.
                         fences[0].expand_upward = rolled;
+                        fences[0].raise_on_hover = rolled;
                         fences[0].bottom_anchored = rolled;
                         let before = fences.clone();
                         let mut layout = Layout {
@@ -3994,6 +4018,7 @@ mod tests {
                         assert_eq!(group.rolled_up, rolled);
                         assert_eq!(group.view.auto_height, before[0].view.auto_height);
                         assert_eq!(group.expand_upward, before[0].expand_upward);
+                        assert_eq!(group.raise_on_hover, before[0].raise_on_hover);
                         assert_eq!(group.bottom_anchored, before[0].bottom_anchored);
                         for old in &before {
                             let current = layout.fences.iter().find(|f| f.id == old.id).unwrap();
