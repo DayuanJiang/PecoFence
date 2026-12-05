@@ -93,6 +93,7 @@ $file = DeskFile 'sh a.txt'
 
 if ($Part -match 'R') {
   Case 'R menu mode'
+  $hosts = @(Get-Process dllhost -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
   $p = HelperStart "--menu --dumps `"$PfRun`""
   $ready = HelperLine $p
   Check 'R the first line is ready, with the protocol version and the process id' ($ready -and $ready.line -eq 'ready' -and $ready.version -eq 1 -and $ready.pid -eq $p.Id) "$($ready | ConvertTo-Json -Compress)"
@@ -105,11 +106,16 @@ if ($Part -match 'R') {
   HelperSend $p '{"request":"expand","id":8,"menu":999,"sub":1}'
   $a = HelperAnswer $p
   Check 'R a request for a menu that is not the last one built fails with its id' ($a -and $a.id -eq 8 -and $a.line -eq 'failed') "$($a | ConvertTo-Json -Compress)"
+  # The menu of a folder is kept: Windows starts a process of its own for a packaged command (在终端中打开).
+  $null = ShBuild $p 9 (New-Item -ItemType Directory -Force "$PfDesk\sh dir").FullName; Start-Sleep -Milliseconds 1500
+  $mine = @(Get-Process dllhost -ErrorAction SilentlyContinue | Where-Object { $hosts -notcontains $_.Id } | ForEach-Object { $_.Id })
   $t0 = Get-Date
   $p.StandardInput.Close()
   $gone = $p.WaitForExit(3000)
   Check 'R the helper ends at once when its input closes' ($gone -and ((Get-Date) - $t0).TotalMilliseconds -lt 1500) "ended: $gone after $([int]((Get-Date) - $t0).TotalMilliseconds) ms, exit code $(if ($gone) { $p.ExitCode })"
   if (-not $gone) { Stop-Process -Id $p.Id -Force }
+  $left = $mine; for ($i = 0; $i -lt 30 -and $left.Count; $i++) { Start-Sleep -Milliseconds 500; $left = @($mine | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }) }
+  Check 'R the processes Windows started for the kept menu''s packaged commands end within 15 s of the helper' ($left.Count -eq 0) "started by the folder's menu: $($mine.Count); left $($i * 500) ms after the helper ended: $($left.Count)"
 }
 
 if ($Part -match 'M') {
