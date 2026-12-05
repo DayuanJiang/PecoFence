@@ -214,6 +214,11 @@ a copy in the `backups` folder, named for the day and the later version
 version knows. When you return to the later version, restore that copy in
 Settings → 布局与备份. Like the daily backups, it ages out after seven newer ones.
 
+A plugin that a later version installed and that needs that later version (`minPecoFence` in
+its plugin.json) does not start in the version you went back to, from the version after 0.5.5
+on: its fence says 需要更新 PecoFence, and its settings and data stay. 0.5.5 and earlier start
+such a plugin without the calls it needs. Back in the later version it runs again by itself.
+
 ## Windows startup
 
 A normal release launch registers the `PecoFence` startup entry when required.

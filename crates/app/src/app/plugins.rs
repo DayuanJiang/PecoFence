@@ -52,12 +52,16 @@ pub(super) struct Installed {
     pub(super) ready: bool,
     /// A version that stopped right after an update: not taken again by itself.
     failed: Option<String>,
+    /// It needs a newer PecoFence than this one (`minPecoFence`, or a newer interface): it was
+    /// installed by a later version, and this one was put back in its place.
+    pub(super) newer: bool,
 }
 
 impl Installed {
-    /// Its main file is there and the index has not taken it down: a fence can run it.
+    /// Its main file is there, the index has not taken it down and this PecoFence is new
+    /// enough for it: a fence can run it.
     pub(super) fn usable(&self) -> bool {
-        self.ready && self.disabled.is_none()
+        self.ready && self.disabled.is_none() && !self.newer
     }
 }
 
@@ -439,7 +443,19 @@ fn read_installed(root: &Path, id: &str) -> Option<Installed> {
     let vdir = dir.join(&version);
     let manifest = list::parse_manifest(&std::fs::read(vdir.join("plugin.json")).ok()?).ok();
     let manifest = manifest.filter(|m| m.id == id && m.version == version)?;
+    let running = env!("CARGO_PKG_VERSION");
+    let newer = list::needs_newer_app(&manifest, running);
+    if newer {
+        tracing::warn!(
+            id,
+            needs = manifest.min_pecofence,
+            api = manifest.api,
+            running,
+            "plugins: not started, it needs a newer PecoFence"
+        );
+    }
     Some(Installed {
+        newer,
         ready: vdir.join(manifest.main_file()).is_file(),
         dir: vdir,
         disabled: read_text(&dir.join("disabled.txt")),
@@ -618,6 +634,7 @@ impl App {
                 disabled: Some(why),
                 ..
             }) => Some(i18n::format("已下架：{0}", std::slice::from_ref(why))),
+            Some(p) if p.newer => Some(i18n::text("需要更新 PecoFence").to_string()),
             Some(p) if p.ready => None,
             _ => Some(
                 i18n::text("这个插件还没有安装。右键这个栅栏，选“插件详情”去安装。").to_string(),
@@ -1516,6 +1533,7 @@ impl App {
                 let state = match (mine, offered) {
                     _ if self.plugins.busy.contains_key(id) => "busy",
                     (Some(_), _) if reason.is_some() => "disabled",
+                    (Some(p), _) if p.newer => "newer",
                     (Some(p), Some(o)) if list::update_kind(&p.manifest, o, app) == Update::Confirm => "confirm",
                     (Some(_), _) if self.plugin_fences(id).is_empty() => "add",
                     (Some(_), _) => "installed",
@@ -1619,6 +1637,39 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn an_installed_plugin_that_needs_a_newer_pecofence_is_not_usable() {
+        use super::read_installed;
+        let root = std::env::temp_dir().join(format!("pecofence-min-{}", std::process::id()));
+        let place = |id: &str, min: &str, api: u32| {
+            let dir = root.join(id).join("1.0.0");
+            std::fs::create_dir_all(&dir).unwrap();
+            let manifest = serde_json::json!({
+                "id": id, "version": "1.0.0", "api": api, "name": { "en": "Test" },
+                "description": { "en": "A test plugin." }, "author": "tester", "minPecoFence": min,
+            });
+            std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+            std::fs::write(dir.join("main.js"), "pf.show({ rows: [] });").unwrap();
+            std::fs::write(root.join(id).join("current.txt"), "1.0.0").unwrap();
+        };
+        place("old-enough", "0.5.0", 1);
+        place("this-version", env!("CARGO_PKG_VERSION"), 1);
+        place("needs-newer", "99.0.0", 1);
+        place("newer-interface", "0.5.0", 99);
+        for (id, usable) in [
+            ("old-enough", true),
+            ("this-version", true),
+            ("needs-newer", false),
+            ("newer-interface", false),
+        ] {
+            let p = read_installed(&root, id).expect(id);
+            // Its code is there either way: only the version keeps it from running.
+            assert!(p.ready, "{id}");
+            assert_eq!((p.usable(), p.newer), (usable, !usable), "{id}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

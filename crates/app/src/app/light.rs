@@ -240,7 +240,9 @@ impl App {
         if self.hold_light(fence, Some((id, main))) {
             return;
         }
-        let (Ok(code), Some(p)) = (std::fs::read_to_string(main), self.plugin(id)) else {
+        // A plugin that needs a newer PecoFence has its main.js on the disk and does not run.
+        let usable = self.plugin(id).filter(|p| p.usable());
+        let (Ok(code), Some(p)) = (std::fs::read_to_string(main), usable) else {
             return;
         };
         let m = Arc::new(p.manifest.clone());
