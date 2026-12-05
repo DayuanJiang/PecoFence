@@ -1965,7 +1965,7 @@ impl App {
         {
             return self.local_error(&i18n::format(
                 "插件商店的“{0}”已经装在这台电脑上。请先卸载它，或者给本地插件换一个 id。",
-                &[preview.manifest.id.clone()],
+                std::slice::from_ref(&preview.manifest.id),
             ));
         }
         p["sourcePath"] = serde_json::json!(preview.source);
@@ -2022,7 +2022,7 @@ impl App {
         if self.state.config.plugins.official.contains_key(id) {
             return self.local_error(&i18n::format(
                 "插件商店的“{0}”已经装在这台电脑上。请先卸载它，或者给本地插件换一个 id。",
-                &[id.clone()],
+                std::slice::from_ref(id),
             ));
         }
         let destination = self.plugins.archive_destination.clone();
