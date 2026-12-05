@@ -43,10 +43,10 @@ const BUSY_LIMIT: Duration = Duration::from_secs(30);
 /// This many deaths within this time turn Windows' entries off.
 const DEATHS: usize = 3;
 const DEATHS_WITHIN: Duration = Duration::from_secs(600);
-/// A helper is busy for a second of grace after every command (`done` says so, `idle` ends
-/// it). A menu asked for within this time after `done` waits for the `idle` and has the
-/// warm helper; one that is still busy after it is busy with what the command started.
-const GRACE: Duration = Duration::from_millis(1200);
+/// A helper says `idle` a second after a command returned (`done`) at the earliest. A menu
+/// does not wait for that: this long after `done` the helper knows whether what the command
+/// started holds it (a copy, a window), and is asked. It builds, warm, or says that it is busy.
+const AFTER_DONE: Duration = Duration::from_millis(150);
 /// The longest single wait of the UI thread on the answer; an answer ends it at once.
 const WAIT_STEP: Duration = Duration::from_millis(100);
 /// The log target of the lines a helper sends for the log. They are written by the helper's
@@ -184,10 +184,13 @@ impl Helper {
         }
     }
 
-    /// Busy only with the second of grace after a command that returned (see [`GRACE`]).
-    fn in_grace(&self, now: Instant) -> bool {
-        let busy_with_a_command = self.command.is_some() && !self.late && !self.retired;
-        busy_with_a_command && self.done_at.is_some_and(|done| now < done + GRACE)
+    /// Its command has returned and it has not said `idle` yet: from when a menu may be asked
+    /// of it all the same (see [`AFTER_DONE`]).
+    fn after_done(&self) -> Option<Instant> {
+        let returned = self.command.is_some() && !self.late && !self.retired;
+        self.done_at
+            .filter(|_| returned)
+            .map(|done| done + AFTER_DONE)
     }
 
     /// One of its requests is answered: the next one, if any, runs from now.
@@ -233,7 +236,8 @@ impl State {
     /// The helper the next menu is asked from; a busy one is retired on the way.
     fn free_helper(&mut self) -> Option<u32> {
         let h = self.helpers.last_mut().filter(|h| !h.retired)?;
-        if h.late || h.command.is_some() {
+        // Late with an answer, or inside a command that has not returned.
+        if h.late || (h.command.is_some() && h.done_at.is_none()) {
             h.retire("busy at the next menu");
             return None;
         }
@@ -445,6 +449,12 @@ fn parse(raw: &str) -> Result<Line, String> {
         }
         _ => Err(error),
     })
+}
+
+/// The helper's answer to a build that it did not build: what a command started still runs
+/// in it, or a window of its own is open.
+fn says_busy(line: &Line) -> bool {
+    matches!(line, Line::Failed { error, .. } if error == "busy")
 }
 
 /// A line of helper `pid` that is not used.
@@ -819,28 +829,19 @@ impl ShellHost {
                 Without::Version
             });
         }
-        // Within the second of grace after a command the helper says idle in a moment: the
-        // menu waits for that and has the warm helper, where a new one would load every menu
-        // extension again. One that is not idle by then is busy with what the command started.
-        let asked = Instant::now();
-        let grace = |s: &State| s.helpers.last().is_some_and(|h| h.in_grace(Instant::now()));
-        let waits = grace(&state);
-        while grace(&state) && Instant::now() < deadline {
-            state = self.pause(state, deadline);
+        // A helper whose command has just returned is asked again, a moment after `done`: a
+        // click before that waits for the moment.
+        let after_done = state.helpers.last().and_then(Helper::after_done);
+        let from = after_done.map_or_else(Instant::now, |from| from.min(deadline));
+        while Instant::now() < from {
+            state = self.pause(state, from);
         }
         let free = state.free_helper();
-        if waits {
-            let (ms, same) = (crate::share_log::millis(asked.elapsed()), free.is_some());
-            tracing::info!(
-                ms,
-                same,
-                "shell helper: a menu right after a command waited for the helper to be idle"
-            );
-        }
         let key = free.unwrap_or_else(|| self.shared.start_helper(&mut state, "a menu"));
         if let Some(h) = state.helper(key) {
             h.by = by;
         }
+        let again = paths.clone();
         let build = |id| Request::Build {
             id,
             paths,
@@ -848,12 +849,25 @@ impl ShellHost {
             first,
             last,
         };
-        match self.ask(state, key, "build", build, deadline) {
+        let answer = self.ask(state, key, "build", build, deadline);
+        let busy = matches!(&answer, Ok((_, line)) if says_busy(line)) && after_done.is_some();
+        if after_done.is_some() {
+            tracing::info!(busy, "shell helper: asked again right after its command");
+        }
+        match answer {
             Ok((build, Line::Built { entries, ms, .. })) => Built::Menu {
                 menu: MenuId { helper: key, build },
                 entries,
                 ms,
             },
+            // What its command started holds it: it is left to that, and a new helper builds
+            // this menu inside the same deadline.
+            Ok(_) if busy => {
+                if let Some(h) = self.shared.lock().helper(key) {
+                    h.retire("busy with what its command started");
+                }
+                self.built(again, extended, (first, last), by, deadline)
+            }
             Ok(_) => Built::Without(Without::Failed),
             Err(without) => Built::Without(without),
         }
@@ -1122,17 +1136,31 @@ mod tests {
                 fence: 77
             }]
         );
-        // Busy until idle: for the second of grace a menu waits for it, after that it is
-        // busy with what the command started and the next menu retires it.
+        // Busy until idle, and all the same the helper of the next menu: it is asked a moment
+        // after done and builds, or says that it is busy.
         let now = Instant::now();
         assert!(state.helpers[0].command.is_some());
-        assert!(state.helpers[0].in_grace(now));
-        assert!(!state.helpers[0].in_grace(now + GRACE));
+        let from = state.helpers[0]
+            .after_done()
+            .expect("its command has returned");
+        assert!(from > now && from <= now + AFTER_DONE);
+        assert_eq!(state.free_helper(), Some(1));
+        assert!(!state.helpers[0].retired);
+        assert!(says_busy(
+            &parse(r#"{"line":"failed","id":9,"error":"busy"}"#).unwrap()
+        ));
+        assert!(!says_busy(
+            &parse(r#"{"line":"failed","id":9,"error":"0x80004005"}"#).unwrap()
+        ));
         assert_eq!(state.helpers[0].open(), "invoke");
         assert!(!state.on_line(1, r#"{"line":"idle"}"#));
-        assert!(!state.helpers[0].in_grace(now));
+        assert!(state.helpers[0].after_done().is_none());
         assert_eq!(state.helpers[0].open(), "none");
         assert_eq!(state.free_helper(), Some(1));
+        // Inside a command that has not returned it is not asked: the next menu retires it.
+        state.helpers[0].command = Some((7, 4100, 10));
+        assert_eq!(state.free_helper(), None);
+        assert!(state.helpers[0].retired);
     }
 
     #[test]
