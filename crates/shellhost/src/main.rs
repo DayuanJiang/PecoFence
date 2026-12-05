@@ -17,9 +17,10 @@
 #![windows_subsystem = "windows"]
 
 use pecofence_ipc::shell::{self, Entry, Line, Request, Selection, Sub};
+use pecofence_platform::shell as winshell;
 use pecofence_platform::shell_helper::{self, HiddenOwner};
 use pecofence_platform::shell_menu::{self, LoadWatch, MenuData};
-use pecofence_platform::{POINT, com, crashlog, hangwatch, process, shell as winshell, window};
+use pecofence_platform::{POINT, com, crashlog, desktop, hangwatch, process, window};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -37,7 +38,8 @@ const KEEP_MENU: Duration = Duration::from_secs(300);
 /// A command's work is over when the process reference has been at 0 for this long after
 /// `InvokeCommand` returned (measured: a copy takes its count 23 ms after the return).
 const IDLE_AFTER: Duration = Duration::from_secs(1);
-/// A single-shot process ends when the process reference has been at 0 for this long.
+/// A single-shot process ends when, for this long, the process reference has been at 0 and
+/// no window of the process has been on screen.
 const VERB_ENDS_AFTER: Duration = Duration::from_secs(2);
 
 /// The pipe to PecoFence. Every line goes out whole, under the lock: requests are answered on
@@ -532,14 +534,19 @@ fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>) -> ! {
     tracing::info!(verb, items, took_front, references, "single-shot: called");
     if code == shell::EXIT_OK {
         // What the verb opened holds the process reference (This PC's 属性 opens Settings,
-        // another program: the count never rises). Waiting pumps this thread's messages.
+        // another program: the count never rises) or, as the sheet for several items, which
+        // takes no count (measured), is a window of this process on screen. Waiting pumps
+        // this thread's messages.
+        let me = process::current_pid();
+        let on_screen = |w| desktop::window_pid(w) == me && desktop::is_visible(w);
         let (work, queue) = com::sta_channel();
         set_pace(&start_ticker(Arc::new(work)), 100);
         let mut quiet_since = Instant::now();
         while quiet_since.elapsed() < VERB_ENDS_AFTER {
             let Work::Tick = queue.recv() else { continue };
             TICK_QUEUED.store(false, Ordering::Release);
-            if shell_helper::process_references() > 0 {
+            let windows = desktop::top_level_windows();
+            if shell_helper::process_references() > 0 || windows.into_iter().any(on_screen) {
                 quiet_since = Instant::now();
             }
         }
