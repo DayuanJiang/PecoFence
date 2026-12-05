@@ -547,12 +547,23 @@ fn helper_command(mode: &[&str]) -> std::io::Result<Child> {
     if let Some(dumps) = crate::log_dir() {
         command.arg(shell::ARG_DUMPS).arg(dumps);
     }
-    command
+    let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
+        .spawn()?;
+    // Its crash dump is written from here, from outside the crashing process, and a helper
+    // whose dump does not finish is ended (`process::attend`).
+    let pid = child.id();
+    let attended = std::thread::Builder::new()
+        .name("pecofence-shell-attend".into())
+        .stack_size(128 * 1024)
+        .spawn(move || pecofence_platform::process::attend(pid));
+    if let Err(e) = attended {
+        tracing::warn!(error = %e, pid, "shell helper: no thread to attend it");
+    }
+    Ok(child)
 }
 
 struct Shared {

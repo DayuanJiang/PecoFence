@@ -11,33 +11,48 @@ windows_core::link!("kernel32.dll" "system" fn QueryThreadCycleTime(thread: HAND
 windows_core::link!("kernel32.dll" "system" fn TerminateProcess(process: HANDLE, code: u32) -> windows_core::BOOL);
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
-/// Blocks until the process with `pid` exits, then returns its exit code and how long it ran.
-/// Returns `None` at once if it cannot be opened. A process whose crash dump was begun and is
-/// not written `dump_limit` later (`crashlog::dump_events`) is ended here, with the exit code
-/// `crashlog::DUMP_STUCK`: the third value says so.
-pub fn wait_for_process_exit(
-    pid: u32,
-    dump_limit: std::time::Duration,
-) -> Option<(u32, std::time::Duration, bool)> {
-    const PROCESS_TERMINATE: u32 = 0x0001;
+/// Attends the process with `pid` until it has ended: returns its exit code, how long it ran
+/// and whether it was ended here. `None` at once if it cannot be opened. When the process
+/// crashes, its dump is written here, from outside (`crashlog::DumpLink`), on a thread of its
+/// own; a process whose dump was begun and is not written `crashlog::DUMP_LIMIT` later,
+/// whoever writes it, is ended here with the exit code `crashlog::DUMP_STUCK`.
+pub fn attend(pid: u32) -> Option<(u32, std::time::Duration, bool)> {
+    use crate::crashlog::{DUMP_LIMIT, DUMP_STUCK, DumpLink};
+    // To wait for it, to end it, and to read it for its dump.
+    const ACCESS: u32 = SYNCHRONIZE | 0x0001 | 0x0010 | 0x0040 | 0x0400;
     const SECOND: u32 = WAIT_OBJECT_0 as u32 + 1;
     let (mut code, mut created, mut exited, mut unused) = (0u32, 0u64, 0u64, 0u64);
-    // SAFETY: plain FFI calls; FILETIMEs are written as u64 (same layout); the handle is
-    // closed afterwards.
+    // SAFETY: plain FFI calls; FILETIMEs are written as u64 (same layout); the handles are
+    // closed afterwards; the link's request is a live view until `close`.
     unsafe {
-        let access = SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE;
-        let h = OpenProcess(access, false, pid);
+        let h = OpenProcess(ACCESS, false, pid);
         if h.0.is_null() {
             return None;
         }
-        let [begun, done] = crate::crashlog::dump_events(pid);
+        let link = DumpLink::of(pid);
+        if !link.request.is_null() {
+            (*link.request).attended = 1;
+        }
+        let (mut stuck, mut writer) = (false, None);
         // Its end; or its dump begun, and then its end or the dump written, in time.
-        let stuck = WaitForMultipleObjects(&[h, begun], false, INFINITE) == SECOND
-            && WaitForMultipleObjects(&[h, done], false, dump_limit.as_millis() as u32)
-                == WAIT_TIMEOUT as u32
-            && TerminateProcess(h, crate::crashlog::DUMP_STUCK).as_bool();
+        if WaitForMultipleObjects(&[h, link.begun], false, INFINITE) == SECOND {
+            if !link.request.is_null() && (*link.request).thread != 0 {
+                let (request, done, process) =
+                    (link.request as usize, link.done.0 as usize, h.0 as usize);
+                writer = Some(std::thread::spawn(move || {
+                    DumpLink::write(request as _, HANDLE(done as _), HANDLE(process as _), pid)
+                }));
+            }
+            let limit = DUMP_LIMIT.as_millis() as u32;
+            stuck = WaitForMultipleObjects(&[h, link.done], false, limit) == WAIT_TIMEOUT as u32
+                && TerminateProcess(h, DUMP_STUCK).as_bool();
+        }
         let _ = WaitForSingleObject(h, INFINITE);
-        let _ = (CloseHandle(begun), CloseHandle(done));
+        // A writer that did not finish goes on using the link: it keeps it.
+        if !(stuck && writer.is_some()) {
+            let _ = writer.map(|w| w.join());
+            link.close();
+        }
         let ok = GetExitCodeProcess(h, &mut code).as_bool()
             && GetProcessTimes(h, &mut created, &mut exited, &mut unused, &mut unused).as_bool();
         let _ = CloseHandle(h);

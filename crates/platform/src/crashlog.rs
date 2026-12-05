@@ -8,28 +8,100 @@
 
 use crate::bindings::*;
 use crate::wide::to_wide;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 use windows_core::PCWSTR;
+
+windows_core::link!("kernel32.dll" "system" fn CreateFileMappingW(file: HANDLE, attributes: *const core::ffi::c_void, protect: u32, size_high: u32, size_low: u32, name: PCWSTR) -> HANDLE);
+windows_core::link!("kernel32.dll" "system" fn MapViewOfFile(mapping: HANDLE, access: u32, offset_high: u32, offset_low: u32, bytes: usize) -> *mut core::ffi::c_void);
+windows_core::link!("kernel32.dll" "system" fn UnmapViewOfFile(view: *const core::ffi::c_void) -> windows_core::BOOL);
 
 static DUMP_DIR: OnceLock<PathBuf> = OnceLock::new();
 static INSTANCE: OnceLock<String> = OnceLock::new();
-/// The exit code of a process the watchdog ended because its crash dump did not finish.
+/// The exit code of a process that was ended because its crash dump did not finish.
 pub const DUMP_STUCK: u32 = 0xCFFF_FFFE;
-/// This process' [`dump_events`], as numbers (a handle is no `Sync` value).
-static DUMP_EVENTS: OnceLock<[usize; 2]> = OnceLock::new();
+/// A crash dump takes up to two seconds to write. One that is not written this long after it
+/// was begun never will be.
+pub const DUMP_LIMIT: Duration = Duration::from_secs(15);
+/// This process' link to the process that attends it.
+static DUMP_LINK: OnceLock<DumpLink> = OnceLock::new();
 
-/// The two events of process `pid`'s crash dump, made or opened: the first is set when its
-/// crash filter begins the dump, the second when the dump is written. The dump's writer runs
-/// inside the crashing process, stops its other threads and can then wait for good for a lock
-/// one of them holds (the loader's, the heap's): nothing in the process can end it then, so
-/// the watchdog waits on these events and ends a process whose dump does not finish.
-pub fn dump_events(pid: u32) -> [HANDLE; 2] {
-    ["begun", "done"].map(|step| {
-        let name = to_wide(&format!("Local\\PecoFence-dump-{step}-{pid}"));
-        // SAFETY: the name is NUL-terminated and outlives the call.
-        unsafe { CreateEventW(None, true, false, PCWSTR(name.as_ptr())) }
-    })
+/// What a crashing process and the process that attends it (`process::attend`) share, by
+/// name: two events, set when the dump is begun and when it is written, and a request. A dump
+/// written inside the crashing process stops that process' other threads and can then wait
+/// for good for a lock one of them holds (the loader's, the heap's; in the shell helper 24 of
+/// 400 crashes), and nothing in the process can end it then. So the attendant writes the
+/// dump, from outside, where no lock of the crashed process is needed, and it ends a process
+/// whose dump does not finish.
+pub(crate) struct DumpLink {
+    pub begun: HANDLE,
+    pub done: HANDLE,
+    mapping: HANDLE,
+    pub request: *mut DumpRequest,
+}
+// SAFETY: handles and a view of shared memory, good on every thread of the process.
+unsafe impl Send for DumpLink {}
+unsafe impl Sync for DumpLink {}
+
+#[repr(C)]
+pub(crate) struct DumpRequest {
+    /// Set by the attendant: without one the process writes its dump itself.
+    pub attended: u32,
+    /// The crashing thread and the address of its exception pointers; then the attendant's
+    /// answer, and the dump's file (NUL-terminated).
+    pub thread: u32,
+    pub pointers: u64,
+    pub written: u32,
+    pub path: [u16; 400],
+}
+
+impl DumpLink {
+    /// Process `pid`'s link, made or opened. `request` is null when Windows gives no memory.
+    pub fn of(pid: u32) -> Self {
+        let name = |what: &str| to_wide(&format!("Local\\PecoFence-dump-{what}-{pid}"));
+        let size = size_of::<DumpRequest>() as u32;
+        let (rw, write) = (0x04, 0x0002);
+        // SAFETY: the names are NUL-terminated and outlive the calls; a new mapping is zeroed.
+        unsafe {
+            let event = |what| CreateEventW(None, true, false, PCWSTR(name(what).as_ptr()));
+            let (request, none) = (name("request"), std::ptr::null());
+            let request = PCWSTR(request.as_ptr());
+            let mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, none, rw, 0, size, request);
+            Self {
+                begun: event("begun"),
+                done: event("done"),
+                mapping,
+                request: MapViewOfFile(mapping, write, 0, 0, 0).cast(),
+            }
+        }
+    }
+
+    /// The attendant's part: the dump process `pid` asked for, and the word that it is written.
+    pub fn write(request: *mut DumpRequest, done: HANDLE, process: HANDLE, pid: u32) {
+        // SAFETY: the request is a live view; the process filled it before it set `begun`.
+        unsafe {
+            let wide = &(*request).path;
+            let end = wide.iter().position(|c| *c == 0).unwrap_or(0);
+            let path = PathBuf::from(String::from_utf16_lossy(&wide[..end]));
+            let (thread, pointers) = ((*request).thread, (*request).pointers);
+            (*request).written = write_dump(process, pid, thread, pointers, true, &path).into();
+            let _ = SetEvent(done);
+        }
+    }
+
+    /// The attendant lets go of it.
+    pub fn close(self) {
+        // SAFETY: closing what `of` opened.
+        unsafe {
+            let _ = UnmapViewOfFile(self.request.cast());
+            let _ = (
+                CloseHandle(self.begun),
+                CloseHandle(self.done),
+                CloseHandle(self.mapping),
+            );
+        }
+    }
 }
 
 /// Runs first when a crash is handled, before the dump, which takes up to seconds to write.
@@ -52,7 +124,7 @@ pub fn install(dump_dir: PathBuf, instance: &str) {
     let _ = DUMP_DIR.set(dump_dir);
     let _ = INSTANCE.set(instance.to_string());
     // SAFETY: plain FFI call.
-    let _ = DUMP_EVENTS.set(dump_events(unsafe { GetCurrentProcessId() }).map(|e| e.0 as usize));
+    let _ = DUMP_LINK.set(DumpLink::of(unsafe { GetCurrentProcessId() }));
     // SAFETY: registering a plain extern "system" callback.
     unsafe {
         // The generated wrapper takes `Option<LPTOP_LEVEL_EXCEPTION_FILTER>`, itself an Option.
@@ -226,23 +298,9 @@ unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
     if let Some(first) = FIRST.get() {
         first();
     }
-    let step = |at: usize| {
-        if let Some(events) = DUMP_EVENTS.get() {
-            // SAFETY: an event of this process, never closed.
-            let _ = unsafe { SetEvent(HANDLE(events[at] as _)) };
-        }
-    };
     #[cfg(debug_assertions)]
     hold_loader_lock();
-    step(0);
-    // Debug builds: `PECOFENCE_TEST_DUMP_STUCK` keeps the dump from ever returning, as when
-    // its writer waits for a lock (test scripts).
-    #[cfg(debug_assertions)]
-    while std::env::var_os("PECOFENCE_TEST_DUMP_STUCK").is_some() {
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
-    let dump = write_dump(info);
-    step(1);
+    let dump = crash_dump(info);
     let frames = walk(ctx);
     let access = fault.map(|(kind, _)| match kind {
         0 => "read",
@@ -344,14 +402,70 @@ fn hold_loader_lock() {
     }
 }
 
-fn write_dump(info: *const EXCEPTION_POINTERS) -> Option<PathBuf> {
+/// The dump of this crash: asked of the attendant when there is one, written here otherwise.
+fn crash_dump(info: *const EXCEPTION_POINTERS) -> Option<PathBuf> {
     let dir = DUMP_DIR.get()?;
     let instance = INSTANCE.get().map(String::as_str).unwrap_or("main");
-    // SAFETY: plain FFI calls with valid handles / buffers; the exception pointers come from
-    // the filter's own argument.
+    // SAFETY: plain FFI calls; the link is this process' own and is never closed; the
+    // exception pointers come from the filter's own argument.
     unsafe {
-        let ticks = GetTickCount64();
-        let path = dir.join(format!("crash-{instance}-{ticks}.dmp"));
+        let path = dir.join(format!("crash-{instance}-{}.dmp", GetTickCount64()));
+        let (process, pid, thread) = (
+            GetCurrentProcess(),
+            GetCurrentProcessId(),
+            GetCurrentThreadId(),
+        );
+        let Some(link) = DUMP_LINK.get() else {
+            return write_dump(process, pid, thread, info as u64, false, &path).then_some(path);
+        };
+        // Debug builds: with `PECOFENCE_TEST_DUMP_STUCK` the dump is written here and never
+        // returns, as when its writer waits for a lock (test scripts).
+        let stuck =
+            cfg!(debug_assertions) && std::env::var_os("PECOFENCE_TEST_DUMP_STUCK").is_some();
+        let (request, wide) = (link.request, to_wide(&path.to_string_lossy()));
+        let asked = !stuck
+            && !request.is_null()
+            && (*request).attended != 0
+            && wide.len() <= (*request).path.len();
+        if asked {
+            (&mut (*request).path)[..wide.len()].copy_from_slice(&wide);
+            ((*request).pointers, (*request).thread) = (info as u64, thread);
+        }
+        let _ = SetEvent(link.begun);
+        if stuck {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+        let written = if asked {
+            // The attendant ends this process at its limit: a little longer, then on
+            // without a dump.
+            let _ = WaitForSingleObject(link.done, DUMP_LIMIT.as_millis() as u32 + 5000);
+            (*request).written != 0
+        } else {
+            let written = write_dump(process, pid, thread, info as u64, false, &path);
+            let _ = SetEvent(link.done);
+            written
+        };
+        written.then_some(path)
+    }
+}
+
+/// Writes the dump of the crash of process `pid`'s thread `thread` to `path`. `pointers`: the
+/// address of the exception pointers in that process; `outside`: it is not this process.
+fn write_dump(
+    process: HANDLE,
+    pid: u32,
+    thread: u32,
+    pointers: u64,
+    outside: bool,
+    path: &Path,
+) -> bool {
+    // dbghelp is for one thread at a time, and this process may attend several.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: plain FFI calls with valid handles / buffers.
+    unsafe {
         let wide = to_wide(&path.to_string_lossy());
         let file = CreateFileW(
             PCWSTR(wide.as_ptr()),
@@ -363,16 +477,16 @@ fn write_dump(info: *const EXCEPTION_POINTERS) -> Option<PathBuf> {
             None,
         );
         if file.0.is_null() || file.0 as isize == -1 {
-            return None;
+            return false;
         }
         let exception = MINIDUMP_EXCEPTION_INFORMATION {
-            ThreadId: GetCurrentThreadId(),
-            ExceptionPointers: info as *mut EXCEPTION_POINTERS,
-            ClientPointers: windows_core::BOOL(0),
+            ThreadId: thread,
+            ExceptionPointers: pointers as *mut EXCEPTION_POINTERS,
+            ClientPointers: windows_core::BOOL(outside.into()),
         };
         let ok = MiniDumpWriteDump(
-            GetCurrentProcess(),
-            GetCurrentProcessId(),
+            process,
+            pid,
             file,
             MiniDumpWithIndirectlyReferencedMemory
                 | MiniDumpScanMemory
@@ -383,7 +497,7 @@ fn write_dump(info: *const EXCEPTION_POINTERS) -> Option<PathBuf> {
             None,
         );
         let _ = CloseHandle(file);
-        ok.as_bool().then_some(path)
+        ok.as_bool()
     }
 }
 
