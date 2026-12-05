@@ -207,6 +207,13 @@ its configuration with everything in it.
 
 ## Going back to 0.5.5
 
+Local plugins (Settings › 小工具 › 加载本地插件…) come after 0.5.5. 0.5.5 and earlier do not run
+them: their fences stay where they are and say 这个插件还没有安装. Such a version also saves
+`config.json` without the part `plugins`, where the later version keeps which folders are local
+plugins. Back in the later version the fences are still there and still empty: load each plugin
+once more with 加载本地插件… (the same folder) and answer the question. Its fences, their
+settings and what it saved (`plugins-data\<id>`) are kept through the trip.
+
 A web plugin that plays the files of a picked folder, internet radios, or takes the keyboard's
 media keys (`pf.folder.url`, `pf.folder.pickFile`, the permissions `streams` and `mediakeys`, a
 `network` host written `*.example.com`) needs the version after 0.5.5 and says so in

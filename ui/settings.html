@@ -505,14 +505,18 @@
      its name, opens its details: a panel across the list under the row of its card (`dense`
      lets the cards after it stay in that row; Tab goes from the card through its panel before
      the cards to its right). */
-  #pluginList { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(176px, (100% - 16px) / 3), 1fr)); grid-auto-flow: row dense; gap: 8px; }
-  #pluginList > .card { border-radius: var(--r-card); }
-  #pluginList > .card.child { padding-left: 16px; }
-  #pluginList > :not(.pl-row) { grid-column: 1 / -1; }
-  #pluginList > .card.child.pl-row { cursor: pointer; flex-direction: column; flex-wrap: nowrap; align-items: stretch; justify-content: flex-start; gap: 8px; padding: 8px 8px 10px; }
-  #pluginList > .pl-row > * { margin-left: 0; }
-  #pluginList > .pl-row.open { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-  #pluginList > .pl-row:has(.t:focus-visible) { outline: 2px solid var(--text); outline-offset: 1px; }
+  /* 加载本地插件… stands under the store's cards; the local plugins come under it. */
+  #plBy { overflow-wrap: anywhere; }
+  .pl-local-actions { display: flex; margin: 8px 0; }
+  #plLocalList:empty { display: none; }
+  #pluginsPart .pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(176px, (100% - 16px) / 3), 1fr)); grid-auto-flow: row dense; gap: 8px; }
+  #pluginsPart .pl-grid > .card { border-radius: var(--r-card); }
+  #pluginsPart .pl-grid > .card.child { padding-left: 16px; }
+  #pluginsPart .pl-grid > :not(.pl-row) { grid-column: 1 / -1; }
+  #pluginsPart .pl-grid > .card.child.pl-row { cursor: pointer; flex-direction: column; flex-wrap: nowrap; align-items: stretch; justify-content: flex-start; gap: 8px; padding: 8px 8px 10px; }
+  #pluginsPart .pl-grid > .pl-row > * { margin-left: 0; }
+  #pluginsPart .pl-grid > .pl-row.open { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  #pluginsPart .pl-grid > .pl-row:has(.t:focus-visible) { outline: 2px solid var(--text); outline-offset: 1px; }
   .pl-row > .l { flex: 1 1 auto; align-items: flex-start; }
   .pl-row > .l > div { width: 100%; }
   .pl-row .t { outline: none; }
@@ -611,7 +615,7 @@
     nav { width: 56px; padding: 12px 6px; }
     .brand { justify-content: center; padding: 8px 0 16px; }
     .brand-name, .nav-text, .nav-footer, .nav-search { display: none; } nav a { justify-content: center; padding: 8px 0; }
-    main { padding: 16px 12px 24px; } .card { padding: 12px; } .card.child, .rows > .card, #pluginList > .card.child { padding-left: 12px; }
+    main { padding: 16px 12px 24px; } .card { padding: 12px; } .card.child, .rows > .card, #pluginsPart .pl-grid > .card.child { padding-left: 12px; }
     .style-tiles, .own-theme, .chips, .fb-kinds, .fb-field { padding-left: 0; } .newrule, .cond-list, .fb-preview { padding-left: 12px; }
     .about-head { gap: 14px; } .about-head .brand-mark { width: 44px; height: 44px; }
   }
@@ -626,7 +630,7 @@
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } ::details-content { transition: none !important; } ::picker(select) { transition: none !important; } }
   @media (forced-colors: active) {
     .card { border-color: CanvasText; }
-    #pluginList > .card.child.pl-row.open { border: 2px solid Highlight; padding: 7px 7px 9px; } .pl-pic { border-color: CanvasText; }
+    #pluginsPart .pl-grid > .card.child.pl-row.open { border: 2px solid Highlight; padding: 7px 7px 9px; } .pl-pic { border-color: CanvasText; }
     .toggle, .swatch, .slider input, .slider-ticks { forced-color-adjust: none; }
     .slider input::-webkit-slider-runnable-track { background: linear-gradient(to right, Highlight var(--fill, 0), ButtonText var(--fill, 0)); }
     .slider input::-webkit-slider-thumb { border-color: ButtonFace; background: Highlight; box-shadow: 0 0 0 1px ButtonText; }
@@ -1018,8 +1022,10 @@
       </div>
       <div id="pluginsPart">
         <h3 id="plugins">插件</h3>
-        <p class="page-lede">插件只能做它列出的事，每个版本都经过自动检查和审查。点一个插件看详情。</p>
-        <div class="group" id="pluginList"></div>
+        <p class="page-lede">插件只能做它列出的事。商店插件每个版本都经过检查和审查，本地插件没有。点卡片看详情。</p>
+        <div class="group pl-grid" id="pluginList"></div>
+        <div class="pl-local-actions"><button id="plFolder">加载本地插件…</button></div>
+        <div class="group pl-grid" id="plLocalList"></div>
       </div>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE7EF;</span><div><div class="t">允许插件使用 Windows 底层功能</div><div class="s">打开后，声明了要启动程序的插件可以启动它列出的程序。关着时这些插件照常运行，只是不能启动程序</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.allowSystem"></div></div>
@@ -1027,7 +1033,7 @@
       <div class="pl-back" id="plBack" hidden><div class="pl-dialog" role="dialog" aria-modal="true" aria-labelledby="plTitle">
         <h4 id="plTitle"></h4><p id="plBy"></p>
         <p class="caution" id="plChanged" hidden>插件目录刚刚更新了这个插件，请再看一遍它会做的事。</p>
-        <div class="pl-warn" id="plDoesBox"><p>它会做：</p><ul id="plDoes"></ul><p>插件只能做这里列出的事，每个版本都经过自动检查和审查。</p></div>
+        <div class="pl-warn" id="plDoesBox"><p>它会做：</p><ul id="plDoes"></ul><p id="plStoreReview">插件只能做这里列出的事，每个版本都经过自动检查和审查。</p></div>
         <div class="pl-warn strict" id="plSystem" hidden><p id="plSystemText"></p><p id="plSystemOff">打开“允许插件使用 Windows 底层功能”后才能用这些功能。</p></div>
         <p id="plToolsOn" hidden>安装后会打开“小工具”开关。</p>
         <div class="btns"><button id="plCancel">取消</button><button class="accent" id="plOk"></button></div>
@@ -1783,7 +1789,7 @@
     closeSearch(false);
     showPage(hit.page);
     // A plugin's card is drawn anew with every state: the one of that plugin now.
-    const card = hit.card.isConnected ? hit.card : document.querySelector(`#pluginList .pl-row[data-plugin="${CSS.escape(hit.card.dataset.plugin || '')}"]`) || hit.card;
+    const card = hit.card.isConnected ? hit.card : document.querySelector(`#pluginsPart .pl-row[data-plugin="${CSS.escape(hit.card.dataset.plugin || '')}"]`) || hit.card;
     card.scrollIntoView({ block: 'center' });
     document.querySelectorAll('.card.found, .card.fading').forEach(c => c.classList.remove('found', 'fading'));
     clearTimeout(foundTimer);
@@ -2067,6 +2073,9 @@
   }
   const plOpen = new Set();
   let plOpenSeq = 0, plAsk = null, plPending = false, plFocus = null, plOpening = null, plDrop = null;
+  // 加载本地插件…: the folder dialog, then the question (`localPluginPreview`).
+  let localTrigger = null;
+  document.getElementById('plFolder').onclick = (e) => { localTrigger = e.currentTarget; send({ type: 'action', name: 'pluginLocalFolder' }); };
   function plEl(tag, cls, text) {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -2108,13 +2117,14 @@
     return el;
   }
   const plLi = (x) => typeof x === 'string' ? plEl('li', '', x) : plFill(plEl('li'), ...x);
+  const plRemoveLabel = p => p.localSource ? t("移除") : t("卸载");
   function plButton(p) {
     // Plain buttons in the list: blue only for 更新插件, which waits for the user.
     const asks = p.state === 'install' || p.state === 'confirm', b = plEl('button', p.state === 'confirm' && !state.plugins.held ? 'accent' : '');
     const [text, act] = {
       install: [t("安装"), () => plAsked(p)], confirm: [t("更新插件"), () => plAsked(p)],
       add: [t("添加到桌面"), () => send({ type: 'action', name: 'pluginAdd', id: p.id })],
-      disabled: [t("卸载"), () => plAskUninstall(p)],
+      disabled: [plRemoveLabel(p), () => plAskUninstall(p)],
       busy: [t("正在下载…"), null], newer: [t("需要更新 PecoFence"), null], installed: [t("已在桌面上"), null],
     }[p.state] || [];
     if (!text) return '';
@@ -2205,7 +2215,8 @@
     }
   }
   function renderPlugins() {
-    const pl = state.plugins, list = document.getElementById('pluginList');
+    const pl = state.plugins, list = document.getElementById('pluginsPart');
+    const localList = document.getElementById('plLocalList'), storeList = document.getElementById('pluginList');
     if (!pl) return;
     // A setting being typed keeps its box: the list is drawn again when it is left.
     const a = document.activeElement;
@@ -2220,11 +2231,22 @@
     // button, a switch) gets it back, so Enter on a name leaves the next Tab where it was.
     const stops = 'button, [tabindex="0"], input, select', held = list.contains(a) && a.closest('.pl-row, .pl-detail');
     const keep = held && [held.classList.contains('pl-row') ? '.pl-row' : '.pl-detail', held.dataset.plugin, [...held.querySelectorAll(stops)].indexOf(a)];
-    list.replaceChildren();
+    localList.replaceChildren();
+    storeList.replaceChildren();
+    for (const p of pl.missingLocal || []) {
+      const row = plEl('div', 'card child');
+      const message = p.checking ? plEl('span', 'l s', p.id + ' · ' + p.localPath)
+        : plEl('span', 'l s caution', tf("请重新选择本地插件 {0} 的文件夹：{1}", p.id, p.localPath));
+      const remove = plEl('button', '', plRemoveLabel(p));
+      remove.onclick = () => plAskUninstall(p);
+      row.append(message, remove);
+      localList.append(row);
+    }
     // By the shown name, so a card stays where it is when it is installed.
     const lang = document.documentElement.lang || undefined;
     plShown = [...pl.list].sort((a, b) => a.name.localeCompare(b.name, lang));
     for (const p of plShown) {
+      const grid = p.localSource ? localList : storeList;
       const row = plEl('div', 'card child pl-row'), l = plEl('div', 'l');
       // What a card and the top of its details both show under the name.
       const about = (box, desc) => {
@@ -2247,7 +2269,7 @@
       l.append(about(plEl('div'), 's pl-desc')); l.firstChild.prepend(title);
       row.append(plPictureBox(p), l, plButton(p));
       row.onclick = () => plToggle(p.id, row);
-      list.append(row);
+      grid.append(row);
       if (!plOpen.has(p.id)) continue;
       const d = plEl('div', 'card child pl-detail'), head = plEl('div', 'pl-head'), top = plEl('div');
       if (plOpening === p.id) d.classList.add('pl-opening');
@@ -2263,8 +2285,8 @@
       if (p.settings.length && !p.fences.length) d.append(plEl('div', 's', t("添加到桌面后，可以在这里改每个栅栏的设置。")));
       const acts = plEl('div', 'actions');
       if (p.page) { const g = plEl('button', '', t("在 GitHub 上看介绍")); g.onclick = () => send({ type: 'action', name: 'pluginPage', id: p.id }); acts.append(g); }
-      if (p.installed && p.state !== 'disabled') { const u = plEl('button', '', t("卸载")); u.onclick = () => plAskUninstall(p); acts.append(u); }
-      d.append(acts); list.append(d);
+      if (p.installed && p.state !== 'disabled') { const u = plEl('button', '', plRemoveLabel(p)); u.onclick = () => plAskUninstall(p); acts.append(u); }
+      d.append(acts); grid.append(d);
       plKeysMade();
     }
     plOpening = null;
@@ -2276,10 +2298,10 @@
       if (el && document.activeElement !== to) list.querySelector(`.pl-row[data-plugin="${CSS.escape(id)}"] .t`).focus({ preventScroll: true });
     }
     // An empty list says why: the index is still on its way, or it lists no plugin.
-    if (!pl.list.length && pl.status !== 'offline' && pl.status !== 'unverified') {
+    if (!storeList.childElementCount && pl.status !== 'offline' && pl.status !== 'unverified') {
       const c = plEl('div', 'card child'), l = plEl('div', 'l');
       l.append(pl.status === 'loading' ? plEl('div', 's busy', t("正在读取插件目录…")) : plEl('div', 's', t("插件目录里还没有插件")));
-      c.append(l); list.append(c);
+      c.append(l); storeList.append(c);
     }
     // The index did not come, or came without passing its check (its signature, an older one).
     // It comes first: under a long list kept from an earlier read nobody saw it (feedback #237).
@@ -2289,9 +2311,9 @@
       else box.append(plEl('div', 's', t("插件目录没有通过校验，暂时不用它")));
       l.append(box);
       r.onclick = () => { plAskPictures(true); send({ type: 'action', name: 'pluginsRefresh' }); };
-      c.append(l, r); list.prepend(c);
+      c.append(l, r); storeList.prepend(c);
     }
-    if (pl.held) list.append(plEl('div', 'card child s caution', t("已导入配置。其中的脚本还没有运行。确认这些脚本可信后，在“小工具”页打开“小工具”开关。")));
+    if (pl.held) storeList.append(plEl('div', 'card child s caution', t("已导入配置。其中的脚本还没有运行。确认这些脚本可信后，在“小工具”页打开“小工具”开关。")));
     // Opened from a fence's menu: its details (插件详情) or its fence's settings (插件设置).
     if (plFocus) {
       const [id, fence] = plFocus, f = fence && list.querySelector(`[data-fence="${CSS.escape(fence)}"]`);
@@ -2302,11 +2324,11 @@
     }
     plAskPictures();
   }
-  document.getElementById('pluginList').addEventListener('focusout', () => setTimeout(() => { if (plPending) renderPlugins(); }));
+  document.getElementById('pluginsPart').addEventListener('focusout', () => setTimeout(() => { if (plPending) renderPlugins(); }));
   // A row opens with the cards' motion; it closes once its closing motion has ended.
   function plToggle(id, row) {
     if (!plOpen.has(id)) { plOpen.add(id); plOpening = id; return renderPlugins(); }
-    const d = document.querySelector(`#pluginList .pl-detail[data-plugin="${CSS.escape(id)}"]`);
+    const d = document.querySelector(`#pluginsPart .pl-detail[data-plugin="${CSS.escape(id)}"]`);
     let closed = false;
     const done = () => { if (!closed) { closed = true; plOpen.delete(id); renderPlugins(); } };
     if (!d) return done();
@@ -2318,12 +2340,10 @@
   // 卸载 asks in the same dialog as 安装.
   function plAskUninstall(p) {
     plAsk = null; plDrop = p;
-    document.getElementById('plTitle').textContent = t("卸载");
-    document.getElementById('plBy').textContent = p.notes
-      ? tf("卸载“{0}”？它的栅栏和它保存的数据都会删掉，包括 {1} 个便签里的文字。", p.name, p.notes)
-      : tf("卸载“{0}”？它的栅栏和它保存的数据都会删掉。", p.name);
+    document.getElementById('plTitle').textContent = plRemoveLabel(p);
+    document.getElementById('plBy').textContent = p.removalPrompt;
     for (const id of ['plChanged', 'plDoesBox', 'plSystem', 'plToolsOn']) document.getElementById(id).hidden = true;
-    document.getElementById('plOk').textContent = t("卸载");
+    document.getElementById('plOk').textContent = plRemoveLabel(p);
     document.getElementById('plBack').hidden = false;
     document.getElementById('plCancel').focus();
   }
@@ -2341,8 +2361,11 @@
       || (p.local && (p.local.loopback.length || p.local.lan.length));
     document.getElementById('plDoesBox').classList.toggle('plain', !reaches);
     document.getElementById('plChanged').hidden = !changed;
-    document.getElementById('plTitle').textContent = p.state === 'confirm' ? tf("更新“{0}”？", p.name) : tf("安装“{0}”？", p.name);
-    document.getElementById('plBy').textContent = p.authorBefore
+    document.getElementById('plTitle').textContent = p.token ? tf("加载“{0}”？", p.name) : p.state === 'confirm' ? tf("更新“{0}”？", p.name) : tf("安装“{0}”？", p.name);
+    document.getElementById('plStoreReview').hidden = !!p.token;
+    document.getElementById('plBy').textContent = p.token
+      ? tf("本地来源：{0}。作者：{1}。版本：{2}。未经官方审查。", p.sourcePath, p.authorBefore ? p.authorBefore + ' → ' + p.author : p.author, p.version)
+      : p.authorBefore
       ? tf("作者换了，原来是 {0}，现在是 {1}。审查过的版本是 {2}。", p.authorBefore, p.author, p.version)
       : tf("作者 {0}，审查过的版本是 {1}。", p.author, p.version);
     document.getElementById('plDoes').replaceChildren(...plLines(p).map(plLi));
@@ -2350,15 +2373,18 @@
     plFill(document.getElementById('plSystemText'), tf("请特别注意它要启动的程序：{0}。这些程序能做你的账号能做的任何事，只在你信任它的作者时安装。", '\u0001'), p.system);
     document.getElementById('plSystemOff').hidden = !!(state.settings && state.settings.tools && state.settings.tools.allowSystem);
     document.getElementById('plToolsOn').hidden = !!(state.settings && state.settings.tools && state.settings.tools.enabled);
-    document.getElementById('plOk').textContent = p.state === 'confirm' ? t("更新插件") : t("安装并添加");
+    document.getElementById('plOk').textContent = p.token ? t("加载") : p.state === 'confirm' ? t("更新插件") : t("安装并添加");
     document.getElementById('plBack').hidden = false;
     document.getElementById('plCancel').focus();
   }
   function plClose(install) {
     document.getElementById('plBack').hidden = true;
-    if (install && plAsk) send({ type: 'action', name: 'pluginInstall', id: plAsk.id, shown: plAsk.shown });
-    if (install && plDrop) send({ type: 'action', name: 'pluginUninstall', id: plDrop.id, confirmed: true, notes: plDrop.notes || 0 });
-    if (!install && plAsk) send({ type: 'action', name: 'pluginDeclined', id: plAsk.id });
+    if (plAsk?.token) {
+      send({ type: 'action', name: install ? 'pluginLocalInstall' : 'pluginLocalCancel', token: plAsk.token });
+      localTrigger?.focus();
+    } else if (install && plAsk) send({ type: 'action', name: 'pluginInstall', id: plAsk.id, shown: plAsk.shown });
+    if (install && plDrop) send({ type: 'action', name: 'pluginUninstall', id: plDrop.id, localPath: plDrop.localPath, confirmed: true, notes: plDrop.notes || 0 });
+    if (!install && plAsk && !plAsk.token) send({ type: 'action', name: 'pluginDeclined', id: plAsk.id });
     plAsk = null; plDrop = null;
   }
   document.getElementById('plCancel').onclick = () => plClose(false);
@@ -4243,6 +4269,8 @@
       bindAll(); bindThemeStyle(); bindCustomTheme(); bindFont(); bindDesktopIcons(); bindRollExpand(); bindIconTint(); renderDependents(); renderFences(); renderRules(); renderLayout(); renderTools(); updateKind(); renderAppearance(); renderDesktopIconsStatus(); renderStartupNote(); renderWindowsDesktopHotkey();
       update = m.update; renderUpdate();
       drawnSoon();
+    } else if (m.type === 'localPluginPreview') {
+      plConfirm(m.plugin, false);
     } else if (m.type === 'pluginPicture') {
       // Only the areas that wait for it change: the list is not drawn again (a setting may be
       // being typed).

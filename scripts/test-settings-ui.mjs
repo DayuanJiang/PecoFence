@@ -542,6 +542,52 @@ async function runTests() {
     assert(sys.hidden && back.textContent.includes('用网页显示内容，占用内存较多'), 'Web plugin warning: ' + back.textContent);
     doc.getElementById('plCancel').click();
     assert(last().name !== 'pluginInstall' || last().id === 'runner', 'Cancel installed');
+    const local = doc.getElementById('plFolder');
+    assert(local.textContent === '加载本地插件…' && local.closest('#pluginsPart') && (doc.getElementById('pluginList').compareDocumentPosition(local) & 4), 'The one button for local plugins stands under the store cards');
+    assert(!doc.getElementById('ownScripts') && !doc.getElementById('plDefaultPath') && !doc.getElementById('plArchive'), 'No list of own scripts, no default path, no archives');
+    for (const accept of [false, true]) {
+      local.click();
+      assert(last().name === 'pluginLocalFolder', 'Wrong local picker');
+      frame.contentWindow.testHost({ type: 'localPluginPreview', plugin: {
+        ...current().plugins.list[2], token: 'preview', sourcePath: 'team-todos', network: ['todo.example']
+      }});
+      assert(!back.hidden && doc.getElementById('plBy').textContent.includes('team-todos') && doc.getElementById('plBy').textContent.includes('未经官方审查') &&
+        doc.getElementById('plStoreReview').hidden && doc.getElementById('plDoes').textContent.includes('todo.example'), 'Local permissions or source missing');
+      doc.getElementById(accept ? 'plOk' : 'plCancel').click();
+      assert(last().name === (accept ? 'pluginLocalInstall' : 'pluginLocalCancel') && last().token === 'preview', 'Wrong local confirmation');
+    }
+    const catalog = current().plugins.list;
+    current().plugins.list = [...catalog, ...['team-todos', 'office-clock'].map(id => ({
+      ...catalog[2], id, name: id, installed: true, state: 'add', page: false, localSource: true,
+      removalPrompt: '从 PecoFence 移除“' + id + '”？它的栅栏和保存的数据会被删除，源文件夹会保留。',
+    }))];
+    frame.contentWindow.testRefresh();
+    await settle();
+    const localGrid = doc.getElementById('plLocalList'), storeGrid = doc.getElementById('pluginList');
+    assert((storeGrid.compareDocumentPosition(localGrid) & 4) &&
+      [...localGrid.querySelectorAll('.pl-row')].map(e => e.dataset.plugin).join() === 'office-clock,team-todos' &&
+      storeGrid.querySelectorAll('.pl-row').length === catalog.length, 'The local cards stand in a grid of their own under the store cards');
+    localGrid.querySelector('[data-plugin="team-todos"]').click();
+    assert(localGrid.querySelector('.pl-detail[data-plugin="team-todos"]') && !storeGrid.querySelector('[data-plugin="team-todos"]'), 'Local details escaped their section');
+    const localRemove = localGrid.querySelector('.pl-detail .actions button');
+    assert(localRemove.textContent === '移除', 'A local plugin uses Remove');
+    localRemove.click();
+    assert(doc.getElementById('plTitle').textContent === '移除' && doc.getElementById('plOk').textContent === '移除' &&
+      doc.getElementById('plBy').textContent.includes('源文件夹会保留'), 'Local plugin removal confirmation');
+    doc.getElementById('plCancel').click();
+    current().plugins.list = catalog;
+    const missing = {id:'old-clock', localSource:true, localPath:'D:/Moved/clock', notes:2, removalPrompt:'Remove old-clock and its two notes?'};
+    current().plugins.missingLocal = [missing];
+    frame.contentWindow.testRefresh();
+    await settle();
+    assert(localGrid.textContent.includes(missing.localPath) && localGrid.querySelector('button').textContent === '移除', 'Missing source must remain removable');
+    localGrid.querySelector('button').click();
+    assert(doc.getElementById('plBy').textContent === missing.removalPrompt, 'Count notes from every layout');
+    doc.getElementById('plOk').click();
+    assert(last().name === 'pluginUninstall' && last().id === missing.id && last().localPath === missing.localPath && last().notes === 2, 'Remove only the selected missing registration');
+    delete current().plugins.missingLocal;
+    frame.contentWindow.testRefresh();
+    await settle();
     // An update by another author names the one before.
     const runner = current().plugins.list[1];
     current().plugins.list[1] = { ...runner, state: 'confirm', installed: true, authorBefore: 'first-author' };

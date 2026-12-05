@@ -240,7 +240,17 @@ impl App {
         if self.hold_light(fence, Some((id, main))) {
             return;
         }
-        let (Ok(code), Some(p)) = (std::fs::read_to_string(main), self.plugin(id)) else {
+        let Some(p) = self.plugin(id).filter(|p| p.usable()) else {
+            return;
+        };
+        let code = if p.local_source {
+            super::local_plugin::read_asset(&p.dir, "main.js")
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+        } else {
+            std::fs::read_to_string(main).ok()
+        };
+        let Some(code) = code else {
             return;
         };
         let m = Arc::new(p.manifest.clone());

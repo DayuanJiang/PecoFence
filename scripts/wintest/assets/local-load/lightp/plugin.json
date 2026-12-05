@@ -1,0 +1,15 @@
+{
+  "id": "lightp",
+  "version": "1.0.0",
+  "api": 1,
+  "layer": "light",
+  "name": {
+    "en": "Light one"
+  },
+  "description": {
+    "en": "A light plugin (main.js only)."
+  },
+  "author": "Team",
+  "minPecoFence": "0.4.0",
+  "permissions": {}
+}

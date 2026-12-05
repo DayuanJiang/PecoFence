@@ -216,7 +216,10 @@ impl App {
         // undo snapshot and are counted apart). Each is marked as held: the mark stays with the
         // script in snapshots and backups, and only the user's own turn of 小工具 takes it off.
         let file_scripts = if imported { cfg.hold_scripts() } else { 0 };
+        self.clear_local_preview();
+        self.drop_external_registrations();
         self.state.replace_config(cfg);
+        self.restore_plugin_inventory();
         self.drop_plain_secrets();
         if let Some(desk) = shell::user_desktop() {
             self.state.migrate_desktop_path(&desk);
@@ -1371,7 +1374,8 @@ impl App {
                 Some(
                     name @ ("pluginsRefresh" | "pluginInstall" | "pluginAdd" | "pluginUninstall"
                     | "pluginPage" | "pluginSetting" | "pluginKey" | "pluginItemRemove"
-                    | "pluginAsked" | "pluginDeclined"),
+                    | "pluginAsked" | "pluginDeclined" | "pluginLocalFolder"
+                    | "pluginLocalInstall" | "pluginLocalCancel"),
                 ) => self.on_plugin_action(name, &v),
                 Some("openRepository") => {
                     let url = pecofence_core::brand::REPOSITORY_URL;
