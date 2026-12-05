@@ -1135,7 +1135,7 @@ pub fn data_object_for_text(text: &str, url: bool) -> Result<IDataObject> {
 }
 
 /// Puts `bytes` on `data` as format `fmt` in a new HGLOBAL (the data object owns it then).
-fn set_hglobal(data: &IDataObject, fmt: &FORMATETC, bytes: &[u8]) -> Result<()> {
+pub(crate) fn set_hglobal(data: &IDataObject, fmt: &FORMATETC, bytes: &[u8]) -> Result<()> {
     windows_core::link!("kernel32.dll" "system" fn GlobalAlloc(uflags: u32, dwbytes: usize) -> HGLOBAL);
     windows_core::link!("kernel32.dll" "system" fn GlobalFree(hmem: HGLOBAL) -> HGLOBAL);
     // SAFETY: standard GlobalAlloc / GlobalLock / SetData protocol; on success the data object

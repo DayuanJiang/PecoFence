@@ -2563,17 +2563,40 @@ pub fn show_properties_sheet(path: &Path, owner: HWND) -> bool {
         .as_bool()
 }
 
-/// Opens 属性 for `paths`, as the shell helper does in a process of its own: the sheet of the
-/// one item ([`show_properties_sheet`]; the Recycle Bin and This PC by their `::{…}` names),
-/// or one sheet for several. Neither way builds the items' menu, so of other programs only
-/// property sheet pages are loaded. The sheet runs on a thread of Windows, which holds the
-/// process reference while it is open. False when Windows could not open it.
-pub fn show_properties(paths: &[&Path], owner: HWND) -> bool {
+/// Opens 属性 for `paths` at the screen point `at`, as the shell helper does in a process of
+/// its own. The items go to Windows as a data object that carries the point ("Shell Object
+/// Offsets"), which is how the `properties` verb of a menu hands on its invoke point: the
+/// sheet's top left is at the point, moved into the work area where it would not fit, the
+/// place PecoFence's sheets had when the verb ran in its own process. The items' menu is not
+/// built, so of other programs only property sheet pages are loaded. The sheet runs on a
+/// thread of Windows and takes no count on the process reference. A sheet of the same items
+/// that is open already comes to the front where it is, and nothing else opens.
+///
+/// This PC and Network have no sheet: their 属性 is a window of another program, and only
+/// [`show_properties_sheet`] opens it (the way above shows Windows' box "not available").
+/// False when Windows could not be asked.
+pub fn show_properties(paths: &[&Path], owner: HWND, at: POINT) -> bool {
     windows_core::link!("shell32.dll" "system" fn SHMultiFileProperties(data: *mut core::ffi::c_void, flags: u32) -> windows_core::HRESULT);
-    if let [one] = paths {
+    static OFFSETS: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+    // `SFGAO_FILESYSTEM`: the user's folder among the desktop's own icons is a folder.
+    let on_disk = |path: &Path| {
+        let asked = shell_item(path).and_then(|item| {
+            // SAFETY: COM call on a live item.
+            unsafe { item.GetAttributes(SFGAOF(0x4000_0000)) }
+        });
+        asked.is_ok_and(|have| have.0 != 0)
+    };
+    if let [one] = paths
+        && is_namespace_path(one)
+        && !is_recycle_bin_path(one)
+        && !on_disk(one)
+    {
         return show_properties_sheet(one, owner);
     }
     let pidls = crate::shell_menu::id_lists_for(paths);
+    // The point, then each item's place relative to it (none: all at the point).
+    let mut points = [at.x.to_le_bytes(), at.y.to_le_bytes()].concat();
+    points.resize(8 * (pidls.len() + 1), 0);
     // SAFETY: the array copies the id lists, which are freed once below; the data object
     // lives until the call returns.
     unsafe {
@@ -2582,7 +2605,14 @@ pub fn show_properties(paths: &[&Path], owner: HWND) -> bool {
         for pidl in pidls {
             ILFree(Some(pidl));
         }
-        data.is_ok_and(|data| SHMultiFileProperties(data.as_raw(), 0).is_ok())
+        data.is_ok_and(|data| {
+            let format = crate::dragdrop::registered_format("Shell Object Offsets", &OFFSETS);
+            let format = crate::dragdrop::hglobal_format(format);
+            if let Err(e) = crate::dragdrop::set_hglobal(&data, &format, &points) {
+                tracing::warn!(error = %e, "properties: no point for the sheet, Windows places it");
+            }
+            SHMultiFileProperties(data.as_raw(), 0).is_ok()
+        })
     }
 }
 
