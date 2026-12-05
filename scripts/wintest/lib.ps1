@@ -550,7 +550,7 @@ function PfQuit() {
   for ($i = 0; $i -lt 50 -and (Get-Process pecofence -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
   $left = [bool](Get-Process pecofence -ErrorAction SilentlyContinue)
   Log "quit; still running: $left"
-  if ($left) { Get-Process pecofence, pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force }
+  if ($left) { Get-Process pecofence, pecofence-watchdog, pecofence-shell -ErrorAction SilentlyContinue | Stop-Process -Force }
 }
 function Quit() { PfQuit }
 

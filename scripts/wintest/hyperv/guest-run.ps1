@@ -111,7 +111,7 @@ try {
       param($name)
       # The kit's own reset when it has one (newer kits also end Edge and left setup programs).
       if (Test-Path C:\pf\kit\ctl.ps1) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\pf\kit\ctl.ps1 reset | Out-Null }
-      Get-Process pecofence, pecofence-watchdog, pecofence-cli, notepad, msedge -ErrorAction SilentlyContinue | Stop-Process -Force
+      Get-Process pecofence, pecofence-watchdog, pecofence-shell, pecofence-cli, notepad, msedge -ErrorAction SilentlyContinue | Stop-Process -Force
       Start-Sleep -Milliseconds 500
       $lo = 'C:\Users\pf\AppData\Local'; $ro = 'C:\Users\pf\AppData\Roaming'
       Remove-Item -Recurse -Force C:\pf\run, C:\pf\run.tar, "$lo\PecoFence", "$ro\PecoFence", "$ro\OpenFence" -ErrorAction SilentlyContinue
@@ -141,7 +141,7 @@ try {
     "$name $secs $status" | Add-Content (Join-Path $res 'jobs.txt') -Encoding ASCII
     L "$name $status in $secs s"
     $col = G {
-      Get-Process pecofence, pecofence-watchdog, pecofence-cli, notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+      Get-Process pecofence, pecofence-watchdog, pecofence-shell, pecofence-cli, notepad -ErrorAction SilentlyContinue | Stop-Process -Force
       Start-Sleep -Milliseconds 500
       New-Item -ItemType Directory -Force C:\pf\run\logs, C:\pf\run\shots | Out-Null
       Copy-Item 'C:\Users\pf\AppData\Local\PecoFence\*.log' C:\pf\run\logs -ErrorAction SilentlyContinue

@@ -380,6 +380,20 @@ pub fn send_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize
     unsafe { SendMessageW(hwnd, msg, WPARAM(wparam), LPARAM(lparam)).0 }
 }
 
+/// Lets Windows run the calls other threads sent to this thread's windows (`SendMessage` from
+/// another thread waits until the window's thread asks for messages). No posted message is
+/// taken out or handled. For a thread that waits for something else with its windows up: the
+/// UI thread while it waits for the shell helper's answer.
+pub fn answer_sent_messages() {
+    const PM_NOREMOVE: u32 = 0;
+    const PM_QS_SENDMESSAGE: u32 = 0x0040 << 16;
+    let mut msg = MSG::default();
+    // SAFETY: a live out value; with these flags Windows only delivers sent messages.
+    unsafe {
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    }
+}
+
 pub fn post_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) {
     // SAFETY: plain FFI call.
     unsafe {

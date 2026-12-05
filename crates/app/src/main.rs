@@ -28,6 +28,7 @@ mod scripts;
 mod settings_host;
 mod shadow;
 mod share_log;
+mod shell_host;
 mod state;
 mod web_plugin;
 

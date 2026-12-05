@@ -7,6 +7,7 @@ Extract the complete ZIP and run `pecofence.exe`. Keep these files together:
 
 - `pecofence.exe`
 - `pecofence-watchdog.exe`
+- `pecofence-shell.exe`
 - `WebView2Loader.dll`
 - `pecofence-cli.exe` (optional command-line control, see below)
 

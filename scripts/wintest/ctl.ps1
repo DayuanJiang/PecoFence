@@ -14,7 +14,7 @@ $pfRoaming = 'C:\Users\pf\AppData\Roaming'
 # programs a job left behind (from C:\pf\extra, Inno's is-*.tmp copies in pf's Temp, the
 # uninstaller's copy).
 function StopTestProcesses() {
-  Get-Process pecofence, pecofence-watchdog, pecofence-cli, notepad, msedge -ErrorAction SilentlyContinue | Stop-Process -Force
+  Get-Process pecofence, pecofence-watchdog, pecofence-shell, pecofence-cli, notepad, msedge -ErrorAction SilentlyContinue | Stop-Process -Force
   Get-Process -ErrorAction SilentlyContinue | Where-Object {
     $_.Path -and ($_.Path -like 'C:\pf\extra\*' -or $_.Path -like 'C:\Users\pf\AppData\Local\Temp\*' -or $_.Path -like '*\unins*.exe')
   } | Stop-Process -Force -ErrorAction SilentlyContinue

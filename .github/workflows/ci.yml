@@ -41,7 +41,7 @@ jobs:
         run: cargo test --workspace
       - name: Release build
         run: |
-          cargo build --locked --release -p pecofence -p pecofence-watchdog
+          cargo build --locked --release -p pecofence -p pecofence-watchdog -p pecofence-shell
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Separate invocation so the CLI's schemars feature is not unified into the app.
           cargo build --locked --release -p pecofence-cli
@@ -84,7 +84,7 @@ jobs:
         run: cargo test --workspace
       - name: Release build
         run: |
-          cargo build --locked --release -p pecofence -p pecofence-watchdog
+          cargo build --locked --release -p pecofence -p pecofence-watchdog -p pecofence-shell
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked --release -p pecofence-cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

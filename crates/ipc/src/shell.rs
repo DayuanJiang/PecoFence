@@ -1,0 +1,474 @@
+//! The lines between `pecofence.exe` and its helper `pecofence-shell.exe`.
+//!
+//! Other programs' right-click menu extensions and property sheet pages run in the helper: one
+//! that crashes or hangs takes the helper down, and PecoFence stays. PecoFence asks the helper
+//! for Windows' part of an icon menu as data, shows its own menu, and tells the helper which
+//! entry was chosen.
+//!
+//! Two ways to start the helper:
+//!
+//! * `pecofence-shell.exe --menu --dumps <folder>`: lives as long as PecoFence. PecoFence writes
+//!   [`Request`]s to its standard input and reads [`Line`]s from its standard output, one JSON
+//!   object a line (UTF-8, `\n`), at most [`MAX_LINE_BYTES`]. The first line is
+//!   [`Line::Ready`] with [`VERSION`]: on another version PecoFence uses no helper in that run.
+//! * `pecofence-shell.exe --verb properties|runas --dumps <folder>`: one [`Selection`] line on
+//!   its standard input, then it does that one thing (属性 for the selection; 以管理员身份运行 for a
+//!   shortcut to a Store app) and ends by itself when the window it opened is gone. Its exit
+//!   code is one of the `EXIT_*` values; its standard output carries [`Line::Log`] only.
+//!
+//! Either way the process ends itself at once when its standard input closes: that is how it
+//! ends with PecoFence, however PecoFence ended.
+//!
+//! Rules both sides keep:
+//!
+//! * A menu belongs to the helper process that built it and is named by the `id` of its
+//!   [`Request::Build`]. [`Request::Expand`] and [`Request::Invoke`] name it, and the helper
+//!   answers [`Line::Failed`] for any menu but the last one it built. PecoFence drops a line
+//!   for a menu that is not the one on screen.
+//! * Once an [`Request::Invoke`] line is written its outcome is unknown until
+//!   [`Line::Done`]: it is never written again and the command is never run in PecoFence.
+//! * A helper that is inside a command (from the invoke until [`Line::Idle`]) gets no further
+//!   request except [`Request::Retire`].
+//!
+//! Bump [`VERSION`] with every change an older peer would misread.
+
+use serde::{Deserialize, Serialize};
+
+/// The version in [`Line::Ready`].
+pub const VERSION: u32 = 1;
+/// The longest line either side writes or reads.
+pub const MAX_LINE_BYTES: usize = 4 << 20;
+/// The helper's file name, beside `pecofence.exe`.
+pub const EXE: &str = "pecofence-shell.exe";
+/// Argument: the long-lived mode that serves [`Request`]s.
+pub const ARG_MENU: &str = "--menu";
+/// Argument, followed by [`VERB_PROPERTIES`] or [`VERB_RUNAS`]: the single-shot mode.
+pub const ARG_VERB: &str = "--verb";
+/// Argument, followed by the folder for crash dumps (PecoFence's log folder).
+pub const ARG_DUMPS: &str = "--dumps";
+pub const VERB_PROPERTIES: &str = "properties";
+pub const VERB_RUNAS: &str = "runas";
+/// Single-shot exit codes. Anything else (an exception code) is a crash.
+pub const EXIT_OK: i32 = 0;
+/// The verb failed: PecoFence shows a notice.
+pub const EXIT_FAILED: i32 = 1;
+/// The user refused the UAC prompt: no notice.
+pub const EXIT_CANCELLED: i32 = 2;
+/// The item does not offer the verb (a Store app that cannot be elevated): no notice.
+pub const EXIT_NO_VERB: i32 = 3;
+
+/// PecoFence to the helper in menu mode.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "request", rename_all = "snake_case")]
+pub enum Request {
+    /// Builds Windows' menu for `paths` unseen and lets go of it, so that the first menu the
+    /// user asks for finds the extensions loaded. Answered by [`Line::Prewarmed`].
+    Prewarm { id: u32, paths: Vec<String> },
+    /// Builds Windows' menu for `paths` (the first is the item under the pointer) with command
+    /// ids in `first..=last`; `extended`: Shift is held. The helper lets go of the menu it built
+    /// before. Answered by [`Line::Built`] or [`Line::Failed`].
+    Build {
+        id: u32,
+        paths: Vec<String>,
+        extended: bool,
+        first: u32,
+        last: u32,
+    },
+    /// The submenu `sub` ([`Sub::id`]) of menu `menu` opens: the extensions fill it now.
+    /// Answered by [`Line::Expanded`] or [`Line::Failed`].
+    Expand { id: u32, menu: u32, sub: u32 },
+    /// The entry `entry` ([`Entry::id`]) of menu `menu` was chosen at screen point `x, y`;
+    /// `shift`: Shift was held; `directory`: the folder the items are in. Answered by
+    /// [`Line::Accepted`] before the command runs, or by [`Line::Failed`] when it will not
+    /// run; [`Line::Done`] follows an accepted one.
+    Invoke {
+        id: u32,
+        menu: u32,
+        entry: u32,
+        x: i32,
+        y: i32,
+        shift: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
+    },
+    /// No request follows: the helper ends itself when it is idle. No answer.
+    Retire,
+}
+
+/// The helper to PecoFence. A line with an `id` answers the request of that id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "line", rename_all = "snake_case")]
+pub enum Line {
+    /// The first line of menu mode, written before any extension is loaded.
+    Ready {
+        version: u32,
+        pid: u32,
+        /// The helper runs with the Store package's identity.
+        packaged: bool,
+        elevated: bool,
+    },
+    /// `modules`: file names of other programs' modules the request loaded into the helper.
+    Prewarmed {
+        id: u32,
+        ms: u32,
+        modules: Vec<String>,
+    },
+    /// The top-level entries of Windows' menu in its order, separators included.
+    Built {
+        id: u32,
+        entries: Vec<Entry>,
+        ms: u32,
+        modules: Vec<String>,
+    },
+    /// The entries the submenu has right after the extensions were told that it opens;
+    /// [`Line::Changed`] follows for rows that come later.
+    Expanded { id: u32, entries: Vec<Entry> },
+    /// The invoke is about to run.
+    Accepted { id: u32 },
+    /// The request did nothing; `error` is for the log.
+    Failed { id: u32, error: String },
+    /// The rows of menu `menu` changed after they were sent: `entries` is every row, as it is
+    /// now, of the submenu `sub` ([`Sub::id`]) or, with `sub` 0, of the menu itself. Windows
+    /// changes rows late in two cases: a packaged program's command answers after the menu is
+    /// up (its row is grey until then, and then enabled or gone), and 发送到 gets its rows one
+    /// by one over the half second after it opened.
+    Changed {
+        menu: u32,
+        sub: u32,
+        entries: Vec<Entry>,
+    },
+    /// The invoked entry has returned. `error`: why it failed, for the log. `in_front`: the
+    /// helper's hidden window still has the foreground, so the command opened no window and
+    /// the fence takes the keyboard back. `busy`: work the command started still runs in the
+    /// helper (a copy, a wizard); [`Line::Idle`] follows when it is over.
+    Done {
+        menu: u32,
+        entry: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        in_front: bool,
+        busy: bool,
+    },
+    /// Nothing a command started runs in the helper any more.
+    Idle,
+    /// A line of the helper's log, for PecoFence's log file. `level`: error, warn, info, debug.
+    Log { level: String, text: String },
+}
+
+/// One row of Windows' part of a menu.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    /// The command id, in the range the build asked for; 0 for a separator and for a submenu
+    /// that has none.
+    pub id: u32,
+    /// As Windows has it, with its `&` and its tab.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// The canonical verb (`properties`, `runas`, `cut`), empty when the entry has none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verb: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub separator: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub grey: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub checked: bool,
+    /// The check mark is a bullet.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub radio: bool,
+    /// The default entry (bold).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub default: bool,
+    /// The extension draws this entry itself. PecoFence shows its text and icon, and leaves
+    /// it out when it has no text.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub drawn: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Picture>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub: Option<Sub>,
+}
+
+/// A submenu: the entries it has when the menu is built. [`Request::Expand`] asks again when
+/// it opens, because many fill only then (发送到, 打开方式).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sub {
+    /// The helper's number for this submenu within its menu, from 1.
+    pub id: u32,
+    pub entries: Vec<Entry>,
+}
+
+/// An entry's small icon as pixels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Picture {
+    pub w: u32,
+    pub h: u32,
+    /// base64 of `w * h * 4` bytes: rows from the top, blue green red alpha, colour
+    /// premultiplied by alpha.
+    pub bgra: String,
+}
+
+impl Picture {
+    /// `None` when `bgra` is not `w * h * 4` bytes.
+    pub fn from_bgra(w: u32, h: u32, bgra: &[u8]) -> Option<Self> {
+        use base64::Engine;
+        (bgra.len() as u64 == u64::from(w) * u64::from(h) * 4).then(|| Self {
+            w,
+            h,
+            bgra: base64::engine::general_purpose::STANDARD.encode(bgra),
+        })
+    }
+
+    /// The pixels; `None` when the text is not base64 of `w * h * 4` bytes.
+    pub fn pixels(&self) -> Option<Vec<u8>> {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&self.bgra)
+            .ok()?;
+        (bytes.len() as u64 == u64::from(self.w) * u64::from(self.h) * 4).then_some(bytes)
+    }
+}
+
+/// The one line the single-shot mode reads: what the verb is for.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Selection {
+    /// 属性: every selected item; 以管理员身份运行: the one shortcut.
+    pub paths: Vec<String>,
+    /// The screen point of the click or of the selected icon.
+    pub x: i32,
+    pub y: i32,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// One line for the pipe, with its `\n`.
+pub fn to_line<T: Serialize>(message: &T) -> String {
+    let mut line = serde_json::to_string(message).unwrap_or_default();
+    line.push('\n');
+    line
+}
+
+/// A line read from the pipe (with or without its line end). `Err` is for the log: the reader
+/// skips such a line.
+pub fn from_line<'a, T: Deserialize<'a>>(line: &'a str) -> Result<T, String> {
+    if line.len() > MAX_LINE_BYTES {
+        return Err(format!("a line of {} bytes", line.len()));
+    }
+    serde_json::from_str(line.trim_end_matches(['\r', '\n'])).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The wire form of every message, written out: a change here is a change of [`VERSION`].
+    #[test]
+    fn every_message_has_its_line_and_reads_back() {
+        let icon = Picture::from_bgra(1, 2, &[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        assert_eq!(icon.bgra, "AQIDBAUGBwg=");
+        assert_eq!(icon.pixels().unwrap(), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(Picture::from_bgra(2, 2, &[0; 8]).is_none());
+        let wrong = Picture {
+            w: 2,
+            ..icon.clone()
+        };
+        assert!(wrong.pixels().is_none());
+
+        let requests = [
+            (
+                Request::Prewarm {
+                    id: 1,
+                    paths: vec![r"C:\Users\a\Desktop\说明.txt".into()],
+                },
+                r#"{"request":"prewarm","id":1,"paths":["C:\\Users\\a\\Desktop\\说明.txt"]}"#,
+            ),
+            (
+                Request::Build {
+                    id: 2,
+                    paths: vec![r"C:\a.txt".into(), r"C:\b.txt".into()],
+                    extended: true,
+                    first: 0x1000,
+                    last: 0x6FFF,
+                },
+                r#"{"request":"build","id":2,"paths":["C:\\a.txt","C:\\b.txt"],"extended":true,"first":4096,"last":28671}"#,
+            ),
+            (
+                Request::Expand {
+                    id: 3,
+                    menu: 2,
+                    sub: 1,
+                },
+                r#"{"request":"expand","id":3,"menu":2,"sub":1}"#,
+            ),
+            (
+                Request::Invoke {
+                    id: 4,
+                    menu: 2,
+                    entry: 4100,
+                    x: -20,
+                    y: 300,
+                    shift: false,
+                    directory: Some(r"C:\Users\a\Desktop".into()),
+                },
+                r#"{"request":"invoke","id":4,"menu":2,"entry":4100,"x":-20,"y":300,"shift":false,"directory":"C:\\Users\\a\\Desktop"}"#,
+            ),
+            (
+                Request::Invoke {
+                    id: 5,
+                    menu: 2,
+                    entry: 4101,
+                    x: 0,
+                    y: 0,
+                    shift: true,
+                    directory: None,
+                },
+                r#"{"request":"invoke","id":5,"menu":2,"entry":4101,"x":0,"y":0,"shift":true}"#,
+            ),
+            (Request::Retire, r#"{"request":"retire"}"#),
+        ];
+        for (message, json) in requests {
+            assert_eq!(to_line(&message), format!("{json}\n"));
+            assert_eq!(from_line::<Request>(&format!("{json}\r\n")), Ok(message));
+        }
+
+        let send_to = Entry {
+            text: "发送到(&N)".into(),
+            sub: Some(Sub {
+                id: 1,
+                entries: vec![],
+            }),
+            ..Entry::default()
+        };
+        let properties = Entry {
+            id: 4115,
+            text: "属性(&R)".into(),
+            verb: "properties".into(),
+            default: true,
+            icon: Some(icon),
+            ..Entry::default()
+        };
+        let lines = [
+            (
+                Line::Ready {
+                    version: VERSION,
+                    pid: 4242,
+                    packaged: false,
+                    elevated: true,
+                },
+                r#"{"line":"ready","version":1,"pid":4242,"packaged":false,"elevated":true}"#,
+            ),
+            (
+                Line::Prewarmed {
+                    id: 1,
+                    ms: 932,
+                    modules: vec!["7-zip.dll".into()],
+                },
+                r#"{"line":"prewarmed","id":1,"ms":932,"modules":["7-zip.dll"]}"#,
+            ),
+            (
+                Line::Built {
+                    id: 2,
+                    entries: vec![
+                        send_to,
+                        Entry {
+                            separator: true,
+                            ..Entry::default()
+                        },
+                        properties,
+                    ],
+                    ms: 41,
+                    modules: vec![],
+                },
+                r#"{"line":"built","id":2,"entries":[{"id":0,"text":"发送到(&N)","sub":{"id":1,"entries":[]}},{"id":0,"separator":true},{"id":4115,"text":"属性(&R)","verb":"properties","default":true,"icon":{"w":1,"h":2,"bgra":"AQIDBAUGBwg="}}],"ms":41,"modules":[]}"#,
+            ),
+            (
+                Line::Expanded {
+                    id: 3,
+                    entries: vec![Entry {
+                        id: 4200,
+                        text: "文档".into(),
+                        ..Entry::default()
+                    }],
+                },
+                r#"{"line":"expanded","id":3,"entries":[{"id":4200,"text":"文档"}]}"#,
+            ),
+            (Line::Accepted { id: 4 }, r#"{"line":"accepted","id":4}"#),
+            (
+                Line::Failed {
+                    id: 5,
+                    error: "menu 2 is not the last one built".into(),
+                },
+                r#"{"line":"failed","id":5,"error":"menu 2 is not the last one built"}"#,
+            ),
+            (
+                Line::Changed {
+                    menu: 2,
+                    sub: 0,
+                    entries: vec![Entry {
+                        id: 4120,
+                        text: "PF command test".into(),
+                        grey: true,
+                        ..Entry::default()
+                    }],
+                },
+                r#"{"line":"changed","menu":2,"sub":0,"entries":[{"id":4120,"text":"PF command test","grey":true}]}"#,
+            ),
+            (
+                Line::Done {
+                    menu: 2,
+                    entry: 4100,
+                    error: None,
+                    in_front: true,
+                    busy: false,
+                },
+                r#"{"line":"done","menu":2,"entry":4100,"in_front":true,"busy":false}"#,
+            ),
+            (
+                Line::Done {
+                    menu: 2,
+                    entry: 4101,
+                    error: Some("0x80004005".into()),
+                    in_front: false,
+                    busy: true,
+                },
+                r#"{"line":"done","menu":2,"entry":4101,"error":"0x80004005","in_front":false,"busy":true}"#,
+            ),
+            (Line::Idle, r#"{"line":"idle"}"#),
+            (
+                Line::Log {
+                    level: "info".into(),
+                    text: "shell extension loaded module=7-zip.dll".into(),
+                },
+                r#"{"line":"log","level":"info","text":"shell extension loaded module=7-zip.dll"}"#,
+            ),
+        ];
+        for (message, json) in lines {
+            assert_eq!(to_line(&message), format!("{json}\n"));
+            assert_eq!(from_line::<Line>(json), Ok(message));
+        }
+
+        let selection = Selection {
+            paths: vec![r"C:\a.txt".into()],
+            x: 10,
+            y: 20,
+        };
+        let json = r#"{"paths":["C:\\a.txt"],"x":10,"y":20}"#;
+        assert_eq!(to_line(&selection), format!("{json}\n"));
+        assert_eq!(from_line::<Selection>(json), Ok(selection));
+    }
+
+    #[test]
+    fn a_line_that_is_no_message_is_an_error_and_not_a_panic() {
+        assert!(from_line::<Line>("hello from an extension's printf").is_err());
+        assert!(from_line::<Line>(r#"{"line":"later","id":1}"#).is_err());
+        assert!(from_line::<Request>("").is_err());
+        // A field a newer peer added is ignored; one that is missing is an error.
+        assert_eq!(
+            from_line::<Line>(r#"{"line":"accepted","id":7,"extra":true}"#),
+            Ok(Line::Accepted { id: 7 })
+        );
+        assert!(from_line::<Line>(r#"{"line":"accepted"}"#).is_err());
+    }
+}

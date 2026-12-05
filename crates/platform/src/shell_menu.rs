@@ -62,7 +62,7 @@ const TURN_WAIT: Duration = Duration::from_secs(2);
 ///
 /// The wait ends after `TURN_WAIT` whatever the other thread does (an extension that hangs
 /// there), and that thread is not waited for again. While it waits a thread answers the calls
-/// other threads send to its windows (`answer_sent_messages`), so an extension on the other
+/// other threads send to its windows (`window::answer_sent_messages`), so an extension on the other
 /// thread that sends a message to a PecoFence window does not wait for this wait to end. The
 /// turn is not kept while a chosen entry runs or while the menu shows. A thread that has the
 /// turn takes it again at no cost (a menu message that comes in while it builds a menu).
@@ -91,7 +91,7 @@ impl HandlerTurn {
                         gave_up = true;
                         break false;
                     }
-                    answer_sent_messages();
+                    crate::window::answer_sent_messages();
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }
@@ -128,19 +128,6 @@ impl Drop for HandlerTurn {
             let _ = TURN_OVERDUE.compare_exchange(me, 0, Ordering::AcqRel, Ordering::Acquire);
             HANDLER_TURN.store(0, Ordering::Release);
         }
-    }
-}
-
-/// Lets Windows run the calls other threads sent to this thread's windows (`SendMessage` from
-/// another thread waits until the window's thread asks for messages). No posted message is
-/// taken out or handled.
-fn answer_sent_messages() {
-    const PM_NOREMOVE: u32 = 0;
-    const PM_QS_SENDMESSAGE: u32 = 0x0040 << 16;
-    let mut msg = MSG::default();
-    // SAFETY: a live out value; with these flags Windows only delivers sent messages.
-    unsafe {
-        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
     }
 }
 

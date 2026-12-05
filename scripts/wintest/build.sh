@@ -25,12 +25,12 @@ fi
 # description): llvm-rc stands in for the Windows SDK's rc.exe.
 [ -z "${PECOFENCE_RC:-}" ] && [ -x /usr/bin/llvm-rc ] && export PECOFENCE_RC=/usr/bin/llvm-rc
 args=(); [ "$PROFILE" = release ] && args=(--release)
-cargo xwin build "${args[@]}" --target x86_64-pc-windows-msvc -p pecofence -p pecofence-cli -p pecofence-watchdog 2>&1 \
+cargo xwin build "${args[@]}" --target x86_64-pc-windows-msvc -p pecofence -p pecofence-cli -p pecofence-watchdog -p pecofence-shell 2>&1 \
   | grep -E '^error|Finished' | tail -5
 # cargo's own status: a failed build must not copy the previous build's exe (a test would run it).
 [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "build failed: nothing copied to $OUT" >&2; exit 1; }
 rm -rf "$OUT"; mkdir -p "$OUT"
-for e in pecofence pecofence-cli pecofence-watchdog; do
+for e in pecofence pecofence-cli pecofence-watchdog pecofence-shell; do
   cp "target/x86_64-pc-windows-msvc/$PROFILE/$e.exe" "$OUT/" || exit 2
 done
 cp third_party/webview2/WebView2Loader.x64.dll "$OUT/WebView2Loader.dll"

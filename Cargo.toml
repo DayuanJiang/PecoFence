@@ -6,6 +6,7 @@ members = [
     "crates/render",
     "crates/app",
     "crates/watchdog",
+    "crates/shellhost",
     "crates/ipc",
     "crates/cli",
     "crates/plugin-host",

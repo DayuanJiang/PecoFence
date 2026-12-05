@@ -48,6 +48,61 @@ pub fn image_path(pid: u32) -> Option<std::path::PathBuf> {
     }
 }
 
+/// For a helper process whose standard input and output are the pipes of its protocol
+/// (`pecofence-shell.exe`): takes the two as files of its own and leaves nothing of them in the
+/// process's standard handles. Other programs' code runs in such a helper, and neither a print
+/// of theirs nor a program they start may get at the pipes: the handles are no longer inherited,
+/// and standard input, output and error are the null device from here on.
+///
+/// `None` when the process was started without the two pipes.
+pub fn private_std_pipes() -> Option<(std::fs::File, std::fs::File)> {
+    use std::os::windows::io::{FromRawHandle, IntoRawHandle};
+    windows_core::link!("kernel32.dll" "system" fn GetStdHandle(which: u32) -> *mut core::ffi::c_void);
+    windows_core::link!("kernel32.dll" "system" fn SetStdHandle(which: u32, handle: *mut core::ffi::c_void) -> windows_core::BOOL);
+    windows_core::link!("kernel32.dll" "system" fn SetHandleInformation(handle: *mut core::ffi::c_void, mask: u32, flags: u32) -> windows_core::BOOL);
+    const STD_INPUT: u32 = -10i32 as u32;
+    const STD_OUTPUT: u32 = -11i32 as u32;
+    const STD_ERROR: u32 = -12i32 as u32;
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    let usable = |h: *mut core::ffi::c_void| !h.is_null() && h as isize != -1;
+    // SAFETY: plain FFI calls. The two handles came with the process and are owned by nothing
+    // else: the files returned own them from here. The null device's handles are given to the
+    // process for good.
+    unsafe {
+        let (input, output) = (GetStdHandle(STD_INPUT), GetStdHandle(STD_OUTPUT));
+        if !usable(input) || !usable(output) {
+            return None;
+        }
+        let _ = SetHandleInformation(input, HANDLE_FLAG_INHERIT, 0);
+        let _ = SetHandleInformation(output, HANDLE_FLAG_INHERIT, 0);
+        for which in [STD_INPUT, STD_OUTPUT, STD_ERROR] {
+            let null = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("NUL");
+            let _ = SetStdHandle(
+                which,
+                null.map_or(std::ptr::null_mut(), |f| f.into_raw_handle()),
+            );
+        }
+        Some((
+            std::fs::File::from_raw_handle(input),
+            std::fs::File::from_raw_handle(output),
+        ))
+    }
+}
+
+/// Ends this process at once with `code`, without running anything of the modules loaded in it
+/// (`std::process::exit` runs their unload code, which waits for locks a hung thread may hold).
+pub fn end_now(code: u32) -> ! {
+    windows_core::link!("kernel32.dll" "system" fn TerminateProcess(process: HANDLE, code: u32) -> windows_core::BOOL);
+    // SAFETY: plain FFI call on this process's pseudo handle.
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), code);
+    }
+    std::process::abort()
+}
+
 pub fn current_pid() -> u32 {
     // SAFETY: plain FFI call.
     unsafe { GetCurrentProcessId() }

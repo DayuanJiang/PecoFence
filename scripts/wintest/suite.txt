@@ -266,6 +266,8 @@ icon-menu-verbs-opus 3 manual release icon-menu-verbs.ps1            --var Part=
 packaged-command   3   ec2    release packaged-command.ps1           --extra @shellext --devmode
 # Feedback #269 (0.5.2): a program's handler for its own kind of file that faults is not called by the start; the menu built in the background is for one file.
 shellext-kind      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=K
+# The shell helper (pecofence-shell.exe) alone, driven through its pipes: ready with the protocol version, a request and its answer, a line that is no request, the end when its input closes, the single-shot mode's exit code.
+shell-helper-lines 1   ec2    release shell-helper-lines.ps1
 owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scripts/wintest/assets/old-examples
 script-cells       1   ec2    release pr223-cells.ps1
 script-cell-gate   1   ec2    release pr223-cell-gate.ps1

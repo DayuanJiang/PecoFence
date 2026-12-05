@@ -25,7 +25,7 @@ UNINSTALL = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 PAYLOAD = {
     "pecofence.exe", "pecofence-cli.exe", "pecofence-watchdog.exe",
-    "WebView2Loader.dll", "LICENSE",
+    "pecofence-shell.exe", "WebView2Loader.dll", "LICENSE",
     "LICENSE-WebView2Loader.txt", "THIRD-PARTY-LICENSES.txt", "README.md",
     "UPGRADING.md", "SKILL.md",
 }
@@ -99,7 +99,8 @@ def main():
     assert set(p.name for p in payload.iterdir()) == PAYLOAD
     with zipfile.ZipFile(dist / f"{base}-portable.zip") as archive:
         assert set(archive.namelist()) == PAYLOAD, "Unexpected files or directories in ZIP"
-        for name in ("pecofence.exe", "pecofence-cli.exe", "pecofence-watchdog.exe", "WebView2Loader.dll"):
+        for name in ("pecofence.exe", "pecofence-cli.exe", "pecofence-watchdog.exe", "pecofence-shell.exe",
+                     "WebView2Loader.dll"):
             portable_bytes = archive.read(name)
             assert portable_bytes == (payload / name).read_bytes(), f"Different binaries: {name}"
             source = (ROOT / "third_party/webview2/WebView2Loader.x64.dll" if name.endswith(".dll")

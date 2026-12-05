@@ -4,7 +4,8 @@
 // Windows SDK's `rc.exe` and handed to the linker. If `rc.exe` cannot be found the build still
 // succeeds, without an icon (a `cargo:warning` says so). `PECOFENCE_RC` overrides the path.
 //
-// `crates/watchdog/build.rs` includes this file so both executables carry the same icon.
+// `crates/watchdog/build.rs` and `crates/shellhost/build.rs` include this file so the
+// executables carry the same icon.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -82,7 +83,9 @@ fn link_options(out_dir: &Path) {
     if !delayed.is_empty() {
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
-    if package == "pecofence" {
+    // The helper too: the property sheets and the boxes other programs' menu commands show in
+    // it are themed as they were inside the app.
+    if package == "pecofence" || package == "pecofence-shell" {
         let manifest = out_dir.join("pecofence.manifest");
         std::fs::write(&manifest, APP_MANIFEST).expect("write manifest");
         println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
