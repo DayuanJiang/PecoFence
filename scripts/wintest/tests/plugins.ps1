@@ -517,6 +517,29 @@ $line = PfWaitLog 'plugins: taken down by the saved index' 5
 $t = ''; $f = @(PluginFences pf-test)
 if ($f.Count) { $r = $f[0].windowRect; $t = OcrText $r.x $r.y $r.w $r.h 'taken-down-offline' }
 Check 'without the feed: main.js deleted, disabled.txt holds the reason, the fence says so' ($line -and -not (Test-Path "$script:Config\plugins\pf-test\2.1.0\main.js") -and (Get-Content "$script:Config\plugins\pf-test\disabled.txt") -eq 'Saved reason' -and $t -match 'Saved reason') "ocr: $t $line"
+Case 'an installed plugin that needs a newer PecoFence does not start'
+# What going back to an older PecoFence leaves: a plugin a later version installed. Its code is
+# on the disk; it must not run in a PecoFence that lacks what it needs.
+PfQuit
+$later = "$script:Config\plugins\pf-later\1.0.0"
+New-Item -ItemType Directory -Force $later | Out-Null
+[IO.File]::WriteAllText("$later\plugin.json", '{"id":"pf-later","version":"1.0.0","api":1,"layer":"light","name":{"en":"PF Later"},"description":{"en":"Installed by a later PecoFence."},"author":"DayuanJiang","minPecoFence":"99.0.0","permissions":{}}')
+[IO.File]::WriteAllText("$later\main.js", 'pf.on("start", () => pf.show({ rows: [{ text: "pf-later runs" }] }));')
+[IO.File]::WriteAllText("$later\README.md", "# PF Later`n")
+Set-Content "$script:Config\plugins\pf-later\current.txt" '1.0.0' -Encoding ASCII -NoNewline
+PfStart -Lang en; Start-Sleep -Seconds 3
+$line = PfWaitLog 'plugins: not started, it needs a newer PecoFence.*pf-later.*99\.0\.0.*running' 5
+$lf = PfPluginFence 'Later' '60,420,320,140' 'pf-later'
+Start-Sleep -Seconds 4
+$out = FenceOut $lf
+$r = (FenceGet $lf).windowRect
+$t = OcrText $r.x $r.y $r.w $r.h 'needs-newer'
+Shot 'plugin-needs-newer-fence'
+Check 'its main.js does not run and its fence says that it needs a newer PecoFence' ("$out" -notmatch 'pf-later runs' -and $t -match 'Needs a newer PecoFence') "output='$out' ocr: $t"
+Check 'the log names the plugin, the version it needs and the running one' ([bool]$line) "$line"
+$ok = ToolsPage
+$row = HostRow 'pf-later'
+Check 'Settings shows it as needing a newer PecoFence' ($row.state -eq 'newer' -and (PluginRows) -match 'PF Later.*Needs a newer PecoFence') "state=$($row.state)"
 PfQuit
 StopFeed
 Remove-Item Env:\PECOFENCE_USAGE_URL -ErrorAction SilentlyContinue
