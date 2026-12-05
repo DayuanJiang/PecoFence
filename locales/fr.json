@@ -1193,5 +1193,6 @@
   "找到了你之前的布局": "Votre ancienne disposition a été retrouvée",
   "接着用": "La reprendre",
   "便携版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "L’édition portable contient encore une disposition. Groupes : {0}. Dernier enregistrement : {1}.\n{2}\nLa reprendre ici ? Le dossier d’origine reste tel quel.",
-  "微软商店版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "L’édition Store contient encore une disposition. Groupes : {0}. Dernier enregistrement : {1}.\n{2}\nLa reprendre ici ? Le dossier d’origine reste tel quel."
+  "微软商店版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "L’édition Store contient encore une disposition. Groupes : {0}. Dernier enregistrement : {1}.\n{2}\nLa reprendre ici ? Le dossier d’origine reste tel quel.",
+  "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Une version précédente a enregistré une disposition dans le dossier temporaire. Groupes : {0}. Dernier enregistrement : {1}.\n{2}\nLa reprendre ici ? Le dossier d’origine reste tel quel."
 }

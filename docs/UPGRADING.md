@@ -71,6 +71,16 @@ edition's layout while the Store app is still installed (and installed on drive 
 and shows the same card. Install the other edition before you uninstall the Store
 app: uninstalling it removes its folder.
 
+### From a copy that was started without APPDATA (0.5.5 and before)
+
+Up to 0.5.5, PecoFence started by a program that handed it an environment without the
+`APPDATA` variable kept its configuration in `%TEMP%\PecoFence`. From 0.5.6 such a start
+reads `%APPDATA%\PecoFence` like every other, so its first start there shows the three
+fences of a new installation. That first start finds the layout in `%TEMP%\PecoFence` and
+shows the same card, which says that an earlier version kept this layout in the temporary
+folder. 「接着用」 brings it to `%APPDATA%\PecoFence`; the folder in `%TEMP%` stays as it is,
+until a disk clean-up empties it.
+
 ### What 「接着用」 does
 
 It copies into `%APPDATA%\PecoFence`: the daily backups (`backups`), the plugins

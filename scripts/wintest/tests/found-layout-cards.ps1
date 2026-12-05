@@ -8,6 +8,8 @@
 # portable copy), one where the Store edition keeps its own.
 #   L  the card in each of the eleven languages (crops for a look at the texts)
 #   B  the Store folder alone; both there: the one saved last is offered
+#   M  PecoFence in the temporary folder (where 0.5.5 and before kept the configuration of a
+#      copy started without APPDATA): the card says so, in 简体中文, Deutsch and English
 #   T  不用 and 接着用 (at 100 % only: the buttons are clicked by their place)
 # The same steps with released builds as the earlier copies: found-layout.ps1 (manual).
 $Inst = "$PfRun\installed"
@@ -15,6 +17,7 @@ $script:CliExe = "$Inst\pecofence-cli.exe"
 $AppData = "$env:APPDATA\PecoFence"
 $LocalData = "$env:LOCALAPPDATA\PecoFence"
 $Old = "$env:USERPROFILE\Downloads\pecofence-v0.5.4-x64-portable"
+$TempPf = [IO.Path]::GetTempPath().TrimEnd('\') + '\PecoFence'
 $StoreRoam = "$env:LOCALAPPDATA\Packages\DayuanJiang.PecoFence_0bme5nfnaj27p\LocalCache\Roaming\PecoFence"
 $Titles = [ordered]@{
   'zh-CN' = '找到了你之前的布局'; 'en' = 'Found your earlier layout'; 'de' = 'Dein früheres Layout wurde gefunden'
@@ -80,7 +83,7 @@ function CardCrop($c, $name) { $r = Rect $c; Crop $name ([Math]::Max(0, $r.L - 1
 
 Case 'setup: a debug build, and two folders with a configuration that has fences of the user''s'
 QuitUser
-Remove-Item -Recurse -Force $AppData, $Old, $StoreRoam, $Inst -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force $AppData, $Old, $StoreRoam, $Inst, $TempPf -ErrorAction SilentlyContinue
 PfStart
 Pf fence create --title Work --rect '400,120,360,260' | Out-Null
 Pf fence create --title Games --rect '800,120,360,260' | Out-Null
@@ -131,6 +134,25 @@ $f = Found
 Check 'the Store edition saved last: it is the one offered' ($c -ne [IntPtr]::Zero -and @($f -match '^search done usable=2 store=true').Count -eq 1) ($f -join ' | ')
 Remove-Item -Recurse -Force (Split-Path (Split-Path (Split-Path $StoreRoam))) -ErrorAction SilentlyContinue
 
+Case 'M the temporary folder of 0.5.5 and before'
+Copy-Item "$Old\config" $TempPf -Recurse
+$kept = @(TreeList $TempPf)
+$c = FirstStartIn 'zh-CN'
+if ($c -ne [IntPtr]::Zero) { ParkMouse; CardCrop $c 'card-temp-zh-CN' }
+$f = Found
+Check 'PecoFence in the temporary folder alone: the card, and the log says where the layout is from' ($c -ne [IntPtr]::Zero -and [L]::Text($c) -eq $Titles['zh-CN'] -and @($f -match '^looked for an earlier configuration source=temporary folder .* outcome=usable fences=5').Count -eq 1 -and @($f -match '^search done usable=1 store=false').Count -eq 1) "cards: $(CardTitles); $($f -join ' | ')"
+$c = FirstStartIn 'de'
+$r = if ($c -ne [IntPtr]::Zero) { Rect $c } else { $null }
+if ($r) { ParkMouse; CardCrop $c 'card-temp-de' }
+$h = if ($r) { [int](($r.B - $r.T) / $script:Scale) } else { 0 }
+Check 'the card in Deutsch, its longest text, is no taller than 260 at 100 %' ($h -gt 120 -and $h -le 260 -and [L]::Text($c) -eq $Titles['de']) "height=$h"
+$c = FirstStartIn 'en'
+$r = if ($c -ne [IntPtr]::Zero) { Rect $c } else { $null }
+$text = if ($r) { ParkMouse; CardCrop $c 'card-temp-en'; (OcrText $r.L $r.T ($r.R - $r.L) ($r.B - $r.T) 'card-temp-en-ocr') -replace '\s+', ' ' } else { '' }
+Check 'in English it says that an earlier version kept the layout in the temporary folder; the folder is as it was' ($text -match 'earlier version kept a layout in the temporary folder' -and $text -match 'Fences: 5' -and @(Compare-Object $kept @(TreeList $TempPf)).Count -eq 0) $text
+QuitUser
+Remove-Item -Recurse -Force $TempPf -ErrorAction SilentlyContinue
+
 Case 'T 不用, then 接着用'
 if ($script:Scale -ne 1.0) {
   Log "the buttons are clicked by their place at 100 %: not at scale $($script:Scale)"
@@ -174,6 +196,6 @@ if ($script:Scale -ne 1.0) {
 Case 'cleanup'
 QuitUser
 Remove-Item Env:\PECOFENCE_TEST_UI_LANGUAGE, Env:\PECOFENCE_USAGE_URL -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force $AppData, $Old, $Inst -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force $AppData, $Old, $Inst, $TempPf -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Packages\DayuanJiang.PecoFence_0bme5nfnaj27p" -ErrorAction SilentlyContinue
 Check 'nothing of the stand-ins is left' (-not (Test-Path $AppData) -and -not (Test-Path $Old) -and -not (Test-Path "$env:LOCALAPPDATA\Packages\DayuanJiang.PecoFence_0bme5nfnaj27p")) ''

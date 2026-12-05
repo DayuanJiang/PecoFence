@@ -5,9 +5,11 @@
 //! the old one was.
 //!
 //! When the configuration of this start is a new one (`source=new`), the app looks for the
-//! earlier one in three places: the Store package folder; the folder that the run before named
+//! earlier one in four places: the Store package folder; the folder that the run before named
 //! in the log (portable copies log into the same %LOCALAPPDATA%\PecoFence); the startup entry
-//! when it starts another copy with `--portable` (read before this copy rewrites it). A
+//! when it starts another copy with `--portable` (read before this copy rewrites it);
+//! `PecoFence` in the temporary folder, where 0.5.5 and before kept the configuration of a
+//! copy started without `APPDATA` in its environment (this version reads %APPDATA% then). A
 //! configuration counts when it loads and holds a fence the user made or changed
 //! (`pecofence_core::found_layout`); of several, the one saved last. The card 「找到了你之前的
 //! 布局」 (`welcome.rs`) offers it once, in place of the first tip. 「接着用」 copies what
@@ -144,6 +146,11 @@ impl App {
             ),
             ("log of the run before", Edition::Portable, logged),
             ("startup entry", Edition::Portable, entry),
+            (
+                "temporary folder",
+                Edition::Temp,
+                Some(std::env::temp_dir().join("PecoFence")),
+            ),
         ];
         let found: Vec<Candidate> = places
             .into_iter()

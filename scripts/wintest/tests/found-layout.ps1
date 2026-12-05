@@ -7,9 +7,14 @@
 #           folder byte for byte).
 #   Part S  the released files as the Store edition (a loose package with the Store identity,
 #           found in its package folder): ×, the 30 seconds, 接着用.
+#   Part T  a used layout in %TEMP%\PecoFence, where 0.5.5 and before kept the configuration
+#           of a copy started without APPDATA (GitHub #301): the copy under test, started
+#           without APPDATA too, reads %APPDATA% and offers that layout: 不用, not with a
+#           configuration in %APPDATA%, 接着用. The seeded layout comes from a --portable run
+#           of the released ZIP, so its setting to start with Windows is off.
 #   Part R  a recording for a before / after clip (rec.ps1, composed with mkanim.py): the same
 #           first start with the released files of new-setup.exe and with the build under test.
-# English interface, 1600x900 at 100 %. Without --var: P and S.
+# English interface, 1600x900 at 100 %. Without --var: P, S and T.
 # Manual (not in the suite's own runs), because the box needs an administrator first:
 #   - the copy under test turns autostart on at its first start, which unsigned builds must
 #     not do: pf may not write HKCU\...\Run (a Deny SetValue rule on the key);
@@ -21,7 +26,7 @@
 # <dir> holds old-portable.zip (a released ZIP, 0.5.4 when this was written), new-setup.exe (a
 # released setup: its installation takes the files of the build under test) and
 # packaging/msix/AppxManifest.xml.
-if (-not $Part) { $Part = 'PS' }
+if (-not $Part) { $Part = 'PST' }
 $Prog = "$env:LOCALAPPDATA\Programs\PecoFence"
 $ProgExe = "$Prog\pecofence.exe"
 $script:CliExe = "$Prog\pecofence-cli.exe"
@@ -66,6 +71,7 @@ function QuitAny() {
   KeepLogs
   return (-not $left)
 }
+$TempPf = [IO.Path]::GetTempPath().TrimEnd('\') + '\PecoFence'
 function WipeData() { Remove-Item -Recurse -Force $AppData, "$env:APPDATA\OpenFence" -ErrorAction SilentlyContinue }
 function CleanAll() {
   QuitAny | Out-Null
@@ -236,6 +242,21 @@ function FirstStart() {
   WaitSaved $AppData $t 10 | Out-Null
   return $h
 }
+# The copy under test started as a program does that hands it no APPDATA: straight from this
+# job, with the variable taken out (and this job's %TEMP%, which the seeded folder is in).
+function FirstStartBare() {
+  [G]::Click(700, 450); Start-Sleep -Milliseconds 300
+  $t = [DateTime]::UtcNow.AddSeconds(-2)
+  $psi = New-Object Diagnostics.ProcessStartInfo $ProgExe
+  $psi.WorkingDirectory = $Prog
+  $psi.UseShellExecute = $false
+  foreach ($d in 'APPDATA', 'PECOFENCE_INSTANCE', 'RUST_LOG') { $psi.EnvironmentVariables.Remove($d) }
+  [Diagnostics.Process]::Start($psi) | Out-Null
+  $h = WaitWin 'PecoFence.Control' 30 -Hidden
+  Start-Sleep -Seconds 4
+  WaitSaved $AppData $t 10 | Out-Null
+  return $h
+}
 # The earlier copy is used: its fences, a theme file, seven daily backups. Returns its state.
 function UseOld($cli, $dir, [scriptblock]$Start, $tag) {
   trap { PfTrap $_; continue }
@@ -297,6 +318,7 @@ Case 'setup: a released installation with the files of the build under test, not
 CloseWindows
 Get-Process | Where-Object { $_.ProcessName -match 'setup|^_iu|^unins' } | Stop-Process -Force -ErrorAction SilentlyContinue
 CleanAll
+Remove-Item -Recurse -Force $TempPf -ErrorAction SilentlyContinue
 RemoveTestFiles
 MakeTestFiles
 Remove-Item Env:\PECOFENCE_INSTANCE, Env:\PECOFENCE_UPDATE_URL, Env:\PECOFENCE_PLUGINS_URL, Env:\RUST_LOG -ErrorAction SilentlyContinue
@@ -541,9 +563,69 @@ function PartR() {
   }
 }
 
+function PartT() {
+  trap { PfTrap $_; continue }
+  $tp = [IO.Path]::GetTempPath().TrimEnd('\') + '\PecoFence'
+  Case 'T1 a used layout in %TEMP%\PecoFence'
+  QuitAny | Out-Null
+  WipeData
+  Remove-Item -Recurse -Force $LocalData, $tp, $ZipDir -ErrorAction SilentlyContinue
+  Expand-Archive "$PfExtra\old-portable.zip" -DestinationPath $ZipDir -Force
+  $zcli = "$ZipDir\pecofence-cli.exe"
+  StartZip $ZipDir | Out-Null
+  CloseNotice | Out-Null
+  $old = UseOld $zcli "$ZipDir\config" { StartZip $ZipDir } 't1-old'
+  QuitAny | Out-Null
+  # The folder as 0.5.5 left it; the ZIP folder goes, so that only this place has a layout.
+  Copy-Item "$ZipDir\config" $tp -Recurse
+  Remove-Item -Recurse -Force $ZipDir, $LocalData -ErrorAction SilentlyContinue
+  $auto = (Get-Content "$tp\config.json" -Raw -Encoding UTF8 | ConvertFrom-Json).settings.autostart
+  $before = @(TreeList $tp); $backups = @(TreeList "$tp\backups")
+  Check 'the folder in %TEMP% holds the used layout with seven backups; its setting to start with Windows is off; %APPDATA%\PecoFence does not exist' ((Test-Path "$tp\config.json") -and $backups.Count -eq 7 -and $auto -eq $false -and -not (Test-Path $AppData)) "$($tp): $($before.Count) files, backups: $(BackupNames $tp); autostart=$auto"
+
+  Case 'T2 the first start without APPDATA: the card says where the layout is from; 不用'
+  $h = FirstStartBare
+  $c = WaitCard $TFound 15
+  $text = if ($c -ne [IntPtr]::Zero) { CardText $c 't2-card' } else { '' }
+  ParkMouse
+  Shot 't2-first-start'
+  $f = Found
+  Check 'started without APPDATA it reads %APPDATA%\PecoFence (the folder Windows names), a new configuration, and the card comes up' ($c -ne [IntPtr]::Zero -and (Cards).Count -eq 1 -and (Loaded) -match 'storage=appdata folder_from=known folder source=new .*first_run=true' -and (Test-Path "$AppData\config.json")) "cards: $(CardTitles); $(Loaded)"
+  Check 'it says that an earlier version kept the layout in the temporary folder, and how many fences' ($text -match 'earlier version kept a layout in the temporary folder' -and $text -match "Fences: $($old.own)\b") $text
+  Check 'the log: the temporary folder is usable, the other places have nothing' (@($f -match "^looked for an earlier configuration source=temporary folder path=.*\\PecoFence outcome=usable fences=$($old.own) saved=\d+").Count -eq 1 -and @($f -match '^looked for an earlier configuration source=store package .* outcome=no config\.json there').Count -eq 1 -and @($f -match "^search done usable=1 store=false fences=$($old.own)").Count -eq 1) ($f -join ' | ')
+  CardPlain $c
+  $gone = WaitNoCard $TFound 5
+  $tip = WaitCard '^Tip 1/' 8
+  Check '不用: the card goes, the first tip follows, the fences are those of a first start' ($gone -and $tip -ne [IntPtr]::Zero -and (FenceTitles) -eq $TFirst) "card gone=$gone; cards: $(CardTitles); fences: $(FenceTitles)"
+  $fl = FrontLine
+  Check '不用: the taskbar is not the window in front afterwards, no tooltip over its Start button' (FrontOk $fl) $fl
+  Check 'nothing was copied, the folder in %TEMP% is byte for byte as before, the card is on record, the log has the answer' ((BackupNames $AppData) -eq (Today) -and -not (Test-Path "$AppData\themes") -and (SameLines $before (TreeList $tp)) -and (Notices).foundLayoutOffered -eq $true -and @(LogLines 'welcome notice answered notice=FoundLayout\(Temp\) event=Declined').Count -eq 1) "backups here: $(BackupNames $AppData); differ there: $((Missing (TreeList $tp) $before) -join ' ; '); $((LogLines 'welcome notice answered') -join ' | ')"
+  CloseNotice | Out-Null
+
+  Case 'T3 not with a configuration in %APPDATA%'
+  QuitAny | Out-Null
+  Remove-Item -Force "$AppData\notices.json" -ErrorAction SilentlyContinue
+  $h = FirstStartBare
+  Check 'with its own configuration there (and no record of the card) nothing is looked for and no such card shows' ($h -ne [IntPtr]::Zero -and (Loaded) -match 'folder_from=known folder source=config\.json .*first_run=false' -and (CardTitles) -notmatch $TFound -and (Found).Count -eq 0 -and (FenceTitles) -eq $TFirst) "$(Loaded); cards: $(CardTitles); fences: $(FenceTitles)"
+  CloseNotice | Out-Null
+
+  Case 'T4 接着用'
+  QuitAny | Out-Null
+  WipeData
+  $h = FirstStartBare
+  $c = WaitCard $TFound 15
+  Shot 't4-card'
+  Check 'the card comes up again in a profile without a record of it' ($c -ne [IntPtr]::Zero) "cards: $(CardTitles); $((Found) -join ' | ')"
+  CardAction $c
+  TakenOver $old $tp $before $backups 't4'
+  QuitAny | Out-Null
+  Remove-Item -Recurse -Force $tp -ErrorAction SilentlyContinue
+}
+
 if ($Part -match 'R') { PartR }
 if ($Part -match 'P') { PartP }
 if ($Part -match 'S') { PartS }
+if ($Part -match 'T') { PartT }
 
 Case 'cleanup'
 QuitAny | Out-Null
