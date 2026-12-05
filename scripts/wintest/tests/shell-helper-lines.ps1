@@ -224,6 +224,38 @@ if ($Part -match 'C') {
   Check 'C the test package is gone' (-not (Get-AppxPackage -Name $PkgName)) ''
 }
 
+if ($Part -match 'F') {
+  Case 'F the test extension inside the helper'
+  $ExtDir = "$PfRun\ext"; $ExtClsid = 'HKCU\Software\Classes\CLSID\{7C0F1E5A-51B6-4E0C-9C55-70F5C0F3A167}'; $ExtKey = 'HKCU\Software\Classes\*\shellex\ContextMenuHandlers\PfFaultTest'
+  New-Item -ItemType Directory -Force $ExtDir | Out-Null; Copy-Item "$PfExtra\pf_shellext_fault.dll" $ExtDir -Force
+  & reg.exe query 'HKCU\Software\Classes\*' 2>$null | Out-Null; $hadStar = ($LASTEXITCODE -eq 0)
+  & reg.exe add "$ExtClsid\InprocServer32" /ve /d "$ExtDir\pf_shellext_fault.dll" /f | Out-Null
+  & reg.exe add "$ExtClsid\InprocServer32" /v ThreadingModel /d Apartment /f | Out-Null
+  & reg.exe add $ExtKey /ve /d (Split-Path -Leaf $ExtClsid) /f | Out-Null
+  $p = ShMenu
+  $b = ShBuild $p 60 $file
+  Check 'F the row of another program''s extension is in the menu, and its DLL among the modules the build loaded' ((ShRow $b.entries { $_.text -match 'fault test' }) -and $b.modules -contains 'pf_shellext_fault.dll') "modules: $($b.modules -join ' '); rows: $((@($b.entries) | ForEach-Object { $_.text }) -join ' | ')"
+  ShEnd $p
+  Set-Content "$ExtDir\fault.txt" 'QueryContextMenu' -Encoding ASCII
+  $p = ShMenu
+  HelperSend $p ('{"request":"build","id":61,"paths":' + (ConvertTo-Json @($file) -Compress) + ',"extended":false,"first":4096,"last":28671}')
+  $crash = HelperUntil $p { $_.line -eq 'log' -and $_.text -match 'CRASH' } 15000
+  $a = HelperUntil $p { $_.id -eq 61 } 3000
+  $gone = $p.WaitForExit(5000)
+  Check 'F a crash in QueryContextMenu: the CRASH line names the DLL and the request and comes as a log line before the pipe closes; no answer; the helper is gone' ($crash -and $crash.level -eq 'error' -and $crash.text -match 'at=pf_shellext_fault\.dll\+0x' -and $crash.text -match 'ItemMenu' -and $crash.text -match 'module_owner=\S*other' -and -not $a -and $gone) "ended: $gone, exit code $(if ($gone) { '{0:X8}' -f $p.ExitCode }); $(ShBrief $crash)"
+  Set-Content "$ExtDir\fault.txt" 'QueryContextMenu hang' -Encoding ASCII
+  $p = ShMenu
+  HelperSend $p ('{"request":"build","id":62,"paths":' + (ConvertTo-Json @($file) -Compress) + ',"extended":false,"first":4096,"last":28671}')
+  $a = HelperUntil $p { $_.id -eq 62 } 7000
+  $alive = -not $p.HasExited; $t0 = Get-Date; $p.StandardInput.Close(); $gone = $p.WaitForExit(3000); $ms = [int]((Get-Date) - $t0).TotalMilliseconds
+  Check 'F a hang in QueryContextMenu: the request stays unanswered and the helper alive; it still ends at once when its input closes' (-not $a -and $alive -and $gone -and $ms -lt 1500) "answer in 7 s: $(ShBrief $a); alive: $alive; ended $ms ms after its input closed: $gone"
+  if (-not $gone) { Stop-Process -Id $p.Id -Force }
+  & reg.exe delete $ExtKey /f 2>$null | Out-Null; & reg.exe delete $ExtClsid /f 2>$null | Out-Null
+  if (-not $hadStar) { & reg.exe delete 'HKCU\Software\Classes\*' /f 2>$null | Out-Null }
+  & reg.exe query $ExtClsid 2>$null | Out-Null
+  Check 'F the test extension is unregistered' ($LASTEXITCODE -ne 0) ''
+}
+
 Case 'cleanup'
 ShClean
 Check 'no helper is left' (-not (Get-Process pecofence-shell -ErrorAction SilentlyContinue)) ''
