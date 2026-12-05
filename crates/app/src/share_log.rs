@@ -778,8 +778,8 @@ mod tests {
         ("folder_from", "self.state.folder_from.as_str()"),
         // shell_host: the file name of a DLL another program's menu extension brought into
         // the shell helper, and that it was there.
-        ("module", "module.as_str()"),
-        ("in", "\"helper\""),
+        ("module", "%module"),
+        ("in", "%\"helper\""),
         // shell_host::Without: why an icon menu or Peek's menu has no Windows part.
         ("reason", "?without"),
         ("reason", "?reason"),

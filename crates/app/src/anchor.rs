@@ -3099,6 +3099,16 @@ impl DesktopAnchor {
                         d.dialog = Some(root);
                         tracing::info!("a dialog opened from a fence is in front");
                     }
+                    // That dialog has closed and Windows gave the keyboard to a window of
+                    // ours itself: nothing is left to take back when another window comes to
+                    // the front later.
+                    let closed = |d: &DialogFrom| d.dialog.is_some_and(|w| !desktop::is_visible(w));
+                    if self.dialog_from.as_ref().is_some_and(closed) {
+                        self.dialog_from = None;
+                        tracing::info!(
+                            "the dialog opened from a fence closed with a window of ours in front"
+                        );
+                    }
                     return;
                 }
                 // Only what the hook missed and matters: the desktop in front or gone from it, or

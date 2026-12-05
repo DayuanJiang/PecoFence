@@ -136,8 +136,9 @@ thread_local! {
 }
 
 /// A submenu of Windows' part of the open menu opens (发送到, 打开方式): the rows the helper
-/// has for it now, or one grey row when it does not answer within `EXPAND_LIMIT`. Rows that
-/// come later arrive through `live_menu_changes`.
+/// has for it now. One grey row when it does not answer within `EXPAND_LIMIT`, and when it
+/// has no row yet (发送到 gets its rows in the half second after): Windows does not open a
+/// submenu without a row. Rows that come later arrive through `live_menu_changes`.
 fn live_submenu_opens(sub: u32) {
     LIVE_MENU.with(|live| {
         let Ok(live) = live.try_borrow() else { return };
@@ -153,9 +154,12 @@ fn live_submenu_opens(sub: u32) {
             grey: true,
             ..MenuRow::default()
         };
-        let rows = entries
+        let mut rows = entries
             .as_deref()
-            .map_or(vec![grey], |e| shell_rows(e, &[]));
+            .map_or(Vec::new(), |e| shell_rows(e, &[]));
+        if rows.is_empty() {
+            rows.push(grey);
+        }
         live.popup.set_rows(sub, &rows);
         tracing::info!(
             sub,

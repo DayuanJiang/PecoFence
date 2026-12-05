@@ -237,7 +237,9 @@ impl State {
                     );
                     h.retire("another version");
                     self.mismatch = true;
-                    self.answer = waiting.map(|_| Err(Without::Version));
+                    if waiting.is_some() {
+                        self.answer = Some(Err(Without::Version));
+                    }
                 }
                 return false;
             }
@@ -408,12 +410,8 @@ fn log_modules(modules: &[String], by: &'static str) {
     for module in modules {
         if !logged.iter().any(|l| l.eq_ignore_ascii_case(module)) {
             logged.push(module.clone());
-            tracing::info!(
-                module = module.as_str(),
-                by,
-                in = "helper",
-                "shell extension loaded"
-            );
+            // As the line of a load into PecoFence itself, with where it was.
+            tracing::info!(module = %module, by, in = %"helper", "shell extension loaded");
         }
     }
 }
