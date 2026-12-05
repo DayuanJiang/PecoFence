@@ -768,8 +768,12 @@ mod tests {
             DirWatcher::start(&dir, move |e| seen.lock().unwrap().extend(e)).unwrap()
         };
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(wait_for(|| !watcher.is_running()));
-        assert!(seen.lock().unwrap().contains(&FsEvent::Overflow));
+        // The watch ends first and the request for a new listing follows (`Watch::gone`: whoever
+        // takes the request finds the watch ended and can start another). A look right after
+        // the end came between the two, now and then: the request is waited for as well.
+        assert!(wait_for(|| {
+            !watcher.is_running() && seen.lock().unwrap().contains(&FsEvent::Overflow)
+        }));
         // The name is free again at once.
         std::fs::create_dir_all(&dir).unwrap();
         drop(watcher);
