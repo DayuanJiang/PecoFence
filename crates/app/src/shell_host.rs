@@ -40,6 +40,10 @@ pub const BUILD_LIMIT: Duration = Duration::from_secs(5);
 pub const EXPAND_LIMIT: Duration = Duration::from_secs(2);
 /// A helper that has been busy with a prewarm, a build or an expand this long is ended.
 const BUSY_LIMIT: Duration = Duration::from_secs(30);
+/// A helper that said it is crashing and has not ended this long after is ended: writing the
+/// dump takes up to two seconds, and its writer, which stops the other threads, can wait
+/// for good for a lock one of them holds.
+const CRASH_LIMIT: Duration = Duration::from_secs(10);
 /// This many deaths within this time turn Windows' entries off.
 const DEATHS: usize = 3;
 const DEATHS_WITHIN: Duration = Duration::from_secs(600);
@@ -133,6 +137,8 @@ struct Helper {
     /// Its end is a death whatever else is true of it: this module ended it after
     /// [`BUSY_LIMIT`], or it said that it is crashing.
     killed: bool,
+    /// When it said so.
+    crashing: Option<Instant>,
 }
 
 impl Helper {
@@ -154,7 +160,14 @@ impl Helper {
             by: "ItemMenu",
             retired: false,
             killed: false,
+            crashing: None,
         }
+    }
+
+    /// It said that it is crashing [`CRASH_LIMIT`] ago and is still there.
+    fn stuck(&self, now: Instant) -> bool {
+        self.crashing
+            .is_some_and(|at| now.duration_since(at) >= CRASH_LIMIT)
     }
 
     fn send(&self, request: &Request) -> bool {
@@ -371,7 +384,9 @@ impl State {
                 tracing::info!(pid = h.pid, id, %error, "shell helper: a request failed");
                 // Its first word of a crash, before the dump is written: nothing more is
                 // asked of it, and the UI thread does not wait for the process to end.
-                h.killed |= error == shell::ERROR_CRASHING;
+                if error == shell::ERROR_CRASHING {
+                    (h.killed, h.crashing) = (true, Some(Instant::now()));
+                }
                 if h.command.is_some_and(|(_, _, invoke)| invoke == *id) {
                     h.command = None;
                     not_run("the helper refused it");
@@ -635,10 +650,22 @@ impl Shared {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     let mut state = self.lock();
                     let Some(h) = state.helper(key) else { break };
-                    if h.pending > 0 && h.since.elapsed() >= BUSY_LIMIT && !h.killed {
-                        h.killed = true;
+                    let stuck = h.stuck(Instant::now());
+                    if stuck || (h.pending > 0 && h.since.elapsed() >= BUSY_LIMIT && !h.killed) {
+                        (h.killed, h.crashing) = (true, None);
                         let open = h.open();
-                        tracing::warn!(pid, open, "shell helper busy with a menu for 30 s: ended");
+                        if stuck {
+                            tracing::warn!(
+                                pid,
+                                "shell helper still there 10 s after it said that it is crashing: ended"
+                            );
+                        } else {
+                            tracing::warn!(
+                                pid,
+                                open,
+                                "shell helper busy with a menu for 30 s: ended"
+                            );
+                        }
                         drop(state);
                         // The reader may be inside `wait` already: then it has ended anyway.
                         if let Ok(mut child) = child.try_lock() {
@@ -1265,6 +1292,10 @@ mod tests {
         assert_eq!(state.free_helper(), None, "nothing more is asked of it");
         let crash = r#"{"line":"log","level":"error","text":"pecofence_platform::crashlog: CRASH (unhandled exception) code=0xc0000005 at=pf_shellext_fault.dll+0x3350 command=\"ItemMenu\" module_owner=\"other\""}"#;
         assert!(!state.on_line(1, crash));
+        // One that is still there ten seconds later is ended by this module.
+        let said = state.helpers[0].crashing.expect("when it said so");
+        assert!(!state.helpers[0].stuck(said + Duration::from_secs(9)));
+        assert!(state.helpers[0].stuck(said + CRASH_LIMIT));
         // Its end, after the dump is written, is the death: one.
         assert!(state.on_end(1, Some(-1073741819), Instant::now()));
         assert_eq!(state.deaths.len(), 1);
