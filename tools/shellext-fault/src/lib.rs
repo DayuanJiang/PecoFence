@@ -552,7 +552,8 @@ unsafe extern "system" fn query_menu(
             let crt = LoadLibraryW(wide("ucrtbase.dll").as_ptr());
             GetProcAddress(crt, c"_write".as_ptr().cast()).map(|f| {
                 type Write = unsafe extern "C" fn(i32, *const u8, u32) -> i32;
-                std::mem::transmute::<_, Write>(f)(1, text.as_ptr(), text.len() as u32)
+                let write = std::mem::transmute::<unsafe extern "system" fn(u32), Write>(f);
+                write(1, text.as_ptr(), text.len() as u32)
             })
         };
         log("QueryContextMenu", &format!("printed to standard output: {written:?}"));
