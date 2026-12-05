@@ -2438,6 +2438,25 @@ fn run_as_admin_idlist(pidl: *const ITEMIDLIST, owner: Option<HWND>) -> Result<(
     menu.invoke_verb("runas", owner.unwrap_or_default(), POINT::default(), false)
 }
 
+/// 以管理员身份运行 for a shortcut to a packaged app, as the shell helper runs it in a process
+/// of its own: the "runas" verb of the app's own menu, which loads every menu extension.
+/// `Ok(false)`: `path` is no such shortcut, or the app does not offer the verb (it cannot be
+/// elevated). A refused UAC prompt is an error with [`is_user_cancelled`]'s code.
+pub fn run_app_shortcut_as_admin(path: &Path, owner: HWND, at: POINT) -> Result<bool> {
+    let Some(pidl) = shortcut_app_idlist(path) else {
+        return Ok(false);
+    };
+    let ran = crate::shell_menu::ShellContextMenu::for_idlist(pidl).and_then(|menu| {
+        if !menu.has_verb("runas") {
+            return Ok(false);
+        }
+        menu.invoke_verb("runas", owner, at, false).map(|()| true)
+    });
+    // SAFETY: the id list came from `GetIDList` and is freed once.
+    unsafe { ILFree(Some(pidl)) };
+    ran
+}
+
 /// `runas` on a file by its path, with the arguments and working directory a shortcut keeps. For
 /// a file that is no program (a batch file, a management console) Windows runs the command its
 /// type has registered for the verb.
@@ -2601,6 +2620,29 @@ pub fn show_properties_sheet(path: &Path, owner: HWND) -> bool {
     // SAFETY: the string is NUL-terminated and outlives the call.
     unsafe { SHObjectProperties(owner, SHOP_FILEPATH, PCWSTR(file.as_ptr()), PCWSTR::null()) }
         .as_bool()
+}
+
+/// Opens 属性 for `paths`, as the shell helper does in a process of its own: the sheet of the
+/// one item ([`show_properties_sheet`]; the Recycle Bin and This PC by their `::{…}` names),
+/// or one sheet for several. Neither way builds the items' menu, so of other programs only
+/// property sheet pages are loaded. The sheet runs on a thread of Windows, which holds the
+/// process reference while it is open. False when Windows could not open it.
+pub fn show_properties(paths: &[&Path], owner: HWND) -> bool {
+    windows_core::link!("shell32.dll" "system" fn SHMultiFileProperties(data: *mut core::ffi::c_void, flags: u32) -> windows_core::HRESULT);
+    if let [one] = paths {
+        return show_properties_sheet(one, owner);
+    }
+    let pidls = crate::shell_menu::id_lists_for(paths);
+    // SAFETY: the array copies the id lists, which are freed once below; the data object
+    // lives until the call returns.
+    unsafe {
+        let data = SHCreateShellItemArrayFromIDLists(&pidls)
+            .and_then(|items| items.BindToHandler::<_, IDataObject>(None, &BHID_DataObject));
+        for pidl in pidls {
+            ILFree(Some(pidl));
+        }
+        data.is_ok_and(|data| SHMultiFileProperties(data.as_raw(), 0).is_ok())
+    }
 }
 
 /// Windows classes files of this extension (without the dot) as dangerous to open: programs,
