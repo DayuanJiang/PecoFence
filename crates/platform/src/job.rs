@@ -34,11 +34,6 @@ pub struct KillOnCloseJob(HANDLE);
 impl KillOnCloseJob {
     /// None when Windows refuses a job object.
     pub fn new() -> Option<Self> {
-        Self::with_memory_limit(0)
-    }
-
-    /// Zero leaves commit unrestricted, as for ordinary script fences.
-    pub fn with_memory_limit(bytes: usize) -> Option<Self> {
         // SAFETY: plain FFI; the info struct outlives the call and its size is passed.
         unsafe {
             let job = CreateJobObjectW(None, windows_core::PCWSTR::null());
@@ -47,11 +42,6 @@ impl KillOnCloseJob {
             }
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE as _;
-            if bytes != 0 {
-                const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x0200;
-                info.JobMemoryLimit = bytes;
-                info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
-            }
             let ok = SetInformationJobObject(
                 job,
                 JobObjectExtendedLimitInformation,

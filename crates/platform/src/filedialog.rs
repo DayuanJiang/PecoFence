@@ -3,7 +3,7 @@
 
 use crate::bindings::*;
 use crate::wide::to_wide;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use windows_core::{Interface, PCWSTR, Result};
 
 // ShObjIdl_core.h; not in the generated bindings.
@@ -56,45 +56,13 @@ pub fn save_json(
 
 /// "Open" for a JSON file. `None` when the user cancelled.
 pub fn open_json(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> {
-    open_filtered(
-        owner,
-        title,
-        pecofence_core::i18n::text("JSON 文件 (*.json)"),
-        "*.json",
-        None,
-    )
-}
-
-pub fn open_archive(
-    owner: Option<HWND>,
-    title: &str,
-    initial: Option<&Path>,
-    pattern: &str,
-) -> Result<Option<PathBuf>> {
-    open_filtered(
-        owner,
-        title,
-        &format!("{} ({pattern})", pecofence_core::i18n::text("压缩包")),
-        pattern,
-        initial,
-    )
-}
-
-fn open_filtered(
-    owner: Option<HWND>,
-    title: &str,
-    name: &str,
-    pattern: &str,
-    initial: Option<&Path>,
-) -> Result<Option<PathBuf>> {
     let title_w = to_wide(title);
-    let filter_name = to_wide(name);
-    let filter_spec = to_wide(pattern);
+    let filter_name = to_wide(pecofence_core::i18n::text("JSON 文件 (*.json)"));
+    let filter_spec = to_wide("*.json");
     // SAFETY: COM object created here; all strings outlive the calls.
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL as u32)?;
         let base: IFileDialog = dialog.cast()?;
-        initial_folder(&base, initial);
         base.SetOptions(FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST)
             .ok()?;
         let spec = COMDLG_FILTERSPEC {
@@ -225,34 +193,11 @@ pub fn raise_dialog(title: &str) -> bool {
 
 /// "Select folder" picker. `None` when the user cancelled.
 pub fn pick_folder(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> {
-    pick_folder_in(owner, title, None)
-}
-
-fn initial_folder(dialog: &IFileDialog, initial: Option<&Path>) {
-    let Some(path) = initial else {
-        return;
-    };
-    let wide = to_wide(&path.to_string_lossy());
-    // SAFETY: this call copies the supplied name; the shell item lives through SetFolder.
-    unsafe {
-        let item: Result<IShellItem> = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None);
-        if let Ok(item) = item {
-            let _ = dialog.SetFolder(&item);
-        }
-    }
-}
-
-pub fn pick_folder_in(
-    owner: Option<HWND>,
-    title: &str,
-    initial: Option<&Path>,
-) -> Result<Option<PathBuf>> {
     let title_w = to_wide(title);
     // SAFETY: COM object created here; all strings outlive the calls.
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL as u32)?;
         let base: IFileDialog = dialog.cast()?;
-        initial_folder(&base, initial);
         base.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
             .ok()?;
         base.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;

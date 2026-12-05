@@ -16,7 +16,6 @@ windows-webview = { workspace = true }
 uuid = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 pecofence-core = { path = "../core" }
 pecofence-ipc = { path = "../ipc" }
 pecofence-platform = { path = "../platform" }

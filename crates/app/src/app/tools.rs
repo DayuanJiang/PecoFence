@@ -7,7 +7,6 @@ use crate::fence_window::{ScriptRowView, ScriptView};
 use crate::scripts::Outcome;
 use pecofence_core::{FenceTool, ScriptSpec};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 /// The entries of 新建小工具 (tray and fence menus): 用自己的脚本…, 更多插件… and up to 8
@@ -19,7 +18,7 @@ pub(super) const TOOL_MENU_ENTRIES: u32 = 10;
 /// click that came while its script ran, and the streaming scripts that keep running.
 pub(super) struct ScriptRuns {
     last: HashMap<FenceId, (Outcome, i64)>,
-    running: HashMap<FenceId, (String, Arc<AtomicBool>)>,
+    running: HashMap<FenceId, String>,
     due: HashMap<FenceId, Instant>,
     /// The runs clicks asked for while the script was running (their `action=`, None for a
     /// plain refresh), in order: each starts when the run before it ends.
@@ -44,7 +43,6 @@ enum ScriptMsg {
     /// A run ended (`ms` it took).
     Ran {
         id: FenceId,
-        cancelled: Arc<AtomicBool>,
         outcome: Outcome,
         at: i64,
         ms: u128,
@@ -177,21 +175,6 @@ impl App {
         self.tool_clear_of
             .and_then(|win| self.place_clear_of(w, h, win))
             .unwrap_or_else(|| self.place_new_fence_dip(w, h, x, y, None))
-    }
-
-    /// The file behind a custom script fence in the active layout.
-    pub(super) fn own_script_path(
-        &self,
-        fence: &pecofence_core::Fence,
-    ) -> Option<std::path::PathBuf> {
-        if fence.tool != Some(FenceTool::Script) {
-            return None;
-        }
-        let path = &self.state.config.scripts.get(&fence.id)?.path;
-        if path.is_empty() || path.starts_with("plugin:") {
-            return None;
-        }
-        std::path::absolute(path).ok()
     }
 
     /// 脚本栅栏 for `fence get` / `fence list`: the script and its last run.
@@ -556,14 +539,6 @@ impl App {
     /// Runs fence `id`'s script, telling it `action` (a clicked row's `action=`). A run still
     /// going keeps the click for when it ends; a streaming script gets the action on its input.
     pub(super) fn start_script_with(&mut self, id: FenceId, action: Option<String>) {
-        // A late refresh may arrive after removal while a snapshot still holds the script spec.
-        if !self
-            .state
-            .fence(id)
-            .is_some_and(|f| f.tool == Some(FenceTool::Script))
-        {
-            return;
-        }
         let Some(spec) = self.state.config.scripts.get(&id).cloned() else {
             return;
         };
@@ -606,10 +581,7 @@ impl App {
             id,
             Instant::now() + interval.saturating_sub(std::time::Duration::from_secs(10)),
         );
-        let cancelled = Arc::new(AtomicBool::new(false));
-        self.script_runs
-            .running
-            .insert(id, (spec.path.clone(), cancelled.clone()));
+        self.script_runs.running.insert(id, spec.path.clone());
         let ext = path
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
@@ -628,12 +600,9 @@ impl App {
             .name("pecofence-script".into())
             .spawn(move || {
                 let begun = Instant::now();
-                let Some(outcome) = crate::scripts::run(&path, &env, &cancelled) else {
-                    return;
-                };
+                let outcome = crate::scripts::run(&path, &env);
                 let _ = tx.send(ScriptMsg::Ran {
                     id,
-                    cancelled,
                     outcome,
                     at: pecofence_core::now_unix(),
                     ms: begun.elapsed().as_millis(),
@@ -841,16 +810,11 @@ impl App {
             match msg {
                 ScriptMsg::Ran {
                     id,
-                    cancelled,
                     outcome,
                     at,
                     ms,
                 } => {
-                    // Even a result already queued before removal must not consume a new run after undo.
-                    if cancelled.load(Ordering::Relaxed) {
-                        continue;
-                    }
-                    let ran = self.script_runs.running.remove(&id).map(|(path, _)| path);
+                    let ran = self.script_runs.running.remove(&id);
                     self.script_runs.quiet.remove(&id);
                     let current = self.state.config.scripts.get(&id).map(|s| s.path.as_str());
                     if ran.as_deref() != current {
@@ -1199,7 +1163,6 @@ impl App {
         self.script_runs.due.remove(&id);
         self.start_script(id);
         self.push_tool_view(self.state.host_of(id));
-        self.push_settings_state();
         true
     }
 
@@ -1213,14 +1176,9 @@ impl App {
         }
     }
 
-    /// A removed or migrated fence has no script work left to run.
+    /// Fence `id` runs a plugin from now on (升级为插件): its script's runs are forgotten.
     pub(super) fn forget_script(&mut self, id: FenceId) {
         self.stop_script(id);
-        if let Some((_, cancelled)) = self.script_runs.running.remove(&id) {
-            cancelled.store(true, Ordering::Relaxed);
-        }
-        self.script_runs.pending.remove(&id);
-        self.script_runs.quiet.remove(&id);
         self.script_runs.last.remove(&id);
         self.script_runs.due.remove(&id);
     }

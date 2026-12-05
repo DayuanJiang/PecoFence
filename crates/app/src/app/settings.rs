@@ -1071,22 +1071,6 @@ impl App {
                         ));
                     }
                 }
-                Some("removeOwnScript") => {
-                    if let Some(fence) = v["fence"]
-                        .as_str()
-                        .and_then(|id| uuid::Uuid::parse_str(id).ok())
-                        && let Some(path) = self
-                            .state
-                            .fence(fence)
-                            .and_then(|f| self.own_script_path(f))
-                        && path.to_str() == v["path"].as_str()
-                    {
-                        self.delete_fence_interactive(
-                            fence,
-                            self.settings.as_ref().map(|h| h.hwnd()),
-                        );
-                    }
-                }
                 Some(name @ ("newNote" | "newClock" | "newScript")) => {
                     // Clear of this window, which would cover it (`place_new_tool`). Only a
                     // maximized window leaves no such spot: then beside the middle of the
@@ -1388,23 +1372,10 @@ impl App {
                 // Outside `on_plugin_action`: no state is pushed and nothing is counted.
                 Some("pluginPictures") => self.send_plugin_pictures(&v),
                 Some(
-                    name @ ("pluginsRefresh"
-                    | "pluginInstall"
-                    | "pluginAdd"
-                    | "pluginUninstall"
-                    | "pluginPage"
-                    | "pluginSetting"
-                    | "pluginKey"
-                    | "pluginItemRemove"
-                    | "pluginAsked"
-                    | "pluginDeclined"
-                    | "pluginLocalFolder"
-                    | "pluginLocalPath"
-                    | "pluginLocalBrowse"
-                    | "pluginArchiveDestination"
-                    | "pluginLocalArchive"
-                    | "pluginLocalInstall"
-                    | "pluginLocalCancel"),
+                    name @ ("pluginsRefresh" | "pluginInstall" | "pluginAdd" | "pluginUninstall"
+                    | "pluginPage" | "pluginSetting" | "pluginKey" | "pluginItemRemove"
+                    | "pluginAsked" | "pluginDeclined" | "pluginLocalFolder"
+                    | "pluginLocalInstall" | "pluginLocalCancel"),
                 ) => self.on_plugin_action(name, &v),
                 Some("openRepository") => {
                     let url = pecofence_core::brand::REPOSITORY_URL;

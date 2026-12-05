@@ -2160,20 +2160,6 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Marks this exact open file (or empty directory) for removal when its handle closes.
-pub fn delete_on_close(file: &std::fs::File) -> std::io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
-    // SAFETY: FileDispositionInfo takes a one-byte FILE_DISPOSITION_INFO. The handle
-    // stays alive for the call and was opened by the caller with DELETE access.
-    if unsafe { SetFileInformationByHandle(HANDLE(file.as_raw_handle()), 4, &1, 1) } != 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
-windows_core::link!("kernel32.dll" "system" fn SetFileInformationByHandle(handle: HANDLE, class: i32, info: *const u8, size: u32) -> i32);
-
 /// Opens an item with the shell (default verb), or runs `verb` (`"runas"`, `"properties"`,
 /// `"openas"`…). A file or a namespace item goes in as its id list, as Explorer opens it: as a
 /// path, one without an extension (a folder `Foo`, a file `README`) was completed with `.com`,

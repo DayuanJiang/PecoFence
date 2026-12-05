@@ -16,7 +16,7 @@ use super::local_plugin;
 use super::{App, HWND};
 use pecofence_core::i18n;
 use pecofence_core::plugins::{self as list, Entry, Index, Manifest, Update};
-use pecofence_core::{FenceId, LocalRegistration, LocalSource, PluginInventory, StoreRelease};
+use pecofence_core::{FenceId, LocalRegistration, PluginInventory};
 use pecofence_platform::window;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -101,7 +101,6 @@ pub(super) struct Plugins {
     downloads: u64,
     local_request: Option<uuid::Uuid>,
     restoring: HashMap<String, uuid::Uuid>,
-    archive_destination: Option<PathBuf>,
     local_preview: Option<(local_plugin::Prepared, Option<String>)>,
     /// Plugins updated a moment ago: the version they came from, when, and the errors of the
     /// new version that escaped a handler since.
@@ -515,7 +514,7 @@ fn read_installed(root: &Path, id: &str) -> Option<Installed> {
     let manifest = manifest.filter(|m| m.id == id && m.version == version)?;
     Some(Installed {
         ready: vdir.join(manifest.main_file()).is_file(),
-        local_source: vdir.join(local_plugin::SOURCE_MARKER).is_file(),
+        local_source: false,
         dir: vdir,
         disabled: read_text(&dir.join("disabled.txt")),
         failed: read_text(&dir.join("failed.txt")),
@@ -647,37 +646,12 @@ impl Plugins {
     fn begin_restores(&mut self, inventory: &mut PluginInventory) -> Vec<LocalRestore> {
         self.restoring.clear();
         let mut jobs = Vec::new();
-        for (id, p) in &self.installed {
-            if p.local_source {
-                inventory.official.remove(id);
-                inventory
-                    .local
-                    .entry(id.clone())
-                    .or_insert_with(|| LocalRegistration {
-                        source: None,
-                        path: p.dir.clone(),
-                    });
-            } else {
-                inventory.local.remove(id);
-                inventory.official.insert(
-                    id.clone(),
-                    StoreRelease {
-                        version: p.manifest.version.clone(),
-                    },
-                );
-            }
-        }
+        // A plugin in the plugins folder keeps its id: a registration of the same id (an edited
+        // or imported configuration) is dropped.
+        let store = |id: &String| self.installed.get(id).is_some_and(|p| !p.local_source);
+        inventory.local.retain(|id, _| !store(id));
         for (id, reg) in &inventory.local {
-            // The previous format kept the confirmed package in a managed version folder.
-            // Pin that legacy manifest once, then use the same approval check as for other local registrations.
-            if let Some(old) = self
-                .installed
-                .get(id)
-                .filter(|p| p.local_source && p.dir == reg.path && reg.source.is_none())
-                && !self.approval(id).exists()
-            {
-                let _ = self.record_approval(reg, &old.manifest);
-            }
+            // Read again below: what runs is what was approved and is still there.
             self.installed.remove(id);
             if !list::valid_id(id) || !list::valid_plain_name(id) || !reg.path.is_absolute() {
                 continue;
@@ -742,10 +716,6 @@ impl Plugins {
         inventory: &mut PluginInventory,
         id: &str,
     ) -> std::io::Result<()> {
-        // The legacy managed copy may still be the user's only source.
-        if read_installed(&self.root, id).is_some_and(|p| p.local_source) {
-            std::fs::remove_file(self.root.join(id).join("current.txt"))?;
-        }
         if let Err(e) = std::fs::remove_file(self.approval(id))
             && e.kind() != std::io::ErrorKind::NotFound
         {
@@ -804,19 +774,6 @@ impl App {
             }
         }
         if before != self.state.config.plugins {
-            self.state.mark_dirty();
-            self.schedule_save();
-        }
-    }
-
-    fn record_store_version(&mut self, id: &str) {
-        if let Some(p) = self.plugin(id).filter(|p| !p.local_source) {
-            let version = p.manifest.version.clone();
-            self.state
-                .config
-                .plugins
-                .official
-                .insert(id.to_owned(), StoreRelease { version });
             self.state.mark_dirty();
             self.schedule_save();
         }
@@ -1409,7 +1366,6 @@ impl App {
             .plugin(id)
             .is_some_and(|p| p.manifest.permissions.folders.writes());
         self.plugins.reload(id);
-        self.record_store_version(id);
         self.drop_plain_secrets();
         // Folders picked for reading are no folders to write in: the user picks them again, in
         // every fence of the plugin (of every layout) and in the snapshots' copies.
@@ -1476,7 +1432,6 @@ impl App {
         }
         let _ = std::fs::remove_dir_all(dir.join(&failed));
         self.plugins.reload(&id);
-        self.record_store_version(&id);
         self.plugins.restart.push(id);
         window::post_message(self.control.hwnd(), super::WM_APP_COMMAND, 0, 0);
     }
@@ -1657,7 +1612,6 @@ impl App {
         self.forget_light(id);
         let mut dirs = vec![self.plugins_data().join(id)];
         if !local {
-            self.state.config.plugins.official.remove(id);
             dirs.push(self.plugins.root.join(id));
         }
         for dir in dirs {
@@ -1667,7 +1621,6 @@ impl App {
         }
         if !local {
             self.plugins.reload(id);
-            self.record_store_version(id);
         }
         self.state.mark_dirty();
         self.schedule_save();
@@ -1812,123 +1765,32 @@ impl App {
     }
 
     pub(super) fn clear_local_preview(&mut self) {
-        self.plugins.archive_destination = None;
         self.plugins.local_request = None;
         self.plugins.local_preview = None;
     }
 
-    fn local_default_folder(&self) -> Option<PathBuf> {
-        self.state
-            .config
-            .settings
-            .tools
-            .local_plugin_default_path
-            .as_ref()
-            .map(PathBuf::from)
-            .or_else(pecofence_platform::shell::user_documents)
-    }
-
-    fn set_local_path(&mut self, value: &str) {
-        let result = local_plugin::default_path(value);
-        let message = match result {
-            Ok(path) => {
-                if self.state.config.settings.tools.local_plugin_default_path != path {
-                    self.state.config.settings.tools.local_plugin_default_path = path.clone();
-                    self.state.mark_dirty();
-                    self.schedule_save();
-                }
-                serde_json::json!({"type":"localPluginPath","value":path})
-            }
-            Err(reason) => {
-                let (tone, message) = match reason {
-                    local_plugin::DefaultPathError::InvalidPath => {
-                        ("error", i18n::text("请输入有效的 Windows 文件夹绝对路径。"))
-                    }
-                    local_plugin::DefaultPathError::FolderUnavailable => {
-                        ("caution", i18n::text("文件夹不存在或无法访问。"))
-                    }
-                };
-                serde_json::json!({"type":"localPluginPath","input":value,"tone":tone,"error":message})
-            }
-        };
-        if let Some(h) = &self.settings {
-            h.post_json(&message.to_string());
-        }
-    }
-
-    fn browse_local_path(&mut self, destination: bool) {
-        if destination
-            && self
-                .plugins
-                .local_preview
-                .as_ref()
-                .is_none_or(|(p, _)| !p.is_archive())
-        {
-            return;
-        }
-        let owner = self.settings.as_ref().map(|h| h.hwnd());
-        let initial = if destination {
-            self.plugins
-                .archive_destination
-                .as_deref()
-                .and_then(Path::parent)
-                .map(Path::to_owned)
-        } else {
-            self.local_default_folder()
-        };
-        match pecofence_platform::filedialog::pick_folder_in(
-            owner,
-            i18n::text("选择文件夹…"),
-            initial.as_deref(),
-        ) {
-            Ok(Some(path)) if destination => {
-                let message = serde_json::json!({"type":"localPluginDestination","token":self.plugins.local_request,"path":path});
-                self.plugins.archive_destination = Some(path);
-                if let Some(h) = &self.settings {
-                    h.post_json(&message.to_string());
-                }
-            }
-            Ok(Some(path)) => self.set_local_path(&path.to_string_lossy()),
-            Ok(None) => {}
-            Err(e) => self.local_error(&e.to_string()),
-        }
-    }
-
-    fn pick_local(&mut self, folder: bool) {
+    /// 加载本地插件…: the user picks the folder of a web plugin; it is read off the UI thread and
+    /// the question comes with what its plugin.json declares (`preview_local`).
+    fn pick_local(&mut self) {
         if self.held_scripts_wait() {
             return self.settings_error(super::settings::scripts_held_text());
         }
         self.clear_local_preview();
         let owner = self.settings.as_ref().map(|h| h.hwnd());
-        let title = if folder {
-            i18n::text("从文件夹加载…")
-        } else {
-            i18n::text("从压缩包加载…")
-        };
-        let initial = self.local_default_folder();
-        let picked = if folder {
-            pecofence_platform::filedialog::pick_folder_in(owner, title, initial.as_deref())
-        } else {
-            pecofence_platform::filedialog::open_archive(
-                owner,
-                title,
-                initial.as_deref(),
-                &local_plugin::archive_filter(),
-            )
-        };
-        match picked {
+        let title = i18n::text("选择插件所在的文件夹");
+        match pecofence_platform::filedialog::pick_folder(owner, title) {
             Ok(Some(source)) => {
-                tracing::info!(folder, "plugins: local source picked");
+                tracing::info!("plugins: local source picked");
                 let request = uuid::Uuid::new_v4();
                 self.plugins.local_request = Some(request);
                 self.run_plugin_job(move |done| {
                     done(Done::Local(
                         request,
-                        local_plugin::prepare(source, !folder).map(Box::new),
+                        local_plugin::prepare(source).map(Box::new),
                     ));
                 });
             }
-            Ok(None) => {}
+            Ok(None) => tracing::info!("plugins: local source not picked"),
             Err(e) => self.local_error(&e.to_string()),
         }
     }
@@ -1964,26 +1826,7 @@ impl App {
         };
         let mut p = manifest_details(&preview.manifest);
         p["token"] = serde_json::json!(request);
-        if self
-            .state
-            .config
-            .plugins
-            .official
-            .contains_key(&preview.manifest.id)
-        {
-            return self.local_error(&i18n::format(
-                "插件商店的“{0}”已经装在这台电脑上。请先卸载它，或者给本地插件换一个 id。",
-                std::slice::from_ref(&preview.manifest.id),
-            ));
-        }
         p["sourcePath"] = serde_json::json!(preview.source);
-        p["archive"] = preview.is_archive().into();
-        if preview.is_archive() {
-            self.plugins.archive_destination = self
-                .local_default_folder()
-                .map(|path| path.join(&preview.manifest.id));
-            p["destination"] = serde_json::json!(self.plugins.archive_destination);
-        }
         p["authorBefore"] = serde_json::json!(
             self.plugin(&preview.manifest.id)
                 .map(|p| &p.manifest.author)
@@ -1997,7 +1840,6 @@ impl App {
         host.post_json(&serde_json::json!({"type": "localPluginPreview", "plugin": p}).to_string());
         tracing::info!(
             id = preview.manifest.id,
-            archive = preview.is_archive(),
             again = before.is_some(),
             "plugins: local plugin read, the question shows"
         );
@@ -2027,21 +1869,7 @@ impl App {
         let commands = self
             .plugin(id)
             .map(|p| p.manifest.permissions.commands.clone());
-        if self.state.config.plugins.official.contains_key(id) {
-            return self.local_error(&i18n::format(
-                "插件商店的“{0}”已经装在这台电脑上。请先卸载它，或者给本地插件换一个 id。",
-                std::slice::from_ref(id),
-            ));
-        }
-        let destination = self.plugins.archive_destination.clone();
-        let target = if preview.is_archive() {
-            destination.clone()
-        } else {
-            Some(preview.source.clone())
-        };
-        let Some(target) = target else {
-            return self.local_error("Choose a destination folder");
-        };
+        let target = preview.source.clone();
         // Store-owned trees may be replaced or removed by a store update/uninstall.
         let reserved = [
             "plugins",
@@ -2049,12 +1877,7 @@ impl App {
             "plugins-host",
             "local-plugin-approvals",
         ];
-        let target_real = if target.exists() {
-            crate::state::canonical_path(target.clone())
-        } else {
-            crate::state::canonical_path(target.parent().unwrap_or(&target).to_owned())
-                .join(target.file_name().unwrap_or_default())
-        };
+        let target_real = crate::state::canonical_path(target.clone());
         if reserved.iter().any(|n| {
             target_real.starts_with(crate::state::canonical_path(
                 self.plugins.root.with_file_name(n),
@@ -2063,15 +1886,8 @@ impl App {
             return self
                 .local_error("Choose a folder outside PecoFence's managed plugin directories");
         }
-        let reg = LocalRegistration {
-            source: Some(if preview.is_archive() {
-                LocalSource::Archive
-            } else {
-                LocalSource::Dir
-            }),
-            path: target,
-        };
-        let dir = match preview.load(destination.as_deref(), || {
+        let reg = LocalRegistration { path: target };
+        let dir = match preview.load(|| {
             let previously_writable = self
                 .plugin(id)
                 .is_some_and(|p| p.granted_folder_writes_at(&reg.path));
@@ -2134,23 +1950,7 @@ impl App {
         }
         match (name, id) {
             ("pluginsRefresh", _) => self.fetch_plugins(),
-            ("pluginLocalPath", _) => {
-                if let Some(path) = v["value"].as_str() {
-                    self.set_local_path(path);
-                }
-            }
-            ("pluginLocalBrowse", _) => self.browse_local_path(false),
-            ("pluginArchiveDestination", _)
-                if v["token"]
-                    .as_str()
-                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
-                    == self.plugins.local_request =>
-            {
-                self.browse_local_path(true)
-            }
-            ("pluginLocalFolder" | "pluginLocalArchive", _) => {
-                self.pick_local(name == "pluginLocalFolder")
-            }
+            ("pluginLocalFolder", _) => self.pick_local(),
             ("pluginLocalInstall" | "pluginLocalCancel", _) => {
                 let token = v["token"]
                     .as_str()
@@ -2310,15 +2110,7 @@ impl App {
                     "notes": notes, "removalPrompt": self.plugin_removal_prompt(id, true, notes) })
             })
             .collect();
-        let missing_store: Vec<_> = self
-            .state
-            .config
-            .plugins
-            .official
-            .iter()
-            .filter(|(id, _)| !installed.contains_key(*id))
-            .collect();
-        serde_json::json!({ "missingLocal": missing_local, "missingStore": missing_store, "documents": pecofence_platform::shell::user_documents(), "status": status, "held": self.held_scripts_wait(), "open": self.plugins.open, "ask": self.plugins.ask, "list": rows })
+        serde_json::json!({ "missingLocal": missing_local, "status": status, "held": self.held_scripts_wait(), "open": self.plugins.open, "ask": self.plugins.ask, "list": rows })
     }
 }
 
@@ -2349,11 +2141,8 @@ mod tests {
             fs::write(path.join("plugin.json"), serde_json::to_vec(&raw).unwrap()).unwrap();
             fs::write(path.join("index.html"), id).unwrap();
             fs::write(path.join("README.md"), id).unwrap();
-            let preview = local_plugin::prepare(path.clone(), false).unwrap();
-            let reg = LocalRegistration {
-                path,
-                source: Some(LocalSource::Dir),
-            };
+            let preview = local_plugin::prepare(path.clone()).unwrap();
+            let reg = LocalRegistration { path };
             plugins.record_approval(&reg, &preview.manifest).unwrap();
             inventory.local.insert(id.to_string(), reg);
         }
@@ -2473,45 +2262,6 @@ mod tests {
                 assert!(scripts[&other].settings.contains_key("__folders"));
             }
         }
-    }
-
-    #[test]
-    fn existing_store_and_legacy_local_directories_populate_an_old_config() {
-        use super::*;
-        use std::fs;
-        let tmp = local_plugin::tests::tree();
-        let config = tmp.0.join("config.json");
-        let mut raw: serde_json::Value = serde_json::from_slice(include_bytes!(
-            "../../../../scripts/wintest/assets/webdemo/plugin.json"
-        ))
-        .unwrap();
-        for id in ["store-clock", "legacy-clock"] {
-            let dir = tmp.0.join("plugins").join(id);
-            let version = dir.join("1.0.0");
-            fs::create_dir_all(&version).unwrap();
-            raw["id"] = id.into();
-            fs::write(
-                version.join("plugin.json"),
-                serde_json::to_vec(&raw).unwrap(),
-            )
-            .unwrap();
-            fs::write(version.join("index.html"), "clock").unwrap();
-            fs::write(version.join("README.md"), "Clock").unwrap();
-            fs::write(dir.join("current.txt"), "1.0.0").unwrap();
-            if id == "legacy-clock" {
-                fs::write(version.join(local_plugin::SOURCE_MARKER), "").unwrap();
-            }
-        }
-        let mut plugins = Plugins::load(&config);
-        let mut saved = PluginInventory::default();
-        restore_all(&mut plugins, &mut saved);
-        assert_eq!(saved.official.len(), 1);
-        assert_eq!(saved.official["store-clock"].version, "1.0.0");
-        assert_eq!(saved.local.len(), 1);
-        let local = &saved.local["legacy-clock"];
-        assert_eq!(local.path, tmp.0.join("plugins/legacy-clock/1.0.0"));
-        assert_eq!(local.source, None);
-        assert!(plugins.installed["legacy-clock"].usable());
     }
 
     #[test]
