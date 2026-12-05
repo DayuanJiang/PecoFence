@@ -10,7 +10,11 @@
 #           default fences, a notice, an ERROR line, nothing saved, nothing in %TEMP%, and the
 #           saved configuration is as it was at the next start
 # The copies run without --portable, so they use pf's real folders; run.sh empties them before
-# each job, and the steps empty them again at the end.
+# each job, and the steps empty them again at the end. A release build started that way puts
+# itself into Windows' startup entries when its setting to start with Windows is on, which is
+# the default, and an unsigned build must not start with Windows: the configuration these
+# copies start from has the setting off (Seed), and every part ends with the check that no
+# startup entry is there.
 #   run.sh --var Part=AL scripts/wintest/tests/gh301-no-appdata.ps1
 #   run.sh --bin target/wintest-bin-debug --var Part=N scripts/wintest/tests/gh301-no-appdata.ps1
 if (-not $Part) { $Part = 'AL' }
@@ -59,9 +63,20 @@ function CleanAll() {
   Start-Sleep -Milliseconds 500
   foreach ($d in "$Temp\PecoFence", "$Temp\OpenFence", $Roaming) { if (Test-Path $d) { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue } }
 }
-# A configuration with one fence of the user's, saved with APPDATA in the environment.
+function RunEntry() { return "$((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).PecoFence)" }
+# A configuration with one fence of the user's, saved with APPDATA in the environment. Before
+# the first start without --portable, that setting is switched off in a portable copy (which
+# registers nothing itself, and whose switch takes an entry of an earlier job away), and that
+# configuration is put where the copy without --portable reads it.
 function Seed($title) {
   CleanAll
+  PfStart
+  Pf settings set language en | Out-Null
+  Pf settings set autostart false | Out-Null
+  Start-Sleep -Seconds 1
+  PfQuit
+  New-Item -ItemType Directory -Force $Roaming | Out-Null
+  Copy-Item "$PfApp\config\config.json" $Cfg -Force
   StartPlain | Out-Null
   Pf settings set language en | Out-Null
   Pf fence create --title $title --rect '420,120,300,200' | Out-Null
@@ -100,6 +115,7 @@ if ($Part -match 'A') {
   $titles = Titles
   Check 'both fences show' ($titles -contains 'Kept 301' -and $titles -contains 'Added 301') "fences: $($titles -join ', ')"
   Check 'the log says the variable named the folder' ($line -match 'folder_from="env"') "$line"
+  Check 'no startup entry: the test copy does not start with Windows' (-not (RunEntry)) "Run value PecoFence='$(RunEntry)'"
   CleanAll
 }
 
@@ -124,6 +140,7 @@ if ($Part -match 'L') {
   Shot 'L-settings'
   PfQuit
   Check 'nothing of PecoFence is in the temporary folder' (@(TempLeft).Count -eq 0) "left=$(@(TempLeft) -join ', ')"
+  Check 'no startup entry: the test copy does not start with Windows' (-not (RunEntry)) "Run value PecoFence='$(RunEntry)'"
   CleanAll
 }
 
@@ -161,5 +178,6 @@ if ($Part -match 'N') {
   StartPlain | Out-Null
   $titles = Titles
   Check 'the saved fence is back, the one of the run without a folder is not' ($titles -contains 'Kept 301' -and $titles -notcontains 'Lost 301') "fences: $($titles -join ', ')"
+  Check 'no startup entry: the test copy does not start with Windows' (-not (RunEntry)) "Run value PecoFence='$(RunEntry)'"
   CleanAll
 }
