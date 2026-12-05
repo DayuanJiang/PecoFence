@@ -87,6 +87,7 @@ impl App {
         let opened = frame.and_then(|mut host| {
             self.set_host_icons(&mut host);
             host.show_frame();
+            self.own_window_opened();
             if !self.ensure_web_env() {
                 // The tray has said why; the empty frame goes again.
                 host.close();

@@ -45,6 +45,9 @@ const TIMER_REORDER_LATER: usize = 16;
 /// Explorer's z-order changes are checked while the desktop is in front and this long after a
 /// foreground change: show desktop raises the desktop over the fences and lowers it again then.
 const SHELL_REORDER_WATCH_MS: u128 = 1000;
+/// How long `own_window_opened` waits for Explorer to lower the desktop: 1 to 9 ms on the test
+/// boxes (Server 2025). Past it, the z-order event and the 2 s check put the fences back.
+const PARKED_LOWER_WAIT: Duration = Duration::from_millis(250);
 const QUICKHIDE_DELAY_MS: u32 = 300;
 /// While a rectangle is drawn on the desktop: Esc is looked for this often (the desktop has
 /// the keyboard, not PecoFence).
@@ -484,7 +487,8 @@ pub struct DesktopAnchor {
     /// tray icon) no foreground event says so. Until another program's window is in front or
     /// show desktop begins again, Explorer's z-order changes are checked at once
     /// (`on_shell_reorder`): the windows show desktop cannot minimize came back under the
-    /// fences and stayed there until the 2 s check (feedback #300).
+    /// fences and stayed there until the 2 s check (feedback #300). A window of ours whose
+    /// browser starts next waits for the lowering itself (`own_window_opened`).
     parked_over_raised: bool,
     /// The window the last `on_foreground` was about (the poll compares with it).
     last_foreground: isize,
@@ -822,6 +826,54 @@ impl DesktopAnchor {
         } else if self.parked_over_raised {
             self.ensure_anchored("desktop reordered after show desktop");
         }
+    }
+
+    /// The frame of a window of ours (Settings, the smart fence editor) is in front and its
+    /// browser starts next. While the fences wait over the raised desktop
+    /// (`parked_over_raised`), Explorer lowers the desktop a moment later and the windows
+    /// show desktop could not minimize come back under the fences. `on_shell_reorder` puts
+    /// the fences back when Explorer's z-order event reaches this thread, and the first start
+    /// of WebView2 in a process reads no messages for 0.1 to 0.2 s while its files are not in
+    /// memory: the fences stood over those windows that long (release test of 0.5.5: 173 ms
+    /// on a box that had just started). So the lowering is waited for here, without reading
+    /// messages, and the fences are back in their place before the browser starts.
+    pub fn own_window_opened(&mut self) {
+        if !self.parked_over_raised || self.peeking {
+            return;
+        }
+        // Explorer lowers the desktop for the window in front: a window of ours that Windows
+        // kept behind (`claim_foreground` was refused) is not waited for.
+        let front = desktop::window_pid(desktop::foreground_window()) == std::process::id();
+        let started = Instant::now();
+        let first = self.program_window_under_desktop();
+        let mut under = first;
+        while front && under.is_some() && started.elapsed() < PARKED_LOWER_WAIT {
+            std::thread::sleep(Duration::from_millis(1));
+            under = self.program_window_under_desktop();
+        }
+        // `hidden_window`: the raised desktop hid a program's window when this began (none: it
+        // was lowered already, or every window is minimized); `lowered`: none is under it now.
+        tracing::info!(
+            front,
+            hidden_window = first.is_some(),
+            lowered = under.is_none(),
+            waited_ms = started.elapsed().as_millis() as u64,
+            "a window of ours opened while the fences wait over the raised desktop"
+        );
+        self.ensure_anchored("own window opened after show desktop");
+    }
+
+    /// A window of another program that paints and stands below the desktop window: one show
+    /// desktop could not minimize, hidden by the raised desktop.
+    fn program_window_under_desktop(&self) -> Option<HWND> {
+        let host = self.host?.host;
+        let windows = desktop::top_level_windows();
+        let below = windows.iter().position(|&w| w == host)? + 1;
+        let (own, explorer) = (std::process::id(), desktop::window_pid(host));
+        windows[below..].iter().copied().find(|&w| {
+            let pid = desktop::window_pid(w);
+            pid != own && pid != explorer && desktop::has_visible_surface(w)
+        })
     }
 
     pub fn register_fence(&mut self, hwnd: HWND, shadow: Option<HWND>) {

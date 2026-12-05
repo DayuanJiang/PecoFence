@@ -5,11 +5,17 @@
 # Explorer lowers the desktop, and the windows show desktop cannot minimize come back UNDER the fences.
 # Settings is PecoFence's own window, so no foreground event made the anchor look: the fences stood
 # over those windows until the 2 s check (0.5.4 and before). Explorer's z-order changes are now
-# checked at once in that state.
+# checked at once in that state (0.5.5), and a window of ours waits for Explorer to lower the desktop
+# before its browser starts (0.5.6): the first start of WebView2 in a process keeps the UI thread from
+# its messages for 0.1 to 0.2 s when Windows has not read its files yet, and the fences stood over
+# those windows that long (the release test of 0.5.5 on a box that had just started: 173 ms).
 #   A  the taskbar clicked, Settings opened 1.5 s later (command line), fences shown and hidden: a
 #      fence stands over the other program's window for less than 100 ms, and the log names the check
 #   B  the same through the tray icon, as in the report
 #   C  Settings opened with a maximized window in front (no show desktop): no fence ever stands over it
+#   D  (--var Part=D, a debug build) as A, the first Settings open of a process whose browser start
+#      keeps the UI thread for 0.3 s (PECOFENCE_TEST_SLOW_WEBVIEW_MS stands in for the unread files)
+# Without --var Part the parts A, B and C run.
 . C:\pf\kit\user.ps1
 Add-Type @'
 using System;
@@ -86,7 +92,18 @@ $t.Start()
 [Windows.Forms.Application]::Run($f)
 '@
 function Fb300Settings() { return [G]::FindWindowW('PecoFence.Settings', [NullString]::Value) }
-function Fb300Lines() { return @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'desktop reordered after show desktop' }).Count }
+function Fb300Lines() { return @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match '(desktop reordered|own window opened) after show desktop' }).Count }
+# The messages Explorer sent for the tray icon, but the pointer's moves (the log has them from 0.5.6 on).
+function Fb300TrayLines() { return @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'tray icon message' }).Count }
+# How long the last start of the WebView2 environment kept the UI thread, from the log's two lines.
+function Fb300BrowserStartMs() {
+  $at = foreach ($what in 'creating WebView2 environment', 'WebView2 environment ready') {
+    $line = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match $what }) | Select-Object -Last 1
+    if ($line -match '^(\S+)Z ') { [DateTime]::Parse($Matches[1] + 'Z') }
+  }
+  if (@($at).Count -ne 2) { return -1 }
+  return [int]($at[1] - $at[0]).TotalMilliseconds
+}
 # Settings closed, the fences shown, a fresh maximized Notepad in front.
 function Fb300Reset() {
   $s = Fb300Settings
@@ -108,6 +125,8 @@ function Fb300Watch($other) {
   return [int][Fb300]::Stop()
 }
 $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+if (-not $Part) { $Part = 'ABC' }
+if ($Part -eq 'D') { $env:PECOFENCE_TEST_SLOW_WEBVIEW_MS = '300' }
 PfStart
 Start-Sleep -Seconds 5
 $one = @(@(PfJson fence list) | Where-Object { $_ -and $_.title -and $_.kind -ne 'inbox' }) | Select-Object -First 1
@@ -116,56 +135,90 @@ Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-E
 for ($i = 0; $i -lt 100 -and [G]::FindWindowW([NullString]::Value, 'PFNoMin') -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100 }
 $script:Fb300N = 0
 
-Case 'A the taskbar clicked, Settings opened 1.5 s later'
-foreach ($hidden in $false, $true, $false) {
-  $script:Fb300N++
-  $what = 'fences shown'; if ($hidden) { $what = 'fences hidden' }
-  Fb300Reset
-  if ($hidden) { Pf fence hide-all | Out-Null; Start-Sleep -Milliseconds 1200 }
-  Chord 0x5B 0x44
-  Start-Sleep -Milliseconds 2000
-  $order = [Fb300]::Order()
-  Check "$($script:Fb300N) $($what): Win+D raised the desktop over the other program's window" ($order -cmatch 'P.*W' -and $order -cmatch 'm') $order
-  $lines0 = Fb300Lines
-  # An empty part of the taskbar: Explorer's window is in front, the desktop stays raised.
-  [G]::Click(60, $b.Height - 12)
-  Start-Sleep -Milliseconds 1500
-  [Fb300]::Start('W')
-  Pf settings open-ui | Out-Null
-  $ms = Fb300Watch 'W'
-  $order = [Fb300]::Order()
-  Check "$($script:Fb300N) $($what): Settings open, no fence stands over the other program's window for 100 ms or more" ($ms -lt 100) "over it for $ms ms; orders seen: $([Fb300]::Seen())"
-  Check "$($script:Fb300N) $($what): 3 s later that window is over the fences" ($order -cmatch 'W[fh]+') $order
-  Check "$($script:Fb300N) $($what): the log names the check that put the fences back" ((Fb300Lines) - $lines0 -ge 1) "lines $((Fb300Lines) - $lines0)"
+if ($Part -match 'A') {
+  Case 'A the taskbar clicked, Settings opened 1.5 s later'
+  foreach ($hidden in $false, $true, $false) {
+    $script:Fb300N++
+    $what = 'fences shown'; if ($hidden) { $what = 'fences hidden' }
+    Fb300Reset
+    if ($hidden) { Pf fence hide-all | Out-Null; Start-Sleep -Milliseconds 1200 }
+    Chord 0x5B 0x44
+    Start-Sleep -Milliseconds 2000
+    $order = [Fb300]::Order()
+    Check "$($script:Fb300N) $($what): Win+D raised the desktop over the other program's window" ($order -cmatch 'P.*W' -and $order -cmatch 'm') $order
+    $lines0 = Fb300Lines
+    # An empty part of the taskbar: Explorer's window is in front, the desktop stays raised.
+    [G]::Click(60, $b.Height - 12)
+    Start-Sleep -Milliseconds 1500
+    [Fb300]::Start('W')
+    Pf settings open-ui | Out-Null
+    $ms = Fb300Watch 'W'
+    $order = [Fb300]::Order()
+    Check "$($script:Fb300N) $($what): Settings open, no fence stands over the other program's window for 100 ms or more" ($ms -lt 100) "over it for $ms ms; orders seen: $([Fb300]::Seen())"
+    Check "$($script:Fb300N) $($what): 3 s later that window is over the fences" ($order -cmatch 'W[fh]+') $order
+    Check "$($script:Fb300N) $($what): the log names the check that put the fences back" ((Fb300Lines) - $lines0 -ge 1) "lines $((Fb300Lines) - $lines0)"
+  }
 }
 
-Case 'B the tray icon, as in the report'
-foreach ($rep in 1, 2) {
-  $script:Fb300N++
-  Fb300Reset
-  Chord 0x5B 0x44
-  Start-Sleep -Milliseconds 2000
-  # The icon (the overflow opens for it when it is there), a pause as a person makes, the click.
-  $r = TrayIconRect
-  Check "$($script:Fb300N): the tray icon is found" ([bool]$r) ''
-  Start-Sleep -Milliseconds 1600
-  [Fb300]::Start('W')
-  if ($r) { [G]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) }
-  $ms = Fb300Watch 'W'
-  Check "$($script:Fb300N): Settings open from the tray icon, no fence stands over the other program's window for 100 ms or more" ((Fb300Settings) -ne [IntPtr]::Zero -and $ms -lt 100) "over it for $ms ms; orders seen: $([Fb300]::Seen())"
+if ($Part -match 'B') {
+  Case 'B the tray icon, as in the report'
+  foreach ($rep in 1, 2) {
+    $script:Fb300N++
+    Fb300Reset
+    Chord 0x5B 0x44
+    Start-Sleep -Milliseconds 2000
+    # The icon (the overflow opens for it when it is there), a pause as a person makes, the click.
+    $r = TrayIconRect
+    Check "$($script:Fb300N): the tray icon is found" ([bool]$r) ''
+    Start-Sleep -Milliseconds 1600
+    $lines0 = Fb300TrayLines
+    [Fb300]::Start('W')
+    if ($r) { [G]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) }
+    $ms = Fb300Watch 'W'
+    # The detail says where the click went and how many messages Explorer sent PecoFence for it (three
+    # for a click on the icon): a click that opens nothing is the steps' when there is none.
+    Check "$($script:Fb300N): Settings open from the tray icon, no fence stands over the other program's window for 100 ms or more" ((Fb300Settings) -ne [IntPtr]::Zero -and $ms -lt 100) "over it for $ms ms; clicked at $([int]($r.X + $r.Width / 2)),$([int]($r.Y + $r.Height / 2)), tray messages in the log: $((Fb300TrayLines) - $lines0); orders seen: $([Fb300]::Seen())"
+  }
 }
 
-Case 'C a maximized window in front, no show desktop'
-foreach ($hidden in $false, $true) {
-  $script:Fb300N++
-  $what = 'fences shown'; if ($hidden) { $what = 'fences hidden' }
-  Fb300Reset
-  if ($hidden) { Pf fence hide-all | Out-Null; Start-Sleep -Milliseconds 1200 }
-  [Fb300]::Start('A')
-  Pf settings open-ui | Out-Null
-  $ms = Fb300Watch 'A'
-  $order = [Fb300]::Order()
-  Check "$($script:Fb300N) $($what): Settings open, no fence ever stands over the maximized window" ($ms -eq 0 -and $order -cmatch 'A.*[fh]') "over it for $ms ms; $order"
+if ($Part -match 'C') {
+  Case 'C a maximized window in front, no show desktop'
+  foreach ($hidden in $false, $true) {
+    $script:Fb300N++
+    $what = 'fences shown'; if ($hidden) { $what = 'fences hidden' }
+    Fb300Reset
+    if ($hidden) { Pf fence hide-all | Out-Null; Start-Sleep -Milliseconds 1200 }
+    [Fb300]::Start('A')
+    Pf settings open-ui | Out-Null
+    $ms = Fb300Watch 'A'
+    $order = [Fb300]::Order()
+    Check "$($script:Fb300N) $($what): Settings open, no fence ever stands over the maximized window" ($ms -eq 0 -and $order -cmatch 'A.*[fh]') "over it for $ms ms; $order"
+  }
+}
+
+if ($Part -eq 'D') {
+  Case 'D the first open of a process, the browser slow to start'
+  foreach ($rep in 1, 2, 3) {
+    $script:Fb300N++
+    # A new process each time: only its first Settings open makes the WebView2 environment.
+    PfStart
+    Start-Sleep -Seconds 4
+    Fb300Reset
+    Chord 0x5B 0x44
+    Start-Sleep -Milliseconds 2000
+    $order = [Fb300]::Order()
+    Check "$($script:Fb300N): Win+D raised the desktop over the other program's window" ($order -cmatch 'P.*W' -and $order -cmatch 'm') $order
+    [G]::Click(60, $b.Height - 12)
+    Start-Sleep -Milliseconds 1500
+    [Fb300]::Start('W')
+    Pf settings open-ui | Out-Null
+    $ms = Fb300Watch 'W'
+    $order = [Fb300]::Order()
+    $slow = Fb300BrowserStartMs
+    Check "$($script:Fb300N): the browser's start kept the UI thread for 300 ms or more (a debug build)" ($slow -ge 300) "$slow ms"
+    Check "$($script:Fb300N): Settings open, no fence stands over the other program's window for 100 ms or more" ($ms -lt 100) "over it for $ms ms; orders seen: $([Fb300]::Seen())"
+    Check "$($script:Fb300N): 3 s later that window is over the fences" ($order -cmatch 'W[fh]+') $order
+  }
 }
 Fb300Reset
 Set-Content "$PfRun\pfnomin.stop" 1
