@@ -258,9 +258,28 @@ impl ShellContextMenu {
         Some(String::from_utf16_lossy(&buf[..n]))
     }
 
-    /// Executes a shell command chosen from the menu. `shift` sets `CMIC_MASK_SHIFT_DOWN`, which
-    /// Explorer's verbs honour the way the keyboard does (e.g. `delete` skips the Recycle Bin).
-    pub fn invoke(&self, cmd: u32, owner: HWND, pt: POINT, shift: bool) -> Result<()> {
+    /// Executes a shell command chosen from the menu, with what Explorer's own view hands
+    /// to it (read from a menu extension on the desktop's menu: the view's folder as the
+    /// directory). `shift` sets `CMIC_MASK_SHIFT_DOWN`, which Explorer's verbs
+    /// honour the way the keyboard does (e.g. `delete` skips the Recycle Bin).
+    ///
+    /// `directory` is the folder the items are in. Windows fills `%W` of a registry verb's
+    /// command line from it and starts the verb's program there; without it a command with
+    /// `%W` ended in Windows' box "This file does not have an app associated with it" (0x80070483), and every other
+    /// program started in PecoFence's own folder.
+    ///
+    /// Explorer also sets `CMIC_MASK_ASYNCOK` (0x100000). It is left out: tried, it changed
+    /// nothing that could be measured. A DDE verb whose program takes three seconds to
+    /// answer holds this call for three seconds with the flag and without it, and holds
+    /// Explorer's desktop just as long.
+    pub fn invoke(
+        &self,
+        cmd: u32,
+        owner: HWND,
+        pt: POINT,
+        shift: bool,
+        directory: Option<&Path>,
+    ) -> Result<()> {
         if !self.contains(cmd) {
             return Err(Error::from_hresult(E_INVALIDARG));
         }
@@ -269,6 +288,10 @@ impl ShellContextMenu {
         if shift {
             mask |= CMIC_MASK_SHIFT_DOWN as u32;
         }
+        // Both forms, as Explorer gives them: an extension that ignores the wide one reads
+        // the other.
+        let wide = directory.map(|d| to_wide(&d.to_string_lossy()));
+        let ansi = wide.as_deref().map(ansi_of);
         let info = CMINVOKECOMMANDINFOEX {
             cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
             fMask: mask,
@@ -276,6 +299,8 @@ impl ShellContextMenu {
             // MAKEINTRESOURCE(offset): the low word carries the command offset.
             lpVerb: PCSTR(offset as *const u8),
             lpVerbW: PCWSTR(offset as *const u16),
+            lpDirectory: PCSTR(ansi.as_ref().map_or(std::ptr::null(), |a| a.as_ptr())),
+            lpDirectoryW: PCWSTR(wide.as_ref().map_or(std::ptr::null(), |w| w.as_ptr())),
             nShow: SW_SHOWNORMAL,
             ptInvoke: pt,
             ..Default::default()
@@ -287,6 +312,38 @@ impl ShellContextMenu {
         };
         crate::fpu::restore("InvokeCommand");
         hr.ok()
+    }
+}
+
+/// `wide` (null-terminated UTF-16) in the system's ANSI code page, null-terminated.
+fn ansi_of(wide: &[u16]) -> Vec<u8> {
+    windows_core::link!("kernel32.dll" "system" fn WideCharToMultiByte(codepage: u32, flags: u32, wide: *const u16, wide_len: i32, out: *mut u8, out_len: i32, default_char: *const u8, used_default: *mut i32) -> i32);
+    // SAFETY: `wide` ends in a null (length -1 says so); the first call measures, the second
+    // writes at most that many bytes into a buffer of that size.
+    unsafe {
+        let p = wide.as_ptr();
+        let n = WideCharToMultiByte(
+            0,
+            0,
+            p,
+            -1,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        );
+        let mut out = vec![0u8; n.max(1) as usize];
+        WideCharToMultiByte(
+            0,
+            0,
+            p,
+            -1,
+            out.as_mut_ptr(),
+            n,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        );
+        out
     }
 }
 

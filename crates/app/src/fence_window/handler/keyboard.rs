@@ -292,12 +292,7 @@ pub(super) fn on_keydown(
                 }
             }
         }
-        k if k == msg::VK_RETURN => {
-            if v.begin_launch_dip(&ids, "Enter") {
-                let _ = v.redraw_content();
-            }
-            open_items(v, queue, ids)
-        }
+        k if k == msg::VK_RETURN => open_items(v, queue, ids),
         VK_BACK if v.deco.up_button => {
             // Keyboard navigation: the folder it returns to shows the focus ring.
             v.focus_visible = true;

@@ -18,7 +18,7 @@ const fixture = {
   settings: {
     language: 'zh-CN', idleOpacity: 1,
     autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
-    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'windows11', themeStyle: 'fluent', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
+    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
@@ -1136,24 +1136,25 @@ async function runTests() {
     const patch = frame.contentWindow.testMessages.filter(m => m.type === 'patchSettings').at(-1);
     assert(patch && patch.settings.menuColor === 'light', 'Not posted: ' + JSON.stringify(patch && patch.settings.menuColor));
   });
-  await test('菜单样式 offers Windows 11 and 紧凑, posts the choice, and is off with the reason where the menus are compact anyway', async () => {
+  await test('菜单样式 offers 紧凑 (the default) and Windows 11, says behind its info mark what they are, posts the choice, and is off with the reason where the menus are compact anyway', async () => {
     doc = await reset();
-    const sel = doc.querySelector('[data-bind=menuStyle]'), card = doc.getElementById('menuStyleCard'), note = card.querySelector('.s');
-    assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'windows11=Windows 11,compact=紧凑', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
-    assert(sel.value === 'windows11' && !sel.disabled && !card.classList.contains('disabled'), 'Default not shown, or off: ' + sel.value);
+    const sel = doc.querySelector('[data-bind=menuStyle]'), card = doc.getElementById('menuStyleCard'), note = card.querySelector('.s'), mark = card.querySelector('.info');
+    const info = '栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角';
+    assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'compact=紧凑,windows11=Windows 11', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
+    assert(sel.value === 'compact' && !sel.disabled && !card.classList.contains('disabled'), 'Default not shown, or off: ' + sel.value);
     assert(card.previousElementSibling.querySelector('[data-bind=menuColor]'), 'Not right under 菜单颜色');
-    assert(note.hidden && note.textContent === '', 'A line under the title: ' + note.textContent);
+    assert(mark && mark.offsetWidth && !note.offsetHeight && note.textContent === info, 'The explanation is not behind an info mark: ' + note.textContent);
     const plain = doc.querySelector('[data-bind=theme]').closest('.card');
     assert(card.offsetHeight === plain.offsetHeight, 'Not as tall as a row without a line (颜色模式): ' + card.offsetHeight + ' / ' + plain.offsetHeight);
-    sel.value = 'compact'; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle();
+    sel.value = 'windows11'; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle();
     const patch = frame.contentWindow.testMessages.filter(m => m.type === 'patchSettings').at(-1);
-    assert(patch && patch.settings.menuStyle === 'compact', 'Not posted: ' + JSON.stringify(patch && patch.settings.menuStyle));
+    assert(patch && patch.settings.menuStyle === 'windows11', 'Not posted: ' + JSON.stringify(patch && patch.settings.menuStyle));
     for (const [why, says] of [['windows10', 'Windows 10 的菜单都是紧凑样式'], ['highContrast', '高对比度主题下，菜单都是紧凑样式'], ['env', '设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式']]) {
       current().menuStyleForced = why; frame.contentWindow.testRefresh(); await settle();
-      assert(sel.disabled && card.classList.contains('disabled') && !note.hidden && note.textContent === says, why + ': disabled ' + sel.disabled + ', line: ' + note.textContent);
+      assert(sel.disabled && card.classList.contains('disabled') && note.offsetHeight && !mark.offsetWidth && note.textContent === says, why + ': disabled ' + sel.disabled + ', line: ' + note.textContent);
     }
     current().menuStyleForced = null; frame.contentWindow.testRefresh(); await settle();
-    assert(!sel.disabled && !card.classList.contains('disabled') && note.hidden && note.textContent === '', 'Not on again: ' + note.textContent);
+    assert(!sel.disabled && !card.classList.contains('disabled') && !note.offsetHeight && mark.offsetWidth && note.textContent === info, 'Not on again: ' + note.textContent);
   });
   await test('字体 lists 默认 and the installed families, each in its face, and posts the choice (feedback #208)', async () => {
     doc = await reset();

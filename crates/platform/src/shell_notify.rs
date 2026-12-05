@@ -104,9 +104,9 @@ impl ShellChangeWatch {
     }
 
     /// Frees the shared memory behind one delivered message (`SHCNRF_NewDelivery`). Of the
-    /// payload only the event is read, and only to count it (`take_seen`): any event means
-    /// "look again".
-    pub fn release(wparam: usize, lparam: isize) {
+    /// payload only the event is read: it is counted (`take_seen`) and returned. Any event
+    /// means "look again"; [`icons_changed`] says which ones are about icons.
+    pub fn release(wparam: usize, lparam: isize) -> u32 {
         let handle = HANDLE(wparam as *mut core::ffi::c_void);
         let mut pidls: *mut LPITEMIDLIST = std::ptr::null_mut();
         let mut event = 0i32;
@@ -120,7 +120,15 @@ impl ShellChangeWatch {
             }
         }
         note_seen(event as u32);
+        event as u32
     }
+}
+
+/// True for the notices after which Explorer reads icons again: a file association changed
+/// (`SHCNE_ASSOCCHANGED`, which installers send when they are done) or an image of the system
+/// image list changed (`SHCNE_UPDATEIMAGE`).
+pub fn icons_changed(event: u32) -> bool {
+    event & (SHCNE_ASSOCCHANGED | SHCNE_UPDATEIMAGE) as u32 != 0
 }
 
 impl Drop for ShellChangeWatch {
