@@ -748,13 +748,19 @@ impl App {
             && to != from
             && let Some(dir) = from.parent().map(Path::to_path_buf)
         {
-            let (f, t) = (from.clone(), to.clone());
+            let (f, t, typed) = (from.clone(), to.clone(), name.to_string());
             let work = move || rename_on_disk(&f, &t, same);
             self.on_share_thread(dir, work, move |app, done, shown| {
                 if done.is_ok() {
                     app.renamed(item, &from, &to, same);
                 }
                 shown(app);
+                // Another file has the name, which only the server knew: the box comes back
+                // with the reason, as `reopen_refused_name` does for a local folder.
+                let taken = matches!(done, Err(RenameError::Exists));
+                if taken && app.reopen_name_box(item, &typed, &Self::name_taken(), false) {
+                    return;
+                }
                 app.rename_outcome(item, old, &new_name, portal, done.map(|()| to));
             });
             return;
@@ -940,6 +946,12 @@ impl App {
         let Some(why) = refused.or_else(|| extension.then(Self::extension_hint)) else {
             return false;
         };
+        self.reopen_name_box(item, name, &why, extension)
+    }
+
+    /// The name box of `item` opens again over `name` with `why` under it
+    /// (`reopen_refused_name`, and a share's answer that another file has the name).
+    fn reopen_name_box(&mut self, item: ItemId, name: &str, why: &str, extension: bool) -> bool {
         let asked = (item, name.to_string());
         let again = self.refused_reopened.take().is_some_and(|a| a == asked);
         let ours = desktop::window_pid(desktop::foreground_window()) == std::process::id();
@@ -965,7 +977,7 @@ impl App {
             return false;
         }
         crate::rename::set_active_text(name);
-        crate::rename::show_hint(&why);
+        crate::rename::show_hint(why);
         if extension {
             // The hint asks for one more Enter: that one takes the name.
             self.ext_change_asked = Some((item, name.trim().to_string()));
