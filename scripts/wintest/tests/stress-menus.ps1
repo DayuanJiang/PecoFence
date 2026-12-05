@@ -16,7 +16,8 @@
 #   Z  menus-08  the menu of 500 selected files is built fast, and its Copy takes them all
 #   X  menus-13  the fence menu's 新建 has the kinds of files Explorer's 新建 makes
 #   H  menus-21  a name another file has keeps the name box open with a line under it
-#   M            the fence menu and the tray menu in the look of Windows 11's menus (rows 32 DIPs apart and
+#   M            with 菜单样式 set to Windows 11 (the part chooses it; the other parts run with the default,
+#                紧凑): the fence menu and the tray menu in the look of Windows 11's menus (rows 32 DIPs apart and
 #                the rounded highlight, by pixels, light and dark); Windows' classic menus with
 #                PECOFENCE_CLASSIC_MENUS set, which stands in for Windows 10 and a high-contrast theme;
 #                every popup window of these menus has its outer shape (DWM's small round corners) before
@@ -554,6 +555,7 @@ if (SmOn 'M') {
     return [pscustomobject]@{ n = $n; top = $(if ($first -lt 0) { -1 } else { $first + $row.T }); round = $round; edge = $edge }
   }
   function SmLook() { return "$(@(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'popup menu look' }) | Select-Object -Last 1)" }
+  Pf settings set menuStyle windows11 | Out-Null
   foreach ($mode in 'light', 'dark') {
     $hot = 0xEC; $back = 0xF9; if ($mode -eq 'dark') { $hot = 0x3D; $back = 0x2C }
     Pf settings set theme $mode | Out-Null
@@ -636,6 +638,7 @@ if (SmOn 'M') {
   $null = Crop 'menus-look-classic-fence' ([math]::Max(0, $r1.L - 12)) ([math]::Max(0, $r1.T - 12)) ($r1.R - $r1.L + 24) ([int](300 * $s))
   SmEsc
   Check 'M with PECOFENCE_CLASSIC_MENUS set the fence menu is Windows'' classic one, and the log says why' ($r1 -and $r2 -and ($r2.T - $r1.T) -lt [int](28 * $s) -and $look -match 'look="classic"' -and $look -match 'PECOFENCE_CLASSIC_MENUS') "rows $($r2.T - $r1.T) px apart; log: $($look -replace '^.*popup menu look', '')"
+  Pf settings set menuStyle compact | Out-Null
   $null = DeskClick 1300 600
 }
 

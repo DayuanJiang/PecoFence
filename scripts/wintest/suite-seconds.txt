@@ -271,11 +271,11 @@ sort-chevron	70
 st-launch-alt	32
 st-launch-box	31
 st-launch-count	35
-st-launch-dip	64
 st-launch-folder	45
 st-launch-folder4	31
 st-launch-many	56
 st-launch-pointer	131
+st-launch-still	64
 st-looks-rename	38
 st-scroll-bar	39
 st-scroll-end	39

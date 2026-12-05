@@ -9,6 +9,15 @@
 //!              `<entry> hang`: that entry point never returns
 //!              `<entry> slow <ms>`: that entry point takes that long and then goes on as
 //!              usual (a slow extension, feedback #251)
+//!              `<entry> unload <ms> [<us>]`: for that long the entry point loads a copy of
+//!              this DLL (`pf_shellext_spin.dll` beside it, made by the steps), runs a
+//!              function of it for `us` microseconds (200), 48 calls deep, and unloads it
+//!              again, over and over: an extension whose helper DLL comes and goes while
+//!              the menu is built (feedback #276)
+//!   popup.txt  a number: the handler's entry is a submenu of that many entries with a
+//!              separator after it, as the cascaded menu of an archiver (feedback #275)
+//!   invoke-info.txt  (any content) InvokeCommand also writes a line `InvokeInfo` with what
+//!              the host passed: size, flags, window class, directory, show command, point
 //! Entry points: DllMain (while the DLL is loaded), DllGetClassObject, Initialize,
 //! QueryContextMenu, InvokeCommand, CopyCallback.
 //!
@@ -56,10 +65,16 @@ const CLSID_FAULT: Guid = Guid(
 unsafe extern "system" {
     fn GetModuleFileNameW(module: isize, buffer: *mut u16, size: u32) -> u32;
     fn GetCurrentThreadId() -> u32;
+    fn LoadLibraryW(name: *const u16) -> isize;
+    fn FreeLibrary(module: isize) -> i32;
+    fn GetProcAddress(module: isize, name: *const u8) -> Option<unsafe extern "system" fn(u32)>;
 }
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn GetClassNameW(window: isize, buffer: *mut u16, size: i32) -> i32;
     fn InsertMenuW(menu: isize, position: u32, flags: u32, id: usize, text: *const u16) -> i32;
+    fn AppendMenuW(menu: isize, flags: u32, id: usize, text: *const u16) -> i32;
+    fn CreatePopupMenu() -> isize;
 }
 
 /// This DLL's module handle, from `DllMain`.
@@ -120,8 +135,42 @@ fn enter(entry: &str, detail: &str) {
             std::thread::sleep(std::time::Duration::from_secs(3600));
         }
     }
-    if wait == Some("slow") {
+    if wait == Some("unload") {
+        // For that long: a copy of this DLL under another name is loaded, a function of it
+        // runs for a moment and the copy is unloaded again, as an extension that loads a
+        // helper DLL for one call does.
         let ms = words.next().and_then(|w| w.parse::<u64>().ok()).unwrap_or(0);
+        let spin_us = words.next().and_then(|w| w.parse::<u32>().ok()).unwrap_or(200);
+        let helper: Vec<u16> = folder()
+            .join("pf_shellext_spin.dll")
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        let mut rounds = 0u32;
+        while std::time::Instant::now() < end {
+            // SAFETY: plain FFI calls; the name ends with a zero.
+            unsafe {
+                let module = LoadLibraryW(helper.as_ptr());
+                if module == 0 {
+                    break;
+                }
+                if let Some(spin) = GetProcAddress(module, c"pf_spin".as_ptr().cast()) {
+                    spin(spin_us);
+                }
+                FreeLibrary(module);
+            }
+            rounds += 1;
+        }
+        log(entry, &format!("helper DLL loaded and unloaded {rounds} times in {ms} ms"));
+        return;
+    }
+    if wait == Some("slow") {
+        let ms = words
+            .next()
+            .and_then(|w| w.parse::<u64>().ok())
+            .unwrap_or(0);
         log(entry, &format!("taking {ms} ms"));
         std::thread::sleep(std::time::Duration::from_millis(ms));
         return;
@@ -169,13 +218,72 @@ struct HookVtbl {
     base: UnknownVtbl,
     copy: unsafe extern "system" fn(This, isize, u32, u32, *const u16, u32, *const u16, u32) -> u32,
 }
-/// The start of CMINVOKECOMMANDINFO.
+/// CMINVOKECOMMANDINFOEX; the fields after `icon` are there when `size` says so.
 #[repr(C)]
 struct InvokeInfo {
     size: u32,
     mask: u32,
     window: isize,
     verb: *const u8,
+    parameters: *const u8,
+    directory: *const u8,
+    show: i32,
+    hot_key: u32,
+    icon: isize,
+    title: *const u8,
+    verb_w: *const u16,
+    parameters_w: *const u16,
+    directory_w: *const u16,
+    title_w: *const u16,
+    point: [i32; 2],
+}
+
+/// What the host passed to InvokeCommand, for `invoke-info.txt`.
+unsafe fn invoke_info(info: *const InvokeInfo) -> String {
+    // SAFETY: the shell hands a valid CMINVOKECOMMANDINFO of the size it states; the strings
+    // are null-terminated where they are not null.
+    unsafe {
+        let i = &*info;
+        let ansi = |p: *const u8| {
+            if p.is_null() || (p as usize) >> 16 == 0 {
+                return "(null)".to_string();
+            }
+            std::ffi::CStr::from_ptr(p.cast())
+                .to_string_lossy()
+                .into_owned()
+        };
+        let wide = |p: *const u16| {
+            if p.is_null() || (p as usize) >> 16 == 0 {
+                return "(null)".to_string();
+            }
+            let n = (0..).take_while(|&k| *p.add(k) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+        };
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(i.window, class.as_mut_ptr(), 64).max(0) as usize;
+        let ex = i.size as usize >= std::mem::size_of::<InvokeInfo>();
+        format!(
+            "size={} mask={:#x} window={:#x} class={} directory=[{}] show={} hotkey={} directoryW=[{}] parametersW=[{}] point={:?}",
+            i.size,
+            i.mask,
+            i.window,
+            String::from_utf16_lossy(&class[..n]),
+            ansi(i.directory),
+            i.show,
+            i.hot_key,
+            if ex {
+                wide(i.directory_w)
+            } else {
+                "(no EX)".into()
+            },
+            if ex {
+                wide(i.parameters_w)
+            } else {
+                "(no EX)".into()
+            },
+            if ex { i.point } else { [0, 0] },
+        )
+    }
 }
 
 /// A COM object without state: only its vtable. They live for the whole process, so the
@@ -291,7 +399,45 @@ unsafe extern "system" fn query_menu(
     if flags & CMF_DEFAULTONLY != 0 {
         return 0;
     }
-    let text: Vec<u16> = "PF fault test\0".encode_utf16().collect();
+    const MF_POPUP: u32 = 0x10;
+    const MF_SEPARATOR: u32 = 0x800;
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let entries = std::fs::read_to_string(folder().join("popup.txt"))
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        .filter(|n| (1..=64).contains(n));
+    if let Some(entries) = entries {
+        // SAFETY: the shell's menu and a submenu made here, which the shell's menu owns
+        // from the insert on; the texts outlive the calls.
+        unsafe {
+            let sub = CreatePopupMenu();
+            for k in 0..entries {
+                let text = wide(&format!("PF popup entry {}", k + 1));
+                AppendMenuW(sub, 0, (first + k) as usize, text.as_ptr());
+            }
+            let text = wide("PF popup test");
+            InsertMenuW(
+                menu,
+                index,
+                MF_BYPOSITION | MF_POPUP,
+                sub as usize,
+                text.as_ptr(),
+            );
+            InsertMenuW(
+                menu,
+                index + 1,
+                MF_BYPOSITION | MF_SEPARATOR,
+                0,
+                std::ptr::null(),
+            );
+        }
+        log(
+            "QueryContextMenu",
+            &format!("a submenu of {entries} entries"),
+        );
+        return entries as Hresult;
+    }
+    let text = wide("PF fault test");
     // SAFETY: the shell's menu; the text outlives the call.
     unsafe { InsertMenuW(menu, index, MF_BYPOSITION, first as usize, text.as_ptr()) };
     // One command id used.
@@ -305,6 +451,10 @@ unsafe extern "system" fn invoke(_: This, info: *const InvokeInfo) -> Hresult {
     if verb >> 16 != 0 {
         enter("InvokeCommand", "a verb by name");
         return E_FAIL;
+    }
+    if folder().join("invoke-info.txt").exists() {
+        // SAFETY: as above.
+        log("InvokeInfo", &unsafe { invoke_info(info) });
     }
     enter("InvokeCommand", &format!("command {verb}"));
     S_OK
@@ -340,10 +490,40 @@ unsafe extern "system" fn copy(
 pub unsafe extern "system" fn DllMain(module: isize, reason: u32, _: *mut c_void) -> i32 {
     const DLL_PROCESS_ATTACH: u32 = 1;
     if reason == DLL_PROCESS_ATTACH {
+        // The copy loaded by `unload` (pf_shellext_spin.dll) records nothing.
+        let mut name = [0u16; 520];
+        // SAFETY: buffer of the stated length.
+        let n = unsafe { GetModuleFileNameW(module, name.as_mut_ptr(), 520) };
+        if String::from_utf16_lossy(&name[..n as usize]).ends_with("_spin.dll") {
+            return 1;
+        }
         MODULE.store(module, Ordering::Relaxed);
         enter("DllMain", "");
     }
     1
+}
+
+/// Runs for `us` microseconds, 48 calls deep in this DLL (the helper copy's function, see
+/// `unload`): a thread stopped meanwhile has that many return addresses of this DLL on its
+/// stack.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn pf_spin(us: u32) {
+    nested(48, us);
+}
+
+#[inline(never)]
+fn nested(depth: u32, us: u32) -> u32 {
+    if depth == 0 {
+        let end = std::time::Instant::now() + std::time::Duration::from_micros(us as u64);
+        while std::time::Instant::now() < end {
+            std::hint::spin_loop();
+        }
+        return 0;
+    }
+    // Called through a pointer the compiler cannot see through, with work after the call:
+    // every level stays a call of its own.
+    let next: fn(u32, u32) -> u32 = std::hint::black_box(nested);
+    std::hint::black_box(next(depth - 1, us)) + 1
 }
 
 #[unsafe(no_mangle)]

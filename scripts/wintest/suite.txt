@@ -44,6 +44,12 @@ desktop-input-C    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=
 showdesk-nofocus   1   ec2    release show-desktop-window-without-focus.ps1
 # Feedback #254: another program minimizes the fences; each one restores itself.
 fence-minimized    1   ec2    release fb254-fence-minimized.ps1
+# Feedback #266: the fences that float while the desktop is shown stay under the taskbar (one that
+# hides itself) and under other programs' always-on-top windows.
+showdesk-taskbar   2   ec2    release fb266-floating-under-taskbar.ps1
+# Feedback #300: Settings opened after a click on the taskbar while Windows shows the desktop; the
+# fences do not stand over the windows that come back.
+showdesk-settings  2   ec2    release fb300-settings-after-show-desktop.ps1
 showdesk-dblclick  1   vm     release owner-showdesktop-dblclick.ps1
 showdesk-win10     4   vm     release issues-vm-win10-ontop.ps1
 menu-sendto        2   vm     release issues-vm-sendto.ps1
@@ -234,10 +240,19 @@ issues-conflict    5   ec2    release issues-crash.ps1               --var Part=
 shellext-load      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=A
 shellext-hang      2   ec2    release shellext-fault.ps1             --extra @shellext --var Part=H
 shellext-stall     2   ec2    debug   shellext-fault.ps1             --extra @shellext --var Part=S
-# Feedback #251 (0.5.1): the log splits the wait for an icon's menu into its parts and, from 0.1 s on, names the DLLs the UI thread was in: a test extension that takes 0.4 s is named with 0.4 s; Windows' menu object of the last icon menu is kept as File Explorer keeps the selected icon's, so a folder's menu 8 s later does not wait for Windows' helper processes again (parts T and K fail on 0.5.3). Part L: released after five minutes. Part R measures a box with real programs' extensions.
+# Feedback #251 (0.5.1): the log splits the wait for an icon's menu into its parts and says when the menu was on screen (a test extension that takes 0.4 s shows in both); Windows' menu object of the last icon menu is kept as File Explorer keeps the selected icon's, so a folder's menu 8 s later does not wait for Windows' helper processes again (parts T and K fail on 0.5.3). Part L: released after five minutes. Part R measures a box with real programs' extensions.
 menu-wait          2   ec2    release 251-menu-wait.ps1              --extra @shellext
 menu-wait-long     7   manual release 251-menu-wait.ps1              --var Part=L
 menu-wait-real     2   manual release 251-menu-wait.ps1              --var Part=R
+# Feedback #276 (0.5.4 only): no thread looks at the UI thread while an icon menu is built (menu-wait's part T checks that). By hand: a test extension whose helper DLL is loaded and unloaded while the menu is built (0.5.4 ended in two of eight runs, about once in 280,000 unloads), and 200 menus in a row, made for a box with real programs' menu extensions.
+menu-wait-unload   2   manual release 251-menu-wait.ps1              --extra @shellext --var Part=U
+menu-wait-many     4   manual release 251-menu-wait.ps1              --var Part=M
+# Feedback #275 (0.5.3): a row of the icon menu that opens a submenu of 8 to 15 entries is no separator: another program's cascaded menu (the test extension with popup.txt) stays next to a separator in both menu styles and its entries run, and 「移动到栅栏」 stays with nine fences (7 of 17 checks fail on 0.5.4). Part R: the real Bandizip and 7-Zip.
+submenu-kept       2   ec2    release 275-submenu-kept.ps1           --extra @shellext
+submenu-kept-real  1   manual release 275-submenu-kept.ps1           --var Part=R
+# Mail of 2026-12-01 (Open in Directory Opus): a chosen entry of Windows or of another program gets the icon's folder as Explorer gives its own: %W in an entry's command line and the working directory of the program it starts, also of a script run with 使用 PowerShell 运行 (five checks fail on 0.5.4); %1 %L %V %I, a DDE entry and Windows' own entries as before. Part O: Directory Opus installed.
+icon-menu-verbs    1   ec2    release icon-menu-verbs.ps1            --extra @shellext
+icon-menu-verbs-opus 3 manual release icon-menu-verbs.ps1            --var Part=O
 # Feedback #269 (0.5.2): a program's handler for its own kind of file that faults is not called by the start; the menu built in the background is for one file.
 shellext-kind      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=K
 owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scripts/wintest/assets/old-examples
@@ -465,7 +480,10 @@ st-launch-pointer  3   ec2    release stress-launch.ps1              --var Part=
 st-launch-box      1   ec2    release stress-launch.ps1              --var Part=G
 # GitHub #284, feedback #268 (0.5.2, 0.5.3): the UAC prompt of a program opened from a fence is in front, for every way of opening (pf's own prompt: the box needs no other state).
 uac-prompt         3   uac    release 284-uac-prompt.ps1
-st-launch-dip      1   ec2    release stress-launch.ps1              --var Part=P
+# Feedback #296 (0.5.4): an icon opens from a fence as Windows itself opens the file (a kind with one program, with two and no pick, with none, a shortcut), and the log names the kind of file.
+fb296-open-kinds   1   ec2    release fb296-open-with.ps1
+# An icon that is opened stays still (the dip of 0.5.2 to 0.5.4 is gone): by a double-click, Enter, in the list and details views, by Windows' single click.
+st-launch-still    1   ec2    release stress-launch.ps1              --var Part=P
 stress-menus       5   ec2    release stress-menus.ps1
 # Stress round 2026-11-27, looks of the icons in a fence (launch-13 on).
 st-looks-rename    1   ec2    release stress-looks.ps1               --var Part=R
@@ -535,8 +553,10 @@ stress-perf-W      1   ec2    debug   stress-perf.ps1                --var Part=
 review3-marquee    3   ec2    debug   review3-marquee.ps1
 # Feedback #258 (0.5.2): the text of the fence menu and the tray menu is in Windows' own menu font with the font smoothing Windows is set to (English menus were in Microsoft YaHei UI with ClearType forced); a Chinese menu keeps the Han face (parts F and S fail on 0.5.2).
 fb258-menu-font    1   ec2    release fb258-menu-font.ps1
-# 菜单样式 (the owner's request after feedback #258): the command line and the settings page switch the fence menu and the tray menu between 「Windows 11」 (the look of Windows 11's menus) and 「紧凑」 (the menus Windows draws), from the next menu on; kept over a restart; PECOFENCE_CLASSIC_MENUS still forces classic and the row is off with the reason.
+# 菜单样式 (the owner's request after feedback #258): the command line and the settings page switch the fence menu and the tray menu between 「紧凑」 (the menus Windows draws; the default) and 「Windows 11」 (the look of Windows 11's menus), from the next menu on; kept over a restart; PECOFENCE_CLASSIC_MENUS still forces classic and the row is off with the reason.
 menu-style-switch  2   ec2    debug   menu-style-switch.ps1
+# 菜单样式 is 「紧凑」 by default (the owner's decision of 2026-12-02): on a first start the fence menu, the tray menu and the menu of an icon have the same rows; the Windows 11 look that 0.5.4 saved as its default is read as 紧凑 once, a pick afterwards holds; 紧凑 saved by 0.5.4 and a file of 0.5.3 without the key (part D fails on 0.5.4; the migration needs a build numbered 0.5.5 or later, an earlier one checks that the file is left alone).
+menu-default       3   ec2    release menu-default.ps1
 # 设置窗口的说明文字: the rows' lines of text are tips of info marks (real pointer and keyboard, 简体中文 and Deutsch, light and dark).
 settings-info-tips 5   ec2    debug   settings-info-tips.ps1
 # 栅栏间距 in Settings (GitHub #269 item 4, PR #289): 1 px and 2 px in the list, a gap that is no preset shows as itself by its size, fences rest 1, 2 and 5 px apart.
@@ -551,3 +571,7 @@ start-menu-drop    1   ec2    release fb253-start-menu-drop.ps1
 round1201-meeting  2   ec2    release round1201-meeting.ps1
 # The same round: in a folder fence on a share (feedback #267) an icon is opened (GitHub #284) while the menu object of the last icon menu is kept (feedback #251). Needs the share \\localhost\pfmeet (the steps' header).
 round1201-meeting-share 3 manual release round1201-meeting.ps1          --var Part=S
+# Feedback #290: a program installed again with another icon (stand-ins built in the steps: the program file replaced, its shortcut written again, uninstalled and installed, an .ico the shortcut names replaced, a program on the desktop itself) shows the new icon in the fence when the shortcut is written and, at the latest, when Windows' desktop shows it after the installer's SHCNE_ASSOCCHANGED; the icon of a program that was not replaced is not read again (on e91a7171 the old icons stay until PecoFence is started again).
+new-icon           1   ec2    release fb290-new-icon.ps1
+# Feedback #270: a window of another program inside Explorer's desktop window, above the icon view, takes the right-click on the empty desktop (no Windows menu) while a left press still counts as the bare desktop; the log names that window once per class (the three log checks fail on 0.5.4).
+fb270-foreign-win  1   ec2    release fb270-foreign-desktop-window.ps1

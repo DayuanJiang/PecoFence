@@ -786,8 +786,8 @@
         <select data-bind="theme"><option value="followWindowsMode">跟随 Windows 模式</option><option value="followAppMode">跟随应用模式</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE700;</span><div><div class="t">菜单颜色</div><div class="s">托盘菜单，以及栅栏和图标的右键菜单</div></div></div>
         <select data-bind="menuColor"><option value="followMode">跟随颜色模式</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
-      <div class="card" id="menuStyleCard"><div class="l"><span class="ic">&#xE8FD;</span><div><div class="t">菜单样式</div><div class="s keep" hidden></div></div></div>
-        <select data-bind="menuStyle"><option value="windows11">Windows 11</option><option value="compact">紧凑</option></select></div>
+      <div class="card" id="menuStyleCard"><div class="l"><span class="ic">&#xE8FD;</span><div><div class="t">菜单样式</div><div class="s">栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角</div></div></div>
+        <select data-bind="menuStyle"><option value="compact">紧凑</option><option value="windows11">Windows 11</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE8D3;</span><div><div class="t">文字颜色</div><div class="s">图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：每个栅栏按它背后壁纸的明暗选深色或浅色</div></div></div>
         <select data-bind="labelColor"><option value="auto">自动</option><option value="white">白色</option><option value="black">黑色</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE8E4;</span><div><div class="t">标题对齐</div></div></div>
@@ -1305,12 +1305,13 @@
     const forced = state.menuStyleForced, menuStyle = document.querySelector('[data-bind=menuStyle]');
     menuStyle.disabled = !!forced;
     document.getElementById('menuStyleCard').classList.toggle('disabled', !!forced);
-    // The line under the title is there only while the row is off, and says why.
+    // The row's line is behind its info mark; while the row is off it is in the row and says why.
     const menuStyleWhy = document.querySelector('#menuStyleCard .s');
-    menuStyleWhy.hidden = !forced;
+    menuStyleWhy.classList.toggle('more', !forced);
     menuStyleWhy.textContent = forced === 'windows10' ? t("Windows 10 的菜单都是紧凑样式")
       : forced === 'highContrast' ? t("高对比度主题下，菜单都是紧凑样式")
-      : forced === 'env' ? t("设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式") : '';
+      : forced === 'env' ? t("设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式")
+      : t("栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角");
     // 实时帧率 has a say only while 动态壁纸实时渲染 is on.
     document.getElementById('liveRealtimeCard').hidden = !glass;
     document.getElementById('liveFpsCard').hidden = !glass || !(settings.liveWallpaper && settings.liveWallpaper.realtime);
