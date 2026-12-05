@@ -13,8 +13,9 @@
 //!   [`Line::Ready`] with [`VERSION`]: on another version PecoFence uses no helper in that run.
 //! * `pecofence-shell.exe --verb properties|runas --dumps <folder>`: one [`Selection`] line on
 //!   its standard input, then it does that one thing (属性 for the selection; 以管理员身份运行 for a
-//!   shortcut to a Store app) and ends by itself when the window it opened is gone. Its exit
-//!   code is one of the `EXIT_*` values; its standard output carries [`Line::Log`] only.
+//!   shortcut to a Store app) and ends by itself when what it started is over (a property
+//!   sheet holds the process reference while it is open). Its exit code is one of the
+//!   `EXIT_*` values; its standard output carries [`Line::Log`] only.
 //!
 //! Either way the process ends itself at once when its standard input closes: that is how it
 //! ends with PecoFence, however PecoFence ended.
