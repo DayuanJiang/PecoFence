@@ -1,7 +1,7 @@
 //! Config persistence: atomic writes, `.bak` rotation, daily backups, load fallbacks (plan §7.5).
 
 use crate::geometry::MAX_DIP;
-use crate::model::{Config, ItemSourceSpec, NormGeometry, SCHEMA_VERSION};
+use crate::model::{Config, ItemSourceSpec, MenuStyle, NormGeometry, SCHEMA_VERSION};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -115,6 +115,44 @@ pub struct LoadReport {
     pub locked: Option<PathBuf>,
     /// How long the load waited for files held open by another program.
     pub waited: std::time::Duration,
+    /// Where the 菜单样式 of the outcome comes from.
+    pub menu_style: MenuStyleFrom,
+}
+
+/// Where the 菜单样式 of a loaded configuration comes from (the app's start log).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MenuStyleFrom {
+    /// No file, or a file from before the setting (0.5.3 and earlier): the default, 紧凑.
+    #[default]
+    Default,
+    /// The file said Windows 11 because that was 0.5.4's default: read as 紧凑 ([`migrate`]).
+    MigratedOnce,
+    /// What the file says.
+    Chosen,
+}
+
+/// The first version with 菜单样式. Its default was the Windows 11 look, and its first save
+/// wrote `menuStyle: windows11` into every file: in a file it saved, that value is no choice.
+const MENU_STYLE_SINCE: &str = "0.5.4";
+/// The first version whose 菜单样式 is 紧凑 unless the user chose otherwise.
+const COMPACT_MENUS_SINCE: &str = "0.5.5";
+
+/// [`MenuStyleFrom`] of `cfg` as its file has it (before [`migrate`]), for version `ours`. A
+/// build numbered before [`COMPACT_MENUS_SINCE`] (a development build of 0.5.4) migrates
+/// nothing: it saves files under that number, so every start would take the value back.
+fn menu_style_from(cfg: &Config, ours: &str) -> MenuStyleFrom {
+    let saved_before = |version| matches!(&cfg.saved_by, Some(by) if newer_version(version, by));
+    match cfg.settings.menu_style {
+        MenuStyle::Compact if cfg.saved_by.is_none() || saved_before(MENU_STYLE_SINCE) => {
+            MenuStyleFrom::Default
+        }
+        MenuStyle::Windows11
+            if saved_before(COMPACT_MENUS_SINCE) && !newer_version(COMPACT_MENUS_SINCE, ours) =>
+        {
+            MenuStyleFrom::MigratedOnce
+        }
+        _ => MenuStyleFrom::Chosen,
+    }
 }
 
 /// A failed [`ConfigStore::save`]: the step that failed (a fixed name, safe to log) and why.
@@ -187,13 +225,18 @@ impl ConfigStore {
 
     /// Reads and validates any config file (import / backup restore), with the reason on error.
     pub fn parse_file(path: &Path) -> Result<Config, ReadError> {
+        Self::parse_as_saved(path).map(migrate)
+    }
+
+    /// [`Self::parse_file`] before [`migrate`].
+    fn parse_as_saved(path: &Path) -> Result<Config, ReadError> {
         let text = fs::read_to_string(path).map_err(ReadError::Io)?;
         // Windows PowerShell 5.1 `Set-Content -Encoding utf8` and Notepad can add a BOM.
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let cfg: Config =
             serde_json::from_str(text).map_err(|e| ReadError::Invalid(e.to_string()))?;
         validate(&cfg).map_err(ReadError::Invalid)?;
-        Ok(migrate(cfg))
+        Ok(cfg)
     }
 
     /// Writes the config as pretty JSON to an arbitrary path (export).
@@ -287,12 +330,16 @@ impl ConfigStore {
         report: &mut LoadReport,
     ) -> Result<Config, ReadError> {
         loop {
-            match Self::parse_file(path) {
+            match Self::parse_as_saved(path) {
                 Err(e) if e.locked() && std::time::Instant::now() < deadline => {
                     std::thread::sleep(LOCK_RETRY);
                     report.waited += LOCK_RETRY;
                 }
-                other => return other,
+                Ok(cfg) => {
+                    report.menu_style = menu_style_from(&cfg, env!("CARGO_PKG_VERSION"));
+                    return Ok(migrate(cfg));
+                }
+                Err(e) => return Err(e),
             }
         }
     }
@@ -933,8 +980,21 @@ pub fn lint(cfg: &Config) -> Vec<Lint> {
     out
 }
 
-/// Schema migration chain, and choices this version no longer offers.
-pub fn migrate(mut cfg: Config) -> Config {
+/// Schema migration chain, choices this version no longer offers, and a default of an earlier
+/// version that the file holds as if it were a choice.
+pub fn migrate(cfg: Config) -> Config {
+    migrate_as(cfg, env!("CARGO_PKG_VERSION"))
+}
+
+/// [`migrate`] as version `ours` does it.
+fn migrate_as(mut cfg: Config, ours: &str) -> Config {
+    // 菜单样式 is 紧凑 by default since 0.5.5 (the item menu is always Windows' own, so all three
+    // menus look alike). A file 0.5.4 saved says Windows 11 whether or not the user chose it,
+    // so it takes the new default, once: the next save is this version's, and from then on
+    // the file's value is the user's (`savedBy` is the mark; a return to 0.5.4 sets it back).
+    if menu_style_from(&cfg, ours) == MenuStyleFrom::MigratedOnce {
+        cfg.settings.menu_style = MenuStyle::Compact;
+    }
     if cfg.schema_version < SCHEMA_VERSION {
         cfg.schema_version = SCHEMA_VERSION;
     }
@@ -1548,6 +1608,104 @@ mod tests {
         let peek = migrate(c).settings.peek;
         assert_eq!(peek.hotkey, PeekHotkey::WinShiftSpace);
         assert_eq!(peek.chosen_hotkey().to_string(), "Ctrl+Shift+F");
+    }
+
+    /// `sample()` as version `saved_by` wrote it, with `menuStyle` as given (`None`: no key,
+    /// as every version before 0.5.4 saved it), read back as its file is.
+    fn saved_menu_style(saved_by: Option<&str>, style: Option<&str>) -> Config {
+        let mut json = serde_json::to_value(sample()).unwrap();
+        match saved_by {
+            Some(by) => json["savedBy"] = by.into(),
+            None => drop(json.as_object_mut().unwrap().remove("savedBy")),
+        }
+        match style {
+            Some(style) => json["settings"]["menuStyle"] = style.into(),
+            None => drop(
+                json["settings"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("menuStyle"),
+            ),
+        }
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn menus_are_compact_by_default_and_the_windows_11_look_0_5_4_saved_is_migrated_once() {
+        use MenuStyleFrom::*;
+        // A first start.
+        assert_eq!(Config::default().settings.menu_style, MenuStyle::Compact);
+        assert_eq!(LoadReport::default().menu_style, Default);
+        // (saved by, menuStyle in the file) as 0.5.5 reads it.
+        for (by, style, from, reads_as) in [
+            // Before the setting: no key, the default.
+            (Some("0.5.3"), None, Default, MenuStyle::Compact),
+            (None, None, Default, MenuStyle::Compact),
+            // 0.5.4 wrote its default into every file: 紧凑 once.
+            (
+                Some("0.5.4"),
+                Some("windows11"),
+                MigratedOnce,
+                MenuStyle::Compact,
+            ),
+            // 紧凑 in a file of 0.5.4 was chosen there.
+            (Some("0.5.4"), Some("compact"), Chosen, MenuStyle::Compact),
+            // Saved by this version or a later one: the user's.
+            (
+                Some("0.5.5"),
+                Some("windows11"),
+                Chosen,
+                MenuStyle::Windows11,
+            ),
+            (
+                Some("0.6.0"),
+                Some("windows11"),
+                Chosen,
+                MenuStyle::Windows11,
+            ),
+            (Some("0.5.5"), Some("compact"), Chosen, MenuStyle::Compact),
+            // A file written by hand, without `savedBy`: what it says.
+            (None, Some("windows11"), Chosen, MenuStyle::Windows11),
+        ] {
+            let cfg = saved_menu_style(by, style);
+            assert_eq!(menu_style_from(&cfg, "0.5.5"), from, "{by:?} {style:?}");
+            assert_eq!(
+                migrate_as(cfg, "0.5.5").settings.menu_style,
+                reads_as,
+                "{by:?} {style:?}"
+            );
+        }
+        // The pick after the migration holds over later updates: the file is 0.5.5's then.
+        let mut picked = migrate_as(saved_menu_style(Some("0.5.4"), Some("windows11")), "0.5.5");
+        picked.settings.menu_style = MenuStyle::Windows11;
+        picked.saved_by = Some("0.5.5".into());
+        for later in ["0.5.5", "0.5.6", "0.6.0"] {
+            let read = migrate_as(picked.clone(), later);
+            assert_eq!(read.settings.menu_style, MenuStyle::Windows11, "{later}");
+        }
+        // A build still numbered 0.5.4 saves as 0.5.4: it leaves such a file alone.
+        let cfg = saved_menu_style(Some("0.5.4"), Some("windows11"));
+        assert_eq!(menu_style_from(&cfg, "0.5.4"), Chosen);
+        assert_eq!(
+            migrate_as(cfg, "0.5.4").settings.menu_style,
+            MenuStyle::Windows11
+        );
+    }
+
+    #[test]
+    fn the_load_says_where_the_menu_style_comes_from() {
+        let store = ConfigStore::new(tmpdir("menu-style-from"));
+        assert_eq!(store.load_reporting().1.menu_style, MenuStyleFrom::Default);
+        let mut c = sample();
+        c.settings.menu_style = MenuStyle::Windows11;
+        c.saved_by = Some(env!("CARGO_PKG_VERSION").into());
+        store.save(&c).unwrap();
+        let (outcome, report) = store.load_reporting();
+        assert_eq!(report.menu_style, MenuStyleFrom::Chosen);
+        assert_eq!(
+            outcome.into_config().settings.menu_style,
+            MenuStyle::Windows11
+        );
     }
 
     #[test]
