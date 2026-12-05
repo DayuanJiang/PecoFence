@@ -33,8 +33,11 @@ pub(super) fn focus_session(view: &RefCell<Option<FenceViewState>>, hwnd: HWND) 
         // fence that takes the keys without a press (hover select, Tab): typing goes on.
         const VK_RBUTTON: u32 = 0x02;
         let pressed = window::key_down(msg::VK_LBUTTON) || window::key_down(VK_RBUTTON);
+        // The same when no window has the keyboard: this Peek began while the Start menu was in
+        // front, which kept the keyboard from the dimmer, and the press has just closed it
+        // (`anchor::follow_shell_flyout`).
         if pressed
-            && crate::peek_search::has_keyboard()
+            && (crate::peek_search::has_keyboard() || desktop::foreground_window().0.is_null())
             && let Ok(guard) = view.try_borrow()
             && let Some(v) = guard.as_ref()
         {

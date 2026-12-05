@@ -176,9 +176,12 @@ impl GrabEdges {
             *c.borrow_mut() = Some(class.clone());
             Ok(class)
         })?;
-        let handler: MessageHandler = Box::new(move |_hwnd, m, _wparam, lparam| match m {
+        let handler: MessageHandler = Box::new(move |hwnd, m, _wparam, lparam| match m {
             msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
             msg::WM_NCHITTEST => {
+                // The Start menu in front: like its fence, the frame takes the press that may
+                // follow as an ordinary window, so that the press closes the Start menu.
+                crate::anchor::follow_shell_flyout(&[hwnd]);
                 if PROBING.with(Cell::get) {
                     return Some(msg::HTTRANSPARENT);
                 }

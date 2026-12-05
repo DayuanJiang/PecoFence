@@ -149,6 +149,52 @@ pub fn foreground_window() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
+/// `GetWindowBand(hwnd, band)`.
+type GetWindowBand = unsafe extern "system" fn(HWND, *mut u32) -> windows_core::BOOL;
+
+/// `GetWindowBand` is in user32.dll since Windows 8 and is not documented: it is looked up
+/// at run time, so that the program still starts on a Windows that has none.
+fn get_window_band() -> Option<GetWindowBand> {
+    static PROC: std::sync::OnceLock<Option<GetWindowBand>> = std::sync::OnceLock::new();
+    *PROC.get_or_init(|| {
+        let name = to_wide("user32.dll");
+        // SAFETY: loading a system DLL by name from System32 and looking up an export; the
+        // transmute matches the signature of that export.
+        unsafe {
+            let dll = LoadLibraryExW(
+                PCWSTR(name.as_ptr()),
+                None,
+                LOAD_LIBRARY_SEARCH_SYSTEM32 as u32,
+            );
+            if dll.0.is_null() {
+                return None;
+            }
+            let proc = GetProcAddress(dll, PCSTR(c"GetWindowBand".as_ptr().cast()))?;
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                GetWindowBand,
+            >(proc))
+        }
+    })
+}
+
+/// The band of windows `hwnd` stands in, 0 for no window or where Windows does not say.
+/// Ordinary windows, the desktop and the taskbar are in band 1; Windows keeps the bands above
+/// it for its own shell: 2 for programs with UI access, 4 for Quick settings and the
+/// notification center, 5 for Task View, 6 for the Start menu, 13 for Search opened with Win+S
+/// (measured on build 26100).
+pub fn window_band(hwnd: HWND) -> u32 {
+    let mut band = 0u32;
+    let Some(get) = get_window_band() else {
+        return 0;
+    };
+    // SAFETY: plain FFI call with an out-pointer to a local.
+    if hwnd.0.is_null() || !unsafe { get(hwnd, &mut band) }.as_bool() {
+        return 0;
+    }
+    band
+}
+
 pub fn window_from_point(x: i32, y: i32) -> HWND {
     // SAFETY: plain FFI call.
     unsafe { WindowFromPoint(POINT { x, y }) }

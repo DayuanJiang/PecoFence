@@ -643,8 +643,9 @@ function ClearFences() {
   return $n
 }
 # The Start menu's or Search's window in front, also the hidden one that holds the keyboard
-# while Start loads: a press on a fence does not take the keyboard from it (the icon is
-# selected, the keys go to Start), a click on the desktop does. On boxes fresh from an image
+# while Start loads: up to 0.5.5 a press on a fence did not take the keyboard from it (the
+# icon was selected, the keys went to Start; tests/start-menu-press.ps1 holds that it does
+# now), a click on the desktop does on every build. On boxes fresh from an image
 # that window had the foreground when a job began (polish-undo), or took it each time the
 # fence in front was deleted (polish-drop), and every key of the steps went there.
 function DeskFront() {

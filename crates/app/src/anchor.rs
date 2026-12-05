@@ -567,6 +567,60 @@ fn is_shell_popup(class: &str) -> bool {
     class == "XamlExplorerHostIslandWindow"
 }
 
+/// The band of ordinary windows (`desktop::window_band`).
+const ORDINARY_BAND: u32 = 1;
+
+thread_local! {
+    /// The fences that are ordinary windows for now (`follow_shell_flyout`).
+    static ORDINARY_FENCES: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The fences follow the windows of the shell's own bands: while the Start menu, Search, Quick
+/// settings or another window above the ordinary band has the foreground, the `fences` given
+/// (and the frames outside their edges, `shadow::GRAB_EDGE_CLASS`) become ordinary windows to
+/// Windows (no `WS_EX_NOACTIVATE`); once another window is in front, every window that was
+/// made one is a no-activate window again. Returns how many windows changed.
+///
+/// A press on a no-activate window leaves such a window open and in front, and from there
+/// Windows refuses the fence's SetForegroundWindow in every form (at the press, inside
+/// WM_MOUSEACTIVATE, after an injected event, with the input queues attached): the icon was
+/// selected, the Start menu stayed, and F2 and the typed name went into its search box. A
+/// press on an ordinary window ends the Start menu before the press arrives, as on Windows'
+/// own desktop, and the fence's usual SetForegroundWindow at the press is granted. Windows
+/// reads the style as the button goes down: cleared in the hit test of the press itself it
+/// comes too late. So the style follows the foreground when that changes (every fence: the
+/// foreground event and the poll of `DesktopAnchor`) and at each hit test (the fence or the
+/// frame under the pointer). What the fence answers to WM_MOUSEACTIVATE and its place among
+/// the windows stay as they are.
+pub fn follow_shell_flyout(fences: &[HWND]) -> usize {
+    let flyout = desktop::window_band(desktop::foreground_window()) > ORDINARY_BAND;
+    // The style calls send the window messages: no borrow is held across them.
+    if !flyout {
+        let back = ORDINARY_FENCES.with(|o| std::mem::take(&mut *o.borrow_mut()));
+        for &fence in &back {
+            let fence = HWND(fence as *mut core::ffi::c_void);
+            // A fence that was deleted meanwhile is gone, or its handle another window's.
+            let class = desktop::class_name(fence);
+            if class == FENCE_CLASS || class == crate::shadow::GRAB_EDGE_CLASS {
+                desktop::set_ex_style(fence, desktop::ex_style(fence) | style::EX_NOACTIVATE);
+            }
+        }
+        return back.len();
+    }
+    let mut made = 0;
+    for &fence in fences {
+        let ex = desktop::ex_style(fence);
+        // A debug build's fences for UI Automation are ordinary windows all the time.
+        if ex & style::EX_TOOLWINDOW == 0 || ex & style::EX_NOACTIVATE == 0 {
+            continue;
+        }
+        desktop::set_ex_style(fence, ex & !style::EX_NOACTIVATE);
+        ORDINARY_FENCES.with(|o| o.borrow_mut().push(fence.0 as isize));
+        made += 1;
+    }
+    made
+}
+
 thread_local! {
     /// The window that came to the front last, of any program (`note_front`).
     static FRONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
@@ -1596,9 +1650,26 @@ impl DesktopAnchor {
         false
     }
 
+    /// Every fence's no-activate style follows the window in front (`follow_shell_flyout`).
+    fn fences_follow_flyout(&self, seen_by: &'static str) {
+        let fences: Vec<HWND> = self.fences.iter().map(|(fence, _)| *fence).collect();
+        let changed = follow_shell_flyout(&fences);
+        if changed > 0 {
+            let front = desktop::foreground_window();
+            tracing::info!(
+                fences = changed,
+                seen_by,
+                front_class = %desktop::class_name(front),
+                front_band = desktop::window_band(front),
+                "the foreground went to or from a window of the shell's own bands: while one is in front the fences take a press as ordinary windows"
+            );
+        }
+    }
+
     pub fn on_foreground(&mut self, hwnd: HWND) {
         self.last_foreground = hwnd.0 as isize;
         self.last_foreground_at = Instant::now();
+        self.fences_follow_flyout("foreground event");
         if let Some(callback) = self.on_foreground_changed.as_ref() {
             callback(hwnd);
         }
@@ -2845,6 +2916,8 @@ impl DesktopAnchor {
                 if front.0 as isize == self.last_foreground {
                     return;
                 }
+                // A change that came without an event: a window of our own in front, or none.
+                self.fences_follow_flyout("foreground poll");
                 if front.0.is_null() {
                     // No window in front (a window closed, nothing else was activated): the
                     // click that brings the desktop back may come without an event.

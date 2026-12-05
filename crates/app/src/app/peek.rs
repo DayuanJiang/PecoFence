@@ -635,12 +635,15 @@ impl App {
         let peeking = self.peek.as_ref().filter(|p| !p.is_closing());
         // A note's editor or a name box the same press opened has the keyboard by now.
         let from_box = crate::peek_search::has_keyboard();
-        let taken = from_box && peeking.is_some_and(|p| p.take_keys_from_box());
+        // No window has it: the press closed the Start menu this Peek began under.
+        let from_nobody = desktop::foreground_window().0.is_null();
+        let taken = (from_box || from_nobody) && peeking.is_some_and(|p| p.take_keys_from_box());
         tracing::info!(
             peeking = peeking.is_some(),
             from_box,
+            from_nobody,
             taken,
-            "peek: a fence was pressed while the search box had the keyboard; the keys go to that fence"
+            "peek: a fence was pressed while the search box or no window had the keyboard; the keys go to that fence"
         );
     }
 
