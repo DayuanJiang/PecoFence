@@ -370,7 +370,7 @@ if (SmOn 'A') {
   # Windows' own letter still answers: R opens the properties
   $m = SmItemMenu '月度报告.txt'; Start-Sleep -Milliseconds 600
   [G]::Press(0x52); Start-Sleep -Milliseconds 2000
-  $dlg = @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -eq 'pecofence' })
+  $dlg = @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -eq 'pecofence-shell' })
   Check 'A R still opens Windows'' Properties' ($dlg.Count -ge 1) "dialogs: $(@($dlg | ForEach-Object { [W]::Title($_) }) -join ', ')"
   foreach ($w in $dlg) { [W]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
   Start-Sleep -Milliseconds 600; SmEsc; $null = DeskClick 1300 600

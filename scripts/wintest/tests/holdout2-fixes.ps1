@@ -456,7 +456,8 @@ Chord 0x5B 0x44; Start-Sleep -Seconds 2
 $m = RClickItem Sel2 'h2-sel-b'
 $picked = MenuPick '^Properties'
 $pr = $null
-for ($k = 0; $k -lt 20 -and -not $pr; $k++) { $pr = ProcTops '#32770' 'pecofence' | Select-Object -First 1; Start-Sleep -Milliseconds 300 }
+# The sheet is a window of the shell helper (pecofence-shell.exe), where 属性 opens.
+for ($k = 0; $k -lt 20 -and -not $pr; $k++) { $pr = ProcTops '#32770' 'pecofence-shell' | Select-Object -First 1; Start-Sleep -Milliseconds 300 }
 Start-Sleep -Milliseconds 800
 $s2 = FenceGet Sel2
 if ($pr) { [L]::MoveWindow($pr, $s2.windowRect.x + 40, $s2.windowRect.y + 20, 380, 480, $true) | Out-Null }

@@ -16,7 +16,7 @@ function FRect($t) { return (FenceGet $t).windowRect }
 function Park() { ParkMouse 1100 830 }
 # Empty desktop for the clicks and double-clicks, found again whenever the layout may differ.
 function Free() { $p = FreeSpot 1100 650; if ($p) { return $p }; return @(1100, 650) }
-function PropsWin() { return @([W]::Tops('#32770') | Where-Object { [W]::Title($_) -match 'Properties' -and [W]::ProcOf($_) -eq 'pecofence' }) }
+function PropsWin() { return @([W]::Tops('#32770') | Where-Object { [W]::Title($_) -match 'Properties' -and [W]::ProcOf($_) -eq 'pecofence-shell' }) }
 function WaitProps($sec = 6) { for ($i = 0; $i -lt $sec * 5; $i++) { $p = @(PropsWin); if ($p.Count) { return $p[0] }; Start-Sleep -Milliseconds 200 }; return [IntPtr]::Zero }
 function OpenNote($tag, $x, $y, $w, $h) {
   $f = "$PfRun\$tag.txt"; Set-Content $f "window $tag" -Encoding ASCII

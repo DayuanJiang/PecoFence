@@ -95,7 +95,7 @@ function UaEnd($where) {
 # After a way: Windows' box about a prompt that was ended from outside, an open menu, a Peek.
 function UaTidy() {
   Start-Sleep -Milliseconds 400
-  foreach ($d in @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -eq 'pecofence' })) { [W]::PostMessageW($d, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+  foreach ($d in @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -match '^pecofence(-shell)?$' })) { [W]::PostMessageW($d, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
   CloseMenus
   for ($i = 0; $i -lt 3 -and [G]::IsWindowVisible([G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value)); $i++) { [G]::Press(0x1B); Start-Sleep -Milliseconds 500 }
   Start-Sleep -Milliseconds 300
