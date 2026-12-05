@@ -86,7 +86,8 @@ function ExtForget() {
 function ExtPids($regex = 'QueryContextMenu') { return @(ExtLines $regex | ForEach-Object { if ($_ -match 'host=(\S+) pid=(\d+)') { "$($Matches[1]):$($Matches[2])" } } | Select-Object -Unique) }
 function ShLog($regex) { return (@(Get-Content (PfLogPath) -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match $regex }) | Select-Object -Last 1) }
 function ShSame() { $p = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1; return [bool]($p -and $p.Id -eq $script:ShPid) }
-function ShOwn($texts) { return ($texts -match $Own -and $texts -match 'Delete' -and $texts -match 'Properties' -and $texts -notmatch 'PF fault test|PF popup test|Send to') }
+# PecoFence's entries alone (an icon's menu and Peek's): its own Cut, Copy and Properties, and none of Windows'.
+function ShOwn($texts) { return ($texts -match $Own -and $texts -match 'Properties ~ Alt\+Enter' -and $texts -notmatch 'PF fault test|PF popup test|Send to') }
 # Windows' part is there: the extension's row, Send to, and a Cut and a Copy (Windows' rows, which choose PecoFence's own commands).
 function ShWhole($texts) { return ($texts -match 'PF (fault|popup|drawn) test' -and $texts -match 'Send to' -and $texts -match '\bCut\b' -and $texts -match '\bCopy\b') }
 # Fresh data: PecoFence and its helpers gone, the marker and the files of the cell before gone,
@@ -149,7 +150,7 @@ function ShOpen($way = 'file') {
 }
 # Where an item of "Sh" is (the fence shows names without their extension).
 function ShPt($file) { return (ItemPt 'Sh' ($file -replace '\.(txt|lnk|cmd|bin)$', '')) }
-function ShTexts($m) { if ($m -ne [IntPtr]::Zero) { return (MenuTexts $m) }; return 'no menu' }
+function ShTexts($m) { $t = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { 'no menu' }; Log "menu: $t"; return $t }
 # Closes the menu and a Peek with its search.
 function ShClose() {
   CloseMenus
