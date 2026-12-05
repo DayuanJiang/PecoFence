@@ -221,7 +221,9 @@ impl Package {
             let root = roots
                 .next()
                 .filter(|s| list::valid_plain_name(s))
-                .ok_or("Missing plugin.json")?;
+                .ok_or_else(|| {
+                    pecofence_core::i18n::text("压缩包里没有 plugin.json。").to_string()
+                })?;
             if roots.next().is_some() {
                 return Err("Multiple plugin manifests".into());
             }
@@ -263,7 +265,7 @@ pub(super) fn prepare(source: PathBuf) -> Result<Prepared> {
         .contents
         .iter()
         .find(|(name, _)| name == "plugin.json")
-        .ok_or("Missing plugin.json")?;
+        .ok_or_else(|| pecofence_core::i18n::text("压缩包里没有 plugin.json。").to_string())?;
     let entry = list::Entry {
         manifest: web_manifest(bytes)?,
         files: package.files,

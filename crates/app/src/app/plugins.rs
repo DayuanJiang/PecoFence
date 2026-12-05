@@ -150,9 +150,18 @@ fn clear_unconfirmed_folders(
     previously_writable: bool,
     writes: bool,
 ) -> bool {
-    writes
-        && !previously_writable
-        && config.drop_plain_secrets(|plugin, key| plugin == id && key == "__folders") > 0
+    if !writes || previously_writable {
+        return false;
+    }
+    let dropped = config.drop_plain_secrets(|plugin, key| plugin == id && key == "__folders");
+    if dropped > 0 {
+        tracing::info!(
+            id,
+            dropped,
+            "plugins: folders read became readwrite, the folders picked before are dropped"
+        );
+    }
+    dropped > 0
 }
 
 impl LocalRestore {
@@ -553,7 +562,10 @@ impl Plugins {
         }
         if let Some(mine) = self.installed.get(id) {
             if !mine.local_source {
-                return Err(format!("{id}: already installed from the store"));
+                return Err(i18n::format(
+                    "插件商店的“{0}”已经装在这台电脑上。请先卸载它，或者给本地插件换一个 id。",
+                    &[id.to_string()],
+                ));
             }
             return Ok(Some(mine.manifest.version.clone()));
         }
@@ -564,7 +576,10 @@ impl Plugins {
             || self.index.as_ref().is_some_and(|i| i.get(id).is_some())
             || self.root.join(id).exists()
         {
-            return Err(format!("{id}: plugin ID already in use"));
+            return Err(i18n::format(
+                "“{0}”这个 id 已经被插件商店里的插件占用，请给本地插件换一个 id。",
+                &[id.to_string()],
+            ));
         }
         Ok(None)
     }
@@ -668,6 +683,10 @@ impl Plugins {
                 continue;
             }
             let Ok(bytes) = std::fs::read(self.approval(id)) else {
+                tracing::info!(
+                    id,
+                    "plugins: local plugin listed without an approval, not run"
+                );
                 continue;
             };
             let Ok((approved_path, key)) = serde_json::from_slice::<(PathBuf, String)>(&bytes)
@@ -675,6 +694,10 @@ impl Plugins {
                 continue;
             };
             if reg.path != approved_path {
+                tracing::info!(
+                    id,
+                    "plugins: local plugin approved at another path, not run"
+                );
                 continue;
             }
             let request = uuid::Uuid::new_v4();
@@ -1050,7 +1073,11 @@ impl App {
                 Done::Local(request, result) => self.preview_local(request, result),
                 Done::Restored(job, manifest) => {
                     let id = job.id.clone();
-                    if self.plugins.finish_restore(job, manifest) {
+                    // Not as approved: its folder is gone, or its plugin.json is another one.
+                    let as_approved = manifest.is_some();
+                    let runs = self.plugins.finish_restore(job, manifest);
+                    tracing::info!(id, as_approved, runs, "plugins: local plugin checked");
+                    if runs {
                         self.drop_plain_secrets();
                         self.sync_plugin_keys();
                         for fence in self.plugin_fences(&id) {
@@ -1883,6 +1910,7 @@ impl App {
         };
         match picked {
             Ok(Some(source)) => {
+                tracing::info!(folder, "plugins: local source picked");
                 let request = uuid::Uuid::new_v4();
                 self.plugins.local_request = Some(request);
                 self.run_plugin_job(move |done| {
@@ -1898,6 +1926,7 @@ impl App {
     }
 
     fn local_error(&self, why: &str) {
+        tracing::info!(why, "plugins: local plugin not loaded");
         self.settings_error(&i18n::format("无法加载本地插件：{0}", &[why.to_string()]));
     }
 
@@ -1934,7 +1963,10 @@ impl App {
             .official
             .contains_key(&preview.manifest.id)
         {
-            return self.local_error("Plugin ID belongs to a store installation");
+            return self.local_error(&i18n::format(
+                "插件商店的“{0}”已经装在这台电脑上。请先卸载它，或者给本地插件换一个 id。",
+                &[preview.manifest.id.clone()],
+            ));
         }
         p["sourcePath"] = serde_json::json!(preview.source);
         p["archive"] = preview.is_archive().into();
@@ -1955,6 +1987,12 @@ impl App {
             "install"
         });
         host.post_json(&serde_json::json!({"type": "localPluginPreview", "plugin": p}).to_string());
+        tracing::info!(
+            id = preview.manifest.id,
+            archive = preview.is_archive(),
+            again = before.is_some(),
+            "plugins: local plugin read, the question shows"
+        );
         self.plugins.local_preview = Some((preview, before));
     }
 
@@ -1982,7 +2020,10 @@ impl App {
             .plugin(id)
             .map(|p| p.manifest.permissions.commands.clone());
         if self.state.config.plugins.official.contains_key(id) {
-            return self.local_error("Plugin ID belongs to a store installation");
+            return self.local_error(&i18n::format(
+                "插件商店的“{0}”已经装在这台电脑上。请先卸载它，或者给本地插件换一个 id。",
+                &[id.clone()],
+            ));
         }
         let destination = self.plugins.archive_destination.clone();
         let target = if preview.is_archive() {
@@ -2059,6 +2100,12 @@ impl App {
         crate::web_plugin::keep_profile(&id);
         self.ensure_tool_on(pecofence_core::FenceTool::Script);
         self.start_installed_plugin(&id, &fences, true, expected.is_none(), commands.as_deref());
+        // A fence whose plugin did not run (its folder had moved, or its plugin.json asked for
+        // more than was approved) shows no page that could start again: it gets its page now.
+        for &fence in &fences {
+            self.push_tool_view(self.state.host_of(fence));
+        }
+        tracing::info!(id, fences = fences.len(), "plugins: local plugin loaded");
     }
 
     /// The page's actions on the plugin rows.

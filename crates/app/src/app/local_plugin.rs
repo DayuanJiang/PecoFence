@@ -86,12 +86,18 @@ fn web_manifest(bytes: &[u8]) -> Result<list::Manifest> {
         || list::needs_newer_app(&m, env!("CARGO_PKG_VERSION"))
         || !list::valid_plain_name(&m.id)
     {
-        return Err("Select a WebView plugin compatible with this PecoFence version".into());
+        return Err(pecofence_core::i18n::text(
+            "只能加载网页插件，并且它需要的 PecoFence 不能比现在这个版本新。",
+        )
+        .into());
     }
     Ok(m)
 }
 
 pub(super) fn from_dir(path: &Path) -> Result<list::Manifest> {
+    if !path.join("plugin.json").is_file() {
+        return Err(pecofence_core::i18n::text("这个文件夹里没有 plugin.json。").into());
+    }
     let manifest = web_manifest(&read_asset(path, "plugin.json")?)?;
     read_asset(path, manifest.main_file())?;
     read_asset(path, "README.md")?;
