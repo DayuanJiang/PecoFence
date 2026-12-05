@@ -45,6 +45,9 @@
 # Parts: run.sh --var Part=E ... (default: EHWTCLPR). About 16 minutes in all.
 $PfAllowLogErrors = $true
 if (-not $Part) { $Part = 'EHWTCLPR' }
+# Every part but P and V has menus that wait on purpose: for a helper an extension crashes, hangs
+# or holds, up to the 5 s of a menu, or for the start of the helper that takes its place.
+if ($Part -match '[EHWTCLSR]') { $PfAllowSlowUi = 'the test extension crashes, hangs or holds the shell helper: these menus wait for it, or for a new helper, by design' }
 trap { PfTrap $_; continue }
 
 $ExtDir = "$PfRun\ext"
