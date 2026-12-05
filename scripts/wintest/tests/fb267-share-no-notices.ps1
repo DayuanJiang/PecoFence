@@ -190,6 +190,14 @@ if ($Start) {
   $t1 = WaitListed $id 'old-2.txt' $true 10
   $y1 = @(FenceFiles $idy)
   Check 'T started while the server answers: the fences on the share show their files' ($t1 -ge 0 -and $y1 -contains 'y-old.txt') "listed $t1 s after PfStart came back (-1: not within 10 s); mapped drive: $($y1 -join ', ')"
+  # A fence on a share that is not listed a second after the start says 正在读取… ("Loading…"),
+  # and the log says so: with the server there no fence came to say it.
+  $said1 = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'their fences say that they are read' })
+  Check 'T started while the server answers: no fence said that it is being read' ($said1.Count -eq 0) "log lines=$($said1.Count)"
+  $wrT = (FenceGet $id).windowRect
+  function ShareFenceText($name) { return (OcrText ([int]$wrT.x) ([int]$wrT.y) ([int]$wrT.w) ([int]$wrT.h) $name) -replace '\s+', ' ' }
+  # The first reading loads Windows' text recognition, which takes a second or two.
+  $listedText = ShareFenceText 'T-share-fence-listed'
   PfQuit
   ParkMouse
   Scanner 'die 150'
@@ -204,7 +212,15 @@ if ($Start) {
   $shownWin = WaitWin 'PecoFence.Fence' 150
   $shown = [math]::Round($sw.Elapsed.TotalSeconds, 1)
   $fw = WaitWin 'PecoFence.Control' 20 -Hidden
-  Start-Sleep -Seconds 2
+  # Once the fence has faded in, and before the second is over.
+  $wait = 600 - $sw.ElapsedMilliseconds
+  if ($wait -gt 0) { Start-Sleep -Milliseconds $wait }
+  $earlyAt = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+  $early = ShareFenceText 'T-share-fence-early'
+  $wait = 2000 - $sw.ElapsedMilliseconds
+  if ($wait -gt 0) { Start-Sleep -Milliseconds $wait }
+  $at2At = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+  $at2 = ShareFenceText 'T-share-fence-2s'
   Shot 'T-started-without-the-server'
   # One ask waits 20 s at most: the log's longest message says how long the thread really stood.
   $ping = [Th]::MaxPing($fw, 80000)
@@ -217,10 +233,17 @@ if ($Start) {
   Check 'T PecoFence answers within 0.3 s while the share does not' ($ping -lt 300 -and $slow -lt 300) "longest answer $ping ms in the 80 s after the fences showed (one ask waits 20000 at most); longest message of the UI thread in the log $slow ms"
   $hereFiles = @(FenceFiles $idh)
   Check 'T the fence on a folder of this box shows its file' ($hereFiles -contains 'here.txt') "files=$($hereFiles -join ', ')"
+  Check 'T in the first second the fence on the share says nothing' ($earlyAt -lt 1 -and $early -match 'Scans' -and $early -notmatch 'Loading|empty|found') "text in the fence $earlyAt s after the start: '$early'"
+  Check 'T 2 s after the start the fence on the share says that it is being read' ($at2 -match 'Loading') "text in the fence $at2At s after the start: '$at2'"
+  $gaveUp = ShareFenceText 'T-share-fence-gave-up'
+  Check 'T when the network gave up the fence says that the folder cannot be found' ($gaveUp -match 'cannot be found' -and $gaveUp -notmatch 'Loading') "text in the fence after the 80 s: '$gaveUp'"
   for ($k = 0; $k -lt 120 -and -not (ServerUp); $k++) { Start-Sleep -Seconds 1 }
   Check 'T the server is back' (ServerUp) "waited $k s"
   $t = WaitListed $id 'old-2.txt' $true 200
   Check 'T back on the network, the fence on the share shows its files' ($t -ge 0) "listed after $t s; files=$(@(FenceFiles $id) -join ', ')"
+  Start-Sleep -Milliseconds 800
+  $filled = ShareFenceText 'T-share-fence-filled'
+  Check 'T with the files there the fence no longer says that it is being read' ($filled -notmatch 'Loading|cannot be found') "text in the fence: '$filled'"
   Shot 'T-server-back'
 }
 

@@ -491,6 +491,8 @@ pub struct App {
     /// Fences on a folder on a share whose first listing since the start is not back yet:
     /// they say nothing where an empty folder's fence says 此文件夹为空。
     share_unread: HashSet<FenceId>,
+    /// `sync::SHARE_WAIT_SAID` has passed since the start: such a fence says 正在读取… now.
+    share_waits_long: bool,
     /// `TIMER_PORTAL_BACK` is set: a folder shown in a fence is gone (see `sync.rs`).
     portal_back_armed: bool,
     /// Per window: the tab, icon size and height before its icon size changed, and the height
@@ -2420,6 +2422,7 @@ impl App {
             watcher_retry: HashMap::new(),
             share_reads: HashMap::new(),
             share_unread: HashSet::new(),
+            share_waits_long: false,
             portal_back_armed: false,
             icon_size_heights: HashMap::new(),
             apply_to_all_rects: Vec::new(),
@@ -2752,6 +2755,14 @@ impl App {
                 fences = app.share_unread.len(),
                 "folders on a share are read after the start, away from the UI thread"
             );
+            // A share that is there has filled its fence by then (0.3 s in a test), and a
+            // text that flashes is worse than none.
+            let (jobs, control) = (app.light.jobs.clone(), app.control.hwnd().0 as isize);
+            std::thread::spawn(move || {
+                std::thread::sleep(sync::SHARE_WAIT_SAID);
+                let job: light_host::UiJob = Box::new(|app: &mut App| app.say_share_waits());
+                Self::post_job(&jobs, control, job);
+            });
         }
         let mut startup_snapshot = None;
         match startup_backdrops.finish(&app.ctx.theme.borrow(), app.control.hwnd()) {

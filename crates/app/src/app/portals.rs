@@ -49,8 +49,14 @@ impl App {
         let empty = if filtered {
             Some(pecofence_core::i18n::text("没有符合筛选的文件。"))
         } else if self.share_unread.contains(&active) {
-            // Not listed yet: nothing is said about a folder that was not seen.
-            Some("")
+            // Not listed yet: nothing is said about a folder that was not seen, and after a
+            // second that it is being read.
+            let long = self.share_waits_long;
+            Some(if long {
+                pecofence_core::i18n::text("正在读取…")
+            } else {
+                ""
+            })
         } else {
             empty
         };

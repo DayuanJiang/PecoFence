@@ -17,6 +17,10 @@ const PORTAL_BACK_MS: u32 = 1500;
 /// client's directory cache): the pointer coming onto a fence again sooner asks for nothing.
 const SHARE_LISTING_KEPT: Duration = Duration::from_secs(10);
 
+/// How long a fence on a share waits for its first listing since the start before it says
+/// 正在读取….
+pub(super) const SHARE_WAIT_SAID: Duration = Duration::from_secs(1);
+
 /// True for a folder on a share (`\\server\share`, a mapped network drive). Its server may send
 /// no change notices at all (a scanner's or a NAS's share), and asking for it can keep the
 /// caller waiting until the network gives up.
@@ -318,6 +322,22 @@ impl App {
             Err(e) => tracing::warn!(error = %e, "folder on a share: no thread to read it"),
         }
         true
+    }
+
+    /// `SHARE_WAIT_SAID` after the start: the fences on a share that are still not listed say
+    /// 正在读取… where they said nothing.
+    pub(super) fn say_share_waits(&mut self) {
+        self.share_waits_long = true;
+        let waiting: Vec<FenceId> = self.share_unread.iter().copied().collect();
+        if !waiting.is_empty() {
+            tracing::info!(
+                fences = waiting.len(),
+                "folders on a share are not listed yet: their fences say that they are read"
+            );
+        }
+        for id in waiting {
+            self.apply_portal_deco(self.state.host_of(id));
+        }
     }
 
     /// The watch and the listing `read_share_portal` asked for have come: every fence that
