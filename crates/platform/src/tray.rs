@@ -524,6 +524,16 @@ pub struct MenuRow {
     pub sub: Option<(u32, Vec<MenuRow>)>,
 }
 
+/// A hash of all a row shows; of its submenu only the number.
+fn row_key(row: &MenuRow) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let flags = (row.separator, row.grey, row.checked, row.radio, row.default);
+    let sub = row.sub.as_ref().map(|s| s.0);
+    (row.id, &row.text, flags, &row.icon, sub).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// A popup menu built from items; destroyed on drop.
 pub struct PopupMenu {
     hmenu: HMENU,
@@ -534,6 +544,9 @@ pub struct PopupMenu {
     subs: Rc<RefCell<Vec<(u32, HMENU)>>>,
     /// Told the number of such a submenu when it opens ([`PopupMenu::on_submenu`]).
     opens: RefCell<Option<Rc<dyn Fn(u32)>>>,
+    /// What `set_rows` put where last: per level (0: this menu) each row's id and a hash of
+    /// all it shows.
+    shown: RefCell<Vec<(u32, Vec<(u32, u64)>)>>,
     /// Item bitmaps from `icon`, its submenus' included: a menu does not own them.
     bitmaps: RefCell<Vec<HBITMAP>>,
     /// Item tooltips from `tip`: the item id and its text.
@@ -690,6 +703,7 @@ impl PopupMenu {
             part: Cell::new(None),
             subs: Rc::default(),
             opens: RefCell::new(None),
+            shown: RefCell::default(),
             bitmaps: RefCell::default(),
             tips: RefCell::default(),
             keys: RefCell::default(),
@@ -734,7 +748,8 @@ impl PopupMenu {
     /// Puts `rows` in place of the rows this call put there before: with `sub` 0 into this
     /// menu (the first time where the next item would go), else into the submenu of that
     /// number, which a row brought. Works on a menu that is open: Windows resizes and redraws
-    /// it. False: no submenu has that number.
+    /// it at every row that is put in or taken out, so only the rows that differ are touched,
+    /// and one whose state alone changed is changed in place. False: no submenu has that number.
     pub fn set_rows(&self, sub: u32, rows: &[MenuRow]) -> bool {
         let known = self
             .subs
@@ -742,38 +757,67 @@ impl PopupMenu {
             .iter()
             .find(|(n, _)| *n == sub)
             .map(|s| s.1);
-        let (hmenu, start, old) = match (sub, known) {
+        let (hmenu, start) = match (sub, known) {
             (0, _) => {
                 let part = self.part.get();
-                let (start, old) = part.unwrap_or((self.at.get().unwrap_or(self.len()), 0));
+                let start = part.map_or_else(|| self.at.get().unwrap_or(self.len()), |p| p.0);
                 self.part.set(Some((start, rows.len() as u32)));
-                (self.hmenu, start, old)
+                (self.hmenu, start)
             }
-            // SAFETY: plain FFI call on a submenu this menu owns.
-            (_, Some(h)) => (h, 0, unsafe { GetMenuItemCount(Some(h)).max(0) as u32 }),
+            (_, Some(h)) => (h, 0),
             (_, None) => return false,
         };
-        let px = menu_icon_px();
-        for _ in 0..old {
-            // SAFETY: plain FFI call on a menu we own. `RemoveMenu` leaves a row's submenu
-            // alive: a row that still names it gets it back with the rows it has.
-            unsafe {
-                let _ = RemoveMenu(hmenu, start, MF_BYPOSITION as u32);
-            }
+        let now: Vec<(u32, u64)> = rows.iter().map(|r| (r.id, row_key(r))).collect();
+        let mut shown = self.shown.borrow_mut();
+        let slot = shown
+            .iter()
+            .position(|(n, _)| *n == sub)
+            .unwrap_or(shown.len());
+        if slot == shown.len() {
+            shown.push((sub, Vec::new()));
         }
-        for (i, row) in rows.iter().enumerate() {
-            self.insert_row(hmenu, start + i as u32, row, px);
+        let was = std::mem::replace(&mut shown[slot].1, now.clone());
+        drop(shown);
+        // The rows at both ends that stay as they are, and what lies between.
+        let same = |a: &(&(u32, u64), &(u32, u64))| a.0 == a.1;
+        let head = was.iter().zip(&now).take_while(same).count();
+        let (was, now) = (&was[head..], &now[head..]);
+        let tail = was
+            .iter()
+            .rev()
+            .zip(now.iter().rev())
+            .take_while(same)
+            .count();
+        let (gone, new) = (was.len() - tail, now.len() - tail);
+        let in_place = gone == new
+            && was
+                .iter()
+                .zip(now)
+                .take(new)
+                .all(|(a, b)| a.0 == b.0 && a.0 != 0);
+        let (px, at) = (menu_icon_px(), start + head as u32);
+        for (i, row) in rows[head..head + new].iter().enumerate() {
+            self.put_row(hmenu, at + i as u32, row, px, in_place);
+        }
+        // Taken out after the new rows are in: an open menu is never without a row.
+        for _ in 0..if in_place { 0 } else { gone } {
+            // SAFETY: plain FFI call on a menu we own. `RemoveMenu` leaves a row's submenu
+            // alive: a row that still names it has it.
+            unsafe {
+                let _ = RemoveMenu(hmenu, at + new as u32, MF_BYPOSITION as u32);
+            }
         }
         true
     }
 
-    fn insert_row(&self, hmenu: HMENU, pos: u32, row: &MenuRow, px: i32) {
+    /// One row into `hmenu` at `pos`, or in place of the row there.
+    fn put_row(&self, hmenu: HMENU, pos: u32, row: &MenuRow, px: i32, in_place: bool) {
         const MIIM_SUBMENU: u32 = 4;
         const MFS_GRAYED: u32 = 3;
         let mut text = to_wide(&row.text);
         let mut info = MENUITEMINFOW {
             cbSize: size_of::<MENUITEMINFOW>() as u32,
-            fMask: (MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_STRING) as u32,
+            fMask: (MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_STRING | MIIM_BITMAP) as u32,
             fType: if row.separator {
                 MFT_SEPARATOR as u32
             } else {
@@ -787,7 +831,6 @@ impl PopupMenu {
             ..Default::default()
         };
         if let Some(bitmap) = row.icon.as_ref().and_then(|icon| picture_bitmap(icon, px)) {
-            info.fMask |= MIIM_BITMAP as u32;
             info.hbmpItem = bitmap;
             self.bitmaps.borrow_mut().push(bitmap);
         }
@@ -802,16 +845,17 @@ impl PopupMenu {
             let sub = known.unwrap_or_else(|| unsafe { CreatePopupMenu() });
             if known.is_none() {
                 self.subs.borrow_mut().push((*number, sub));
-                for (i, row) in rows.iter().enumerate() {
-                    self.insert_row(sub, i as u32, row, px);
-                }
+                self.set_rows(*number, rows);
             }
             info.fMask |= MIIM_SUBMENU;
             info.hSubMenu = sub;
         }
-        // SAFETY: plain FFI call on a menu we own; `text` outlives it.
+        // SAFETY: plain FFI calls on a menu we own; `text` outlives them.
         unsafe {
-            let _ = InsertMenuItemW(hmenu, pos, true, &info);
+            let _ = match in_place {
+                true => SetMenuItemInfoW(hmenu, pos, true, &info),
+                false => InsertMenuItemW(hmenu, pos, true, &info),
+            };
         }
     }
 
