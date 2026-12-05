@@ -165,10 +165,13 @@ if ($Part -match 'B') {
   $p = Pt 'sm-06'
   $open = Fly 'start'
   # The second click comes 0.38 s after the first, inside Windows' double-click time (0.5 s).
-  # While the Start menu closes, its window takes every click on the screen for about 0.3 s
-  # (measured: from 0.08 to 0.3 s after the click that closed it, over any program's window
-  # and over Windows' own desktop too), so the second click of a fast double-click never
-  # reaches the window under the pointer: Windows' doing, not checked here.
+  # With Windows' animations on (the default on a PC; a Remote Desktop session starts with
+  # them off) the Start menu closes with an animation, and meanwhile its window takes every
+  # click on the screen (measured: from 0.08 to 0.3 s after the click that closed it, over
+  # any program's window and over Windows' own desktop too), so the second click of a fast
+  # double-click never reaches the window under the pointer: 15 of 16 double-clicks 0.1 to
+  # 0.25 s apart opened nothing with the animations on, 49 of 49 opened the file with them
+  # off. Windows' doing, not checked here.
   [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 350
   MDown; Nap 30; MUp
   $note = ''
