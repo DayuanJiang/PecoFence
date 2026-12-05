@@ -106,6 +106,16 @@ impl WebEnvironment {
                 &[&format!("{}://*", crate::web_plugin::SCHEME)],
             );
         tracing::debug!("settings: creating WebView2 environment");
+        // Debug builds: `PECOFENCE_TEST_SLOW_WEBVIEW_MS` keeps this thread that long before the
+        // environment is made, standing in for a WebView2 whose files Windows has not read
+        // since it started (the kit's showdesk-settings-cold).
+        #[cfg(debug_assertions)]
+        if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_WEBVIEW_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         let env = Environment::with_options(&options)?;
         tracing::debug!("settings: WebView2 environment ready");
         Ok(Self { env })

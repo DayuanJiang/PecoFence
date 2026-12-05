@@ -1485,6 +1485,18 @@ impl App {
                         }
                         WM_APP_TRAY => {
                             let ev = tray::decode_tray_message(wparam, lparam);
+                            // Every message but the pointer's moves: a click that opened
+                            // nothing either never reached the icon (the release test of 0.5.5
+                            // clicked beside it, and the log could not say so) or came while
+                            // the App was busy.
+                            if ev.event != msg::WM_MOUSEMOVE {
+                                tracing::debug!(
+                                    event = ev.event,
+                                    x = ev.x,
+                                    y = ev.y,
+                                    "tray icon message"
+                                );
+                            }
                             // Right click (or Shift+F10) = menu; left click (or Enter) =
                             // settings, at once: no double-click action to wait for.
                             if ev.event == tray::TRAY_EVENT_CONTEXTMENU {

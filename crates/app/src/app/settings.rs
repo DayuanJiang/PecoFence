@@ -573,6 +573,7 @@ impl App {
                 host.place_beside(fence);
             }
             host.show_frame();
+            self.own_window_opened();
             if !self.ensure_web_env() {
                 // The tray has said why; the empty frame goes again.
                 host.close();
@@ -601,6 +602,15 @@ impl App {
                     );
                 }
             }
+        }
+    }
+
+    /// The frame of a window of ours is in front and its browser starts next: the fences that
+    /// wait over the raised desktop go back to their place first
+    /// (`DesktopAnchor::own_window_opened`).
+    pub(super) fn own_window_opened(&self) {
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.own_window_opened();
         }
     }
 
