@@ -35,6 +35,8 @@ pub struct ScriptRow {
     pub icon: Option<String>,
     pub tooltip: Option<String>,
     pub action: Option<RowAction>,
+    /// `input=`: the initial UTF-8 value of a one-line input, percent-encoded.
+    pub input: Option<String>,
     /// `refresh=true`: run the script again after the click (and after the action).
     pub refresh: bool,
     /// `slider=0.4` (0 to 1): the cell is a slider at this position. A click or drag on it runs
@@ -222,6 +224,7 @@ fn parse_row(line: &str) -> ScriptRow {
             .filter(|c| !c.is_empty())
             .map(|t| t.replace("\\n", "\n")),
         action,
+        input: get("input").and_then(|s| decode_input(&s)),
         refresh: truthy(get("refresh")),
         slider: get("slider")
             .and_then(|v| v.parse::<f32>().ok())
@@ -255,6 +258,21 @@ fn parse_row(line: &str) -> ScriptRow {
             _ => 0.0,
         },
     }
+}
+
+/// Decodes the percent-encoded UTF-8 value of a script input.
+fn decode_input(value: &str) -> Option<String> {
+    let mut decoded = Vec::with_capacity(value.len());
+    let mut bytes = value.as_bytes().iter().copied();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let digit = |b: u8| (b as char).to_digit(16).map(|n| n as u8);
+            decoded.push(digit(bytes.next()?)? * 16 + digit(bytes.next()?)?);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    String::from_utf8(decoded).ok()
 }
 
 /// `key=value` pairs separated by spaces; a value may be quoted with `"` or `'`. None when
@@ -425,6 +443,21 @@ pub fn click_allowed(action: &RowAction, target: TargetKind, script_allows_run: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_input_decodes_utf8_without_interpreting_it_as_parameters() {
+        let parsed = parse(":: Name | action=name input=%E9%A1%B9%E7%9B%AE%20%7C%20%3A%3A");
+        let ScriptLine::Cells(cells) = &parsed[0] else {
+            panic!("expected cells")
+        };
+        assert_eq!(cells[0].input.as_deref(), Some("项目 | ::"));
+        assert_eq!(cells[0].action, Some(RowAction::Script("name".into())));
+        let parsed = parse("Name | action=name input=%GG");
+        let ScriptLine::Row(row) = &parsed[0] else {
+            panic!("expected row")
+        };
+        assert!(row.input.is_none());
+    }
 
     fn row(line: &str) -> ScriptRow {
         match parse_one(line) {

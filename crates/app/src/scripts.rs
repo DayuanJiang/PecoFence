@@ -122,6 +122,8 @@ pub struct RunEnv {
     pub theme: &'static str,
     /// `PECOFENCE_FENCE`: the fence's id.
     pub fence: String,
+    /// `PECOFENCE_WIDTH`: the content width in DIPs.
+    pub width: u32,
     /// `PECOFENCE_LANGUAGE`: PecoFence's display language (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`,
     /// `de`, `fr`, `es`, `pt-BR`, `ru` or `it`).
     pub language: &'static str,
@@ -148,6 +150,7 @@ fn spawn(path: &Path, env: &RunEnv, stdin: bool) -> Result<std::process::Child, 
             .env("PECOFENCE_DATA", &env.data_dir)
             .env("PECOFENCE_THEME", env.theme)
             .env("PECOFENCE_FENCE", &env.fence)
+            .env("PECOFENCE_WIDTH", env.width.to_string())
             .env("PECOFENCE_LANGUAGE", env.language)
             // A streaming Python script's lines would wait in its buffer otherwise.
             .env("PYTHONUNBUFFERED", "1");
@@ -281,6 +284,21 @@ fn header(path: &Path) -> String {
 /// The first 8 KB of `path` mark it as a streaming script (the tag sits in the header).
 pub fn is_streamable(path: &Path) -> bool {
     pecofence_core::script_output::is_streamable(&header(path))
+}
+
+/// A streaming script can opt into colour mode change messages.
+pub fn notifies_theme(path: &Path) -> bool {
+    header(path).contains("<pecofence.theme>notify</pecofence.theme>")
+}
+
+/// A streaming script can opt into content width change messages.
+pub fn notifies_size(path: &Path) -> bool {
+    header(path).contains("<pecofence.size>notify</pecofence.size>")
+}
+
+/// A streaming script may hide its normal status footer, while failures remain visible.
+pub fn hides_footer(path: &Path) -> bool {
+    header(path).contains("<pecofence.footer>hidden</pecofence.footer>")
 }
 
 /// The first 8 KB of `path` allow its rows to start programs

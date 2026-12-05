@@ -539,6 +539,7 @@ Every run gets these environment variables:
 | `PECOFENCE_DATA` | a folder of this fence's own for what the script keeps: `<config folder>\scripts-data\<fence id>` (`pecofence-cli paths` shows the config folder). PecoFence creates it, and removes it with what is in it at the first start after the fence is deleted (not while a snapshot still has the fence, and not after a start from a backup) |
 | `PECOFENCE_THEME` | `light` or `dark`, PecoFence's theme |
 | `PECOFENCE_FENCE` | the fence's id |
+| `PECOFENCE_WIDTH` | the fence content's width in DIPs |
 | `PECOFENCE_LANGUAGE` | PecoFence's display language: `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `de`, `fr`, `es`, `pt-BR`, `ru` or `it` |
 
 A to-do list kept in a text file and ticked from the fence (Windows PowerShell 5.1 reads a script
@@ -590,6 +591,7 @@ cell takes no `icon=`, and a text that starts with `[ ]` or `[x]` loses that mar
 | `bold=true` | bold text |
 | `image=C:\path\p.png` with `height=80` and `width=250` | a picture in the cell, as tall as `height=` DIPs at most (96 by default) and as wide as `width=` (its own ratio without one), in its own ratio; a click on it is a click on the cell (`action=`). The line takes the height of its tallest picture and the other cells sit in the middle of it, so a picture can have buttons at its right |
 | `dblaction=<value>` | a double-click sends this action (the first click of the double-click already sent `action=`); also on a plain row |
+| `input=<percent-encoded UTF-8>` with `action=<name>` | clicking the cell opens the fence's inline one-line editor; on commit the script receives `<name>:<JSON string>`, while Esc leaves the value unchanged |
 
 A row without sliders or `fill=true` cells goes on to a new line when the next cell does not fit; in a row with them,
 the cells past the right edge are not drawn.
@@ -731,6 +733,14 @@ script is ended at once, so it should also tidy up what an earlier run left when
 script ends by itself, the fence keeps what it showed last (after a
 failure, the error and the exit code), and PecoFence starts the script again at the next
 interval. 立即运行, `refresh=true` and `fence refresh` start it again at once.
+
+A streaming script with `<pecofence.theme>notify</pecofence.theme>` in its header also
+receives `{"type":"theme","value":"dark"}` or `{"type":"theme","value":"light"}` when
+PecoFence changes colour mode. Its initial mode is still `PECOFENCE_THEME`.
+The header `<pecofence.footer>hidden</pecofence.footer>` hides the ordinary script footer
+while the stream runs successfully; failures still show their status.
+A streaming script with `<pecofence.size>notify</pecofence.size>` in its header receives
+`{"type":"size","width":320}` after its fence is resized (width is in DIPs).
 
 In Windows PowerShell, read the input with a stream reader and check it in the loop;
 `[Console]::In.ReadLineAsync()` would block the loop there:
