@@ -3030,6 +3030,9 @@ impl App {
             list.into_iter().take(32).map(PathBuf::from).collect()
         };
         let (shortcuts, files, items) = (take(shortcuts), take(files), paths.len());
+        // The helper process starts now, with PecoFence, so that a right-click in the first
+        // two seconds does not have to start it; what loads the menu extensions comes later.
+        app.shell_host.borrow_mut().start();
         if !app.previous_run_ended_normally() {
             tracing::info!("shell menu not prewarmed: the previous run did not end normally");
         } else if app.windows_menu_off() {
@@ -3037,8 +3040,8 @@ impl App {
         } else if items == 0 {
             tracing::info!("shell menu not prewarmed: no file on the desktop");
         } else {
-            // The helper starts now and builds that one menu unseen, in its own process.
-            let start = app.shell_host.borrow().starter();
+            // Two seconds from now the helper builds that one menu unseen, in its own process.
+            let start = app.shell_host.borrow().prewarmer();
             let spawned = std::thread::Builder::new()
                 .name("shell menu prewarm".into())
                 .spawn(move || {

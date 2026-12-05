@@ -175,6 +175,11 @@ impl Helper {
         }
     }
 
+    /// Nothing was asked of it yet: the prewarm is for a helper like that.
+    fn unasked(&self) -> bool {
+        self.asked == "none" && !self.retired
+    }
+
     /// The request it has not answered, for the log: the one asked last, or the entry it runs.
     fn open(&self) -> &'static str {
         match (self.pending > 0, self.command.is_some()) {
@@ -529,6 +534,9 @@ struct Shared {
     answered: window::Signal,
     /// Posts the message after which the UI thread calls [`ShellHost::events`].
     wake: Box<dyn Fn() + Send + Sync>,
+    /// When this was made, with the App: the log counts the helper's start and the prewarm
+    /// from here.
+    made: Instant,
 }
 
 impl Shared {
@@ -701,36 +709,53 @@ impl ShellHost {
                 state: Mutex::new(state),
                 answered: window::Signal::new(),
                 wake,
+                made: Instant::now(),
             }),
         }
     }
 
+    /// Starts the helper process now, with PecoFence: the process and its `ready`, nothing of
+    /// another program is loaded by that. A right-click in the first seconds finds it running,
+    /// where starting it for that click cost the click 25 ms. Not while Windows' entries are off.
+    pub fn start(&mut self) {
+        let mut state = self.shared.lock();
+        if !state.off && state.helpers.is_empty() {
+            self.shared.start_helper(&mut state, "start");
+        }
+    }
+
     /// For the thread that picks the file of the prewarm two seconds after the start: called
-    /// with that file (none: no prewarm), it starts the helper and has it build one menu unseen.
-    /// Does nothing while Windows' entries are off, or when a right-click has started a helper
-    /// already.
-    pub fn starter(&self) -> impl FnOnce(Vec<PathBuf>) + Send + 'static {
+    /// with that file (none: no prewarm), it has the helper of the start build one menu
+    /// unseen. Not when a right-click came first and that helper has built a menu already, when
+    /// it is gone, or while Windows' entries are off.
+    pub fn prewarmer(&self) -> impl FnOnce(Vec<PathBuf>) + Send + 'static {
         let shared = self.shared.clone();
         move |prewarm| {
             let mut state = shared.lock();
-            if state.off || state.mismatch || !state.helpers.is_empty() {
-                let (off, helpers) = (state.off, state.helpers.len());
+            let (id, off, helpers) = (state.id(), state.off || state.mismatch, state.helpers.len());
+            let Some(h) = state.helpers.last_mut().filter(|h| !off && h.unasked()) else {
                 tracing::info!(
                     off,
                     helpers,
-                    "shell menu not prewarmed: Windows' part is off, or a right-click has started the helper"
+                    "shell menu not prewarmed: Windows' part is off, or a right-click has asked the helper first"
                 );
                 return;
+            };
+            if prewarm.is_empty() {
+                return;
             }
-            let key = shared.start_helper(&mut state, "start");
-            let id = state.id();
-            if let Some(h) = state.helper(key).filter(|_| !prewarm.is_empty()) {
-                h.asked("prewarm");
-                h.send(&Request::Prewarm {
-                    id,
-                    paths: strings(&prewarm),
-                });
-            }
+            let since = |at: Instant| crate::share_log::millis(at.duration_since(shared.made));
+            let (helper_started_ms, prewarm_sent_ms) = (since(h.started), since(Instant::now()));
+            tracing::info!(
+                helper_started_ms,
+                prewarm_sent_ms,
+                "shell helper started with PecoFence; the prewarm is asked of it now"
+            );
+            h.asked("prewarm");
+            h.send(&Request::Prewarm {
+                id,
+                paths: strings(&prewarm),
+            });
         }
     }
 
@@ -1100,7 +1125,12 @@ mod tests {
         let changed =
             |menu: u32| format!(r#"{{"line":"changed","menu":{menu},"sub":0,"entries":[]}}"#);
         // The prewarm's answer is nobody's: it ends the prewarm and no more.
+        assert!(
+            state.helpers[0].unasked(),
+            "a helper nothing was asked of takes the prewarm"
+        );
         state.helpers[0].asked("prewarm");
+        assert!(!state.helpers[0].unasked());
         assert!(!state.on_line(1, r#"{"line":"prewarmed","id":1,"ms":12,"modules":[]}"#));
         assert_eq!(state.helpers[0].open(), "none");
         assert!(state.answer.is_none());
