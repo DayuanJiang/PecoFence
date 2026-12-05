@@ -4,11 +4,16 @@
 # a command took. A job fails on either, so a call that waits for a disk, a share or another
 # program on the UI thread shows in the suite the day it is written.
 #   run.sh --var GuardMs=500 ...    another threshold;  --var GuardMs=0   no guard
+# PecoFence's own start is judged by its line "startup done ms=N" against $GuardStartMs (1 s; a
+# start takes 0.2 to 0.45 s, the first one on a box fresh from its image more): the hang watch
+# runs from 0.05 s into the start, and a start slower than $GuardMs is no frozen window.
 # A steps file that stalls the UI thread on purpose says why in $PfAllowSlowUi. One whose own
 # test program makes a command slow names the commands in $PfAllowSlowCommands (a regex, with
 # the reason in a comment beside it): those commands may take long, a stall still fails the job.
 if (-not (Get-Variable GuardMs -ErrorAction SilentlyContinue)) { $GuardMs = 300 }
 $GuardMs = [int]$GuardMs
+if (-not (Get-Variable GuardStartMs -ErrorAction SilentlyContinue)) { $GuardStartMs = 1000 }
+$GuardStartMs = [int]$GuardStartMs
 $PfAllowSlowUi = ''
 $PfAllowSlowCommands = ''
 if ($GuardMs -gt 0) { $env:PECOFENCE_HANG_MS = "$GuardMs" } else { Remove-Item Env:\PECOFENCE_HANG_MS -ErrorAction SilentlyContinue }
@@ -21,14 +26,21 @@ function GuardFindings() {
   for ($i = 0; $i -lt $lines.Count; $i++) {
     $l = $lines[$i]
     if ($l -match 'UI thread not responding ms=\d+ command="?([^" ]+)') {
-      $cmd = $Matches[1]; $frames = @(); $total = '?'
-      for ($j = $i + 1; $j -lt [Math]::Min($i + 140, $lines.Count); $j++) {
+      $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1
+      for ($j = $i + 1; $j -lt [Math]::Min($i + 600, $lines.Count); $j++) {
         if ($lines[$j] -match '^\s+(pecofence\.exe\+0x[0-9a-f]+)' -and $frames.Count -lt 4) { $frames += $Matches[1] }
+        if ($lines[$j] -match 'UI thread not responding|hang watch started') { break }
+        if ($lines[$j] -match ': startup done ms=(\d+)') { $start = [int]$Matches[1] }
         if ($lines[$j] -match 'UI thread responding again ms=(\d+)') { $total = $Matches[1]; break }
       }
+      # The start itself: the record holds the line "startup done" and ends with the start
+      # (the UI thread answers within $GuardMs of it). The start's own time is judged below.
+      if ($start -ge 0 -and $total -ne '?' -and [int]$total -le $start + $GuardMs) { continue }
       $found += "stall of $total ms in command $cmd at $($frames -join ' < ')"
     } elseif ($l -match 'slow command ms=([\d.]+) command="?(\w+)' -and [double]$Matches[1] -ge $GuardMs -and -not ($PfAllowSlowCommands -and $Matches[2] -match $PfAllowSlowCommands)) {
       $found += "command $($Matches[2]) took $([math]::Round([double]$Matches[1])) ms"
+    } elseif ($l -match ': startup done ms=(\d+)' -and [int]$Matches[1] -ge $GuardStartMs) {
+      $found += "the start took $($Matches[1]) ms (limit $GuardStartMs)"
     }
   }
   # The same record is in the log and in the shareable log.
