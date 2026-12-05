@@ -339,12 +339,8 @@
   .hotkey-win { display: flex; align-items: center; gap: 8px; }
   .hotkey-win input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
   .disabled .hotkey-win { color: var(--text-disabled); }
-  :is(.page, .card) .s.error { color: var(--error); } :is(.page, .card) .s.caution { color: var(--caution); }
+  .card .s.error { color: var(--error); } .card .s.caution { color: var(--caution); }
   #toolsHeld { white-space: pre-line; margin-top: 4px; }
-  #ownScripts { flex-basis: 100%; min-width: 0; }
-  #ownScripts:empty { display: none; }
-  .own-script { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--card-stroke); }
-  .own-script .s { overflow-wrap: anywhere; user-select: text; }
   /* A line that waits (正在检查更新…, 正在下载新版本…) has the small ring Windows shows beside such
      a line: three quarters of a circle in the accent colour, one turn a second. With Windows'
      animations off it stands still. */
@@ -509,13 +505,10 @@
      its name, opens its details: a panel across the list under the row of its card (`dense`
      lets the cards after it stay in that row; Tab goes from the card through its panel before
      the cards to its right). */
-  #pluginsPart h4.pl-section { margin: 14px 0 8px; font-size: 14px; }
+  /* 加载本地插件… stands under the store's cards; the local plugins come under it. */
   #plBy { overflow-wrap: anywhere; }
-  .pl-local-actions label { display: flex; gap: 6px; align-items: center; flex: 1 1 180px; }
-  #plDefaultPath { flex: 1; min-width: 6em; width: 100%; }
-  #plResetPath { margin-inline-start: auto; }
-  #plPathError, #plDestination { overflow-wrap: anywhere; }
-  .pl-local-actions { align-items: center; display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .pl-local-actions { display: flex; margin: 8px 0; }
+  #plLocalList:empty { display: none; }
   #pluginsPart .pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(176px, (100% - 16px) / 3), 1fr)); grid-auto-flow: row dense; gap: 8px; }
   #pluginsPart .pl-grid > .card { border-radius: var(--r-card); }
   #pluginsPart .pl-grid > .card.child { padding-left: 16px; }
@@ -1025,29 +1018,20 @@
       <p class="page-lede">便签、时钟、天气这些小工具来自插件商店，放在栅栏里，和普通栅栏一样可以移动、吸附和收起。连不上插件商店时，已有的便签和时钟照常能用。</p>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xEA86;</span><div><div class="t">小工具</div><div class="s">关闭后，桌面上的小工具都不显示，脚本也全部停下</div><div class="s caution" id="toolsHeld" hidden></div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.enabled"></div></div>
-        <div class="card child"><div class="l"><div><div class="t">用自己的脚本</div><div class="s">运行你选的脚本（PowerShell、Python、批处理等），把它打印的文字显示在栅栏里。脚本最多运行 10 秒（一直运行的除外），不弹出窗口。PecoFence 本身不会为脚本联网</div></div></div><div class="actions"><button id="scriptGuide">写法说明</button><button id="newScript">选择脚本…</button></div><div id="ownScripts"></div></div>
+        <div class="card child"><div class="l"><div><div class="t">用自己的脚本</div><div class="s">运行你选的脚本（PowerShell、Python、批处理等），把它打印的文字显示在栅栏里。脚本最多运行 10 秒（一直运行的除外），不弹出窗口。PecoFence 本身不会为脚本联网</div></div></div><div class="actions"><button id="scriptGuide">写法说明</button><button id="newScript">选择脚本…</button></div></div>
       </div>
       <div id="pluginsPart">
         <h3 id="plugins">插件</h3>
-        <p class="page-lede">插件只能做它列出的事。只有商店插件的每个版本都经过官方检查和审查。点一个插件看详情。</p>
-        <h4 class="pl-section" id="plLocalTitle">本地插件</h4>
-        <div class="pl-local-actions">
-          <button id="plFolder">从文件夹加载…</button><button id="plArchive">从压缩包加载…</button>
-          <label><span>默认路径</span><input type="text" id="plDefaultPath" aria-describedby="plPathError" spellcheck="false"></label>
-          <button id="plBrowse">选择文件夹…</button>
-          <button id="plResetPath">重置</button>
-        </div>
-        <div id="plPathError" class="s" role="alert" hidden></div>
-        <div class="group pl-grid" id="plLocalList" role="group" aria-labelledby="plLocalTitle"></div>
-        <h4 class="pl-section" id="plStoreTitle">插件商店</h4>
-        <div class="group pl-grid" id="pluginList" role="group" aria-labelledby="plStoreTitle"></div>
+        <p class="page-lede">插件只能做它列出的事。商店插件每个版本都经过检查和审查，本地插件没有。点卡片看详情。</p>
+        <div class="group pl-grid" id="pluginList"></div>
+        <div class="pl-local-actions"><button id="plFolder">加载本地插件…</button></div>
+        <div class="group pl-grid" id="plLocalList"></div>
       </div>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE7EF;</span><div><div class="t">允许插件使用 Windows 底层功能</div><div class="s">打开后，声明了要启动程序的插件可以启动它列出的程序。关着时这些插件照常运行，只是不能启动程序</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.allowSystem"></div></div>
       </div>
       <div class="pl-back" id="plBack" hidden><div class="pl-dialog" role="dialog" aria-modal="true" aria-labelledby="plTitle">
         <h4 id="plTitle"></h4><p id="plBy"></p>
-        <p id="plArchiveTarget" hidden><span>解压到</span> <strong id="plDestination"></strong> <button id="plChangeDest">选择文件夹…</button></p>
         <p class="caution" id="plChanged" hidden>插件目录刚刚更新了这个插件，请再看一遍它会做的事。</p>
         <div class="pl-warn" id="plDoesBox"><p>它会做：</p><ul id="plDoes"></ul><p id="plStoreReview">插件只能做这里列出的事，每个版本都经过自动检查和审查。</p></div>
         <div class="pl-warn strict" id="plSystem" hidden><p id="plSystemText"></p><p id="plSystemOff">打开“允许插件使用 Windows 底层功能”后才能用这些功能。</p></div>
@@ -2039,37 +2023,12 @@
   // and dimming apply without them. A child starting with '#' is a button's id.
   const DEPENDENT = [['snapping.guideLines', 'snapping.enabled'], ['#everythingAction', 'tools.everything']];
   // 「小工具」 page.
-  let ownScriptsKey;
-  function renderOwnScripts() {
-    const list = document.getElementById('ownScripts');
-    const scripts = (state.fences || []).filter(f => f.ownScriptPath);
-    const label = t("移除");
-    const key = JSON.stringify([label, scripts.map(f => [f.id, f.ownScriptPath])]);
-    if (key === ownScriptsKey) return;
-    ownScriptsKey = key;
-    const focusIndex = [...list.querySelectorAll('button')].indexOf(document.activeElement);
-    list.replaceChildren(...scripts.map(f => {
-      const row = plEl('div', 'own-script'), info = plEl('div');
-      const path = f.ownScriptPath, name = path.split(/[\\/]/).pop();
-      info.append(plEl('div', 't', name), plEl('div', 's keep', path));
-      const remove = plEl('button', '', label);
-      remove.setAttribute('aria-label', label + ' ' + path);
-      remove.onclick = () => send({type: 'action', name: 'removeOwnScript', fence: f.id, path});
-      row.append(info, remove);
-      return row;
-    }));
-    if (focusIndex >= 0) {
-      const buttons = list.querySelectorAll('button');
-      (buttons[Math.min(focusIndex, buttons.length - 1)] || document.getElementById('newScript')).focus();
-    }
-  }
   function renderTools() {
     // Scripts of an imported configuration wait for the switch: its card says so and lists
     // them, so what would start is read before the switch is turned on.
     const held = state.heldScripts || [], heldEl = document.getElementById('toolsHeld');
     heldEl.hidden = !held.length;
     heldEl.textContent = held.length ? [t("已导入配置。其中的脚本还没有运行。确认这些脚本可信后，在“小工具”页打开“小工具”开关。"), ...held].join('\n') : '';
-    renderOwnScripts();
     renderEverything();
     renderPlugins();
   }
@@ -2108,26 +2067,9 @@
   }
   const plOpen = new Set();
   let plOpenSeq = 0, plAsk = null, plPending = false, plFocus = null, plOpening = null, plDrop = null;
-  const defaultPath = document.getElementById('plDefaultPath');
-  const pathError = document.getElementById('plPathError');
-  let pathEdited = false, localTrigger = null;
-  const saveDefaultPath = value => send({ type: 'action', name: 'pluginLocalPath', value });
-  defaultPath.oninput = () => { pathEdited = true; pathError.hidden = true; defaultPath.removeAttribute('aria-invalid'); };
-  defaultPath.onblur = () => {
-    if (pathEdited) {
-      defaultPath.value = defaultPath.value.trim();
-      saveDefaultPath(defaultPath.value);
-    }
-  };
-  document.getElementById('plBrowse').onclick = () => send({ type: 'action', name: 'pluginLocalBrowse' });
-  document.getElementById('plResetPath').onclick = () => saveDefaultPath('');
-  document.getElementById('plChangeDest').onclick = () => {
-    if (plAsk?.archive) send({type: 'action', name: 'pluginArchiveDestination', token: plAsk.token});
-  };
-  for (const [id, name] of [['plFolder', 'pluginLocalFolder'], ['plArchive', 'pluginLocalArchive']]) {
-    const button = document.getElementById(id);
-    button.onclick = () => { localTrigger = button; send({ type: 'action', name }); };
-  }
+  // 加载本地插件…: the folder dialog, then the question (`localPluginPreview`).
+  let localTrigger = null;
+  document.getElementById('plFolder').onclick = (e) => { localTrigger = e.currentTarget; send({ type: 'action', name: 'pluginLocalFolder' }); };
   function plEl(tag, cls, text) {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -2268,8 +2210,6 @@
     const pl = state.plugins, list = document.getElementById('pluginsPart');
     const localList = document.getElementById('plLocalList'), storeList = document.getElementById('pluginList');
     if (!pl) return;
-    defaultPath.placeholder = pl.documents || '';
-    if (!pathEdited && document.activeElement !== defaultPath) defaultPath.value = state.settings?.tools?.localPluginDefaultPath || '';
     // A setting being typed keeps its box: the list is drawn again when it is left.
     const a = document.activeElement;
     if (list.contains(a) && a.matches('input, select, .hotkey-box.recording')) { plPending = true; return; }
@@ -2293,9 +2233,6 @@
       remove.onclick = () => plAskUninstall(p);
       row.append(message, remove);
       localList.append(row);
-    }
-    for (const [id, release] of pl.missingStore || []) {
-      storeList.append(plEl('div', 's', tf("尚待安装：{0}（{1}）", id, release.version)));
     }
     // By the shown name, so a card stays where it is when it is installed.
     const lang = document.documentElement.lang || undefined;
@@ -2395,7 +2332,6 @@
   // 卸载 asks in the same dialog as 安装.
   function plAskUninstall(p) {
     plAsk = null; plDrop = p;
-    document.getElementById("plArchiveTarget").hidden = true;
     document.getElementById('plTitle').textContent = plRemoveLabel(p);
     document.getElementById('plBy').textContent = p.removalPrompt;
     for (const id of ['plChanged', 'plDoesBox', 'plSystem', 'plToolsOn']) document.getElementById(id).hidden = true;
@@ -2417,8 +2353,6 @@
       || (p.local && (p.local.loopback.length || p.local.lan.length));
     document.getElementById('plDoesBox').classList.toggle('plain', !reaches);
     document.getElementById('plChanged').hidden = !changed;
-    document.getElementById('plArchiveTarget').hidden = !p.archive;
-    document.getElementById('plDestination').textContent = p.destination || '';
     document.getElementById('plTitle').textContent = p.token ? tf("加载“{0}”？", p.name) : p.state === 'confirm' ? tf("更新“{0}”？", p.name) : tf("安装“{0}”？", p.name);
     document.getElementById('plStoreReview').hidden = !!p.token;
     document.getElementById('plBy').textContent = p.token
@@ -4327,16 +4261,6 @@
       bindAll(); bindThemeStyle(); bindCustomTheme(); bindFont(); bindDesktopIcons(); bindRollExpand(); bindIconTint(); renderDependents(); renderFences(); renderRules(); renderLayout(); renderTools(); updateKind(); renderAppearance(); renderDesktopIconsStatus(); renderStartupNote(); renderWindowsDesktopHotkey();
       update = m.update; renderUpdate();
       drawnSoon();
-    } else if (m.type === 'localPluginPath') {
-      if (m.error && m.input !== defaultPath.value) return;
-      pathEdited = !!m.error;
-      pathError.className = m.error ? 's ' + m.tone : 's';
-      pathError.hidden = !m.error;
-      pathError.textContent = m.error || '';
-      defaultPath.setAttribute('aria-invalid', String(!!m.error));
-      if (!m.error) defaultPath.value = m.value || '';
-    } else if (m.type === 'localPluginDestination') {
-      if (plAsk?.token === m.token) document.getElementById('plDestination').textContent = m.path;
     } else if (m.type === 'localPluginPreview') {
       plConfirm(m.plugin, false);
     } else if (m.type === 'pluginPicture') {
