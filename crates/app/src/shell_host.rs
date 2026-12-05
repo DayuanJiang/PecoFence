@@ -339,10 +339,12 @@ impl State {
                 tracing::debug!(pid = h.pid, id, "shell helper: the chosen entry runs");
                 return false;
             }
-            Line::Prewarmed { id, ms, modules } => {
+            Line::Prewarmed { ms, modules, .. } => {
+                // Nobody waits for it: the prewarm is answered when it is, and that is all.
                 tracing::info!(pid = h.pid, ms, in = %"helper", "shell menu prewarmed");
                 log_modules(modules, "Prewarm");
-                *id
+                h.answered();
+                return false;
             }
             Line::Built {
                 id, ms, modules, ..
@@ -1083,6 +1085,11 @@ mod tests {
         };
         let changed =
             |menu: u32| format!(r#"{{"line":"changed","menu":{menu},"sub":0,"entries":[]}}"#);
+        // The prewarm's answer is nobody's: it ends the prewarm and no more.
+        state.helpers[0].asked("prewarm");
+        assert!(!state.on_line(1, r#"{"line":"prewarmed","id":1,"ms":12,"modules":[]}"#));
+        assert_eq!(state.helpers[0].open(), "none");
+        assert!(state.answer.is_none());
         // The build of request 6 missed its deadline; the UI thread now waits for request 7.
         state.helpers[0].pending = 2;
         state.helpers[0].late = true;

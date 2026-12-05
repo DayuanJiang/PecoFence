@@ -906,8 +906,9 @@ mod tests {
         assert!(marker.exists());
         let _ = std::fs::remove_file(&marker);
         // The helper's crash line reads as PecoFence's own, and so does the hang watch's.
-        let crash = "pecofence_platform::crashlog: CRASH (unhandled exception) code=0xc0000005 at=qingshellext64.dll+0x1b7b3 command=\"ItemMenu\" module_owner=\"other\" access=\"read\" stack=  qingshellext64.dll+0x1b7b3\n  pecofence-shell.exe+0x2f1\n";
-        assert_eq!(other_programs_module(crash), Some("qingshellext64.dll"));
+        let crash = "pecofence_platform::crashlog: CRASH (unhandled exception) code=0xc0000005 at=pf_shellext_fault.dll+0x3350 command=\"ItemMenu\" module_owner=\"other\" access=\"read\" stack=  pf_shellext_fault.dll+0x3350\n  pecofence-shell.exe+0x2f1\n";
+        assert_eq!(other_programs_module(crash), Some("pf_shellext_fault.dll"));
+        assert_eq!(crash_field(crash, "command"), Some("ItemMenu"));
         let hang = "t ERROR pecofence_platform::hangwatch: HANG: ending to restart at=YunShellExt64.dll+0x4c2 command=ItemMenu module_owner=other stack=  ntdll.dll+0x1\n";
         assert!(log_records_crash(hang));
         assert_eq!(other_programs_module(hang), Some("YunShellExt64.dll"));
