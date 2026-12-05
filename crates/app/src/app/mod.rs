@@ -4116,15 +4116,7 @@ impl App {
                         if text != name {
                             tracing::info!(%item, "name box: its text changed since Enter, the text it holds now is checked");
                         }
-                        match self.name_box_problem(item, &text) {
-                            Some(why) => {
-                                tracing::info!(%item, "name box stays open after Enter: the name cannot be taken");
-                                if !crate::rename::show_hint(&why) {
-                                    self.toast(why);
-                                }
-                            }
-                            None => crate::rename::end_active(true),
-                        }
+                        self.name_box_enter(item, &text);
                     }
                 }
             }

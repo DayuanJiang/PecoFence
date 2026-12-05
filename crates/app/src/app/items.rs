@@ -843,20 +843,89 @@ impl App {
                     .to_string(),
             );
         }
+        let (new, same) = self.typed_path(item, name)?;
+        // A file on a share is not asked for here: `name_box_enter` asks on a thread.
+        (!same && !crate::state::on_share(&new) && new.exists()).then(Self::name_taken)
+    }
+
+    fn name_taken() -> String {
+        pecofence_core::i18n::text("此文件夹中已有同名项目。").to_string()
+    }
+
+    /// The path the typed `name` gives `item`, and whether it is the item's own file in
+    /// another spelling (case, trailing dots), which is no other file.
+    fn typed_path(&self, item: ItemId, name: &str) -> Option<(PathBuf, bool)> {
+        let it = self.state.item(item)?;
         let old = PathBuf::from(it.path()?);
         let file_name = old.file_name()?.to_string_lossy().into_owned();
         let suffix =
             crate::rename::rename_hidden_suffix(&it.display_name, &file_name, it.is_folder);
-        let new_name = format!("{name}{suffix}");
+        let new_name = format!("{}{suffix}", name.trim());
         let new = old
             .parent()?
             .join(new_name.trim().trim_end_matches(['.', ' ']));
-        // The same file in another spelling (case, trailing dots) is no other file.
         let same = ItemKey::from_path(&new.to_string_lossy())
             == ItemKey::from_path(&old.to_string_lossy());
-        // A file on a share is not asked for here: its rename says so when the name is taken.
-        (!same && !crate::state::on_share(&new) && new.exists())
-            .then(|| pecofence_core::i18n::text("此文件夹中已有同名项目。").to_string())
+        Some((new, same))
+    }
+
+    /// Enter in the name box of `item`, which holds `name`. A name that cannot be taken keeps
+    /// the box open with the reason under it, where the user is looking; any other closes
+    /// the box and is taken. Whether another file on a share has the name is asked on a
+    /// thread (the server may not answer): the box stays open with the name until then.
+    pub(super) fn name_box_enter(&mut self, item: ItemId, name: &str) {
+        let on_share = (self.typed_path(item, name))
+            .filter(|(new, same)| !same && crate::state::on_share(new));
+        if let Some(why) = self.name_box_problem(item, name) {
+            tracing::info!(%item, "name box stays open after Enter: the name cannot be taken");
+            if !crate::rename::show_hint(&why) {
+                self.toast(why);
+            }
+        } else if let Some((new, _)) = on_share {
+            // Another Enter meanwhile asks again; an answer for a box that has closed or holds
+            // another name by then is dropped (`share_name_checked`).
+            let asked = (item, name.to_string());
+            tracing::info!(%item, "name box stays open after Enter: a share is asked whether the name is taken");
+            let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+            std::thread::spawn(move || {
+                let taken = match std::fs::symlink_metadata(&new) {
+                    Ok(_) => Ok(true),
+                    // ERROR_FILE_NOT_FOUND only: `ErrorKind::NotFound` is also a server that
+                    // was not found (os error 53), after a minute of waiting.
+                    Err(e) if e.raw_os_error() == Some(2) => Ok(false),
+                    Err(e) => Err(e.to_string()),
+                };
+                let job: super::light_host::UiJob =
+                    Box::new(move |app: &mut App| app.share_name_checked(asked, taken));
+                Self::post_job(&jobs, control, job);
+            });
+        } else {
+            crate::rename::end_active(true);
+        }
+    }
+
+    /// The share's answer to `name_box_enter`. Taken: the reason under the box, as for a
+    /// local folder. Free: the box closes and the name is taken. No answer from the server:
+    /// the box closes and a notice says that the rename failed.
+    fn share_name_checked(
+        &mut self,
+        asked: (ItemId, String),
+        taken: std::result::Result<bool, String>,
+    ) {
+        // Esc closed the box, or it holds another name by now: this answer is for nothing.
+        if crate::rename::active_item_text(asked.0).as_deref() != Some(asked.1.as_str()) {
+            return;
+        }
+        tracing::info!(item = %asked.0, ?taken, "name box: the share answered");
+        match taken {
+            Ok(true) if crate::rename::show_hint(&Self::name_taken()) => {}
+            Ok(true) => self.toast(Self::name_taken()),
+            Ok(false) => crate::rename::end_active(true),
+            Err(e) => {
+                crate::rename::end_active(false);
+                self.toast(pecofence_core::i18n::format("重命名失败：{0}", &[e]));
+            }
+        }
     }
 
     /// A click on another icon or fence closed the name box of `item` over `name`, which
