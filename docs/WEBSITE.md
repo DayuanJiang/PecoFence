@@ -108,9 +108,12 @@ The build also writes `plugins/`, the plugin store at the app's third address (`
 answers. It is the branch `index` of
 [DayuanJiang/PecoFence-plugins](https://github.com/DayuanJiang/PecoFence-plugins) as that
 repository publishes it, fetched with `git clone`: `index-3.json`, `index.json`, their `.sig`
-files and `<commit>/plugins/<id>/<files>`. The build compares every file `index-3.json` lists
-with its SHA-256 there, and fails with `--strict` when the copy is not whole, as for
-`update.json`. `_headers` makes Cloudflare Pages serve everything under `/plugins/` as
+files and `<commit>/plugins/<id>/<files>`. The clone is made in a temporary folder and checked
+out with line-ending conversion and filters switched off, so the copy has the bytes the signatures
+and hashes were made for whatever Git settings the build machine has (Git for Windows turns line
+ends into CRLF by default), and none of Git's own files enter the site. The build compares every
+file `index-3.json` lists with its SHA-256 there before it copies anything, and fails with
+`--strict` when the copy is not whole, as for `update.json`. `_headers` makes Cloudflare Pages serve everything under `/plugins/` as
 `application/octet-stream` with `no-transform`: the app checks each file's SHA-256, so Cloudflare
 must not rewrite a plugin's HTML page, and such a page must not open as a page of this site.
 Pages answers `…/index.html` with a redirect to its folder, which the app follows.
