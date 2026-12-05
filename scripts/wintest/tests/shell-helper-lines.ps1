@@ -5,8 +5,9 @@
 #      when its input closes
 #   M  the menu of a text file: rows with the verbs open and properties, icons as pixels; 发送到 answers at once
 #      and gets its rows by "changed"; an entry of an older menu does not run; "Copy as path" runs with the
-#      helper's hidden window in front; "idle" follows; "retire" ends an idle helper
-#   Z  a 发送到 zip job: "done" says busy, the retired helper lives until the zip is whole, says "idle" and ends
+#      helper's hidden window in front; a build right after it is built; "idle" follows; "retire" ends an idle helper
+#   Z  a 发送到 zip job: "done" says busy, a build meanwhile is answered "failed" with busy, the retired helper
+#      lives until the zip is whole, says "idle" and ends
 #   V  the single-shot mode: 属性 of one file, of 300 files, of the Recycle Bin and of This PC; a sheet comes to
 #      the front and the process ends when it closes, or at once when its input closes
 #   W  a command that leaves a window open without a count on the process reference (属性 of two files chosen
@@ -139,7 +140,9 @@ if ($Part -match 'M') {
   $d = HelperUntil $p { $_.line -eq 'done' } 8000
   $clip = [Windows.Forms.Clipboard]::GetText()
   Check 'M "Copy as path": accepted, the path is on the clipboard, "done" says in_front' ($a.line -eq 'accepted' -and $clip -eq "`"$file`"" -and $d.in_front -and -not $d.error) "answer: $($a.line); clipboard: $clip; $(ShBrief $d)"
-  $t0 = Get-Date; $i = HelperUntil $p { $_.line -eq 'idle' } 5000
+  $t0 = Get-Date; $b3 = ShBuild $p 25 $file
+  Check 'M a build right after the command, in the second before "idle", is built' ($b3.line -eq 'built' -and @($b3.entries).Count -ge 10) "$($b3.line) with $(@($b3.entries).Count) rows $([int]((Get-Date) - $t0).TotalMilliseconds) ms after done"
+  $i = HelperUntil $p { $_.line -eq 'idle' } 5000
   Check 'M "idle" follows about a second after "done"' ($d.busy -and $i) "busy: $($d.busy); idle after $([int]((Get-Date) - $t0).TotalMilliseconds) ms"
   HelperSend $p '{"request":"retire"}'
   $gone = $p.WaitForExit(3000)
@@ -159,6 +162,9 @@ if ($Part -match 'Z') {
   $t0 = Get-Date
   $a = ShInvoke $p 32 30 $z.id
   $d = HelperUntil $p { $_.line -eq 'done' } 20000
+  Start-Sleep -Milliseconds 1500
+  $busy = ShBuild $p 33 $file
+  Check 'Z a build while the zip is made is answered "failed" with busy' ($busy.line -eq 'failed' -and $busy.error -eq 'busy') (ShBrief $busy)
   HelperSend $p '{"request":"retire"}'
   Start-Sleep -Seconds 2
   $alive = -not $p.HasExited
