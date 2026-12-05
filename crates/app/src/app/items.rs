@@ -85,6 +85,16 @@ pub(super) enum RenameError {
     Io(String),
 }
 
+/// Renames the file `old` to `new` (`same`: the same name in another case) unless a file of
+/// that name is there. On any thread: every call asks the disk, or a share's server.
+fn rename_on_disk(old: &Path, new: &Path, same: bool) -> std::result::Result<(), RenameError> {
+    if !same && new.exists() {
+        return Err(RenameError::Exists);
+    }
+    // Not `std::fs::rename`: that would replace a file created at `new` since the check.
+    shell::rename_no_replace(old, new).map_err(rename_error)
+}
+
 fn rename_error(e: std::io::Error) -> RenameError {
     tracing::warn!(error = %e, "rename failed");
     // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION: another program has the file open. A notice
@@ -192,34 +202,58 @@ impl App {
                 kind.ext.as_str(),
             ),
         };
-        let mut path = dir.join(format!("{base}{ext}"));
-        let mut n = 2;
-        while path.exists() {
-            path = dir.join(format!("{base} ({n}){ext}"));
-            n += 1;
-        }
         use pecofence_platform::shell_new::NewContent;
-        let created = match what {
-            NewItem::Folder => std::fs::create_dir(&path),
-            // `create_new`: a file another program put there since the check is not truncated.
-            NewItem::Text
-            | NewItem::Kind(pecofence_platform::shell_new::NewKind {
-                content: NewContent::Empty,
-                ..
-            }) => std::fs::File::create_new(&path).map(drop),
-            NewItem::Kind(kind) => std::fs::File::create_new(&path).and_then(|mut file| {
-                use std::io::Write;
-                match &kind.content {
-                    NewContent::Data(bytes) => file.write_all(bytes),
-                    NewContent::Template(from) => {
-                        std::fs::read(from).and_then(|b| file.write_all(&b))
-                    }
-                    NewContent::Empty => Ok(()),
-                }
-            }),
+        // None: a folder.
+        let content = match what {
+            NewItem::Folder => None,
+            NewItem::Text => Some(NewContent::Empty),
+            NewItem::Kind(kind) => Some(kind.content.clone()),
         };
+        let (folder_dir, kind) = (dir.clone(), ext.to_string());
+        let make = move || -> std::io::Result<PathBuf> {
+            let mut path = dir.join(format!("{base}{kind}"));
+            let mut n = 2;
+            while path.exists() {
+                path = dir.join(format!("{base} ({n}){kind}"));
+                n += 1;
+            }
+            let Some(content) = content else {
+                return std::fs::create_dir(&path).map(|()| path);
+            };
+            // `create_new`: a file another program put there since the check is not truncated.
+            let mut file = std::fs::File::create_new(&path)?;
+            use std::io::Write;
+            match content {
+                NewContent::Data(bytes) => file.write_all(&bytes)?,
+                NewContent::Template(from) => file.write_all(&std::fs::read(from)?)?,
+                NewContent::Empty => {}
+            }
+            Ok(path)
+        };
+        let kind = ext.to_string();
+        // In a fence on a share the name is found and the file made on a thread of its own:
+        // each of these calls waits for the server (73 s without an answer in a test).
+        if portal_dir.as_deref().is_some_and(crate::state::on_share) {
+            self.on_share_thread(folder_dir, make, move |app, created, shown| {
+                shown(app);
+                app.desktop_item_created(fence, portal_dir, &kind, created)
+            });
+            return;
+        }
+        let created = make();
+        self.desktop_item_created(fence, portal_dir, &kind, created);
+    }
+
+    /// The new item of `create_desktop_item_of` was made (its path), or not.
+    fn desktop_item_created(
+        &mut self,
+        fence: FenceId,
+        portal_dir: Option<PathBuf>,
+        ext: &str,
+        created: std::io::Result<PathBuf>,
+    ) {
         match created {
-            Ok(()) => {
+            Ok(path) => {
                 tracing::info!(path = %path.display(), %fence, kind = ext, "created item from fence menu");
                 self.note_created_for_undo(vec![path.clone()]);
                 if let Some(dir) = portal_dir {
@@ -706,7 +740,40 @@ impl App {
         let old = it.path().map(PathBuf::from);
         let new_name = format!("{name}{suffix}");
         let portal = self.state.is_portal_item(item);
-        let toast = match self.rename_item_to(item, &new_name) {
+        // A file of a fence on a share is renamed on a thread of its own: the check for the
+        // name and the rename wait for the server (72 s without an answer in a test).
+        if portal
+            && old.as_deref().is_some_and(crate::state::on_share)
+            && let Ok((from, to, same)) = self.rename_plan(item, &new_name)
+            && to != from
+            && let Some(dir) = from.parent().map(Path::to_path_buf)
+        {
+            let (f, t) = (from.clone(), to.clone());
+            let work = move || rename_on_disk(&f, &t, same);
+            self.on_share_thread(dir, work, move |app, done, shown| {
+                if done.is_ok() {
+                    app.renamed(item, &from, &to, same);
+                }
+                shown(app);
+                app.rename_outcome(item, old, &new_name, portal, done.map(|()| to));
+            });
+            return;
+        }
+        let result = self.rename_item_to(item, &new_name);
+        self.rename_outcome(item, old, &new_name, portal, result);
+    }
+
+    /// What the name box's rename came to: the fence follows the icon and Ctrl+Z gets its
+    /// step, or the reason is said.
+    fn rename_outcome(
+        &mut self,
+        item: ItemId,
+        old: Option<PathBuf>,
+        new_name: &str,
+        portal: bool,
+        result: std::result::Result<PathBuf, RenameError>,
+    ) {
+        let toast = match result {
             Ok(new) => {
                 // In a sorted fence the new name may send the icon out of view: the fence
                 // follows it (a folder fence's item has a new id, made from its path).
@@ -741,8 +808,8 @@ impl App {
                         .map_or_else(|| self.control.hwnd(), |w| w.hwnd());
                     // The watcher reports the prompt's rename; it must not be refused for a
                     // deleted file's record at the new name (as in `rename_item_to`).
-                    self.state.forget_orphan_at(&old.with_file_name(&new_name));
-                    self.start_shell_rename(old, new_name, owner);
+                    self.state.forget_orphan_at(&old.with_file_name(new_name));
+                    self.start_shell_rename(old, new_name.to_string(), owner);
                     None
                 }
                 None => Some(pecofence_core::i18n::format("重命名失败：{0}", &[e])),
@@ -787,7 +854,8 @@ impl App {
         // The same file in another spelling (case, trailing dots) is no other file.
         let same = ItemKey::from_path(&new.to_string_lossy())
             == ItemKey::from_path(&old.to_string_lossy());
-        (!same && new.exists())
+        // A file on a share is not asked for here: its rename says so when the name is taken.
+        (!same && !crate::state::on_share(&new) && new.exists())
             .then(|| pecofence_core::i18n::text("此文件夹中已有同名项目。").to_string())
     }
 
@@ -924,6 +992,22 @@ impl App {
         item: ItemId,
         file_name: &str,
     ) -> std::result::Result<PathBuf, RenameError> {
+        let (old, new, same) = self.rename_plan(item, file_name)?;
+        // Else only trailing dots or spaces differed ("note" to "note."): nothing to rename.
+        if new != old {
+            rename_on_disk(&old, &new, same)?;
+            self.renamed(item, &old, &new, same);
+        }
+        Ok(new)
+    }
+
+    /// What renaming `item` to `file_name` means: the old path, the new one, and whether the
+    /// two are the same name in another case. Nothing on a disk is asked.
+    fn rename_plan(
+        &self,
+        item: ItemId,
+        file_name: &str,
+    ) -> std::result::Result<(PathBuf, PathBuf, bool), RenameError> {
         let Some(it) = self.state.item(item) else {
             return Err(RenameError::Unsupported);
         };
@@ -943,26 +1027,23 @@ impl App {
             return Err(RenameError::Unsupported);
         };
         let new = parent.join(file_name);
-        if new == old {
-            // Only trailing dots or spaces differed ("note" to "note."): nothing to rename.
-            return Ok(new);
-        }
-        if ItemKey::from_path(&new.to_string_lossy()) == ItemKey::from_path(&old.to_string_lossy())
-        {
+        let same = ItemKey::from_path(&new.to_string_lossy())
+            == ItemKey::from_path(&old.to_string_lossy());
+        Ok((old, new, same))
+    }
+
+    /// The file is renamed (`rename_on_disk`): the item table, the views and a folder fence's
+    /// ids follow.
+    fn renamed(&mut self, item: ItemId, old: &Path, new: &Path, same: bool) {
+        if same {
             // Same name, another case: the item keeps its key, its path and name take the new
             // spelling. (Callers already skipped unchanged names.)
-            shell::rename_no_replace(&old, &new).map_err(rename_error)?;
-            if self.state.rename_item(&old, &new) {
+            if self.state.rename_item(old, new) {
                 self.schedule_save();
             }
             self.refresh_fences_with(item);
-            return Ok(new);
+            return;
         }
-        if new.exists() {
-            return Err(RenameError::Exists);
-        }
-        // Not `std::fs::rename`: that would replace a file created at `new` since the check.
-        shell::rename_no_replace(&old, &new).map_err(rename_error)?;
         tracing::info!(from = %old.display(), to = %new.display(), "item renamed");
         if self.state.is_portal_item(item) {
             // Portal ids are path hashes. Update the old view's identity before the folder
@@ -971,15 +1052,19 @@ impl App {
             for w in self.fences.values() {
                 w.rekey_item(item, new_id);
             }
-            self.refresh_portals_in(&[parent]);
+            self.refresh_portals_in(
+                &old.parent()
+                    .map(Path::to_path_buf)
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            );
         } else {
-            self.state.forget_orphan_at(&new);
-            if self.state.rename_item(&old, &new) {
+            self.state.forget_orphan_at(new);
+            if self.state.rename_item(old, new) {
                 self.refresh_fences_with(item);
                 self.schedule_save();
             }
         }
-        Ok(new)
     }
 
     /// Re-renders every fence that lists `item`.
@@ -1197,17 +1282,46 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        let refs: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
         let started = Instant::now();
+        // Windows finds a file of a share by asking its server (73 s without an answer in a
+        // test): that is done on a thread of its own, and the clipboard is set when it is back.
+        if paths.iter().any(|p| crate::state::on_share(p)) {
+            let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+            let items = items.to_vec();
+            std::thread::spawn(move || {
+                let _com = pecofence_platform::com::MtaGuard::init();
+                let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+                let parsed = pecofence_platform::dragdrop::parse_files(&refs);
+                let job: super::light_host::UiJob = Box::new(move |app: &mut App| {
+                    let result = clipboard::set_parsed_files(&parsed, cut);
+                    app.clipboard_set(result, &items, paths.len(), cut, started)
+                });
+                Self::post_job(&jobs, control, job);
+            });
+            return;
+        }
+        let refs: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
         let _loads =
             pecofence_platform::shell_menu::LoadWatch::new(if cut { "Cut" } else { "Copy" });
         let result = clipboard::set_files(&refs, cut);
+        self.clipboard_set(result, items, paths.len(), cut, started);
+    }
+
+    /// The files of `clipboard_verb` are on the clipboard, or not: cut items draw dimmed.
+    fn clipboard_set(
+        &mut self,
+        result: pecofence_platform::Result<()>,
+        items: &[ItemId],
+        count: usize,
+        cut: bool,
+        started: Instant,
+    ) {
         let ms = crate::share_log::millis(started.elapsed());
         if let Err(e) = result {
             tracing::warn!(error = %e, cut, ms, "files not put on the clipboard");
             return;
         }
-        tracing::info!(count = paths.len(), cut, ms, "files put on the clipboard");
+        tracing::info!(count, cut, ms, "files put on the clipboard");
         self.cut_items = if cut {
             items.iter().copied().collect()
         } else {

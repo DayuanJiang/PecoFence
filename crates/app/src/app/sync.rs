@@ -23,6 +23,31 @@ pub(super) const SHARE_WAIT_SAID: Duration = Duration::from_secs(1);
 
 pub(super) use crate::state::on_share;
 
+/// What a thread found in a folder on a share: its entries, the names Explorer shows for them,
+/// whether the folder is missing, and whether it was deleted (a subfolder that is gone while
+/// the folder its fence navigates from, `home`, answers; with the server gone both are missing).
+type ShareListing = (
+    Vec<shell::DesktopEntry>,
+    HashMap<String, String>,
+    bool,
+    bool,
+);
+
+/// Lists `folder`, a folder on a share. Never on the UI thread: every call here asks the server.
+fn list_share(folder: &Path, home: Option<PathBuf>) -> ShareListing {
+    let entries = shell::enumerate_folder(folder);
+    // The names come with the listing: asked for on the UI thread, they had the share's
+    // server asked once more from there.
+    let names = (!entries.is_empty()).then(|| {
+        let _com = pecofence_platform::com::MtaGuard::init();
+        shell::display_names_in(folder)
+    });
+    // As `AppState::refresh_portal` tells a folder that is gone from an empty one.
+    let missing = entries.is_empty() && !folder.is_dir();
+    let deleted = missing && home.is_some_and(|home| home.is_dir());
+    (entries, names.unwrap_or_default(), missing, deleted)
+}
+
 /// The listing of a folder on a share that `read_share_portal` last asked for.
 pub(super) struct ShareRead {
     /// When it began.
@@ -293,21 +318,8 @@ impl App {
                 let watcher = rewatch.then(|| {
                     start_watcher(&folder, control_hwnd, pending).map_err(|e| e.to_string())
                 });
-                let entries = shell::enumerate_folder(&folder);
-                // The names Explorer shows come with the listing: asked for on the UI thread,
-                // they had the share's server asked once more from there.
-                let names = (!entries.is_empty()).then(|| {
-                    let _com = pecofence_platform::com::MtaGuard::init();
-                    shell::display_names_in(&folder)
-                });
-                let names = names.unwrap_or_default();
-                // As `AppState::refresh_portal` tells a folder that is gone from an empty one.
-                let missing = entries.is_empty() && !folder.is_dir();
-                // A subfolder that is gone while the folder above it answers was deleted or
-                // renamed; with the server gone both are missing.
-                let deleted = missing && home.is_some_and(|home| home.is_dir());
+                let listing = list_share(&folder, home);
                 let job: super::light_host::UiJob = Box::new(move |app: &mut App| {
-                    let listing = (entries, names, missing, deleted);
                     app.share_portal_read(folder, watcher, listing, started)
                 });
                 Self::post_job(&jobs, control, job);
@@ -325,6 +337,30 @@ impl App {
             Err(e) => tracing::warn!(error = %e, "folder on a share: no thread to read it"),
         }
         true
+    }
+
+    /// A file operation in `dir`, a folder on a share (a new file, a rename): `work` runs on a
+    /// thread of its own, since each of its calls waits for the server (73 s without an answer
+    /// in a test), the folder is listed behind it, and `done` gets both on the UI thread:
+    /// what `work` returned, and `shown`, which puts the new listing into the fences.
+    pub(super) fn on_share_thread<T: Send + 'static>(
+        &mut self,
+        dir: PathBuf,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut App, T, Box<dyn FnOnce(&mut App)>) + Send + 'static,
+    ) {
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        std::thread::spawn(move || {
+            let out = work();
+            let started = Instant::now();
+            let listing = list_share(&dir, None);
+            let job: super::light_host::UiJob = Box::new(move |app: &mut App| {
+                let shown: Box<dyn FnOnce(&mut App)> =
+                    Box::new(move |app| app.share_portal_read(dir, None, listing, started));
+                done(app, out, shown)
+            });
+            Self::post_job(&jobs, control, job);
+        });
     }
 
     /// `id` shows a folder on a share that is not listed yet (a subfolder was entered, the fence
@@ -369,12 +405,7 @@ impl App {
         &mut self,
         dir: PathBuf,
         watcher: Option<std::result::Result<DirWatcher, String>>,
-        (entries, names, missing, deleted): (
-            Vec<shell::DesktopEntry>,
-            HashMap<String, String>,
-            bool,
-            bool,
-        ),
+        (entries, names, missing, deleted): ShareListing,
         started: Instant,
     ) {
         let again = self.share_reads.get_mut(&dir).and_then(|read| {
