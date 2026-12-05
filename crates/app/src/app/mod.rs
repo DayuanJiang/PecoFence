@@ -18,7 +18,7 @@ use crate::layout::GridSpec;
 use crate::peek::PeekOverlay;
 use crate::settings_host::{HostKind, SettingsHost, WebEnvironment};
 use crate::shadow::{ShadowStyle, ShadowWindow};
-use crate::state::AppState;
+use crate::state::{AppState, FolderFrom};
 use pecofence_core::geometry::WorkArea;
 use pecofence_core::hotkey::Hotkey;
 use pecofence_core::{
@@ -1103,6 +1103,7 @@ impl App {
         let source = match &state.recovered_from {
             Some(from) if from.extension().is_some_and(|e| e == "bak") => "config.bak",
             Some(_) => "daily backup",
+            None if state.folder_from == FolderFrom::None => "new: no folder",
             None if state.locked_config.is_some() => "new: files locked",
             None if state.first_run && !state.load_failures.is_empty() => "new: files unusable",
             None if state.first_run => "new",
@@ -1111,6 +1112,7 @@ impl App {
         tracing::info!(
             path = %state.config_path().display(),
             storage = state.storage_kind(),
+            folder_from = state.folder_from.as_str(),
             source,
             schema = state.config.schema_version,
             first_run = state.first_run,
@@ -1127,7 +1129,9 @@ impl App {
         if let Some(p) = &state.unreadable_moved_to {
             tracing::warn!(to = %p.display(), "config.json unreadable; kept aside");
         }
-        if let Some(p) = &state.locked_config {
+        if let Some(p) = &state.locked_config
+            && state.folder_from != FolderFrom::None
+        {
             tracing::warn!(
                 path = %p.display(),
                 "config file locked by another program; saves held until it can be read"
@@ -2638,7 +2642,19 @@ impl App {
             .load_failures
             .iter()
             .any(|(_, _, e)| e.not_encrypted());
-        if app.state.locked_config.is_some() {
+        if app.state.folder_from == FolderFrom::None {
+            // The whole run: nothing in it can bring a folder, so no retry is armed.
+            tracing::info!("notice: no configuration folder");
+            if let Some(t) = &app.tray {
+                t.show_info(
+                    "PecoFence",
+                    pecofence_core::i18n::text(
+                        "现在的更改不会保存：Windows 没有给出 AppData 文件夹。请注销后重新登录。",
+                    ),
+                    true,
+                );
+            }
+        } else if app.state.locked_config.is_some() {
             window::set_timer(
                 app.control.hwnd(),
                 TIMER_CONFIG_LOCKED,

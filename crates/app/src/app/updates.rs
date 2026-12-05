@@ -544,8 +544,10 @@ impl App {
             Some(_) => {
                 release.zip.is_some()
                     && program_dir().is_some_and(|dir| {
-                        let local = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
-                        !zip_update::winget_copy(&dir, Path::new(&local))
+                        let local = shell::local_app_data()
+                            .map(|(dir, _)| dir)
+                            .unwrap_or_default();
+                        !zip_update::winget_copy(&dir, &local)
                     })
             }
             None => false,

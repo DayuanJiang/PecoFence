@@ -51,6 +51,7 @@ const CODE_TEXT_FIELDS: &[&str] = &[
     "effect",
     "family",
     "file_ext",
+    "folder_from",
     "generation",
     "hotkey",
     "host_kind",
@@ -769,6 +770,9 @@ mod tests {
         ("what", "kind"),          // JavaScript error type from a fixed list
         ("what", "what.as_str()"), // settings::changed_settings: `Settings` field names
         ("what", "event"),         // sysparams::session_event_name: fixed names
+        // state::FolderFrom::as_str: fixed names of how the config folder was found.
+        ("folder_from", "state.folder_from.as_str()"),
+        ("folder_from", "self.state.folder_from.as_str()"),
     ];
 
     struct Callsite {

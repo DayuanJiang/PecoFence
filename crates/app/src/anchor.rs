@@ -373,9 +373,10 @@ struct DesktopIcons {
 
 impl DesktopIcons {
     fn new() -> Self {
-        let base = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
+        // In the temporary folder only when Windows names no local application data folder at
+        // all: a marker there still brings the icons back after a crash, none would not.
+        let base = pecofence_platform::shell::local_app_data()
+            .map_or_else(|_| std::env::temp_dir(), |(dir, _)| dir)
             .join("PecoFence");
         // A second (test) instance keeps its own marker so it never adopts the main one's.
         let marker = match pecofence_core::brand::var("PECOFENCE_INSTANCE") {

@@ -1437,6 +1437,10 @@ impl App {
     /// export would write the stand-in.
     fn config_unlocked(&self) -> std::result::Result<(), IpcError> {
         match &self.state.locked_config {
+            Some(_) if self.state.folder_from == FolderFrom::None => Err(unsupported(
+                "PecoFence found no configuration folder at its start (no APPDATA in its environment, and Windows named none); it shows a stand-in and saves nothing in this run",
+            )
+            .hint("Sign out and in again, then start PecoFence; its log has a line that starts with: no configuration folder")),
             Some(path) => Err(unsupported(format!(
                 "{} is held open by another program; PecoFence shows a stand-in until it can read it",
                 path.display()

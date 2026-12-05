@@ -82,8 +82,11 @@ pub struct AppState {
     pub current_desktop: Option<String>,
     /// A config file another program held open at load (see `ConfigStore::load_waiting`):
     /// what shows came from a file further down the line or is the defaults, and no save may
-    /// replace or rotate the files until this one is read (`load_after_lock`).
+    /// replace or rotate the files until this one is read (`load_after_lock`). Also set, for
+    /// the whole run, when no configuration folder was found (`folder_from`).
     pub locked_config: Option<PathBuf>,
+    /// How the configuration folder was found.
+    pub folder_from: FolderFrom,
 }
 
 /// Summary of a desktop sync pass.
@@ -134,18 +137,81 @@ impl SyncReport {
     }
 }
 
-fn config_dir(portable: bool) -> PathBuf {
-    if portable {
-        let exe = std::env::current_exe().unwrap_or_default();
-        return exe
-            .parent()
-            .map(|p| p.join("config"))
-            .unwrap_or_else(|| PathBuf::from("config"));
+/// How the configuration folder was found (`folder_from` in the start log).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderFrom {
+    /// `--portable`: the folder next to the program.
+    Portable,
+    /// The environment variable `APPDATA`.
+    Env,
+    /// Windows named the roaming application data folder: no `APPDATA` in the environment.
+    KnownFolder,
+    /// Neither: default fences show and nothing is read or saved in this run.
+    None,
+}
+
+impl FolderFrom {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FolderFrom::Portable => "portable",
+            FolderFrom::Env => "env",
+            FolderFrom::KnownFolder => "known folder",
+            FolderFrom::None => "none",
+        }
     }
-    std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("PecoFence")
+}
+
+/// The configuration "folder" of a run that found none. No file or folder of this name can be
+/// made (Windows refuses `<` and `>` in names), so nothing is ever read from or written to it:
+/// a folder that disk clean-up empties, as the temporary folder 0.5.5 and before took here,
+/// would lose the fences later without a word.
+const NO_CONFIG_DIR: &str = r"<no configuration folder>\PecoFence";
+
+fn portable_config_dir() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    exe.parent()
+        .map(|p| p.join("config"))
+        .unwrap_or_else(|| PathBuf::from("config"))
+}
+
+/// The configuration folder and how it was found: next to the program for `--portable`, else
+/// `PecoFence` in the roaming application data folder `roaming` gives
+/// (`shell::roaming_app_data`). Its error (no `APPDATA` in the environment, and Windows named
+/// no folder) is logged here and gives [`NO_CONFIG_DIR`].
+fn config_dir_from<E: std::fmt::Display>(
+    portable: bool,
+    roaming: impl FnOnce() -> std::result::Result<(PathBuf, shell::AppDataFrom), E>,
+) -> (PathBuf, FolderFrom) {
+    if portable {
+        return (portable_config_dir(), FolderFrom::Portable);
+    }
+    match roaming() {
+        Ok((base, shell::AppDataFrom::Env)) => (base.join("PecoFence"), FolderFrom::Env),
+        Ok((base, shell::AppDataFrom::KnownFolder)) => {
+            (base.join("PecoFence"), FolderFrom::KnownFolder)
+        }
+        Err(error) => {
+            tracing::error!(
+                %error,
+                "no configuration folder: APPDATA is not in the environment and Windows named no roaming application data folder (SHGetKnownFolderPath failed); default fences show and nothing is saved in this run"
+            );
+            (PathBuf::from(NO_CONFIG_DIR), FolderFrom::None)
+        }
+    }
+}
+
+fn config_dir(portable: bool) -> (PathBuf, FolderFrom) {
+    config_dir_from(portable, || {
+        // A test instance stands in for a PC where the variable is missing and Windows names
+        // no folder either.
+        #[cfg(debug_assertions)]
+        if pecofence_core::brand::var("PECOFENCE_TEST_NO_CONFIG_FOLDER").is_ok() {
+            return Err(pecofence_platform::Error::from_hresult(
+                windows_core::HRESULT(0x8007_0002_u32 as i32),
+            ));
+        }
+        shell::roaming_app_data()
+    })
 }
 
 /// `path` as the file system spells it (real casing, symlinks and junctions resolved), without
@@ -242,8 +308,8 @@ fn saver_for(store: &ConfigStore) -> ConfigSaver {
 
 impl AppState {
     pub fn load(work_areas: Vec<WorkArea>, portable: bool) -> Self {
-        let directory = config_dir(portable);
-        let store = if portable {
+        let (directory, folder_from) = config_dir(portable);
+        let store = if portable || folder_from == FolderFrom::None {
             ConfigStore::new(&directory)
         } else {
             ConfigStore::with_legacy(
@@ -254,8 +320,18 @@ impl AppState {
         if store.dir() != directory {
             tracing::info!(path = %store.dir().display(), "reusing pre-rename configuration");
         }
+        // Without a configuration folder the run takes the way of a configuration another
+        // program holds open: defaults stand in, and nothing is saved.
         #[cfg_attr(not(debug_assertions), allow(unused_mut))]
-        let (outcome, mut report) = store.load_reporting();
+        let (outcome, mut report) = if folder_from == FolderFrom::None {
+            let report = pecofence_core::config_store::LoadReport {
+                locked: Some(store.primary_path()),
+                ..Default::default()
+            };
+            (LoadOutcome::Fresh(Config::default()), report)
+        } else {
+            store.load_reporting()
+        };
         // A test instance stands in for a PC where Windows refuses the saved files (os error
         // 409 needs the Store edition on a second drive).
         #[cfg(debug_assertions)]
@@ -324,6 +400,7 @@ impl AppState {
             load_failures: report.failures,
             current_desktop: None,
             locked_config: report.locked,
+            folder_from,
         };
         // Setup's 「发送使用统计」 box was unticked on a first installation: the configuration may
         // not exist yet then, so Setup left `usage.off` (`ApplyUsageStatsTask` in
@@ -398,10 +475,13 @@ impl AppState {
 
     /// Where the configuration lives, as a fixed name for the log and feedback: the portable
     /// folder next to the program, %APPDATA% (under the old OpenFence name when that is
-    /// reused), or the Store package's private copy of %APPDATA%.
+    /// reused), the Store package's private copy of %APPDATA%, or nowhere in this run.
     pub fn storage_kind(&self) -> &'static str {
         let dir = self.store.dir();
-        if dir == config_dir(true) {
+        if self.folder_from == FolderFrom::None {
+            return "none";
+        }
+        if dir == portable_config_dir() {
             return "portable";
         }
         // A Store edition's first start has no folder yet: with no real %APPDATA%\PecoFence its
@@ -666,6 +746,7 @@ impl AppState {
             load_failures: Vec::new(),
             current_desktop: None,
             locked_config: None,
+            folder_from: self.folder_from,
         };
         scratch.apply_snapshot_layouts(snap.layouts.clone());
         let layout = scratch.layout;
@@ -1241,7 +1322,7 @@ impl AppState {
         }
         if let Some(locked) = &self.locked_config {
             // Saving would rotate the user's files away while they cannot be read.
-            tracing::debug!(path = %locked.display(), "config save held: a config file is locked by another program");
+            tracing::debug!(path = %locked.display(), folder_from = self.folder_from.as_str(), "config save held: a config file is locked by another program, or there is no configuration folder");
             return;
         }
         let pruned = self.config.prune_notes();
@@ -4008,6 +4089,7 @@ mod tests {
             load_failures: Vec::new(),
             current_desktop: None,
             locked_config: None,
+            folder_from: FolderFrom::Env,
         };
         state.ensure_layout();
         state
@@ -5649,5 +5731,40 @@ mod tests {
         assert_eq!(dir_prefix("d:\\users"), "d:\\users\\");
         assert!("d:\\users".starts_with(&dir_prefix("d:\\")));
         assert!(!"d:\\usersx".starts_with(&dir_prefix("d:\\users")));
+    }
+
+    /// GitHub #301: a start without APPDATA took the temporary folder for the configuration.
+    #[test]
+    fn the_config_folder_is_the_programs_the_variables_or_the_one_windows_names() {
+        type Found = std::result::Result<(PathBuf, shell::AppDataFrom), &'static str>;
+        let (dir, from) = config_dir_from(true, || -> Found {
+            panic!("the portable edition asks for no application data folder")
+        });
+        assert_eq!(from, FolderFrom::Portable);
+        assert_eq!(dir, portable_config_dir());
+        let roaming = PathBuf::from(r"C:\Users\a\AppData\Roaming");
+        for (found, want) in [
+            (shell::AppDataFrom::Env, FolderFrom::Env),
+            (shell::AppDataFrom::KnownFolder, FolderFrom::KnownFolder),
+        ] {
+            let (dir, from) = config_dir_from(false, || -> Found { Ok((roaming.clone(), found)) });
+            assert_eq!(dir, roaming.join("PecoFence"));
+            assert_eq!(from, want);
+        }
+    }
+
+    #[test]
+    fn without_any_application_data_folder_nothing_can_be_written_and_temp_is_not_taken() {
+        type Found = std::result::Result<(PathBuf, shell::AppDataFrom), &'static str>;
+        let (dir, from) = config_dir_from(false, || -> Found { Err("0x80070002") });
+        assert_eq!(from, FolderFrom::None);
+        assert!(!dir.starts_with(std::env::temp_dir()), "{dir:?}");
+        // No folder and no file of that name can be made, from any working directory.
+        assert!(std::fs::create_dir_all(&dir).is_err());
+        assert!(std::fs::write(dir.join("config.json"), "{}").is_err());
+        assert!(!dir.exists() && !Path::new("<no configuration folder>").exists());
+        let store = ConfigStore::new(&dir);
+        assert!(store.save(&Config::default()).is_err());
+        assert!(matches!(store.load(), LoadOutcome::Fresh(_)));
     }
 }

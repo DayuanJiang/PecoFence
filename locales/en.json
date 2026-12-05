@@ -559,6 +559,7 @@
   "配置文件读不出来，也没有可用的备份，现在是默认的栅栏。原来的文件已改名，仍在配置文件夹里。": "Can't read the configuration file and no backup is usable: these are the default fences. The renamed file is still in its folder.",
   "配置文件读不出来，现在用的是备份 {0}。原来的文件已改名，仍在配置文件夹里。": "Can't read the configuration file: PecoFence uses the backup {0}. The renamed file is still in its folder.",
   "现在的更改不会保存：配置文件正被其他程序占用（可能是杀毒或同步软件）。读到它后，你的栅栏会自动恢复。": "Changes are not saved for now: another program (antivirus or sync?) holds the configuration file. Your fences return afterwards.",
+  "现在的更改不会保存：Windows 没有给出 AppData 文件夹。请注销后重新登录。": "Changes are not saved in this run: Windows named no AppData folder. Sign out and sign in again.",
   "请等 PecoFence 读到配置文件后再试：它正被其他程序占用，现在不能导入、导出或恢复备份。": "Try again once PecoFence has read the configuration file: another program is holding it, so importing, exporting and restoring a backup are not possible right now.",
   "已读到配置文件，你的栅栏已恢复。": "The configuration file could be read: your fences are back.",
   "请把 PecoFence 移到 C 盘（Windows 设置 › 应用 › 已安装的应用），或改用便携版：保存的设置读不出来（Windows 错误 409）。": "Move PecoFence to C: (Settings › Apps › Installed apps) or use the portable edition: the saved settings can't be read (error 409).",

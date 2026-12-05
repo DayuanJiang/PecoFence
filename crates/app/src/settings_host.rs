@@ -50,10 +50,11 @@ pub struct WebEnvironment {
 }
 
 /// WebView2's user data folder of this instance (the web plugins' profiles are in it too).
+/// In the temporary folder only when Windows names no local application data folder at all:
+/// the browser cannot start without one, and it builds a lost profile again.
 pub fn user_data_folder() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
+    pecofence_platform::shell::local_app_data()
+        .map_or_else(|_| std::env::temp_dir(), |(dir, _)| dir)
         .join("PecoFence")
         // Keep independent instances from sharing incompatible controller options.
         .join("WebView2Profiles")
