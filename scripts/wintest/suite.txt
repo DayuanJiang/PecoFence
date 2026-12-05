@@ -267,7 +267,7 @@ packaged-command   3   ec2    release packaged-command.ps1           --extra @sh
 # Feedback #269 (0.5.2): a program's handler for its own kind of file that faults is not called by the start; the menu built in the background is for one file.
 shellext-kind      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=K
 # The shell helper (pecofence-shell.exe) alone, driven through its pipes: ready with the protocol version, a request and its answer, a line that is no request, the end when its input closes, the single-shot mode's exit code.
-shell-helper-lines 1   ec2    release shell-helper-lines.ps1
+shell-helper-lines 2   ec2    release shell-helper-lines.ps1         --extra @shellext --devmode
 # The shell helper under faults ("PecoFence never closes"): the test extension crashes, hangs, is slow, prints and shows a message box in every entry point and by every way to a menu; three deaths; commands, 属性 and 发送到 in the helper (one part per line, the file's header has them). Part V needs a guest whose job runs elevated (run-hyperv.sh --elevated), part S 3 GB free.
 shellhost-crash    4   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=E
 shellhost-hang     4   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=H
