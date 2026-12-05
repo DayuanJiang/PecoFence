@@ -39,6 +39,9 @@ const KEEP_MENU: Duration = Duration::from_secs(300);
 /// long after `InvokeCommand` returned (measured: a copy takes its count on the process
 /// reference 23 ms after the return).
 const IDLE_AFTER: Duration = Duration::from_secs(1);
+/// After the input closed, the main thread has this long to let go of the menu it keeps;
+/// then the process ends whatever that thread is inside (an extension that hangs).
+const CLOSE_WAIT: Duration = Duration::from_millis(500);
 /// A single-shot process ends when nothing of its verb has been left for this long.
 const VERB_ENDS_AFTER: Duration = Duration::from_secs(2);
 
@@ -168,6 +171,8 @@ enum Work {
     Request(Request),
     /// The ticker: time to look at the menu's rows, its age and the process reference.
     Tick,
+    /// The input closed: PecoFence is gone or wants this process gone.
+    Closed,
 }
 
 /// How often the ticker wakes the main thread, in milliseconds; 0: not at all.
@@ -316,7 +321,7 @@ impl Helper {
                 let references = shell_helper::process_references();
                 tracing::info!(busy = self.busy, references, "retire: ends when idle");
                 if !self.busy {
-                    process::end_now(shell::EXIT_OK as u32)
+                    self.end()
                 }
             }
         }
@@ -437,11 +442,19 @@ impl Helper {
                 tracing::info!(retired, "idle: no reference and no window for a second");
                 self.out.send(&Line::Idle);
                 if self.retired {
-                    process::end_now(shell::EXIT_OK as u32)
+                    self.end()
                 }
             }
         }
         self.pace();
+    }
+
+    /// Lets go of the kept menu and ends the process. Released, the processes Windows
+    /// started for the menu's packaged commands (dllhost.exe) end within seconds; ended
+    /// with the object alive, they stayed until COM gave them up minutes later.
+    fn end(&mut self) -> ! {
+        self.menu = None;
+        process::end_now(shell::EXIT_OK as u32)
     }
 
     /// How long ago a request named the menu.
@@ -498,6 +511,9 @@ fn menu_mode(input: BufReader<std::fs::File>, out: &Out) -> ! {
                 Err(_) => break,
             }
         }
+        // An idle main thread lets go of its menu and ends the process within milliseconds.
+        work.send(Work::Closed);
+        std::thread::sleep(CLOSE_WAIT);
         process::end_now(shell::EXIT_OK as u32)
     });
     // The wait pumps this thread's messages: the windows of commands and COM live on it.
@@ -508,6 +524,7 @@ fn menu_mode(input: BufReader<std::fs::File>, out: &Out) -> ! {
                 TICK_QUEUED.store(false, Ordering::Release);
                 helper.tick();
             }
+            Work::Closed => helper.end(),
         }
     }
 }
