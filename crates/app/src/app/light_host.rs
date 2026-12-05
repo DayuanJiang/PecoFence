@@ -1205,6 +1205,10 @@ fn replace_file(dir: &Path, file: &Path, bytes: &[u8], mark: bool) -> Result<(),
 }
 
 impl pecofence_plugin_host::Host for AppHost {
+    fn thread_time(&self) -> Option<Duration> {
+        pecofence_platform::process::thread_run_time()
+    }
+
     fn call(&self, fence: FenceId, name: &str, args: Value) -> Result<Value, String> {
         let arg = |i: usize| args[i].as_str().unwrap_or_default().to_string();
         match name {

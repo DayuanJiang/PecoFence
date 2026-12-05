@@ -7,6 +7,7 @@ use windows_core::{Error, PCWSTR, PWSTR, Result};
 const SYNCHRONIZE: u32 = 0x0010_0000;
 
 windows_core::link!("kernel32.dll" "system" fn GetProcessTimes(process: HANDLE, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> windows_core::BOOL);
+windows_core::link!("kernel32.dll" "system" fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> windows_core::BOOL);
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
 /// Blocks until the process with `pid` exits, then returns its exit code and how long it ran.
@@ -46,6 +47,44 @@ pub fn image_path(pid: u32) -> Option<std::path::PathBuf> {
         let _ = CloseHandle(process);
         ok.then(|| std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
     }
+}
+
+/// How long the calling thread has run so far: its own time on a processor, without the time
+/// it waited for one. From Windows' count of the thread's processor cycles and the processor's
+/// frequency (the registry's `~MHz`), exact to a fraction of a millisecond; the thread times
+/// Windows gives directly (`GetThreadTimes`) go in steps of 15.6 ms. `None` when Windows
+/// names no frequency or no count.
+pub fn thread_run_time() -> Option<std::time::Duration> {
+    static HZ: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let hz = (*HZ.get_or_init(|| {
+        let key = to_wide(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+        let name = to_wide("~MHz");
+        let (mut mhz, mut size) = (0u32, 4u32);
+        // SAFETY: the out-pointers are locals of the sizes given; the type is held to a DWORD.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(key.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                RRF_RT_REG_DWORD as u32,
+                None,
+                Some((&raw mut mhz).cast()),
+                Some(&mut size),
+            )
+        };
+        let hz = (status.0 == 0 && mhz > 0).then(|| u64::from(mhz) * 1_000_000);
+        tracing::info!(
+            mhz,
+            known = hz.is_some(),
+            "thread run time: the processor's frequency"
+        );
+        hz
+    }))?;
+    let mut cycles = 0u64;
+    // SAFETY: plain FFI call on the calling thread's own pseudo handle.
+    let counted = unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) }.as_bool();
+    let nanos = u128::from(cycles) * 1_000_000_000 / u128::from(hz);
+    counted.then(|| std::time::Duration::from_nanos(nanos as u64))
 }
 
 pub fn current_pid() -> u32 {
@@ -273,4 +312,39 @@ pub fn running_programs() -> Vec<String> {
         let _ = CloseHandle(snapshot);
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// The thread's own time goes on while it works and stands while it waits, and it does
+    /// not run ahead of the clock (the frequency it is counted with is the processor's).
+    #[test]
+    fn thread_run_time_counts_work_and_not_waiting() {
+        let Some(start) = thread_run_time() else {
+            return println!("thread run time: Windows names no processor frequency here");
+        };
+        let began = Instant::now();
+        let mut looks = 0u64;
+        while thread_run_time().unwrap() < start + Duration::from_millis(20) {
+            looks += 1;
+        }
+        let clock = began.elapsed();
+        assert!(
+            clock >= Duration::from_millis(18),
+            "20 ms of run time within {clock:?} on the clock"
+        );
+        let before = thread_run_time().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let waited = thread_run_time().unwrap() - before;
+        assert!(
+            waited < Duration::from_millis(20),
+            "100 ms of waiting counted as {waited:?}"
+        );
+        println!(
+            "thread run time: 20 ms of work took {clock:?} on the clock ({looks} looks), 100 ms of waiting counted as {waited:?}"
+        );
+    }
 }

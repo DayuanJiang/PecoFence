@@ -32,6 +32,13 @@ pub trait Host: Send + Sync + 'static {
     fn wants_notes(&self) -> bool {
         true
     }
+    /// How long the calling thread has run so far: its own time on a processor, without the
+    /// time it waited for one. The plugin thread asks, and counts a run's 50 ms and a second's
+    /// 200 ms on it, so that a plugin is not stopped for the time a busy PC kept its thread
+    /// waiting. `None` (a host that cannot tell): the limits are counted on the clock.
+    fn thread_time(&self) -> Option<std::time::Duration> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
