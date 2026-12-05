@@ -66,6 +66,7 @@ mod fence_options;
 mod fences;
 mod fileops;
 mod filter;
+mod found_layout;
 mod group;
 mod ipc;
 mod items;
@@ -558,6 +559,9 @@ pub struct App {
     /// The tip (a first-start tip, the roll-up tip) that an offer took the place of: it comes
     /// back later (`feature_tip_allowed`).
     displaced_tip: Option<welcome::Welcome>,
+    /// The earlier layout of another copy that this first start found and has not offered yet
+    /// (see `found_layout.rs`).
+    found_layout: Option<pecofence_core::found_layout::Candidate>,
     /// F6 gave the keyboard to a card: the window that was in front then, and the fence the
     /// key was pressed in (null: none), to give the keyboard back to.
     card_keys_back: Option<(HWND, HWND)>,
@@ -2449,6 +2453,7 @@ impl App {
             answered_card: None,
             roll_tip_waits: Default::default(),
             displaced_tip: None,
+            found_layout: None,
             card_keys_back: None,
             undo_notice: None,
             undo_waiting: false,
@@ -2825,6 +2830,9 @@ impl App {
             // Windows icons are hidden or not.
             a.spawn_watchdog_in_background();
         }
+        // Before the startup entry of another copy is rewritten below: it may name the folder
+        // of that copy's layout.
+        app.look_for_earlier_layout(&args);
         // Portable/development runs do not change login startup. Normal releases
         // adopt the renamed entry while keeping an existing working PecoFence copy.
         if !args.portable {

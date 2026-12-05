@@ -54,8 +54,37 @@ settings. Exit PecoFence from its tray menu first.
 - **Installer to ZIP:** uninstall through Windows Settings (your data is kept),
   then extract the ZIP and run `pecofence.exe`.
 - If you started the ZIP with `--portable`, its configuration is in the `config`
-  folder beside the executable, which other copies do not read. Use **Export or
-  import configuration** in Settings to carry it over.
+  folder beside the executable, which other copies do not read. From 0.5.6 the
+  installer's copy (and a ZIP started without `--portable`) finds it at its first
+  start, when the portable copy was the last PecoFence that ran or the startup
+  entry starts it: a card in the corner, 「找到了你之前的布局」, names the folder, and
+  「接着用」 brings the layout over. Later, or with an earlier version, use **Export
+  or import configuration** in Settings to carry it over.
+
+### From the Microsoft Store edition to the installer or the ZIP
+
+The Store edition keeps its configuration in its package folder
+(`%LOCALAPPDATA%\Packages\DayuanJiang.PecoFence_0bme5nfnaj27p\LocalCache\Roaming\PecoFence`),
+which the installer's copy and the ZIP do not read: their first start shows the
+three fences of a new installation. From 0.5.6 that first start finds the Store
+edition's layout while the Store app is still installed (and installed on drive C:)
+and shows the same card. Install the other edition before you uninstall the Store
+app: uninstalling it removes its folder.
+
+### What 「接着用」 does
+
+It copies into `%APPDATA%\PecoFence`: the daily backups (`backups`), the plugins
+with their data and cached views (`plugins`, `plugins-data`, `plugins-host`), the
+script fences' data (`scripts-data`), the theme files (`themes`) and the record of
+the cards already shown (`notices.json`); and it reads the earlier `config.json`
+the way an import does. The fences, tabs, rules, snapshots and settings show at
+once. The folder it came from stays as it is, so the other copy still starts with
+its own layout; from then on the two no longer follow each other. The three fences
+of the first start are kept as the snapshot 「导入配置前」. Whether this copy starts
+with Windows and whether it sends usage statistics do not change. 「不用」, × or
+30 seconds without an answer copy nothing; the card does not come a second time.
+The other way round (a Store or `--portable` copy taking the installed copy's
+layout) there is no card: export and import.
 
 ## Going back to 0.1.3 or earlier
 

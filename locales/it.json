@@ -1184,5 +1184,9 @@
   "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Annullando, un file non poteva andare nel Cestino e non è stato eliminato. Puoi eliminarlo tu stesso.",
   "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "Il nome non è stato cambiato: il nuovo nome cambia l'estensione, e questo va confermato con Invio nella casella del nome.",
   "{0} 个图标放不下，点击把它们放进新栅栏": "{0} icone non ci stanno. Fai clic per metterle in un nuovo riquadro",
-  "说明": "Ulteriori informazioni"
+  "说明": "Ulteriori informazioni",
+  "找到了你之前的布局": "Disposizione precedente trovata",
+  "接着用": "Continua a usarla",
+  "便携版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "La versione portatile ha ancora una disposizione. Riquadri: {0}. Ultimo salvataggio: {1}.\n{2}\nContinuare a usarla qui? La cartella originale resta com’è.",
+  "微软商店版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "La versione di Microsoft Store ha ancora una disposizione. Riquadri: {0}. Ultimo salvataggio: {1}.\n{2}\nContinuare a usarla qui? La cartella originale resta com’è."
 }
