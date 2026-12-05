@@ -547,10 +547,12 @@ if ($dll -and $Part -match 'R') {
   # 2. 属性 of two files from the menu runs in a process of its own: the menu helper is not held.
   ShStart
   ExtForget
-  $folder = ShPt $script:ShNames[2]
+  # The sheet opens at the point of the menu, the second file's, and reaches right and down from
+  # there: the next right-click goes to the first file, left of it.
+  $left = ShPt $script:ShNames[0]
   $m = ShOpen 'two'; $picked = MenuPick '^Properties' $m
   Start-Sleep -Milliseconds 300
-  $m = RClickAt $folder; $ms = $script:ShMs; $texts = ShTexts $m; ShClose
+  $m = RClickAt $left; $ms = $script:ShMs; $texts = ShTexts $m; ShClose
   $sheet = $null; for ($i = 0; $i -lt 40 -and -not $sheet; $i++) { $sheet = @(ProcTops '#32770' 'pecofence-shell' | Where-Object { [W]::Title($_) -match 'Properties' }) | Select-Object -First 1; if (-not $sheet) { Start-Sleep -Milliseconds 200 } }
   $by = @(ExtPids)
   Check 'R 0.3 s after 属性 of two files was chosen the same helper builds the next menu, and the sheet stays' ((ShSame) -and $picked -and (ShWhole $texts) -and $by.Count -eq 1 -and @(RAll 'shell helper started').Count -eq 1 -and @(RAll 'shell helper retired').Count -eq 0 -and $sheet) "menu after $ms ms, built by $($by -join ' '); helpers started: $(@(RAll 'shell helper started').Count), retired: $(@(RAll 'shell helper retired').Count); sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' }); menu: $texts"
