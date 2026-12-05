@@ -486,9 +486,8 @@ pub struct App {
     /// Portal folders whose watcher could not be started after a long wait (an unreachable
     /// network share): how many times, and when to try again (see `ensure_portal_watchers`).
     watcher_retry: HashMap<PathBuf, (u32, Instant)>,
-    /// Folders on a share that were listed on a thread of their own: when the last listing
-    /// began, and whether it is still under way (`read_share_portal`).
-    share_reads: HashMap<PathBuf, (Instant, bool)>,
+    /// Folders on a share that were listed on a thread of their own (`read_share_portal`).
+    share_reads: HashMap<PathBuf, sync::ShareRead>,
     /// `TIMER_PORTAL_BACK` is set: a folder shown in a fence is gone (see `sync.rs`).
     portal_back_armed: bool,
     /// Per window: the tab, icon size and height before its icon size changed, and the height

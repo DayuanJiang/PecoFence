@@ -90,17 +90,25 @@ impl App {
         self.watcher_retry
             .retain(|dir, _| portals.iter().any(|(_, p)| p == dir));
         self.share_reads
-            .retain(|dir, (_, under_way)| *under_way || portals.iter().any(|(_, p)| p == dir));
+            .retain(|dir, read| read.under_way || portals.iter().any(|(_, p)| p == dir));
         for (id, dir) in portals {
-            // A folder on a share that is being listed gets its watch with the listing
-            // (`read_share_portal`).
+            // A folder on a share that is being listed gets its watch when the listing is back.
             if self.portal_watchers.contains_key(&id)
-                || self.share_reads.get(&dir).is_some_and(|read| read.1)
+                || self
+                    .share_reads
+                    .get(&dir)
+                    .is_some_and(|read| read.under_way)
                 || self
                     .watcher_retry
                     .get(&dir)
                     .is_some_and(|(_, at)| *at > Instant::now())
             {
+                continue;
+            }
+            // The watch of a folder on a share is started on a thread of its own, with a
+            // listing behind it: opening such a folder waits until the network gives up when
+            // its server does not answer.
+            if self.read_share_portal(id, "watch") {
                 continue;
             }
             let started = Instant::now();
@@ -130,8 +138,8 @@ impl App {
         }
     }
 
-    /// The watch on `dir` could not be started after a long wait: the next try waits twice
-    /// as long as the one before, up to an hour.
+    /// The watch on `dir` could not be started after a long wait, or it is a folder on a share
+    /// whose watch failed: the next try waits twice as long as the one before, up to an hour.
     pub(super) fn back_off_watcher(&mut self, dir: PathBuf) {
         let failures = self.watcher_retry.get(&dir).map_or(1, |(n, _)| n + 1);
         let wait = Duration::from_secs(60 << failures.min(6));
@@ -353,7 +361,14 @@ impl App {
     /// Re-reads every portal folder (startup, overflow, layout changes) and redraws the ones
     /// that changed.
     pub(super) fn refresh_portals(&mut self) {
-        let changed = self.state.refresh_all_portals();
+        // A folder on a share is listed on a thread of its own. This runs when a watch has
+        // ended, which for a share means that its server is gone: read here, each such fence
+        // kept every fence waiting until the network gave up (62 s in a test).
+        let changed = self.state.refresh_portals_where(|dir| !sync::on_share(dir));
+        let ids: Vec<FenceId> = self.state.fences().iter().map(|f| f.id).collect();
+        for id in ids {
+            self.read_share_portal(id, "all");
+        }
         // refresh_portal may have reset a vanished subfolder back to the root: drop the stale
         // watcher on the old path and start one on the folder now shown.
         self.ensure_portal_watchers();
