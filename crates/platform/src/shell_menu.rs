@@ -993,6 +993,25 @@ impl Drop for WorkFoldersOut {
     }
 }
 
+/// Held by a test for as long as it has Windows build a menu, taken before the test's COM
+/// guard so that it is let go after it: one test thread at a time loads, uses and unloads the
+/// menu extensions of the installed programs. The test harness runs several tests at once,
+/// each on a thread and in a COM apartment of its own, and an apartment that ends unloads
+/// the extensions it loaded, so the next menu loads them afresh. TortoiseSVN's extension,
+/// which GitHub's Windows runners have, cannot take two threads asking for its menu object at
+/// once right after its DLLs were loaded: its `DllGetClassObject` starts APR with
+/// `apr_initialize`, which lets a second thread through before the first has made APR's
+/// global pool, and that thread reads through the null pool (CI of PR #299, 2026-12-05: the
+/// test program ended with 0xc0000005 while `binds_and_populates_for_a_file` and
+/// `a_namespace_shortcut_is_offered_only_with_the_runas_verb` ran side by side; reproduced on
+/// Windows Server 2022 with TortoiseSVN 1.15.0). PecoFence itself keeps the extensions loaded:
+/// the UI thread's apartment lasts, and the start's worker pins what it loaded (`prewarm`).
+#[cfg(test)]
+pub(crate) fn one_shell_menu_test_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1037,6 +1056,7 @@ mod tests {
     /// Binds Explorer's menu for a real file and merges it into a fresh popup menu.
     #[test]
     fn binds_and_populates_for_a_file() {
+        let _turn = one_shell_menu_test_at_a_time();
         let _com = crate::com::OleGuard::init().expect("COM");
         let dir = std::env::temp_dir().join("pecofence-shell-menu-test");
         std::fs::create_dir_all(&dir).unwrap();

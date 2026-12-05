@@ -3114,6 +3114,9 @@ mod move_tests {
     /// is replaced.
     #[test]
     fn icon_source_names_the_icon_file_and_its_stamp_follows_the_file() {
+        // The shortcuts below are written through COM: without this the test passed only while
+        // another test's thread happened to keep a multithreaded apartment alive.
+        let _com = crate::com::OleGuard::init().expect("COM");
         let dir =
             std::env::temp_dir().join(format!("pecofence-icon-source-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -3592,6 +3595,8 @@ mod admin_tests {
     /// is recognised yet refused — the rule never assumes an item can be elevated.
     #[test]
     fn a_namespace_shortcut_is_offered_only_with_the_runas_verb() {
+        // `shortcut_elevatable_app` has Windows build the item's menu.
+        let _turn = crate::shell_menu::one_shell_menu_test_at_a_time();
         let _com = crate::com::StaGuard::init().unwrap();
         let dir = std::env::temp_dir().join(format!("pecofence-runas-ns-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
