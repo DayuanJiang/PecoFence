@@ -857,7 +857,7 @@
         <div class="card child"><div class="l"><div><div class="t">显示对齐参考线</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="snapping.guideLines"></div></div>
       </div>
       <div class="card"><div class="l"><span class="ic">&#xECA5;</span><div><div class="t">栅栏间距</div><div class="s">移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离</div></div></div>
-        <select data-bind="snapping.gapPx"><option value="0">0 px</option><option value="4">4 px</option><option value="8">8 px</option><option value="12">12 px</option><option value="16">16 px</option><option value="24">24 px</option><option value="32">32 px</option></select></div>
+        <select data-bind="snapping.gapPx"><option value="0">0 px</option><option value="1">1 px</option><option value="2">2 px</option><option value="4">4 px</option><option value="8">8 px</option><option value="12">12 px</option><option value="16">16 px</option><option value="24">24 px</option><option value="32">32 px</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE80A;</span><div><div class="t">调整大小时按整行整列对齐</div><div class="s">宽度按整列、高度按整行；关闭后可自由调整大小，图标自动铺满</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="snapping.sizeToCells"></div></div>
     </section>
 
@@ -2000,7 +2000,14 @@
           const v = String(Math.round(cur * 100) / 100);
           ensureOption(el, v, Math.round(cur * 100) + '%'); el.value = v;
         } else {
-          el.value = String(cur);
+          const value = String(cur);
+          if (path === 'snapping.gapPx') {
+            ensureOption(el, value, tf("{0} px", cur));
+            // A gap that is no preset stands among the presets by its size: 5 px after 4 px.
+            const custom = el.querySelector('[data-custom]');
+            if (custom) el.insertBefore(custom, [...el.options].find(o => Number(o.value) > cur) || null);
+          }
+          el.value = value;
         }
         el.onchange = () => { const v = el.value; set(root, p, isNaN(v) || v === '' ? v : Number(v)); commit(path); };
       } else if (el === defaultIconSize.input) {
