@@ -486,9 +486,13 @@ pub struct App {
     /// Portal folders whose watcher could not be started after a long wait (an unreachable
     /// network share): how many times, and when to try again (see `ensure_portal_watchers`).
     watcher_retry: HashMap<PathBuf, (u32, Instant)>,
-    /// Folders on a share that were listed on a thread of their own: when the last listing
-    /// began, and whether it is still under way (`read_share_portal`).
-    share_reads: HashMap<PathBuf, (Instant, bool)>,
+    /// Folders on a share that were listed on a thread of their own (`read_share_portal`).
+    share_reads: HashMap<PathBuf, sync::ShareRead>,
+    /// Fences on a folder on a share whose first listing since the start is not back yet:
+    /// they say nothing where an empty folder's fence says 此文件夹为空。
+    share_unread: HashSet<FenceId>,
+    /// `sync::SHARE_WAIT_SAID` has passed since the start: such a fence says 正在读取… now.
+    share_waits_long: bool,
     /// `TIMER_PORTAL_BACK` is set: a folder shown in a fence is gone (see `sync.rs`).
     portal_back_armed: bool,
     /// Per window: the tab, icon size and height before its icon size changed, and the height
@@ -2433,6 +2437,8 @@ impl App {
             portal_forward: HashMap::new(),
             watcher_retry: HashMap::new(),
             share_reads: HashMap::new(),
+            share_unread: HashSet::new(),
+            share_waits_long: false,
             portal_back_armed: false,
             icon_size_heights: HashMap::new(),
             apply_to_all_rects: Vec::new(),
@@ -2760,7 +2766,32 @@ impl App {
         window::set_timer(control, TIMER_IDLE_TRIM, IDLE_TRIM_MS);
         // Initial desktop sync + windows.
         app.sync_desktop_if_available("startup");
-        app.state.refresh_all_portals();
+        // A folder on a share is not read here: at a sign-in while its server is off, each such
+        // folder kept the start waiting until the network gave up, before any fence showed
+        // (63 s in a test). Its fence comes up without icons and is filled when the share
+        // answers, behind the watch `sync_fence_windows` asks for (`read_share_portal`).
+        app.state.refresh_portals_where(|dir| !sync::on_share(dir));
+        app.share_unread = (app.state.fences().iter())
+            .filter(|f| {
+                let dir = app.state.portal_path(f.id);
+                dir.is_some_and(|dir| sync::on_share(&dir))
+            })
+            .map(|f| f.id)
+            .collect();
+        if !app.share_unread.is_empty() {
+            tracing::info!(
+                fences = app.share_unread.len(),
+                "folders on a share are read after the start, away from the UI thread"
+            );
+            // A share that is there has filled its fence by then (0.3 s in a test), and a
+            // text that flashes is worse than none.
+            let (jobs, control) = (app.light.jobs.clone(), app.control.hwnd().0 as isize);
+            std::thread::spawn(move || {
+                std::thread::sleep(sync::SHARE_WAIT_SAID);
+                let job: light_host::UiJob = Box::new(|app: &mut App| app.say_share_waits());
+                Self::post_job(&jobs, control, job);
+            });
+        }
         let mut startup_snapshot = None;
         match startup_backdrops.finish(&app.ctx.theme.borrow(), app.control.hwnd()) {
             Some(Ok((backdrops, snapshot, signature))) => {

@@ -1204,8 +1204,16 @@ impl FenceWindow {
                 return;
             };
             let before = v.scroll_target();
+            let stood = v.scroll_y;
             if !v.rolled_up && !v.mouse_inside {
                 v.scroll_into_view(i, true);
+            }
+            // With Windows' animations off the scroll is there at once and no frame of a glide
+            // draws it: the fence went on showing the rows it stood at until something else
+            // drew it (a fence sorted by date, scrolled down, with a new first file).
+            let at_once = v.scroll_anim.is_none() && v.scroll_y != stood;
+            if at_once {
+                let _ = v.redraw_content();
             }
             let to = v.scroll_target();
             if to != before || v.rolled_up || v.mouse_inside {
@@ -1216,6 +1224,7 @@ impl FenceWindow {
                     pointer_on_fence = v.mouse_inside,
                     from = before,
                     to,
+                    at_once,
                     "new icon in a fence: scrolled into view unless the fence is rolled up or under the pointer"
                 );
             }

@@ -2204,7 +2204,7 @@ impl AppState {
 
     /// The folder a fence navigates from: a folder opened in it, else a portal's root.
     /// Navigation never goes above it.
-    fn folder_root(&self, id: FenceId) -> Option<PathBuf> {
+    pub fn folder_root(&self, id: FenceId) -> Option<PathBuf> {
         self.opened_folders
             .get(&id)
             .map(|s| s.root.clone())
@@ -2505,13 +2505,8 @@ impl AppState {
     /// Re-reads a portal's folder. Returns true when the items changed (set, order or content:
     /// a case-only rename or a size/mtime change must redraw a Details view too).
     pub fn refresh_portal(&mut self, id: FenceId) -> bool {
-        if let Some(cwd) = self.portal_cwd.get(&id)
-            && !cwd.is_dir()
-        {
-            tracing::info!(%id, folder = %cwd.display(), "portal subfolder vanished; back to root");
-            let shown = self.folder_view_key(id);
-            self.portal_cwd.remove(&id);
-            self.follow_folder_view(id, shown);
+        if self.portal_cwd.get(&id).is_some_and(|cwd| !cwd.is_dir()) {
+            self.portal_back_to_root(id);
         }
         let Some(dir) = self.portal_path(id) else {
             return false;
@@ -2522,6 +2517,19 @@ impl AppState {
         // an empty listing asks (one more round trip on an unreachable share otherwise).
         let missing = entries.is_empty() && !dir.is_dir();
         self.set_portal_listing(id, &dir, entries, missing, started)
+    }
+
+    /// The subfolder `id` shows is gone: the fence shows the folder it navigates from again.
+    /// False when it shows no subfolder. The caller reads that folder next.
+    pub fn portal_back_to_root(&mut self, id: FenceId) -> bool {
+        let Some(cwd) = self.portal_cwd.get(&id) else {
+            return false;
+        };
+        tracing::info!(%id, folder = %cwd.display(), "portal subfolder vanished; back to root");
+        let shown = self.folder_view_key(id);
+        self.portal_cwd.remove(&id);
+        self.follow_folder_view(id, shown);
+        true
     }
 
     /// Shows `entries` as what `dir`, the folder portal `id` shows, holds (`missing`: the
@@ -2632,9 +2640,10 @@ impl AppState {
         )
     }
 
-    /// Re-reads every folder a fence shows (startup, watcher batches). Returns the fences that
-    /// changed.
-    pub fn refresh_all_portals(&mut self) -> Vec<FenceId> {
+    /// Re-reads the folders fences show that `here` says yes to (startup, a watch that ended);
+    /// the others keep what they show (the caller has them read elsewhere: a folder on a
+    /// share, on a thread of its own). Returns the fences that changed.
+    pub fn refresh_portals_where(&mut self, here: impl Fn(&Path) -> bool) -> Vec<FenceId> {
         let portals: Vec<FenceId> = self
             .fences()
             .iter()
@@ -2657,7 +2666,9 @@ impl AppState {
         }
         portals
             .into_iter()
-            .filter(|id| self.refresh_portal(*id))
+            .filter(|id| {
+                self.portal_path(*id).is_some_and(|dir| here(&dir)) && self.refresh_portal(*id)
+            })
             .collect()
     }
 
