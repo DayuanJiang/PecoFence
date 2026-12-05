@@ -338,6 +338,20 @@ impl Helper {
     }
 
     fn build(&mut self, id: u32, paths: &[String], extended: bool, first: u32, last: u32) {
+        // What a command started still runs here (a copy, a window): nothing is bound or
+        // loaded beside it, and the menu before stays. PecoFence asks another helper. In
+        // the second of grace after a command that left nothing, the build goes on.
+        if still_working() {
+            (self.busy, self.working) = (true, true);
+            let references = shell_helper::process_references();
+            tracing::info!(
+                id,
+                references,
+                "build: not built, a command's work still runs"
+            );
+            let error = shell::ERROR_BUSY.to_string();
+            return self.out.send(&Line::Failed { id, error });
+        }
         // The menu before goes first: its extensions are let go before they are asked again.
         self.menu = None;
         let (watch, started) = (LoadWatch::new("ItemMenu"), Instant::now());
