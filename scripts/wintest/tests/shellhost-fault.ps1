@@ -452,6 +452,13 @@ if ($dll -and $Part -match 'P') {
   Chord 0x12 0x0D
   $sheet = ShSheet 'Properties'
   Check 'P 属性 after that opens, with the handler asked in the helper' ((ShSame) -and $sheet -and @(ExtPids 'DllGetClassObject') -like 'pecofence-shell.exe:*') "sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' }); the handler ran in $((ExtPids 'DllGetClassObject') -join ' ')"
+  # The sheet is closed: the fence it came from has the keyboard, Alt+Enter opens it again.
+  ShShut
+  Start-Sleep -Seconds 2
+  $front = Fg
+  Chord 0x12 0x0D
+  $sheet = ShSheet 'Properties' 6
+  Check 'P after the sheet is closed the fence has the keyboard: Alt+Enter opens it again' ([bool]$sheet) "in front after the sheet closed: $front; sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' })"
   ShShut
   PfQuit
   Remove-Item -LiteralPath $ShDir -Recurse -Force -ErrorAction SilentlyContinue
