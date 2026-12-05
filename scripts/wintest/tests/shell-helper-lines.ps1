@@ -14,8 +14,9 @@
 #   W  a command that leaves a window open without a count on the process reference (属性 of two files chosen
 #      in the menu): the helper stays busy and a retired one alive until the window closes
 #   C  a packaged command's row comes grey and a "changed" enables or removes it
-#   F  the test extension inside the helper: a crash in QueryContextMenu brings the CRASH line with the DLL's
-#      name before the pipe closes; a hang leaves the request unanswered and the process alive
+#   F  the test extension inside the helper: a crash in QueryContextMenu is answered "failed" with crashing at
+#      once, then the dump and the CRASH line with the DLL's name come before the pipe closes; a hang leaves the
+#      request unanswered and the process alive
 #   C and F: run.sh --extra target/wintest-shellext --devmode
 if (-not $Part) { $Part = 'RMZVWCF' }
 trap { PfTrap $_; continue }
@@ -274,10 +275,12 @@ if ($Part -match 'F') {
   Set-Content "$ExtDir\fault.txt" 'QueryContextMenu' -Encoding ASCII
   $p = ShMenu
   HelperSend $p ('{"request":"build","id":61,"paths":' + (ConvertTo-Json @($file) -Compress) + ',"extended":false,"first":4096,"last":28671}')
+  $a = HelperUntil $p { $_.id -eq 61 -or ($_.line -eq 'log' -and $_.text -match 'CRASH') } 15000
   $crash = HelperUntil $p { $_.line -eq 'log' -and $_.text -match 'CRASH' } 15000
-  $a = HelperUntil $p { $_.id -eq 61 } 3000
   $gone = $p.WaitForExit(5000)
-  Check 'F a crash in QueryContextMenu: the CRASH line names the DLL and the request and comes as a log line before the pipe closes; no answer; the helper is gone' ($crash -and $crash.level -eq 'error' -and $crash.text -match 'at=pf_shellext_fault\.dll\+0x' -and $crash.text -match 'ItemMenu' -and $crash.text -match 'module_owner=\S*other' -and -not $a -and $gone) "ended: $gone, exit code $(if ($gone) { '{0:X8}' -f $p.ExitCode }); $(ShBrief $crash)"
+  Check 'F a crash in QueryContextMenu: the build is answered "failed" with crashing before the dump is written and the CRASH line comes' ($a.line -eq 'failed' -and $a.error -eq 'crashing' -and $crash) "the first of the two lines: $(ShBrief $a)"
+  $dump = Get-ChildItem "$PfRun\crash-shell-*.dmp" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+  Check 'F the CRASH line names the DLL and the request and comes as a log line before the pipe closes; the helper ends with C0000005; its dump is there' ($crash -and $crash.level -eq 'error' -and $crash.text -match 'at=pf_shellext_fault\.dll\+0x' -and $crash.text -match 'ItemMenu' -and $crash.text -match 'module_owner=\S*other' -and $gone -and $p.ExitCode -eq -1073741819 -and $dump.Length -gt 0) "ended: $gone, exit code $(if ($gone) { '{0:X8}' -f $p.ExitCode }); dump $($dump.Name) of $($dump.Length) bytes; $(ShBrief $crash)"
   ShEnd $p
   Set-Content "$ExtDir\fault.txt" 'QueryContextMenu hang' -Encoding ASCII
   $p = ShMenu
