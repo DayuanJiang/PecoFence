@@ -454,7 +454,7 @@ fn parse(raw: &str) -> Result<Line, String> {
 /// The helper's answer to a build that it did not build: what a command started still runs
 /// in it, or a window of its own is open.
 fn says_busy(line: &Line) -> bool {
-    matches!(line, Line::Failed { error, .. } if error == "busy")
+    matches!(line, Line::Failed { error, .. } if error == shell::ERROR_BUSY)
 }
 
 /// A line of helper `pid` that is not used.
