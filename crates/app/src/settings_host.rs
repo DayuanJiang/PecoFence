@@ -12,7 +12,7 @@ use pecofence_platform::window::{
 };
 use pecofence_platform::{HWND, RECT, desktop, dwm, monitors, msg, paint};
 use pecofence_render::ThemeMode;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use windows_core::Result;
@@ -66,7 +66,16 @@ pub fn user_data_folder() -> PathBuf {
 }
 
 impl WebEnvironment {
-    pub fn create() -> Result<Self> {
+    /// Made without a wait: `done` gets it from the message loop, so the command that needs
+    /// it (the settings window, the smart fence editor, a web plugin's page) returns at once.
+    pub fn create_async(done: impl FnOnce(Result<Self>) + 'static) -> Result<()> {
+        Environment::with_options_async(&Self::options(), move |env| {
+            tracing::debug!(ok = env.is_ok(), "settings: WebView2 environment ready");
+            done(env.map(|env| Self { env }))
+        })
+    }
+
+    fn options() -> EnvironmentOptions {
         let user_data = user_data_folder();
         let _ = std::fs::create_dir_all(&user_data);
         crate::web_plugin::delete_left_profiles(&user_data);
@@ -116,11 +125,7 @@ impl WebEnvironment {
         {
             std::thread::sleep(std::time::Duration::from_millis(ms));
         }
-        // WebView2 handles this thread's messages while it waits for its browser, here and
-        // when the controller is made: the fences go on drawing and take the pointer.
-        let env = window::pumping(|| Environment::with_options(&options))?;
-        tracing::debug!("settings: WebView2 environment ready");
-        Ok(Self { env })
+        options
     }
 }
 struct HostState {
@@ -190,6 +195,9 @@ pub struct SettingsHost {
     pub opened: std::time::Instant,
     kind: HostKind,
     queue: CommandQueue,
+    /// WebView2 was asked for the window's controller (`load`), and its answer once it is in.
+    asked: bool,
+    created: Rc<Cell<Option<Result<Controller>>>>,
     /// Caption icons (small/big); destroyed with the host.
     icons: Vec<pecofence_platform::tray::OwnedIcon>,
     _registrations: Vec<windows_webview::EventRegistration>,
@@ -545,6 +553,8 @@ impl SettingsHost {
             opened,
             kind,
             queue,
+            asked: false,
+            created: Rc::default(),
             icons: Vec::new(),
             _registrations: Vec::new(),
         })
@@ -563,44 +573,66 @@ impl SettingsHost {
         paint::update_now(hwnd);
         // About 0.2 s from now WebView2 gives the keyboard to its own window, and only once
         // its controller is ready, about 0.1 s later, a key pressed there comes to this
-        // window; this thread reads no keys while the controller is made. Alt+F4 pressed in
-        // that time closed nothing, about every second time (stress round marquee-17).
+        // window. Alt+F4 pressed in that time closed nothing, about every second time
+        // (stress round marquee-17).
         // Until the page is in, Alt+F4 is read from the keyboard's raw input.
         crate::double_ctrl::watch_close_key(hwnd, true);
         let ms = self.opened.elapsed().as_millis() as u64;
         tracing::info!(kind = ?self.kind, ms, front, "settings: window frame shown, the page follows");
     }
 
-    /// Creates the WebView2 controller in the window and loads the page. Page messages are
+    /// Creates the WebView2 controller in the window and loads the page, a step at each call.
+    /// The first call asks WebView2 for the controller and returns: the browser needs 0.3 s
+    /// to start, 2.6 s the first time, and a command that waited for it kept every other
+    /// command waiting. WebView2 answers from the message loop (`Command::BrowserStep`), and
+    /// the call after that loads the page; any other call does nothing. Page messages are
     /// forwarded to the command queue as `Command::SettingsMessage` (the editor's as
-    /// `Command::EditorMessage`). False when the user closed the window while the browser was
-    /// starting (its frame is on screen by then and WebView2's wait handles input).
+    /// `Command::EditorMessage`). False when the user closed the window meanwhile.
     pub fn load(&mut self, env: &WebEnvironment) -> Result<bool> {
         let (hwnd, kind, mica) = (self.window.hwnd(), self.kind, self.mica);
+        let created = self.created.take();
+        if self.asked && created.is_none() {
+            // The browser is still starting, or the page is in already.
+            return Ok(true);
+        }
         if !desktop::is_window(hwnd) {
             tracing::info!(?kind, "settings: window closed before the browser started");
             return Ok(false);
         }
         let mode = self.state.borrow().mode;
-        // WebView2 reads this variable when it makes the controller: the browser's window then
-        // has the page's background colour from its first paint on, in a host that is already
-        // on screen. `set_default_background_color` below can only be called once the
-        // controller exists.
-        let bg = page_background(mode, mica);
-        // SAFETY: Windows keeps the environment block behind a lock of its own; no other
-        // thread of this process reads this variable.
-        unsafe {
-            std::env::set_var(
-                "WEBVIEW2_DEFAULT_BACKGROUND_COLOR",
-                format!("{:02X}{:02X}{:02X}{:02X}", bg.a, bg.r, bg.g, bg.b),
-            );
-        }
-        // SAFETY: `hwnd` is a live window owned by this thread and outlives the controller
-        // (the controller is closed in WM_DESTROY).
-        let created = window::pumping(|| unsafe {
-            env.env
-                .create_controller_for_hwnd(pecofence_platform::hwnd_ptr(hwnd))
-        });
+        let Some(created) = created else {
+            self.asked = true;
+            // WebView2 reads this variable when it makes the controller: the browser's window
+            // then has the page's background colour from its first paint on, in a host that
+            // is already on screen. `set_default_background_color` below can only be called
+            // once the controller exists.
+            let bg = page_background(mode, mica);
+            // SAFETY: Windows keeps the environment block behind a lock of its own; no other
+            // thread of this process reads this variable.
+            unsafe {
+                std::env::set_var(
+                    "WEBVIEW2_DEFAULT_BACKGROUND_COLOR",
+                    format!("{:02X}{:02X}{:02X}{:02X}", bg.a, bg.r, bg.g, bg.b),
+                );
+            }
+            let (answer, queue) = (self.created.clone(), self.queue.clone());
+            // SAFETY: `hwnd` is a live window owned by this thread. A controller that comes
+            // for a window that is gone by then is closed here; one that is in its window is
+            // closed in WM_DESTROY.
+            unsafe {
+                env.env.create_controller_async(
+                    pecofence_platform::hwnd_ptr(hwnd),
+                    move |created| {
+                        if let (false, Ok(c)) = (desktop::is_window(hwnd), &created) {
+                            let _ = c.close();
+                        }
+                        answer.set(Some(created));
+                        queue.push(Command::BrowserStep);
+                    },
+                )?;
+            }
+            return Ok(true);
+        };
         let controller = match created {
             Ok(c) => c,
             // WebView2 gives up with an error when its window goes while it starts.

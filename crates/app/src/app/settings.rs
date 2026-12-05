@@ -576,41 +576,90 @@ impl App {
             None,
             self.settings_kept.closed_at,
         );
-        let opened = frame.and_then(|mut host| {
-            self.set_host_icons(&mut host);
-            if let Some(fence) = beside {
-                host.place_beside(fence);
+        match frame {
+            Ok(mut host) => {
+                self.set_host_icons(&mut host);
+                if let Some(fence) = beside {
+                    host.place_beside(fence);
+                }
+                host.show_frame();
+                self.own_window_opened();
+                // The browser and the page come in by themselves: this command ends here.
+                self.settings = Some(host);
+                self.load_hosts();
             }
-            host.show_frame();
-            self.own_window_opened();
-            if !self.ensure_web_env() {
-                // The tray has said why; the empty frame goes again.
-                host.close();
-                return Ok(None);
-            }
-            match host.load(self.web_env.as_ref().unwrap()) {
-                Ok(true) => Ok(Some(host)),
-                // Closed by the user meanwhile.
-                Ok(false) => Ok(None),
+            Err(e) => self.settings_failed(&e),
+        }
+    }
+
+    fn settings_failed(&self, e: &windows_core::Error) {
+        tracing::error!(error = %e, "settings window failed");
+        if let Some(t) = &self.tray {
+            t.show_info(
+                "PecoFence",
+                pecofence_core::i18n::text("无法打开设置窗口（WebView2 初始化失败），请检查 Microsoft Edge WebView2 运行时。"),
+                true,
+            );
+        }
+    }
+
+    /// Brings the browser and the page into the settings window and the smart fence editor,
+    /// and WebView2's environment to the web plugin fences that wait for it
+    /// (`start_web_fence`), a step at each call and never waiting for WebView2: when a
+    /// window's frame is on screen, when a web plugin's page is to start, and at every answer
+    /// of WebView2 (`Command::BrowserStep`). Waiting inside the command that opened the
+    /// window took 2.8 s the first time and 0.3 s later, with every other command queued
+    /// behind it.
+    pub(super) fn load_hosts(&mut self) {
+        if let Some(made) = self.web_env_made.as_ref().and_then(|answer| answer.take()) {
+            self.web_env_made = None;
+            match made {
+                Ok(env) => self.web_env = Some(env),
                 Err(e) => {
-                    host.close();
-                    Err(e)
+                    self.web_env_failed(&e);
+                    // The tray has said why; the empty frames go again.
+                    if let Some(host) = self.settings.take() {
+                        host.close();
+                    }
+                    if let Some(ed) = self.smart_editor.take() {
+                        ed.host.close();
+                    }
+                    return self.web_env_missing();
                 }
             }
-        });
-        match opened {
-            Ok(host) => self.settings = host,
-            Err(_) if window::quit_posted() => window::post_quit(0),
-            Err(e) => {
-                tracing::error!(error = %e, "settings window failed");
-                if let Some(t) = &self.tray {
-                    t.show_info(
-                        "PecoFence",
-                        pecofence_core::i18n::text("无法打开设置窗口（WebView2 初始化失败），请检查 Microsoft Edge WebView2 运行时。"),
-                        true,
-                    );
+        }
+        let Some(env) = self.web_env.as_ref() else {
+            if self.web_env_made.is_none() {
+                let answer = Rc::new(Cell::new(None));
+                let (to, queue) = (answer.clone(), self.queue.clone());
+                let asked = WebEnvironment::create_async(move |env| {
+                    to.set(Some(env));
+                    queue.push(Command::BrowserStep);
+                });
+                // Refused at once: the next step says so.
+                if let Err(e) = asked {
+                    answer.set(Some(Err(e)));
+                    self.queue.push(Command::BrowserStep);
                 }
+                self.web_env_made = Some(answer);
             }
+            return;
+        };
+        for host in std::mem::take(&mut self.web_env_wanted) {
+            self.queue.push(Command::StartWebFence(host));
+        }
+        // A window that is gone stays until its `WindowGone` takes it.
+        if let Some(e) = self.settings.as_mut().and_then(|h| h.load(env).err()) {
+            if let Some(host) = self.settings.take() {
+                host.close();
+            }
+            self.settings_failed(&e);
+        }
+        if let Some(e) = (self.smart_editor.as_mut()).and_then(|ed| ed.host.load(env).err()) {
+            if let Some(ed) = self.smart_editor.take() {
+                ed.host.close();
+            }
+            tracing::error!(error = %e, "smart fence editor window failed");
         }
     }
 
@@ -623,36 +672,16 @@ impl App {
         }
     }
 
-    /// The WebView2 environment the settings and the smart fence editor share, made on first
-    /// use. False when it cannot be made (the tray says why).
-    pub(super) fn ensure_web_env(&mut self) -> bool {
-        if self.web_env.is_some() {
-            return true;
-        }
-        match WebEnvironment::create() {
-            Ok(env) => {
-                self.web_env = Some(env);
-                true
-            }
-            // WebView2's wait for its callback pumps messages and ends with an error when it
-            // takes a WM_QUIT (the session ends): quit after all.
-            Err(_) if window::quit_posted() => {
-                window::post_quit(0);
-                false
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "WebView2 environment failed");
-                if let Some(t) = &self.tray {
-                    t.show_info(
-                        "PecoFence",
-                        pecofence_core::i18n::text(
-                            "无法创建 WebView2 环境，请确认已安装 Microsoft Edge WebView2 运行时。",
-                        ),
-                        true,
-                    );
-                }
-                false
-            }
+    fn web_env_failed(&self, e: &windows_core::Error) {
+        tracing::error!(error = %e, "WebView2 environment failed");
+        if let Some(t) = &self.tray {
+            t.show_info(
+                "PecoFence",
+                pecofence_core::i18n::text(
+                    "无法创建 WebView2 环境，请确认已安装 Microsoft Edge WebView2 运行时。",
+                ),
+                true,
+            );
         }
     }
 

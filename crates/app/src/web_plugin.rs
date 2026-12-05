@@ -36,7 +36,7 @@ use windows_webview::{
 };
 
 /// The custom scheme of the plugins' pages (registered with the environment,
-/// `WebEnvironment::create`).
+/// `WebEnvironment::create_async`).
 pub const SCHEME: &str = "pecofence-plugin";
 /// `WM_TIMER` id on the fence window: its hidden page is suspended.
 pub const TIMER_WEB_SUSPEND: usize = 0x5E0;
@@ -683,17 +683,23 @@ impl WebFence {
                 }
             })?);
         }
-        webview.add_script_to_execute_on_document_created(&bridge_script(
-            &origin,
-            &self.init,
-            drags,
-            self.plugin.asks.webrtc,
-        ))?;
+        // The page is asked for once WebView2 says that the bridge script is registered, and
+        // nothing waits for that here: a wait that read messages went on for ever when the
+        // fence was deleted during it (the browser closed, no answer came), and it took the
+        // WM_QUIT of the exit for itself, so PecoFence did not end (a fence deleted 0.15 to
+        // 0.35 s after it was made).
+        let script = bridge_script(&origin, &self.init, drags, self.plugin.asks.webrtc);
+        let (me, page) = (self.me.clone(), webview.clone());
+        let at = (self.at.clone()).unwrap_or_else(|| format!("{origin}index.html"));
+        webview.add_script_to_execute_on_document_created_async(&script, move |added| {
+            if let (Some(web), Err(e)) = (me.upgrade(), added.and_then(|_| page.navigate(&at))) {
+                tracing::warn!(plugin = %web.plugin.id, error = %e, "web plugin: page not asked for");
+            }
+        })?;
         let (x, y, w, h, scale) = self.bounds.get();
         controller.set_rasterization_scale(scale)?;
         controller.set_bounds(x, y, x + w, y + h)?;
         controller.set_visible(true)?;
-        webview.navigate(self.at.as_deref().unwrap_or(&format!("{origin}index.html")))?;
         self.look_for_browser_window();
         *self.live.borrow_mut() = Some(Live {
             comp,
@@ -1311,7 +1317,7 @@ pub fn keep_profile(id: &str) {
     );
 }
 
-/// Before the browser starts (`WebEnvironment::create`): the profiles `delete_profile` left.
+/// Before the browser starts (`WebEnvironment::create_async`): the profiles `delete_profile` left.
 pub fn delete_left_profiles(data: &Path) {
     let list = data.join(LEFT_PROFILES);
     let Ok(text) = std::fs::read_to_string(&list) else {
