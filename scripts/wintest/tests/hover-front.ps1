@@ -218,6 +218,28 @@ if (-not $hasProp) {
   Log "after click to expand: $((PfJson fence get 抽屉 | Select-Object rolledUp, rect | ConvertTo-Json -Compress))"
 }
 
+if ($hasProp) {
+  Case 'a fence that is not docked: the key is taken and does nothing'
+  # 抽屉 away from the top edge, rolled up, under the same window; the key stays on.
+  Pf fence set 抽屉 raiseOnHover true | Out-Null
+  Pf fence unroll 抽屉 | Out-Null; Start-Sleep -Milliseconds 600
+  Pf fence move 抽屉 --x 700 --y 20 | Out-Null; Start-Sleep -Milliseconds 800
+  Pf fence roll 抽屉 | Out-Null; Start-Sleep -Milliseconds 1200
+  $r2 = Rect (FWin '抽屉')
+  $get = "$((Pf fence get 抽屉) -replace '\s+', ' ')"
+  Check 'not docked: the fence stands rolled up 20 px under the top edge, the key is on' ($r2.T -eq 20 -and ($r2.B - $r2.T) -lt 60 -and $get -match '"raiseOnHover": ?true') "top $($r2.T), height $($r2.B - $r2.T), raiseOnHover on=$($get -match '"raiseOnHover": ?true')"
+  [L]::MoveWindow($h, ($r2.L - 60), ($r2.T + 70), 460, 300, $true) | Out-Null
+  [G]::Click($r2.L + 300, $r2.T + 300); Start-Sleep -Milliseconds 400
+  ParkMouse 1200 820; Start-Sleep -Milliseconds 800
+  $before = LogCount 'docked fence raised above the windows for a hover'
+  [G]::MoveTo($x, ($r2.T + 18)); Start-Sleep -Milliseconds 300; [G]::MoveTo($x + 2, ($r2.T + 18)); Start-Sleep -Milliseconds 1600
+  $s = HoverState 'not docked, key on, hovering' '抽屉' $x ($r2.T + 150) $h
+  Check 'not docked: the pointer opens the fence behind the window, as without the key' ($s.Bottom -gt ($r2.T + 150) -and $s.Top -eq $coverClass -and -not $s.Topmost -and $s.Fg) "bottom=$($s.Bottom) at point=$($s.Top) topmost=$($s.Topmost) fg=$($s.Fg)"
+  Check 'not docked: the log has no raise for it' ((LogCount 'docked fence raised above the windows for a hover') -eq $before) "raise lines before $before, after $(LogCount 'docked fence raised above the windows for a hover')"
+  SaveCrop 'hover-not-docked' $cx 0 $cw $ch
+  ParkMouse 1200 820; Start-Sleep -Milliseconds 1500
+}
+
 Case 'end'
 if (-not $cover.HasExited -and $h -ne [IntPtr]::Zero) {
   $reply = [IntPtr]::Zero
