@@ -31,6 +31,10 @@
 #      Windows starts for some of its entries (在终端中打开) with it: a folder's menu 8 s after
 #      its first one finds them running and does not wait for them again (fails on 0.5.3); the
 #      file and the folder of the kept menu can still be renamed and deleted from outside
+#   B  (`--var Part=B`, 8 minutes, no check beyond "the numbers are there") the numbers for an
+#      A/B of two builds, as scripts/wintest/menu-ab.sh runs it: the wait for a menu asked
+#      while PecoFence starts, for the first one after the start and for fifty more, and the
+#      memory at rest of PecoFence and of the helper processes it started
 #   L  (`--var Part=L`, 7 minutes) the kept object is released after five minutes without
 #      another icon menu, and the helper processes end
 #   run.sh --extra target/wintest-shellext scripts/wintest/tests/251-menu-wait.ps1
@@ -327,6 +331,51 @@ if ($Part -match 'M') {
   $byModule = @(PfLogAll | Where-Object { $_ -match 'item menu wait by module' }).Count
   Check 'M at no menu did a thread look at the UI thread: no "menu time" thread, no line by module' ($watched -eq 0 -and $byModule -eq 0) "menus with a thread named menu time: $watched; log lines 'item menu wait by module': $byModule"
   if (PfAlive) { PfQuit }
+}
+
+if ($Part -match 'B') {
+  # The numbers for an A/B of two builds (scripts/wintest/menu-ab.sh runs them in turns and
+  # makes the table): the wait for an icon's menu at three moments and the memory at rest.
+  Case 'B the wait for an icon menu and the memory at rest'
+  $null = RealFence
+  $pt = ItemPt 'MW' 'mw 笔记'
+  $ab = [ordered]@{}
+  # A menu asked while PecoFence starts (before the menu it builds unseen two seconds in), and
+  # in another start the first one after that menu.
+  foreach ($moment in 'during_start', 'first_after_start') {
+    PfQuit
+    Start-Sleep -Seconds 2
+    $env:PECOFENCE_INSTANCE = $PfInst
+    Start-Process "$PfApp\pecofence.exe" -ArgumentList '--portable' -WorkingDirectory $PfApp
+    $t0 = Get-Date
+    $null = WaitWin 'PecoFence.Fence' 30
+    $script:PfPid = (Get-Process pecofence | Select-Object -First 1).Id
+    if ($moment -eq 'first_after_start') { $null = PfWaitLog 'shell menu prewarmed|shell menu prewarm failed|shell menu not prewarmed' 30; Start-Sleep -Seconds 3 }
+    $ab["${moment}_ms"] = [MenuClock251]::RClickToMenu($pt[0], $pt[1], $script:PfPid, 20000)
+    Start-Sleep -Milliseconds 500; CloseMenus
+    Log "B ${moment}: $($ab["${moment}_ms"]) ms from the click, $([int]((Get-Date) - $t0).TotalMilliseconds) ms after the start | $((@(LogNow 'item menu built') | Select-Object -Last 1) -replace '^.*item menu built', 'built')"
+  }
+  # Fifty more menus of the same icon: from the click, and what the log says of each.
+  $clicks = @(); $logged = @()
+  foreach ($k in 1..50) { $w = MenuWait 'MW' 'mw 笔记'; $clicks += $w.click; $logged += (Num $w.shown 'ms') }
+  $ab['later_median_ms'] = (@($clicks | Sort-Object))[25]
+  $ab['later_median_log_ms'] = (@($logged | Sort-Object))[25]
+  # At rest, five minutes after the start: PecoFence, and the helper processes it started.
+  $rest = 300 - ((Get-Date) - $t0).TotalSeconds
+  if ($rest -gt 0) { Start-Sleep -Seconds ([int]$rest) }
+  $kids = @(PfGroup $script:PfPid 'pecofence-watchdog.exe' | Where-Object { $_ -ne $script:PfPid })
+  $ws = PrivateWs (@($script:PfPid) + $kids)
+  $helper = 0; foreach ($k in $kids) { if ($ws[$k]) { $helper += $ws[$k] } }
+  $ab['app_ws_mb'] = [math]::Round($ws[$script:PfPid] / 1MB, 1)
+  $ab['helper_ws_mb'] = [math]::Round($helper / 1MB, 1)
+  $ab['both_ws_mb'] = [math]::Round(($ws[$script:PfPid] + $helper) / 1MB, 1)
+  $ab['app_commit_mb'] = [math]::Round((Get-Process -Id $script:PfPid).PrivateMemorySize64 / 1MB, 1)
+  $ab['helper_processes'] = $kids.Count
+  $ab['other_programs_modules_in_app'] = @((Get-Process -Id $script:PfPid).Modules | Where-Object { $_.FileName -notlike "$env:WINDIR\*" -and $_.FileName -notlike "$PfApp\*" }).Count
+  $line = ($ab.Keys | ForEach-Object { "$_=$($ab[$_])" })
+  $line | Set-Content "$PfShots\ab.txt" -Encoding ASCII
+  Check 'B every number of the A/B is there' (@($ab.Values | Where-Object { $_ -lt 0 }).Count -eq 0 -and $ab.Count -eq 10) ($line -join ' ')
+  PfQuit
 }
 
 if ($Part -match 'K' -or $Part -match 'L') {
