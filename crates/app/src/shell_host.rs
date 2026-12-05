@@ -349,7 +349,7 @@ impl State {
         };
         let h = self.helpers.remove(at);
         let death = !h.retired || h.killed;
-        tracing::warn!(
+        tracing::info!(
             helper = h.pid,
             code,
             retired = h.retired,
