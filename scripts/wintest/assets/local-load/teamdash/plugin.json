@@ -1,0 +1,21 @@
+{
+  "id": "teamdash",
+  "version": "1.0.0",
+  "api": 3,
+  "layer": "web",
+  "name": {
+    "en": "Team dashboard",
+    "zh-CN": "Team dashboard"
+  },
+  "description": {
+    "en": "A private web plugin for tests/plugin-local-load.ps1.",
+    "zh-CN": "测试用的私有网页插件（tests/plugin-local-load.ps1）。"
+  },
+  "author": "Team",
+  "minPecoFence": "0.5.0",
+  "permissions": {
+    "network": [
+      "example.org"
+    ]
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "id": "greedy",
+  "version": "1.0.0",
+  "api": 3,
+  "layer": "web",
+  "name": {
+    "en": "Greedy",
+    "zh-CN": "Greedy"
+  },
+  "description": {
+    "en": "A private web plugin for tests/plugin-local-load.ps1.",
+    "zh-CN": "测试用的私有网页插件（tests/plugin-local-load.ps1）。"
+  },
+  "author": "Team",
+  "minPecoFence": "0.5.0",
+  "permissions": {
+    "network": [
+      "example.org",
+      "10.0.0.5"
+    ],
+    "system": [
+      "C:\\Windows\\System32\\calc.exe"
+    ],
+    "folders": "any",
+    "clipboard": "read",
+    "background": true,
+    "screen": true,
+    "camera": true,
+    "microphone": true,
+    "location": true,
+    "webrtc": true,
+    "pointer": true,
+    "focus": true,
+    "notify": true
+  }
+}

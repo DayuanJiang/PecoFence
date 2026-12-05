@@ -18,7 +18,7 @@ const fixture = {
   settings: {
     language: 'zh-CN', idleOpacity: 1,
     autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
-    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'windows11', themeStyle: 'fluent', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
+    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
@@ -33,7 +33,7 @@ const fixture = {
     ],
   },
   fences: [
-    { id: 'fence-a', title: 'Documents', kind: 'virtual', host: null, virtualDesktops: ['{B}'], iconSize: 48, spacing: 'normal', spacingPx: 0, labelLines: 2, layout: 'icons', iconAlign: 'left', autoHeight: false, locked: false, excludeFromQuickHide: false, opacity: 'default', tint: null, titleColor: 'theme', titleSize: 'normal', titleOnHover: 'default', openFoldersInside: false, portal: null },
+    { id: 'fence-a', title: 'Documents', kind: 'virtual', host: null, dockedTop: true, virtualDesktops: ['{B}'], iconSize: 48, spacing: 'normal', spacingPx: 0, labelLines: 2, layout: 'icons', iconAlign: 'left', autoHeight: false, locked: false, excludeFromQuickHide: false, opacity: 'default', tint: null, titleColor: 'theme', titleSize: 'normal', titleOnHover: 'default', openFoldersInside: false, portal: null },
     { id: 'fence-b', title: 'Images', kind: 'virtual', host: 'Documents', iconSize: 96, spacing: 'loose', spacingPx: 16, labelLines: 1, layout: 'list', autoHeight: true, locked: false, excludeFromQuickHide: false, opacity: 'transparent', tint: null, tabColor: 'E74856', titleColor: 'theme', titleSize: 'normal', titleOnHover: 'default', portal: null },
     { id: 'inbox', title: 'Desktop', kind: 'inbox', host: null, iconSize: 48, spacing: 'normal', spacingPx: 0, labelLines: 3, layout: 'icons', autoHeight: false, locked: true, excludeFromQuickHide: true, opacity: 'solid', tint: '0078D4', tintTitleOnly: true, titleColor: 'tint', titleSize: 'large', titleOnHover: 'hover', hideWhenEmpty: true, desktopLayout: true, openFoldersInside: true, expandUpward: true, portal: null },
     { id: 'portal', title: 'Portal', kind: 'portal', host: null, iconSize: 32, spacing: 'compact', spacingPx: -12, labelLines: 0, layout: 'icons', iconAlign: 'center', autoHeight: false, locked: false, excludeFromQuickHide: false, opacity: 'clear', tint: '123456', titleColor: 'ABCDEF', titleSize: 'small', titleOnHover: 'always', portal: { navigate: true, titleIcon: false } },
@@ -344,6 +344,32 @@ async function runTests() {
     assert(icons.filter(i => i === select().closest('.card').querySelector('.ic').textContent).length === 1, 'The card shares its icon with another card of the page');
     doc = await reset();
   });
+  await test('Fence gap shows custom values and posts small presets as numbers', async () => {
+    doc = await reset();
+    const win = frame.contentWindow;
+    const select = doc.querySelector('[data-bind="snapping.gapPx"]');
+    assert(select.value === '8', 'The default gap must be 8');
+    for (const gap of [5, 5, 64]) {
+      current().settings.snapping.gapPx = gap;
+      win.testRefresh(); await settle();
+      assert(select.value === String(gap), `Host gap ${gap} must stay selected, got "${select.value}"`);
+      assert(select.selectedOptions[0].textContent === `${gap} px`, 'Custom gap is missing its unit');
+      assert(select.querySelectorAll('[data-custom]').length === 1, 'Stale or duplicate custom gap');
+      const sizes = [...select.options].map(o => Number(o.value));
+      assert(sizes.every((v, i) => !i || sizes[i - 1] < v), `Gap ${gap} is out of order in the list: ${sizes}`);
+    }
+    for (const gap of [1, 2, 0]) {
+      select.value = String(gap);
+      assert(select.value === String(gap), `The ${gap} px preset is missing`);
+      select.dispatchEvent(new win.Event('change', { bubbles: true }));
+      await settle();
+      const patch = win.testMessages.filter(m => m.type === 'patchSettings').at(-1);
+      assert(patch?.settings.snapping.gapPx === gap, `The ${gap} px preset must post a number`);
+      win.testRefresh(); await settle();
+      assert(select.value === String(gap) && !select.querySelector('[data-custom]'), 'The preset must replace the custom gap');
+    }
+    doc = await reset();
+  });
   await test('Notification icons render glyphs rather than escaped code text', async () => {
     const toast = doc.getElementById('toast');
     const icon = toast.querySelector('.ic');
@@ -516,6 +542,52 @@ async function runTests() {
     assert(sys.hidden && back.textContent.includes('用网页显示内容，占用内存较多'), 'Web plugin warning: ' + back.textContent);
     doc.getElementById('plCancel').click();
     assert(last().name !== 'pluginInstall' || last().id === 'runner', 'Cancel installed');
+    const local = doc.getElementById('plFolder');
+    assert(local.textContent === '加载本地插件…' && local.closest('#pluginsPart') && (doc.getElementById('pluginList').compareDocumentPosition(local) & 4), 'The one button for local plugins stands under the store cards');
+    assert(!doc.getElementById('ownScripts') && !doc.getElementById('plDefaultPath') && !doc.getElementById('plArchive'), 'No list of own scripts, no default path, no archives');
+    for (const accept of [false, true]) {
+      local.click();
+      assert(last().name === 'pluginLocalFolder', 'Wrong local picker');
+      frame.contentWindow.testHost({ type: 'localPluginPreview', plugin: {
+        ...current().plugins.list[2], token: 'preview', sourcePath: 'team-todos', network: ['todo.example']
+      }});
+      assert(!back.hidden && doc.getElementById('plBy').textContent.includes('team-todos') && doc.getElementById('plBy').textContent.includes('未经官方审查') &&
+        doc.getElementById('plStoreReview').hidden && doc.getElementById('plDoes').textContent.includes('todo.example'), 'Local permissions or source missing');
+      doc.getElementById(accept ? 'plOk' : 'plCancel').click();
+      assert(last().name === (accept ? 'pluginLocalInstall' : 'pluginLocalCancel') && last().token === 'preview', 'Wrong local confirmation');
+    }
+    const catalog = current().plugins.list;
+    current().plugins.list = [...catalog, ...['team-todos', 'office-clock'].map(id => ({
+      ...catalog[2], id, name: id, installed: true, state: 'add', page: false, localSource: true,
+      removalPrompt: '从 PecoFence 移除“' + id + '”？它的栅栏和保存的数据会被删除，源文件夹会保留。',
+    }))];
+    frame.contentWindow.testRefresh();
+    await settle();
+    const localGrid = doc.getElementById('plLocalList'), storeGrid = doc.getElementById('pluginList');
+    assert((storeGrid.compareDocumentPosition(localGrid) & 4) &&
+      [...localGrid.querySelectorAll('.pl-row')].map(e => e.dataset.plugin).join() === 'office-clock,team-todos' &&
+      storeGrid.querySelectorAll('.pl-row').length === catalog.length, 'The local cards stand in a grid of their own under the store cards');
+    localGrid.querySelector('[data-plugin="team-todos"]').click();
+    assert(localGrid.querySelector('.pl-detail[data-plugin="team-todos"]') && !storeGrid.querySelector('[data-plugin="team-todos"]'), 'Local details escaped their section');
+    const localRemove = localGrid.querySelector('.pl-detail .actions button');
+    assert(localRemove.textContent === '移除', 'A local plugin uses Remove');
+    localRemove.click();
+    assert(doc.getElementById('plTitle').textContent === '移除' && doc.getElementById('plOk').textContent === '移除' &&
+      doc.getElementById('plBy').textContent.includes('源文件夹会保留'), 'Local plugin removal confirmation');
+    doc.getElementById('plCancel').click();
+    current().plugins.list = catalog;
+    const missing = {id:'old-clock', localSource:true, localPath:'D:/Moved/clock', notes:2, removalPrompt:'Remove old-clock and its two notes?'};
+    current().plugins.missingLocal = [missing];
+    frame.contentWindow.testRefresh();
+    await settle();
+    assert(localGrid.textContent.includes(missing.localPath) && localGrid.querySelector('button').textContent === '移除', 'Missing source must remain removable');
+    localGrid.querySelector('button').click();
+    assert(doc.getElementById('plBy').textContent === missing.removalPrompt, 'Count notes from every layout');
+    doc.getElementById('plOk').click();
+    assert(last().name === 'pluginUninstall' && last().id === missing.id && last().localPath === missing.localPath && last().notes === 2, 'Remove only the selected missing registration');
+    delete current().plugins.missingLocal;
+    frame.contentWindow.testRefresh();
+    await settle();
     // An update by another author names the one before.
     const runner = current().plugins.list[1];
     current().plugins.list[1] = { ...runner, state: 'confirm', installed: true, authorBefore: 'first-author' };
@@ -545,7 +617,7 @@ async function runTests() {
     doc = await reset();
     const perms = { network: [], links: [], system: [], clipboard: 'none', background: false, folders: 'any', notify: false,
       launch: false, drop: [], commands: ['显示放大镜'], media: 'none', apps: [], local: { loopback: [], lan: [] },
-      screen: true, pointer: true, focus: true, camera: true, microphone: true, location: true, webrtc: true,
+      screen: true, pointer: true, focus: true, camera: true, microphone: true, location: true, webrtc: true, streams: true, mediakeys: true,
       commandKeys: [['Ctrl+Shift+M', '显示放大镜']] };
     current().plugins = { status: 'ready', held: false, open: null, list: [
       { ...perms, id: 'magnifier', name: '放大镜', description: '放大鼠标附近', author: 'tester', version: '1.0.0', installed: false,
@@ -558,7 +630,7 @@ async function runTests() {
     const text = doc.getElementById('plBack').textContent;
     for (const line of ['读写你选的文件夹，任何类型的文件都能写', '能看到你的屏幕：每次开始时，由你选择共享哪个屏幕或窗口',
       '知道鼠标在屏幕上的位置', '知道键盘焦点和输入光标在哪里', '能使用摄像头', '能使用麦克风', '能知道这台电脑的位置',
-      '能通过公网和其他电脑直接连接', '自带快捷键 Ctrl+Shift+M：显示放大镜']) {
+      '能通过公网和其他电脑直接连接', '能播放任意网址上的声音和视频（如网络电台）', '播放时接管键盘的媒体键（播放/暂停、下一首、上一首、停止）', '自带快捷键 Ctrl+Shift+M：显示放大镜']) {
       assert(text.includes(line), 'The warning lacks ' + line + ': ' + text);
     }
     assert(!text.includes('只读不写') && !text.includes('读写你选的文件夹（装好后由你来选）'), 'Another folders line: ' + text);
@@ -1054,6 +1126,26 @@ async function runTests() {
     assert(!doc.getElementById('fenceNameLines').classList.contains('disabled') && doc.querySelector('[data-fence=labelLines]').value === '0', 'No-labels choice not shown');
     assert([...doc.querySelectorAll('#fenceLabelLines option')].map(o => o.value + o.textContent).join() === '0不显示,1一行,2两行,3三行', 'Icon label choices wrong');
   });
+  await test('Docked fence hover raise is an opt-in switch below docking and posts to the selected fence', async () => {
+    doc.querySelector('[data-page=fences]').click();
+    change(doc, 'fenceSel', 'fence-a');
+    const toggle = doc.querySelector('[data-fence=raiseOnHover]');
+    // The row is there only for a fence docked at the top of the screen (the host's dockedTop).
+    assert(!doc.getElementById('fenceRaiseOnHover').hidden, 'Hover raise not offered for a docked fence');
+    change(doc, 'fenceSel', 'portal');
+    assert(doc.getElementById('fenceRaiseOnHover').hidden, 'Hover raise offered for a fence that is not docked');
+    change(doc, 'fenceSel', 'fence-a');
+    assert(!doc.getElementById('fenceRaiseOnHover').hidden, 'Hover raise not offered again for the docked fence');
+    assert(toggle.getAttribute('aria-checked') === 'false', 'An older fence starts with hover raise enabled');
+    assert(toggle.closest('.card').previousElementSibling.querySelector('#fenceDock'), 'The switch is separated from docking');
+    toggle.click();
+    await settle();
+    const message = frame.contentWindow.testMessages.filter(m => m.type === 'setFence').at(-1);
+    assert(message.id === 'fence-a' && message.prop === 'raiseOnHover' && message.value === true, 'Hover raise was not sent for the selected fence');
+    assert(toggle.getAttribute('aria-checked') === 'true', 'The host refresh lost the enabled switch');
+    toggle.click();
+    await settle();
+  });
   await test('Fence controls post setFence and keep the selection across a host refresh', async () => {
     const messages = () => frame.contentWindow.testMessages.filter(m => m.type === 'setFence');
     change(doc, 'fenceSel', 'fence-a');
@@ -1136,24 +1228,25 @@ async function runTests() {
     const patch = frame.contentWindow.testMessages.filter(m => m.type === 'patchSettings').at(-1);
     assert(patch && patch.settings.menuColor === 'light', 'Not posted: ' + JSON.stringify(patch && patch.settings.menuColor));
   });
-  await test('菜单样式 offers Windows 11 and 紧凑, posts the choice, and is off with the reason where the menus are compact anyway', async () => {
+  await test('菜单样式 offers 紧凑 (the default) and Windows 11, says behind its info mark what they are, posts the choice, and is off with the reason where the menus are compact anyway', async () => {
     doc = await reset();
-    const sel = doc.querySelector('[data-bind=menuStyle]'), card = doc.getElementById('menuStyleCard'), note = card.querySelector('.s');
-    assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'windows11=Windows 11,compact=紧凑', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
-    assert(sel.value === 'windows11' && !sel.disabled && !card.classList.contains('disabled'), 'Default not shown, or off: ' + sel.value);
+    const sel = doc.querySelector('[data-bind=menuStyle]'), card = doc.getElementById('menuStyleCard'), note = card.querySelector('.s'), mark = card.querySelector('.info');
+    const info = '栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角';
+    assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'compact=紧凑,windows11=Windows 11', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
+    assert(sel.value === 'compact' && !sel.disabled && !card.classList.contains('disabled'), 'Default not shown, or off: ' + sel.value);
     assert(card.previousElementSibling.querySelector('[data-bind=menuColor]'), 'Not right under 菜单颜色');
-    assert(note.hidden && note.textContent === '', 'A line under the title: ' + note.textContent);
+    assert(mark && mark.offsetWidth && !note.offsetHeight && note.textContent === info, 'The explanation is not behind an info mark: ' + note.textContent);
     const plain = doc.querySelector('[data-bind=theme]').closest('.card');
     assert(card.offsetHeight === plain.offsetHeight, 'Not as tall as a row without a line (颜色模式): ' + card.offsetHeight + ' / ' + plain.offsetHeight);
-    sel.value = 'compact'; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle();
+    sel.value = 'windows11'; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle();
     const patch = frame.contentWindow.testMessages.filter(m => m.type === 'patchSettings').at(-1);
-    assert(patch && patch.settings.menuStyle === 'compact', 'Not posted: ' + JSON.stringify(patch && patch.settings.menuStyle));
+    assert(patch && patch.settings.menuStyle === 'windows11', 'Not posted: ' + JSON.stringify(patch && patch.settings.menuStyle));
     for (const [why, says] of [['windows10', 'Windows 10 的菜单都是紧凑样式'], ['highContrast', '高对比度主题下，菜单都是紧凑样式'], ['env', '设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式']]) {
       current().menuStyleForced = why; frame.contentWindow.testRefresh(); await settle();
-      assert(sel.disabled && card.classList.contains('disabled') && !note.hidden && note.textContent === says, why + ': disabled ' + sel.disabled + ', line: ' + note.textContent);
+      assert(sel.disabled && card.classList.contains('disabled') && note.offsetHeight && !mark.offsetWidth && note.textContent === says, why + ': disabled ' + sel.disabled + ', line: ' + note.textContent);
     }
     current().menuStyleForced = null; frame.contentWindow.testRefresh(); await settle();
-    assert(!sel.disabled && !card.classList.contains('disabled') && note.hidden && note.textContent === '', 'Not on again: ' + note.textContent);
+    assert(!sel.disabled && !card.classList.contains('disabled') && !note.offsetHeight && mark.offsetWidth && note.textContent === info, 'Not on again: ' + note.textContent);
   });
   await test('字体 lists 默认 and the installed families, each in its face, and posts the choice (feedback #208)', async () => {
     doc = await reset();
@@ -3441,6 +3534,30 @@ async function runTests() {
       assert(found.length && (!title || found.includes(title)), language + ' ' + word + ' finds: ' + found.join(' | '));
     }
     doc = await reset();
+  });
+
+  await test('Settings search keys only act on visible results', async () => {
+    doc = await reset();
+    const box = doc.getElementById('settingsSearch'), list = doc.getElementById('settingsSearchList');
+    const type = text => {
+      box.value = text;
+      box.dispatchEvent(new (win().Event)('input', { bubbles: true }));
+    };
+    box.focus();
+    for (const clear of [() => press(box, 'Escape', 27), () => type('')]) {
+      type('导出');
+      assert(!list.hidden && list.querySelector('[role=option] b')?.textContent === '导出 / 导入配置文件', 'Search must find the export card');
+      clear();
+      assert(list.hidden && box.value === '' && box.getAttribute('aria-expanded') === 'false', 'Clearing a search must hide the results');
+      const arrowUnhandled = press(box, 'ArrowDown', 40);
+      const enterUnhandled = press(box, 'Enter', 13);
+      assert(doc.getElementById('page-general').classList.contains('on'), 'Enter opened a dismissed search result');
+      assert(doc.activeElement === box && !box.hasAttribute('aria-activedescendant'), 'A hidden result stayed active');
+      assert(arrowUnhandled && enterUnhandled, 'The closed list intercepted a key');
+    }
+    type('导出');
+    press(box, 'Enter', 13);
+    assert(doc.getElementById('page-layout').classList.contains('on'), 'Enter did not open the visible search result');
   });
 
   await test('Keyboard: the nav is one Tab stop, arrow keys move in it, Enter or Space shows the page', async () => {

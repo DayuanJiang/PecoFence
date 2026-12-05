@@ -177,7 +177,11 @@ the next one to its left; icons view only; left by default), `autoHeight`,
 `locked`, `expandUpward` (rolled up, it opens upward from its title row where it fits
 above it, else downward, for fences resting on the taskbar; the row stays where it is;
 `bottomAnchored` in `fence get` says whether the bottom edge is the one that stays put, which
-`fence resize --h` and `fence fit` keep), `excludeFromQuickHide`, `opacity`
+`fence resize --h` and `fence fit` keep), `raiseOnHover` (off by default, temporarily raises a
+top-docked fence above normal windows when the pointer expands it, without taking keyboard focus;
+a tab uses its host window's setting; the key can be set for every fence and does nothing for
+one that is not docked at the top: rolled up with its title row on the top edge of its screen,
+as `fence dock-top` leaves it; Settings shows the switch only for such a fence), `excludeFromQuickHide`, `opacity`
 default/clear/solid/transparent (transparent: no glass, rim or shadow until the pointer is over the
 fence), `tint` `"#RRGGBB"` or `null`, `tintTitleOnly` (the tint washes only the title row),
 `tabColor` `"#RRGGBB"` or `null` (the bar under the fence's tab in a tab strip; `null` follows its
@@ -331,10 +335,12 @@ while `peek.enabled` is on; default off), `quickHide.enabled`,
 `menuColor` (「菜单颜色」: followMode/light/dark: the colours of every popup menu of PecoFence, the
 tray menu and the fence and item menus with the entries Windows adds, and their tips; followMode
 takes the light or dark of `theme`; Windows 10 before 1903 keeps light menus; default followMode),
-`menuStyle` (「菜单样式」: windows11/compact: the fence menu and the tray menu in the look of Windows
-11's menus, or compact, as Windows draws its own menus; from the next menu that opens; on
-Windows 10, under a high-contrast theme and with the environment variable `PECOFENCE_CLASSIC_MENUS`
-set the menus are compact whatever it says; default windows11),
+`menuStyle` (「菜单样式」: compact/windows11: the fence menu and the tray menu compact, as Windows
+draws its own menus and the item menu, or in the look of Windows 11's menus; from the next menu
+that opens; on Windows 10, under a high-contrast theme and with the environment variable
+`PECOFENCE_CLASSIC_MENUS` set the menus are compact whatever it says; default compact; 0.5.4 had
+windows11 as the default and saved it into every configuration, so a configuration that 0.5.4
+saved with windows11 is read as compact once, see docs/UPGRADING.md),
 `idleOpacity` (「闲置时的不透明度」: the strength a fence fades to while the pointer is not over it and
 nothing is being done in it, 0.1 to 1; 1 = fences never fade, the default; the settings page offers 1,
 0.7, 0.45 and 0.25),

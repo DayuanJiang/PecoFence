@@ -214,6 +214,9 @@ pub struct FenceDto {
     /// tab reports its host's).
     #[serde(default)]
     pub expand_upward: bool,
+    /// Whether pointer hover raises this window above normal windows while docked at the top.
+    #[serde(default)]
+    pub raise_on_hover: bool,
     /// The bottom edge is the one that stays put: an `expandUpward` fence that opened upward,
     /// or rolled up with its title row at the bottom of `rect` (`fence resize` keeps it).
     #[serde(default)]

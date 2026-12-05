@@ -426,7 +426,7 @@ impl Plugin {
         };
         let (shared, click, fence) = (plugin.shared.clone(), plugin.click.clone(), s.fence);
         let dropping = plugin.dropping.clone();
-        let agent = format!("PecoFence-plugin/{} {}", s.id, s.version);
+        let agent = pecofence_core::brand::plugin_agent(&s.id, &s.version);
         let (id, permissions) = (s.id, Arc::new(s.permissions));
         let noting = host.wants_notes();
         let note = {

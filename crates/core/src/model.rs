@@ -76,6 +76,9 @@ pub struct Config {
     /// What each script fence (`FenceTool::Script`) runs, keyed by fence id (kept like `notes`).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub scripts: HashMap<FenceId, ScriptSpec>,
+    /// The local plugins: the folders the user loaded web plugins from.
+    #[serde(default, skip_serializing_if = "PluginInventory::is_empty")]
+    pub plugins: PluginInventory,
     /// Paths opened from the search box (lower case) and how often: they rank higher next time.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub search_history: std::collections::BTreeMap<String, u32>,
@@ -100,10 +103,33 @@ impl Default for Config {
             snapshots: Vec::new(),
             notes: HashMap::new(),
             scripts: HashMap::new(),
+            plugins: Default::default(),
             search_history: Default::default(),
             virtual_desktops: Vec::new(),
         }
     }
+}
+
+/// The local plugins (Settings › 小工具 › 加载本地插件…), by plugin id. What was approved is not
+/// here: a configuration from another computer lists a folder and starts nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PluginInventory {
+    #[serde(default)]
+    pub local: BTreeMap<String, LocalRegistration>,
+}
+
+impl PluginInventory {
+    fn is_empty(&self) -> bool {
+        self.local.is_empty()
+    }
+}
+
+/// A local plugin: the folder it is loaded from, where it stays.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LocalRegistration {
+    pub path: std::path::PathBuf,
 }
 
 /// A named copy of every layout (fence geometry, membership, view flags) taken at `ts`.
@@ -189,8 +215,11 @@ pub struct Settings {
     /// entries Windows adds, their tips), on their own or following `theme`.
     #[serde(default)]
     pub menu_color: MenuColor,
-    /// 菜单样式: the fence menu and the tray menu in the look of Windows 11's menus, or
-    /// compact, as Windows draws its own menus.
+    /// 菜单样式: the fence menu and the tray menu compact, as Windows draws its own menus and
+    /// the menu of an icon (the default, so the three look alike), or in the look of Windows
+    /// 11's menus. 0.5.4, the first version with the setting, had the Windows 11 look as the
+    /// default and saved it into every file: `windows11` in a file that 0.5.4 saved is read as
+    /// `compact`, once.
     #[serde(default)]
     pub menu_style: MenuStyle,
     /// Whole-fence opacity while idle (0.1..1); 1 disables hover fading.
@@ -552,7 +581,7 @@ impl Default for Settings {
             zoom: Zoom::default(),
             theme: ThemeSetting::FollowWindowsMode,
             menu_color: MenuColor::FollowMode,
-            menu_style: MenuStyle::Windows11,
+            menu_style: MenuStyle::Compact,
             idle_opacity: 1.0,
             theme_style: ThemeStyle::Fluent,
             custom_theme: None,
@@ -627,11 +656,11 @@ pub enum MenuColor {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum MenuStyle {
-    /// Rows 32 DIPs tall with a rounded highlight, as Windows 11 draws its own menus.
-    #[default]
-    Windows11,
     /// 紧凑. The menus Windows draws: the compact ones of every version before 0.5.2.
+    #[default]
     Compact,
+    /// Rows 32 DIPs tall with a rounded highlight, as Windows 11 draws its own menus.
+    Windows11,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1411,6 +1440,9 @@ pub struct Fence {
     /// the expanded rect; rolled up, the title row sits at its bottom.
     #[serde(default)]
     pub expand_upward: bool,
+    /// While docked at the top, raise this window above normal windows on pointer hover.
+    #[serde(default)]
+    pub raise_on_hover: bool,
     /// With `expand_upward`: the bottom edge is the one that stays put (it last opened upward);
     /// rolled up, its title row sits at the bottom of `geometry` instead of at the top.
     #[serde(default)]
@@ -1473,6 +1505,7 @@ impl Fence {
             hide_title_icon: false,
             hide_when_empty: false,
             expand_upward: false,
+            raise_on_hover: false,
             bottom_anchored: false,
             desktop_layout: false,
             free_placement: false,
@@ -1737,6 +1770,7 @@ struct TabPlacement {
     /// 向上展开, and which end of `geometry` the rolled title row sits at.
     expand_upward: bool,
     bottom_anchored: bool,
+    raise_on_hover: bool,
 }
 
 impl TabPlacement {
@@ -1752,6 +1786,7 @@ impl TabPlacement {
             auto_height: fence.view.auto_height,
             expand_upward: fence.expand_upward,
             bottom_anchored: fence.bottom_anchored,
+            raise_on_hover: fence.raise_on_hover,
         }
     }
 
@@ -1765,6 +1800,7 @@ impl TabPlacement {
         fence.view.auto_height = self.auto_height;
         fence.expand_upward = self.expand_upward;
         fence.bottom_anchored = self.bottom_anchored;
+        fence.raise_on_hover = self.raise_on_hover;
     }
 }
 
@@ -1815,6 +1851,7 @@ impl Layout {
                         fence.view.auto_height = group.auto_height;
                         fence.expand_upward = group.expand_upward;
                         fence.bottom_anchored = group.bottom_anchored;
+                        fence.raise_on_hover = group.raise_on_hover;
                     }
                 } else {
                     fence.tab_host = Some(remaining_host);
@@ -2866,6 +2903,21 @@ mod tests {
         assert!(back.shows_on_desktop(None, &[]));
     }
 
+    #[test]
+    fn docked_hover_raise_is_opt_in_and_persists() {
+        let fence = Fence::new("Drawer", FenceKind::Virtual, note_geo());
+        let mut old = serde_json::to_value(&fence).unwrap();
+        old.as_object_mut().unwrap().remove("raiseOnHover");
+        let mut restored: Fence = serde_json::from_value(old).unwrap();
+        assert!(!restored.raise_on_hover);
+
+        restored.raise_on_hover = true;
+        let saved = serde_json::to_value(&restored).unwrap();
+        assert_eq!(saved["raiseOnHover"], true);
+        let restored: Fence = serde_json::from_value(saved).unwrap();
+        assert!(restored.raise_on_hover);
+    }
+
     /// A fence without a tool writes no `tool` field, so files and snapshots of users who never
     /// switch a tool on stay as they were; a note fence reads back as one.
     #[test]
@@ -3420,6 +3472,21 @@ mod tests {
     }
 
     #[test]
+    fn plugin_sources_round_trip_without_altering_script_records() {
+        let mut cfg = Config::default();
+        cfg.scripts
+            .insert(FenceId::new_v4(), ScriptSpec::new(r"D:\Scripts\hello.ps1"));
+        let mut old = serde_json::to_value(&cfg).unwrap();
+        let scripts = old["scripts"].clone();
+        assert!(old.get("plugins").is_none());
+        old["plugins"] = serde_json::json!({ "local": { "counter": { "path": "D:/counter" } } });
+        let cfg: Config = serde_json::from_value(old).unwrap();
+        let saved = serde_json::to_value(cfg).unwrap();
+        assert_eq!(saved["scripts"], scripts);
+        assert_eq!(saved["plugins"]["local"]["counter"]["path"], "D:/counter");
+    }
+
+    #[test]
     fn unused_settings_are_real_fields_and_may_be_missing() {
         let mut json = serde_json::to_value(Settings::default()).unwrap();
         for path in UNUSED_SETTINGS {
@@ -3473,7 +3540,7 @@ mod tests {
         let legacy: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(legacy.theme_style, ThemeStyle::Fluent);
         assert_eq!(legacy.menu_color, MenuColor::FollowMode);
-        assert_eq!(legacy.menu_style, MenuStyle::Windows11);
+        assert_eq!(legacy.menu_style, MenuStyle::Compact);
         assert_eq!(legacy.custom_theme, None);
         assert_eq!(legacy.title_align, TitleAlign::Left);
         assert_eq!(legacy.tab_bar, TabBar::Top);
@@ -3489,13 +3556,13 @@ mod tests {
                 theme_style: ThemeStyle::LiquidGlass,
                 label_color: LabelColor::White,
                 menu_color: MenuColor::Light,
-                menu_style: MenuStyle::Compact,
+                menu_style: MenuStyle::Windows11,
                 ..legacy.clone()
             };
             let json = serde_json::to_value(&settings).unwrap();
             assert_eq!(json["themeStyle"], "liquidGlass");
             assert_eq!(json["menuColor"], "light");
-            assert_eq!(json["menuStyle"], "compact");
+            assert_eq!(json["menuStyle"], "windows11");
             assert_eq!(json["labelColor"], "white");
             assert_eq!(serde_json::from_value::<Settings>(json).unwrap(), settings);
         }
@@ -3919,6 +3986,7 @@ mod tests {
                         fences[0].rolled_up = rolled;
                         // Which end of the rect the rolled title row sits at goes with it.
                         fences[0].expand_upward = rolled;
+                        fences[0].raise_on_hover = rolled;
                         fences[0].bottom_anchored = rolled;
                         let before = fences.clone();
                         let mut layout = Layout {
@@ -3950,6 +4018,7 @@ mod tests {
                         assert_eq!(group.rolled_up, rolled);
                         assert_eq!(group.view.auto_height, before[0].view.auto_height);
                         assert_eq!(group.expand_upward, before[0].expand_upward);
+                        assert_eq!(group.raise_on_hover, before[0].raise_on_hover);
                         assert_eq!(group.bottom_anchored, before[0].bottom_anchored);
                         for old in &before {
                             let current = layout.fences.iter().find(|f| f.id == old.id).unwrap();

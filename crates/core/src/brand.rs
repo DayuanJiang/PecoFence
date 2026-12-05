@@ -7,6 +7,12 @@ pub const NAME: &str = "PecoFence";
 /// Microsoft Store product id (Partner Center, packaging/msix/identity.json).
 pub const STORE_PRODUCT_ID: &str = "9MV6WG3XNWSX";
 pub const REPOSITORY_URL: &str = "https://github.com/DayuanJiang/PecoFence";
+
+/// The User-Agent of a plugin's requests: its name and version, then where to write about it
+/// (MusicBrainz and others ask a program to say who it is and how to reach it).
+pub fn plugin_agent(id: &str, version: &str) -> String {
+    format!("PecoFence-plugin/{id} {version} ( {REPOSITORY_URL} )")
+}
 /// The CLI guide, at its part for AI agents (Settings › 整理规则 › 命令行文档).
 pub const CLI_DOCS_URL: &str =
     "https://github.com/DayuanJiang/PecoFence/blob/main/docs/CLI.md#start-with-your-ai-agent";

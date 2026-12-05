@@ -423,6 +423,8 @@ impl GpuLoads {
 
     /// Each adapter's load since the last read (or since `open`), by its id; an adapter no
     /// program used in that time is not in the list (its load is 0).
+    /// Counter IDs can be absent from a separate adapter enumeration. Match the readings to
+    /// the adapters being displayed.
     pub fn read(&mut self) -> Result<Vec<((i32, u32), u32)>, u32> {
         // SAFETY: the query `open` made.
         let status = unsafe { PdhCollectQueryData(self.query) }.0;
@@ -642,8 +644,8 @@ mod tests {
         assert_eq!(whole_degrees(404), Some(40));
     }
 
-    /// On this PC: the adapter list ends and closes what it opened, and the counters open,
-    /// answer twice and name only adapters Windows listed.
+    /// On this PC: adapters can be enumerated repeatedly and the counters return valid loads
+    /// on consecutive reads.
     #[test]
     fn gpu_reads_end_on_this_pc() {
         assert_eq!(size_of::<D3DKMT_ADAPTER_PERFDATA>(), 64);
@@ -674,12 +676,10 @@ mod tests {
         println!(
             "gpu counters: adapters with the software renderer {all:?} | loads {first:?} | opened in {opened:?}, read in {read:?}"
         );
+        // PDH counters and D3DKMT enumeration are separate sources. The app starts with the
+        // displayed cards and matches counter readings by ID, so extra counter IDs are valid.
         let first = first.expect("the counters answer");
-        assert!(
-            first
-                .iter()
-                .all(|(id, load)| *load <= 100 && all.iter().any(|g| g.id == *id))
-        );
-        assert!(loads.read().is_ok());
+        let second = loads.read().expect("the counters answer again");
+        assert!(first.iter().chain(&second).all(|(_, load)| *load <= 100));
     }
 }

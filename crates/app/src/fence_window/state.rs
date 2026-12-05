@@ -358,8 +358,6 @@ pub struct FenceViewState {
     pub(super) item_dblclk: Option<(Instant, i32, i32)>,
     /// When the fence last showed another folder (`begin_portal_navigation`).
     pub(super) navigated_at: Option<Instant>,
-    /// The icon that was just opened and when: it dips and comes back (`launch_scale`).
-    pub(super) launch_pulse: Option<(ItemId, Instant)>,
     /// Double-click on a folder item navigates inside the portal instead of launching it.
     pub(super) navigate_folders: bool,
     /// The folder the shown fence's drops land in when it is a portal (its current folder).
@@ -837,6 +835,8 @@ pub struct FenceViewState {
     pub(super) edge_top: bool,
     /// Temporarily expanded by hovering a rolled fence (state stays "rolled" for persistence).
     pub(super) peeking: bool,
+    /// The current temporary expansion came from pointer hover, rather than a drag or search.
+    pub(super) pointer_peek: bool,
     /// A hover peek (or a file drag) opened it and raised it above the other fences
     /// (`Command::RaiseForHover`): the roll-up that follows puts it back.
     pub(super) hover_raised: bool,

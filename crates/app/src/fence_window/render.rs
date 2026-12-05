@@ -787,56 +787,10 @@ impl FenceViewState {
         }
     }
 
-    /// How large the icon of `id` is drawn: an icon that was just opened dips to 86 % in
-    /// 83 ms and is back in another 167 ms, the answer to the double-click (as a pressed
-    /// button of Windows 11's Start gives way). 1 otherwise, and with Windows' animations off.
-    pub(super) fn launch_scale(&self, id: ItemId, now: Instant) -> f32 {
-        let Some((opened, at)) = self.launch_pulse else {
-            return 1.0;
-        };
-        if opened != id || !self.motion.enabled() {
-            return 1.0;
-        }
-        launch_dip_at(now.saturating_duration_since(at).as_secs_f32())
-    }
-
-    /// Starts the dip of the icon that is being opened (`launch_scale`), and says whether one
-    /// started: one icon only (several opened at once stay still, as a selection that opens
-    /// has no single icon to answer), and not with Windows' animations off.
-    #[must_use]
-    pub(super) fn begin_launch_dip(&mut self, ids: &[ItemId], by: &'static str) -> bool {
-        let animations = self.motion.enabled();
-        let dips = ids.len() == 1 && animations;
-        tracing::debug!(
-            fence = %self.fence_id,
-            icons = ids.len(),
-            animations,
-            dips,
-            by,
-            "open: whether the opened icon dips and comes back"
-        );
-        if dips {
-            self.launch_pulse = Some((ids[0], Instant::now()));
-        }
-        dips
-    }
-
-    /// The dip of an opened icon is still on its way.
-    fn launch_pulse_busy(&self, now: Instant) -> bool {
-        self.motion.enabled()
-            && self.launch_pulse.is_some_and(|(_, at)| {
-                now.saturating_duration_since(at) < motion::FASTER + motion::FAST
-            })
-    }
-
     /// Notes whether a content fade / motion is still running after a draw and keeps the frame
     /// clock ticking while it is.
     pub(super) fn note_content_fades(&mut self, now: Instant) {
-        if !self.launch_pulse_busy(now) {
-            self.launch_pulse = None;
-        }
         self.content_busy = self.item_hover.busy(now)
-            || self.launch_pulse.is_some()
             || self.item_sel.busy(now)
             || self.header_fades.busy(now)
             || self.drop_fades.busy(now)
@@ -1508,26 +1462,31 @@ impl FenceViewState {
     }
 
     /// Is the window's top edge on the top edge of its monitor's work area?
-    fn at_edge_top(&self) -> bool {
+    pub(super) fn at_edge_top(&self) -> bool {
         let r = self.behavior.frame_rect(self.hwnd);
         monitors::query(monitors::monitor_from_point((r.left + r.right) / 2, r.top))
             .is_some_and(|m| r.top <= m.work_area.top)
     }
 
-    /// Before a draw for a new size: notes whether the top edge lies on the screen edge.
-    pub(super) fn note_edge_top(&mut self) {
-        self.edge_top = self.at_edge_top();
-    }
-
-    /// After a move: a fence that reached the top edge of the screen gets square top corners
-    /// (plate, rim and shadow), one that left it its round ones.
-    pub(super) fn sync_edge_top(&mut self) {
+    /// Updates the top-edge state before drawing or after a move.
+    pub(super) fn note_edge_top(&mut self) -> bool {
         let at_edge = self.at_edge_top();
         if at_edge == self.edge_top {
-            return;
+            return false;
         }
         self.edge_top = at_edge;
-        tracing::debug!(fence = %self.fence_id, at_edge, "top corners follow the screen edge");
+        if !at_edge && self.peeking {
+            self.queue.push(Command::EndHoverFront(self.hwnd));
+        }
+        true
+    }
+
+    /// After a move: refresh the plate, rim and shadow when their top corners change shape.
+    pub(super) fn sync_edge_top(&mut self) {
+        if !self.note_edge_top() {
+            return;
+        }
+        tracing::debug!(fence = %self.fence_id, at_edge = self.edge_top, "top corners follow the screen edge");
         let (w, h) = self.chrome_panel.size_px();
         if let Err(error) = self.update_shape_clip(w, h) {
             tracing::warn!(%error, "plate clip update failed");
@@ -2910,7 +2869,6 @@ impl FenceViewState {
                 drop_target: 0.0,
                 alpha: l.alpha.value_at(now),
                 icon_alpha: 1.0,
-                icon_scale: 1.0,
                 full_label: None,
                 label_inset: label_inset(l.label_wide),
             })
@@ -2941,7 +2899,6 @@ impl FenceViewState {
                 drop_target: fade.2,
                 alpha: alpha * fade.3,
                 icon_alpha: item.icon_fade.map_or(1.0, |t| t.value_at(now)),
-                icon_scale: self.launch_scale(item.id, now),
                 full_label: if unfold == Some(i) { full } else { None },
                 label_inset: label_inset(item.label_wide),
             }
@@ -3368,7 +3325,6 @@ impl FenceViewState {
                 drop_target: 0.0,
                 alpha: l.alpha.value_at(now),
                 icon_alpha: 1.0,
-                icon_scale: 1.0,
             })
             .collect();
         let drawn = placed.iter().zip(&keys).zip(&alphas);
@@ -3393,7 +3349,6 @@ impl FenceViewState {
                 drop_target: fade.2,
                 alpha: alpha * fade.3,
                 icon_alpha: item.icon_fade.map_or(1.0, |t| t.value_at(now)),
-                icon_scale: self.launch_scale(item.id, now),
             }
         }));
         let group_headers = group_header_draws(&layout, scroll, metrics.header_h);
@@ -3535,40 +3490,6 @@ pub(super) fn group_header_draws(
             text: bucket_caption(h.bucket),
         })
         .collect()
-}
-
-/// How large an opened icon is drawn `t` seconds after the open: down to 86 % in 83 ms, back
-/// to its size in another 167 ms, 1 from then on.
-fn launch_dip_at(t: f32) -> f32 {
-    const DIP: f32 = 0.14;
-    let (down, back) = (motion::FASTER.as_secs_f32(), motion::FAST.as_secs_f32());
-    if t < down {
-        1.0 - DIP * motion::ease(Curve::Decelerate, t / down)
-    } else if t < down + back {
-        1.0 - DIP * (1.0 - motion::ease(Curve::Decelerate, (t - down) / back))
-    } else {
-        1.0
-    }
-}
-
-#[cfg(test)]
-mod launch_dip_tests {
-    use super::launch_dip_at;
-
-    #[test]
-    fn an_opened_icon_dips_to_86_percent_and_is_back_within_a_quarter_second() {
-        assert_eq!(launch_dip_at(0.0), 1.0);
-        // Smaller with every frame on the way down, the smallest where the two halves meet.
-        let down: Vec<f32> = (1..=5).map(|i| launch_dip_at(i as f32 * 0.0166)).collect();
-        assert!(down.windows(2).all(|w| w[1] < w[0]), "{down:?}");
-        assert!((launch_dip_at(0.0829) - 0.86).abs() < 0.005);
-        // Larger with every frame on the way back, never past its size.
-        let back: Vec<f32> = (6..=15).map(|i| launch_dip_at(i as f32 * 0.0166)).collect();
-        assert!(back.windows(2).all(|w| w[1] >= w[0]), "{back:?}");
-        assert!(back.iter().all(|s| (0.86..=1.0).contains(s)), "{back:?}");
-        assert_eq!(launch_dip_at(0.25), 1.0);
-        assert_eq!(launch_dip_at(3.0), 1.0);
-    }
 }
 
 #[cfg(test)]

@@ -34,7 +34,7 @@ pub(super) fn on_mousemove(
     if !v.mouse_inside && !(v.is_portal && v.portal_missing) {
         queue.push(Command::PortalPointerIn(v.active));
     }
-    v.set_mouse_inside(true);
+    v.note_pointer_move();
     // A held slider of a script fence follows the pointer, wherever it goes.
     if v.slider_drag.is_some() {
         let cmd = v.slider_drag_move(x as i32);

@@ -212,9 +212,6 @@ pub struct ItemCell<'a> {
     pub alpha: f32,
     /// Icon bitmap opacity 0..=1 while it cross-fades in over the loading tile (167 ms).
     pub icon_alpha: f32,
-    /// Icon size factor about its middle: below 1 while an icon that was just opened dips
-    /// and comes back (the answer to a double-click).
-    pub icon_scale: f32,
     /// The selected / focused item's full name (Windows desktop: the focused icon's label
     /// unfolds past the two-line limit, overlapping the row below). Painted last.
     pub full_label: Option<(&'a str, u32)>,
@@ -264,8 +261,6 @@ pub struct RowCell<'a> {
     pub alpha: f32,
     /// Icon cross-fade (see [`ItemCell::icon_alpha`]).
     pub icon_alpha: f32,
-    /// The dip of an icon that was just opened (see [`ItemCell::icon_scale`]).
-    pub icon_scale: f32,
 }
 
 /// Overlay scrollbar in content DIPs (WinUI ScrollBar). `width` runs 2 (resting indicator)
@@ -1704,7 +1699,6 @@ impl ItemCell<'_> {
             self.drop_target,
             self.alpha,
             self.icon_alpha,
-            self.icon_scale,
             self.label_inset,
         ] {
             v.to_bits().hash(&mut h);
@@ -4471,7 +4465,6 @@ impl FenceChrome {
                 }
                 let icon_x = cols.name_x;
                 let icon_y = row.y + (row.h - rows.icon_size) / 2.0;
-                let icon_box = rows.icon_size * row.icon_scale;
                 draw_item_icon(
                     session,
                     theme,
@@ -4483,9 +4476,9 @@ impl FenceChrome {
                     row.dimmed,
                     alpha,
                     row.icon_alpha,
-                    icon_x + (rows.icon_size - icon_box) / 2.0,
-                    icon_y + (rows.icon_size - icon_box) / 2.0,
-                    icon_box,
+                    icon_x,
+                    icon_y,
+                    rows.icon_size,
                     3.0,
                 )?;
                 let text_x = icon_x + rows.icon_size + 8.0;
@@ -7173,9 +7166,8 @@ impl FenceChrome {
             cell.focused && alpha >= 1.0,
             cell.drop_target * alpha,
         );
-        let icon_box = content.icon_size * cell.icon_scale;
-        let icon_x = cell.x + (cell.w - icon_box) / 2.0;
-        let icon_y = cell.y + content.icon_top + (content.icon_size - icon_box) / 2.0;
+        let icon_x = cell.x + (cell.w - content.icon_size) / 2.0;
+        let icon_y = cell.y + content.icon_top;
         draw_item_icon(
             session,
             theme,
@@ -7189,7 +7181,7 @@ impl FenceChrome {
             cell.icon_alpha,
             icon_x,
             icon_y,
-            icon_box,
+            content.icon_size,
             4.0,
         )?;
         if content.label_lines == 0 {
