@@ -17,6 +17,9 @@ const FOLDERID_PICTURES: GUID = GUID::from_u128(0x33E28130_4E1E_4676_835A_98395C
 // FOLDERID_Screenshots / FOLDERID_Recent (KnownFolders.h).
 const FOLDERID_SCREENSHOTS: GUID = GUID::from_u128(0xB7BEDE81_DF94_4682_A7D8_57A52620B86F);
 const FOLDERID_RECENT: GUID = GUID::from_u128(0xAE50C081_EBD2_438A_8655_8A092E34987A);
+// FOLDERID_RoamingAppData / FOLDERID_LocalAppData (KnownFolders.h).
+const FOLDERID_ROAMING_APP_DATA: GUID = GUID::from_u128(0x3EB685DB_65F9_4CF6_A03A_E3EF65729F3D);
+const FOLDERID_LOCAL_APP_DATA: GUID = GUID::from_u128(0xF1B32785_6FBA_4FCF_9D55_7B8E7F157091);
 
 pub(crate) fn take_string(pwstr: PWSTR) -> String {
     if pwstr.is_null() {
@@ -31,10 +34,56 @@ pub(crate) fn take_string(pwstr: PWSTR) -> String {
 }
 
 fn known_folder(id: &GUID) -> Option<PathBuf> {
+    known_folder_or_error(id).ok()
+}
+
+/// [`known_folder`], with Windows' reason when it names none.
+fn known_folder_or_error(id: &GUID) -> Result<PathBuf> {
     // SAFETY: plain FFI call; result freed by take_string.
-    let p = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?;
+    let p = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }?;
     let s = take_string(p);
-    (!s.is_empty()).then(|| PathBuf::from(s))
+    if s.is_empty() {
+        return Err(E_FAIL.into());
+    }
+    Ok(PathBuf::from(s))
+}
+
+/// How an application data folder was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppDataFrom {
+    /// The environment variable (`APPDATA`, `LOCALAPPDATA`), as every version before 0.5.6.
+    Env,
+    /// Windows named it: the process was started without the variable.
+    KnownFolder,
+}
+
+/// The folder the environment variable names; without the variable (or with an empty one) the
+/// folder `known` gives, or its error.
+fn env_or_known<E>(
+    env: Option<std::ffi::OsString>,
+    known: impl FnOnce() -> std::result::Result<PathBuf, E>,
+) -> std::result::Result<(PathBuf, AppDataFrom), E> {
+    match env.filter(|value| !value.is_empty()) {
+        Some(value) => Ok((PathBuf::from(value), AppDataFrom::Env)),
+        None => known().map(|dir| (dir, AppDataFrom::KnownFolder)),
+    }
+}
+
+/// The user's roaming application data folder (`%APPDATA%`), where the configuration lives.
+/// A process started without `APPDATA` in its environment asks Windows for the folder; the
+/// error is Windows' when it names none either.
+pub fn roaming_app_data() -> Result<(PathBuf, AppDataFrom)> {
+    env_or_known(std::env::var_os("APPDATA"), || {
+        known_folder_or_error(&FOLDERID_ROAMING_APP_DATA)
+    })
+}
+
+/// The user's local application data folder (`%LOCALAPPDATA%`), found as
+/// [`roaming_app_data`] is: the logs, the icon marker, WebView2's profiles.
+pub fn local_app_data() -> Result<(PathBuf, AppDataFrom)> {
+    env_or_known(std::env::var_os("LOCALAPPDATA"), || {
+        known_folder_or_error(&FOLDERID_LOCAL_APP_DATA)
+    })
 }
 
 /// The user's Desktop folder (may be redirected, e.g. OneDrive).
@@ -2686,6 +2735,66 @@ pub fn url_shortcut_target(path: &Path) -> Option<String> {
     let text = url_file_text(path)?;
     text.lines()
         .find_map(|l| l.strip_prefix("URL=").map(|u| u.trim().to_string()))
+}
+
+#[cfg(test)]
+mod app_data_tests {
+    use super::*;
+
+    fn known(dir: &str) -> impl FnOnce() -> std::result::Result<PathBuf, &'static str> {
+        let dir = PathBuf::from(dir);
+        move || Ok(dir)
+    }
+
+    #[test]
+    fn the_variable_wins_and_windows_is_not_asked() {
+        let asked = std::cell::Cell::new(false);
+        let found = env_or_known(Some(r"C:\Users\a\AppData\Roaming".into()), || {
+            asked.set(true);
+            Ok::<_, &str>(PathBuf::from(r"D:\other"))
+        });
+        assert_eq!(
+            found,
+            Ok((
+                PathBuf::from(r"C:\Users\a\AppData\Roaming"),
+                AppDataFrom::Env
+            ))
+        );
+        assert!(!asked.get());
+    }
+
+    #[test]
+    fn without_the_variable_the_folder_is_the_one_windows_names() {
+        let named = r"C:\Users\a\AppData\Roaming";
+        let want = Ok((PathBuf::from(named), AppDataFrom::KnownFolder));
+        assert_eq!(env_or_known(None, known(named)), want);
+        // A variable that is there and empty names no folder.
+        assert_eq!(env_or_known(Some("".into()), known(named)), want);
+    }
+
+    #[test]
+    fn without_the_variable_and_without_a_named_folder_the_error_is_windows_own() {
+        let found = env_or_known(None, || Err::<PathBuf, _>("0x80070002"));
+        assert_eq!(found, Err("0x80070002"));
+    }
+
+    /// What the fallback rests on: Windows names the folders the variables name.
+    #[test]
+    fn windows_names_the_folders_of_the_variables() {
+        let same = |var: &str, id: &GUID| {
+            let env = PathBuf::from(std::env::var_os(var).unwrap());
+            let named = known_folder_or_error(id).unwrap();
+            assert_eq!(
+                env.to_string_lossy().to_lowercase(),
+                named.to_string_lossy().to_lowercase(),
+                "{var}"
+            );
+        };
+        same("APPDATA", &FOLDERID_ROAMING_APP_DATA);
+        same("LOCALAPPDATA", &FOLDERID_LOCAL_APP_DATA);
+        assert_eq!(roaming_app_data().unwrap().1, AppDataFrom::Env);
+        assert_eq!(local_app_data().unwrap().1, AppDataFrom::Env);
+    }
 }
 
 #[cfg(test)]

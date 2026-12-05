@@ -88,9 +88,9 @@ fn parse_args() -> app::Args {
 }
 
 /// `%LOCALAPPDATA%\PecoFence`: the logs (see `pecofence_core::brand::log_file_name`) and crash
-/// dumps.
+/// dumps. Without `LOCALAPPDATA` in the environment, the folder Windows names.
 pub(crate) fn log_dir() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)?;
+    let (base, _) = pecofence_platform::shell::local_app_data().ok()?;
     let dir = base.join("PecoFence");
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)

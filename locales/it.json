@@ -558,6 +558,7 @@
   "配置文件读不出来，也没有可用的备份，现在是默认的栅栏。原来的文件已改名，仍在配置文件夹里。": "Configurazione illeggibile, nessun backup utilizzabile: vedi i riquadri predefiniti. Il file rinominato resta nella sua cartella.",
   "配置文件读不出来，现在用的是备份 {0}。原来的文件已改名，仍在配置文件夹里。": "Configurazione illeggibile: PecoFence usa il backup {0}. Il file, rinominato, resta nella sua cartella.",
   "现在的更改不会保存：配置文件正被其他程序占用（可能是杀毒或同步软件）。读到它后，你的栅栏会自动恢复。": "Per ora nessuna modifica viene salvata: un altro programma tiene aperto il file di configurazione. Poi i tuoi riquadri tornano.",
+  "现在的更改不会保存：Windows 没有给出 AppData 文件夹。请注销后重新登录。": "Per ora nessuna modifica viene salvata: Windows non ha indicato la cartella AppData. Esci e accedi di nuovo.",
   "请等 PecoFence 读到配置文件后再试：它正被其他程序占用，现在不能导入、导出或恢复备份。": "Riprova quando PecoFence avrà letto il file di configurazione: un altro programma lo sta usando, quindi ora non è possibile importare, esportare o ripristinare un backup.",
   "已读到配置文件，你的栅栏已恢复。": "Il file di configurazione è stato letto: i tuoi riquadri sono tornati.",
   "请把 PecoFence 移到 C 盘（Windows 设置 › 应用 › 已安装的应用），或改用便携版：保存的设置读不出来（Windows 错误 409）。": "Sposta PecoFence su C: (Impostazioni › App › App installate) o usa la versione portatile: impostazioni illeggibili (errore 409).",

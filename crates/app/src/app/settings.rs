@@ -158,10 +158,23 @@ fn not_done_for_snapshot_limit_text() -> String {
 /// While another program holds the configuration files open, the fences on show are a
 /// stand-in that is never saved: an import would be gone once the files are read, and an
 /// export would write the stand-in.
-pub(super) fn config_locked_text() -> &'static str {
+fn config_locked_text() -> &'static str {
     pecofence_core::i18n::text(
         "请等 PecoFence 读到配置文件后再试：它正被其他程序占用，现在不能导入、导出或恢复备份。",
     )
+}
+
+/// Why nothing is imported, exported or restored now ([`AppState::locked_config`]): another
+/// program holds the configuration files, or the run found no configuration folder (the text
+/// of its tray notice at the start).
+fn config_held_text(state: &AppState) -> &'static str {
+    if state.folder_from == FolderFrom::None {
+        pecofence_core::i18n::text(
+            "现在的更改不会保存：Windows 没有给出 AppData 文件夹。请注销后重新登录。",
+        )
+    } else {
+        config_locked_text()
+    }
 }
 
 /// What the user reads while scripts of an imported configuration wait for the 小工具 switch
@@ -286,8 +299,11 @@ impl App {
 
     pub(super) fn export_config(&mut self) {
         if self.state.locked_config.is_some() {
-            tracing::info!("export refused: the configuration files are locked");
-            self.settings_error(config_locked_text());
+            tracing::info!(
+                folder_from = self.state.folder_from.as_str(),
+                "export refused: the configuration files are locked, or there is no configuration folder"
+            );
+            self.settings_error(config_held_text(&self.state));
             return;
         }
         let owner = self.settings.as_ref().map(|h| h.hwnd());
@@ -471,8 +487,11 @@ impl App {
 
     pub(super) fn restore_from_file(&mut self, path: &std::path::Path, source: ConfigSource) {
         if self.state.locked_config.is_some() {
-            tracing::info!("import or backup restore refused: the configuration files are locked");
-            self.settings_error(config_locked_text());
+            tracing::info!(
+                folder_from = self.state.folder_from.as_str(),
+                "import or backup restore refused: the configuration files are locked, or there is no configuration folder"
+            );
+            self.settings_error(config_held_text(&self.state));
             return;
         }
         match pecofence_core::ConfigStore::parse_file(path) {
