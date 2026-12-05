@@ -501,7 +501,7 @@ impl App {
         let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
         let (name, agent) = (
             name.to_string(),
-            format!("PecoFence-plugin/{} {}", m.id, m.version),
+            pecofence_core::brand::plugin_agent(&m.id, &m.version),
         );
         tracing::debug!(%fence, plugin = m.id, name, "web plugin call");
         let worker = std::thread::Builder::new()
@@ -718,6 +718,7 @@ impl App {
     /// in the background) or a web plugin's page that may see it is open; the same for the
     /// programs (`apps`, every 5 s).
     pub(super) fn sync_media(&mut self) {
+        self.sync_media_keys();
         self.sync_seeing();
         // A page counts while it shows, or hidden with `background`.
         let pages: Vec<_> = self
@@ -1040,6 +1041,13 @@ impl App {
             return Value::Null;
         }
         let path = path.to_string_lossy().to_string();
+        self.remember_plugin_folder(fence, &path);
+        tracing::info!(%fence, writes, "plugin folder picked");
+        json!(path)
+    }
+
+    /// Puts `path` among the folders the user picked for plugin fence `fence` (`__folders`).
+    fn remember_plugin_folder(&mut self, fence: FenceId, path: &str) {
         if let Some(spec) = self.state.config.scripts.get_mut(&fence) {
             let folders = spec
                 .settings
@@ -1053,8 +1061,45 @@ impl App {
             self.state.mark_dirty();
             self.schedule_save();
         }
-        tracing::info!(%fence, writes, "plugin folder picked");
-        json!(path)
+    }
+
+    /// `pf.folder.pickFile(kinds)`: the user picks a file of one of `kinds` in Windows' file
+    /// dialog (a playlist, say), and the folder that holds it becomes a folder the plugin may
+    /// read, as if the user had picked it with `pf.folder.pick`: the dialog's title says so. The
+    /// answer is the file's full path, None when cancelled (or when the name typed in the dialog
+    /// is of another kind than asked for: its filter can be typed over).
+    pub(super) fn pick_plugin_file(&mut self, fence: FenceId, kinds: &[String]) -> Value {
+        let owner = self.window_for(fence).map(|w| w.hwnd());
+        // A plugin with `folders: "readwrite"` may write in the folders the user picked, and the
+        // folder of this file becomes one: the title says which of the two it is.
+        let writes = (self.light_manifest(fence)).is_some_and(|m| m.permissions.folders.writes());
+        let title = if writes {
+            pecofence_core::i18n::text("选择一个文件：它所在的文件夹也会交给插件读写")
+        } else {
+            pecofence_core::i18n::text("选择一个文件：它所在的文件夹也会交给插件读取")
+        };
+        let patterns = kinds
+            .iter()
+            .map(|k| format!("*.{k}"))
+            .collect::<Vec<_>>()
+            .join(";");
+        let picked = pecofence_platform::filedialog::open_file_of(owner, title, &patterns);
+        let Ok(Some(path)) = picked else {
+            tracing::info!(%fence, cancelled = picked.is_ok(), "plugin file not picked");
+            return Value::Null;
+        };
+        let kind = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let Some(folder) = path.parent().filter(|_| kinds.contains(&kind)) else {
+            tracing::info!(%fence, kind, "plugin file of another kind than asked for refused");
+            return Value::Null;
+        };
+        self.remember_plugin_folder(fence, &folder.to_string_lossy());
+        tracing::info!(%fence, kind, writes, "plugin file picked");
+        json!(path.to_string_lossy())
     }
 
     /// The folders the user picked for plugin fence `fence`.

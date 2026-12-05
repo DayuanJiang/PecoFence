@@ -72,6 +72,7 @@ fn manifest_details(m: &Manifest) -> serde_json::Value {
         // Interface 3: what the warning names besides.
         "screen": p.screen, "pointer": p.pointer, "focus": p.focus, "camera": p.camera,
         "microphone": p.microphone, "location": p.location, "webrtc": p.webrtc,
+        "streams": p.streams, "mediakeys": p.mediakeys,
         "commandKeys": p.commands.iter().filter_map(|c| Some([c.key.clone()?, list::pick(&c.title, lang).to_string()])).collect::<Vec<_>>(),
     })
 }
@@ -850,9 +851,11 @@ impl App {
                 notify: p.manifest.permissions.notify,
                 screen: p.manifest.permissions.screen,
                 webrtc: p.manifest.permissions.webrtc,
+                streams: p.manifest.permissions.streams,
             },
             pointer: p.manifest.permissions.pointer,
             focus: p.manifest.permissions.focus,
+            mediakeys: p.manifest.permissions.mediakeys,
         })
     }
 

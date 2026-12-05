@@ -214,6 +214,15 @@ plugins. Back in the later version the fences are still there and still empty: l
 once more with 加载本地插件… (the same folder) and answer the question. Its fences, their
 settings and what it saved (`plugins-data\<id>`) are kept through the trip.
 
+A web plugin that plays the files of a picked folder, internet radios, or takes the keyboard's
+media keys (`pf.folder.url`, `pf.folder.pickFile`, the permissions `streams` and `mediakeys`, a
+`network` host written `*.example.com`) needs the version after 0.5.5 and says so in
+`minPecoFence`. 0.5.5 and earlier do not install such a plugin from the store (需要更新 PecoFence).
+One that is already installed stays, and 0.5.5 starts its page without those calls: a file of a
+folder does not play, a radio is refused, the media keys stay with the other programs. A plugin
+whose `network` names a `*.` host does not start at all there. Nothing of it is lost: back in the
+later version it works as before, with the folders that were picked.
+
 ## Going back to an earlier version from a later one
 
 Versions after 0.3.1 record at every save which version made it (`savedBy` in
