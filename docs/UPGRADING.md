@@ -1,7 +1,7 @@
 # Upgrading to PecoFence
 
 PecoFence is the new name of this project. The executable is now `pecofence.exe`,
-with `pecofence-watchdog.exe` beside it.
+with `pecofence-watchdog.exe` and `pecofence-shell.exe` beside it.
 
 ## Existing installations
 
@@ -261,6 +261,14 @@ One that is already installed stays, and 0.5.5 starts its page without those cal
 folder does not play, a radio is refused, the media keys stay with the other programs. A plugin
 whose `network` names a `*.` host does not start at all there. Nothing of it is lost: back in the
 later version it works as before, with the folders that were picked.
+
+The version after 0.5.5 has a fourth program, `pecofence-shell.exe`, in which other programs'
+right-click menu entries and property pages run. 0.5.5 and earlier do not use it: they build
+those menus inside PecoFence again, and a ZIP copy that goes back may keep the file, which does
+no harm. After three crashes of a menu extension the later version writes the DLL's name into
+`windows-menu-off.marker` in the configuration folder; 0.5.5 and earlier read any such file as
+"Windows' entries are off" and show them again after 「恢复右键菜单里的 Windows 菜单项」 in the
+tray menu.
 
 ## Going back to an earlier version from a later one
 
