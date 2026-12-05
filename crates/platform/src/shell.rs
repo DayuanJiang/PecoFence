@@ -1037,9 +1037,148 @@ fn reg_string(root: HKEY, key: &str, name: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
+/// When a file was last written, when it last changed on disk and when it was created
+/// (`FILETIME` units). No one of them tells alone that a file was replaced: an installer gives
+/// a new program file the day it was built as its written time (the changed time is then the
+/// moment of the installation), a copy takes the written and the changed time of the file it
+/// was copied from (the created time is then the moment of the copy, unless a file of that
+/// name was there or went less than 15 seconds before).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    pub written: i64,
+    pub changed: i64,
+    pub created: i64,
+}
+
+impl FileStamp {
+    /// The latest of the three times.
+    pub fn latest(&self) -> i64 {
+        self.written.max(self.changed).max(self.created)
+    }
+}
+
+/// `FILE_BASIC_INFO` (winbase.h).
+#[repr(C)]
+#[derive(Default)]
+struct FileBasicInfo {
+    creation: i64,
+    last_access: i64,
+    last_write: i64,
+    change: i64,
+    attributes: u32,
+}
+
+windows_core::link!("kernel32.dll" "system" fn GetFileInformationByHandleEx(file: HANDLE, class: i32, info: *mut core::ffi::c_void, size: u32) -> windows_core::BOOL);
+
+/// The time now in `FILETIME` units (100 ns since 1601), to compare with a [`FileStamp`].
+pub fn filetime_now() -> i64 {
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    (unix.as_secs() as i64 + 11_644_473_600) * 10_000_000 + i64::from(unix.subsec_nanos() / 100)
+}
+
+/// The [`FileStamp`] of `path`; None when the file cannot be opened.
+pub fn file_stamp(path: &Path) -> Option<FileStamp> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const SHARE_ALL: u32 = 0x7;
+    const FILE_BASIC_INFO_CLASS: i32 = 0;
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(SHARE_ALL)
+        .open(path)
+        .ok()?;
+    let mut info = FileBasicInfo::default();
+    // SAFETY: `info` is a live out-struct of the size given; the handle is open.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FILE_BASIC_INFO_CLASS,
+            (&raw mut info).cast(),
+            size_of::<FileBasicInfo>() as u32,
+        )
+    };
+    ok.as_bool().then_some(FileStamp {
+        written: info.last_write,
+        changed: info.change,
+        created: info.creation,
+    })
+}
+
+/// The file an item's own icon is read out of: for a shortcut the icon file it names, else its
+/// target; for a program or an icon file the file itself; for an Internet shortcut its
+/// `IconFile`. With the file's [`FileStamp`] as it is now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IconSource {
+    pub file: PathBuf,
+    pub index: i32,
+    pub stamp: FileStamp,
+}
+
+/// The [`IconSource`] of `path`. None for any other kind of file, for a shortcut that is not
+/// on this disk (reading it would fetch it), and unless the icon file is a program, a library
+/// or an icon file that is on a local fixed drive: asking after a file on a share can keep the
+/// caller waiting, and a shortcut to a document shows the picture of the document's type.
+pub fn icon_source(path: &Path) -> Option<IconSource> {
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    let (file, index) = match ext.as_str() {
+        "exe" | "ico" | "scr" => (path.to_path_buf(), 0),
+        "url" => url_icon_source(path)?,
+        "lnk" => {
+            if file_attributes(path) & ATTRS_RECALL != 0 {
+                return None;
+            }
+            let link = load_shortcut(path)?;
+            let mut buf = [0u16; 1024];
+            let mut index = 0i32;
+            // SAFETY: the buffer is sized and NUL-terminated.
+            let named = unsafe {
+                link.GetIconLocation(PWSTR(buf.as_mut_ptr()), buf.len() as i32, &mut index)
+            }
+            .is_ok()
+            .then(|| expand_env(&crate::wide::from_wide(&buf)))
+            .filter(|file| !file.trim().is_empty());
+            match named {
+                Some(file) => (PathBuf::from(file), index),
+                None => (PathBuf::from(shortcut_path(&link, 0)?), 0),
+            }
+        }
+        _ => return None,
+    };
+    let holds_icons = file.extension().is_some_and(|e| {
+        ["exe", "dll", "ico", "icl", "scr", "cpl"]
+            .iter()
+            .any(|kind| e.eq_ignore_ascii_case(kind))
+    });
+    if !holds_icons || !file.is_absolute() || !is_on_fixed_drive(&file) {
+        return None;
+    }
+    // A cloud file that is not on this disk: reading its icon would fetch it.
+    if file_attributes(&file) & ATTRS_NOT_HERE != 0 {
+        return None;
+    }
+    let stamp = file_stamp(&file)?;
+    Some(IconSource { file, index, stamp })
+}
+
+/// Whether the user has picked a program for files of `path`'s kind in Windows (「始终」 in its
+/// "Open with" window, or 默认应用 in Settings); `None` for a path without an extension. For
+/// the log of an open: Windows opens a kind with the program the user picked. Without a pick
+/// it asks in its "Open with" window when no program or more than one can open the kind, and
+/// with one it asks once more after another program has announced itself for the kind, until
+/// the window is answered (feedback #296; File Explorer gets the same window).
+pub fn kind_has_user_choice(path: &Path) -> Option<bool> {
+    let ext = path.extension()?.to_string_lossy().to_string();
+    let key =
+        format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoice");
+    Some(reg_string(HKEY_CURRENT_USER, &key, "ProgId").is_some())
+}
+
 /// Icon `index` of `file` at `size_px`, extracted the way Explorer does (`SHDefExtractIcon`
 /// picks the nearest image and scales it). None when the file is gone or extraction fails.
-fn icon_file_image(file: &Path, index: i32, size_px: u32) -> Option<ShellImage> {
+pub fn icon_file_image(file: &Path, index: i32, size_px: u32) -> Option<ShellImage> {
     if !file.exists() {
         return None;
     }
@@ -2862,6 +3001,47 @@ mod move_tests {
 
     /// A link to `%TEMP%\…` keeps the variable in its raw target (what the rules compare) and
     /// opens the expanded folder.
+    /// Feedback #290: the file an icon is read out of, and a stamp that moves when the file
+    /// is replaced.
+    #[test]
+    fn icon_source_names_the_icon_file_and_its_stamp_follows_the_file() {
+        let dir =
+            std::env::temp_dir().join(format!("pecofence-icon-source-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ico = dir.join("a.ico");
+        std::fs::write(&ico, "x").unwrap();
+        let first = icon_source(&ico).unwrap();
+        assert_eq!((first.file.as_path(), first.index), (ico.as_path(), 0));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(&ico, "yy").unwrap();
+        let second = icon_source(&ico).unwrap();
+        assert!(
+            second.stamp.latest() > first.stamp.latest(),
+            "{first:?} {second:?}"
+        );
+        assert_eq!(second.stamp.created, first.stamp.created);
+        assert!(second.stamp.latest() <= filetime_now());
+        // A document has no icon file of its own.
+        let txt = dir.join("a.txt");
+        std::fs::write(&txt, "x").unwrap();
+        assert!(icon_source(&txt).is_none());
+        // A shortcut to a program: the program; to a document: none.
+        let exe = std::env::current_exe().unwrap();
+        let to_exe = create_shortcut(&exe, &dir).unwrap();
+        let source = icon_source(&to_exe).unwrap();
+        assert!(
+            source
+                .file
+                .as_os_str()
+                .eq_ignore_ascii_case(exe.as_os_str()),
+            "{source:?}"
+        );
+        assert_eq!(Some(source.stamp), file_stamp(&exe));
+        let to_txt = create_shortcut(&txt, &dir).unwrap();
+        assert!(icon_source(&to_txt).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn shortcut_target_expanded_expands_environment_variables() {
         let _com = crate::com::OleGuard::init().expect("COM");

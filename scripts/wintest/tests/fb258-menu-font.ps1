@@ -89,6 +89,8 @@ function F2TrayRow($crop) {
 Case 'F an English menu is in Windows'' menu font'
 PfStart -Lang 'en'
 Start-Sleep -Seconds 5
+# The checks are about the Windows 11 look, which is the other choice of 菜单样式 since 2026-12-02.
+Pf settings set menuStyle windows11 | Out-Null
 Pf settings set theme dark | Out-Null
 Start-Sleep -Seconds 3
 $face = [Fb258]::MenuFace()
