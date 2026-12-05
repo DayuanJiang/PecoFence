@@ -172,7 +172,7 @@ if ($Part -match 'V') {
     HelperSend $h ('{"paths":' + (ConvertTo-Json @($paths) -Compress) + ',"x":400,"y":300}')
     $sheet = @(); for ($i = 0; $i -lt 40 -and -not $sheet.Count -and -not $h.HasExited; $i++) { Start-Sleep -Milliseconds 250; $sheet = @(ProcTops '#32770' 'pecofence-shell') }
     Start-Sleep -Milliseconds 3000
-    $r = [pscustomobject]@{ sheets = $sheet.Count; title = "$(if ($sheet.Count) { [W]::Title($sheet[0]) })"; front = [W]::ProcOf([L]::GetForegroundWindow()); alive = (-not $h.HasExited); gone = $false; code = -1; ms = 0 }
+    $r = [pscustomobject]@{ sheets = $sheet.Count; sheet = "$(if ($sheet.Count) { [W]::Info($sheet[0]) })"; front = [W]::ProcOf([L]::GetForegroundWindow()); alive = (-not $h.HasExited); gone = $false; code = -1; ms = 0 }
     $t0 = Get-Date
     if ($CloseInput) { $h.StandardInput.Close() } else { foreach ($w in $sheet) { [W]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null } }
     $r.gone = $h.WaitForExit(12000); $r.ms = [int]((Get-Date) - $t0).TotalMilliseconds
