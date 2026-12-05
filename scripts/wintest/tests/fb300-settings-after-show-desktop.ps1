@@ -126,7 +126,11 @@ function Fb300Watch($other) {
 }
 $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
 if (-not $Part) { $Part = 'ABC' }
-if ($Part -eq 'D') { $env:PECOFENCE_TEST_SLOW_WEBVIEW_MS = '300' }
+if ($Part -eq 'D') {
+  $env:PECOFENCE_TEST_SLOW_WEBVIEW_MS = '300'
+  # For the UI thread guard: these 0.3 s are the steps' own.
+  $PfAllowSlowUi = 'part D keeps the UI thread 0.3 s before WebView2 starts, standing in for files Windows has not read'
+}
 PfStart
 Start-Sleep -Seconds 5
 $one = @(@(PfJson fence list) | Where-Object { $_ -and $_.title -and $_.kind -ne 'inbox' }) | Select-Object -First 1
