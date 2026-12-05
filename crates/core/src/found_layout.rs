@@ -14,6 +14,9 @@ const FIRST_RUN_FENCES: [&str; 3] = ["程序", "文件夹", "文件与文档"];
 pub enum Edition {
     Portable,
     Store,
+    /// No other copy: 0.5.5 and before kept the configuration in the temporary folder when
+    /// they were started without `APPDATA` in the environment.
+    Temp,
 }
 
 /// An earlier layout that can be offered.
@@ -214,7 +217,16 @@ mod tests {
         let found = vec![store.clone(), log.clone(), entry];
         assert_eq!(saved_last(found), Some(log.clone()));
         assert_eq!(saved_last(vec![log, store.clone()]).unwrap().dir, "l");
-        assert_eq!(saved_last(vec![store.clone()]), Some(store));
+        assert_eq!(saved_last(vec![store.clone()]), Some(store.clone()));
+        // The temporary folder of 0.5.5 and before is one more place: saved last, it is the
+        // one offered, and the card can say where it is from.
+        let temp = Candidate {
+            edition: Edition::Temp,
+            ..candidate("t", 40)
+        };
+        let offered = saved_last(vec![store.clone(), temp.clone()]);
+        assert_eq!(offered, Some(temp.clone()));
+        assert_eq!(saved_last(vec![temp, candidate("l", 50)]).unwrap().dir, "l");
     }
 
     #[test]
