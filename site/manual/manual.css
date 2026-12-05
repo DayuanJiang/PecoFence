@@ -548,24 +548,25 @@ main > .lesson:first-child { border-top: 0 }
 .offer svg { width: 14px; height: 14px }
 .offer .plus { font-size: 15px; line-height: 1 }
 
-/* Windows 11 style menu */
+/* A menu as Windows draws it on Windows 11 (菜单样式 紧凑, the default): rows 22 px apart,
+   text 12 px; menu() in manual.js has the same row height */
 
 .menu {
     left: 0;
     top: 0;
-    padding: 4px;
+    padding: 3px;
     border-radius: 8px;
     background: rgba(250, 250, 251, .97);
     box-shadow: 0 0 0 1px rgba(0, 0, 0, .09), 0 8px 18px rgba(0, 0, 0, .16);
-    font-size: 12.5px;
+    font-size: 12px;
 }
 
 .menu > div { position: relative }
 
 .menu-item {
-    height: 26px;
+    height: 22px;
     padding: 0 10px 0 12px;
-    border-radius: 4px;
+    border-radius: 3px;
     display: flex;
     align-items: center;
     white-space: nowrap;
@@ -584,7 +585,7 @@ main > .lesson:first-child { border-top: 0 }
     content: "";
     position: absolute;
     left: 11px;
-    top: 8px;
+    top: 6px;
     width: 9px;
     height: 5px;
     border-left: 1.3px solid #2b3140;
@@ -595,7 +596,7 @@ main > .lesson:first-child { border-top: 0 }
 .menu-key {
     margin-left: auto;
     color: #6b7180;
-    font-size: 11.5px;
+    font-size: 11px;
 }
 
 .menu-sub {

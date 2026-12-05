@@ -200,25 +200,13 @@ fn stuck_in_other_module(addresses: &[u64]) -> Option<(usize, String)> {
     None
 }
 
-/// A thread's registers, aligned the way Windows wants a `CONTEXT`.
-#[repr(C, align(16))]
-pub(crate) struct Registers(pub(crate) CONTEXT);
-
-/// Stops `thread` for the moment it takes to read its registers and to copy the top of its
-/// stack into `copy`, from its stack pointer up, as far as `copy` reaches; returns the
-/// registers and how many words were copied. `(low, high)` are the thread's stack limits.
-/// Nothing else happens while the thread is stopped (see [`thread_stack`]), so `copy` is the
-/// caller's and made beforehand.
-pub(crate) fn stopped_thread(
-    thread: u32,
-    (low, high): (u64, u64),
-    copy: &mut [u64],
-) -> Option<(Registers, usize)> {
-    let mut registers = Registers(CONTEXT {
-        ContextFlags: CONTEXT_FULL,
-        ..Default::default()
-    });
-    let mut words = None;
+/// [`thread_stack`] as addresses.
+fn thread_stack_addresses(thread: u32, (low, high): (u64, u64)) -> Vec<u64> {
+    #[repr(C, align(16))]
+    struct Aligned(CONTEXT);
+    let mut copy = vec![0u64; STACK_COPY / 8];
+    let mut words = 0;
+    let mut rip = 0;
     // SAFETY: the thread is resumed before the handle is closed; the copy reads the stopped
     // thread's committed stack from its stack pointer up, within its bounds and `copy`'s length.
     unsafe {
@@ -228,30 +216,26 @@ pub(crate) fn stopped_thread(
             thread,
         );
         if handle.0.is_null() {
-            return None;
+            return Vec::new();
         }
         if SuspendThread(handle) != u32::MAX {
-            if GetThreadContext(handle, &mut registers.0).as_bool()
-                && (low..high).contains(&registers.0.Rsp)
-            {
-                let n = (((high - registers.0.Rsp) / 8) as usize).min(copy.len());
-                std::ptr::copy_nonoverlapping(registers.0.Rsp as *const u64, copy.as_mut_ptr(), n);
-                words = Some(n);
+            let mut ctx = Aligned(CONTEXT {
+                ContextFlags: CONTEXT_FULL,
+                ..Default::default()
+            });
+            if GetThreadContext(handle, &mut ctx.0).as_bool() && (low..high).contains(&ctx.0.Rsp) {
+                rip = ctx.0.Rip;
+                words = (((high - ctx.0.Rsp) / 8) as usize).min(copy.len());
+                std::ptr::copy_nonoverlapping(ctx.0.Rsp as *const u64, copy.as_mut_ptr(), words);
             }
             ResumeThread(handle);
         }
         let _ = CloseHandle(handle);
     }
-    words.map(|n| (registers, n))
-}
-
-/// [`thread_stack`] as addresses.
-fn thread_stack_addresses(thread: u32, stack: (u64, u64)) -> Vec<u64> {
-    let mut copy = vec![0u64; STACK_COPY / 8];
-    let Some((registers, words)) = stopped_thread(thread, stack, &mut copy) else {
+    if rip == 0 {
         return Vec::new();
-    };
-    std::iter::once(registers.0.Rip)
+    }
+    std::iter::once(rip)
         .chain(
             copy[..words]
                 .iter()

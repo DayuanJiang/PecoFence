@@ -189,8 +189,11 @@ pub struct Settings {
     /// entries Windows adds, their tips), on their own or following `theme`.
     #[serde(default)]
     pub menu_color: MenuColor,
-    /// 菜单样式: the fence menu and the tray menu in the look of Windows 11's menus, or
-    /// compact, as Windows draws its own menus.
+    /// 菜单样式: the fence menu and the tray menu compact, as Windows draws its own menus and
+    /// the menu of an icon (the default, so the three look alike), or in the look of Windows
+    /// 11's menus. 0.5.4, the first version with the setting, had the Windows 11 look as the
+    /// default and saved it into every file: `windows11` in a file that 0.5.4 saved is read as
+    /// `compact`, once.
     #[serde(default)]
     pub menu_style: MenuStyle,
     /// Whole-fence opacity while idle (0.1..1); 1 disables hover fading.
@@ -552,7 +555,7 @@ impl Default for Settings {
             zoom: Zoom::default(),
             theme: ThemeSetting::FollowWindowsMode,
             menu_color: MenuColor::FollowMode,
-            menu_style: MenuStyle::Windows11,
+            menu_style: MenuStyle::Compact,
             idle_opacity: 1.0,
             theme_style: ThemeStyle::Fluent,
             custom_theme: None,
@@ -627,11 +630,11 @@ pub enum MenuColor {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum MenuStyle {
-    /// Rows 32 DIPs tall with a rounded highlight, as Windows 11 draws its own menus.
-    #[default]
-    Windows11,
     /// 紧凑. The menus Windows draws: the compact ones of every version before 0.5.2.
+    #[default]
     Compact,
+    /// Rows 32 DIPs tall with a rounded highlight, as Windows 11 draws its own menus.
+    Windows11,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3496,7 +3499,7 @@ mod tests {
         let legacy: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(legacy.theme_style, ThemeStyle::Fluent);
         assert_eq!(legacy.menu_color, MenuColor::FollowMode);
-        assert_eq!(legacy.menu_style, MenuStyle::Windows11);
+        assert_eq!(legacy.menu_style, MenuStyle::Compact);
         assert_eq!(legacy.custom_theme, None);
         assert_eq!(legacy.title_align, TitleAlign::Left);
         assert_eq!(legacy.tab_bar, TabBar::Top);
@@ -3512,13 +3515,13 @@ mod tests {
                 theme_style: ThemeStyle::LiquidGlass,
                 label_color: LabelColor::White,
                 menu_color: MenuColor::Light,
-                menu_style: MenuStyle::Compact,
+                menu_style: MenuStyle::Windows11,
                 ..legacy.clone()
             };
             let json = serde_json::to_value(&settings).unwrap();
             assert_eq!(json["themeStyle"], "liquidGlass");
             assert_eq!(json["menuColor"], "light");
-            assert_eq!(json["menuStyle"], "compact");
+            assert_eq!(json["menuStyle"], "windows11");
             assert_eq!(json["labelColor"], "white");
             assert_eq!(serde_json::from_value::<Settings>(json).unwrap(), settings);
         }

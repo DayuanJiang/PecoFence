@@ -1946,6 +1946,26 @@ impl App {
                 let error = if decide_again.is_some() {
                     None
                 } else {
+                    // What goes to Windows, for the log: when its "Open with" window comes
+                    // instead of a program (the foreground line that follows names the class
+                    // "Open With"), the kind of file and the user's pick for it say why.
+                    let ext = shell::log_ext(&path);
+                    let target = (ext == "lnk")
+                        .then(|| shell::shortcut_target_expanded(&path))
+                        .flatten();
+                    let target_ext = target.as_deref().map(shell::log_ext);
+                    let users_choice = (!is_folder)
+                        .then(|| shell::kind_has_user_choice(target.as_deref().unwrap_or(&path)))
+                        .flatten();
+                    tracing::info!(
+                        file_ext = ext.as_str(),
+                        target_ext = target_ext.as_deref(),
+                        place = shell::path_place(&path),
+                        folder = is_folder,
+                        fence_icon = item.is_some(),
+                        users_choice,
+                        "open: the item goes to Windows with its default verb; Windows shows its own Open with window when no program or several can open the kind and the user picked none (users_choice), and once after a new program announced itself for the kind"
+                    );
                     shell::shell_execute(&path, None, Some(owner.hwnd()))
                         .err()
                         .map(|e| e.to_string())
