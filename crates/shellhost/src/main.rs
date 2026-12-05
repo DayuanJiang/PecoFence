@@ -35,11 +35,11 @@ const SLOW_MS: u32 = 500;
 /// The menu object is let go this long after the last request that named it: Windows' own
 /// helper processes of packaged commands stay warm for the next menu meanwhile.
 const KEEP_MENU: Duration = Duration::from_secs(300);
-/// A command's work is over when the process reference has been at 0 for this long after
-/// `InvokeCommand` returned (measured: a copy takes its count 23 ms after the return).
+/// A command's work is over when nothing of it has been left ([`still_working`]) for this
+/// long after `InvokeCommand` returned (measured: a copy takes its count on the process
+/// reference 23 ms after the return).
 const IDLE_AFTER: Duration = Duration::from_secs(1);
-/// A single-shot process ends when, for this long, the process reference has been at 0 and
-/// no window of the process has been on screen.
+/// A single-shot process ends when nothing of its verb has been left for this long.
 const VERB_ENDS_AFTER: Duration = Duration::from_secs(2);
 
 /// The pipe to PecoFence. Every line goes out whole, under the lock: requests are answered on
@@ -208,6 +208,17 @@ fn millis(since: Instant) -> u32 {
     since.elapsed().as_millis().min(u32::MAX.into()) as u32
 }
 
+/// Whether work a command started is still in this process: Windows holds a count on the
+/// process reference (a copy, the sheet of one item), or a window of this process is on
+/// screen (the sheet for several items takes no count, measured; the hidden owner is never
+/// on screen). A process that ended now would take that work or that window with it.
+fn still_working() -> bool {
+    let me = process::current_pid();
+    let on_screen = |w| desktop::window_pid(w) == me && desktop::is_visible(w);
+    let windows = || desktop::top_level_windows().into_iter().any(on_screen);
+    shell_helper::process_references() > 0 || windows()
+}
+
 /// Whether two reads of one level of a menu are the same rows. The rows inside a submenu are
 /// that submenu's level.
 fn same_rows(a: &[Entry], b: &[Entry]) -> bool {
@@ -240,7 +251,9 @@ struct Helper {
     menu: Option<Kept>,
     /// A command runs or what it started may still run: no `idle` was sent since.
     busy: bool,
-    /// When a command last returned or the process reference was last above 0.
+    /// What a command started was still there at the last look ([`still_working`]).
+    working: bool,
+    /// When a command last returned or its work was last seen.
     quiet_since: Instant,
     /// `retire` came: no request follows, the process ends when it is idle.
     retired: bool,
@@ -248,13 +261,11 @@ struct Helper {
 
 impl Helper {
     fn serve(&mut self, request: Request) {
-        // For the `CRASH` line, should an extension end the process inside this request.
+        // For the `CRASH` line, should an extension end the process inside this request:
+        // the names PecoFence's reports and the test steps know.
         hangwatch::running(Some(match &request {
             Request::Prewarm { .. } => "Prewarm",
-            Request::Build { .. } => "ItemMenu",
-            Request::Expand { .. } => "Submenu",
-            Request::Invoke { .. } => "MenuCommand",
-            Request::Retire => "Retire",
+            _ => "ItemMenu",
         }));
         match request {
             Request::Prewarm { id, paths } => {
@@ -380,10 +391,10 @@ impl Helper {
         // PecoFence takes the keyboard back when the command opened no window.
         process::allow_foreground_handoff();
         let references = shell_helper::process_references();
-        self.quiet_since = Instant::now();
+        (self.working, self.quiet_since) = (still_working(), Instant::now());
         // A command that failed started nothing; any other may have (a copy takes its count
         // on the process reference a moment after the return).
-        self.busy = result.is_ok() || references > 0;
+        self.busy = result.is_ok() || self.working;
         let done = Line::Done {
             menu,
             entry,
@@ -417,12 +428,13 @@ impl Helper {
             }
         }
         if self.busy {
-            if shell_helper::process_references() > 0 {
+            self.working = still_working();
+            if self.working {
                 self.quiet_since = Instant::now();
             } else if self.quiet_since.elapsed() >= IDLE_AFTER {
                 let retired = self.retired;
                 self.busy = false;
-                tracing::info!(retired, "idle: no process reference for a second");
+                tracing::info!(retired, "idle: no reference and no window for a second");
                 self.out.send(&Line::Idle);
                 if self.retired {
                     process::end_now(shell::EXIT_OK as u32)
@@ -440,7 +452,7 @@ impl Helper {
     /// Sets how often [`tick`](Self::tick) runs from here on.
     fn pace(&self) {
         let watched = self.menu_unused().is_some_and(|t| t < FAST_FOR);
-        let ending = self.busy && shell_helper::process_references() == 0;
+        let ending = self.busy && !self.working;
         let ms = match (watched || ending, self.menu.is_some() || self.busy) {
             (true, _) => FAST_MS,
             (false, true) => SLOW_MS,
@@ -470,6 +482,7 @@ fn menu_mode(input: BufReader<std::fs::File>, out: &Out) -> ! {
         ticker: start_ticker(work.clone()),
         menu: None,
         busy: false,
+        working: false,
         quiet_since: Instant::now(),
         retired: false,
     };
@@ -515,11 +528,12 @@ fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>) -> ! {
         process::end_now(shell::EXIT_OK as u32)
     });
     shell_helper::set_process_reference();
-    // The names PecoFence's log has for the two since phase 1.
+    // The names PecoFence's log has for the two since phase 1, for a `CRASH` line too.
     let by = match verb {
         shell::VERB_RUNAS => "RunAsAdmin",
         _ => "Properties",
     };
+    hangwatch::running(Some(by));
     let (owner, watch) = (HiddenOwner::new(), LoadWatch::new(by));
     let took_front = owner.to_front_at(at.x, at.y);
     let (paths, pt) = (paths_of(&at.paths), POINT { x: at.x, y: at.y });
@@ -538,20 +552,15 @@ fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>) -> ! {
     let (items, references) = (paths.len(), shell_helper::process_references());
     tracing::info!(verb, items, took_front, references, "single-shot: called");
     if code == shell::EXIT_OK {
-        // What the verb opened holds the process reference (This PC's 属性 opens Settings,
-        // another program: the count never rises) or, as the sheet for several items, which
-        // takes no count (measured), is a window of this process on screen. Waiting pumps
+        // This PC's 属性 opens Settings, another program: nothing is left here. Waiting pumps
         // this thread's messages.
-        let me = process::current_pid();
-        let on_screen = |w| desktop::window_pid(w) == me && desktop::is_visible(w);
         let (work, queue) = com::sta_channel();
         set_pace(&start_ticker(Arc::new(work)), 100);
         let mut quiet_since = Instant::now();
         while quiet_since.elapsed() < VERB_ENDS_AFTER {
             let Work::Tick = queue.recv() else { continue };
             TICK_QUEUED.store(false, Ordering::Release);
-            let windows = desktop::top_level_windows();
-            if shell_helper::process_references() > 0 || windows.into_iter().any(on_screen) {
+            if still_working() {
                 quiet_since = Instant::now();
             }
         }
