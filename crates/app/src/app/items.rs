@@ -1007,22 +1007,13 @@ impl App {
         )
     }
 
-    /// Runs the shell's `properties` verb on the selection as if picked from Explorer's menu, or
-    /// deletes it (`delete`: the shell's file operation on a worker thread, see
-    /// [`App::start_shell_delete`]). `shift` = Shift held (permanent delete).
-    pub(super) fn shell_verb_on_items(
-        &mut self,
-        fence: FenceId,
-        items: &[ItemId],
-        verb: &str,
-        shift: bool,
-    ) -> bool {
+    /// Deletes the selection: the shell's file operation on a worker thread, see
+    /// [`App::start_shell_delete`]. `shift` = Shift held (permanent delete).
+    fn shell_delete_items(&mut self, fence: FenceId, items: &[ItemId], shift: bool) -> bool {
         let mut paths = self.shell_paths_of(items);
-        if verb == "delete" {
-            // The Recycle Bin cannot be deleted, and the other special items only pretend to
-            // (their "delete" hides the desktop icon): leave them to Windows.
-            paths.retain(|p| !shell::is_namespace_path(p));
-        }
+        // The Recycle Bin cannot be deleted, and the other special items only pretend to
+        // (their "delete" hides the desktop icon): leave them to Windows.
+        paths.retain(|p| !shell::is_namespace_path(p));
         if paths.is_empty() {
             return false;
         }
@@ -1031,30 +1022,12 @@ impl App {
             .map(|w| w.hwnd())
             .unwrap_or(self.control.hwnd());
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
-            // Properties and the delete confirmation: closing them gives the fence the
-            // keyboard back with its selection.
+            // The delete confirmation: closing it gives the fence the keyboard back with its
+            // selection.
             a.dialog_opened_from(owner);
         }
-        if verb == "delete" {
-            self.start_shell_delete(paths, owner, shift);
-            return true;
-        }
-        let refs: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
-        let started = Instant::now();
-        let _loads = pecofence_platform::shell_menu::LoadWatch::new("Properties");
-        let result = ShellContextMenu::for_paths(&refs)
-            .and_then(|m| m.invoke_verb(verb, owner, window::cursor_pos(), shift));
-        let ms = crate::share_log::millis(started.elapsed());
-        match result {
-            Ok(()) => {
-                tracing::info!(count = paths.len(), verb, shift, ms, "shell verb invoked");
-                true
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, verb, ms, "shell verb failed");
-                false
-            }
-        }
+        self.start_shell_delete(paths, owner, shift);
+        true
     }
 
     /// Delete key: the shell's own delete (Recycle Bin + its confirmation dialog);
@@ -1070,54 +1043,41 @@ impl App {
         if let Some(w) = self.window_for(fence) {
             w.expect_user_delete(&real);
         }
-        if !self.shell_verb_on_items(fence, items, "delete", permanent)
+        if !self.shell_delete_items(fence, items, permanent)
             && let Some(w) = self.window_for(fence)
         {
             w.settle_user_delete(false);
         }
     }
 
-    /// Alt+Enter / 属性: the shell's `properties` verb (multi-select gives one combined sheet).
+    /// Alt+Enter / 属性: the property sheet of the selection (several items give one combined
+    /// sheet) opens in a process of its own (`ShellHost::run_verb`), whatever the state of
+    /// the menus: the pages other programs add to it load there and never here. The fence has
+    /// the keyboard again when the sheet closes.
     pub(super) fn show_properties(&mut self, fence: FenceId, items: &[ItemId]) {
-        // The Windows part of the item menus is off after a crash in a menu extension: the
-        // verb would load every menu extension again (`ShellContextMenu::invoke_verb`). The
-        // property sheet of the first file is opened without the menu.
-        if self.windows_menu_off() {
-            let path = self.shell_paths_of(items).into_iter().next();
-            let owner = self
-                .window_for(fence)
-                .map(|w| w.hwnd())
-                .unwrap_or(self.control.hwnd());
-            let shown = path.as_deref().is_some_and(|p| {
-                !shell::is_namespace_path(p) && shell::show_properties_sheet(p, owner)
-            });
-            tracing::info!(
-                count = items.len(),
-                shown,
-                "properties without the Windows menu: its part is off"
-            );
+        let paths = self.shell_paths_of(items);
+        if paths.is_empty() {
             return;
         }
-        if self.shell_verb_on_items(fence, items, "properties", false) {
-            return;
-        }
-        // Fallback: ShellExecuteEx "properties" on the first path.
-        if let Some(p) = items
-            .first()
-            .and_then(|id| self.state.item(*id))
-            .and_then(|it| it.path().map(PathBuf::from))
-        {
-            let owner = self
-                .window_for(fence)
-                .map(|w| w.hwnd())
-                .unwrap_or(self.control.hwnd());
-            let _ = shell::shell_execute(&p, Some("properties"), Some(owner));
-        }
+        let (owner, at) = (
+            self.window_for(fence).map(|w| w.hwnd()),
+            window::cursor_pos(),
+        );
+        tracing::info!(
+            count = paths.len(),
+            "properties: a process of its own opens the sheet"
+        );
+        let verb = pecofence_ipc::shell::VERB_PROPERTIES;
+        self.shell_host
+            .borrow_mut()
+            .run_verb(verb, &paths, (at.x, at.y), owner);
     }
 
     /// 以管理员身份运行 / Ctrl+Shift+Enter: one program, batch file or management console, or
     /// one shortcut to it, starts with Windows' own UAC prompt (the files Explorer's menu has
-    /// the entry for, `shell::can_run_as_admin`). Only that program is elevated: PecoFence stays
+    /// the entry for, `shell::can_run_as_admin_file`). A shortcut to a Store app is started by
+    /// an entry of its own menu, which a process of its own builds (`ShellHost::run_verb`): it
+    /// does nothing for an app that cannot be elevated. Only that program is elevated: PecoFence stays
     /// as it is, and nothing is recorded to run the program elevated later. A refused prompt is
     /// a cancel, not a fault.
     ///
@@ -1141,7 +1101,23 @@ impl App {
             return;
         };
         let ext = shell::log_ext(&path);
-        if shell::is_namespace_path(&path) || !shell::can_run_as_admin(&path) {
+        let file = !shell::is_namespace_path(&path) && shell::can_run_as_admin_file(&path);
+        if !file && shell::is_app_shortcut(&path) {
+            let (owner, at) = (
+                self.window_for(fence).map(|w| w.hwnd()),
+                window::cursor_pos(),
+            );
+            tracing::info!(
+                file_ext = ext.as_str(),
+                "run as administrator: a shortcut to a Store app, in a process of its own"
+            );
+            let verb = pecofence_ipc::shell::VERB_RUNAS;
+            self.shell_host
+                .borrow_mut()
+                .run_verb(verb, &[path], (at.x, at.y), owner);
+            return;
+        }
+        if !file {
             tracing::info!(
                 place = shell::path_place(&path),
                 file_ext = ext.as_str(),
@@ -1160,9 +1136,8 @@ impl App {
             .spawn(move || {
                 // The shell's verbs want an STA.
                 let _sta = pecofence_platform::com::OleGuard::init();
-                let _loads = pecofence_platform::shell_menu::LoadWatch::new("RunAsAdmin");
                 let started = Instant::now();
-                let outcome = shell::run_as_admin(&path, Some(owner.hwnd()));
+                let outcome = shell::run_as_admin_file(&path, Some(owner.hwnd()));
                 let ms = crate::share_log::millis(started.elapsed());
                 match outcome {
                     Ok(what) => tracing::info!(

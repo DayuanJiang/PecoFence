@@ -5,9 +5,9 @@ use crate::commands::{
     Command, CommandQueue, TransferMode, WM_APP_COMMAND, WM_APP_DIALOG_OFFER,
     WM_APP_EVERYTHING_SETUP, WM_APP_FRAME, WM_APP_FS_CHANGED, WM_APP_LIVE_WALLPAPER,
     WM_APP_NAME_BOX_SHOWN, WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE, WM_APP_SAVE_FAILED,
-    WM_APP_SCRIPT_DONE, WM_APP_SHELL_CHANGED, WM_APP_SMART_FS, WM_APP_SMART_READ,
-    WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK, WM_APP_THEMES_CHANGED, WM_APP_TRAY,
-    WM_APP_WALLPAPER, WM_APP_WALLPAPER_READ,
+    WM_APP_SCRIPT_DONE, WM_APP_SHELL_CHANGED, WM_APP_SHELL_HOST, WM_APP_SMART_FS,
+    WM_APP_SMART_READ, WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK, WM_APP_THEMES_CHANGED,
+    WM_APP_TRAY, WM_APP_WALLPAPER, WM_APP_WALLPAPER_READ,
 };
 use crate::fence_window::{
     BackdropMode, BackdropSets, Behavior, FenceContext, FenceWindow, ItemView, SearchMarks, TabView,
@@ -29,7 +29,6 @@ use pecofence_platform::clipboard;
 use pecofence_platform::frameclock::FrameClock;
 use pecofence_platform::hotkey;
 use pecofence_platform::shell;
-use pecofence_platform::shell_menu::ShellContextMenu;
 use pecofence_platform::shell_notify::ShellChangeWatch;
 use pecofence_platform::sysparams;
 use pecofence_platform::tray::{self, PopupMenu, TrayIcon};
@@ -808,15 +807,13 @@ pub struct App {
     show_extensions: bool,
     /// The names were asked again once in this run (at the first housekeeping).
     names_asked_again: bool,
-    /// Windows' menu object of the icon menu shown last, and when that menu closed. Windows
-    /// starts helper processes for some entries (在终端中打开 of Windows Terminal, WPS Office's
-    /// packaged entries), which end a few seconds after the menu object is released; the
-    /// next menu then waits for them to start again, 0.2 s for a folder on a test PC, at
-    /// every right-click. File Explorer keeps the menu object of the selected icon, so a
-    /// second right-click on it finds the helpers running. This keeps it the same way: until
-    /// the next icon menu is built (which takes its place when it closes), or for
-    /// `KEPT_ITEM_MENU_FOR` at most. None after a menu whose Windows entry was chosen.
-    kept_item_menu: Option<(ShellContextMenu, Instant)>,
+    /// The shell helper `pecofence-shell.exe`: Windows' part of the icon menus comes from
+    /// it, and 属性 opens in a process of its own. Shared with the menu that is open, which
+    /// holds the App (`menus::live_menu_changes`).
+    shell_host: Rc<RefCell<crate::shell_host::ShellHost>>,
+    /// The Windows entry that runs in the helper is one of a special icon (回收站, 此电脑):
+    /// the desktop is listed again when it has returned.
+    shell_resync: bool,
     cut_clip_seq: u32,
     /// A paste of cut files is still being moved by a worker thread: the serial of that file
     /// operation and the clipboard sequence number at the paste. The clipboard is emptied when
@@ -1406,6 +1403,18 @@ impl App {
                         }
                         WM_APP_PREWARM_DONE => {
                             window::set_timer(hwnd, TIMER_PREWARM_FINISH, 1);
+                            Some(0)
+                        }
+                        // A thread of the shell helper has something for this one. While an
+                        // icon menu holds the App it is that menu's rows.
+                        WM_APP_SHELL_HOST => {
+                            if let Ok(mut guard) = cell.try_borrow_mut()
+                                && let Some(app) = guard.as_mut()
+                            {
+                                app.on_shell_events();
+                            } else {
+                                menus::live_menu_changes();
+                            }
                             Some(0)
                         }
                         WM_APP_LIVE_WALLPAPER => {
@@ -2439,6 +2448,14 @@ impl App {
         let plugins = plugins::Plugins::load(&state.config_path_on_disk());
         let wallpaper_reader =
             WallpaperReader::start(control.hwnd(), args.wallpaper_override.clone());
+        // Windows' entries are off from the start while the marker of three deaths is there.
+        let menus_off = feedback::windows_menu_off_at_start(&state.windows_menu_marker());
+        let wake_to = control.hwnd().0 as isize;
+        let wake = move || {
+            let control = HWND(wake_to as *mut core::ffi::c_void);
+            window::post_message(control, WM_APP_SHELL_HOST, 0, 0);
+        };
+        let shell_host = crate::shell_host::ShellHost::new(menus_off, Box::new(wake));
         let mut app = App {
             state,
             ctx,
@@ -2597,7 +2614,8 @@ impl App {
             undone_delete: None,
             show_extensions: pecofence_platform::shell_icons::show_extensions(),
             names_asked_again: false,
-            kept_item_menu: None,
+            shell_host: Rc::new(RefCell::new(shell_host)),
+            shell_resync: false,
             cut_clip_seq: 0,
             cut_paste: None,
             windows_places: desktop_import::WindowsPlaces::default(),
@@ -2653,6 +2671,7 @@ impl App {
             a.on_peek_interrupted = Some(Box::new(move || {
                 q.push(Command::EndPeek("another window came to the front"))
             }));
+            a.helper_fence = Some(Box::new(app.shell_host.borrow().fence_of()));
             let control_hwnd = app.control.hwnd().0 as isize;
             a.on_foreground_changed = Some(Box::new(move |foreground| {
                 window::post_message(
@@ -3018,10 +3037,21 @@ impl App {
         } else if items == 0 {
             tracing::info!("shell menu not prewarmed: no file on the desktop");
         } else {
-            pecofence_platform::shell_menu::prewarm(
-                move || prewarm_file(&shortcuts, &files, items),
-                Duration::from_secs(2),
-            );
+            // The helper starts now and builds that one menu unseen, in its own process.
+            let start = app.shell_host.borrow().starter();
+            let spawned = std::thread::Builder::new()
+                .name("shell menu prewarm".into())
+                .spawn(move || {
+                    std::thread::sleep(Duration::from_secs(2));
+                    start(
+                        prewarm_file(&shortcuts, &files, items)
+                            .into_iter()
+                            .collect(),
+                    );
+                });
+            if let Err(e) = spawned {
+                tracing::warn!(error = %e, "shell menu prewarm thread failed to start");
+            }
         }
         if args.dump_stats {
             match pecofence_platform::memstats::MemoryStats::current() {
@@ -3059,7 +3089,6 @@ impl App {
     }
 
     fn housekeeping(&mut self) {
-        self.release_old_item_menu();
         self.sync_media_keys();
         self.check_busy();
         self.check_cut_clipboard();
@@ -4314,9 +4343,6 @@ impl App {
         self.end_peek_now();
         self.commit_open_note();
         self.state.save_and_wait("exit");
-        // Released here: the helper processes of its entries end with it. Left to the end
-        // of the process they stayed for minutes, until Windows noticed that it was gone.
-        self.kept_item_menu = None;
         self.fences.clear();
         self.dying.clear();
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
