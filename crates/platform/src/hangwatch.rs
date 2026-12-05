@@ -9,7 +9,9 @@ use crate::bindings::*;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Windows marks a window "not responding" after 5 s without messages.
+/// Windows marks a window "not responding" after 5 s without messages. `PECOFENCE_HANG_MS`
+/// sets another time: the desktop tests ask for 300, so that every stall a user would feel is
+/// written down with its stack, and the kit fails the job (scripts/wintest/guard.ps1).
 const HANG_MS: u32 = 5000;
 /// A UI thread still stuck inside another program's module after this many one-second checks
 /// in a row (after the first five seconds) ends the process. A count and no clock: a PC that
@@ -53,11 +55,15 @@ pub fn start(hwnd: HWND) {
         GetCurrentThreadId()
     };
     let hwnd = hwnd.0 as usize;
+    let hang_ms = (std::env::var("PECOFENCE_HANG_MS").ok())
+        .and_then(|ms| ms.parse::<u32>().ok())
+        .filter(|ms| (50..=60_000).contains(ms))
+        .unwrap_or(HANG_MS);
     let _ = std::thread::Builder::new()
         .name("hang watch".into())
-        .spawn(move || watch(HWND(hwnd as *mut _), thread, (low, high)));
+        .spawn(move || watch(HWND(hwnd as *mut _), thread, (low, high), hang_ms));
     // Marks the log as one of a version that also writes `process exiting` when it ends.
-    tracing::info!("hang watch started");
+    tracing::info!(hang_ms, "hang watch started");
 }
 
 /// Whether `hwnd` answered a WM_NULL within `ms`; `None` when the window is gone.
@@ -82,12 +88,14 @@ fn answers(hwnd: HWND, ms: u32) -> Option<bool> {
     (unsafe { GetLastError() } == ERROR_TIMEOUT as u32).then_some(false)
 }
 
-fn watch(hwnd: HWND, thread: u32, stack: (u64, u64)) {
+fn watch(hwnd: HWND, thread: u32, stack: (u64, u64), hang_ms: u32) {
     let elapsed_ms = |since: Instant| since.elapsed().as_millis() as u64;
     loop {
-        std::thread::sleep(Duration::from_secs(1));
+        // Asked again within half the time, so that a stall of that length is not missed
+        // between two asks.
+        std::thread::sleep(Duration::from_millis(u64::from((hang_ms / 2).min(1000))));
         let started = Instant::now();
-        match answers(hwnd, HANG_MS) {
+        match answers(hwnd, hang_ms) {
             Some(true) => continue,
             None => return,
             Some(false) => {}

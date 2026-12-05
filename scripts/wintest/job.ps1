@@ -9,6 +9,7 @@ trap {
   continue
 }
 . C:\pf\kit\lib.ps1
+. C:\pf\kit\guard.ps1
 # Shift, Ctrl and Alt are up when a job starts: steps that stopped between a key going down and
 # coming up leave it down for the session (2026-11-28: a held Shift made the next job's Delete a
 # permanent delete and its Ctrl+Z no undo).
@@ -101,4 +102,5 @@ elseif (-not $PfAllowLogErrors) {
   $errs = @(PfLogErrors)
   Check 'app log has no ERROR or panic line' ($errs.Count -eq 0) ("$(@(PfLogFiles).Count) logs; " + (($errs | Select-Object -First 3) -join ' | '))
 }
+GuardCheck
 Set-Content C:\pf\run\done.txt 'done'
