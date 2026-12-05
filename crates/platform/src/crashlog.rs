@@ -85,7 +85,15 @@ impl DumpLink {
             let end = wide.iter().position(|c| *c == 0).unwrap_or(0);
             let path = PathBuf::from(String::from_utf16_lossy(&wide[..end]));
             let (thread, pointers) = ((*request).thread, (*request).pointers);
-            (*request).written = write_dump(process, pid, thread, pointers, true, &path).into();
+            // A process that is loading a DLL just then cannot be read whole (about one
+            // crash in twenty of the test extension's): a moment later it can.
+            for _ in 0..5 {
+                if write_dump(process, pid, thread, pointers, true, &path) {
+                    (*request).written = 1;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
             let _ = SetEvent(done);
         }
     }
@@ -496,6 +504,15 @@ fn write_dump(
             None,
             None,
         );
+        if !ok.as_bool() {
+            let error = GetLastError();
+            tracing::warn!(
+                pid,
+                outside,
+                error = format_args!("{error:#010x}"),
+                "crash dump not written"
+            );
+        }
         let _ = CloseHandle(file);
         ok.as_bool()
     }
