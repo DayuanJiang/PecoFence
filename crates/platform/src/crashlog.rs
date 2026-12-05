@@ -14,6 +14,8 @@ use windows_core::PCWSTR;
 
 static DUMP_DIR: OnceLock<PathBuf> = OnceLock::new();
 static INSTANCE: OnceLock<String> = OnceLock::new();
+/// Runs first when a crash is handled, before the dump, which takes up to seconds to write.
+pub static FIRST: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 /// Debug builds: the module the crash line names as the faulting one instead of the real one.
 #[cfg(debug_assertions)]
 static FAKE_MODULE: OnceLock<String> = OnceLock::new();
@@ -201,6 +203,9 @@ unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
             fault,
         )
     };
+    if let Some(first) = FIRST.get() {
+        first();
+    }
     let dump = write_dump(info);
     let frames = walk(ctx);
     let access = fault.map(|(kind, _)| match kind {

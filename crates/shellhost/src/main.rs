@@ -146,6 +146,14 @@ fn main() {
     };
     let out = Out(Arc::new(Mutex::new(output)));
     init_logging(&out);
+    // A crash inside a prewarm, build or expand is told to PecoFence before the dump is
+    // written, so that its menu comes at once. Not inside an invoke: the command may have run.
+    let pipe = out.clone();
+    let _ = crashlog::FIRST.set(Box::new(move || {
+        let id = OPEN.swap(u32::MAX, Ordering::Relaxed);
+        let error = shell::ERROR_CRASHING.into();
+        (id != u32::MAX).then(|| pipe.send(&Line::Failed { id, error }));
+    }));
     if let Some(dumps) = arg_after(&args, shell::ARG_DUMPS) {
         crashlog::install(dumps.into(), "shell");
     }
@@ -165,6 +173,9 @@ fn main() {
         process::end_now(shell::EXIT_FAILED as u32)
     }
 }
+
+/// The id of the prewarm, build or expand that runs (`u32::MAX`: none), for a crash handler.
+static OPEN: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// What the main thread is woken for.
 enum Work {
@@ -268,10 +279,13 @@ impl Helper {
     fn serve(&mut self, request: Request) {
         // For the `CRASH` line, should an extension end the process inside this request:
         // the names PecoFence's reports and the test steps know.
-        hangwatch::running(Some(match &request {
-            Request::Prewarm { .. } => "Prewarm",
-            _ => "ItemMenu",
-        }));
+        let (command, open) = match &request {
+            Request::Prewarm { id, .. } => ("Prewarm", *id),
+            Request::Build { id, .. } | Request::Expand { id, .. } => ("ItemMenu", *id),
+            _ => ("ItemMenu", u32::MAX),
+        };
+        hangwatch::running(Some(command));
+        OPEN.store(open, Ordering::Relaxed);
         match request {
             Request::Prewarm { id, paths } => {
                 let (watch, started) = (LoadWatch::new("Prewarm"), Instant::now());
@@ -326,6 +340,7 @@ impl Helper {
             }
         }
         hangwatch::running(None);
+        OPEN.store(u32::MAX, Ordering::Relaxed);
         self.pace();
     }
 
