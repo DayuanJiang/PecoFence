@@ -42,7 +42,9 @@ function DsCrash([int]$wait) {
     $ms = [int]((Get-Date) - $t0).TotalMilliseconds
     if ($null -eq $ended -and $p1.HasExited) { $ended = $ms }
     if ($null -eq $icons -and [W]::IconsVisible()) { $icons = $ms }
-    $p2 = Get-Process pecofence -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $p1.Id } | Select-Object -First 1
+    # Only after its end: while Windows Error Reporting looks at a crashed process, a copy of it
+    # with the same name is there for a moment.
+    if ($null -ne $ended) { $p2 = Get-Process pecofence -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $p1.Id } | Select-Object -First 1 }
     if ($p2 -or ($null -ne $ended -and $ms -gt $ended + 14000)) { break }
   }
   $code = if ($p1.HasExited) { '{0:X8}' -f $p1.ExitCode } else { 'still running' }
