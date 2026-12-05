@@ -281,6 +281,14 @@ impl AppState {
             LoadOutcome::Recovered(c, from) => (c, false, Some(from)),
             LoadOutcome::Fresh(c) => (c, report.locked.is_none(), None),
         };
+        // 菜单样式 at this start: the default (no file, or a file from before the setting), 紧凑
+        // once for the Windows 11 look that 0.5.4 saved as its default, or what the file says.
+        tracing::info!(
+            style = ?config.settings.menu_style,
+            source = ?report.menu_style,
+            saved_by = config.saved_by.as_deref().unwrap_or("none"),
+            "menu style at start"
+        );
         pecofence_core::i18n::set_language(
             config
                 .settings

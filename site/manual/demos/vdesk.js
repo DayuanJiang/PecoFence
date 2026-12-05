@@ -82,7 +82,7 @@
         // beside its row.
         MENU = { x: GRAB.x + 2, y: Math.min(GRAB.y + 2, SH - 28 - r.menu.h - 2), a: RC + .05, b: PICK + .03 };
         const row = rowY(r.menu, '在哪个虚拟桌面显示');
-        SUB = { x: MENU.x + r.menu.w - 4, y: MENU.y + row - 17, a: SUB_AT, b: PICK + .03 };
+        SUB = { x: MENU.x + r.menu.w - 4, y: MENU.y + row - 14, a: SUB_AT, b: PICK + .03 };
         const pick = [SUB.x + 46, SUB.y + rowY(r.sub, '游戏')];
         PATH = [
             [0, 470, 380], [0.3, 470, 380],
