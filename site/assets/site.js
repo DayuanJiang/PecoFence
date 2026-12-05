@@ -4,11 +4,18 @@
   // Keep the reader's place when switching language.
   var select = document.getElementById("language-select");
   if (select) {
+    // A chapter the address names is where the reader is until they scroll on by hand (the wheel,
+    // a finger, a key); a page that opens at a chapter glides there, past the chapters before it.
+    var scrolledOn = false;
+    ["wheel", "touchmove", "keydown"].forEach(function (type) {
+      window.addEventListener(type, function () { scrolledOn = true; }, { passive: true });
+    });
+    window.addEventListener("hashchange", function () { scrolledOn = false; });
     select.addEventListener("change", function () {
       var target = select.options[select.selectedIndex].getAttribute("data-href");
       if (!target) return;
       var hash = window.location.hash;
-      if (!hash && window.scrollY > 0) {
+      if ((!hash || scrolledOn) && window.scrollY > 0) {
         var currentLink = document.querySelector(".toc a.here");
         var chapter = currentLink && document.getElementById(currentLink.hash.slice(1));
         // The manual highlights the first chapter even before it comes into view.
