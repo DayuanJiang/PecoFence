@@ -55,6 +55,12 @@ pub const VERB_RUNAS: &str = "runas";
 /// The `error` of the [`Line::Failed`] that answers a [`Request::Build`] the helper did not
 /// build because what a command started still runs in it.
 pub const ERROR_BUSY: &str = "busy";
+/// The `error` of the [`Line::Failed`] the helper writes as the first step of its crash handling,
+/// for the prewarm, build or expand that was open when another program's code crashed in it:
+/// PecoFence shows the menu without Windows' entries at once and does not wait for the process
+/// to end (it writes its crash dump first). The process's end is the death, as without this
+/// line. Not written for an invoke: whether a command ran is not known then.
+pub const ERROR_CRASHING: &str = "crashing";
 /// Single-shot exit codes. Anything else (an exception code) is a crash.
 pub const EXIT_OK: i32 = 0;
 /// The verb failed: PecoFence shows a notice.
@@ -448,6 +454,13 @@ mod tests {
                     error: ERROR_BUSY.into(),
                 },
                 r#"{"line":"failed","id":6,"error":"busy"}"#,
+            ),
+            (
+                Line::Failed {
+                    id: 7,
+                    error: ERROR_CRASHING.into(),
+                },
+                r#"{"line":"failed","id":7,"error":"crashing"}"#,
             ),
             (Line::Idle, r#"{"line":"idle"}"#),
             (
