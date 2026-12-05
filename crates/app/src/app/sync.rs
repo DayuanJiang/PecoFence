@@ -21,12 +21,7 @@ const SHARE_LISTING_KEPT: Duration = Duration::from_secs(10);
 /// 正在读取….
 pub(super) const SHARE_WAIT_SAID: Duration = Duration::from_secs(1);
 
-/// True for a folder on a share (`\\server\share`, a mapped network drive). Its server may send
-/// no change notices at all (a scanner's or a NAS's share), and asking for it can keep the
-/// caller waiting until the network gives up.
-pub(super) fn on_share(dir: &Path) -> bool {
-    matches!(shell::drive_kind(dir), "network" | "unc")
-}
+pub(super) use crate::state::on_share;
 
 /// The listing of a folder on a share that `read_share_portal` last asked for.
 pub(super) struct ShareRead {
@@ -299,13 +294,21 @@ impl App {
                     start_watcher(&folder, control_hwnd, pending).map_err(|e| e.to_string())
                 });
                 let entries = shell::enumerate_folder(&folder);
+                // The names Explorer shows come with the listing: asked for on the UI thread,
+                // they had the share's server asked once more from there.
+                let names = (!entries.is_empty()).then(|| {
+                    let _com = pecofence_platform::com::MtaGuard::init();
+                    shell::display_names_in(&folder)
+                });
+                let names = names.unwrap_or_default();
                 // As `AppState::refresh_portal` tells a folder that is gone from an empty one.
                 let missing = entries.is_empty() && !folder.is_dir();
                 // A subfolder that is gone while the folder above it answers was deleted or
                 // renamed; with the server gone both are missing.
                 let deleted = missing && home.is_some_and(|home| home.is_dir());
                 let job: super::light_host::UiJob = Box::new(move |app: &mut App| {
-                    app.share_portal_read(folder, watcher, entries, missing, deleted, started)
+                    let listing = (entries, names, missing, deleted);
+                    app.share_portal_read(folder, watcher, listing, started)
                 });
                 Self::post_job(&jobs, control, job);
             });
@@ -322,6 +325,26 @@ impl App {
             Err(e) => tracing::warn!(error = %e, "folder on a share: no thread to read it"),
         }
         true
+    }
+
+    /// `id` shows a folder on a share that is not listed yet (a subfolder was entered, the fence
+    /// was just made: `AppState::show_folder`): the listing is asked for, and a fence that
+    /// still waits after `SHARE_WAIT_SAID` says 正在读取….
+    pub(super) fn list_awaited_share(&mut self, id: FenceId) {
+        if self.state.portal_waiting_since(id).is_none() {
+            return;
+        }
+        self.read_share_portal(id, "all");
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        std::thread::spawn(move || {
+            std::thread::sleep(SHARE_WAIT_SAID);
+            let job: super::light_host::UiJob = Box::new(move |app: &mut App| {
+                if app.state.portal_waiting_since(id).is_some() {
+                    app.apply_portal_deco(app.state.host_of(id));
+                }
+            });
+            Self::post_job(&jobs, control, job);
+        });
     }
 
     /// `SHARE_WAIT_SAID` after the start: the fences on a share that are still not listed say
@@ -346,9 +369,12 @@ impl App {
         &mut self,
         dir: PathBuf,
         watcher: Option<std::result::Result<DirWatcher, String>>,
-        entries: Vec<shell::DesktopEntry>,
-        missing: bool,
-        deleted: bool,
+        (entries, names, missing, deleted): (
+            Vec<shell::DesktopEntry>,
+            HashMap<String, String>,
+            bool,
+            bool,
+        ),
         started: Instant,
     ) {
         let again = self.share_reads.get_mut(&dir).and_then(|read| {
@@ -365,7 +391,9 @@ impl App {
         // The first listing since the start: from now on the fence says what an empty or a
         // missing folder's fence says.
         let first: Vec<FenceId> = (ids.iter().copied())
-            .filter(|id| self.share_unread.remove(id))
+            .filter(|id| {
+                self.share_unread.remove(id) | self.state.portal_waiting_since(*id).is_some()
+            })
             .collect();
         // A subfolder that was deleted: its fence shows the folder it navigates from again,
         // as `AppState::refresh_portal` does for a folder that is read here.
@@ -422,10 +450,14 @@ impl App {
         }
         let mut changed = Vec::new();
         for id in &ids {
-            if self
-                .state
-                .set_portal_listing(*id, &dir, entries.clone(), missing, started)
-            {
+            if self.state.set_portal_listing(
+                *id,
+                &dir,
+                entries.clone(),
+                missing,
+                Some(names.clone()),
+                started,
+            ) {
                 changed.push(*id);
             }
         }
