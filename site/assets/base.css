@@ -126,6 +126,14 @@ select {
     border-bottom: 1px solid #19243a09
 }
 
+/* The header stays on screen. Its controls lie inside html's scroll-padding-top, so Chromium
+   takes one that gets the focus for hidden and scrolls the page up by half a screen (a click on
+   the language box did that). The negative margin takes them out of that band. */
+.masthead a,
+.masthead select {
+    scroll-margin-top: -104px
+}
+
 .header-inner {
     min-height: 84px;
     display: flex;
