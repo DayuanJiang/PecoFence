@@ -3,8 +3,16 @@
 //! (`GetGUIThreadInfo`), and through MSAA (oleacc) the caret object and the focused element of
 //! that window. A classic Win32 control has the system caret; Chromium, Edge and Electron serve
 //! the MSAA caret for magnifiers. Only where MSAA's focus has no size (in Chromium it stops at the
-//! document) UI Automation is asked for the focused element: two calls on interfaces written out
-//! here, no generated bindings.
+//! document) UI Automation is asked for the focused element.
+//!
+//! A control that has neither caret (File Explorer's address and search boxes, Windows Terminal,
+//! XAML and WinUI text boxes, Word) still tells where its insertion point is through the UI
+//! Automation text patterns, as the Windows Magnifier and Narrator read it. When the system caret
+//! and MSAA's give none, the focused element is asked for it: the caret range of its
+//! TextPattern2, else the end of the selection of its TextPattern.
+//!
+//! Every UI Automation call is in [`uia`], on interfaces written out by their vtable slots: a
+//! dozen calls, no generated bindings.
 //!
 //! A [`Reader`] lives on one worker thread with COM initialized ([`crate::com::MtaGuard`], made
 //! before the reader so that it outlives it): MSAA and UI Automation ask the focused program, and
@@ -39,7 +47,7 @@ pub enum Reading {
     Seen {
         focus: Option<ScreenRect>,
         caret: Option<ScreenRect>,
-        /// Where each came from, for the log: `gui`, `msaa`, `window` or `none`.
+        /// Where each came from, for the log: `gui`, `msaa`, `uia`, `window` or `none`.
         focus_by: &'static str,
         caret_by: &'static str,
     },
@@ -64,18 +72,82 @@ type FocusSeen = (
     &'static str,
 );
 
+/// How long after the text pattern's caret last moved it is asked at every read. A caret that
+/// rests is asked every [`FOCUS_AGAIN`], and at the next read after a key or the mouse was used:
+/// each ask makes the program in front answer (Explorer's address box, ec2-14, 10 asks a second
+/// with nothing typed: about 3 % of a core in Explorer).
+const TEXT_CARET_LIVELY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The last answer of a window's text pattern.
+#[derive(Clone, Copy)]
+struct TextSeen {
+    window: isize,
+    asked: std::time::Instant,
+    caret: Option<ScreenRect>,
+    /// When `caret` last became another one.
+    moved: std::time::Instant,
+    /// Windows' time of the last key or mouse input when it was asked.
+    input: u32,
+}
+
+impl TextSeen {
+    /// Whether the text pattern is asked again `now`, with Windows' last input at `input`.
+    /// Without a caret (a button, a list: nothing to find) only every [`FOCUS_AGAIN`]; with one
+    /// also while it moves and when the user did something since the last ask.
+    fn stale(&self, now: std::time::Instant, input: u32) -> bool {
+        now.duration_since(self.asked) >= FOCUS_AGAIN
+            || (self.caret.is_some()
+                && (input != self.input || now.duration_since(self.moved) < TEXT_CARET_LIVELY))
+    }
+}
+
 /// Reads the focus and the caret on one thread; holds that thread's UI Automation object (made
-/// the first time MSAA's focus has no size) and the last focus found.
+/// the first time MSAA's focus has no size or the caret has no other source), the last focus
+/// found and the last answer of a text pattern.
 #[derive(Default)]
 pub struct Reader {
     automation: Option<uia::Com>,
     last: Option<FocusSeen>,
+    text: Option<TextSeen>,
+    /// The log has the line that says a text pattern answered.
+    text_logged: bool,
 }
 
 impl Reader {
     /// The focus and the caret of the foreground thread, asked of the window in front now.
     pub fn read(&mut self) -> Reading {
         read(self)
+    }
+
+    /// The caret of the focused element's text pattern, for a window whose system caret and MSAA
+    /// caret say none: asked when the last answer is [`TextSeen::stale`], else that answer.
+    fn text_caret(&mut self, window: HWND) -> Option<ScreenRect> {
+        let key = window.0 as isize;
+        let now = std::time::Instant::now();
+        let input = last_input();
+        let before = self.text.filter(|seen| seen.window == key);
+        if let Some(seen) = before
+            && !seen.stale(now, input)
+        {
+            return seen.caret;
+        }
+        let caret = uia::text_caret(&mut self.automation);
+        if caret.is_some() && !self.text_logged {
+            self.text_logged = true;
+            tracing::info!(
+                "focus: the caret comes from a UI Automation text pattern (no system caret, no MSAA caret)"
+            );
+        }
+        self.text = Some(TextSeen {
+            window: key,
+            asked: now,
+            caret,
+            moved: before
+                .filter(|seen| seen.caret == caret)
+                .map_or(now, |seen| seen.moved),
+            input,
+        });
+        caret
     }
 
     /// The focused element (and where it came from), looked up again when the window or the
@@ -141,7 +213,10 @@ fn read(reader: &mut Reader) -> Reading {
         Some(r) => (Some(r), "gui"),
         None => match msaa_caret(window) {
             Some(r) => (Some(r), "msaa"),
-            None => (None, "none"),
+            None => match reader.text_caret(window) {
+                Some(r) => (Some(r), "uia"),
+                None => (None, "none"),
+            },
         },
     };
     let (focus, focus_by) = reader.focus(window, caret);
@@ -150,6 +225,23 @@ fn read(reader: &mut Reader) -> Reading {
         caret,
         focus_by,
         caret_by,
+    }
+}
+
+/// Windows' tick count at the last key or mouse input of this session (0 when it does not say).
+fn last_input() -> u32 {
+    #[repr(C)]
+    struct LastInput {
+        size: u32,
+        time: u32,
+    }
+    windows_core::link!("user32.dll" "system" fn GetLastInputInfo(info : *mut LastInput) -> windows_core::BOOL);
+    let mut info = LastInput { size: 8, time: 0 };
+    // SAFETY: out-pointer to a local LASTINPUTINFO with its size set.
+    if unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+        info.time
+    } else {
+        0
     }
 }
 
@@ -257,21 +349,54 @@ fn msaa_focus(window: HWND) -> Option<ScreenRect> {
     location(&acc, CHILDID_SELF)
 }
 
-/// UI Automation's focused element, for a window whose MSAA focus has no size: two calls on the
-/// interfaces written out by their vtable slots (from UIAutomationClient.h), no generated
-/// bindings. The automation object is made once a [`Reader`] needs it and released with it.
+/// UI Automation, on the interfaces written out by their vtable slots (from UIAutomationClient.h),
+/// no generated bindings: the focused element's rectangle, for a window whose MSAA focus has no
+/// size, and the caret of its text pattern, for a control without a system caret and an MSAA
+/// caret, from the most exact source down: the caret range of a TextPattern2, then the end of the
+/// selection of a TextPattern (where the caret is when the selection was made forward, and the
+/// insertion point itself when it is empty). The automation object is made once a [`Reader`]
+/// needs it and released with it.
 mod uia {
     use super::*;
     use core::ffi::c_void;
+    use core::ptr::null_mut;
     use windows_core::{GUID, HRESULT};
 
     const CLSID_CUIAUTOMATION: GUID = GUID::from_u128(0xff48dba4_60ef_4201_aa87_54103eef594e);
     const IID_IUIAUTOMATION: GUID = GUID::from_u128(0x30cbe57d_d9d0_452a_ab13_7ac5ac4825ee);
-    /// The vtable slots used: IUnknown::Release, IUIAutomation::GetFocusedElement,
-    /// IUIAutomationElement::get_CurrentBoundingRectangle.
+    const IID_TEXT_PATTERN: GUID = GUID::from_u128(0x32eba289_3583_42c9_9c59_3b6d9a1e9b6a);
+    const IID_TEXT_PATTERN2: GUID = GUID::from_u128(0x506a921a_fcc9_409f_b23b_37eb74106872);
+    // The vtable slots used. IUnknown:
     const RELEASE: usize = 2;
+    // IUIAutomation:
     const GET_FOCUSED_ELEMENT: usize = 8;
+    // IUIAutomationElement:
+    const GET_CURRENT_PATTERN_AS: usize = 14;
     const CURRENT_BOUNDING_RECTANGLE: usize = 43;
+    // IUIAutomationTextPattern, and IUIAutomationTextPattern2 after its nine slots:
+    const GET_SELECTION: usize = 5;
+    const GET_CARET_RANGE: usize = 10;
+    // IUIAutomationTextRange:
+    const CLONE: usize = 3;
+    const EXPAND_TO_ENCLOSING_UNIT: usize = 6;
+    const GET_BOUNDING_RECTANGLES: usize = 10;
+    const MOVE_ENDPOINT_BY_UNIT: usize = 14;
+    // IUIAutomationTextRangeArray:
+    const LENGTH: usize = 3;
+    const GET_ELEMENT: usize = 4;
+    /// `UIA_TextPatternId` and `UIA_TextPattern2Id`.
+    const TEXT_PATTERN: i32 = 10014;
+    const TEXT_PATTERN2: i32 = 10024;
+    /// `TextPatternRangeEndpoint_Start` and `TextUnit_Character`.
+    const RANGE_START: i32 = 0;
+    const TEXT_UNIT_CHARACTER: i32 = 0;
+
+    windows_core::link!("ole32.dll" "system" fn CoCreateInstance(rclsid : *const GUID, outer : *mut c_void, context : u32, riid : *const GUID, ppv : *mut *mut c_void) -> HRESULT);
+    windows_core::link!("oleaut32.dll" "system" fn SafeArrayGetLBound(array : *mut c_void, dimension : u32, bound : *mut i32) -> HRESULT);
+    windows_core::link!("oleaut32.dll" "system" fn SafeArrayGetUBound(array : *mut c_void, dimension : u32, bound : *mut i32) -> HRESULT);
+    windows_core::link!("oleaut32.dll" "system" fn SafeArrayAccessData(array : *mut c_void, data : *mut *mut c_void) -> HRESULT);
+    windows_core::link!("oleaut32.dll" "system" fn SafeArrayUnaccessData(array : *mut c_void) -> HRESULT);
+    windows_core::link!("oleaut32.dll" "system" fn SafeArrayDestroy(array : *mut c_void) -> HRESULT);
 
     /// A COM object this module holds one reference to.
     pub(super) struct Com(*mut c_void);
@@ -296,16 +421,38 @@ mod uia {
         }
     }
 
-    /// The bounding rectangle of the element that has the keyboard focus, in screen pixels.
-    pub(super) fn focused(automation: &mut Option<Com>) -> Option<ScreenRect> {
+    impl Com {
+        /// The object a call gave through its out-pointer, when the call succeeded with one.
+        fn from_out(hr: HRESULT, out: *mut c_void) -> Option<Self> {
+            // Made only when there is an object: a `Com` of a null pointer would be released.
+            (hr.is_ok() && !out.is_null()).then(|| Self(out))
+        }
+
+        /// The object slot `i` gives: a method whose only argument is that object's out-pointer.
+        ///
+        /// # Safety
+        /// Slot `i` of this object's interface is such a method.
+        unsafe fn object(&self, i: usize) -> Option<Self> {
+            let mut out = null_mut();
+            // SAFETY: the caller's.
+            let hr = unsafe {
+                let get: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT =
+                    core::mem::transmute(slot(self.0, i));
+                get(self.0, &mut out)
+            };
+            Self::from_out(hr, out)
+        }
+    }
+
+    /// The element that has the keyboard focus; `automation` is made on the first call.
+    fn focused_element(automation: &mut Option<Com>) -> Option<Com> {
         if automation.is_none() {
-            windows_core::link!("ole32.dll" "system" fn CoCreateInstance(rclsid : *const GUID, outer : *mut c_void, context : u32, riid : *const GUID, ppv : *mut *mut c_void) -> HRESULT);
-            let mut made = core::ptr::null_mut();
+            let mut made = null_mut();
             // SAFETY: out-pointer to a local; an in-process server, as UI Automation's client is.
             let hr = unsafe {
                 CoCreateInstance(
                     &CLSID_CUIAUTOMATION,
-                    core::ptr::null_mut(),
+                    null_mut(),
                     CLSCTX_INPROC_SERVER,
                     &IID_IUIAUTOMATION,
                     &mut made,
@@ -315,23 +462,20 @@ mod uia {
                 tracing::debug!(%hr, "focus: no UI Automation object");
                 return None;
             }
+            *automation = Some(Com(made));
+        }
+        // SAFETY: a live IUIAutomation; slot 8 is GetFocusedElement(**element).
+        unsafe { automation.as_ref()?.object(GET_FOCUSED_ELEMENT) }
+    }
+
+    /// The bounding rectangle of the element that has the keyboard focus, in screen pixels.
+    pub(super) fn focused(automation: &mut Option<Com>) -> Option<ScreenRect> {
+        if automation.is_none() {
             tracing::info!(
                 "focus: UI Automation asked for the focused element (MSAA's had no size)"
             );
-            *automation = Some(Com(made));
         }
-        let auto = automation.as_ref()?.0;
-        let mut element = core::ptr::null_mut();
-        // SAFETY: `auto` is a live IUIAutomation; slot 8 is GetFocusedElement(**element).
-        let hr = unsafe {
-            let get: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT =
-                core::mem::transmute(slot(auto, GET_FOCUSED_ELEMENT));
-            get(auto, &mut element)
-        };
-        if hr.is_err() || element.is_null() {
-            return None;
-        }
-        let element = Com(element);
+        let element = focused_element(automation)?;
         let mut r = RECT::default();
         // SAFETY: a live IUIAutomationElement; slot 43 is get_CurrentBoundingRectangle(*RECT).
         let hr = unsafe {
@@ -343,5 +487,197 @@ mod uia {
             return None;
         }
         ScreenRect::from_rect(r).filter(|s| s.width > 0 && s.height > 0)
+    }
+
+    /// A rectangle in screen pixels: `[left, top, right, bottom]`.
+    type Edges = [i32; 4];
+
+    /// The insertion point of the focused element's text pattern, a thin rectangle.
+    pub(super) fn text_caret(automation: &mut Option<Com>) -> Option<ScreenRect> {
+        let element = focused_element(automation)?;
+        let e = caret2(&element).or_else(|| selection_end(&element))?;
+        // A caret that is drawn has a height, and a width of at least one pixel, as the system
+        // caret's and MSAA's have: the range's edge has none.
+        ScreenRect::from_rect(RECT {
+            left: e[0],
+            top: e[1],
+            right: e[2].max(e[0] + 1),
+            bottom: e[3],
+        })
+        .filter(|r| r.height > 0)
+    }
+
+    /// The pattern `id` of `element` as the interface `iid`, when the element has it.
+    fn pattern(element: &Com, id: i32, iid: &GUID) -> Option<Com> {
+        let mut out = null_mut();
+        // SAFETY: a live IUIAutomationElement; slot 14 is GetCurrentPatternAs(id, riid, **object).
+        let hr = unsafe {
+            let get: unsafe extern "system" fn(
+                *mut c_void,
+                i32,
+                *const GUID,
+                *mut *mut c_void,
+            ) -> HRESULT = core::mem::transmute(slot(element.0, GET_CURRENT_PATTERN_AS));
+            get(element.0, id, iid, &mut out)
+        };
+        Com::from_out(hr, out)
+    }
+
+    /// The caret range of a TextPattern2, when the control has the keyboard focus.
+    fn caret2(element: &Com) -> Option<Edges> {
+        let pattern = pattern(element, TEXT_PATTERN2, &IID_TEXT_PATTERN2)?;
+        let (mut active, mut range) = (0, null_mut());
+        // SAFETY: a live IUIAutomationTextPattern2; slot 10 is GetCaretRange(*BOOL, **range).
+        let hr = unsafe {
+            let get: unsafe extern "system" fn(*mut c_void, *mut i32, *mut *mut c_void) -> HRESULT =
+                core::mem::transmute(slot(pattern.0, GET_CARET_RANGE));
+            get(pattern.0, &mut active, &mut range)
+        };
+        let range = Com::from_out(hr, range)?;
+        (active != 0).then(|| range_end(&range)).flatten()
+    }
+
+    /// The end of the selection of a TextPattern.
+    fn selection_end(element: &Com) -> Option<Edges> {
+        let pattern = pattern(element, TEXT_PATTERN, &IID_TEXT_PATTERN)?;
+        // SAFETY: a live IUIAutomationTextPattern; slot 5 is GetSelection(**ranges).
+        let selection = unsafe { pattern.object(GET_SELECTION) }?;
+        let (mut count, mut first) = (0, null_mut());
+        // SAFETY: a live IUIAutomationTextRangeArray; slot 3 is get_Length(*i32), slot 4 is
+        // GetElement(index, **range).
+        let hr = unsafe {
+            let length: unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT =
+                core::mem::transmute(slot(selection.0, LENGTH));
+            if length(selection.0, &mut count).is_err() || count < 1 {
+                return None;
+            }
+            let get: unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> HRESULT =
+                core::mem::transmute(slot(selection.0, GET_ELEMENT));
+            get(selection.0, 0, &mut first)
+        };
+        range_end(&Com::from_out(hr, first)?)
+    }
+
+    /// A rectangle with an area or at least a place: an empty one at 0,0 is "nowhere".
+    fn usable(r: Edges) -> Option<Edges> {
+        (r[2] >= r[0] && r[3] >= r[1] && (r[2] > r[0] || r[3] > r[1] || r[0] != 0 || r[1] != 0))
+            .then_some(r)
+    }
+
+    /// A thin rectangle at the end of the text range `range`: the right edge of the last
+    /// rectangle it covers (a selection of several words or lines ends where the caret is, not
+    /// in its middle). A range with none (the insertion point between two characters) takes the
+    /// left edge of the character after it, or at the end of the text, where typing goes, the
+    /// right edge of the one before.
+    fn range_end(range: &Com) -> Option<Edges> {
+        if let Some(last) = rects_of(range).last() {
+            return usable([last[2], last[1], last[2], last[3]]);
+        }
+        // The character after the insertion point (on a copy: the range stays as it is).
+        // SAFETY: a live IUIAutomationTextRange; slot 3 is Clone(**range).
+        if let Some(after) = unsafe { range.object(CLONE) } {
+            // SAFETY: the copy is a live text range; slot 6 is ExpandToEnclosingUnit(unit).
+            unsafe {
+                let expand: unsafe extern "system" fn(*mut c_void, i32) -> HRESULT =
+                    core::mem::transmute(slot(after.0, EXPAND_TO_ENCLOSING_UNIT));
+                let _ = expand(after.0, TEXT_UNIT_CHARACTER);
+            }
+            if let Some(first) = rects_of(&after).first() {
+                return usable([first[0], first[1], first[0], first[3]]);
+            }
+        }
+        // None: the end of the text. The character before it ends where the caret is.
+        // SAFETY: as above.
+        let before = unsafe { range.object(CLONE) }?;
+        let mut moved = 0;
+        // SAFETY: a live text range; slot 14 is MoveEndpointByUnit(endpoint, unit, count, *moved).
+        let hr = unsafe {
+            let step: unsafe extern "system" fn(*mut c_void, i32, i32, i32, *mut i32) -> HRESULT =
+                core::mem::transmute(slot(before.0, MOVE_ENDPOINT_BY_UNIT));
+            step(before.0, RANGE_START, TEXT_UNIT_CHARACTER, -1, &mut moved)
+        };
+        if hr.is_err() {
+            return None;
+        }
+        let last = *rects_of(&before).last()?;
+        usable([last[2], last[1], last[2], last[3]])
+    }
+
+    /// The rectangles of the text range `range`, one per line (a SAFEARRAY of doubles: left,
+    /// top, width, height, ...).
+    fn rects_of(range: &Com) -> Vec<Edges> {
+        let mut out = Vec::new();
+        let mut array = null_mut();
+        // SAFETY: a live IUIAutomationTextRange; slot 10 is GetBoundingRectangles(**SAFEARRAY).
+        // The array is the range's to give; it is read between a lock and an unlock, and
+        // destroyed once, as the caller owns it.
+        unsafe {
+            let get: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT =
+                core::mem::transmute(slot(range.0, GET_BOUNDING_RECTANGLES));
+            if get(range.0, &mut array).is_err() || array.is_null() {
+                return out;
+            }
+            let (mut low, mut high) = (0, -1);
+            let mut data = null_mut();
+            if SafeArrayGetLBound(array, 1, &mut low).is_ok()
+                && SafeArrayGetUBound(array, 1, &mut high).is_ok()
+                && high >= low
+                && SafeArrayAccessData(array, &mut data).is_ok()
+            {
+                let count = (high - low + 1) as usize;
+                let values = std::slice::from_raw_parts(data as *const f64, count);
+                out.extend(values.as_chunks::<4>().0.iter().filter_map(|q| {
+                    usable([
+                        q[0].floor() as i32,
+                        q[1].floor() as i32,
+                        (q[0] + q[2]).ceil() as i32,
+                        (q[1] + q[3]).ceil() as i32,
+                    ])
+                }));
+                let _ = SafeArrayUnaccessData(array);
+            }
+            let _ = SafeArrayDestroy(array);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// The text pattern is asked again every half second at rest, at every read for a second
+    /// after its caret moved, and at the next read after a key or the mouse; where it gave no
+    /// caret, every half second whatever the user does.
+    #[test]
+    fn a_resting_text_caret_is_asked_twice_a_second_and_a_moving_one_at_every_read() {
+        let t0 = Instant::now();
+        let caret = Some(ScreenRect {
+            x: 10,
+            y: 20,
+            width: 1,
+            height: 16,
+        });
+        let seen = |caret, moved_ago: u64| TextSeen {
+            window: 1,
+            asked: t0,
+            caret,
+            moved: t0 - Duration::from_millis(moved_ago),
+            input: 700,
+        };
+        let later = |ms| t0 + Duration::from_millis(ms);
+        // At rest: the last answer holds for half a second.
+        assert!(!seen(caret, 5000).stale(later(100), 700));
+        assert!(!seen(caret, 5000).stale(later(499), 700));
+        assert!(seen(caret, 5000).stale(later(500), 700));
+        // It moved 0.6 s before the last ask: asked at the next read, 0.1 s later.
+        assert!(seen(caret, 600).stale(later(100), 700));
+        assert!(!seen(caret, 950).stale(later(100), 700));
+        // A key or the mouse since the last ask.
+        assert!(seen(caret, 5000).stale(later(100), 701));
+        // No caret there: input does not hurry it.
+        assert!(!seen(None, 0).stale(later(100), 701));
+        assert!(seen(None, 0).stale(later(500), 700));
     }
 }
