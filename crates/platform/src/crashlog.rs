@@ -232,6 +232,8 @@ unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
             let _ = unsafe { SetEvent(HANDLE(events[at] as _)) };
         }
     };
+    #[cfg(debug_assertions)]
+    hold_loader_lock();
     step(0);
     // Debug builds: `PECOFENCE_TEST_DUMP_STUCK` keeps the dump from ever returning, as when
     // its writer waits for a lock (test scripts).
@@ -313,6 +315,33 @@ unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
         }
     }
     EXCEPTION_CONTINUE_SEARCH
+}
+
+/// Debug builds: with `PECOFENCE_TEST_LOADER_LOCK` set, another thread holds the loader's lock
+/// for two seconds from the moment of the crash, as a thread does that is loading a DLL just
+/// then (test scripts): the state in which a dump written inside the process waits for good.
+#[cfg(debug_assertions)]
+fn hold_loader_lock() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    windows_core::link!("ntdll.dll" "system" fn LdrLockLoaderLock(flags: u32, disposition: *mut u32, cookie: *mut usize) -> i32);
+    windows_core::link!("ntdll.dll" "system" fn LdrUnlockLoaderLock(flags: u32, cookie: usize) -> i32);
+    static HELD: AtomicBool = AtomicBool::new(false);
+    if std::env::var_os("PECOFENCE_TEST_LOADER_LOCK").is_none() {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut cookie = 0usize;
+        // SAFETY: plain FFI calls; the thread that took the lock gives it back.
+        unsafe {
+            let _ = LdrLockLoaderLock(0, std::ptr::null_mut(), &mut cookie);
+            HELD.store(true, Ordering::Release);
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let _ = LdrUnlockLoaderLock(0, cookie);
+        }
+    });
+    while !HELD.load(Ordering::Acquire) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 fn write_dump(info: *const EXCEPTION_POINTERS) -> Option<PathBuf> {
