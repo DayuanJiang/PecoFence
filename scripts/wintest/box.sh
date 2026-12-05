@@ -7,6 +7,10 @@
 #   box.sh status            state of every box
 #   box.sh ssh <name> [cmd]  PowerShell on the box as Administrator
 #   box.sh ime-reset <name>  end pf's hung input method (Chinese input waits 10 s per key)
+#   box.sh image <name>      stop a ready box and make an image of it (WINTEST_IMAGE in config.sh)
+#   box.sh fleet <n>         launch n boxes from the image for one run (ready about 5 minutes
+#                            later), print their names; suite.sh --fleet <n> does it by itself
+#   box.sh drop <name> ...   terminate boxes and take them off the list
 # Private settings (key, pf's password, network ids, the list of boxes) live outside the repo in
 # ~/.config/pecofence-wintest: see README.md.
 set -uo pipefail
@@ -20,6 +24,8 @@ mkdir -p "$STATE"
 box_line() { grep -E "^$1 " "$CONF/boxes" 2>/dev/null | head -1; }
 box_id() { box_line "$1" | awk '{print $2}'; }
 box_ip() { box_line "$1" | awk '{print $3}'; }
+# Tags of what a launch makes: WINTEST_TAGS adds more, for example {Key=Project,Value=x}.
+tags() { echo "ResourceType=$1,Tags=[{Key=Name,Value=pecofence-wintest-$2},{Key=Purpose,Value=PecoFence desktop tests}${WINTEST_TAGS:+,$WINTEST_TAGS}]"; }
 
 ssh_box() {
   local name=$1; shift
@@ -50,7 +56,7 @@ case "${1:-}" in
       --subnet-id "$WINTEST_SUBNET" --security-group-ids "$WINTEST_SG" --user-data "file://$CONF/userdata.ps1" \
       --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=60,VolumeType=gp3,DeleteOnTermination=true}' \
       --metadata-options HttpTokens=required \
-      --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=pecofence-wintest-$name},{Key=Purpose,Value=PecoFence desktop tests}]" \
+      --tag-specifications "$(tags instance "$name")" "$(tags volume "$name")" \
       --query 'Instances[0].InstanceId' --output text) || exit 1
     aws ec2 wait instance-running --instance-ids "$iid"
     ip=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].PrivateIpAddress' --output text)
@@ -103,6 +109,81 @@ case "${1:-}" in
     name=${2:?name}
     ssh_box "$name" 'Get-Process ChsIME, ctfmon -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 6; Get-Process ctfmon -ErrorAction SilentlyContinue | Select-Object Name, Id, StartTime | Format-Table -AutoSize | Out-String; exit 0'
     ;;
+  image)
+    # The image holds everything a ready box has (pf, PFJob, WebView2, Everything, the fonts), so a
+    # box launched from it needs no user data and no hand work.
+    name=${2:?name}; iid=$(box_id "$name")
+    [ -z "$iid" ] && { echo "no box $name in $CONF/boxes"; exit 1; }
+    "$0" down "$name" >/dev/null
+    aws ec2 wait instance-stopped --instance-ids "$iid"
+    ami=$(aws ec2 create-image --instance-id "$iid" --name "pecofence-wintest-$(date +%Y%m%d-%H%M%S)" \
+      --tag-specifications "$(tags image image)" "$(tags snapshot image)" \
+      --query ImageId --output text) || exit 1
+    # The copy of a 60 GB disk takes about 15 minutes (aws's own wait gives up after 10).
+    while st=$(aws ec2 describe-images --image-ids "$ami" --query 'Images[0].State' --output text); [ "$st" = pending ]; do sleep 20; done
+    [ "$st" = available ] || { echo "image $ami: $st"; exit 1; }
+    [ -n "${WINTEST_IMAGE:-}" ] && echo "the image before was $WINTEST_IMAGE: aws ec2 deregister-image --image-id $WINTEST_IMAGE --delete-associated-snapshots"
+    sed -i '/^WINTEST_IMAGE=/d' "$CONF/config.sh"; echo "WINTEST_IMAGE=$ami" >> "$CONF/config.sh"
+    echo "image $ami of $name; box.sh fleet <n> launches boxes from it"
+    ;;
+  fleet)
+    n=${2:?how many boxes}
+    [ -n "${WINTEST_IMAGE:-}" ] || { echo "no WINTEST_IMAGE in $CONF/config.sh: box.sh image <a ready box>" >&2; exit 1; }
+    # A box that turns itself off is terminated: see the PFExpire task below.
+    ids=$(aws ec2 run-instances --count "$n" --image-id "$WINTEST_IMAGE" --instance-type "${WINTEST_TYPE:-m6i.xlarge}" \
+      --subnet-id "$WINTEST_SUBNET" --security-group-ids "$WINTEST_SG" --metadata-options HttpTokens=required \
+      --instance-initiated-shutdown-behavior terminate \
+      --tag-specifications "$(tags instance fleet)" "$(tags volume fleet)" --query 'Instances[].InstanceId' --output text) || exit 1
+    # shellcheck disable=SC2086
+    aws ec2 wait instance-running --instance-ids $ids
+    names=
+    # shellcheck disable=SC2086
+    while read -r iid ip; do
+      name=ec2-${iid: -5}
+      flock "$CONF/boxes.lock" bash -c 'echo "$1" >> "$2"' _ "$name $iid $ip" "$CONF/boxes"
+      # The address may have been another box's: its host key goes.
+      ssh-keygen -R "$ip" -f "$CONF/known_hosts" >/dev/null 2>&1
+      names+=" $name"
+    done < <(aws ec2 describe-instances --instance-ids $ids --query 'Reservations[].Instances[].[InstanceId,PrivateIpAddress]' --output text)
+    # A fleet box lives for one run. If nobody drops it (the dev box restarted mid-run), it turns
+    # itself off after WINTEST_FLEET_HOURS (3) and is gone. warm.ps1 reads the programs' files
+    # ahead: a new box's disk is filled from the image as it is read.
+    expire="Register-ScheduledTask -TaskName PFExpire -User SYSTEM -Force -Action (New-ScheduledTaskAction -Execute shutdown.exe -Argument '/s /f /t 0') -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date).AddHours(${WINTEST_FLEET_HOURS:-3})) | Out-Null; exit 0"
+    ready=
+    for name in $names; do
+      { "$0" up "$name" >/dev/null &&
+        ssh_box "$name" "$expire" &&
+        scp -q -i "$CONF/pfwin" -o IdentitiesOnly=yes -o UserKnownHostsFile="$CONF/known_hosts" -o ControlPath="$STATE/ssh-$name" \
+          "$(dirname "$0")/warm.ps1" "Administrator@$(box_ip "$name"):C:/pf/warm.ps1" &&
+        ssh_box "$name" 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\pf\warm.ps1; exit 0' >/dev/null &&
+        echo "$name" >> "$STATE/fleet-$$"; } &
+    done
+    wait
+    ready=$(sort "$STATE/fleet-$$" 2>/dev/null | paste -sd,); rm -f "$STATE/fleet-$$"
+    for name in $names; do
+      [[ ",$ready," == *",$name,"* ]] || { echo "box $name did not get ready: dropped" >&2; "$0" drop "$name" >&2; }
+    done
+    [ -n "$ready" ] || exit 1
+    echo "$ready"
+    ;;
+  drop)
+    shift
+    ids=()
+    for name in "$@"; do
+      iid=$(box_id "$name"); ip=$(box_ip "$name")
+      [ -z "$iid" ] && { echo "no box $name in $CONF/boxes"; continue; }
+      ids+=("$iid")
+      # The RDP loop first, so that it does not connect again once its stop file is gone.
+      pkill -f "box.sh _rdp $name\$" 2>/dev/null
+      pkill -f "xfreerdp3 /v:$ip " 2>/dev/null
+      ssh -O exit -o ControlPath="$STATE/ssh-$name" x 2>/dev/null
+      flock "$CONF/boxes.lock" sed -i "/^$name /d" "$CONF/boxes"
+      ssh-keygen -R "$ip" -f "$CONF/known_hosts" >/dev/null 2>&1
+      rm -f "$STATE/rdp-$name.log" "$STATE/rdp-$name.stop" "$STATE/take-$name.lock"
+    done
+    [ ${#ids[@]} -gt 0 ] && aws ec2 terminate-instances --instance-ids "${ids[@]}" \
+      --query 'TerminatingInstances[].[InstanceId,CurrentState.Name]' --output text
+    ;;
   ssh) name=${2:?name}; shift 2; ssh_box "$name" "$@" ;;
-  *) sed -n '2,9p' "$0"; exit 1 ;;
+  *) sed -n '2,13p' "$0"; exit 1 ;;
 esac

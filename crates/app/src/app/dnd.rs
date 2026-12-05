@@ -357,10 +357,17 @@ impl App {
         on_desktop: bool,
         place: Option<crate::commands::DropPlace>,
     ) {
-        tracing::info!(%to, landed = landed.len(), "shell drop finished");
-        if on_desktop && landed.is_empty() {
-            // Some drops are written only after `Drop` returned (the shortcut to This PC or the
-            // Recycle Bin dragged off the Windows desktop): claim those, see `on_fs_changed`.
+        // Some drops are written only after `Drop` returned (the shortcut to This PC or the
+        // Recycle Bin dragged off the Windows desktop), and not always under the name the
+        // source described: a Store app dragged out of the Start menu's list is written as a
+        // shortcut named after the app. The route for the described name then waited for a
+        // file that never came, and the shortcut went where the rules put a new file, not
+        // into the fence it was dropped on (feedback #253). While nothing of the drop is on
+        // the desktop yet, the shortcuts that come next are claimed, see `on_fs_changed`.
+        let written = landed.iter().filter(|p| p.exists()).count();
+        let claims = on_desktop && written == 0;
+        tracing::info!(%to, landed = landed.len(), written, claims, "shell drop finished");
+        if claims {
             self.shell_drop_claim = Some((to, Instant::now()));
         }
         if landed.is_empty() {

@@ -201,6 +201,11 @@ const TIMER_LIVE_FRAME: usize = 150;
 /// `TaskbarCreated` arrived while the App was borrowed: renew the shell change registration
 /// shortly.
 const TIMER_SHELL_WATCH_RETRY: usize = 62;
+/// The shell said that icons changed (`shell_notify::icons_changed`): the pictures whose files
+/// changed are read again (`recheck_icon_sources`), `ICON_SOURCES_MS` after the last such
+/// notice (an installer sends several, and is still writing when the first one comes).
+const TIMER_ICON_SOURCES: usize = 76;
+const ICON_SOURCES_MS: u32 = 1500;
 /// The startup wallpaper worker finished late (see `StartupBackdrops`).
 const TIMER_STARTUP_BACKDROPS: usize = 63;
 /// The Store edition's startup switch was read (`WM_APP_STARTUP_TASK`); retried while the App
@@ -481,6 +486,9 @@ pub struct App {
     /// Portal folders whose watcher could not be started after a long wait (an unreachable
     /// network share): how many times, and when to try again (see `ensure_portal_watchers`).
     watcher_retry: HashMap<PathBuf, (u32, Instant)>,
+    /// Folders on a share that were listed on a thread of their own: when the last listing
+    /// began, and whether it is still under way (`read_share_portal`).
+    share_reads: HashMap<PathBuf, (Instant, bool)>,
     /// `TIMER_PORTAL_BACK` is set: a folder shown in a fence is gone (see `sync.rs`).
     portal_back_armed: bool,
     /// Per window: the tab, icon size and height before its icon size changed, and the height
@@ -790,6 +798,15 @@ pub struct App {
     show_extensions: bool,
     /// The names were asked again once in this run (at the first housekeeping).
     names_asked_again: bool,
+    /// Windows' menu object of the icon menu shown last, and when that menu closed. Windows
+    /// starts helper processes for some entries (在终端中打开 of Windows Terminal, WPS Office's
+    /// packaged entries), which end a few seconds after the menu object is released; the
+    /// next menu then waits for them to start again, 0.2 s for a folder on a test PC, at
+    /// every right-click. File Explorer keeps the menu object of the selected icon, so a
+    /// second right-click on it finds the helpers running. This keeps it the same way: until
+    /// the next icon menu is built (which takes its place when it closes), or for
+    /// `KEPT_ITEM_MENU_FOR` at most. None after a menu whose Windows entry was chosen.
+    kept_item_menu: Option<(ShellContextMenu, Instant)>,
     cut_clip_seq: u32,
     /// A paste of cut files is still being moved by a worker thread: the serial of that file
     /// operation and the clipboard sequence number at the paste. The clipboard is emptied when
@@ -915,6 +932,8 @@ pub(super) struct Activity {
     pub(super) drags_out: u32,
     /// Desktop folder watchers started again (their folder came back, or they exited).
     pub(super) watchers_restarted: u32,
+    /// Listings of folders on a share made away from the UI thread (`read_share_portal`).
+    pub(super) share_reads: u32,
     pub(super) worst_command_ms: f64,
     pub(super) worst_command: String,
 }
@@ -1245,7 +1264,10 @@ impl App {
                                 // The shell's own notice (Recycle Bin filled or emptied, a
                                 // desktop namespace item toggled): release its payload and
                                 // treat it like a folder change.
-                                ShellChangeWatch::release(wparam, lparam);
+                                let event = ShellChangeWatch::release(wparam, lparam);
+                                if pecofence_platform::shell_notify::icons_changed(event) {
+                                    window::set_timer(hwnd, TIMER_ICON_SOURCES, ICON_SOURCES_MS);
+                                }
                                 // The Recycle Bin may have changed: ask it at the next sync.
                                 // Plain folder events leave the cached answer alone (asking
                                 // touches every fixed drive); without this channel the sync
@@ -1583,6 +1605,7 @@ impl App {
                                 | TIMER_LIVE_CAPTURED
                                 | TIMER_LIVE_FRAME
                                 | TIMER_SHELL_WATCH_RETRY
+                                | TIMER_ICON_SOURCES
                                 | TIMER_STARTUP_TASK
                                 | TIMER_TMP_SETTLE
                                 | TIMER_THEMES
@@ -1619,6 +1642,7 @@ impl App {
                                             TIMER_LIVE_CAPTURED => app.finish_live_capture(),
                                             TIMER_LIVE_FRAME => app.tick_live_streams(),
                                             TIMER_SHELL_WATCH_RETRY => app.renew_shell_watch(),
+                                            TIMER_ICON_SOURCES => app.recheck_icon_sources(),
                                             TIMER_STARTUP_TASK => app.finish_store_startup(),
                                             TIMER_TMP_SETTLE => app.sync_settled_tmp(),
                                             TIMER_THEMES => app.on_themes_changed(),
@@ -2392,6 +2416,7 @@ impl App {
             fence_filters: HashMap::new(),
             portal_forward: HashMap::new(),
             watcher_retry: HashMap::new(),
+            share_reads: HashMap::new(),
             portal_back_armed: false,
             icon_size_heights: HashMap::new(),
             apply_to_all_rects: Vec::new(),
@@ -2531,6 +2556,7 @@ impl App {
             undone_delete: None,
             show_extensions: pecofence_platform::shell_icons::show_extensions(),
             names_asked_again: false,
+            kept_item_menu: None,
             cut_clip_seq: 0,
             cut_paste: None,
             windows_places: desktop_import::WindowsPlaces::default(),
@@ -2951,6 +2977,7 @@ impl App {
     }
 
     fn housekeeping(&mut self) {
+        self.release_old_item_menu();
         self.check_busy();
         self.check_cut_clipboard();
         // Once in a run, off the start-up path: names kept from a run before the setting changed.
@@ -3073,7 +3100,13 @@ impl App {
         // GitHub #251: the share of a core since the last line; a quiet hour that used some
         // writes the line too.
         let cpu = self.busy.take_hour_share();
-        if a.animation_runs + a.slow_commands + a.drops + a.drags_out + icon_failures > 0
+        if a.animation_runs
+            + a.slow_commands
+            + a.drops
+            + a.drags_out
+            + a.share_reads
+            + icon_failures
+            > 0
             || cpu.is_some_and(|p| p >= 0.5)
         {
             tracing::info!(
@@ -3087,6 +3120,7 @@ impl App {
                 drops = a.drops,
                 drags_out = a.drags_out,
                 watchers_restarted = a.watchers_restarted,
+                share_reads = a.share_reads,
                 icon_failures,
                 "activity"
             );
@@ -4181,6 +4215,9 @@ impl App {
         self.end_peek_now();
         self.commit_open_note();
         self.state.save_and_wait("exit");
+        // Released here: the helper processes of its entries end with it. Left to the end
+        // of the process they stayed for minutes, until Windows noticed that it was gone.
+        self.kept_item_menu = None;
         self.fences.clear();
         self.dying.clear();
         if let Some(a) = self.anchor.borrow_mut().as_mut() {

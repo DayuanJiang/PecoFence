@@ -614,6 +614,32 @@ pub fn describe_desktop_windows() -> String {
     out
 }
 
+/// Whether Explorer shows its wallpaper layer: a visible top-level `WorkerW` of the shell's
+/// process that does not hold the icon view. Windows 10 and Windows 11 up to 23H2 draw the
+/// wallpaper there once the icon view has left `Progman` for a `WorkerW` of its own.
+pub fn wallpaper_layer_shows() -> bool {
+    let explorer = window_pid(shell_window());
+    explorer != 0
+        && windows_of_class("WorkerW").into_iter().any(|hwnd| {
+            is_visible(hwnd)
+                && window_pid(hwnd) == explorer
+                && find_child(hwnd, "SHELLDLL_DefView").0.is_null()
+        })
+}
+
+/// Asks Explorer to show its wallpaper layer: message 0x052C to `Progman` with 0xD and 1, as
+/// live wallpaper players send it. Posted, so an Explorer that is busy does not hold the
+/// caller. False when there is no `Progman` or the message could not be posted.
+pub fn ask_for_wallpaper_layer() -> bool {
+    const SPLIT_OFF_WALLPAPER: u32 = 0x052C;
+    let progman = shell_window();
+    if progman.0.is_null() || class_name(progman) != "Progman" {
+        return false;
+    }
+    // SAFETY: plain FFI call on Explorer's window.
+    unsafe { PostMessageW(Some(progman), SPLIT_OFF_WALLPAPER, WPARAM(0xD), LPARAM(1)).as_bool() }
+}
+
 /// Whether `hwnd` is maximized.
 pub fn is_zoomed(hwnd: HWND) -> bool {
     windows_core::link!("user32.dll" "system" fn IsZoomed(hwnd: HWND) -> windows_core::BOOL);

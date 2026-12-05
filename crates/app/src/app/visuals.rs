@@ -945,6 +945,7 @@ pub(super) fn fence_style_for(f: &pecofence_core::Fence) -> FenceStyle {
         title_align: pecofence_core::TitleAlign::Left,
         tab_rail: 0.0,
         hide_count_and_chevron: false,
+        rail_chevron_first: false,
     }
 }
 

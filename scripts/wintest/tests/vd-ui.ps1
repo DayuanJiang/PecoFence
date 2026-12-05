@@ -177,7 +177,9 @@ $Centered = Rect $h
 Shot 'ui-page-switch-before'
 $row = SettingsRow '^Separate fences for each virtual desktop' $Centered
 Check 'the General page shows 每个虚拟桌面各用一套栅栏' ($null -ne $row) "row=$row"
-$sy = if ($row) { $row[1] + 16 } else { 562 }
+# The switch is level with the row's title (a row has no line of text under its title since
+# the info marks; with one, the switch stood 16 px lower than the title).
+$sy = if ($row) { $row[1] } else { 546 }
 [G]::Click(1183, $sy); Start-Sleep -Seconds 1
 $on = (Pf settings get perDesktopFences).Trim()
 Shot 'ui-page-switch-on'

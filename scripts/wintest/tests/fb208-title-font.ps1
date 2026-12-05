@@ -1,9 +1,11 @@
 # Feedback #208: two options Stardock Fences has.
-#   N  显示标题栏 不显示 (fence set <fence> titleOnHover never): the title row stays folded away at
-#      rest and under the pointer (with 鼠标悬停时显示 it comes back under the pointer); its place
-#      is still the caption (move cursor, a drag moves the fence, a right-click opens the fence
-#      menu), the roll-up chevron takes no click; rolled up and in a Peek the row shows. A fence
-#      with tabs along the top keeps them in the row: there the pointer brings it, as on hover.
+#   N  显示标题栏 不显示 (fence set <fence> titleOnHover never): the open fence has no title row
+#      (GitHub #283; 0.5.1 to 0.5.3 kept the row's place empty above the plate and these steps said
+#      so): its plate and icons start at the top edge, the pointer brings no row (with
+#      鼠标悬停时显示 it comes back under the pointer), also in a Peek; the top edge is the
+#      caption (move cursor, a drag moves the fence, a right-click opens the fence menu), there
+#      is no roll-up chevron; rolled up the row shows. A fence with tabs along the top keeps
+#      them in the row: there the pointer brings it, as on hover.
 #   F  字体 (settings set font "<family>"): titles, tabs and item names take the family at once,
 #      Malgun Gothic and Microsoft YaHei; a family that is not installed and 默认 (null) leave
 #      the fences exactly as they were.
@@ -75,6 +77,8 @@ if ($Part -match 'N') {
   $in = @([int]($wr.x + 210), [int]($wr.y + 36 + 8 + 96 + 50))
   $tp = @([int]($wr.x + 150), [int]($wr.y + 16))
   $cp = @([int]($wr.x + $wr.w - 20), [int]($wr.y + 18))
+  # The top edge of the fence: what moves it once 不显示 has taken the title row away.
+  $ep = @([int]($wr.x + 250), [int]($wr.y + 2))
   # 鼠标悬停时显示 first: the row is folded at rest and comes under the pointer.
   Pf fence set TfN titleOnHover hover | Out-Null; Start-Sleep -Milliseconds 1200
   ParkMouse 1300 700; Start-Sleep -Milliseconds 900
@@ -91,35 +95,35 @@ if ($Part -match 'N') {
   Start-Sleep -Milliseconds 600
   $restN = Strip $wr; Crop 'N-2-never-rest' ($wr.x - 16) ($wr.y - 16) ($wr.w + 32) ($wr.h + 32) | Out-Null
   $dRest = [Tf]::Diff($restH, $restN)
-  Check 'N 不显示 at rest looks like the folded row of 鼠标悬停时显示' ($dRest -eq 0) "$dRest px of the title row differ"
+  Check 'N 不显示 at rest: the plate and the icons start at the top edge, where 鼠标悬停时显示 keeps the folded row' ($dRest -gt 2000) "$dRest of $($wr.w * 36) px of the top 36 px differ from the folded row"
   [G]::MoveTo($in[0], $in[1]); Start-Sleep -Milliseconds 900
   $hovN = Strip $wr; Crop 'N-3-never-pointer' ($wr.x - 16) ($wr.y - 16) ($wr.w + 32) ($wr.h + 32) | Out-Null
   $dN = [Tf]::Diff($restN, $hovN)
   Check 'N 不显示: the pointer in the fence does not bring the title row' ($dN -eq 0) "$dN px of the title row differ (鼠标悬停时显示: $dH)"
-  # The row's place: caption, move cursor.
-  [G]::MoveTo($tp[0] - 6, $tp[1]); Start-Sleep -Milliseconds 200; [G]::MoveTo($tp[0], $tp[1]); Start-Sleep -Milliseconds 800
-  $cur = [Tf]::Cursor(); $ht = NcHit $h $tp[0] $tp[1]
+  # The top edge: caption, move cursor; where the row was, the icons' place.
+  [G]::MoveTo($ep[0] - 6, $ep[1]); Start-Sleep -Milliseconds 200; [G]::MoveTo($ep[0], $ep[1]); Start-Sleep -Milliseconds 800
+  $cur = [Tf]::Cursor(); $ht = NcHit $h $ep[0] $ep[1]; $hr = NcHit $h $ep[0] ($wr.y + 16)
   $onRow = Strip $wr
   $dRow = [Tf]::Diff($restN, $onRow)
-  Check 'N the hidden title row stays hidden under the pointer, is the caption (hit 2) and shows the move cursor' ($dRow -eq 0 -and $ht -eq 2 -and $cur -eq 'sizeall') "$dRow px differ, hit=$ht, cursor=$cur"
-  # The chevron is not drawn and takes no click.
+  Check 'N no title row comes under the pointer; the top edge is the caption (hit 2) with the move cursor, 16 px under it is the icons'' place (hit 1)' ($dRow -eq 0 -and $ht -eq 2 -and $hr -eq 1 -and $cur -eq 'sizeall') "$dRow px differ, hit at the edge=$ht, 16 px under it=$hr, cursor=$cur"
+  # There is no chevron: its old spot is the icons' place, a click there does not roll the fence up.
   $hc = NcHit $h $cp[0] $cp[1]
   [G]::Click($cp[0], $cp[1]); Start-Sleep -Milliseconds 1200
   $rolled = (FenceGet 'TfN').rolledUp
-  Check 'N the roll-up chevron is not drawn and takes no click' ($hc -eq 2 -and -not $rolled) "hit at its spot=$hc, rolled after a click=$rolled"
+  Check 'N there is no roll-up chevron: a click on its old spot does not roll the fence up' ($hc -eq 1 -and -not $rolled) "hit at its spot=$hc, rolled after a click=$rolled"
   if ($rolled) { Pf fence unroll TfN | Out-Null; Start-Sleep -Milliseconds 800 }
   # A right-click there opens the fence menu.
   ParkMouse 1300 700; Start-Sleep -Milliseconds 300
-  [G]::RClick($tp[0], $tp[1])
+  [G]::RClick($ep[0], $ep[1])
   $m = MenuWin 4
   $items = [Menu]::Items()
   Crop 'N-4-menu' ($wr.x - 16) ($wr.y - 16) ($wr.w + 300) ($wr.h + 260) | Out-Null
   CloseMenus; Start-Sleep -Milliseconds 500
-  Check 'N a right-click on the hidden title row opens the fence menu' ($m -ne [IntPtr]::Zero -and $items) "menu=$m items=$items"
-  # A drag by the hidden row moves the fence.
-  DragTo $tp[0] $tp[1] ($tp[0] + 120) ($tp[1] + 70)
+  Check 'N a right-click on the top edge opens the fence menu' ($m -ne [IntPtr]::Zero -and $items -match '收起') "menu=$m items=$items"
+  # A drag by the top edge moves the fence.
+  DragTo $ep[0] $ep[1] ($ep[0] + 120) ($ep[1] + 70)
   $w2 = FR 'TfN'
-  Check 'N dragging the hidden title row moves the fence' ([math]::Abs($w2.x - $wr.x - 120) -le 40 -and [math]::Abs($w2.y - $wr.y - 70) -le 40 -and $w2.w -eq $wr.w) "from $($wr.x),$($wr.y) to $($w2.x),$($w2.y)"
+  Check 'N dragging the top edge moves the fence' ([math]::Abs($w2.x - $wr.x - 120) -le 40 -and [math]::Abs($w2.y - $wr.y - 70) -le 40 -and $w2.w -eq $wr.w) "from $($wr.x),$($wr.y) to $($w2.x),$($w2.y)"
   Pf fence move TfN --rect '300,160,420,260' | Out-Null; Start-Sleep -Milliseconds 1200
   # Rolled up the row shows, so the fence can be found and opened.
   ParkMouse 1300 700; Start-Sleep -Milliseconds 600
@@ -128,7 +132,7 @@ if ($Part -match 'N') {
   $dRoll = [Tf]::Diff($restN, $stripRolled)
   Pf fence unroll TfN | Out-Null; Start-Sleep -Milliseconds 1500
   Check 'N rolled up, the fence shows its title row' ($dRoll -gt 2000) "$dRoll of $($wr.w * 36) px differ from the hidden row"
-  # In a Peek the pointer brings the row, as on a hover-only row.
+  # In a Peek the pointer brings no row either: the fence has none.
   ParkMouse 1300 700
   Pf peek start | Out-Null
   for ($i = 0; $i -lt 25 -and @([W]::Tops('PecoFence.PeekDimmer')).Count -eq 0; $i++) { Start-Sleep -Milliseconds 200 }
@@ -139,7 +143,7 @@ if ($Part -match 'N') {
   $peekOn = @([W]::Tops('PecoFence.PeekDimmer')).Count -gt 0
   $dPk = [Tf]::Diff($pk0, $pk1)
   Pf peek end | Out-Null; Start-Sleep -Milliseconds 1500
-  Check 'N in a Peek the pointer over the fence brings its title row' ($peekOn -and $dPk -gt 300) "Peek on=$peekOn; $dPk px of the title row differ"
+  Check 'N in a Peek the pointer over the fence brings no title row' ($peekOn -and $dPk -eq 0) "Peek on=$peekOn; $dPk px of the top 36 px differ"
   ParkMouse 1300 700; Start-Sleep -Milliseconds 800
   $after = Strip $wr
   Check 'N after the Peek the row is hidden again' ([Tf]::Diff($restN, $after) -eq 0) "$([Tf]::Diff($restN, $after)) px differ"
@@ -147,7 +151,7 @@ if ($Part -match 'N') {
   Pf fence set TfN titleOnHover default | Out-Null; Start-Sleep -Milliseconds 1200
   $back = (FenceGet 'TfN').titleOnHover
   $restD = Strip $wr
-  Check 'N titleOnHover default ends 不显示: the row shows again' ($back -eq 'default' -and [Tf]::Diff($restN, $restD) -gt 2000) "titleOnHover=$back, $([Tf]::Diff($restN, $restD)) px differ"
+  Check 'N titleOnHover default ends 不显示: the row shows again' ($back -eq 'default' -and [Tf]::Diff($restN, $restD) -gt 800) "titleOnHover=$back, $([Tf]::Diff($restN, $restD)) px differ"
   $bad = Pf fence set TfN titleOnHover sometimes
   Check 'N a wrong value names the four allowed ones' ("$bad" -match 'never' -and "$bad" -match 'always') ("$bad".Trim() -replace '\s+', ' ')
   # Tabs along the top are in the title row: 不显示 brings the row with the pointer there, so

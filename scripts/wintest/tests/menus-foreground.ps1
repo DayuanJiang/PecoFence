@@ -176,10 +176,16 @@ function ExpandTry($what, [scriptblock]$open) {
   for ($i = 0; $i -lt 400; $i++) { if ((WinH $script:Ph) -gt $rolled + 4) { $grow = $i; break }; Start-Sleep -Milliseconds 5 }
   $atOpen = WinH $script:Ph
   & $open
-  $hs = @()
+  # The first height at once, the others while the CLI job runs: starting that job takes 0.1 s,
+  # but seconds the first time in a steps process on a box with a cold disk (2.6 and 3.2 s on
+  # boxes made from an image, 2026-12-01: the 1.5 s were over before a height was read).
+  $hs = @(WinH $script:Ph)
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $cli = Start-Job -ScriptBlock { param($exe, $inst) $env:PECOFENCE_INSTANCE = $inst; $t = [Diagnostics.Stopwatch]::StartNew(); & $exe --timeout 8000 status | Out-Null; $t.ElapsedMilliseconds } -ArgumentList "$PfApp\pecofence-cli.exe", $PfInst
-  while ($sw.ElapsedMilliseconds -lt 1500) { $hs += WinH $script:Ph; Start-Sleep -Milliseconds 50 }
+  $jobMs = [int]$sw.ElapsedMilliseconds
+  # For 1.5 s from the menu's opening, and for half a second at least once the job is started.
+  $until = [math]::Max(1500, $jobMs + 500)
+  while ($sw.ElapsedMilliseconds -lt $until) { $hs += WinH $script:Ph; Start-Sleep -Milliseconds 50 }
   $menuOpen = (PfMenu) -ne [IntPtr]::Zero
   Shot "p7-$($what -replace '\W','_')-menu-open"
   Start-Sleep -Milliseconds 1100
@@ -191,13 +197,16 @@ function ExpandTry($what, [scriptblock]$open) {
   $max = ($hs | Measure-Object -Maximum).Maximum
   $min = ($hs | Measure-Object -Minimum).Minimum
   $runs = @(PfLogAll | Select-Object -Skip $logStart | Where-Object { $_ -match 'animation run|animations ran while|popup menu closed' } | ForEach-Object { ($_ -replace '^\S+\s+\S+\s+\S+\s+', '') })
-  $line = "$what : rolled $rolled px, grew after $($grow * 5) ms, $atOpen px when the menu opened; heights with the menu open (50 ms): $($hs -join ','); menu open at 1.5 s $menuOpen and at 3 s $stillOpen; after it closed: $($after -join ','); CLI status sent with the menu open took $cliMs ms (menu open $menuMs ms); log: $($runs -join ' | ')"
+  $line = "$what : rolled $rolled px, grew after $($grow * 5) ms, $atOpen px when the menu opened; heights with the menu open (50 ms): $($hs -join ','); the CLI job started in $jobMs ms; menu open at 1.5 s $menuOpen and at 3 s $stillOpen; after it closed: $($after -join ','); CLI status sent with the menu open took $cliMs ms (menu open $menuMs ms); log: $($runs -join ' | ')"
   Log $line
   $script:Lines += $line
   $script:Max += $max
   $script:Moved += ($max - $min)
 }
 
+# The first Start-Job of a steps process is the slow one: made here, before the tries.
+$sw0 = [Diagnostics.Stopwatch]::StartNew(); Start-Job -ScriptBlock { 1 } | Wait-Job | Remove-Job
+Log "P7 first Start-Job of this process: $([int]$sw0.ElapsedMilliseconds) ms"
 Case 'P7 a fence keeps expanding while the tray menu is open'
 $script:Lines = @(); $script:Max = @(); $script:Moved = @()
 foreach ($k in 1, 2, 3) { ExpandTry "tray menu $k" $script:OpenTray }

@@ -212,9 +212,6 @@ pub struct ItemCell<'a> {
     pub alpha: f32,
     /// Icon bitmap opacity 0..=1 while it cross-fades in over the loading tile (167 ms).
     pub icon_alpha: f32,
-    /// Icon size factor about its middle: below 1 while an icon that was just opened dips
-    /// and comes back (the answer to a double-click).
-    pub icon_scale: f32,
     /// The selected / focused item's full name (Windows desktop: the focused icon's label
     /// unfolds past the two-line limit, overlapping the row below). Painted last.
     pub full_label: Option<(&'a str, u32)>,
@@ -264,8 +261,6 @@ pub struct RowCell<'a> {
     pub alpha: f32,
     /// Icon cross-fade (see [`ItemCell::icon_alpha`]).
     pub icon_alpha: f32,
-    /// The dip of an icon that was just opened (see [`ItemCell::icon_scale`]).
-    pub icon_scale: f32,
 }
 
 /// Overlay scrollbar in content DIPs (WinUI ScrollBar). `width` runs 2 (resting indicator)
@@ -427,6 +422,9 @@ pub struct FenceStyle {
     /// No item count on a rolled title and no roll chevron (the global
     /// 「隐藏标题栏右侧的项目数和折叠箭头」 setting).
     pub hide_count_and_chevron: bool,
+    /// The collapse chevron of the left tab column sits above the rows instead of under them
+    /// (see [`TitleDeco::rail_chevron_box`]).
+    pub rail_chevron_first: bool,
 }
 
 /// Left tab column metrics (DIPs): the free strip above the first tab (a handle to drag the
@@ -739,12 +737,24 @@ impl TitleDeco {
     /// The collapse chevron of a left tab column `rail_w` wide in a window `height` tall,
     /// centred in the room under the tabs (`RAIL_BOTTOM`), never above the last tab's end
     /// `rows_end`: while the fence collapses or expands the moving bottom edge hides it instead
-    /// of it sliding over the tab. The app hit-tests the same box.
-    pub fn rail_chevron_box(rail_w: f32, height: f32, rows_end: f32) -> Rect {
+    /// of it sliding over the tab. With `rows_start` given, the room is above the tabs (rows
+    /// at the end of a column that rests at the fence's bottom edge, GitHub #269): centred
+    /// in it, never under the first tab's start, so the moving top edge hides it the same
+    /// way. The app hit-tests the same box.
+    pub fn rail_chevron_box(
+        rail_w: f32,
+        height: f32,
+        rows_end: f32,
+        rows_start: Option<f32>,
+    ) -> Rect {
         let gap = (RAIL_BOTTOM - Self::CHEVRON_W) * 0.5;
+        let top = match rows_start {
+            Some(start) => gap.min(start - gap - Self::CHEVRON_W),
+            None => (height - Self::CHEVRON_W - gap).max(rows_end + gap),
+        };
         Rect::from_xywh(
             ((rail_w - Self::CHEVRON_W) * 0.5).max(0.0),
-            (height - Self::CHEVRON_W - gap).max(rows_end + gap),
+            top,
             Self::CHEVRON_W,
             Self::CHEVRON_W,
         )
@@ -772,9 +782,9 @@ impl TitleDeco {
     }
 
     /// The lock glyph's slot in a left tab column: right before the column's chevron
-    /// ([`TitleDeco::rail_chevron_box`]), in the room under the tabs.
-    pub fn rail_lock_box(rail_w: f32, height: f32, rows_end: f32) -> Rect {
-        let chevron = Self::rail_chevron_box(rail_w, height, rows_end);
+    /// ([`TitleDeco::rail_chevron_box`]), in the chevron's room.
+    pub fn rail_lock_box(rail_w: f32, height: f32, rows_end: f32, rows_start: Option<f32>) -> Rect {
+        let chevron = Self::rail_chevron_box(rail_w, height, rows_end, rows_start);
         Rect::from_xywh(
             (chevron.left - Self::LOCK_W).max(0.0),
             chevron.top,
@@ -1660,7 +1670,6 @@ impl ItemCell<'_> {
             self.drop_target,
             self.alpha,
             self.icon_alpha,
-            self.icon_scale,
             self.label_inset,
         ] {
             v.to_bits().hash(&mut h);
@@ -3383,10 +3392,15 @@ impl FenceChrome {
             let rows_end = state
                 .strip_clip
                 .map_or(rows_end, |clip| rows_end.min(clip.right));
+            // The chevron's room is above the rows (`FenceStyle::rail_chevron_first`).
+            let rows_start = style.rail_chevron_first.then(|| {
+                let start = tabs.iter().map(|t| t.x).fold(f32::MAX, f32::min);
+                state.strip_clip.map_or(start, |clip| start.max(clip.left))
+            });
             // 锁定位置和大小: the lock glyph before the chevron, gone with it once the fence is
             // collapsed to the column (no room under the last tab there).
             if deco.locked {
-                let box_r = TitleDeco::rail_lock_box(style.tab_rail, height, rows_end);
+                let box_r = TitleDeco::rail_lock_box(style.tab_rail, height, rows_end, rows_start);
                 let lock_a = state.lock * (1.0 - roll_t.clamp(0.0, 1.0));
                 self.draw_lock(
                     session, &backdrop, theme, scale, opacity, style.tint, box_r, lock_a,
@@ -3396,7 +3410,7 @@ impl FenceChrome {
                 return Ok(());
             }
             let chevron_a = rail_chevron_alpha(state.hover, roll_t);
-            let box_r = TitleDeco::rail_chevron_box(style.tab_rail, height, rows_end);
+            let box_r = TitleDeco::rail_chevron_box(style.tab_rail, height, rows_end, rows_start);
             return self.draw_chevron(
                 session, &backdrop, theme, scale, opacity, style.tint, box_r, "\u{E76B}",
                 chevron_a, state, roll_t,
@@ -4422,7 +4436,6 @@ impl FenceChrome {
                 }
                 let icon_x = cols.name_x;
                 let icon_y = row.y + (row.h - rows.icon_size) / 2.0;
-                let icon_box = rows.icon_size * row.icon_scale;
                 draw_item_icon(
                     session,
                     theme,
@@ -4434,9 +4447,9 @@ impl FenceChrome {
                     row.dimmed,
                     alpha,
                     row.icon_alpha,
-                    icon_x + (rows.icon_size - icon_box) / 2.0,
-                    icon_y + (rows.icon_size - icon_box) / 2.0,
-                    icon_box,
+                    icon_x,
+                    icon_y,
+                    rows.icon_size,
                     3.0,
                 )?;
                 let text_x = icon_x + rows.icon_size + 8.0;
@@ -7124,9 +7137,8 @@ impl FenceChrome {
             cell.focused && alpha >= 1.0,
             cell.drop_target * alpha,
         );
-        let icon_box = content.icon_size * cell.icon_scale;
-        let icon_x = cell.x + (cell.w - icon_box) / 2.0;
-        let icon_y = cell.y + content.icon_top + (content.icon_size - icon_box) / 2.0;
+        let icon_x = cell.x + (cell.w - content.icon_size) / 2.0;
+        let icon_y = cell.y + content.icon_top;
         draw_item_icon(
             session,
             theme,
@@ -7140,7 +7152,7 @@ impl FenceChrome {
             cell.icon_alpha,
             icon_x,
             icon_y,
-            icon_box,
+            content.icon_size,
             4.0,
         )?;
         if content.label_lines == 0 {
@@ -8099,8 +8111,8 @@ mod tests {
             tag_r.left
         );
         // The column's lock glyph sits before the column's chevron.
-        let rail_chevron = TitleDeco::rail_chevron_box(120.0, 300.0, 100.0);
-        let rail_slot = TitleDeco::rail_lock_box(120.0, 300.0, 100.0);
+        let rail_chevron = TitleDeco::rail_chevron_box(120.0, 300.0, 100.0, None);
+        let rail_slot = TitleDeco::rail_lock_box(120.0, 300.0, 100.0, None);
         assert_eq!(rail_slot.right, rail_chevron.left);
         assert_eq!(rail_slot.top, rail_chevron.top);
     }
@@ -8198,9 +8210,24 @@ mod tests {
     /// than that (mid collapse or expand) it stays under the last tab, hidden by the bottom edge.
     #[test]
     fn rail_chevron_stays_under_the_last_tab() {
-        let r = TitleDeco::rail_chevron_box(100.0, 200.0, 76.0);
+        let r = TitleDeco::rail_chevron_box(100.0, 200.0, 76.0, None);
         assert_eq!((r.left, r.top, r.width()), (34.0, 162.0, 32.0));
-        assert_eq!(TitleDeco::rail_chevron_box(100.0, 84.0, 76.0).top, 82.0);
+        assert_eq!(
+            TitleDeco::rail_chevron_box(100.0, 84.0, 76.0, None).top,
+            82.0
+        );
+    }
+
+    /// With its room above the tabs (GitHub #269) the chevron is centred there, and stays
+    /// above the first tab while the window is shorter than that: the top edge hides it.
+    #[test]
+    fn rail_chevron_above_the_tabs_stays_above_the_first_tab() {
+        let r = TitleDeco::rail_chevron_box(100.0, 200.0, 192.0, Some(124.0));
+        assert_eq!((r.left, r.top, r.width()), (34.0, 6.0, 32.0));
+        assert_eq!(
+            TitleDeco::rail_chevron_box(100.0, 84.0, 76.0, Some(8.0)).top,
+            -30.0
+        );
     }
 
     /// Collapsed to its column, a fence marks no tab as the shown one; a dragged tab keeps its

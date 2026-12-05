@@ -1,7 +1,11 @@
 #!/bin/bash
 # Runs the desktop suite (suite.txt) on several EC2 boxes at once and prints one table.
-#   suite.sh [--boxes ec2-2,ec2-3,ec2-4] [--vm PF-Win11-2] [--in-vm] [--bin DIR] [--debug-bin DIR]
-#            [--installers DIR] [--signed] [--only REGEX] [--out DIR]
+#   suite.sh [--boxes ec2-2,ec2-3,ec2-4 | --fleet N] [--vm PF-Win11-2] [--in-vm] [--bin DIR]
+#            [--debug-bin DIR] [--installers DIR] [--signed] [--only REGEX] [--out DIR]
+# --fleet N            launches N boxes from the image for this run and terminates them at the
+#                      end (box.sh image, box.sh fleet). A line that fails there runs once more
+#                      on its box at once, as name~2: the boxes are gone afterwards, and on a
+#                      new box the first start of a program is slow.
 # --bin / --debug-bin  the release and debug builds (default target/wintest-bin and
 #                      target/wintest-bin-debug: build.sh, build.sh --debug); give an older
 #                      release's folder to see which checks fail there.
@@ -11,18 +15,21 @@
 #                      signed ones.
 # --vm NAME            runs the `vm` lines in that Hyper-V guest; with --in-vm every ec2 line too.
 # --only REGEX         only the lines whose name matches.
-# Each box takes the longest job still waiting when it gets free. Run this as the background
+# Each box takes the longest job still waiting when it gets free: longest by the seconds the
+# line took in the last whole run (suite-seconds.txt), else by suite.txt's minutes. After a
+# whole run: cut -f1,3 <out>/times | sort > scripts/wintest/suite-seconds.txt. Run this as the background
 # command itself: it returns when every job has ended. Exit code: 0 all passed, 1 a check failed
 # or a job could not run.
 set -uo pipefail
 KIT=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$KIT/../.." && pwd)
-BOXES=ec2-2,ec2-3,ec2-4; VM=; INVM=0; ONLY=.; INST=; SIGNED=0
+BOXES=ec2-2,ec2-3,ec2-4; FLEET=; VM=; INVM=0; ONLY=.; INST=; SIGNED=0
 BIN=$REPO/target/wintest-bin; DBIN=$REPO/target/wintest-bin-debug
 OUT=${CLAUDE_JOB_DIR:-/tmp}/tmp/suite-$(date +%m%d-%H%M%S)
 while [ $# -gt 0 ]; do
   case "$1" in
     --boxes) BOXES=$2; shift 2 ;;
+    --fleet) FLEET=$2; shift 2 ;;
     --vm) VM=$2; shift 2 ;;
     --in-vm) INVM=1; shift ;;
     --bin) BIN=$2; shift 2 ;;
@@ -31,16 +38,19 @@ while [ $# -gt 0 ]; do
     --signed) SIGNED=1; shift ;;
     --only) ONLY=$2; shift 2 ;;
     --out) OUT=$2; shift 2 ;;
-    *) sed -n '2,14p' "$0"; exit 2 ;;
+    *) sed -n '2,22p' "$0"; exit 2 ;;
   esac
 done
 mkdir -p "$OUT"
 T0=$(date +%s)
 
-# The jobs: ec2 and resize lines go to the box queue, vm lines (and with --in-vm the ec2 ones)
+# The jobs: ec2, resize and uac lines go to the box queue, vm lines (and with --in-vm the ec2 ones)
 # to the guest queue, unit to the first box; longest first.
 : > "$OUT/queue-ec2"; : > "$OUT/queue-vm"; : > "$OUT/skipped"
-grep -v -E '^\s*(#|$)' "$KIT/suite.txt" | sort -k2,2nr | while read -r name min where build file opts; do
+grep -v -E '^\s*(#|$)' "$KIT/suite.txt" |
+  awk -v f="$KIT/suite-seconds.txt" 'BEGIN { while ((getline l < f) > 0) { split(l, a, "\t"); s[a[1]] = a[2] } }
+    { print (($1 in s) ? s[$1] : $2 * 60), $0 }' |
+  sort -k1,1nr | cut -d' ' -f2- | while read -r name min where build file opts; do
   [[ "$name" =~ $ONLY ]] || continue
   if [ "$where" = manual ]; then echo "$name	manual: see the header of tests/$file" >> "$OUT/skipped"; continue; fi
   if [ "$where" = signed ]; then
@@ -69,6 +79,12 @@ run_one() {  # target name where build file opts
     case "$where" in
       unit) "$KIT/unit.sh" --box "$target" --out "$OUT/$name" ;;
       resize) "$KIT/tests/free-placement.sh" --box "$target" $opts --bin "$bin" --out "$OUT/$name" ;;
+      uac)
+        # The steps' UAC prompts are ended from here: no program in pf's session can do it.
+        "$KIT/uac.sh" answer "$target" Escape 1200 > "$OUT/$name.uac.txt" 2>&1 &
+        local answer=$!
+        "$KIT/run.sh" --box "$target" --bin "$bin" --out "$OUT/$name" $opts "$KIT/tests/$file"
+        kill "$answer" 2>/dev/null ;;
       vm|ec2)
         if [[ "$target" == ec2-* ]]; then
           "$KIT/run.sh" --box "$target" --bin "$bin" --out "$OUT/$name" $opts "$KIT/tests/$file"
@@ -85,14 +101,33 @@ worker() {  # target queue
   while line=$(pop "$2") && [ -n "$line" ]; do
     IFS=$'\t' read -r name where build file opts <<< "$line"
     run_one "$1" "$name" "$where" "$build" "$file" "$opts"
+    # A box that does not come up would fail every job it takes: its job goes back to the
+    # queue and the other boxes share what is left.
+    if grep -q "^box $1 did not come up" "$OUT/$name.txt"; then
+      flock "$2.lock" bash -c 'printf "%s\n" "$2" | cat - "$1" > "$1.new" && mv "$1.new" "$1"' _ "$2" "$line"
+      sed -i "/^$name\t$1\t/d" "$OUT/times"
+      echo "box $1 did not come up: it takes no more jobs"
+      return
+    fi
+    if [ -n "$FLEET" ] && { ! grep -q -E '^== total: [0-9]+ passed, 0 failed' "$OUT/$name.txt" || grep -q ', TIMEOUT' "$OUT/$name.txt"; }; then
+      run_one "$1" "$name~2" "$where" "$build" "$file" "$opts"
+    fi
   done
 }
 
+if [ -n "$FLEET" ] && [ -s "$OUT/queue-ec2" ]; then
+  BOXES=$("$KIT/box.sh" fleet "$FLEET") || { echo "no fleet box got ready"; exit 2; }
+  # shellcheck disable=SC2064
+  trap "'$KIT/box.sh' drop ${BOXES//,/ } > /dev/null" EXIT
+  trap 'exit 130' INT TERM
+  echo "fleet: $BOXES ready after $(( $(date +%s) - T0 )) s"
+fi
 IFS=, read -r -a boxes <<< "$BOXES"
 echo "suite: $(wc -l < "$OUT/queue-ec2") jobs on ${#boxes[@]} boxes, $(wc -l < "$OUT/queue-vm") in ${VM:-no guest}, $(wc -l < "$OUT/skipped") skipped; results in $OUT"
-for b in "${boxes[@]}"; do worker "$b" "$OUT/queue-ec2" & sleep 2; done
+for b in "${boxes[@]}"; do worker "$b" "$OUT/queue-ec2" & sleep 0.3; done
 [ -n "$VM" ] && worker "$VM" "$OUT/queue-vm" &
 wait
+[ -s "$OUT/queue-ec2" ] && echo "$(wc -l < "$OUT/queue-ec2") jobs did not run: no box was left for them"
 
 # One table: passed and failed per job, the failures, the skipped lines.
 fails=0
@@ -112,4 +147,4 @@ done
 [ -s "$OUT/skipped" ] && { echo; echo "skipped:"; sed 's/^/   /' "$OUT/skipped"; }
 echo
 echo "suite: $(wc -l < "$OUT/times") jobs, $fails with failures, $(( ($(date +%s) - T0) / 60 )) min; results in $OUT"
-[ "$fails" = 0 ]
+[ "$fails" = 0 ] && [ ! -s "$OUT/queue-ec2" ]

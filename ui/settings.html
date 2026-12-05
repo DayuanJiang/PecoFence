@@ -786,8 +786,8 @@
         <select data-bind="theme"><option value="followWindowsMode">跟随 Windows 模式</option><option value="followAppMode">跟随应用模式</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE700;</span><div><div class="t">菜单颜色</div><div class="s">托盘菜单，以及栅栏和图标的右键菜单</div></div></div>
         <select data-bind="menuColor"><option value="followMode">跟随颜色模式</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
-      <div class="card" id="menuStyleCard"><div class="l"><span class="ic">&#xE8FD;</span><div><div class="t">菜单样式</div><div class="s keep" hidden></div></div></div>
-        <select data-bind="menuStyle"><option value="windows11">Windows 11</option><option value="compact">紧凑</option></select></div>
+      <div class="card" id="menuStyleCard"><div class="l"><span class="ic">&#xE8FD;</span><div><div class="t">菜单样式</div><div class="s">栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角</div></div></div>
+        <select data-bind="menuStyle"><option value="compact">紧凑</option><option value="windows11">Windows 11</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE8D3;</span><div><div class="t">文字颜色</div><div class="s">图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：每个栅栏按它背后壁纸的明暗选深色或浅色</div></div></div>
         <select data-bind="labelColor"><option value="auto">自动</option><option value="white">白色</option><option value="black">黑色</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE8E4;</span><div><div class="t">标题对齐</div></div></div>
@@ -911,13 +911,13 @@
       <div class="card" id="fenceTabColor"><div class="l"><span class="ic">&#xE7C3;</span><div><div class="t">标签页颜色</div><div class="s">标签页文字下方那条色条的颜色，方便区分同一个栅栏里的标签页</div></div></div>
         <div class="swatches" id="fenceTabColorSwatches" role="radiogroup"></div>
         <select id="fenceTabColorSel" data-fence="tabColor" hidden><option value="">跟随色调</option></select></div>
-      <div class="card"><div class="l"><span class="ic">&#xE8D2;</span><div><div class="t">标题颜色</div><div class="s">要跟随色调，请先选一种色调</div></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE8D2;</span><div><div class="t">标题颜色</div><div class="s keep">要跟随色调，请先选一种色调</div></div></div>
         <select id="fenceTitleColor" data-fence="titleColor"><option value="theme">跟随主题</option><option value="tint">跟随色调</option><option value="white">白色</option><option value="black">黑色</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE8E9;</span><div><div class="t">标题字号</div><div class="s">栅栏标题和标签页文字的大小</div></div></div>
         <select id="fenceTitleSize" data-fence="titleSize"><option value="small">小</option><option value="normal">标准</option><option value="large">大</option><option value="extraLarge">特大</option></select></div>
       <div class="card" id="fenceTextSize"><div class="l"><span class="ic">&#xE70B;</span><div><div class="t">文字大小</div><div class="s">栅栏里文字的大小</div></div></div>
         <select id="fenceTextSizeSel" data-fence="textSize"><option value="small">小</option><option value="normal">标准</option><option value="large">大</option><option value="extraLarge">特大</option></select></div>
-      <div class="card"><div class="l"><span class="ic">&#xE737;</span><div><div class="t">显示标题栏</div><div class="s">鼠标悬停时显示：平时隐藏标题栏，鼠标移到栅栏上才出现。不显示：一直不出现，按住标题栏原来的位置仍可拖动栅栏；标签页排在顶部时，鼠标移上去仍会出现</div></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE737;</span><div><div class="t">显示标题栏</div><div class="s">鼠标悬停时显示：平时隐藏标题栏，鼠标移到栅栏上才出现。不显示：栅栏没有标题栏，按住上边缘可以拖动栅栏；标签页排在顶部时，鼠标移上去仍会出现</div></div></div>
         <select id="fenceTitleOnHover" data-fence="titleOnHover"><option value="default">跟随常规设置</option><option value="always">始终显示</option><option value="hover">鼠标悬停时显示</option><option value="never">不显示</option></select></div>
       <div class="card" id="fenceLooksAll"><div class="l"><span class="ic">&#xE8C8;</span><div><div class="t">所有栅栏用同样的外观</div><div class="s">把上面的不透明度、色调、标题颜色、标题字号和标题栏设置用到其他栅栏</div></div></div><button id="fenceLooksAllBtn">应用到所有栅栏</button></div>
       <div id="fenceLayoutGroup">
@@ -1305,12 +1305,13 @@
     const forced = state.menuStyleForced, menuStyle = document.querySelector('[data-bind=menuStyle]');
     menuStyle.disabled = !!forced;
     document.getElementById('menuStyleCard').classList.toggle('disabled', !!forced);
-    // The line under the title is there only while the row is off, and says why.
+    // The row's line is behind its info mark; while the row is off it is in the row and says why.
     const menuStyleWhy = document.querySelector('#menuStyleCard .s');
-    menuStyleWhy.hidden = !forced;
+    menuStyleWhy.classList.toggle('more', !forced);
     menuStyleWhy.textContent = forced === 'windows10' ? t("Windows 10 的菜单都是紧凑样式")
       : forced === 'highContrast' ? t("高对比度主题下，菜单都是紧凑样式")
-      : forced === 'env' ? t("设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式") : '';
+      : forced === 'env' ? t("设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式")
+      : t("栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角");
     // 实时帧率 has a say only while 动态壁纸实时渲染 is on.
     document.getElementById('liveRealtimeCard').hidden = !glass;
     document.getElementById('liveFpsCard').hidden = !glass || !(settings.liveWallpaper && settings.liveWallpaper.realtime);
@@ -3525,6 +3526,8 @@
         ? t("栅栏里一个图标，Windows 桌面上还有一个，两个图标是同一个文件。“桌面”栅栏像桌面一样排列时不显示。要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”")
         : t("栅栏里一个图标，Windows 桌面上还有一个，两个图标是同一个文件。不显示“桌面”栅栏"),
     }[value];
+    // The reason of the greyed choice shows in the row.
+    document.getElementById('desktopIconsPicHelp').classList.toggle('more', !(arranged && value === 'showNoInbox'));
     reveal(document.getElementById('keepIconsCard'), value === 'hide');
     select.onchange = () => {
       const settings = state.settings;

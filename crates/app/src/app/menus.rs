@@ -54,6 +54,33 @@ const CMD_ITEM_FREE_PLACEMENT: u32 = 118;
 const CMD_ITEM_EXT_RULE: u32 = 110;
 const CMD_FENCE_OPEN_FOLDER: u32 = 332;
 const CMD_ITEM_MOVE_BASE: u32 = 200;
+/// How long Windows' menu object of the last icon menu is kept when no other icon menu
+/// follows (`App::kept_item_menu`).
+const KEPT_ITEM_MENU_FOR: Duration = Duration::from_secs(300);
+
+/// Says how long an icon's menu took from its command to the screen (`built`: the part
+/// until it was built). Times only: 0.5.4 also named the modules the wait was in, from a
+/// thread that looked at this thread's call stack every 4 ms. Those looks read the function
+/// tables of other programs' menu extensions, which Windows can unload at that moment, and
+/// such a read ended the program (feedback #276).
+fn log_item_menu_wait(started: Instant, built: Duration) {
+    let ms = crate::share_log::millis;
+    let Some(on_screen) = pecofence_platform::tray::menu_on_screen_at() else {
+        tracing::info!(
+            build_ms = ms(built),
+            "item menu closed before it was on screen"
+        );
+        return;
+    };
+    let wait = on_screen.saturating_duration_since(started);
+    tracing::info!(
+        ms = ms(wait),
+        build_ms = ms(built),
+        show_ms = ms(wait.saturating_sub(built)),
+        "item menu on screen"
+    );
+}
+
 /// Command-id range handed to Explorer's `IContextMenu`.
 const CMD_SHELL_FIRST: u32 = 0x1000;
 const CMD_SHELL_LAST: u32 = 0x6FFF;
@@ -522,7 +549,10 @@ impl App {
         if items.is_empty() {
             return;
         }
+        // What the user waits for: from here to the menu on screen.
+        let started = Instant::now();
         let (menu, shell_menu, paths) = self.build_item_menu(fence, &items, lead);
+        let built = started.elapsed();
         let owner = self
             .window_for(fence)
             .map(|w| w.hwnd())
@@ -530,11 +560,23 @@ impl App {
         // Saved first, as for the tray menu.
         self.state.save_if_dirty();
         let cmd = self.track_menu("item", || menu.show_context(owner, x, y));
+        log_item_menu_wait(started, built);
         if let Some(sm) = shell_menu.as_ref()
             && sm.contains(cmd)
         {
             let verb = sm.verb(cmd).unwrap_or_default();
-            tracing::info!(cmd, %verb, count = paths.len(), "shell verb invoked");
+            // The folder of the icon the menu was made for, as Explorer's view gives its own.
+            let directory = paths
+                .first()
+                .and_then(|p| p.parent())
+                .filter(|d| d.is_absolute());
+            tracing::info!(
+                cmd,
+                %verb,
+                count = paths.len(),
+                in_folder = directory.is_some(),
+                "shell verb invoked"
+            );
             // Shift at the moment of choosing (Shift+click on 删除 = permanent, as in Explorer).
             let shift = window::key_down(msg::VK_SHIFT);
             // A dialog the verb opens (Properties, a confirmation) gives the fence the keyboard
@@ -544,7 +586,7 @@ impl App {
             }
             let location = verb.eq_ignore_ascii_case(SHELL_VERB_TARGET_LOCATION);
             let before = location.then(pecofence_platform::dialogs::explorer_windows);
-            if let Err(e) = sm.invoke(cmd, owner, POINT { x, y }, shift) {
+            if let Err(e) = sm.invoke(cmd, owner, POINT { x, y }, shift, directory) {
                 tracing::warn!(error = %e, %verb, "shell verb failed");
             } else if let Some(before) = before
                 && let [p] = &paths[..]
@@ -560,9 +602,11 @@ impl App {
             {
                 window::post_message(self.control.hwnd(), WM_APP_FS_CHANGED, 1, 0);
             }
+            // A Windows entry ran: this menu's object goes as before, and an older one with it.
+            self.keep_item_menu(None);
             return;
         }
-        drop(shell_menu);
+        self.keep_item_menu(shell_menu);
         match cmd {
             CMD_ITEM_OPEN if !self.confirm_many_opens(fence, items.len()) => {}
             CMD_ITEM_OPEN => {
@@ -634,6 +678,37 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Keeps Windows' menu object of the icon menu that just closed (see `kept_item_menu`)
+    /// in place of the one kept before; `None` (a menu without Windows' part, or one whose
+    /// Windows entry ran) keeps nothing.
+    fn keep_item_menu(&mut self, shell_menu: Option<ShellContextMenu>) {
+        if let Some(sm) = &shell_menu {
+            sm.rest();
+        }
+        let kept = shell_menu.is_some();
+        let replaced = self.kept_item_menu.take().is_some();
+        self.kept_item_menu = shell_menu.map(|sm| (sm, Instant::now()));
+        tracing::debug!(
+            kept,
+            replaced,
+            "item menu: Windows' menu object stays until the next icon menu"
+        );
+    }
+
+    /// Lets go of the kept menu object once the last icon menu is `KEPT_ITEM_MENU_FOR` old.
+    pub(super) fn release_old_item_menu(&mut self) {
+        if let Some((_, closed)) = &self.kept_item_menu
+            && closed.elapsed() >= KEPT_ITEM_MENU_FOR
+        {
+            let s = closed.elapsed().as_secs();
+            self.kept_item_menu = None;
+            tracing::info!(
+                s,
+                "item menu: Windows' menu object of the last icon menu released, no icon menu since"
+            );
         }
     }
 
@@ -714,6 +789,8 @@ impl App {
             );
         }
         let paths = self.shell_paths_of(&ordered);
+        // The parts of the build, for the log: each is the time since `started` at its end.
+        let paths_done = started.elapsed();
         let _loads = pecofence_platform::shell_menu::LoadWatch::new("ItemMenu");
         // Not after a crash in a menu extension, until the tray menu turns it back on.
         let mut shell_menu = if self.windows_menu_off() {
@@ -722,13 +799,17 @@ impl App {
         } else {
             ShellContextMenu::for_paths(&paths.iter().map(|p| p.as_path()).collect::<Vec<_>>()).ok()
         };
+        let bound = started.elapsed();
+        let mut queried = bound;
         let mut shell_items = 0;
         // Windows' own 打开文件所在的位置 is there (a shortcut): ours stays out.
         let mut target_location = false;
         let mut populated = false;
         if let Some(sm) = shell_menu.as_mut() {
             let extended = window::key_down(msg::VK_SHIFT);
-            match sm.populate(menu.handle(), 0, CMD_SHELL_FIRST, CMD_SHELL_LAST, extended) {
+            let asked = sm.populate(menu.handle(), 0, CMD_SHELL_FIRST, CMD_SHELL_LAST, extended);
+            queried = started.elapsed();
+            match asked {
                 Ok(n) => {
                     shell_items = n;
                     populated = true;
@@ -749,6 +830,7 @@ impl App {
                 Err(e) => tracing::warn!(error = %e, "shell context menu unavailable"),
             }
         }
+        let verbs_done = started.elapsed();
         menu.insert_from(0);
         // PecoFence's own entries have a glyph each, as in the fence menu and the tray menu.
         menu.item(
@@ -947,12 +1029,29 @@ impl App {
         }
         menu.tidy_separators();
         if populated {
+            // Where the build's time went: finding the files, binding Windows' menu object,
+            // Windows' and the menu extensions' entries (QueryContextMenu), reading the
+            // entries' verbs, PecoFence's own entries.
+            let total = started.elapsed();
+            let ms = crate::share_log::millis;
+            let (paths_ms, bind_ms, query_ms, verbs_ms, own_ms) = (
+                ms(paths_done),
+                ms(bound - paths_done),
+                ms(queried - bound),
+                ms(verbs_done - queried),
+                ms(total - verbs_done),
+            );
             if target_location {
                 tracing::info!(
                     items = items.len(),
                     shell_ids = shell_items,
                     own_location = false,
-                    ms = started.elapsed().as_millis() as u64,
+                    ms = total.as_millis() as u64,
+                    paths_ms,
+                    bind_ms,
+                    query_ms,
+                    verbs_ms,
+                    own_ms,
                     "item menu built: Windows' open file location (shortcut target) replaces ours"
                 );
             } else {
@@ -960,7 +1059,12 @@ impl App {
                     items = items.len(),
                     shell_ids = shell_items,
                     own_location = true,
-                    ms = started.elapsed().as_millis() as u64,
+                    ms = total.as_millis() as u64,
+                    paths_ms,
+                    bind_ms,
+                    query_ms,
+                    verbs_ms,
+                    own_ms,
                     "item menu built"
                 );
             }

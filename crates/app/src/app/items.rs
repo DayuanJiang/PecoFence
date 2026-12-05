@@ -1149,13 +1149,12 @@ impl App {
             );
             return;
         }
-        let owner = self
-            .window_for(fence)
-            .map(|w| w.hwnd())
-            .unwrap_or(self.control.hwnd());
+        let owner = self.open_owner(
+            self.window_for(fence)
+                .map_or(self.control.hwnd(), |w| w.hwnd()),
+        );
         let done = self.launches_done.clone();
         let control = self.control.hwnd().0 as isize;
-        let owner = owner.0 as isize;
         let spawned = std::thread::Builder::new()
             .name("pecofence-run-as-admin".into())
             .spawn(move || {
@@ -1163,8 +1162,7 @@ impl App {
                 let _sta = pecofence_platform::com::OleGuard::init();
                 let _loads = pecofence_platform::shell_menu::LoadWatch::new("RunAsAdmin");
                 let started = Instant::now();
-                let outcome =
-                    shell::run_as_admin(&path, Some(HWND(owner as *mut core::ffi::c_void)));
+                let outcome = shell::run_as_admin(&path, Some(owner.hwnd()));
                 let ms = crate::share_log::millis(started.elapsed());
                 match outcome {
                     Ok(what) => tracing::info!(
@@ -1886,12 +1884,21 @@ impl App {
             }
         }
         let again = (!downloaded).then_some(inside);
-        // A box Windows shows for this open (the shortcut's target is gone, the file cannot be
-        // found) belongs to PecoFence's own hidden window, as for a file opened from the Peek
-        // search: without an owner it stood in the taskbar as a window of its own, with a blank
-        // icon and the box's title.
-        let owner = self.control.hwnd();
-        self.start_launch(Some((item, from)), path, is_folder, Some(owner), again);
+        self.start_launch(Some((item, from)), path, is_folder, again);
+    }
+
+    /// The owner of what Windows shows for an open or a start as administrator: a box of its
+    /// own (the shortcut's target is gone) and the UAC prompt of a program that asks for
+    /// administrator rights, which is in front only with an owner that belongs to the
+    /// foreground window or is it (`OpenOwner`).
+    fn open_owner(&self, fallback: HWND) -> window::OpenOwner {
+        let owner = window::OpenOwner::new(fallback);
+        tracing::info!(
+            of_front = owner.of_front(),
+            took_front = owner.took_front(),
+            "open: the owner of what Windows shows for it (a box of its own, the UAC prompt) is a hidden window that belongs to the foreground window (of_front) or took the foreground itself (took_front); with neither the UAC prompt may wait in the taskbar"
+        );
+        owner
     }
 
     /// Opens `path` with the shell on a thread of its own; `drain_launches` takes the outcome
@@ -1908,12 +1915,11 @@ impl App {
         item: Option<(ItemId, FenceId)>,
         path: PathBuf,
         is_folder: bool,
-        owner: Option<HWND>,
         again: Option<bool>,
     ) {
         let done = self.launches_done.clone();
         let control = self.control.hwnd().0 as isize;
-        let owner = owner.map(|h| h.0 as isize);
+        let owner = self.open_owner(self.control.hwnd());
         let spawned = std::thread::Builder::new()
             .name("pecofence-launch".into())
             .spawn(move || {
@@ -1921,7 +1927,6 @@ impl App {
                 let _sta = pecofence_platform::com::OleGuard::init();
                 let _loads = pecofence_platform::shell_menu::LoadWatch::new("Launch");
                 let started = Instant::now();
-                let owner = owner.map(|h| HWND(h as *mut core::ffi::c_void));
                 // A shortcut that is only online: the shell does not read such a file and says
                 // that no program opens it. Read here, Windows downloads it first.
                 let online_only = shell::is_online_only(&path);
@@ -1941,7 +1946,27 @@ impl App {
                 let error = if decide_again.is_some() {
                     None
                 } else {
-                    shell::shell_execute(&path, None, owner)
+                    // What goes to Windows, for the log: when its "Open with" window comes
+                    // instead of a program (the foreground line that follows names the class
+                    // "Open With"), the kind of file and the user's pick for it say why.
+                    let ext = shell::log_ext(&path);
+                    let target = (ext == "lnk")
+                        .then(|| shell::shortcut_target_expanded(&path))
+                        .flatten();
+                    let target_ext = target.as_deref().map(shell::log_ext);
+                    let users_choice = (!is_folder)
+                        .then(|| shell::kind_has_user_choice(target.as_deref().unwrap_or(&path)))
+                        .flatten();
+                    tracing::info!(
+                        file_ext = ext.as_str(),
+                        target_ext = target_ext.as_deref(),
+                        place = shell::path_place(&path),
+                        folder = is_folder,
+                        fence_icon = item.is_some(),
+                        users_choice,
+                        "open: the item goes to Windows with its default verb; Windows shows its own Open with window when no program or several can open the kind and the user picked none (users_choice), and once after a new program announced itself for the kind"
+                    );
+                    shell::shell_execute(&path, None, Some(owner.hwnd()))
                         .err()
                         .map(|e| e.to_string())
                 };

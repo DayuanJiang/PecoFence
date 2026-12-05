@@ -8,7 +8,8 @@
 #   E  marquee-02  the buttons leave when another program's window comes to the front
 #   F  marquee-14  「新建栅栏」 changes colour under the pointer and when pressed
 #   G  marquee-07  a 1000 Hz mouse: CPU of a 3.2 s drag
-#   H  marquee-16  the settings window closed by a sent message while it loads: no crash
+#   H  marquee-16  the settings window closed by a sent message while it loads: no crash; it
+#                  hides at once and goes when its page is in; opened again meanwhile it stays
 #   I  marquee-18  a fence name typed in Settings and the window closed: the name is kept
 #   J  marquee-20  after a click on 「新建栅栏」 the rectangle fades with the buttons
 #   K  marquee-09  the buttons come beside the corner where the mouse was released
@@ -500,14 +501,18 @@ if ($Part -match 'G') { PartG }
 function PartH() {
   trap { PfTrap $_; continue }
   Case 'H marquee-16: the settings window closed by a message while it loads'
-  $rnd = New-Object Random 13
-  $crashes = 0; $at = @()
-  foreach ($i in 1..30) {
+  # Closes 5 ms apart, from before the browser is there to after its page is in the window.
+  # A close 0.15 to 0.2 s after the page was handed to the browser ended PecoFence inside
+  # WebView2 when the page's load came to its end (0xc0000005 at EmbeddedBrowserWebView.dll,
+  # since 0.4.0: about 5 of 100 closes sent 0.25 to 0.5 s after the window showed). This part
+  # sent 30 closes at 0.23 to 0.37 s before, which met it only on boxes with a slow disk.
+  $crashes = 0; $at = @(); $n = 0
+  for ($d = 230; $d -le 520; $d += 5) {
     if (-not (PfAlive)) { PfStart -Lang 'zh-CN'; Start-Sleep -Seconds 4 }
+    $n++
     Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
     $h = [IntPtr]::Zero
     for ($k = 0; $k -lt 400 -and ($h -eq [IntPtr]::Zero -or -not [G]::IsWindowVisible($h)); $k++) { $h = SettingsWin; Start-Sleep -Milliseconds 5 }
-    $d = $rnd.Next(230, 370)
     Start-Sleep -Milliseconds $d
     $res = [IntPtr]::Zero
     [G]::SendMessageTimeoutW($h, 0x10, [IntPtr]0, [IntPtr]0, 2, 5000, [ref]$res) | Out-Null
@@ -516,8 +521,37 @@ function PartH() {
     elseif ((SettingsWin) -ne [IntPtr]::Zero) { CloseSettings; Start-Sleep -Milliseconds 300 }
   }
   $panics = @(PfLogAll | Where-Object { $_ -cmatch 'PANIC location' }).Count
-  if (-not (PfAlive)) { PfStart -Lang 'zh-CN'; Start-Sleep -Seconds 4 }
-  Check 'H 30 closes sent 0.23 to 0.37 s after the window showed: PecoFence goes on' ($crashes -eq 0 -and $panics -eq 0) "gone $crashes times (closed after $($at -join ', ') ms); panic lines $panics"
+  $restarted = -not (PfAlive)
+  if ($restarted) { PfStart -Lang 'zh-CN'; Start-Sleep -Seconds 4 }
+  Check "H $n closes sent 0.23 to 0.52 s after the window showed: PecoFence goes on" ($crashes -eq 0 -and $panics -eq 0) "gone $crashes times (closed after $($at -join ', ') ms); panic lines $panics"
+  # The log of this run (a crash starts another): a window closed while its page loads hides
+  # at once and is destroyed when the page is in it.
+  $log = @(Get-Content (PfLogPath) -Encoding UTF8)
+  $hid = @($log | Where-Object { $_ -match 'close asked while the page loads' }).Count
+  $went = @($log | Where-Object { $_ -match 'the window asked to close while it loaded goes now' -and $_ -match 'reopened=false' }).Count
+  Check 'H a window closed while its page loads hides at once and goes when the page is in it' ($restarted -or ($hid -ge 10 -and $went -eq $hid)) "hidden while the page loads: $hid; gone at the end of the load: $went"
+
+  Case 'H the settings window opened again while it waits hidden'
+  # The close 0.3 s after the window showed, the command line's open right behind it: it
+  # arrives while the hidden window waits for its page, or just after it went.
+  $again = 0; $shown = 0
+  foreach ($i in 1..5) {
+    $before = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'goes now unless it was opened again' -and $_ -match 'reopened=true' }).Count
+    Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
+    $h = [IntPtr]::Zero
+    for ($k = 0; $k -lt 400 -and ($h -eq [IntPtr]::Zero -or -not [G]::IsWindowVisible($h)); $k++) { $h = SettingsWin; Start-Sleep -Milliseconds 5 }
+    Start-Sleep -Milliseconds 300
+    $res = [IntPtr]::Zero
+    [G]::SendMessageTimeoutW($h, 0x10, [IntPtr]0, [IntPtr]0, 2, 5000, [ref]$res) | Out-Null
+    Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
+    Start-Sleep -Milliseconds 2500
+    $w = SettingsWin
+    if ($w -ne [IntPtr]::Zero -and [G]::IsWindowVisible($w)) { $shown++ }
+    $again += @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'goes now unless it was opened again' -and $_ -match 'reopened=true' }).Count - $before
+    CloseSettings; Start-Sleep -Milliseconds 600
+  }
+  Check 'H opened again right behind the close, five times: a settings window is open each time, PecoFence goes on' ($shown -eq 5 -and (PfAlive)) "open and shown $shown of 5; the hidden window itself was shown again $again times"
+  Check 'H the hidden window that is opened again stays, with its page' ($again -ge 1) "$again of 5 opens came while the window waited hidden"
 }
 if ($Part -match 'H') { PartH }
 

@@ -34,6 +34,7 @@ scripts/wintest/build.sh && scripts/wintest/build.sh --debug
 scripts/wintest/installers.sh                  # old-setup.exe, new-setup.exe, portable.zip of a CI run
 scripts/wintest/suite.sh --installers <the folder it printed>          # about 25 min on three boxes
 scripts/wintest/suite.sh --only 'tabs|rolled' --bin <older release>    # a few lines, another build
+scripts/wintest/suite.sh --fleet 48                                    # the whole suite in 18 min on boxes made for this run
 ```
 
 `suite.txt` lists every steps file once per part (a line: name, minutes, where, build, file,
@@ -43,14 +44,21 @@ takes the longest job still waiting), runs the `vm` lines in a Hyper-V guest wit
 the `manual` ones and, without `--signed`, the `signed` ones (they install the setup edition, which
 turns autostart on: wait for signed builds), and prints one table: passed and failed per job, the failures, what it
 skipped. Run it as the background command. A new steps file gets a line in `suite.txt`.
+With `--fleet N` the run launches N boxes from the image (see "The boxes"), uses them and
+terminates them at the end; AWS bills them by the second, so more boxes cost about the same and
+the run ends sooner (2026-12-01, 359 lines: 48 boxes 18 minutes and 6.50 USD, 24 boxes 28 minutes
+and 5.10 USD; from about 60 boxes on the longest line, 10.6 minutes, sets the time). A line that
+fails on a fleet box runs once more there at once and shows as `name~2` in the table. The longest job comes first: by the seconds each line took in the last whole
+run (`suite-seconds.txt`), or by the minutes in `suite.txt` for a line that is not in there yet.
+After a whole run, refresh it: `cut -f1,3 <out>/times | sort > scripts/wintest/suite-seconds.txt`.
 `installers.sh` downloads the build under test from a CI run (default: the latest green run on
 main) and the release a user upgrades from (`--old v0.2.5`), and unpacks the CI build into
 `bin/` for `--bin`.
 
 ## How much to test
 
-Two sizes (the owner's rule, 2026-11-12). The whole suite is about 220 box-minutes (35 minutes on
-six boxes, 80 on three), so it runs at a few fixed points; every other change gets the short pass.
+Two sizes (the owner's rule, 2026-11-12). The whole suite is about 615 box-minutes (2026-12-01: 18
+minutes with `--fleet 48`, 103 on six boxes), so it runs at a few fixed points; every other change gets the short pass.
 
 **Short pass**: every change, one box, 15 minutes at most.
 
@@ -238,12 +246,23 @@ administrator (`tests/265-run-as-admin.ps1`):
 
 ```bash
 scripts/wintest/uac.sh admin-on ec2-2      # pf an administrator whom UAC does not ask, signed in again
+scripts/wintest/uac.sh approval-on ec2-2   # pf an administrator whom UAC asks (the prompt with Yes and No)
 scripts/wintest/uac.sh admin-off ec2-2     # back to a standard user: always put it back
 scripts/wintest/uac.sh answer ec2-2 Escape & # presses the key at each prompt the steps announce
 ```
 
 `answer` sends the key through the RDP client's X display (xdotool), the one way into the secure
-desktop; the steps write `C:\pf\run\uac-wait-<name>.txt` right before the action that asks.
+desktop; the steps write `C:\pf\run\uac-wait-<name>.txt` right before the action that asks
+(the key comes 4 s later), or `uac-now-<name>.txt` once the prompt is up (the key comes at
+once). For `uac-end-<name>.txt` it ends consent.exe as Administrator: a prompt that waits
+minimized in the taskbar gets no key, and pf may not end it. A `uac` line of `suite.txt` gets
+`uac.sh answer <box> Escape` beside its run.
+
+Where a prompt is can be read from pf's session (`tests/284-uac-prompt.ps1`): while it has the
+screen, pf cannot open the input desktop (`OpenInputDesktop` fails with error 5); while it
+waits, consent.exe has a minimized window on pf's own desktop, its taskbar button. pf's own
+prompt (a standard user is asked for an administrator's password) is placed as an
+administrator's is, so the box needs no other state for it.
 
 ## Memory on the home PC (before every release)
 
@@ -308,9 +327,25 @@ now and then (every key waits 10 s and arrives as a plain letter, in Notepad too
 check of `tests/peek-chinese-input.ps1` says so): `box.sh ime-reset <name>` ends its two
 processes, which pf cannot do, and Windows starts them again.
 
+Boxes for one run come from an image. `box.sh image <name>` stops a ready box (with Everything
+1.4 installed, see `smart.ps1`) and makes an image of it, about 15 minutes, and writes
+`WINTEST_IMAGE` into `config.sh`. `box.sh fleet <n>` launches n boxes from it, waits until pf's
+desktop is there on each (a minute and a half), reads the programs' files ahead (`warm.ps1`, 4
+minutes) and prints their names, `ec2-` plus the end of the instance id; `box.sh drop <name> ...`
+terminates them. A fleet box that nobody drops
+turns itself off 3 hours after its launch (`WINTEST_FLEET_HOURS`), and that terminates it. A
+session that wants a box of its own for a round takes one this way (`box.sh fleet 1`) and drops
+it at the end. Make a new image after the user data or the programs on the boxes change, and
+deregister the one before (`box.sh image` prints the command). A new box's disk is filled from
+the image as it is read, about 65 MB/s, which made the first start of every program slow and 19
+of 359 lines fail the first time on 48 boxes; with the files read ahead it was 10, as on boxes
+that had been stopped. `dialog-jump-old` still fails the first time on every fleet box (its
+property sheet comes late) and passes the second time.
+
 Private settings live outside the repo in `~/.config/pecofence-wintest/`: `config.sh` (pf's
-password, AMI, subnet, security group), `boxes` (`name instance-id private-ip` per line), the ssh
-key `pfwin` and `known_hosts`.
+password, AMI, subnet, security group, `WINTEST_IMAGE`, `WINTEST_TAGS` for more tags on what a
+launch makes), `boxes` (`name instance-id private-ip` per line), the ssh key `pfwin` and
+`known_hosts`.
 
 What a Server 2025 box does not cover: Windows 10, Windows 11 only shell features, a GPU (Fluent
 corners), several monitors. Those still need the Hyper-V guests on the home PC.

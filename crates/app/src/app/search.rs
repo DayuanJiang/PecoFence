@@ -717,8 +717,7 @@ impl App {
             }
             (RowKind::File { .. }, Some((p, _)), None) => {
                 self.end_peek("search: whole-computer result opened");
-                let owner = self.control.hwnd();
-                self.start_launch(None, p, false, Some(owner), None);
+                self.start_launch(None, p, false, None);
             }
             _ => {}
         }
@@ -889,7 +888,8 @@ impl App {
             self.end_peek("search: Windows menu entry chosen");
             self.end_peek_now();
             let owner = self.control.hwnd();
-            if let Err(e) = sm.invoke(cmd, owner, POINT { x, y }, false) {
+            let directory = path.parent().filter(|d| d.is_absolute());
+            if let Err(e) = sm.invoke(cmd, owner, POINT { x, y }, false, directory) {
                 tracing::warn!(error = %e, %verb, "search: shell verb failed");
             }
             return;
