@@ -15,8 +15,18 @@
 //!              function of it for `us` microseconds (200), 48 calls deep, and unloads it
 //!              again, over and over: an extension whose helper DLL comes and goes while
 //!              the menu is built (feedback #276)
+//!              `<entry> slow-once <ms>`: as `slow`, but only the first such call in a process
+//!              (a handler that is slow while it loads its own parts)
 //!   popup.txt  a number: the handler's entry is a submenu of that many entries with a
-//!              separator after it, as the cascaded menu of an archiver (feedback #275)
+//!              separator after it, as the cascaded menu of an archiver (feedback #275);
+//!              `<number> late`: the submenu has no entry when WM_INITMENUPOPUP returns
+//!              and gets one every 100 ms from a timer after that, as 发送到 does
+//!   drawn.txt  the handler's entry is one it draws itself (MFT_OWNERDRAW): with the content
+//!              `text` it also has the text `PF drawn test`, otherwise no text at all
+//!   print.txt  (any content) QueryContextMenu writes `PF print test` to standard output
+//!              through the C runtime (`_write(1, ...)` of ucrtbase.dll), without a line end
+//!   msgbox.txt (any content) InvokeCommand shows a message box `PF message box test` and
+//!              returns when it is closed
 //!   invoke-info.txt  (any content) InvokeCommand also writes a line `InvokeInfo` with what
 //!              the host passed: size, flags, window class, directory, show command, point
 //!   command.txt  how the menu command (below) answers when Windows asks for its state
@@ -26,7 +36,8 @@
 //!              slow it is there, after 1.5 s with `pending-slow`, and with
 //!              `pending-hidden` it says after 1.5 s that it is hidden
 //! Entry points: DllMain (while the DLL is loaded), DllGetClassObject, Initialize,
-//! QueryContextMenu, InvokeCommand, CopyCallback.
+//! QueryContextMenu, GetCommandString, HandleMenuMsg (IContextMenu2 and 3: a submenu that
+//! opens, an entry that is measured or drawn, a key in the menu), InvokeCommand, CopyCallback.
 //!
 //! Registered per user by the steps that use it (HKCU\Software\Classes\CLSID\{CLSID} with
 //! InprocServer32, and a `shellex\ContextMenuHandlers` / `shellex\CopyHookHandlers` entry),
@@ -47,7 +58,7 @@
 use std::ffi::c_void;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 
 type Hresult = i32;
 const S_OK: Hresult = 0;
@@ -70,6 +81,14 @@ const IID_UNKNOWN: Guid = ole(0x0000_0000);
 const IID_CLASS_FACTORY: Guid = ole(0x0000_0001);
 const IID_SHELL_EXT_INIT: Guid = ole(0x0002_14E8);
 const IID_CONTEXT_MENU: Guid = ole(0x0002_14E4);
+const IID_CONTEXT_MENU2: Guid = ole(0x0002_14F4);
+/// {BCFCE0A0-EC17-11D0-8D10-00A0C90F2719}
+const IID_CONTEXT_MENU3: Guid = Guid(
+    0xBCFC_E0A0,
+    0xEC17,
+    0x11D0,
+    [0x8D, 0x10, 0x00, 0xA0, 0xC9, 0x0F, 0x27, 0x19],
+);
 const IID_COPY_HOOK_W: Guid = ole(0x0002_14FC);
 /// {7C0F1E5A-51B6-4E0C-9C55-70F5C0F3A167}
 const CLSID_FAULT: Guid = Guid(
@@ -112,6 +131,43 @@ unsafe extern "system" {
     fn InsertMenuW(menu: isize, position: u32, flags: u32, id: usize, text: *const u16) -> i32;
     fn AppendMenuW(menu: isize, flags: u32, id: usize, text: *const u16) -> i32;
     fn CreatePopupMenu() -> isize;
+    fn InsertMenuItemW(menu: isize, item: u32, by_position: i32, info: *const MenuItemInfo) -> i32;
+    fn GetMenuItemCount(menu: isize) -> i32;
+    fn SetTimer(window: isize, id: usize, ms: u32, f: TimerFn) -> usize;
+    fn KillTimer(window: isize, id: usize) -> i32;
+    fn FillRect(dc: isize, rect: *const [i32; 4], brush: isize) -> i32;
+    fn GetSysColorBrush(index: i32) -> isize;
+    fn MessageBoxW(owner: isize, text: *const u16, caption: *const u16, kind: u32) -> i32;
+}
+
+type TimerFn = unsafe extern "system" fn(isize, u32, usize, u32);
+
+/// MENUITEMINFOW.
+#[repr(C)]
+struct MenuItemInfo {
+    size: u32,
+    mask: u32,
+    kind: u32,
+    state: u32,
+    id: u32,
+    sub_menu: isize,
+    checked: isize,
+    unchecked: isize,
+    data: usize,
+    text: *const u16,
+    text_len: u32,
+    bitmap: isize,
+}
+
+/// The `late` submenu of the menu built last, the id of its first entry and how many it gets.
+static LATE_SUB: AtomicIsize = AtomicIsize::new(0);
+static LATE_FIRST: AtomicU32 = AtomicU32::new(0);
+static LATE_WANT: AtomicU32 = AtomicU32::new(0);
+/// `slow-once` has had its one slow call in this process.
+static SLOW_ONCE: AtomicBool = AtomicBool::new(false);
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// This DLL's module handle, from `DllMain`.
@@ -205,7 +261,10 @@ fn enter(entry: &str, detail: &str) {
         log(entry, &format!("helper DLL loaded and unloaded {rounds} times in {ms} ms"));
         return;
     }
-    if wait == Some("slow") {
+    if wait == Some("slow-once") && SLOW_ONCE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    if wait == Some("slow") || wait == Some("slow-once") {
         let ms = words
             .next()
             .and_then(|w| w.parse::<u64>().ok())
@@ -251,6 +310,8 @@ struct MenuVtbl {
     query_menu: unsafe extern "system" fn(This, isize, u32, u32, u32, u32) -> Hresult,
     invoke: unsafe extern "system" fn(This, *const InvokeInfo) -> Hresult,
     command_string: unsafe extern "system" fn(This, usize, u32, *mut u32, *mut u8, u32) -> Hresult,
+    menu_msg: unsafe extern "system" fn(This, u32, usize, isize) -> Hresult,
+    menu_msg2: unsafe extern "system" fn(This, u32, usize, isize, *mut isize) -> Hresult,
 }
 #[repr(C)]
 struct HookVtbl {
@@ -363,6 +424,8 @@ static MENU: Object<MenuVtbl> = Object(&MenuVtbl {
     query_menu,
     invoke,
     command_string,
+    menu_msg,
+    menu_msg2,
 });
 static HOOK: Object<HookVtbl> = Object(&HookVtbl { base: BASE, copy });
 static COMMAND_FACTORY: Object<FactoryVtbl> = Object(&FactoryVtbl {
@@ -422,7 +485,7 @@ unsafe extern "system" fn query(_: This, iid: *const Guid, out: *mut *mut c_void
         let iid = *iid;
         *out = if iid == IID_UNKNOWN || iid == IID_SHELL_EXT_INIT {
             &INIT as *const _ as *mut c_void
-        } else if iid == IID_CONTEXT_MENU {
+        } else if iid == IID_CONTEXT_MENU || iid == IID_CONTEXT_MENU2 || iid == IID_CONTEXT_MENU3 {
             &MENU as *const _ as *mut c_void
         } else if iid == IID_COPY_HOOK_W {
             &HOOK as *const _ as *mut c_void
@@ -477,17 +540,37 @@ unsafe extern "system" fn query_menu(
     }
     const MF_POPUP: u32 = 0x10;
     const MF_SEPARATOR: u32 = 0x800;
-    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
-    let entries = std::fs::read_to_string(folder().join("popup.txt"))
-        .ok()
-        .and_then(|t| t.trim().parse::<u32>().ok())
+    if folder().join("print.txt").exists() {
+        let text = b"PF print test";
+        // SAFETY: ucrtbase.dll's `_write(int, const void*, unsigned)`, called as declared
+        // there (one calling convention on x64), with a buffer of the stated length.
+        let written = unsafe {
+            let crt = LoadLibraryW(wide("ucrtbase.dll").as_ptr());
+            GetProcAddress(crt, c"_write".as_ptr().cast()).map(|f| {
+                type Write = unsafe extern "C" fn(i32, *const u8, u32) -> i32;
+                std::mem::transmute::<_, Write>(f)(1, text.as_ptr(), text.len() as u32)
+            })
+        };
+        log("QueryContextMenu", &format!("printed to standard output: {written:?}"));
+    }
+    let popup = std::fs::read_to_string(folder().join("popup.txt")).unwrap_or_default();
+    let late = popup.split_whitespace().nth(1) == Some("late");
+    let entries = popup
+        .split_whitespace()
+        .next()
+        .and_then(|t| t.parse::<u32>().ok())
         .filter(|n| (1..=64).contains(n));
     if let Some(entries) = entries {
         // SAFETY: the shell's menu and a submenu made here, which the shell's menu owns
         // from the insert on; the texts outlive the calls.
         unsafe {
             let sub = CreatePopupMenu();
-            for k in 0..entries {
+            if late {
+                LATE_SUB.store(sub, Ordering::Relaxed);
+                LATE_FIRST.store(first, Ordering::Relaxed);
+                LATE_WANT.store(entries, Ordering::Relaxed);
+            }
+            for k in 0..if late { 0 } else { entries } {
                 let text = wide(&format!("PF popup entry {}", k + 1));
                 AppendMenuW(sub, 0, (first + k) as usize, text.as_ptr());
             }
@@ -509,9 +592,35 @@ unsafe extern "system" fn query_menu(
         }
         log(
             "QueryContextMenu",
-            &format!("a submenu of {entries} entries"),
+            &format!("a submenu of {entries} entries late={late}"),
         );
         return entries as Hresult;
+    }
+    if let Ok(drawn) = std::fs::read_to_string(folder().join("drawn.txt")) {
+        const MIIM_ID: u32 = 0x2;
+        const MIIM_STRING: u32 = 0x40;
+        const MIIM_FTYPE: u32 = 0x100;
+        const MFT_OWNERDRAW: u32 = 0x100;
+        let with_text = drawn.trim() == "text";
+        let text = wide("PF drawn test");
+        let info = MenuItemInfo {
+            size: std::mem::size_of::<MenuItemInfo>() as u32,
+            mask: MIIM_ID | MIIM_FTYPE | if with_text { MIIM_STRING } else { 0 },
+            kind: MFT_OWNERDRAW,
+            state: 0,
+            id: first,
+            sub_menu: 0,
+            checked: 0,
+            unchecked: 0,
+            data: 0,
+            text: text.as_ptr(),
+            text_len: 0,
+            bitmap: 0,
+        };
+        // SAFETY: the shell's menu; the structure and its text outlive the call.
+        let ok = unsafe { InsertMenuItemW(menu, index, 1, &info) };
+        log("QueryContextMenu", &format!("an entry drawn here, text={with_text} inserted={ok}"));
+        return 1;
     }
     let text = wide("PF fault test");
     // SAFETY: the shell's menu; the text outlives the call.
@@ -533,18 +642,92 @@ unsafe extern "system" fn invoke(_: This, info: *const InvokeInfo) -> Hresult {
         log("InvokeInfo", &unsafe { invoke_info(info) });
     }
     enter("InvokeCommand", &format!("command {verb}"));
+    if folder().join("msgbox.txt").exists() {
+        log("InvokeCommand", "message box opens");
+        // SAFETY: the owner the host passed (or none); the texts outlive the call.
+        let answer = unsafe {
+            let (text, title) = (wide("PF message box test"), wide("PF fault test"));
+            MessageBoxW((*info).window, text.as_ptr(), title.as_ptr(), 0)
+        };
+        log("InvokeCommand", &format!("message box closed answer={answer}"));
+    }
     S_OK
 }
 
 unsafe extern "system" fn command_string(
     _: This,
-    _: usize,
-    _: u32,
+    id: usize,
+    kind: u32,
     _: *mut u32,
     _: *mut u8,
     _: u32,
 ) -> Hresult {
+    enter("GetCommandString", &format!("command {id} kind={kind:#x}"));
     E_NOTIMPL
+}
+
+/// IContextMenu2::HandleMenuMsg and IContextMenu3::HandleMenuMsg2: the `late` submenu starts
+/// its timer when it opens; the entry drawn here gets a size and a filled rectangle.
+unsafe extern "system" fn menu_msg(_: This, msg: u32, wparam: usize, lparam: isize) -> Hresult {
+    const WM_DRAWITEM: u32 = 0x2B;
+    const WM_MEASUREITEM: u32 = 0x2C;
+    const WM_INITMENUPOPUP: u32 = 0x117;
+    enter("HandleMenuMsg", &format!("msg={msg:#x} wparam={wparam:#x}"));
+    // SAFETY: for these two messages lparam is the MEASUREITEMSTRUCT / DRAWITEMSTRUCT of the
+    // menu's window procedure (x64 layout: width and height at 12 and 16; DC at 32, rectangle
+    // at 40). The timer runs on this thread, which pumps messages while a menu is up.
+    unsafe {
+        match msg {
+            WM_INITMENUPOPUP if wparam != 0 && wparam as isize == LATE_SUB.load(Ordering::Relaxed) => {
+                SetTimer(0, 0, 100, late_entry);
+            }
+            WM_MEASUREITEM => {
+                *((lparam + 12) as *mut u32) = 120;
+                *((lparam + 16) as *mut u32) = 24;
+            }
+            WM_DRAWITEM => {
+                const COLOR_HIGHLIGHT: i32 = 13;
+                let dc = *((lparam + 32) as *const isize);
+                FillRect(dc, (lparam + 40) as *const [i32; 4], GetSysColorBrush(COLOR_HIGHLIGHT));
+            }
+            _ => {}
+        }
+    }
+    S_OK
+}
+
+unsafe extern "system" fn menu_msg2(
+    this: This,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    result: *mut isize,
+) -> Hresult {
+    // SAFETY: the result pointer is the host's, or null.
+    unsafe {
+        if !result.is_null() {
+            *result = 0;
+        }
+        menu_msg(this, msg, wparam, lparam)
+    }
+}
+
+/// The timer of the `late` submenu: one more entry at each tick until it has them all.
+unsafe extern "system" fn late_entry(_: isize, _: u32, timer: usize, _: u32) {
+    let sub = LATE_SUB.load(Ordering::Relaxed);
+    // SAFETY: plain calls on the submenu made in QueryContextMenu; a handle of a menu that is
+    // gone by now only fails them.
+    unsafe {
+        let have = GetMenuItemCount(sub);
+        if have < 0 || have as u32 >= LATE_WANT.load(Ordering::Relaxed) {
+            KillTimer(0, timer);
+            return;
+        }
+        let id = LATE_FIRST.load(Ordering::Relaxed) + have as u32;
+        let text = wide(&format!("PF popup entry {}", have + 1));
+        AppendMenuW(sub, 0, id as usize, text.as_ptr());
+        log("LateEntry", &format!("entry {} of the submenu", have + 1));
+    }
 }
 
 unsafe extern "system" fn copy(
