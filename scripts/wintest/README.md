@@ -11,7 +11,8 @@ scripts/wintest/box.sh down ec2-2              # stop the box when the round is 
 ```
 
 `run.sh` takes a box (`--box ec2-2`, default the first free one), copies the build and the files
-in `--extra DIR` only when they changed, checks every steps file for parse errors and for
+in `--extra DIR` only when they changed, switches Windows' developer mode on for the run with
+`--devmode` (and back as it was at the end), checks every steps file for parse errors and for
 functions that a PowerShell alias would shadow, then runs one job per steps file in pf's desktop
 session with a fresh `C:\pf\run` and fresh PecoFence data; what a job creates on pf's desktop is
 removed when it ends (a job that times out leaves its files). Output:
@@ -213,6 +214,16 @@ Check 'new-note opens the editor' ($ed -ne [IntPtr]::Zero) "editor=$ed"
   `tests/shellext-fault.ps1` (`--extra target/wintest-shellext`)
   registers it for pf alone and removes it again; copy its `ExtRegister` / `ExtArm` for another
   test of that kind.
+- A packaged program's menu command (the kind Windows 11 programs register in their package,
+  which Windows asks for its state in another way than a classic menu extension): the same DLL
+  has one, `PF command test`, and `build.sh` puts its package manifest beside it
+  (`tools/shellext-fault/package/AppxManifest.xml`). `tests/packaged-command.ps1` registers
+  the folder as a loose package for pf (`Add-AppxPackage -Register`) and removes it again;
+  `command.txt` beside the DLL says how the command answers (there, refuses the quick
+  question, answers late). Registering a loose package needs developer mode, a machine setting
+  pf may not change: run such steps with `run.sh --devmode` (`run-hyperv.sh --devmode` in a
+  guest). Windows takes a new package's commands in over the next ten seconds or so; until
+  then a menu can lack the row without the command having been asked.
 - An RDP session starts with Windows' client-area animations off, so PecoFence snaps where a
   normal desktop animates: switch them on in the steps when a test is about animation.
 - pf's Explorer shows icons only, never thumbnails (IconsOnly=1): switch it off for a thumbnail

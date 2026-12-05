@@ -40,6 +40,8 @@ cargo xwin build --release --target x86_64-pc-windows-msvc --manifest-path tools
 [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "test shell extension build failed" >&2; exit 1; }
 mkdir -p target/wintest-shellext
 cp target/shellext-fault/x86_64-pc-windows-msvc/release/pf_shellext_fault.dll target/wintest-shellext/ || exit 2
+# Its menu command as a packaged program's (tests/packaged-command.ps1 registers the folder).
+cp tools/shellext-fault/package/AppxManifest.xml target/wintest-shellext/ || exit 2
 # The old-style Open / Save dialogs of tests/dialog-jump-old.ps1 (the same --extra folder).
 cargo xwin build --release --target x86_64-pc-windows-msvc --manifest-path tools/old-dialog/Cargo.toml \
   --target-dir target/old-dialog 2>&1 | grep -E '^error' | tail -5

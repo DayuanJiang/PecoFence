@@ -1,10 +1,12 @@
 #!/bin/bash
 # Runs desktop test steps on a Windows test box and prints one pass/fail table.
-#   run.sh [--box NAME|any] [--bin DIR] [--extra DIR] [--out DIR] [--timeout SEC]
+#   run.sh [--box NAME|any] [--bin DIR] [--extra DIR] [--out DIR] [--timeout SEC] [--devmode]
 #          [--var NAME=VALUE ...] steps.ps1 [more.ps1 ...]
 # Each steps file is one job: a fresh C:\pf\run and fresh PecoFence data, the build in --bin
 # (default target/wintest-bin, made by build.sh). --var sets $NAME = 'VALUE' for the steps (for
-# example which part of a long file to run). The command returns when every job is done or
+# example which part of a long file to run). --devmode switches Windows' developer mode on for
+# the run and puts it back as it was (steps that register a loose test package need it, and pf
+# may not switch it). The command returns when every job is done or
 # hit its timeout (default 900 s each), so it can be the background command itself: never
 # watch its output with a separate wait loop. Exit code: 0 all passed, 1 a check failed,
 # 2 the harness could not run a job.
@@ -13,7 +15,7 @@ KIT=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$KIT/../.." && pwd)
 CONF=${WINTEST_CONF:-$HOME/.config/pecofence-wintest}
 STATE=${WINTEST_STATE:-/tmp/pecofence-wintest}
-BOX=any; BIN=$REPO/target/wintest-bin; EXTRA=; TIMEOUT=900; VARS=
+BOX=any; BIN=$REPO/target/wintest-bin; EXTRA=; TIMEOUT=900; VARS=; DEVMODE=
 OUT=${CLAUDE_JOB_DIR:-$STATE}/tmp/wintest-$(date +%m%d-%H%M%S)
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -22,6 +24,7 @@ while [ $# -gt 0 ]; do
     --extra) EXTRA=$2; shift 2 ;;
     --out) OUT=$2; shift 2 ;;
     --timeout) TIMEOUT=$2; shift 2 ;;
+    --devmode) DEVMODE=1; shift ;;
     --var)
       vn=${2%%=*}; vv=${2#*=}
       [[ "$2" == *=* && "$vn" =~ ^[A-Za-z_][A-Za-z0-9_]*$ && "$vv" != *\'* ]] || { echo "--var wants NAME=VALUE (no quotes)"; exit 2; }
@@ -123,6 +126,12 @@ CHECK=$(ctl check)
 if ! grep -q ': 0 problems' <<< "$CHECK"; then
   echo "steps not started, the scripts have problems:"; grep -v '^checked' <<< "$CHECK"; exit 2
 fi
+# ---- developer mode (--devmode): on for the jobs, as it was afterwards
+DEVKEY='HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
+if [ -n "$DEVMODE" ]; then
+  DEV_WAS=$(sshx "reg.exe query '$DEVKEY' /v AllowDevelopmentWithoutDevLicense" 2>/dev/null | tr -d '\r' | awk '/REG_DWORD/ {print $3}')
+  sshx "reg.exe add '$DEVKEY' /v AllowDevelopmentWithoutDevLicense /t REG_DWORD /d 1 /f" >/dev/null
+fi
 T_SYNC=$(now)
 
 # ---- one job per steps file
@@ -152,6 +161,10 @@ for s in "$@"; do
     echo "$name: the results archive is incomplete ($col; $terr)"
   [ "$status" = done ] || HARNESS=1
 done
+if [ -n "$DEVMODE" ] && [ "$DEV_WAS" != 0x1 ]; then
+  if [ -n "$DEV_WAS" ]; then sshx "reg.exe add '$DEVKEY' /v AllowDevelopmentWithoutDevLicense /t REG_DWORD /d $DEV_WAS /f" >/dev/null
+  else sshx "reg.exe delete '$DEVKEY' /v AllowDevelopmentWithoutDevLicense /f" >/dev/null; fi
+fi
 T_END=$(now)
 
 # ---- the table

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs steps files in a Hyper-V guest of the Windows PC (Windows 11 or 10) and prints the same
 # table as run.sh does for an EC2 box.
-#   run-hyperv.sh --vm NAME [--bin DIR] [--extra DIR] [--out DIR] [--timeout SEC] [--keep-notepad] [--elevated] [--prep FILE] [--var NAME=VALUE ...] steps.ps1 ...
+#   run-hyperv.sh --vm NAME [--bin DIR] [--extra DIR] [--out DIR] [--timeout SEC] [--keep-notepad] [--elevated] [--prep FILE] [--devmode] [--var NAME=VALUE ...] steps.ps1 ...
 # --var sets $NAME = 'VALUE' for the steps, as run.sh does.
 # The PC is `ssh $WINTEST_HV_SSH` (default win), an administrator with Hyper-V. The guest must be
 # Off with no checkpoint (another session's checkpoint means it is in use): guest-run.ps1 takes a
@@ -11,6 +11,7 @@
 # --elevated runs the jobs with pf's full administrator token (PecoFence run as administrator).
 # --prep FILE runs a PowerShell file in the guest as administrator (PowerShell Direct) once the files
 # are copied and before the first job, for setup a job cannot do as pf (a driver, say).
+# --devmode is run.sh's: Windows' developer mode on, here as the prep file hyperv/devmode.ps1.
 # Run this as the background command itself: it returns when the guest is restored.
 set -uo pipefail
 HV=$(cd "$(dirname "$0")" && pwd)
@@ -31,6 +32,7 @@ while [ $# -gt 0 ]; do
     --keep-notepad) NOTEPAD=; shift ;;
     --elevated) ELEV=-Elevated; shift ;;
     --prep) PREP=$2; shift 2 ;;
+    --devmode) PREP=$HV/devmode.ps1; shift ;;
     --var)
       vn=${2%%=*}; vv=${2#*=}
       [[ "$2" == *=* && "$vn" =~ ^[A-Za-z_][A-Za-z0-9_]*$ && "$vv" != *\'* ]] || { echo "--var wants NAME=VALUE (no quotes)"; exit 2; }
