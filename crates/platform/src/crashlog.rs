@@ -383,29 +383,34 @@ unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
     EXCEPTION_CONTINUE_SEARCH
 }
 
-/// Debug builds: with `PECOFENCE_TEST_LOADER_LOCK` set, another thread holds the loader's lock
-/// for two seconds from the moment of the crash, as a thread does that is loading a DLL just
-/// then (test scripts): the state in which a dump written inside the process waits for good.
+/// Debug builds: with `PECOFENCE_TEST_LOADER_LOCK` set, another thread loads and unloads a DLL
+/// over and over for two seconds from the moment of the crash (`wlidprov.dll`, which
+/// Windows' menu code was seen loading when a helper's dump hung), so that it is inside the
+/// loader, with the loader's lock, most of that time (test scripts): the state in which a
+/// dump written inside the process waits for good, when its writer stops that thread there.
 #[cfg(debug_assertions)]
 fn hold_loader_lock() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    windows_core::link!("ntdll.dll" "system" fn LdrLockLoaderLock(flags: u32, disposition: *mut u32, cookie: *mut usize) -> i32);
-    windows_core::link!("ntdll.dll" "system" fn LdrUnlockLoaderLock(flags: u32, cookie: usize) -> i32);
-    static HELD: AtomicBool = AtomicBool::new(false);
+    windows_core::link!("kernel32.dll" "system" fn FreeLibrary(module: HMODULE) -> windows_core::BOOL);
+    static LOADING: AtomicBool = AtomicBool::new(false);
     if std::env::var_os("PECOFENCE_TEST_LOADER_LOCK").is_none() {
         return;
     }
     std::thread::spawn(|| {
-        let mut cookie = 0usize;
-        // SAFETY: plain FFI calls; the thread that took the lock gives it back.
-        unsafe {
-            let _ = LdrLockLoaderLock(0, std::ptr::null_mut(), &mut cookie);
-            HELD.store(true, Ordering::Release);
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let _ = LdrUnlockLoaderLock(0, cookie);
+        let name = to_wide("wlidprov.dll");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < until {
+            // SAFETY: plain FFI calls; the name is NUL-terminated and outlives them.
+            unsafe {
+                let module = LoadLibraryExW(PCWSTR(name.as_ptr()), None, 0);
+                LOADING.store(true, Ordering::Release);
+                if !module.0.is_null() {
+                    let _ = FreeLibrary(module);
+                }
+            }
         }
     });
-    while !HELD.load(Ordering::Acquire) {
+    while !LOADING.load(Ordering::Acquire) {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
