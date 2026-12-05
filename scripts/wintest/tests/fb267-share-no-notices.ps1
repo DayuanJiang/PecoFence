@@ -31,6 +31,9 @@
 # "change notify = no" in [global], it is not a share option; the watch ends at its start with
 # error 1): the watch is tried again later and later (up to 0.5.5 once a minute, each try with
 # a re-read of every folder fence), and the folder is still listed every minute.
+# Part T (--var Start=1, four minutes more): PecoFence is started while the server answers no
+# connection, as at a sign-in while the NAS is off. Up to 0.5.5 the start read every folder
+# fence on the thread of its windows before the first fence showed.
 # --var Rec=before / after records parts A, B and E for the before / after animation.
 if (-not (Get-Variable Share -ErrorAction SilentlyContinue)) { $Share = '' }
 if (-not (Get-Variable ShareUser -ErrorAction SilentlyContinue)) { $ShareUser = '' }
@@ -38,6 +41,7 @@ if (-not (Get-Variable SharePw -ErrorAction SilentlyContinue)) { $SharePw = '' }
 if (-not (Get-Variable Block -ErrorAction SilentlyContinue)) { $Block = '' }
 if (-not (Get-Variable Die -ErrorAction SilentlyContinue)) { $Die = '' }
 if (-not (Get-Variable Refuse -ErrorAction SilentlyContinue)) { $Refuse = '' }
+if (-not (Get-Variable Start -ErrorAction SilentlyContinue)) { $Start = '' }
 if (-not (Get-Variable Rec -ErrorAction SilentlyContinue)) { $Rec = '' }
 if ($Rec) { . C:\pf\kit\rec.ps1 }
 function RecM($text) { if ($Rec) { RecMark $text } }
@@ -172,6 +176,53 @@ Remove-Item -LiteralPath "$loc\sub" -Recurse -Force
 $sl = WaitListed $idl 'top.txt' $true 80
 Check 'S a local subfolder is deleted: the fence shows its own folder again' ($inSubL -contains 'in-sub.txt' -and $sl -ge 0 -and -not (FenceGet $idl).portal.current) "in the subfolder: $($inSubL -join ', '); back after $sl s (-1: not within 80 s); shows=$((FenceGet $idl).portal.current)"
 Pf fence delete $idl | Out-Null
+
+if ($Start) {
+  Case 'T the server is not there when PecoFence starts'
+  # Beside the two fences on the share: a fence on a folder of this box.
+  $here = "C:\pf\run\fb267-here"
+  New-Item -ItemType Directory -Force $here | Out-Null
+  Set-Content -LiteralPath "$here\here.txt" 'a'
+  $idh = "$((PfJson fence create --portal $here --title 'Here' --rect '300,520,440,200').fence.id)"
+  Start-Sleep -Seconds 2
+  # First a start while the server answers: the folders on the share are in their fences.
+  PfStart
+  $t1 = WaitListed $id 'old-2.txt' $true 10
+  $y1 = @(FenceFiles $idy)
+  Check 'T started while the server answers: the fences on the share show their files' ($t1 -ge 0 -and $y1 -contains 'y-old.txt') "listed $t1 s after PfStart came back (-1: not within 10 s); mapped drive: $($y1 -join ', ')"
+  PfQuit
+  ParkMouse
+  Scanner 'die 150'
+  for ($k = 0; $k -lt 40 -and (ServerUp); $k++) { Start-Sleep -Seconds 1 }
+  Check 'T the server is cut off' (-not (ServerUp)) "waited $k s"
+  # As PfStart starts it (which waits and then asks the program for its language), timed.
+  New-Item -ItemType Directory -Force "$PfRun\logs" | Out-Null
+  $n = @(Get-ChildItem "$PfRun\logs\app-*.log" -ErrorAction SilentlyContinue).Count + 1
+  Copy-Item (PfLogPath) "$PfRun\logs\app-$n.log"
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  Start-Process "$PfApp\pecofence.exe" -ArgumentList '--portable', '--test-script', "$PfRun\script.txt" -WorkingDirectory $PfApp
+  $shownWin = WaitWin 'PecoFence.Fence' 150
+  $shown = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+  $fw = WaitWin 'PecoFence.Control' 20 -Hidden
+  Start-Sleep -Seconds 2
+  Shot 'T-started-without-the-server'
+  # One ask waits 20 s at most: the log's longest message says how long the thread really stood.
+  $ping = [Th]::MaxPing($fw, 80000)
+  $tlog = @(Get-Content (PfLogPath) -Encoding UTF8)
+  $slow = 0
+  $tlog | ForEach-Object { if ($_ -match 'slow message ms=([\d.]+)') { $slow = [math]::Max($slow, [double]$Matches[1]) } }
+  $done = @($tlog | Where-Object { $_ -match 'startup done' }) | Select-Object -Last 1
+  $doneMs = if ("$done" -match 'startup done ms=(\d+)') { [int]$Matches[1] } else { -1 }
+  Check 'T the fences show within 5 s of the start' ($shownWin -ne [IntPtr]::Zero -and $shown -lt 5) "first fence $shown s after the start (150: none); log: startup done ms=$doneMs"
+  Check 'T PecoFence answers within 0.3 s while the share does not' ($ping -lt 300 -and $slow -lt 300) "longest answer $ping ms in the 80 s after the fences showed (one ask waits 20000 at most); longest message of the UI thread in the log $slow ms"
+  $hereFiles = @(FenceFiles $idh)
+  Check 'T the fence on a folder of this box shows its file' ($hereFiles -contains 'here.txt') "files=$($hereFiles -join ', ')"
+  for ($k = 0; $k -lt 120 -and -not (ServerUp); $k++) { Start-Sleep -Seconds 1 }
+  Check 'T the server is back' (ServerUp) "waited $k s"
+  $t = WaitListed $id 'old-2.txt' $true 200
+  Check 'T back on the network, the fence on the share shows its files' ($t -ge 0) "listed after $t s; files=$(@(FenceFiles $id) -join ', ')"
+  Shot 'T-server-back'
+}
 
 if ($Block) {
   Case 'F the server stops answering: the fences go on'

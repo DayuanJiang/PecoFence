@@ -48,6 +48,9 @@ impl App {
         let filtered = self.fence_filter(active).is_some();
         let empty = if filtered {
             Some(pecofence_core::i18n::text("没有符合筛选的文件。"))
+        } else if self.share_unread.contains(&active) {
+            // Not listed yet: nothing is said about a folder that was not seen.
+            Some("")
         } else {
             empty
         };

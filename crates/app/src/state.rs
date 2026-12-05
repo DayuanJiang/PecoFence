@@ -2559,14 +2559,9 @@ impl AppState {
         )
     }
 
-    /// Re-reads every folder a fence shows (startup). Returns the fences that changed.
-    pub fn refresh_all_portals(&mut self) -> Vec<FenceId> {
-        self.refresh_portals_where(|_| true)
-    }
-
-    /// [`Self::refresh_all_portals`] for the folders `here` says yes to; the others keep what
-    /// they show (the caller has them read elsewhere: a folder on a share, on a thread of its
-    /// own). Returns the fences that changed.
+    /// Re-reads the folders fences show that `here` says yes to (startup, a watch that ended);
+    /// the others keep what they show (the caller has them read elsewhere: a folder on a
+    /// share, on a thread of its own). Returns the fences that changed.
     pub fn refresh_portals_where(&mut self, here: impl Fn(&Path) -> bool) -> Vec<FenceId> {
         let portals: Vec<FenceId> = self
             .fences()

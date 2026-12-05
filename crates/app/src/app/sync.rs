@@ -342,6 +342,11 @@ impl App {
             .filter(|f| self.state.portal_path(f.id).as_deref() == Some(dir.as_path()))
             .map(|f| f.id)
             .collect();
+        // The first listing since the start: from now on the fence says what an empty or a
+        // missing folder's fence says.
+        let first: Vec<FenceId> = (ids.iter().copied())
+            .filter(|id| self.share_unread.remove(id))
+            .collect();
         // A subfolder that was deleted: its fence shows the folder it navigates from again,
         // as `AppState::refresh_portal` does for a folder that is read here.
         if deleted {
@@ -410,6 +415,9 @@ impl App {
         // Another fence on the same folder, or one whose watch had ended, gets its watch here.
         self.ensure_portal_watchers();
         self.refresh_portal_fences(&changed);
+        for id in first.into_iter().filter(|id| !changed.contains(id)) {
+            self.refresh_fence(id);
+        }
     }
 
     /// While a fence shows a folder that is gone (deleted, renamed away, an undo yet to come),

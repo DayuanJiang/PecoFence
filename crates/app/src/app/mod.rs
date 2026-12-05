@@ -488,6 +488,9 @@ pub struct App {
     watcher_retry: HashMap<PathBuf, (u32, Instant)>,
     /// Folders on a share that were listed on a thread of their own (`read_share_portal`).
     share_reads: HashMap<PathBuf, sync::ShareRead>,
+    /// Fences on a folder on a share whose first listing since the start is not back yet:
+    /// they say nothing where an empty folder's fence says 此文件夹为空。
+    share_unread: HashSet<FenceId>,
     /// `TIMER_PORTAL_BACK` is set: a folder shown in a fence is gone (see `sync.rs`).
     portal_back_armed: bool,
     /// Per window: the tab, icon size and height before its icon size changed, and the height
@@ -2416,6 +2419,7 @@ impl App {
             portal_forward: HashMap::new(),
             watcher_retry: HashMap::new(),
             share_reads: HashMap::new(),
+            share_unread: HashSet::new(),
             portal_back_armed: false,
             icon_size_heights: HashMap::new(),
             apply_to_all_rects: Vec::new(),
@@ -2731,7 +2735,24 @@ impl App {
         window::set_timer(control, TIMER_IDLE_TRIM, IDLE_TRIM_MS);
         // Initial desktop sync + windows.
         app.sync_desktop_if_available("startup");
-        app.state.refresh_all_portals();
+        // A folder on a share is not read here: at a sign-in while its server is off, each such
+        // folder kept the start waiting until the network gave up, before any fence showed
+        // (63 s in a test). Its fence comes up without icons and is filled when the share
+        // answers, behind the watch `sync_fence_windows` asks for (`read_share_portal`).
+        app.state.refresh_portals_where(|dir| !sync::on_share(dir));
+        app.share_unread = (app.state.fences().iter())
+            .filter(|f| {
+                let dir = app.state.portal_path(f.id);
+                dir.is_some_and(|dir| sync::on_share(&dir))
+            })
+            .map(|f| f.id)
+            .collect();
+        if !app.share_unread.is_empty() {
+            tracing::info!(
+                fences = app.share_unread.len(),
+                "folders on a share are read after the start, away from the UI thread"
+            );
+        }
         let mut startup_snapshot = None;
         match startup_backdrops.finish(&app.ctx.theme.borrow(), app.control.hwnd()) {
             Some(Ok((backdrops, snapshot, signature))) => {
