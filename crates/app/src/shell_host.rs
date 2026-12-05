@@ -749,7 +749,7 @@ impl ShellHost {
             tracing::info!(
                 helper_started_ms,
                 prewarm_sent_ms,
-                "shell helper started with PecoFence; the prewarm is asked of it now"
+                "shell helper: the prewarm is asked of the helper that came up with PecoFence"
             );
             h.asked("prewarm");
             h.send(&Request::Prewarm {
