@@ -19,8 +19,9 @@
 //!              (a handler that is slow while it loads its own parts)
 //!   popup.txt  a number: the handler's entry is a submenu of that many entries with a
 //!              separator after it, as the cascaded menu of an archiver (feedback #275);
-//!              `<number> late`: the submenu has no entry when WM_INITMENUPOPUP returns
-//!              and gets one every 100 ms from a timer after that, as 发送到 does
+//!              `<number> late`: the submenu holds one grey entry until it opens (Windows
+//!              opens no empty submenu), none when WM_INITMENUPOPUP returns, and gets one
+//!              every 100 ms from a timer after that, as 发送到 does
 //!   drawn.txt  the handler's entry is one it draws itself (MFT_OWNERDRAW): with the content
 //!              `text` it also has the text `PF drawn test`, otherwise no text at all
 //!   print.txt  (any content) QueryContextMenu writes `PF print test` to standard output
@@ -133,6 +134,7 @@ unsafe extern "system" {
     fn CreatePopupMenu() -> isize;
     fn InsertMenuItemW(menu: isize, item: u32, by_position: i32, info: *const MenuItemInfo) -> i32;
     fn GetMenuItemCount(menu: isize) -> i32;
+    fn DeleteMenu(menu: isize, position: u32, flags: u32) -> i32;
     fn SetTimer(window: isize, id: usize, ms: u32, f: TimerFn) -> usize;
     fn KillTimer(window: isize, id: usize) -> i32;
     fn FillRect(dc: isize, rect: *const [i32; 4], brush: isize) -> i32;
@@ -163,6 +165,8 @@ struct MenuItemInfo {
 static LATE_SUB: AtomicIsize = AtomicIsize::new(0);
 static LATE_FIRST: AtomicU32 = AtomicU32::new(0);
 static LATE_WANT: AtomicU32 = AtomicU32::new(0);
+/// The `late` submenu still holds its grey entry: it has not opened yet.
+static LATE_WAITS: AtomicBool = AtomicBool::new(false);
 /// `slow-once` has had its one slow call in this process.
 static SLOW_ONCE: AtomicBool = AtomicBool::new(false);
 
@@ -569,6 +573,8 @@ unsafe extern "system" fn query_menu(
                 LATE_SUB.store(sub, Ordering::Relaxed);
                 LATE_FIRST.store(first, Ordering::Relaxed);
                 LATE_WANT.store(entries, Ordering::Relaxed);
+                LATE_WAITS.store(true, Ordering::Relaxed);
+                AppendMenuW(sub, 1, 0, wide("PF popup loading").as_ptr()); // MF_GRAYED
             }
             for k in 0..if late { 0 } else { entries } {
                 let text = wide(&format!("PF popup entry {}", k + 1));
@@ -672,6 +678,7 @@ unsafe extern "system" fn menu_msg(_: This, msg: u32, wparam: usize, lparam: isi
     const WM_DRAWITEM: u32 = 0x2B;
     const WM_MEASUREITEM: u32 = 0x2C;
     const WM_INITMENUPOPUP: u32 = 0x117;
+    const MF_BYPOSITION: u32 = 0x400;
     enter("HandleMenuMsg", &format!("msg={msg:#x} wparam={wparam:#x}"));
     // SAFETY: for these two messages lparam is the MEASUREITEMSTRUCT / DRAWITEMSTRUCT of the
     // menu's window procedure (x64 layout: width and height at 12 and 16; DC at 32, rectangle
@@ -679,7 +686,10 @@ unsafe extern "system" fn menu_msg(_: This, msg: u32, wparam: usize, lparam: isi
     unsafe {
         match msg {
             WM_INITMENUPOPUP if wparam != 0 && wparam as isize == LATE_SUB.load(Ordering::Relaxed) => {
-                SetTimer(0, 0, 100, late_entry);
+                if LATE_WAITS.swap(false, Ordering::Relaxed) {
+                    DeleteMenu(wparam as isize, 0, MF_BYPOSITION);
+                    SetTimer(0, 0, 100, late_entry);
+                }
             }
             WM_MEASUREITEM => {
                 *((lparam + 12) as *mut u32) = 120;
