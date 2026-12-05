@@ -1,7 +1,9 @@
 //! pecofence-watchdog: waits for the main process to exit. After a crash it starts PecoFence
 //! again with the same arguments, and that run takes over the hidden desktop icons. When no
 //! PecoFence runs afterwards and the icons are still hidden (marker file still present), it
-//! sends the "show desktop icons" toggle itself.
+//! sends the "show desktop icons" toggle itself. While PecoFence runs, the watchdog attends
+//! it (`process::attend`): the dump of a crash is written here, from outside the crashing
+//! process, and a PecoFence whose dump does not finish is ended.
 //!
 //! Usage: `pecofence-watchdog <parent-pid> <marker-path> [<parent arguments>...]`
 
@@ -18,9 +20,6 @@ const QUICK_RESTART_GAP: Duration = Duration::from_secs(600);
 /// How long a PecoFence the watchdog started has to take over the hidden icons before the
 /// watchdog shows them itself.
 const RESTART_WAIT: Duration = Duration::from_secs(5);
-/// A crash dump takes up to two seconds to write. One that is not written this long after it
-/// was begun never will be: the watchdog ends PecoFence, whose fences stand frozen meanwhile.
-const DUMP_LIMIT: Duration = Duration::from_secs(15);
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -33,8 +32,9 @@ fn main() {
     let instance = pecofence_core::brand::var("PECOFENCE_INSTANCE").ok();
     let [mutex, _] = pecofence_core::brand::instance_mutex_names(instance.as_deref());
 
-    // Block until the parent exits (or fails to open → it is already gone).
-    let exit = process::wait_for_process_exit(pid, DUMP_LIMIT);
+    // Block until the parent exits (or fails to open → it is already gone). Meanwhile its
+    // crash dump is written from here, and a PecoFence whose dump does not finish is ended.
+    let exit = process::attend(pid);
     // When the last restart happened (Unix seconds), kept beside the marker.
     let stamp = marker.with_extension("restarted");
     if let Some((code, ran, stuck)) = exit
