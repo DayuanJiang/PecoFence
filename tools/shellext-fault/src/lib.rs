@@ -575,7 +575,9 @@ unsafe extern "system" fn query_menu(
                 LATE_FIRST.store(first, Ordering::Relaxed);
                 LATE_WANT.store(entries, Ordering::Relaxed);
                 LATE_WAITS.store(true, Ordering::Relaxed);
-                AppendMenuW(sub, 1, 0, wide("PF popup loading").as_ptr()); // MF_GRAYED
+                // MF_GRAYED, with an id of this handler: Windows' menu object passes the message
+                // that a submenu opens to the handler its first entry belongs to.
+                AppendMenuW(sub, 1, first as usize, wide("PF popup loading").as_ptr());
             }
             for k in 0..if late { 0 } else { entries } {
                 let text = wide(&format!("PF popup entry {}", k + 1));

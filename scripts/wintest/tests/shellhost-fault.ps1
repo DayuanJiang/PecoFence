@@ -435,11 +435,12 @@ if ($dll -and $Part -match 'P') {
   Chord 0x12 0x0D
   $settings = $null; for ($i = 0; $i -lt 50 -and -not $settings; $i++) { Start-Sleep -Milliseconds 200; $settings = Get-Process SystemSettings -ErrorAction SilentlyContinue | Select-Object -First 1 }
   Start-Sleep -Seconds 4
-  $left = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt (Get-Date).AddSeconds(-20) }).Count
+  $left = @(Get-CimInstance Win32_Process -Filter "Name='pecofence-shell.exe'" | Where-Object { $_.CommandLine -match '--verb' }).Count
   Check 'P 属性 of This PC opens Settings, and its process ends by itself' ((ShSame) -and $settings -and $left -eq 0) "Settings running=$([bool]$settings); single-shot processes left: $left; foreground $(Fg)"
   Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-  # A property sheet handler that crashes (the extension is one for every file).
-  ExtForget; ExtSet 'fault.txt' 'Initialize'
+  # A property sheet handler that crashes (the extension is one for every file; Windows asks its
+  # class for the pages, which it has none of, so the fault is set where the class is asked for).
+  ExtForget; ExtSet 'fault.txt' 'DllGetClassObject'
   $p = ShPt $script:ShNames[0]; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
   Chord 0x12 0x0D
   Start-Sleep -Seconds 4
@@ -447,9 +448,10 @@ if ($dll -and $Part -match 'P') {
   Check 'P a property sheet handler that crashes: the fault is the helper''s, PecoFence stays' ((ShSame) -and $fault -match 'host=pecofence-shell\.exe') "same process=$(ShSame); the fault: $(if ($fault -match '(host=.*)$') { $Matches[1] } else { 'the handler was never called' }); crash line: $(if ($crash -match '(code=.*?) dump=') { $Matches[1] } else { 'none' }); sheets open: $(@(ProcTops '#32770' 'pecofence-shell').Count)"
   ShShut
   ExtSet 'fault.txt'; ExtForget
+  $p = ShPt $script:ShNames[0]; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
   Chord 0x12 0x0D
   $sheet = ShSheet 'Properties'
-  Check 'P 属性 after that opens, with the handler asked in the helper' ((ShSame) -and $sheet -and @(ExtPids 'Initialize') -like 'pecofence-shell.exe:*') "sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' }); the handler ran in $((ExtPids 'Initialize') -join ' ')"
+  Check 'P 属性 after that opens, with the handler asked in the helper' ((ShSame) -and $sheet -and @(ExtPids 'DllGetClassObject') -like 'pecofence-shell.exe:*') "sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' }); the handler ran in $((ExtPids 'DllGetClassObject') -join ' ')"
   ShShut
   PfQuit
   Remove-Item -LiteralPath $ShDir -Recurse -Force -ErrorAction SilentlyContinue
