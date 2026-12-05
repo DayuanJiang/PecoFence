@@ -2341,7 +2341,8 @@ impl App {
             )
             .hint("Delete or merge a fence first"));
         }
-        self.create_portal(canonical, cx, cy, None);
+        // The folder was looked at above, on this thread: the reply names the fence.
+        self.create_portal_found(Ok(canonical), cx, cy, None, None);
         let id = existing_portal(self)
             .ok_or_else(|| IpcError::internal("the portal fence was not created; see the log"))?;
         // setBounds reports what it had to change; keep that for this reply.

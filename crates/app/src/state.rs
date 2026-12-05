@@ -48,6 +48,8 @@ pub struct AppState {
     opened_folders: HashMap<FenceId, OpenedFolder>,
     /// Portals whose folder could not be found at the last read.
     portal_missing: HashSet<FenceId>,
+    /// Fences that wait for the listing of a folder on a share, and since when (`show_folder`).
+    portal_waiting: HashMap<FenceId, std::time::Instant>,
     /// Fences whose view or sort order just changed with the folder they show
     /// (`follow_folder_view`), until their window has taken it (`take_folder_view_changed`).
     folder_view_changed: HashSet<FenceId>,
@@ -212,6 +214,13 @@ fn config_dir(portable: bool) -> (PathBuf, FolderFrom) {
         }
         shell::roaming_app_data()
     })
+}
+
+/// True for a folder on a share (`\\server\share`, a mapped network drive). Its server may send
+/// no change notices at all (a scanner's or a NAS's share), and asking for it can keep the
+/// caller waiting until the network gives up.
+pub fn on_share(dir: &Path) -> bool {
+    matches!(shell::drive_kind(dir), "network" | "unc")
 }
 
 /// `path` as the file system spells it (real casing, symlinks and junctions resolved), without
@@ -387,6 +396,7 @@ impl AppState {
             portal_cwd: HashMap::new(),
             opened_folders: HashMap::new(),
             portal_missing: HashSet::new(),
+            portal_waiting: HashMap::new(),
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
             tmp_settle_at: std::cell::Cell::new(None),
@@ -733,6 +743,7 @@ impl AppState {
             portal_cwd: HashMap::new(),
             opened_folders: HashMap::new(),
             portal_missing: HashSet::new(),
+            portal_waiting: HashMap::new(),
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
             tmp_settle_at: std::cell::Cell::new(None),
@@ -2299,7 +2310,9 @@ impl AppState {
         let Some(root) = self.folder_root(id) else {
             return false;
         };
-        if !dir.is_dir() {
+        // A folder on a share is not asked for here: its listing finds one that is gone.
+        let share = on_share(dir);
+        if !share && !dir.is_dir() {
             return false;
         }
         let root_key = ItemKey::from_path(&root.to_string_lossy());
@@ -2311,13 +2324,33 @@ impl AppState {
         if dk == rk {
             self.portal_cwd.remove(&id);
         } else if dk.starts_with(&dir_prefix(rk)) {
-            self.portal_cwd.insert(id, folder_path_with_real_case(dir));
+            let real = (!share).then(|| folder_path_with_real_case(dir));
+            self.portal_cwd
+                .insert(id, real.unwrap_or_else(|| dir.to_path_buf()));
         } else {
             return false;
         }
         self.follow_folder_view(id, shown);
-        self.refresh_portal(id);
+        self.show_folder(id);
         true
+    }
+
+    /// Shows the folder `id` now points at. A folder on a share is not read here (its server
+    /// may not answer: every fence waited 73 s in a test): the fence is left without icons and
+    /// waits for the listing its caller asks for on a thread (`App::list_awaited_share`).
+    fn show_folder(&mut self, id: FenceId) {
+        if self.portal_path(id).is_some_and(|dir| on_share(&dir)) {
+            self.evict_portal_members(id);
+            self.portal_missing.remove(&id);
+            self.portal_waiting.insert(id, std::time::Instant::now());
+        } else {
+            self.refresh_portal(id);
+        }
+    }
+
+    /// Since when `id` waits for the listing of a folder on a share; None once it has one.
+    pub fn portal_waiting_since(&self, id: FenceId) -> Option<std::time::Instant> {
+        self.portal_waiting.get(&id).copied()
     }
 
     /// Makes regular fence `id` show `dir` (a desktop folder or a folder shortcut's target) in
@@ -2393,7 +2426,7 @@ impl AppState {
                 let shown = self.folder_view_key(id);
                 self.portal_cwd.remove(&id);
                 self.follow_folder_view(id, shown);
-                self.refresh_portal(id);
+                self.show_folder(id);
                 true
             }
         }
@@ -2404,7 +2437,7 @@ impl AppState {
         let shown = self.folder_view_key(id);
         if self.portal_cwd.remove(&id).is_some() {
             self.follow_folder_view(id, shown);
-            self.refresh_portal(id);
+            self.show_folder(id);
             true
         } else {
             false
@@ -2464,7 +2497,9 @@ impl AppState {
     /// Creates a folder-portal fence (plan §12 "文件夹门户", pulled into the MVP on request): a
     /// fence whose items are the folder's entries. Files are never moved.
     pub fn new_portal_fence(&mut self, folder: &Path, rect: RECT) -> Option<FenceId> {
-        let title = shell::display_name(folder).unwrap_or_else(|| {
+        // The shell asks a share's server for the folder's name: its file name serves there.
+        let shell_name = (!on_share(folder)).then(|| shell::display_name(folder));
+        let title = shell_name.flatten().unwrap_or_else(|| {
             folder
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
@@ -2480,7 +2515,7 @@ impl AppState {
             };
             f.view.sort = SortMode::Name;
         }
-        self.refresh_portal(id);
+        self.show_folder(id);
         Some(id)
     }
 
@@ -2516,7 +2551,7 @@ impl AppState {
         // A folder that is gone lists as empty; the fence must say which of the two it is. Only
         // an empty listing asks (one more round trip on an unreachable share otherwise).
         let missing = entries.is_empty() && !dir.is_dir();
-        self.set_portal_listing(id, &dir, entries, missing, started)
+        self.set_portal_listing(id, &dir, entries, missing, None, started)
     }
 
     /// The subfolder `id` shows is gone: the fence shows the folder it navigates from again.
@@ -2542,8 +2577,10 @@ impl AppState {
         dir: &Path,
         entries: Vec<DesktopEntry>,
         missing: bool,
+        names: Option<HashMap<String, String>>,
         started: std::time::Instant,
     ) -> bool {
+        self.portal_waiting.remove(&id);
         let was_missing = self.portal_missing.contains(&id);
         let old_items = self.evict_portal_members(id);
         let known = KnownNames::of(&old_items);
@@ -2553,18 +2590,22 @@ impl AppState {
             self.portal_missing.remove(&id);
         }
         let unnamed = entries.iter().filter(|e| known.get(e).is_none()).count();
-        // A first read (startup, a subfolder entered) names the whole folder in one go.
-        let listed = if unnamed > 2 {
-            shell::display_names_in(dir)
-        } else {
-            HashMap::new()
+        // A first read (startup, a subfolder entered) names the whole folder in one go. A
+        // listing made on a thread (a folder on a share) brings its `names`, and an entry
+        // without one shows its file name: the shell would ask the server again, from here.
+        let off_thread = names.is_some();
+        let listed = match names {
+            Some(names) => names,
+            None if unnamed > 2 => shell::display_names_in(dir),
+            None => HashMap::new(),
         };
         let mut ids = Vec::new();
         let mut new_items = Vec::new();
         for entry in entries {
             let name = known
                 .get(&entry)
-                .or_else(|| listed.get(&entry.file_name.to_lowercase()).cloned());
+                .or_else(|| listed.get(&entry.file_name.to_lowercase()).cloned())
+                .or_else(|| off_thread.then(|| plain_name(&entry)));
             let item = runtime_item(entry, name);
             new_items.push(item.clone());
             ids.push(item.id);
@@ -3981,16 +4022,19 @@ impl KnownNames {
 /// The name a folder entry shows: the shell's (no extension, a localized folder's own name),
 /// else the file name without its extension. Asks the shell (COM).
 pub(crate) fn entry_display_name(entry: &DesktopEntry) -> String {
-    shell::display_name(&entry.path).unwrap_or_else(|| {
-        if entry.is_folder {
-            entry.file_name.clone()
-        } else {
-            Path::new(&entry.file_name)
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| entry.file_name.clone())
-        }
-    })
+    shell::display_name(&entry.path).unwrap_or_else(|| plain_name(entry))
+}
+
+/// A folder entry's file name, a file's without its extension.
+fn plain_name(entry: &DesktopEntry) -> String {
+    if entry.is_folder {
+        entry.file_name.clone()
+    } else {
+        Path::new(&entry.file_name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| entry.file_name.clone())
+    }
 }
 
 /// The runtime item of a folder portal's entry or a smart fence's result; `display_name` when
@@ -4122,6 +4166,7 @@ mod tests {
             portal_cwd: HashMap::new(),
             opened_folders: HashMap::new(),
             portal_missing: HashSet::new(),
+            portal_waiting: HashMap::new(),
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
             tmp_settle_at: std::cell::Cell::new(None),
@@ -5004,6 +5049,40 @@ mod tests {
         assert!(state.refresh_portal(fence));
         assert!(!state.portal_missing(fence));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A folder on a share is not asked for by the calls the UI thread makes: its fence waits
+    /// for a listing made elsewhere and takes the names that come with it.
+    #[test]
+    fn a_fence_on_a_share_waits_for_its_listing() {
+        // No server of this name: a call that asked it would take seconds to fail.
+        let root = PathBuf::from(r"\\pecofence-test-no-server\share\folder");
+        let mut state = test_state();
+        let started = std::time::Instant::now();
+        let fence = state.new_portal_fence(&root, RECT::default()).unwrap();
+        assert!(state.portal_enter(fence, &root.join("sub")));
+        assert!(state.portal_up(fence));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(state.portal_waiting_since(fence).is_some());
+        assert!(!state.portal_missing(fence));
+        let entry = |name: &str| DesktopEntry {
+            path: root.join(name),
+            file_name: name.to_string(),
+            origin: EntryOrigin::UserDesktop,
+            is_folder: false,
+            attributes: 0x20,
+            mtime: 0,
+            size: 1,
+            created: 0,
+        };
+        let entries = vec![entry("a.txt"), entry("b.txt")];
+        let names = HashMap::from([("a.txt".to_string(), "Alpha".to_string())]);
+        assert!(state.set_portal_listing(fence, &root, entries, false, Some(names), started));
+        assert!(state.portal_waiting_since(fence).is_none());
+        let shown: Vec<&str> = (state.items_of(state.fence(fence).unwrap()).iter())
+            .map(|it| it.display_name.as_str())
+            .collect();
+        assert_eq!(shown, ["Alpha", "b"]);
     }
 
     #[test]
