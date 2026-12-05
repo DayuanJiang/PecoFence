@@ -1,0 +1,508 @@
+# "PecoFence never closes": another program's shell extension that crashes, hangs, is slow or
+# shows a window runs in the helper pecofence-shell.exe, and PecoFence stays. The test extension
+# (tools/shellext-fault, built by build.sh into target/wintest-shellext) is registered for pf as
+# a menu handler for files and folders and as a property sheet handler for files, and faults
+# where the files beside its DLL say (fault.txt, popup.txt, drawn.txt, print.txt, msgbox.txt).
+# calls.log beside the DLL names the process of every call: none may come from pecofence.exe.
+#   run.sh --extra target/wintest-shellext scripts/wintest/tests/shellhost-fault.ps1
+# Every cell starts PecoFence anew with files and a fence of its own.
+#   E  a crash in each entry point: DllMain, DllGetClassObject, Initialize, QueryContextMenu,
+#      GetCommandString, HandleMenuMsg (a submenu opens), InvokeCommand (an entry chosen by click
+#      and by Enter). Each cell: PecoFence is the same process and answers, the menu comes with
+#      its own entries (the submenu with one grey row; the entry runs once and nothing follows),
+#      the log has the helper's CRASH line with the DLL's name, and the next right-click has
+#      Windows' entries again from a new helper
+#   H  the same entry points never return: the menu comes with own entries 5 s after the click
+#      (the submenu's grey row after 2 s), the hang watch ends nothing
+#   W  a crash in QueryContextMenu by every way to a menu: a folder, a shortcut, two files, with
+#      Shift, the Menu key, Shift+F10, a Peek search result, and the menu built at the start
+#   T  three crashes in a row: one notice with the module's name, own entries from then on and
+#      after a restart, 属性 by Alt+Enter still opens and loads nothing into pecofence.exe, the
+#      tray entry brings Windows' entries back
+#   C  commands: a program a Windows entry started outlives PecoFence (quit, and ended as Task
+#      Manager ends it) and no helper is left; a command without a window leaves the arrow keys
+#      with the fence; the helper ended while the menu is open: the chosen entry does not run and
+#      a notice says so, and the same entry of the next menu runs once, in the new helper; a
+#      message box of the extension, also during a Peek: the arrow keys are the fence's after
+#      it; the menu's Cut is PecoFence's own: the file still pastes after the helper is gone
+#   L  late and slow: a print to standard output; slow once (own entries after 5 s, Windows'
+#      entries at the second right-click, no helper died); an answer after its limit does not
+#      touch the next menu; a submenu whose rows come after it opened; an entry its handler
+#      draws, with and without text
+#   P  属性 in a process of its own: 300 files, the Recycle Bin, This PC (Settings opens), and
+#      a property sheet handler that crashes
+#   S  a big 发送到 › Compressed (zipped) folder job, then a crash in the next menu: the zip is
+#      whole (needs 3 GB free)
+#   V  PecoFence run elevated (a Hyper-V guest: run-hyperv.sh --elevated --var Part=V): the
+#      helper is elevated, a menu and 属性 work
+# A UAC prompt from a Windows entry: tests/284-uac-prompt.ps1 (its "Merge" way). A second monitor
+# at another scale: by hand, with mon2.ps1.
+# Parts: run.sh --var Part=E ... (default: EHWTCLP). About 14 minutes in all.
+$PfAllowLogErrors = $true
+if (-not $Part) { $Part = 'EHWTCLP' }
+trap { PfTrap $_; continue }
+
+$ExtDir = "$PfRun\ext"
+$ExtClsid = '{7C0F1E5A-51B6-4E0C-9C55-70F5C0F3A167}'
+$ExtParents = @('HKCU\Software\Classes\*', 'HKCU\Software\Classes\Directory')
+$ExtKeys = @(
+  'HKCU\Software\Classes\*\shellex\ContextMenuHandlers\PfFaultTest',
+  'HKCU\Software\Classes\Directory\shellex\ContextMenuHandlers\PfFaultTest',
+  'HKCU\Software\Classes\*\shellex\PropertySheetHandlers\PfFaultTest')
+$ShMarker = "$PfApp\config\windows-menu-off.marker"
+$ShStamp = "$env:LOCALAPPDATA\PecoFence\icons-hidden.$PfInst.restarted"
+$ShDir = 'C:\pf\sh-folder'
+$script:ShN = 0
+$script:ShInApp = 0
+$Own = 'Cut ~ Ctrl\+X \| Copy ~ Ctrl\+C'
+
+function RegHas($key) { & reg.exe query $key 2>$null | Out-Null; return ($LASTEXITCODE -eq 0) }
+function ExtRegister() {
+  New-Item -ItemType Directory -Force $ExtDir | Out-Null
+  Copy-Item "$PfExtra\pf_shellext_fault.dll" $ExtDir -Force
+  $script:ExtHad = @{}
+  foreach ($k in $ExtParents) { $script:ExtHad[$k] = (RegHas $k) }
+  & reg.exe add "HKCU\Software\Classes\CLSID\$ExtClsid" /ve /d 'PecoFence fault test' /f | Out-Null
+  & reg.exe add "HKCU\Software\Classes\CLSID\$ExtClsid\InprocServer32" /ve /d "$ExtDir\pf_shellext_fault.dll" /f | Out-Null
+  & reg.exe add "HKCU\Software\Classes\CLSID\$ExtClsid\InprocServer32" /v ThreadingModel /d Apartment /f | Out-Null
+  foreach ($k in $ExtKeys) { & reg.exe add $k /ve /d $ExtClsid /f | Out-Null }
+}
+function ExtUnregister() {
+  foreach ($k in $ExtKeys) { & reg.exe delete $k /f 2>$null | Out-Null }
+  & reg.exe delete "HKCU\Software\Classes\CLSID\$ExtClsid" /f 2>$null | Out-Null
+  foreach ($k in $ExtParents) { if ($script:ExtHad -and -not $script:ExtHad[$k]) { & reg.exe delete $k /f 2>$null | Out-Null } }
+  return @(@($ExtKeys) + @("HKCU\Software\Classes\CLSID\$ExtClsid") | Where-Object { RegHas $_ }).Count
+}
+# A switch file beside the DLL; no text: the switch is off.
+function ExtSet($file, $text = '') { if ($text) { Set-Content "$ExtDir\$file" $text -Encoding ASCII } else { Remove-Item "$ExtDir\$file" -ErrorAction SilentlyContinue } }
+function ExtLines($regex) { if (Test-Path "$ExtDir\calls.log") { return @(Get-Content "$ExtDir\calls.log" | Where-Object { $_ -match $regex }) }; return @() }
+# The calls so far are forgotten; those that came from pecofence.exe itself are counted first.
+function ExtForget() {
+  $script:ShInApp += @(ExtLines 'host=pecofence\.exe').Count
+  if (Test-Path "$ExtDir\calls.log") { New-Item -ItemType Directory -Force "$PfRun\logs" | Out-Null; Get-Content "$ExtDir\calls.log" | Add-Content "$PfRun\logs\ext-calls.log" }
+  Remove-Item "$ExtDir\calls.log" -ErrorAction SilentlyContinue
+}
+# The helper processes that called the extension since ExtForget (process ids, in order).
+function ExtPids($regex = 'QueryContextMenu') { return @(ExtLines $regex | ForEach-Object { if ($_ -match 'host=(\S+) pid=(\d+)') { "$($Matches[1]):$($Matches[2])" } } | Select-Object -Unique) }
+function ShLog($regex) { return (@(Get-Content (PfLogPath) -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match $regex }) | Select-Object -Last 1) }
+function ShSame() { $p = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1; return [bool]($p -and $p.Id -eq $script:ShPid) }
+function ShOwn($texts) { return ($texts -match $Own -and $texts -match 'Delete' -and $texts -match 'Properties' -and $texts -notmatch 'PF fault test|PF popup test|Send to') }
+function ShWhole($texts) { return ($texts -match 'PF (fault|popup|drawn) test' -and $texts -match 'Send to' -and $texts -match $Own) }
+# Fresh data: PecoFence and its helpers gone, the marker and the files of the cell before gone,
+# a new fence "Sh" with two files, a folder and a shortcut; then the menu built unseen after
+# the start is waited for (the extension is called for it; never on a build without the helper).
+function ShStart([string]$Arm = '', [string[]]$More = @()) {
+  if (PfAlive) { PfQuit }
+  Get-Process pecofence, pecofence-watchdog, pecofence-shell -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 500
+  if (-not [W]::IconsVisible()) { [W]::ToggleIcons(); Start-Sleep -Seconds 1 }
+  Remove-Item $ShMarker, $ShStamp, "$env:LOCALAPPDATA\PecoFence\crash-*.dmp" -ErrorAction SilentlyContinue
+  Get-ChildItem -LiteralPath $PfDesk -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'sh *' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+  ExtForget
+  foreach ($f in 'fault.txt', 'popup.txt', 'drawn.txt', 'print.txt', 'msgbox.txt') { ExtSet $f }
+  ExtSet 'fault.txt' $Arm
+  $script:ShN++
+  $n = $script:ShN
+  $script:ShNames = @("sh $n a 报告.txt", "sh $n b 预算.txt", "sh $n c 资料夹", "sh $n d notepad.lnk") + $More
+  foreach ($f in @($script:ShNames[0], $script:ShNames[1]) + $More) { DeskFile $f | Out-Null }
+  New-Item -ItemType Directory -Force (Join-Path $PfDesk $script:ShNames[2]) | Out-Null
+  DeskLink $script:ShNames[3] | Out-Null
+  PfStart
+  # A build without the helper starts with Windows' entries off after a crash in a menu: on again.
+  if (Test-Path $ShMarker) { PfQuit; Remove-Item $ShMarker; PfStart }
+  Pf settings set featureTips false | Out-Null
+  ClearFences | Out-Null
+  Pf fence create --title 'Sh' --rect '300,200,560,170' | Out-Null
+  Pf item move @($script:ShNames | ForEach-Object { Join-Path $PfDesk $_ }) --to 'Sh' | Out-Null
+  Pf fence set 'Sh' sort name | Out-Null
+  for ($i = 0; $i -lt 25 -and @(ExtLines 'QueryContextMenu|faulting now|hanging now').Count -eq 0; $i++) { Start-Sleep -Milliseconds 200 }
+  Start-Sleep -Milliseconds 800
+  $script:ShPid = (Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1).Id
+  Log "cell ${n}: pecofence $($script:ShPid); helpers $((Get-Process pecofence-shell -ErrorAction SilentlyContinue | ForEach-Object Id) -join ','); calls at the start: $((ExtPids '.') -join ' ')"
+}
+# Opens the icon menu the $way way; $script:ShMs: milliseconds from the click or key to the menu.
+function ShOpen($way = 'file') {
+  CloseMenus
+  $name = switch ($way) { 'folder' { $script:ShNames[2] } 'shortcut' { $script:ShNames[3] } 'second' { $script:ShNames[1] } default { $script:ShNames[0] } }
+  $p = ShPt $name
+  if ($way -in 'two', 'menukey', 'shiftf10') { [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400 }
+  if ($way -eq 'two') { $q = ShPt $script:ShNames[1]; [G]::KeyDown(0x11); [G]::Click($q[0], $q[1]); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 300; $p = $q }
+  if ($way -eq 'peek') {
+    PeekKey; Start-Sleep -Milliseconds 800
+    [G]::Type("sh $($script:ShN) a"); Start-Sleep -Milliseconds 1600
+    $b = Rect ([G]::FindWindowW('PecoFence.PeekSearch', [NullString]::Value))
+    # The first result row: under the box, the type tabs and the group heading.
+    $p = @(($b.L + 200), ($b.T + 144))
+  }
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  switch ($way) {
+    'shift' { [G]::KeyDown(0x10); [G]::RClick($p[0], $p[1]); [G]::KeyUp(0x10) }
+    'menukey' { [G]::Press(0x5D) }
+    'shiftf10' { Chord 0x10 0x79 }
+    default { [G]::RClick($p[0], $p[1]) }
+  }
+  $m = MenuWin 9
+  $script:ShMs = [int]$sw.ElapsedMilliseconds
+  if ($m -ne [IntPtr]::Zero) { Start-Sleep -Milliseconds 400 }
+  return $m
+}
+# Where an item of "Sh" is (the fence shows names without their extension).
+function ShPt($file) { return (ItemPt 'Sh' ($file -replace '\.(txt|lnk|cmd|bin)$', '')) }
+function ShTexts($m) { if ($m -ne [IntPtr]::Zero) { return (MenuTexts $m) }; return 'no menu' }
+# Closes the menu and a Peek with its search.
+function ShClose() {
+  CloseMenus
+  for ($i = 0; $i -lt 3 -and [G]::IsWindowVisible([G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value)); $i++) { [G]::Press(0x1B); Start-Sleep -Milliseconds 400 }
+}
+# Clicks a row of the open menu and returns the submenu it opens (zero: none within 4 s).
+function ShSub($m, $regex) {
+  $p = MenuPoint $m $regex
+  if (-not $p) { return [IntPtr]::Zero }
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  [G]::Click($p[0], $p[1])
+  for ($i = 0; $i -lt 40; $i++) {
+    $s = @([W]::Tops('#32768') | Where-Object { $_ -ne $m }) | Select-Object -First 1
+    if ($s) { $script:ShMs = [int]$sw.ElapsedMilliseconds; Start-Sleep -Milliseconds 300; return $s }
+    Start-Sleep -Milliseconds 100
+  }
+  return [IntPtr]::Zero
+}
+# Right arrow and Delete after a command: the fence has the keyboard when the second file goes.
+function ShKeys() {
+  [G]::Press(0x27); Start-Sleep -Milliseconds 400; [G]::Press(0x2E)
+  $a = Join-Path $PfDesk $script:ShNames[0]; $b = Join-Path $PfDesk $script:ShNames[1]
+  for ($i = 0; $i -lt 25 -and (Test-Path -LiteralPath $b); $i++) { Start-Sleep -Milliseconds 200 }
+  return ((Test-Path -LiteralPath $a) -and -not (Test-Path -LiteralPath $b))
+}
+
+# One cell: the extension faults in $entry ($kind: crash or hang) while a menu comes the $way way.
+function Cell($entry, $kind, $way = 'file') {
+  trap { PfTrap $_; continue }
+  $label = "$entry $kind, $way"
+  $arm = if ($kind -eq 'hang') { "$entry hang" } else { $entry }
+  # DllMain runs when the DLL is loaded, which the menu built at the start does first.
+  $early = $entry -eq 'DllMain' -or $way -eq 'start'
+  ShStart $(if ($early) { $arm } else { '' })
+  if (-not $early) { ExtForget; if ($entry -eq 'HandleMenuMsg') { ExtSet 'popup.txt' '3' }; ExtSet 'fault.txt' $arm }
+  $texts = 'no menu asked'; $sub = ''; $ms = 0; $subMs = 0
+  if ($way -ne 'start') {
+    $m = ShOpen $way; $texts = ShTexts $m; $ms = $script:ShMs
+    if ($entry -eq 'HandleMenuMsg' -and $texts -match 'PF popup test') { $s = ShSub $m '^PF popup test'; $subMs = $script:ShMs; $sub = if ($s -ne [IntPtr]::Zero) { MenuTexts $s } else { 'no submenu' } }
+    if ($entry -eq 'InvokeCommand' -and $texts -match 'PF fault test') {
+      $p = MenuPoint $m '^PF fault test'
+      if ($way -eq 'enter') { [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 400; [G]::Press(0x0D) } else { [G]::Click($p[0], $p[1]) }
+      Start-Sleep -Seconds 2
+    }
+    ShClose
+  }
+  $fence = @(ProcTops 'PecoFence.Fence' 'pecofence') | Select-Object -First 1
+  $ping = if ($fence) { [Th]::MaxPing($fence, 300) } else { -1 }
+  $fault = @(ExtLines 'faulting now|hanging now') | Select-Object -Last 1
+  $where = if ($fault -match 'host=(\S+) pid=(\d+)') { $Matches[1] } else { 'never called' }
+  $helper = if ($where -ne 'never called') { [int]$Matches[2] } else { 0 }
+  $died = [bool]($helper -and -not (Get-Process -Id $helper -ErrorAction SilentlyContinue))
+  $crash = ShLog 'CRASH \('
+  $ran = @(ExtLines ' InvokeCommand command').Count
+  $hangs = @(PfLogAll | Where-Object { $_ -match 'HANG: ending' }).Count
+  # What the menu must be: Windows' entries when the fault comes later than the build (a
+  # choice, a submenu) or when Windows itself caught the fault and left the extension out.
+  $caught = $kind -eq 'crash' -and -not $died -and $texts -match 'Send to' -and $texts -notmatch 'PF fault test'
+  $shown = switch ($entry) {
+    'InvokeCommand' { $texts -match 'PF fault test' -and $ran -eq 1 }
+    'HandleMenuMsg' { (ShOwn $texts) -or ($sub -match '^[^|]*\(off\)$' -and ($kind -eq 'crash' -or ($subMs -ge 1500 -and $subMs -le 2900))) }
+    default { $way -eq 'start' -or (ShOwn $texts) -or $caught }
+  }
+  $timed = if ($kind -eq 'hang' -and $entry -notin 'InvokeCommand', 'HandleMenuMsg') { $ms -ge 4500 -and $ms -le 5800 } else { $ms -le 5500 }
+  $logged = if ($kind -eq 'hang') { -not $died -and $hangs -eq 0 } else { -not $died -or ($crash -match 'pf_shellext_fault') }
+  Check "$($label): PecoFence stays, the fault is the helper's, the menu comes with what is left" ((ShSame) -and $ping -ge 0 -and $ping -lt 500 -and $where -eq 'pecofence-shell.exe' -and $shown -and $timed -and $logged) "same process=$(ShSame); fence answers in $ping ms; the fault was in $where (process $helper, ended=$died); crash line: $(if ($crash -match '(code=.*?) dump=') { $Matches[1] } else { 'none' }); hang watch endings: $hangs; command ran $ran times; submenu after $subMs ms: $sub; menu after $ms ms: $texts"
+  ExtSet 'fault.txt'; ExtSet 'popup.txt'; ExtForget
+  $m = ShOpen 'file'; $next = ShTexts $m; ShClose
+  $now = @(ExtPids) | Select-Object -Last 1
+  $new = [bool]($now -and $now -ne "pecofence-shell.exe:$helper") -or ($kind -eq 'crash' -and -not $died)
+  Check "$($label): the next right-click has Windows' entries again, from a new helper" ((ShSame) -and (ShWhole $next) -and $now -like 'pecofence-shell.exe:*' -and $new -and $ran -le 1) "same process=$(ShSame); built by $now (the fault was in helper $helper); menu: $next"
+}
+
+Case 'setup'
+CloseWindows
+$dll = Test-Path "$PfExtra\pf_shellext_fault.dll"
+Check 'the test extension and the helper are on the box' ($dll -and (Test-Path "$PfBin\pecofence-shell.exe")) 'C:\pf\extra\pf_shellext_fault.dll: run.sh --extra target/wintest-shellext; C:\pf\bin\pecofence-shell.exe: build.sh'
+if ($dll) { ExtRegister }
+
+if ($dll -and $Part -match 'E') {
+  Case 'E a crash in every entry point'
+  foreach ($e in 'DllMain', 'DllGetClassObject', 'Initialize', 'QueryContextMenu', 'GetCommandString') { Cell $e 'crash' }
+  Cell 'HandleMenuMsg' 'crash' 'submenu'
+  Cell 'InvokeCommand' 'crash' 'click'
+  Cell 'InvokeCommand' 'crash' 'enter'
+}
+
+if ($dll -and $Part -match 'H') {
+  Case 'H every entry point never returns'
+  foreach ($e in 'DllMain', 'DllGetClassObject', 'Initialize', 'QueryContextMenu', 'GetCommandString') { Cell $e 'hang' }
+  Cell 'HandleMenuMsg' 'hang' 'submenu'
+  Cell 'InvokeCommand' 'hang' 'click'
+}
+
+if ($dll -and $Part -match 'W') {
+  Case 'W a crash by every way to a menu'
+  foreach ($w in 'folder', 'shortcut', 'two', 'shift', 'menukey', 'shiftf10', 'peek', 'start') { Cell 'QueryContextMenu' 'crash' $w }
+}
+
+if ($dll -and $Part -match 'T') {
+  Case 'T three crashes in a row'
+  ShStart
+  ExtForget; ExtSet 'fault.txt' 'QueryContextMenu'
+  $seen = @(); foreach ($k in 1..3) { $seen += ShTexts (ShOpen 'file'); ShClose; Start-Sleep -Milliseconds 800 }
+  $toast = ToastOcr 'pf_shellext_fault' 8
+  $marker = if (Test-Path $ShMarker) { "$(Get-Content $ShMarker -Raw)" } else { 'no marker' }
+  Check 'T three crashes: PecoFence stays, every menu has its own entries, the notice and the marker name the module' ((ShSame) -and @($seen | Where-Object { ShOwn $_ }).Count -eq 3 -and $toast -match 'pf_shellext_fault' -and $marker -match 'pf_shellext_fault') "same process=$(ShSame); helpers that faulted: $((ExtPids 'faulting now') -join ' '); marker: $marker; notice: $toast; menus: $($seen -join ' || ')"
+  ExtForget
+  $texts = ShTexts (ShOpen 'file'); ShClose
+  Check 'T from then on the menu has its own entries and no helper is asked' ((ShOwn $texts) -and @(ExtLines '.').Count -eq 0) "calls: $((ExtPids '.') -join ' '); menu: $texts"
+  # 属性 does not depend on the menu helper: Alt+Enter, the extension still set to fault.
+  $p = ShPt $script:ShNames[0]; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  Chord 0x12 0x0D
+  $sheet = $null; for ($i = 0; $i -lt 40 -and -not $sheet; $i++) { Start-Sleep -Milliseconds 200; $sheet = @(ProcTops '#32770' 'pecofence-shell' | Where-Object { [W]::Title($_) -match 'Properties' }) | Select-Object -First 1 }
+  $mods = @((Get-Process -Id $script:ShPid).Modules | ForEach-Object { $_.FileName } | Where-Object { $_ -notlike "$env:WINDIR\*" -and $_ -notlike "$PfApp\*" })
+  Check 'T after three deaths Alt+Enter opens 属性 in a process of its own, and no other program''s module is in pecofence.exe' ((ShSame) -and $sheet -and $mods.Count -eq 0) "sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' }); modules of pecofence.exe outside Windows and its own folder: $($mods -join ', ')"
+  if ($sheet) { [W]::PostMessageW($sheet, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+  PfQuit; PfStart; Start-Sleep -Seconds 4
+  ExtForget
+  $texts = ShTexts (ShOpen 'file'); ShClose
+  Check 'T after a restart the menu still has its own entries only' ((ShOwn $texts) -and @(ExtLines '.').Count -eq 0 -and (Test-Path $ShMarker)) "marker there=$(Test-Path $ShMarker); calls: $((ExtPids '.') -join ' '); menu: $texts"
+  ExtSet 'fault.txt'
+  $picked = TrayPick 'Turn Windows entries'
+  Start-Sleep -Milliseconds 800
+  $texts = ShTexts (ShOpen 'file'); ShClose
+  Check 'T the tray entry brings Windows'' entries back' ($picked -and -not (Test-Path $ShMarker) -and (ShWhole $texts)) "picked: $picked; marker there=$(Test-Path $ShMarker); built by $((ExtPids) -join ' '); menu: $texts"
+}
+
+if ($dll -and $Part -match 'C') {
+  Case 'C commands that run in the helper'
+  # A Windows entry that starts a program: Edit of a batch file opens Notepad.
+  foreach ($how in 'quit', 'ended as Task Manager ends it') {
+    ShStart '' @("sh $($script:ShN + 1) e 脚本.cmd")
+    $p = ShPt $script:ShNames[4]; [G]::RClick($p[0], $p[1]); $m = MenuWin 9; $texts = ShTexts $m
+    $picked = MenuPick '^Edit$' $m
+    $np = $null; for ($i = 0; $i -lt 40 -and -not $np; $i++) { Start-Sleep -Milliseconds 200; $np = Get-Process notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like 'sh *' } | Select-Object -First 1 }
+    if ($how -eq 'quit') { PfQuit } else { [Th]::Terminate($script:ShPid, 1) | Out-Null }
+    Start-Sleep -Seconds 3
+    $alive = [bool]($np -and -not $np.HasExited)
+    $left = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue).Count
+    Check "C a program started from a Windows entry is still running after PecoFence $how, and no helper is left" ($picked -and $alive -and $left -eq 0 -and -not (PfAlive)) "picked: $picked; Notepad '$(if ($np) { $np.MainWindowTitle })' running=$alive; pecofence-shell processes left: $left; menu: $texts"
+    Get-Process notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like 'sh *' } | Stop-Process -Force -ErrorAction SilentlyContinue
+  }
+  ShStart
+  ExtForget
+  $m = ShOpen 'file'; $picked = MenuPick '^PF fault test' $m; Start-Sleep -Milliseconds 1200
+  $keys = ShKeys
+  Check 'C a command that opens no window leaves the arrow keys with the fence' ($picked -and $keys -and @(ExtLines ' InvokeCommand command').Count -eq 1) "picked: $picked; Right and Delete took the second file=$keys; command ran $(@(ExtLines ' InvokeCommand command').Count) times in $((ExtPids ' InvokeCommand command') -join ' '); foreground $(Fg)"
+  # The helper is ended while its menu is open.
+  ShStart
+  ExtForget
+  $m = ShOpen 'file'; $texts = ShTexts $m; $first = @(ExtPids) | Select-Object -Last 1
+  Get-Process pecofence-shell -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 600
+  $picked = MenuPick '^PF fault test' $m
+  $toast = ToastOcr 'again' 6
+  $said = ShLog 'did not run|not run|nothing runs'
+  Check 'C the helper ended while the menu is open: the chosen entry does not run, and a notice and the log say so' ((ShSame) -and $picked -and @(ExtLines ' InvokeCommand').Count -eq 0 -and $toast -match 'again' -and $said) "same process=$(ShSame); menu was built by $first; command ran $(@(ExtLines ' InvokeCommand').Count) times; notice: $toast; log: $(if ($said -match '\s(\S+: .*)$') { $Matches[1] })"
+  ExtForget
+  $m = ShOpen 'second'; $picked = MenuPick '^PF fault test' $m; Start-Sleep -Milliseconds 1500
+  $ran = @(ExtPids ' InvokeCommand command')
+  Check 'C the same entry of the next menu runs once, in the new helper' ($picked -and @(ExtLines ' InvokeCommand command').Count -eq 1 -and $ran.Count -eq 1 -and $ran[0] -ne $first -and $ran[0] -like 'pecofence-shell.exe:*') "first menu by $first; command ran $(@(ExtLines ' InvokeCommand command').Count) times in $($ran -join ' ')"
+  # A message box the extension shows in InvokeCommand, on the desktop and during a Peek.
+  foreach ($peek in $false, $true) {
+    ShStart
+    ExtSet 'msgbox.txt' '1'
+    if ($peek) { PeekKey; Start-Sleep -Milliseconds 900 }
+    $m = ShOpen 'file'; $picked = MenuPick '^PF fault test' $m
+    $box = $null; for ($i = 0; $i -lt 30 -and -not $box; $i++) { Start-Sleep -Milliseconds 200; $box = @([W]::Tops('#32770') | Where-Object { [W]::Title($_) -eq 'PF fault test' }) | Select-Object -First 1 }
+    $front = [bool]($box -and [L]::GetForegroundWindow() -eq $box)
+    $owner = if ($box) { [W]::ProcOf($box) } else { 'no box' }
+    if ($front) { [G]::Press(0x0D) } elseif ($box) { [W]::PostMessageW($box, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+    Start-Sleep -Milliseconds 1000
+    $peeking = [G]::IsWindowVisible([G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value))
+    $keys = ShKeys
+    Check "C a message box of the extension$(if ($peek) { ' during a Peek' }): it is in front, and after it the arrow keys are the fence's" ($picked -and $front -and $owner -eq 'pecofence-shell' -and $keys -and (-not $peek -or $peeking)) "box of $owner, in front=$front; Right and Delete took the second file=$keys; Peek still on=$peeking; foreground $(Fg)"
+    ShClose
+  }
+  # Cut is PecoFence's own entry: the clipboard does not live in the helper.
+  ShStart
+  [Windows.Forms.Clipboard]::Clear()
+  $m = ShOpen 'file'; $picked = MenuPick '^Cut' $m; Start-Sleep -Milliseconds 800
+  Get-Process pecofence-shell -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 500
+  $clip = "$((ClipFiles | ForEach-Object { Split-Path $_ -Leaf }) -join ' | ') effect=$(ClipEffect)"
+  New-Item -ItemType Directory -Force $ShDir | Out-Null
+  $had = @([W]::Tops('CabinetWClass'))
+  Start-Process explorer.exe $ShDir
+  $fw = $null; for ($k = 0; $k -lt 30 -and -not $fw; $k++) { Start-Sleep -Milliseconds 300; $fw = @([W]::Tops('CabinetWClass') | Where-Object { $had -notcontains $_ }) | Select-Object -First 1 }
+  if ($fw) { [L]::MoveWindow($fw, 880, 420, 640, 400, $true) | Out-Null }
+  Start-Sleep -Seconds 2
+  [G]::Click(1320, 700); Start-Sleep -Milliseconds 500
+  Chord 0x11 0x56
+  $moved = $false
+  for ($i = 0; $i -lt 40 -and -not $moved; $i++) { Start-Sleep -Milliseconds 200; $moved = (Test-Path -LiteralPath (Join-Path $ShDir $script:ShNames[0])) -and -not (Test-Path -LiteralPath (Join-Path $PfDesk $script:ShNames[0])) }
+  Check 'C the menu''s Cut is PecoFence''s own: with the helper ended, a paste in Explorer moves the file' ($picked -and $clip -eq "$($script:ShNames[0]) effect=2" -and $moved -and (ShSame)) "picked: $picked; clipboard: $clip; moved=$moved"
+  CloseWindows
+  Remove-Item -LiteralPath $ShDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if ($dll -and $Part -match 'L') {
+  Case 'L late and slow extensions'
+  ShStart
+  ExtForget; ExtSet 'print.txt' '1'
+  $texts = ShTexts (ShOpen 'file'); ShClose
+  $printed = @(ExtLines 'printed to standard output') | Select-Object -Last 1
+  $skipped = ShLog 'PF print test|no line of the helper|skipped'
+  ExtSet 'print.txt'
+  $next = ShTexts (ShOpen 'second'); ShClose
+  Check 'L an extension that prints to standard output: the menu is whole, and the next one too' ((ShSame) -and (ShWhole $texts) -and (ShWhole $next) -and $printed -match 'pecofence-shell\.exe') "the print: $(if ($printed -match '(host=.*)$') { $Matches[1] }); log: $(if ($skipped -match '\s(\S+: .*)$') { $Matches[1] } else { 'no line about skipped bytes' }); menu: $texts"
+  # Slow once: the first menu comes without Windows' entries after its 5 s, the helper is kept.
+  ShStart
+  ExtForget; ExtSet 'fault.txt' 'QueryContextMenu slow-once 6000'
+  $texts = ShTexts (ShOpen 'file'); $ms = $script:ShMs; ShClose
+  Start-Sleep -Milliseconds 2500
+  $next = ShTexts (ShOpen 'file'); $ms2 = $script:ShMs; ShClose
+  $by = @(ExtPids)
+  $alive = [bool]($by.Count -eq 1 -and (Get-Process -Id ([int]($by[0] -split ':')[1]) -ErrorAction SilentlyContinue))
+  Check 'L slow once: own entries after 5 s, Windows'' entries at the second right-click, and no helper died' ((ShSame) -and (ShOwn $texts) -and $ms -ge 4500 -and $ms -le 5800 -and (ShWhole $next) -and $alive -and -not (ShLog 'CRASH \(')) "first menu after $ms ms: $texts; second after $ms2 ms: $next; built by $($by -join ' '), still running=$alive"
+  # An answer that comes after its limit: the menu of another item is up by then.
+  ShStart
+  ExtForget; ExtSet 'fault.txt' 'QueryContextMenu slow 7000'
+  $texts = ShTexts (ShOpen 'file'); ExtSet 'fault.txt'; ShClose
+  $m = ShOpen 'folder'; $t1 = ShTexts $m
+  Start-Sleep -Seconds 3
+  $t2 = ShTexts $m; ShClose
+  $by = @(ExtPids)
+  Check 'L an answer after its limit does not touch the next menu' ((ShSame) -and (ShOwn $texts) -and (ShWhole $t1) -and $t1 -eq $t2 -and $by.Count -eq 2) "late menu: $texts; built by $($by -join ' '); the folder's menu: $t1; 3 s later: $t2; log: $(if ((ShLog 'dropped|late') -match '\s(\S+: .*)$') { $Matches[1] })"
+  # A submenu that has no row when it opens and gets five in the next half second.
+  ShStart
+  ExtForget; ExtSet 'popup.txt' '5 late'
+  $m = ShOpen 'file'; $texts = ShTexts $m
+  $s = ShSub $m '^PF popup test'
+  Start-Sleep -Milliseconds 1200
+  $rows = if ($s -ne [IntPtr]::Zero) { MenuTexts $s } else { 'no submenu' }
+  $picked = MenuPick '^PF popup entry 3$' $s; Start-Sleep -Milliseconds 1200
+  $ran = @(ExtLines ' InvokeCommand command 2$').Count
+  Check 'L a submenu whose rows come after it opened shows the five, and its third entry runs' ((ShSame) -and $rows -match '^PF popup entry 1 \| .* \| PF popup entry 5$' -and $picked -and $ran -eq 1) "rows: $rows; picked: $picked; command 2 ran $ran times; timer rows: $(@(ExtLines 'LateEntry').Count) in $((ExtPids 'LateEntry') -join ' ')"
+  ShClose
+  # An entry its handler draws: with a text it is a plain row, without one it is left out.
+  foreach ($kind in 'text', 'none') {
+    ShStart
+    ExtForget; ExtSet 'drawn.txt' $kind
+    $texts = ShTexts (ShOpen 'file'); ShClose
+    $ok = if ($kind -eq 'text') { $texts -match 'PF drawn test' } else { $texts -notmatch 'PF drawn test' -and $texts -notmatch '\| +\|' }
+    Check "L an entry its handler draws, $(if ($kind -eq 'text') { 'with a text: the text is the row' } else { 'without a text: no row' })" ((ShSame) -and $ok -and $texts -match 'Send to' -and @(ExtLines 'an entry drawn here').Count -ge 1) "$((ExtLines 'an entry drawn here' | Select-Object -Last 1) -replace '^.*tid=\d+ ', ''); menu: $texts"
+  }
+}
+
+if ($dll -and $Part -match 'P') {
+  Case 'P 属性 in a process of its own'
+  # What Alt+Enter opened: a sheet of pecofence-shell.exe whose title matches.
+  function ShSheet($title, $sec = 12) {
+    for ($i = 0; $i -lt $sec * 5; $i++) { $h = @(ProcTops '#32770' 'pecofence-shell' | Where-Object { [W]::Title($_) -match $title }) | Select-Object -First 1; if ($h) { return $h }; Start-Sleep -Milliseconds 200 }
+    return $null
+  }
+  $hdi = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel'
+  if (-not (Test-Path $hdi)) { New-Item $hdi -Force | Out-Null }
+  Set-ItemProperty $hdi -Name '{20D04FE0-3AEA-1069-A2D8-08002B30309D}' -Value 0 -Type DWord
+  ShStart
+  New-Item -ItemType Directory -Force $ShDir | Out-Null
+  foreach ($k in 1..300) { Set-Content -LiteralPath "$ShDir\p$k.txt" -Value 'x' -Encoding ASCII }
+  Pf fence create --portal $ShDir --title 'ShP' --rect '300,400,560,300' | Out-Null
+  Start-Sleep -Seconds 4
+  ExtForget
+  $p = CellPt 'ShP' 0; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  Chord 0x11 0x41; Start-Sleep -Milliseconds 600
+  Chord 0x12 0x0D
+  $sheet = ShSheet 'Properties'
+  $says = if ($sheet) { ([W]::Statics($sheet) -replace '\s+', ' ') } else { '' }
+  Check 'P 属性 of 300 files: one sheet for all of them, in the helper' ((ShSame) -and $sheet -and $says -match '300 Files') "sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' }); it says: $(if ($says.Length -gt 120) { $says.Substring(0, 120) } else { $says })"
+  if ($sheet) { [W]::PostMessageW($sheet, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 800 }
+  $p = ItemPt 'inbox' 'Recycle Bin'; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  Chord 0x12 0x0D
+  $sheet = ShSheet 'Recycle Bin Properties'
+  Check 'P 属性 of the Recycle Bin' ((ShSame) -and $sheet) "sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' })"
+  if ($sheet) { [W]::PostMessageW($sheet, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 800 }
+  # This PC's 属性 is a page of Settings, another process: the single-shot process ends by itself.
+  $p = ItemPt 'inbox' 'This PC'; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  Chord 0x12 0x0D
+  $settings = $null; for ($i = 0; $i -lt 50 -and -not $settings; $i++) { Start-Sleep -Milliseconds 200; $settings = Get-Process SystemSettings -ErrorAction SilentlyContinue | Select-Object -First 1 }
+  Start-Sleep -Seconds 4
+  $left = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt (Get-Date).AddSeconds(-20) }).Count
+  Check 'P 属性 of This PC opens Settings, and its process ends by itself' ((ShSame) -and $settings -and $left -eq 0) "Settings running=$([bool]$settings); single-shot processes left: $left; foreground $(Fg)"
+  Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  # A property sheet handler that crashes (the extension is one for every file).
+  ExtForget; ExtSet 'fault.txt' 'Initialize'
+  $p = ShPt $script:ShNames[0]; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  Chord 0x12 0x0D
+  Start-Sleep -Seconds 4
+  $fault = @(ExtLines 'faulting now') | Select-Object -Last 1; $crash = ShLog 'CRASH \('
+  Check 'P a property sheet handler that crashes: the fault is the helper''s, PecoFence stays' ((ShSame) -and $fault -match 'host=pecofence-shell\.exe') "same process=$(ShSame); the fault: $(if ($fault -match '(host=.*)$') { $Matches[1] } else { 'the handler was never called' }); crash line: $(if ($crash -match '(code=.*?) dump=') { $Matches[1] } else { 'none' }); sheets open: $(@(ProcTops '#32770' 'pecofence-shell').Count)"
+  ExtSet 'fault.txt'; ExtForget
+  Chord 0x12 0x0D
+  $sheet = ShSheet 'Properties'
+  Check 'P 属性 after that opens, with the handler asked in the helper' ((ShSame) -and $sheet -and @(ExtPids 'Initialize') -like 'pecofence-shell.exe:*') "sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' }); the handler ran in $((ExtPids 'Initialize') -join ' ')"
+  if ($sheet) { [W]::PostMessageW($sheet, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+  PfQuit
+  Remove-Item -LiteralPath $ShDir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-ItemProperty $hdi -Name '{20D04FE0-3AEA-1069-A2D8-08002B30309D}' -ErrorAction SilentlyContinue
+}
+
+if ($dll -and $Part -match 'S') {
+  Case 'S a big 发送到 job and a crash in the next menu'
+  $big = "sh $($script:ShN + 1) z 大文件.bin"
+  ShStart '' @($big)
+  # 1.5 GB that do not compress: the zip takes about half a minute.
+  $src = Join-Path $PfDesk $big; $zip = $src -replace '\.bin$', '.zip'
+  $rng = New-Object Random 7; $buf = New-Object byte[] (64MB); $fs = [IO.File]::Create($src)
+  foreach ($k in 1..24) { $rng.NextBytes($buf); $fs.Write($buf, 0, $buf.Length) }; $fs.Close()
+  ExtForget
+  $p = ShPt $big; [G]::RClick($p[0], $p[1]); $m = MenuWin 9
+  $s = ShSub $m '^Send to'; Start-Sleep -Milliseconds 1200
+  $rows = if ($s -ne [IntPtr]::Zero) { MenuTexts $s } else { 'no submenu' }
+  $picked = MenuPick '^Compressed' $s; Start-Sleep -Seconds 3
+  $job = @(ExtPids) | Select-Object -Last 1
+  ExtForget; ExtSet 'fault.txt' 'QueryContextMenu'
+  $texts = ShTexts (ShOpen 'file'); ShClose
+  $crashed = @(ExtPids 'faulting now') | Select-Object -Last 1
+  ExtSet 'fault.txt'
+  $size = -1; for ($i = 0; $i -lt 150; $i++) { Start-Sleep -Seconds 2; $now = if (Test-Path -LiteralPath $zip) { (Get-Item -LiteralPath $zip).Length } else { 0 }; if ($now -gt 0 -and $now -eq $size -and -not (ProcTops '#32770' 'pecofence-shell')) { break }; $size = $now }
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $inside = -1; try { $z = [IO.Compression.ZipFile]::OpenRead($zip); $inside = ($z.Entries | Measure-Object Length -Sum).Sum; $z.Dispose() } catch { Log "zip: $_" }
+  Check 'S the 发送到 job that ran in the first helper completes while the next menu''s helper crashes: the zip is whole' ((ShSame) -and $picked -and (ShOwn $texts) -and $crashed -and $crashed -ne $job -and $inside -eq 24 * 64MB) "Send to rows: $rows; picked: $picked; the job's helper $job, the crash in $crashed; the zip holds $inside of $(24 * 64MB) bytes; menu during the job: $texts"
+  PfQuit
+  Remove-Item -LiteralPath $src, $zip -Force -ErrorAction SilentlyContinue
+}
+
+if ($dll -and $Part -match 'V') {
+  Case 'V PecoFence run elevated'
+  $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  ShStart
+  ExtForget
+  $texts = ShTexts (ShOpen 'file'); ShClose
+  $ready = ShLog 'elevated'
+  Check 'V the job and PecoFence are elevated, and so is the helper; the menu has Windows'' entries' ($admin -and $ready -match 'elevated[=:] ?true' -and (ShWhole $texts)) "job elevated=$admin (run-hyperv.sh --elevated); log: $(if ($ready -match '\s(\S+: .*)$') { $Matches[1] }); menu: $texts"
+  $p = ShPt $script:ShNames[0]; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+  Chord 0x12 0x0D
+  $sheet = $null; for ($i = 0; $i -lt 40 -and -not $sheet; $i++) { Start-Sleep -Milliseconds 200; $sheet = @(ProcTops '#32770' 'pecofence-shell' | Where-Object { [W]::Title($_) -match 'Properties' }) | Select-Object -First 1 }
+  Check 'V 属性 opens' ([bool]$sheet) "sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' })"
+  if ($sheet) { [W]::PostMessageW($sheet, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+}
+
+Case 'cleanup'
+if (PfAlive) { PfQuit }
+Get-Process pecofence, pecofence-watchdog, pecofence-shell -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 2
+if (-not [W]::IconsVisible()) { [W]::ToggleIcons(); Start-Sleep -Seconds 1 }
+Remove-Item $ShMarker, $ShStamp, "$env:LOCALAPPDATA\PecoFence\crash-*.dmp" -ErrorAction SilentlyContinue
+Get-ChildItem -LiteralPath $PfDesk -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'sh *' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+if ($dll) {
+  ExtForget
+  Check 'in the whole job no call of the extension came from pecofence.exe' ($script:ShInApp -eq 0) "calls from pecofence.exe: $($script:ShInApp)"
+  $left = ExtUnregister
+  Check 'the test extension is unregistered again' ($left -eq 0) "keys left: $left"
+}
