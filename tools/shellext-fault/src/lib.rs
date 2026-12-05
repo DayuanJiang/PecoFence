@@ -28,6 +28,9 @@
 //!              through the C runtime (`_write(1, ...)` of ucrtbase.dll), without a line end
 //!   msgbox.txt (any content) InvokeCommand shows a message box `PF message box test` and
 //!              returns when it is closed
+//!   window.txt (any content) InvokeCommand opens a window with the title `PF stays` and returns
+//!              at once: the window stays, served by the host's message loop, until it is
+//!              closed (a command that leaves a window behind, as a wizard does)
 //!   invoke-info.txt  (any content) InvokeCommand also writes a line `InvokeInfo` with what
 //!              the host passed: size, flags, window class, directory, show command, point
 //!   command.txt  how the menu command (below) answers when Windows asks for its state
@@ -140,6 +143,8 @@ unsafe extern "system" {
     fn FillRect(dc: isize, rect: *const [i32; 4], brush: isize) -> i32;
     fn GetSysColorBrush(index: i32) -> isize;
     fn MessageBoxW(owner: isize, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    #[allow(clippy::too_many_arguments)]
+    fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, module: isize, param: *const c_void) -> isize;
 }
 
 type TimerFn = unsafe extern "system" fn(isize, u32, usize, u32);
@@ -659,6 +664,17 @@ unsafe extern "system" fn invoke(_: This, info: *const InvokeInfo) -> Hresult {
             MessageBoxW((*info).window, text.as_ptr(), title.as_ptr(), 0)
         };
         log("InvokeCommand", &format!("message box closed answer={answer}"));
+    }
+    if folder().join("window.txt").exists() {
+        const VISIBLE_OVERLAPPED: u32 = 0x10CF_0000; // WS_VISIBLE | WS_OVERLAPPEDWINDOW
+        // SAFETY: plain call; the texts outlive it. The Static class leaves WM_CLOSE to Windows,
+        // which destroys the window.
+        let window = unsafe {
+            let (class, title) = (wide("Static"), wide("PF stays"));
+            // To the right of where the steps put their fences: a click on an icon must not land on it.
+            CreateWindowExW(0, class.as_ptr(), title.as_ptr(), VISIBLE_OVERLAPPED, 980, 420, 360, 140, 0, 0, 0, std::ptr::null())
+        };
+        log("InvokeCommand", &format!("a window stays window={window:#x}"));
     }
     S_OK
 }
