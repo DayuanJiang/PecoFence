@@ -18,6 +18,9 @@ const QUICK_RESTART_GAP: Duration = Duration::from_secs(600);
 /// How long a PecoFence the watchdog started has to take over the hidden icons before the
 /// watchdog shows them itself.
 const RESTART_WAIT: Duration = Duration::from_secs(5);
+/// A crash dump takes up to two seconds to write. One that is not written this long after it
+/// was begun never will be: the watchdog ends PecoFence, whose fences stand frozen meanwhile.
+const DUMP_LIMIT: Duration = Duration::from_secs(15);
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -31,10 +34,10 @@ fn main() {
     let [mutex, _] = pecofence_core::brand::instance_mutex_names(instance.as_deref());
 
     // Block until the parent exits (or fails to open → it is already gone).
-    let exit = process::wait_for_process_exit(pid);
+    let exit = process::wait_for_process_exit(pid, DUMP_LIMIT);
     // When the last restart happened (Unix seconds), kept beside the marker.
     let stamp = marker.with_extension("restarted");
-    if let Some((code, ran)) = exit
+    if let Some((code, ran, stuck)) = exit
         && crashed(code)
         && (ran >= RESTART_MIN_RUN || !restarted_within(&stamp, QUICK_RESTART_GAP))
         && !window::SingleInstance::is_held(&mutex)
@@ -44,7 +47,7 @@ fn main() {
         // PecoFence first: the new run takes over the icons the crashed one hid (the marker
         // tells it), so Windows' own icons do not show for a moment in between. They are
         // shown below only when no PecoFence runs a while later.
-        if restart(&args[2..], code, ran) {
+        if restart(&args[2..], code, ran, stuck) {
             std::thread::sleep(RESTART_WAIT);
         }
     }
@@ -81,18 +84,24 @@ fn crashed(code: u32) -> bool {
 /// Starts `pecofence.exe` beside this program with the crashed run's arguments and environment
 /// (`PECOFENCE_INSTANCE` included); false when nothing was started. Not test runs: their
 /// script would run again.
-fn restart(args: &[String], code: u32, ran: Duration) -> bool {
+fn restart(args: &[String], code: u32, ran: Duration, stuck: bool) -> bool {
     if args
         .iter()
         .any(|a| a == "--test-script" || a == "--exit-after")
     {
         return false;
     }
+    // The watchdog has no log of its own: the restarted run's first line says it.
+    let why = if stuck {
+        ": its crash dump did not finish in 15 s, the watchdog ended it"
+    } else {
+        ""
+    };
     // SAFETY: the watchdog runs no other threads that could read the environment meanwhile.
     unsafe {
         std::env::set_var(
             RESTARTED_AFTER,
-            format!("{code:#010X} after {} s", ran.as_secs()),
+            format!("{code:#010X} after {} s{why}", ran.as_secs()),
         )
     };
     let Some(exe) = std::env::current_exe()
@@ -146,8 +155,9 @@ mod tests {
     #[test]
     fn exceptions_and_hang_kills_count_as_crashes() {
         // Access violation, a Rust panic's fail-fast, heap corruption, a C++ exception, Windows
-        // ending a program that does not respond.
+        // ending a program that does not respond, the watchdog ending one whose dump hangs.
         for code in [
+            pecofence_platform::crashlog::DUMP_STUCK,
             0xC000_0005,
             0xC000_0409,
             0xC000_0374,

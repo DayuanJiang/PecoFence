@@ -8,26 +8,42 @@ const SYNCHRONIZE: u32 = 0x0010_0000;
 
 windows_core::link!("kernel32.dll" "system" fn GetProcessTimes(process: HANDLE, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> windows_core::BOOL);
 windows_core::link!("kernel32.dll" "system" fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> windows_core::BOOL);
+windows_core::link!("kernel32.dll" "system" fn TerminateProcess(process: HANDLE, code: u32) -> windows_core::BOOL);
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
 /// Blocks until the process with `pid` exits, then returns its exit code and how long it ran.
-/// Returns `None` at once if it cannot be opened.
-pub fn wait_for_process_exit(pid: u32) -> Option<(u32, std::time::Duration)> {
+/// Returns `None` at once if it cannot be opened. A process whose crash dump was begun and is
+/// not written `dump_limit` later (`crashlog::dump_events`) is ended here, with the exit code
+/// `crashlog::DUMP_STUCK`: the third value says so.
+pub fn wait_for_process_exit(
+    pid: u32,
+    dump_limit: std::time::Duration,
+) -> Option<(u32, std::time::Duration, bool)> {
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const SECOND: u32 = WAIT_OBJECT_0 as u32 + 1;
     let (mut code, mut created, mut exited, mut unused) = (0u32, 0u64, 0u64, 0u64);
     // SAFETY: plain FFI calls; FILETIMEs are written as u64 (same layout); the handle is
     // closed afterwards.
     unsafe {
-        let h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        let access = SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE;
+        let h = OpenProcess(access, false, pid);
         if h.0.is_null() {
             return None;
         }
+        let [begun, done] = crate::crashlog::dump_events(pid);
+        // Its end; or its dump begun, and then its end or the dump written, in time.
+        let stuck = WaitForMultipleObjects(&[h, begun], false, INFINITE) == SECOND
+            && WaitForMultipleObjects(&[h, done], false, dump_limit.as_millis() as u32)
+                == WAIT_TIMEOUT as u32
+            && TerminateProcess(h, crate::crashlog::DUMP_STUCK).as_bool();
         let _ = WaitForSingleObject(h, INFINITE);
+        let _ = (CloseHandle(begun), CloseHandle(done));
         let ok = GetExitCodeProcess(h, &mut code).as_bool()
             && GetProcessTimes(h, &mut created, &mut exited, &mut unused, &mut unused).as_bool();
         let _ = CloseHandle(h);
         // FILETIME counts 100 ns intervals.
         let ran = std::time::Duration::from_nanos(exited.saturating_sub(created) * 100);
-        ok.then_some((code, ran))
+        ok.then_some((code, ran, stuck))
     }
 }
 
@@ -96,7 +112,6 @@ pub fn private_std_pipes() -> Option<(std::fs::File, std::fs::File)> {
 /// Ends this process at once with `code`, without running anything of the modules loaded in it
 /// (`std::process::exit` runs their unload code, which waits for locks a hung thread may hold).
 pub fn end_now(code: u32) -> ! {
-    windows_core::link!("kernel32.dll" "system" fn TerminateProcess(process: HANDLE, code: u32) -> windows_core::BOOL);
     // SAFETY: plain FFI call on this process's pseudo handle.
     unsafe {
         let _ = TerminateProcess(GetCurrentProcess(), code);
