@@ -14,6 +14,24 @@ use windows_core::PCWSTR;
 
 static DUMP_DIR: OnceLock<PathBuf> = OnceLock::new();
 static INSTANCE: OnceLock<String> = OnceLock::new();
+/// The exit code of a process the watchdog ended because its crash dump did not finish.
+pub const DUMP_STUCK: u32 = 0xCFFF_FFFE;
+/// This process' [`dump_events`], as numbers (a handle is no `Sync` value).
+static DUMP_EVENTS: OnceLock<[usize; 2]> = OnceLock::new();
+
+/// The two events of process `pid`'s crash dump, made or opened: the first is set when its
+/// crash filter begins the dump, the second when the dump is written. The dump's writer runs
+/// inside the crashing process, stops its other threads and can then wait for good for a lock
+/// one of them holds (the loader's, the heap's): nothing in the process can end it then, so
+/// the watchdog waits on these events and ends a process whose dump does not finish.
+pub fn dump_events(pid: u32) -> [HANDLE; 2] {
+    ["begun", "done"].map(|step| {
+        let name = to_wide(&format!("Local\\PecoFence-dump-{step}-{pid}"));
+        // SAFETY: the name is NUL-terminated and outlives the call.
+        unsafe { CreateEventW(None, true, false, PCWSTR(name.as_ptr())) }
+    })
+}
+
 /// Runs first when a crash is handled, before the dump, which takes up to seconds to write.
 pub static FIRST: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 /// Debug builds: the module the crash line names as the faulting one instead of the real one.
@@ -33,6 +51,8 @@ pub fn fake_faulting_module(module: &str) {
 pub fn install(dump_dir: PathBuf, instance: &str) {
     let _ = DUMP_DIR.set(dump_dir);
     let _ = INSTANCE.set(instance.to_string());
+    // SAFETY: plain FFI call.
+    let _ = DUMP_EVENTS.set(dump_events(unsafe { GetCurrentProcessId() }).map(|e| e.0 as usize));
     // SAFETY: registering a plain extern "system" callback.
     unsafe {
         // The generated wrapper takes `Option<LPTOP_LEVEL_EXCEPTION_FILTER>`, itself an Option.
@@ -206,7 +226,21 @@ unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
     if let Some(first) = FIRST.get() {
         first();
     }
+    let step = |at: usize| {
+        if let Some(events) = DUMP_EVENTS.get() {
+            // SAFETY: an event of this process, never closed.
+            let _ = unsafe { SetEvent(HANDLE(events[at] as _)) };
+        }
+    };
+    step(0);
+    // Debug builds: `PECOFENCE_TEST_DUMP_STUCK` keeps the dump from ever returning, as when
+    // its writer waits for a lock (test scripts).
+    #[cfg(debug_assertions)]
+    while std::env::var_os("PECOFENCE_TEST_DUMP_STUCK").is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
     let dump = write_dump(info);
+    step(1);
     let frames = walk(ctx);
     let access = fault.map(|(kind, _)| match kind {
         0 => "read",
