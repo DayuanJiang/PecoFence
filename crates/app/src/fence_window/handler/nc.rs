@@ -72,6 +72,18 @@ pub(super) fn on_nchittest(
     let HandlerCtx { view, .. } = h;
     let x = msg::lo_i16(lparam);
     let y = msg::hi_i16(lparam);
+    // The Start menu in front: this fence takes the press that may follow as an ordinary window.
+    if anchor::follow_shell_flyout(&[hwnd]) > 0 {
+        let front = desktop::foreground_window();
+        tracing::info!(
+            fence = %h.fence_id,
+            no_activate = desktop::ex_style(hwnd) & style::EX_NOACTIVATE != 0,
+            front_class = %desktop::class_name(front),
+            front_band = desktop::window_band(front),
+            button_down = window::primary_button_down_async(),
+            "hit test: the fence's no-activate style follows the window in front"
+        );
+    }
     // WindowFromPoint & friends send WM_NCHITTEST synchronously while another
     // arm may hold the borrow: degrade to HTCLIENT instead of panicking.
     let Ok(guard) = view.try_borrow() else {

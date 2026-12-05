@@ -659,8 +659,8 @@ pub enum Command {
     /// once, so its dimmer and the floating fences do not cover the question.
     PeekDropElsewhere,
     /// A mouse button went down in a fence during a Peek while the search box had the keyboard
-    /// (feedback #240): the keyboard goes to the dimmer, which hands the keys a fence uses
-    /// (Delete, F2, Ctrl+C / X / V, Enter, the arrows) on to that fence.
+    /// (feedback #240) or no window had it: the keyboard goes to the dimmer, which hands the
+    /// keys a fence uses (Delete, F2, Ctrl+C / X / V, Enter, the arrows) on to that fence.
     PeekKeysToFence,
     /// Text typed during a Peek while the search box did not have the keyboard: opens the
     /// box with it, or adds it to the box, which takes the keyboard.
