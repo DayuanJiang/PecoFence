@@ -118,6 +118,14 @@ pub struct Permissions {
     pub location: bool,
     /// A web page may use WebRTC: direct connections to other computers, at any address.
     pub webrtc: bool,
+    /// A web page's `<audio>` and `<video>` may play from any internet address (internet radios,
+    /// streams): not `network`'s hosts, which a radio list cannot name ahead. Only the media
+    /// elements: a script's own requests stay held to `network`.
+    pub streams: bool,
+    /// A web page may take the keyboard's media keys (play/pause, next, previous, stop) while it
+    /// plays (`pf.mediakeys`, event `mediakey`): the browser's own handling of them is off in
+    /// PecoFence, as the pages share one browser and the keys cannot go to some of them only.
+    pub mediakeys: bool,
 }
 
 /// `local`: services `pf.http` may reach outside the internet (plain http too, never through a
@@ -326,6 +334,8 @@ impl Permissions {
             self.microphone,
             self.location,
             self.webrtc,
+            self.streams,
+            self.mediakeys,
         ];
         let mut used: Vec<&'static str> = (API3_FIELDS.into_iter().zip(flags))
             .filter_map(|(f, u)| u.then_some(f))
@@ -337,7 +347,10 @@ impl Permissions {
                 self.commands.iter().any(|c| c.key.is_some()),
                 "command keys",
             ),
-            (hosts.any(|h| !host_of_api2(h)), "IP or dotless hosts"),
+            (
+                hosts.any(|h| !host_of_api2(h)),
+                "IP, dotless or wildcard hosts",
+            ),
             (
                 self.system.iter().any(|s| !program_of_api2(s)),
                 "scripts in system",
@@ -355,7 +368,7 @@ impl Permissions {
 
 /// The permissions interface 3 brought: a manifest using any of them must say `api: 3`, so that
 /// PecoFence 0.5.0 (which would not see them) shows 需要更新 PecoFence instead of installing it.
-pub const API3_FIELDS: [&str; 7] = [
+pub const API3_FIELDS: [&str; 9] = [
     "screen",
     "pointer",
     "focus",
@@ -363,6 +376,8 @@ pub const API3_FIELDS: [&str; 7] = [
     "microphone",
     "location",
     "webrtc",
+    "streams",
+    "mediakeys",
 ];
 /// The most local ports interface 2 allowed (more need interface 3).
 pub const LOCAL_PORTS_API2: usize = 4;
@@ -709,6 +724,27 @@ pub fn valid_network_host(host: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
+/// A host of `network` for every name under a domain (interface 3): `*.archive.org` is
+/// `ia800.us.archive.org` and `a.b.archive.org`, not `archive.org` itself. What follows `*.` is an
+/// internet name of two parts or more (no `*.org`), never of this computer or the local network.
+pub fn valid_wildcard_host(host: &str) -> bool {
+    host.strip_prefix("*.")
+        .is_some_and(|rest| valid_host(rest) && network_local_class(rest).is_none())
+}
+
+/// Whether the `network` host `declared` (a name, an address or a `*.` wildcard) is `host`, a
+/// host as a request writes it.
+pub fn network_host_is(declared: &str, host: &str) -> bool {
+    match declared.strip_prefix("*.") {
+        Some(domain) => {
+            let host = host.to_ascii_lowercase();
+            host.strip_suffix(domain)
+                .is_some_and(|before| before.len() > 1 && before.ends_with('.'))
+        }
+        None => declared.eq_ignore_ascii_case(host),
+    }
+}
+
 /// Which local rules a request to `network` host `host` goes by (interface 3): `loopback` for
 /// this computer (`localhost`, 127/8, `[::1]`), `lan` for the local network (a private,
 /// link-local or 100.64/10 address, a name without a dot, a name under `.local`, `.lan`,
@@ -740,6 +776,20 @@ pub fn page_reaches(host: &str) -> bool {
         return crate::web_address::public_ip(host);
     }
     network_local_class(host).is_none()
+}
+
+/// Whether a media element of a page with `streams` may ask for `url`: an http or https address
+/// of the internet. One whose own text names this computer or the local network (`localhost`, a
+/// name without a dot or under `.local`, an IP address that is not public: loopback, private,
+/// link-local, 100.64/10, `::1`, fd00::/8, fe80::/10, 0.0.0.0) is refused before the browser
+/// connects: WebView2 would ask about it in the fence with a prompt of its own, which no
+/// manifest answers. An internet name that resolves to such an address is not seen here.
+pub fn stream_reaches(url: &str) -> bool {
+    use crate::web_address::{WebAddress, public_ip, read_ip};
+    WebAddress::parse(url).is_some_and(|a| match read_ip(&a.host) {
+        Some(_) => public_ip(&a.host),
+        None => network_local_class(&a.host).is_none(),
+    })
 }
 
 /// The kinds of program `system` may name: a program, and (interface 3) a batch file, which
@@ -864,7 +914,7 @@ pub fn check_manifest(m: &Manifest) -> Result<(), String> {
     if m.api < 3 && !newer3.is_empty() {
         return Err(format!("{}: {} need api 3", m.id, newer3.join(", ")));
     }
-    let network_ok = |h: &String| valid_host(h) || valid_network_host(h);
+    let network_ok = |h: &String| valid_host(h) || valid_network_host(h) || valid_wildcard_host(h);
     if p.network.len() > 20 || !p.network.iter().all(network_ok) {
         return Err(format!("{}: bad network hosts", m.id));
     }
@@ -1097,8 +1147,8 @@ pub fn page_url(commit: &str, id: &str) -> String {
 /// Interface 2: a command or a kind of drop or a program of `apps` not there before, `launch`
 /// turned on, `media` from none to read to control, `folders` from none to read to readwrite,
 /// a class and port of `local` not there before (`loopback` and `lan` apart). Interface 3:
-/// `screen`, `pointer`, `focus`, `camera`, `microphone`, `location` or `webrtc` turned on,
-/// `folders` up to `any`, a command's `key` added or changed.
+/// `screen`, `pointer`, `focus`, `camera`, `microphone`, `location`, `webrtc`, `streams` or
+/// `mediakeys` turned on, `folders` up to `any`, a command's `key` added or changed.
 pub fn more_permissions(old: &Permissions, new: &Permissions) -> Vec<&'static str> {
     let old_ports = old.local.ports();
     let new_port = new.local.ports().iter().any(|p| !old_ports.contains(p));
@@ -1123,6 +1173,8 @@ pub fn more_permissions(old: &Permissions, new: &Permissions) -> Vec<&'static st
         ("microphone", on(old.microphone, new.microphone)),
         ("location", on(old.location, new.location)),
         ("webrtc", on(old.webrtc, new.webrtc)),
+        ("streams", on(old.streams, new.streams)),
+        ("mediakeys", on(old.mediakeys, new.mediakeys)),
         ("commands", new_command),
         ("drop", added(&old.drop, &new.drop)),
         ("launch", new.launch && !old.launch),
@@ -1571,6 +1623,33 @@ mod tests {
         ] {
             assert!(with("network", json!([ok])).is_ok(), "{ok}");
         }
+        // A name under a domain (api 3): `*.` and an internet name of two parts or more.
+        for ok in ["*.archive.org", "*.us.archive.org", "*.a-b.co.uk"] {
+            assert!(with("network", json!([ok])).is_ok(), "{ok}");
+        }
+        for bad in [
+            "*.org",
+            "*archive.org",
+            "*.*.org",
+            "a.*.archive.org",
+            "*.Archive.org",
+            "*.192.168.1",
+            "*.nas",
+            "*.local",
+            "*.foo.local",
+            "*.lan.internal",
+            "*.",
+            "*.-a.org",
+        ] {
+            assert!(with("network", json!([bad])).is_err(), "{bad}");
+        }
+        assert!(
+            check_manifest(&manifest(
+                |v| v["permissions"]["network"] = json!(["*.archive.org"])
+            ))
+            .is_err(),
+            "a wildcard host needs api 3"
+        );
         for bad in [
             "[FD00::1]",
             "[fd00:0::1]",
@@ -1917,6 +1996,8 @@ mod tests {
             json!({ "microphone": true }),
             json!({ "location": true }),
             json!({ "webrtc": true }),
+            json!({ "streams": true }),
+            json!({ "mediakeys": true }),
         ];
         assert_eq!(new.len(), API3_FIELDS.len());
         for (p, field) in new.iter().zip(API3_FIELDS) {
@@ -1939,9 +2020,13 @@ mod tests {
             ),
             (
                 json!({ "network": ["192.168.1.20"] }),
-                "IP or dotless hosts",
+                "IP, dotless or wildcard hosts",
             ),
-            (json!({ "links": ["nas"] }), "IP or dotless hosts"),
+            (
+                json!({ "network": ["*.archive.org"] }),
+                "IP, dotless or wildcard hosts",
+            ),
+            (json!({ "links": ["nas"] }), "IP, dotless or wildcard hosts"),
             (
                 json!({ "system": ["C:\\Tools\\backup.cmd"] }),
                 "scripts in system",
@@ -2120,6 +2205,62 @@ mod tests {
             fence_settings(&m, saved.as_object().unwrap()),
             json!({ "host": null })
         );
+    }
+
+    #[test]
+    fn a_wildcard_host_is_every_name_under_its_domain_but_the_domain() {
+        assert!(network_host_is("*.archive.org", "ia800.us.archive.org"));
+        assert!(network_host_is("*.archive.org", "dn711308.ca.archive.org"));
+        assert!(network_host_is("*.archive.org", "A.Archive.ORG"));
+        for no in [
+            "archive.org",
+            "evilarchive.org",
+            "archive.org.evil.com",
+            ".archive.org",
+            "x.archive.org.x",
+        ] {
+            assert!(!network_host_is("*.archive.org", no), "{no}");
+        }
+        assert!(network_host_is("archive.org", "ARCHIVE.org"));
+        assert!(!network_host_is("archive.org", "a.archive.org"));
+        // The page may reach it (its CSP and Connection-Allowlist list it).
+        assert!(page_reaches("*.archive.org"));
+    }
+
+    #[test]
+    fn a_stream_reaches_the_internet_and_no_address_of_this_computer_or_the_local_network() {
+        for ok in [
+            "http://icecast.radiofrance.fr/franceinfo-hifi.aac",
+            "https://stream.example.com:8443/live?x=1",
+            "http://8.8.8.8:8000/radio.mp3",
+            "https://[2606:2800::1]/a.ogg",
+            "http://local.example.com/a.mp3",
+        ] {
+            assert!(stream_reaches(ok), "{ok}");
+        }
+        for no in [
+            "http://localhost:8017/radio.wav",
+            "http://127.0.0.1:8017/radio.wav",
+            "https://127.1.2.3/",
+            "http://[::1]:8000/a",
+            "http://10.0.0.5/a.mp3",
+            "http://172.16.0.9:8000/a",
+            "http://172.31.47.135:8017/radio.wav",
+            "http://192.168.1.20/a",
+            "http://169.254.1.1/a",
+            "http://100.101.1.2/a",
+            "http://[fd00::1]/a",
+            "http://[fe80::1]/a",
+            "http://[::ffff:127.0.0.1]/a",
+            "http://0.0.0.0:8017/a",
+            "http://nas/a.mp3",
+            "http://player.local/a.mp3",
+            "http://user@127.0.0.1/a",
+            "ftp://example.com/a.mp3",
+            "pecofence-plugin://demo/a.mp3",
+        ] {
+            assert!(!stream_reaches(no), "{no}");
+        }
     }
 
     #[test]

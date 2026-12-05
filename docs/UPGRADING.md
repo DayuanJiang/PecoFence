@@ -205,6 +205,17 @@ value came from (`menu style at start`: `source=Default`, `MigratedOnce` or `Cho
 removes is back while 0.5.4 runs. Nothing else of the later version is lost there: 0.5.4 opens
 its configuration with everything in it.
 
+## Going back to 0.5.5
+
+A web plugin that plays the files of a picked folder, internet radios, or takes the keyboard's
+media keys (`pf.folder.url`, `pf.folder.pickFile`, the permissions `streams` and `mediakeys`, a
+`network` host written `*.example.com`) needs the version after 0.5.5 and says so in
+`minPecoFence`. 0.5.5 and earlier do not install such a plugin from the store (需要更新 PecoFence).
+One that is already installed stays, and 0.5.5 starts its page without those calls: a file of a
+folder does not play, a radio is refused, the media keys stay with the other programs. A plugin
+whose `network` names a `*.` host does not start at all there. Nothing of it is lost: back in the
+later version it works as before, with the folders that were picked.
+
 ## Going back to an earlier version from a later one
 
 Versions after 0.3.1 record at every save which version made it (`savedBy` in

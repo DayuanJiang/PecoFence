@@ -1,0 +1,32 @@
+{
+  "id": "mfiles",
+  "version": "1.0.0",
+  "api": 3,
+  "layer": "web",
+  "name": {
+    "en": "Media files test",
+    "zh-CN": "媒体文件测试"
+  },
+  "description": {
+    "en": "A test web plugin for pf.folder.url, pf.folder.pickFile, streams, mediakeys and wildcard hosts.",
+    "zh-CN": "测试用的网页插件：pf.folder.url、pf.folder.pickFile、streams、mediakeys 和通配主机。"
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.5",
+  "permissions": {
+    "network": [
+      "example.org"
+    ],
+    "folders": "read",
+    "streams": true,
+    "mediakeys": true,
+    "local": {
+      "loopback": [
+        {
+          "port": 8017,
+          "app": "stand-in"
+        }
+      ]
+    }
+  }
+}

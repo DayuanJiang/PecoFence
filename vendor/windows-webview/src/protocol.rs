@@ -89,6 +89,8 @@ impl WebResourceRequest {
 /// correctly.
 pub struct WebResourceResponse {
     body: Vec<u8>,
+    /// Read by the browser as it takes the answer, in place of `body`.
+    stream: Option<IStream>,
     status_code: i32,
     reason_phrase: String,
     headers: Vec<(String, String)>,
@@ -99,10 +101,23 @@ impl WebResourceResponse {
     pub fn new(body: impl Into<Vec<u8>>) -> Self {
         Self {
             body: body.into(),
+            stream: None,
             status_code: 200,
             reason_phrase: "OK".to_string(),
             headers: Vec::new(),
         }
+    }
+
+    /// Serves the COM stream `stream` (an `IStream` pointer, whose reference this takes over)
+    /// in place of the body: the browser reads it as it needs it, so an answer as long as a
+    /// film is never held in memory.
+    ///
+    /// # Safety
+    ///
+    /// `stream` must be a valid `IStream` pointer that nothing else releases.
+    pub unsafe fn stream(mut self, stream: *mut core::ffi::c_void) -> Self {
+        self.stream = Some(unsafe { Interface::from_raw(stream) });
+        self
     }
 
     /// Sets the HTTP status code and reason phrase, for example `404` and
@@ -125,10 +140,12 @@ impl WebResourceResponse {
     }
 
     unsafe fn into_response(
-        self,
+        mut self,
         environment: &ICoreWebView2Environment,
     ) -> Result<ICoreWebView2WebResourceResponse> {
-        let stream = if self.body.is_empty() {
+        let stream = if let Some(stream) = self.stream.take() {
+            Some(stream)
+        } else if self.body.is_empty() {
             None
         } else {
             unsafe { SHCreateMemStream(self.body.as_ptr(), self.body.len() as u32) }
