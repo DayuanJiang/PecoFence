@@ -361,7 +361,8 @@ mod tests {
     #[test]
     fn an_address_is_the_same_for_a_file_and_needs_its_name() {
         let mut files = Files::default();
-        let path = PathBuf::from(r"C:\Music\Café del Mar - 01.mp3");
+        // Joined, not written with backslashes: on the dev box (Linux) a backslash is no separator.
+        let path = Path::new("Music").join("Café del Mar - 01.mp3");
         let a = files.add(path.clone());
         assert_eq!(a, "_files/1/Caf__del_Mar_-_01.mp3");
         assert_eq!(files.add(path.clone()), a);
@@ -373,7 +374,7 @@ mod tests {
         // A number is never used twice.
         assert!(
             files
-                .add(PathBuf::from(r"C:\Music\b.mp3"))
+                .add(Path::new("Music").join("b.mp3"))
                 .starts_with("_files/2/")
         );
     }
