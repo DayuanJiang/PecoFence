@@ -277,6 +277,7 @@ shellhost-commands 3   ec2    release shellhost-fault.ps1            --extra @sh
 shellhost-late     3   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=L
 shellhost-sheets   2   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=P
 shellhost-sendto   3   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=S
+shellhost-busy     2   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=R
 shellhost-elevated 1   manual release shellhost-fault.ps1            --extra @shellext --var Part=V
 owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scripts/wintest/assets/old-examples
 script-cells       1   ec2    release pr223-cells.ps1

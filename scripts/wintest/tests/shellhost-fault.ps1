@@ -35,11 +35,16 @@
 #      whole (needs 3 GB free)
 #   V  PecoFence run elevated (a Hyper-V guest: run-hyperv.sh --elevated --var Part=V): the
 #      helper is elevated, a menu and 属性 work
+#   R  a right-click 0.3 s after a command of the menu helper (written by the app builder): after
+#      创建快捷方式, three times, and after 属性 of two files the same helper builds the next menu
+#      without a wait; after a command that left a window open (window.txt) the helper says
+#      busy, is retired and a new one builds the menu, and it ends by itself when the window
+#      is closed; while a command has not returned (msgbox.txt) the helper is not asked at all
 # A UAC prompt from a Windows entry: tests/284-uac-prompt.ps1 (its way "a Windows entry of the
 # menu"). A second monitor at another scale: by hand, with mon2.ps1.
-# Parts: run.sh --var Part=E ... (default: EHWTCLP). About 14 minutes in all.
+# Parts: run.sh --var Part=E ... (default: EHWTCLPR). About 16 minutes in all.
 $PfAllowLogErrors = $true
-if (-not $Part) { $Part = 'EHWTCLP' }
+if (-not $Part) { $Part = 'EHWTCLPR' }
 trap { PfTrap $_; continue }
 
 $ExtDir = "$PfRun\ext"
@@ -101,7 +106,7 @@ function ShStart([string]$Arm = '', [string[]]$More = @()) {
   Remove-Item $ShMarker, $ShStamp, "$env:LOCALAPPDATA\PecoFence\crash-*.dmp" -ErrorAction SilentlyContinue
   Get-ChildItem -LiteralPath $PfDesk -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'sh *' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
   ExtForget
-  foreach ($f in 'fault.txt', 'popup.txt', 'drawn.txt', 'print.txt', 'msgbox.txt') { ExtSet $f }
+  foreach ($f in 'fault.txt', 'popup.txt', 'drawn.txt', 'print.txt', 'msgbox.txt', 'window.txt') { ExtSet $f }
   ExtSet 'fault.txt' $Arm
   $script:ShN++
   $n = $script:ShN
@@ -504,6 +509,86 @@ if ($dll -and $Part -match 'V') {
   $sheet = $null; for ($i = 0; $i -lt 40 -and -not $sheet; $i++) { Start-Sleep -Milliseconds 200; $sheet = @(ProcTops '#32770' 'pecofence-shell' | Where-Object { [W]::Title($_) -match 'Properties' }) | Select-Object -First 1 }
   Check 'V 属性 opens' ([bool]$sheet) "sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' })"
   if ($sheet) { [W]::PostMessageW($sheet, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+}
+
+if ($dll -and $Part -match 'R') {
+  Case 'R a right-click right after a command of the menu helper'
+  function RAll($regex) { return @(Get-Content (PfLogPath) -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match $regex }) }
+  function RTail($line, $from) { if ("$line" -match "($from.*)$") { return $Matches[1] }; return "$line" }
+  # A right-click at a point found before, so that it comes 0.3 s after the choice and no later.
+  function RClickAt($p) { $sw = [Diagnostics.Stopwatch]::StartNew(); [G]::RClick($p[0], $p[1]); $m = MenuWin 9; $script:ShMs = [int]$sw.ElapsedMilliseconds; if ($m -ne [IntPtr]::Zero) { Start-Sleep -Milliseconds 400 }; return $m }
+  # The window the test extension's command leaves open: a visible window of that title, zero when none.
+  function RWin($sec = 6) { for ($i = 0; $i -lt $sec * 5; $i++) { $h = [G]::FindWindowW([NullString]::Value, 'PF stays'); if ($h -ne [IntPtr]::Zero -and [G]::IsWindowVisible($h)) { return $h }; Start-Sleep -Milliseconds 200 }; return [IntPtr]::Zero }
+
+  # 1. A command that opens no window: the helper that ran it builds the next menu, warm.
+  ShStart
+  ExtForget
+  $second = ShPt $script:ShNames[1]
+  $times = @(); $own = @(); $idle = @()
+  foreach ($round in 1..3) {
+    $m = ShOpen 'file'
+    $line = ShLog 'item menu built'; if ($line -match ' ms=(\d+)') { $idle += [int]$Matches[1] }
+    $picked = MenuPick '^Create shortcut$' $m
+    Start-Sleep -Milliseconds 300
+    $m = RClickAt $second; $times += $script:ShMs; $texts = ShTexts $m; ShClose
+    $line = ShLog 'item menu built'; if ($line -match ' ms=(\d+)') { $own += [int]$Matches[1] }
+    Start-Sleep -Seconds 3
+  }
+  $asked = RAll 'shell helper: asked again right after its command'
+  $free = @($asked | Where-Object { $_ -match 'busy=false' }).Count
+  $by = @(ExtPids)
+  Check 'R 0.3 s after 创建快捷方式 returned the same helper builds the next menu, three times' ((ShSame) -and $picked -and $asked.Count -eq 3 -and $free -eq 3 -and $by.Count -eq 1 -and @(RAll 'shell helper started').Count -eq 1 -and @(RAll 'shell helper retired').Count -eq 0 -and (ShWhole $texts)) "asked again: $($asked.Count), not busy: $free; menus built by $($by -join ' '); helpers started: $(@(RAll 'shell helper started').Count), retired: $(@(RAll 'shell helper retired').Count); last menu: $texts"
+  $slower = 0; for ($k = 0; $k -lt 3; $k++) { if ($own[$k] -gt $idle[$k] + 100) { $slower++ } }
+  Check 'R those menus do not wait for the helper''s idle: built as fast as a menu that meets an idle helper' ($own.Count -eq 3 -and $idle.Count -eq 3 -and $slower -eq 0 -and @($times | Where-Object { $_ -le 800 }).Count -eq 3) "built in $($own -join ', ') ms 0.3 s after the entry returned, in $($idle -join ', ') ms with the helper idle (the program's own log; the test extension is in every menu here); from the click to the menu window: $($times -join ', ') ms (the steps look every 100 ms)"
+
+  # 2. 属性 of two files from the menu runs in a process of its own: the menu helper is not held.
+  ShStart
+  ExtForget
+  $folder = ShPt $script:ShNames[2]
+  $m = ShOpen 'two'; $picked = MenuPick '^Properties' $m
+  Start-Sleep -Milliseconds 300
+  $m = RClickAt $folder; $ms = $script:ShMs; $texts = ShTexts $m; ShClose
+  $sheet = $null; for ($i = 0; $i -lt 40 -and -not $sheet; $i++) { $sheet = @(ProcTops '#32770' 'pecofence-shell' | Where-Object { [W]::Title($_) -match 'Properties' }) | Select-Object -First 1; if (-not $sheet) { Start-Sleep -Milliseconds 200 } }
+  $by = @(ExtPids)
+  Check 'R 0.3 s after 属性 of two files was chosen the same helper builds the next menu, and the sheet stays' ((ShSame) -and $picked -and (ShWhole $texts) -and $by.Count -eq 1 -and @(RAll 'shell helper started').Count -eq 1 -and @(RAll 'shell helper retired').Count -eq 0 -and $sheet) "menu after $ms ms, built by $($by -join ' '); helpers started: $(@(RAll 'shell helper started').Count), retired: $(@(RAll 'shell helper retired').Count); sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' }); menu: $texts"
+  foreach ($w in @([W]::Tops('#32770') | Where-Object { [W]::Title($_) -match 'Properties' })) { [W]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+
+  # 3. A command that leaves a window of the helper open and returns: the helper says busy.
+  ShStart
+  ExtForget; ExtSet 'window.txt' '1'
+  $second = ShPt $script:ShNames[1]
+  $m = ShOpen 'file'; $picked = MenuPick '^PF fault test' $m
+  $win = RWin
+  Start-Sleep -Milliseconds 300
+  $first = @(ExtPids) | Select-Object -Last 1
+  $m = RClickAt $second; $ms = $script:ShMs; $texts = ShTexts $m; ShClose
+  $asked = RAll 'shell helper: asked again right after its command' | Select-Object -Last 1
+  $retired = RAll 'shell helper retired' | Select-Object -Last 1
+  $now = @(ExtPids) | Select-Object -Last 1
+  $still = ((RWin 1) -ne [IntPtr]::Zero)
+  Check 'R a window the command left open: the helper says busy, a new one builds the menu inside the click, the window stays' ((ShSame) -and $picked -and $win -ne [IntPtr]::Zero -and $asked -match 'busy=true' -and $retired -match 'busy with what its command started' -and $now -and $now -ne $first -and (ShWhole $texts) -and $ms -le 5500 -and $still) "window: $(if ($win -ne [IntPtr]::Zero) { "$([W]::ProcOf($win)) '$([L]::Text($win))'" } else { 'none' }), still there=$still; log: $(RTail $asked 'shell helper: asked'); $(RTail $retired 'shell helper retired'); first menu by $first, the next by $now after $ms ms: $texts"
+  $w = RWin 1; if ($w -ne [IntPtr]::Zero) { [W]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+  Start-Sleep -Seconds 3
+  $ended = RAll 'shell helper ended' | Select-Object -Last 1
+  Check 'R when that window is closed the retired helper ends itself, and that is no death' ($ended -match 'retired=true' -and $ended -match 'death=false' -and @(RAll 'shell helper ended.*death=true').Count -eq 0) (RTail $ended 'shell helper ended')
+  ExtSet 'window.txt'
+
+  # 4. A command that has not returned (its message box is open): the helper is not asked at all.
+  ShStart
+  ExtForget; ExtSet 'msgbox.txt' '1'
+  $second = ShPt $script:ShNames[1]
+  $m = ShOpen 'file'; $picked = MenuPick '^PF fault test' $m
+  $box = $null; for ($i = 0; $i -lt 30 -and -not $box; $i++) { Start-Sleep -Milliseconds 200; $box = @([W]::Tops('#32770') | Where-Object { [W]::Title($_) -eq 'PF fault test' }) | Select-Object -First 1 }
+  Start-Sleep -Milliseconds 300
+  $first = @(ExtPids) | Select-Object -Last 1
+  $m = RClickAt $second; $ms = $script:ShMs; $texts = ShTexts $m; ShClose
+  $retired = RAll 'shell helper retired' | Select-Object -Last 1
+  $now = @(ExtPids) | Select-Object -Last 1
+  $still = [bool](@([W]::Tops('#32770') | Where-Object { [W]::Title($_) -eq 'PF fault test' }).Count)
+  Check 'R a command that has not returned: the helper is retired without being asked, a new one builds the menu, the box stays' ((ShSame) -and $picked -and $box -and $retired -match 'busy at the next menu' -and @(RAll 'asked again right after its command').Count -eq 0 -and $now -and $now -ne $first -and (ShWhole $texts) -and $still) "box still there=$still; log: $(RTail $retired 'shell helper retired'); first menu by $first, the next by $now after $ms ms: $texts"
+  foreach ($w in @([W]::Tops('#32770') | Where-Object { [W]::Title($_) -eq 'PF fault test' })) { [W]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+  ExtSet 'msgbox.txt'
+  Start-Sleep -Seconds 2
 }
 
 Case 'cleanup'
