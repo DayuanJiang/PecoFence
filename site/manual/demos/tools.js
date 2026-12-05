@@ -59,7 +59,7 @@
         SM.drawToggle(SM.toggle(top), true);
         SM.h3(g, '插件');
         const pl = SM.block(g, 'tl-lede', 15, 4);
-        pl.n.textContent = T('插件只能做它列出的事，每个版本都经过自动检查和审查。点一个插件看详情。');
+        pl.n.textContent = T('插件只能做它列出的事。商店插件每个版本都经过检查和审查，本地插件没有。点卡片看详情。');
         // a translation may wrap to a second line: the block grows to the text (layout px)
         pl.n.style.height = 'auto';
         pl.h = Math.max(15, pl.n.offsetHeight + 2);
