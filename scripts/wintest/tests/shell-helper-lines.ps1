@@ -9,11 +9,13 @@
 #   Z  a 发送到 zip job: "done" says busy, the retired helper lives until the zip is whole, says "idle" and ends
 #   V  the single-shot mode: 属性 of one file, of 300 files, of the Recycle Bin and of This PC; a sheet comes to
 #      the front and the process ends when it closes, or at once when its input closes
+#   W  a command that leaves a window open without a count on the process reference (属性 of two files chosen
+#      in the menu): the helper stays busy and a retired one alive until the window closes
 #   C  a packaged command's row comes grey and a "changed" enables or removes it
 #   F  the test extension inside the helper: a crash in QueryContextMenu brings the CRASH line with the DLL's
 #      name before the pipe closes; a hang leaves the request unanswered and the process alive
 #   C and F: run.sh --extra target/wintest-shellext --devmode
-if (-not $Part) { $Part = 'RMZVCF' }
+if (-not $Part) { $Part = 'RMZVWCF' }
 trap { PfTrap $_; continue }
 Add-Type -Namespace Sh -Name Fg -MemberDefinition '[DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);'
 $Helper = "$PfBin\pecofence-shell.exe"
@@ -192,6 +194,22 @@ if ($Part -match 'V') {
   Get-Process SystemSettings -ErrorAction SilentlyContinue | Where-Object { $settings -notcontains $_.Id } | Stop-Process -Force -ErrorAction SilentlyContinue
   $r = ShProps @($file) -CloseInput
   Check 'V a single-shot process with a sheet open ends at once when its input closes' ($r.sheets -eq 1 -and $r.gone -and $r.ms -lt 1500 -and -not @(ProcTops '#32770' 'pecofence-shell').Count) "$($r | ConvertTo-Json -Compress)"
+}
+
+if ($Part -match 'W') {
+  Case 'W a window a command leaves open'
+  $p = ShMenu
+  $b = ShBuild $p 70 @($file, (DeskFile 'sh b.txt'))
+  $a = ShInvoke $p 71 70 (ShRow $b.entries { $_.verb -eq 'properties' }).id
+  $ret = HelperUntil $p { $_.line -eq 'log' -and $_.text -match 'invoke: returned' } 8000
+  $sheet = @(); for ($i = 0; $i -lt 40 -and -not $sheet.Count; $i++) { Start-Sleep -Milliseconds 250; $sheet = @(ProcTops '#32770' 'pecofence-shell') }
+  HelperSend $p '{"request":"retire"}'
+  $early = HelperUntil $p { $_.line -eq 'idle' } 4000
+  $alive = -not $p.HasExited; $still = @(ProcTops '#32770' 'pecofence-shell').Count
+  foreach ($w in $sheet) { [W]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+  $t0 = Get-Date; $idle = HelperUntil $p { $_.line -eq 'idle' } 6000; $gone = $p.WaitForExit(3000)
+  Check 'W a sheet that holds no count on the process reference: no "idle" and no end while it is open, though the helper is retired; both come when it closes' ($a.line -eq 'accepted' -and $ret.text -match 'references=0 ' -and $sheet.Count -eq 1 -and -not $early -and $alive -and $still -eq 1 -and $idle -and $gone) "answer: $($a.line); $($ret.text -replace '^.*returned ', ''); sheets: $($sheet.Count); idle within 4 s of retire: $([bool]$early); alive: $alive, sheet still open: $still; after it closed: idle $([bool]$idle) after $([int]((Get-Date) - $t0).TotalMilliseconds) ms, ended $gone"
+  ShEnd $p
 }
 
 if ($Part -match 'C') {
