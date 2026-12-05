@@ -465,6 +465,22 @@ impl WebFence {
                 })?,
             );
         }
+        // `streams` opens every http and https address to the page's media elements. One of this
+        // computer or the local network is answered here, before the browser connects: WebView2
+        // would ask about it in the fence with a prompt of its own, which the manifest cannot
+        // answer (it is no PermissionRequested).
+        if self.plugin.asks.streams {
+            let id = id.clone();
+            events.push(webview.on_web_resource_requested("http*", move |req| {
+                let uri = req.uri();
+                let web = uri.starts_with("http://") || uri.starts_with("https://");
+                if !web || pecofence_core::plugins::stream_reaches(&uri) {
+                    return None;
+                }
+                tracing::info!(plugin = %id, uri = %short(&uri), "web plugin: an address of this computer or the local network refused");
+                Some(WebResourceResponse::new(Vec::new()).status(403, "Forbidden"))
+            })?);
+        }
         {
             let (id, origin, page, queue) = (
                 id.clone(),

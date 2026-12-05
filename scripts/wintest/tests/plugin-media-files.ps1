@@ -2,7 +2,8 @@
 # address of the page's own origin, whole and by Range, a file longer than the 4 MB an answer holds
 # in memory), pf.folder.pickFile (Windows' file dialog, its title, the folder that becomes a picked
 # folder, what is refused), the permissions streams (a media element at an internet address nobody
-# declared; a script's fetch and a picture stay refused) and mediakeys (the four keys as events,
+# declared plays, one of this computer or the local network is refused at once with no prompt of
+# the browser; a script's fetch and a picture stay refused) and mediakeys (the four keys as events,
 # taken and given back), a network host written *.wikipedia.org, the User-Agent of pf.http, and
 # what Settings says the plugin does. The test plugin assets\media-files is placed four times:
 # mfiles (folders read, streams, mediakeys), mfilesn (neither), mfilesrw (folders readwrite),
@@ -201,25 +202,31 @@ foreach ($no in @(@('a program', "$Media\tool.exe"), @('a page', "$Media\page.ht
 }
 
 Case 'streams: a media element at an address of the page''s choice'
-# This computer's own port: what the page gets, and what shows on screen meanwhile.
+# An address of this computer or the local network: what the page has after 3 s, whether the
+# browser asked in the fence (WebView2 158 has a prompt of its own for such an address, "... wants
+# to access other apps and services on this device", which PecoFence is not asked about), and
+# what the stand-in server saw of it.
 function LocalStream([string]$src, [string]$name) {
+  $seen = @(StandinLines).Count
   Ask "window.t.streamStart('$src')" | Out-Null
-  Start-Sleep -Seconds 4
-  Shot "streams-$name-asked"
-  $allow = OcrFind '^Allow$'
-  $words = if ($allow) { OcrText 420 150 420 280 } else { '' }
+  Start-Sleep -Seconds 3
   $early = "$(Js 'window.streamed')"
-  Log "stream $($src): after 4 s '$early', a prompt of the browser: $([bool]$allow) '$words'"
-  if ($allow) { [G]::Click($allow[0], $allow[1]); Start-Sleep -Milliseconds 500 }
-  $r = "$(JsWait 'window.streamed' 20)"
-  Shot "streams-$name-answered"
-  return @([bool]$allow, $r, $words)
+  $allow = OcrFind '^Allow$'
+  Shot "streams-$name"
+  if ($allow) { [G]::Click($allow[0], $allow[1]); Start-Sleep -Milliseconds 500; JsWait 'window.streamed' 20 | Out-Null }
+  Start-Sleep -Seconds 2
+  $new = @(StandinLines | Select-Object -Skip $seen)
+  Log "stream $($src): after 3 s '$early', a prompt of the browser: $([bool]$allow), the server saw: $($new -join ' ; ')"
+  return @([bool]$allow, $early, $new.Count)
 }
-# WebView2 158 asks by itself, in the fence, before a page reaches this computer or the local
-# network ("... wants to access other apps and services on this device"); PecoFence is not asked.
-# What follows an answer there is logged here and not judged.
-$a = LocalStream "http://127.0.0.1:$Port/radio.wav?note=sent-by-the-page" 'loopback'
-Log "an <audio> at this computer's own port: the browser asked $($a[0]) ('$($a[2])'), then $($a[1]); the server saw: $((StandinLines | Select-Object -Last 2) -join ' ; ')"
+$local = @(@('this computer by its address', "http://127.0.0.1:$Port/radio.wav?note=sent-by-the-page", 'loopback'), @('this computer by its name', "http://localhost:$Port/radio.wav", 'localhost'))
+if ($LanIp) { $local += , @('the local network', "http://${LanIp}:$Port/radio.wav", 'lan') }
+foreach ($t in $local) {
+  $a = LocalStream $t[1] $t[2]
+  Check "with streams an <audio> at $($t[0]) is refused at once: a media error, no prompt of the browser, nothing reaches the server" (-not $a[0] -and $a[1] -like '*: media error*' -and $a[2] -eq 0) "prompt=$($a[0]) '$($a[1])' server lines=$($a[2])"
+}
+$refused = @(PfLogAll | Where-Object { $_ -match 'web plugin: an address of this computer or the local network refused' }).Count
+Check 'the log has a line for each refusal' ($refused -ge $local.Count) "$refused"
 $r = Ask "window.t.stream('https://upload.wikimedia.org/wikipedia/commons/c/c8/Example.ogg')"
 Check 'with streams an <audio> plays from an internet address nobody declared' ("$r" -like '*: loaded *') "$r"
 $r = Ask "window.t.fetchIt('http://127.0.0.1:$Port/data.txt')"

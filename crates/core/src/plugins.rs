@@ -778,6 +778,20 @@ pub fn page_reaches(host: &str) -> bool {
     network_local_class(host).is_none()
 }
 
+/// Whether a media element of a page with `streams` may ask for `url`: an http or https address
+/// of the internet. One whose own text names this computer or the local network (`localhost`, a
+/// name without a dot or under `.local`, an IP address that is not public: loopback, private,
+/// link-local, 100.64/10, `::1`, fd00::/8, fe80::/10, 0.0.0.0) is refused before the browser
+/// connects: WebView2 would ask about it in the fence with a prompt of its own, which no
+/// manifest answers. An internet name that resolves to such an address is not seen here.
+pub fn stream_reaches(url: &str) -> bool {
+    use crate::web_address::{WebAddress, public_ip, read_ip};
+    WebAddress::parse(url).is_some_and(|a| match read_ip(&a.host) {
+        Some(_) => public_ip(&a.host),
+        None => network_local_class(&a.host).is_none(),
+    })
+}
+
 /// The kinds of program `system` may name: a program, and (interface 3) a batch file, which
 /// Rust's `Command` starts through cmd.exe with arguments it can quote safely (or refuses), and
 /// a PowerShell script, which the app starts with System32's powershell.exe.
@@ -2211,6 +2225,42 @@ mod tests {
         assert!(!network_host_is("archive.org", "a.archive.org"));
         // The page may reach it (its CSP and Connection-Allowlist list it).
         assert!(page_reaches("*.archive.org"));
+    }
+
+    #[test]
+    fn a_stream_reaches_the_internet_and_no_address_of_this_computer_or_the_local_network() {
+        for ok in [
+            "http://icecast.radiofrance.fr/franceinfo-hifi.aac",
+            "https://stream.example.com:8443/live?x=1",
+            "http://8.8.8.8:8000/radio.mp3",
+            "https://[2606:2800::1]/a.ogg",
+            "http://local.example.com/a.mp3",
+        ] {
+            assert!(stream_reaches(ok), "{ok}");
+        }
+        for no in [
+            "http://localhost:8017/radio.wav",
+            "http://127.0.0.1:8017/radio.wav",
+            "https://127.1.2.3/",
+            "http://[::1]:8000/a",
+            "http://10.0.0.5/a.mp3",
+            "http://172.16.0.9:8000/a",
+            "http://172.31.47.135:8017/radio.wav",
+            "http://192.168.1.20/a",
+            "http://169.254.1.1/a",
+            "http://100.101.1.2/a",
+            "http://[fd00::1]/a",
+            "http://[fe80::1]/a",
+            "http://[::ffff:127.0.0.1]/a",
+            "http://0.0.0.0:8017/a",
+            "http://nas/a.mp3",
+            "http://player.local/a.mp3",
+            "http://user@127.0.0.1/a",
+            "ftp://example.com/a.mp3",
+            "pecofence-plugin://demo/a.mp3",
+        ] {
+            assert!(!stream_reaches(no), "{no}");
+        }
     }
 
     #[test]
