@@ -1047,6 +1047,7 @@
   "菜单颜色": "Couleur des menus",
   "托盘菜单，以及栅栏和图标的右键菜单": "Le menu de la zone de notification et les menus contextuels des groupes et des icônes",
   "菜单样式": "Style des menus",
+  "栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角": "L’apparence du menu contextuel des groupes et du menu de la zone de notification. « Compact » ressemble au menu contextuel des icônes ; « Windows 11 » a des lignes plus hautes et une surbrillance arrondie",
   "紧凑": "Compact",
   "Windows 10 的菜单都是紧凑样式": "Sous Windows 10, tous les menus sont compacts",
   "高对比度主题下，菜单都是紧凑样式": "Avec un thème à contraste élevé, tous les menus sont compacts",

@@ -828,9 +828,7 @@ pub(super) fn on_lbuttonup(
         if d.open_on_up
             && let Some(it) = v.items.get(d.item)
         {
-            let id = it.id;
-            need_content |= v.begin_launch_dip(&[id], "single click");
-            open_items(v, queue, vec![id]);
+            open_items(v, queue, vec![it.id]);
         }
     }
     if need_content && !v.rolled_up {
@@ -1041,12 +1039,7 @@ pub(super) fn on_lbuttondblclk(
                     items: vec![item.id],
                 });
             } else {
-                let id = item.id;
-                let dips = v.begin_launch_dip(&[id], "double-click");
-                open_items(v, queue, vec![id]);
-                if dips {
-                    let _ = v.redraw_content();
-                }
+                open_items(v, queue, vec![item.id]);
             }
         } else if v.tab_at(x, y).is_some() && !std::mem::take(&mut v.suppress_dblclk) {
             queue.push(Command::ToggleRollUp(fence_id));
