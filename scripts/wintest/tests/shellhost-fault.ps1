@@ -149,7 +149,7 @@ function ShOpen($way = 'file') {
   return $m
 }
 # Where an item of "Sh" is (the fence shows names without their extension).
-function ShPt($file) { return (ItemPt 'Sh' ($file -replace '\.(txt|lnk|cmd|bin)$', '')) }
+function ShPt($file) { $p = ItemPt 'Sh' ($file -replace '\.(txt|lnk|cmd)$', ''); if (-not $p) { $p = ItemPt 'Sh' $file }; return $p }
 function ShTexts($m) { $t = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { 'no menu' }; Log "menu: $t"; return $t }
 # Closes the menu and a Peek with its search.
 function ShClose() {
