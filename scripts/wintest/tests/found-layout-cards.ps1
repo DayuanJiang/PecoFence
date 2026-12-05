@@ -1,0 +1,159 @@
+# The card 「找到了你之前的布局」 (crates/app/src/app/found_layout.rs; feedback #264, GitHub #301)
+# with stand-ins for the earlier copies, on a DEBUG build: a first start takes its language from
+# PECOFENCE_TEST_UI_LANGUAGE there, the only way to see the card in another language than
+# Windows' (it shows before any setting can be changed). The copy under test runs from a folder
+# of its own without --portable and without an instance name, so it reads %APPDATA%\PecoFence;
+# a debug build leaves the startup entry alone. The earlier copies are folders with a
+# configuration the build itself saved: one named by a line in the log of the run before (a
+# portable copy), one where the Store edition keeps its own.
+#   L  the card in each of the eleven languages (crops for a look at the texts)
+#   B  the Store folder alone; both there: the one saved last is offered
+#   T  不用 and 接着用 (at 100 % only: the buttons are clicked by their place)
+# The same steps with released builds as the earlier copies: found-layout.ps1 (manual).
+$Inst = "$PfRun\installed"
+$script:CliExe = "$Inst\pecofence-cli.exe"
+$AppData = "$env:APPDATA\PecoFence"
+$LocalData = "$env:LOCALAPPDATA\PecoFence"
+$Old = "$env:USERPROFILE\Downloads\pecofence-v0.5.4-x64-portable"
+$StoreRoam = "$env:LOCALAPPDATA\Packages\DayuanJiang.PecoFence_0bme5nfnaj27p\LocalCache\Roaming\PecoFence"
+$Titles = [ordered]@{
+  'zh-CN' = '找到了你之前的布局'; 'en' = 'Found your earlier layout'; 'de' = 'Dein früheres Layout wurde gefunden'
+  'ru' = 'Найдено прежнее расположение'; 'ja' = '以前のレイアウトが見つかりました'; 'zh-TW' = '找到了你之前的配置'
+  'ko' = '이전 배치를 찾았습니다'; 'fr' = 'Votre ancienne disposition a été retrouvée'; 'es' = 'Encontramos tu distribución anterior'
+  'pt-BR' = 'Encontramos seu layout anterior'; 'it' = 'Disposizione precedente trovata'
+}
+function QuitUser() {
+  $r = [IntPtr]::Zero
+  $h = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
+  if ($h -ne [IntPtr]::Zero) {
+    [G]::SendMessageTimeoutW($h, 0x11, [IntPtr]0, [IntPtr]1, 2, 5000, [ref]$r) | Out-Null
+    [G]::SendMessageTimeoutW($h, 0x16, [IntPtr]1, [IntPtr]1, 2, 5000, [ref]$r) | Out-Null
+  }
+  for ($i = 0; $i -lt 40 -and (Get-Process pecofence -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
+  Get-Process pecofence, pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force
+  New-Item -ItemType Directory -Force "$PfRun\logs" | Out-Null
+  $n = @(Get-ChildItem "$PfRun\logs\user-*.log" -ErrorAction SilentlyContinue).Count + 1
+  if (Test-Path (UserLog)) { Copy-Item (UserLog) "$PfRun\logs\user-$n.log" }
+}
+function Cards() { return @([W]::Tops('PecoFence.Notice') | Where-Object { [G]::IsWindowVisible($_) }) }
+function CardTitles() { return ((Cards | ForEach-Object { [L]::Text($_) }) -join ' | ') }
+function WaitAnyCard($sec = 12) {
+  for ($i = 0; $i -lt $sec * 5; $i++) { $c = @(Cards); if ($c.Count) { Start-Sleep -Milliseconds 700; return $c[0] }; Start-Sleep -Milliseconds 200 }
+  return [IntPtr]::Zero
+}
+function WaitNoCard($title, $sec = 6) {
+  for ($i = 0; $i -lt $sec * 5; $i++) { if (@(Cards | Where-Object { [L]::Text($_) -eq $title }).Count -eq 0) { return $true }; Start-Sleep -Milliseconds 200 }
+  return $false
+}
+function Found() { return @(Get-Content -LiteralPath (UserLog) -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'found layout' } | ForEach-Object { ($_ -replace '"', '') -replace '^.*found layout: ', '' }) }
+function TreeList($dir) {
+  if (-not (Test-Path -LiteralPath $dir)) { return @() }
+  return @(Get-ChildItem -LiteralPath $dir -Recurse -File -Force | Sort-Object FullName | ForEach-Object { "$($_.FullName.Substring($dir.Length + 1)) | $($_.Length) | $((Get-FileHash -LiteralPath $_.FullName).Hash.Substring(0, 12).ToLower())" })
+}
+function FenceTitles() { return ((@(IpfJson fence list) | Where-Object { $_ -and $_.id } | ForEach-Object { $_.title } | Sort-Object) -join ', ') }
+# A first start of the copy under test in $lang. $Log: the log of the run before names $Old.
+function FirstStartIn($lang, [switch]$Log) {
+  QuitUser
+  Remove-Item -Recurse -Force $AppData -ErrorAction SilentlyContinue
+  Remove-Item -Force "$LocalData\pecofence.log", "$LocalData\pecofence.prev.log" -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force $LocalData | Out-Null
+  if ($Log) {
+    $line = '2026-12-04T03:21:11.512345Z  INFO pecofence::app: config loaded path=' + $Old + '\config\config.json storage="portable" source="config.json" schema=1 first_run=false fences=6'
+    [IO.File]::WriteAllLines("$LocalData\pecofence.log", [string[]]@('2026-12-04T03:21:11.4Z  INFO pecofence::app: process started version="0.5.4"', $line))
+  }
+  Remove-Item Env:\PECOFENCE_INSTANCE, Env:\RUST_LOG -ErrorAction SilentlyContinue
+  $env:PECOFENCE_TEST_UI_LANGUAGE = $lang
+  $env:PECOFENCE_USAGE_URL = 'http://127.0.0.1:9'
+  Start-Process "$Inst\pecofence.exe" -WorkingDirectory $Inst
+  $h = WaitWin 'PecoFence.Control' 30 -Hidden
+  return (WaitAnyCard 15)
+}
+function CardCrop($c, $name) { $r = Rect $c; Crop $name ([Math]::Max(0, $r.L - 12)) ([Math]::Max(0, $r.T - 12)) ($r.R - $r.L + 24) ($r.B - $r.T + 24) | Out-Null }
+
+Case 'setup: a debug build, and two folders with a configuration that has fences of the user''s'
+QuitUser
+Remove-Item -Recurse -Force $AppData, $Old, $StoreRoam, $Inst -ErrorAction SilentlyContinue
+PfStart
+Pf fence create --title Work --rect '400,120,360,260' | Out-Null
+Pf fence create --title Games --rect '800,120,360,260' | Out-Null
+Start-Sleep -Seconds 2
+PfQuit
+foreach ($d in "$Old\config", $StoreRoam) {
+  New-Item -ItemType Directory -Force "$d\backups", "$d\themes" | Out-Null
+  Copy-Item "$PfApp\config\config.json" "$d\config.json" -Force
+  Copy-Item "$PfApp\config\config.json" "$d\backups\2026-12-03.json" -Force
+  Copy-Item "$PfApp\config\config.json" "$d\backups\2026-12-04.json" -Force
+  Set-Content "$d\themes\mine.json" '{ "base": "fluent" }' -Encoding ASCII
+}
+Move-Item $StoreRoam "$PfRun\store-kept"
+New-Item -ItemType Directory -Force $Inst | Out-Null
+Copy-Item "$PfBin\*" $Inst -Force
+Check 'a debug build (the language of a first start can be named), the two folders are made' ($PfDebugBuild -and (Test-Path "$Old\config\config.json") -and (Test-Path "$PfRun\store-kept\config.json")) "debug=$PfDebugBuild"
+
+Case 'L the card in every language'
+$script:Scale = 1.0
+foreach ($lang in $Titles.Keys) {
+  $c = FirstStartIn $lang -Log
+  $t = if ($c -ne [IntPtr]::Zero) { [L]::Text($c) } else { '' }
+  $r = if ($c -ne [IntPtr]::Zero) { Rect $c } else { $null }
+  if ($r) { $script:Scale = ($r.R - $r.L) / 360.0; ParkMouse; CardCrop $c "card-$lang" }
+  $h = if ($r) { [int](($r.B - $r.T) / $script:Scale) } else { 0 }
+  $f = Found
+  Check "$($lang): the card shows with its title in that language, no taller than 260 at 100 %, inside the screen" ($t -eq $Titles[$lang] -and $h -gt 120 -and $h -le 260 -and $r.L -ge 0 -and $r.T -ge 0 -and @($f -match '^search done usable=1 store=false fences=5').Count -eq 1) "title='$t' height=$h at scale $($script:Scale); $($f -join ' | ')"
+}
+ParkMouse
+Shot 'card-on-screen'
+
+Case 'B the Store folder; both: the one saved last'
+Move-Item "$PfRun\store-kept" $StoreRoam
+$c = FirstStartIn 'zh-CN'
+if ($c -ne [IntPtr]::Zero) { ParkMouse; CardCrop $c 'card-store-zh-CN' }
+$f = Found
+Check 'the Store edition''s folder alone: the card, and the log says where it is from' ($c -ne [IntPtr]::Zero -and [L]::Text($c) -eq $Titles['zh-CN'] -and @($f -match '^looked for an earlier configuration source=store package .* outcome=usable fences=5').Count -eq 1 -and @($f -match '^search done usable=1 store=true').Count -eq 1) "cards: $(CardTitles); $($f -join ' | ')"
+$c = FirstStartIn 'en'
+if ($c -ne [IntPtr]::Zero) { ParkMouse; CardCrop $c 'card-store-en' }
+(Get-Item "$StoreRoam\config.json").LastWriteTimeUtc = [DateTime]::UtcNow.AddDays(-2)
+(Get-Item "$Old\config\config.json").LastWriteTimeUtc = [DateTime]::UtcNow.AddDays(-1)
+$c = FirstStartIn 'en' -Log
+$f = Found
+Check 'both there, the portable copy saved last: it is the one offered' ($c -ne [IntPtr]::Zero -and @($f -match '^search done usable=2 store=false').Count -eq 1) ($f -join ' | ')
+(Get-Item "$StoreRoam\config.json").LastWriteTimeUtc = [DateTime]::UtcNow.AddHours(-1)
+$c = FirstStartIn 'en' -Log
+$f = Found
+Check 'the Store edition saved last: it is the one offered' ($c -ne [IntPtr]::Zero -and @($f -match '^search done usable=2 store=true').Count -eq 1) ($f -join ' | ')
+Remove-Item -Recurse -Force (Split-Path (Split-Path (Split-Path $StoreRoam))) -ErrorAction SilentlyContinue
+
+Case 'T 不用, then 接着用'
+if ($script:Scale -ne 1.0) {
+  Log "the buttons are clicked by their place at 100 %: not at scale $($script:Scale)"
+} else {
+  $before = @(TreeList "$Old\config")
+  $c = FirstStartIn 'en' -Log
+  $r = Rect $c
+  [G]::Click($r.R - 204, $r.B - 32); Start-Sleep -Milliseconds 900; ParkMouse 700 450
+  $gone = WaitNoCard $Titles['en'] 5
+  $tip = WaitAnyCard 8
+  $rec = Get-Content "$AppData\notices.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+  Check '不用: the card goes, the first tip follows, nothing was copied, the card is on record' ($gone -and (CardTitles) -match '^Tip 1/' -and (FenceTitles) -eq 'Desktop, Files and documents, Folders, Programs' -and -not (Test-Path "$AppData\themes") -and $rec.foundLayoutOffered -eq $true) "gone=$gone cards: $(CardTitles); fences: $(FenceTitles); themes here: $(Test-Path "$AppData\themes")"
+  $c = FirstStartIn 'en' -Log
+  $r = Rect $c
+  [G]::Click($r.R - 76, $r.B - 32); Start-Sleep -Milliseconds 900; ParkMouse 700 450
+  $gone = WaitNoCard $Titles['en'] 8
+  Start-Sleep -Seconds 3
+  $f = Found
+  $names = @(Get-ChildItem "$AppData\backups" -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name } | Sort-Object)
+  Check '接着用: the fences of the earlier copy show, no tip follows, its backups and its theme file are here, its folder is as before' ($gone -and (Cards).Count -eq 0 -and (FenceTitles) -eq 'Desktop, Files and documents, Folders, Games, Programs, Work' -and ($names -join ',') -match '^2026-12-03\.json,2026-12-04\.json' -and (Test-Path "$AppData\themes\mine.json") -and @(Compare-Object $before @(TreeList "$Old\config")).Count -eq 0 -and @($f -match '^taken over store=false').Count -eq 1) "gone=$gone cards: $(CardTitles); fences: $(FenceTitles); backups: $($names -join ','); $(($f | Select-Object -Last 3) -join ' | ')"
+  QuitUser
+  Remove-Item Env:\PECOFENCE_TEST_UI_LANGUAGE -ErrorAction SilentlyContinue
+  Start-Process "$Inst\pecofence.exe" -WorkingDirectory $Inst
+  $h = WaitWin 'PecoFence.Control' 30 -Hidden
+  Start-Sleep -Seconds 4
+  Check 'the next start shows them from %APPDATA% and no card about a layout' ((FenceTitles) -eq 'Desktop, Files and documents, Folders, Games, Programs, Work' -and (CardTitles) -notmatch 'layout' -and (Found).Count -eq 0) "cards: $(CardTitles); fences: $(FenceTitles)"
+}
+
+Case 'cleanup'
+QuitUser
+Remove-Item Env:\PECOFENCE_TEST_UI_LANGUAGE, Env:\PECOFENCE_USAGE_URL -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force $AppData, $Old, $Inst -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Packages\DayuanJiang.PecoFence_0bme5nfnaj27p" -ErrorAction SilentlyContinue
+Check 'nothing of the stand-ins is left' (-not (Test-Path $AppData) -and -not (Test-Path $Old) -and -not (Test-Path "$env:LOCALAPPDATA\Packages\DayuanJiang.PecoFence_0bme5nfnaj27p")) ''
