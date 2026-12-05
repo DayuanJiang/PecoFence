@@ -101,6 +101,7 @@ pub mod quicklook;
 pub mod rawinput;
 pub mod seer;
 pub mod shell;
+pub mod shell_helper;
 pub mod shell_icons;
 pub mod shell_menu;
 pub mod shell_new;

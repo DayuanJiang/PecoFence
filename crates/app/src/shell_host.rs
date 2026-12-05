@@ -9,7 +9,8 @@
 //! * The UI thread waits for the helper only inside [`ShellHost::build`] and
 //!   [`ShellHost::expand`], until the deadline it is given and no longer; the deadline starts
 //!   at the click and covers a helper that has to be started first. While it waits it answers
-//!   the calls other threads send to its windows (`window::answer_sent_messages`). Starting
+//!   the calls other threads send to its windows (`window::answer_sent_messages`) and the COM
+//!   calls into its apartment (`window::Signal`): the helper makes some on its way. Starting
 //!   and ending processes and every write to a pipe happen on threads of this module.
 //! * Late is not dead: at a deadline the menu shows without Windows' entries and the helper is
 //!   kept; its late answer is dropped. A helper is replaced when it is still busy at the next
@@ -22,21 +23,34 @@
 //!   it is retired, ends itself when it is idle, and the next menu comes from a new one.
 //! * Every process of this module ends with PecoFence: its standard input closes.
 //!
-//! This is the skeleton: the functions are the ones the menus, 属性, the keyboard return and
-//! the updater call, and none starts a process yet.
-#![allow(dead_code)] // until the callers are in
+//! Each helper has two threads: one starts the process and writes its lines, one reads its
+//! answers into [`State`]. A single-shot process has one thread for all of it.
 
-use pecofence_ipc::shell::Entry;
-use pecofence_platform::HWND;
+use pecofence_ipc::shell::{self, Entry, Line, Request, Selection};
+use pecofence_platform::{HWND, window};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::time::{Duration, Instant};
 
 /// How long the UI thread waits for Windows' part of a menu, from the click.
-pub const BUILD_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+pub const BUILD_LIMIT: Duration = Duration::from_secs(5);
 /// How long it waits for a submenu that fills when it opens.
-pub const EXPAND_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+pub const EXPAND_LIMIT: Duration = Duration::from_secs(2);
+/// A helper that has been busy with a prewarm, a build or an expand this long is ended.
+const BUSY_LIMIT: Duration = Duration::from_secs(30);
+/// This many deaths within this time turn Windows' entries off.
+const DEATHS: usize = 3;
+const DEATHS_WITHIN: Duration = Duration::from_secs(600);
+/// The longest single wait of the UI thread on the answer; an answer ends it at once.
+const WAIT_STEP: Duration = Duration::from_millis(100);
+/// The log target of the lines a helper sends for the log. They are written by the helper's
+/// code with whatever its fields hold, so the shareable log leaves them out (`share_log`).
+pub const LOG_TARGET: &str = "pecofence::helper";
 
-/// A menu of Windows' entries: the helper process that built it and that build's request id.
+/// A menu of Windows' entries: the helper that built it (this module's number for that
+/// process) and that build's request id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuId {
     pub helper: u32,
@@ -46,8 +60,13 @@ pub struct MenuId {
 /// What a build came back with.
 #[derive(Debug)]
 pub enum Built {
-    /// Windows' entries in their order, with ids in the range that was asked for.
-    Menu { menu: MenuId, entries: Vec<Entry> },
+    /// Windows' entries in their order, with ids in the range that was asked for; `ms`: how
+    /// long the helper took.
+    Menu {
+        menu: MenuId,
+        entries: Vec<Entry>,
+        ms: u32,
+    },
     /// The menu shows with PecoFence's own entries only.
     Without(Without),
 }
@@ -57,6 +76,8 @@ pub enum Built {
 pub enum Without {
     /// Windows' entries are off (three deaths, or the marker of an earlier run).
     Off,
+    /// The helper beside this program speaks another version of the protocol.
+    Version,
     /// No answer by the deadline; the helper is kept.
     Late,
     /// The helper ended while it built the menu, or could not be started.
@@ -66,75 +87,722 @@ pub enum Without {
 }
 
 /// What happened since the last [`ShellHost::events`], for the UI thread.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum Event {
-    /// The rows of a menu or of one of its submenus (`sub` 0: the menu itself) are now these.
-    Changed {
-        menu: MenuId,
-        sub: u32,
-        entries: Vec<Entry>,
-    },
-    /// A chosen entry has returned. `in_front`: it opened no window, the fence takes the
-    /// keyboard back.
-    Done {
-        menu: MenuId,
-        entry: u32,
-        in_front: bool,
-    },
-    /// A chosen entry did not run (the helper was gone or refused it): the notice
-    /// 「这一项没有执行，请再试一次」.
-    NotRun { menu: MenuId, entry: u32 },
-    /// The third death in ten minutes: Windows' entries are off now. `module`: the other
-    /// program's module of the last crash, for the notice.
-    Off { module: Option<String> },
+    /// A chosen entry has returned. `in_front`: it opened no window, the fence it was
+    /// chosen in (`fence`, 0: none) takes the keyboard back.
+    Done { in_front: bool, fence: isize },
+    /// A chosen entry did not run (the helper refused it or ended before it began): the
+    /// notice 「这一项没有执行，请再试一次」.
+    NotRun,
+    /// A helper died. `crash`: the last `CRASH` line a helper logged, which names the
+    /// module. `off`: it was the third death in ten minutes, Windows' entries are off now.
+    Died { crash: Option<String>, off: bool },
     /// A single-shot process ended with a failure: the notice for that verb.
     VerbFailed { verb: &'static str },
 }
 
+/// One menu helper process.
+struct Helper {
+    /// This module's number for it ([`MenuId::helper`]); `pid` is 0 until it runs.
+    key: u32,
+    pid: u32,
+    /// Lines for its standard input: its own thread writes them.
+    lines: mpsc::Sender<String>,
+    /// Prewarm, build and expand requests it has not answered, and when the oldest began.
+    pending: u32,
+    since: Instant,
+    /// One of them missed its deadline and is still out.
+    late: bool,
+    /// The entry it runs, from the invoke until `idle`: the build, the entry, the invoke's id.
+    command: Option<(u32, u32, u32)>,
+    accepted: bool,
+    /// The fence of its last invoke (0: none), and what its last build was for.
+    fence: isize,
+    by: &'static str,
+    retired: bool,
+    /// Ended by this module after [`BUSY_LIMIT`].
+    killed: bool,
+}
+
+impl Helper {
+    fn send(&self, request: &Request) -> bool {
+        self.lines.send(shell::to_line(request)).is_ok()
+    }
+
+    /// No request follows: it ends itself when it is idle.
+    fn retire(&mut self, why: &'static str) {
+        self.retired = true;
+        let sent = self.send(&Request::Retire);
+        tracing::info!(helper = self.pid, why, sent, "shell helper retired");
+    }
+
+    fn asked(&mut self) {
+        self.pending += 1;
+        if self.pending == 1 {
+            self.since = Instant::now();
+        }
+    }
+
+    /// One of its requests is answered: the next one, if any, runs from now.
+    fn answered(&mut self) {
+        self.pending = self.pending.saturating_sub(1);
+        self.since = Instant::now();
+        self.late &= self.pending > 0;
+    }
+}
+
+/// What the threads of this module and the UI thread share.
+#[derive(Default)]
+struct State {
+    /// The live helper processes, the newest last.
+    helpers: Vec<Helper>,
+    /// The last number handed out: request ids and helpers' numbers.
+    last_id: u32,
+    /// The request the UI thread waits for and its helper, and the answer once it is there.
+    waiting: Option<(u32, u32)>,
+    answer: Option<Result<Line, Without>>,
+    /// The menu on screen, and its rows that changed since they were sent (submenu, rows).
+    live: Option<MenuId>,
+    changes: Vec<(u32, Vec<Entry>)>,
+    events: Vec<Event>,
+    deaths: Vec<Instant>,
+    crash: Option<String>,
+    off: bool,
+    mismatch: bool,
+    /// The single-shot processes that run: process id and the fence each came from.
+    verbs: Vec<(u32, isize)>,
+}
+
+impl State {
+    fn id(&mut self) -> u32 {
+        self.last_id += 1;
+        self.last_id
+    }
+
+    fn helper(&mut self, key: u32) -> Option<&mut Helper> {
+        self.helpers.iter_mut().find(|h| h.key == key)
+    }
+
+    /// The helper the next menu is asked from; a busy one is retired on the way.
+    fn free_helper(&mut self) -> Option<u32> {
+        let h = self.helpers.last_mut().filter(|h| !h.retired)?;
+        if h.late || h.command.is_some() {
+            h.retire("busy at the next menu");
+            return None;
+        }
+        Some(h.key)
+    }
+
+    /// One line of helper `key`. True: the UI thread has something to take.
+    fn on_line(&mut self, key: u32, raw: &str) -> bool {
+        let line = match parse(raw) {
+            Ok(line) => line,
+            Err(error) => {
+                tracing::warn!(helper = key, bytes = raw.len(), %error, "shell helper: a line that is no message skipped");
+                return false;
+            }
+        };
+        let waiting = self.waiting.filter(|(_, k)| *k == key).map(|(id, _)| id);
+        let live = self.live.filter(|m| m.helper == key).map(|m| m.build);
+        let Some(h) = self.helpers.iter_mut().find(|h| h.key == key) else {
+            return false;
+        };
+        let id = match &line {
+            Line::Log { level, text } => {
+                log_helper(h.pid, level, text);
+                if text.contains("CRASH (unhandled exception)") {
+                    self.crash = Some(text.clone());
+                }
+                return false;
+            }
+            Line::Ready {
+                version,
+                pid,
+                packaged,
+                elevated,
+            } => {
+                tracing::info!(
+                    helper = pid,
+                    version,
+                    packaged,
+                    elevated,
+                    "shell helper ready"
+                );
+                if *version != shell::VERSION {
+                    tracing::warn!(
+                        helper = pid,
+                        version,
+                        ours = shell::VERSION,
+                        "shell helper of another version: no Windows entries in this run"
+                    );
+                    h.retire("another version");
+                    self.mismatch = true;
+                    if waiting.is_some() {
+                        self.answer = Some(Err(Without::Version));
+                    }
+                }
+                return false;
+            }
+            Line::Idle => {
+                tracing::info!(helper = h.pid, retired = h.retired, "shell helper idle");
+                h.command = None;
+                return false;
+            }
+            Line::Changed { menu, sub, entries } => {
+                if live != Some(*menu) {
+                    tracing::info!(
+                        helper = h.pid,
+                        menu,
+                        sub,
+                        "shell helper: changed rows of a menu that is not on screen dropped"
+                    );
+                    return false;
+                }
+                self.changes.push((*sub, entries.clone()));
+                return true;
+            }
+            Line::Done {
+                menu,
+                entry,
+                error,
+                in_front,
+                busy,
+            } => {
+                if !h.command.is_some_and(|(m, e, _)| m == *menu && e == *entry) {
+                    tracing::info!(
+                        helper = h.pid,
+                        menu,
+                        entry,
+                        "shell helper: done for an entry that does not run dropped"
+                    );
+                    return false;
+                }
+                tracing::info!(
+                    helper = h.pid,
+                    menu,
+                    entry,
+                    in_front,
+                    busy,
+                    error = error.as_deref(),
+                    "shell helper: the chosen entry returned"
+                );
+                if !busy {
+                    h.command = None;
+                }
+                self.events.push(Event::Done {
+                    in_front: *in_front,
+                    fence: h.fence,
+                });
+                return true;
+            }
+            Line::Accepted { id } => {
+                h.accepted = true;
+                tracing::debug!(helper = h.pid, id, "shell helper: the chosen entry runs");
+                return false;
+            }
+            Line::Prewarmed { id, ms, modules } => {
+                tracing::info!(helper = h.pid, ms, "shell menu prewarmed");
+                log_modules(modules, "Prewarm");
+                *id
+            }
+            Line::Built {
+                id, ms, modules, ..
+            } => {
+                tracing::debug!(helper = h.pid, id, ms, "shell helper: menu built");
+                log_modules(modules, h.by);
+                *id
+            }
+            Line::Expanded { id, .. } => *id,
+            Line::Failed { id, error } => {
+                tracing::info!(helper = h.pid, id, %error, "shell helper: a request failed");
+                if h.command.is_some_and(|(_, _, invoke)| invoke == *id) {
+                    h.command = None;
+                    self.events.push(Event::NotRun);
+                    return true;
+                }
+                *id
+            }
+        };
+        h.answered();
+        if waiting != Some(id) {
+            tracing::info!(helper = h.pid, id, "shell helper: a late answer dropped");
+            return false;
+        }
+        // In the same moment as the answer: rows that change next must find the menu live.
+        if matches!(line, Line::Built { .. }) {
+            self.live = Some(MenuId {
+                helper: key,
+                build: id,
+            });
+            self.changes.clear();
+        }
+        self.answer = Some(Ok(line));
+        false
+    }
+
+    /// Helper `key` has ended (`code`: its exit code; `None`: it could not be started). True:
+    /// the UI thread has something to take.
+    fn on_end(&mut self, key: u32, code: Option<i32>, now: Instant) -> bool {
+        let Some(at) = self.helpers.iter().position(|h| h.key == key) else {
+            return false;
+        };
+        let h = self.helpers.remove(at);
+        let death = !h.retired || h.killed;
+        tracing::info!(
+            helper = h.pid,
+            code,
+            retired = h.retired,
+            killed = h.killed,
+            pending = h.pending,
+            death,
+            "shell helper ended"
+        );
+        if self.waiting.is_some_and(|(_, k)| k == key) {
+            self.answer = Some(Err(Without::Ended));
+        }
+        if self.live.is_some_and(|m| m.helper == key) {
+            self.live = None;
+        }
+        let before = self.events.len();
+        if h.command.is_some() && !h.accepted {
+            self.events.push(Event::NotRun);
+        }
+        if death {
+            self.deaths
+                .retain(|d| now.duration_since(*d) < DEATHS_WITHIN);
+            self.deaths.push(now);
+            let off = self.deaths.len() >= DEATHS && !self.off;
+            self.off |= off;
+            tracing::warn!(
+                deaths = self.deaths.len(),
+                off,
+                "shell helper died: Windows' entries are off after three in ten minutes"
+            );
+            self.events.push(Event::Died {
+                crash: self.crash.clone(),
+                off,
+            });
+        }
+        self.events.len() > before
+    }
+}
+
+/// A line of a helper. One that does not parse is tried again from the last `{"line":` in it:
+/// a menu extension may have printed in front of it.
+fn parse(raw: &str) -> Result<Line, String> {
+    shell::from_line(raw).or_else(|error| match raw.rfind("{\"line\":") {
+        Some(at) if at > 0 => {
+            tracing::info!(
+                skipped = at,
+                "shell helper: bytes in front of a line skipped"
+            );
+            shell::from_line(&raw[at..])
+        }
+        _ => Err(error),
+    })
+}
+
+/// The modules of other programs a request loaded into a helper, as the loads into PecoFence
+/// itself are logged (`shell_menu::LoadWatch`): once per module per run.
+fn log_modules(modules: &[String], by: &'static str) {
+    static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut logged = LOGGED.lock().unwrap_or_else(|e| e.into_inner());
+    for module in modules {
+        if !logged.iter().any(|l| l.eq_ignore_ascii_case(module)) {
+            logged.push(module.clone());
+            // As the line of a load into PecoFence itself, with where it was.
+            tracing::info!(module = %module, by, in = %"helper", "shell extension loaded");
+        }
+    }
+}
+
+/// A log line of helper process `pid`, into the log file.
+fn log_helper(pid: u32, level: &str, text: &str) {
+    use tracing::Level;
+    match level {
+        "error" => tracing::event!(target: LOG_TARGET, Level::ERROR, helper = pid, "{text}"),
+        "warn" => tracing::event!(target: LOG_TARGET, Level::WARN, helper = pid, "{text}"),
+        "debug" => tracing::event!(target: LOG_TARGET, Level::DEBUG, helper = pid, "{text}"),
+        _ => tracing::event!(target: LOG_TARGET, Level::INFO, helper = pid, "{text}"),
+    }
+}
+
+/// What the exit code of a single-shot process means (`None`: it could not be started), and
+/// whether the notice is due.
+fn verb_outcome(code: Option<i32>) -> (&'static str, bool) {
+    match code {
+        Some(shell::EXIT_OK) => ("done", false),
+        Some(shell::EXIT_FAILED) => ("failed", true),
+        Some(shell::EXIT_CANCELLED) => ("refused at Windows' prompt", false),
+        Some(shell::EXIT_NO_VERB) => ("the item has no such entry", false),
+        Some(_) => ("crashed", false),
+        None => ("not started", true),
+    }
+}
+
+/// The helper program beside this one, started in `mode` with pipes and no window.
+fn helper_command(mode: &[&str]) -> std::io::Result<Child> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let exe = std::env::current_exe()?.with_file_name(shell::EXE);
+    let mut command = Command::new(exe);
+    command.args(mode);
+    if let Some(dumps) = crate::log_dir() {
+        command.arg(shell::ARG_DUMPS).arg(dumps);
+    }
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+}
+
+struct Shared {
+    state: Mutex<State>,
+    /// Set when [`State::answer`] may be there: at every change a thread of this module makes.
+    answered: window::Signal,
+    /// Posts the message after which the UI thread calls [`ShellHost::events`].
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Runs `change` on the state from a thread of this module and tells the UI thread.
+    fn update(&self, change: impl FnOnce(&mut State) -> bool) {
+        let wake = change(&mut self.lock());
+        self.answered.set();
+        if wake {
+            (self.wake)();
+        }
+    }
+
+    /// A new helper process: its number. The process starts on its own thread.
+    fn start_helper(self: &Arc<Self>, state: &mut State, why: &'static str) -> u32 {
+        let key = state.id();
+        let (lines, queue) = mpsc::channel();
+        state.helpers.push(Helper {
+            key,
+            pid: 0,
+            lines,
+            pending: 0,
+            since: Instant::now(),
+            late: false,
+            command: None,
+            accepted: false,
+            fence: 0,
+            by: "ItemMenu",
+            retired: false,
+            killed: false,
+        });
+        tracing::info!(
+            helper = key,
+            why,
+            helpers = state.helpers.len(),
+            "shell helper: starting one"
+        );
+        let shared = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-shell-helper".into())
+            .spawn(move || shared.run_helper(key, queue));
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "shell helper: no thread for it");
+            state.on_end(key, None, Instant::now());
+        }
+        key
+    }
+
+    /// The thread of helper `key`: starts the process, writes its lines, and ends it when it
+    /// has been busy for [`BUSY_LIMIT`]. Its answers are read on a second thread.
+    fn run_helper(self: Arc<Self>, key: u32, queue: mpsc::Receiver<String>) {
+        let started = Instant::now();
+        let mut child = match helper_command(&[shell::ARG_MENU]) {
+            Ok(child) => child,
+            Err(e) => {
+                tracing::warn!(error = %e, "shell helper could not be started");
+                return self.update(|s| s.on_end(key, None, Instant::now()));
+            }
+        };
+        let (pid, input, output) = (child.id(), child.stdin.take(), child.stdout.take());
+        let ms = crate::share_log::millis(started.elapsed());
+        tracing::info!(helper = pid, number = key, ms, "shell helper started");
+        if let Some(h) = self.lock().helper(key) {
+            h.pid = pid;
+        }
+        let child = Arc::new(Mutex::new(child));
+        let (shared, reader_child) = (self.clone(), child.clone());
+        let reader = std::thread::Builder::new()
+            .name("pecofence-shell-lines".into())
+            .spawn(move || {
+                let lines = output
+                    .into_iter()
+                    .flat_map(|o| BufReader::new(o).split(b'\n'));
+                for raw in lines {
+                    let Ok(raw) = raw else { break };
+                    shared.update(|s| s.on_line(key, &String::from_utf8_lossy(&raw)));
+                }
+                // Its output is closed: it has ended, or is ending.
+                let status = reader_child
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .wait();
+                let code = status.ok().and_then(|s| s.code());
+                shared.update(|s| s.on_end(key, code, Instant::now()));
+            });
+        if reader.is_err() {
+            let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+            return self.update(|s| s.on_end(key, None, Instant::now()));
+        }
+        let Some(mut input) = input else { return };
+        loop {
+            match queue.recv_timeout(Duration::from_secs(1)) {
+                Ok(line) => {
+                    if input.write_all(line.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let mut state = self.lock();
+                    let Some(h) = state.helper(key) else { break };
+                    if h.pending > 0 && h.since.elapsed() >= BUSY_LIMIT && !h.killed {
+                        h.killed = true;
+                        tracing::warn!(
+                            helper = pid,
+                            pending = h.pending,
+                            "shell helper busy with a menu for 30 s: ended"
+                        );
+                        drop(state);
+                        // The reader may be inside `wait` already: then it has ended anyway.
+                        if let Ok(mut child) = child.try_lock() {
+                            let _ = child.kill();
+                        }
+                    }
+                }
+                // The helper is no longer in the list: it has ended.
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
+
+    /// The thread of one single-shot process: its exit code, `None` when it did not start.
+    fn run_verb(&self, verb: &'static str, selection: &Selection, fence: isize) -> Option<i32> {
+        let started = Instant::now();
+        let mut child = helper_command(&[shell::ARG_VERB, verb])
+            .map_err(|e| tracing::warn!(error = %e, verb, "shell helper for one verb could not be started"))
+            .ok()?;
+        let pid = child.id();
+        self.lock().verbs.push((pid, fence));
+        // Its window (a property sheet, the UAC prompt's owner) may come to the front.
+        window::allow_foreground(pid);
+        // Kept open until the process has ended: a closed input ends it.
+        let mut input = child.stdin.take();
+        let written = input
+            .as_mut()
+            .is_some_and(|i| i.write_all(shell::to_line(selection).as_bytes()).is_ok());
+        let ms = crate::share_log::millis(started.elapsed());
+        tracing::info!(
+            helper = pid,
+            verb,
+            items = selection.paths.len(),
+            written,
+            ms,
+            "shell helper for one verb started"
+        );
+        let output = child.stdout.take();
+        for raw in output
+            .into_iter()
+            .flat_map(|o| BufReader::new(o).split(b'\n'))
+        {
+            let Ok(raw) = raw else { break };
+            if let Ok(Line::Log { level, text }) = parse(&String::from_utf8_lossy(&raw)) {
+                log_helper(pid, &level, &text);
+            }
+        }
+        let code = child.wait().ok().and_then(|s| s.code());
+        drop(input);
+        self.lock().verbs.retain(|(p, _)| *p != pid);
+        code
+    }
+}
+
 /// The helper and the single-shot processes of this PecoFence. Lives on the UI thread.
 pub struct ShellHost {
-    off: bool,
+    shared: Arc<Shared>,
 }
 
 impl ShellHost {
     /// `off`: Windows' entries are off from the start (the marker of an earlier run). `wake`
-    /// is called on a thread of this module when [`ShellHost::events`] has something: it posts
-    /// a message to the UI thread.
+    /// is called on a thread of this module when [`ShellHost::events`] or
+    /// [`ShellHost::changes`] has something: it posts a message to the UI thread.
     pub fn new(off: bool, wake: Box<dyn Fn() + Send + Sync>) -> Self {
-        let _ = wake;
-        Self { off }
+        let state = State {
+            off,
+            ..State::default()
+        };
+        Self {
+            shared: Arc::new(Shared {
+                state: Mutex::new(state),
+                answered: window::Signal::new(),
+                wake,
+            }),
+        }
     }
 
-    /// Starts the helper in the background and has it build one menu unseen for `prewarm`
-    /// (empty: no prewarm). Returns at once. Does nothing while Windows' entries are off.
-    pub fn start(&mut self, prewarm: Vec<PathBuf>) {
-        let _ = prewarm;
+    /// For the thread that picks the file of the prewarm two seconds after the start: called
+    /// with that file (none: no prewarm), it starts the helper and has it build one menu unseen.
+    /// Does nothing while Windows' entries are off, or when a right-click has started a helper
+    /// already.
+    pub fn starter(&self) -> impl FnOnce(Vec<PathBuf>) + Send + 'static {
+        let shared = self.shared.clone();
+        move |prewarm| {
+            let mut state = shared.lock();
+            if state.off || state.mismatch || !state.helpers.is_empty() {
+                tracing::info!(
+                    off = state.off,
+                    helpers = state.helpers.len(),
+                    "shell helper not started now"
+                );
+                return;
+            }
+            let key = shared.start_helper(&mut state, "start");
+            let id = state.id();
+            if let Some(h) = state.helper(key).filter(|_| !prewarm.is_empty()) {
+                h.asked();
+                h.send(&Request::Prewarm {
+                    id,
+                    paths: strings(&prewarm),
+                });
+            }
+        }
+    }
+
+    /// Sends helper `key` the request `make` gives for its id and waits for the answer until
+    /// `deadline`, answering meanwhile what other threads send to this thread's windows.
+    fn ask<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, State>,
+        key: u32,
+        make: impl FnOnce(u32) -> Request,
+        deadline: Instant,
+    ) -> Result<(u32, Line), Without> {
+        let id = state.id();
+        let h = state.helper(key).ok_or(Without::Ended)?;
+        h.asked();
+        if !h.send(&make(id)) {
+            return Err(Without::Ended);
+        }
+        state.waiting = Some((id, key));
+        state.answer = None;
+        loop {
+            if let Some(answer) = state.answer.take() {
+                state.waiting = None;
+                return answer.map(|line| (id, line));
+            }
+            if Instant::now() >= deadline {
+                state.waiting = None;
+                if let Some(h) = state.helper(key) {
+                    h.late = true;
+                    tracing::warn!(
+                        helper = h.pid,
+                        id,
+                        pending = h.pending,
+                        "shell helper: no answer by the deadline; it is kept"
+                    );
+                }
+                return Err(Without::Late);
+            }
+            drop(state);
+            // The helper may ask this thread on its way: for the files a copy in a fence put
+            // on the clipboard, say. Those calls are answered while it waits.
+            let left = deadline.saturating_duration_since(Instant::now());
+            let step = left.min(WAIT_STEP).as_millis() as u32 + 1;
+            self.shared.answered.wait_answering(step);
+            state = self.shared.lock();
+        }
     }
 
     /// Windows' entries for `paths` (the first is the item under the pointer) with command ids
-    /// in `first..=last`; `extended`: Shift is held. Waits until `deadline` at most.
+    /// in `first..=last`; `extended`: Shift is held; `by`: `ItemMenu` or `SearchMenu`, for the
+    /// log. Waits until `deadline` at most.
     pub fn build(
         &mut self,
         paths: &[PathBuf],
         extended: bool,
-        first: u32,
-        last: u32,
+        (first, last): (u32, u32),
+        by: &'static str,
         deadline: Instant,
     ) -> Built {
-        let _ = (paths, extended, first, last, deadline);
-        Built::Without(Without::Off)
+        let mut state = self.shared.lock();
+        state.live = None;
+        if state.off || state.mismatch {
+            return Built::Without(if state.off {
+                Without::Off
+            } else {
+                Without::Version
+            });
+        }
+        let key = match state.free_helper() {
+            Some(key) => key,
+            None => self.shared.start_helper(&mut state, "a menu"),
+        };
+        if let Some(h) = state.helper(key) {
+            h.by = by;
+        }
+        let paths = strings(paths);
+        let build = |id| Request::Build {
+            id,
+            paths,
+            extended,
+            first,
+            last,
+        };
+        match self.ask(state, key, build, deadline) {
+            Ok((build, Line::Built { entries, ms, .. })) => Built::Menu {
+                menu: MenuId { helper: key, build },
+                entries,
+                ms,
+            },
+            Ok(_) => Built::Without(Without::Failed),
+            Err(without) => Built::Without(without),
+        }
     }
 
     /// The rows of submenu `sub` of `menu` as it opens; `None`: one grey row. Waits until
-    /// `deadline` at most. Rows that come later arrive as [`Event::Changed`].
+    /// `deadline` at most. Rows that come later arrive through [`ShellHost::changes`].
     pub fn expand(&mut self, menu: MenuId, sub: u32, deadline: Instant) -> Option<Vec<Entry>> {
-        let _ = (menu, sub, deadline);
-        None
+        let state = self.shared.lock();
+        if state.live != Some(menu) {
+            tracing::info!(
+                sub,
+                "shell helper: a submenu of a menu that is not live is not asked for"
+            );
+            return None;
+        }
+        let expand = |id| Request::Expand {
+            id,
+            menu: menu.build,
+            sub,
+        };
+        match self.ask(state, menu.helper, expand, deadline) {
+            Ok((_, Line::Expanded { entries, .. })) => Some(entries),
+            other => {
+                tracing::info!(
+                    sub,
+                    late = matches!(other, Err(Without::Late)),
+                    "shell helper: a submenu without its rows"
+                );
+                None
+            }
+        }
     }
 
-    /// The entry `entry` of `menu` was chosen at screen point `at`. Returns at once; false:
-    /// the helper of that menu is gone and nothing runs ([`Event::NotRun`] follows as well when
-    /// the helper refuses it or ends before it accepted).
+    /// The entry `entry` of `menu` was chosen at screen point `at` in the fence window `fence`.
+    /// Returns at once; false: the helper of that menu is gone and nothing runs
+    /// ([`Event::NotRun`] follows when the helper refuses it or ends before it began).
     pub fn invoke(
         &mut self,
         menu: MenuId,
@@ -142,14 +810,55 @@ impl ShellHost {
         at: (i32, i32),
         shift: bool,
         directory: Option<&Path>,
+        fence: Option<HWND>,
     ) -> bool {
-        let _ = (menu, entry, at, shift, directory);
-        false
+        let mut state = self.shared.lock();
+        let id = state.id();
+        let live = state.live == Some(menu);
+        let Some(h) = state.helper(menu.helper).filter(|_| live) else {
+            tracing::warn!(
+                entry,
+                live,
+                "a Windows entry was chosen and its helper is gone: nothing runs"
+            );
+            return false;
+        };
+        // The window the command opens, or the helper's own hidden one, comes to the front.
+        window::allow_foreground(h.pid);
+        let directory = directory.map(|d| d.to_string_lossy().into_owned());
+        let (x, y) = at;
+        let invoke = Request::Invoke {
+            id,
+            menu: menu.build,
+            entry,
+            x,
+            y,
+            shift,
+            directory,
+        };
+        let sent = h.send(&invoke);
+        if sent {
+            h.command = Some((menu.build, entry, id));
+            h.accepted = false;
+            h.fence = fence.map_or(0, |f| f.0 as isize);
+        }
+        tracing::info!(
+            helper = h.pid,
+            id,
+            entry,
+            sent,
+            "shell helper: the chosen entry is handed over, once"
+        );
+        sent
     }
 
-    /// `menu` is no longer on screen: lines for it are dropped from here on.
+    /// `menu` is no longer on screen: rows that change are dropped from here on.
     pub fn menu_closed(&mut self, menu: MenuId) {
-        let _ = menu;
+        let mut state = self.shared.lock();
+        if state.live == Some(menu) {
+            state.live = None;
+            state.changes.clear();
+        }
     }
 
     /// 属性 for `paths` (`pecofence_ipc::shell::VERB_PROPERTIES`) or 以管理员身份运行 for the one
@@ -159,40 +868,273 @@ impl ShellHost {
     pub fn run_verb(
         &mut self,
         verb: &'static str,
-        paths: Vec<PathBuf>,
-        at: (i32, i32),
-        fence: HWND,
+        paths: &[PathBuf],
+        (x, y): (i32, i32),
+        fence: Option<HWND>,
     ) {
-        let _ = (verb, paths, at, fence);
+        let shared = self.shared.clone();
+        let selection = Selection {
+            paths: strings(paths),
+            x,
+            y,
+        };
+        let fence = fence.map_or(0, |f| f.0 as isize);
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-shell-verb".into())
+            .spawn(move || {
+                let code = shared.run_verb(verb, &selection, fence);
+                let (outcome, notice) = verb_outcome(code);
+                tracing::info!(
+                    verb,
+                    code,
+                    outcome,
+                    notice,
+                    "shell helper for one verb ended"
+                );
+                shared.update(|s| {
+                    s.events
+                        .extend(notice.then_some(Event::VerbFailed { verb }));
+                    notice
+                });
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, verb, "shell helper for one verb: no thread for it");
+        }
     }
 
     /// What happened since the last call. Called on the UI thread after `wake`.
     pub fn events(&mut self) -> Vec<Event> {
-        Vec::new()
+        std::mem::take(&mut self.shared.lock().events)
     }
 
-    /// The fence a window of process `pid` belongs to when that process is one of this
-    /// module's (the helper: the fence of the last invoke; a single-shot process: the fence it
-    /// was started from). For the foreground hook, which treats such a window as PecoFence's
-    /// own dialog.
-    pub fn fence_of(&self, pid: u32) -> Option<HWND> {
-        let _ = pid;
-        None
+    /// The rows of `menu` that changed since the last call: the submenu (0: the menu itself) and
+    /// every row it has now. Called on the UI thread after `wake`, while the menu is open.
+    pub fn changes(&mut self, menu: MenuId) -> Vec<(u32, Vec<Entry>)> {
+        let mut state = self.shared.lock();
+        if state.live != Some(menu) {
+            return Vec::new();
+        }
+        std::mem::take(&mut state.changes)
+    }
+
+    /// For the foreground hook, which treats a window of one of this module's processes as
+    /// PecoFence's own dialog: the fence a window of process `pid` belongs to (0: none), `None`
+    /// for any other process. A single-shot process: the fence it was started from; the menu
+    /// helper: the fence of its last invoke.
+    pub fn fence_of(&self) -> impl Fn(u32) -> Option<isize> + 'static {
+        let shared = self.shared.clone();
+        move |pid| {
+            let state = shared.lock();
+            let verb = state.verbs.iter().find(|(p, _)| *p == pid).map(|(_, f)| *f);
+            verb.or_else(|| {
+                state
+                    .helpers
+                    .iter()
+                    .find(|h| h.pid == pid && pid != 0)
+                    .map(|h| h.fence)
+            })
+        }
     }
 
     /// The ids of the live processes of this module, for the updater: setup waits for them.
     pub fn process_ids(&self) -> Vec<u32> {
-        Vec::new()
+        let state = self.shared.lock();
+        let helpers = state.helpers.iter().map(|h| h.pid).filter(|pid| *pid != 0);
+        helpers
+            .chain(state.verbs.iter().map(|(pid, _)| *pid))
+            .collect()
     }
 
     /// Windows' entries are off.
     pub fn is_off(&self) -> bool {
-        self.off
+        self.shared.lock().off
     }
 
-    /// The tray menu's 「恢复右键菜单里的 Windows 菜单项」: the deaths are forgotten and the next
-    /// menu starts a helper.
+    /// The tray menu's 「恢复右键菜单里的 Windows 菜单项」: the deaths are forgotten and a helper
+    /// starts, without a prewarm.
     pub fn turn_on(&mut self) {
-        self.off = false;
+        let mut state = self.shared.lock();
+        state.off = false;
+        state.deaths.clear();
+        if !state.mismatch && state.free_helper().is_none() {
+            self.shared.start_helper(&mut state, "turned back on");
+        }
+    }
+}
+
+fn strings(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A state with helper 1, and what was written to that helper.
+    fn with_helper() -> (State, mpsc::Receiver<String>) {
+        let (lines, written) = mpsc::channel();
+        let mut state = State {
+            last_id: 1,
+            ..State::default()
+        };
+        state.helpers.push(Helper {
+            key: 1,
+            pid: 4242,
+            lines,
+            pending: 0,
+            since: Instant::now(),
+            late: false,
+            command: None,
+            accepted: false,
+            fence: 77,
+            by: "ItemMenu",
+            retired: false,
+            killed: false,
+        });
+        (state, written)
+    }
+
+    #[test]
+    fn a_line_with_bytes_in_front_of_it_is_read_at_the_second_try() {
+        assert_eq!(parse(r#"{"line":"idle"}"#), Ok(Line::Idle));
+        assert_eq!(
+            parse(r#"an extension's printf{"line":"accepted","id":4}"#),
+            Ok(Line::Accepted { id: 4 })
+        );
+        assert!(parse("an extension's printf").is_err());
+        assert!(parse(r#"{"line":"later"}"#).is_err());
+    }
+
+    #[test]
+    fn lines_for_a_menu_that_is_not_live_are_dropped_and_a_late_answer_stays_out() {
+        let (mut state, _written) = with_helper();
+        let built = |id: u32| {
+            format!(
+                r#"{{"line":"built","id":{id},"entries":[{{"id":4100,"text":"a"}}],"ms":3,"modules":[]}}"#
+            )
+        };
+        let changed =
+            |menu: u32| format!(r#"{{"line":"changed","menu":{menu},"sub":0,"entries":[]}}"#);
+        // The build of request 6 missed its deadline; the UI thread now waits for request 7.
+        state.helpers[0].pending = 2;
+        state.helpers[0].late = true;
+        state.waiting = Some((7, 1));
+        assert!(!state.on_line(1, &built(6)));
+        assert!(state.answer.is_none() && state.live.is_none());
+        assert!(!state.on_line(1, &changed(6)), "menu 6 never was on screen");
+        assert!(state.helpers[0].late, "one request is still out");
+        assert!(!state.on_line(1, &built(7)));
+        assert!(matches!(state.answer, Some(Ok(Line::Built { id: 7, .. }))));
+        assert_eq!(
+            state.live,
+            Some(MenuId {
+                helper: 1,
+                build: 7
+            })
+        );
+        assert!(!state.helpers[0].late);
+        assert!(state.on_line(1, &changed(7)));
+        assert_eq!(state.changes.len(), 1);
+        // Done counts only for the entry that was handed over.
+        let done = r#"{"line":"done","menu":7,"entry":4100,"in_front":true,"busy":true}"#;
+        assert!(!state.on_line(1, done));
+        state.helpers[0].command = Some((7, 4100, 9));
+        assert!(state.on_line(1, done));
+        assert_eq!(
+            state.events,
+            [Event::Done {
+                in_front: true,
+                fence: 77
+            }]
+        );
+        assert!(state.helpers[0].command.is_some(), "busy until idle");
+        assert!(!state.on_line(1, r#"{"line":"idle"}"#));
+        assert!(state.helpers[0].command.is_none());
+        assert_eq!(state.free_helper(), Some(1));
+    }
+
+    #[test]
+    fn deaths_are_counted_as_the_plan_says() {
+        let now = Instant::now();
+        let mut state = State::default();
+        let helper = |state: &mut State, change: fn(&mut Helper)| {
+            let (lines, _) = mpsc::channel();
+            let (mut fresh, _) = with_helper();
+            let mut h = fresh.helpers.remove(0);
+            (h.key, h.lines) = (state.id(), lines);
+            change(&mut h);
+            state.helpers.push(h);
+            state.last_id
+        };
+        // A late helper is busy, not dead: the next menu retires it, and its end is no death.
+        let late = helper(&mut state, |h| h.late = true);
+        assert_eq!(state.free_helper(), None);
+        assert!(state.helpers[0].retired);
+        assert!(!state.on_end(late, Some(0), now));
+        assert!(state.deaths.is_empty() && state.events.is_empty());
+        // One that ended by itself is; so is a retired one this module ended after 30 s.
+        let first = helper(&mut state, |_| ());
+        state.waiting = Some((50, first));
+        state.live = Some(MenuId {
+            helper: first,
+            build: 40,
+        });
+        assert!(state.on_end(first, Some(-1073741819), now));
+        assert_eq!(state.answer, Some(Err(Without::Ended)));
+        assert_eq!(state.live, None);
+        let killed = helper(&mut state, |h| (h.retired, h.killed) = (true, true));
+        assert!(state.on_end(killed, Some(1), now + Duration::from_secs(60)));
+        assert!(!state.off);
+        // The third within ten minutes turns Windows' entries off; an entry it had not begun
+        // did not run.
+        let third = helper(&mut state, |h| h.command = Some((1, 2, 3)));
+        assert!(state.on_end(third, None, now + Duration::from_secs(599)));
+        assert!(state.off);
+        let died = |off| Event::Died { crash: None, off };
+        assert_eq!(
+            state.events,
+            [died(false), died(false), Event::NotRun, died(true)]
+        );
+        // Deaths older than ten minutes no longer count.
+        state.off = false;
+        let later = helper(&mut state, |_| ());
+        assert!(state.on_end(later, Some(1), now + Duration::from_secs(661)));
+        assert_eq!(state.deaths.len(), 2);
+        assert!(!state.off);
+    }
+
+    #[test]
+    fn another_version_in_ready_means_no_helper_in_this_run_and_no_death() {
+        let (mut state, written) = with_helper();
+        state.waiting = Some((2, 1));
+        let ready = |version: u32| {
+            format!(
+                r#"{{"line":"ready","version":{version},"pid":4242,"packaged":false,"elevated":false}}"#
+            )
+        };
+        assert!(!state.on_line(1, &ready(shell::VERSION)));
+        assert!(!state.mismatch && state.answer.is_none());
+        assert!(!state.on_line(1, &ready(shell::VERSION + 1)));
+        assert!(state.mismatch && state.helpers[0].retired);
+        assert_eq!(state.answer, Some(Err(Without::Version)));
+        assert_eq!(
+            written.try_recv().as_deref(),
+            Ok("{\"request\":\"retire\"}\n")
+        );
+        assert!(!state.on_end(1, Some(0), Instant::now()));
+        assert!(state.deaths.is_empty());
+    }
+
+    #[test]
+    fn the_exit_code_of_a_single_shot_process_says_whether_the_notice_is_due() {
+        assert_eq!(verb_outcome(Some(shell::EXIT_OK)), ("done", false));
+        assert_eq!(verb_outcome(Some(shell::EXIT_FAILED)), ("failed", true));
+        assert!(!verb_outcome(Some(shell::EXIT_CANCELLED)).1);
+        assert!(!verb_outcome(Some(shell::EXIT_NO_VERB)).1);
+        assert_eq!(verb_outcome(Some(-1073741819)), ("crashed", false));
+        assert_eq!(verb_outcome(None), ("not started", true));
     }
 }

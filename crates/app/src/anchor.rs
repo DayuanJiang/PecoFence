@@ -468,6 +468,10 @@ pub struct DesktopAnchor {
     /// The desktop came to the front: clicked, or shown with Win+D (which Windows 10 does not
     /// always report as a foreground change).
     pub on_desktop_front: Option<Box<dyn Fn()>>,
+    /// The fence window (0: none) a window of process `pid` belongs to when that process is
+    /// the shell helper or runs 属性 or 以管理员身份运行 for a fence (`ShellHost::fence_of`);
+    /// `None` for any other process.
+    pub helper_fence: Option<Box<dyn Fn(u32) -> Option<isize>>>,
     /// The last refused placement above the host (window above it, HRESULT), logged once until
     /// the cause changes or the placement works again.
     anchor_refused: Option<(isize, i32)>,
@@ -775,6 +779,7 @@ impl DesktopAnchor {
             on_peek_interrupted: None,
             on_foreground_changed: None,
             on_desktop_front: None,
+            helper_fence: None,
             anchor_refused: None,
             topmost_refused: false,
             band_logged: false,
@@ -1798,6 +1803,28 @@ impl DesktopAnchor {
         }
         let root = desktop::root_ancestor(hwnd);
         let cls = desktop::class_name(root);
+        // A window of the shell helper or of a 属性 process is a dialog of ours, as it was when
+        // it opened inside PecoFence: no window of another program came to the front. One
+        // that shows belongs to the fence it was opened from, which takes the keyboard back
+        // when it closes; with two 属性 windows from two fences each goes back to its own. The
+        // helper's hidden window, in front while a command runs, is nobody's dialog: it has
+        // no size. (A box is in front a moment before it is visible, so that is not asked.)
+        let helper = self
+            .helper_fence
+            .as_ref()
+            .and_then(|of| of(desktop::window_pid(root)));
+        if let Some(fence) = helper {
+            let rect = window::window_rect(root);
+            let sized = rect.right > rect.left && rect.bottom > rect.top;
+            tracing::info!(%cls, sized, of_a_fence = fence != 0, "a window of a shell helper process is in front");
+            if sized && fence != 0 {
+                self.dialog_from = Some(DialogFrom {
+                    fence: HWND(fence as *mut core::ffi::c_void),
+                    dialog: Some(root),
+                });
+            }
+            return;
+        }
         // The window the user goes to from a shell popup is the real change.
         if is_shell_popup(&cls) {
             tracing::debug!(%cls, "shell popup in front; foreground change ignored");
@@ -3073,6 +3100,16 @@ impl DesktopAnchor {
                     {
                         d.dialog = Some(root);
                         tracing::info!("a dialog opened from a fence is in front");
+                    }
+                    // That dialog has closed and Windows gave the keyboard to a window of
+                    // ours itself: nothing is left to take back when another window comes to
+                    // the front later.
+                    let closed = |d: &DialogFrom| d.dialog.is_some_and(|w| !desktop::is_visible(w));
+                    if self.dialog_from.as_ref().is_some_and(closed) {
+                        self.dialog_from = None;
+                        tracing::info!(
+                            "the dialog opened from a fence closed with a window of ours in front"
+                        );
                     }
                     return;
                 }

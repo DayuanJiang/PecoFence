@@ -2300,29 +2300,14 @@ fn has_runas_verb(path: &Path) -> bool {
     }
 }
 
-/// Whether Windows can start `path` with its "runas" verb, for the files Explorer's own menu
-/// offers "Run as administrator" for: a file whose type has that verb (see [`has_runas_verb`]),
-/// a shortcut to such a file, or a shortcut to a packaged app (AppsFolder/MSIX) that offers it.
-/// Reading a shortcut's target reads the link file.
-pub fn can_run_as_admin(path: &Path) -> bool {
-    has_runas_verb(path)
-        || (path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
-            // A shortcut that is only online is not read: reading it would download it, on the
-            // UI thread that builds the menu (as `shortcut_tip` refuses to).
-            && file_attributes(path) & ATTRS_NOT_HERE == 0
-            && (shortcut_target_expanded(path).is_some_and(|t| has_runas_verb(&t))
-                // A packaged app's shortcut has no file target: it points at a shell item whose
-                // own menu decides whether it may be elevated (Windows Terminal can, many UWP
-                // apps cannot), so the verb is read, never assumed.
-                || shortcut_elevatable_app(path)))
-}
-
-/// [`can_run_as_admin`] as far as it is decided without a menu: a file whose type has the
-/// "runas" verb, or a shortcut to such a file. For `pecofence.exe`, which has no item menu
-/// built in its own process: whether a shortcut to a packaged app ([`is_app_shortcut`]) may be
-/// elevated it reads from the verbs of the menu the shell helper built.
+/// Whether Windows can start `path` with its "runas" verb, as far as that is decided without a
+/// menu: a file whose type has the verb (see [`has_runas_verb`]: the files Explorer's own menu
+/// offers "Run as administrator" for), or a shortcut to such a file. Reading a shortcut's target
+/// reads the link file; one that is only online is not read (reading it would download it, on
+/// the UI thread that builds the menu). Whether a shortcut to a packaged app
+/// ([`is_app_shortcut`]) may be elevated is not answered here: that app's own menu decides it
+/// (Windows Terminal can, many Store apps cannot), and `pecofence.exe` reads it from the verbs
+/// of the menu the shell helper built.
 pub fn can_run_as_admin_file(path: &Path) -> bool {
     has_runas_verb(path)
         || (path
@@ -2340,22 +2325,6 @@ pub fn is_app_shortcut(path: &Path) -> bool {
             // SAFETY: the id list came from `GetIDList` and is freed once.
             unsafe { ILFree(Some(pidl)) };
             true
-        }
-        None => false,
-    }
-}
-
-/// True when `path` is a packaged-app shortcut (no file-system target, an AppsFolder id list
-/// instead) whose shell item offers the "runas" verb. Builds the item's context menu once with
-/// `CMF_OPTIMIZEFORINVOKE` and reads its verbs; it is never shown.
-fn shortcut_elevatable_app(path: &Path) -> bool {
-    match shortcut_app_idlist(path) {
-        Some(pidl) => {
-            let ok = crate::shell_menu::ShellContextMenu::for_idlist(pidl)
-                .is_ok_and(|m| m.has_verb("runas"));
-            // SAFETY: the id list came from `GetIDList` and is freed once.
-            unsafe { ILFree(Some(pidl)) };
-            ok
         }
         None => false,
     }
@@ -2394,34 +2363,14 @@ pub fn is_user_cancelled(error: &windows_core::Error) -> bool {
 /// through UAC, and a refused prompt fails with [`is_user_cancelled`]'s code.
 ///
 /// A `.lnk` to a file is resolved first, so its target starts with the shortcut's own arguments
-/// and working directory, as Explorer's "Run as administrator" on that shortcut does; the shell's
-/// id-list form would hand the link to its own menu handler instead. A `.lnk` to a packaged app
-/// (no file target) is elevated through that app's own shell menu "runas" verb, which is where
-/// Explorer's own entry comes from. Any other file starts by its path, in its own folder.
+/// and working directory, as Explorer's "Run as administrator" on that shortcut does; any other
+/// file starts by its path, in its own folder. No file goes in as its id list
+/// ([`shell_execute`]): the shell asks the item's menu for the verb then and loads every menu
+/// extension into this process. A shortcut to a packaged app ([`is_app_shortcut`]) has no other
+/// way than that menu, so the shell helper starts it in a process of its own
+/// ([`run_app_shortcut_as_admin`]).
 ///
-/// No file goes in as its id list ([`shell_execute`]): the shell asks the item's menu for the verb
-/// then and loads every menu extension into this process, also on a PC where the Windows part of
-/// the item menus is off because one of them ended an earlier run.
-///
-/// `Ok` names the way taken, for the log: `shortcut target`, `packaged app` or `file`.
-pub fn run_as_admin(path: &Path, owner: Option<HWND>) -> Result<&'static str> {
-    if let Some((target, arguments, directory)) = shortcut_launch_info(path, owner)? {
-        return execute_elevated(&target, arguments.as_deref(), directory.as_deref(), owner)
-            .map(|()| "shortcut target");
-    }
-    if let Some(pidl) = shortcut_app_idlist(path) {
-        let result = run_as_admin_idlist(pidl, owner);
-        // SAFETY: the id list came from `GetIDList` and is freed once.
-        unsafe { ILFree(Some(pidl)) };
-        return result.map(|()| "packaged app");
-    }
-    execute_elevated(path, None, path.parent(), owner).map(|()| "file")
-}
-
-/// [`run_as_admin`] without its packaged-app way, which goes through the item's menu and so
-/// loads every menu extension: a shortcut's target or the file itself, by path. For
-/// `pecofence.exe`; a shortcut to a packaged app ([`is_app_shortcut`]) is started by the shell
-/// helper instead.
+/// `Ok` names the way taken, for the log: `shortcut target` or `file`.
 pub fn run_as_admin_file(path: &Path, owner: Option<HWND>) -> Result<&'static str> {
     if let Some((target, arguments, directory)) = shortcut_launch_info(path, owner)? {
         return execute_elevated(&target, arguments.as_deref(), directory.as_deref(), owner)
@@ -2430,12 +2379,23 @@ pub fn run_as_admin_file(path: &Path, owner: Option<HWND>) -> Result<&'static st
     execute_elevated(path, None, path.parent(), owner).map(|()| "file")
 }
 
-/// Invokes the "runas" verb of the shell item `pidl` names (a packaged app in the AppsFolder),
-/// the way Explorer's "Run as administrator" on that app does. A refused UAC prompt comes back as
-/// [`is_user_cancelled`]'s code, as elsewhere.
-fn run_as_admin_idlist(pidl: *const ITEMIDLIST, owner: Option<HWND>) -> Result<()> {
-    let menu = crate::shell_menu::ShellContextMenu::for_idlist(pidl)?;
-    menu.invoke_verb("runas", owner.unwrap_or_default(), POINT::default(), false)
+/// 以管理员身份运行 for a shortcut to a packaged app, as the shell helper runs it in a process
+/// of its own: the "runas" verb of the app's own menu, which loads every menu extension.
+/// `Ok(false)`: `path` is no such shortcut, or the app does not offer the verb (it cannot be
+/// elevated). A refused UAC prompt is an error with [`is_user_cancelled`]'s code.
+pub fn run_app_shortcut_as_admin(path: &Path, owner: HWND, at: POINT) -> Result<bool> {
+    let Some(pidl) = shortcut_app_idlist(path) else {
+        return Ok(false);
+    };
+    let ran = crate::shell_menu::ShellContextMenu::for_idlist(pidl).and_then(|menu| {
+        if !menu.has_verb("runas") {
+            return Ok(false);
+        }
+        menu.invoke_verb("runas", owner, at, false).map(|()| true)
+    });
+    // SAFETY: the id list came from `GetIDList` and is freed once.
+    unsafe { ILFree(Some(pidl)) };
+    ran
 }
 
 /// `runas` on a file by its path, with the arguments and working directory a shortcut keeps. For
@@ -2470,7 +2430,7 @@ fn execute_elevated(
     unsafe { ShellExecuteExW(&mut info) }.ok()
 }
 
-/// What a shortcut starts, for [`run_as_admin`]: its target (environment variables expanded),
+/// What a shortcut starts, for [`run_as_admin_file`]: its target (environment variables expanded),
 /// its command-line arguments and its working directory. None for a file that is no `.lnk` or
 /// cannot be read as one.
 ///
@@ -2601,6 +2561,29 @@ pub fn show_properties_sheet(path: &Path, owner: HWND) -> bool {
     // SAFETY: the string is NUL-terminated and outlives the call.
     unsafe { SHObjectProperties(owner, SHOP_FILEPATH, PCWSTR(file.as_ptr()), PCWSTR::null()) }
         .as_bool()
+}
+
+/// Opens 属性 for `paths`, as the shell helper does in a process of its own: the sheet of the
+/// one item ([`show_properties_sheet`]; the Recycle Bin and This PC by their `::{…}` names),
+/// or one sheet for several. Neither way builds the items' menu, so of other programs only
+/// property sheet pages are loaded. The sheet runs on a thread of Windows, which holds the
+/// process reference while it is open. False when Windows could not open it.
+pub fn show_properties(paths: &[&Path], owner: HWND) -> bool {
+    windows_core::link!("shell32.dll" "system" fn SHMultiFileProperties(data: *mut core::ffi::c_void, flags: u32) -> windows_core::HRESULT);
+    if let [one] = paths {
+        return show_properties_sheet(one, owner);
+    }
+    let pidls = crate::shell_menu::id_lists_for(paths);
+    // SAFETY: the array copies the id lists, which are freed once below; the data object
+    // lives until the call returns.
+    unsafe {
+        let data = SHCreateShellItemArrayFromIDLists(&pidls)
+            .and_then(|items| items.BindToHandler::<_, IDataObject>(None, &BHID_DataObject));
+        for pidl in pidls {
+            ILFree(Some(pidl));
+        }
+        data.is_ok_and(|data| SHMultiFileProperties(data.as_raw(), 0).is_ok())
+    }
 }
 
 /// Windows classes files of this extension (without the dot) as dangerous to open: programs,
@@ -3564,11 +3547,11 @@ mod admin_tests {
             directory.as_deref().is_some_and(|d| same(d, &dir)),
             "{directory:?} / {dir:?}"
         );
-        assert!(can_run_as_admin(&link_path));
-        assert!(can_run_as_admin(&program));
+        assert!(can_run_as_admin_file(&link_path));
+        assert!(can_run_as_admin_file(&program));
         let text = dir.join("notes.txt");
         std::fs::write(&text, b"x").unwrap();
-        assert!(!can_run_as_admin(&text));
+        assert!(!can_run_as_admin_file(&text));
         // The other types Explorer's menu has the entry for, and those it has none for.
         for (name, offered) in [
             ("run.bat", true),
@@ -3579,19 +3562,19 @@ mod admin_tests {
         ] {
             let file = dir.join(name);
             std::fs::write(&file, b"x").unwrap();
-            assert_eq!(can_run_as_admin(&file), offered, "{name}");
+            assert_eq!(can_run_as_admin_file(&file), offered, "{name}");
         }
         // A shortcut to a batch file is offered like the batch file, a shortcut to a document
         // is not; arguments longer than the 1,023 characters of the other readers stay whole.
         let long = format!("--first {} --last", "x".repeat(3000));
         let to_batch = dir.join("Batch.lnk");
         save_link(&to_batch, &dir.join("run.bat"), &long, &dir);
-        assert!(can_run_as_admin(&to_batch));
+        assert!(can_run_as_admin_file(&to_batch));
         let (_, arguments, _) = shortcut_launch_info(&to_batch, None).unwrap().unwrap();
         assert_eq!(arguments.as_deref(), Some(long.as_str()));
         let to_text = dir.join("Notes.lnk");
         save_link(&to_text, &text, "", &dir);
-        assert!(!can_run_as_admin(&to_text));
+        assert!(!can_run_as_admin_file(&to_text));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3627,13 +3610,13 @@ mod admin_tests {
     }
 
     /// A shortcut that points at a shell item with no file-system path (as a packaged app's
-    /// shortcut does) is found as an id-list shortcut, not a file one; but it is offered for
-    /// elevation only when its item truly carries the "runas" verb. The Recycle Bin stands in
-    /// for such a target on any machine: a namespace item, no file path, and no "runas", so it
-    /// is recognised yet refused — the rule never assumes an item can be elevated.
+    /// shortcut does) is found as an id-list shortcut, not a file one; but it is run elevated
+    /// only when its item truly carries the "runas" verb. The Recycle Bin stands in for such a
+    /// target on any machine: a namespace item, no file path, and no "runas", so it is
+    /// recognised yet refused: the rule never assumes an item can be elevated.
     #[test]
-    fn a_namespace_shortcut_is_offered_only_with_the_runas_verb() {
-        // `shortcut_elevatable_app` has Windows build the item's menu.
+    fn a_namespace_shortcut_is_run_only_with_the_runas_verb() {
+        // `run_app_shortcut_as_admin` has Windows build the item's menu.
         let _turn = crate::shell_menu::one_shell_menu_test_at_a_time();
         let _com = crate::com::StaGuard::init().unwrap();
         let dir = std::env::temp_dir().join(format!("pecofence-runas-ns-{}", std::process::id()));
@@ -3664,9 +3647,13 @@ mod admin_tests {
         let pidl = shortcut_app_idlist(&link_path).expect("an id-list shortcut");
         // SAFETY: from `shortcut_app_idlist`, freed once here.
         unsafe { ILFree(Some(pidl)) };
-        // …and, lacking the "runas" verb, it is not offered for elevation.
-        assert!(!shortcut_elevatable_app(&link_path));
-        assert!(!can_run_as_admin(&link_path));
+        assert!(is_app_shortcut(&link_path));
+        // …and, lacking the "runas" verb, it is neither offered without a menu nor run.
+        assert!(!can_run_as_admin_file(&link_path));
+        assert_eq!(
+            run_app_shortcut_as_admin(&link_path, HWND::default(), POINT::default()).ok(),
+            Some(false)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

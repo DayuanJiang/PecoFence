@@ -1109,14 +1109,22 @@ impl App {
         }
     }
 
-    /// Hands over to setup and exits. `/UPDATE=` lists this process and its watchdogs: setup
-    /// waits for them before its running-app check and starts PecoFence again when done.
+    /// Hands over to setup and exits. `/UPDATE=` lists this process, its watchdogs and the
+    /// processes of the shell helper (the menu helper, an open 属性 window: they end when this
+    /// process has, and hold `pecofence-shell.exe` until then): setup waits for them before
+    /// its running-app check and starts PecoFence again when done.
     fn start_setup(&mut self, setup: &Path) -> std::result::Result<(), String> {
         let mut wait = vec![pecofence_platform::process::current_pid()];
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
             a.settle_watchdog(true);
             wait.extend_from_slice(a.watchdog_pids());
         }
+        let helpers = self.shell_host.borrow().process_ids();
+        tracing::info!(
+            helpers = helpers.len(),
+            "update: setup also waits for the shell helper's processes"
+        );
+        wait.extend(helpers);
         let wait: Vec<String> = wait.iter().map(u32::to_string).collect();
         std::process::Command::new(setup)
             .args(["/SP-", "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])

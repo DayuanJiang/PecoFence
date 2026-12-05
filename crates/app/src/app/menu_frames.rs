@@ -60,6 +60,8 @@ impl App {
             })
         });
         let cmd = show();
+        // What the shell helper left while the menu held the App.
+        self.on_shell_events();
         if cmd != 0 {
             pecofence_core::usage::event_with("menu", kind);
         }
