@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 查找设置: after Esc closed the list of results, Enter no longer opens the result of the search before (PR #292 by @snowyukitty). Search for a setting of another page, 导出 say, press Esc and then Enter: the box was empty and the list gone, and the window still went to 布局与备份 and put the keyboard on 「导出…」. Enter and the arrow keys now act only while the list shows. A box emptied with Backspace also no longer names a row of the closed list as the chosen one to a screen reader. Checks: one test of the settings page test.
 - Settings › 常规 › 「栅栏间距」 has 1 px and 2 px, and a gap that is not in the list shows as itself (GitHub #269 item 4; PR #289 by @snowyukitty). The list went from 0 px straight to 4 px, though `pecofence-cli settings set snapping.gapPx` has always taken every whole number from 0 to 64; and with a gap set that way, 5 px say, the row showed an empty box. Such a gap now stands in the list by its size (5 px between 4 px and 8 px) until a preset is chosen. The gap is counted in DIPs and rounded to whole pixels at the screen's scale, so the half pixel the report also asked for is not offered. Checks: one test of the settings page test; suite line `settings-gap` (the real window, and fences dropped beside each other and at the screen's edge rest 1, 2 and 5 px apart).
 
 ## 0.5.5

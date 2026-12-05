@@ -3470,6 +3470,30 @@ async function runTests() {
     doc = await reset();
   });
 
+  await test('Settings search keys only act on visible results', async () => {
+    doc = await reset();
+    const box = doc.getElementById('settingsSearch'), list = doc.getElementById('settingsSearchList');
+    const type = text => {
+      box.value = text;
+      box.dispatchEvent(new (win().Event)('input', { bubbles: true }));
+    };
+    box.focus();
+    for (const clear of [() => press(box, 'Escape', 27), () => type('')]) {
+      type('导出');
+      assert(!list.hidden && list.querySelector('[role=option] b')?.textContent === '导出 / 导入配置文件', 'Search must find the export card');
+      clear();
+      assert(list.hidden && box.value === '' && box.getAttribute('aria-expanded') === 'false', 'Clearing a search must hide the results');
+      const arrowUnhandled = press(box, 'ArrowDown', 40);
+      const enterUnhandled = press(box, 'Enter', 13);
+      assert(doc.getElementById('page-general').classList.contains('on'), 'Enter opened a dismissed search result');
+      assert(doc.activeElement === box && !box.hasAttribute('aria-activedescendant'), 'A hidden result stayed active');
+      assert(arrowUnhandled && enterUnhandled, 'The closed list intercepted a key');
+    }
+    type('导出');
+    press(box, 'Enter', 13);
+    assert(doc.getElementById('page-layout').classList.contains('on'), 'Enter did not open the visible search result');
+  });
+
   await test('Keyboard: the nav is one Tab stop, arrow keys move in it, Enter or Space shows the page', async () => {
     doc = await reset();
     const rows = [...doc.querySelectorAll('nav a')], stops = () => rows.filter(a => a.tabIndex === 0).map(a => a.dataset.page).join();
