@@ -298,6 +298,7 @@ pub(super) fn on_timer_peek_open(
                 return Some(0);
             }
             v.peeking = true;
+            v.pointer_peek = true;
             let pt = window::cursor_pos();
             let c = window::screen_to_client(hwnd, pt);
             v.peek_arrow_at = v
@@ -344,6 +345,7 @@ pub(super) fn on_timer_drag_peek(
             && !in_size_move.get()
         {
             v.peeking = true;
+            v.pointer_peek = false;
             if v.expanded_h_px <= v.title_h_px() {
                 v.expanded_h_px = v.title_h_px() + (200.0 * v.scale()) as i32;
             }

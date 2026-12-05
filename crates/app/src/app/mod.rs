@@ -76,6 +76,7 @@ mod light;
 mod light_host;
 mod live_wallpaper;
 pub(crate) mod lnk_targets;
+pub(crate) mod local_plugin;
 mod media;
 mod media_keys;
 mod menu_frames;
@@ -972,7 +973,9 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::FocusFence(_)
             | Command::RaiseFence(_)
             | Command::RaiseForHover(_)
+            | Command::ResumeHoverFront(_)
             | Command::EndHoverRaise(_)
+            | Command::EndHoverFront(_)
             | Command::ZoomEnded(_)
             | Command::DropRoomResized(_)
             | Command::PortalPointerIn(_)
@@ -2621,6 +2624,7 @@ impl App {
         };
         app.state.current_desktop = App::read_current_desktop();
         app._desktop_drop_watch = dnd::watch_desktop_drops(app.queue.clone());
+        app.restore_plugin_inventory();
         app.drop_plain_secrets();
         // Watch the wallpaper settings, virtual-desktop state and Explorer's copies of the
         // picture; any signal starts a bounded burst of fast reads, because the image may arrive
@@ -3319,7 +3323,9 @@ impl App {
                     })
                 };
                 let before = saved(&self.state);
+                let was_docked = self.docked_top(fence);
                 self.record_bounds(fence, rect, rolled, expanded, "user");
+                self.settings_follow_dock(fence, was_docked);
                 // A move or resize (a roll keeps the expanded rect): Ctrl+Z puts it back.
                 if let Some(before) = before
                     && saved(&self.state).is_some_and(|after| after != before)
@@ -3946,8 +3952,16 @@ impl App {
             Command::CancelCut => self.cancel_cut(),
             Command::EndItemSelection { except } => self.end_item_selection(except),
             Command::RaiseForHover(hwnd) => {
+                let above_windows = self.can_raise_hover_front(hwnd);
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
-                    a.raise_for_hover(hwnd);
+                    a.raise_for_hover(hwnd, above_windows);
+                }
+            }
+            Command::ResumeHoverFront(hwnd) => {
+                if self.can_raise_hover_front(hwnd)
+                    && let Some(a) = self.anchor.borrow_mut().as_mut()
+                {
+                    a.raise_hover_front(hwnd);
                 }
             }
             Command::ZoomEnded(fence) => self.apply_auto_height(fence),
@@ -3955,6 +3969,11 @@ impl App {
             Command::EndHoverRaise(hwnd) => {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.end_hover_raise(hwnd);
+                }
+            }
+            Command::EndHoverFront(hwnd) => {
+                if let Some(a) = self.anchor.borrow_mut().as_mut() {
+                    a.end_hover_front(hwnd);
                 }
             }
             Command::RaiseFence(hwnd) => {
@@ -4184,6 +4203,7 @@ impl App {
                     }
                     self.settings_kept.deleted_snapshot = None;
                     self.settings_kept.restore_undo = None;
+                    self.clear_local_preview();
                     self.settings = None;
                     self.set_settings_ring(None);
                     self.resume_hotkeys();

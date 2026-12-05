@@ -12,10 +12,11 @@
 //! `<config>\plugins-pictures\<sha256>.png`, downloading it first when that file is not the
 //! index's (`pictures_job`).
 
+use super::local_plugin;
 use super::{App, HWND};
-use pecofence_core::FenceId;
 use pecofence_core::i18n;
 use pecofence_core::plugins::{self as list, Entry, Index, Manifest, Update};
+use pecofence_core::{FenceId, LocalRegistration, PluginInventory};
 use pecofence_platform::window;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,7 @@ enum Status {
 pub(super) struct Installed {
     /// The `plugin.json` of the version in use (it stays while the plugin is taken down).
     pub(super) manifest: Manifest,
+    pub(super) local_source: bool,
     /// The folder of the version in use.
     pub(super) dir: PathBuf,
     /// Why the index took it down.
@@ -57,7 +59,32 @@ pub(super) struct Installed {
     pub(super) newer: bool,
 }
 
+/// Manifest fields shared by a store card and the local installation permission dialog.
+fn manifest_details(m: &Manifest) -> serde_json::Value {
+    let lang = i18n::language().tag();
+    let texts = |t: &BTreeMap<String, String>| list::pick(t, lang).to_string();
+    let p = &m.permissions;
+    serde_json::json!({
+        "id": m.id, "name": texts(&m.name), "description": texts(&m.description),
+        "author": m.author, "version": m.version, "layer": m.layer,
+        "network": p.network, "links": p.links, "system": p.system, "background": p.background,
+        "folders": format!("{:?}", p.folders).to_lowercase(), "notify": p.notify, "launch": p.launch, "drop": p.drop,
+        "commands": p.commands.iter().map(|c| list::pick(&c.title, lang)).collect::<Vec<_>>(),
+        "media": format!("{:?}", p.media).to_lowercase(), "apps": p.apps, "local": p.local,
+        "clipboard": format!("{:?}", p.clipboard).to_lowercase(),
+        // Interface 3: what the warning names besides.
+        "screen": p.screen, "pointer": p.pointer, "focus": p.focus, "camera": p.camera,
+        "microphone": p.microphone, "location": p.location, "webrtc": p.webrtc,
+        "streams": p.streams, "mediakeys": p.mediakeys,
+        "commandKeys": p.commands.iter().filter_map(|c| Some([c.key.clone()?, list::pick(&c.title, lang).to_string()])).collect::<Vec<_>>(),
+    })
+}
+
 impl Installed {
+    fn granted_folder_writes_at(&self, path: &Path) -> bool {
+        self.local_source && self.dir == path && self.manifest.permissions.folders.writes()
+    }
+
     /// Its main file is there, the index has not taken it down and this PecoFence is new
     /// enough for it: a fence can run it.
     pub(super) fn usable(&self) -> bool {
@@ -77,6 +104,9 @@ pub(super) struct Plugins {
     /// longer here (uninstalled or taken down meanwhile) is dropped.
     busy: HashMap<String, u64>,
     downloads: u64,
+    local_request: Option<uuid::Uuid>,
+    restoring: HashMap<String, uuid::Uuid>,
+    local_preview: Option<(local_plugin::Prepared, Option<String>)>,
     /// Plugins updated a moment ago: the version they came from, when, and the errors of the
     /// new version that escaped a handler since.
     trial: HashMap<String, (String, Instant, u32)>,
@@ -97,6 +127,8 @@ pub(super) struct Plugins {
 }
 
 enum Done {
+    Local(uuid::Uuid, Result<Box<local_plugin::Prepared>, String>),
+    Restored(LocalRestore, Option<Box<Manifest>>),
     /// The index, and its bytes to keep; Err(true, why) when it came but was not taken (its
     /// signature, an older one), Err(false, why) when no address answered with it.
     Index(Result<(Index, Vec<u8>), (bool, String)>),
@@ -107,6 +139,40 @@ enum Done {
     /// A picture for the settings page (its plugin, its SHA-256 in the index): the PNG in
     /// base64, or None when it did not come or is not the index's.
     Picture(String, String, Option<String>),
+}
+
+struct LocalRestore {
+    id: String,
+    path: PathBuf,
+    key: String,
+    request: uuid::Uuid,
+}
+
+fn clear_unconfirmed_folders(
+    config: &mut pecofence_core::Config,
+    id: &str,
+    previously_writable: bool,
+    writes: bool,
+) -> bool {
+    if !writes || previously_writable {
+        return false;
+    }
+    let dropped = config.drop_plain_secrets(|plugin, key| plugin == id && key == "__folders");
+    if dropped > 0 {
+        tracing::info!(
+            id,
+            dropped,
+            "plugins: folders read became readwrite, the folders picked before are dropped"
+        );
+    }
+    dropped > 0
+}
+
+impl LocalRestore {
+    fn verify(&self) -> Option<Box<Manifest>> {
+        let m = local_plugin::from_dir(&self.path).ok()?;
+        (m.id == self.id && list::shown_key(&m) == self.key).then(|| Box::new(m))
+    }
 }
 
 /// What a fence's script path names when it is a plugin: `plugin:<id>`.
@@ -430,6 +496,14 @@ fn write_current(dir: &Path, version: &str) -> std::io::Result<()> {
     write_whole(&dir.join("current.txt"), version.as_bytes())
 }
 
+fn activate_files(temp: &Path, dir: &Path, version: &str) -> std::io::Result<()> {
+    let to = dir.join(version);
+    let _ = std::fs::remove_dir_all(&to);
+    std::fs::create_dir_all(dir)?;
+    std::fs::rename(temp, &to)?;
+    write_current(dir, version)
+}
+
 fn read_text(path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     Some(text.trim().to_string())
@@ -457,6 +531,7 @@ fn read_installed(root: &Path, id: &str) -> Option<Installed> {
     Some(Installed {
         newer,
         ready: vdir.join(manifest.main_file()).is_file(),
+        local_source: false,
         dir: vdir,
         disabled: read_text(&dir.join("disabled.txt")),
         failed: read_text(&dir.join("failed.txt")),
@@ -490,6 +565,41 @@ fn disable_files(dir: &Path, why: &str) {
 }
 
 impl Plugins {
+    /// Recheck immediately before activation: the store index or the installed version
+    /// can change while a local confirmation is open.
+    fn local_before(
+        &self,
+        manifest: &Manifest,
+        registered: bool,
+    ) -> Result<Option<String>, String> {
+        let id = manifest.id.as_str();
+        if self.busy.contains_key(id) {
+            return Err(format!("{id}: another install is in progress"));
+        }
+        if let Some(mine) = self.installed.get(id) {
+            if !mine.local_source {
+                return Err(i18n::format(
+                    "插件商店的“{0}”已经装在这台电脑上。请先卸载它，或者给本地插件换一个 id。",
+                    &[id.to_string()],
+                ));
+            }
+            return Ok(Some(mine.manifest.version.clone()));
+        }
+        if registered {
+            return Ok(None);
+        }
+        if matches!(id, "clock" | "notes" | "pc-status" | "weather" | "github")
+            || self.index.as_ref().is_some_and(|i| i.get(id).is_some())
+            || self.root.join(id).exists()
+        {
+            return Err(i18n::format(
+                "“{0}”这个 id 已经被插件商店里的插件占用，请给本地插件换一个 id。",
+                &[id.to_string()],
+            ));
+        }
+        Ok(None)
+    }
+
     /// The installed plugins next to configuration `config`, and the last good index. A plugin
     /// that index takes down is taken down now (no fence runs yet).
     pub(super) fn load(config: &Path) -> Self {
@@ -515,9 +625,11 @@ impl Plugins {
         for id in ids {
             p.reload(&id);
             let why = p.index.as_ref().and_then(|i| i.get(&id)?.disabled.clone());
-            if let Some(why) =
-                why.filter(|_| p.installed.get(&id).is_some_and(|i| i.disabled.is_none()))
-            {
+            if let Some(why) = why.filter(|_| {
+                p.installed
+                    .get(&id)
+                    .is_some_and(|i| !i.local_source && i.disabled.is_none())
+            }) {
                 tracing::warn!(id, why, "plugins: taken down by the saved index");
                 disable_files(&p.root.join(&id), &why);
                 p.reload(&id);
@@ -529,6 +641,110 @@ impl Plugins {
             "plugins: read"
         );
         p
+    }
+
+    fn approval(&self, id: &str) -> PathBuf {
+        self.root
+            .with_file_name("local-plugin-approvals")
+            .join(format!("{id}.json"))
+    }
+
+    fn record_approval(&self, reg: &LocalRegistration, m: &Manifest) -> Result<(), String> {
+        let file = self.approval(&m.id);
+        let bytes =
+            serde_json::to_vec(&(&reg.path, list::shown_key(m))).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(file.parent().unwrap())
+            .and_then(|()| write_whole(&file, &bytes))
+            .map_err(|e| e.to_string())
+    }
+
+    /// A registration from another computer describes a path; only a locally confirmed
+    /// path and manifest can run. Keep missing registrations for relinking.
+    fn begin_restores(&mut self, inventory: &mut PluginInventory) -> Vec<LocalRestore> {
+        self.restoring.clear();
+        let mut jobs = Vec::new();
+        // A plugin in the plugins folder keeps its id: a registration of the same id (an edited
+        // or imported configuration) is dropped.
+        let store = |id: &String| self.installed.get(id).is_some_and(|p| !p.local_source);
+        inventory.local.retain(|id, _| !store(id));
+        for (id, reg) in &inventory.local {
+            // Read again below: what runs is what was approved and is still there.
+            self.installed.remove(id);
+            if !list::valid_id(id) || !list::valid_plain_name(id) || !reg.path.is_absolute() {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(self.approval(id)) else {
+                tracing::info!(
+                    id,
+                    "plugins: local plugin listed without an approval, not run"
+                );
+                continue;
+            };
+            let Ok((approved_path, key)) = serde_json::from_slice::<(PathBuf, String)>(&bytes)
+            else {
+                continue;
+            };
+            if reg.path != approved_path {
+                tracing::info!(
+                    id,
+                    "plugins: local plugin approved at another path, not run"
+                );
+                continue;
+            }
+            let request = uuid::Uuid::new_v4();
+            self.restoring.insert(id.clone(), request);
+            jobs.push(LocalRestore {
+                id: id.clone(),
+                path: approved_path,
+                key,
+                request,
+            });
+        }
+        jobs
+    }
+
+    fn finish_restore(&mut self, job: LocalRestore, manifest: Option<Box<Manifest>>) -> bool {
+        if self.restoring.get(&job.id) != Some(&job.request) {
+            return false;
+        }
+        self.restoring.remove(&job.id);
+        let Some(m) = manifest else { return false };
+        self.register_local(job.path, *m);
+        true
+    }
+
+    fn register_local(&mut self, dir: PathBuf, manifest: Manifest) {
+        self.restoring.remove(&manifest.id);
+        self.installed.insert(
+            manifest.id.clone(),
+            Installed {
+                manifest,
+                dir,
+                local_source: true,
+                ready: true,
+                disabled: None,
+                failed: None,
+                // One that needs a newer PecoFence is refused before it is registered
+                // (`local_plugin::web_manifest`).
+                newer: false,
+            },
+        );
+    }
+
+    fn remove_local_registration(
+        &mut self,
+        inventory: &mut PluginInventory,
+        id: &str,
+    ) -> std::io::Result<()> {
+        if let Err(e) = std::fs::remove_file(self.approval(id))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(e);
+        }
+        self.restoring.remove(id);
+        inventory.local.remove(id);
+        self.installed.remove(id);
+        Ok(())
     }
 
     /// Reads plugin `id` from its folder again (after an install, update, take-down or
@@ -549,6 +765,47 @@ impl App {
         tracing::info!(installed = read.installed.len(), "plugins: read again");
         self.plugins.installed = read.installed;
         self.plugins.index = read.index;
+    }
+
+    pub(super) fn drop_external_registrations(&mut self) {
+        let local: Vec<_> = self
+            .plugins
+            .installed
+            .iter()
+            .filter(|(_, p)| p.local_source)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in local {
+            for fence in self.plugin_fences(&id) {
+                self.stop_script(fence);
+                let host = self.state.host_of(fence);
+                if let Some(w) = self
+                    .fences
+                    .get(&host)
+                    .filter(|w| w.web().is_some_and(|p| p.fence == fence))
+                {
+                    w.set_web(None);
+                }
+            }
+            self.plugins.reload(&id);
+        }
+    }
+
+    pub(super) fn restore_plugin_inventory(&mut self) {
+        let before = self.state.config.plugins.clone();
+        for job in self.plugins.begin_restores(&mut self.state.config.plugins) {
+            let id = job.id.clone();
+            if !self.run_plugin_job(move |done| {
+                let manifest = job.verify();
+                done(Done::Restored(job, manifest));
+            }) {
+                self.plugins.restoring.remove(&id);
+            }
+        }
+        if before != self.state.config.plugins {
+            self.state.mark_dirty();
+            self.schedule_save();
+        }
     }
 
     /// `plugins-data` beside the configuration: a folder per plugin id for its data.
@@ -596,6 +853,9 @@ impl App {
     /// 网页层: the installed web plugin fence `fence` shows (none when it is taken down).
     pub(super) fn web_plugin_of(&self, fence: FenceId) -> Option<crate::web_plugin::Plugin> {
         let spec = self.state.config.scripts.get(&fence)?;
+        if spec.held || !self.state.config.settings.tools.enabled {
+            return None;
+        }
         let id = plugin_id(&spec.path)?;
         let p = self.plugin(id).filter(|p| p.manifest.layer == "web")?;
         p.usable().then(|| crate::web_plugin::Plugin {
@@ -683,7 +943,12 @@ impl App {
     /// edition and 自动检查更新 say).
     pub(super) fn daily_plugins_check(&mut self) {
         self.arm_plugins_check(false);
-        let installed = self.plugins.installed.len();
+        let installed = self
+            .plugins
+            .installed
+            .values()
+            .filter(|p| !p.local_source)
+            .count();
         tracing::info!(installed, "plugins: daily check");
         if installed > 0 {
             self.fetch_plugins();
@@ -696,7 +961,9 @@ impl App {
     /// (one put into the folder by hand) counts as `unlisted`.
     fn count_plugin(&self, name: &'static str, id: &str, word: &'static str) {
         let index = self.plugins.index.as_ref();
-        let id = match index.is_some_and(|i| i.get(id).is_some()) {
+        let store_id = !self.plugin(id).is_some_and(|p| p.local_source)
+            && index.is_some_and(|i| i.get(id).is_some());
+        let id = match store_id {
             true => id.replace('-', "_"),
             false => "unlisted".to_string(),
         };
@@ -719,7 +986,7 @@ impl App {
 
     /// Runs `job` on a thread of its own; each result it reports comes back through
     /// `drain_plugins`.
-    fn run_plugin_job(&self, job: impl FnOnce(&dyn Fn(Done)) + Send + 'static) {
+    fn run_plugin_job(&self, job: impl FnOnce(&dyn Fn(Done)) + Send + 'static) -> bool {
         let done = self.plugins.done.clone();
         let control = self.control.hwnd().0 as isize;
         let spawned = std::thread::Builder::new()
@@ -735,7 +1002,9 @@ impl App {
             });
         if let Err(e) = spawned {
             tracing::warn!(error = %e, "plugins: thread failed to start");
+            return false;
         }
+        true
     }
 
     pub(super) fn drain_plugins(&mut self) {
@@ -788,6 +1057,21 @@ impl App {
                         self.plugins.told_unread = true;
                         let word = if came { "unverified" } else { "offline" };
                         pecofence_core::usage::event_with("plugin_store", word);
+                    }
+                }
+                Done::Local(request, result) => self.preview_local(request, result),
+                Done::Restored(job, manifest) => {
+                    let id = job.id.clone();
+                    // Not as approved: its folder is gone, or its plugin.json is another one.
+                    let as_approved = manifest.is_some();
+                    let runs = self.plugins.finish_restore(job, manifest);
+                    tracing::info!(id, as_approved, runs, "plugins: local plugin checked");
+                    if runs {
+                        self.drop_plain_secrets();
+                        self.sync_plugin_keys();
+                        for fence in self.plugin_fences(&id) {
+                            self.push_tool_view(self.state.host_of(fence));
+                        }
                     }
                 }
                 Done::Downloaded(id, n, by_user, result) => {
@@ -855,6 +1139,9 @@ impl App {
             let (Some(entry), Some(mine)) = (entry, self.plugins.installed.get(&id)) else {
                 continue;
             };
+            if mine.local_source {
+                continue;
+            }
             let kind = list::update_kind(&mine.manifest, &entry.manifest, app);
             let offered = entry.manifest.version.clone();
             let failed = mine.failed.as_deref() == Some(offered.as_str());
@@ -898,7 +1185,10 @@ impl App {
         let (Some(entry), commit) = (index.offer(id).cloned(), index.commit.clone()) else {
             return;
         };
-        if self.plugins.busy.contains_key(id) {
+        if self.plugins.busy.contains_key(id)
+            || self.state.config.plugins.local.contains_key(id)
+            || self.plugin(id).is_some_and(|p| p.local_source)
+        {
             return;
         }
         let mine = self.plugin(id);
@@ -960,7 +1250,10 @@ impl App {
         let down = index
             .and_then(|i| i.get(id))
             .is_some_and(|e| e.disabled.is_some())
-            || self.plugin(id).is_some_and(|p| p.disabled.is_some());
+            || self
+                .plugin(id)
+                .is_some_and(|p| p.local_source || p.disabled.is_some())
+            || self.state.config.plugins.local.contains_key(id);
         if !ours || down {
             tracing::info!(
                 id,
@@ -1015,21 +1308,39 @@ impl App {
                     });
                 }
             }
-            Ok(()) if fences.is_empty() && by_user && before.is_none() => self.add_plugin_fence(id),
-            Ok(()) => {
-                tracing::info!(
-                    id,
-                    by_user,
-                    fences = fences.len(),
-                    "plugins: installed, its fences start again"
-                );
-                // A web plugin's page, its rules and its main.js are the new version's; a
-                // command the update brings with its own shortcut gets it where it has none.
-                for fence in fences {
-                    self.seed_plugin_keys(fence, commands_before.as_deref());
-                    self.restart_web_page(fence);
-                    self.start_script(fence);
-                }
+            Ok(()) => self.start_installed_plugin(
+                id,
+                &fences,
+                by_user,
+                before.is_none(),
+                commands_before.as_deref(),
+            ),
+        }
+    }
+
+    fn start_installed_plugin(
+        &mut self,
+        id: &str,
+        fences: &[FenceId],
+        by_user: bool,
+        first: bool,
+        commands_before: Option<&[list::Command]>,
+    ) {
+        if fences.is_empty() && by_user && first {
+            self.add_plugin_fence(id);
+        } else {
+            tracing::info!(
+                id,
+                by_user,
+                fences = fences.len(),
+                "plugins: installed, its fences start again"
+            );
+            // A web plugin's page, its rules and its main.js are the new version's; a command
+            // the update brings with its own shortcut gets it where it has none.
+            for &fence in fences {
+                self.seed_plugin_keys(fence, commands_before);
+                self.restart_web_page(fence);
+                self.start_script(fence);
             }
         }
     }
@@ -1054,12 +1365,7 @@ impl App {
             self.stop_script(*fence);
         }
         let dir = self.plugins.root.join(id);
-        let to = dir.join(version);
-        let _ = std::fs::remove_dir_all(&to);
-        let swapped = std::fs::create_dir_all(&dir)
-            .and_then(|()| std::fs::rename(temp, &to))
-            .and_then(|()| write_current(&dir, version));
-        if let Err(e) = swapped {
+        if let Err(e) = activate_files(temp, &dir, version) {
             // The version before is still the one in use: its fences run it again.
             tracing::warn!(id, version, error = %e, fences = fences.len(), "plugins: switch failed, the fences start again");
             self.plugins.reload(id);
@@ -1088,7 +1394,9 @@ impl App {
                 .insert(id.to_string(), (b.to_string(), Instant::now(), 0)),
             None => self.plugins.trial.remove(id),
         };
-        let read_only = self.plugin(id).map(|p| p.manifest.permissions.folders);
+        let previously_writable = self
+            .plugin(id)
+            .is_some_and(|p| p.manifest.permissions.folders.writes());
         self.plugins.reload(id);
         self.drop_plain_secrets();
         // Folders picked for reading are no folders to write in: the user picks them again, in
@@ -1096,16 +1404,9 @@ impl App {
         let writes = self
             .plugin(id)
             .is_some_and(|p| p.manifest.permissions.folders.writes());
-        if writes && read_only.is_some_and(|f| !f.writes()) {
-            let picked = |plugin: &str, key: &str| plugin == id && key == "__folders";
-            let dropped = self.state.config.drop_plain_secrets(picked);
+        if clear_unconfirmed_folders(&mut self.state.config, id, previously_writable, writes) {
             self.state.mark_dirty();
             self.schedule_save();
-            tracing::info!(
-                id,
-                dropped,
-                "plugins: folders read became readwrite, the folders picked before are dropped"
-            );
         }
         tracing::info!(id, version, ?before, "plugins: switched to the new version");
         Ok(())
@@ -1258,11 +1559,33 @@ impl App {
 
     /// How many fences of plugin `id` hold a note with text (its uninstall names them).
     fn plugin_notes(&self, id: &str) -> usize {
-        let fences = self.plugin_fences(id);
+        let fences: HashSet<_> = if self.state.config.plugins.local.contains_key(id) {
+            self.state
+                .local_plugin_fences(id)
+                .into_iter()
+                .map(|(_, fence)| fence)
+                .collect()
+        } else {
+            self.plugin_fences(id).into_iter().collect()
+        };
         let notes = self.state.config.notes.iter();
         notes
             .filter(|(f, text)| fences.contains(f) && !text.trim().is_empty())
             .count()
+    }
+
+    fn plugin_removal_prompt(&self, id: &str, local: bool, notes: usize) -> String {
+        let message = match (local, notes > 0) {
+            (true, false) => {
+                "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，源文件夹会保留。"
+            }
+            (true, true) => {
+                "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，包括 {1} 个便签里的文字。源文件夹会保留。"
+            }
+            (false, false) => "卸载“{0}”？它的栅栏和它保存的数据都会删掉。",
+            (false, true) => "卸载“{0}”？它的栅栏和它保存的数据都会删掉，包括 {1} 个便签里的文字。",
+        };
+        i18n::format(message, &[self.plugin_name(id), notes.to_string()])
     }
 
     /// Uninstalls plugin `id`; `confirmed`: the page's dialog asked already, else a box asks.
@@ -1271,19 +1594,16 @@ impl App {
             .settings
             .as_ref()
             .map_or(self.control.hwnd(), |h| h.hwnd());
-        let fences = self.plugin_fences(id);
-        let notes = self.plugin_notes(id);
-        let text = if notes > 0 {
-            i18n::format(
-                "卸载“{0}”？它的栅栏和它保存的数据都会删掉，包括 {1} 个便签里的文字。",
-                &[self.plugin_name(id), notes.to_string()],
-            )
+        let local = self.state.config.plugins.local.contains_key(id);
+        let fences = if local {
+            self.state.local_plugin_fences(id)
         } else {
-            i18n::format(
-                "卸载“{0}”？它的栅栏和它保存的数据都会删掉。",
-                &[self.plugin_name(id)],
-            )
+            self.plugin_fences(id)
+                .into_iter()
+                .map(|f| (self.state.layout, f))
+                .collect()
         };
+        let notes = self.plugin_notes(id);
         tracing::info!(
             id,
             fences = fences.len(),
@@ -1291,26 +1611,51 @@ impl App {
             confirmed,
             "plugins: uninstall asked"
         );
-        if !confirmed && !window::confirm(owner, &text, i18n::text("卸载")) {
+        if !confirmed
+            && !window::confirm(
+                owner,
+                &self.plugin_removal_prompt(id, local, notes),
+                i18n::text(if local { "移除" } else { "卸载" }),
+            )
+        {
             return;
         }
         let cancelled = self.plugins.busy.remove(id);
         tracing::info!(id, fences = fences.len(), ?cancelled, "plugins: uninstall");
         self.count_plugin("plugin_uninstall", id, "");
+        if local
+            && let Err(e) = self
+                .plugins
+                .remove_local_registration(&mut self.state.config.plugins, id)
+        {
+            return self.settings_error(&e.to_string());
+        }
         self.plugins.trial.remove(id);
-        for fence in fences {
+        for (layout, fence) in fences {
+            if layout != self.state.layout {
+                self.state.delete_fence_in_layout(layout, fence);
+                continue;
+            }
             self.close_plugin_input(fence);
             self.stop_script(fence);
             self.delete_fence(fence);
         }
         crate::web_plugin::delete_profile(id);
         self.forget_light(id);
-        for dir in [self.plugins.root.join(id), self.plugins_data().join(id)] {
+        let mut dirs = vec![self.plugins_data().join(id)];
+        if !local {
+            dirs.push(self.plugins.root.join(id));
+        }
+        for dir in dirs {
             if let Err(e) = remove_dir(&dir) {
                 tracing::warn!(id, dir = %dir.display(), error = %e, "plugins: folder not removed");
             }
         }
-        self.plugins.reload(id);
+        if !local {
+            self.plugins.reload(id);
+        }
+        self.state.mark_dirty();
+        self.schedule_save();
     }
 
     /// At start (`remove_left_script_data`, with its guard): deletes what is kept on disk for
@@ -1451,6 +1796,174 @@ impl App {
         }
     }
 
+    pub(super) fn clear_local_preview(&mut self) {
+        self.plugins.local_request = None;
+        self.plugins.local_preview = None;
+    }
+
+    /// 加载本地插件…: the user picks the folder of a web plugin; it is read off the UI thread and
+    /// the question comes with what its plugin.json declares (`preview_local`).
+    fn pick_local(&mut self) {
+        if self.held_scripts_wait() {
+            return self.settings_error(super::settings::scripts_held_text());
+        }
+        self.clear_local_preview();
+        let owner = self.settings.as_ref().map(|h| h.hwnd());
+        let title = i18n::text("选择插件所在的文件夹");
+        match pecofence_platform::filedialog::pick_folder(owner, title) {
+            Ok(Some(source)) => {
+                tracing::info!("plugins: local source picked");
+                let request = uuid::Uuid::new_v4();
+                self.plugins.local_request = Some(request);
+                self.run_plugin_job(move |done| {
+                    done(Done::Local(
+                        request,
+                        local_plugin::prepare(source).map(Box::new),
+                    ));
+                });
+            }
+            Ok(None) => tracing::info!("plugins: local source not picked"),
+            Err(e) => self.local_error(&e.to_string()),
+        }
+    }
+
+    fn local_error(&self, why: &str) {
+        tracing::info!(why, "plugins: local plugin not loaded");
+        self.settings_error(&i18n::format("无法加载本地插件：{0}", &[why.to_string()]));
+    }
+
+    fn preview_local(
+        &mut self,
+        request: uuid::Uuid,
+        result: Result<Box<local_plugin::Prepared>, String>,
+    ) {
+        if self.plugins.local_request != Some(request) {
+            return;
+        }
+        let Some(host) = &self.settings else { return };
+        let preview = match result {
+            Ok(p) => *p,
+            Err(why) => return self.local_error(&why),
+        };
+        let before = match self.plugins.local_before(
+            &preview.manifest,
+            self.state
+                .config
+                .plugins
+                .local
+                .contains_key(&preview.manifest.id),
+        ) {
+            Ok(before) => before,
+            Err(why) => return self.local_error(&why),
+        };
+        let mut p = manifest_details(&preview.manifest);
+        p["token"] = serde_json::json!(request);
+        p["sourcePath"] = serde_json::json!(preview.source);
+        p["authorBefore"] = serde_json::json!(
+            self.plugin(&preview.manifest.id)
+                .map(|p| &p.manifest.author)
+                .filter(|a| **a != preview.manifest.author)
+        );
+        p["state"] = serde_json::json!(if before.is_some() {
+            "confirm"
+        } else {
+            "install"
+        });
+        host.post_json(&serde_json::json!({"type": "localPluginPreview", "plugin": p}).to_string());
+        tracing::info!(
+            id = preview.manifest.id,
+            again = before.is_some(),
+            "plugins: local plugin read, the question shows"
+        );
+        self.plugins.local_preview = Some((preview, before));
+    }
+
+    fn confirm_local(&mut self) {
+        let Some((preview, expected)) = self.plugins.local_preview.take() else {
+            return;
+        };
+        if self.held_scripts_wait() {
+            return self.settings_error(super::settings::scripts_held_text());
+        }
+        match self.plugins.local_before(
+            &preview.manifest,
+            self.state
+                .config
+                .plugins
+                .local
+                .contains_key(&preview.manifest.id),
+        ) {
+            Err(why) => return self.local_error(&why),
+            Ok(now) if now != expected => return self.local_error("Installed version changed"),
+            Ok(_) => {}
+        }
+        let id = &preview.manifest.id;
+        let commands = self
+            .plugin(id)
+            .map(|p| p.manifest.permissions.commands.clone());
+        let target = preview.source.clone();
+        // Store-owned trees may be replaced or removed by a store update/uninstall.
+        let reserved = [
+            "plugins",
+            "plugins-data",
+            "plugins-host",
+            "local-plugin-approvals",
+        ];
+        let target_real = crate::state::canonical_path(target.clone());
+        if reserved.iter().any(|n| {
+            target_real.starts_with(crate::state::canonical_path(
+                self.plugins.root.with_file_name(n),
+            ))
+        }) {
+            return self
+                .local_error("Choose a folder outside PecoFence's managed plugin directories");
+        }
+        let reg = LocalRegistration { path: target };
+        let dir = match preview.load(|| {
+            let previously_writable = self
+                .plugin(id)
+                .is_some_and(|p| p.granted_folder_writes_at(&reg.path));
+            let writes = preview.manifest.permissions.folders.writes();
+            if writes && !previously_writable {
+                if clear_unconfirmed_folders(
+                    &mut self.state.config,
+                    id,
+                    previously_writable,
+                    writes,
+                ) {
+                    self.state.mark_dirty();
+                }
+                // A restart must not pair the new durable approval with stale folder grants.
+                if !self.state.save_and_wait("local plugin folder permissions") {
+                    return Err("Could not save folder permissions".into());
+                }
+            }
+            self.plugins.record_approval(&reg, &preview.manifest)
+        }) {
+            Ok(dir) => dir,
+            Err(e) => return self.local_error(&e),
+        };
+        let id = id.clone();
+        let fences = self.plugin_fences(&id);
+        for &fence in &fences {
+            self.stop_script(fence);
+        }
+        self.plugins.register_local(dir, preview.manifest);
+        self.state.config.plugins.local.insert(id.clone(), reg);
+        self.state.mark_dirty();
+        self.schedule_save();
+        self.drop_plain_secrets();
+        crate::web_plugin::keep_profile(&id);
+        self.ensure_tool_on(pecofence_core::FenceTool::Script);
+        self.start_installed_plugin(&id, &fences, true, expected.is_none(), commands.as_deref());
+        // A fence whose plugin did not run (its folder had moved, or its plugin.json asked for
+        // more than was approved) shows no page that could start again: it gets its page now.
+        for &fence in &fences {
+            self.push_tool_view(self.state.host_of(fence));
+        }
+        tracing::info!(id, fences = fences.len(), "plugins: local plugin loaded");
+    }
+
     /// The page's actions on the plugin rows.
     pub(super) fn on_plugin_action(&mut self, name: &str, v: &serde_json::Value) {
         let id = v
@@ -1469,6 +1982,18 @@ impl App {
         }
         match (name, id) {
             ("pluginsRefresh", _) => self.fetch_plugins(),
+            ("pluginLocalFolder", _) => self.pick_local(),
+            ("pluginLocalInstall" | "pluginLocalCancel", _) => {
+                let token = v["token"]
+                    .as_str()
+                    .and_then(|s| uuid::Uuid::parse_str(s).ok());
+                if token.is_some() && token == self.plugins.local_request {
+                    if name == "pluginLocalInstall" {
+                        self.confirm_local();
+                    }
+                    self.clear_local_preview();
+                }
+            }
             ("pluginInstall", Some(_)) if self.held_scripts_wait() => {
                 self.settings_error(super::settings::scripts_held_text())
             }
@@ -1497,6 +2022,13 @@ impl App {
                 self.add_plugin_fence(id)
             }
             ("pluginUninstall", Some(id)) => {
+                // A dialog may outlive a relink, removal, or import of the configuration.
+                let current = self.state.config.plugins.local.get(id);
+                if current.map(|r| r.path.as_path()) != v["localPath"].as_str().map(Path::new)
+                    || (current.is_none() && self.plugin(id).is_none())
+                {
+                    return self.push_settings_state();
+                }
                 // The page's dialog asked, unless it named fewer notes than there are now.
                 let shown = v["notes"].as_u64().unwrap_or(0) as usize;
                 let asked = v["confirmed"] == true && shown >= self.plugin_notes(id);
@@ -1505,7 +2037,9 @@ impl App {
             ("pluginSetting", _) => self.set_plugin_setting(v),
             ("pluginKey" | "pluginItemRemove", _) => self.launch_page_action(name, v),
             ("pluginPage", Some(id)) => {
-                if let Some(index) = &self.plugins.index {
+                if let Some(index) = self.plugins.index.as_ref().filter(|i| {
+                    i.offer(id).is_some() && !self.plugin(id).is_some_and(|p| p.local_source)
+                }) {
                     let url = list::page_url(&index.commit, id);
                     let _ = pecofence_platform::shell::shell_execute(Path::new(&url), None, None);
                 }
@@ -1528,11 +2062,16 @@ impl App {
         let others = offered
             .iter()
             .filter(|e| {
-                e.disabled.is_none() && !e.stand_in && !installed.contains_key(&e.manifest.id)
+                e.disabled.is_none()
+                    && !e.stand_in
+                    && !installed.contains_key(&e.manifest.id)
+                    && !self.state.config.plugins.local.contains_key(&e.manifest.id)
             })
             .map(|e| (None, Some(&e.manifest)));
         let rows = installed.values().map(|p| {
-            let offered = index.and_then(|i| i.offer(&p.manifest.id));
+            let offered = index
+                .filter(|_| !p.local_source)
+                .and_then(|i| i.offer(&p.manifest.id));
             (Some(p), offered.map(|e| &e.manifest))
         });
         let texts = |t: &BTreeMap<String, String>| list::pick(t, lang).to_string();
@@ -1555,7 +2094,6 @@ impl App {
                 let m = if state == "confirm" { offered? } else { mine.map(|p| &p.manifest).or(offered)? };
                 // The warning of an update by another author names the one before.
                 let before = mine.map(|p| &p.manifest.author).filter(|a| state == "confirm" && **a != m.author);
-                let p = &m.permissions;
                 // The settings form of each fence of the installed plugin.
                 let form = mine.map(|mine| {
                     let settings: Vec<_> = mine.manifest.settings.iter().map(|s| serde_json::json!({
@@ -1571,24 +2109,19 @@ impl App {
                     (settings, fences)
                 });
                 let (settings, fences) = form.unwrap_or_default();
-                Some(serde_json::json!({
-                    "id": id, "name": texts(&m.name), "description": texts(&m.description),
-                    "author": m.author, "authorBefore": before, "version": m.version, "installed": mine.is_some(), "layer": m.layer,
-                    "network": p.network, "links": p.links, "system": p.system, "background": p.background,
-                    "folders": format!("{:?}", p.folders).to_lowercase(), "notify": p.notify, "launch": p.launch, "drop": p.drop,
-                    "commands": p.commands.iter().map(|c| list::pick(&c.title, lang)).collect::<Vec<_>>(),
-                    "media": format!("{:?}", p.media).to_lowercase(), "apps": p.apps, "local": p.local,
-                    "clipboard": format!("{:?}", p.clipboard).to_lowercase(),
-                    // Interface 3: what the warning names besides.
-                    "screen": p.screen, "pointer": p.pointer, "focus": p.focus, "camera": p.camera,
-                    "microphone": p.microphone, "location": p.location, "webrtc": p.webrtc, "streams": p.streams, "mediakeys": p.mediakeys,
-                    "commandKeys": p.commands.iter().filter_map(|c| Some([c.key.clone()?, list::pick(&c.title, lang).to_string()])).collect::<Vec<_>>(),
-                    "state": state, "reason": reason, "page": index.is_some(),
-                    // The SHA-256 of its picture in the index; the page asks for the picture.
-                    "picture": index.and_then(|i| i.offer(id)?.picture(lang)).map(|f| &f.sha256),
-                    "notes": mine.map(|_| self.plugin_notes(id)),
+                let local = mine.is_some_and(|p| p.local_source);
+                let notes = mine.map(|_| self.plugin_notes(id));
+                let mut row = manifest_details(m);
+                let extra = serde_json::json!({
+                    "authorBefore": before, "installed": mine.is_some(), "localSource": local,
+                    "localPath": self.state.config.plugins.local.get(id).map(|r| &r.path),
+                    "state": state, "reason": reason, "page": !local && index.is_some(),
+                    "picture": index.filter(|_| !local).and_then(|i| i.offer(id)?.picture(lang)).map(|f| &f.sha256),
+                    "notes": notes, "removalPrompt": notes.map(|n| self.plugin_removal_prompt(id, local, n)),
                     "settings": settings, "fences": fences, "shown": list::shown_key(m),
-                }))
+                });
+                if let serde_json::Value::Object(fields) = extra { row.as_object_mut().unwrap().extend(fields); }
+                Some(row)
             })
             .collect();
         let status = match self.plugins.status {
@@ -1597,12 +2130,173 @@ impl App {
             Status::Unverified => "unverified",
             Status::Ready => "ready",
         };
-        serde_json::json!({ "status": status, "held": self.held_scripts_wait(), "open": self.plugins.open, "ask": self.plugins.ask, "list": rows })
+        let missing_local: Vec<_> = self
+            .state
+            .config
+            .plugins
+            .local
+            .iter()
+            .filter(|(id, _)| !installed.contains_key(*id))
+            .map(|(id, reg)| {
+                let notes = self.plugin_notes(id);
+                serde_json::json!({ "id": id, "localSource": true, "localPath": reg.path, "checking": self.plugins.restoring.contains_key(id),
+                    "notes": notes, "removalPrompt": self.plugin_removal_prompt(id, true, notes) })
+            })
+            .collect();
+        serde_json::json!({ "missingLocal": missing_local, "status": status, "held": self.held_scripts_wait(), "open": self.plugins.open, "ask": self.plugins.ask, "list": rows })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    fn restore_all(plugins: &mut super::Plugins, inventory: &mut super::PluginInventory) {
+        for job in plugins.begin_restores(inventory) {
+            let manifest = job.verify();
+            plugins.finish_restore(job, manifest);
+        }
+    }
+    #[test]
+    fn local_registrations_survive_restart_and_config_only_grants_no_permissions() {
+        use super::*;
+        use std::fs;
+        let tmp = local_plugin::tests::tree();
+        let config = tmp.0.join("config.json");
+        let mut inventory = PluginInventory::default();
+        let mut raw: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../../../../scripts/wintest/assets/webdemo/plugin.json"
+        ))
+        .unwrap();
+        let plugins = Plugins::load(&config);
+        for id in ["todos", "weather-team"] {
+            let path = tmp.0.join(id);
+            fs::create_dir(&path).unwrap();
+            raw["id"] = id.into();
+            fs::write(path.join("plugin.json"), serde_json::to_vec(&raw).unwrap()).unwrap();
+            fs::write(path.join("index.html"), id).unwrap();
+            fs::write(path.join("README.md"), id).unwrap();
+            let preview = local_plugin::prepare(path.clone()).unwrap();
+            let reg = LocalRegistration { path };
+            plugins.record_approval(&reg, &preview.manifest).unwrap();
+            inventory.local.insert(id.to_string(), reg);
+        }
+        let mut restarted = Plugins::load(&config);
+        // Complete the second source while the first worker is still pending.
+        let mut jobs = restarted.begin_restores(&mut inventory);
+        let fast = jobs.pop().unwrap();
+        let fast_manifest = fast.verify();
+        assert!(restarted.finish_restore(fast, fast_manifest));
+        assert!(restarted.installed["weather-team"].usable());
+        let slow = jobs.pop().unwrap();
+        let result = slow.verify();
+        assert!(restarted.finish_restore(slow, result));
+        assert_eq!(restarted.installed.len(), 2);
+        let path = &inventory.local["todos"].path;
+        fs::write(path.join("index.html"), "edited").unwrap();
+        assert_eq!(
+            local_plugin::read_asset(&restarted.installed["todos"].dir, "index.html").unwrap(),
+            b"edited"
+        );
+        raw["id"] = "todos".into();
+        raw["permissions"]["clipboard"] = "read".into();
+        fs::write(path.join("plugin.json"), serde_json::to_vec(&raw).unwrap()).unwrap();
+        let mut reopened = Plugins::load(&config);
+        restore_all(&mut reopened, &mut inventory);
+        assert!(!reopened.installed.contains_key("todos"));
+        assert!(reopened.installed["weather-team"].usable());
+        assert_eq!(inventory.local.len(), 2);
+
+        // An import invalidates a prior job even for an identical ID and path.
+        let mut pending = Plugins::load(&config);
+        let old = pending.begin_restores(&mut inventory).pop().unwrap();
+        let current = pending.begin_restores(&mut inventory).pop().unwrap();
+        let result = old.verify();
+        assert!(!pending.finish_restore(old, result));
+        let result = current.verify();
+        let dir = current.path.clone();
+        let id = current.id.clone();
+        // Relinking the same ID before an old probe completes also invalidates it.
+        let mut relinked = Plugins::load(&config);
+        let stale = relinked.begin_restores(&mut inventory).pop().unwrap();
+        let original = stale.verify().unwrap();
+        let replacement = tmp.0.join("replacement");
+        relinked.register_local(replacement.clone(), (*original).clone());
+        assert!(!relinked.finish_restore(stale, Some(original)));
+        assert_eq!(relinked.installed[&id].dir, replacement);
+
+        let moved = tmp.0.join("moved-source");
+        fs::rename(&dir, &moved).unwrap();
+        pending
+            .remove_local_registration(&mut inventory, &id)
+            .unwrap();
+        assert!(!pending.finish_restore(current, result));
+        assert!(!pending.installed.contains_key(&id));
+        assert!(moved.join("index.html").is_file());
+        let mut next = Plugins::load(&config);
+        restore_all(&mut next, &mut inventory);
+        assert!(!next.installed.contains_key(&id));
+    }
+
+    #[test]
+    fn write_access_requires_folder_selection_after_a_relink_or_permission_change() {
+        use super::*;
+        use pecofence_core::{Config, ScriptSpec, Snapshot};
+        let mut m = list::parse_manifest(include_bytes!(
+            "../../../../scripts/wintest/assets/webdemo/plugin.json"
+        ))
+        .unwrap();
+        m.permissions.folders = list::Folders::Readwrite;
+        let path = PathBuf::from(r"C:\plugins\webdemo");
+        let id = m.id.clone();
+        let mut plugins = Plugins::default();
+        plugins.register_local(path.clone(), m);
+        let approved = &plugins.installed[&id];
+        let mut config = Config::default();
+        let fence = uuid::Uuid::new_v4();
+        let other = uuid::Uuid::new_v4();
+        let mut spec = ScriptSpec::new(&format!("plugin:{id}"));
+        spec.settings
+            .insert("__folders".into(), serde_json::json!(["C:/picked"]));
+        config.scripts.insert(fence, spec.clone());
+        spec.path = "plugin:other".into();
+        config.scripts.insert(other, spec);
+        config.snapshots.push(Snapshot {
+            id: uuid::Uuid::new_v4(),
+            name: "before".into(),
+            ts: 0,
+            layouts: vec![],
+            notes: Default::default(),
+            scripts: config.scripts.clone(),
+        });
+        assert!(!clear_unconfirmed_folders(
+            &mut config,
+            &id,
+            approved.granted_folder_writes_at(&path),
+            true
+        ));
+        let relinked = approved.granted_folder_writes_at(Path::new(r"D:\replacement"));
+        plugins
+            .installed
+            .get_mut(&id)
+            .unwrap()
+            .manifest
+            .permissions
+            .folders = list::Folders::Read;
+        let read_only = plugins.installed[&id].granted_folder_writes_at(&path);
+        for old in [Some(relinked), Some(read_only), None] {
+            let mut changed = config.clone();
+            assert!(clear_unconfirmed_folders(
+                &mut changed,
+                &id,
+                old.unwrap_or(false),
+                true
+            ));
+            for scripts in [&changed.scripts, &changed.snapshots[0].scripts] {
+                assert!(!scripts[&fence].settings.contains_key("__folders"));
+                assert!(scripts[&other].settings.contains_key("__folders"));
+            }
+        }
+    }
+
     #[test]
     fn a_failed_address_is_logged_with_a_reason_in_fixed_words() {
         use super::{failure, status_of};

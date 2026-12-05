@@ -1043,6 +1043,44 @@ impl App {
             .map(|(id, _)| *id)
     }
 
+    /// Docked at the top of its screen, as 「停靠到屏幕顶部」 leaves a fence: rolled up, its title
+    /// row on the top edge of the work area. No flag is kept for it, so a fence dragged there
+    /// and rolled up is docked too, and one that is opened for good or moved away is not.
+    /// 栅栏选项 shows 「悬停展开时显示在窗口前面」 only for such a fence (`dockedTop` of the page's
+    /// state); the option itself asks the window where it stands ([`Self::can_raise_hover_front`]).
+    pub(super) fn docked_top(&self, host: FenceId) -> bool {
+        let Some(f) = self.state.fence(host) else {
+            return false;
+        };
+        if !f.rolled_up || f.bottom_anchored {
+            return false;
+        }
+        let r = self.state.fence_px_rect(f);
+        self.work_area_at((r.left + r.right) / 2, r.top)
+            .is_some_and(|wa| r.top <= wa.top)
+    }
+
+    /// After a move or a roll of `host`: the open settings page gets the new state when that
+    /// made the fence docked at the top, or ended it (`was`: [`Self::docked_top`] before).
+    pub(super) fn settings_follow_dock(&mut self, host: FenceId, was: bool) {
+        let docked = self.docked_top(host);
+        if docked != was && self.settings.is_some() {
+            tracing::info!(%host, docked, "settings page told that a fence is docked at the top, or no longer");
+            self.push_settings_state();
+        }
+    }
+
+    pub(super) fn can_raise_hover_front(&self, hwnd: HWND) -> bool {
+        let roll_up = &self.state.config.settings.roll_up;
+        roll_up.hover_peek
+            && !roll_up.click_to_expand
+            && self.fences.iter().any(|(id, window)| {
+                window.hwnd() == hwnd
+                    && self.state.fence(*id).is_some_and(|f| f.raise_on_hover)
+                    && window.hover_expanded_at_top()
+            })
+    }
+
     /// Shows `fence`'s grid (icon size, label lines, spacing, alignment, layout) in its window,
     /// when it is the tab on show.
     pub(super) fn show_grid(&self, fence: FenceId) {
@@ -1606,6 +1644,7 @@ impl App {
     /// work area, rolls up and expands on hover — a pull-down shelf. Its title row is the top
     /// of it from now on (with 向上展开 there is no room above it either, so it opens downward).
     pub(super) fn dock_to_top(&mut self, fence: FenceId) {
+        let was_docked = self.docked_top(fence);
         let Some(w) = self.fences.get(&fence) else {
             return;
         };
@@ -1644,6 +1683,7 @@ impl App {
             self.toggle_roll(fence);
         }
         self.schedule_save();
+        self.settings_follow_dock(fence, was_docked);
     }
 
     pub(super) fn new_fence_near(&mut self, x: i32, y: i32) {
@@ -1933,6 +1973,7 @@ impl App {
     /// undo each other while the 167 ms roll animation is still running.
     pub(super) fn set_roll(&mut self, fence: FenceId, rolled: bool) {
         let fence = self.state.host_of(fence);
+        let was_docked = self.docked_top(fence);
         // 像桌面一样排列 has no title row to roll up to.
         if self
             .fences
@@ -1956,6 +1997,7 @@ impl App {
             self.state.mark_dirty();
             self.schedule_save();
         }
+        self.settings_follow_dock(fence, was_docked);
     }
 }
 

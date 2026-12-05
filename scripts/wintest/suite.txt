@@ -135,6 +135,8 @@ plugin-local       2   ec2    debug   plugin-local.ps1
 # pf.http.save (PR #256): a PNG and a JPEG of a stand-in service saved into the plugin's data folder byte for byte and shown in a row; a redirect, an HTML page, a 404, an answer over 10 MB, a name with a path and a host outside the manifest.
 plugin-http-save   1   ec2    release plugin-http-save.ps1
 plugin-folders     3   ec2    debug   plugin-folders.ps1
+# Local web plugins (pull request #300 in its small form): Settings › 小工具 › 加载本地插件… under the store's cards: a folder loaded, the question, an edit, a changed permission, refusals, a registration without an approval, 移除, a folder put into plugins by hand.
+plugin-local-load  4   ec2    debug   plugin-local-load.ps1
 # Web plugins that play media (pull request #302): pf.folder.url (a 6 MB file whole and by Range), pf.folder.pickFile (the dialog's title, read or read and write), streams, mediakeys, a network host written *.wikipedia.org, the User-Agent of pf.http. Needs the internet.
 plugin-media-files 2   ec2    debug   plugin-media-files.ps1
 plugin-drag        5   ec2    debug   plugin-drag.ps1
@@ -304,6 +306,10 @@ o2-looks           5   vm     release owner2-ux-looks.ps1
 # Owner round 2026-11-12, third batch (UI, UX and motion leftovers): one steps file per group.
 o3-chrome          4   ec2    release owner3-ux3-chrome.ps1
 o3-chrome-scale    3   resize release free-placement.ps1             --steps owner3-ux3-chrome-scale.ps1
+# PR #295, 「悬停展开时显示在窗口前面」: the drawer in front of an ordinary window, below a pinned one (also when that one is the lowest of the topmost band), the keyboard stays, the icon menu above it.
+hover-front        1   ec2    release hover-front.ps1
+# The option's row in 栅栏选项: only for a fence docked at the top; it comes with 停靠 and with the mouse, goes when the fence is dragged away or opened for good, the value stays.
+hover-front-row    1   ec2    debug   hover-front-row.ps1
 o3-icons-A         2   ec2    release owner3-ux3-icons.ps1           --var Part=A
 o3-icons-B         2   ec2    release owner3-ux3-icons.ps1           --var Part=B
 o3-icons-C         1   ec2    release owner3-ux3-icons.ps1           --var Part=C

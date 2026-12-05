@@ -1462,26 +1462,31 @@ impl FenceViewState {
     }
 
     /// Is the window's top edge on the top edge of its monitor's work area?
-    fn at_edge_top(&self) -> bool {
+    pub(super) fn at_edge_top(&self) -> bool {
         let r = self.behavior.frame_rect(self.hwnd);
         monitors::query(monitors::monitor_from_point((r.left + r.right) / 2, r.top))
             .is_some_and(|m| r.top <= m.work_area.top)
     }
 
-    /// Before a draw for a new size: notes whether the top edge lies on the screen edge.
-    pub(super) fn note_edge_top(&mut self) {
-        self.edge_top = self.at_edge_top();
-    }
-
-    /// After a move: a fence that reached the top edge of the screen gets square top corners
-    /// (plate, rim and shadow), one that left it its round ones.
-    pub(super) fn sync_edge_top(&mut self) {
+    /// Updates the top-edge state before drawing or after a move.
+    pub(super) fn note_edge_top(&mut self) -> bool {
         let at_edge = self.at_edge_top();
         if at_edge == self.edge_top {
-            return;
+            return false;
         }
         self.edge_top = at_edge;
-        tracing::debug!(fence = %self.fence_id, at_edge, "top corners follow the screen edge");
+        if !at_edge && self.peeking {
+            self.queue.push(Command::EndHoverFront(self.hwnd));
+        }
+        true
+    }
+
+    /// After a move: refresh the plate, rim and shadow when their top corners change shape.
+    pub(super) fn sync_edge_top(&mut self) {
+        if !self.note_edge_top() {
+            return;
+        }
+        tracing::debug!(fence = %self.fence_id, at_edge = self.edge_top, "top corners follow the screen edge");
         let (w, h) = self.chrome_panel.size_px();
         if let Err(error) = self.update_shape_clip(w, h) {
             tracing::warn!(%error, "plate clip update failed");
