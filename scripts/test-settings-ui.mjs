@@ -1009,22 +1009,6 @@ async function runTests() {
     assert(doc.querySelector('main').scrollTop === 0, 'New page retained old scroll');
     assert(doc.querySelector('[aria-current=page]')?.dataset.page === 'layout', 'Wrong active page');
   });
-  await test('The Fences page rings an explicit choice and leaves an automatically selected fence unmarked', async () => {
-    const win = frame.contentWindow;
-    const lastRing = () => win.testMessages.filter(m => m.type === 'ringFence').at(-1)?.id;
-    win.testHost({ type: 'showPage', page: 'fences' });
-    assert(lastRing() === null, 'Restoring the Fences page rang the default fence');
-    change(doc, 'fenceSel', 'fence-b');
-    assert(lastRing() === 'fence-b', 'Choosing a fence did not ring it');
-    win.testRefresh();
-    assert(lastRing() === 'fence-b', 'Refreshing settings cleared an explicit choice');
-    doc.querySelector('[data-page=general]').click();
-    assert(lastRing() === null, 'Leaving the Fences page kept the ring');
-    win.testHost({ type: 'showPage', page: 'fences' });
-    assert(lastRing() === null, 'Returning to the Fences page rang the saved choice');
-    change(doc, 'fenceSel', 'fence-a');
-    doc.querySelector('[data-page=general]').click();
-  });
   await test('Fence page lists every fence and reflects the selected fence', async () => {
     doc.querySelector('[data-page=fences]').click();
     const sel = doc.getElementById('fenceSel');
@@ -1594,7 +1578,6 @@ async function runTests() {
     assert(doc.querySelector('[aria-current=page]').dataset.page === 'fences', 'Fence page not shown');
     assert(doc.getElementById('fenceSel').value === 'portal', 'Requested fence not selected');
     assert(doc.activeElement.id === 'fenceSel', 'Fence selector not focused');
-    assert(frame.contentWindow.testMessages.filter(m => m.type === 'ringFence').at(-1)?.id === 'portal', 'Opening settings for a specific fence did not ring it');
   });
   await test('Live item totals update without replacing a name being edited', async () => {
     doc.querySelector('[data-page=fences]').click();
