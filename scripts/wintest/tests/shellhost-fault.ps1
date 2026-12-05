@@ -273,7 +273,7 @@ if ($dll -and $Part -match 'T') {
   $texts = ShTexts (ShOpen 'file'); ShClose
   Check 'T after a restart the menu still has its own entries only' ((ShOwn $texts) -and @(ExtLines '.').Count -eq 0 -and (Test-Path $ShMarker)) "marker there=$(Test-Path $ShMarker); calls: $((ExtPids '.') -join ' '); menu: $texts"
   ExtSet 'fault.txt'
-  $picked = TrayPick 'Turn Windows entries'
+  ClearPfNotices; Start-Sleep -Milliseconds 1500; $picked = TrayPick 'Turn Windows entries'   # first the notice goes: it stands over the tray's hidden icons
   Start-Sleep -Milliseconds 800
   $texts = ShTexts (ShOpen 'file'); ShClose
   Check 'T the tray entry brings Windows'' entries back' ($picked -and -not (Test-Path $ShMarker) -and (ShWhole $texts)) "picked: $picked; marker there=$(Test-Path $ShMarker); built by $((ExtPids) -join ' '); menu: $texts"
