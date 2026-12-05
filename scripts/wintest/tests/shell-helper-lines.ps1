@@ -243,6 +243,7 @@ if ($Part -match 'F') {
   $a = HelperUntil $p { $_.id -eq 61 } 3000
   $gone = $p.WaitForExit(5000)
   Check 'F a crash in QueryContextMenu: the CRASH line names the DLL and the request and comes as a log line before the pipe closes; no answer; the helper is gone' ($crash -and $crash.level -eq 'error' -and $crash.text -match 'at=pf_shellext_fault\.dll\+0x' -and $crash.text -match 'ItemMenu' -and $crash.text -match 'module_owner=\S*other' -and -not $a -and $gone) "ended: $gone, exit code $(if ($gone) { '{0:X8}' -f $p.ExitCode }); $(ShBrief $crash)"
+  ShEnd $p
   Set-Content "$ExtDir\fault.txt" 'QueryContextMenu hang' -Encoding ASCII
   $p = ShMenu
   HelperSend $p ('{"request":"build","id":62,"paths":' + (ConvertTo-Json @($file) -Compress) + ',"extended":false,"first":4096,"last":28671}')
