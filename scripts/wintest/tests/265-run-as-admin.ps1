@@ -3,7 +3,9 @@
 #   M  the entry per kind of file, with Windows' part of the item menu and without it (as on the
 #      reporter's PC, where it was off since a crash in a menu extension): a program, a batch
 #      file, a .cmd, a management console, a shortcut to a program or a batch file and a
-#      packaged app's shortcut have it once, second in the menu, with its shortcut; a document,
+#      packaged app's shortcut have it once, second in the menu, with its shortcut (the
+#      packaged app's only with Windows' part: its verbs say whether it can be elevated, and
+#      its run is a process of its own, pecofence-shell.exe --verb runas); a document,
 #      an installer package, a folder, a shortcut to a document and two selected programs have
 #      none; Ctrl+Shift+Enter on a document asks nothing
 #   E  (manual) elevated runs. pf must be an administrator whom UAC does not ask:
@@ -62,7 +64,8 @@ function RaMenu($name) {
   $m = RClickItem 'Work' $name
   $rows = RaRows $m
   $entry = @($rows | Where-Object { $_.text -match $RaEntry })
-  $r = [pscustomobject]@{ texts = (MenuTexts $m); count = $entry.Count; second = ($rows.Count -gt 1 -and $rows[1].text -match "$RaEntry.*Ctrl\+Shift\+Enter$"); dupes = (MenuDupes $m); windows = [bool](@($rows | Where-Object { $_.text -match '^(Send to|Properties)$' }).Count -eq 2) }
+  # Windows' part is there when its Send to is (Properties is PecoFence's own entry now).
+  $r = [pscustomobject]@{ texts = (MenuTexts $m); count = $entry.Count; second = ($rows.Count -gt 1 -and $rows[1].text -match "$RaEntry.*Ctrl\+Shift\+Enter$"); dupes = (MenuDupes $m); windows = [bool](@($rows | Where-Object { $_.text -match '^Send to$' }).Count -eq 1) }
   CloseMenus
   return $r
 }
@@ -134,6 +137,9 @@ function RaMenus($state, $windowsPart) {
   trap { PfTrap $_; continue }
   foreach ($n in $RaOffered) {
     $r = RaMenu $n
+    # Whether a packaged app can be elevated is read from the verbs of Windows' part: without
+    # that part its shortcut has no entry (and Ctrl+Shift+Enter still asks its own process).
+    if ($n -eq 'Term app' -and -not $windowsPart) { Check "$state, ${n}: no entry" ($r.count -eq 0 -and -not $r.windows) "entries $($r.count) Windows' part $($r.windows) | $($r.texts)"; continue }
     Check "$state, ${n}: the entry once, second, with its shortcut" ($r.count -eq 1 -and $r.second -and -not $r.dupes -and $r.windows -eq $windowsPart) "entries $($r.count) second $($r.second) twice [$($r.dupes)] Windows' part $($r.windows) | $($r.texts)"
   }
   foreach ($n in $RaNone) {
@@ -162,9 +168,10 @@ if ($Part -match 'M') {
   Check 'Ctrl+Shift+Enter on a document asks nothing and says so in the log' ($l -match 'file_ext="?txt') "$l"
   # 0.5.1 took the keys for Enter and opened the document.
   CloseWindows
-  # The state of the reporter's PC: the Windows part of the item menus is off.
+  # The state of the reporter's PC: the Windows part of the item menus is off (the marker holds
+  # the module's name; an empty one is 0.5.5's and is removed at the start).
   PfQuit
-  Set-Content $RaMarker '' -Encoding ASCII
+  Set-Content $RaMarker 'pf_shellext_fault.dll' -Encoding ASCII
   PfStart
   $off = PfWaitLog 'item menus are built without the Windows part' 15
   Check 'the Windows part of the item menus is off' ([bool]$off) "$off"
@@ -222,6 +229,10 @@ if ($Part -match 'E') {
   RaRuns 'with Windows'' part'
   $ways = @(RaLog 'run as administrator: started' | ForEach-Object { if ($_ -match 'what=("?)([a-z ]+)\1') { $Matches[2] } } | Sort-Object -Unique) -join ', '
   Check 'the log names the way each start took' ($ways -match 'file' -and $ways -match 'shortcut target' -and (-not $RaTerm -or $ways -match 'packaged app')) "ways: $ways"
+  # A packaged app's run is a process of its own (pecofence-shell.exe --verb runas) that ends by itself.
+  Start-Sleep -Seconds 3
+  $shots = @(Get-CimInstance Win32_Process -Filter "Name='pecofence-shell.exe'" | Where-Object { $_.CommandLine -match '--verb' })
+  Check 'the processes of the packaged app''s runs have ended' ($shots.Count -eq 0) "pecofence-shell.exe --verb processes left: $($shots.Count)"
 
   Case 'E during a Peek'
   Start-Process notepad; Start-Sleep -Seconds 2
@@ -266,7 +277,7 @@ if ($Part -match 'E') {
     & reg.exe add "HKCU\Software\Classes\CLSID\$ExtClsid\InprocServer32" /ve /d "$ExtDir\pf_shellext_fault.dll" /f | Out-Null
     & reg.exe add "HKCU\Software\Classes\CLSID\$ExtClsid\InprocServer32" /v ThreadingModel /d Apartment /f | Out-Null
     & reg.exe add $ExtKey /ve /d $ExtClsid /f | Out-Null
-    function RaCalls() { if (-not (Test-Path "$ExtDir\calls.log")) { return '' }; return (@(Get-Content "$ExtDir\calls.log" | Where-Object { $_ -match 'host=pecofence\.exe' } | ForEach-Object { if ($_ -match 'tid=\d+ (\S+)') { $Matches[1] } } | Sort-Object -Unique) -join ',') }
+    function RaCalls() { if (-not (Test-Path "$ExtDir\calls.log")) { return '' }; return (@(Get-Content "$ExtDir\calls.log" | Where-Object { $_ -match 'host=pecofence(-shell)?\.exe' } | ForEach-Object { if ($_ -match 'tid=\d+ (\S+)') { $Matches[1] } } | Sort-Object -Unique) -join ',') }
     $m = RClickItem 'Work' 'Doc notes'; Start-Sleep -Seconds 1; CloseMenus
     Check 'the test extension is called for an item menu' ((RaCalls) -match 'QueryContextMenu') "calls: $(RaCalls)"
     foreach ($t in @(@('Exe probe', 'Exe probe'), @('Bat probe', 'out-bat'), @('Link exe', 'out-lnk'))) {
@@ -285,7 +296,7 @@ if ($Part -match 'E') {
 
   Case 'E with Windows'' part of the menu off'
   PfQuit
-  Set-Content $RaMarker '' -Encoding ASCII
+  Set-Content $RaMarker 'pf_shellext_fault.dll' -Encoding ASCII
   PfStart
   $g = RaRun 'Exe probe' 'Exe probe'
   Check 'without Windows'' part, a program by the menu entry: runs elevated' ($g -match 'elevated 1') "$g"

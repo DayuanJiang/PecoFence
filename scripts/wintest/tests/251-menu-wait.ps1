@@ -9,7 +9,8 @@
 #      (feedback #276); while the slow menu is built PecoFence has no such thread, and the
 #      log has no `item menu wait by module` line
 #   U  (`--var Part=U`) the test extension loads and unloads a helper DLL over and over while
-#      the menu is built (`QueryContextMenu unload 400`; the helper is a copy of the DLL):
+#      the menu is built, in pecofence-shell.exe (`QueryContextMenu unload 400`; the helper
+#      DLL is a copy of the DLL):
 #      after 60 icon menus (`--var Menus=300` for more) PecoFence is the same process and its
 #      log has no crash. 0.5.4 ended in two of eight runs, at the 8th and at the 173rd menu,
 #      about once in 280,000 unloads: its "menu time" thread looked up return addresses of
@@ -25,7 +26,8 @@
 #      runs on any box) 200 icon menus one after another over nine kinds of icons
 #      (`--var Menus=50` for fewer): PecoFence is the same process at the end, the log has
 #      no crash line, and at no menu does it have a thread named "menu time" (feedback #276)
-#   K  File Explorer keeps Windows' menu object of the selected icon, and the helper processes
+#   K  File Explorer keeps Windows' menu object of the selected icon (PecoFence's helper
+#      pecofence-shell.exe keeps it now), and the helper processes
 #      Windows starts for some of its entries (在终端中打开) with it: a folder's menu 8 s after
 #      its first one finds them running and does not wait for them again (fails on 0.5.3); the
 #      file and the folder of the kept menu can still be renamed and deleted from outside
@@ -258,7 +260,7 @@ if ($Part -match 'U') {
   CloseMenus
   Start-Sleep -Seconds 2
   $crash = @(PfLogAll | Where-Object { $_ -cmatch 'CRASH \(|panicked' }) | Select-Object -Last 1
-  $rounds = @(Get-Content "$ExtDir\calls.log" -ErrorAction SilentlyContinue | ForEach-Object { if ($_ -match 'host=pecofence\.exe .* loaded and unloaded (\d+) times') { [int]$Matches[1] } })
+  $rounds = @(Get-Content "$ExtDir\calls.log" -ErrorAction SilentlyContinue | ForEach-Object { if ($_ -match 'host=pecofence(-shell)?\.exe .* loaded and unloaded (\d+) times') { [int]$Matches[2] } })
   $unloads = [int](($rounds | Measure-Object -Sum).Sum)
   Log "U menus seen: $seen of $menus; the helper DLL was loaded and unloaded $unloads times in $($rounds.Count) menu builds; PecoFence runs=$alive"
   Check "U after $menus such menus PecoFence is the same process and its log has no crash" ($alive -and -not $crash -and $seen -ge $menus - 3 -and $unloads -ge $menus) "menus seen: $seen of $menus; helper DLL loaded and unloaded $unloads times; crash line: $(if ($crash -match '(code=.*?) dump=') { $Matches[1] } else { 'none' })"
@@ -401,7 +403,8 @@ if ($Part -match 'K' -or $Part -match 'L') {
     PfQuit
     Start-Sleep -Seconds 15
     $left = @($last | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count
-    Check 'K after PecoFence has exited the helper processes end' ($left -eq 0) "helper processes of the last menu: $($last.Count), still running 15 s after the exit: $left"
+    $shell = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue).Count
+    Check 'K after PecoFence has exited the helper processes end, and its own helper' ($left -eq 0 -and $shell -eq 0) "helper processes of the last menu: $($last.Count), still running 15 s after the exit: $left; pecofence-shell.exe left: $shell"
   }
   if (Get-Process pecofence -ErrorAction SilentlyContinue) { PfQuit }
   Remove-Item -LiteralPath (Join-Path $PfDesk 'mw 文件夹 2') -Recurse -Force -ErrorAction SilentlyContinue

@@ -1,8 +1,10 @@
 # Another program's shell extension that faults inside PecoFence (GitHub #167, #178). The test
 # extension (tools/shellext-fault, built by build.sh into target/wintest-shellext) is a menu
 # handler for files and folders and a copy hook for folders. It writes every call to calls.log
-# beside the DLL and faults in the entry point named in fault.txt, only inside pecofence.exe.
-# The steps register it for pf and remove it again.
+# beside the DLL and faults in the entry point named in fault.txt, only inside pecofence.exe and
+# its helper pecofence-shell.exe. Since the helper, the menu extensions of other programs run in
+# pecofence-shell.exe (tests/shellhost-fault.ps1 has every entry point); these parts keep what
+# PecoFence does itself. The steps register the extension for pf and remove it again.
 #   run.sh --extra target/wintest-shellext scripts/wintest/tests/shellext-fault.ps1
 #   D  Delete calls no menu extension: with the extension set to fault in its first call,
 #      Delete, Shift+Delete, the item menu's Delete, several files at once, a folder fence and
@@ -10,21 +12,23 @@
 #   C  Ctrl+C and Ctrl+X call no menu extension: with the extension set to fault in its first
 #      call they put the files on the clipboard as Explorer does (copy 5, cut 2), a cut file
 #      pastes into a folder fence and a copy pastes into an Explorer window
-#   F  a fault while the item menu is built (the shell loads every menu extension for it): the
-#      crash line and the next start's notice name the DLL, the process is gone within half a
-#      second of that line, the watchdog starts PecoFence again within a second of the click
-#      without Windows' own icons showing in between, and the layout is as before
-#   M  after that crash the item menus leave out Windows' part: the notice says so, the same
-#      right-click shows PecoFence's entries with the extension still set to fault, among
-#      them a Cut and a Copy of its own that work and a Properties that opens the sheet
-#      without Windows' menu, the next start builds no menu in the
-#      background, and the tray menu's entry brings Windows' part back
+#   F  a fault of another program's code that still runs inside PecoFence, the copy hook Windows
+#      asks when a folder is deleted: the crash line and the next start's notice name the DLL,
+#      the process is gone within half a second of that line, the watchdog starts PecoFence
+#      again without Windows' own icons showing in between, the layout is as before, and the
+#      item menus keep their Windows part
+#   M  the Windows part of the item menus switched off (the marker three deaths of the helper
+#      leave): the right-click shows PecoFence's entries with the extension still set to
+#      fault, among them a Cut and a Copy of its own that work and a Properties that opens
+#      the sheet, a start builds no menu in the background, and the tray menu's entry brings
+#      Windows' part back
 #   A  an extension that faults whenever its menu is built: that first happens two seconds
-#      after a start, in the menu built in the background; the run is started again with the
-#      Windows part of the item menus off, and a right-click then loads nothing. Before that:
-#      a fault while the DLL is loaded ends nothing, Windows only leaves the extension out
-#   H  a menu extension that never returns: the frozen run says why, ends itself after about
-#      35 s and is started again; that start leaves the Windows part of the menus out
+#      after a start, in the menu built in the background; the helper ends, PecoFence runs
+#      on, a right-click shows its own entries, and with the fault gone Windows' entries are
+#      back. Before that: a fault while the DLL is loaded ends nothing, Windows only leaves
+#      the extension out
+#   H  a menu extension that never returns: the menu comes with PecoFence's entries after 5 s,
+#      the hang watch ends nothing, the helper that hung is ended, and the next menu is whole
 #   S  a 45 s wait in PecoFence's own code (the test script's `stall`, a debug build:
 #      run.sh --bin target/wintest-bin-debug --var Part=S) does not end the run
 #   O  a crash in PecoFence's own code (the test script's `crash` line) is left to Windows
@@ -33,7 +37,8 @@
 #      built (feedback #269: AutoCAD's handler for its drawings): the menu built in the
 #      background after a start is for one file only, so the start does not call it; 0.5.2
 #      went on to one file of each other kind, ended there two seconds after the start and
-#      came back with the Windows part of all item menus off
+#      came back with the Windows part of all item menus off. A right-click on a file of that
+#      kind costs a helper, and PecoFence shows its own entries
 #   L  the log says once per run which operation loaded the extension, and the log a user
 #      sends with a report keeps the DLL's name
 # Parts: run.sh --var Part=D ... (default: all). About 4 minutes.
@@ -133,10 +138,10 @@ function ExtUnregister() {
 # From ExtArm on, that entry point faults inside PecoFence; the calls so far are forgotten.
 function ExtArm($entry) { Remove-Item "$ExtDir\calls.log" -ErrorAction SilentlyContinue; Set-Content "$ExtDir\fault.txt" $entry -Encoding ASCII }
 function ExtDisarm() { Remove-Item "$ExtDir\fault.txt" -ErrorAction SilentlyContinue }
-# The entry points PecoFence called since ExtArm, each once.
+# The entry points PecoFence or its helper called since ExtArm, each once.
 function ExtCalls() {
   if (-not (Test-Path "$ExtDir\calls.log")) { return @() }
-  return @(Get-Content "$ExtDir\calls.log" | Where-Object { $_ -match 'host=pecofence\.exe' } | ForEach-Object { if ($_ -match 'tid=\d+ (\S+)') { $Matches[1] } } | Sort-Object -Unique)
+  return @(Get-Content "$ExtDir\calls.log" | Where-Object { $_ -match 'host=pecofence(-shell)?\.exe' } | ForEach-Object { if ($_ -match 'tid=\d+ (\S+)') { $Matches[1] } } | Sort-Object -Unique)
 }
 function SxFence($title, $rect, $names) {
   foreach ($n in $names) { DeskFile $n | Out-Null }
@@ -365,7 +370,7 @@ if ($dll -and $Part -match 'C') {
 }
 
 if ($dll -and $Part -match 'F') {
-  Case 'F a fault while the item menu is built'
+  Case 'F a fault in a copy hook while a folder is deleted'
   # A first run makes the fences and ends normally; the run under test has no test script, so
   # the watchdog starts it again after a crash, as for a user. (Part D may have ended early
   # with the extension still set to fault.)
@@ -375,6 +380,12 @@ if ($dll -and $Part -match 'F') {
   ClearFences | Out-Null
   $fn = @('sx m1 报告.txt', 'sx m2 预算.txt')
   SxFence 'SxM' '300,200,520,170' $fn
+  # A folder, first in the fence: Windows asks the copy hooks before it deletes one.
+  $folder = Join-Path $PfDesk 'sx m0 资料夹'
+  New-Item -ItemType Directory -Force $folder | Out-Null
+  Set-Content -LiteralPath (Join-Path $folder 'in.txt') -Value 'x' -Encoding ASCII
+  Start-Sleep -Seconds 2
+  Pf item move $folder --to SxM | Out-Null
   PfQuit
   Start-Sleep -Seconds 2
   # No restart may be on record: a crash this soon after a start is answered only once in
@@ -389,12 +400,11 @@ if ($dll -and $Part -match 'F') {
   # A change a second before the fault must still be there afterwards.
   Pf fence create --title 'SxKeep' --rect '900,500,300,150' | Out-Null
   Start-Sleep -Milliseconds 300
-  $p = CellPt 'SxM' 0
-  ExtArm 'QueryContextMenu'
-  # One clock: t0 is the moment the right button is let go (RClick moves, waits 80 ms,
-  # presses, waits 40 ms, releases); the watch's times are moved onto it.
-  $t0 = [DateTime]::UtcNow.AddMilliseconds(120)
-  [G]::RClick($p[0], $p[1])
+  SxSelect 'SxM' 0
+  ExtArm 'CopyCallback'
+  # One clock: t0 is the Delete key; the watch's times are moved onto it.
+  $t0 = [DateTime]::UtcNow
+  [G]::Press(0x2E)
   $off = [int]([DateTime]::UtcNow - $t0).TotalMilliseconds
   $watch = [SxMon]::Watch($p1.Id, 90)
   ExtDisarm
@@ -431,18 +441,26 @@ if ($dll -and $Part -match 'F') {
     Check 'F the next start does not load the menu extensions in the background' ($warm -match 'not prewarmed') "log: $(if ($warm -match '(shell menu.*)$') { $Matches[1] })"
     $titles = @(@(PfJson fence list) | ForEach-Object { $_.title }) -join ', '
     Check 'F the fences are as before the fault, the newest one too' ($titles -match 'SxM' -and $titles -match 'SxKeep') "fences: $titles"
+    # The crash was in no menu: the item menus keep their Windows part.
+    ExtDisarm
+    $p = CellPt 'SxM' 1
+    [G]::RClick($p[0], $p[1])
+    $m = MenuWin 8
+    $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
+    CloseMenus
+    Check 'F the item menus keep their Windows part' ($texts -match 'PF fault test' -and $texts -match 'Send to' -and -not (Test-Path $SxMarker)) "marker there=$(Test-Path $SxMarker); menu: $texts"
   }
   if (PfAlive) { PfQuit }
   Get-Process pecofence, pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 3
   if (-not [W]::IconsVisible()) { [W]::ToggleIcons(); Start-Sleep -Seconds 1 }
-  # The restarted run switched the Windows part of the item menus off: on again for the rest.
   Remove-Item $Stamp, $SxMarker -ErrorAction SilentlyContinue
   Remove-Item "$env:LOCALAPPDATA\PecoFence\crash-*.dmp" -ErrorAction SilentlyContinue
+  SxClean
 }
 
 if ($dll -and $Part -match 'M') {
-  Case 'M after a crash in a menu extension'
+  Case 'M the Windows part of the item menus switched off'
   ExtDisarm
   Remove-Item $SxMarker -ErrorAction SilentlyContinue
   PfStart
@@ -452,18 +470,15 @@ if ($dll -and $Part -match 'M') {
   PfQuit
   Start-Sleep -Seconds 2
   Remove-Item $Stamp -ErrorAction SilentlyContinue
+  # The state three deaths of the helper within ten minutes leave behind (tests/shellhost-fault.ps1
+  # part T): the marker with the module's name. The extension is set to fault all the while.
+  Set-Content $SxMarker 'pf_shellext_fault.dll' -Encoding ASCII
+  ExtArm 'QueryContextMenu'
   SxPlain
   Start-Sleep -Seconds 9
-  $p1 = Get-Process pecofence | Select-Object -First 1
   $p = CellPt 'SxN' 0
-  ExtArm 'QueryContextMenu'
-  [G]::RClick($p[0], $p[1])
-  $watch = [SxMon]::Watch($p1.Id, 60)
-  Log "watch: $watch"
-  $toast = ToastOcr 'Windows entries' 8
-  Start-Sleep -Seconds 3
   $said = SxNewLog 'item menus are built without the Windows part'
-  Check 'M the next start turns the Windows part of the item menus off and says so' ($said -and (Test-Path $SxMarker) -and $toast -match 'pf_shellext_fault' -and $toast -match 'Windows entries') "log: $(if ($said -match '(item menus.*)$') { $Matches[1] }); marker there=$(Test-Path $SxMarker); notice: $toast"
+  Check 'M a start with the marker leaves the Windows part of the item menus out and says so' ($said -and (Test-Path $SxMarker) -and @(ExtCalls).Count -eq 0) "log: $(if ($said -match '(item menus.*)$') { $Matches[1] }); marker there=$(Test-Path $SxMarker); extension calls: $((ExtCalls) -join ', ')"
   # The same right-click, the extension still set to fault.
   $p2 = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
   Remove-Item "$ExtDir\calls.log" -ErrorAction SilentlyContinue
@@ -563,25 +578,20 @@ if ($dll -and $Part -match 'A') {
   Check 'A a fault while the DLL is loaded ends nothing: the menu comes without that extension' ($p0 -and $p0b -and $p0.Id -eq $p0b.Id -and $crash -eq 0 -and $texts -match 'Send to' -and $texts -notmatch 'PF fault test' -and ((ExtCalls) -join ',') -eq 'DllMain') "same process=$($p0 -and $p0b -and $p0.Id -eq $p0b.Id); crash lines=$crash; extension calls: $((ExtCalls) -join ', '); menu: $texts"
   PfQuit
   Start-Sleep -Seconds 2
-  # Set to fault whenever its menu is built, before the start: the menu built in the background
-  # two seconds after the start is the first one.
+  # Set to fault whenever its menu is built, before the start: the menu built unseen two seconds
+  # after the start is the first one. It is built in the helper: the helper ends, PecoFence runs on.
   ExtArm 'QueryContextMenu'
   SxPlain
   $p1 = Get-Process pecofence | Select-Object -First 1
-  $watch = [SxMon]::Watch($p1.Id, 60)
+  $watch = [SxMon]::Watch($p1.Id, 12)
   Log "watch: $watch"
   $w = @{}; foreach ($kv in ($watch -split ' ')) { $a = $kv -split '=', 2; $w[$a[0]] = $a[1] }
-  $toast = ToastOcr 'Windows entries' 8
-  Start-Sleep -Seconds 3
-  $prev = "$env:LOCALAPPDATA\PecoFence\pecofence.$PfInst.prev.log"
-  $crashLog = if ([int]$w['new_pid'] -ne 0 -and (Test-Path $prev)) { $prev } else { PfLogPath }
-  $crashLine = @(Get-Content $crashLog -Encoding UTF8 | Where-Object { $_ -cmatch 'CRASH \(unhandled exception\)' }) | Select-Object -Last 1
+  $crashLine = SxNewLog 'CRASH \(unhandled exception\)'
   Check 'A the crash line names the extension and the menu built in the background' ($crashLine -match ' at=pf_shellext_fault\.dll\+0x' -and $crashLine -match 'command="?Prewarm' -and $crashLine -match 'module_owner="?other') "$(if ($crashLine -match '(code=.*?) dump=') { $Matches[1] })"
-  $said = SxNewLog 'item menus are built without the Windows part'
-  Check 'A PecoFence is started again with the Windows part of the item menus off' ($w['code'] -eq 'C0000005' -and [int]$w['fences'] -ge 0 -and $said -and (Test-Path $SxMarker) -and $toast -match 'pf_shellext_fault') "exit $($w['exit']) ms after the start was seen, code $($w['code']); new fences $($w['fences']) ms; log: $(if ($said -match '(item menus.*)$') { $Matches[1] }); marker there=$(Test-Path $SxMarker); notice: $toast"
-  # A right-click now, the extension still set to fault.
   $p2 = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
-  Remove-Item "$ExtDir\calls.log" -ErrorAction SilentlyContinue
+  Check 'A PecoFence runs on, with the Windows part of the item menus still on' ([int]$w['exit'] -lt 0 -and $p2 -and $p2.Id -eq $p1.Id -and -not (Test-Path $SxMarker)) "exit $($w['exit']) ms after the start was seen (-1 = never), code $($w['code']); same process=$($p2 -and $p2.Id -eq $p1.Id); marker there=$(Test-Path $SxMarker)"
+  # A right-click now, the extension still set to fault: a second helper ends, PecoFence shows
+  # its own entries.
   $p = CellPt 'SxA' 0
   [G]::RClick($p[0], $p[1])
   $m = MenuWin 8
@@ -589,8 +599,13 @@ if ($dll -and $Part -match 'A') {
   CloseMenus
   Start-Sleep -Milliseconds 500
   $p3 = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
-  Check 'A a right-click then shows PecoFence''s entries and loads nothing' ($texts -match 'Delete' -and $p2 -and $p3 -and $p2.Id -eq $p3.Id -and @(ExtCalls).Count -eq 0) "same process=$($p2 -and $p3 -and $p2.Id -eq $p3.Id); extension calls: $((ExtCalls) -join ', '); menu: $texts"
+  Check 'A a right-click with the extension still set to fault shows PecoFence''s entries, and PecoFence stays' ($texts -match 'Delete' -and $texts -notmatch 'PF fault test' -and $p3 -and $p3.Id -eq $p1.Id) "same process=$($p3 -and $p3.Id -eq $p1.Id); extension calls: $((ExtCalls) -join ', '); menu: $texts"
   ExtDisarm
+  [G]::RClick($p[0], $p[1])
+  $m = MenuWin 8
+  $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
+  CloseMenus
+  Check 'A with the fault gone the menu has Windows'' entries again' ($texts -match 'PF fault test' -and $texts -match 'Send to') "menu: $texts"
   if (PfAlive) { PfQuit }
   Get-Process pecofence, pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 3
@@ -616,23 +631,28 @@ if ($dll -and $Part -match 'H') {
   $p1 = Get-Process pecofence | Select-Object -First 1
   $p = CellPt 'SxH' 0
   ExtArm 'QueryContextMenu hang'
-  $t0 = [DateTime]::UtcNow.AddMilliseconds(120)
+  $sw = [Diagnostics.Stopwatch]::StartNew()
   [G]::RClick($p[0], $p[1])
-  $off = [int]([DateTime]::UtcNow - $t0).TotalMilliseconds
-  $watch = [SxMon]::Watch($p1.Id, 90)
+  $m = MenuWin 9
+  $ms = [int]$sw.ElapsedMilliseconds
+  $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
+  CloseMenus
+  $line = @(Get-Content "$ExtDir\calls.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'hanging now' }) | Select-Object -Last 1
+  $hung = if ($line -match 'host=pecofence-shell\.exe pid=(\d+)') { [int]$Matches[1] } else { 0 }
+  Check 'H the menu comes with PecoFence''s entries about 5 s after the click' ($hung -and $ms -ge 4500 -and $ms -le 5800 -and $texts -match 'Delete' -and $texts -notmatch 'PF fault test') "menu after $ms ms; the extension hangs in: $(if ($line -match '(host=\S+ pid=\d+)') { $Matches[1] } else { 'no call' }); menu: $texts"
+  # The hang watch ends a run whose UI thread is stuck in another program's module for 35 s:
+  # this one waited 5 s in its own code. A helper that is busy with a menu for 30 s is ended.
+  Start-Sleep -Seconds 40
+  $p2 = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
+  $ended = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'HANG: ending to restart' }).Count
+  $gone = [bool]($hung -and -not (Get-Process -Id $hung -ErrorAction SilentlyContinue))
+  Check 'H 40 s later PecoFence is the same process, the hang watch ended nothing, and the helper that hung is gone' ($p2 -and $p2.Id -eq $p1.Id -and $ended -eq 0 -and $gone) "same process=$($p2 -and $p2.Id -eq $p1.Id); 'HANG: ending' lines: $ended; helper $hung gone=$gone"
   ExtDisarm
-  Log "watch (its clock starts $off ms after the click): $watch"
-  $w = @{}; foreach ($kv in ($watch -split ' ')) { $a = $kv -split '=', 2; $w[$a[0]] = $a[1] }
-  foreach ($k in 'exit', 'born', 'fences') { if ([int]$w[$k] -ge 0) { $w[$k] = [int]$w[$k] + $off } }
-  $toast = ToastOcr 'Windows entries' 8
-  $prev = "$env:LOCALAPPDATA\PecoFence\pecofence.$PfInst.prev.log"
-  $hungLog = if ([int]$w['new_pid'] -ne 0 -and (Test-Path $prev)) { $prev } else { PfLogPath }
-  $line = @(Get-Content $hungLog -Encoding UTF8 | Where-Object { $_ -match 'HANG: ending to restart' }) | Select-Object -Last 1
-  Check 'H the frozen run says where it is stuck and ends itself after about 35 s' ($line -match ' at=pf_shellext_fault\.dll\+0x' -and $line -match 'command="?ItemMenu' -and $line -match ' frame=\d+ ' -and $w['code'] -eq 'CFFFFFFF' -and [int]$w['exit'] -ge 30000 -and [int]$w['exit'] -le 45000) "exit $($w['exit']) ms after the click, code $($w['code']); log: $(if ($line -match '(HANG: ending.*?) stack=') { $Matches[1] })"
-  Check 'H the watchdog starts PecoFence again' ([int]$w['new_pid'] -ne 0 -and [int]$w['fences'] -ge 0) "new process $($w['born']) ms, its first fence $($w['fences']) ms after the click"
-  Start-Sleep -Seconds 3
-  $said = SxNewLog 'item menus are built without the Windows part'
-  Check 'H that start leaves the Windows part of the item menus out and says so' ($said -and (Test-Path $SxMarker) -and $toast -match 'pf_shellext_fault') "log: $(if ($said -match '(item menus.*)$') { $Matches[1] }); marker there=$(Test-Path $SxMarker); notice: $toast"
+  [G]::RClick($p[0], $p[1])
+  $m = MenuWin 8
+  $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
+  CloseMenus
+  Check 'H the next right-click has Windows'' entries again' ($texts -match 'PF fault test' -and $texts -match 'Send to') "menu: $texts"
   if (PfAlive) { PfQuit }
   Get-Process pecofence, pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 3
@@ -724,6 +744,15 @@ if ($dll -and $Part -match 'K') {
   Start-Sleep -Milliseconds 500
   $off = SxNewLog 'item menus are built without the Windows part'
   Check 'K the item menus keep their Windows part' ($texts -match 'Send to' -and -not $off -and -not (Test-Path $SxMarker)) "marker there=$(Test-Path $SxMarker); log: $(if ($off -match '(item menus.*)$') { $Matches[1] } else { 'no line about menus without the Windows part' }); menu: $texts"
+  # A right-click on a file of that kind: the fault is the helper's.
+  $p = CellPt 'SxK' 1
+  [G]::RClick($p[0], $p[1])
+  $m = MenuWin 8
+  $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
+  CloseMenus
+  Start-Sleep -Milliseconds 500
+  $p3 = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
+  Check 'K a right-click on a file of that kind shows PecoFence''s entries, and PecoFence stays' ($texts -match 'Delete' -and $texts -notmatch 'PF fault test' -and $p3 -and $p3.Id -eq $p1.Id) "same process=$($p3 -and $p3.Id -eq $p1.Id); extension calls: $((ExtCalls) -join ', '); menu: $texts"
   ExtDisarm
   if (PfAlive) { PfQuit }
   Get-Process pecofence, pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue

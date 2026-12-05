@@ -7,7 +7,8 @@
 # prompt is ended.
 #   1  the fences alone on the desktop: a double-click on a program and on a shortcut, Enter,
 #      Enter on two selected, the menu's Open, Run as administrator in the menu and by
-#      Ctrl+Shift+Enter, a Peek search row of a fence and of the whole computer (Everything)
+#      Ctrl+Shift+Enter, a Windows entry of the menu (it runs in the helper pecofence-shell.exe),
+#      a Peek search row of a fence and of the whole computer (Everything)
 #   2  another program's window open and in front before each way: a double-click, a double-click
 #      and Ctrl+Shift+Enter during a Peek, the two Peek search rows
 # The prompt is on the secure desktop, where no program in pf's session can press a key or end
@@ -165,6 +166,12 @@ $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 Check 'the test programs are built' ((Test-Path "$PfRun\ua-target.exe") -and (Test-Path "$PfRun\ua-other.exe")) ''
 Copy-Item "$PfRun\ua-target.exe" "$PfDesk\ua-admin.exe"
 $sc = (New-Object -ComObject WScript.Shell).CreateShortcut("$PfDesk\ua-link.lnk"); $sc.TargetPath = "$PfRun\ua-target.exe"; $sc.Save()
+# A kind of file whose Windows entry "PF ask test" starts the program: the entry runs in the
+# helper (pecofence-shell.exe), which has to bring its own owner window to the front first.
+& reg.exe add 'HKCU\Software\Classes\.uatest' /ve /d 'PfUaTest' /f | Out-Null
+& reg.exe add 'HKCU\Software\Classes\PfUaTest\shell\pfask' /ve /d 'PF ask test' /f | Out-Null
+& reg.exe add 'HKCU\Software\Classes\PfUaTest\shell\pfask\command' /ve /d "`"$PfRun\ua-target.exe`"" /f | Out-Null
+Set-Content "$PfDesk\ua-entry.uatest" 'x' -Encoding ASCII
 # A program in no fence, for the search row of the whole computer.
 $UaFar = "$PfDocs\pf-uac-284"
 New-Item -ItemType Directory -Force $UaFar | Out-Null
@@ -184,7 +191,7 @@ Pf fence set --all sort name | Out-Null
 Start-Sleep -Milliseconds 1500
 CloseNotice | Out-Null
 $names = @(PfJson item list --fence UA | ForEach-Object { $_.name }) -join ', '
-Check 'the fence UA holds the program and the shortcut' ($names -eq 'ua-admin, ua-link') "UA: $names"
+Check 'the fence UA holds the program, the file with the entry and the shortcut' ($names -eq 'ua-admin, ua-entry, ua-link') "UA: $names"
 $UaPid = (Get-Process pecofence | Select-Object -First 1).Id
 
 Case '1 the fences alone on the desktop'
@@ -201,6 +208,7 @@ UaWay 'Enter on two selected icons' { UaSel 'ua-admin'; [G]::KeyDown(0x11); $p =
 UaWay 'Open in the menu' { UaSel 'ua-admin'; $m = RClickItem 'UA' 'ua-admin'; MenuPick '^Open' $m | Out-Null }
 UaWay 'Run as administrator in the menu' { UaSel 'ua-admin'; $m = RClickItem 'UA' 'ua-admin'; MenuPick '^Run as administrator' $m | Out-Null }
 UaWay 'Ctrl+Shift+Enter' { UaSel 'ua-admin'; UaKeys }
+UaWay 'a Windows entry of the menu' { $m = RClickItem 'UA' 'ua-entry'; MenuPick '^PF ask test' $m | Out-Null }
 UaWay 'a Peek search row of a fence' { UaSearch 'ua-admin' { DeskClick 1500 820 | Out-Null }; [G]::Press(0x0D) }
 if ($UaEv) {
   UaWay 'a Peek search row of the whole computer' { UaSearch 'uafar284' { DeskClick 1500 820 | Out-Null }; Start-Sleep -Seconds 2; [G]::Press(0x0D) }
@@ -234,5 +242,7 @@ for ($k = 0; $k -lt 3 -and (UaUp); $k++) { Log "a prompt is still up at the end:
 Get-Process ua-other, ua-admin, ua-target, uafar284 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 if ($UaEv) { Pf settings set tools.everything false | Out-Null; if (-not $UaEvRan) { EvStop | Out-Null } }
 Remove-Item -LiteralPath $UaFar -Recurse -Force -ErrorAction SilentlyContinue
+& reg.exe delete 'HKCU\Software\Classes\PfUaTest' /f 2>$null | Out-Null
+& reg.exe delete 'HKCU\Software\Classes\.uatest' /f 2>$null | Out-Null
 # A prompt ended from outside is a failed open in the log.
 $PfAllowLogErrors = $true

@@ -405,6 +405,8 @@ if ($dll -and $Part -match 'P') {
     for ($i = 0; $i -lt $sec * 5; $i++) { $h = @(ProcTops '#32770' 'pecofence-shell' | Where-Object { [W]::Title($_) -match $title }) | Select-Object -First 1; if ($h) { return $h }; Start-Sleep -Milliseconds 200 }
     return $null
   }
+  # Every property sheet on screen is closed, whichever process has it.
+  function ShShut() { foreach ($w in @([W]::Tops('#32770') | Where-Object { [W]::Title($_) -match 'Properties' })) { [W]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }; Start-Sleep -Milliseconds 800 }
   $hdi = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel'
   if (-not (Test-Path $hdi)) { New-Item $hdi -Force | Out-Null }
   Set-ItemProperty $hdi -Name '{20D04FE0-3AEA-1069-A2D8-08002B30309D}' -Value 0 -Type DWord
@@ -420,12 +422,12 @@ if ($dll -and $Part -match 'P') {
   $sheet = ShSheet 'Properties'
   $says = if ($sheet) { ([W]::Statics($sheet) -replace '\s+', ' ') } else { '' }
   Check 'P 属性 of 300 files: one sheet for all of them, in the helper' ((ShSame) -and $sheet -and $says -match '300 Files') "sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' }); it says: $(if ($says.Length -gt 120) { $says.Substring(0, 120) } else { $says })"
-  if ($sheet) { [W]::PostMessageW($sheet, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 800 }
+  ShShut
   $p = ItemPt 'inbox' 'Recycle Bin'; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
   Chord 0x12 0x0D
   $sheet = ShSheet 'Recycle Bin Properties'
   Check 'P 属性 of the Recycle Bin' ((ShSame) -and $sheet) "sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' })"
-  if ($sheet) { [W]::PostMessageW($sheet, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 800 }
+  ShShut
   # This PC's 属性 is a page of Settings, another process: the single-shot process ends by itself.
   $p = ItemPt 'inbox' 'This PC'; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
   Chord 0x12 0x0D
@@ -441,11 +443,12 @@ if ($dll -and $Part -match 'P') {
   Start-Sleep -Seconds 4
   $fault = @(ExtLines 'faulting now') | Select-Object -Last 1; $crash = ShLog 'CRASH \('
   Check 'P a property sheet handler that crashes: the fault is the helper''s, PecoFence stays' ((ShSame) -and $fault -match 'host=pecofence-shell\.exe') "same process=$(ShSame); the fault: $(if ($fault -match '(host=.*)$') { $Matches[1] } else { 'the handler was never called' }); crash line: $(if ($crash -match '(code=.*?) dump=') { $Matches[1] } else { 'none' }); sheets open: $(@(ProcTops '#32770' 'pecofence-shell').Count)"
+  ShShut
   ExtSet 'fault.txt'; ExtForget
   Chord 0x12 0x0D
   $sheet = ShSheet 'Properties'
   Check 'P 属性 after that opens, with the handler asked in the helper' ((ShSame) -and $sheet -and @(ExtPids 'Initialize') -like 'pecofence-shell.exe:*') "sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' }); the handler ran in $((ExtPids 'Initialize') -join ' ')"
-  if ($sheet) { [W]::PostMessageW($sheet, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+  ShShut
   PfQuit
   Remove-Item -LiteralPath $ShDir -Recurse -Force -ErrorAction SilentlyContinue
   Remove-ItemProperty $hdi -Name '{20D04FE0-3AEA-1069-A2D8-08002B30309D}' -ErrorAction SilentlyContinue
