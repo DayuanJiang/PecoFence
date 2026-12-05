@@ -1371,12 +1371,20 @@ mod tests {
                 Command::Event(f, "submit", json!({ "id": "t" })),
             ],
         );
-        // The leave 30 ms after the enter waits for the 100 ms between them.
-        assert_eq!(
-            texts(&out).last().map(String::as_str),
-            Some(
-                r#"enter {"row":"r1"} wheel {"id":"v","steps":-2} submit {"id":"t"} leave {"row":"r1"}"#
-            ),
+        // All four reach their handlers, the enter first. The leave waits for the 100 ms after
+        // the enter: whether it comes before or after the submit, sent 90 ms after the enter,
+        // is the clock's to say (the pace itself is tested above, on times the test names).
+        let last = texts(&out).last().cloned().unwrap_or_default();
+        let told = [
+            r#"enter {"row":"r1"}"#,
+            r#"wheel {"id":"v","steps":-2}"#,
+            r#"submit {"id":"t"}"#,
+            r#"leave {"row":"r1"}"#,
+        ];
+        assert!(
+            last.starts_with(told[0])
+                && told.iter().all(|t| last.contains(t))
+                && last.len() == told.iter().map(|t| t.len() + 1).sum::<usize>() - 1,
             "{out:?}"
         );
         // While the fence is hidden the pointer and the wheel are told nothing; a submit is.
@@ -1427,13 +1435,16 @@ mod tests {
             const tryIt = (what, f) => { try { f(); out.push(what + ' ok'); } catch (e) { out.push(what + ' ' + e.name); } };
             tryIt('huge', () => pf.post('x'.repeat(1100 * 1024)));
             for (let i = 0; i < 5; i++) tryIt('big' + i, () => pf.post(big));
-            pf.after(1, () => {
+            pf.on('click', () => {
                 tryIt('later', () => pf.post(big));
                 for (let i = 0; i < 101; i++) tryIt('small' + i, () => pf.post(i));
                 pf.show({ rows: [{ text: out.join(' ') }] });
             });
         "#;
-        let out = outputs(code, true, 1100, vec![]);
+        // The later run is a click's, which comes when main.js is through whatever the clock
+        // says. It was a timer's, a second after the start, with the plugin told to quit a
+        // quarter of a second after that: a start that took longer left no later run.
+        let out = outputs(code, true, 30, vec![event("click")]);
         let text = texts(&out).join("");
         // Four of 900 KB fit into 4 MB, the fifth waits for none: refused; after the run they
         // went out and there is room again; the 101st message of one run is refused.
