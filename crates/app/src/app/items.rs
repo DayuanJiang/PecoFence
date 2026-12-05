@@ -1292,12 +1292,22 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        self.files_to_clipboard(paths, items.to_vec(), cut);
+    }
+
+    /// Puts the files `paths` on the clipboard as a copy or a cut. `items`: the icons a cut
+    /// dims (none for a file that is no icon: a search result).
+    pub(super) fn files_to_clipboard(
+        &mut self,
+        paths: Vec<PathBuf>,
+        items: Vec<ItemId>,
+        cut: bool,
+    ) {
         let started = Instant::now();
         // Windows finds a file of a share by asking its server (73 s without an answer in a
         // test): that is done on a thread of its own, and the clipboard is set when it is back.
         if paths.iter().any(|p| crate::state::on_share(p)) {
             let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
-            let items = items.to_vec();
             std::thread::spawn(move || {
                 let _com = pecofence_platform::com::MtaGuard::init();
                 let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
@@ -1314,7 +1324,7 @@ impl App {
         let _loads =
             pecofence_platform::shell_menu::LoadWatch::new(if cut { "Cut" } else { "Copy" });
         let result = clipboard::set_files(&refs, cut);
-        self.clipboard_set(result, items, paths.len(), cut, started);
+        self.clipboard_set(result, &items, paths.len(), cut, started);
     }
 
     /// The files of `clipboard_verb` are on the clipboard, or not: cut items draw dimmed.
