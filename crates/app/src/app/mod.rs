@@ -3836,7 +3836,7 @@ impl App {
             Command::Paste { fence } => self.paste_into(fence),
             Command::NewFolder { fence } => self.create_desktop_item(fence, true),
             Command::StepIconSize { fence, larger } => self.step_icon_size(fence, larger),
-            Command::ItemProperties { fence, items } => self.show_properties(fence, &items),
+            Command::ItemProperties { fence, items } => self.show_properties(fence, &items, None),
             // F5 in a smart fence runs its search again.
             Command::RefreshFence(fence) if self.state.smart_spec(fence).is_some() => {
                 self.run_smart(fence, "f5")

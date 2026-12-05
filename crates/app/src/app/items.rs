@@ -1053,24 +1053,34 @@ impl App {
     /// Alt+Enter / 属性: the property sheet of the selection (several items give one combined
     /// sheet) opens in a process of its own (`ShellHost::run_verb`), whatever the state of
     /// the menus: the pages other programs add to it load there and never here. The fence has
-    /// the keyboard again when the sheet closes.
-    pub(super) fn show_properties(&mut self, fence: FenceId, items: &[ItemId]) {
+    /// the keyboard again when the sheet closes. The sheet comes up at `at`, the point of the
+    /// icon menu it was chosen from (where the right-click was, as Windows' own entry had it);
+    /// `None`, for the keys and Alt+double-click: where the pointer is.
+    pub(super) fn show_properties(
+        &mut self,
+        fence: FenceId,
+        items: &[ItemId],
+        at: Option<(i32, i32)>,
+    ) {
         let paths = self.shell_paths_of(items);
         if paths.is_empty() {
             return;
         }
-        let (owner, at) = (
-            self.window_for(fence).map(|w| w.hwnd()),
-            window::cursor_pos(),
-        );
+        let owner = self.window_for(fence).map(|w| w.hwnd());
+        let pointer = window::cursor_pos();
+        let (x, y) = at.unwrap_or((pointer.x, pointer.y));
+        let (count, menu) = (paths.len(), at.is_some());
         tracing::info!(
-            count = paths.len(),
+            count,
+            x,
+            y,
+            menu,
             "properties: a process of its own opens the sheet"
         );
         let verb = pecofence_ipc::shell::VERB_PROPERTIES;
         self.shell_host
             .borrow_mut()
-            .run_verb(verb, &paths, (at.x, at.y), owner);
+            .run_verb(verb, &paths, (x, y), owner);
     }
 
     /// 以管理员身份运行 / Ctrl+Shift+Enter: one program, batch file or management console, or
