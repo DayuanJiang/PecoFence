@@ -1807,15 +1807,17 @@ impl DesktopAnchor {
         // it opened inside PecoFence: no window of another program came to the front. One
         // that shows belongs to the fence it was opened from, which takes the keyboard back
         // when it closes; with two 属性 windows from two fences each goes back to its own. The
-        // helper's hidden window, in front while a command runs, is nobody's dialog.
+        // helper's hidden window, in front while a command runs, is nobody's dialog: it has
+        // no size. (A box is in front a moment before it is visible, so that is not asked.)
         let helper = self
             .helper_fence
             .as_ref()
             .and_then(|of| of(desktop::window_pid(root)));
         if let Some(fence) = helper {
-            let shows = desktop::is_visible(root);
-            tracing::info!(%cls, shows, of_a_fence = fence != 0, "a window of a shell helper process is in front");
-            if shows && fence != 0 {
+            let rect = window::window_rect(root);
+            let sized = rect.right > rect.left && rect.bottom > rect.top;
+            tracing::info!(%cls, sized, of_a_fence = fence != 0, "a window of a shell helper process is in front");
+            if sized && fence != 0 {
                 self.dialog_from = Some(DialogFrom {
                     fence: HWND(fence as *mut core::ffi::c_void),
                     dialog: Some(root),
