@@ -210,10 +210,14 @@ Check 'new-note opens the editor' ($ed -ne [IntPtr]::Zero) "editor=$ed"
 - Another program's shell extension inside PecoFence: `build.sh` also builds
   `tools/shellext-fault` into `target/wintest-shellext`, a menu handler and copy hook that writes
   every call to `calls.log` beside the DLL and faults in the entry point named in `fault.txt`
-  (or, with `<entry> hang`, never returns from it), only inside pecofence.exe.
+  (or, with `<entry> hang`, never returns from it), only inside pecofence.exe and its shell
+  helper pecofence-shell.exe, where other programs' menu extensions and property sheet pages
+  run. More switches (a slow call, a submenu that fills late, an entry it draws, a print to
+  standard output, a message box) are in the header of `tools/shellext-fault/src/lib.rs`.
   `tests/shellext-fault.ps1` (`--extra target/wintest-shellext`)
   registers it for pf alone and removes it again; copy its `ExtRegister` / `ExtArm` for another
-  test of that kind.
+  test of that kind. `tests/shellhost-fault.ps1` has every entry point, crash and hang, by every
+  way to a menu: PecoFence stays the same process in each.
 - A packaged program's menu command (the kind Windows 11 programs register in their package,
   which Windows asks for its state in another way than a classic menu extension): the same DLL
   has one, `PF command test`, and `build.sh` puts its package manifest beside it

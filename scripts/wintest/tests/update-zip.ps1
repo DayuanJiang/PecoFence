@@ -6,7 +6,8 @@
 # (run.sh --extra, a build whose version is one patch above) the zip holds that build and the
 # version is checked too.
 # Cases: the three ways to click; what stays (the --portable configuration with plugins and
-# themes, a file the user added) and what is replaced (the exe, the watchdog, the CLI); a folder
+# themes, a file the user added) and what is replaced (the exe, the watchdog, the shell helper,
+# the CLI), also with a 属性 window open, whose process runs the old helper file; a folder
 # with Chinese characters in its name; a winget copy (the release page, as before); downloads
 # that fail (404, a transfer that breaks, fewer bytes than the release lists, the listed bytes
 # that are no zip, a zip without pecofence.exe); a program folder that cannot be written; a file
@@ -164,9 +165,9 @@ Check 'a notification says that the new version downloads' ($toast -match 'Downl
 # and with a second build other bytes than before.
 $placed = "$(Since 'update: the new files are in place')"
 $files = @(Get-ChildItem "$PfRun\zip\next" -Recurse -File).Count - 1
-$same = @('pecofence.exe', 'pecofence-watchdog.exe', 'pecofence-cli.exe', 'WebView2Loader.dll' | Where-Object { (Get-FileHash "$PfApp\$_").Hash -eq (Get-FileHash "$PfRun\zip\next\$_").Hash })
+$same = @('pecofence.exe', 'pecofence-watchdog.exe', 'pecofence-shell.exe', 'pecofence-cli.exe', 'WebView2Loader.dll' | Where-Object { (Get-FileHash "$PfApp\$_").Hash -eq (Get-FileHash "$PfRun\zip\next\$_").Hash })
 $changed = (Hashes) -ne $script:Before -and (-not $script:NextBuild -or (Get-FileHash "$PfApp\pecofence.exe").Hash -ne (Get-FileHash "$PfBin\pecofence.exe").Hash)
-Check 'the exe, the watchdog, the CLI and the loader are the zip''s files, and its other files are there' ($placed -match "files=$files$" -and $same.Count -eq 4 -and $changed -and (IsNext) -and "$(Get-Content "$PfApp\docs\new.md")" -eq 'a file in a folder') "$placed | the zip's bytes: $($same -join ', ') | README: $(Get-Content "$PfApp\README.md")"
+Check 'the exe, the watchdog, the shell helper, the CLI and the loader are the zip''s files, and its other files are there' ($placed -match "files=$files$" -and $same.Count -eq 5 -and $changed -and (IsNext) -and "$(Get-Content "$PfApp\docs\new.md")" -eq 'a file in a folder') "$placed | the zip's bytes: $($same -join ', ') | README: $(Get-Content "$PfApp\README.md")"
 $st = PfJson status
 $cfg = Get-Content "$PfApp\config\config.json" -Raw
 Check 'the portable configuration, its plugin and theme and the user''s file are as they were' ($st.configPath -like "$PfApp\config\*" -and $cfg -match 'featureTips' -and $cfg -notmatch 'never bring' -and "$(Get-Content "$PfApp\config\plugins\mine\main.js")" -eq 'my plugin' -and "$(Get-Content "$PfApp\config\themes\mine.json")" -eq '{ "my": "theme" }' -and "$(Get-Content "$PfApp\my notes.txt")" -eq 'mine') "config at $($st.configPath), $($cfg.Length) chars"
@@ -187,9 +188,20 @@ Again
 WaitLine 'update available' 25 | Out-Null
 Start-Sleep -Seconds 1
 CloseNotice | Out-Null
+# A 属性 window is open meanwhile: its process (pecofence-shell.exe --verb properties) and the
+# menu helper run the old helper file, which gets another name before the new one takes its place.
+$p = ItemPt 'inbox' 'Recycle Bin'; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+Chord 0x12 0x0D
+$sheet = $null; for ($i = 0; $i -lt 40 -and -not $sheet; $i++) { Start-Sleep -Milliseconds 200; $sheet = @(ProcTops '#32770' 'pecofence-shell' | Where-Object { [W]::Title($_) -match 'Properties' }) | Select-Object -First 1 }
+$oldShell = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
 TrayPick "^Update to $script:NextRe" | Out-Null
 $new = WaitNew
 Check 'Update to ... in the tray menu: the new version runs with the zip''s files' ($new -and (IsNext) -and (Since 'update: update now by=.?tray menu').Count -ge 1) "pid $($script:OldPid) -> $(AppPid) | $(Since 'update: update now')"
+Start-Sleep -Seconds 4
+$m = RClickItem 'inbox' 'Recycle Bin'; $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }; CloseMenus
+$shell = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue)
+$stale = @($shell | Where-Object { $oldShell -contains $_.Id -or $_.Path -ne "$PfApp\pecofence-shell.exe" }).Count
+Check 'with a 属性 window open the update goes through: the old helper processes are gone, and a menu comes from the new helper' ($sheet -and $new -and $shell.Count -ge 1 -and $stale -eq 0 -and $texts -match 'Create shortcut' -and (Get-FileHash "$PfApp\pecofence-shell.exe").Hash -eq (Get-FileHash "$PfRun\zip\next\pecofence-shell.exe").Hash) "sheet before the update: $(if ($sheet) { 'open' } else { 'none' }); helper processes before: $($oldShell -join ','), now: $(($shell | ForEach-Object { "$($_.Id) $($_.Path)" }) -join ' | '); menu: $texts"
 
 Case 'C: Settings > About'
 Again
