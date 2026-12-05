@@ -938,20 +938,27 @@ impl DesktopAnchor {
     }
 
     pub fn raise_hover_front(&mut self, hwnd: HWND) {
-        if self.peeking
-            || self.show_desktop_active
-            || self.hover_front.is_some_and(|(f, _)| f == hwnd)
-            || self.off_desktop.contains(&(hwnd.0 as isize))
-            || self.quick_hides(hwnd, self.windows_desktop)
-            || !desktop::is_visible(hwnd)
-            || desktop::is_topmost(hwnd)
-        {
+        if self.hover_front.is_some_and(|(f, _)| f == hwnd) {
             return;
         }
         let Some(&(_, shadow)) = self.fences.iter().find(|(f, _)| *f == hwnd) else {
             return;
         };
-        if shadow.is_some_and(desktop::is_topmost) {
+        let why_not = if self.peeking {
+            Some("a Peek is open")
+        } else if self.show_desktop_active {
+            Some("Windows shows the desktop")
+        } else if self.off_desktop.contains(&(hwnd.0 as isize)) {
+            Some("the fence is on another virtual desktop")
+        } else if self.quick_hides(hwnd, self.windows_desktop) || !desktop::is_visible(hwnd) {
+            Some("the fence is hidden")
+        } else if desktop::is_topmost(hwnd) || shadow.is_some_and(desktop::is_topmost) {
+            Some("the fence is above the windows already")
+        } else {
+            None
+        };
+        if let Some(why) = why_not {
+            tracing::info!(why, "docked fence not raised above the windows for a hover");
             return;
         }
         if let Some((previous, _)) = self.hover_front {
@@ -959,20 +966,35 @@ impl DesktopAnchor {
         }
         // HWND_TOP can succeed while leaving a normal window below another app's foreground
         // window. The bottom of the topmost band leaves already pinned windows above the fence.
+        let started = Instant::now();
         let mut raised = Ok(());
         self.with_anchoring(|_| {
-            raised = desktop::raise_below_topmost_windows(hwnd)
-                .and_then(|()| shadow.map_or(Ok(()), |sh| desktop::insert_after(sh, hwnd)));
+            raised = desktop::raise_below_topmost_windows(hwnd).and_then(|()| {
+                // The shadow enters the band like the fence, then goes below it.
+                shadow.map_or(Ok(()), |sh| {
+                    desktop::set_topmost(sh, true).and_then(|()| desktop::insert_after(sh, hwnd))
+                })
+            });
         });
         self.hover_front = Some((hwnd, shadow));
         if let Err(error) = raised {
-            tracing::debug!(?hwnd, %error, "could not raise docked fence on hover");
+            tracing::warn!(%error, "docked fence not raised above the windows for a hover: Windows refused");
             self.clear_hover_front();
             self.reanchor("hover raise failed");
         } else if !desktop::is_topmost(hwnd) || shadow.is_some_and(|sh| !desktop::is_topmost(sh)) {
-            tracing::debug!(?hwnd, "docked fence did not enter the topmost band");
+            tracing::warn!(
+                fence_topmost = desktop::is_topmost(hwnd),
+                shadow_topmost = shadow.map(desktop::is_topmost),
+                "docked fence not raised above the windows for a hover: it did not enter the topmost band"
+            );
             self.clear_hover_front();
             self.reanchor("hover raise not applied");
+        } else {
+            tracing::info!(
+                shadow = shadow.is_some(),
+                ms = started.elapsed().as_secs_f32() * 1000.0,
+                "docked fence raised above the windows for a hover"
+            );
         }
     }
 
@@ -983,10 +1005,11 @@ impl DesktopAnchor {
                     if desktop::is_topmost(hwnd)
                         && let Err(error) = desktop::set_topmost(hwnd, false)
                     {
-                        tracing::debug!(?hwnd, %error, "could not demote docked fence after hover");
+                        tracing::warn!(%error, "docked fence still above the windows after a hover: Windows refused");
                     }
                 }
             });
+            tracing::info!("docked fence back among the fences after a hover");
         }
     }
 
