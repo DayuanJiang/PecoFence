@@ -28,8 +28,11 @@
 //!   for a menu that is not the one on screen.
 //! * Once an [`Request::Invoke`] line is written its outcome is unknown until
 //!   [`Line::Done`]: it is never written again and the command is never run in PecoFence.
-//! * A helper that is inside a command (from the invoke until [`Line::Idle`]) gets no further
-//!   request except [`Request::Retire`].
+//! * While an invoked entry has not returned ([`Line::Done`]) the helper gets no request
+//!   except [`Request::Retire`]. After that a build may follow at once. The helper builds it
+//!   when nothing of the command is left, and answers [`Line::Failed`] with [`ERROR_BUSY`]
+//!   when what the command started still runs in it (a copy, a window of its own): PecoFence
+//!   then retires that helper and asks a new one, inside the same deadline.
 //!
 //! Bump [`VERSION`] with every change an older peer would misread.
 
@@ -49,6 +52,9 @@ pub const ARG_VERB: &str = "--verb";
 pub const ARG_DUMPS: &str = "--dumps";
 pub const VERB_PROPERTIES: &str = "properties";
 pub const VERB_RUNAS: &str = "runas";
+/// The `error` of the [`Line::Failed`] that answers a [`Request::Build`] the helper did not
+/// build because what a command started still runs in it.
+pub const ERROR_BUSY: &str = "busy";
 /// Single-shot exit codes. Anything else (an exception code) is a crash.
 pub const EXIT_OK: i32 = 0;
 /// The verb failed: PecoFence shows a notice.
@@ -435,6 +441,13 @@ mod tests {
                     busy: true,
                 },
                 r#"{"line":"done","menu":2,"entry":4101,"error":"0x80004005","in_front":false,"busy":true}"#,
+            ),
+            (
+                Line::Failed {
+                    id: 6,
+                    error: ERROR_BUSY.into(),
+                },
+                r#"{"line":"failed","id":6,"error":"busy"}"#,
             ),
             (Line::Idle, r#"{"line":"idle"}"#),
             (
