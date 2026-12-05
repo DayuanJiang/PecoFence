@@ -1185,5 +1185,9 @@
   "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Rückgängig: Eine Datei konnte nicht in den Papierkorb und wurde deshalb nicht gelöscht. Sie können sie selbst löschen.",
   "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "Name nicht geändert: Der neue Name ändert die Erweiterung. Bestätigen Sie das im Namensfeld mit der Eingabetaste.",
   "{0} 个图标放不下，点击把它们放进新栅栏": "{0} Symbole passen nicht. Klicken, um sie in einen neuen Bereich zu legen",
-  "说明": "Mehr Informationen"
+  "说明": "Mehr Informationen",
+  "找到了你之前的布局": "Dein früheres Layout wurde gefunden",
+  "接着用": "Weiterverwenden",
+  "便携版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Die portable Version hat noch ein Layout. Bereiche: {0}. Zuletzt gespeichert: {1}.\n{2}\nHier weiterverwenden? Der ursprüngliche Ordner bleibt unverändert.",
+  "微软商店版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Die Store-Version hat noch ein Layout. Bereiche: {0}. Zuletzt gespeichert: {1}.\n{2}\nHier weiterverwenden? Der ursprüngliche Ordner bleibt unverändert."
 }

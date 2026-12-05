@@ -542,6 +542,15 @@ impl Plugins {
 }
 
 impl App {
+    /// The `plugins` folder took the content of an earlier copy's (`found_layout.rs`): what
+    /// is installed is read again. Downloads and the index check go on as they were.
+    pub(super) fn reread_plugins(&mut self) {
+        let read = Plugins::load(&self.state.config_path_on_disk());
+        tracing::info!(installed = read.installed.len(), "plugins: read again");
+        self.plugins.installed = read.installed;
+        self.plugins.index = read.index;
+    }
+
     /// `plugins-data` beside the configuration: a folder per plugin id for its data.
     pub(super) fn plugins_data(&self) -> PathBuf {
         let config = self.state.config_path_on_disk();

@@ -1185,5 +1185,9 @@
   "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Undo left a file in place: it could not go to the Recycle Bin, so it was not deleted. You can delete it yourself.",
   "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "The name was not changed: the new name changes the extension, which needs Enter in the name box to confirm.",
   "{0} 个图标放不下，点击把它们放进新栅栏": "{0} icons do not fit. Click to put them into a new fence",
-  "说明": "More information"
+  "说明": "More information",
+  "找到了你之前的布局": "Found your earlier layout",
+  "接着用": "Keep using it",
+  "便携版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "The portable edition still has a layout. Fences: {0}. Last saved: {1}.\n{2}\nKeep using it here? The original folder stays as it is.",
+  "微软商店版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "The Microsoft Store edition still has a layout. Fences: {0}. Last saved: {1}.\n{2}\nKeep using it here? The original folder stays as it is."
 }

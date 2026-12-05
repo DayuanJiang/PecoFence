@@ -1185,5 +1185,9 @@
   "撤销时有文件进不了回收站，没有删除，可以手动删除。": "Al deshacer, un archivo no pudo ir a la Papelera de reciclaje y no se eliminó. Puedes eliminarlo tú mismo.",
   "名称没有改：新名称改了扩展名，需要在名称框里按 Enter 确认。": "El nombre no se cambió: el nuevo nombre cambia la extensión, y eso hay que confirmarlo con Intro en el cuadro del nombre.",
   "{0} 个图标放不下，点击把它们放进新栅栏": "{0} iconos no caben. Haz clic para ponerlos en un grupo nuevo",
-  "说明": "Más información"
+  "说明": "Más información",
+  "找到了你之前的布局": "Encontramos tu distribución anterior",
+  "接着用": "Seguir usándola",
+  "便携版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "La edición portable aún tiene una distribución. Grupos: {0}. Guardada por última vez: {1}.\n{2}\n¿Seguir usándola aquí? La carpeta original queda como está.",
+  "微软商店版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "La edición de Store aún tiene una distribución. Grupos: {0}. Guardada por última vez: {1}.\n{2}\n¿Seguir usándola aquí? La carpeta original queda como está."
 }

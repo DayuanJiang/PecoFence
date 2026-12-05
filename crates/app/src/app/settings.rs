@@ -60,12 +60,16 @@ pub(super) enum ConfigSource {
     Backup,
     /// The saved files, read once another program stopped holding them open.
     Unlocked,
+    /// The layout of an earlier copy of the user's, taken over at a first start
+    /// (`found_layout.rs`): the user's own file like a backup, said and undone like an
+    /// import.
+    Found,
 }
 
 impl ConfigSource {
     fn done(self) -> &'static str {
         match self {
-            Self::Import => pecofence_core::i18n::text("已导入配置"),
+            Self::Import | Self::Found => pecofence_core::i18n::text("已导入配置"),
             Self::Backup => pecofence_core::i18n::text("已恢复备份"),
             Self::Unlocked => pecofence_core::i18n::text("已读到配置文件，你的栅栏已恢复。"),
         }
@@ -73,9 +77,9 @@ impl ConfigSource {
 
     /// The name of the snapshot taken before a restore from a file (an import or a backup;
     /// reading the unlocked files takes none).
-    fn before(self) -> &'static str {
+    pub(super) fn before(self) -> &'static str {
         match self {
-            Self::Import => pecofence_core::i18n::text("导入配置前"),
+            Self::Import | Self::Found => pecofence_core::i18n::text("导入配置前"),
             Self::Backup | Self::Unlocked => pecofence_core::i18n::text("恢复备份前"),
         }
     }
@@ -254,7 +258,9 @@ impl App {
         if scripts_held {
             new_settings.tools.enabled = false;
         }
-        if pecofence_platform::process::is_packaged() {
+        // Nor does the layout of an earlier copy change whether this copy starts with Windows:
+        // a portable copy's file says whether its own startup entry existed.
+        if pecofence_platform::process::is_packaged() || matches!(source, ConfigSource::Found) {
             new_settings.autostart = old_settings.autostart;
         }
         // 发送使用统计 moves only by the user's hand: an imported file or a backup keeps it as

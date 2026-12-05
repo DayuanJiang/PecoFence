@@ -26,6 +26,10 @@
 //!   icons are one file, with 「隐藏 Windows 桌面图标」 and 「保持显示」 (`offer_icons_twice`).
 //!   It waits while another card is up, and leaves when the Windows icons are hidden.
 //!
+//! - a first start that found the layout of an earlier copy (the Store edition, a ZIP copy
+//!   started with `--portable`) offers it once, in place of the first tip, with 「接着用」 and
+//!   「不用」 (`found_layout.rs`); the tips follow unless the layout was taken over.
+//!
 //! None of them shows under a test script or `--exit-after`. What was shown is kept in
 //! `notices.json` beside config.json.
 
@@ -73,6 +77,8 @@ struct Saved {
     undo_delete_shown: bool,
     undo_rules_shown: bool,
     undo_desktops_shown: bool,
+    /// The card that offers an earlier copy's layout was shown (`found_layout.rs`).
+    found_layout_offered: bool,
 }
 
 /// What the update card did for which version (kept in `notices.json`; the app keeps a copy
@@ -138,6 +144,9 @@ pub(super) enum Welcome {
     /// #193, #236, #238): the card says that both icons are one file and offers to hide the
     /// Windows icons.
     IconsTwice,
+    /// A first start found the layout of an earlier copy and offers to go on with it
+    /// (`found_layout.rs`).
+    FoundLayout(pecofence_core::found_layout::Candidate),
 }
 
 impl Welcome {
@@ -154,6 +163,7 @@ impl Welcome {
             Welcome::RuleAdded { .. } => "rule_added",
             Welcome::LiveWallpaper { .. } => "live_wallpaper",
             Welcome::IconsTwice => "icons_twice",
+            Welcome::FoundLayout(_) => "found_layout",
         }
     }
 }
@@ -259,12 +269,28 @@ impl App {
         first
     }
 
-    /// At startup: the tips on a first start, else the what's-new notice if this build has one
-    /// the user has not seen. Under a test script only the record is kept.
+    /// The card that offers an earlier copy's layout was shown in this folder before.
+    pub(super) fn found_layout_offered(&self) -> bool {
+        self.load_notices().found_layout_offered
+    }
+
+    /// That card counts as shown: it does not come again, whatever the answer.
+    pub(super) fn note_found_layout_offered(&self) {
+        let mut saved = self.load_notices();
+        saved.found_layout_offered = true;
+        self.save_notices(&saved);
+    }
+
+    /// At startup: the tips on a first start (after the offer of an earlier copy's layout, when
+    /// one was found), else the what's-new notice if this build has one the user has not seen.
+    /// Under a test script only the record is kept.
     pub(super) fn offer_welcome(&mut self) {
         let mut saved = self.load_notices();
         let first_run = self.state.first_run;
-        let offer = if first_run {
+        let found = self.found_layout.take();
+        let offer = if let Some(found) = found {
+            Some(Welcome::FoundLayout(found))
+        } else if first_run {
             Some(Welcome::Tip(0))
         } else if saved.whats_new < WHATS_NEW {
             Some(Welcome::WhatsNew)
@@ -287,7 +313,15 @@ impl App {
         if self.notices
             && let Some(offer) = offer
         {
+            let found = matches!(offer, Welcome::FoundLayout(_));
             self.show_welcome(offer);
+            if found && self.welcome.is_some() {
+                // Once, whatever the answer. The first tip waits for it.
+                self.note_found_layout_offered();
+                self.displaced_tip = Some(Welcome::Tip(0));
+            } else if found {
+                self.show_welcome(Welcome::Tip(0));
+            }
         }
     }
 
@@ -440,6 +474,28 @@ impl App {
                 },
                 text("改用 Fluent"),
             ),
+            Welcome::FoundLayout(found) => {
+                use pecofence_core::found_layout::Edition;
+                let saved = pecofence_platform::fileinfo::format_local_timestamp(found.saved);
+                // The minute is enough: 2026-12-04 21:30.
+                let saved = saved.get(..16).unwrap_or(&saved).to_string();
+                let said = [found.fences.to_string(), saved, found.dir.clone()];
+                let body = match found.edition {
+                    Edition::Portable => pecofence_core::i18n::format(
+                        "便携版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。",
+                        &said,
+                    ),
+                    Edition::Store => pecofence_core::i18n::format(
+                        "微软商店版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。",
+                        &said,
+                    ),
+                };
+                (
+                    pecofence_core::i18n::text("找到了你之前的布局").to_string(),
+                    body,
+                    pecofence_core::i18n::text("接着用"),
+                )
+            }
             // With the full path, so that check-locales.py reads these texts.
             Welcome::IconsTwice => (
                 pecofence_core::i18n::text("栅栏里的文件在桌面上也有图标").to_string(),
@@ -558,6 +614,7 @@ impl App {
                 | Welcome::RuleTip { .. }
                 | Welcome::LiveWallpaper { .. }
                 | Welcome::IconsTwice
+                | Welcome::FoundLayout(_)
         ) {
             return;
         }
@@ -580,7 +637,9 @@ impl App {
         // The two offers can be turned down; the roll-up tip only informs. The live wallpaper
         // card names both looks.
         let secondary = match which {
-            Welcome::FolderTip { .. } | Welcome::RuleTip { .. } => Some(text("不用")),
+            Welcome::FolderTip { .. } | Welcome::RuleTip { .. } | Welcome::FoundLayout(_) => {
+                Some(text("不用"))
+            }
             Welcome::LiveWallpaper { .. } => Some(text("保留 Liquid Glass")),
             Welcome::IconsTwice => Some(pecofence_core::i18n::text("保持显示")),
             _ => None,
@@ -693,6 +752,7 @@ impl App {
                 new.custom_theme = None;
                 self.apply_settings(new, "live wallpaper card");
             }
+            Welcome::FoundLayout(found) => self.take_over_found_layout(&found),
             Welcome::IconsTwice => {
                 // As 「隐藏」 of Settings › 常规 › Windows 桌面图标.
                 let mut new = self.state.config.settings.clone();
@@ -1056,6 +1116,7 @@ fn welcome_kind(which: &Welcome) -> String {
         Welcome::RuleAdded { already, .. } => format!("RuleAdded(already={already})"),
         Welcome::LiveWallpaper { key, .. } => format!("LiveWallpaper({key})"),
         Welcome::IconsTwice => "IconsTwice".into(),
+        Welcome::FoundLayout(found) => format!("FoundLayout({:?})", found.edition),
     }
 }
 
