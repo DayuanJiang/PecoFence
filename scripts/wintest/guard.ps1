@@ -1,0 +1,39 @@
+# The UI thread guard: every job's app logs are read for stalls of the thread that owns the
+# fences. PecoFence writes "UI thread not responding" with the thread's stack when it does not
+# answer for PECOFENCE_HANG_MS (5 s for users; $GuardMs here), and "slow command" with the time
+# a command took. A job fails on either, so a call that waits for a disk, a share or another
+# program on the UI thread shows in the suite the day it is written.
+#   run.sh --var GuardMs=500 ...    another threshold;  --var GuardMs=0   no guard
+# A steps file that stalls the UI thread on purpose says why in $PfAllowSlowUi.
+if (-not (Get-Variable GuardMs -ErrorAction SilentlyContinue)) { $GuardMs = 300 }
+$GuardMs = [int]$GuardMs
+$PfAllowSlowUi = ''
+if ($GuardMs -gt 0) { $env:PECOFENCE_HANG_MS = "$GuardMs" } else { Remove-Item Env:\PECOFENCE_HANG_MS -ErrorAction SilentlyContinue }
+
+# What the logs hold: one line per stall (how long, the command, the first frames of PecoFence's
+# own code on the stack) and one per command slower than the threshold.
+function GuardFindings() {
+  $found = @()
+  $lines = @(PfLogAll)
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    $l = $lines[$i]
+    if ($l -match 'UI thread not responding ms=\d+ command="?([^" ]+)') {
+      $cmd = $Matches[1]; $frames = @(); $total = '?'
+      for ($j = $i + 1; $j -lt [Math]::Min($i + 140, $lines.Count); $j++) {
+        if ($lines[$j] -match '^\s+(pecofence\.exe\+0x[0-9a-f]+)' -and $frames.Count -lt 4) { $frames += $Matches[1] }
+        if ($lines[$j] -match 'UI thread responding again ms=(\d+)') { $total = $Matches[1]; break }
+      }
+      $found += "stall of $total ms in command $cmd at $($frames -join ' < ')"
+    } elseif ($l -match 'slow command ms=([\d.]+) command="?(\w+)' -and [double]$Matches[1] -ge $GuardMs) {
+      $found += "command $($Matches[2]) took $([math]::Round([double]$Matches[1])) ms"
+    }
+  }
+  return $found
+}
+function GuardCheck() {
+  if ($GuardMs -le 0 -or @(PfLogFiles).Count -eq 0) { return }
+  if ($PfAllowSlowUi) { Log "UI thread guard off for this job: $PfAllowSlowUi"; return }
+  $g = @(GuardFindings)
+  foreach ($one in $g) { Log "UI thread guard: $one" }
+  Check "the UI thread answered within $GuardMs ms all along" ($g.Count -eq 0) ("$($g.Count) findings; " + (($g | Select-Object -First 4) -join ' | '))
+}

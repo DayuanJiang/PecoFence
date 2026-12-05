@@ -7,6 +7,44 @@ use super::*;
 /// and a smart fence's folders come from the configuration, which may be a file from someone
 /// else (an import): a program, a document or a web address there is not handed to Windows.
 /// False when refused or when Explorer did not open it.
+/// The folders of 「在桌面显示文件夹」 (Documents, Downloads, Pictures: the entry's number, the
+/// path, the name Explorer shows), as the last look found them. They are looked up on a thread
+/// of its own: one of them may be redirected to a share whose server does not answer, and the
+/// menus that list them are built on the UI thread.
+static KNOWN_FOLDERS: Mutex<Vec<(u32, PathBuf, String)>> = Mutex::new(Vec::new());
+static KNOWN_FOLDERS_LOOK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Looks the folders of [`KNOWN_FOLDERS`] up again, one look at a time: at the start and at
+/// every menu that lists them, for the next one.
+pub(super) fn look_up_known_folders() {
+    use std::sync::atomic::Ordering;
+    if KNOWN_FOLDERS_LOOK.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let _com = pecofence_platform::com::MtaGuard::init();
+        let known = [
+            shell::user_documents(),
+            shell::user_downloads(),
+            shell::user_pictures(),
+        ];
+        let found = (known.into_iter().enumerate())
+            .filter_map(|(i, dir)| {
+                let dir = dir.filter(|d| d.is_dir())?;
+                let name = shell::display_name(&dir).unwrap_or_else(|| {
+                    dir.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| dir.display().to_string())
+                });
+                Some((i as u32, dir, name))
+            })
+            .collect();
+        *KNOWN_FOLDERS.lock().unwrap_or_else(|e| e.into_inner()) = found;
+        KNOWN_FOLDERS_LOOK.store(false, Ordering::Release);
+    });
+}
+
 pub(super) fn open_folder_in_explorer(dir: &std::path::Path) -> bool {
     if !dir.is_absolute() || !dir.is_dir() {
         tracing::info!(
@@ -48,6 +86,15 @@ impl App {
         let filtered = self.fence_filter(active).is_some();
         let empty = if filtered {
             Some(pecofence_core::i18n::text("没有符合筛选的文件。"))
+        } else if let Some(since) = self.state.portal_waiting_since(active) {
+            // Waits for the listing of a folder on a share: nothing for a second, then that
+            // it is being read.
+            let long = since.elapsed() >= sync::SHARE_WAIT_SAID;
+            Some(if long {
+                pecofence_core::i18n::text("正在读取…")
+            } else {
+                ""
+            })
         } else if self.share_unread.contains(&active) {
             // Not listed yet: nothing is said about a folder that was not seen, and after a
             // second that it is being read.
@@ -83,6 +130,9 @@ impl App {
 
     /// Starts/stops folder watchers so every portal fence follows its folder.
     pub(super) fn ensure_portal_watchers(&mut self) {
+        // This runs at the start: the menus' folders are looked up before the first menu.
+        static KNOWN_FOLDERS_FIRST: std::sync::Once = std::sync::Once::new();
+        KNOWN_FOLDERS_FIRST.call_once(look_up_known_folders);
         self.ensure_smart_watchers();
         let portals: Vec<(FenceId, PathBuf)> = self
             .state
@@ -161,24 +211,15 @@ impl App {
     /// folder picker, on ids `base..base + 4`. User-facing text never says "portal"; the menu
     /// names what happens instead.
     pub(super) fn show_folder_submenu(base: u32) -> PopupMenu {
-        use pecofence_platform::shell;
         let menu = PopupMenu::new();
-        let known = [
-            shell::user_documents(),
-            shell::user_downloads(),
-            shell::user_pictures(),
-        ];
-        for (i, dir) in known.into_iter().enumerate() {
-            let Some(dir) = dir.filter(|d| d.is_dir()) else {
-                continue;
-            };
-            let name = shell::display_name(&dir).unwrap_or_else(|| {
-                dir.file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| dir.display().to_string())
-            });
-            menu.item(base + i as u32, &name, false, false);
+        for (i, _, name) in KNOWN_FOLDERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            menu.item(base + i, name, false, false);
         }
+        look_up_known_folders();
         menu.separator().item(
             base + 3,
             pecofence_core::i18n::text("选择其他文件夹…"),
@@ -196,11 +237,12 @@ impl App {
         y: i32,
         near: Option<FenceId>,
     ) {
-        use pecofence_platform::shell;
+        let known = KNOWN_FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+        let listed = known.iter().find(|(i, ..)| *i == offset);
+        let listed = listed.map(|(_, dir, _)| dir.clone());
+        drop(known);
         let folder = match offset {
-            0 => shell::user_documents(),
-            1 => shell::user_downloads(),
-            2 => shell::user_pictures(),
+            0..=2 => listed,
             _ => {
                 self.pick_folder_then(x, y, move |app, folder| {
                     app.create_portal(folder, x, y, near)
@@ -289,7 +331,37 @@ impl App {
         near: Option<FenceId>,
         rect: Option<RECT>,
     ) {
-        if !folder.is_dir() {
+        // Whether it is a folder, and how the file system spells it. A folder on a share is
+        // asked on a thread of its own (79 s without an answer in a test); the fence is made
+        // when the answer is back.
+        let look = |folder: PathBuf| match folder.is_dir() {
+            true => Ok(crate::state::canonical_path(folder)),
+            false => Err(folder),
+        };
+        if sync::on_share(&folder) {
+            let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+            std::thread::spawn(move || {
+                let found = look(folder);
+                let job: light_host::UiJob =
+                    Box::new(move |app: &mut App| app.create_portal_found(found, x, y, near, rect));
+                Self::post_job(&jobs, control, job);
+            });
+            return;
+        }
+        self.create_portal_found(look(folder), x, y, near, rect);
+    }
+
+    /// [`Self::create_portal_at`] once the folder was looked at: `Ok` with its real spelling,
+    /// `Err` when it is no folder.
+    pub(super) fn create_portal_found(
+        &mut self,
+        folder: std::result::Result<PathBuf, PathBuf>,
+        x: i32,
+        y: i32,
+        near: Option<FenceId>,
+        rect: Option<RECT>,
+    ) {
+        let Ok(folder) = folder.inspect_err(|folder| {
             tracing::warn!(folder = %folder.display(), "portal: not a directory");
             if let Some(t) = &self.tray {
                 t.show_info(
@@ -301,10 +373,9 @@ impl App {
                     true,
                 );
             }
+        }) else {
             return;
-        }
-        // Item keys are case-folded; store the folder with its real casing.
-        let folder = crate::state::canonical_path(folder);
+        };
         if let Some(existing) = self
             .state
             .fences()
@@ -334,6 +405,7 @@ impl App {
         let rect = rect.unwrap_or_else(|| self.place_new_fence(4, 260.0, x, y, near));
         if let Some(id) = self.state.new_portal_fence(&folder, rect) {
             tracing::info!(folder = %folder.display(), place = shell::path_place(&folder), %id, drawn, ?rect, "folder portal created");
+            self.list_awaited_share(id);
             self.resync_windows();
             self.show_new_fence(id);
             self.schedule_save();
@@ -359,7 +431,9 @@ impl App {
             .collect();
         let mut changed = Vec::new();
         for id in ids {
-            if self.state.refresh_portal(id) {
+            // A folder on a share is listed on a thread of its own: after a file operation
+            // its server is asked as it is after a change its watch reported.
+            if !self.read_share_portal(id, "change") && self.state.refresh_portal(id) {
                 changed.push(id);
             }
         }
@@ -451,6 +525,24 @@ impl App {
             tracing::info!(fence = %fence, by, "open folder: not a folder fence");
             return;
         };
+        // A folder on a share is asked for, and handed to Explorer, on a thread of its own: a
+        // server that does not answer kept every fence waiting here (73.8 s in a test). Gone,
+        // or no answer: the fence is read again and says so.
+        if sync::on_share(&dir) {
+            let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+            std::thread::spawn(move || {
+                let _ole = pecofence_platform::com::OleGuard::init();
+                let ok = open_folder_in_explorer(&dir);
+                tracing::info!(%fence, by, ok, "folder on a share opened in Explorer");
+                if !ok {
+                    let job: light_host::UiJob = Box::new(move |app: &mut App| {
+                        app.read_share_portal(fence, "all");
+                    });
+                    Self::post_job(&jobs, control, job);
+                }
+            });
+            return;
+        }
         // A folder that is gone (renamed, deleted, its drive unplugged) while the fence still
         // shows its icons: Explorer would put up its own "Windows cannot find" box, inside
         // this call, and every fence would wait until it is closed. The fence is read again
@@ -488,6 +580,7 @@ impl App {
         select: Option<ItemId>,
     ) {
         self.clear_fence_filter(fence, "another folder shown");
+        self.list_awaited_share(fence);
         self.ensure_portal_watchers();
         if let Some(w) = self.window_for(fence)
             && w.active_fence() == fence
