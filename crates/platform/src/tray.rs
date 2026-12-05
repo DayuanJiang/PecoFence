@@ -22,7 +22,7 @@ static MENU_TIME_US: AtomicU64 = AtomicU64::new(0);
 
 /// How long this process has waited in popup menus so far, so code timed around one can leave
 /// the user's time in it out. The other waits that go on handling this thread's messages
-/// count with them (`window::pumping`: a question box).
+/// count with them (`window::pumping`: a question box, Windows' file and colour dialogs).
 pub fn time_in_menus() -> Duration {
     Duration::from_micros(MENU_TIME_US.load(Ordering::Relaxed))
 }

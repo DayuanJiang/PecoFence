@@ -1,5 +1,6 @@
 //! Common file dialogs (`IFileOpenDialog` / `IFileSaveDialog`) for config import / export and
-//! picking a folder to show on the desktop.
+//! picking a folder to show on the desktop. Each waits for the person and handles this thread's
+//! messages meanwhile: `window::pumping` keeps that time out of a command's.
 
 use crate::bindings::*;
 use crate::wide::to_wide;
@@ -45,7 +46,7 @@ pub fn save_json(
         base.SetDefaultExtension(PCWSTR(ext.as_ptr())).ok()?;
         base.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
         base.SetFileName(PCWSTR(name_w.as_ptr())).ok()?;
-        let hr = base.Show(owner);
+        let hr = crate::window::pumping(|| base.Show(owner));
         if hr.is_err() {
             // ERROR_CANCELLED and friends: not an error for the caller.
             return Ok(None);
@@ -71,7 +72,7 @@ pub fn open_json(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> {
         };
         base.SetFileTypes(1, &spec).ok()?;
         base.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
-        let hr = base.Show(owner);
+        let hr = crate::window::pumping(|| base.Show(owner));
         if hr.is_err() {
             return Ok(None);
         }
@@ -97,7 +98,7 @@ pub fn open_file_of(owner: Option<HWND>, title: &str, patterns: &str) -> Result<
         };
         base.SetFileTypes(1, &spec).ok()?;
         base.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
-        if base.Show(owner).is_err() {
+        if crate::window::pumping(|| base.Show(owner)).is_err() {
             return Ok(None);
         }
         result_path(&base).map(Some)
@@ -122,7 +123,7 @@ pub fn open_script(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> 
         };
         base.SetFileTypes(1, &spec).ok()?;
         base.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
-        let hr = base.Show(owner);
+        let hr = crate::window::pumping(|| base.Show(owner));
         if hr.is_err() {
             return Ok(None);
         }
@@ -151,7 +152,7 @@ pub fn pick_file(owner: Option<HWND>, title: &str, programs: bool) -> Result<Opt
             base.SetFileTypes(1, &spec).ok()?;
         }
         base.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
-        if base.Show(owner).is_err() {
+        if crate::window::pumping(|| base.Show(owner)).is_err() {
             return Ok(None);
         }
         result_path(&base).map(Some)
@@ -226,7 +227,7 @@ pub fn pick_folder(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> 
         base.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
             .ok()?;
         base.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
-        let hr = base.Show(owner);
+        let hr = crate::window::pumping(|| base.Show(owner));
         if hr.is_err() {
             return Ok(None);
         }
