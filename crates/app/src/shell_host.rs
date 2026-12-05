@@ -130,7 +130,8 @@ struct Helper {
     fence: isize,
     by: &'static str,
     retired: bool,
-    /// Ended by this module after [`BUSY_LIMIT`].
+    /// Its end is a death whatever else is true of it: this module ended it after
+    /// [`BUSY_LIMIT`], or it said that it is crashing.
     killed: bool,
 }
 
@@ -240,7 +241,10 @@ impl State {
 
     /// The helper the next menu is asked from; a busy one is retired on the way.
     fn free_helper(&mut self) -> Option<u32> {
-        let h = self.helpers.last_mut().filter(|h| !h.retired)?;
+        let h = self
+            .helpers
+            .last_mut()
+            .filter(|h| !h.retired && !h.killed)?;
         // Late with an answer, or inside a command that has not returned.
         if h.late || (h.command.is_some() && h.done_at.is_none()) {
             h.retire("busy at the next menu");
@@ -365,6 +369,9 @@ impl State {
             Line::Expanded { id, .. } => *id,
             Line::Failed { id, error } => {
                 tracing::info!(pid = h.pid, id, %error, "shell helper: a request failed");
+                // Its first word of a crash, before the dump is written: nothing more is
+                // asked of it, and the UI thread does not wait for the process to end.
+                h.killed |= error == shell::ERROR_CRASHING;
                 if h.command.is_some_and(|(_, _, invoke)| invoke == *id) {
                     h.command = None;
                     not_run("the helper refused it");
@@ -375,6 +382,7 @@ impl State {
             }
         };
         h.answered();
+        let crashing = h.killed;
         if waiting != Some(id) {
             dropped(h.pid, "an answer", "it came after its deadline");
             return false;
@@ -387,7 +395,11 @@ impl State {
             });
             self.changes.clear();
         }
-        self.answer = Some(Ok(line));
+        self.answer = Some(if crashing {
+            Err(Without::Ended)
+        } else {
+            Ok(line)
+        });
         false
     }
 
@@ -1241,6 +1253,23 @@ mod tests {
         assert!(state.on_end(later, Some(1), now + Duration::from_secs(661)));
         assert_eq!(state.deaths.len(), 2);
         assert!(!state.off);
+    }
+
+    #[test]
+    fn a_crashing_helper_answers_the_build_before_its_process_has_ended() {
+        let (mut state, _written) = with_helper();
+        state.helpers[0].asked("build");
+        state.waiting = Some((7, 1));
+        assert!(!state.on_line(1, r#"{"line":"failed","id":7,"error":"crashing"}"#));
+        assert_eq!(state.answer, Some(Err(Without::Ended)));
+        assert_eq!(state.free_helper(), None, "nothing more is asked of it");
+        let crash = r#"{"line":"log","level":"error","text":"pecofence_platform::crashlog: CRASH (unhandled exception) code=0xc0000005 at=pf_shellext_fault.dll+0x3350 command=\"ItemMenu\" module_owner=\"other\""}"#;
+        assert!(!state.on_line(1, crash));
+        // Its end, after the dump is written, is the death: one.
+        assert!(state.on_end(1, Some(-1073741819), Instant::now()));
+        assert_eq!(state.deaths.len(), 1);
+        let named = |e: &Event| matches!(e, Event::Died { crash: Some(text), off: false } if text.contains("pf_shellext_fault.dll"));
+        assert!(state.events.len() == 1 && named(&state.events[0]));
     }
 
     #[test]
