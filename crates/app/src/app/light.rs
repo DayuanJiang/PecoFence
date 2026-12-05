@@ -1060,7 +1060,14 @@ impl App {
     /// is of another kind than asked for: its filter can be typed over).
     pub(super) fn pick_plugin_file(&mut self, fence: FenceId, kinds: &[String]) -> Value {
         let owner = self.window_for(fence).map(|w| w.hwnd());
-        let title = pecofence_core::i18n::text("选择一个文件：它所在的文件夹也会交给插件读取");
+        // A plugin with `folders: "readwrite"` may write in the folders the user picked, and the
+        // folder of this file becomes one: the title says which of the two it is.
+        let writes = (self.light_manifest(fence)).is_some_and(|m| m.permissions.folders.writes());
+        let title = if writes {
+            pecofence_core::i18n::text("选择一个文件：它所在的文件夹也会交给插件读写")
+        } else {
+            pecofence_core::i18n::text("选择一个文件：它所在的文件夹也会交给插件读取")
+        };
         let patterns = kinds
             .iter()
             .map(|k| format!("*.{k}"))
@@ -1081,7 +1088,7 @@ impl App {
             return Value::Null;
         };
         self.remember_plugin_folder(fence, &folder.to_string_lossy());
-        tracing::info!(%fence, kind, "plugin file picked");
+        tracing::info!(%fence, kind, writes, "plugin file picked");
         json!(path.to_string_lossy())
     }
 
