@@ -659,7 +659,7 @@ fn check(a: Args) -> Result<bool, String> {
             .permissions
             .network
             .iter()
-            .any(|h| h.eq_ignore_ascii_case(host));
+            .any(|h| pecofence_core::plugins::network_host_is(h, host));
         let state = if host.contains(':') {
             "a port of permissions.local"
         } else if declared {

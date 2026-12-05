@@ -5,7 +5,7 @@
 
 use pecofence_core::FenceId;
 use pecofence_core::plugins::{
-    Permissions, REFUSED_PORTS, local_class, network_local_class, valid_plain_name,
+    Permissions, REFUSED_PORTS, local_class, network_host_is, network_local_class, valid_plain_name,
 };
 use pecofence_core::web_address::WebAddress;
 use serde_json::{Value, json};
@@ -121,6 +121,17 @@ pub fn refusal(p: &Permissions, name: &str, args: &Value) -> Option<String> {
         "folder.pick" | "folder.list" | "folder.read" => {
             (p.folders.reads(), "permissions.folders".into())
         }
+        // A web page's: the user picks a file (a playlist, a sound...) in Windows' dialog; its
+        // folder becomes a picked folder.
+        "folder.pickFile" => (
+            p.folders.reads() && pecofence_core::web_files::pick_kinds(&args[0]).is_some(),
+            "permissions.folders and a list of 1 to 16 kinds of files (m3u, mp3, ...)".into(),
+        ),
+        // A web page's: the address of a file of a picked folder, for `<audio>` and `<video>`.
+        "folder.url" => (
+            p.folders.reads() && args.get(0).is_some_and(Value::is_string),
+            "permissions.folders and a path".into(),
+        ),
         "folder.write" | "folder.mkdir" | "folder.trash" => (
             p.folders.writes() && args.get(0).is_some_and(Value::is_string),
             "permissions.folders readwrite and a path".into(),
@@ -140,6 +151,11 @@ pub fn refusal(p: &Permissions, name: &str, args: &Value) -> Option<String> {
             "permissions.media control and playpause, next or previous".into(),
         ),
         "apps.running" | "apps.front" => (!p.apps.is_empty(), "permissions.apps".into()),
+        // A web page's: the keyboard's media keys, taken or given back.
+        "mediakeys" => (
+            p.mediakeys && args.get(0).is_some_and(Value::is_boolean),
+            "permissions.mediakeys and true or false".into(),
+        ),
         "pointer" => (p.pointer, "permissions.pointer".into()),
         "focus" | "caret" => (p.focus, "permissions.focus".into()),
         "drop.read" | "drop.text" | "drop.save" => (
@@ -164,7 +180,7 @@ fn internet(p: &Permissions, a: &WebAddress) -> bool {
 
 /// The host of `a` is one of `network`.
 fn declared(p: &Permissions, a: &WebAddress) -> bool {
-    p.network.iter().any(|h| h.eq_ignore_ascii_case(&a.host))
+    p.network.iter().any(|h| network_host_is(h, &a.host))
 }
 
 /// Where a request to `a` goes, if the manifest lets it: `internet`, or `loopback` or `lan` by
@@ -361,6 +377,29 @@ mod tests {
     }
 
     #[test]
+    fn a_wildcard_host_lets_a_request_and_a_redirect_reach_the_names_under_its_domain() {
+        let p = perms(&["coverartarchive.org", "*.archive.org"]);
+        for ok in [
+            "https://coverartarchive.org/release/x/front-250",
+            "https://dn711308.ca.archive.org/0/items/x.jpg",
+            "https://ia800.us.archive.org/x.jpg",
+        ] {
+            assert_eq!(refusal(&p, "http.get", &json!([ok])), None, "{ok}");
+        }
+        for no in [
+            "https://archive.org/download/x.jpg",
+            "https://evilarchive.org/x.jpg",
+            "https://dn711308.ca.archive.org.evil.com/x.jpg",
+            "http://dn711308.ca.archive.org/x.jpg",
+            "https://evil.com\\@ia800.us.archive.org/x.jpg",
+        ] {
+            assert!(refusal(&p, "http.get", &json!([no])).is_some(), "{no}");
+        }
+        // A link opens only a host named as it is, not under a wildcard.
+        assert!(refusal(&p, "open", &json!(["https://ia800.us.archive.org/x"])).is_some());
+    }
+
+    #[test]
     fn every_call_is_checked_against_the_manifest() {
         let p = Permissions {
             network: vec!["api.github.com".into()],
@@ -445,6 +484,34 @@ mod tests {
         }
         assert_eq!(refusal(&read, "folder.read", &path), None);
         assert_eq!(refusal(&both, "folder.pick", &json!([])), None);
+        // The address of a file of a picked folder (a web page's): reading is enough, a path is
+        // needed, and a plugin without a folder gets none.
+        assert_eq!(refusal(&read, "folder.url", &path), None);
+        assert!(refusal(&read, "folder.url", &json!([3])).is_some());
+        assert!(refusal(&Permissions::default(), "folder.url", &path).is_some());
+        // The user picks a file of a kind a page may have, never a program.
+        assert_eq!(
+            refusal(&read, "folder.pickFile", &json!([["m3u", "pls"]])),
+            None
+        );
+        assert!(refusal(&read, "folder.pickFile", &json!([["exe"]])).is_some());
+        assert!(refusal(&read, "folder.pickFile", &json!([[]])).is_some());
+        assert!(
+            refusal(
+                &Permissions::default(),
+                "folder.pickFile",
+                &json!([["m3u"]])
+            )
+            .is_some()
+        );
+        // A web page's media keys: the permission, and true or false.
+        let keys = Permissions {
+            mediakeys: true,
+            ..Permissions::default()
+        };
+        assert_eq!(refusal(&keys, "mediakeys", &json!([true])), None);
+        assert!(refusal(&keys, "mediakeys", &json!(["yes"])).is_some());
+        assert!(refusal(&Permissions::default(), "mediakeys", &json!([true])).is_some());
         let media = |m: Media| Permissions {
             media: m,
             apps: vec!["spotify.exe".into()],
