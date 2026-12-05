@@ -2094,6 +2094,8 @@
       p.screen && t("能看到你的屏幕：每次开始时，由你选择共享哪个屏幕或窗口"), p.pointer && t("知道鼠标在屏幕上的位置"),
       p.focus && t("知道键盘焦点和输入光标在哪里"), p.camera && t("能使用摄像头"), p.microphone && t("能使用麦克风"),
       p.location && t("能知道这台电脑的位置"), p.webrtc && t("能通过公网和其他电脑直接连接"),
+      p.streams && t("能播放任意网址上的声音和视频（如网络电台）"),
+      p.mediakeys && t("播放时接管键盘的媒体键（播放/暂停、下一首、上一首、停止）"),
       ...(p.commandKeys || []).map(([key, title]) => [tf("自带快捷键 {0}：{1}", '\u0001', title), [key]])].filter(Boolean);
     return d.length ? d : [t("只显示内容，不联网，也不读剪贴板")];
   }
