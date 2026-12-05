@@ -3043,11 +3043,11 @@ impl App {
                 .name("shell menu prewarm".into())
                 .spawn(move || {
                     std::thread::sleep(Duration::from_secs(2));
-                    start(
-                        prewarm_file(&shortcuts, &files, items)
-                            .into_iter()
-                            .collect(),
-                    );
+                    let file = prewarm_file(&shortcuts, &files, items);
+                    if file.is_none() {
+                        tracing::info!("shell menu not prewarmed: no file on the desktop fits");
+                    }
+                    start(file.into_iter().collect());
                 });
             if let Err(e) = spawned {
                 tracing::warn!(error = %e, "shell menu prewarm thread failed to start");

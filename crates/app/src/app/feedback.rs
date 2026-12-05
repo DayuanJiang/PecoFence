@@ -125,10 +125,12 @@ fn crash_field<'a>(log: &'a str, name: &str) -> Option<&'a str> {
     line_field(line, name)
 }
 
-/// The value of the field `name` in a line of a shareable log.
+/// The value of the field `name` in a line of a shareable log, or in a log line the shell
+/// helper sent, where a word stands in quotes (`module_owner="other"`).
 fn line_field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     line.split_whitespace()
         .find_map(|w| w.strip_prefix(name)?.strip_prefix('='))
+        .map(|value| value.trim_matches('"'))
 }
 
 /// What a usage report says about a run that crashed or was cut off, read from its shareable
@@ -523,7 +525,7 @@ impl App {
         let module = crash
             .and_then(other_programs_module)
             .unwrap_or(pecofence_ipc::shell::EXE);
-        tracing::warn!(
+        tracing::info!(
             module,
             off,
             "shell helper died: the module its crash was in"
@@ -531,6 +533,10 @@ impl App {
         if !off {
             return;
         }
+        tracing::warn!(
+            module,
+            "Windows entries turned off after three deaths of the shell helper"
+        );
         if let Err(e) = std::fs::write(self.state.windows_menu_marker(), module) {
             tracing::warn!(error = %e, "marker for menus without the Windows part not written");
         }
@@ -538,9 +544,10 @@ impl App {
             self.apply_tray_wanted("item menus are without the Windows part");
         }
         // What the user can do comes first, the file last. Windows' banner shows 4 lines of
-        // about 36 Latin or 18 Chinese characters and cuts the rest.
+        // about 36 Latin or 18 Chinese characters and cuts the rest: keep every language
+        // inside that with a 24-character file name (`i18n` tests the length).
         self.toast(pecofence_core::i18n::format(
-            "右键菜单里的 Windows 菜单项已暂时关闭，可以在托盘菜单里恢复。原因：{0} 多次出错。",
+            "右键菜单里的 Windows 菜单项已暂时关闭，可以在托盘菜单里恢复。上次因其他程序的 {0} 出错而关闭。",
             &[module.to_string()],
         ));
     }
@@ -899,8 +906,9 @@ mod tests {
         assert!(marker.exists());
         let _ = std::fs::remove_file(&marker);
         // The helper's crash line reads as PecoFence's own, and so does the hang watch's.
-        let crash = "pecofence_platform::crashlog: CRASH (unhandled exception) code=0xc0000005 at=qingshellext64.dll+0x1b7b3 command=ItemMenu module_owner=other access=read stack=  qingshellext64.dll+0x1b7b3\n";
-        assert_eq!(other_programs_module(crash), Some("qingshellext64.dll"));
+        let crash = "pecofence_platform::crashlog: CRASH (unhandled exception) code=0xc0000005 at=pf_shellext_fault.dll+0x3350 command=\"ItemMenu\" module_owner=\"other\" access=\"read\" stack=  pf_shellext_fault.dll+0x3350\n  pecofence-shell.exe+0x2f1\n";
+        assert_eq!(other_programs_module(crash), Some("pf_shellext_fault.dll"));
+        assert_eq!(crash_field(crash, "command"), Some("ItemMenu"));
         let hang = "t ERROR pecofence_platform::hangwatch: HANG: ending to restart at=YunShellExt64.dll+0x4c2 command=ItemMenu module_owner=other stack=  ntdll.dll+0x1\n";
         assert!(log_records_crash(hang));
         assert_eq!(other_programs_module(hang), Some("YunShellExt64.dll"));
