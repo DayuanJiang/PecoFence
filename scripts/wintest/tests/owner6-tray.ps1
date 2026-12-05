@@ -214,11 +214,11 @@ Check 'a shortcut works again and the icon is hidden again' ($ms -ge 0 -and [boo
 Pf settings set featureTips false | Out-Null
 
 Case 'the way back after a crash in a menu extension'
-# The marker a start writes after such a crash (tests/shellext-fault.ps1 part M makes the crash):
-# the notice then says the Windows entries come back from the tray menu, so the icon is there
-# until they are back, whatever the switch says.
+# The marker three deaths of the shell helper leave, with the module's name in it (an empty one
+# is an earlier version's and is removed at the start): the notice then says the Windows entries
+# come back from the tray menu, so the icon is there until they are back, whatever the switch says.
 PfQuit
-New-Item -ItemType File -Force $T6Marker | Out-Null
+Set-Content $T6Marker 'pf_shellext_fault.dll' -Encoding ASCII
 PfStart -Lang zh-CN
 Start-Sleep -Seconds 3
 Check 'with the Windows part of the item menus off, the icon shows although the switch is off' ((TrayWait $true) -ge 0 -and (TraySetting) -eq 'false' -and [bool](T6Log 'item menus are built without the Windows part')) "there=$(TrayThere) showTrayIcon=$(TraySetting)"

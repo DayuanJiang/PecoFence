@@ -140,7 +140,7 @@ if ($Part -match 'P') {
     $subText = RowsText $sub
   }
   CloseMenus
-  $calls = @(Get-Content "$ExtDir\calls.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'host=pecofence\.exe' -and $_ -match 'InvokeCommand command' })
+  $calls = @(Get-Content "$ExtDir\calls.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'host=pecofence(-shell)?\.exe' -and $_ -match 'InvokeCommand command' })
   Check 'P the third entry of the submenu, clicked, reaches the extension as its third command' ($picked -and $calls.Count -eq 1 -and $calls[0] -match 'InvokeCommand command 2$') "clicked: '$picked'; submenu: $subText; calls: $(($calls -join ' / ') -replace 'ms=\d+ ', '')"
 
   Case 'P Send to still opens'

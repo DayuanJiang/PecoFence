@@ -74,9 +74,10 @@ function VerbsRemove() {
 }
 function Rows($h) { $rows = @(); foreach ($r in @(MenuRows $h)) { $rows += [pscustomobject]@{ text = ($r.text -replace '&', ''); popup = [bool]($r.state -band 0x10); L = $r.L; T = $r.T; R = $r.R; B = $r.B } }; return $rows }
 function ClickRow($row) { [G]::Click([int](($row.L + $row.R) / 2), [int](($row.T + $row.B) / 2)) }
-# Windows' own message box of the PecoFence process (an entry that failed), closed; its text.
+# Windows' own message box of PecoFence or of its shell helper, where Windows' entries run (an
+# entry that failed), closed; its text.
 function Box() {
-  $box = @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -eq 'pecofence' }) | Select-Object -First 1
+  $box = @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -match '^pecofence(-shell)?$' }) | Select-Object -First 1
   if (-not $box) { return '' }
   $text = "$([L]::Text($box)): $([W]::Statics($box))"
   if (-not $script:BoxShot) { $script:BoxShot = $true; Shot 'V-box-of-a-failed-entry' | Out-Null }
@@ -211,7 +212,7 @@ if ($Part -match 'V') {
   Check "V Windows' 创建快捷方式 makes the shortcut" ($there -and $lnk.Count -eq 1) "made: $(($lnk | ForEach-Object { $_.Name }) -join ', ')"
   $there = Choose '^(Properties|属性)$'
   $sheet = [IntPtr]::Zero
-  for ($i = 0; $i -lt 50 -and $sheet -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 200; $sheet = @(ProcTops '#32770' 'pecofence') | Select-Object -First 1; if (-not $sheet) { $sheet = [IntPtr]::Zero } }
+  for ($i = 0; $i -lt 50 -and $sheet -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 200; $sheet = @(ProcTops '#32770' 'pecofence-shell') | Select-Object -First 1; if (-not $sheet) { $sheet = [IntPtr]::Zero } }
   $title = if ($sheet -ne [IntPtr]::Zero) { [L]::Text($sheet) } else { '' }
   Check "V Windows' 属性 opens the folder's sheet" ($there -and $title -match 'mv folder') "window: '$title'"
   if ($sheet -ne [IntPtr]::Zero) { [L]::PostMessageW($sheet, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 800 }
