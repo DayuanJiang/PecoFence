@@ -1,20 +1,18 @@
 //! Explorer's own context menu (`IContextMenu`) for one or more file-system items, merged into a
 //! popup menu we own (plan §10.3 task 16: 发送到 / 复制 / 删除 / 固定 … come from the shell).
 //!
-//! Shell extensions need a few menu messages routed back to them (`WM_INITMENUPOPUP` for lazy
-//! submenus such as "Send to", owner-draw messages, `WM_MENUCHAR`). The window procedure calls
-//! [`forward_menu_message`] first, which forwards to the menu that is currently being tracked.
+//! Only the shell helper (`pecofence-shell.exe`) builds such a menu: it reads the rows out of a
+//! menu handle that is never shown ([`MenuData`]) and hands them to PecoFence as data. A
+//! submenu that fills when it opens gets its `WM_INITMENUPOPUP` from [`MenuData::expand`].
 
 use crate::bindings::*;
 use crate::wide::to_wide;
 use pecofence_ipc::shell::{Entry, Picture, Sub};
-use std::cell::RefCell;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use windows_core::{Error, Interface, PCSTR, PCWSTR, PWSTR, Result};
 
-const WM_MENUCHAR: u32 = 0x0120;
 /// `GCS_VERBW`: ask `GetCommandString` for the canonical verb as UTF-16.
 const GCS_VERBW: u32 = 0x0004;
 /// `CMF_OPTIMIZEFORINVOKE`: the menu is not shown, a verb is invoked by name right after.
@@ -24,11 +22,6 @@ const CMF_OPTIMIZEFORINVOKE: u32 = 0x0800;
 /// has no row (Bandizip's packaged entry, made for the Windows 11 menu); one that answers
 /// E_PENDING gets a grey row and is asked again with leave once the menu is up.
 const CMF_ASYNCVERBSTATE: u32 = 0x0400;
-
-thread_local! {
-    /// The shell menu currently shown by `TrackPopupMenuEx` on this thread (at most one).
-    static ACTIVE: RefCell<Option<IContextMenu>> = const { RefCell::new(None) };
-}
 
 /// Where `prepare_handler_cache` is: not started, running, or done (whatever its outcome).
 static CACHE_STATE: AtomicU8 = AtomicU8::new(CACHE_NOT_STARTED);
@@ -181,59 +174,7 @@ impl ShellContextMenu {
         let count = (hr.0 as u32) & 0xFFFF;
         self.first = first;
         self.end = first + count;
-        ACTIVE.with(|a| *a.borrow_mut() = Some(self.menu.clone()));
         Ok(count)
-    }
-
-    /// Removes the shell's top-level items whose canonical verb is one of `verbs` (ASCII case
-    /// insensitive): commands the host menu already offers under its own label. Returns how
-    /// many went; tidy the separators afterwards.
-    pub fn remove_verbs(&self, hmenu: HMENU, verbs: &[&str]) -> u32 {
-        let mut removed = 0;
-        // SAFETY: plain FFI calls on the caller's menu; positions are walked from the end, so
-        // removing one never shifts a position still to be visited.
-        unsafe {
-            for pos in (0..GetMenuItemCount(Some(hmenu)).max(0)).rev() {
-                let id = GetMenuItemID(hmenu, pos);
-                if self
-                    .verb(id)
-                    .is_some_and(|v| verbs.iter().any(|w| v.eq_ignore_ascii_case(w)))
-                {
-                    let _ = RemoveMenu(hmenu, pos as u32, MF_BYPOSITION as u32);
-                    removed += 1;
-                }
-            }
-        }
-        removed
-    }
-
-    /// The menu was shown and has closed, and the caller keeps this object for a while:
-    /// menu messages are no longer routed to it.
-    pub fn rest(&self) {
-        self.leave_active();
-    }
-
-    fn leave_active(&self) {
-        ACTIVE.with(|a| {
-            let mut slot = a.borrow_mut();
-            if slot
-                .as_ref()
-                .is_some_and(|m| m.as_raw() == self.menu.as_raw())
-            {
-                *slot = None;
-            }
-        });
-    }
-
-    /// Canonical verbs of the shell's top-level items in `hmenu`, in menu order; items without
-    /// one (submenus such as 发送到, most extensions) are left out.
-    pub fn verbs(&self, hmenu: HMENU) -> Vec<String> {
-        // SAFETY: plain FFI calls on the caller's menu.
-        unsafe {
-            (0..GetMenuItemCount(Some(hmenu)).max(0))
-                .filter_map(|pos| self.verb(GetMenuItemID(hmenu, pos)))
-                .collect()
-        }
     }
 
     /// True when `cmd` (as returned by `TrackPopupMenuEx`) belongs to the shell's range.
@@ -407,12 +348,6 @@ impl ShellContextMenu {
     }
 }
 
-impl Drop for ShellContextMenu {
-    fn drop(&mut self) {
-        self.leave_active();
-    }
-}
-
 /// Makes the shell start its item handler cache now, on a worker thread, so that no item menu
 /// has to start it. The shell starts that cache on a thread of its own the first time a
 /// process needs it, and the caller waits for that thread without answering messages
@@ -477,15 +412,6 @@ pub fn prewarm_now(paths: &[&Path]) -> Result<u32> {
     let built = MenuData::build(paths, 0x1000, 0x6FFF, false);
     PREWARM_THREAD.store(0, Ordering::Relaxed);
     built.map(|menu| menu.shell.end - menu.shell.first)
-}
-
-/// Builds nothing: the shell helper prewarms now ([`prewarm_now`]). Here until
-/// `pecofence.exe` no longer calls it.
-pub fn prewarm(
-    _pick: impl FnOnce() -> Option<std::path::PathBuf> + Send + 'static,
-    _after: Duration,
-) {
-    tracing::info!("shell menu not prewarmed in this process: the shell helper does it");
 }
 
 /// Says in the log which modules of other programs an operation brought into this process:
@@ -733,19 +659,6 @@ fn desktop_children(paths: &[&Path]) -> Option<Vec<LPCITEMIDLIST>> {
         unsafe { ILFree(Some(p)) };
     }
     None
-}
-
-/// Routes menu messages to the active shell menu. Returns the result to hand back to the system
-/// when the shell handled the message; `None` otherwise (including when no shell menu is active).
-pub fn forward_menu_message(msg: u32, wparam: usize, lparam: isize) -> Option<isize> {
-    const INITMENUPOPUP: u32 = WM_INITMENUPOPUP as u32;
-    const DRAWITEM: u32 = WM_DRAWITEM as u32;
-    const MEASUREITEM: u32 = WM_MEASUREITEM as u32;
-    if !matches!(msg, INITMENUPOPUP | DRAWITEM | MEASUREITEM | WM_MENUCHAR) {
-        return None;
-    }
-    let menu = ACTIVE.with(|a| a.borrow().clone())?;
-    menu_message(&menu, msg, wparam, lparam)
 }
 
 /// Hands a menu message to one menu object; `None` when it did not take it.
@@ -1318,11 +1231,7 @@ mod tests {
         // At least one of the items carries a canonical verb (open / delete / properties …).
         let verbs: Vec<String> = (0..count).filter_map(|i| menu.verb(0x1000 + i)).collect();
         assert!(verbs.iter().any(|v| !v.is_empty()), "no verbs: {verbs:?}");
-        // While populated, menu messages are accepted (WM_INITMENUPOPUP on an unknown submenu is
-        // simply ignored by the shell, but must not panic).
-        let _ = forward_menu_message(WM_INITMENUPOPUP as u32, hmenu.0 as usize, 0);
         drop(menu);
-        assert!(forward_menu_message(WM_INITMENUPOPUP as u32, 0, 0).is_none());
         // SAFETY: we own the menu.
         let _ = unsafe { DestroyMenu(hmenu) };
         let _ = std::fs::remove_dir_all(&dir);
