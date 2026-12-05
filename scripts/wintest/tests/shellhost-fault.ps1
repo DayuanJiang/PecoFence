@@ -10,7 +10,9 @@
 #      GetCommandString, HandleMenuMsg (a submenu opens), InvokeCommand (an entry chosen by click
 #      and by Enter). Each cell: PecoFence is the same process and answers, the menu comes with
 #      its own entries (the submenu with one grey row; the entry runs once and nothing follows),
-#      the log has the helper's CRASH line with the DLL's name, and the next right-click has
+#      the log has the helper's CRASH line with the DLL's name, the menu does not wait for the
+#      crash's dump (the helper says "crashing" first: 60 ms at most from the fault to the end
+#      of PecoFence's wait) and the dump is written whole, and the next right-click has
 #      Windows' entries again from a new helper
 #   H  the same entry points never return: the menu comes with own entries 5 s after the click
 #      (the submenu's grey row after 2 s), the hang watch ends nothing
@@ -45,8 +47,10 @@
 # Parts: run.sh --var Part=E ... (default: EHWTCLPR). About 16 minutes in all.
 $PfAllowLogErrors = $true
 if (-not $Part) { $Part = 'EHWTCLPR' }
-# Every part but P and V has menus that wait on purpose: for a helper an extension crashes, hangs
-# or holds, up to the 5 s of a menu, or for the start of the helper that takes its place.
+# Every part but P and V has menus that wait on purpose: for a helper an extension hangs or holds,
+# up to the 5 s of a menu, or for the helper that takes the place of one that crashed (it starts
+# and builds its first menu without a prewarm: 140 to 320 ms measured). The menu of the crash
+# itself must not wait: the crash cells have their own check for that, at 60 ms.
 if ($Part -match '[EHWTCLSR]') { $PfAllowSlowUi = 'the test extension crashes, hangs or holds the shell helper: these menus wait for it, or for a new helper, by design' }
 trap { PfTrap $_; continue }
 
@@ -210,6 +214,8 @@ function Cell($entry, $kind, $way = 'file') {
   $fault = @(ExtLines 'faulting now|hanging now') | Select-Object -Last 1
   $where = if ($fault -match 'host=(\S+) pid=(\d+)') { $Matches[1] } else { 'never called' }
   $helper = if ($where -ne 'never called') { [int]$Matches[2] } else { 0 }
+  # A helper that crashes says so at once and ends when its dump is written: that end is waited for.
+  if ($kind -eq 'crash' -and $entry -ne 'DllMain') { for ($i = 0; $i -lt 40 -and $helper -and (Get-Process -Id $helper -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 } }
   $died = [bool]($helper -and -not (Get-Process -Id $helper -ErrorAction SilentlyContinue))
   $crash = ShLog 'CRASH \('
   $ran = @(ExtLines ' InvokeCommand command').Count
@@ -225,6 +231,17 @@ function Cell($entry, $kind, $way = 'file') {
   $timed = if ($kind -eq 'hang' -and $entry -notin 'InvokeCommand', 'HandleMenuMsg') { $ms -ge 4500 -and $ms -le 5800 } else { $ms -le 5500 }
   $logged = if ($kind -eq 'hang') { -not $died -and $hangs -eq 0 } else { -not $died -or ($crash -match 'pf_shellext_fault') }
   Check "$($label): PecoFence stays, the fault is the helper's, the menu comes with what is left" ((ShSame) -and $ping -ge 0 -and $ping -lt 500 -and $where -eq 'pecofence-shell.exe' -and $shown -and $timed -and $logged) "same process=$(ShSame); fence answers in $ping ms; the fault was in $where (process $helper, ended=$died); crash line: $(if ($crash -match '(code=.*?) dump=') { $Matches[1] } else { 'none' }); hang watch endings: $hangs; command ran $ran times; submenu after $subMs ms: $sub; menu after $ms ms: $texts"
+  if ($kind -eq 'crash' -and $died) {
+    # The helper says "crashing" on the pipe before it writes its dump, and PecoFence shows the menu
+    # at once: from the extension's fault to the end of PecoFence's wait (its log line) it is a few
+    # milliseconds. A build that waits for the helper's end took 0.1 to 1.7 s, the dump's time.
+    $gone = ShLog 'item menu: without the Windows part'
+    $wait = if ($gone -and $fault -match '^ms=(\d+)') { [int](((LogTime $gone) - [DateTime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)).TotalMilliseconds - [double]$Matches[1]) } else { -1 }
+    $menuWaits = $entry -notin 'InvokeCommand', 'HandleMenuMsg' -and $way -ne 'start'
+    $dumps = @(Get-ChildItem "$env:LOCALAPPDATA\PecoFence\crash-shell-*.dmp" -ErrorAction SilentlyContinue)
+    $whole = @($dumps | Where-Object { $_.Length -gt 0 -and [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($_.FullName), 0, 4) -eq 'MDMP' }).Count
+    Check "$($label): no menu waits for the crash's dump, and the dump is written whole" ((-not $menuWaits -or ($wait -ge 0 -and $wait -le 60)) -and $dumps.Count -ge 1 -and $whole -eq $dumps.Count) "from the fault to the end of the menu's wait: $(if ($menuWaits) { "$wait ms (60 at most)" } else { 'no menu waits in this cell' }); dumps: $(($dumps | ForEach-Object { "$($_.Name) $($_.Length) bytes" }) -join ', '), with a minidump's first bytes: $whole; log: $(if ($gone -match '(item menu: without.*)$') { $Matches[1] })"
+  }
   ExtSet 'fault.txt'; ExtSet 'popup.txt'; ExtForget
   $m = ShOpen 'file'; $next = ShTexts $m; ShClose
   $now = @(ExtPids) | Select-Object -Last 1
