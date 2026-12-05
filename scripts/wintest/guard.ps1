@@ -28,7 +28,8 @@ function GuardFindings() {
       $found += "command $($Matches[2]) took $([math]::Round([double]$Matches[1])) ms"
     }
   }
-  return $found
+  # The same record is in the log and in the shareable log.
+  return @($found | Select-Object -Unique)
 }
 function GuardCheck() {
   if ($GuardMs -le 0 -or @(PfLogFiles).Count -eq 0) { return }
