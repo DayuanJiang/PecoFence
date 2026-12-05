@@ -374,6 +374,12 @@ fn busiest_engines<'a>(shares: impl Iterator<Item = (&'a str, f64)>) -> Vec<((i3
 
 const PDH_MORE_DATA: i32 = 0x8000_07D2_u32 as i32;
 const PDH_NO_DATA: i32 = 0x8000_07D5_u32 as i32;
+/// What [`GpuLoads::read`] gives when the counters have no loads this time: a load is measured
+/// between two samples, and an engine that came after the sample before has one. PDH lists the
+/// engines by process id and answers with the status of the last one for the whole list, so a
+/// read right after a new process (with the highest id) came to a graphics card gives no load
+/// at all; the read after it has that process in both samples.
+pub const PDH_CSTATUS_INVALID_DATA: u32 = 0xC000_0BBA;
 
 /// Windows' "GPU Engine" performance counters (Windows 10 1709 and later), which Task Manager
 /// shows and a standard user may read: how much of the time each engine of each adapter ran
@@ -422,7 +428,8 @@ impl GpuLoads {
     }
 
     /// Each adapter's load since the last read (or since `open`), by its id; an adapter no
-    /// program used in that time is not in the list (its load is 0).
+    /// program used in that time is not in the list (its load is 0). The PDH status when the
+    /// counters do not answer; [`PDH_CSTATUS_INVALID_DATA`] is for this read alone.
     /// Counter IDs can be absent from a separate adapter enumeration. Match the readings to
     /// the adapters being displayed.
     pub fn read(&mut self) -> Result<Vec<((i32, u32), u32)>, u32> {
@@ -676,6 +683,17 @@ mod tests {
         println!(
             "gpu counters: adapters with the software renderer {all:?} | loads {first:?} | opened in {opened:?}, read in {read:?}"
         );
+        // A process that came to a graphics card since the open (another test's PowerShell,
+        // which is there when this test starts with the first ones) leaves this read without
+        // loads, as it leaves the app's (which keeps the loads it had): the sample just taken
+        // has that process, so the next read has it in both.
+        let first = match first {
+            Err(PDH_CSTATUS_INVALID_DATA) => {
+                println!("gpu counters: a process came between the two samples; read again");
+                loads.read()
+            }
+            answer => answer,
+        };
         // PDH counters and D3DKMT enumeration are separate sources. The app starts with the
         // displayed cards and matches counter readings by ID, so extra counter IDs are valid.
         let first = first.expect("the counters answer");
