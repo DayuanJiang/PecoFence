@@ -515,7 +515,12 @@ fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>) -> ! {
         process::end_now(shell::EXIT_OK as u32)
     });
     shell_helper::set_process_reference();
-    let (owner, watch) = (HiddenOwner::new(), LoadWatch::new("Properties"));
+    // The names PecoFence's log has for the two since phase 1.
+    let by = match verb {
+        shell::VERB_RUNAS => "RunAsAdmin",
+        _ => "Properties",
+    };
+    let (owner, watch) = (HiddenOwner::new(), LoadWatch::new(by));
     let took_front = owner.to_front_at(at.x, at.y);
     let (paths, pt) = (paths_of(&at.paths), POINT { x: at.x, y: at.y });
     let result = match verb {
@@ -551,8 +556,8 @@ fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>) -> ! {
             }
         }
     }
-    for module in watch.names() {
-        tracing::info!(%module, by = verb, "in" = "helper", "shell extension loaded");
+    for file in watch.names() {
+        tracing::info!(module = %file, by, "in" = "helper", "shell extension loaded");
     }
     let error = result.err().map(|e| e.to_string());
     tracing::info!(verb, code, why, ?error, "single-shot ends");
