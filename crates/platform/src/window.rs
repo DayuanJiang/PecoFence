@@ -394,6 +394,14 @@ pub fn answer_sent_messages() {
     }
 }
 
+/// Lets process `pid` bring a window of its own to the front: a shell helper, for the window
+/// a command opens. Windows takes it from this process only while this process could take
+/// the foreground itself, which it can right after the user's click or key.
+pub fn allow_foreground(pid: u32) {
+    // SAFETY: plain FFI call.
+    let _ = unsafe { crate::store_bindings::AllowSetForegroundWindow(pid) };
+}
+
 pub fn post_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) {
     // SAFETY: plain FFI call.
     unsafe {
@@ -1360,22 +1368,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         if msg == WM_ENTERIDLE && wparam.0 == MSGF_MENU {
             crate::tray::menu_idle();
         }
-        // A shell context menu being tracked on this thread gets first pick of menu messages.
-        let forwarded = crate::shell_menu::forward_menu_message(msg, wparam.0, lparam.0);
-        if forwarded.is_some() {
-            // The menu's handlers ran: the loop of TrackPopupMenuEx may return to our code next.
-            crate::fpu::restore("menu message");
+        // A submenu of the open popup menu opens: one whose rows come from the shell helper
+        // is filled now. No menu extension of another program is in this process to pass a
+        // menu message to.
+        if msg == WM_INITMENUPOPUP as u32 {
+            crate::tray::submenu_opens(wparam.0);
         }
-        // A letter that is no entry's access key in the open menu, and that Windows' part did
-        // not take either: one of our own entries may answer to it (`PopupMenu::key`).
+        // A letter that is no entry's access key in the open menu: one of our own entries may
+        // answer to it (`PopupMenu::key`).
         const WM_MENUCHAR: u32 = 0x0120;
         if msg == WM_MENUCHAR
-            && forwarded.is_none_or(|r| (r >> 16) & 0xFFFF == 0)
             && let Some(result) = crate::tray::menu_char(wparam.0, lparam.0)
         {
-            return LRESULT(result);
-        }
-        if let Some(result) = forwarded {
             return LRESULT(result);
         }
 

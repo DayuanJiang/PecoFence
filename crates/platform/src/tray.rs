@@ -3,6 +3,7 @@
 use crate::bindings::*;
 use crate::wide::to_wide;
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use windows_core::{Error, PCSTR, PCWSTR, Result};
@@ -14,6 +15,7 @@ windows_core::link!("user32.dll" "system" fn EndMenu() -> windows_core::BOOL);
 const MFT_RADIOCHECK: u32 = 0x200;
 windows_core::link!("user32.dll" "system" fn GetSubMenu(hmenu: HMENU, npos: i32) -> HMENU);
 windows_core::link!("user32.dll" "system" fn InsertMenuW(hmenu: HMENU, uposition: u32, uflags: u32, uidnewitem: usize, lpnewitem: PCWSTR) -> windows_core::BOOL);
+windows_core::link!("user32.dll" "system" fn IsMenu(hmenu: HMENU) -> windows_core::BOOL);
 
 /// Microseconds spent in [`PopupMenu`]s so far (`TrackPopupMenuEx` waits for the user).
 static MENU_TIME_US: AtomicU64 = AtomicU64::new(0);
@@ -438,9 +440,100 @@ fn glyph_bitmap(glyph: char, px: i32, color: u32) -> Option<HBITMAP> {
     }
 }
 
+/// A `px`-square bitmap of the picture `icon` (width, height and that many top-down BGRA
+/// pixels, colour premultiplied by alpha), scaled to fit: the format of [`glyph_bitmap`].
+fn picture_bitmap((w, h, bgra): &(u32, u32, Vec<u8>), px: i32) -> Option<HBITMAP> {
+    let (w, h, side) = (*w as usize, *h as usize, px.max(0) as usize);
+    if w == 0 || h == 0 || side == 0 || bgra.len() != w * h * 4 {
+        return None;
+    }
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: px,
+            biHeight: -px,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB as u32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
+    // SAFETY: `bits` spans px*px 4-byte pixels of the DIB section made here, which the caller
+    // owns from now on.
+    unsafe {
+        let dib = CreateDIBSection(None, &info, DIB_RGB_COLORS as u32, &mut bits, None, 0);
+        if dib.0.is_null() || bits.is_null() {
+            return None;
+        }
+        let out = core::slice::from_raw_parts_mut(bits.cast::<[u8; 4]>(), side * side);
+        // Each pixel is the mean of the source pixels it covers (one of them when the picture
+        // is no bigger than the bitmap): premultiplied colours average as they are.
+        for (i, pixel) in out.iter_mut().enumerate() {
+            let (x, y) = (i % side, i / side);
+            let (x0, y0) = (x * w / side, y * h / side);
+            let (x1, y1) = (
+                ((x + 1) * w / side).max(x0 + 1),
+                ((y + 1) * h / side).max(y0 + 1),
+            );
+            let mut sum = [0u32; 4];
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let at = (sy * w + sx) * 4;
+                    for (s, b) in sum.iter_mut().zip(&bgra[at..at + 4]) {
+                        *s += u32::from(*b);
+                    }
+                }
+            }
+            let n = ((x1 - x0) * (y1 - y0)) as u32;
+            *pixel = sum.map(|s| (s / n) as u8);
+        }
+        Some(dib)
+    }
+}
+
+/// The small-icon size of the monitor under the pointer, where context menus open.
+fn menu_icon_px() -> i32 {
+    let mut cursor = POINT::default();
+    // SAFETY: the out-pointer references a local; the other call is plain FFI.
+    unsafe {
+        let _ = GetCursorPos(&mut cursor);
+        let dpi = crate::monitors::query(crate::monitors::monitor_from_point(cursor.x, cursor.y))
+            .map_or(USER_DEFAULT_SCREEN_DPI as u32, |m| m.dpi);
+        GetSystemMetricsForDpi(SM_CXSMICON, dpi)
+    }
+}
+
+/// One row of a part of a menu that comes as data: Windows' entries for an icon, which the
+/// shell helper reads in its own process ([`PopupMenu::set_rows`]).
+#[derive(Default)]
+pub struct MenuRow {
+    pub id: u32,
+    /// With its `&` and its tab, as a menu takes it.
+    pub text: String,
+    pub separator: bool,
+    pub grey: bool,
+    pub checked: bool,
+    /// The check mark is a bullet.
+    pub radio: bool,
+    pub default: bool,
+    /// Width, height and that many top-down BGRA pixels, colour premultiplied by alpha.
+    pub icon: Option<(u32, u32, Vec<u8>)>,
+    /// A submenu: its number (not 0) and the rows it has so far.
+    pub sub: Option<(u32, Vec<MenuRow>)>,
+}
+
 /// A popup menu built from items; destroyed on drop.
 pub struct PopupMenu {
     hmenu: HMENU,
+    /// Where the rows of `set_rows(0, ..)` are in this menu: position and count.
+    part: Cell<Option<(u32, u32)>>,
+    /// The submenus rows brought, by their numbers. Rows that change keep a submenu they still
+    /// name; one that no row names any more stays here until the menu goes.
+    subs: Rc<RefCell<Vec<(u32, HMENU)>>>,
+    /// Told the number of such a submenu when it opens ([`PopupMenu::on_submenu`]).
+    opens: RefCell<Option<Rc<dyn Fn(u32)>>>,
     /// Item bitmaps from `icon`, its submenus' included: a menu does not own them.
     bitmaps: RefCell<Vec<HBITMAP>>,
     /// Item tooltips from `tip`: the item id and its text.
@@ -466,6 +559,26 @@ thread_local! {
     static MENU_TIPS: RefCell<Option<MenuTips>> = const { RefCell::new(None) };
     /// The access keys of the menu shown now (`PopupMenu::key`), for [`menu_char`].
     static MENU_KEYS: RefCell<Vec<(char, MenuKey)>> = const { RefCell::new(Vec::new()) };
+    /// The submenus the rows of the menu shown now brought, and who hears that one opens.
+    static ROW_SUBMENUS: RefCell<Option<RowSubmenus>> = const { RefCell::new(None) };
+}
+
+type RowSubmenus = (Rc<RefCell<Vec<(u32, HMENU)>>>, Rc<dyn Fn(u32)>);
+
+/// `WM_INITMENUPOPUP` of the open menu: the submenu `wparam` opens. One that a row of
+/// [`PopupMenu::set_rows`] brought is filled now by whoever [`PopupMenu::on_submenu`] named.
+pub(crate) fn submenu_opens(wparam: usize) {
+    let found = ROW_SUBMENUS.with(|shown| {
+        let shown = shown.try_borrow().ok()?;
+        let (subs, tell) = shown.as_ref()?;
+        let subs = subs.borrow();
+        let (number, _) = subs.iter().find(|(_, h)| h.0 as usize == wparam)?;
+        Some((*number, tell.clone()))
+    });
+    // Called with nothing borrowed: it changes the submenu's rows.
+    if let Some((number, tell)) = found {
+        tell(number);
+    }
 }
 
 /// What an access key of [`PopupMenu::key`] stands for.
@@ -574,6 +687,9 @@ impl PopupMenu {
         // SAFETY: plain FFI call.
         Self {
             hmenu: unsafe { CreatePopupMenu() },
+            part: Cell::new(None),
+            subs: Rc::default(),
+            opens: RefCell::new(None),
             bitmaps: RefCell::default(),
             tips: RefCell::default(),
             keys: RefCell::default(),
@@ -607,6 +723,102 @@ impl PopupMenu {
         if self.at.get().is_some() {
             self.at.set(Some(pos + 1));
         }
+        // A row above the rows of `set_rows` moves them down.
+        if let Some((start, count)) = self.part.get()
+            && (pos < start || (pos == start && self.at.get().is_some()))
+        {
+            self.part.set(Some((start + 1, count)));
+        }
+    }
+
+    /// Puts `rows` in place of the rows this call put there before: with `sub` 0 into this
+    /// menu (the first time where the next item would go), else into the submenu of that
+    /// number, which a row brought. Works on a menu that is open: Windows resizes and redraws
+    /// it. False: no submenu has that number.
+    pub fn set_rows(&self, sub: u32, rows: &[MenuRow]) -> bool {
+        let known = self
+            .subs
+            .borrow()
+            .iter()
+            .find(|(n, _)| *n == sub)
+            .map(|s| s.1);
+        let (hmenu, start, old) = match (sub, known) {
+            (0, _) => {
+                let part = self.part.get();
+                let (start, old) = part.unwrap_or((self.at.get().unwrap_or(self.len()), 0));
+                self.part.set(Some((start, rows.len() as u32)));
+                (self.hmenu, start, old)
+            }
+            // SAFETY: plain FFI call on a submenu this menu owns.
+            (_, Some(h)) => (h, 0, unsafe { GetMenuItemCount(Some(h)).max(0) as u32 }),
+            (_, None) => return false,
+        };
+        let px = menu_icon_px();
+        for _ in 0..old {
+            // SAFETY: plain FFI call on a menu we own. `RemoveMenu` leaves a row's submenu
+            // alive: a row that still names it gets it back with the rows it has.
+            unsafe {
+                let _ = RemoveMenu(hmenu, start, MF_BYPOSITION as u32);
+            }
+        }
+        for (i, row) in rows.iter().enumerate() {
+            self.insert_row(hmenu, start + i as u32, row, px);
+        }
+        true
+    }
+
+    fn insert_row(&self, hmenu: HMENU, pos: u32, row: &MenuRow, px: i32) {
+        const MIIM_SUBMENU: u32 = 4;
+        const MFS_GRAYED: u32 = 3;
+        let mut text = to_wide(&row.text);
+        let mut info = MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: (MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_STRING) as u32,
+            fType: if row.separator {
+                MFT_SEPARATOR as u32
+            } else {
+                0
+            } | if row.radio { MFT_RADIOCHECK } else { 0 },
+            fState: if row.grey { MFS_GRAYED } else { 0 }
+                | if row.checked { MFS_CHECKED as u32 } else { 0 }
+                | if row.default { MFS_DEFAULT as u32 } else { 0 },
+            wID: row.id,
+            dwTypeData: windows_core::PWSTR(text.as_mut_ptr()),
+            ..Default::default()
+        };
+        if let Some(bitmap) = row.icon.as_ref().and_then(|icon| picture_bitmap(icon, px)) {
+            info.fMask |= MIIM_BITMAP as u32;
+            info.hbmpItem = bitmap;
+            self.bitmaps.borrow_mut().push(bitmap);
+        }
+        if let Some((number, rows)) = &row.sub {
+            let known = self
+                .subs
+                .borrow()
+                .iter()
+                .find(|(n, _)| n == number)
+                .map(|s| s.1);
+            // SAFETY: plain FFI call; the new menu is owned through `subs`.
+            let sub = known.unwrap_or_else(|| unsafe { CreatePopupMenu() });
+            if known.is_none() {
+                self.subs.borrow_mut().push((*number, sub));
+                for (i, row) in rows.iter().enumerate() {
+                    self.insert_row(sub, i as u32, row, px);
+                }
+            }
+            info.fMask |= MIIM_SUBMENU;
+            info.hSubMenu = sub;
+        }
+        // SAFETY: plain FFI call on a menu we own; `text` outlives it.
+        unsafe {
+            let _ = InsertMenuItemW(hmenu, pos, true, &info);
+        }
+    }
+
+    /// `tell` hears the number of a submenu that rows brought ([`PopupMenu::set_rows`]) each
+    /// time it opens, before it is on screen: the moment to fill it.
+    pub fn on_submenu(&self, tell: impl Fn(u32) + 'static) {
+        *self.opens.borrow_mut() = Some(Rc::new(tell));
     }
 
     pub fn handle(&self) -> HMENU {
@@ -756,16 +968,9 @@ impl PopupMenu {
         let Some(pos) = self.last.get() else {
             return self;
         };
-        let mut cursor = POINT::default();
-        // SAFETY: out-pointer references a local.
-        unsafe {
-            let _ = GetCursorPos(&mut cursor);
-        }
-        let dpi = crate::monitors::query(crate::monitors::monitor_from_point(cursor.x, cursor.y))
-            .map_or(USER_DEFAULT_SCREEN_DPI as u32, |m| m.dpi);
+        let px = menu_icon_px();
         // SAFETY: plain FFI calls on a menu we own; the bitmap outlives the menu (`Drop`).
         unsafe {
-            let px = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
             let disabled =
                 GetMenuState(self.hmenu, pos, MF_BYPOSITION as u32) & MF_GRAYED as u32 != 0;
             // A dark menu's text is white, its disabled text grey; the system colours stay
@@ -874,6 +1079,12 @@ impl PopupMenu {
                     let _ = RemoveMenu(self.hmenu, pos, MF_BYPOSITION as u32);
                 }
                 removed += 1;
+                // The rows of `set_rows` are one fewer, or one higher.
+                match self.part.get() {
+                    Some((start, n)) if pos < start => self.part.set(Some((start - 1, n))),
+                    Some((start, n)) if pos < start + n => self.part.set(Some((start, n - 1))),
+                    _ => {}
+                }
             } else {
                 after_is_separator = true;
             }
@@ -974,6 +1185,8 @@ impl PopupMenu {
         // Items with tooltips: a hook on this thread sees the highlight move for as long as
         // the menu is open.
         MENU_KEYS.with(|k| *k.borrow_mut() = self.keys.borrow().clone());
+        let opens = self.opens.borrow().clone();
+        ROW_SUBMENUS.with(|s| *s.borrow_mut() = opens.map(|tell| (self.subs.clone(), tell)));
         self.apply_look(x, y);
         let tips = self.tips.borrow().clone();
         let hook = if tips.is_empty() {
@@ -1049,6 +1262,7 @@ impl PopupMenu {
         // The tip window goes with the state.
         MENU_TIPS.with(|t| t.borrow_mut().take());
         MENU_KEYS.with(|k| k.borrow_mut().clear());
+        ROW_SUBMENUS.with(|s| s.borrow_mut().take());
         crate::menu_w11::end();
         cmd
     }
@@ -1222,9 +1436,15 @@ unsafe extern "system" fn check_menu_foreground(_: HWND, _: u32, _: usize, _: u3
 
 impl Drop for PopupMenu {
     fn drop(&mut self) {
-        // SAFETY: we own the menu and its item bitmaps; the menu goes first.
+        // SAFETY: we own the menu and its item bitmaps; the menu goes first, and with it the
+        // submenus its rows still name. One that no row names any more is still a menu.
         unsafe {
             let _ = DestroyMenu(self.hmenu);
+            for (_, sub) in self.subs.take() {
+                if IsMenu(sub).as_bool() {
+                    let _ = DestroyMenu(sub);
+                }
+            }
             for bitmap in self.bitmaps.take() {
                 let _ = DeleteObject(HGDIOBJ(bitmap.0));
             }
