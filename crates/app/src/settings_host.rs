@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use windows_core::Result;
-use windows_webview::{Controller, Environment, EnvironmentOptions, WebView};
+use windows_webview::{Controller, ControllerOptions, Environment, EnvironmentOptions, WebView};
 
 pub const SETTINGS_CLASS: &str = "PecoFence.Settings";
 pub const SMART_EDITOR_CLASS: &str = "PecoFence.SmartEditor";
@@ -569,24 +569,24 @@ impl SettingsHost {
             return Ok(false);
         }
         let mode = self.state.borrow().mode;
-        // WebView2 reads this variable when it makes the controller: the browser's window then
-        // has the page's background colour from its first paint on, in a host that is already
-        // on screen. `set_default_background_color` below can only be called once the
-        // controller exists.
-        let bg = page_background(mode, mica);
-        // SAFETY: Windows keeps the environment block behind a lock of its own; no other
-        // thread of this process reads this variable.
-        unsafe {
-            std::env::set_var(
-                "WEBVIEW2_DEFAULT_BACKGROUND_COLOR",
-                format!("{:02X}{:02X}{:02X}{:02X}", bg.a, bg.r, bg.g, bg.b),
-            );
-        }
+        // The settings page and web plugin fences share an environment, but each controller
+        // needs its own background from the first paint.
+        let background = page_background(mode, mica);
+        let options = ControllerOptions::new().default_background_color(background);
+        let parent = pecofence_platform::hwnd_ptr(hwnd);
         // SAFETY: `hwnd` is a live window owned by this thread and outlives the controller
         // (the controller is closed in WM_DESTROY).
         let created = unsafe {
-            env.env
-                .create_controller_for_hwnd(pecofence_platform::hwnd_ptr(hwnd))
+            match env
+                .env
+                .create_controller_with_options_for_hwnd(parent, &options)
+            {
+                // Older runtimes lack the background option. Set it on the parked controller below.
+                Err(e) if e.code() == windows_core::HRESULT(0x8000_4002u32 as i32) => {
+                    env.env.create_controller_for_hwnd(parent)
+                }
+                result => result,
+            }
         };
         let controller = match created {
             Ok(c) => c,
@@ -615,7 +615,7 @@ impl SettingsHost {
         let (cw, ch) = self.window.client_size();
         controller.set_bounds(cw, 0, 2 * cw, ch)?;
         // Transparent page over DWM Mica; opaque theme colour when Mica is unavailable.
-        controller.set_default_background_color(page_background(mode, mica))?;
+        controller.set_default_background_color(background)?;
         if let Ok(settings) = webview.settings() {
             let _ = settings.set_default_context_menus_enabled(false);
             let _ = settings.set_status_bar_enabled(false);
