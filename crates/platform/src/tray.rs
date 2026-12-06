@@ -526,6 +526,9 @@ pub struct MenuRow {
     pub default: bool,
     /// Width, height and that many top-down BGRA pixels, colour premultiplied by alpha.
     pub icon: Option<(u32, u32, Vec<u8>)>,
+    /// The icon stands where the check mark would, at its own size (one set the old way,
+    /// `SetMenuItemBitmaps`: Windows measures and places such a row by it).
+    pub mark: bool,
     /// A submenu: its number (not 0) and the rows it has so far.
     pub sub: Option<(u32, Vec<MenuRow>)>,
 }
@@ -536,7 +539,7 @@ fn row_key(row: &MenuRow) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let flags = (row.separator, row.grey, row.checked, row.radio, row.default);
     let sub = row.sub.as_ref().map(|s| s.0);
-    (row.id, &row.text, flags, &row.icon, sub).hash(&mut hasher);
+    (row.id, &row.text, flags, &row.icon, row.mark, sub).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -819,11 +822,13 @@ impl PopupMenu {
     /// One row into `hmenu` at `pos`, or in place of the row there.
     fn put_row(&self, hmenu: HMENU, pos: u32, row: &MenuRow, px: i32, in_place: bool) {
         const MIIM_SUBMENU: u32 = 4;
+        const MIIM_CHECKMARKS: u32 = 8;
         const MFS_GRAYED: u32 = 3;
         let mut text = to_wide(&row.text);
         let mut info = MENUITEMINFOW {
             cbSize: size_of::<MENUITEMINFOW>() as u32,
-            fMask: (MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_STRING | MIIM_BITMAP) as u32,
+            fMask: (MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_STRING | MIIM_BITMAP) as u32
+                | MIIM_CHECKMARKS,
             fType: if row.separator {
                 MFT_SEPARATOR as u32
             } else {
@@ -836,8 +841,17 @@ impl PopupMenu {
             dwTypeData: windows_core::PWSTR(text.as_mut_ptr()),
             ..Default::default()
         };
-        if let Some(bitmap) = row.icon.as_ref().and_then(|icon| picture_bitmap(icon, px)) {
-            info.hbmpItem = bitmap;
+        // An icon set the old way keeps its own size and the check mark's place.
+        let side = |icon: &(u32, u32, Vec<u8>)| if row.mark { icon.0 as i32 } else { px };
+        let bitmap = row
+            .icon
+            .as_ref()
+            .and_then(|icon| picture_bitmap(icon, side(icon)));
+        if let Some(bitmap) = bitmap {
+            match row.mark {
+                true => (info.hbmpChecked, info.hbmpUnchecked) = (bitmap, bitmap),
+                false => info.hbmpItem = bitmap,
+            }
             self.bitmaps.borrow_mut().push(bitmap);
         }
         if let Some((number, rows)) = &row.sub {

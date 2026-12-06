@@ -198,6 +198,10 @@ pub struct Entry {
     pub drawn: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<Picture>,
+    /// The icon was set the old way (`SetMenuItemBitmaps`, Windows' 「Share」): it stands
+    /// where the check mark would, at its own size, and the row is as high as that makes it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mark: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub: Option<Sub>,
 }

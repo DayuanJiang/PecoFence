@@ -811,7 +811,11 @@ fn read_rows(
         } else {
             info.hbmpUnchecked
         };
+        let icon = bitmap_picture(bitmap);
         rows.push(Entry {
+            // Only without a bitmap of the row's own: a row whose bitmap Windows draws by a
+            // callback has its picture in the same two fields and shows it as the row's.
+            mark: icon.is_some() && info.hbmpItem.0.is_null(),
             id: if verb_of.is_some() { info.wID } else { 0 },
             text: String::from_utf16_lossy(&text[..(info.cch as usize).min(text.len() - 1)]),
             verb: verb_of.unwrap_or_default(),
@@ -821,7 +825,7 @@ fn read_rows(
             radio: info.fType & MFT_RADIOCHECK != 0,
             default: info.fState & MFS_DEFAULT as u32 != 0,
             drawn: info.fType & MFT_OWNERDRAW != 0,
-            icon: bitmap_picture(bitmap),
+            icon,
             sub,
         });
     }
@@ -1152,7 +1156,8 @@ mod tests {
     }
 
     /// The read-out of a menu made by hand: texts, flags, ids inside and outside the range,
-    /// a submenu with its number and rows, and the pixels of a row's own bitmap.
+    /// a submenu with its number and rows, the pixels of a row's own bitmap, and an icon that
+    /// stands in the check mark's place.
     #[test]
     fn rows_are_read_out_of_a_menu_handle() {
         let pixels: [u8; 16] = [0, 0, 255, 255, 0, 128, 0, 128, 9, 9, 9, 9, 0, 0, 0, 0];
@@ -1175,6 +1180,16 @@ mod tests {
             let _ = AppendMenuW(menu, string, 0x9000, windows_core::w!("outside"));
             let _ = SetMenuItemInfoW(menu, 0, true, &state(MFS_DEFAULT | MFS_CHECKED, bitmap));
             let _ = SetMenuItemInfoW(menu, 3, true, &state(MF_GRAYED, HBITMAP(-1isize as _)));
+            // An icon set the old way: the two check mark bitmaps, no bitmap of the row's own.
+            let _ = AppendMenuW(menu, string, 0x1006, windows_core::w!("old way"));
+            let marks = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: 8,
+                hbmpChecked: bitmap,
+                hbmpUnchecked: bitmap,
+                ..Default::default()
+            };
+            let _ = SetMenuItemInfoW(menu, 4, true, &marks);
             (menu, bitmap)
         };
         let mut subs = Vec::new();
@@ -1187,7 +1202,7 @@ mod tests {
             let _ = DeleteObject(HGDIOBJ(bitmap.0));
         }
         assert_eq!(rows, again, "a second read numbers the submenus the same");
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 5);
         let open = &rows[0];
         assert_eq!((open.id, open.text.as_str()), (0x1001, "&Open\tCtrl+O"));
         assert_eq!(open.verb, "verb1001");
@@ -1195,6 +1210,9 @@ mod tests {
         let icon = open.icon.as_ref().expect("the row's own bitmap");
         assert_eq!((icon.w, icon.h), (2, 2));
         assert_eq!(icon.pixels().unwrap(), pixels);
+        assert!(!open.mark, "the row's own bitmap is no check mark");
+        let old_way = &rows[4];
+        assert!(old_way.mark && old_way.icon.as_ref().is_some_and(|i| i.w == 2));
         assert!(rows[1].separator && rows[1].id == 0 && rows[1].text.is_empty());
         let sub = rows[2].sub.as_ref().expect("a submenu");
         assert_eq!(
