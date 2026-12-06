@@ -251,14 +251,15 @@ pub struct WebFence {
     files: Rc<RefCell<pecofence_core::web_files::Files>>,
 }
 
-/// How long each step of `WebFence::ready` took, for the log.
-struct Laps {
+/// How long each step of `WebFence::ready` took, for the log (and each step of the settings
+/// window's page: `SettingsHost::load`).
+pub(crate) struct Laps {
     at: std::time::Instant,
     took: Vec<(&'static str, f32)>,
 }
 
 impl Laps {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             at: std::time::Instant::now(),
             took: Vec::new(),
@@ -266,19 +267,19 @@ impl Laps {
     }
 
     /// The step `what` ends now.
-    fn lap(&mut self, what: &'static str) {
+    pub(crate) fn lap(&mut self, what: &'static str) {
         let now = std::time::Instant::now();
         self.took
             .push((what, (now - self.at).as_secs_f32() * 1000.0));
         self.at = now;
     }
 
-    fn total(&self) -> u32 {
+    pub(crate) fn total(&self) -> u32 {
         self.took.iter().map(|(_, ms)| ms).sum::<f32>().round() as u32
     }
 
     /// `name=ms` for every step of half a millisecond or more.
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         (self.took.iter())
             .filter(|(_, ms)| *ms >= 0.5)
             .map(|(what, ms)| format!("{what}={ms:.0}"))

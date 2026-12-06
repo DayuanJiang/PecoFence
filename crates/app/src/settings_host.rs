@@ -713,12 +713,26 @@ impl SettingsHost {
         };
         let ms = self.opened.elapsed().as_millis() as u64;
         tracing::debug!(ms, "settings: WebView2 controller ready");
+        // Every call from here on goes into the WebView2 library on this thread: which of them
+        // took how long, as the web fence says it (`web_plugin::Laps`). A close that arrives
+        // inside `visible` or `focus` is handled there, and `close` is the controller's end.
+        let mut laps = crate::web_plugin::Laps::new();
+        let said = |laps: &crate::web_plugin::Laps, closed: bool| {
+            tracing::debug!(
+                ?kind,
+                closed,
+                total_ms = laps.total(),
+                steps = %laps.text(),
+                "settings: page set up, step by step"
+            );
+        };
         if !desktop::is_window(hwnd) {
             tracing::info!(?kind, "settings: window closed while the browser started");
             let _ = controller.close();
             return Ok(false);
         }
         let webview = controller.webview()?;
+        laps.lap("webview");
         // Beside the client area until the page has drawn (`reveal`): the browser's window is
         // black until its first frame, and the page as it loads has built-in values, and its
         // dark colours in light mode for a frame. The host's own background shows meanwhile.
@@ -728,8 +742,10 @@ impl SettingsHost {
         // was lost (207 px became 106) and its first frame could lack the navigation's last row.
         let (cw, ch) = self.window.client_size();
         controller.set_bounds(cw, 0, 2 * cw, ch)?;
+        laps.lap("bounds");
         // Transparent page over DWM Mica; opaque theme colour when Mica is unavailable.
         controller.set_default_background_color(page_background(mode, mica))?;
+        laps.lap("background");
         if let Ok(settings) = webview.settings() {
             let _ = settings.set_default_context_menus_enabled(false);
             let _ = settings.set_status_bar_enabled(false);
@@ -744,6 +760,7 @@ impl SettingsHost {
             let _ = settings.set_dev_tools_enabled(dev_tools);
             tracing::debug!(dev_tools, "settings: browser keys off");
         }
+        laps.lap("settings");
 
         let mut registrations = Vec::new();
         {
@@ -756,6 +773,7 @@ impl SettingsHost {
                 });
             })?);
         }
+        laps.lap("message handler");
         // Tell the page whether it sits on Mica before it renders (opaque fallback class).
         let payload = pecofence_core::i18n::ui_payload()
             .to_string()
@@ -810,7 +828,9 @@ impl SettingsHost {
             &format!("<html lang=\"zh-CN\" class=\"{}\">", classes.join(" ")),
             1,
         );
+        laps.lap("document");
         webview.navigate_to_string(&html)?;
+        laps.lap("navigation");
         let ms = self.opened.elapsed().as_millis() as u64;
         tracing::debug!(ms, "settings: page navigation submitted");
 
@@ -820,14 +840,18 @@ impl SettingsHost {
         // already borrowed" (2 of 33 closes about 0.3 s after the window showed), so the
         // state gets the browser after them.
         let _ = controller.set_visible(true);
+        laps.lap("visible");
         // The window took the keyboard when its frame was shown, before there was a page
         // to hand it to (`WM_SETFOCUS`).
         if desktop::foreground_window() == hwnd {
             let _ = controller.move_focus(windows_webview::MoveFocusReason::Programmatic);
         }
+        laps.lap("focus");
         if !desktop::is_window(hwnd) {
             tracing::info!(?kind, "settings: window closed while its page was shown");
             let _ = controller.close();
+            laps.lap("close");
+            said(&laps, true);
             return Ok(false);
         }
         {
@@ -837,6 +861,7 @@ impl SettingsHost {
         }
         self._registrations = registrations;
         window::set_timer(hwnd, REVEAL_TIMER, REVEAL_FALLBACK_MS);
+        said(&laps, false);
         Ok(true)
     }
 
