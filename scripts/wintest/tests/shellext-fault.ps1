@@ -575,10 +575,15 @@ if ($dll -and $Part -match 'A') {
   Start-Sleep -Seconds 8
   $p0 = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
   $p = CellPt 'SxA' 0
+  # The helper lives (Windows catches the fault and fails the load), but it is slow under the
+  # fault: the menu built unseen took it 457 ms, this one 370 ms. The UI thread waits for the
+  # helper's answer by design, the 5 s of a menu at the most.
+  PfStallBegin 'the menu waits for the shell helper, in which the test extension faults while its DLL is loaded: the wait for the helper is by design and ends with the 5 s of a menu at the latest'
   [G]::RClick($p[0], $p[1])
   $m = MenuWin 8
   $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
   CloseMenus
+  PfStallEnd
   Start-Sleep -Milliseconds 500
   $p0b = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
   $crash = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -cmatch 'CRASH \(' }).Count
