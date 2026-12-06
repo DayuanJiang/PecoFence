@@ -575,6 +575,9 @@ pub struct App {
     /// The earlier layout of another copy that this first start found and has not offered yet
     /// (see `found_layout.rs`).
     found_layout: Option<pecofence_core::found_layout::Candidate>,
+    /// 「接着用」 took an earlier layout over in this run and its save is not in the file yet
+    /// (`found_layout.rs`: the notices file says so for the next start).
+    found_layout_unsaved: bool,
     /// F6 gave the keyboard to a card: the window that was in front then, and the fence the
     /// key was pressed in (null: none), to give the keyboard back to.
     card_keys_back: Option<(HWND, HWND)>,
@@ -2136,7 +2139,9 @@ impl App {
                             {
                                 app.commit_open_note();
                                 app.go_on_after_saves(true);
-                                app.state.save_and_wait("session end");
+                                if app.state.save_and_wait("session end") {
+                                    app.note_take_over_saved();
+                                }
                                 if let Some(a) = app.anchor.borrow_mut().as_mut() {
                                     a.release_desktop_icons();
                                 }
@@ -2530,6 +2535,7 @@ impl App {
             roll_tip_waits: Default::default(),
             displaced_tip: None,
             found_layout: None,
+            found_layout_unsaved: false,
             card_keys_back: None,
             undo_notice: None,
             undo_waiting: false,
@@ -4292,7 +4298,9 @@ impl App {
             Command::Quit(reason) => {
                 tracing::info!(reason, "quitting");
                 self.go_on_after_saves(true);
-                self.state.save_and_wait("quit");
+                if self.state.save_and_wait("quit") {
+                    self.note_take_over_saved();
+                }
                 let hidden = pecofence_platform::shell_icons::desktop_icons_hidden();
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.release_desktop_icons();
@@ -4440,7 +4448,9 @@ impl App {
         self.end_peek_now();
         self.commit_open_note();
         self.go_on_after_saves(true);
-        self.state.save_and_wait("exit");
+        if self.state.save_and_wait("exit") {
+            self.note_take_over_saved();
+        }
         self.fences.clear();
         self.dying.clear();
         if let Some(a) = self.anchor.borrow_mut().as_mut() {

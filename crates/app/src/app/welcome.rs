@@ -79,6 +79,10 @@ struct Saved {
     undo_desktops_shown: bool,
     /// The card that offers an earlier copy's layout was shown (`found_layout.rs`).
     found_layout_offered: bool,
+    /// 「接着用」 took this layout over, and the configuration with it is not in the file yet
+    /// (the save failed: another program holds config.json, the disk is full). The next
+    /// start then finds the first start's configuration and offers the layout again.
+    found_layout_unsaved: Option<pecofence_core::found_layout::Candidate>,
 }
 
 /// What the update card did for which version (kept in `notices.json`; the app keeps a copy
@@ -274,10 +278,21 @@ impl App {
         self.load_notices().found_layout_offered
     }
 
-    /// That card counts as shown: it does not come again, whatever the answer.
-    pub(super) fn note_found_layout_offered(&self) {
+    /// The layout that 「接着用」 took over in a run before without its save reaching the file.
+    pub(super) fn unsaved_found_layout(&self) -> Option<pecofence_core::found_layout::Candidate> {
+        self.load_notices().found_layout_unsaved
+    }
+
+    /// That card counts as shown: it does not come again, whatever the answer. With `unsaved`,
+    /// the layout was taken over and waits for its save: until that is in the file (noted
+    /// with `None` again), the next start offers it once more.
+    pub(super) fn note_found_layout(
+        &self,
+        unsaved: Option<&pecofence_core::found_layout::Candidate>,
+    ) {
         let mut saved = self.load_notices();
         saved.found_layout_offered = true;
+        saved.found_layout_unsaved = unsaved.cloned();
         self.save_notices(&saved);
     }
 
@@ -317,7 +332,7 @@ impl App {
             self.show_welcome(offer);
             if found && self.welcome.is_some() {
                 // Once, whatever the answer. The first tip waits for it.
-                self.note_found_layout_offered();
+                self.note_found_layout(None);
                 self.displaced_tip = Some(Welcome::Tip(0));
             } else if found {
                 self.show_welcome(Welcome::Tip(0));
