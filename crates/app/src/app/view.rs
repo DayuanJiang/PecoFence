@@ -554,10 +554,12 @@ mod tests {
         assert_eq!(row_file(&data.join("gone.png"), &data), None);
         assert_eq!(row_file(&data.join("run.hta"), &data), None);
         let out = data.join("out");
+        use std::os::windows::process::CommandExt;
         let made = std::process::Command::new("cmd")
             .args(["/c", "mklink", "/J"])
             .arg(&out)
             .arg(&outside)
+            .creation_flags(crate::scripts::CREATE_NO_WINDOW)
             .output()
             .unwrap();
         assert!(made.status.success(), "{made:?}");
