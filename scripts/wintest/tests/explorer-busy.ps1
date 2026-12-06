@@ -453,7 +453,12 @@ if ($Part -eq 'drop') {
     $t = [Diagnostics.Stopwatch]::StartNew()
     # Empty desktop space: the first spot no fence covers (the first-run layout differs by build).
     $to = @(@(800, 700), @(700, 600), @(900, 500), @(1300, 700)) | Where-Object { [W]::RootClassAt($_[0], $_[1]) -ne 'PecoFence.Fence' } | Select-Object -First 1
+    # During the drag PecoFence is inside Windows' drag call, which asks the window under the
+    # pointer whether it takes the drop: over the desktop that is Explorer's thread, which the
+    # steps hold 150 of every 160 ms. What X4 checks is the time after the release.
+    PfStallBegin 'the steps hold Explorer''s desktop thread 150 of every 160 ms: during the drag Windows'' drag call asks Explorer''s desktop about the drop and waits for it (0.30 and 0.39 s seen)'
     DragTo $p[0] $p[1] $to[0] $to[1] 12
+    PfStallEnd
     # DragTo waits 0.8 s after the release; the first CLI answer after it comes once the drop
     # is handled.
     $first = XTimed --timeout 120000 status
