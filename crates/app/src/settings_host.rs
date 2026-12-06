@@ -212,6 +212,16 @@ struct HostState {
     parked: bool,
     /// Where a close of the settings window stands (`Closing`).
     closing: Closing,
+    /// `load` is handing the page to the browser (`SettingUp`): a `WM_CLOSE` waits for its end.
+    setting_up: bool,
+}
+
+/// While it lives, a close of the host window is put off (`HostState::setting_up`).
+struct SettingUp(Rc<RefCell<HostState>>);
+impl Drop for SettingUp {
+    fn drop(&mut self) {
+        self.0.borrow_mut().setting_up = false;
+    }
 }
 
 /// The settings window is asked to close: the page first finishes an edit in progress.
@@ -306,6 +316,7 @@ impl SettingsHost {
             pending_theme: None,
             parked: true,
             closing: Closing::No,
+            setting_up: false,
         }));
 
         let mons = monitors::enumerate();
@@ -443,6 +454,20 @@ impl SettingsHost {
                                 );
                                 apply_theme(hwnd, &state, mode, mica);
                             }
+                            Some(0)
+                        }
+                        // A close that arrives inside the calls that hand the page to the
+                        // browser (`load`; WebView2 lets messages in there, in the focus call
+                        // above all) is asked again when they have returned. Handled inside
+                        // that call it destroyed the window under it, and the call then kept
+                        // the UI thread 0.8 to 1.0 s (7 of 59 closes a third of a second after
+                        // the window showed).
+                        msg::WM_CLOSE if state.try_borrow().is_ok_and(|s| s.setting_up) => {
+                            window::set_timer(hwnd, CLOSE_AGAIN_TIMER, CLOSE_AGAIN_MS);
+                            tracing::info!(
+                                ?kind,
+                                "settings: close asked while the page is handed to the browser, asked again in a moment"
+                            );
                             Some(0)
                         }
                         // A close while the page loads. The browser closed 0.15 to 0.2 s after
@@ -717,6 +742,8 @@ impl SettingsHost {
         // took how long, as the web fence says it (`web_plugin::Laps`). A close that arrives
         // inside `visible` or `focus` is handled there, and `close` is the controller's end.
         let mut laps = crate::web_plugin::Laps::new();
+        self.state.borrow_mut().setting_up = true;
+        let setting_up = SettingUp(self.state.clone());
         let said = |laps: &crate::web_plugin::Laps, closed: bool| {
             tracing::debug!(
                 ?kind,
@@ -847,6 +874,7 @@ impl SettingsHost {
             let _ = controller.move_focus(windows_webview::MoveFocusReason::Programmatic);
         }
         laps.lap("focus");
+        drop(setting_up);
         if !desktop::is_window(hwnd) {
             tracing::info!(?kind, "settings: window closed while its page was shown");
             let _ = controller.close();
