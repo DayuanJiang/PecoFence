@@ -264,6 +264,28 @@ pub fn wake_on_save_failure(control: pecofence_platform::HWND) {
     SAVE_FAILED_WAKE.store(control.0 as isize, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The App asked to hear of the next save that is in its file (`tell_next_write`).
+static WRITTEN_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The next save that reaches config.json posts `WM_APP_SAVE_WRITTEN` to the control window,
+/// once, from the saver thread, whichever change asked for that save.
+pub fn tell_next_write() {
+    WRITTEN_WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Posts `message` to the control window, when `wake_on_save_failure` has named it.
+fn tell_control(message: u32) {
+    let control = SAVE_FAILED_WAKE.load(std::sync::atomic::Ordering::Relaxed);
+    if control != 0 {
+        pecofence_platform::window::post_message(
+            pecofence_platform::HWND(control as *mut core::ffi::c_void),
+            message,
+            0,
+            0,
+        );
+    }
+}
+
 /// The saver thread for `store`'s files. It logs how every write ended.
 fn saver_for(store: &ConfigStore) -> ConfigSaver {
     let files = store.clone();
@@ -276,6 +298,15 @@ fn saver_for(store: &ConfigStore) -> ConfigSaver {
             .and_then(|v| v.parse().ok())
         {
             std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        // config.json holds every change (a missed backup copy is no failed save), and the
+        // App waits to hear of that.
+        if result
+            .as_ref()
+            .map_or_else(|e| e.config_written(), |()| true)
+            && WRITTEN_WANTED.swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            tell_control(crate::commands::WM_APP_SAVE_WRITTEN);
         }
         let ms = crate::share_log::millis(took);
         let primary = files.primary_path();
@@ -313,15 +344,7 @@ fn saver_for(store: &ConfigStore) -> ConfigSaver {
                     place = shell::path_place(&primary),
                     "config save failed"
                 );
-                let control = SAVE_FAILED_WAKE.load(std::sync::atomic::Ordering::Relaxed);
-                if control != 0 {
-                    pecofence_platform::window::post_message(
-                        pecofence_platform::HWND(control as *mut core::ffi::c_void),
-                        crate::commands::WM_APP_SAVE_FAILED,
-                        0,
-                        0,
-                    );
-                }
+                tell_control(crate::commands::WM_APP_SAVE_FAILED);
             }
         }
     };

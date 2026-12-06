@@ -246,6 +246,45 @@ if ($script:Scale -ne 1.0) {
   Check 'not saved: the start after that shows the layout and no card about one' ((FenceTitles) -eq 'Desktop, Files and documents, Folders, Games, Programs, Work' -and (CardTitles) -notmatch 'layout') "cards: $(CardTitles); fences: $(FenceTitles)"
 }
 
+# The take-over's own save fails, a later change is saved, and then PecoFence is ended by force
+# (a crash or a power cut is that too). The layout is in the file by then: the next start shows
+# it and offers nothing. The record of a take-over that is not in the file yet used to go only
+# with the take-over's own save or at a quit: after such an end the card came once more, and
+# 接着用 put the earlier copy's layout over the newer one that was saved.
+Case 'X the take-over''s save fails, a later change is saved, PecoFence is ended by force'
+if ($script:Scale -ne 1.0) {
+  Log "the buttons are clicked by their place at 100 %: not at scale $($script:Scale)"
+} else {
+  $PfAllowLogErrors = $true
+  $c = FirstStartIn 'en' -Log
+  $r = Rect $c
+  Start-Sleep -Seconds 2
+  ClearPfNotices
+  $held = [IO.File]::Open("$AppData\config.json", 'Open', 'ReadWrite', 'None')
+  [G]::Click($r.R - 76, $r.B - 32); Start-Sleep -Milliseconds 900; ParkMouse 700 450
+  Start-Sleep -Seconds 4
+  $failed = @(Get-Content -LiteralPath (UserLog) -Encoding UTF8 | Where-Object { $_ -match 'config save failed' }).Count
+  $rec1 = Get-Content "$AppData\notices.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+  ClearPfNotices
+  $held.Close()
+  # The later change: a fence made from the command line, which is saved at once.
+  Ipf fence create --title Later --rect '700,300,340,250' | Out-Null
+  $saved = $false
+  for ($i = 0; $i -lt 40 -and -not $saved; $i++) { Start-Sleep -Milliseconds 250; $saved = "$(Get-Content "$AppData\config.json" -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)" -match '"Later"' }
+  Start-Sleep -Seconds 1
+  $rec2 = Get-Content "$AppData\notices.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+  Check 'the take-over is on record as not saved while its save fails, and the record goes with the later save' ($failed -ge 1 -and [bool]$rec1.foundLayoutUnsaved -and $saved -and -not $rec2.foundLayoutUnsaved) "failed saves: $failed; on record after the failed save: $([bool]$rec1.foundLayoutUnsaved); the later change is in config.json: $saved; on record after it: $([bool]$rec2.foundLayoutUnsaved)"
+  Get-Process pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force
+  Get-Process pecofence, pecofence-shell -ErrorAction SilentlyContinue | Stop-Process -Force
+  for ($i = 0; $i -lt 20 -and (Get-Process pecofence -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
+  $clean = @(Get-Content -LiteralPath (UserLog) -Encoding UTF8 | Where-Object { $_ -match 'process exiting' }).Count
+  QuitUser
+  Start-Process "$Inst\pecofence.exe" -WorkingDirectory $Inst
+  $h = WaitWin 'PecoFence.Control' 30 -Hidden
+  Start-Sleep -Seconds 5
+  Check 'ended by force after that: the next start shows the saved layout and no card about one' ($clean -eq 0 -and (FenceTitles) -eq 'Desktop, Files and documents, Folders, Games, Later, Programs, Work' -and (CardTitles) -notmatch 'layout') "ended by itself: $clean; cards: $(CardTitles); fences: $(FenceTitles)"
+}
+
 Case 'cleanup'
 QuitUser
 Remove-Item Env:\PECOFENCE_TEST_UI_LANGUAGE, Env:\PECOFENCE_USAGE_URL -ErrorAction SilentlyContinue
