@@ -277,17 +277,21 @@ $PfAllowLogErrors = $true
 PfQuit
 $env:PECOFENCE_TEST_SLOW_SAVE_MS = '10000'
 PfStart -Lang zh-CN
+# The web plugins of the cases before start their pages now: the settings page is asked for once
+# they are up (connected earlier, the steps had a plugin's page that was still blank).
+Start-Sleep -Seconds 4
 $ok = ToolsPage
 LoadFolder $greedy | Out-Null
 $b1 = WaitBack
 # A save under way when 加载 is clicked: a fence made by the command line.
 $busy = Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'fence', 'create', '--title', 'Saving', '--rect', '300,480,300,200' -PassThru -WindowStyle Hidden
 Start-Sleep -Milliseconds 800
-if ($b1) { PageClick '#plOk' }
+# By the page's own script: the question of a plugin that asks for this much is taller than the window.
+if ($b1) { Js "document.getElementById('plOk').click()" | Out-Null }
 LoadFolder $greedy | Out-Null
 $b2 = WaitBack
 $early = @(PluginFences 'greedy').Count
-if ($b2) { PageClick '#plOk' }
+if ($b2) { Js "document.getElementById('plOk').click()" | Out-Null }
 $t2 = ToastText 20
 Start-Sleep -Seconds 3
 Check 'twice: the second question comes while the first load waits for the save' ($ok -and $b1 -and $b2 -and $early -eq 0) "page: $ok; questions: $($b1.title) / $($b2.title); plugin fences when the second showed: $early"
@@ -300,13 +304,14 @@ $reg = Local 'greedy'
 Check 'twice: config.json lists it once PecoFence has quit' ($reg -and $reg.path -eq $greedy) (ConvertTo-Json $reg -Compress)
 $greedy2 = Source 'greedytwo' "$Kit\local-load\greedy" ''
 PfStart -Lang zh-CN
+Start-Sleep -Seconds 4
 $ok = ToolsPage
 LoadFolder $greedy2 | Out-Null
 $b = WaitBack
 $held = [IO.File]::Open("$script:Config\config.json", 'Open', 'ReadWrite', 'None')
 # A change that cannot be saved: the configuration has unsaved changes when 加载 is clicked.
 $unsaved = "$(Pf fence create --title 'Unsaved' --rect '640,480,300,200')"
-if ($b) { PageClick '#plOk' }
+if ($b) { Js "document.getElementById('plOk').click()" | Out-Null }
 $t = ToastText 8
 Start-Sleep -Seconds 1
 Check 'the save fails: the page says that the folder permissions could not be saved' ($ok -and $b -and $unsaved -match 'applied but not saved' -and "$t" -match 'Could not save folder permissions') "fence: $($unsaved -replace '^.*("warning".*)$', '$1'); notice: $t"
