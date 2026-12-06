@@ -6,7 +6,7 @@
 //! strings are for the GUI only.
 
 use super::*;
-use crate::ipc_server::Pending;
+use crate::ipc_server::{Pending, Reply};
 use fence_options::{layout_name, parse_fence_prop, sort_name};
 use items::RenameError;
 use pecofence_core::geometry;
@@ -30,9 +30,13 @@ const EVENT_TICK_MS: u32 = 500;
 /// animations and item events already report membership.
 const EVENT_IGNORED_FENCE_FIELDS: &[&str] = &["windowRect", "itemCount", "fit"];
 
+/// What a reply still needs from the disk, given the reply as the UI thread made it: run by
+/// the connection's thread (`Reply::Later`). A handler leaves it in `App::ipc_disk`.
+pub(super) type DiskPart = Box<dyn FnOnce(Response) -> Response + Send>;
+
 /// One `events.subscribe` client: the connection thread's reply channel plus its filter.
 pub(super) struct IpcSubscriber {
-    reply: mpsc::Sender<Response>,
+    reply: mpsc::Sender<Reply>,
     fence: Option<FenceId>,
     events: Option<Vec<String>>,
     seq: u64,
@@ -614,6 +618,51 @@ fn with_adjusted(mut extra: Value, adj: Option<AdjustedDto>) -> IpcResult {
     Ok(extra)
 }
 
+/// What `App::item_dto` left to the disk, for each of `items`: a shortcut's target and
+/// arguments (the `.lnk` is loaded, the `.url` read), the kind, which follows from them, and
+/// the file's creation time. Runs on the thread of the client's connection (`Reply::Later`),
+/// in an apartment of its own for the shortcut reader; never on the UI thread, where a busy
+/// disk, a share or a sleeping drive made every fence wait for each file.
+pub(crate) fn item_disk_facts(items: &mut [ItemDto]) {
+    let _apartment = pecofence_platform::com::StaGuard::init();
+    for dto in items {
+        let path = dto.path.as_deref().map(Path::new);
+        let (target, arguments) = match (path, dto.ext.as_str()) {
+            (Some(p), ".lnk") => {
+                shell::shortcut_info(p).map_or((None, None), |(t, a)| (Some(t), a))
+            }
+            (Some(p), ".url") => (shell::url_shortcut_target(p), None),
+            _ => (None, None),
+        };
+        // Empty: a file or folder (`item_dto` names the namespace items itself).
+        if dto.kind.is_empty() {
+            let facts = pecofence_core::ItemFacts {
+                file_name: dto.file_name.clone(),
+                is_folder: dto.is_folder,
+                size_bytes: dto.size,
+                shortcut_target: target.clone(),
+                shortcut_target_ext: match dto.ext.as_str() {
+                    ".lnk" => target.as_deref().map(rules::target_ext),
+                    ".url" => Some(".url".into()),
+                    _ => None,
+                },
+                ..Default::default()
+            };
+            dto.kind = rules::classify(&facts)
+                .map(rules::category_name)
+                .unwrap_or("other")
+                .to_string();
+        }
+        dto.created = path
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.created().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64);
+        dto.shortcut_target = target;
+        dto.shortcut_arguments = arguments;
+    }
+}
+
 impl App {
     /// Runs every queued CLI request (called from the command pump). A request older than the
     /// client's own timeout is dropped unexecuted so an agent's retry never runs twice; the
@@ -650,6 +699,7 @@ impl App {
                 }
                 other => self.handle_ipc(other),
             };
+            let disk = self.ipc_disk.take().filter(|_| response.ok);
             if request.method.is_mutation() && response.ok {
                 // Persist before replying so the caller can rely on the file; the deferred
                 // save the mutation scheduled is redundant now.
@@ -679,7 +729,11 @@ impl App {
                     "slow request"
                 );
             }
-            let _ = reply.send(response);
+            // What the reply needs from the disk is read by the thread that waits for it.
+            let _ = reply.send(match disk {
+                Some(read) => Reply::Later(Box::new(move || read(response))),
+                None => Reply::Now(response),
+            });
             if request.method.is_mutation() && !self.ipc_subscribers.is_empty() {
                 // Push what this command changed right away instead of at the next tick.
                 self.ipc_events_tick();
@@ -690,6 +744,7 @@ impl App {
     /// Runs one method; warnings the handler queued (`ipc_warnings`) ride along on success.
     pub(super) fn handle_ipc(&mut self, m: &Method) -> Response {
         self.ipc_warnings.clear();
+        self.ipc_disk = None;
         let mut response: Response = self.ipc_dispatch(m).into();
         if response.ok {
             for w in std::mem::take(&mut self.ipc_warnings) {
@@ -736,7 +791,17 @@ impl App {
                     .as_deref()
                     .map(|sel| self.resolve_fence(sel))
                     .transpose()?;
-                to_json(&self.item_dtos(only))
+                // The list as the fences know it; the files are read on the client's thread.
+                let mut items = self.item_dtos(only);
+                self.ipc_disk = Some(Box::new(move |mut reply| {
+                    item_disk_facts(&mut items);
+                    match to_json(&items) {
+                        Ok(list) => reply.result = Some(list),
+                        Err(e) => reply = Response::err(e),
+                    }
+                    reply
+                }));
+                Ok(Value::Null)
             }
             Method::SettingsGet { path } => {
                 let path = path.as_deref().unwrap_or("");
@@ -1902,9 +1967,10 @@ impl App {
         }
     }
 
-    /// The CLI's view of one item: identity, category, file metadata and where it is filed.
-    /// Reads the file's creation time and resolves shortcut targets, so it is built per call,
-    /// not cached.
+    /// The CLI's view of one item as far as the fence knows it: identity, file name, size, the
+    /// times it keeps and where it is filed. What is read from the file itself (a shortcut's
+    /// target, the kind that follows from it, the creation time) stays empty here:
+    /// [`item_disk_facts`] fills it in on the thread of the client's connection.
     pub(super) fn item_dto(&self, f: &Fence, it: &Item) -> ItemDto {
         let (assigned_by, rule) = self.assignment_of(f, it.id);
         let path = (!it.is_namespace())
@@ -1916,54 +1982,25 @@ impl App {
         } else {
             rules::ext_of(&file_name)
         };
-        let (shortcut_target, shortcut_arguments) = match (path.as_deref(), ext.as_str()) {
-            (Some(p), ".lnk") => {
-                shell::shortcut_info(Path::new(p)).map_or((None, None), |(t, a)| (Some(t), a))
-            }
-            (Some(p), ".url") => (shell::url_shortcut_target(Path::new(p)), None),
-            _ => (None, None),
-        };
-        let kind = if it.is_namespace() {
-            "namespace".to_string()
-        } else {
-            let facts = pecofence_core::ItemFacts {
-                file_name: file_name.clone(),
-                is_folder: it.is_folder,
-                size_bytes: it.size,
-                shortcut_target: shortcut_target.clone(),
-                shortcut_target_ext: match ext.as_str() {
-                    ".lnk" => shortcut_target.as_deref().map(rules::target_ext),
-                    ".url" => Some(".url".into()),
-                    _ => None,
-                },
-                ..Default::default()
-            };
-            rules::classify(&facts)
-                .map(rules::category_name)
-                .unwrap_or("other")
-                .to_string()
-        };
-        let created = path
-            .as_deref()
-            .and_then(|p| std::fs::metadata(p).ok())
-            .and_then(|m| m.created().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64);
         ItemDto {
             id: it.id,
             name: it.display_name.clone(),
             file_name,
             path,
             is_folder: it.is_folder,
-            kind,
+            kind: if it.is_namespace() {
+                "namespace".into()
+            } else {
+                String::new()
+            },
             ext,
             size: it.size,
             modified: (it.mtime > 0).then_some(it.mtime),
-            created,
+            created: None,
             open_count: it.open_count,
             last_opened: it.last_opened,
-            shortcut_target,
-            shortcut_arguments,
+            shortcut_target: None,
+            shortcut_arguments: None,
             fence: f.id,
             fence_title: f.title.clone(),
             assigned_by: assigned_by.to_string(),
@@ -1971,12 +2008,24 @@ impl App {
         }
     }
 
-    /// `{"item": ItemDto}` for a mutation result.
-    fn item_extra(&self, id: ItemId) -> IpcResult {
+    /// `{"item": ItemDto}` for a mutation result; the item's file is read on the client's
+    /// thread, which puts the whole item in that place of the reply.
+    fn item_extra(&mut self, id: ItemId) -> IpcResult {
         let Some((f, it)) = self.locate_item(id) else {
             return Err(IpcError::internal(format!("item {id} vanished")));
         };
-        Ok(json!({ "item": to_json(&self.item_dto(f, it))? }))
+        let mut item = [self.item_dto(f, it)];
+        let known = to_json(&item[0])?;
+        self.ipc_disk = Some(Box::new(move |mut reply| {
+            item_disk_facts(&mut item);
+            if let Some(place) = reply.result.as_mut().and_then(|r| r.get_mut("item"))
+                && let Ok(read) = to_json(&item[0])
+            {
+                *place = read;
+            }
+            reply
+        }));
+        Ok(json!({ "item": known }))
     }
 
     /// The fence an item is listed in, with the item.
@@ -2864,7 +2913,7 @@ impl App {
         &mut self,
         fence: Option<&str>,
         events: Option<&[String]>,
-        reply: mpsc::Sender<Response>,
+        reply: mpsc::Sender<Reply>,
     ) -> IpcResult {
         if self.ipc_subscribers.len() >= MAX_SUBSCRIBERS {
             return Err(IpcError::new(
@@ -3108,9 +3157,22 @@ impl App {
                 sub.seq += 1;
                 let mut ev = ev.clone();
                 ev.seq = sub.seq;
-                let line = match serde_json::to_value(&ev) {
-                    Ok(v) => Response::ok(v),
-                    Err(e) => Response::err(IpcError::internal(format!("event: {e}"))),
+                // An item that came or moved: its file is read on the stream's own thread,
+                // which writes the events in the order they were sent.
+                let reads = matches!(ev.event.as_str(), "item.added" | "item.moved");
+                let line = move |mut ev: EventDto| {
+                    if reads && let Some(item) = ev.item.as_mut() {
+                        item_disk_facts(std::slice::from_mut(item));
+                    }
+                    match serde_json::to_value(&ev) {
+                        Ok(v) => Response::ok(v),
+                        Err(e) => Response::err(IpcError::internal(format!("event: {e}"))),
+                    }
+                };
+                let line = if reads {
+                    Reply::Later(Box::new(move || line(ev)))
+                } else {
+                    Reply::Now(line(ev))
                 };
                 if sub.reply.send(line).is_err() {
                     gone.push(i);
@@ -3189,5 +3251,63 @@ impl App {
         self.rules_mutated();
         let entry = self.rule_entry(at, &rule);
         Ok(mutation(true, None, json!({ "rule": to_json(&entry)? })))
+    }
+}
+
+#[cfg(test)]
+mod disk_part_tests {
+    use super::*;
+
+    /// The item as `App::item_dto` leaves it: nothing read from the file yet.
+    fn known(path: Option<&Path>, file_name: &str, is_folder: bool, kind: &str) -> ItemDto {
+        ItemDto {
+            id: Uuid::nil(),
+            name: file_name.into(),
+            file_name: file_name.into(),
+            path: path.map(|p| p.to_string_lossy().into_owned()),
+            is_folder,
+            kind: kind.into(),
+            ext: if is_folder || path.is_none() {
+                String::new()
+            } else {
+                rules::ext_of(file_name)
+            },
+            size: 0,
+            modified: None,
+            created: None,
+            open_count: 0,
+            last_opened: None,
+            shortcut_target: None,
+            shortcut_arguments: None,
+            fence: Uuid::nil(),
+            fence_title: "t".into(),
+            assigned_by: "user".into(),
+            rule: None,
+        }
+    }
+
+    /// What the reply's thread reads: an Internet shortcut's target, the kind and the creation
+    /// time; a namespace item and a file that is gone stay as the fence knew them.
+    #[test]
+    fn the_disk_part_fills_target_kind_and_creation_time() {
+        let dir = std::env::temp_dir().join(format!("pf-item-disk-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let url = dir.join("site.url");
+        std::fs::write(&url, "[InternetShortcut]\r\nURL=https://example.com/\r\n").unwrap();
+        let mut items = [
+            known(Some(&url), "site.url", false, ""),
+            known(Some(&dir.join("sub")), "sub", true, ""),
+            known(Some(&dir.join("gone.txt")), "gone.txt", false, ""),
+            known(None, "Recycle Bin", false, "namespace"),
+        ];
+        item_disk_facts(&mut items);
+        let [url, folder, gone, bin] = &items;
+        assert_eq!(url.shortcut_target.as_deref(), Some("https://example.com/"));
+        assert!(url.created.is_some() && !url.kind.is_empty(), "{url:?}");
+        assert_eq!(folder.kind, "folders");
+        assert!(folder.created.is_some());
+        assert!(gone.created.is_none() && !gone.kind.is_empty(), "{gone:?}");
+        assert_eq!((bin.kind.as_str(), bin.created), ("namespace", None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

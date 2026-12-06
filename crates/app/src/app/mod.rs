@@ -531,6 +531,8 @@ pub struct App {
     _ipc: Option<IpcServer>,
     /// Warnings the CLI handler being run has queued for its reply (see `ipc.rs`).
     ipc_warnings: Vec<String>,
+    /// What the reply of the request being handled still needs from the disk (`ipc::DiskPart`).
+    ipc_disk: Option<ipc::DiskPart>,
     /// Open `events.subscribe` streams and the last tick's state they are diffed against.
     ipc_subscribers: Vec<ipc::IpcSubscriber>,
     ipc_event_state: Option<ipc::EventState>,
@@ -2495,6 +2497,7 @@ impl App {
             ipc_pending,
             _ipc: ipc,
             ipc_warnings: Vec::new(),
+            ipc_disk: None,
             ipc_subscribers: Vec::new(),
             ipc_event_state: None,
             instance: args.instance.clone(),
