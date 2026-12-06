@@ -312,6 +312,9 @@ fn main() -> Result<()> {
     let _ole = OleGuard::init()?;
 
     let cell = app::App::create(args)?;
+    // Before Settings or the smart fence editor can ask for a WebView2 environment: its
+    // library's file is read into memory on a thread of its own, once the start is over.
+    settings_host::read_library_file_ahead();
     if let Some(ms) = exit_after {
         window::quit_after(ms);
     }
