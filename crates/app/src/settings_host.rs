@@ -74,6 +74,38 @@ fn read_library_ahead() {
     });
 }
 
+/// At the program's start, on a worker thread: Windows reads the file of WebView2's library
+/// into memory, before anything asks for a WebView2 environment. Asking for one loads the
+/// library on the UI thread (`WebEnvironment::create_async`: the first opening of Settings
+/// or of the smart fence editor in a run, the first web plugin fence), and a library that
+/// Windows has not read since it started is read from the disk right there. The UI thread
+/// stood still for 592 to 1,308 ms on test boxes that had not used WebView2 since they
+/// were made, 139 to 252 ms on boxes just started that had.
+pub fn read_library_file_ahead() {
+    /// How long after the start the file is read.
+    const AHEAD_AFTER_START: std::time::Duration = std::time::Duration::from_secs(3);
+    let _ = std::thread::Builder::new()
+        .name("webview-file-ahead".into())
+        .spawn(|| {
+            // Not during the start: Windows' antivirus looks at the library when it is mapped
+            // (half a second and more the first time after the runtime changed), and the
+            // start's own file opens waited for that (starts of 576 to 1,061 ms for 216 to 286).
+            std::thread::sleep(AHEAD_AFTER_START);
+            let started = std::time::Instant::now();
+            let file = pecofence_platform::process::webview_library_file();
+            let bytes = file
+                .as_deref()
+                .and_then(pecofence_platform::process::read_image_ahead);
+            tracing::debug!(
+                ms = started.elapsed().as_millis() as u64,
+                file = %file.as_deref().map(|f| f.display().to_string()).unwrap_or_default(),
+                bytes = bytes.unwrap_or(0),
+                read = bytes.is_some(),
+                "settings: WebView2 library file read ahead"
+            );
+        });
+}
+
 /// WebView2's user data folder of this instance (the web plugins' profiles are in it too).
 /// In the temporary folder only when Windows names no local application data folder at all:
 /// the browser cannot start without one, and it builds a lost profile again.
@@ -94,10 +126,19 @@ impl WebEnvironment {
     /// Made without a wait: `done` gets it from the message loop, so the command that needs
     /// it (the settings window, the smart fence editor, a web plugin's page) returns at once.
     pub fn create_async(done: impl FnOnce(Result<Self>) + 'static) -> Result<()> {
-        Environment::with_options_async(&Self::options(), move |env| {
+        let options = Self::options();
+        let started = std::time::Instant::now();
+        let asked = Environment::with_options_async(&options, move |env| {
             tracing::debug!(ok = env.is_ok(), "settings: WebView2 environment ready");
             done(env.map(|env| Self { env }))
-        })?;
+        });
+        // The call loads WebView2's library on this thread, the UI thread.
+        tracing::debug!(
+            ms = started.elapsed().as_millis() as u64,
+            ok = asked.is_ok(),
+            "settings: WebView2 environment asked for"
+        );
+        asked?;
         // WebView2's library is loaded by now; the browser is still being started.
         read_library_ahead();
         Ok(())

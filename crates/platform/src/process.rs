@@ -183,33 +183,149 @@ pub fn current_pid() -> u32 {
 /// that uses it. Returns the bytes asked for; `None` when the library is not loaded or
 /// Windows refused.
 pub fn read_module_ahead(name: &str) -> Option<usize> {
+    windows_core::link!("kernel32.dll" "system" fn FreeLibrary(module: HMODULE) -> windows_core::BOOL);
+    let wide = to_wide(name);
+    let mut module = HMODULE::default();
+    // SAFETY: the library is held (flags 0 count a reference) while its pages are asked for.
+    unsafe {
+        if !GetModuleHandleExW(0, PCWSTR(wide.as_ptr()), &mut module).as_bool() {
+            return None;
+        }
+        let bytes = read_image_pages(module.0 as *const u8);
+        let _ = FreeLibrary(module);
+        bytes
+    }
+}
+
+/// Asks Windows for every page of the library image mapped at `base`; the bytes asked for.
+///
+/// # Safety
+///
+/// `base` is where a library, or a view of its file as an image, is mapped and stays mapped
+/// during the call: its header is readable there, and the size of the image stands 80 bytes
+/// after the PE signature.
+unsafe fn read_image_pages(base: *const u8) -> Option<usize> {
     #[repr(C)]
     struct Range {
         base: *const core::ffi::c_void,
         bytes: usize,
     }
     windows_core::link!("kernel32.dll" "system" fn PrefetchVirtualMemory(process: HANDLE, ranges: usize, range: *const Range, flags: u32) -> windows_core::BOOL);
-    windows_core::link!("kernel32.dll" "system" fn FreeLibrary(module: HMODULE) -> windows_core::BOOL);
-    let wide = to_wide(name);
-    let mut module = HMODULE::default();
-    // SAFETY: the library is held (flags 0 count a reference) while its header is read and
-    // its pages are asked for; the header of a loaded library is readable, and the size of
-    // the image stands 80 bytes after the PE signature.
+    // SAFETY: the caller's.
     unsafe {
-        if !GetModuleHandleExW(0, PCWSTR(wide.as_ptr()), &mut module).as_bool() {
-            return None;
-        }
-        let base = module.0 as *const u8;
         let pe = base.add((base.add(0x3c) as *const u32).read_unaligned() as usize);
         let bytes = (pe.add(80) as *const u32).read_unaligned() as usize;
         let range = Range {
             base: base.cast(),
             bytes,
         };
-        let read = PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0).as_bool();
-        let _ = FreeLibrary(module);
-        read.then_some(bytes)
+        PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0)
+            .as_bool()
+            .then_some(bytes)
     }
+}
+
+/// Has Windows read the library file `path` into memory the way a load of it needs it, on
+/// the calling thread, which should be a worker, without loading it: the file is mapped as
+/// an image (none of its code runs), every page is asked for, and the view goes again. The
+/// pages stay in Windows' memory while it has room for them, so the thread that loads the
+/// library afterwards does not wait for the disk. Returns the bytes asked for; `None` when
+/// the file cannot be opened or mapped, or Windows refused.
+pub fn read_image_ahead(path: &std::path::Path) -> Option<usize> {
+    windows_core::link!("kernel32.dll" "system" fn CreateFileMappingW(file: HANDLE, security: *const core::ffi::c_void, protect: u32, size_high: u32, size_low: u32, name: PCWSTR) -> HANDLE);
+    windows_core::link!("kernel32.dll" "system" fn MapViewOfFile(mapping: HANDLE, access: u32, offset_high: u32, offset_low: u32, bytes: usize) -> *mut core::ffi::c_void);
+    windows_core::link!("kernel32.dll" "system" fn UnmapViewOfFile(base: *const core::ffi::c_void) -> windows_core::BOOL);
+    const PAGE_READONLY: u32 = 0x02;
+    const SEC_IMAGE: u32 = 0x0100_0000;
+    const FILE_MAP_READ: u32 = 0x04;
+    let wide = to_wide(&path.to_string_lossy());
+    // SAFETY: the handles and the view are made here and closed here; the view is an image,
+    // so its header is where `read_image_pages` reads it.
+    unsafe {
+        let file = CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            GENERIC_READ,
+            (FILE_SHARE_READ | FILE_SHARE_DELETE) as u32,
+            None,
+            OPEN_EXISTING as u32,
+            0,
+            None,
+        );
+        if file.0.is_null() || file == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mapping = CreateFileMappingW(
+            file,
+            core::ptr::null(),
+            PAGE_READONLY | SEC_IMAGE,
+            0,
+            0,
+            PCWSTR::null(),
+        );
+        let mut bytes = None;
+        if !mapping.0.is_null() {
+            let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+            if !view.is_null() {
+                bytes = read_image_pages(view as *const u8);
+                let _ = UnmapViewOfFile(view);
+            }
+            let _ = CloseHandle(mapping);
+        }
+        let _ = CloseHandle(file);
+        bytes
+    }
+}
+
+/// The file of the library that an installed WebView2 runtime is used through: where the
+/// runtime's own registry entry says its files are (for every user, else for this user).
+/// WebView2's loader reads the same entry when an environment is asked for. `None` without
+/// such an entry or without the file.
+pub fn webview_library_file() -> Option<std::path::PathBuf> {
+    const RRF_RT_REG_SZ: u32 = 0x02;
+    const CLIENT: &str = r"Microsoft\EdgeUpdate\ClientState\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else if cfg!(target_arch = "x86") {
+        "x86"
+    } else {
+        "x64"
+    };
+    let name = to_wide("EBWebView");
+    [
+        (
+            HKEY_LOCAL_MACHINE,
+            format!(r"SOFTWARE\WOW6432Node\{CLIENT}"),
+        ),
+        (HKEY_CURRENT_USER, format!(r"Software\{CLIENT}")),
+    ]
+    .into_iter()
+    .find_map(|(root, key)| {
+        let key = to_wide(&key);
+        let mut buf = [0u16; 520];
+        let mut size = (buf.len() * 2) as u32;
+        // SAFETY: the strings outlive the call; `buf` is a live out buffer of `size` bytes.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                PCWSTR(key.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+        };
+        if status.0 != 0 {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let folder = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+        let file = folder
+            .join("EBWebView")
+            .join(arch)
+            .join("EmbeddedBrowserWebView.dll");
+        file.is_file().then_some(file)
+    })
 }
 
 /// Lets any process take the foreground window from this one, e.g. the running instance that
