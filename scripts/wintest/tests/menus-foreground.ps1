@@ -247,7 +247,12 @@ Log "P9 prewarm lines: $($logs -join ' || ')"
 $med = ($first | Sort-Object)[2]
 $med2 = ($second | Sort-Object)[2]
 Check 'first item menu after a start: median within 35 ms of the second' (($med - $med2) -le 35) "first $($first -join ', ') ms (median $med); second $($second -join ', ') ms (median $med2)"
-$slow = @(for ($i = 0; $i -lt $build1.Count; $i++) { if ($build1[$i] -gt 2 * $build2[$i] + 10) { $i } }).Count
+# What this check is for: a first right-click that loads the other programs' menu extensions
+# itself, because the menu built unseen two seconds after the start did not come or came late;
+# such a first menu took 100 ms and more over the second. The allowance is twice the second
+# menu's build plus 40 ms: on a box fresh from its image one start of five had 76 ms against
+# 30 with the extensions loaded, 6 ms over the plus 10 ms this check began with.
+$slow = @(for ($i = 0; $i -lt $build1.Count; $i++) { if ($build1[$i] -gt 2 * $build2[$i] + 40) { $i } }).Count
 Check 'the first item menu is built about as fast as the second (handlers loaded in the background)' ($build1.Count -eq 5 -and $slow -eq 0) "first $($build1 -join ', ') ms, second $($build2 -join ', ') ms"
 
 Case 'cleanup'
