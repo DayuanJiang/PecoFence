@@ -49,6 +49,31 @@ pub struct WebEnvironment {
     pub(crate) env: Environment,
 }
 
+/// Once per run, on a worker thread: Windows reads WebView2's library (loaded with the
+/// environment) into memory. The first use of a part of it since Windows started reads that
+/// part from the disk on the thread that uses it, the UI thread: a web plugin's first page
+/// kept it 97 to 433 ms in 34 of 42 starts of test boxes, in the first minute after their
+/// start (the handler of the page's files, `add_WebResourceRequested`). Read ahead, which
+/// takes 54 to 116 ms here, the page's setup took 1 to 2 ms in 42 of 42.
+fn read_library_ahead() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("webview-read-ahead".into())
+            .spawn(|| {
+                let started = std::time::Instant::now();
+                let bytes =
+                    pecofence_platform::process::read_module_ahead("EmbeddedBrowserWebView.dll");
+                tracing::debug!(
+                    ms = started.elapsed().as_millis() as u64,
+                    bytes = bytes.unwrap_or(0),
+                    read = bytes.is_some(),
+                    "settings: WebView2 library read ahead"
+                );
+            });
+    });
+}
+
 /// WebView2's user data folder of this instance (the web plugins' profiles are in it too).
 /// In the temporary folder only when Windows names no local application data folder at all:
 /// the browser cannot start without one, and it builds a lost profile again.
@@ -72,7 +97,10 @@ impl WebEnvironment {
         Environment::with_options_async(&Self::options(), move |env| {
             tracing::debug!(ok = env.is_ok(), "settings: WebView2 environment ready");
             done(env.map(|env| Self { env }))
-        })
+        })?;
+        // WebView2's library is loaded by now; the browser is still being started.
+        read_library_ahead();
+        Ok(())
     }
 
     fn options() -> EnvironmentOptions {
