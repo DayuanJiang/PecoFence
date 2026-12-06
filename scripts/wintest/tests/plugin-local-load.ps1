@@ -166,9 +166,15 @@ LoadFolder $greedy | Out-Null
 $b = WaitBack
 Shot 'greedy-question'
 Log "greedy: $(ConvertTo-Json $b -Compress -Depth 4)"
+# A question with this many rows was higher than the page of the Settings window at its first size
+# (0.5.5 too): its title stood over the top edge and its buttons over the bottom edge, where the
+# mouse met the window's frame. It is as high as the page now and its list scrolls.
+$fit = Js "(() => { const r = (i) => document.getElementById(i).getBoundingClientRect(), l = document.getElementById('plDoes'); return { title: r('plTitle').top, cancel: r('plCancel').bottom, ok: r('plOk').bottom, page: innerHeight, list: l.clientHeight, rows: l.scrollHeight }; })()"
+Check 'the question is inside the window with its title and both buttons, and its list scrolls' ($fit -and $fit.title -ge 0 -and $fit.cancel -le $fit.page -and $fit.ok -le $fit.page -and $fit.rows -gt $fit.list) (ConvertTo-Json $fit -Compress)
 Check 'the question lists programs, any file, the screen, the camera' ($b -and "$($b.system)" -match 'calc\.exe' -and "$($b.does)" -match '屏幕' -and "$($b.does)" -match '摄像头') "$($b.does) / $($b.system)"
 PageClick '#plCancel'
 Start-Sleep -Seconds 1
+Check 'a click on 取消 closes the question' (-not (Back)) ''
 Check 'cancelled: nothing is registered' (-not (Local 'greedy') -and -not (Test-Path "$script:Config\local-plugin-approvals\greedy.json")) ''
 
 
@@ -286,12 +292,13 @@ $b1 = WaitBack
 # A save under way when 加载 is clicked: a fence made by the command line.
 $busy = Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'fence', 'create', '--title', 'Saving', '--rect', '300,480,300,200' -PassThru -WindowStyle Hidden
 Start-Sleep -Milliseconds 800
-# By the page's own script: the question of a plugin that asks for this much is taller than the window.
-if ($b1) { Js "document.getElementById('plOk').click()" | Out-Null }
+# With the real mouse, as a person does: the question of a plugin that asks for this much fits the
+# window (it stood over its edges, and a click at the button's place met the window's frame).
+if ($b1) { PageClick '#plOk' }
 LoadFolder $greedy | Out-Null
 $b2 = WaitBack
 $early = @(PluginFences 'greedy').Count
-if ($b2) { Js "document.getElementById('plOk').click()" | Out-Null }
+if ($b2) { PageClick '#plOk' }
 $t2 = ToastText 20
 Start-Sleep -Seconds 3
 Check 'twice: the second question comes while the first load waits for the save' ($ok -and $b1 -and $b2 -and $early -eq 0) "page: $ok; questions: $($b1.title) / $($b2.title); plugin fences when the second showed: $early"
@@ -311,7 +318,7 @@ $b = WaitBack
 $held = [IO.File]::Open("$script:Config\config.json", 'Open', 'ReadWrite', 'None')
 # A change that cannot be saved: the configuration has unsaved changes when 加载 is clicked.
 $unsaved = "$(Pf fence create --title 'Unsaved' --rect '640,480,300,200')"
-if ($b) { Js "document.getElementById('plOk').click()" | Out-Null }
+if ($b) { PageClick '#plOk' }
 $t = ToastText 8
 Start-Sleep -Seconds 1
 Check 'the save fails: the page says that the folder permissions could not be saved' ($ok -and $b -and $unsaved -match 'applied but not saved' -and "$t" -match 'Could not save folder permissions') "fence: $($unsaved -replace '^.*("warning".*)$', '$1'); notice: $t"
