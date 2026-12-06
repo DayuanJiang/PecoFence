@@ -224,8 +224,8 @@ impl App {
         self.state.saves_held = waits;
     }
 
-    /// The configuration is in its file (an import's save, or the save at a quit): a layout
-    /// taken over from an earlier copy is no longer offered at the next start.
+    /// The configuration is in its file (any save the saver thread told of, or the save at a
+    /// quit): a layout taken over from an earlier copy is no longer offered at the next start.
     pub(super) fn note_take_over_saved(&mut self) {
         if std::mem::take(&mut self.found_layout_unsaved) {
             self.note_found_layout(None);
@@ -259,9 +259,12 @@ impl App {
         // The copied notices.json does not know of the card. It also says that this layout is
         // taken over and not saved yet: when the save fails, the next start loads the first
         // start's configuration, and without this record the card never came again
-        // (`note_take_over_saved` takes it off once the file is written).
+        // (`note_take_over_saved` takes it off once the file is written: by this layout's own
+        // save or, when that one fails, by the first later save that reaches the file, of
+        // which the saver thread tells; a run ended by force after that has no card to show).
         self.note_found_layout(Some(&found));
         self.found_layout_unsaved = true;
+        crate::state::tell_next_write();
         self.reread_plugins();
         // The fences of this first start stay as a snapshot, as before an import: unless the
         // earlier layout fills the snapshot list by itself, which would lose its oldest one.

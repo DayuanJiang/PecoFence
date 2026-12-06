@@ -92,6 +92,10 @@ pub const WM_APP_SAVE_FAILED: u32 = msg::WM_APP + 23;
 /// The thread that waited for a save in an action's place is done (`App::after_save`): the
 /// action goes on.
 pub const WM_APP_AFTER_SAVE: u32 = msg::WM_APP + 46;
+/// A save of the configuration is in its file, told by the saver thread once after
+/// `state::tell_next_write` asked for it (a layout taken over from an earlier copy waits for
+/// that).
+pub const WM_APP_SAVE_WRITTEN: u32 = msg::WM_APP + 47;
 /// An icon's name box is on screen: a worker thread waited for Windows' next frame after the
 /// box was painted (`rename::notify_when_shown`), and the fence may now draw the icon without
 /// its name.
