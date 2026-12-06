@@ -1879,9 +1879,19 @@ impl App {
     }
 
     fn confirm_local(&mut self) {
-        let Some((preview, expected)) = self.plugins.local_preview.take() else {
-            return;
-        };
+        if let Some((preview, expected)) = self.plugins.local_preview.take() {
+            self.load_local(preview, expected, false);
+        }
+    }
+
+    /// Loads the local plugin the question showed. `folders_saved`: the configuration without
+    /// its old folder grants is in its file (the second call, from `after_save`).
+    fn load_local(
+        &mut self,
+        preview: local_plugin::Prepared,
+        expected: Option<String>,
+        folders_saved: bool,
+    ) {
         if self.held_scripts_wait() {
             return self.settings_error(super::settings::scripts_held_text());
         }
@@ -1919,27 +1929,35 @@ impl App {
                 .local_error("Choose a folder outside PecoFence's managed plugin directories");
         }
         let reg = LocalRegistration { path: target };
-        let dir = match preview.load(|| {
-            let previously_writable = self
-                .plugin(id)
-                .is_some_and(|p| p.granted_folder_writes_at(&reg.path));
-            let writes = preview.manifest.permissions.folders.writes();
-            if writes && !previously_writable {
-                if clear_unconfirmed_folders(
-                    &mut self.state.config,
-                    id,
-                    previously_writable,
-                    writes,
-                ) {
-                    self.state.mark_dirty();
-                }
-                // A restart must not pair the new durable approval with stale folder grants.
-                if !self.state.save_and_wait("local plugin folder permissions") {
-                    return Err("Could not save folder permissions".into());
-                }
+        let previously_writable = self
+            .plugin(id)
+            .is_some_and(|p| p.granted_folder_writes_at(&reg.path));
+        let writes = preview.manifest.permissions.folders.writes();
+        if writes && !previously_writable && !folders_saved {
+            // Nothing changes when its plugin.json is no longer the one the question showed.
+            if let Err(e) = preview.load(|| Ok(())) {
+                return self.local_error(&e);
             }
-            self.plugins.record_approval(&reg, &preview.manifest)
-        }) {
+            if clear_unconfirmed_folders(&mut self.state.config, id, previously_writable, writes) {
+                self.state.mark_dirty();
+            }
+            // A restart must not pair the new durable approval with stale folder grants: the
+            // approval is written, and the plugin listed, once the configuration without them
+            // is in its file. A thread of its own waits for that; this one goes on.
+            self.after_save(
+                "local plugin folder permissions",
+                |written| written,
+                move |app, written| {
+                    if written {
+                        app.load_local(preview, expected, true);
+                    } else {
+                        app.local_error("Could not save folder permissions");
+                    }
+                },
+            );
+            return;
+        }
+        let dir = match preview.load(|| self.plugins.record_approval(&reg, &preview.manifest)) {
             Ok(dir) => dir,
             Err(e) => return self.local_error(&e),
         };

@@ -294,16 +294,24 @@ impl App {
         self.refresh_visuals(true);
         self.migrate_tools(true);
         self.plugins_after_replace();
-        // Written before the page lists the backups: the first save of a day adds one.
-        self.state.save_and_wait("import");
+        // The page shows the new configuration at once. It lists the backups, and says that
+        // the import is done, once the files are written: the first save of a day adds a
+        // backup. A save that failed is told by the tray, as any other (`notice_save_failure`).
         self.push_settings_state();
-        if scripts_held {
-            self.settings_toast(scripts_held_text());
-            file_scripts
+        let done = if scripts_held {
+            scripts_held_text()
         } else {
-            self.settings_toast(source.done());
-            0
-        }
+            source.done()
+        };
+        self.after_save(
+            "import",
+            |written| written,
+            move |app, _written| {
+                app.push_settings_state();
+                app.settings_toast(done);
+            },
+        );
+        if scripts_held { file_scripts } else { 0 }
     }
 
     pub(super) fn export_config(&mut self) {
