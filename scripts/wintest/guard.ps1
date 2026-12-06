@@ -60,11 +60,13 @@ $GuardMenuMs = [int]$GuardMenuMs
 if (-not (Get-Variable GuardDialogMs -ErrorAction SilentlyContinue)) { $GuardDialogMs = 1000 }
 $GuardDialogMs = [int]$GuardDialogMs
 # The test boxes have no graphics card: Windows draws for them by software (d3d10warp.dll), and
-# the first drawing after a start builds that renderer's code, 0.4 to 0.6 s in the lines that
-# start with many icons. A stall with d3d10warp.dll among the first frames of its stack, begun
-# within 5 s of "startup done" and over within $GuardWarpMs (1,000 ms), is logged as the test
-# boxes' software renderer and is no finding. On a PC with a graphics card the same drawing
-# goes to the card's driver, and this module is not on the way.
+# that renderer builds its code for a kind of drawing the first time it meets it: 0.4 to 0.6 s
+# in the lines that fill a fence with 500 icons, at the first draw of them (ten seconds after
+# the start there, so the rule is by the stack and not by the time since the start). A stall
+# with d3d10warp.dll among the first frames of its stack that is over within $GuardWarpMs
+# (1,000 ms) is logged as the test boxes' software renderer and is no finding: the first one
+# of a process only, a second one fails. On a PC with a graphics card the same drawing goes to
+# the card's driver, and this module is not on the way.
 if (-not (Get-Variable GuardWarpMs -ErrorAction SilentlyContinue)) { $GuardWarpMs = 1000 }
 $GuardWarpMs = [int]$GuardWarpMs
 $PfAllowSlowCommands = ''
@@ -136,12 +138,11 @@ function GuardFindings() {
   $lines = @(PfLogAll)
   $lockWait = 0
   $dialogOpen = ''
-  $startedAt = $null
+  $warpSeen = ''
   for ($i = 0; $i -lt $lines.Count; $i++) {
     $l = $lines[$i]
     # Another process' lines begin: its first dialog is a first open again.
-    if ($l -match 'hang watch started') { $dialogOpen = ''; $startedAt = $null }
-    if ($l -match ': startup done ms=') { $startedAt = GuardTime $l }
+    if ($l -match 'hang watch started') { $dialogOpen = ''; $warpSeen = '' }
     # What the start that follows waited for its locked configuration files.
     if ($l -match ': config files held open by another program at load; waited waited_ms=(\d+)') { $lockWait = [int]$Matches[1] }
     if ($l -match 'UI thread not responding ms=\d+ command="?([^" ]+)') {
@@ -172,11 +173,11 @@ function GuardFindings() {
         continue
       }
       # The test boxes' software renderer right after a start (see the head of this file).
-      $at1 = GuardTime $l
-      if ($startedAt -and $at1 -and $total -ne '?' -and [int]$total -le $GuardWarpMs -and @($mods | Where-Object { $_ -ieq 'd3d10warp.dll' }).Count -gt 0) {
-        $since = ($at1 - $startedAt).TotalMilliseconds
-        if ($since -ge 0 -and $since -le 5000) {
-          $script:GuardWaits += "the test box draws by software (d3d10warp.dll on the stack): $total ms right after the start (limit $GuardWarpMs ms, the first 5 s after a start); no stall of a PC with a graphics card"
+      if ($total -ne '?' -and [int]$total -le $GuardWarpMs -and @($mods | Where-Object { $_ -ieq 'd3d10warp.dll' }).Count -gt 0) {
+        $key = "$(("$l" -split '\.')[0]) $total"
+        if ($warpSeen -eq '' -or $warpSeen -eq $key) {
+          $warpSeen = $key
+          $script:GuardWaits += "the test box draws by software (d3d10warp.dll on the stack): $total ms while the renderer builds its code (limit $GuardWarpMs ms, the first time in a process); no stall of a PC with a graphics card"
           continue
         }
       }
