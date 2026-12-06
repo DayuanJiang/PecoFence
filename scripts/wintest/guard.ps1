@@ -16,6 +16,11 @@
 # says so in $PfAllowEndWait: a stall that is this wait and nothing more is logged and is no
 # finding. Its record holds the line of the icons' toggle and ends within $GuardMs of the time
 # that line names, and the session ends right after it. Every other stall still fails the job.
+# A start that finds its configuration files held open by another program waits for them, 10 s at
+# most, and that is how it is meant (it must not take the files for missing and start with new
+# fences). A steps file that locks the files across a start says so in $PfAllowLockedStart: such
+# a start is judged with the time off that its line "config files held open by another program
+# at load; waited" names, and it is logged. A start without that line keeps the plain limit.
 if (-not (Get-Variable GuardMs -ErrorAction SilentlyContinue)) { $GuardMs = 300 }
 $GuardMs = [int]$GuardMs
 if (-not (Get-Variable GuardStartMs -ErrorAction SilentlyContinue)) { $GuardStartMs = 1000 }
@@ -23,6 +28,7 @@ $GuardStartMs = [int]$GuardStartMs
 $PfAllowSlowUi = ''
 $PfAllowSlowCommands = ''
 $PfAllowEndWait = ''
+$PfAllowLockedStart = ''
 if ($GuardMs -gt 0) { $env:PECOFENCE_HANG_MS = "$GuardMs" } else { Remove-Item Env:\PECOFENCE_HANG_MS -ErrorAction SilentlyContinue }
 
 # What the logs hold: one line per stall (how long, the command, the first frames of PecoFence's
@@ -31,8 +37,11 @@ function GuardFindings() {
   $found = @()
   $script:GuardWaits = @()
   $lines = @(PfLogAll)
+  $lockWait = 0
   for ($i = 0; $i -lt $lines.Count; $i++) {
     $l = $lines[$i]
+    # What the start that follows waited for its locked configuration files.
+    if ($l -match ': config files held open by another program at load; waited waited_ms=(\d+)') { $lockWait = [int]$Matches[1] }
     if ($l -match 'UI thread not responding ms=\d+ command="?([^" ]+)') {
       $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $endWait = -1; $atEnd = $false
       for ($j = $i + 1; $j -lt [Math]::Min($i + 600, $lines.Count); $j++) {
@@ -58,8 +67,13 @@ function GuardFindings() {
       $found += "stall of $total ms in command $cmd at $($frames -join ' < ')"
     } elseif ($l -match 'slow command ms=([\d.]+) command="?(\w+)' -and [double]$Matches[1] -ge $GuardMs -and -not ($PfAllowSlowCommands -and $Matches[2] -match $PfAllowSlowCommands)) {
       $found += "command $($Matches[2]) took $([math]::Round([double]$Matches[1])) ms"
-    } elseif ($l -match ': startup done ms=(\d+)' -and [int]$Matches[1] -ge $GuardStartMs) {
-      $found += "the start took $($Matches[1]) ms (limit $GuardStartMs)"
+    } elseif ($l -match ': startup done ms=(\d+)') {
+      $took = [int]$Matches[1]; $waited = $lockWait; $lockWait = 0
+      if ($PfAllowLockedStart -and $waited -gt 0 -and $took -ge $GuardStartMs -and $took - $waited -lt $GuardStartMs) {
+        $script:GuardWaits += "a start took $took ms, of which it waited $waited ms for its locked configuration files: a wait by design, no slow start; $PfAllowLockedStart"
+      } elseif ($took -ge $GuardStartMs) {
+        $found += "the start took $took ms (limit $GuardStartMs)"
+      }
     }
   }
   # The same record is in the log and in the shareable log.
