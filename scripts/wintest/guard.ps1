@@ -14,8 +14,8 @@
 # is how it is meant (ICONS_RESTORE_WAIT: a toggle still out when PecoFence ends is lost). A steps
 # file that ends while Explorer is at work (thousands of desktop files deleted a moment before)
 # says so in $PfAllowEndWait: a stall that is this wait and nothing more is logged and is no
-# finding. Its record holds the session-end message and the line of the icons' toggle, and ends
-# within $GuardMs of the time that line names. Every other stall still fails the job.
+# finding. Its record holds the line of the icons' toggle and ends within $GuardMs of the time
+# that line names, and the session ends right after it. Every other stall still fails the job.
 if (-not (Get-Variable GuardMs -ErrorAction SilentlyContinue)) { $GuardMs = 300 }
 $GuardMs = [int]$GuardMs
 if (-not (Get-Variable GuardStartMs -ErrorAction SilentlyContinue)) { $GuardStartMs = 1000 }
@@ -40,13 +40,17 @@ function GuardFindings() {
         if ($lines[$j] -match 'UI thread not responding|hang watch started') { break }
         if ($lines[$j] -match ': startup done ms=(\d+)') { $start = [int]$Matches[1] }
         if ($lines[$j] -match ': desktop icons toggle (?:answered|not done within the wait) hidden=false .*(?:elapsed_ms|waited_ms)=(\d+)') { $endWait = [int]$Matches[1] }
-        if ($lines[$j] -match ': slow message ms=[\d.]+ msg=0x0011') { $atEnd = $true }
         if ($lines[$j] -match 'UI thread responding again ms=(\d+)') { $total = $Matches[1]; break }
       }
       # The start itself: the record holds the line "startup done" and ends with the start
       # (the UI thread answers within $GuardMs of it). The start's own time is judged below.
       if ($start -ge 0 -and $total -ne '?' -and [int]$total -le $start + $GuardMs) { continue }
-      # The session's end waiting for Explorer's icons, in a job whose steps named that wait.
+      # The session's end waiting for Explorer's icons, in a job whose steps named that wait:
+      # the session ends right after the record (the shareable log has its lines at INFO only).
+      for ($k = $j + 1; $endWait -ge 0 -and $k -lt [Math]::Min($j + 200, $lines.Count); $k++) {
+        if ($lines[$k] -match 'UI thread not responding|hang watch started') { break }
+        if ($lines[$k] -match ': session ending: quitting') { $atEnd = $true; break }
+      }
       if ($PfAllowEndWait -and $atEnd -and $endWait -ge 0 -and $total -ne '?' -and [int]$total -le $endWait + $GuardMs) {
         $script:GuardWaits += "the session's end waited $endWait ms for Explorer to show its desktop icons again (UI thread away $total ms): a wait by design, no stall; $PfAllowEndWait"
         continue
