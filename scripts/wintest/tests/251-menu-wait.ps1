@@ -40,7 +40,8 @@
 #   run.sh --extra target/wintest-shellext scripts/wintest/tests/251-menu-wait.ps1
 if (-not $Part) { $Part = 'TK' }
 # T and U make every menu 0.4 s slower with the test extension: that wait is what they measure.
-if ($Part -match '[TU]') { $PfAllowSlowUi = 'the test extension takes 0.4 s in every icon menu' }
+# Those menus lie between PfStallBegin and PfStallEnd (the UI thread guard); the start, the
+# quick menus and the quit are judged as in every job.
 trap { PfTrap $_; continue }
 
 Add-Type @'
@@ -128,14 +129,18 @@ function ExtUnregister() {
 function LogNow($regex) { return @(Get-Content (PfLogPath) -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match $regex }) }
 function Num($line, $field) { if ("$line" -match " $field=(-?[0-9.]+)") { return [double]$Matches[1] }; return -1 }
 # One right-click on an icon: the wait measured from the click, and what the log says of it.
-function MenuWait($fence, $name) {
+# $stall: this menu waits on purpose, and that is why (the UI thread guard's stretch: from right
+# before the click to the menu's close).
+function MenuWait($fence, $name, $stall = '') {
   $before = @(LogNow 'popup menu closed').Count
   $pt = ItemPt $fence $name
+  if ($stall) { PfStallBegin $stall }
   $click = [MenuClock251]::RClickToMenu($pt[0], $pt[1], $script:PfPid, 20000)
   # The helper processes Windows runs for the menu's entries, while the menu is open.
   $script:MenuHosts = @(Get-Process dllhost -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
   Start-Sleep -Milliseconds 700
   [G]::Press(0x1B); Start-Sleep -Milliseconds 400; CloseMenus
+  if ($stall) { PfStallEnd }
   # The lines of this menu follow its `popup menu closed` line at once.
   for ($i = 0; $i -lt 25 -and @(LogNow 'popup menu closed').Count -le $before; $i++) { Start-Sleep -Milliseconds 200 }
   Start-Sleep -Milliseconds 300
@@ -188,10 +193,11 @@ if ($Part -match 'T') {
   # The menu built in the background two seconds after the start has loaded the extensions.
   $null = PfWaitLog 'shell menu prewarmed|shell menu prewarm failed|shell menu not prewarmed' 60
   Start-Sleep -Seconds 1
-  $null = MenuWait 'MW' 'mw 报告'
+  $slowMenu = 'the icon menu waits for the shell helper, in which the test extension takes 0.4 s whenever a menu is built'
+  $null = MenuWait 'MW' 'mw 报告' $slowMenu
 
   Case 'T a slow menu extension'
-  $w = MenuWait 'MW' 'mw 报告'
+  $w = MenuWait 'MW' 'mw 报告' $slowMenu
   Log "T slow: click=$($w.click) ms | $($w.built -replace '^\S+\s+\S+\s+\S+\s+', '') | $($w.shown -replace '^\S+\s+\S+\s+\S+\s+', '')"
   Check 'T the menu waits for the slow extension' ($w.click -ge 400) "from the click to the menu: $($w.click) ms"
   $query = Num $w.built 'query_ms'
@@ -203,10 +209,12 @@ if ($Part -match 'T') {
   # those looks could end the program (feedback #276). 150 ms after the click the menu is
   # still being built (the extension takes 400): the threads PecoFence has then.
   $pt = ItemPt 'MW' 'mw 报告'
+  PfStallBegin $slowMenu
   $threads = [MenuClock251]::RClickNames($pt[0], $pt[1], $script:PfPid, 150)
   $null = MenuWin 8
   Start-Sleep -Milliseconds 300
   [G]::Press(0x1B); Start-Sleep -Milliseconds 400; CloseMenus
+  PfStallEnd
   Start-Sleep -Milliseconds 500
   $byModule = @(LogNow 'item menu wait by module').Count
   Check 'T nothing looks at the UI thread while the menu is built: no "menu time" thread, no line by module' ($threads -ne '' -and $threads -notmatch 'menu time' -and $byModule -eq 0) "threads of PecoFence 150 ms after the click: $threads; log lines 'item menu wait by module': $byModule"
@@ -255,12 +263,15 @@ if ($Part -match 'U') {
   $menus = if ($Menus) { [int]$Menus } else { 60 }
   $points = @('mw 报告', 'mw 预算' | ForEach-Object { , (ItemPt 'MW' $_) })
   $seen = 0; $alive = $true
+  $slowMenu = 'the icon menu waits for the shell helper, in which the test extension loads and unloads its helper DLL for 0.4 s whenever a menu is built'
   for ($k = 0; $k -lt $menus -and $alive; $k++) {
     $pt = $points[$k % $points.Count]
+    PfStallBegin $slowMenu
     $click = [MenuClock251]::RClickToMenu($pt[0], $pt[1], $script:PfPid, 8000)
     if ($click -ge 0) { $seen++ }
     Start-Sleep -Milliseconds 120
     [G]::Press(0x1B); Start-Sleep -Milliseconds 150
+    PfStallEnd
     $alive = [bool](Get-Process -Id $script:PfPid -ErrorAction SilentlyContinue)
   }
   CloseMenus

@@ -7,8 +7,12 @@
 # PecoFence's own start is judged by its line "startup done ms=N" against $GuardStartMs (1 s; a
 # start takes 0.2 to 0.45 s, the first one on a box fresh from its image more): the hang watch
 # runs from 0.05 s into the start, and a start slower than $GuardMs is no frozen window.
-# A steps file that stalls the UI thread on purpose says why in $PfAllowSlowUi. One whose own
-# test program makes a command slow names the commands in $PfAllowSlowCommands (a regex, with
+# A steps file that stalls the UI thread on purpose marks the stretch in which it does: PfStallBegin
+# 'why' before the steps that crash, hang or hold something the UI thread waits for, PfStallEnd
+# after them. A stall or a slow command that begins inside a marked stretch is logged with the
+# stretch's reason and is no finding; whatever lies outside the marks is judged as in every job
+# (the start, the steps before and after, the quit). One whose own test program makes a command
+# slow names the commands in $PfAllowSlowCommands (a regex, with
 # the reason in a comment beside it): those commands may take long, a stall still fails the job.
 # The end of the session waits for Explorer to show its desktop icons again, 4 s at most, and that
 # is how it is meant (ICONS_RESTORE_WAIT: a toggle still out when PecoFence ends is lost). A steps
@@ -26,15 +30,53 @@
 # fences). A steps file that locks the files across a start says so in $PfAllowLockedStart: such
 # a start is judged with the time off that its line "config files held open by another program
 # at load; waited" names, and it is logged. A start without that line keeps the plain limit.
+# Windows' folder dialog is made inside pecofence.exe, on the UI thread, and the first time it
+# opens on a box Windows takes 0.3 to 0.4 s before the dialog answers messages (376 and 373 ms
+# seen, about one run in three; the plan of the next version moves the dialog to the helper).
+# A steps file that opens it with 加载本地插件… says so in $PfAllowFolderDialog: one stall of the
+# settings page's command that begins right after the page asked for the folder dialog and is
+# over within 1,000 ms is logged and is no finding. A longer one is, and so is a second one in
+# the same job: only the first open is slow.
 if (-not (Get-Variable GuardMs -ErrorAction SilentlyContinue)) { $GuardMs = 300 }
 $GuardMs = [int]$GuardMs
 if (-not (Get-Variable GuardStartMs -ErrorAction SilentlyContinue)) { $GuardStartMs = 1000 }
 $GuardStartMs = [int]$GuardStartMs
-$PfAllowSlowUi = ''
 $PfAllowSlowCommands = ''
 $PfAllowEndWait = ''
 $PfAllowLockedStart = ''
+$PfAllowFolderDialog = ''
 if ($GuardMs -gt 0) { $env:PECOFENCE_HANG_MS = "$GuardMs" } else { Remove-Item Env:\PECOFENCE_HANG_MS -ErrorAction SilentlyContinue }
+
+# The stretches in which the steps expect a stall (see the head of this file): begin and end by
+# this computer's clock, which is the clock of the app's log lines.
+$script:GuardStretches = @()
+$script:GuardStretch = $null
+function PfStallBegin([string]$why) {
+  if ($script:GuardStretch) { PfStallEnd }
+  $script:GuardStretch = @{ from = [datetime]::UtcNow; to = $null; why = $why }
+  Log "UI thread guard: a stall is expected from here: $why"
+}
+function PfStallEnd() {
+  if (-not $script:GuardStretch) { return }
+  $script:GuardStretch.to = [datetime]::UtcNow
+  $script:GuardStretches += $script:GuardStretch
+  $script:GuardStretch = $null
+  Log 'UI thread guard: the stretch of the expected stall ends here'
+}
+# The reason of the marked stretch in which the stall of log line $line began, $ms before the line
+# was written ('' when it began outside every stretch, or the line has no time). A command's line
+# comes when the command ends, and its time leaves out what it spent in a menu: with $overlap the
+# stretch counts when it has any part of the $ms before the line (a menu that waited inside the
+# stretch; a stall of the same command outside it has its own record and is judged by its begin).
+function GuardExpected([string]$line, [double]$ms, [bool]$overlap = $false) {
+  if ($line -notmatch '^(\S+Z)\s') { return '' }
+  $at = [datetime]::Parse($Matches[1]).ToUniversalTime()
+  $began = $at.AddMilliseconds(-$ms)
+  foreach ($s in $script:GuardStretches) {
+    if ($began -le $s.to -and $(if ($overlap) { $at -ge $s.from } else { $began -ge $s.from.AddMilliseconds(-50) })) { return $s.why }
+  }
+  return ''
+}
 
 # What the logs hold: one line per stall (how long, the command, the first frames of PecoFence's
 # own code on the stack) and one per command slower than the threshold.
@@ -43,6 +85,7 @@ function GuardFindings() {
   $script:GuardWaits = @()
   $lines = @(PfLogAll)
   $lockWait = 0
+  $dialogOpen = ''
   for ($i = 0; $i -lt $lines.Count; $i++) {
     $l = $lines[$i]
     # What the start that follows waited for its locked configuration files.
@@ -90,9 +133,39 @@ function GuardFindings() {
           continue
         }
       }
+      # The folder dialog's first open, in a job whose steps named that wait: the page asked for
+      # the dialog right before the record. The same record is in the log and in the shareable
+      # log: it is known again by its second and its length.
+      if ($PfAllowFolderDialog -and $cmd -eq 'SettingsMessage' -and $total -ne '?' -and [int]$total -le 1000) {
+        $asked = ''
+        for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 60); $b--) {
+          if ($lines[$b] -match 'UI thread responding again|hang watch started') { break }
+          if ($lines[$b] -match ': plugins: page action action="?(\w+)') { $asked = $Matches[1]; break }
+        }
+        $key = "$(("$l" -split '\.')[0]) $total"
+        if ($asked -eq 'pluginLocalFolder' -and ($dialogOpen -eq '' -or $dialogOpen -eq $key)) {
+          $dialogOpen = $key
+          $script:GuardWaits += "Windows' folder dialog took $total ms to answer at its first open (limit 1000 ms, the first open only): no stall of PecoFence's own; $PfAllowFolderDialog"
+          continue
+        }
+      }
+      # A stall that began inside a stretch the steps marked: the watch's line comes after the
+      # time it says (ms=) without an answer.
+      $said = if ($l -match ' not responding ms=(\d+)') { [double]$Matches[1] } else { [double]$GuardMs }
+      $why = GuardExpected $l $said
+      if ($why) {
+        $script:GuardWaits += "stall of $total ms in command $cmd, in a stretch the steps marked: $why"
+        continue
+      }
       $found += "stall of $total ms in command $cmd at $($frames -join ' < ')"
     } elseif ($l -match 'slow command ms=([\d.]+) command="?(\w+)' -and [double]$Matches[1] -ge $GuardMs -and -not ($PfAllowSlowCommands -and $Matches[2] -match $PfAllowSlowCommands)) {
-      $found += "command $($Matches[2]) took $([math]::Round([double]$Matches[1])) ms"
+      $took = [double]$Matches[1]; $name = $Matches[2]
+      $why = GuardExpected $l $took $true
+      if ($why) {
+        $script:GuardWaits += "command $name took $([math]::Round($took)) ms, in a stretch the steps marked: $why"
+      } else {
+        $found += "command $name took $([math]::Round($took)) ms"
+      }
     } elseif ($l -match ': startup done ms=(\d+)') {
       $took = [int]$Matches[1]; $waited = $lockWait; $lockWait = 0
       if ($PfAllowLockedStart -and $waited -gt 0 -and $took -ge $GuardStartMs -and $took - $waited -lt $GuardStartMs) {
@@ -107,7 +180,8 @@ function GuardFindings() {
 }
 function GuardCheck() {
   if ($GuardMs -le 0 -or @(PfLogFiles).Count -eq 0) { return }
-  if ($PfAllowSlowUi) { Log "UI thread guard off for this job: $PfAllowSlowUi"; return }
+  # A stretch the steps left open (a step threw before its end) ends with the steps.
+  PfStallEnd
   $g = @(GuardFindings)
   foreach ($one in @($script:GuardWaits | Select-Object -Unique)) { Log "UI thread guard: $one" }
   foreach ($one in $g) { Log "UI thread guard: $one" }

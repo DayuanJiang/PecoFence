@@ -220,6 +220,9 @@ if ($script:Scale -ne 1.0) {
   [G]::Click($r.R - 76, $r.B - 32); Start-Sleep -Milliseconds 900; ParkMouse 700 450
   Start-Sleep -Seconds 4
   $notes = @(PfNotices) -join ' | '
+  # Windows' own notice of the failed save lies over the place of the card's buttons for some
+  # seconds: it goes now, or the click on the card that comes again below would go to it.
+  ClearPfNotices
   $shown = FenceTitles
   QuitUser
   $held.Close()

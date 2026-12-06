@@ -51,7 +51,13 @@ if (-not $Part) { $Part = 'EHWTCLPR' }
 # up to the 5 s of a menu, or for the helper that takes the place of one that crashed (it starts
 # and builds its first menu without a prewarm: 140 to 320 ms measured). The menu of the crash
 # itself must not wait: the crash cells have their own check for that, at 60 ms.
-if ($Part -match '[EHWTCLSR]') { $PfAllowSlowUi = 'the test extension crashes, hangs or holds the shell helper: these menus wait for it, or for a new helper, by design' }
+# For the UI thread guard each of these menus is a marked stretch (PfStallBegin, PfStallEnd), from
+# its right-click or key to its close: ShOpen takes the reason as its second argument and begins
+# the stretch right before the click (part R, which clicks with RClickAt, begins it in front of
+# that; a fault in a submenu begins it at the submenu), and the steps end it when the menu is
+# closed: PecoFence writes the time the menu's command took then. Everything else is judged as
+# in any job: the starts, the menus of a helper that is running and free (the one the tray entry
+# starts among them), the chosen entries, the quits.
 trap { PfTrap $_; continue }
 
 $ExtDir = "$PfRun\ext"
@@ -135,7 +141,10 @@ function ShStart([string]$Arm = '', [string[]]$More = @()) {
   Log "cell ${n}: pecofence $($script:ShPid); helpers $((Get-Process pecofence-shell -ErrorAction SilentlyContinue | ForEach-Object Id) -join ','); calls at the start: $((ExtPids '.') -join ' ')"
 }
 # Opens the icon menu the $way way; $script:ShMs: milliseconds from the click or key to the menu.
-function ShOpen($way = 'file') {
+# $stall: this menu waits on purpose, and that is why: the UI thread guard's stretch begins right
+# before the click or key (what comes before it, a click that selects, Peek and its search, is
+# judged), and the caller ends it with PfStallEnd when the menu is closed.
+function ShOpen($way = 'file', $stall = '') {
   CloseMenus
   $name = switch ($way) { 'folder' { $script:ShNames[2] } 'shortcut' { $script:ShNames[3] } 'second' { $script:ShNames[1] } default { $script:ShNames[0] } }
   $p = ShPt $name
@@ -148,6 +157,7 @@ function ShOpen($way = 'file') {
     # The first result row: under the box, the type tabs and the group heading.
     $p = @(($b.L + 200), ($b.T + 144))
   }
+  if ($stall) { PfStallBegin $stall }
   $sw = [Diagnostics.Stopwatch]::StartNew()
   switch ($way) {
     'shift' { [G]::KeyDown(0x10); [G]::RClick($p[0], $p[1]); [G]::KeyUp(0x10) }
@@ -199,15 +209,24 @@ function Cell($entry, $kind, $way = 'file') {
   ShStart $(if ($early) { $arm } else { '' })
   if (-not $early) { ExtForget; if ($entry -eq 'HandleMenuMsg') { ExtSet 'popup.txt' '3' }; ExtSet 'fault.txt' $arm }
   $texts = 'no menu asked'; $sub = ''; $ms = 0; $subMs = 0
+  # The menu of the fault waits for the helper on purpose: until the helper says that it crashes
+  # (a new helper has to start first when the one of the start crashed in DllMain), or the 5 s of
+  # a menu when it hangs. HandleMenuMsg faults when the submenu opens: its menu is built as any
+  # other, and the stretch begins at the submenu (2 s when it hangs). InvokeCommand faults in the
+  # chosen entry, after a menu that the helper built as any other: nothing waits for that, and no
+  # stretch is marked.
+  $stall = if ($entry -in 'InvokeCommand', 'HandleMenuMsg') { '' } else { "$($label): the menu waits for the shell helper in which the test extension $(if ($kind -eq 'hang') { 'hangs: the 5 s of a menu' } else { 'crashes' })" }
+  $subStall = "$($label): the submenu waits for the shell helper in which the test extension $(if ($kind -eq 'hang') { 'hangs: the 2 s of a submenu' } else { 'crashes' })"
   if ($way -ne 'start') {
-    $m = ShOpen $way; $texts = ShTexts $m; $ms = $script:ShMs
-    if ($entry -eq 'HandleMenuMsg' -and $texts -match 'PF popup test') { $s = ShSub $m '^PF popup test'; $subMs = $script:ShMs; $sub = if ($s -ne [IntPtr]::Zero) { MenuTexts $s } else { 'no submenu' } }
+    $m = ShOpen $way $stall; $texts = ShTexts $m; $ms = $script:ShMs
+    if ($entry -eq 'HandleMenuMsg' -and $texts -match 'PF popup test') { PfStallBegin $subStall; $s = ShSub $m '^PF popup test'; $subMs = $script:ShMs; $sub = if ($s -ne [IntPtr]::Zero) { MenuTexts $s } else { 'no submenu' } }
     if ($entry -eq 'InvokeCommand' -and $texts -match 'PF fault test') {
       $p = MenuPoint $m '^PF fault test'
       if ($way -eq 'enter') { [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 400; [G]::Press(0x0D) } else { [G]::Click($p[0], $p[1]) }
       Start-Sleep -Seconds 2
     }
     ShClose
+    PfStallEnd
   }
   $fence = @(ProcTops 'PecoFence.Fence' 'pecofence') | Select-Object -First 1
   $ping = if ($fence) { [Th]::MaxPing($fence, 300) } else { -1 }
@@ -243,7 +262,10 @@ function Cell($entry, $kind, $way = 'file') {
     Check "$($label): no menu waits for the crash's dump, and the dump is written whole" ((-not $menuWaits -or ($wait -ge 0 -and $wait -le 60)) -and $dumps.Count -ge 1 -and $whole -eq $dumps.Count) "from the fault to the end of the menu's wait: $(if ($menuWaits) { "$wait ms (60 at most)" } else { 'no menu waits in this cell' }); dumps: $(($dumps | ForEach-Object { "$($_.Name) $($_.Length) bytes" }) -join ', '), with a minidump's first bytes: $whole; log: $(if ($gone -match '(item menu: without.*)$') { $Matches[1] })"
   }
   ExtSet 'fault.txt'; ExtSet 'popup.txt'; ExtForget
-  $m = ShOpen 'file'; $next = ShTexts $m; ShClose
+  # The helper of the fault has ended, hangs or is inside its entry: a new one starts for this
+  # click and builds its first menu without a prewarm, and the menu waits for that.
+  $m = ShOpen 'file' "$($label): the next menu waits for a new shell helper, which starts for this click and builds its first menu without a prewarm (140 to 320 ms measured)"; $next = ShTexts $m; ShClose
+  PfStallEnd
   $now = @(ExtPids) | Select-Object -Last 1
   $new = [bool]($now -and $now -ne "pecofence-shell.exe:$helper") -or ($kind -eq 'crash' -and -not $died)
   Check "$($label): the next right-click has Windows' entries again, from a new helper" ((ShSame) -and (ShWhole $next) -and $now -like 'pecofence-shell.exe:*' -and $new -and $ran -le 1) "same process=$(ShSame); built by $now (the fault was in helper $helper); menu: $next"
@@ -279,7 +301,10 @@ if ($dll -and $Part -match 'T') {
   Case 'T three crashes in a row'
   ShStart
   ExtForget; ExtSet 'fault.txt' 'QueryContextMenu'
-  $seen = @(); foreach ($k in 1..3) { $seen += ShTexts (ShOpen 'file'); ShClose; Start-Sleep -Milliseconds 800 }
+  # Each of the three menus waits for the helper that crashes in it; the second and the third are
+  # built by a new helper, which starts for the click and has no prewarm.
+  $stall = 'three crashes in a row: the menu waits for the shell helper in which the test extension crashes, the second and third time a new helper that starts for the click'
+  $seen = @(); foreach ($k in 1..3) { $seen += ShTexts (ShOpen 'file' $stall); ShClose; PfStallEnd; Start-Sleep -Milliseconds 800 }
   $toast = ToastOcr 'pf_shellext_fault' 8
   $marker = if (Test-Path $ShMarker) { "$(Get-Content $ShMarker -Raw)" } else { 'no marker' }
   Check 'T three crashes: PecoFence stays, every menu has its own entries, the notice and the marker name the module' ((ShSame) -and @($seen | Where-Object { ShOwn $_ }).Count -eq 3 -and $toast -match 'pf_shellext_fault' -and $marker -match 'pf_shellext_fault') "same process=$(ShSame); helpers that faulted: $((ExtPids 'faulting now') -join ' '); marker: $marker; notice: $toast; menus: $($seen -join ' || ')"
@@ -335,7 +360,10 @@ if ($dll -and $Part -match 'C') {
   $said = ShLog 'did not run|not run|nothing runs'
   Check 'C the helper ended while the menu is open: the chosen entry does not run, and a notice and the log say so' ((ShSame) -and $picked -and @(ExtLines ' InvokeCommand').Count -eq 0 -and $toast -match 'again' -and $said) "same process=$(ShSame); menu was built by $first; command ran $(@(ExtLines ' InvokeCommand').Count) times; notice: $toast; log: $(if ($said -match '\s(\S+: .*)$') { $Matches[1] })"
   ExtForget
-  $m = ShOpen 'second'; $picked = MenuPick '^PF fault test' $m; Start-Sleep -Milliseconds 1500
+  # No helper is left: a new one starts for this click and builds its first menu without a prewarm.
+  $m = ShOpen 'second' 'the menu waits for a new shell helper, which starts for this click and builds its first menu without a prewarm: the steps ended the one before'; $picked = MenuPick '^PF fault test' $m
+  PfStallEnd
+  Start-Sleep -Milliseconds 1500
   $ran = @(ExtPids ' InvokeCommand command')
   Check 'C the same entry of the next menu runs once, in the new helper' ($picked -and @(ExtLines ' InvokeCommand command').Count -eq 1 -and $ran.Count -eq 1 -and $ran[0] -ne $first -and $ran[0] -like 'pecofence-shell.exe:*') "first menu by $first; command ran $(@(ExtLines ' InvokeCommand command').Count) times in $($ran -join ' ')"
   # A message box the extension shows in InvokeCommand, on the desktop and during a Peek.
@@ -389,7 +417,8 @@ if ($dll -and $Part -match 'L') {
   # Slow once: the first menu comes without Windows' entries after its 5 s, the helper is kept.
   ShStart
   ExtForget; ExtSet 'fault.txt' 'QueryContextMenu slow-once 6000'
-  $texts = ShTexts (ShOpen 'file'); $ms = $script:ShMs; ShClose
+  $texts = ShTexts (ShOpen 'file' 'slow once: the menu waits its 5 s for the shell helper, in which the test extension takes 6 s'); $ms = $script:ShMs; ShClose
+  PfStallEnd
   Start-Sleep -Milliseconds 2500
   $next = ShTexts (ShOpen 'file'); $ms2 = $script:ShMs; ShClose
   $by = @(ExtPids)
@@ -398,10 +427,15 @@ if ($dll -and $Part -match 'L') {
   # An answer that comes after its limit: the menu of another item is up by then.
   ShStart
   ExtForget; ExtSet 'fault.txt' 'QueryContextMenu slow 7000'
-  $texts = ShTexts (ShOpen 'file'); ExtSet 'fault.txt'; ShClose
-  $m = ShOpen 'folder'; $t1 = ShTexts $m
+  $texts = ShTexts (ShOpen 'file' 'an answer after its limit: the menu waits its 5 s for the shell helper, in which the test extension takes 7 s'); ExtSet 'fault.txt'; ShClose
+  PfStallEnd
+  # The helper is still at its late answer and is retired at this click: a new one starts and
+  # builds the folder's menu without a prewarm. The stretch lasts while the menu stays open:
+  # PecoFence writes the time the menu's command took when the menu is closed.
+  $m = ShOpen 'folder' 'the folder''s menu waits for a new shell helper, which starts for this click and builds its first menu without a prewarm: the one before is still at its late answer'; $t1 = ShTexts $m
   Start-Sleep -Seconds 3
   $t2 = ShTexts $m; ShClose
+  PfStallEnd
   $by = @(ExtPids)
   Check 'L an answer after its limit does not touch the next menu' ((ShSame) -and (ShOwn $texts) -and (ShWhole $t1) -and $t1 -eq $t2 -and $by.Count -eq 2) "late menu: $texts; built by $($by -join ' '); the folder's menu: $t1; 3 s later: $t2; log: $(if ((ShLog 'dropped|late') -match '\s(\S+: .*)$') { $Matches[1] })"
   # A submenu that has no row when it opens and gets five in the next half second.
@@ -505,7 +539,10 @@ if ($dll -and $Part -match 'S') {
   $picked = MenuPick '^Compressed' $s; Start-Sleep -Seconds 3
   $job = @(ExtPids) | Select-Object -Last 1
   ExtForget; ExtSet 'fault.txt' 'QueryContextMenu'
-  $texts = ShTexts (ShOpen 'file'); ShClose
+  # The first helper is busy with the zip: a new one starts for this click, and the test
+  # extension crashes in its first menu.
+  $texts = ShTexts (ShOpen 'file' 'the menu waits for a new shell helper, which starts for this click (the first one is busy with the zip) and in which the test extension crashes'); ShClose
+  PfStallEnd
   $crashed = @(ExtPids 'faulting now') | Select-Object -Last 1
   ExtSet 'fault.txt'
   $size = -1; for ($i = 0; $i -lt 150; $i++) { Start-Sleep -Seconds 2; $now = if (Test-Path -LiteralPath $zip) { (Get-Item -LiteralPath $zip).Length } else { 0 }; if ($now -gt 0 -and $now -eq $size -and -not (ProcTops '#32770' 'pecofence-shell')) { break }; $size = $now }
@@ -583,7 +620,11 @@ if ($dll -and $Part -match 'R') {
   $win = RWin
   Start-Sleep -Milliseconds 300
   $first = @(ExtPids) | Select-Object -Last 1
+  # The helper is asked, says busy and is retired; a new one starts and builds its first menu
+  # without a prewarm, all of it inside this click.
+  PfStallBegin 'the menu waits for a new shell helper, which starts for this click and builds its first menu without a prewarm: the first one said that the window its command left open keeps it busy'
   $m = RClickAt $second; $ms = $script:ShMs; $texts = ShTexts $m; ShClose
+  PfStallEnd
   $asked = RAll 'shell helper: asked again right after its command' | Select-Object -Last 1
   $retired = RAll 'shell helper retired' | Select-Object -Last 1
   $now = @(ExtPids) | Select-Object -Last 1
@@ -603,7 +644,11 @@ if ($dll -and $Part -match 'R') {
   $box = $null; for ($i = 0; $i -lt 30 -and -not $box; $i++) { Start-Sleep -Milliseconds 200; $box = @([W]::Tops('#32770') | Where-Object { [W]::Title($_) -eq 'PF fault test' }) | Select-Object -First 1 }
   Start-Sleep -Milliseconds 300
   $first = @(ExtPids) | Select-Object -Last 1
+  # The helper is inside its command and is retired; a new one starts for this click and builds
+  # its first menu without a prewarm.
+  PfStallBegin 'the menu waits for a new shell helper, which starts for this click and builds its first menu without a prewarm: the first one is inside a command that has not returned (its message box is open)'
   $m = RClickAt $second; $ms = $script:ShMs; $texts = ShTexts $m; ShClose
+  PfStallEnd
   $retired = RAll 'shell helper retired' | Select-Object -Last 1
   $now = @(ExtPids) | Select-Object -Last 1
   $still = [bool](@([W]::Tops('#32770') | Where-Object { [W]::Title($_) -eq 'PF fault test' }).Count)
