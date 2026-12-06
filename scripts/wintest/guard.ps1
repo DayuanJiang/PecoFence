@@ -26,6 +26,13 @@
 # fences). A steps file that locks the files across a start says so in $PfAllowLockedStart: such
 # a start is judged with the time off that its line "config files held open by another program
 # at load; waited" names, and it is logged. A start without that line keeps the plain limit.
+# Windows' folder dialog is made inside pecofence.exe, on the UI thread, and the first time it
+# opens on a box Windows takes 0.3 to 0.4 s before the dialog answers messages (376 and 373 ms
+# seen, about one run in three; the plan of the next version moves the dialog to the helper).
+# A steps file that opens it with 加载本地插件… says so in $PfAllowFolderDialog: one stall of the
+# settings page's command that begins right after the page asked for the folder dialog and is
+# over within 1,000 ms is logged and is no finding. A longer one is, and so is a second one in
+# the same job: only the first open is slow.
 if (-not (Get-Variable GuardMs -ErrorAction SilentlyContinue)) { $GuardMs = 300 }
 $GuardMs = [int]$GuardMs
 if (-not (Get-Variable GuardStartMs -ErrorAction SilentlyContinue)) { $GuardStartMs = 1000 }
@@ -34,6 +41,7 @@ $PfAllowSlowUi = ''
 $PfAllowSlowCommands = ''
 $PfAllowEndWait = ''
 $PfAllowLockedStart = ''
+$PfAllowFolderDialog = ''
 if ($GuardMs -gt 0) { $env:PECOFENCE_HANG_MS = "$GuardMs" } else { Remove-Item Env:\PECOFENCE_HANG_MS -ErrorAction SilentlyContinue }
 
 # What the logs hold: one line per stall (how long, the command, the first frames of PecoFence's
@@ -43,6 +51,7 @@ function GuardFindings() {
   $script:GuardWaits = @()
   $lines = @(PfLogAll)
   $lockWait = 0
+  $dialogOpen = ''
   for ($i = 0; $i -lt $lines.Count; $i++) {
     $l = $lines[$i]
     # What the start that follows waited for its locked configuration files.
@@ -87,6 +96,22 @@ function GuardFindings() {
         }
         if ($away -ge 0 -and $away -le $scriptWait + $GuardMs) {
           $script:GuardWaits += "the session's end waited $scriptWait ms for the scripts that keep running to end (UI thread away $away ms, until the process ended): a wait by design, no stall; $PfAllowEndWait"
+          continue
+        }
+      }
+      # The folder dialog's first open, in a job whose steps named that wait: the page asked for
+      # the dialog right before the record. The same record is in the log and in the shareable
+      # log: it is known again by its second and its length.
+      if ($PfAllowFolderDialog -and $cmd -eq 'SettingsMessage' -and $total -ne '?' -and [int]$total -le 1000) {
+        $asked = ''
+        for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 60); $b--) {
+          if ($lines[$b] -match 'UI thread responding again|hang watch started') { break }
+          if ($lines[$b] -match ': plugins: page action action="?(\w+)') { $asked = $Matches[1]; break }
+        }
+        $key = "$(("$l" -split '\.')[0]) $total"
+        if ($asked -eq 'pluginLocalFolder' -and ($dialogOpen -eq '' -or $dialogOpen -eq $key)) {
+          $dialogOpen = $key
+          $script:GuardWaits += "Windows' folder dialog took $total ms to answer at its first open (limit 1000 ms, the first open only): no stall of PecoFence's own; $PfAllowFolderDialog"
           continue
         }
       }

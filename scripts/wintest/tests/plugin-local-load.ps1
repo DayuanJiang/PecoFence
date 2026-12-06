@@ -91,6 +91,10 @@ $row = Row 'webdemo'
 Check 'a plugin in the plugins folder shows among the store''s cards' ($row -and $row.where -eq 'pluginList') (ConvertTo-Json $row -Compress)
 
 Case 'load a local plugin'
+# 加载本地插件… opens Windows' folder dialog, which is made inside pecofence.exe on the UI thread.
+# Its first open on a box keeps that thread 0.3 to 0.4 s (one run in three went over the guard's
+# 300 ms by that alone); the guard takes that one wait for what it is, 1 s at most.
+$PfAllowFolderDialog = 'the first open of the folder dialog of 加载本地插件…'
 $files0 = @(Get-ChildItem $dash -Recurse -Force).Count
 $title = LoadFolder $dash
 $b = WaitBack
