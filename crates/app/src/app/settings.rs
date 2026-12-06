@@ -306,7 +306,10 @@ impl App {
         self.after_save(
             "import",
             |written| written,
-            move |app, _written| {
+            move |app, written| {
+                if written {
+                    app.note_take_over_saved();
+                }
                 app.push_settings_state();
                 app.settings_toast(done);
             },

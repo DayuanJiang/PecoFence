@@ -208,7 +208,7 @@ if ($script:Scale -ne 1.0) {
   [G]::Click($r.R - 76, $r.B - 32); Start-Sleep -Milliseconds 150; [G]::Click($r.R - 76, $r.B - 32); Start-Sleep -Milliseconds 900; ParkMouse 700 450
   $mid = FenceTitles
   Start-Sleep -Seconds 14
-  $taken = @(Found | Where-Object { $_ -match 'taken over' }).Count
+  $taken = @(Found | Where-Object { $_ -match 'taken over store=' }).Count
   Check 'twice: the layout waits for the save, then shows once, and no card follows' ($mid -eq 'Desktop, Files and documents, Folders, Programs' -and (FenceTitles) -eq 'Desktop, Files and documents, Folders, Games, Programs, Work' -and (Cards).Count -eq 0 -and $taken -eq 1) "a second after the clicks: $mid; then: $(FenceTitles); cards: $(CardTitles); taken over: $taken"
   QuitUser
   Remove-Item Env:\PECOFENCE_TEST_SLOW_SAVE_MS -ErrorAction SilentlyContinue
@@ -225,6 +225,22 @@ if ($script:Scale -ne 1.0) {
   $held.Close()
   $ended = @(Get-Content -LiteralPath (UserLog) -Encoding UTF8 | Where-Object { $_ -match 'process exiting code=0' }).Count
   Check 'the save fails: the layout shows, the tray says that changes cannot be saved, and PecoFence quits by itself' ($shown -match 'Games' -and $notes -match "can't be saved" -and $ended -eq 1) "fences: $shown; notices: $notes; ended by itself: $ended"
+  # The take-over was not saved: the next start loads the first start's configuration, and the
+  # card comes again (it never did: the person had no way back to the layout).
+  Start-Process "$Inst\pecofence.exe" -WorkingDirectory $Inst
+  $h = WaitWin 'PecoFence.Control' 30 -Hidden
+  $c = WaitAnyCard 15
+  $again = if ($c -ne [IntPtr]::Zero) { [L]::Text($c) } else { '' }
+  $first = FenceTitles
+  Check 'not saved: the next start has the first start''s fences and offers the layout again' ($again.StartsWith($Titles['en']) -and $first -eq 'Desktop, Files and documents, Folders, Programs') "card: $again; fences: $first"
+  if ($c -ne [IntPtr]::Zero) { $r = Rect $c; [G]::Click($r.R - 76, $r.B - 32); Start-Sleep -Milliseconds 900; ParkMouse 700 450 }
+  Start-Sleep -Seconds 4
+  Check 'not saved: 接着用 then takes the layout over, and no card follows' ((FenceTitles) -eq 'Desktop, Files and documents, Folders, Games, Programs, Work' -and (Cards).Count -eq 0) "fences: $(FenceTitles); cards: $(CardTitles)"
+  QuitUser
+  Start-Process "$Inst\pecofence.exe" -WorkingDirectory $Inst
+  $h = WaitWin 'PecoFence.Control' 30 -Hidden
+  Start-Sleep -Seconds 4
+  Check 'not saved: the start after that shows the layout and no card about one' ((FenceTitles) -eq 'Desktop, Files and documents, Folders, Games, Programs, Work' -and (CardTitles) -notmatch 'layout') "cards: $(CardTitles); fences: $(FenceTitles)"
 }
 
 Case 'cleanup'

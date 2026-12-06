@@ -10,7 +10,7 @@ use crate::model::{AssignedBy, Config, Fence, FenceKind};
 const FIRST_RUN_FENCES: [&str; 3] = ["程序", "文件夹", "文件与文档"];
 
 /// Which copy an earlier layout belongs to, as the card names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Edition {
     Portable,
     Store,
@@ -19,8 +19,9 @@ pub enum Edition {
     Temp,
 }
 
-/// An earlier layout that can be offered.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An earlier layout that can be offered. The notices file keeps the one whose take-over was
+/// not saved, so that the next start offers it again.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Candidate {
     pub edition: Edition,
     /// The folder with its config.json.
@@ -112,6 +113,19 @@ mod tests {
     use super::*;
     use crate::i18n::Language;
     use crate::model::{Anchor, ItemRef, Layout, NormGeometry};
+
+    /// The notices file keeps the layout whose take-over was not saved.
+    #[test]
+    fn a_candidate_is_written_to_a_file_and_read_back() {
+        let found = Candidate {
+            edition: Edition::Portable,
+            dir: r"C:\Users\me\Downloads\pecofence\config".into(),
+            fences: 5,
+            saved: 1_796_526_783,
+        };
+        let text = serde_json::to_string(&found).unwrap();
+        assert_eq!(serde_json::from_str::<Candidate>(&text).unwrap(), found);
+    }
 
     fn fence(title: &str, kind: FenceKind) -> Fence {
         let geometry = NormGeometry {

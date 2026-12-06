@@ -12,12 +12,18 @@ $script:PageClass = 'PecoFence.Settings'
 # CDP: connects to the settings page of a debug build started with
 # PECOFENCE_WEBVIEW_ARGS=--remote-debugging-port=9352 (-Editor: the smart fence editor's page;
 # -Url: the page whose address is like it, a web plugin's); $true when connected.
+# The settings page is known by its title, "PecoFence" and the word for settings. It is loaded
+# from a text, so its address is about:blank, and so is the address of a web plugin's page
+# before that page has begun to load. Taken as "the first page that is not at a plugin's
+# address", the steps got a plugin's blank page when they asked in the moment after a start in
+# which the settings page had not begun to load (plugin-local-load, 2026-12-06: no element of
+# the settings page for 20 s). The title is there once the page's own text is.
 function CdpOpen($port = 9352, $sec = 30, [switch]$Editor, [string]$Url = '') {
   if ($script:Cdp) { try { $script:Cdp.Dispose() } catch { }; $script:Cdp = $null }
-  for ($i = 0; $i -lt $sec; $i++) {
+  for ($i = 0; $i -lt $sec * 4; $i++) {
     try {
       $list = (New-Object Net.WebClient).DownloadString("http://127.0.0.1:$port/json") | ConvertFrom-Json
-      $page = @($list | Where-Object { $_.type -eq 'page' -and $(if ($Url) { $_.url -like $Url } else { $_.url -notlike 'pecofence-plugin://*' -and (($_.title -eq 'PecoFence smart fence editor') -eq [bool]$Editor) }) }) | Select-Object -First 1
+      $page = @($list | Where-Object { $_.type -eq 'page' -and $(if ($Url) { $_.url -like $Url } elseif ($Editor) { $_.title -eq 'PecoFence smart fence editor' } else { $_.url -notlike 'pecofence-plugin://*' -and $_.title -like 'PecoFence *' -and $_.title -ne 'PecoFence smart fence editor' }) }) | Select-Object -First 1
       if ($page) {
         $ws = New-Object Net.WebSockets.ClientWebSocket
         $ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait(10000) | Out-Null
@@ -27,8 +33,8 @@ function CdpOpen($port = 9352, $sec = 30, [switch]$Editor, [string]$Url = '') {
           Log "cdp connected: $($page.title) $($page.webSocketDebuggerUrl)"; return $true
         }
       }
-    } catch { Log "cdp: $($_.Exception.Message)" }
-    Start-Sleep -Seconds 1
+    } catch { Log "cdp: $($_.Exception.Message)"; Start-Sleep -Milliseconds 750 }
+    Start-Sleep -Milliseconds 250
   }
   return $false
 }
