@@ -89,6 +89,9 @@ pub const WM_APP_SMART_FS: u32 = msg::WM_APP + 33;
 /// A save of the configuration failed on the saver thread (`state::saver_for`); the App takes
 /// the failure and says so on the tray.
 pub const WM_APP_SAVE_FAILED: u32 = msg::WM_APP + 23;
+/// The thread that waited for a save in an action's place is done (`App::after_save`): the
+/// action goes on.
+pub const WM_APP_AFTER_SAVE: u32 = msg::WM_APP + 46;
 /// An icon's name box is on screen: a worker thread waited for Windows' next frame after the
 /// box was painted (`rename::notify_when_shown`), and the fence may now draw the icon without
 /// its name.

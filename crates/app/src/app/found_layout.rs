@@ -172,39 +172,67 @@ impl App {
     /// The folder it comes from is only read.
     pub(super) fn take_over_found_layout(&mut self, found: &Candidate) {
         let from = PathBuf::from(&found.dir);
-        let cfg = match pecofence_core::ConfigStore::parse_file(&from.join("config.json")) {
+        let to = self.state.config_path_on_disk();
+        let to = to.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let store = found.edition == Edition::Store;
+        // The tips are for a new user: none follows the card. (Taken now: the card is gone
+        // before the layout shows, and the tip would come in between.)
+        let tip = self.displaced_tip.take();
+        // What this first start still has to save is on disk before its files are replaced.
+        // The thread that waits for that also reads the earlier configuration and copies the
+        // files; this thread did all of it itself until 0.5.6 and stood still meanwhile.
+        let waits = self.after_save(
+            "found layout",
+            move |_saved| -> std::result::Result<pecofence_core::Config, String> {
+                let cfg = pecofence_core::ConfigStore::parse_file(&from.join("config.json"))
+                    .map_err(|error| error.to_string())?;
+                // The one daily backup here holds the fences this first start made.
+                if let Err(error) = std::fs::remove_dir_all(to.join("backups"))
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(%error, "found layout: the backup of this first start not removed");
+                }
+                for what in COPIED {
+                    match copy_tree(&from.join(what), &to.join(what)) {
+                        Ok(files) => tracing::info!(what, files, "found layout: copied"),
+                        Err(error) => tracing::warn!(what, %error, "found layout: not copied whole"),
+                    }
+                }
+                Ok(cfg)
+            },
+            move |app, read| app.show_found_layout(read, store, tip),
+        );
+        // No save of this first start until the files are in: it would write its daily backup
+        // again, beside the ones that are being copied.
+        self.state.saves_held = waits;
+    }
+
+    /// The earlier layout's files are in this copy's folder (`take_over_found_layout`): its
+    /// configuration comes on screen and is saved as an imported one is.
+    fn show_found_layout(
+        &mut self,
+        read: std::result::Result<pecofence_core::Config, String>,
+        store: bool,
+        tip: Option<welcome::Welcome>,
+    ) {
+        self.state.saves_held = false;
+        let cfg = match read {
             Ok(cfg) => cfg,
             Err(error) => {
                 tracing::warn!(%error, "found layout: its config.json is not usable any more; nothing changed");
                 if let Some(tray) = &self.tray {
-                    let text =
-                        pecofence_core::i18n::format("无法使用此文件：{0}", &[error.to_string()]);
+                    let text = pecofence_core::i18n::format("无法使用此文件：{0}", &[error]);
                     tray.show_info("PecoFence", &text, true);
                 }
+                // The user starts anew after all: the tips come.
+                self.displaced_tip = tip;
+                self.resume_displaced_tip();
                 return;
             }
         };
-        // What this first start still has to save is on disk before its files are replaced.
-        self.state.save_and_wait("found layout");
-        let to = self.state.config_path_on_disk();
-        let to = to.parent().unwrap_or(Path::new("."));
-        // The one daily backup here holds the fences this first start made.
-        if let Err(error) = std::fs::remove_dir_all(to.join("backups"))
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(%error, "found layout: the backup of this first start not removed");
-        }
-        for what in COPIED {
-            match copy_tree(&from.join(what), &to.join(what)) {
-                Ok(files) => tracing::info!(what, files, "found layout: copied"),
-                Err(error) => tracing::warn!(what, %error, "found layout: not copied whole"),
-            }
-        }
         // The copied notices.json does not know of the card.
         self.note_found_layout_offered();
         self.reread_plugins();
-        // The tips are for a new user.
-        self.displaced_tip = None;
         // The fences of this first start stay as a snapshot, as before an import: unless the
         // earlier layout fills the snapshot list by itself, which would lose its oldest one.
         let room = cfg.snapshots.len() < pecofence_core::MAX_SNAPSHOTS;
@@ -214,7 +242,7 @@ impl App {
         }
         self.adopt_config(cfg, ConfigSource::Found);
         tracing::info!(
-            store = found.edition == Edition::Store,
+            store,
             fences = self.state.fences().len(),
             first_start_kept_as_snapshot = room,
             "found layout: taken over"

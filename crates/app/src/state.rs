@@ -87,6 +87,10 @@ pub struct AppState {
     /// replace or rotate the files until this one is read (`load_after_lock`). Also set, for
     /// the whole run, when no configuration folder was found (`folder_from`).
     pub locked_config: Option<PathBuf>,
+    /// No save goes to the saver thread now: another thread is copying an earlier layout's
+    /// files into the configuration folder (`found_layout.rs`), and a save beside it would put
+    /// this first start's daily backup back among them.
+    pub saves_held: bool,
     /// How the configuration folder was found.
     pub folder_from: FolderFrom,
 }
@@ -410,6 +414,7 @@ impl AppState {
             load_failures: report.failures,
             current_desktop: None,
             locked_config: report.locked,
+            saves_held: false,
             folder_from,
         };
         // Setup's 「发送使用统计」 box was unticked on a first installation: the configuration may
@@ -757,6 +762,7 @@ impl AppState {
             load_failures: Vec::new(),
             current_desktop: None,
             locked_config: None,
+            saves_held: false,
             folder_from: self.folder_from,
         };
         scratch.apply_snapshot_layouts(snap.layouts.clone());
@@ -1329,6 +1335,10 @@ impl AppState {
     /// (`saver_for`). A save that fails there comes back through [`Self::take_save_failure`].
     pub fn save_if_dirty(&mut self) {
         if !self.dirty {
+            return;
+        }
+        if self.saves_held {
+            tracing::debug!("config save held: an earlier layout's files are being copied in");
             return;
         }
         if let Some(locked) = &self.locked_config {
@@ -4191,6 +4201,7 @@ mod tests {
             load_failures: Vec::new(),
             current_desktop: None,
             locked_config: None,
+            saves_held: false,
             folder_from: FolderFrom::Env,
         };
         state.ensure_layout();
@@ -4281,6 +4292,26 @@ mod tests {
                 .iter()
                 .all(|l| l.fences.iter().any(|f| f.id == shared))
         );
+    }
+
+    #[test]
+    fn no_save_is_handed_over_while_saves_are_held() {
+        let mut state = test_state();
+        state.mark_dirty();
+        state.saves_held = true;
+        state.save_if_dirty();
+        assert!(state.is_dirty(), "held");
+        assert!(
+            state.save_for_caller().is_none(),
+            "nothing handed over: nothing to wait for"
+        );
+        assert!(matches!(
+            state.store.load(),
+            pecofence_core::LoadOutcome::Fresh(_)
+        ));
+        state.saves_held = false;
+        assert!(state.save_and_wait("test"));
+        assert!(!state.is_dirty());
     }
 
     #[test]

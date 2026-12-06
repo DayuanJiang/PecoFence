@@ -2,7 +2,7 @@
 
 use crate::anchor::{self, AnchorCell, DesktopAnchor, ShowDesktopBehavior, ZMode};
 use crate::commands::{
-    Command, CommandQueue, TransferMode, WM_APP_COMMAND, WM_APP_DIALOG_OFFER,
+    Command, CommandQueue, TransferMode, WM_APP_AFTER_SAVE, WM_APP_COMMAND, WM_APP_DIALOG_OFFER,
     WM_APP_EVERYTHING_SETUP, WM_APP_FRAME, WM_APP_FS_CHANGED, WM_APP_LIVE_WALLPAPER,
     WM_APP_NAME_BOX_SHOWN, WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE, WM_APP_SAVE_FAILED,
     WM_APP_SCRIPT_DONE, WM_APP_SHELL_CHANGED, WM_APP_SHELL_HOST, WM_APP_SMART_FS,
@@ -222,6 +222,8 @@ const TIMER_THEMES: usize = 66;
 const TIMER_SCRIPT_DONE: usize = 67;
 /// An icon's name box is on screen (`WM_APP_NAME_BOX_SHOWN`): taken up once the App is free.
 const TIMER_NAME_BOX_SHOWN: usize = 137;
+/// `WM_APP_AFTER_SAVE` handled; retried while the App is borrowed.
+const TIMER_AFTER_SAVE: usize = 103;
 /// 脚本栅栏: a run PecoFence started by itself has taken a second: its footer says so now.
 const TIMER_SCRIPT_QUIET: usize = 131;
 /// Search box: the typing pause before Everything is asked is over.
@@ -425,6 +427,10 @@ pub struct Args {
     /// The crashed run's exit code ("0xC0000005") when the watchdog started this one again.
     pub restarted_after_crash: Option<String>,
 }
+
+/// One action that waits for a save (`App::after_save`). Asked on the UI thread whether its
+/// wait is over (told to wait for that when the bool is set): it then goes on and says true.
+type AfterSave = Box<dyn FnMut(&mut App, bool) -> bool>;
 
 pub struct App {
     state: AppState,
@@ -706,6 +712,8 @@ pub struct App {
     delete_held_desktop: bool,
     /// The tray told the user that the configuration cannot be saved (once per run).
     save_failure_shown: bool,
+    /// Actions that go on once a save is written, oldest first (`after_save`).
+    after_saves: VecDeque<AfterSave>,
     /// Tries to read the config file another program held open at start (`retry_locked_config`).
     config_lock_tries: u32,
     /// Last run of the rules that depend on the clock ("闲置天数"); see `housekeeping`.
@@ -1357,6 +1365,10 @@ impl App {
                             window::set_timer(hwnd, TIMER_NAME_BOX_SHOWN, 1);
                             Some(0)
                         }
+                        WM_APP_AFTER_SAVE => {
+                            window::set_timer(hwnd, TIMER_AFTER_SAVE, 1);
+                            Some(0)
+                        }
                         WM_APP_SAVE_FAILED => {
                             // While a menu or dialog holds the App, the next save takes
                             // the failure.
@@ -1665,6 +1677,7 @@ impl App {
                                 | TIMER_THEMES
                                 | TIMER_SCRIPT_DONE
                                 | TIMER_NAME_BOX_SHOWN
+                                | TIMER_AFTER_SAVE
                                 | TIMER_SCRIPT_QUIET
                                 | TIMER_EVERYTHING
                                 | TIMER_EVERYTHING_STATUS
@@ -1702,6 +1715,7 @@ impl App {
                                             TIMER_THEMES => app.on_themes_changed(),
                                             TIMER_SCRIPT_DONE => app.drain_scripts(),
                                             TIMER_NAME_BOX_SHOWN => app.item_name_box_shown(),
+                                            TIMER_AFTER_SAVE => app.go_on_after_saves(false),
                                             TIMER_SCRIPT_QUIET => app.show_long_script_runs(),
                                             TIMER_EVERYTHING => app.send_everything_query(),
                                             TIMER_EVERYTHING_STATUS => {
@@ -2121,6 +2135,7 @@ impl App {
                                 && let Some(app) = guard.as_mut()
                             {
                                 app.commit_open_note();
+                                app.go_on_after_saves(true);
                                 app.state.save_and_wait("session end");
                                 if let Some(a) = app.anchor.borrow_mut().as_mut() {
                                     a.release_desktop_icons();
@@ -2608,6 +2623,7 @@ impl App {
             delete_hold: None,
             delete_held_desktop: false,
             save_failure_shown: false,
+            after_saves: VecDeque::new(),
             config_lock_tries: 0,
             idle_rules_checked: None,
             memory_logged: None,
@@ -3078,6 +3094,80 @@ impl App {
 
     fn schedule_save(&self) {
         window::set_timer(self.control.hwnd(), TIMER_SAVE, 800);
+    }
+
+    /// For an action that needs the configuration in its files before it goes on (an import
+    /// lists the backups, a local plugin's approval is written, an earlier layout's files are
+    /// copied in): hands the configuration to the saver thread, and a thread of its own waits
+    /// for the files, does `work` with the outcome (true: written; false: the write failed or
+    /// was held) and tells this thread, which then runs `then` with what `work` returned.
+    /// This thread goes on meanwhile. It used to wait for the files itself (`save_and_wait`):
+    /// while another program copied 6 GB onto the desktop, every fence stood still for as long
+    /// as the disk kept the save waiting, 36 s on a test box. False when no thread could be
+    /// started: the action ends there, and `then` never runs.
+    pub(super) fn after_save<T: Send + 'static>(
+        &mut self,
+        by: &'static str,
+        work: impl FnOnce(bool) -> T + Send + 'static,
+        then: impl FnOnce(&mut App, T) + 'static,
+    ) -> bool {
+        let files = self.state.save_for_caller();
+        let (done, result) = std::sync::mpsc::channel();
+        let control = self.control.hwnd().0 as isize;
+        let tell = move || {
+            window::post_message(
+                HWND(control as *mut core::ffi::c_void),
+                WM_APP_AFTER_SAVE,
+                0,
+                0,
+            )
+        };
+        let wait = move || {
+            let _ = done.send(work(files.is_some_and(|files| files.wait_written())));
+            tell();
+        };
+        tracing::debug!(
+            by,
+            waiting = self.after_saves.len() + 1,
+            "an action waits for the config save off the UI thread"
+        );
+        if let Err(error) = std::thread::Builder::new()
+            .name("pecofence-after-save".into())
+            .spawn(wait)
+        {
+            tracing::error!(by, %error, "no thread to wait for the config save: the action is not finished");
+            return false;
+        }
+        let mut then = Some(then);
+        self.after_saves.push_back(Box::new(move |app, wait| {
+            // `wait`: PecoFence is quitting, and this thread waits for the action's thread.
+            let outcome = if wait {
+                result.recv().ok()
+            } else {
+                match result.try_recv() {
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                    answer => answer.ok(),
+                }
+            };
+            if let (Some(outcome), Some(then)) = (outcome, then.take()) {
+                then(app, outcome);
+            }
+            true
+        }));
+        true
+    }
+
+    /// `WM_APP_AFTER_SAVE`: the actions whose save is written go on, in the order they came.
+    /// With `wait`, at a quit and at the end of the session, every action still under way is
+    /// waited for and finished first, as when this thread did the waiting itself: an earlier
+    /// layout half copied in, or an approval not written, would be what the next start finds.
+    fn go_on_after_saves(&mut self, wait: bool) {
+        while let Some(mut first) = self.after_saves.pop_front() {
+            if !first(self, wait) {
+                self.after_saves.push_front(first);
+                break;
+            }
+        }
     }
 
     /// Asks whether a save failed on the saver thread since the last call: when one fails
@@ -4201,6 +4291,7 @@ impl App {
             }
             Command::Quit(reason) => {
                 tracing::info!(reason, "quitting");
+                self.go_on_after_saves(true);
                 self.state.save_and_wait("quit");
                 let hidden = pecofence_platform::shell_icons::desktop_icons_hidden();
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
@@ -4348,6 +4439,7 @@ impl App {
         self.quit_light();
         self.end_peek_now();
         self.commit_open_note();
+        self.go_on_after_saves(true);
         self.state.save_and_wait("exit");
         self.fences.clear();
         self.dying.clear();
