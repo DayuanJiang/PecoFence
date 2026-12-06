@@ -10,32 +10,51 @@
 # A steps file that stalls the UI thread on purpose says why in $PfAllowSlowUi. One whose own
 # test program makes a command slow names the commands in $PfAllowSlowCommands (a regex, with
 # the reason in a comment beside it): those commands may take long, a stall still fails the job.
+# The end of the session waits for Explorer to show its desktop icons again, 4 s at most, and that
+# is how it is meant (ICONS_RESTORE_WAIT: a toggle still out when PecoFence ends is lost). A steps
+# file that ends while Explorer is at work (thousands of desktop files deleted a moment before)
+# says so in $PfAllowEndWait: a stall that is this wait and nothing more is logged and is no
+# finding. Its record holds the line of the icons' toggle and ends within $GuardMs of the time
+# that line names, and the session ends right after it. Every other stall still fails the job.
 if (-not (Get-Variable GuardMs -ErrorAction SilentlyContinue)) { $GuardMs = 300 }
 $GuardMs = [int]$GuardMs
 if (-not (Get-Variable GuardStartMs -ErrorAction SilentlyContinue)) { $GuardStartMs = 1000 }
 $GuardStartMs = [int]$GuardStartMs
 $PfAllowSlowUi = ''
 $PfAllowSlowCommands = ''
+$PfAllowEndWait = ''
 if ($GuardMs -gt 0) { $env:PECOFENCE_HANG_MS = "$GuardMs" } else { Remove-Item Env:\PECOFENCE_HANG_MS -ErrorAction SilentlyContinue }
 
 # What the logs hold: one line per stall (how long, the command, the first frames of PecoFence's
 # own code on the stack) and one per command slower than the threshold.
 function GuardFindings() {
   $found = @()
+  $script:GuardWaits = @()
   $lines = @(PfLogAll)
   for ($i = 0; $i -lt $lines.Count; $i++) {
     $l = $lines[$i]
     if ($l -match 'UI thread not responding ms=\d+ command="?([^" ]+)') {
-      $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1
+      $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $endWait = -1; $atEnd = $false
       for ($j = $i + 1; $j -lt [Math]::Min($i + 600, $lines.Count); $j++) {
         if ($lines[$j] -match '^\s+(pecofence\.exe\+0x[0-9a-f]+)' -and $frames.Count -lt 4) { $frames += $Matches[1] }
         if ($lines[$j] -match 'UI thread not responding|hang watch started') { break }
         if ($lines[$j] -match ': startup done ms=(\d+)') { $start = [int]$Matches[1] }
+        if ($lines[$j] -match ': desktop icons toggle (?:answered|not done within the wait) hidden=false .*(?:elapsed_ms|waited_ms)=(\d+)') { $endWait = [int]$Matches[1] }
         if ($lines[$j] -match 'UI thread responding again ms=(\d+)') { $total = $Matches[1]; break }
       }
       # The start itself: the record holds the line "startup done" and ends with the start
       # (the UI thread answers within $GuardMs of it). The start's own time is judged below.
       if ($start -ge 0 -and $total -ne '?' -and [int]$total -le $start + $GuardMs) { continue }
+      # The session's end waiting for Explorer's icons, in a job whose steps named that wait:
+      # the session ends right after the record (the shareable log has its lines at INFO only).
+      for ($k = $j + 1; $endWait -ge 0 -and $k -lt [Math]::Min($j + 200, $lines.Count); $k++) {
+        if ($lines[$k] -match 'UI thread not responding|hang watch started') { break }
+        if ($lines[$k] -match ': session ending: quitting') { $atEnd = $true; break }
+      }
+      if ($PfAllowEndWait -and $atEnd -and $endWait -ge 0 -and $total -ne '?' -and [int]$total -le $endWait + $GuardMs) {
+        $script:GuardWaits += "the session's end waited $endWait ms for Explorer to show its desktop icons again (UI thread away $total ms): a wait by design, no stall; $PfAllowEndWait"
+        continue
+      }
       $found += "stall of $total ms in command $cmd at $($frames -join ' < ')"
     } elseif ($l -match 'slow command ms=([\d.]+) command="?(\w+)' -and [double]$Matches[1] -ge $GuardMs -and -not ($PfAllowSlowCommands -and $Matches[2] -match $PfAllowSlowCommands)) {
       $found += "command $($Matches[2]) took $([math]::Round([double]$Matches[1])) ms"
@@ -50,6 +69,7 @@ function GuardCheck() {
   if ($GuardMs -le 0 -or @(PfLogFiles).Count -eq 0) { return }
   if ($PfAllowSlowUi) { Log "UI thread guard off for this job: $PfAllowSlowUi"; return }
   $g = @(GuardFindings)
+  foreach ($one in @($script:GuardWaits | Select-Object -Unique)) { Log "UI thread guard: $one" }
   foreach ($one in $g) { Log "UI thread guard: $one" }
   Check "the UI thread answered within $GuardMs ms all along" ($g.Count -eq 0) ("$($g.Count) findings; " + (($g | Select-Object -First 4) -join ' | '))
 }
