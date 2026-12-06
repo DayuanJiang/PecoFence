@@ -618,5 +618,14 @@ found-layout-portable 3   manual release found-layout.ps1               --var Pa
 found-layout-store    3   manual release found-layout.ps1               --var Part=S
 # The same card for a layout in %TEMP%\PecoFence, where 0.5.5 and before kept the configuration of a copy started without APPDATA (GitHub #301): the copy under test is started without APPDATA, reads %APPDATA% and offers that layout (不用, not with a configuration in %APPDATA%, 接着用). Manual as the two above.
 found-layout-temp     3   manual release found-layout.ps1               --var Part=T
+# One configuration folder for the Store edition and the setup edition (shared_folder.rs): the Store edition (a loose package with the Store's identity) reads and writes the real %APPDATA%\PecoFence; its own folder of 0.5.6 and before is renamed, copied and compared at the first start. Manual: the box is prepared by an administrator as for found-layout.ps1; --extra holds old-portable.zip (released 0.5.5), AppxManifest.xml, bin-056\ and bin-debug\ (see the head of the steps).
+config-one-place-change   4   manual release config-one-place.ps1           --var Part=M
+config-one-place-new      1   manual release config-one-place.ps1           --var Part=N
+config-one-place-existing 2   manual release config-one-place.ps1           --var Part=E
+config-one-place-both-1   2   manual release config-one-place.ps1           --var Part=B1
+config-one-place-both-2   2   manual release config-one-place.ps1           --var Part=B2
+config-one-place-fails    2   manual release config-one-place.ps1           --var Part=F
+config-one-place-probe    1   manual release config-one-place.ps1           --var Part=G
+config-one-place-cards    4   manual release config-one-place.ps1           --var Part=L
 # Round 2026-12-03: a press on a fence while the Start menu, Search, Quick settings or the notification center is in front closes it and gives the fence the keyboard (F2 renames), also with the pointer at rest on the icon, on the empty plate, with the right button, a slow double-click, during a Peek, for an icon drag, a title drag and a drag of the strip outside an edge; with another program in front, and when the Start menu is closed any other way, everything is as before (23 of 67 checks fail on 0.5.4).
 start-menu-press   2   ec2    release start-menu-press.ps1
