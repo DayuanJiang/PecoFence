@@ -316,6 +316,8 @@ public static class M {
 # A popup menu left open by the case before is closed first: while one is open the CLI and the
 # test script wait, and every later check fails after a timeout.
 function Case($name) {
+  # The module guard looks while the case that ends is still the current one.
+  if ($ModGuard -gt 0) { ModLook 'the end' }
   if ($script:PfCaseClock) { Log "== case $script:PfCase done in $([int]$script:PfCaseClock.Elapsed.TotalSeconds) s" }
   CloseMenus
   $script:PfCase = $name
@@ -345,6 +347,7 @@ function PfTrap($e) {
 }
 
 function Check($name, $ok, $detail = '') {
+  if ($ModGuard -gt 0) { ModLook "the check '$name'" }
   $r = if ($ok) { 'PASS' } else { 'FAIL' }
   $d = "$detail" -replace '[\t\r\n]+', ' '
   if ($d.Length -gt 400) { $d = $d.Substring(0, 400) + '...' }
@@ -396,6 +399,7 @@ function PfStart([string[]]$Script = @('sleep 3600000'), [string]$Lang = 'en', [
   Log "started $PfInst control=$h"
   Start-Sleep -Seconds 3
   if ($Lang) { Pf settings set language $Lang | Out-Null }
+  if ($ModGuard -gt 0) { ModLook 'the start' }
 }
 
 # A local proxy for https (CONNECT, the bytes passed through) that keeps each request line, and
@@ -541,6 +545,7 @@ function PrivateWs([int[]]$ids) {
 # Ends PecoFence the way a sign-out does (it saves, restores the desktop icons and quits).
 # Killing it instead makes the watchdog report a crash.
 function PfQuit() {
+  if ($ModGuard -gt 0) { ModLook 'a quit' }
   $h = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
   $r = [IntPtr]::Zero
   if ($h -ne [IntPtr]::Zero) {

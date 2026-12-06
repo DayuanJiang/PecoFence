@@ -48,6 +48,9 @@ if (-not $Part) { $Part = 'LDCFMAHOK' }
 # the UI thread for 45 s with the test script; O makes PecoFence's own code crash on the UI thread,
 # which then writes the crash's dump.
 if ($Part -match '[AHKSO]') { $PfAllowSlowUi = 'a menu waits for a shell helper that the test extension crashes or hangs, or the test script stalls or crashes the UI thread' }
+# D deletes a folder and F is about the copy hook: Windows asks the copy hooks of other programs inside
+# pecofence.exe when PecoFence copies, moves or deletes a folder, and the test extension is one.
+if ($Part -match '[DF]') { $PfAllowModules = 'Windows asks other programs'' copy hooks inside pecofence.exe when PecoFence deletes a folder; the test extension is such a hook' }
 trap { PfTrap $_; continue }
 
 Add-Type @'
