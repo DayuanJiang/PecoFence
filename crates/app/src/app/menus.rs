@@ -29,7 +29,7 @@ const CMD_SHOW_FOLDER: u32 = 11;
 const CMD_NEW_SMART: u32 = 30;
 /// 「更新到 0.3.3」 while a newer version is known.
 const CMD_UPDATE: u32 = 31;
-/// 「恢复右键菜单里的 Windows 菜单项」, while they are off after a crash in a menu extension.
+/// 「恢复右键菜单里的 Windows 菜单项」, while they are off after three ends of the shell helper.
 const CMD_WINDOWS_MENU_ON: u32 = 32;
 const CMD_ITEM_OPEN: u32 = 100;
 const CMD_ITEM_LOCATION: u32 = 101;
@@ -496,7 +496,7 @@ impl App {
                 .icon(glyph::REFRESH)
                 .separator();
         }
-        // After a crash in a menu extension the item menus have no Windows part: the way back.
+        // After three ends of the shell helper the item menus have no Windows part: the way back.
         if self.windows_menu_off() {
             menu.item(
                 CMD_WINDOWS_MENU_ON,

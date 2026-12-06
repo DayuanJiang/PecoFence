@@ -316,8 +316,10 @@ each of the three once ever; `false` shows none, and Ctrl+Z on a fence still und
 `showTrayIcon` (「显示托盘图标」: PecoFence's icon in the notification area of the taskbar; `false`
 takes it out at once, and it comes back only while a notification of PecoFence shows and in the
 two states whose notice names the tray menu (no Peek shortcut can be registered; the item menus
-are without their Windows entries after a crash); starting PecoFence again or `settings open-ui`
-opens the settings window then, where 「退出 PecoFence」 is under the switch; default on),
+are without their Windows entries because the shell helper that builds them ended three times
+within ten minutes, until 「恢复右键菜单里的 Windows 菜单项」 in the tray menu turns them back on;
+a start after a crash keeps the entries); starting PecoFence again or `settings open-ui` opens
+the settings window then, where 「退出 PecoFence」 is under the switch; default on),
 `liveWallpaper.realtime` (「动态壁纸实时渲染」: Liquid Glass fences show the live wallpaper under
 them as it plays, where Windows lets PecoFence read the player's window (it does on Windows 11
 26H2); elsewhere, and with `false`, they show the still capture or the translucent pane as

@@ -3,7 +3,7 @@
 # restart of PecoFence and of Explorer, and everything the icon's menu had stays in reach with
 # the icon hidden: a second start opens the settings, the page has 「退出 PecoFence」, a
 # notification brings the icon for as long as it shows, and while the item menus wait to get
-# their Windows part back (after a crash in a menu extension) the icon stays, because the entry
+# their Windows part back (after three ends of the shell helper) the icon stays, because the entry
 # that brings it back is in its menu. The same while no Peek shortcut can be registered: that
 # notice says to use Peek from the tray menu.
 # A debug build (build.sh --debug, run.sh --bin target/wintest-bin-debug): the page is read over
@@ -213,7 +213,7 @@ $ms = TrayWait $false
 Check 'a shortcut works again and the icon is hidden again' ($ms -ge 0 -and [bool](T6Log 'peek hotkey registered') -and [bool](T6Log 'tray icon shown or hidden.*shown=false.*why="peek shortcut"')) "gone after $ms ms; log: $(T6Log 'tray icon shown or hidden')"
 Pf settings set featureTips false | Out-Null
 
-Case 'the way back after a crash in a menu extension'
+Case 'the way back after three ends of the shell helper'
 # The marker three deaths of the shell helper leave, with the module's name in it (an empty one
 # is an earlier version's and is removed at the start): the notice then says the Windows entries
 # come back from the tray menu, so the icon is there until they are back, whatever the switch says.

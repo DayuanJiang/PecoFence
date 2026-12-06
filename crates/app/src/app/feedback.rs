@@ -543,11 +543,12 @@ impl App {
         if !self.state.config.settings.show_tray_icon {
             self.apply_tray_wanted("item menus are without the Windows part");
         }
-        // What the user can do comes first, the file last. Windows' banner shows 4 lines of
+        // What the user can do comes first, the file last ({0} is another program's file or
+        // the helper's own, so the sentence names no owner). Windows' banner shows 4 lines of
         // about 36 Latin or 18 Chinese characters and cuts the rest: keep every language
         // inside that with a 24-character file name (`i18n` tests the length).
         self.toast(pecofence_core::i18n::format(
-            "右键菜单里的 Windows 菜单项已暂时关闭，可以在托盘菜单里恢复。上次因其他程序的 {0} 出错而关闭。",
+            "右键菜单里的 Windows 菜单项已暂时关闭，可以在托盘菜单里恢复。建菜单时 {0} 连续出错。",
             &[module.to_string()],
         ));
     }
