@@ -268,6 +268,15 @@ pub fn wake_on_save_failure(control: pecofence_platform::HWND) {
 fn saver_for(store: &ConfigStore) -> ConfigSaver {
     let files = store.clone();
     let done = move |took: std::time::Duration, result: &Result<(), SaveError>| {
+        // Debug builds: `PECOFENCE_TEST_SLOW_SAVE_MS` keeps every save that much longer on the
+        // saver thread, as a busy disk does: whoever waits for the files waits for it too.
+        #[cfg(debug_assertions)]
+        if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_SAVE_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         let ms = crate::share_log::millis(took);
         let primary = files.primary_path();
         match result {
