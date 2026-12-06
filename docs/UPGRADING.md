@@ -223,6 +223,10 @@ folder does not play, a radio is refused, the media keys stay with the other pro
 whose `network` names a `*.` host does not start at all there. Nothing of it is lost: back in the
 later version it works as before, with the folders that were picked.
 
+This also applies to offline image previews. A plugin can save the original image path and
+request a fresh URL when the page reopens. See the [Web plugin image preview contract](FEATURES.md#web-插件预览本地图片)
+for the per-fence folder grant and supported file types.
+
 ## Going back to an earlier version from a later one
 
 Versions after 0.3.1 record at every save which version made it (`savedBy` in
