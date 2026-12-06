@@ -8,6 +8,10 @@
 #   run.sh --var Part=quit ...                               quit while Explorer is stuck: icons back
 $PfAllowLogErrors = $true
 if (-not $Part) { $Part = 'freeze' }
+# Part quit ends PecoFence while Explorer's desktop thread is stopped on purpose: at its end PecoFence
+# waits for Explorer to show its desktop icons again, 4 s at most, by design, and the guard takes
+# that wait for what it is (guard.ps1, $PfAllowEndWait). Every other stall still fails the part.
+if ($Part -eq 'quit') { $PfAllowEndWait = 'the steps quit PecoFence while Explorer is stuck on purpose' }
 
 Add-Type @'
 using System; using System.Threading; using System.Diagnostics; using System.Collections.Generic;
