@@ -113,6 +113,7 @@ fn shell_rows(entries: &[Entry], own: &[(&'static str, u32)]) -> Vec<MenuRow> {
             radio: e.radio,
             default: e.default,
             icon: e.icon.as_ref().and_then(|p| Some((p.w, p.h, p.pixels()?))),
+            mark: e.mark,
             sub: e.sub.as_ref().map(|s| (s.id, shell_rows(&s.entries, &[]))),
         });
     }
