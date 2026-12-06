@@ -7,12 +7,32 @@
 
 use crate::bindings::*;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// Windows marks a window "not responding" after 5 s without messages. `PECOFENCE_HANG_MS`
 /// sets another time: the desktop tests ask for 300, so that every stall a user would feel is
 /// written down with its stack, and the kit fails the job (scripts/wintest/guard.ps1).
+///
+/// With `PECOFENCE_HANG_MS` set the watch is also sharper in two ways, for the tests alone (a
+/// released build has the 5 s, the sent message and a look every second, and ends itself
+/// only by those):
+/// - it asks again a tenth of the time after an answer (30 ms at 300), where it waited half
+///   the time: a stall of 300 to 450 ms was written down only when a look happened to fall
+///   into its first part (one of 380 ms was not), and now every stall from about 330 ms on is;
+/// - it asks by a posted message (`answer_probe`), which the thread answers only by taking
+///   messages from its queue, as it does for input and painting. A sent message is also
+///   answered while the thread waits somewhere that serves sent messages alone (a call into
+///   another process' COM object), with the windows standing still. A menu, a dialog and a
+///   move or size loop take posted messages and answer both.
 const HANG_MS: u32 = 5000;
+/// The posted probe: its registered message (0: the watch asks by a sent message), the
+/// number of the newest one the window procedure took, and the event set at that.
+static PROBE_MESSAGE: AtomicU32 = AtomicU32::new(0);
+static PROBE_TAKEN: AtomicUsize = AtomicUsize::new(0);
+static PROBE_EVENT: AtomicUsize = AtomicUsize::new(0);
+/// `GetLastError` after a message for a window that no longer exists.
+const ERROR_INVALID_WINDOW_HANDLE: u32 = 1400;
 /// A UI thread still stuck inside another program's module after this many one-second checks
 /// in a row (after the first five seconds) ends the process. A count and no clock: a PC that
 /// slept through a check has failed one check, however long it slept.
@@ -55,15 +75,48 @@ pub fn start(hwnd: HWND) {
         GetCurrentThreadId()
     };
     let hwnd = hwnd.0 as usize;
-    let hang_ms = (std::env::var("PECOFENCE_HANG_MS").ok())
+    let asked_ms = (std::env::var("PECOFENCE_HANG_MS").ok())
         .and_then(|ms| ms.parse::<u32>().ok())
-        .filter(|ms| (50..=60_000).contains(ms))
-        .unwrap_or(HANG_MS);
+        .filter(|ms| (50..=60_000).contains(ms));
+    let hang_ms = asked_ms.unwrap_or(HANG_MS);
+    // The tests' watch asks by a posted message (see `HANG_MS`).
+    let posted = asked_ms.is_some() && {
+        // SAFETY: plain FFI calls; the name is a wide literal.
+        let (message, event) = unsafe {
+            (
+                RegisterWindowMessageW(windows_core::w!("PecoFence.HangProbe")),
+                CreateEventW(None, false, false, windows_core::PCWSTR::null()),
+            )
+        };
+        PROBE_EVENT.store(event.0 as usize, Ordering::Relaxed);
+        PROBE_MESSAGE.store(message, Ordering::Relaxed);
+        message != 0 && !event.0.is_null()
+    };
     let _ = std::thread::Builder::new()
         .name("hang watch".into())
-        .spawn(move || watch(HWND(hwnd as *mut _), thread, (low, high), hang_ms));
+        .spawn(move || watch(HWND(hwnd as *mut _), thread, (low, high), hang_ms, posted));
     // Marks the log as one of a version that also writes `process exiting` when it ends.
     tracing::info!(hang_ms, "hang watch started");
+    if posted {
+        tracing::debug!(
+            "hang watch: asks by a posted message, a tenth of the time after each answer"
+        );
+    }
+}
+
+/// The window procedure's part of the posted probe: whether `msg` is the probe, which is
+/// answered by having been taken from the queue (`seq` is its number, the message's wParam).
+pub fn answer_probe(msg: u32, seq: usize) -> bool {
+    let probe = PROBE_MESSAGE.load(Ordering::Relaxed);
+    if probe == 0 || msg != probe {
+        return false;
+    }
+    PROBE_TAKEN.fetch_max(seq, Ordering::Relaxed);
+    // SAFETY: the event was made in `start` and is never closed.
+    unsafe {
+        let _ = SetEvent(HANDLE(PROBE_EVENT.load(Ordering::Relaxed) as *mut _));
+    }
+    true
 }
 
 /// Whether `hwnd` answered a WM_NULL within `ms`; `None` when the window is gone.
@@ -88,14 +141,56 @@ fn answers(hwnd: HWND, ms: u32) -> Option<bool> {
     (unsafe { GetLastError() } == ERROR_TIMEOUT as u32).then_some(false)
 }
 
-fn watch(hwnd: HWND, thread: u32, stack: (u64, u64), hang_ms: u32) {
-    let elapsed_ms = |since: Instant| since.elapsed().as_millis() as u64;
+/// Whether the thread of `hwnd` took a posted probe from its queue within `ms`; `None` when
+/// the window is gone. A probe that was not taken stays in the queue and is taken later: only
+/// the number tells whether this one was.
+fn takes_posted(hwnd: HWND, ms: u32) -> Option<bool> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed) + 1;
+    let probe = PROBE_MESSAGE.load(Ordering::Relaxed);
+    let event = HANDLE(PROBE_EVENT.load(Ordering::Relaxed) as *mut _);
+    // SAFETY: plain FFI calls.
+    unsafe {
+        if !PostMessageW(Some(hwnd), probe, WPARAM(seq), LPARAM(0)).as_bool() {
+            // A full queue (ten thousand messages not taken) is no answer either.
+            return (GetLastError() != ERROR_INVALID_WINDOW_HANDLE).then_some(false);
+        }
+    }
+    let asked = Instant::now();
     loop {
-        // Asked again within half the time, so that a stall of that length is not missed
-        // between two asks.
-        std::thread::sleep(Duration::from_millis(u64::from((hang_ms / 2).min(1000))));
+        if PROBE_TAKEN.load(Ordering::Relaxed) >= seq {
+            return Some(true);
+        }
+        let left = ms.saturating_sub(asked.elapsed().as_millis() as u32);
+        if left == 0 {
+            return Some(false);
+        }
+        // SAFETY: plain FFI call on the event made in `start`.
+        unsafe { WaitForSingleObject(event, left) };
+    }
+}
+
+fn watch(hwnd: HWND, thread: u32, stack: (u64, u64), hang_ms: u32, posted: bool) {
+    let elapsed_ms = |since: Instant| since.elapsed().as_millis() as u64;
+    let answers = |ms: u32| {
+        if posted {
+            takes_posted(hwnd, ms)
+        } else {
+            answers(hwnd, ms)
+        }
+    };
+    // Asked again within half the time (a second at most), so that a stall of that length is
+    // not missed between two asks; the tests ask a tenth of the time after an answer, so that
+    // none much over the time is (see `HANG_MS`).
+    let pause = if posted {
+        hang_ms / 10
+    } else {
+        (hang_ms / 2).min(1000)
+    };
+    loop {
+        std::thread::sleep(Duration::from_millis(u64::from(pause)));
         let started = Instant::now();
-        match answers(hwnd, hang_ms) {
+        match answers(hang_ms) {
             Some(true) => continue,
             None => return,
             Some(false) => {}
@@ -110,7 +205,7 @@ fn watch(hwnd: HWND, thread: u32, stack: (u64, u64), hang_ms: u32) {
         let frames = thread_stack(thread, stack);
         tracing::warn!(stack = %frames.join("\n"), "UI thread stack");
         let mut failed = 0u32;
-        while answers(hwnd, 1000) == Some(false) {
+        while answers(1000) == Some(false) {
             failed += 1;
             if failed.is_multiple_of(END_AFTER_CHECKS) {
                 end_if_stuck_in_other_module(thread, stack, name);
