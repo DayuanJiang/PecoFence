@@ -216,8 +216,9 @@ if ($Part -eq 'D') {
     PfStallBegin 'the first Settings open of this process keeps the UI thread 0.3 s before WebView2 starts (the debug hook PECOFENCE_TEST_SLOW_WEBVIEW_MS), standing in for files Windows has not read'
     [Fb300]::Start('W')
     Pf settings open-ui | Out-Null
-    $ms = Fb300Watch 'W'
+    # The 0.3 s lie inside that command line call (it returns when the UI thread answers again).
     PfStallEnd
+    $ms = Fb300Watch 'W'
     $order = [Fb300]::Order()
     $slow = Fb300BrowserStartMs
     Check "$($script:Fb300N): the browser's start kept the UI thread for 300 ms or more (a debug build)" ($slow -ge 300) "$slow ms"

@@ -54,9 +54,10 @@ if (-not $Part) { $Part = 'EHWTCLPR' }
 # For the UI thread guard each of these menus is a marked stretch (PfStallBegin, PfStallEnd), from
 # its right-click or key to its close: ShOpen takes the reason as its second argument and begins
 # the stretch right before the click (part R, which clicks with RClickAt, begins it in front of
-# that), and the steps end it when the menu is closed: PecoFence writes the time the menu's
-# command took then. Everything else is judged as in any job: the starts, the menus of a helper
-# that is running and free, the chosen entries, the quits.
+# that; a fault in a submenu begins it at the submenu), and the steps end it when the menu is
+# closed: PecoFence writes the time the menu's command took then. Everything else is judged as
+# in any job: the starts, the menus of a helper that is running and free (the one the tray entry
+# starts among them), the chosen entries, the quits.
 trap { PfTrap $_; continue }
 
 $ExtDir = "$PfRun\ext"
@@ -210,12 +211,15 @@ function Cell($entry, $kind, $way = 'file') {
   $texts = 'no menu asked'; $sub = ''; $ms = 0; $subMs = 0
   # The menu of the fault waits for the helper on purpose: until the helper says that it crashes
   # (a new helper has to start first when the one of the start crashed in DllMain), or the 5 s of
-  # a menu and the 2 s of a submenu when it hangs. InvokeCommand faults in the chosen entry, after
-  # a menu that the helper built as any other: nothing waits for that, and no stretch is marked.
-  $stall = if ($entry -eq 'InvokeCommand') { '' } else { "$($label): the menu waits for the shell helper in which the test extension $(if ($kind -eq 'hang') { 'hangs: the 5 s of a menu, the 2 s of a submenu' } else { 'crashes' })" }
+  # a menu when it hangs. HandleMenuMsg faults when the submenu opens: its menu is built as any
+  # other, and the stretch begins at the submenu (2 s when it hangs). InvokeCommand faults in the
+  # chosen entry, after a menu that the helper built as any other: nothing waits for that, and no
+  # stretch is marked.
+  $stall = if ($entry -in 'InvokeCommand', 'HandleMenuMsg') { '' } else { "$($label): the menu waits for the shell helper in which the test extension $(if ($kind -eq 'hang') { 'hangs: the 5 s of a menu' } else { 'crashes' })" }
+  $subStall = "$($label): the submenu waits for the shell helper in which the test extension $(if ($kind -eq 'hang') { 'hangs: the 2 s of a submenu' } else { 'crashes' })"
   if ($way -ne 'start') {
     $m = ShOpen $way $stall; $texts = ShTexts $m; $ms = $script:ShMs
-    if ($entry -eq 'HandleMenuMsg' -and $texts -match 'PF popup test') { $s = ShSub $m '^PF popup test'; $subMs = $script:ShMs; $sub = if ($s -ne [IntPtr]::Zero) { MenuTexts $s } else { 'no submenu' } }
+    if ($entry -eq 'HandleMenuMsg' -and $texts -match 'PF popup test') { PfStallBegin $subStall; $s = ShSub $m '^PF popup test'; $subMs = $script:ShMs; $sub = if ($s -ne [IntPtr]::Zero) { MenuTexts $s } else { 'no submenu' } }
     if ($entry -eq 'InvokeCommand' -and $texts -match 'PF fault test') {
       $p = MenuPoint $m '^PF fault test'
       if ($way -eq 'enter') { [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 400; [G]::Press(0x0D) } else { [G]::Click($p[0], $p[1]) }
@@ -321,9 +325,7 @@ if ($dll -and $Part -match 'T') {
   ExtSet 'fault.txt'
   ClearPfNotices; Start-Sleep -Milliseconds 1500; $picked = TrayPick 'Turn Windows entries'   # first the notice goes: it stands over the tray's hidden icons
   Start-Sleep -Milliseconds 800
-  # The tray entry started a new helper: this is its first menu, built without a prewarm.
-  $texts = ShTexts (ShOpen 'file' 'the menu waits for the shell helper that the tray entry started a moment ago: it builds its first menu without a prewarm'); ShClose
-  PfStallEnd
+  $texts = ShTexts (ShOpen 'file'); ShClose
   Check 'T the tray entry brings Windows'' entries back' ($picked -and -not (Test-Path $ShMarker) -and (ShWhole $texts)) "picked: $picked; marker there=$(Test-Path $ShMarker); built by $((ExtPids) -join ' '); menu: $texts"
 }
 

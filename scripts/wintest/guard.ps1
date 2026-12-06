@@ -63,12 +63,18 @@ function PfStallEnd() {
   $script:GuardStretch = $null
   Log 'UI thread guard: the stretch of the expected stall ends here'
 }
-# The reason of the marked stretch in which the stall or command of log line $line began, $ms
-# before the line was written ('' when it began outside every stretch, or the line has no time).
-function GuardExpected([string]$line, [double]$ms) {
+# The reason of the marked stretch in which the stall of log line $line began, $ms before the line
+# was written ('' when it began outside every stretch, or the line has no time). A command's line
+# comes when the command ends, and its time leaves out what it spent in a menu: with $overlap the
+# stretch counts when it has any part of the $ms before the line (a menu that waited inside the
+# stretch; a stall of the same command outside it has its own record and is judged by its begin).
+function GuardExpected([string]$line, [double]$ms, [bool]$overlap = $false) {
   if ($line -notmatch '^(\S+Z)\s') { return '' }
-  $began = [datetime]::Parse($Matches[1]).ToUniversalTime().AddMilliseconds(-$ms)
-  foreach ($s in $script:GuardStretches) { if ($began -ge $s.from.AddMilliseconds(-50) -and $began -le $s.to) { return $s.why } }
+  $at = [datetime]::Parse($Matches[1]).ToUniversalTime()
+  $began = $at.AddMilliseconds(-$ms)
+  foreach ($s in $script:GuardStretches) {
+    if ($began -le $s.to -and $(if ($overlap) { $at -ge $s.from } else { $began -ge $s.from.AddMilliseconds(-50) })) { return $s.why }
+  }
   return ''
 }
 
@@ -154,7 +160,7 @@ function GuardFindings() {
       $found += "stall of $total ms in command $cmd at $($frames -join ' < ')"
     } elseif ($l -match 'slow command ms=([\d.]+) command="?(\w+)' -and [double]$Matches[1] -ge $GuardMs -and -not ($PfAllowSlowCommands -and $Matches[2] -match $PfAllowSlowCommands)) {
       $took = [double]$Matches[1]; $name = $Matches[2]
-      $why = GuardExpected $l $took
+      $why = GuardExpected $l $took $true
       if ($why) {
         $script:GuardWaits += "command $name took $([math]::Round($took)) ms, in a stretch the steps marked: $why"
       } else {

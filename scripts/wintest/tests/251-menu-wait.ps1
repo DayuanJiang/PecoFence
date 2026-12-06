@@ -129,14 +129,18 @@ function ExtUnregister() {
 function LogNow($regex) { return @(Get-Content (PfLogPath) -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match $regex }) }
 function Num($line, $field) { if ("$line" -match " $field=(-?[0-9.]+)") { return [double]$Matches[1] }; return -1 }
 # One right-click on an icon: the wait measured from the click, and what the log says of it.
-function MenuWait($fence, $name) {
+# $stall: this menu waits on purpose, and that is why (the UI thread guard's stretch: from right
+# before the click to the menu's close).
+function MenuWait($fence, $name, $stall = '') {
   $before = @(LogNow 'popup menu closed').Count
   $pt = ItemPt $fence $name
+  if ($stall) { PfStallBegin $stall }
   $click = [MenuClock251]::RClickToMenu($pt[0], $pt[1], $script:PfPid, 20000)
   # The helper processes Windows runs for the menu's entries, while the menu is open.
   $script:MenuHosts = @(Get-Process dllhost -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
   Start-Sleep -Milliseconds 700
   [G]::Press(0x1B); Start-Sleep -Milliseconds 400; CloseMenus
+  if ($stall) { PfStallEnd }
   # The lines of this menu follow its `popup menu closed` line at once.
   for ($i = 0; $i -lt 25 -and @(LogNow 'popup menu closed').Count -le $before; $i++) { Start-Sleep -Milliseconds 200 }
   Start-Sleep -Milliseconds 300
@@ -190,14 +194,10 @@ if ($Part -match 'T') {
   $null = PfWaitLog 'shell menu prewarmed|shell menu prewarm failed|shell menu not prewarmed' 60
   Start-Sleep -Seconds 1
   $slowMenu = 'the icon menu waits for the shell helper, in which the test extension takes 0.4 s whenever a menu is built'
-  PfStallBegin $slowMenu
-  $null = MenuWait 'MW' 'mw 报告'
-  PfStallEnd
+  $null = MenuWait 'MW' 'mw 报告' $slowMenu
 
   Case 'T a slow menu extension'
-  PfStallBegin $slowMenu
-  $w = MenuWait 'MW' 'mw 报告'
-  PfStallEnd
+  $w = MenuWait 'MW' 'mw 报告' $slowMenu
   Log "T slow: click=$($w.click) ms | $($w.built -replace '^\S+\s+\S+\s+\S+\s+', '') | $($w.shown -replace '^\S+\s+\S+\s+\S+\s+', '')"
   Check 'T the menu waits for the slow extension' ($w.click -ge 400) "from the click to the menu: $($w.click) ms"
   $query = Num $w.built 'query_ms'
@@ -263,17 +263,18 @@ if ($Part -match 'U') {
   $menus = if ($Menus) { [int]$Menus } else { 60 }
   $points = @('mw 报告', 'mw 预算' | ForEach-Object { , (ItemPt 'MW' $_) })
   $seen = 0; $alive = $true
-  PfStallBegin 'every icon menu of this loop waits for the shell helper, in which the test extension loads and unloads its helper DLL for 0.4 s whenever a menu is built'
+  $slowMenu = 'the icon menu waits for the shell helper, in which the test extension loads and unloads its helper DLL for 0.4 s whenever a menu is built'
   for ($k = 0; $k -lt $menus -and $alive; $k++) {
     $pt = $points[$k % $points.Count]
+    PfStallBegin $slowMenu
     $click = [MenuClock251]::RClickToMenu($pt[0], $pt[1], $script:PfPid, 8000)
     if ($click -ge 0) { $seen++ }
     Start-Sleep -Milliseconds 120
     [G]::Press(0x1B); Start-Sleep -Milliseconds 150
+    PfStallEnd
     $alive = [bool](Get-Process -Id $script:PfPid -ErrorAction SilentlyContinue)
   }
   CloseMenus
-  PfStallEnd
   Start-Sleep -Seconds 2
   $crash = @(PfLogAll | Where-Object { $_ -cmatch 'CRASH \(|panicked' }) | Select-Object -Last 1
   $rounds = @(Get-Content "$ExtDir\calls.log" -ErrorAction SilentlyContinue | ForEach-Object { if ($_ -match 'host=pecofence(-shell)?\.exe .* loaded and unloaded (\d+) times') { [int]$Matches[2] } })
