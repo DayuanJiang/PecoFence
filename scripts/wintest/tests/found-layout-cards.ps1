@@ -193,6 +193,40 @@ if ($script:Scale -ne 1.0) {
   Check 'the next start shows them from %APPDATA% and no card about a layout' ((FenceTitles) -eq 'Desktop, Files and documents, Folders, Games, Programs, Work' -and (CardTitles) -notmatch 'layout' -and (Found).Count -eq 0) "cards: $(CardTitles); fences: $(FenceTitles)"
 }
 
+# 接着用 waits for the configuration's save on a thread of its own, which also copies the files.
+# Clicked twice while this first start's save is being written (a debug build keeps every save
+# 5 s with PECOFENCE_TEST_SLOW_SAVE_MS, as a busy disk does), and with a save that fails (this
+# process holds config.json open).
+Case 'W 接着用 twice while the save is being written; 接着用 when the save fails'
+if ($script:Scale -ne 1.0) {
+  Log "the buttons are clicked by their place at 100 %: not at scale $($script:Scale)"
+} else {
+  $PfAllowLogErrors = $true
+  $env:PECOFENCE_TEST_SLOW_SAVE_MS = '5000'
+  $c = FirstStartIn 'en' -Log
+  $r = Rect $c
+  [G]::Click($r.R - 76, $r.B - 32); Start-Sleep -Milliseconds 150; [G]::Click($r.R - 76, $r.B - 32); Start-Sleep -Milliseconds 900; ParkMouse 700 450
+  $mid = FenceTitles
+  Start-Sleep -Seconds 14
+  $taken = @(Found | Where-Object { $_ -match 'taken over' }).Count
+  Check 'twice: the layout waits for the save, then shows once, and no card follows' ($mid -eq 'Desktop, Files and documents, Folders, Programs' -and (FenceTitles) -eq 'Desktop, Files and documents, Folders, Games, Programs, Work' -and (Cards).Count -eq 0 -and $taken -eq 1) "a second after the clicks: $mid; then: $(FenceTitles); cards: $(CardTitles); taken over: $taken"
+  QuitUser
+  Remove-Item Env:\PECOFENCE_TEST_SLOW_SAVE_MS -ErrorAction SilentlyContinue
+  $c = FirstStartIn 'en' -Log
+  $r = Rect $c
+  Start-Sleep -Seconds 2
+  ClearPfNotices
+  $held = [IO.File]::Open("$AppData\config.json", 'Open', 'ReadWrite', 'None')
+  [G]::Click($r.R - 76, $r.B - 32); Start-Sleep -Milliseconds 900; ParkMouse 700 450
+  Start-Sleep -Seconds 4
+  $notes = @(PfNotices) -join ' | '
+  $shown = FenceTitles
+  QuitUser
+  $held.Close()
+  $ended = @(Get-Content -LiteralPath (UserLog) -Encoding UTF8 | Where-Object { $_ -match 'process exiting code=0' }).Count
+  Check 'the save fails: the layout shows, the tray says that changes cannot be saved, and PecoFence quits by itself' ($shown -match 'Games' -and $notes -match "can't be saved" -and $ended -eq 1) "fences: $shown; notices: $notes; ended by itself: $ended"
+}
+
 Case 'cleanup'
 QuitUser
 Remove-Item Env:\PECOFENCE_TEST_UI_LANGUAGE, Env:\PECOFENCE_USAGE_URL -ErrorAction SilentlyContinue

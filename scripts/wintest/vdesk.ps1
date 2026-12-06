@@ -105,6 +105,14 @@ function CloseToast() { [G]::Click(1556, 734); Start-Sleep -Milliseconds 500; [G
 # in a row, and one left over covered a fence in the next test file). Windows files a tray icon's
 # notices under an app id it makes (NotifyIconGeneratedAumid_<n>); its AppUserModelId key names
 # the exe (DisplayName pecofence.exe).
+# The texts of PecoFence's notices that Windows holds, on screen or in its notification center.
+function PfNotices() {
+  $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+  $ids = @(Get-ChildItem 'HKCU:\Software\Classes\AppUserModelId' -ErrorAction SilentlyContinue | Where-Object { (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DisplayName -match 'pecofence' } | ForEach-Object { $_.PSChildName })
+  $out = @()
+  foreach ($id in $ids) { try { foreach ($n in @([Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory($id))) { $out += (($n.Content.GetXml() -replace '<[^>]+>', ' ') -replace '\s+', ' ').Trim() } } catch { $out += "unreadable: $($_.Exception.Message)" } }
+  return @($out)
+}
 function ClearPfNotices() {
   $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
   $ids = @(Get-ChildItem 'HKCU:\Software\Classes\AppUserModelId' -ErrorAction SilentlyContinue | Where-Object { (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DisplayName -match 'pecofence' } | ForEach-Object { $_.PSChildName })

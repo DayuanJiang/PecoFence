@@ -338,6 +338,47 @@ if ($Part -match 'P') {
   Check '撤销 puts the layout back as it was before the restore' ($f.rect.x -eq 700 -and $f.rect.y -eq 520) "$($f.rect.x),$($f.rect.y)"
   Check 'the 「恢复快照前」 snapshot is gone again' (-not (HrSnap '恢复快照前')) "$((Snaps | ForEach-Object { $_.name }) -join '; ')"
   PfQuit
+  # An import waits for the configuration's save on a thread of its own. A second import while
+  # the first one's save is being written (a debug build keeps every save 3 s with
+  # PECOFENCE_TEST_SLOW_SAVE_MS, as a busy disk does), and an import whose save fails (this
+  # process holds config.json open).
+  Case 'P a second import while the first one''s save is being written; an import whose save fails'
+  $PfAllowLogErrors = $true
+  $env:PECOFENCE_TEST_SLOW_SAVE_MS = '3000'
+  PfStart -Lang zh-CN
+  $titles = { (@(PfJson fence list) | Where-Object { $_ -and $_.id } | ForEach-Object { $_.title } | Sort-Object) -join ', ' }
+  Pf fence create --title 'ImpA' --rect '420,120,300,200' | Out-Null
+  Pf config export "$PfRun\hr2-imp-a.json" | Out-Null
+  Pf fence create --title 'ImpB' --rect '760,120,300,200' | Out-Null
+  Pf fence delete 'ImpA' | Out-Null
+  Pf config export "$PfRun\hr2-imp-b.json" | Out-Null
+  Pf fence create --title 'ImpC' --rect '1100,120,300,200' | Out-Null
+  $first = Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'config', 'import', "$PfRun\hr2-imp-a.json" -RedirectStandardOutput "$PfRun\hr2-imp-first.txt" -PassThru -WindowStyle Hidden
+  Start-Sleep -Milliseconds 700
+  $second = "$(Pf config import "$PfRun\hr2-imp-b.json")"
+  $first.WaitForExit(30000) | Out-Null
+  $firstOut = "$(Get-Content "$PfRun\hr2-imp-first.txt" -Raw -ErrorAction SilentlyContinue)"
+  $now = & $titles
+  Check 'both imports say they changed the layout, without a warning' ($firstOut -match '"changed":\s*true' -and $second -match '"changed":\s*true' -and "$firstOut$second" -notmatch 'warning') "first: $($firstOut -replace '\s+', ' '); second: $($second -replace '\s+', ' ')"
+  Check 'the fences are those of the second file, each once' ($now -match 'ImpB' -and $now -notmatch 'ImpA|ImpC' -and @($now -split ', ' | Group-Object | Where-Object { $_.Count -gt 1 }).Count -eq 0) "$now"
+  Start-Sleep -Seconds 5
+  PfQuit
+  $env:PECOFENCE_TEST_SLOW_SAVE_MS = $null
+  PfStart -Lang zh-CN
+  Check 'the next start shows the same fences: no save was lost' ((& $titles) -eq $now) "$(& $titles)"
+  ClearPfNotices
+  $was = [IO.File]::ReadAllText("$PfApp\config\config.json")
+  $held = [IO.File]::Open("$PfApp\config\config.json", 'Open', 'ReadWrite', 'None')
+  $failed = "$(Pf config import "$PfRun\hr2-imp-a.json")"
+  Start-Sleep -Seconds 3
+  $notes = @(PfNotices) -join ' | '
+  $shown = & $titles
+  PfQuit
+  $gone = -not (PfAlive)
+  $held.Close()
+  $onDisk = [IO.File]::ReadAllText("$PfApp\config\config.json")
+  Check 'an import whose save fails: the reply says applied but not saved, and the tray says 配置无法保存' ($failed -match 'applied but not saved' -and $notes -match '配置无法保存') "reply: $($failed -replace '\s+', ' '); notices: $notes"
+  Check 'its fences show, config.json is the one from before, and PecoFence quits' ($shown -match 'ImpA' -and $shown -notmatch 'ImpB' -and $onDisk -eq $was -and $gone) "fences: $shown; quit: $gone"
   $env:PECOFENCE_WEBVIEW_ARGS = $null
 }
 
