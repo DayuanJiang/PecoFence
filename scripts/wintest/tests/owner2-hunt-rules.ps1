@@ -17,6 +17,9 @@
 #                             after a restore has 撤销; no smart fence among a rule's targets
 # Without --var every part but P runs (about 4 minutes).
 if (-not $Part) { $Part = 'SINLXRKUDBGFZ' }
+# Parts K and U hold the configuration files open across a start: PecoFence waits for them, 10 s
+# at most, before it starts without them, by design. The guard takes that wait off the start's time.
+if ($Part -match '[KU]') { $PfAllowLockedStart = 'parts K and U hold the configuration files open across a start' }
 $HrCfg = "$PfApp\config\config.json"
 function HrClean() { Get-ChildItem -LiteralPath $PfDesk -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'hr2-*' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue }
 function HrUtf8($path, $text) { [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding($false))) }

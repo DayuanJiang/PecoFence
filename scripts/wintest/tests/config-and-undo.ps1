@@ -2,6 +2,10 @@
 # watchdog checks of C14 are in watchdog-restart.ps1). One job, about 5 minutes.
 # The C5 part moves the Desktop folder to another C: folder and back at its end.
 $PfAllowLogErrors = $true
+# S16 holds the configuration files open across a start (3 s, then 15 s): PecoFence waits for
+# them, 10 s at most, before it starts without them, by design. The guard takes that wait off
+# the start's time.
+$PfAllowLockedStart = 'the S16 steps hold the configuration files open across a start'
 
 # ---- S16 config files held open at a start
 Add-Type @'
