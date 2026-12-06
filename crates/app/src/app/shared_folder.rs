@@ -15,8 +15,12 @@
 //!    after all, or refuse it, the folder of step 1 gets its name back and this run goes on
 //!    as every version before;
 //! 4. after step 1, the files go into the real folder and every one is compared with its
-//!    copy; a failure ends as in 3. When both folders hold a layout the user made, nothing is
-//!    copied: the real one goes on and the card 「找到了你之前的布局」 asks once (`welcome.rs`).
+//!    copy; a failure ends as in 3. When both folders hold a layout the user made, the one
+//!    saved last shows and the card 「找到了你之前的布局」 asks once about the other
+//!    (`welcome.rs`). The real folder's is the later one: nothing is copied. The Store
+//!    edition's own is the later one: the real folder's config.json is copied aside
+//!    ([`ASIDE`]) and the own layout is taken over as the card's 「接着用」 does it, before
+//!    the first fence shows (`App::create`).
 //!
 //! `--portable` keeps its folder beside the program.
 
@@ -26,6 +30,9 @@ use pecofence_core::found_layout::{Candidate, Edition, Share, share};
 
 /// The name the Store edition's own folder of before keeps beside its old one.
 const KEPT: &str = "PecoFence.before-shared";
+/// The folder in %APPDATA%\PecoFence that keeps the config.json which was there before the
+/// Store edition's own layout, saved later, came in.
+const ASIDE: &str = "before-shared";
 /// The file of step 3, removed again at once.
 const PROBE: &str = "shared-folder.probe";
 
@@ -52,9 +59,9 @@ fn copy_folder(from: &Path, to: &Path) -> std::io::Result<usize> {
     entries.iter().map(copy).sum()
 }
 
-/// The steps of the module. Returns the Store edition's own layout of before when the card
-/// has to ask about it.
-pub(super) fn share_folder() -> Option<Candidate> {
+/// The steps of the module. Returns the layout the card has to ask about and, when the Store
+/// edition's own layout was saved last, that layout: it is taken over at this start.
+pub(super) fn share_folder() -> Option<(Candidate, Option<Candidate>)> {
     let own = shell::local_app_data().ok()?.0.join(STORE_FOLDER);
     let kept = own.with_file_name(KEPT);
     let shared = shell::roaming_app_data().ok()?.0.join("PecoFence");
@@ -116,13 +123,35 @@ pub(super) fn share_folder() -> Option<Candidate> {
         return None;
     }
     let ours = look("own folder", Edition::StoreOwn, Some(kept.clone()));
-    let theirs = look("shared folder", Edition::StoreOwn, Some(shared.clone()));
+    let theirs = look("shared folder", Edition::Shared, Some(shared.clone()));
     let config = |dir: &Path| std::fs::read(dir.join("config.json")).ok();
     let same = config(&kept) == config(&shared);
-    let outcome = share(ours.is_some(), theirs.is_some(), same);
+    let saved = |found: &Option<Candidate>| found.as_ref().map(|layout| layout.saved);
+    let outcome = share(saved(&ours), saved(&theirs), same);
     tracing::info!(?outcome, kept = %kept.display(), "shared folder: the Store edition's own folder of before keeps this name");
     match outcome {
-        Share::Ask => return ours,
+        Share::AskAboutOwn => return Some((ours?, None)),
+        Share::AskAboutShared => {
+            let aside = shared.join(ASIDE);
+            let copied = std::fs::create_dir_all(&aside).and_then(|()| {
+                std::fs::copy(shared.join("config.json"), aside.join("config.json"))
+            });
+            tracing::info!(
+                ?copied,
+                "shared folder: the config.json that was there kept aside before the Store edition's own layout comes in"
+            );
+            // Not kept aside: nothing is replaced, as when the shared folder's was saved last.
+            return match copied {
+                Ok(_) => Some((
+                    Candidate {
+                        dir: aside.to_string_lossy().into_owned(),
+                        ..theirs?
+                    },
+                    ours,
+                )),
+                Err(_) => Some((ours?, None)),
+            };
+        }
         Share::KeepShared => {}
         Share::Copy => {
             let copied = copy_folder(&kept, &shared)
@@ -143,6 +172,9 @@ impl App {
     /// 「不用」, × or the card's 30 seconds on the Store edition's question: its own layout of
     /// before stays as a snapshot (the other answer keeps the shared one, as an import does).
     pub(super) fn keep_store_layout(&mut self, found: &Candidate) {
+        if found.edition != Edition::StoreOwn {
+            return;
+        }
         let file = Path::new(&found.dir).join("config.json");
         let name = pecofence_core::i18n::text("微软商店版原来的布局");
         let kept = pecofence_core::ConfigStore::parse_file(&file)

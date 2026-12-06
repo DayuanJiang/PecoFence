@@ -83,15 +83,22 @@ the update:
   was before the update. Windows removes it together with the package folder when the
   Store app is uninstalled.
 - When `%APPDATA%\PecoFence` already holds a layout of your own (you used the installer's
-  copy or the ZIP as well), nothing is copied. The layout of `%APPDATA%\PecoFence` shows,
-  and the card 「找到了你之前的布局」 asks once whether to go on with the Store edition's
-  earlier one. 「接着用」 brings it over as described under "What 「接着用」 does": the
-  layout that was on screen becomes the snapshot 「导入配置前」, the daily backups of
-  `%APPDATA%\PecoFence` stay, and the Store edition's earlier backups stay in the folder
-  `PecoFence.before-shared`. 「不用」, × or 30 seconds without an answer keep what is on
-  screen, and the Store edition's earlier fences are saved, with the icons put into them,
-  as the snapshot 「微软商店版原来的布局」 (Settings › 布局与备份); its rules, settings and
-  plugins stay in the folder `PecoFence.before-shared`.
+  copy or the ZIP as well), the layout that was saved last shows, and the card
+  「找到了你之前的布局」 asks once about the other one; it says which one is on screen.
+  - The layout of `%APPDATA%\PecoFence` was saved last: nothing is copied. 「接着用」 brings
+    the Store edition's earlier layout over as described under "What 「接着用」 does": the
+    layout that was on screen becomes the snapshot 「导入配置前」, the daily backups of
+    `%APPDATA%\PecoFence` stay, and the Store edition's earlier backups stay in the folder
+    `PecoFence.before-shared`. 「不用」, × or 30 seconds without an answer keep what is on
+    screen, and the Store edition's earlier fences are saved, with the icons put into them,
+    as the snapshot 「微软商店版原来的布局」 (Settings › 布局与备份); its rules, settings and
+    plugins stay in the folder `PecoFence.before-shared`.
+  - The Store edition's own layout was saved last: it is taken over before the first fence
+    shows. The config.json that was in `%APPDATA%\PecoFence` is copied to
+    `%APPDATA%\PecoFence\before-shared\config.json` first, and its fences become the
+    snapshot 「导入配置前」; the daily backups there stay. 「接着用」 on the card brings
+    that layout back whole (fences, rules, settings), and the Store edition's becomes a
+    snapshot 「导入配置前」 in turn. 「不用」, × or 30 seconds leave everything as it is.
 - When the folder cannot get its other name (another program holds one of its files open),
   when `%APPDATA%\PecoFence` cannot be written or a file cannot be copied, the Store
   edition goes on with its own folder as before and tries again at the next start. The log

@@ -194,7 +194,7 @@ impl App {
         // The one daily backup here holds the fences this first start made. Not so in the
         // folder the Store edition shares from now on: the backups there are the setup
         // edition's and stay, and the Store edition's own stay in its folder of before.
-        let shared = found.edition == Edition::StoreOwn;
+        let shared = matches!(found.edition, Edition::StoreOwn | Edition::Shared);
         if !shared
             && let Err(error) = std::fs::remove_dir_all(to.join("backups"))
             && error.kind() != std::io::ErrorKind::NotFound

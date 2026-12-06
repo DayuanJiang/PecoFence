@@ -11,12 +11,15 @@
 #   Part E  an existing Store user: the released files first (used: tabs, a folder fence, a
 #           rule, plugin fences, a snapshot, a theme file, seven backups), then the build under
 #           test; a save; the setup edition; back to 0.5.6; the package removed.
-#   Part B  both folders hold a used layout: the card and its four answers.
+#   Part B  both folders hold a used layout: the one saved last shows, the card asks about the
+#           other one. B1, B2: the real folder's saved last (接着用, 不用; x, 30 seconds);
+#           B3, B4: the Store edition's own saved last (the same four answers).
 #   Part F  the copy made to fail: a file of the own folder held open, the real folder not
 #           writable, a file of the real folder held open.
 #   Part G  the probe sent to the package folder (a DEBUG build in extra\bin-debug, started
 #           with pf's user variable PECOFENCE_TEST_PROBE_PRIVATE).
-#   Part L  the card of Part B in each of the eleven languages (crops).
+#   Part L  the card of Part B in each of the eleven languages (crops): L1 the real folder's
+#           layout saved last, L2 the Store edition's own.
 # English interface, 1600x900 at 100 %. Manual: the box needs an administrator first (pf may not
 # write HKCU\...\Run, usage reports cannot leave the box, developer mode on), as found-layout.ps1.
 #   run.sh --extra <dir> --var Part=M [--var Era=before] scripts/wintest/tests/config-one-place.ps1
@@ -535,8 +538,9 @@ function PartE() {
   QuitAny | Out-Null
 }
 
-# ---- Parts B, L: both folders hold a used layout
-function BuildBoth() {
+# ---- Parts B, L: both folders hold a used layout. $newer: 'setup' (the real folder's layout
+# was saved last) or 'store' (the Store edition's own was: it made one more fence afterwards).
+function BuildBoth($newer = 'setup') {
   CleanAll
   Released | Out-Null
   Register $Old | Out-Null
@@ -549,6 +553,16 @@ function BuildBoth() {
   CloseCards
   UseLite (CliOf 'setup') 'Setup' $Real
   QuitAny | Out-Null
+  if ($newer -eq 'store') {
+    Start-Sleep -Seconds 2
+    StartEd 'store' | Out-Null
+    CloseCards
+    $t = [DateTime]::UtcNow
+    Cx (CliOf 'store') fence create --title 'Store D' --rect '800,420,300,200' | Out-Null
+    WaitSaved $Own $t | Out-Null
+    QuitAny | Out-Null
+  }
+  Remove-Item -Recurse -Force "$PfRun\saved" -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force "$PfRun\saved" | Out-Null
   Copy-Item $Own "$PfRun\saved\own" -Recurse
   Copy-Item $Real "$PfRun\saved\real" -Recurse
@@ -562,81 +576,115 @@ function RestoreBoth([switch]$OwnOnly) {
   Copy-Item "$PfRun\saved\own" $Own -Recurse
   if (-not $OwnOnly) { Copy-Item "$PfRun\saved\real" $Real -Recurse }
 }
-function Answer($tag, $how) {
+function SavedAt($file) { return (Get-Item -LiteralPath $file).LastWriteTimeUtc.ToString('HH:mm:ss') }
+# Restores the snapshot of that name (the one taken last when two have it) and says what shows.
+function Back($scli, $name) {
+  $id = (@(CxJson $scli snapshot list) | Where-Object { $_.name -eq $name } | Sort-Object ts | Select-Object -Last 1).id
+  Cx $scli snapshot restore $id | Out-Null
+  Start-Sleep -Seconds 3
+  $items = ((@(CxJson $scli item list) | Where-Object { $_ -and $_.name -match 'Notes B|Report A' } | ForEach-Object { "$($_.name) in $($_.fenceTitle)" } | Sort-Object) -join ', ')
+  return "fences: $(Titles $scli); items: $items"
+}
+function Answer($newer, $tag, $how) {
   trap { PfTrap $_; continue }
-  Case "B $tag"
+  $on = if ($newer -eq 'store') { 'Store' } else { 'Setup' }
+  $other = if ($newer -eq 'store') { 'Setup' } else { 'Store' }
+  $t = "$newer newer, $tag"
+  Case "B $t"
   RestoreBoth
-  $ownFiles = @(TreeList $Own); $realFiles = @(TreeList $Real)
+  $ownFiles = @(TreeList $Own)
+  $realHash = (Get-FileHash "$Real\config.json").Hash
+  $times = "own config.json saved $(SavedAt "$Own\config.json"), real config.json saved $(SavedAt "$Real\config.json")"
   $scli = CliOf 'store'
   $h = StartEd 'store'
   $c = WaitCard $TFound 15
-  $text = if ($c -ne [IntPtr]::Zero) { CardText $c "b-$tag-card" } else { '' }
+  $text = if ($c -ne [IntPtr]::Zero) { CardText $c "b-$newer-$tag-card" } else { '' }
   $t1 = Titles $scli
   ParkMouse
-  Shot "b-$tag-1-card"
+  Shot "b-$newer-$tag-1-card"
   $s = @(Shared)
-  Check "$($tag): the card asks; the layout of the real folder is on screen; nothing was copied" ($c -ne [IntPtr]::Zero -and (Cards).Count -eq 1 -and $t1 -match 'Setup A' -and $t1 -notmatch 'Store A' -and [IO.File]::ReadAllText("$Real\config.json") -notmatch 'Store A' -and (BackupNames $Real) -eq (BackupNames "$PfRun\saved\real") -and @($s -match '^the Store edition.s own folder of before keeps this name outcome=Ask').Count -eq 1) "cards: $(CardTitles); fences: $t1; backups: $(BackupNames $Real); $($s -join ' | ')"
-  Check "$($tag): it says that both editions share one layout now, names the Store edition's earlier one with its fences and when it was saved" ($text -match 'shares one layout' -and $text -match 'fences: 6' -and $text -match 'last saved: \d{4}-\d\d-\d\d \d\d:\d\d' -and $text -match 'snapshot') $text
-  Check "$($tag): the own folder of before is kept under its other name, byte for byte" ((SameLines $ownFiles (TreeList $Kept)) -and -not (Test-Path $Own)) (Places)
+  $want = if ($newer -eq 'store') { 'AskAboutShared' } else { 'AskAboutOwn' }
+  Check "$($t): the layout saved last is on screen ($on A, B, C), the card asks about the other one" ($c -ne [IntPtr]::Zero -and (Cards).Count -eq 1 -and $t1 -match "$on A" -and $t1 -notmatch "$other A" -and @($s -match "^the Store edition.s own folder of before keeps this name outcome=$want").Count -eq 1) "$times; cards: $(CardTitles); fences: $t1; $($s -join ' | ')"
+  $says = if ($newer -eq 'store') { $text -match 'On screen: the Store edition' -and $text -match 'installed edition.s layout: fences: 6' -and $text -match 'Keep using the installed edition' } else { $text -match 'On screen: the installed edition' -and $text -match 'Store edition.s earlier layout: fences: 6' -and $text -match 'Keep using the Store edition' }
+  Check "$($t): the card says which layout is on screen and which one it offers, with its fences and when it was saved" ($says -and $text -match 'last saved: \d{4}-\d\d-\d\d \d\d:\d\d' -and $text -match 'snapshot') $text
+  Check "$($t): the own folder of before is kept under its other name, byte for byte" ((SameLines $ownFiles (TreeList $Kept)) -and -not (Test-Path $Own)) (Places)
+  if ($newer -eq 'store') {
+    $aside = "$Real\before-shared\config.json"
+    $same = (Test-Path $aside) -and (Get-FileHash $aside).Hash -eq $realHash
+    $snaps = Snapshots $scli
+    $bk = BackupNames $Real
+    Check "$($t): before the Store edition's layout came in, the real folder's config.json was copied aside byte for byte, its layout is the snapshot Before import, and its backups are still there" ($same -and $snaps -match 'Before import' -and $snaps -match 'snap of Setup' -and $bk -eq (BackupNames "$PfRun\saved\real") -and @($s -match '^the config\.json that was there kept aside .*copied=Ok').Count -eq 1) "aside copy same=$same; snapshots: $snaps; backups: $bk"
+  } else {
+    Check "$($t): nothing was copied into the real folder" ([IO.File]::ReadAllText("$Real\config.json") -notmatch 'Store A' -and (BackupNames $Real) -eq (BackupNames "$PfRun\saved\real") -and -not (Test-Path "$Real\before-shared")) "backups: $(BackupNames $Real)"
+  }
   $t0 = Get-Date
   & $how $c
   $gone = WaitNoCard $TFound 45
   $secs = [int]((Get-Date) - $t0).TotalSeconds
   Start-Sleep -Seconds 5
   ParkMouse
-  Shot "b-$tag-2-answered"
+  Shot "b-$newer-$tag-2-answered"
   $t2 = Titles $scli; $snaps = Snapshots $scli; $rules = Rules $scli
   $ans = "$((LogLines 'welcome notice answered' (StoreLogNow) | Select-Object -Last 1) -replace '^.*welcome notice answered ', '')"
   if ($tag -eq 'keep') {
-    Check 'keep: the Store edition''s earlier layout is on screen with its rule, the layout of the real folder is the snapshot Before import, both snapshots of before are there' ($gone -and $t2 -match 'Store A' -and $t2 -notmatch 'Setup A' -and $rules -match 'PDF to Store A' -and $rules -notmatch 'PDF to Setup A' -and $snaps -match 'Before import' -and $snaps -match 'snap of Store' -and $snaps -match 'snap of Setup') "fences: $t2; rules: $rules; snapshots: $snaps; $ans"
-    $bk = BackupNames $Real
-    Check 'keep: the backups of the real folder stay, the theme file came along, no tip follows' ($bk -match (Today) -and (Test-Path "$Real\themes\pf-test.json") -and (Cards).Count -eq 0) "backups: $bk; cards: $(CardTitles)"
-    $id = (@(CxJson $scli snapshot list) | Where-Object { $_.name -eq 'Before import' } | Select-Object -First 1).id
-    Cx $scli snapshot restore $id | Out-Null
-    Start-Sleep -Seconds 3
-    Check 'keep: restoring the snapshot Before import brings the fences of the real folder back' ((Titles $scli) -match 'Setup A') (Titles $scli)
+    # 接着用: the offered layout comes on screen with its rule; the one that was on screen is
+    # the snapshot Before import (taken last).
+    Check "$($t): the offered layout ($other A, B, C) is on screen with its rule, no tip follows" ($gone -and $t2 -match "$other A" -and $t2 -notmatch "$on A" -and $rules -match "PDF to $other A" -and $rules -notmatch "PDF to $on A" -and $snaps -match 'Before import' -and $snaps -match 'snap of Store' -and $snaps -match 'snap of Setup' -and (Cards).Count -eq 0) "fences: $t2; rules: $rules; snapshots: $snaps; $ans; cards: $(CardTitles)"
+    Check "$($t): the backups of the real folder stay, the theme file is there" ((BackupNames $Real) -match (Today) -and (Test-Path "$Real\themes\pf-test.json")) "backups: $(BackupNames $Real)"
+    $b = Back $scli 'Before import'
+    Check "$($t): the layout that was on screen comes back from the snapshot Before import, with the icon put into a fence by hand" ($b -match "$on A" -and $b -match "Notes B in $on B") $b
   } else {
-    Check "$($tag): the layout of the real folder stays on screen with its rule; the Store edition's earlier layout is a snapshot; no tip follows" ($gone -and $t2 -eq $t1 -and $rules -match 'PDF to Setup A' -and $rules -notmatch 'PDF to Store A' -and $snaps -match $TStoreSnap -and (Cards).Count -eq 0) "card gone after $secs s; fences: $t2; rules: $rules; snapshots: $snaps; $ans; $((Shared | Select-Object -Last 1))"
-    $id = (@(CxJson $scli snapshot list) | Where-Object { $_.name -eq $TStoreSnap } | Select-Object -First 1).id
-    Cx $scli snapshot restore $id | Out-Null
-    Start-Sleep -Seconds 3
-    $items = ((@(CxJson $scli item list) | Where-Object { $_ -and $_.name -match 'Notes B|Report A' } | ForEach-Object { "$($_.name) in $($_.fenceTitle)" } | Sort-Object) -join ', ')
-    Check "$($tag): restoring that snapshot brings the Store edition's fences back, with the icon put into one by hand" ((Titles $scli) -match 'Store A' -and $items -match 'Notes B in Store B') "fences: $(Titles $scli); items: $items"
+    # 不用, x, 30 s: what is on screen stays; the other layout is a snapshot.
+    $name = if ($newer -eq 'store') { 'Before import' } else { $TStoreSnap }
+    Check "$($t): the layout on screen stays with its rule, the other one is the snapshot '$name', no tip follows" ($gone -and $t2 -eq $t1 -and $rules -match "PDF to $on A" -and $rules -notmatch "PDF to $other A" -and $snaps -match $name -and (Cards).Count -eq 0) "card gone after $secs s; fences: $t2; rules: $rules; snapshots: $snaps; $ans"
+    $b = Back $scli $name
+    Check "$($t): the other layout comes back from that snapshot, with the icon put into a fence by hand" ($b -match "$other A" -and $b -match "Notes B in $other B") $b
   }
-  Check "$($tag): the kept folder is still byte for byte the own folder of before" (SameLines $ownFiles (TreeList $Kept)) (Places)
-  Check "$($tag): the Store edition quits" (QuitAny) ''
+  Check "$($t): the kept folder is still byte for byte the own folder of before" (SameLines $ownFiles (TreeList $Kept)) (Places)
+  Check "$($t): the Store edition quits" (QuitAny) ''
   $h = StartEd 'store'
   Start-Sleep -Seconds 2
-  Check "$($tag): the next start asks nothing" ((CardTitles) -notmatch $TFound -and @(Shared | Where-Object { $_ -match 'keeps this name' }).Count -eq 0) "cards: $(CardTitles); $((Shared) -join ' | ')"
+  Check "$($t): the next start asks nothing" ((CardTitles) -notmatch $TFound -and @(Shared | Where-Object { $_ -match 'keeps this name' }).Count -eq 0) "cards: $(CardTitles); $((Shared) -join ' | ')"
   CloseCards
   QuitAny | Out-Null
 }
+# B1, B2: the real folder's layout saved last; B3, B4: the Store edition's own saved last.
 function PartB() {
   trap { PfTrap $_; continue }
-  Case 'B the Store edition and the setup edition both used (released files), then the build under test'
-  BuildBoth
-  Check 'both folders hold a used layout' ((Test-Path "$PfRun\saved\own\config.json") -and (Test-Path "$PfRun\saved\real\config.json")) "own: $(PlaceOf "$PfRun\saved\own"); real: $(PlaceOf "$PfRun\saved\real")"
-  if ($Part -match 'B1|B$') { Answer 'keep' { param($c) CardAction $c } ; Answer 'no' { param($c) CardPlain $c } }
-  if ($Part -match 'B2|B$') { Answer 'cross' { param($c) CardCross $c } ; Answer 'left alone' { param($c) ParkMouse } }
+  $newer = if ($Part -match 'B3|B4') { 'store' } else { 'setup' }
+  Case "B the Store edition and the setup edition both used (released files), the layout of $newer saved last; then the build under test"
+  BuildBoth $newer
+  $o = Get-Item "$PfRun\saved\own\config.json"; $r = Get-Item "$PfRun\saved\real\config.json"
+  Check 'both folders hold a used layout, saved at different times' ($o -and $r -and (($newer -eq 'store') -eq ($o.LastWriteTimeUtc -gt $r.LastWriteTimeUtc))) "own saved $(SavedAt $o.FullName); real saved $(SavedAt $r.FullName)"
+  if ($Part -match 'B1|B3') { Answer $newer 'keep' { param($c) CardAction $c } ; Answer $newer 'no' { param($c) CardPlain $c } }
+  if ($Part -match 'B2|B4') { Answer $newer 'cross' { param($c) CardCross $c } ; Answer $newer 'left alone' { param($c) ParkMouse } }
 }
+# The card in every language. L1: the real folder's layout saved last (the language is set
+# through the setup edition). L2: the Store edition's own saved last (the language is set
+# through the released Store edition, which still uses its own folder).
 function PartL() {
   trap { PfTrap $_; continue }
-  Case 'L the card in every language'
-  BuildBoth
+  $newer = if ($Part -match 'L2') { 'store' } else { 'setup' }
+  Case "L the card in every language, the layout of $newer saved last"
+  BuildBoth $newer
   $sizes = @()
   foreach ($lang in 'zh-CN', 'en', 'zh-TW', 'ja', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it') {
     RestoreBoth
-    StartEd 'setup' | Out-Null
-    Cx (CliOf 'setup') settings set language $lang | Out-Null
+    if ($newer -eq 'store') { Put $Old $Pkg; StartEd 'store' | Out-Null } else { StartEd 'setup' | Out-Null }
+    CloseCards
+    $t = [DateTime]::UtcNow
+    Cx (CliOf $(if ($newer -eq 'store') { 'store' } else { 'setup' })) settings set language $lang | Out-Null
     Start-Sleep -Seconds 2
     QuitAny | Out-Null
+    Put $PfBin $Pkg
     $h = StartEd 'store'
     $c = [IntPtr]::Zero
     for ($i = 0; $i -lt 60 -and $c -eq [IntPtr]::Zero; $i++) { $c = @(Cards | Select-Object -First 1)[0]; if (-not $c) { $c = [IntPtr]::Zero; Start-Sleep -Milliseconds 250 } }
     Start-Sleep -Milliseconds 900
     $r = if ($c -ne [IntPtr]::Zero) { Rect $c } else { $null }
-    if ($r) { Crop "card-both-$lang" ([Math]::Max(0, $r.L - 12)) ([Math]::Max(0, $r.T - 12)) ($r.R - $r.L + 24) ($r.B - $r.T + 24) | Out-Null; $sizes += "$lang $($r.R - $r.L)x$($r.B - $r.T)" }
-    Check "the card shows in $lang" ($c -ne [IntPtr]::Zero -and (Loaded (StoreLogNow)) -match 'first_run=false') "title: $(if ($c -ne [IntPtr]::Zero) { [L]::Text($c) }); size: $(if ($r) { "$($r.R - $r.L)x$($r.B - $r.T)" })"
+    if ($r) { Crop "card-$newer-newer-$lang" ([Math]::Max(0, $r.L - 12)) ([Math]::Max(0, $r.T - 12)) ($r.R - $r.L + 24) ($r.B - $r.T + 24) | Out-Null; $sizes += "$lang $($r.R - $r.L)x$($r.B - $r.T)" }
+    $want = if ($newer -eq 'store') { 'AskAboutShared' } else { 'AskAboutOwn' }
+    Check "the card shows in $lang" ($c -ne [IntPtr]::Zero -and @(Shared | Where-Object { $_ -match "outcome=$want" }).Count -eq 1) "title: $(if ($c -ne [IntPtr]::Zero) { [L]::Text($c) }); size: $(if ($r) { "$($r.R - $r.L)x$($r.B - $r.T)" }); fences: $(Titles (CliOf 'store'))"
     CloseCards
   }
   Log ("card sizes: " + ($sizes -join ', '))

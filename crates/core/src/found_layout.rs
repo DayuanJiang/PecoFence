@@ -20,6 +20,9 @@ pub enum Edition {
     /// This copy is the Store edition: the folder it kept to itself before it shared
     /// %APPDATA%\PecoFence with the setup edition (`app/shared_folder.rs`).
     StoreOwn,
+    /// This copy is the Store edition: the layout %APPDATA%\PecoFence held before the Store
+    /// edition's own one, saved later, came into it. Its config.json is kept aside there.
+    Shared,
 }
 
 /// What the Store edition does with the folder it kept to itself, at its first start that
@@ -30,18 +33,23 @@ pub enum Share {
     Copy,
     /// The shared folder goes on as it is: only it holds a layout the user made.
     KeepShared,
-    /// Both hold a layout the user made: the shared one goes on and the card asks once.
-    Ask,
+    /// Both hold a layout the user made, and the shared folder's was saved last (or in the
+    /// same second): it goes on, and the card asks once about the Store edition's own.
+    AskAboutOwn,
+    /// Both hold one, and the Store edition's own was saved last: it comes into the shared
+    /// folder at once, and the card asks once about the one that was there.
+    AskAboutShared,
 }
 
-/// `own_used`, `shared_used`: the folder holds a layout the user made or changed
-/// ([`fences_worth_keeping`]). `same_file`: both config.json are the same bytes or both are
-/// missing (a copy that an earlier start did not finish is made again).
-pub fn share(own_used: bool, shared_used: bool, same_file: bool) -> Share {
-    match (own_used, shared_used && !same_file) {
-        (_, false) => Share::Copy,
-        (true, true) => Share::Ask,
-        (false, true) => Share::KeepShared,
+/// `own`, `shared`: when the folder's layout was saved, for a folder that holds a layout the
+/// user made or changed ([`fences_worth_keeping`]). `same_file`: both config.json are the same
+/// bytes or both are missing (a copy that an earlier start did not finish is made again).
+pub fn share(own: Option<i64>, shared: Option<i64>, same_file: bool) -> Share {
+    match (own, shared.filter(|_| !same_file)) {
+        (_, None) => Share::Copy,
+        (None, Some(_)) => Share::KeepShared,
+        (Some(own), Some(shared)) if own > shared => Share::AskAboutShared,
+        (Some(_), Some(_)) => Share::AskAboutOwn,
     }
 }
 
@@ -257,22 +265,27 @@ mod tests {
 
     #[test]
     fn the_store_edition_copies_asks_or_keeps_the_shared_folder() {
-        // (own used, shared used, same config.json) and what follows.
+        // (own layout saved at, shared layout saved at, same config.json) and what follows.
         let cases = [
             // An existing Store user, no setup edition: the files move.
-            (true, false, false, Share::Copy),
+            (Some(50), None, false, Share::Copy),
             // Nobody made a fence anywhere: the Store edition's settings move all the same.
-            (false, false, false, Share::Copy),
-            // Both editions were used: one question.
-            (true, true, false, Share::Ask),
+            (None, None, false, Share::Copy),
             // Only the setup edition was used: its layout goes on, nothing is written over.
-            (false, true, false, Share::KeepShared),
+            (None, Some(50), false, Share::KeepShared),
+            // Both editions were used: the layout saved last shows first, the card asks
+            // about the other one. Saved in the same second: nothing is replaced.
+            (Some(40), Some(50), false, Share::AskAboutOwn),
+            (Some(50), Some(50), false, Share::AskAboutOwn),
+            (Some(60), Some(50), false, Share::AskAboutShared),
             // A copy that an earlier start began: made again, no question about one layout.
-            (true, true, true, Share::Copy),
-            (false, false, true, Share::Copy),
+            (Some(60), Some(50), true, Share::Copy),
+            (Some(40), Some(50), true, Share::Copy),
+            (None, None, true, Share::Copy),
         ];
         for (own, shared, same, wanted) in cases {
-            assert_eq!(share(own, shared, same), wanted, "{own} {shared} {same}");
+            let what = format!("{own:?} {shared:?} {same}");
+            assert_eq!(share(own, shared, same), wanted, "{what}");
         }
     }
 

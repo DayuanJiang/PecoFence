@@ -67,7 +67,9 @@ PecoFence first; both builds share the single-instance mutex.
   configuration is read (`crates/app/src/app/shared_folder.rs`): a real folder that is
   missing is made by a child process; the folder that 0.5.6 and earlier kept in the package is
   renamed to `PecoFence.before-shared` there (never removed by PecoFence; Windows removes
-  it with the package) and its files are copied to the real folder and compared; a probe
+  it with the package) and its files are copied to the real folder and compared (when both
+  folders hold a layout the user made, the one saved last shows and a card asks once about
+  the other: see docs/UPGRADING.md); a probe
   file shows where Windows really puts a new file, and when that is the package folder
   after all the run goes on as 0.5.6 did. The log folder (`%LOCALAPPDATA%\PecoFence`) is left
   to Windows' rule as before: the package's `LocalCache\Local` when the Store edition was the

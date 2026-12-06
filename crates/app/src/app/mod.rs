@@ -1117,6 +1117,7 @@ impl App {
         let store_asks = (process::is_packaged() && !args.portable)
             .then(shared_folder::share_folder)
             .flatten();
+        let (store_asks, store_first) = store_asks.unzip();
         let state = AppState::load(areas, args.portable);
         // Which file the settings came from: config.json, its .bak, a daily backup, or none
         // (a new configuration, after a first start or with every file unusable).
@@ -2938,6 +2939,10 @@ impl App {
         }
         // Before the startup entry of another copy is rewritten below: it may name the folder
         // of that copy's layout.
+        // The Store edition's own layout of before was saved last: it shows first.
+        if let Some(own) = store_first.flatten() {
+            app.take_over_found_layout(&own);
+        }
         app.look_for_earlier_layout(&args);
         // Portable/development runs do not change login startup. Normal releases
         // adopt the renamed entry while keeping an existing working PecoFence copy.
