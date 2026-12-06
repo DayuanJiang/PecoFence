@@ -230,6 +230,17 @@ Check 'new-note opens the editor' ($ed -ne [IntPtr]::Zero) "editor=$ed"
   registers it for pf alone and removes it again; copy its `ExtRegister` / `ExtArm` for another
   test of that kind. `tests/shellhost-fault.ps1` has every entry point, crash and hang, by every
   way to a menu: PecoFence stays the same process in each.
+- Real programs' extensions, for every release test: `tests/real-programs.sh <box> install` puts twelve
+  real programs onto a box of your own (`box.sh fleet 1`; the list with versions and addresses is
+  `assets/real-programs/installers.txt`, the Administrator's part `assets/real-programs/setup.ps1`),
+  `... remove` takes them off again. `tests/real-programs.ps1` writes the icon menus of nine kinds
+  of icon down row by row with every submenu, runs one entry of each program and reads the pages of
+  属性; run it with the last release as `--bin` and with the build under test, and
+  `real-programs-compare.py <old>/real-programs <new>/real-programs` lists every difference, program
+  by program. `tests/real-programs-ops.ps1` does one operation at a time and has the module guard say
+  which of them brings another program's code into `pecofence.exe`. Both are `manual` lines of the
+  suite. Baidu Netdisk's download address answers the boxes with an empty file more often than not:
+  the wrapper then fetches that installer on the dev box, copies it over and installs it alone.
 - A packaged program's menu command (the kind Windows 11 programs register in their package,
   which Windows asks for its state in another way than a classic menu extension): the same DLL
   has one, `PF command test`, and `build.sh` puts its package manifest beside it
