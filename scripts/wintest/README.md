@@ -186,6 +186,18 @@ Check 'new-note opens the editor' ($ed -ne [IntPtr]::Zero) "editor=$ed"
   state helpers read that copy; setup and uninstall by their buttons (`Wizard`, `Uninstall`,
   `SilentSetup`, `SilentUninstall`, `ClickButton`, `SetupBoxes`), the tray (`TrayIconRect`,
   `TrayMenu`, `TrayPick`), `CloseNotice`. `tests/holdout-*.ps1` show all of them in use.
+- The module guard (modguard.ps1): no code of another program runs inside `pecofence.exe`. The
+  modules of every running `pecofence.exe` are listed after each start, at each check, at the end
+  of each case, at each quit and at the end of the job, and the job fails on a module that is
+  neither PecoFence's own (in its folder), nor Windows' own (under `%SystemRoot%` with a valid
+  signature of Microsoft's; the path comes first), nor on the short list in the file (the
+  WebView2 runtime, the graphics driver's libraries, Windows Defender, an input method registered
+  with Windows). `pecofence-shell.exe` is not looked at: other programs' menu extensions and
+  property pages belong there. The finding names the module, its company and signer, the check at
+  which it was first seen and, where PecoFence's log has `shell extension loaded module=… by=…`,
+  the operation; `logs/modules.tsv` of the job has every module that is neither PecoFence's nor
+  Windows'. `run.sh --var ModGuard=0` switches it off; a steps file that brings such code in on
+  purpose says why in `$PfAllowModules`.
 - At the end of every job the app logs are checked for ERROR and panic lines (set
   `$PfAllowLogErrors = $true` when a test causes them on purpose); a job without any app log
   says so in `job.log` instead.
