@@ -177,6 +177,41 @@ pub fn current_pid() -> u32 {
     unsafe { GetCurrentProcessId() }
 }
 
+/// Has Windows read every page of the library `name` (one this process has loaded) into
+/// memory now, on the calling thread, which should be a worker: the first use of a part of
+/// a library since Windows started otherwise reads that part from the disk on the thread
+/// that uses it. Returns the bytes asked for; `None` when the library is not loaded or
+/// Windows refused.
+pub fn read_module_ahead(name: &str) -> Option<usize> {
+    #[repr(C)]
+    struct Range {
+        base: *const core::ffi::c_void,
+        bytes: usize,
+    }
+    windows_core::link!("kernel32.dll" "system" fn PrefetchVirtualMemory(process: HANDLE, ranges: usize, range: *const Range, flags: u32) -> windows_core::BOOL);
+    windows_core::link!("kernel32.dll" "system" fn FreeLibrary(module: HMODULE) -> windows_core::BOOL);
+    let wide = to_wide(name);
+    let mut module = HMODULE::default();
+    // SAFETY: the library is held (flags 0 count a reference) while its header is read and
+    // its pages are asked for; the header of a loaded library is readable, and the size of
+    // the image stands 80 bytes after the PE signature.
+    unsafe {
+        if !GetModuleHandleExW(0, PCWSTR(wide.as_ptr()), &mut module).as_bool() {
+            return None;
+        }
+        let base = module.0 as *const u8;
+        let pe = base.add((base.add(0x3c) as *const u32).read_unaligned() as usize);
+        let bytes = (pe.add(80) as *const u32).read_unaligned() as usize;
+        let range = Range {
+            base: base.cast(),
+            bytes,
+        };
+        let read = PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0).as_bool();
+        let _ = FreeLibrary(module);
+        read.then_some(bytes)
+    }
+}
+
 /// Lets any process take the foreground window from this one, e.g. the running instance that
 /// a second launch asks to show its settings. Only works while this process may set it.
 pub fn allow_foreground_handoff() {

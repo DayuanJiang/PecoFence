@@ -251,6 +251,42 @@ pub struct WebFence {
     files: Rc<RefCell<pecofence_core::web_files::Files>>,
 }
 
+/// How long each step of `WebFence::ready` took, for the log.
+struct Laps {
+    at: std::time::Instant,
+    took: Vec<(&'static str, f32)>,
+}
+
+impl Laps {
+    fn new() -> Self {
+        Self {
+            at: std::time::Instant::now(),
+            took: Vec::new(),
+        }
+    }
+
+    /// The step `what` ends now.
+    fn lap(&mut self, what: &'static str) {
+        let now = std::time::Instant::now();
+        self.took
+            .push((what, (now - self.at).as_secs_f32() * 1000.0));
+        self.at = now;
+    }
+
+    fn total(&self) -> u32 {
+        self.took.iter().map(|(_, ms)| ms).sum::<f32>().round() as u32
+    }
+
+    /// `name=ms` for every step of half a millisecond or more.
+    fn text(&self) -> String {
+        (self.took.iter())
+            .filter(|(_, ms)| *ms >= 0.5)
+            .map(|(what, ms)| format!("{what}={ms:.0}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
 impl WebFence {
     /// `pf.folder.url`: the address of `path` (a real path inside a folder the user picked, of a
     /// kind `web_files::type_of_path` knows), which this page's `<audio>`, `<video>` and `fetch`
@@ -339,7 +375,19 @@ impl WebFence {
             return;
         };
         let ms = self.started.elapsed().as_millis() as u64;
-        match self.ready(comp) {
+        let mut laps = Laps::new();
+        let made = self.ready(comp, &mut laps);
+        // Every call of `ready` goes into the WebView2 library on this thread: which of them
+        // took how long (`files` kept the thread 97 to 433 ms at the first page after Windows
+        // started, until the library was read ahead: `settings_host::read_library_ahead`).
+        tracing::debug!(
+            plugin = %self.plugin.id,
+            fence = %self.fence,
+            total_ms = laps.total(),
+            steps = %laps.text(),
+            "web plugin: page set up, step by step"
+        );
+        match made {
             Ok(()) => {
                 tracing::info!(plugin = %self.plugin.id, fence = %self.fence, ms, version = self.version, background = self.plugin.background, "web plugin: page loading");
             }
@@ -349,12 +397,15 @@ impl WebFence {
         }
     }
 
-    fn ready(&self, comp: CompositionController) -> windows_core::Result<()> {
+    fn ready(&self, comp: CompositionController, laps: &mut Laps) -> windows_core::Result<()> {
         let controller = comp.controller()?;
         let webview = controller.webview()?;
+        laps.lap("controller");
         comp.set_root_visual_target((&self.visual.as_raw()).into())?;
+        laps.lap("visual");
         // The fence gives the scale with the bounds (`set_bounds`).
         controller.set_should_detect_monitor_scale_changes(false)?;
+        laps.lap("scale mode");
         if let Ok(s) = webview.settings() {
             let _ = s.set_default_context_menus_enabled(false);
             let _ = s.set_status_bar_enabled(false);
@@ -366,10 +417,12 @@ impl WebFence {
                 && pecofence_core::brand::var("PECOFENCE_WEBVIEW_ARGS").is_ok();
             let _ = s.set_dev_tools_enabled(debug);
         }
+        laps.lap("settings");
         // prefers-color-scheme follows what the fence draws (the profile is the plugin's own).
         if let Ok(profile) = webview.profile() {
             let _ = profile.set_preferred_color_scheme(scheme(self.dark.get()));
         }
+        laps.lap("profile");
         let id = self.plugin.id.clone();
         let origin = self.plugin.origin();
         let mut events = Vec::new();
@@ -465,6 +518,7 @@ impl WebFence {
                 })?,
             );
         }
+        laps.lap("files");
         // `streams` opens every http and https address to the page's media elements. One of this
         // computer or the local network is answered here, before the browser connects: WebView2
         // would ask about it in the fence with a prompt of its own, which the manifest cannot
@@ -481,6 +535,7 @@ impl WebFence {
                 Some(WebResourceResponse::new(Vec::new()).status(403, "Forbidden"))
             })?);
         }
+        laps.lap("streams");
         {
             let (id, origin, page, queue) = (
                 id.clone(),
@@ -504,6 +559,7 @@ impl WebFence {
                 }
             })?);
         }
+        laps.lap("navigation");
         {
             let id = id.clone();
             events.push(webview.on_new_window_requested(move |args| {
@@ -511,6 +567,7 @@ impl WebFence {
                 tracing::info!(plugin = %id, uri = %short(&args.uri()), "web plugin: new window refused");
             })?);
         }
+        laps.lap("new window");
         {
             let (id, asks) = (id.clone(), self.plugin.asks);
             events.push(webview.on_permission_requested(move |args| {
@@ -534,6 +591,7 @@ impl WebFence {
                 }
             })?);
         }
+        laps.lap("permission");
         // L1: the screen picker shows only for a plugin with `screen`; for any other page the
         // capture is cancelled before it shows (0.5.0 let every page open it).
         {
@@ -553,6 +611,7 @@ impl WebFence {
                 }
             }
         }
+        laps.lap("screen capture");
         // Web notifications: PecoFence's corner card (`notify`), never Windows' own.
         {
             let (id, fence, queue, notify) = (
@@ -575,6 +634,7 @@ impl WebFence {
                 Err(e) => tracing::warn!(plugin = %self.plugin.id, error = %e, "web plugin: no notification event, notifications stay refused"),
             }
         }
+        laps.lap("notification");
         {
             let id = id.clone();
             events.push(webview.on_download_starting(move |args| {
@@ -582,6 +642,7 @@ impl WebFence {
                 tracing::info!(plugin = %id, "web plugin: download refused");
             })?);
         }
+        laps.lap("download");
         // `pf.*`: only the plugin's own main frame is heard; the app answers.
         {
             let (id, origin, page, queue) = (
@@ -609,6 +670,7 @@ impl WebFence {
                 queue.push(Command::WebCall { page, id, call, args });
             })?);
         }
+        laps.lap("message");
         // A crashed or hung page: the app makes it anew, or shows why (`App::web_page_failed`).
         {
             let (id, fence, page, queue) =
@@ -629,6 +691,7 @@ impl WebFence {
                 queue.push(Command::WebPageFailed { page, failure });
             })?);
         }
+        laps.lap("process failed");
         // What the page drags out passes the allow-list of a row's drag, or does not start
         // (runtime 144 and later; on an older one the bridge stops every drag in the page).
         // Debug builds: `PECOFENCE_TEST_OLD_WEBVIEW` stands in for an older runtime.
@@ -672,8 +735,10 @@ impl WebFence {
                 false
             }
         };
+        laps.lap("drag");
         // The browser takes no drop itself: the fence hands the page what it declared (`drop`).
         let _ = controller.set_allow_external_drop(false);
+        laps.lap("external drop");
         {
             let hwnd = self.hwnd;
             let comp2 = comp.clone();
@@ -683,6 +748,7 @@ impl WebFence {
                 }
             })?);
         }
+        laps.lap("cursor");
         // The page is asked for once WebView2 says that the bridge script is registered, and
         // nothing waits for that here: a wait that read messages went on for ever when the
         // fence was deleted during it (the browser closed, no answer came), and it took the
@@ -696,11 +762,16 @@ impl WebFence {
                 tracing::warn!(plugin = %web.plugin.id, error = %e, "web plugin: page not asked for");
             }
         })?;
+        laps.lap("bridge script");
         let (x, y, w, h, scale) = self.bounds.get();
         controller.set_rasterization_scale(scale)?;
+        laps.lap("scale");
         controller.set_bounds(x, y, x + w, y + h)?;
+        laps.lap("bounds");
         controller.set_visible(true)?;
+        laps.lap("visible");
         self.look_for_browser_window();
+        laps.lap("browser window");
         *self.live.borrow_mut() = Some(Live {
             comp,
             controller,
