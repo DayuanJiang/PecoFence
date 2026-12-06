@@ -114,9 +114,17 @@ if ($Part -eq 'D') {
   Start-Sleep -Seconds 3
   $mb = SpPrivMb
   $s = SpLogStalls 0
+  # D1 is for the fault this part was written on: with more icons than the screen has cells
+  # PecoFence gave no answer for 80 s after its start. It wants the fences on screen within
+  # 10 s, an answer of the UI thread within a second from then on, and no stall line of the hang
+  # watch after the start. A stall inside the start (before "startup done") is the start's own
+  # time: the watch looks from 0.05 s into the start and writes a line at 0.3 s, and the UI
+  # thread guard judges the start by its own limit. So D1 counts the lines after that line.
+  $all = SpLogFrom 0; $k = $all.IndexOf('startup done ms=')
+  $late = if ($k -ge 0) { [regex]::Matches($all.Substring($k), 'UI thread (still )?not responding').Count } else { $s.hang }
   Shot "D-$N"
-  $d = "first fence after $shown ms; the UI thread's longest answer in the next $($r.total) ms: $($r.worst) ms; private memory $mb MB (peak $($r.peak) MB); the middle draw of 桌面 $($s.draw) ms, most icons in one draw $($s.drawn); hang watch lines $($s.hang)"
-  Check "D1 the fences are on screen within 10 s of the start and answer (before: no answer in 80 s)" ($shown -ge 0 -and $shown -lt 10000 -and $r.worst -lt 1000 -and $s.hang -eq 0) $d
+  $d = "first fence after $shown ms; the UI thread's longest answer in the next $($r.total) ms: $($r.worst) ms; private memory $mb MB (peak $($r.peak) MB); the middle draw of 桌面 $($s.draw) ms, most icons in one draw $($s.drawn); hang watch lines after the start $late, inside it $($s.hang - $late)"
+  Check "D1 the fences are on screen within 10 s of the start and answer (before: no answer in 80 s)" ($shown -ge 0 -and $shown -lt 10000 -and $r.worst -lt 1000 -and $late -eq 0) $d
   # With Windows' animations on (every part, as on a user's PC) the fences fade in at the start,
   # and on a box that draws without a graphics card the peak is 200 to 370 MB for a moment
   # (seven starts; 181 to 244 MB with the animations off, as this part ran at first). A moment

@@ -425,10 +425,23 @@ if ($Part -eq 'F') {
     CloseBoxes; Start-Sleep -Seconds 45
   }
   $n0 = ProbeCount
-  [LW]::Clicks($pq[0], $pq[1], 2, 40, 130, 0, 0, 0, 0) | Out-Null; ProbeWait ($n0 + 1) 3 | Out-Null
+  # PecoFence's part of the second open is to hand it to a thread of its own at the double-click
+  # (its line "launch: started on a thread of its own ... under_way=2"); how long Windows then
+  # takes to start the program is Windows' time: 60 ms as a rule, 5.9 s once while the first
+  # open waited for its computer. So the check reads the hand-over from the log, and the steps
+  # wait up to 10 s for the program and log how long it took.
+  $l0 = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'launch: started on a thread of its own' }).Count
+  [LW]::Clicks($pq[0], $pq[1], 2, 40, 130, 0, 0, 0, 0) | Out-Null
+  $c1 = [datetime]::UtcNow; $sw2 = [Diagnostics.Stopwatch]::StartNew()
+  $came = ProbeWait ($n0 + 1) 10; $cameMs = $sw2.ElapsedMilliseconds
   $other = (ProbeCount) - $n0
+  $handed = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'launch: started on a thread of its own' } | Select-Object -Skip $l0)
+  $lag = $null
+  if ($handed.Count -ge 1 -and $handed[0] -match '^(\S+Z)\s') { $lag = [math]::Round(([datetime]::Parse($Matches[1]).ToUniversalTime() - $c1).TotalMilliseconds) }
+  $meanwhile = ($handed.Count -eq 1 -and $handed[0] -match 'under_way=2' -and $lag -ne $null -and $lag -le 50)
+  Log "the second open: handed to a thread of its own $lag ms after the double-click was sent (below zero: before its second click was let go), lines $($handed.Count); Windows started the program after $cameMs ms (came: $came)"
   Check 'F while the shortcut waits for its computer the pointer is the "working in background" arrow' ($box -lt 0 -and @($seen | Where-Object { $_.what -match '^appstarting .* over PecoFence\.Fence ' }).Count -eq 4) ($tries -join ' | ')
-  Check 'F another icon opens meanwhile' ($other -eq 1) "started $other"
+  Check 'F another icon opens meanwhile' ($meanwhile -and $other -eq 1) "handed to a thread of its own $lag ms after the double-click (lines $($handed.Count)); started $other, after $cameMs ms"
   $box = -1
   while ([LW]::Ms($t0, [LW]::Q()) -lt 40000) { if (@(Boxes).Count) { $box = [math]::Round([LW]::Ms($t0, [LW]::Q())); break }; Start-Sleep -Milliseconds 200 }
   [G]::MoveTo($pq[0] + 3, $pq[1]); Start-Sleep -Milliseconds 300
