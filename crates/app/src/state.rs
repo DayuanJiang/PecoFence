@@ -1368,6 +1368,17 @@ impl AppState {
         !self.dirty
     }
 
+    /// For a command whose caller reads the files next and has a thread of its own to wait on
+    /// (the command line's connection): hands the configuration to the saver thread, as
+    /// [`Self::save_if_dirty`] does, and returns the handle to wait for the files with. `None`
+    /// when nothing could be handed over (a config file is locked): not saved.
+    pub fn save_for_caller(&mut self) -> Option<pecofence_core::config_store::SaveWaiter> {
+        // A save that failed earlier is tried again here.
+        self.note_save_failure();
+        self.save_if_dirty();
+        (!self.dirty).then(|| self.saver.waiter())
+    }
+
     /// Takes a failed save from the saver thread: its changes count as unsaved again, so
     /// the next save writes them, and the failure waits for [`Self::take_save_failure`].
     fn note_save_failure(&mut self) {

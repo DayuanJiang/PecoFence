@@ -690,7 +690,7 @@ impl App {
                 continue;
             }
             let started = Instant::now();
-            let mut response = match &request.method {
+            let response = match &request.method {
                 // Streams need the connection's channel; every other method is stateless.
                 Method::EventsSubscribe { fence, events } => {
                     self.ipc_warnings.clear();
@@ -699,14 +699,25 @@ impl App {
                 }
                 other => self.handle_ipc(other),
             };
-            let disk = self.ipc_disk.take().filter(|_| response.ok);
+            let mut disk = self.ipc_disk.take().filter(|_| response.ok);
             if request.method.is_mutation() && response.ok {
                 // Persist before replying so the caller can rely on the file; the deferred
-                // save the mutation scheduled is redundant now.
+                // save the mutation scheduled is redundant now. The configuration goes to the
+                // saver thread here, and the connection's thread waits for the files. This
+                // thread waited for them itself until 0.5.5: while 6 GB were copied to the
+                // desktop, one `fence set` stopped every fence for 36 s.
                 window::kill_timer(self.control.hwnd(), TIMER_SAVE);
-                if !self.state.save_and_wait("cli") {
-                    response = add_warning(response, "applied but not saved: see the log");
-                }
+                let saved = self.state.save_for_caller();
+                let read = disk.take();
+                disk = Some(Box::new(move |mut reply| {
+                    if !saved.is_some_and(|files| files.wait_written()) {
+                        reply = add_warning(reply, "applied but not saved: see the log");
+                    }
+                    match read {
+                        Some(read) => read(reply),
+                        None => reply,
+                    }
+                }));
                 // Usage statistics: requests that change something. A script that asks for
                 // the fences every few seconds would fill the day's list.
                 pecofence_core::usage::event_named("cli", &method);

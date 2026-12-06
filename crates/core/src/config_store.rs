@@ -589,6 +589,13 @@ impl SaveWaiter {
     pub fn wait(&self) {
         self.shared.wait_idle();
     }
+
+    /// Waits like [`Self::wait`], then says whether the newest write is in the files. It only
+    /// looks at a failure: [`ConfigSaver::take_failed`] still hands it to the saver's owner.
+    pub fn wait_written(&self) -> bool {
+        self.shared.wait_idle();
+        !self.shared.lock().failed
+    }
 }
 
 impl Drop for ConfigSaver {
