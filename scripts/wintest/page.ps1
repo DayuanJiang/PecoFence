@@ -12,7 +12,8 @@ $script:PageClass = 'PecoFence.Settings'
 # CDP: connects to the settings page of a debug build started with
 # PECOFENCE_WEBVIEW_ARGS=--remote-debugging-port=9352 (-Editor: the smart fence editor's page;
 # -Url: the page whose address is like it, a web plugin's); $true when connected.
-# The settings page is known by its title, "PecoFence" and the word for settings. It is loaded
+# The settings page is known by its title, "PecoFence" and the word for settings, in the order
+# of the language ("PecoFence-Einstellungen", "Paramètres PecoFence"). It is loaded
 # from a text, so its address is about:blank, and so is the address of a web plugin's page
 # before that page has begun to load. Taken as "the first page that is not at a plugin's
 # address", the steps got a plugin's blank page when they asked in the moment after a start in
@@ -23,7 +24,7 @@ function CdpOpen($port = 9352, $sec = 30, [switch]$Editor, [string]$Url = '') {
   for ($i = 0; $i -lt $sec * 4; $i++) {
     try {
       $list = (New-Object Net.WebClient).DownloadString("http://127.0.0.1:$port/json") | ConvertFrom-Json
-      $page = @($list | Where-Object { $_.type -eq 'page' -and $(if ($Url) { $_.url -like $Url } elseif ($Editor) { $_.title -eq 'PecoFence smart fence editor' } else { $_.url -notlike 'pecofence-plugin://*' -and $_.title -like 'PecoFence *' -and $_.title -ne 'PecoFence smart fence editor' }) }) | Select-Object -First 1
+      $page = @($list | Where-Object { $_.type -eq 'page' -and $(if ($Url) { $_.url -like $Url } elseif ($Editor) { $_.title -eq 'PecoFence smart fence editor' } else { $_.url -notlike 'pecofence-plugin://*' -and $_.title -like '*PecoFence*' -and $_.title -ne 'PecoFence smart fence editor' }) }) | Select-Object -First 1
       if ($page) {
         $ws = New-Object Net.WebSockets.ClientWebSocket
         $ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait(10000) | Out-Null
