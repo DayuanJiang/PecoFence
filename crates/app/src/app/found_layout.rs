@@ -15,7 +15,8 @@
 //! 布局」 (`welcome.rs`) offers it once, in place of the first tip. 「接着用」 copies what
 //! belongs to it into this copy's folder and shows it at once; the other folder stays as it
 //! is. 「不用」, × or the card's 30 seconds leave everything alone, and the tips follow.
-//! A Store edition, a portable copy and a test run never look.
+//! A portable copy and a test run never look. The Store edition reads %APPDATA%\PecoFence as
+//! the setup edition does (`shared_folder.rs`) and looks like it.
 
 use super::settings::ConfigSource;
 use super::*;
@@ -23,7 +24,7 @@ use pecofence_core::found_layout::{self, Candidate, Edition};
 
 /// The Store edition's own copy of %APPDATA%\PecoFence, under %LOCALAPPDATA% (the package
 /// family name of `packaging/msix/identity.json`).
-const STORE_FOLDER: &str =
+pub(super) const STORE_FOLDER: &str =
     r"Packages\DayuanJiang.PecoFence_0bme5nfnaj27p\LocalCache\Roaming\PecoFence";
 
 /// What 「接着用」 copies from the earlier folder besides config.json, which is read and saved
@@ -43,7 +44,7 @@ const COPIED: [&str; 7] = [
 
 /// Copies the file or folder `from` to `to`, files of the same name replaced. Returns how many
 /// files were copied (0 when `from` does not exist).
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<usize> {
+pub(super) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<usize> {
     if from.is_dir() {
         std::fs::create_dir_all(to)?;
         let mut files = 0;
@@ -60,7 +61,11 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<usize> {
 }
 
 /// Looks at one place for an earlier configuration and says in the log what is there.
-fn look(source: &'static str, edition: Edition, dir: Option<PathBuf>) -> Option<Candidate> {
+pub(super) fn look(
+    source: &'static str,
+    edition: Edition,
+    dir: Option<PathBuf>,
+) -> Option<Candidate> {
     let Some(dir) = dir else {
         tracing::info!(source, "found layout: this place names no folder");
         return None;
@@ -110,8 +115,6 @@ impl App {
         }
         let reason = if self.portable {
             Some("a portable copy")
-        } else if process::is_packaged() {
-            Some("the Store edition")
         } else if !self.notices || args.instance.is_some() {
             Some("a test run")
         } else if self.found_layout_offered() {
@@ -188,13 +191,20 @@ impl App {
         self.state.save_and_wait("found layout");
         let to = self.state.config_path_on_disk();
         let to = to.parent().unwrap_or(Path::new("."));
-        // The one daily backup here holds the fences this first start made.
-        if let Err(error) = std::fs::remove_dir_all(to.join("backups"))
+        // The one daily backup here holds the fences this first start made. Not so in the
+        // folder the Store edition shares from now on: the backups there are the setup
+        // edition's and stay, and the Store edition's own stay in its folder of before.
+        let shared = found.edition == Edition::StoreOwn;
+        if !shared
+            && let Err(error) = std::fs::remove_dir_all(to.join("backups"))
             && error.kind() != std::io::ErrorKind::NotFound
         {
             tracing::warn!(%error, "found layout: the backup of this first start not removed");
         }
-        for what in COPIED {
+        for what in COPIED
+            .into_iter()
+            .filter(|what| !shared || *what != "backups")
+        {
             match copy_tree(&from.join(what), &to.join(what)) {
                 Ok(files) => tracing::info!(what, files, "found layout: copied"),
                 Err(error) => tracing::warn!(what, %error, "found layout: not copied whole"),

@@ -17,6 +17,32 @@ pub enum Edition {
     /// No other copy: 0.5.5 and before kept the configuration in the temporary folder when
     /// they were started without `APPDATA` in the environment.
     Temp,
+    /// This copy is the Store edition: the folder it kept to itself before it shared
+    /// %APPDATA%\PecoFence with the setup edition (`app/shared_folder.rs`).
+    StoreOwn,
+}
+
+/// What the Store edition does with the folder it kept to itself, at its first start that
+/// shares %APPDATA%\PecoFence with the setup edition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Share {
+    /// Its files go into the shared folder.
+    Copy,
+    /// The shared folder goes on as it is: only it holds a layout the user made.
+    KeepShared,
+    /// Both hold a layout the user made: the shared one goes on and the card asks once.
+    Ask,
+}
+
+/// `own_used`, `shared_used`: the folder holds a layout the user made or changed
+/// ([`fences_worth_keeping`]). `same_file`: both config.json are the same bytes or both are
+/// missing (a copy that an earlier start did not finish is made again).
+pub fn share(own_used: bool, shared_used: bool, same_file: bool) -> Share {
+    match (own_used, shared_used && !same_file) {
+        (_, false) => Share::Copy,
+        (true, true) => Share::Ask,
+        (false, true) => Share::KeepShared,
+    }
 }
 
 /// An earlier layout that can be offered.
@@ -227,6 +253,27 @@ mod tests {
         let offered = saved_last(vec![store.clone(), temp.clone()]);
         assert_eq!(offered, Some(temp.clone()));
         assert_eq!(saved_last(vec![temp, candidate("l", 50)]).unwrap().dir, "l");
+    }
+
+    #[test]
+    fn the_store_edition_copies_asks_or_keeps_the_shared_folder() {
+        // (own used, shared used, same config.json) and what follows.
+        let cases = [
+            // An existing Store user, no setup edition: the files move.
+            (true, false, false, Share::Copy),
+            // Nobody made a fence anywhere: the Store edition's settings move all the same.
+            (false, false, false, Share::Copy),
+            // Both editions were used: one question.
+            (true, true, false, Share::Ask),
+            // Only the setup edition was used: its layout goes on, nothing is written over.
+            (false, true, false, Share::KeepShared),
+            // A copy that an earlier start began: made again, no question about one layout.
+            (true, true, true, Share::Copy),
+            (false, false, true, Share::Copy),
+        ];
+        for (own, shared, same, wanted) in cases {
+            assert_eq!(share(own, shared, same), wanted, "{own} {shared} {same}");
+        }
     }
 
     #[test]

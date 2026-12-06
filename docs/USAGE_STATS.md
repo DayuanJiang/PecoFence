@@ -100,7 +100,8 @@ from a few central places of the program:
   `undo`, `tip`, `whats_new`, `dialog_jump_offer`, `dialog_jump_on`, `roll_tip`, `folder_tip`,
   `rule_tip`, `rule_added`, `live_wallpaper`, `icons_twice` (from 0.5.2: the card that says a
   fence's files also have an icon on the Windows desktop), `found_layout` (from 0.5.6: the card
-  of a first start that offers the layout of an earlier copy), `update`, `update_failed` (the card after the
+  of a first start that offers the layout of an earlier copy; from the version after 0.5.6 also the
+  Store edition's one question about the layout it kept in its package folder), `update`, `update_failed` (the card after the
   ZIP edition could not update itself) or `rating`, then `.action` (clicked),
   `.dismissed` (closed, or left until it went) or `.declined` (its 「不用」 button); for
   example `update.action`. A rating card that was left until it went, or that a full-screen

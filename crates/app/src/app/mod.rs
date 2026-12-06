@@ -89,6 +89,7 @@ mod push;
 mod rating;
 mod search;
 mod settings;
+mod shared_folder;
 mod smart;
 mod smart_editor;
 mod sync;
@@ -1111,6 +1112,11 @@ impl App {
 
         let areas = work_areas();
         fences::log_monitors(&areas);
+        // The Store edition shares %APPDATA%\PecoFence with the setup edition: its own folder
+        // of before is brought over first (`shared_folder.rs`).
+        let store_asks = (process::is_packaged() && !args.portable)
+            .then(shared_folder::share_folder)
+            .flatten();
         let state = AppState::load(areas, args.portable);
         // Which file the settings came from: config.json, its .bak, a daily backup, or none
         // (a new configuration, after a first start or with every file unusable).
@@ -2511,7 +2517,7 @@ impl App {
             answered_card: None,
             roll_tip_waits: Default::default(),
             displaced_tip: None,
-            found_layout: None,
+            found_layout: store_asks,
             card_keys_back: None,
             undo_notice: None,
             undo_waiting: false,

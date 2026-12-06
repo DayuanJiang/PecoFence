@@ -314,8 +314,19 @@ impl App {
             && let Some(offer) = offer
         {
             let found = matches!(offer, Welcome::FoundLayout(_));
+            // The Store edition's question about its own layout of before goes to a user who
+            // is not new: no tips follow it, and without the card the layout is kept at once.
+            use pecofence_core::found_layout::Edition::StoreOwn;
+            let own = match &offer {
+                Welcome::FoundLayout(found) if found.edition == StoreOwn => Some(found.clone()),
+                _ => None,
+            };
             self.show_welcome(offer);
-            if found && self.welcome.is_some() {
+            if let Some(own) = own {
+                if self.welcome.is_none() {
+                    self.keep_store_layout(&own);
+                }
+            } else if found && self.welcome.is_some() {
                 // Once, whatever the answer. The first tip waits for it.
                 self.note_found_layout_offered();
                 self.displaced_tip = Some(Welcome::Tip(0));
@@ -487,6 +498,10 @@ impl App {
                     ),
                     Edition::Store => pecofence_core::i18n::format(
                         "微软商店版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。",
+                        &said,
+                    ),
+                    Edition::StoreOwn => pecofence_core::i18n::format(
+                        "微软商店版现在和安装版共用一份布局，屏幕上就是这一份。\n商店版原来的布局有 {0} 个栅栏，最后保存于 {1}。\n要接着用原来的吗？另一份会存为快照。",
                         &said,
                     ),
                     Edition::Temp => pecofence_core::i18n::format(
@@ -707,6 +722,11 @@ impl App {
             self.live_card_told = Some(saved.live_wallpaper_told);
         }
         if event != crate::notice::NoticeEvent::Action {
+            if let Welcome::FoundLayout(found) = &which
+                && found.edition == pecofence_core::found_layout::Edition::StoreOwn
+            {
+                self.keep_store_layout(found);
+            }
             return;
         }
         match which {

@@ -36,10 +36,12 @@ Script fences of your own, and examples you edited, stay script fences (「用�
 
 Plugins and their data live in the configuration folder: `plugins\<id>\<version>\` and
 `plugins-data\<id>\`. The ZIP edition keeps them in its `config` folder beside the executable.
-The Store edition keeps them, like its configuration, in its package's own copy of AppData
-(`%LOCALAPPDATA%\Packages\<package>\LocalCache\Roaming\PecoFence`), so uninstalling the Store
-app removes them; a web plugin's browser data is under `LocalCache\Local\PecoFence\WebView2Profiles`
-there. Web plugins need WebView2 152 or newer.
+Up to 0.5.6 the Store edition kept them, like its configuration, in its package's own copy of
+AppData (`%LOCALAPPDATA%\Packages\<package>\LocalCache\Roaming\PecoFence`), which Windows removes
+with the Store app. From the version after 0.5.6 it keeps them in `%APPDATA%\PecoFence` like the
+installer's copy (see "The Microsoft Store edition and the installer share one folder" below). A web
+plugin's browser data is under `LocalCache\Local\PecoFence\WebView2Profiles` in the package folder.
+Web plugins need WebView2 152 or newer.
 
 ## Switching between the ZIP and the installer
 
@@ -58,18 +60,47 @@ settings. Exit PecoFence from its tray menu first.
   installer's copy (and a ZIP started without `--portable`) finds it at its first
   start, when the portable copy was the last PecoFence that ran or the startup
   entry starts it: a card in the corner, 「找到了你之前的布局」, names the folder, and
-  「接着用」 brings the layout over. Later, or with an earlier version, use **Export
+  「接着用」 brings the layout over. From the version after 0.5.6 the Store edition
+  does the same at its first start. Later, or with an earlier version, use **Export
   or import configuration** in Settings to carry it over.
 
-### From the Microsoft Store edition to the installer or the ZIP
+### The Microsoft Store edition and the installer share one folder
 
-The Store edition keeps its configuration in its package folder
-(`%LOCALAPPDATA%\Packages\DayuanJiang.PecoFence_0bme5nfnaj27p\LocalCache\Roaming\PecoFence`),
-which the installer's copy and the ZIP do not read: their first start shows the
-three fences of a new installation. From 0.5.6 that first start finds the Store
-edition's layout while the Store app is still installed (and installed on drive C:)
-and shows the same card. Install the other edition before you uninstall the Store
-app: uninstalling it removes its folder.
+From the version after 0.5.6 the Store edition reads and writes `%APPDATA%\PecoFence`,
+the folder of the installer's copy and of the ZIP. A change between these editions, in
+either direction, keeps the fences, rules, snapshots, plugins and settings, and two of
+them installed side by side show one layout (they cannot run at the same time).
+Uninstalling the Store app leaves this folder, as uninstalling the installer's copy does.
+
+Up to 0.5.6 the Store edition kept its configuration in its package folder
+(`%LOCALAPPDATA%\Packages\DayuanJiang.PecoFence_0bme5nfnaj27p\LocalCache\Roaming\PecoFence`)
+whenever no `%APPDATA%\PecoFence` existed at its first start. At the first start after
+the update:
+
+- That folder gets the name `PecoFence.before-shared` in the same place, its files are
+  copied to `%APPDATA%\PecoFence`, and every file is compared with its copy. PecoFence
+  never removes or changes the folder under its other name: it holds everything as it
+  was before the update. Windows removes it together with the package folder when the
+  Store app is uninstalled.
+- When `%APPDATA%\PecoFence` already holds a layout of your own (you used the installer's
+  copy or the ZIP as well), nothing is copied. The layout of `%APPDATA%\PecoFence` shows,
+  and the card 「找到了你之前的布局」 asks once whether to go on with the Store edition's
+  earlier one. 「接着用」 brings it over as described under "What 「接着用」 does": the
+  layout that was on screen becomes the snapshot 「导入配置前」, the daily backups of
+  `%APPDATA%\PecoFence` stay, and the Store edition's earlier backups stay in the folder
+  `PecoFence.before-shared`. 「不用」, × or 30 seconds without an answer keep what is on
+  screen, and the Store edition's earlier fences are saved, with the icons put into them,
+  as the snapshot 「微软商店版原来的布局」 (Settings › 布局与备份); its rules, settings and
+  plugins stay in the folder `PecoFence.before-shared`.
+- When the folder cannot get its other name (another program holds one of its files open),
+  when `%APPDATA%\PecoFence` cannot be written or a file cannot be copied, the Store
+  edition goes on with its own folder as before and tries again at the next start. The log
+  (`shared folder: …`) names the step that failed.
+
+A Store edition that has not been updated yet still keeps its layout in the package
+folder: the installer's copy of 0.5.6 or later finds it at its first start, while the
+Store app is installed on drive C:, and shows the card. A Store edition installed on
+another drive keeps its own folder also after the update.
 
 ### From a copy that was started without APPDATA (0.5.5 and before)
 
@@ -93,8 +124,8 @@ its own layout; from then on the two no longer follow each other. The three fenc
 of the first start are kept as the snapshot 「导入配置前」. Whether this copy starts
 with Windows and whether it sends usage statistics do not change. 「不用」, × or
 30 seconds without an answer copy nothing; the card does not come a second time.
-The other way round (a Store or `--portable` copy taking the installed copy's
-layout) there is no card: export and import.
+The other way round (a `--portable` copy taking the layout of `%APPDATA%\PecoFence`)
+there is no card: export and import.
 
 ## Going back to 0.1.3 or earlier
 
@@ -269,6 +300,15 @@ no harm. After three crashes of a menu extension the later version writes the DL
 `windows-menu-off.marker` in the configuration folder; 0.5.5 and earlier read any such file as
 "Windows' entries are off" and show them again after 「恢复右键菜单里的 Windows 菜单项」 in the
 tray menu.
+
+## Going back to 0.5.6
+
+From the version after 0.5.6 the Microsoft Store edition keeps its configuration in
+`%APPDATA%\PecoFence` (see "The Microsoft Store edition and the installer share one folder").
+A Store edition of 0.5.6 or earlier that is started afterwards finds that folder, shows the same
+fences and saves there: Windows hands a packaged program the real folder when its package has
+none of the same name. The folder `PecoFence.before-shared` in the package folder stays as it
+is; no version reads it.
 
 ## Going back to an earlier version from a later one
 
