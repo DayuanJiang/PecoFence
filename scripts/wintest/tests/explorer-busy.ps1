@@ -10,8 +10,8 @@ $PfAllowLogErrors = $true
 if (-not $Part) { $Part = 'freeze' }
 # Part quit ends PecoFence while Explorer's desktop thread is stopped on purpose: at its end PecoFence
 # waits for Explorer to show its desktop icons again, 4 s at most, by design, and the guard takes
-# that wait for what it is (guard.ps1, $PfAllowEndWait). Every other stall still fails the part.
-if ($Part -eq 'quit') { $PfAllowEndWait = 'the steps quit PecoFence while Explorer is stuck on purpose' }
+# that wait for what it is, by the program's own line of it (guard.ps1). Every other stall still
+# fails the part.
 
 Add-Type @'
 using System; using System.Threading; using System.Diagnostics; using System.Collections.Generic;
@@ -302,6 +302,10 @@ if ($Part -eq 'start') {
     $env:PECOFENCE_INSTANCE = $PfInst; $env:RUST_LOG = 'pecofence=debug'
     [IO.File]::WriteAllLines("$PfRun\script.txt", @('sleep 3600000'), (New-Object Text.UTF8Encoding($false)))
     if ($stuck) { $etid = [Th]::UiThread([G]::FindWindowW('Progman', [NullString]::Value)); $null = [Xw]::Freeze($etid, 15000, 0, 0); Start-Sleep -Milliseconds 300 }
+    # With Explorer's desktop stopped by the steps the start waits for it, by design: 1.5 s for the
+    # places of Windows' own icons before the fences show (a start of 2.1 s seen). The stretch
+    # is the start alone; the fences' answers after it are this part's own checks.
+    if ($stuck) { PfStallBegin 'the steps stop Explorer''s desktop thread for 15 s from just before this start: the start waits its 1.5 s for the places of Windows'' icons' }
     $t = [Diagnostics.Stopwatch]::StartNew()
     Start-Process "$PfApp\pecofence.exe" -ArgumentList '--portable', '--test-script', "$PfRun\script.txt" -WorkingDirectory $PfApp
     $fw = [IntPtr]::Zero
@@ -309,6 +313,7 @@ if ($Part -eq 'start') {
       $fw = @([W]::Tops('PecoFence.Fence') | Where-Object { [G]::IsWindowVisible($_) }) | Select-Object -First 1
       if (-not $fw) { $fw = [IntPtr]::Zero; Start-Sleep -Milliseconds 20 }
     }
+    if ($stuck) { Start-Sleep -Milliseconds 300; PfStallEnd }
     $shownAt = $t.ElapsedMilliseconds
     # The CLI's requests are posted to the UI thread, like input: answered once it is free.
     $lat = @(); $slowUntil = 0

@@ -197,7 +197,8 @@ if ($UiScale) {
     return @([int]($wr.x + ($i % $cols) * $pitch + $pitch / 2), [int]($wr.y + (36 + 8) * $s + [math]::Floor($i / $cols) * 96 * $s + 32 * $s))
   }
 }
-function Boxes() { return @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -eq 'pecofence' }) }
+# The boxes PecoFence shows: its own questions, and 属性, which opens in a shell helper process.
+function Boxes() { return @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -in 'pecofence', 'pecofence-shell' }) }
 function CloseBoxes() { foreach ($d in @([W]::Tops('#32770'))) { [LW]::PostMessageW($d, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null } }
 $animWas = [Anim]::Get(); [Anim]::Set($true)
 CloseWindows

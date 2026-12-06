@@ -112,7 +112,12 @@ function UgRunEnd() {
   # An access violation inside the program: its log has the CRASH line. The watchdog does not
   # start a test-script run again, so the steps start the next run.
   Remove-Item (UsageFile) -ErrorAction SilentlyContinue
+  # This run has the hang watch a person has (5 s): with the tests' 300 ms the watch writes "UI
+  # thread not responding" while the crash's dump is written (about 2 s), and the record of the
+  # next start then says that the run stopped unresponsive. The check below is about a crash.
+  $watch = $env:PECOFENCE_HANG_MS; Remove-Item Env:\PECOFENCE_HANG_MS -ErrorAction SilentlyContinue
   PfStart -Script @('sleep 4000', 'crash') -Lang ''
+  if ($watch) { $env:PECOFENCE_HANG_MS = $watch }
   for ($i = 0; $i -lt 60 -and (PfAlive); $i++) { Start-Sleep -Milliseconds 250 }
   $gone = -not (PfAlive)
   Start-Sleep -Seconds 2
