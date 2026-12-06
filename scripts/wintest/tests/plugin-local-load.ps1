@@ -283,9 +283,6 @@ $PfAllowLogErrors = $true
 PfQuit
 $env:PECOFENCE_TEST_SLOW_SAVE_MS = '10000'
 PfStart -Lang zh-CN
-# The web plugins of the cases before start their pages now: the settings page is asked for once
-# they are up (connected earlier, the steps had a plugin's page that was still blank).
-Start-Sleep -Seconds 4
 $ok = ToolsPage
 LoadFolder $greedy | Out-Null
 $b1 = WaitBack
@@ -311,7 +308,6 @@ $reg = Local 'greedy'
 Check 'twice: config.json lists it once PecoFence has quit' ($reg -and $reg.path -eq $greedy) (ConvertTo-Json $reg -Compress)
 $greedy2 = Source 'greedytwo' "$Kit\local-load\greedy" ''
 PfStart -Lang zh-CN
-Start-Sleep -Seconds 4
 $ok = ToolsPage
 LoadFolder $greedy2 | Out-Null
 $b = WaitBack
