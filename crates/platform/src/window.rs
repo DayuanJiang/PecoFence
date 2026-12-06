@@ -1422,6 +1422,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
         let mut handled = None;
 
+        // The hang watch's posted probe (the desktop tests): taken from the queue, it is answered.
+        if crate::hangwatch::answer_probe(msg, wparam.0) {
+            return LRESULT(0);
+        }
         // Our code runs with exceptions masked, whatever a menu extension left (crate::fpu).
         crate::fpu::restore("window message");
         // A row of the fence menu or the tray menu, drawn in Windows 11's look.
