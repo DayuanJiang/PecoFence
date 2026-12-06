@@ -518,6 +518,8 @@ struct SaverState {
     writing: bool,
     /// The newest write failed, and [`ConfigSaver::take_failed`] has not been asked since.
     failed: bool,
+    /// The newest write failed, whoever asked since ([`SaveWaiter::wait_written`]).
+    newest_failed: bool,
     thread_started: bool,
     dropped: bool,
 }
@@ -590,11 +592,14 @@ impl SaveWaiter {
         self.shared.wait_idle();
     }
 
-    /// Waits like [`Self::wait`], then says whether the newest write is in the files. It only
-    /// looks at a failure: [`ConfigSaver::take_failed`] still hands it to the saver's owner.
+    /// Waits like [`Self::wait`], then says whether the newest write is in the files. It reads
+    /// a record of its own: the saver's owner takes the failure for itself
+    /// ([`ConfigSaver::take_failed`]) as soon as the write has ended, which can be before the
+    /// waiter looks. Read from the owner's flag, a failed save then counted as written: a
+    /// local plugin was listed with its approval although the configuration was not saved.
     pub fn wait_written(&self) -> bool {
         self.shared.wait_idle();
-        !self.shared.lock().failed
+        !self.shared.lock().newest_failed
     }
 }
 
@@ -651,7 +656,12 @@ impl SaverShared {
         let took = started.elapsed();
         // Before `done`: it may tell the owner's thread, which then asks `take_failed`. A
         // write that only missed the day's backup copy saved every change: not failed.
-        self.lock().failed = result.as_ref().is_err_and(|e| !e.config_written());
+        let failed = result.as_ref().is_err_and(|e| !e.config_written());
+        {
+            let mut state = self.lock();
+            state.failed = failed;
+            state.newest_failed = failed;
+        }
         (self.done)(took, &result);
         self.lock().writing = false;
         self.changed.notify_all();
@@ -1290,6 +1300,8 @@ mod tests {
         saver.wait();
         assert!(saver.take_failed());
         assert!(!saver.take_failed());
+        // A waiter still learns of it after the owner took it.
+        assert!(!saver.waiter().wait_written());
         // An unreported failure followed by a good write: the disk is current, nothing to say.
         saver.save(titled("b"));
         saver.wait();
@@ -1297,6 +1309,7 @@ mod tests {
         saver.save(titled("c"));
         saver.wait();
         assert!(!saver.take_failed());
+        assert!(saver.waiter().wait_written());
         assert_eq!(saved_title(&store), "c");
         assert_eq!(
             *steps.lock().unwrap(),
