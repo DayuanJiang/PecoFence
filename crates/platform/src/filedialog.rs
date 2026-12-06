@@ -46,7 +46,7 @@ pub fn save_json(
         base.SetDefaultExtension(PCWSTR(ext.as_ptr())).ok()?;
         base.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
         base.SetFileName(PCWSTR(name_w.as_ptr())).ok()?;
-        let hr = crate::window::pumping(|| base.Show(owner));
+        let hr = showing(|| base.Show(owner));
         if hr.is_err() {
             // ERROR_CANCELLED and friends: not an error for the caller.
             return Ok(None);
@@ -72,7 +72,7 @@ pub fn open_json(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> {
         };
         base.SetFileTypes(1, &spec).ok()?;
         base.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
-        let hr = crate::window::pumping(|| base.Show(owner));
+        let hr = showing(|| base.Show(owner));
         if hr.is_err() {
             return Ok(None);
         }
@@ -98,7 +98,7 @@ pub fn open_file_of(owner: Option<HWND>, title: &str, patterns: &str) -> Result<
         };
         base.SetFileTypes(1, &spec).ok()?;
         base.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
-        if crate::window::pumping(|| base.Show(owner)).is_err() {
+        if showing(|| base.Show(owner)).is_err() {
             return Ok(None);
         }
         result_path(&base).map(Some)
@@ -123,7 +123,7 @@ pub fn open_script(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> 
         };
         base.SetFileTypes(1, &spec).ok()?;
         base.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
-        let hr = crate::window::pumping(|| base.Show(owner));
+        let hr = showing(|| base.Show(owner));
         if hr.is_err() {
             return Ok(None);
         }
@@ -152,11 +152,20 @@ pub fn pick_file(owner: Option<HWND>, title: &str, programs: bool) -> Result<Opt
             base.SetFileTypes(1, &spec).ok()?;
         }
         base.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
-        if crate::window::pumping(|| base.Show(owner)).is_err() {
+        if showing(|| base.Show(owner)).is_err() {
             return Ok(None);
         }
         result_path(&base).map(Some)
     }
+}
+
+/// Shows one of Windows' own file or folder dialogs; the line says that it opens. The first
+/// one of a run keeps the thread a few hundred milliseconds before it takes messages (Windows
+/// reads the dialog's code from the disk), and the desktop tests' UI thread guard knows that
+/// wait by this line (scripts/wintest/guard.ps1).
+fn showing<T>(show: impl FnOnce() -> T) -> T {
+    tracing::info!("file dialog: opens");
+    crate::window::pumping(show)
 }
 
 /// [`pick_folder`] with the picker's top-left corner at (`x`, `y`) of the screen, moved in by
@@ -227,7 +236,7 @@ pub fn pick_folder(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> 
         base.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
             .ok()?;
         base.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
-        let hr = crate::window::pumping(|| base.Show(owner));
+        let hr = showing(|| base.Show(owner));
         if hr.is_err() {
             return Ok(None);
         }

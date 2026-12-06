@@ -895,6 +895,9 @@ impl ShellHost {
         by: &'static str,
         deadline: Instant,
     ) -> Built {
+        // From here to the helper's line "build: begun" (or to the start of another helper) is
+        // what a menu waits before its build begins (the suite's line shellhost-busy reads both).
+        tracing::debug!("shell helper: a menu is asked for");
         let mut state = self.shared.lock();
         state.live = None;
         if state.off || state.mismatch {

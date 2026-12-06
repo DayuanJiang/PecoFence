@@ -353,6 +353,8 @@ impl Helper {
     }
 
     fn build(&mut self, id: u32, paths: &[String], extended: bool, first: u32, last: u32) {
+        // The moment the request is taken up: PecoFence's log has when it asked.
+        tracing::info!(id, "build: begun");
         // What a command started still runs here (a copy, a window): nothing is bound or
         // loaded beside it, and the menu before stays. PecoFence asks another helper. In
         // the second of grace after a command that left nothing, the build goes on.

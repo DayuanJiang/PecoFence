@@ -581,7 +581,19 @@ if ($dll -and $Part -match 'R') {
   ShStart
   ExtForget
   $second = ShPt $script:ShNames[1]
-  $times = @(); $own = @(); $idle = @(); $over = @()
+  # The ms from the last "a menu is asked for" to the helper's begin of that build, or to the
+  # start of another helper (9999: one of the lines is missing).
+  function RHeld() {
+    $ls = @(Get-Content (PfLogPath) -Encoding UTF8 -ErrorAction SilentlyContinue)
+    for ($n = $ls.Count - 1; $n -ge 0 -and $ls[$n] -notmatch ': shell helper: a menu is asked for'; $n--) { }
+    if ($n -lt 0) { return 9999 }
+    $asked = LogTime $ls[$n]
+    for ($k = $n + 1; $k -lt $ls.Count; $k++) {
+      if ($ls[$k] -match 'build: begun|: shell helper: starting one ') { return [int]((LogTime $ls[$k]) - $asked).TotalMilliseconds }
+    }
+    return 9999
+  }
+  $times = @(); $own = @(); $idle = @(); $over = @(); $bound = @()
   foreach ($round in 1..3) {
     $m = ShOpen 'file'
     $line = ShLog 'item menu built'; if ($line -match ' ms=(\d+)') { $idle += [int]$Matches[1] }
@@ -589,20 +601,20 @@ if ($dll -and $Part -match 'R') {
     Start-Sleep -Milliseconds 300
     $m = RClickAt $second; $times += $script:ShMs; $texts = ShTexts $m; ShClose
     $line = ShLog 'item menu built'; if ($line -match ' ms=(\d+)') { $own += [int]$Matches[1] }
-    # What PecoFence waited for that menu on top of the helper's own time for it: bind_ms of the
-    # menu's line (query_ms is the time the helper says it took; bind_ms is the way there and
-    # back: the pipe, a helper that has to start first, a wait before the helper is asked). A
-    # wait for the helper's idle, a second after its command, would be in it. The helper's own
-    # time is not, so the number holds on a box just started, where the first menus take 100 to
-    # 470 ms and differ by more than 100 ms from one to the next.
-    $over += if ($line -match ' bind_ms=([\d.]+)') { [int][double]$Matches[1] } else { 9999 }
+    # What this check is about: a build right after a command that is held back by the helper's
+    # busy state (once 700 to 800 ms, where a new helper took 170 to 190). Measured as itself:
+    # from PecoFence's line "shell helper: a menu is asked for" to the helper's line "build:
+    # begun" (or to "shell helper: starting one", when PecoFence turns to a new helper), whatever
+    # Windows' build takes after that (100 to 470 ms on a box just started).
+    $over += RHeld
+    $bound += if ($line -match ' bind_ms=([\d.]+)') { [int][double]$Matches[1] } else { -1 }
     Start-Sleep -Seconds 3
   }
   $asked = RAll 'shell helper: asked again right after its command'
   $free = @($asked | Where-Object { $_ -match 'busy=false' }).Count
   $by = @(ExtPids)
   Check 'R 0.3 s after 创建快捷方式 returned the same helper builds the next menu, three times' ((ShSame) -and $picked -and $asked.Count -eq 3 -and $free -eq 3 -and $by.Count -eq 1 -and @(RAll 'shell helper started').Count -eq 1 -and @(RAll 'shell helper retired').Count -eq 0 -and (ShWhole $texts)) "asked again: $($asked.Count), not busy: $free; menus built by $($by -join ' '); helpers started: $(@(RAll 'shell helper started').Count), retired: $(@(RAll 'shell helper retired').Count); last menu: $texts"
-  Check 'R those menus do not wait for the helper''s idle: PecoFence waits for the helper''s build of them and no longer' ($over.Count -eq 3 -and @($over | Where-Object { $_ -le 100 }).Count -eq 3) "PecoFence waited $($over -join ', ') ms on top of the helper's own time for them (bind_ms of the program's log; 100 at most: the helper's idle comes a second after its command); built in $($own -join ', ') ms 0.3 s after the entry returned, in $($idle -join ', ') ms with the helper idle (the program's own log; the test extension is in every menu here); from the click to the menu window: $($times -join ', ') ms (the steps look every 100 ms)"
+  Check 'R those menus are not held back by the helper''s busy state: the build begins within 100 ms of the right-click''s ask' ($over.Count -eq 3 -and @($over | Where-Object { $_ -le 100 }).Count -eq 3) "from PecoFence's ask to the helper's begin of the build (or to the start of another helper): $($over -join ', ') ms (100 at most); logged only: built in $($own -join ', ') ms 0.3 s after the entry returned, in $($idle -join ', ') ms with the helper idle; PecoFence's wait on top of the helper's own time (bind_ms): $($bound -join ', ') ms; from the click to the menu window: $($times -join ', ') ms (the steps look every 100 ms)"
 
   # 2. 属性 of two files from the menu runs in a process of its own: the menu helper is not held.
   ShStart

@@ -30,13 +30,14 @@
 # fences). A steps file that locks the files across a start says so in $PfAllowLockedStart: such
 # a start is judged with the time off that its line "config files held open by another program
 # at load; waited" names, and it is logged. A start without that line keeps the plain limit.
-# Windows' folder dialog is made inside pecofence.exe, on the UI thread, and the first time it
-# opens on a box Windows takes 0.3 to 0.4 s before the dialog answers messages (376 and 373 ms
-# seen, about one run in three; the plan of the next version moves the dialog to the helper).
-# A steps file that opens it with 加载本地插件… says so in $PfAllowFolderDialog: one stall of the
-# settings page's command that begins right after the page asked for the folder dialog and is
-# over within 1,000 ms is logged and is no finding. A longer one is, and so is a second one in
-# the same job: only the first open is slow.
+# Windows' file and folder dialogs are made inside pecofence.exe, on the UI thread, and the first
+# time one opens in a process on a box just started Windows takes 0.3 to 0.4 s before the dialog
+# answers messages (305, 373, 376 and 386 ms seen: the folder dialog of the local plugins, the
+# file dialog of the launcher's add-a-program; the plan of the next version moves the dialogs to
+# the helper). The program writes "file dialog: opens" right before it shows one: a stall that
+# begins with that line and is over within $GuardDialogMs (1,000 ms) is logged and is no finding,
+# in every line that opens such a dialog. A longer one is, and so is a second one in the same
+# process: only the first open is slow.
 if (-not (Get-Variable GuardMs -ErrorAction SilentlyContinue)) { $GuardMs = 300 }
 $GuardMs = [int]$GuardMs
 if (-not (Get-Variable GuardStartMs -ErrorAction SilentlyContinue)) { $GuardStartMs = 1000 }
@@ -54,10 +55,11 @@ $GuardStartMs = [int]$GuardStartMs
 #   run.sh --var GuardMenuMs=400 ...    another limit
 if (-not (Get-Variable GuardMenuMs -ErrorAction SilentlyContinue)) { $GuardMenuMs = 600 }
 $GuardMenuMs = [int]$GuardMenuMs
+if (-not (Get-Variable GuardDialogMs -ErrorAction SilentlyContinue)) { $GuardDialogMs = 1000 }
+$GuardDialogMs = [int]$GuardDialogMs
 $PfAllowSlowCommands = ''
 $PfAllowEndWait = ''
 $PfAllowLockedStart = ''
-$PfAllowFolderDialog = ''
 if ($GuardMs -gt 0) { $env:PECOFENCE_HANG_MS = "$GuardMs" } else { Remove-Item Env:\PECOFENCE_HANG_MS -ErrorAction SilentlyContinue }
 
 # The stretches in which the steps expect a stall (see the head of this file): begin and end by
@@ -126,6 +128,8 @@ function GuardFindings() {
   $dialogOpen = ''
   for ($i = 0; $i -lt $lines.Count; $i++) {
     $l = $lines[$i]
+    # Another process' lines begin: its first dialog is a first open again.
+    if ($l -match 'hang watch started') { $dialogOpen = '' }
     # What the start that follows waited for its locked configuration files.
     if ($l -match ': config files held open by another program at load; waited waited_ms=(\d+)') { $lockWait = [int]$Matches[1] }
     if ($l -match 'UI thread not responding ms=\d+ command="?([^" ]+)') {
@@ -171,20 +175,26 @@ function GuardFindings() {
           continue
         }
       }
-      # The folder dialog's first open, in a job whose steps named that wait: the page asked for
-      # the dialog right before the record. The same record is in the log and in the shareable
-      # log: it is known again by its second and its length.
-      if ($PfAllowFolderDialog -and $cmd -eq 'SettingsMessage' -and $total -ne '?' -and [int]$total -le 1000) {
-        $asked = ''
+      # The first open of one of Windows' file or folder dialogs in a process (see the head of
+      # this file): the program's line "file dialog: opens" stands right before the record, and
+      # the stall begins with it. The same record is in the log and in the shareable log: it is
+      # known again by its second and its length.
+      $at0 = GuardTime $l
+      if ($total -ne '?' -and [int]$total -le $GuardDialogMs -and $at0) {
+        $opened = $null
         for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 60); $b--) {
           if ($lines[$b] -match 'UI thread responding again|hang watch started') { break }
-          if ($lines[$b] -match ': plugins: page action action="?(\w+)') { $asked = $Matches[1]; break }
+          if ($lines[$b] -match ': file dialog: opens') { $opened = GuardTime $lines[$b]; break }
         }
+        $said0 = if ($l -match ' not responding ms=(\d+)') { [double]$Matches[1] } else { [double]$GuardMs }
         $key = "$(("$l" -split '\.')[0]) $total"
-        if ($asked -eq 'pluginLocalFolder' -and ($dialogOpen -eq '' -or $dialogOpen -eq $key)) {
-          $dialogOpen = $key
-          $script:GuardWaits += "Windows' folder dialog took $total ms to answer at its first open (limit 1000 ms, the first open only): no stall of PecoFence's own; $PfAllowFolderDialog"
-          continue
+        if ($opened) {
+          $after = ($at0.AddMilliseconds(-$said0) - $opened).TotalMilliseconds
+          if ($after -ge -50 -and $after -le $GuardMs -and ($dialogOpen -eq '' -or $dialogOpen -eq $key)) {
+            $dialogOpen = $key
+            $script:GuardWaits += "Windows' file or folder dialog took $total ms to answer at its first open in this process (limit $GuardDialogMs ms, the first open only): no stall of PecoFence's own"
+            continue
+          }
         }
       }
       # A stall that began inside a stretch the steps marked: the watch's line comes after the
