@@ -16,6 +16,11 @@
 # says so in $PfAllowEndWait: a stall that is this wait and nothing more is logged and is no
 # finding. Its record holds the line of the icons' toggle and ends within $GuardMs of the time
 # that line names, and the session ends right after it. Every other stall still fails the job.
+# The end of the session also gives the scripts that keep running a second to end by themselves
+# (end_streams_at_quit). A steps file that ends with such a script running names that in
+# $PfAllowEndWait as well: a record that begins after "session ending: quitting", holds the line
+# "quit: streaming scripts asked to end" with a wait of that second and ends with the process is
+# logged and is no finding. A longer wait, or one that is not at the session's end, is one.
 # A start that finds its configuration files held open by another program waits for them, 10 s at
 # most, and that is how it is meant (it must not take the files for missing and start with new
 # fences). A steps file that locks the files across a start says so in $PfAllowLockedStart: such
@@ -44,11 +49,18 @@ function GuardFindings() {
     if ($l -match ': config files held open by another program at load; waited waited_ms=(\d+)') { $lockWait = [int]$Matches[1] }
     if ($l -match 'UI thread not responding ms=\d+ command="?([^" ]+)') {
       $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $endWait = -1; $atEnd = $false
+      $scriptWait = -1; $exitAt = ''; $afterEnd = $false
+      for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 100); $b--) {
+        if ($lines[$b] -match 'hang watch started|: process started ') { break }
+        if ($lines[$b] -match ': session ending: quitting') { $afterEnd = $true; break }
+      }
       for ($j = $i + 1; $j -lt [Math]::Min($i + 600, $lines.Count); $j++) {
         if ($lines[$j] -match '^\s+(pecofence\.exe\+0x[0-9a-f]+)' -and $frames.Count -lt 4) { $frames += $Matches[1] }
         if ($lines[$j] -match 'UI thread not responding|hang watch started') { break }
         if ($lines[$j] -match ': startup done ms=(\d+)') { $start = [int]$Matches[1] }
         if ($lines[$j] -match ': desktop icons toggle (?:answered|not done within the wait) hidden=false .*(?:elapsed_ms|waited_ms)=(\d+)') { $endWait = [int]$Matches[1] }
+        if ($lines[$j] -match ': quit: streaming scripts asked to end; .* waited_ms=(\d+)') { $scriptWait = [int]$Matches[1] }
+        if ($lines[$j] -match ': process exiting ') { $exitAt = $lines[$j]; break }
         if ($lines[$j] -match 'UI thread responding again ms=(\d+)') { $total = $Matches[1]; break }
       }
       # The start itself: the record holds the line "startup done" and ends with the start
@@ -63,6 +75,20 @@ function GuardFindings() {
       if ($PfAllowEndWait -and $atEnd -and $endWait -ge 0 -and $total -ne '?' -and [int]$total -le $endWait + $GuardMs) {
         $script:GuardWaits += "the session's end waited $endWait ms for Explorer to show its desktop icons again (UI thread away $total ms): a wait by design, no stall; $PfAllowEndWait"
         continue
+      }
+      # The session's end giving the scripts that keep running their second, in a job whose steps
+      # named that wait: the record begins after the session's end began and ends with the process.
+      # How long the thread was away: what the record's first line says plus the time to the end.
+      if ($PfAllowEndWait -and $afterEnd -and $total -eq '?' -and $exitAt -and $scriptWait -ge 0 -and $scriptWait -le 1100) {
+        $away = -1
+        if ($l -match '^(\S+Z)\s.* not responding ms=(\d+)') {
+          $t0 = [datetime]::Parse($Matches[1]); $said = [int]$Matches[2]
+          if ($exitAt -match '^(\S+Z)\s') { $away = $said + [int]([datetime]::Parse($Matches[1]) - $t0).TotalMilliseconds }
+        }
+        if ($away -ge 0 -and $away -le $scriptWait + $GuardMs) {
+          $script:GuardWaits += "the session's end waited $scriptWait ms for the scripts that keep running to end (UI thread away $away ms, until the process ended): a wait by design, no stall; $PfAllowEndWait"
+          continue
+        }
       }
       $found += "stall of $total ms in command $cmd at $($frames -join ' < ')"
     } elseif ($l -match 'slow command ms=([\d.]+) command="?(\w+)' -and [double]$Matches[1] -ge $GuardMs -and -not ($PfAllowSlowCommands -and $Matches[2] -match $PfAllowSlowCommands)) {
