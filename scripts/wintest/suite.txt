@@ -725,7 +725,7 @@ signout-icons      4   manual release signout-icons.ps1
 cold-boot-first    4   manual release cold-boot-first.ps1
 # The question before a local plugin with 14 permissions is loaded, at 150 % (run-hyperv.sh --scale 150), at the window's first and smallest size, light and dark: inside the page, what does not fit scrolls, the real wheel reaches the end, 取消 closes it.
 plugin-question-looks 2 manual debug  plugin-question-looks.ps1
-# Dialogs asked from a second monitor with another scale (run-hyperv.sh --prep hyperv/vdd-prep.ps1 --extra <folder with vdd>): the helper's file dialog, folder picker, Export / Import, the question of Shift+Delete and the property sheet stand on the monitor they were asked from, at its DPI; the same for a loose icon of the inbox arranged like the desktop there. The property sheet opens on the first monitor (0.5.5 too): two checks fail until that is fixed.
+# Dialogs asked from a second monitor with another scale (run-hyperv.sh --prep hyperv/vdd-prep.ps1 --extra <folder with vdd>): the helper's file dialog, folder picker, Export / Import, the question of Shift+Delete and the property sheet stand on the monitor they were asked from, at its DPI; the same for a loose icon of the inbox arranged like the desktop there. The property sheet stands there too (it opened on the first monitor in 0.5.5).
 dialogs-second-monitor 3 manual debug dialogs-second-monitor.ps1
 # The desktop anchor looks at every top-level window at each change of the window in front: 200 windows of a helper whose thread takes no message, one of them over a fence, thirty changes: the UI thread takes every message (round 2026-12-07: a record of 335 ms named that look; it took 5 ms of it).
 anchor-deaf-windows 2 ec2   release anchor-deaf-windows.ps1

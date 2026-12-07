@@ -10,8 +10,9 @@
 #   L  the inbox arranged like the desktop, carried to the second monitor: a loose icon's menu, the
 #      question of Shift+Delete, the property sheet
 # One row per window in shots\dialogs-mon2.txt. 0.5.5 gives the same places and sizes (its dialogs are
-# windows of pecofence.exe: the checks on the process fail there). Known since 0.5.5: the property
-# sheet of an icon on the second monitor opens on the first one (two checks fail until that is fixed).
+# windows of pecofence.exe: the checks on the process fail there). In 0.5.5 the property sheet of an
+# icon on the second monitor opened on the first one (two checks failed until 9b5f9c84;
+# tests/properties-second-monitor.ps1 has every place of the second monitor).
 # A Hyper-V guest with the virtual display, a debug build (the Settings page is read over CDP):
 #   run-hyperv.sh --vm PF-Win11-2 --bin target/wintest-bin-debug --prep hyperv/vdd-prep.ps1 \
 #     --extra <folder with vdd\> tests/dialogs-second-monitor.ps1        (--var Part=FPDL: a release build)
