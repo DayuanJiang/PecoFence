@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use windows_core::{GUID, HRESULT, Interface, PCWSTR, Result};
 
-pub use crate::bindings::{IDataObject, POINTL};
+pub use crate::bindings::{IDataObject, IDropTarget, POINTL};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DropEffect {
@@ -614,19 +614,24 @@ pub fn shell_folder_drop(
     pt: DragPoint,
     allowed: u32,
 ) -> Result<DropEffect> {
-    let w = to_wide(&folder.to_string_lossy());
+    // In `pecofence.exe` the target is the helper's, and its calls go there.
+    let (target, session) = match DROP_OUTSIDE.get().and_then(|run| run(folder)) {
+        Some(outside) => outside.map(|(target, session)| (target, Some(session)))?,
+        None => (folder_drop_target(folder)?, None),
+    };
     let pt = POINTL { x: pt.x, y: pt.y };
     let modifiers = key_state & !(MK_LBUTTON | MK_RBUTTON);
     // The button that carried the drag: the target remembers it from DragEnter / DragOver and
     // decides on its menu in Drop, when no button is down any more.
     let held = modifiers | if right_button { MK_RBUTTON } else { MK_LBUTTON };
     // SAFETY: standard IDropTarget protocol on the UI (STA) thread; every DragEnter is
-    // balanced by a Drop or a DragLeave; the strings outlive the calls.
-    unsafe {
-        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None)?;
-        let target: IDropTarget = item.BindToHandler(None, &BHID_SFUIObject)?;
+    // balanced by a Drop or a DragLeave.
+    let played = (|| unsafe {
         let mut effect = allowed;
         target.DragEnter(data, held, pt, &mut effect).ok()?;
+        if let Some(session) = &session {
+            session.entered();
+        }
         effect = allowed;
         let over = target.DragOver(held, pt, &mut effect);
         if over.is_err() || effect == 0 {
@@ -637,6 +642,101 @@ pub fn shell_folder_drop(
         effect = allowed;
         target.Drop(data, modifiers, pt, &mut effect).ok()?;
         Ok(DropEffect::from_raw(effect))
+    })();
+    if let Some(session) = &session {
+        session.over(played.as_ref().err());
+    }
+    played
+}
+
+/// The own drop target of `folder`: what a drop onto that folder's icon in Explorer runs.
+pub fn folder_drop_target(folder: &Path) -> Result<IDropTarget> {
+    let w = to_wide(&folder.to_string_lossy());
+    // SAFETY: plain COM calls; the string outlives them.
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None)?;
+        item.BindToHandler(None, &BHID_SFUIObject)
+    }
+}
+
+/// What keeps a drop target of the helper process: told when the target has taken
+/// `DragEnter`, and let go of when the drop is over.
+pub trait DropSession {
+    fn entered(&self);
+    /// The calls are over; `error`: the one that failed.
+    fn over(&self, error: Option<&windows_core::Error>);
+}
+
+/// Asks the helper process for the drop target of a folder. `None`: the process could not be
+/// created (nothing was asked of it). `Err`: it gave no target.
+pub type DropOutside =
+    Box<dyn Fn(&Path) -> Option<Result<(IDropTarget, Box<dyn DropSession>)>> + Send + Sync>;
+static DROP_OUTSIDE: OnceLock<DropOutside> = OnceLock::new();
+
+/// `pecofence.exe` at its start: from here on the target [`shell_folder_drop`] plays a drop
+/// on lives in the helper process (`pecofence-shell.exe --verb drop`). A folder's own drop
+/// target loads other programs' drag-and-drop handlers into its process; one that crashes or
+/// hangs takes the helper, and PecoFence stays. The calls go there as the calls of a drag's
+/// source go to a drop target in another program, so the source of the data sees them as
+/// part of the drop it waits for. The helper sets nothing and has the target in itself.
+pub fn set_drop_outside(run: DropOutside) {
+    let _ = DROP_OUTSIDE.set(run);
+}
+
+type RawStream = *mut core::ffi::c_void;
+windows_core::link!("shlwapi.dll" "system" fn SHCreateMemStream(init: *const u8, len: u32) -> RawStream);
+windows_core::link!("shlwapi.dll" "system" fn IStream_Size(stream: RawStream, size: *mut u64) -> HRESULT);
+windows_core::link!("shlwapi.dll" "system" fn IStream_Reset(stream: RawStream) -> HRESULT);
+windows_core::link!("shlwapi.dll" "system" fn IStream_Read(stream: RawStream, to: *mut u8, len: u32) -> HRESULT);
+windows_core::link!("ole32.dll" "system" fn CoMarshalInterface(stream: RawStream, iid: *const GUID, unknown: *mut core::ffi::c_void, context: u32, reserved: *const core::ffi::c_void, flags: u32) -> HRESULT);
+windows_core::link!("ole32.dll" "system" fn CoUnmarshalInterface(stream: RawStream, iid: *const GUID, out: *mut *mut core::ffi::c_void) -> HRESULT);
+
+/// A memory stream over a copy of `bytes`, released when dropped.
+fn memory_stream(bytes: &[u8]) -> Result<windows_core::IUnknown> {
+    // SAFETY: the bytes are copied; a null return is no stream.
+    let raw = unsafe { SHCreateMemStream(bytes.as_ptr(), bytes.len() as u32) };
+    if raw.is_null() {
+        return Err(E_FAIL.into());
+    }
+    // SAFETY: a stream with one reference, which this value takes over.
+    Ok(unsafe { windows_core::IUnknown::from_raw(raw) })
+}
+
+/// `target` as a packet that one other process on this PC turns into its own reference to it
+/// (`CoMarshalInterface`): the target stays in this process, on the calling thread, which must
+/// run a message loop for its calls to come in.
+pub fn marshal_drop_target(target: &IDropTarget) -> Result<Vec<u8>> {
+    let stream = memory_stream(&[])?;
+    let raw = stream.as_raw();
+    // SAFETY: a live stream and object; MSHCTX_LOCAL (0), MSHLFLAGS_NORMAL (0); the buffer
+    // has the length asked for.
+    unsafe {
+        CoMarshalInterface(
+            raw,
+            &IDropTarget::IID,
+            target.as_raw(),
+            0,
+            core::ptr::null(),
+            0,
+        )
+        .ok()?;
+        let mut size = 0u64;
+        IStream_Size(raw, &mut size).ok()?;
+        let mut packet = vec![0u8; size as usize];
+        IStream_Reset(raw).ok()?;
+        IStream_Read(raw, packet.as_mut_ptr(), packet.len() as u32).ok()?;
+        Ok(packet)
+    }
+}
+
+/// The drop target of a packet [`marshal_drop_target`] made in another process.
+pub fn unmarshal_drop_target(packet: &[u8]) -> Result<IDropTarget> {
+    let stream = memory_stream(packet)?;
+    let mut out = core::ptr::null_mut();
+    // SAFETY: a live stream; on success `out` holds one reference, which the value takes over.
+    unsafe {
+        CoUnmarshalInterface(stream.as_raw(), &IDropTarget::IID, &mut out).ok()?;
+        Ok(IDropTarget::from_raw(out))
     }
 }
 

@@ -9,12 +9,15 @@
 //! Usage (started by PecoFence only, with pipes as standard input and output):
 //!   pecofence-shell --menu [--dumps <folder>]
 //!   pecofence-shell --verb properties|runas [--dumps <folder>]
+//!   pecofence-shell --verb dialog [--dumps <folder>]   (dialog.rs)
 //!
 //! One thread, the main thread, builds every menu and runs every command: two threads never
 //! ask Windows for a menu extension at once (TortoiseSVN's cannot take that). A reader thread
 //! hands it the requests, a ticker thread wakes it while there is something to watch.
 
 #![windows_subsystem = "windows"]
+
+mod dialog;
 
 use pecofence_ipc::shell::{self, Entry, Line, Request, Selection, Sub};
 use pecofence_platform::shell as winshell;
@@ -167,7 +170,7 @@ fn main() {
     if args.iter().any(|a| a == shell::ARG_MENU) {
         menu_mode(input, &out)
     } else if let Some(verb) = arg_after(&args, shell::ARG_VERB) {
-        verb_mode(verb, input)
+        verb_mode(verb, input, &out)
     } else {
         tracing::warn!(?args, "started without a mode");
         process::end_now(shell::EXIT_FAILED as u32)
@@ -229,10 +232,23 @@ fn millis(since: Instant) -> u32 {
 /// screen (the sheet for several items takes no count, measured; the hidden owner is never
 /// on screen). A process that ended now would take that work or that window with it.
 fn still_working() -> bool {
+    shell_helper::process_references() > 0 || !windows_on_screen().is_empty()
+}
+
+/// The windows of this process that are on screen.
+fn windows_on_screen() -> Vec<isize> {
     let me = process::current_pid();
-    let on_screen = |w| desktop::window_pid(w) == me && desktop::is_visible(w);
-    let windows = || desktop::top_level_windows().into_iter().any(on_screen);
-    shell_helper::process_references() > 0 || windows()
+    let on_screen =
+        |w: &pecofence_platform::HWND| desktop::window_pid(*w) == me && desktop::is_visible(*w);
+    let windows = desktop::top_level_windows().into_iter().filter(on_screen);
+    windows.map(|w| w.0 as isize).collect()
+}
+
+/// The other programs' modules `watch` saw come into this process, into PecoFence's log.
+fn log_loaded(watch: LoadWatch, by: &str) {
+    for file in watch.names() {
+        tracing::info!(module = %file, by, "in" = "helper", "shell extension loaded");
+    }
 }
 
 /// Whether two reads of one level of a menu are the same rows. The rows inside a submenu are
@@ -562,19 +578,93 @@ fn menu_mode(input: BufReader<std::fs::File>, out: &Out) -> ! {
 
 /// The single-shot mode: one line that says what the verb is for, the verb, and the end when
 /// nothing it opened is left.
-fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>) -> ! {
+fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>, out: &Out) -> ! {
     let mut line = String::new();
     let _ = input.read_line(&mut line);
-    let selection = shell::from_line::<Selection>(&line).ok();
-    let Some(at) = selection.filter(|s| !s.paths.is_empty()) else {
-        tracing::warn!(verb, "single-shot ends: no selection line");
-        process::end_now(shell::EXIT_FAILED as u32)
-    };
+    // The verbs `dialog`, `files` and `drop` read more than their first line: they take the
+    // input with them.
+    if verb == shell::VERB_DIALOG || verb == shell::VERB_FILES {
+        kept_mode(verb, line, input, out)
+    }
+    if verb == shell::VERB_DROP {
+        drop::run(&line, input, out)
+    }
     // From here the input only says that PecoFence is there: this process ends with it.
     std::thread::spawn(move || {
         let _ = input.read_to_end(&mut Vec::new());
         process::end_now(shell::EXIT_OK as u32)
     });
+    match verb {
+        shell::VERB_PROPERTIES | shell::VERB_RUNAS => selection_verb(verb, &line),
+        _ => refuse(verb, "no such verb", out),
+    }
+}
+
+/// The verbs `dialog` and `files`: one request after the other, of either verb (a later line
+/// names its verb, `shell::again`). The process is kept after a request because the next one
+/// finds loaded what the first had to load (Windows' dialog code, the copy hooks of other
+/// programs): a second dialog comes as fast as it did inside PecoFence, a Delete on a folder
+/// takes a third of the time. It stays until PecoFence quits: a person deletes a folder or
+/// opens a dialog now and then, and each time would be a first one again. The request lines
+/// come through this thread's message loop; the end of the input (PecoFence is gone, or let
+/// this process go) ends the process, also in the middle of a request.
+fn kept_mode(verb: &str, first: String, input: BufReader<std::fs::File>, out: &Out) -> ! {
+    let (lines, queue) = com::sta_channel::<String>();
+    std::thread::spawn(move || {
+        for line in input.lines() {
+            let Ok(line) = line else { break };
+            lines.send(line);
+        }
+        process::end_now(shell::EXIT_OK as u32)
+    });
+    shell_helper::set_process_reference();
+    let owner = HiddenOwner::new();
+    let (mut verb, mut line, mut served) = (verb.to_string(), Some(first), 0u32);
+    while let Some(text) = line {
+        match verb.as_str() {
+            shell::VERB_DIALOG => dialog::one(&text, &owner, out),
+            shell::VERB_FILES => files::one(&text, &owner, out),
+            _ => refuse(&verb, "no such verb", out),
+        }
+        served += 1;
+        line = queue.recv_within(None).ok();
+        verb = (line.as_deref().and_then(shell::again_verb)).unwrap_or(verb);
+    }
+    tracing::info!(
+        served,
+        "single-shot: this thread's message loop is over: this process ends"
+    );
+    process::end_now(shell::EXIT_OK as u32)
+}
+
+/// A single-shot verb's request was taken: the line PecoFence gets before this process asks
+/// anything of Windows.
+fn ready(out: &Out) {
+    out.send(&Line::Ready {
+        version: shell::VERSION,
+        pid: process::current_pid(),
+        packaged: process::is_packaged(),
+        elevated: process::is_elevated(process::current_pid()).unwrap_or(false),
+    });
+}
+
+/// Ends a single-shot process whose request line is of another version or no request of its
+/// verb (`shell::single_request`), before anything is asked of Windows.
+fn refuse(verb: &str, error: &str, out: &Out) -> ! {
+    tracing::warn!(verb, error, "single-shot ends: the request is not taken");
+    out.send(&Line::VerbFailed {
+        error: error.to_string(),
+    });
+    process::end_now(shell::EXIT_VERSION as u32)
+}
+
+/// 属性 and 以管理员身份运行 for the selection of `line`.
+fn selection_verb(verb: &str, line: &str) -> ! {
+    let selection = shell::from_line::<Selection>(line).ok();
+    let Some(at) = selection.filter(|s| !s.paths.is_empty()) else {
+        tracing::warn!(verb, "single-shot ends: no selection line");
+        process::end_now(shell::EXIT_FAILED as u32)
+    };
     shell_helper::set_process_reference();
     // The names PecoFence's log has for the two since phase 1, for a `CRASH` line too.
     let by = match verb {
@@ -620,3 +710,7 @@ fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>) -> ! {
     tracing::info!(verb, code, why, ?error, "single-shot ends");
     process::end_now(code as u32)
 }
+
+// The single-shot verbs that have a file of their own.
+mod drop;
+mod files;

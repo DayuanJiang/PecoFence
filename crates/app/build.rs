@@ -121,12 +121,14 @@ fn rc_source(ico: &Path) -> String {
     // Windows shows the file description as the program's name: the source line of its
     // notifications, Task Manager's process list, Settings > Apps > Startup. The app is
     // "PecoFence" there; the watchdog keeps its sentence, which tells the two processes apart.
-    let description = if name == "pecofence" {
-        "PecoFence".to_string()
-    } else if description.is_empty() {
-        name.clone()
-    } else {
-        description
+    // The shell helper is "PecoFence helper": it shows Windows' file dialogs for PecoFence,
+    // and the taskbar button of a dialog without a window behind it names its program by
+    // this (the crate's sentence was cut off there); Task Manager tells it from the app.
+    let description = match name.as_str() {
+        "pecofence" => "PecoFence".to_string(),
+        "pecofence-shell" => "PecoFence helper".to_string(),
+        _ if description.is_empty() => name.clone(),
+        _ => description,
     };
     // rc string literals: backslashes must be doubled.
     let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\"\"");

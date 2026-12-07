@@ -6,7 +6,11 @@
 #   wind   after Win+D with a window open
 # each with Windows' own desktop icons hidden and shown, and with the desktop fence arranged like
 # the desktop and as a plain fence (15 cases, a fresh file each), then a file copied in a fence
-# and pasted on the desktop (its copy beside it), and a cut file.
+# and pasted on the desktop (its copy beside it), and a cut file. At the end a quick Ctrl+V on
+# a fence right after a click on the desktop, five times: the desktop's Ctrl+V is still
+# registered then (PecoFence's own windows bring no foreground event), PecoFence hands the key
+# on to the fence, and the Ctrl is up again before it does (found on a box just started, where
+# the hand-over took 78 ms: a V alone went on and nothing was pasted).
 trap { PfTrap $_; continue }
 . C:\pf\kit\deskicons.ps1
 $GpSrc = "$PfRun\gp-src"
@@ -126,6 +130,23 @@ DeskClick 900 700 | Out-Null
 Chord 0x11 0x56
 Start-Sleep -Seconds 2
 Check 'the cut file moved to the desktop fence' ((WaitItemFence 'gp 栏里.txt' $Inbox 6) -eq $Inbox) "in '$(ItemFence 'gp 栏里.txt')'; file there=$(Test-Path -LiteralPath (Join-Path $PfDesk 'gp 栏里.txt'))"
+
+Case 'a quick Ctrl+V on a fence after a click on the desktop'
+$quick = 0
+foreach ($i in 1..5) {
+  $leaf = "gp quick $i.txt"
+  GpCopy $leaf
+  DeskClick 900 700 | Out-Null
+  GpEnter 'fence'
+  # Ctrl is let go right after the V, as a quick hand does: no pause between the keys.
+  [G]::KeyDown(0x11); [G]::Press(0x56); [G]::KeyUp(0x11)
+  if ((GpWait $leaf 4) -and (WaitItemFence $leaf 'Bravo' 4) -eq 'Bravo') { $quick++ } else { Shot "quick-$i" }
+  Start-Sleep -Milliseconds 600
+  Remove-Item -LiteralPath (Join-Path $PfDesk $leaf) -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 600
+}
+$handed = @(PfLogAll | Where-Object { $_ -match 'Ctrl\+V passed on to the window in front' } | Select-Object -Last 5 | ForEach-Object { if ($_ -match 'ctrl_held=(\w+)') { $Matches[1] } else { 'not said' } })
+Check 'five quick Ctrl+V on a fence each pasted the file into it' ($quick -eq 5) "pasted $quick of 5; Ctrl still held at the hand-over: $($handed -join ', ')"
 
 Case 'cleanup'
 GpClean

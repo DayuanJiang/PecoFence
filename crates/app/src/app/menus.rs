@@ -859,6 +859,15 @@ impl App {
 
     /// What the threads of the shell helper's module left for this one (`ShellHost::events`).
     pub(super) fn on_shell_events(&mut self) {
+        // A drop or a paste whose helper process ended before it was over: what it did is
+        // not known. One notice, and the folders are read again.
+        if super::helper_drop::take_lost() {
+            tracing::warn!(
+                "a drop's helper process ended before the drop was over: one notice, the folders are read again"
+            );
+            self.toast(pecofence_core::i18n::text("文件操作没有完成，请检查文件。").to_string());
+            window::post_message(self.control.hwnd(), WM_APP_FS_CHANGED, 1, 0);
+        }
         let events = self.shell_host.borrow_mut().events();
         for event in events {
             match event {
@@ -877,6 +886,9 @@ impl App {
                 Event::NotRun => self
                     .toast(pecofence_core::i18n::text("这一项没有执行，请再试一次。").to_string()),
                 Event::Died { crash, off } => self.on_shell_helper_died(crash.as_deref(), off),
+                Event::DialogLost => self.toast(
+                    pecofence_core::i18n::text("文件对话框意外关闭了，请再试一次。").to_string(),
+                ),
                 Event::VerbFailed { verb } => {
                     let text = if verb == pecofence_ipc::shell::VERB_RUNAS {
                         pecofence_core::i18n::text("无法以管理员身份运行。")

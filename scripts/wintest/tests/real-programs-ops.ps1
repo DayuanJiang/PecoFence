@@ -8,22 +8,33 @@
 #   B  the operations on folders and Peek again, each in a newly started PecoFence: a module
 #      is listed once per process, so in part A the first operation that brings one in hides
 #      it for the ones after
-# Found on 0.5.6's candidate (2026-12-06), and what the check knows as today's state: Ctrl+V
-# of a folder, a folder dragged onto a folder or onto a shortcut to one, Delete on a folder
-# and Ctrl+Z after a new folder bring the copy hooks (Dropbox, Nutstore, TortoiseGit,
-# TortoiseSVN: 14 modules). The first letter typed in Peek brought the icon overlay handlers
-# (16 modules) until the rows' icons came out of the system image list by their index; it
-# brings nothing now.
-# Every other operation brings nothing, and the job fails when one does. When the work that
-# moves those out is done (the plan of the version after 0.5.6), $Known becomes empty.
+# Found on 0.5.6's candidate (2026-12-06): Ctrl+V of a folder, a folder dragged onto a folder or
+# onto a shortcut to one, Delete on a folder and Ctrl+Z after a new folder brought the copy
+# hooks (Dropbox, Nutstore, TortoiseGit, TortoiseSVN: 14 modules), a paste or drop of what is no
+# plain list of files the drag-and-drop handlers (13 to 16), and the first letter typed in Peek
+# the icon overlay handlers (16), as did Windows' file and folder dialogs. The operations on
+# folders and those drops run in the shell helper now (plan-rest.md steps 3 and 4): each of them
+# must leave a line "ran in helper" in the log, no line may say "done in pecofence.exe", and
+# none brings a module. Peek's rows take their icons out of the system image list by their
+# index (step 1) and bring nothing; the dialogs are shown by a process of the helper (step 2:
+# tests/dialogs-helper.ps1 on this box, with the module guard on). Nothing is known as a way in
+# any more ($Known matches no operation): every operation brings nothing, and the job fails
+# when one does.
 #   run.sh --box <box> tests/real-programs-ops.ps1
 trap { PfTrap $_; continue }
-$Known = 'Ctrl\+V of a folder|a folder dragged onto|Delete on a folder|Ctrl\+Z after the new folder'
-$PfAllowModules = "today's known ways in are listed in shots\rp-probe.tsv and judged by this file's own check"
+$Known = '(?!)'
+$PfAllowModules = "no way in is known any more; what an operation brings is listed in shots\rp-probe.tsv and judged by this file's own check"
 $PfAllowSlowCommands = '^ItemMenu$'
 $script:PbSeen = 0
-function Probe($what) {
+$script:PbLog = @{}
+# The lines "ran in helper" of every log of this job so far.
+function PbRan() { return @(PfLogAll | Where-Object { $_ -match 'ran in helper what="?(files|drop)' }).Count }
+# -Helper: the operation is one the shell helper does; its line must have come since the probe before.
+function Probe($what, [switch]$Helper) {
   Start-Sleep -Milliseconds 1500
+  $ran = PbRan
+  if ($Helper) { $script:PbLog["$($script:PbLog.Count + 1). $what"] = $ran - $script:PbRanBefore }
+  $script:PbRanBefore = $ran
   ModLook "the probe '$what'"
   $new = @($script:ModSeen.Values | Where-Object { $_.n -ge $script:PbSeen } | Sort-Object n | ForEach-Object { $_.path } | Where-Object { $_ -notlike "$env:SystemRoot\*" -and $_ -notlike "$PfApp\*" })
   $script:PbSeen = $script:ModSeen.Count
@@ -50,6 +61,36 @@ function Fresh($what) {
   Probe "(a new start before: $what)"
 }
 function MakeDir($name) { $d = Join-Path $PfDesk $name; New-Item -ItemType Directory -Force $d | Out-Null; Set-Content "$d\inside.txt" 'x'; return $d }
+Add-Type -AssemblyName Microsoft.VisualBasic
+# A File Explorer window of $path, and the point of one of its items (selected).
+function PbExOpen($path, $x, $y, $w, $h) {
+  Start-Process explorer.exe ('"' + $path + '"')
+  for ($i = 0; $i -lt 60; $i++) {
+    foreach ($win in @((New-Object -ComObject Shell.Application).Windows())) {
+      $p = try { $win.Document.Folder.Self.Path } catch { '' }
+      if ($p -eq $path) { $hw = [IntPtr]$win.HWND; [L]::MoveWindow($hw, $x, $y, $w, $h, $true) | Out-Null; Start-Sleep -Milliseconds 1200; return $hw }
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  return [IntPtr]::Zero
+}
+function PbExPick($hw, $leaf) {
+  if ($hw -eq [IntPtr]::Zero) { return $null }
+  $root = [Windows.Automation.AutomationElement]::FromHandle($hw)
+  $isItem = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)
+  $el = $null
+  for ($k = 0; $k -lt 20 -and -not $el; $k++) {
+    foreach ($n in @($leaf, [IO.Path]::GetFileNameWithoutExtension($leaf))) {
+      $by = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, $n)
+      if (-not $el) { $el = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, (New-Object Windows.Automation.AndCondition($isItem, $by))) }
+    }
+    if (-not $el) { Start-Sleep -Milliseconds 250 }
+  }
+  if (-not $el) { Log "PbExPick: '$leaf' not in the window"; return $null }
+  $el.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select(); Start-Sleep -Milliseconds 150
+  $r = $el.Current.BoundingRectangle
+  return @([int]($r.Left + 40), [int](($r.Top + $r.Bottom) / 2))
+}
 
 Case 'A one PecoFence'
 CloseWindows
@@ -120,13 +161,13 @@ Probe 'a file dragged with the right button onto a folder (the menu of the drop,
 $null = Sel 'pb dir2'; [G]::Press(0x71); Start-Sleep -Milliseconds 700; [G]::Type('pb dir2b'); [G]::Press(0x0D); Start-Sleep -Seconds 2
 Probe 'F2: a folder renamed'
 $null = Sel 'pb dir2b'; Chord 0x11 0x43; Start-Sleep -Milliseconds 500; [G]::Click($bx, $by); Start-Sleep -Milliseconds 300; Chord 0x11 0x56; Start-Sleep -Seconds 3
-Probe 'Ctrl+C and Ctrl+V of a folder'
+Probe 'Ctrl+C and Ctrl+V of a folder' -Helper
 Chord 0x11 0x5A; Start-Sleep -Seconds 3
-Probe 'Ctrl+Z after the paste of a folder'
+Probe 'Ctrl+Z after the paste of a folder' -Helper
 Drag 'pb dir3' 'pb dir1'
-Probe 'a folder dragged onto a folder'
+Probe 'a folder dragged onto a folder' -Helper
 $null = Sel 'pb dir2b'; [G]::Press(0x2E); Start-Sleep -Seconds 3
-Probe 'Delete on a folder'
+Probe 'Delete on a folder' -Helper
 Chord 0x11 0x5A; Start-Sleep -Seconds 3
 Probe 'Ctrl+Z after the delete of a folder'
 [G]::Click($bx, $by); Start-Sleep -Milliseconds 300; [G]::KeyDown(0x11); [G]::KeyDown(0x10); [G]::Press(0x4E); [G]::KeyUp(0x10); [G]::KeyUp(0x11); Start-Sleep -Seconds 2; [G]::Press(0x0D); Start-Sleep -Seconds 2
@@ -173,7 +214,7 @@ Fresh 'Ctrl+C and Ctrl+V of a folder'
 $null = Sel 'pb dir2'; Chord 0x11 0x43; Start-Sleep -Milliseconds 500
 Probe 'Ctrl+C on a folder'
 [G]::Click($bx, $by); Start-Sleep -Milliseconds 300; Chord 0x11 0x56; Start-Sleep -Seconds 3
-Probe 'Ctrl+V of a folder'
+Probe 'Ctrl+V of a folder' -Helper
 
 Fresh 'Ctrl+Z after the paste of a folder'
 $null = Sel 'pb dir2'; Chord 0x11 0x43; Start-Sleep -Milliseconds 500; [G]::Click($bx, $by); Start-Sleep -Milliseconds 300; Chord 0x11 0x56; Start-Sleep -Seconds 3
@@ -181,11 +222,11 @@ $script:ModSeen = @{}; $script:PbSeen = 0
 PfQuit; Get-ChildItem -LiteralPath $PfDesk -Force | Where-Object { $_.Name -like 'pb dir2 - Copy*' } | Remove-Item -Recurse -Force
 Fresh 'a folder dragged onto a folder'
 Drag 'pb dir3' 'pb dir4'
-Probe 'a folder dragged onto a folder'
+Probe 'a folder dragged onto a folder' -Helper
 
 Fresh 'a folder dragged onto a shortcut to a folder'
 Drag 'pb dir5' 'pb to-dir4'
-Probe 'a folder dragged onto a shortcut to a folder'
+Probe 'a folder dragged onto a shortcut to a folder' -Helper
 
 Fresh 'a file dragged onto a folder'
 Drag 'pb a' 'pb dir4'
@@ -193,7 +234,7 @@ Probe 'a file dragged onto a folder'
 
 Fresh 'Delete on a folder'
 $null = Sel 'pb dir2'; [G]::Press(0x2E); Start-Sleep -Seconds 3
-Probe 'Delete on a folder'
+Probe 'Delete on a folder' -Helper
 Chord 0x11 0x5A; Start-Sleep -Seconds 3
 Probe 'Ctrl+Z after the delete of a folder (the same PecoFence)'
 
@@ -206,6 +247,46 @@ Probe 'Ctrl+Z after the new folder (the same PecoFence)'
 Fresh 'Delete on a file'
 $null = Sel 'pb b'; [G]::Press(0x2E); Start-Sleep -Seconds 3
 Probe 'Delete on a file'
+
+Fresh 'the Recycle Bin emptied'
+$binned = MakeDir 'pb binned'; Start-Sleep -Milliseconds 500
+[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($binned, 'OnlyErrorDialogs', 'SendToRecycleBin')
+Start-Sleep -Seconds 1
+$inbox = "$((@(PfJson fence list) | Where-Object { $_ -and $_.kind -eq 'inbox' } | Select-Object -First 1).title)"
+$m = RClickItem $inbox 'Recycle Bin'
+if ($m -ne [IntPtr]::Zero -and (MenuPick '^Empty Recycle Bin' $m)) { Start-Sleep -Seconds 2; [G]::Press(0x59); Start-Sleep -Seconds 4 } else { CloseMenus; Log 'no Empty Recycle Bin in the menu of the bin' }
+Probe 'Empty Recycle Bin with a folder in it' -Helper
+
+Fresh 'a rename Windows refuses'
+# A folder pf may not rename: the helper's rename shows Windows' box, Esc leaves it.
+$locked = "$PfRun\pb locked"
+New-Item -ItemType Directory -Force "$locked\pb inner" | Out-Null
+& icacls.exe "$locked\pb inner" /deny ($env:USERNAME + ':(DE)') | Out-Null
+& icacls.exe $locked /deny ($env:USERNAME + ':(DC)') | Out-Null
+Pf fence create --portal $locked --rect '300,420,500,220' | Out-Null
+Start-Sleep -Seconds 3
+$p = ItemPt 'pb locked' 'pb inner'
+if ($p) { [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; [G]::Press(0x71); Start-Sleep -Milliseconds 700; [G]::Type('pb renamed'); [G]::Press(0x0D); Start-Sleep -Seconds 4 }
+foreach ($w in @([W]::Tops('OperationStatusWindow'))) { if ([G]::IsWindowVisible($w)) { [G]::SetForegroundWindow($w) | Out-Null; Start-Sleep -Milliseconds 300; [G]::Press(0x1B); Start-Sleep -Seconds 2 } }
+Probe 'F2 on a folder that pf may not rename (Windows'' box, then Esc)' -Helper
+& icacls.exe $locked /remove:d $env:USERNAME | Out-Null
+& icacls.exe "$locked\pb inner" /remove:d $env:USERNAME | Out-Null
+Pf fence delete 'pb locked' | Out-Null
+
+Fresh 'files out of a zip'
+# What is no plain list of files: a file inside a zip, pasted and dragged.
+New-Item -ItemType Directory -Force "$PfRun\pbzip" | Out-Null
+foreach ($k in 'a', 'b') { Set-Content -LiteralPath "$PfRun\pbzip\pb zipped $k.txt" "from a zip $k" }
+Compress-Archive -Path "$PfRun\pbzip\*" -DestinationPath "$PfRun\pb pack.zip" -Force
+$ex = PbExOpen "$PfRun\pb pack.zip" 20 440 860 400
+$a = PbExPick $ex 'pb zipped a.txt'
+if ($a) { [G]::Click($a[0], $a[1]); Start-Sleep -Milliseconds 300; Chord 0x11 0x43; Start-Sleep -Milliseconds 500 }
+[G]::Click($bx, $by); Start-Sleep -Milliseconds 300; Chord 0x11 0x56; Start-Sleep -Seconds 3
+Probe 'a file copied inside a zip, Ctrl+V in a fence' -Helper
+$a = PbExPick $ex 'pb zipped b.txt'
+if ($a) { [G]::MoveTo($a[0], $a[1]); Start-Sleep -Milliseconds 150; MDown; Nap 200; Glide $a[0] $a[1] ($a[0] + 14) ($a[1] + 14) 3 30; Glide ($a[0] + 14) ($a[1] + 14) $bx $by 14 30; Nap 400; [G]::MoveTo($bx + 1, $by + 1); Nap 300; MUp; Start-Sleep -Seconds 3 }
+Probe 'a file dragged out of a zip onto a fence' -Helper
+CloseWindows
 
 Fresh 'Peek'
 DeskClick | Out-Null; Start-Sleep -Milliseconds 500
@@ -224,7 +305,11 @@ $lines = @(Get-Content "$PfShots\rp-probe.tsv" -Encoding UTF8 | Where-Object { $
 $with = @($lines | Where-Object { $_.n -gt 0 })
 $new = @($with | Where-Object { $_.what -notmatch $Known })
 foreach ($l in $with) { Log "brings modules in: $($l.what): $($l.n) ($($l.mods))" }
-Check 'every operation was done' ($lines.Count -ge 54) "$($lines.Count) lines"
+Check 'every operation was done' ($lines.Count -ge 61) "$($lines.Count) lines"
+$unseen = @($script:PbLog.Keys | Where-Object { $script:PbLog[$_] -lt 1 })
+Check 'each operation the shell helper does left its line "ran in helper" in the log' ($script:PbLog.Count -ge 12 -and $unseen.Count -eq 0) "$($script:PbLog.Count) such operations; without a line: $($unseen -join '; ')"
+$here = @(PfLogAll | Where-Object { $_ -match 'done in pecofence\.exe' })
+Check 'no line says that an operation was done in pecofence.exe' ($here.Count -eq 0) "$($here.Count) lines; $(($here | Select-Object -First 2) -join ' | ')"
 Check 'no operation but the known ones brings another program''s module into pecofence.exe' ($new.Count -eq 0) "known today: $(($with | Where-Object { $_.what -match $Known } | ForEach-Object { "$($_.what) ($($_.n))" }) -join '; '); others: $(($new | ForEach-Object { "$($_.what): $($_.mods)" }) -join '; ')"
 Case 'cleanup'
 PfQuit

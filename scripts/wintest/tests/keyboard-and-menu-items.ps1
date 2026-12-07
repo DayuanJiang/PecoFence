@@ -336,7 +336,7 @@ Check 'after the marquee: Show a folder here... next to New fence' ($texts -matc
 KxOfferClick 'folder' | Out-Null
 CloseMenus
 $dlg = [IntPtr]::Zero
-for ($i = 0; $i -lt 50 -and $dlg -eq [IntPtr]::Zero; $i++) { $dlg = @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -eq 'pecofence' } | Select-Object -First 1)[0]; if (-not $dlg) { $dlg = [IntPtr]::Zero }; Start-Sleep -Milliseconds 100 }
+for ($i = 0; $i -lt 50 -and $dlg -eq [IntPtr]::Zero; $i++) { $dlg = @(PfDialogs | Select-Object -First 1)[0]; if (-not $dlg) { $dlg = [IntPtr]::Zero }; Start-Sleep -Milliseconds 100 }
 # The folder picker's Folder: box (1152) gets the path, then OK; OK again if it only went in.
 $fe = if ($dlg -ne [IntPtr]::Zero) { [QS]::FileNameEdit($dlg, $true) } else { [IntPtr]::Zero }
 Log "folder dialog $dlg folder box $fe"

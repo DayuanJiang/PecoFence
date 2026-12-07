@@ -264,6 +264,7 @@ issues-covered     3   ec2    release issues-crash.ps1               --var Part=
 issues-conflict    5   ec2    release issues-crash.ps1               --var Part=C
 shellext-load      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=A
 shellext-hang      2   ec2    release shellext-fault.ps1             --extra @shellext --var Part=H
+dialogs-helper     4   ec2    release dialogs-helper.ps1             --extra @shellext
 shellext-stall     2   ec2    debug   shellext-fault.ps1             --extra @shellext --var Part=S
 # Feedback #251 (0.5.1): the log splits the wait for an icon's menu into its parts and says when the menu was on screen (a test extension that takes 0.4 s shows in both); Windows' menu object of the last icon menu is kept as File Explorer keeps the selected icon's, so a folder's menu 8 s later does not wait for Windows' helper processes again (parts T and K fail on 0.5.3). Part L: released after five minutes. Part R measures a box with real programs' extensions.
 menu-wait          2   ec2    release 251-menu-wait.ps1              --extra @shellext
@@ -295,6 +296,21 @@ shellhost-sheets   2   ec2    release shellhost-fault.ps1            --extra @sh
 shellhost-sendto   3   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=S
 shellhost-busy     2   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=R
 shellhost-elevated 1   manual release shellhost-fault.ps1            --extra @shellext --var Part=V
+# plan-rest.md steps 3 and 4: Windows' operations on a folder and the drops of what is no plain list of files run in the shell helper
+# (pecofence-shell.exe --verb files / drop). Each line reads from the log that the helper did it; -F and -H want the test extension.
+shell-files-W      2   ec2    release shell-files.ps1                --var Part=W
+shell-files-L      3   ec2    release shell-files.ps1                --var Part=L
+shell-files-U      1   ec2    release shell-files.ps1                --var Part=U
+shell-files-K      2   ec2    release shell-files.ps1                --var Part=K
+shell-files-P      2   ec2    release shell-files.ps1                --var Part=P
+shell-files-F      3   ec2    release shell-files.ps1                --extra @shellext --var Part=F
+shell-files-T      3   ec2    release shell-files.ps1                --var Part=T
+shell-drop-A       2   ec2    release shell-drop.ps1                 --var Part=A
+shell-drop-F       1   ec2    release shell-drop.ps1                 --var Part=F
+shell-drop-Z       2   ec2    release shell-drop.ps1                 --var Part=Z
+shell-drop-C       2   ec2    release shell-drop.ps1                 --var Part=C
+shell-drop-G       2   ec2    release shell-drop.ps1                 --var Part=G
+shell-drop-H       4   ec2    release shell-drop.ps1                 --extra @shellext --var Part=H
 # 属性 comes up where 0.5.6 before the shell helper opened it, for each way in: at the pointer for Alt+Enter and Alt+double-click, at the menu's point for 属性 chosen in a menu, moved into the work area where it would not fit (the helper builder's steps).
 properties-place   1   ec2    release properties-place.ps1
 owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scripts/wintest/assets/old-examples

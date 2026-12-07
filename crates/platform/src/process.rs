@@ -124,6 +124,21 @@ pub fn private_std_pipes() -> Option<(std::fs::File, std::fs::File)> {
     }
 }
 
+/// Ends process `pid` with exit code `code`. True when Windows did.
+pub fn end_other(pid: u32, code: u32) -> bool {
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    // SAFETY: plain FFI calls; the handle is closed here.
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE, false, pid);
+        if h.0.is_null() {
+            return false;
+        }
+        let ended = TerminateProcess(h, code).as_bool();
+        let _ = CloseHandle(h);
+        ended
+    }
+}
+
 /// Ends this process at once with `code`, without running anything of the modules loaded in it
 /// (`std::process::exit` runs their unload code, which waits for locks a hung thread may hold).
 pub fn end_now(code: u32) -> ! {

@@ -16,6 +16,12 @@
 //!   shortcut to a Store app) and ends by itself when what it started is over (a property
 //!   sheet holds the process reference while it is open). Its exit code is one of the
 //!   `EXIT_*` values; its standard output carries [`Line::Log`] only.
+//! * `pecofence-shell.exe --verb <another verb> --dumps <folder>`: one request line on its
+//!   standard input, a struct of that verb whose `version` is [`VERSION`]
+//!   ([`single_request`]). The process answers [`Line::Ready`] before it calls Windows, or
+//!   ends with [`EXIT_VERSION`] when the line is of another version or no request. Then it
+//!   does that one thing and writes the lines of its verb; [`Line::Shown`] says that its
+//!   window is on screen, [`Line::VerbFailed`] that the thing was not done.
 //!
 //! Either way the process ends itself at once when its standard input closes: that is how it
 //! ends with PecoFence, however PecoFence ended.
@@ -34,24 +40,32 @@
 //!   when what the command started still runs in it (a copy, a window of its own): PecoFence
 //!   then retires that helper and asks a new one, inside the same deadline.
 //!
+//! * Once the request line of a single-shot process is written, the thing is never done in
+//!   PecoFence and never asked a second time, whatever comes back. PecoFence does it itself
+//!   only when the process could not be created: nothing was sent then.
+//!
 //! Bump [`VERSION`] with every change an older peer would misread.
 
 use serde::{Deserialize, Serialize};
 
 /// The version in [`Line::Ready`].
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The longest line either side writes or reads.
 pub const MAX_LINE_BYTES: usize = 4 << 20;
 /// The helper's file name, beside `pecofence.exe`.
 pub const EXE: &str = "pecofence-shell.exe";
 /// Argument: the long-lived mode that serves [`Request`]s.
 pub const ARG_MENU: &str = "--menu";
-/// Argument, followed by [`VERB_PROPERTIES`] or [`VERB_RUNAS`]: the single-shot mode.
+/// Argument, followed by a verb ([`VERB_PROPERTIES`], [`VERB_RUNAS`], [`VERB_DIALOG`]): the
+/// single-shot mode.
 pub const ARG_VERB: &str = "--verb";
 /// Argument, followed by the folder for crash dumps (PecoFence's log folder).
 pub const ARG_DUMPS: &str = "--dumps";
 pub const VERB_PROPERTIES: &str = "properties";
 pub const VERB_RUNAS: &str = "runas";
+/// One of Windows' file or folder dialogs: the request line is a [`Dialog`], the lines back
+/// are [`Line::Shown`], then [`Line::Picked`] or [`Line::Cancelled`].
+pub const VERB_DIALOG: &str = "dialog";
 /// The `error` of the [`Line::Failed`] that answers a [`Request::Build`] the helper did not
 /// build because what a command started still runs in it.
 pub const ERROR_BUSY: &str = "busy";
@@ -69,6 +83,8 @@ pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_CANCELLED: i32 = 2;
 /// The item does not offer the verb (a Store app that cannot be elevated): no notice.
 pub const EXIT_NO_VERB: i32 = 3;
+/// The request line was of another [`VERSION`] or no request: nothing was asked of Windows.
+pub const EXIT_VERSION: i32 = 4;
 
 /// PecoFence to the helper in menu mode.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -106,6 +122,79 @@ pub enum Request {
     },
     /// No request follows: the helper ends itself when it is idle. No answer.
     Retire,
+}
+
+/// The single-shot verb for Windows' own operations on folders ([`FilesRequest`]).
+pub const VERB_FILES: &str = "files";
+
+/// A request line of `--verb files`: one operation of Windows' own (`IFileOperation`) on
+/// `sources`, of which at least one is a folder, or the Recycle Bin emptied. Windows asks the
+/// copy hooks of other programs before it copies, moves, renames or deletes a folder, inside
+/// the process that runs the operation. The answers: [`Line::Ready`], [`Line::Shown`] for
+/// each window of Windows that comes up, [`Line::Item`] for what was written, and
+/// [`Line::Finished`]. The process then takes the next request line (it has the hooks
+/// loaded), and ends itself after five minutes without one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FilesRequest {
+    /// [`VERSION`] of the program that asks.
+    pub version: u32,
+    /// `copy`, `move`, `delete` (with Windows' questions), `recycle` (without), `rename`, or
+    /// `empty` (the Recycle Bin: no sources).
+    pub verb: String,
+    pub sources: Vec<String>,
+    /// copy, move: the folder they go to; rename: the new file name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to: String,
+    /// copy, move: a name that is taken gets a number. delete: for good (Shift+Delete).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flag: bool,
+    /// The operation gets a record in Windows' undo list.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub record_undo: bool,
+    /// The middle of the window that owned Windows' boxes in PecoFence: they stand there.
+    pub x: i32,
+    pub y: i32,
+    /// The window that had the foreground when the operation was asked for (0: none): the
+    /// hidden progress window gives it the foreground back.
+    #[serde(default, skip_serializing_if = "no_window")]
+    pub front: i64,
+}
+
+fn no_code(n: &i32) -> bool {
+    *n == 0
+}
+
+fn no_window(n: &i64) -> bool {
+    *n == 0
+}
+
+/// The single-shot verb for a folder's own drop target ([`DropRequest`]).
+pub const VERB_DROP: &str = "drop";
+
+/// The request line of `--verb drop`: PecoFence is about to play a drop (or a paste) of data
+/// that is no plain list of files on the own drop target of `folder`. That target loads other
+/// programs' drag-and-drop handlers into the process it lives in, so it lives in the helper:
+/// the helper answers [`Line::Ready`] and [`Line::Target`], and PecoFence calls the target
+/// through COM, as the source of a drag calls a drop target in another program. PecoFence
+/// writes [`Request::Retire`] when it has let go of the target; the process ends when
+/// nothing the drop started is left.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DropRequest {
+    /// [`VERSION`] of the program that asks.
+    pub version: u32,
+    pub folder: String,
+}
+
+/// Bytes as the text a line carries them in (a marshalled interface).
+pub fn bytes_to_text(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// The bytes of [`bytes_to_text`]; `None` when the text is not that.
+pub fn text_to_bytes(text: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(text).ok()
 }
 
 /// The helper to PecoFence. A line with an `id` answers the request of that id.
@@ -164,8 +253,37 @@ pub enum Line {
     },
     /// Nothing a command started runs in the helper any more.
     Idle,
+    /// `--verb files`: one item the operation wrote at its destination, the ones it was asked
+    /// to make only (not what a copied folder holds). `born`: its creation time as read when
+    /// Windows reported it, in nanoseconds since 1970 (0: not read).
+    Item { path: String, born: u64 },
+    /// `--verb files`: the operation is over. `outcome`: `done`, `cancelled` (the person
+    /// said no or stopped it) or `failed` with Windows' `code` and the `error` text.
+    /// `recycled`: an item went into the Recycle Bin. `left`: how many sources still exist.
+    Finished {
+        outcome: String,
+        #[serde(default, skip_serializing_if = "no_code")]
+        code: i32,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        error: String,
+        recycled: bool,
+        left: u32,
+    },
+    /// `--verb drop`: the folder's drop target, marshalled for PecoFence (base64 of what
+    /// `CoMarshalInterface` wrote).
+    Target { packet: String },
     /// A line of the helper's log, for PecoFence's log file. `level`: error, warn, info, debug.
     Log { level: String, text: String },
+    /// A single-shot process: the window of what it was asked for is on screen. From here
+    /// on PecoFence waits for the person, without a limit.
+    Shown,
+    /// A single-shot process: the thing was not done; `error` is for the log.
+    VerbFailed { error: String },
+    /// `--verb dialog`: the person chose `path`. `in_front`: the helper's hidden window has
+    /// the foreground now that the dialog is closed, so the window that asked takes it back.
+    Picked { path: String, in_front: bool },
+    /// `--verb dialog`: the dialog was closed without a choice.
+    Cancelled { in_front: bool },
 }
 
 /// One row of Windows' part of a menu.
@@ -256,8 +374,66 @@ pub struct Selection {
     pub y: i32,
 }
 
+/// One of Windows' file or folder dialogs, as generic fields: what PecoFence's dialog
+/// functions build, and the one line `--verb dialog` reads.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Dialog {
+    /// [`VERSION`] of the side that wrote the line.
+    pub version: u32,
+    /// "Save as" (`IFileSaveDialog`); otherwise "Open".
+    pub save: bool,
+    /// The dialog's options as Windows takes them (`FILEOPENDIALOGOPTIONS`).
+    pub options: u32,
+    /// The file types it offers: a label, already in the user's language, and its patterns
+    /// (`*.exe;*.lnk`). Empty: every file.
+    pub filters: Vec<(String, String)>,
+    /// The extension a typed name gets; empty: none.
+    pub extension: String,
+    /// The name the dialog suggests; empty: none.
+    pub name: String,
+    pub title: String,
+    /// The screen point of the top-left corner of the window the dialog is for: Windows
+    /// places a dialog by its owner, and the helper's hidden owner goes there. `None`: the
+    /// dialog has no owner.
+    pub at: Option<(i32, i32)>,
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+/// A request line for a process that is kept after its request (the verbs `dialog` and
+/// `files`): the request with one more field, `again`, the verb it is for. A kept process
+/// takes the next request of either verb.
+pub fn again<T: Serialize>(verb: &str, request: &T) -> serde_json::Value {
+    let mut fields = serde_json::to_value(request).unwrap_or_default();
+    if let Some(fields) = fields.as_object_mut() {
+        fields.insert("again".into(), verb.into());
+    }
+    fields
+}
+
+/// The verb a line made of [`again`] is for.
+pub fn again_verb(line: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Again {
+        again: String,
+    }
+    from_line::<Again>(line).ok().map(|a| a.again)
+}
+
+/// The request line of a single-shot verb other than 属性 and 以管理员身份运行. `Err` (for the
+/// log) when its `version` is not [`VERSION`] or it is no request of that verb: the process
+/// then ends with [`EXIT_VERSION`] before it asks anything of Windows.
+pub fn single_request<T: serde::de::DeserializeOwned>(line: &str) -> Result<T, String> {
+    #[derive(Deserialize)]
+    struct Versioned {
+        version: u32,
+    }
+    match from_line::<Versioned>(line)?.version {
+        VERSION => from_line(line),
+        other => Err(format!("a request of version {other}, this is {VERSION}")),
+    }
 }
 
 /// One line for the pipe, with its `\n`.
@@ -292,6 +468,91 @@ mod tests {
             ..icon.clone()
         };
         assert!(wrong.pixels().is_none());
+
+        // The lines and the request of the verb `files`.
+        let files_lines = [
+            (
+                Line::Item {
+                    path: r"C:\Users\a\Desktop\新建文件夹 - 副本".into(),
+                    born: 1_796_611_258_123_456_700,
+                },
+                r#"{"line":"item","path":"C:\\Users\\a\\Desktop\\新建文件夹 - 副本","born":1796611258123456700}"#,
+            ),
+            (
+                Line::Finished {
+                    outcome: "done".into(),
+                    code: 0,
+                    error: String::new(),
+                    recycled: true,
+                    left: 0,
+                },
+                r#"{"line":"finished","outcome":"done","recycled":true,"left":0}"#,
+            ),
+            (
+                Line::Finished {
+                    outcome: "failed".into(),
+                    code: -2147024891,
+                    error: "Access is denied.".into(),
+                    recycled: false,
+                    left: 1,
+                },
+                r#"{"line":"finished","outcome":"failed","code":-2147024891,"error":"Access is denied.","recycled":false,"left":1}"#,
+            ),
+        ];
+        for (message, json) in files_lines {
+            assert_eq!(to_line(&message), format!("{json}\n"));
+            assert_eq!(from_line::<Line>(json), Ok(message));
+        }
+        let files = FilesRequest {
+            version: VERSION,
+            verb: "move".into(),
+            sources: vec![r"C:\Users\a\Desktop\照片".into()],
+            to: r"D:\备份".into(),
+            flag: false,
+            record_undo: true,
+            x: 800,
+            y: -450,
+            front: 0x1A2B3C,
+        };
+        let json = r#"{"version":2,"verb":"move","sources":["C:\\Users\\a\\Desktop\\照片"],"to":"D:\\备份","record_undo":true,"x":800,"y":-450,"front":1715004}"#;
+        assert_eq!(to_line(&files), format!("{json}\n"));
+        assert_eq!(single_request::<FilesRequest>(json), Ok(files));
+        // The Recycle Bin emptied: no source, and what is left out reads as it was written.
+        let empty = FilesRequest {
+            version: VERSION,
+            verb: "empty".into(),
+            ..Default::default()
+        };
+        let json = r#"{"version":2,"verb":"empty","sources":[],"x":0,"y":0}"#;
+        assert_eq!(to_line(&empty), format!("{json}\n"));
+        assert_eq!(single_request::<FilesRequest>(json), Ok(empty));
+        // A request of another version is none.
+        assert!(
+            single_request::<FilesRequest>(
+                r#"{"version":1,"verb":"empty","sources":[],"x":0,"y":0}"#
+            )
+            .is_err()
+        );
+
+        // The line and the request of the verb `drop`.
+        let target = Line::Target {
+            packet: bytes_to_text(&[1, 2, 3, 4, 5, 6, 7, 8]),
+        };
+        let json = r#"{"line":"target","packet":"AQIDBAUGBwg="}"#;
+        assert_eq!(to_line(&target), format!("{json}\n"));
+        assert_eq!(from_line::<Line>(json), Ok(target));
+        assert_eq!(
+            text_to_bytes("AQIDBAUGBwg="),
+            Some(vec![1, 2, 3, 4, 5, 6, 7, 8])
+        );
+        assert_eq!(text_to_bytes("not base64"), None);
+        let drop = DropRequest {
+            version: VERSION,
+            folder: r"C:\Users\a\Desktop".into(),
+        };
+        let json = r#"{"version":2,"folder":"C:\\Users\\a\\Desktop"}"#;
+        assert_eq!(to_line(&drop), format!("{json}\n"));
+        assert_eq!(single_request::<DropRequest>(json), Ok(drop));
 
         let requests = [
             (
@@ -374,7 +635,7 @@ mod tests {
                     packaged: false,
                     elevated: true,
                 },
-                r#"{"line":"ready","version":1,"pid":4242,"packaged":false,"elevated":true}"#,
+                r#"{"line":"ready","version":2,"pid":4242,"packaged":false,"elevated":true}"#,
             ),
             (
                 Line::Prewarmed {
@@ -474,6 +735,24 @@ mod tests {
                 },
                 r#"{"line":"log","level":"info","text":"shell extension loaded module=7-zip.dll"}"#,
             ),
+            (Line::Shown, r#"{"line":"shown"}"#),
+            (
+                Line::Picked {
+                    path: r"C:\Users\a\布局.json".into(),
+                    in_front: true,
+                },
+                r#"{"line":"picked","path":"C:\\Users\\a\\布局.json","in_front":true}"#,
+            ),
+            (
+                Line::Cancelled { in_front: false },
+                r#"{"line":"cancelled","in_front":false}"#,
+            ),
+            (
+                Line::VerbFailed {
+                    error: "0x80004005".into(),
+                },
+                r#"{"line":"verb_failed","error":"0x80004005"}"#,
+            ),
         ];
         for (message, json) in lines {
             assert_eq!(to_line(&message), format!("{json}\n"));
@@ -488,6 +767,39 @@ mod tests {
         let json = r#"{"paths":["C:\\a.txt"],"x":10,"y":20}"#;
         assert_eq!(to_line(&selection), format!("{json}\n"));
         assert_eq!(from_line::<Selection>(json), Ok(selection));
+    }
+
+    /// The request line of a single-shot verb: written out, read back, and refused when it is
+    /// of another version or no request.
+    #[test]
+    fn a_single_shot_request_is_one_line_with_its_version() {
+        let dialog = Dialog {
+            version: VERSION,
+            save: true,
+            options: 0x42,
+            filters: vec![("JSON 文件 (*.json)".into(), "*.json".into())],
+            extension: "json".into(),
+            name: "pecofence-2026-12-07.json".into(),
+            title: "导出 PecoFence 配置".into(),
+            at: Some((-1200, 40)),
+        };
+        let json = r#"{"version":2,"save":true,"options":66,"filters":[["JSON 文件 (*.json)","*.json"]],"extension":"json","name":"pecofence-2026-12-07.json","title":"导出 PecoFence 配置","at":[-1200,40]}"#;
+        assert_eq!(to_line(&dialog), format!("{json}\n"));
+        assert_eq!(single_request::<Dialog>(json), Ok(dialog.clone()));
+        let older = json.replace(r#""version":2"#, r#""version":1"#);
+        assert!(single_request::<Dialog>(&older).is_err());
+        // The same request for a process that is kept: one more field names its verb.
+        let again = to_line(&again(VERB_DIALOG, &dialog));
+        assert!(
+            again.starts_with(r#"{"again":"dialog","at":[-1200,40],"#),
+            "{again}"
+        );
+        assert_eq!(again_verb(&again).as_deref(), Some(VERB_DIALOG));
+        assert_eq!(single_request::<Dialog>(&again), Ok(dialog.clone()));
+        assert_eq!(again_verb(json), None);
+        assert!(single_request::<Dialog>(r#"{"paths":["C:\\a.txt"],"x":1,"y":2}"#).is_err());
+        assert!(single_request::<Dialog>(r#"{"version":2}"#).is_err());
+        assert!(single_request::<Dialog>("").is_err());
     }
 
     #[test]

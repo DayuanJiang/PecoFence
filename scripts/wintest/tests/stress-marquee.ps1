@@ -778,7 +778,7 @@ function PartM() {
 if ($Part -match 'M') { PartM }
 
 # The folder pickers PecoFence shows, and one closed with a folder typed into it.
-function Pickers() { return @(@([W]::Tops('#32770')) | Where-Object { [W]::ProcOf($_) -eq 'pecofence' }) }
+function Pickers() { return @(PfDialogs) }
 function WaitPicker($ms = 5000) {
   for ($i = 0; $i -lt $ms / 100; $i++) { $pk = Pickers; if ($pk.Count) { return $pk[0] }; Start-Sleep -Milliseconds 100 }
   return [IntPtr]::Zero

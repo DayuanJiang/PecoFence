@@ -1212,6 +1212,8 @@
   "微软商店版现在和安装版共用一份布局。屏幕上是商店版原来的布局，它是最后保存的。\n安装版的布局有 {0} 个栅栏，最后保存于 {1}。\n要接着用安装版的吗？另一份会存为快照。": "The Microsoft Store edition now shares one layout with the installed edition. On screen: the Store edition's earlier layout, the one saved last.\nThe installed edition's layout: fences: {0}, last saved: {1}.\nKeep using the installed edition's? The other one is kept as a snapshot.",
   "微软商店版原来的布局": "Earlier layout of the Microsoft Store edition",
   "这一项没有执行，请再试一次。": "This entry did not run. Please try again.",
+  "文件对话框意外关闭了，请再试一次。": "The file dialog closed unexpectedly. Please try again.",
   "无法打开属性。": "Could not open Properties.",
-  "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "An earlier version kept a layout in the temporary folder. Fences: {0}. Last saved: {1}.\n{2}\nKeep using it here? The original folder stays as it is."
+  "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "An earlier version kept a layout in the temporary folder. Fences: {0}. Last saved: {1}.\n{2}\nKeep using it here? The original folder stays as it is.",
+  "文件操作没有完成，请检查文件。": "The file operation did not finish. Please check the files."
 }
