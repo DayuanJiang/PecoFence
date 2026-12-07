@@ -572,62 +572,6 @@ fn pending() -> windows_core::Error {
     windows_core::Error::from_hresult(windows_core::HRESULT(0x8000000Au32 as i32))
 }
 
-/// Build from the snapshot we fingerprinted, rather than querying a possibly newer desktop.
-/// A transient decode failure leaves the last good background on screen and is retried.
-fn build_backdrops(
-    theme: &Theme,
-    snapshot: &wallpaper::WallpaperSnapshot,
-    live: &[LiveWallpaper],
-) -> Result<Vec<MonitorBackdrop>> {
-    let started = std::time::Instant::now();
-    let mut out = Vec::new();
-    for recipe in monitor_recipes(theme, snapshot, live) {
-        let image = recipe.build_image()?;
-        out.push(recipe.finish(image, theme.liquid_glass));
-    }
-    if out.is_empty() {
-        return Err(pending());
-    }
-    tracing::info!(
-        position = ?snapshot.position,
-        elapsed_ms = started.elapsed().as_millis(),
-        count = out.len(),
-        "backdrops ready"
-    );
-    Ok(out)
-}
-
-/// All fences share one material. A missing wallpaper or the diagnostic override uses the
-/// renderer's solid fallback without introducing a second user-facing material.
-fn build_snapshot_backdrops(
-    theme: &Theme,
-    snapshot: &wallpaper::WallpaperSnapshot,
-    live: &[LiveWallpaper],
-    signature: &str,
-) -> Result<Rc<BackdropSets>> {
-    if pecofence_core::brand::var_os("PECOFENCE_SOLID").is_some() {
-        return Ok(Rc::new(BackdropSets::default()));
-    }
-    let backdrops = build_backdrops(theme, snapshot, live)?;
-    if signature != backdrop_signature(snapshot, live) {
-        // Explorer finished replacing the image while WIC read it. Do not cache that read
-        // under the old metadata, or a later desktop round trip could resurrect it.
-        return Err(pending());
-    }
-    let unreadable = unreadable_monitors(live);
-    if !unreadable.is_empty() {
-        tracing::debug!(
-            monitors = unreadable.len(),
-            liquid_glass = theme.liquid_glass,
-            "backdrops: live wallpaper not readable; Liquid Glass panes there are see-through"
-        );
-    }
-    Ok(Rc::new(BackdropSets {
-        acrylic: Rc::new(backdrops),
-        unreadable,
-    }))
-}
-
 /// What the startup worker read and decoded.
 struct StartupResult {
     snapshot: wallpaper::WallpaperSnapshot,
@@ -805,7 +749,7 @@ impl StartupBackdrops {
         );
         if signature != snapshot.signature() {
             // Explorer finished replacing the image while WIC read it (as in
-            // `build_snapshot_backdrops`).
+            // `App::finish_backdrops`).
             return Err(pending());
         }
         Ok((
@@ -845,16 +789,6 @@ pub(super) fn verify_wallpaper_later(control: HWND, signature: String) {
     if spawned.is_err() {
         post();
     }
-}
-
-pub(super) fn build_backdrop_sets(
-    theme: &Theme,
-    snapshot: &wallpaper::WallpaperSnapshot,
-    live: &[LiveWallpaper],
-) -> Result<(Rc<BackdropSets>, String)> {
-    let signature = backdrop_signature(snapshot, live);
-    let backdrops = build_snapshot_backdrops(theme, snapshot, live, &signature)?;
-    Ok((backdrops, signature))
 }
 
 /// How long a theme, scale or monitor change waits for the wallpaper read it rebuilds the
@@ -1327,12 +1261,143 @@ impl App {
         answer
     }
 
+    /// Decodes the wallpaper of `snapshot` for `theme` on a worker thread and hands the
+    /// backdrops built from it to `then` on this thread (`why` names the caller in the log).
+    /// The decode, with its blur and tint, takes 0.1 to 0.4 s (a 4K picture about 0.36 s;
+    /// 427 ms once on a test box with two processors, for a configuration import), and while
+    /// this thread did it no fence answered. False: no thread for it, `then` is not called.
+    fn decode_backdrops(
+        &mut self,
+        theme: Theme,
+        snapshot: wallpaper::WallpaperSnapshot,
+        why: &'static str,
+        then: impl FnOnce(&mut App, Result<(Rc<BackdropSets>, String)>) + Send + 'static,
+    ) -> bool {
+        let signature = backdrop_signature(&snapshot, &self.live);
+        // The solid look has no pictures (as `StartupBackdrops::take`).
+        let recipes = if pecofence_core::brand::var_os("PECOFENCE_SOLID").is_some() {
+            Vec::new()
+        } else {
+            monitor_recipes(&theme, &snapshot, &self.live)
+        };
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        let started = Instant::now();
+        tracing::debug!(
+            why,
+            monitors = recipes.len(),
+            "backdrops: the wallpaper is decoded on a worker thread; the fences keep theirs until it is done"
+        );
+        let work = move || {
+            let images = pecofence_platform::com::MtaGuard::init()
+                .and_then(|_com| {
+                    recipes
+                        .iter()
+                        .map(MonitorRecipe::build_image)
+                        .collect::<Result<Vec<_>>>()
+                })
+                .map_err(|error| error.to_string());
+            let job: super::light_host::UiJob = Box::new(move |app: &mut App| {
+                let built = app.finish_backdrops(theme, &snapshot, &signature, recipes, images);
+                tracing::info!(
+                    why,
+                    ok = built.is_ok(),
+                    error = built.as_ref().err().map(|e| e.to_string()),
+                    position = ?snapshot.position,
+                    elapsed_ms = started.elapsed().as_millis(),
+                    "backdrops ready"
+                );
+                then(app, built.map(|backdrops| (backdrops, signature)));
+            });
+            Self::post_job(&jobs, control, job);
+        };
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-wallpaper-decode".into())
+            .spawn(work);
+        if let Err(error) = &spawned {
+            tracing::warn!(%error, why, "wallpaper decode thread failed to start; the backdrops stay as they are");
+        }
+        spawned.is_ok()
+    }
+
+    /// The worker's pictures as backdrops (`decode_backdrops`), on this thread. An error when
+    /// the decode failed, or when what was decoded is no longer the wallpaper: Explorer
+    /// replaced the file while it was read, or a newer read came meanwhile.
+    fn finish_backdrops(
+        &self,
+        theme: Theme,
+        snapshot: &wallpaper::WallpaperSnapshot,
+        signature: &str,
+        recipes: Vec<MonitorRecipe>,
+        images: std::result::Result<Vec<Image>, String>,
+    ) -> Result<Rc<BackdropSets>> {
+        let images = images.map_err(|message| {
+            windows_core::Error::new(windows_core::HRESULT(0x8000_4005_u32 as i32), message)
+        })?;
+        if pecofence_core::brand::var_os("PECOFENCE_SOLID").is_some() {
+            return Ok(Rc::new(BackdropSets::default()));
+        }
+        let backdrops: Vec<MonitorBackdrop> = recipes
+            .into_iter()
+            .zip(images)
+            .map(|(recipe, image)| recipe.finish(image, theme.liquid_glass))
+            .collect();
+        let newer_read = (self.last_wallpaper.as_ref())
+            .is_some_and(|last| last.signature() != snapshot.signature());
+        if backdrops.is_empty()
+            || newer_read
+            || signature != backdrop_signature(snapshot, &self.live)
+        {
+            // Not cached under the old metadata, or a later desktop round trip could
+            // resurrect it.
+            return Err(pending());
+        }
+        let unreadable = unreadable_monitors(&self.live);
+        if !unreadable.is_empty() {
+            tracing::debug!(
+                monitors = unreadable.len(),
+                liquid_glass = theme.liquid_glass,
+                "backdrops: live wallpaper not readable; Liquid Glass panes there are see-through"
+            );
+        }
+        Ok(Rc::new(BackdropSets {
+            acrylic: Rc::new(backdrops),
+            unreadable,
+        }))
+    }
+
+    /// The pictures of a wallpaper `show_wallpaper` had not seen are there: its check runs
+    /// again and finds them. Not after a theme, scale or monitor change meanwhile
+    /// (`generation`): that rebuild decodes for itself.
+    fn show_decoded(
+        &mut self,
+        snapshot: wallpaper::WallpaperSnapshot,
+        wanted: &str,
+        generation: u64,
+        built: Result<(Rc<BackdropSets>, String)>,
+        reason: &'static str,
+    ) {
+        // A check for another wallpaper may have a decode of its own under way by now.
+        if self.decoding.as_deref() == Some(wanted) {
+            self.decoding = None;
+        }
+        match built {
+            Ok((backdrops, signature)) if generation == self.wallpaper_cache.generation() => {
+                self.wallpaper_cache.insert(signature, backdrops);
+                self.follow_snapshot(&snapshot, reason);
+            }
+            Ok(_) => tracing::debug!(reason, "wallpaper decoded before a rebuild; discarded"),
+            Err(error) => {
+                tracing::info!(reason, %error, "wallpaper not ready; retaining last backdrop")
+            }
+        }
+    }
+
     /// What a check does once the wallpaper has been read (also run on the startup snapshot,
     /// whose read happened on a worker).
     pub(super) fn follow_snapshot(
         &mut self,
         snapshot: &wallpaper::WallpaperSnapshot,
-        reason: &str,
+        reason: &'static str,
     ) {
         self.last_wallpaper = Some(snapshot.clone());
         self.detect_live_wallpapers(snapshot);
@@ -1348,7 +1413,11 @@ impl App {
     /// Wallpaper-only refresh: reuse a recent desktop's pixels and preserve icon/geometry
     /// caches. Failed reads must not advance the signature, so the next check can retry.
     /// True when the backdrops were rebuilt.
-    fn show_wallpaper(&mut self, snapshot: &wallpaper::WallpaperSnapshot, reason: &str) -> bool {
+    fn show_wallpaper(
+        &mut self,
+        snapshot: &wallpaper::WallpaperSnapshot,
+        reason: &'static str,
+    ) -> bool {
         let signature = backdrop_signature(snapshot, &self.live);
         if self.wallpaper_sig.as_ref() == Some(&signature) {
             return false;
@@ -1365,22 +1434,27 @@ impl App {
         let cache_hit = cached.is_some();
         let backdrops = match cached {
             Some(backdrops) => backdrops,
-            None => match build_snapshot_backdrops(
-                &self.ctx.theme.borrow(),
-                snapshot,
-                &self.live,
-                &signature,
-            ) {
-                Ok(backdrops) => {
-                    self.wallpaper_cache
-                        .insert(signature.clone(), backdrops.clone());
-                    backdrops
+            // A wallpaper not seen before is decoded on a worker thread, and this check runs
+            // again with its pictures (`show_decoded`); the last backdrop stays until then, as
+            // it did while this thread decoded. One decode per wallpaper: while a change
+            // settles the checks come every 100 ms.
+            None => {
+                if self.decoding.as_deref() != Some(signature.as_str()) {
+                    let theme = *self.ctx.theme.borrow();
+                    let (shown, generation) = (snapshot.clone(), self.wallpaper_cache.generation());
+                    let wanted = signature.clone();
+                    let started = self.decode_backdrops(
+                        theme,
+                        snapshot.clone(),
+                        reason,
+                        move |app, built| {
+                            app.show_decoded(shown, &wanted, generation, built, reason)
+                        },
+                    );
+                    self.decoding = started.then_some(signature);
                 }
-                Err(error) => {
-                    tracing::info!(reason, %error, "wallpaper not ready; retaining last backdrop");
-                    return false;
-                }
-            },
+                return false;
+            }
         };
         self.wallpaper_sig = Some(signature);
         *self.ctx.backdrops.borrow_mut() = backdrops.clone();
@@ -1555,6 +1629,8 @@ impl App {
     }
 
     pub(super) fn refresh_visuals(&mut self, force: bool) {
+        // The pictures a call before this one had decoded for its theme (see below).
+        let decoded = self.decoded.take();
         let mode = self.theme_override.unwrap_or_else(|| {
             pick_theme_mode(
                 self.state.config.settings.theme,
@@ -1590,6 +1666,44 @@ impl App {
         }
         let theme_changed = mode != self.theme_mode || style_changed;
         let theme = theme_for(mode, style, custom.as_ref(), accent.as_ref());
+        // The wallpaper sets are accent-independent and expensive: rebuild them only for a
+        // mode change (or a forced refresh), not for a Settings › Colours retint. They are
+        // decoded on a worker thread, and until the pictures are there nothing changes: this
+        // runs again then, and the fences take the theme and its backdrops in one step, as
+        // they did when this thread decoded and no fence answered meanwhile.
+        let built = match decoded.filter(|(for_theme, _)| *for_theme == theme) {
+            Some((_, built)) => Some(built),
+            // One decode per look: Windows announces a change of its colour mode several
+            // times in a row. A forced refresh (the monitors changed) always gets its own.
+            None if !force && self.refreshing == Some(theme) => return,
+            None if theme_changed || force => match self.read_wallpaper_now() {
+                Some(Ok(snapshot)) => {
+                    self.last_wallpaper = Some(snapshot.clone());
+                    self.refresh_jobs += 1;
+                    let job = self.refresh_jobs;
+                    let again = move |app: &mut App, built| {
+                        // A change that came later has a decode of its own.
+                        if app.refresh_jobs == job {
+                            app.refreshing = None;
+                            app.decoded = Some((theme, built));
+                            app.refresh_visuals(force);
+                        }
+                    };
+                    if self.decode_backdrops(theme, snapshot, "look or layout changed", again) {
+                        self.refreshing = Some(theme);
+                        return;
+                    }
+                    None
+                }
+                Some(Err(error)) => Some(Err(windows_core::Error::new(
+                    windows_core::HRESULT(0x8000_4005_u32 as i32),
+                    error,
+                ))),
+                // The read's answer runs a check: with no signature it rebuilds the backdrops.
+                None => None,
+            },
+            None => None,
+        };
         self.custom_theme = custom;
         if style_changed {
             // Before the fences take the theme, so their title rows lay out in its font.
@@ -1597,8 +1711,6 @@ impl App {
             // The old theme's shadows (its blur, its fonts) are not drawn again.
             self.ctx.chrome.forget_text_shadows();
         }
-        // The wallpaper sets are accent-independent and expensive: rebuild them only for a
-        // mode change (or a forced refresh), not for a Settings › Colours retint.
         let backdrops = if theme_changed || force {
             // Theme/DPI/layout changes invalidate cached material recipes and coordinates.
             self.wallpaper_cache.clear();
@@ -1607,13 +1719,6 @@ impl App {
                 TIMER_WALLPAPER_PREWARM,
                 WALLPAPER_PREWARM_DELAY_MS,
             );
-            let built = self.read_wallpaper_now().map(|read| {
-                let snapshot = read.map_err(|error| {
-                    windows_core::Error::new(windows_core::HRESULT(0x8000_4005_u32 as i32), error)
-                })?;
-                self.last_wallpaper = Some(snapshot.clone());
-                build_backdrop_sets(&theme, &snapshot, &self.live)
-            });
             match built {
                 Some(Ok((backdrops, signature))) => {
                     self.wallpaper_cache

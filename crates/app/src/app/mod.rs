@@ -759,6 +759,16 @@ pub struct App {
     /// desktops' prepared pictures are laid out by.
     last_wallpaper: Option<wallpaper::WallpaperSnapshot>,
     wallpaper_cache: BackdropCache,
+    /// The signature of a wallpaper not seen before that a worker thread decodes for a check
+    /// (`show_wallpaper`).
+    decoding: Option<String>,
+    /// The theme a worker thread decodes the wallpaper for (`refresh_visuals`), and how many
+    /// such decodes were started: only the last one's pictures are taken.
+    refreshing: Option<Theme>,
+    refresh_jobs: u64,
+    /// The backdrops a worker thread decoded for a theme, for the `refresh_visuals` that
+    /// asked for them and runs again with them.
+    decoded: Option<(Theme, windows_core::Result<(Rc<BackdropSets>, String)>)>,
     /// Another virtual desktop's wallpaper being decoded ahead of a switch there.
     prewarm: Option<visuals::PrewarmJob>,
     /// The startup wallpaper worker, while Explorer has not answered it (see `StartupBackdrops`).
@@ -2689,6 +2699,10 @@ impl App {
             wallpaper_reader,
             last_wallpaper: None,
             wallpaper_cache: BackdropCache::default(),
+            decoding: None,
+            refreshing: None,
+            refresh_jobs: 0,
+            decoded: None,
             prewarm: None,
             startup_backdrops: None,
             live: Vec::new(),

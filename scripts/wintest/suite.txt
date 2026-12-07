@@ -62,6 +62,8 @@ explorer-freeze    2   ec2    release explorer-busy.ps1              --var Part=
 explorer-burst     3   ec2    release explorer-busy.ps1              --var Part=burst
 explorer-start     3   ec2    release explorer-busy.ps1              --var Part=start
 explorer-wallpaper 1   ec2    release explorer-busy.ps1              --var Part=wallpaper
+# The wallpaper is decoded on a worker thread (round 2026-12-07): a configuration import, the colour mode switched to dark and back (theme and backdrop in one step, as before), a wallpaper not seen before; the UI thread's messages stay under 50 ms.
+wallpaper-decode   2   ec2    release wallpaper-decode.ps1
 explorer-drop      2   ec2    release explorer-busy.ps1              --var Part=drop
 explorer-quit      2   ec2    release explorer-busy.ps1              --var Part=quit
 explorer-icons     3   ec2    release explorer-busy.ps1              --var Part=icons
