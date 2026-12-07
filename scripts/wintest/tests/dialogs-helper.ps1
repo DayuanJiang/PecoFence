@@ -21,16 +21,19 @@
 #   K  the process of a dialog is kept for the next request, a dialog or an operation on a
 #      folder: the second dialog comes from the process of the first (and as fast as a second
 #      dialog came inside PecoFence), a folder's delete runs in it, and what it holds at rest
+#   L  a helper process whose threads all stand still (held by the steps) shows no dialog: after
+#      5 s the ask is given up as cancelled with one notice, Windows ends that process, the
+#      fence takes clicks again and the next dialog opens from a new process
 #   X  another program's menu extension faults inside the dialog (the kit's test extension, at a
 #      right-click on a file there): one that never returns leaves the other fences answering,
 #      and when the helper's process is ended the fence that asked takes clicks again; one that
 #      crashes ends the dialog as cancelled, PecoFence is the same process and the fence takes
 #      clicks again (needs --extra target/wintest-shellext)
-#   run.sh [--var Part=FPNSJXK] [--var Old=1] [--extra target/wintest-shellext] tests/dialogs-helper.ps1
+#   run.sh [--var Part=FPNSJXLK] [--var Old=1] [--extra target/wintest-shellext] tests/dialogs-helper.ps1
 # Old=1: a build from before the helper showed the dialogs (0.5.6's candidate); the checks that
 # are about the helper are left out, the notes are written.
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'FPNSJXK' }
+if (-not $Part) { $Part = 'FPNSJXLK' }
 # Part X crashes the test extension inside the helper on purpose: its CRASH line is wanted.
 if ($Part -match 'X') { $PfAllowLogErrors = $true }
 $DgOld = [bool](Get-Variable Old -ErrorAction SilentlyContinue)
@@ -40,6 +43,9 @@ public static class Dw {
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
   [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
   [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr h, bool altTab);
+  [DllImport("ntdll.dll")] static extern int NtSuspendProcess(IntPtr h);
+  // Holds every thread of a process: it reads nothing and answers nothing, as with a module that hangs while it loads.
+  public static bool Suspend(int pid) { try { using (var p = System.Diagnostics.Process.GetProcessById(pid)) { return NtSuspendProcess(p.Handle) == 0; } } catch { return false; } }
   [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr h, int i);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [StructLayout(LayoutKind.Sequential)] struct GTI { public int cb; public int flags; public IntPtr active, focus, capture, menuOwner, moveSize, caret; public int l, t, r, b; }
@@ -457,6 +463,34 @@ function FaultDialog($arm) {
   [G]::RClick($vr.L + 60, $vr.T + 62)
   return $dlg
 }
+function DgPartL {
+trap { PfTrap $_; continue }
+Case 'L a helper that stands still shows no dialog: the ask is given up after 5 s'
+$fence = FenceHwnd $script:DgScript.id
+# A dialog first: its process is the one kept. Then every thread of that process is held.
+$m = TitleMenu $script:DgScript.id; Asked; $null = MenuPick 'Choose script' $m; $d = WaitDlg
+$hp = [Dw]::Pid($d)
+Start-Sleep -Milliseconds 900; [G]::Press(0x1B); $null = WaitNoDlg; Start-Sleep -Milliseconds 1500
+$held = [Dw]::Suspend($hp)
+$m = TitleMenu $script:DgScript.id; $null = MenuPick 'Choose script' $m
+$sw = [Diagnostics.Stopwatch]::StartNew()
+Start-Sleep -Milliseconds 600
+$offMeanwhile = -not [Dw]::IsWindowEnabled($fence)
+while ($sw.ElapsedMilliseconds -lt 12000 -and -not [Dw]::IsWindowEnabled($fence)) { Start-Sleep -Milliseconds 100 }
+$ms = $sw.ElapsedMilliseconds
+Start-Sleep -Milliseconds 500
+$gone = -not (Get-Process -Id $hp -ErrorAction SilentlyContinue)
+$line = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match "single-shot process is ended .*pid=$hp .*ended=true" }).Count
+Note 'L held process: the fence takes clicks again after ms' "$ms (held=$held, process $hp gone=$gone, dialogs on screen $(@(Dlgs).Count))"
+Check 'L: the ask of a held process is given up after its 5 s and the fence takes clicks again' ($held -and $offMeanwhile -and $ms -ge 3500 -and $ms -le 7500 -and [Dw]::IsWindowEnabled($fence) -and @(Dlgs).Count -eq 0) "after $ms ms; switched off meanwhile=$offMeanwhile"
+Check 'L: Windows ended the held process, and the log says so' ($gone -and $line -ge 1) "gone=$gone lines=$line"
+LostNotice 'limit'
+$m = TitleMenu $script:DgScript.id; Asked; $null = MenuPick 'Choose script' $m; $d2 = WaitDlg
+Check 'L: the next dialog opens, from a new process' ($d2 -ne [IntPtr]::Zero -and [Dw]::Pid($d2) -ne $hp) "after $($script:DgMs) ms; process $([Dw]::Pid($d2)), the held one was $hp"
+Start-Sleep -Milliseconds 900; [G]::Press(0x1B)
+EndLook 'L Esc' $fence
+}
+
 # Windows' banner with PecoFence's notice, read: the dialog's process ended before the person answered.
 function LostNotice($tag) {
   $text = (ToastOcr 'file dialog' 8) -replace '\s+', ' '
@@ -521,6 +555,7 @@ if ($Part -match 'N') { DgPartN }
 if ($Part -match 'S') { DgPartS }
 if ($Part -match 'J') { DgPartJ }
 if ($Part -match 'X') { DgPartX }
+if ($Part -match 'L') { DgPartL }
 if ($Part -match 'K') { DgPartK }
 
 Case 'the end'
