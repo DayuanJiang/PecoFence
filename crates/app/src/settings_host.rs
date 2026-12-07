@@ -275,6 +275,78 @@ fn pointer_on_frame(hwnd: HWND) -> bool {
     window::send_message(hwnd, msg::WM_NCHITTEST, 0, msg::make_lparam(at.x, at.y)) > HTCLIENT
 }
 
+// `WM_NCHITTEST` answers for the three title bar buttons.
+const HTMINBUTTON: usize = 8;
+const HTMAXBUTTON: usize = 9;
+const HTCLOSE: usize = 20;
+/// How often `TitlePress` looks whether the button is up while Windows' loop still runs.
+const TITLE_PRESS_CHECK: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// Lives while Windows follows a pressed title bar button (its own loop inside
+/// `DefWindowProc`, which ends at the button's release). The browser is another process
+/// whose window is a child of this one, so both share one input queue; a release that came
+/// while the browser took the keyboard (`controller.move_focus` and some tens of
+/// milliseconds after it) stayed in that queue: Windows' loop was not given it until the
+/// pointer really moved, the window stayed and no fence answered (real clicks of 40 ms with
+/// a pointer that keeps still, the hand-over at load whatever the pointer is on: 61 of 531;
+/// presses handled later than 63 ms after the hand-over: none). A message sent to the
+/// window, input that moves the pointer by nothing and a release sent only once the window
+/// had the mouse did not bring it; setting the pointer to where it is does (`SetCursorPos`:
+/// nothing moves, Windows looks at the queue again): 0 of 177, the loop over within 125 ms.
+/// A thread of its own does that every 30 ms while the button is up and the loop still
+/// runs. Windows' loop then decides as always: the window closes when the release was on
+/// the button.
+struct TitlePress(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl TitlePress {
+    fn begin(kind: HostKind, button: usize) -> Self {
+        use std::sync::atomic::Ordering;
+        let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = over.clone();
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-title-press".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let mut set = 0u32;
+                // A button held for minutes is the user's; the thread does not outlive it
+                // by more than the check.
+                while !seen.load(Ordering::Acquire) {
+                    std::thread::sleep(TITLE_PRESS_CHECK);
+                    if seen.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if !window::primary_button_down_async() && window::set_cursor_where_it_is() {
+                        set += 1;
+                    }
+                }
+                let ms = started.elapsed().as_millis() as u64;
+                // One check can fall between the release and the loop's end; with more of
+                // them the loop still ran 30 ms and more after the release.
+                if set > 1 {
+                    tracing::info!(
+                        ?kind,
+                        button,
+                        ms,
+                        set,
+                        "settings: Windows' loop for a pressed title bar button went on after the release; the pointer was set to where it is until the loop ended"
+                    );
+                } else {
+                    tracing::debug!(?kind, button, ms, set, "settings: title bar button followed");
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "settings: no thread to follow the title bar button's press");
+        }
+        Self(over)
+    }
+}
+
+impl Drop for TitlePress {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// While it lives, a close of the host window is put off (`HostState::setting_up`).
 struct SettingUp(Rc<RefCell<HostState>>);
 impl Drop for SettingUp {
@@ -496,6 +568,16 @@ impl SettingsHost {
                                     c.move_focus(windows_webview::MoveFocusReason::Programmatic);
                             }
                             Some(0)
+                        }
+                        // Windows follows the pressed button in a loop of its own; the
+                        // release reaches it for sure (`TitlePress`).
+                        msg::WM_NCLBUTTONDOWN
+                            if [HTMINBUTTON, HTMAXBUTTON, HTCLOSE].contains(&wparam) =>
+                        {
+                            let press = TitlePress::begin(kind, wparam);
+                            let result = window::def_window_proc(hwnd, message, wparam, lparam);
+                            drop(press);
+                            Some(result)
                         }
                         msg::WM_TIMER if wparam == REVEAL_TIMER => {
                             tracing::warn!(

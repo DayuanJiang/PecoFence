@@ -642,3 +642,5 @@ first-text-held    1   manual release first-text-held.ps1
 idle-rebuild-held  1   ec2    release device-held.ps1
 # Settings closed by a message before WebView2 has made its browser (round 2026-12-07: once 1.1 s on the UI thread in tool-text-notes; 1.2 to 5.9 s on boxes launched without the warm-up).
 settings-close-early 3 ec2    release settings-close-early.ps1
+# 59 real clicks of 40 ms on the close box right after Settings appeared, the pointer still afterwards (round 2026-12-07: the rest of the 0.5.5 stall, 3 of 354 clicks of a pointer that arrives 10 ms before the press).
+settings-close-click 3 ec2    release settings-close-click.ps1

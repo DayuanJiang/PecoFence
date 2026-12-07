@@ -1318,6 +1318,14 @@ pub fn tick_count() -> u32 {
     unsafe { GetTickCount64() as u32 }
 }
 
+/// Sets the pointer to where it is. Nothing moves; Windows takes it as mouse input and looks
+/// at its input queue again (see `settings_host::TitlePress`). False when Windows refused.
+pub fn set_cursor_where_it_is() -> bool {
+    let at = cursor_pos();
+    // SAFETY: plain FFI call.
+    unsafe { SetCursorPos(at.x, at.y).as_bool() }
+}
+
 /// Screen-space cursor position.
 pub fn cursor_pos() -> POINT {
     let mut pt = POINT::default();
