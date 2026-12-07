@@ -304,6 +304,10 @@ if ($Part -eq 'start') {
     if (Test-Path $cur) { New-Item -ItemType Directory -Force "$PfRun\logs" | Out-Null; Copy-Item $cur "$PfRun\logs\app-start$k.log" -Force; Remove-Item $cur -Force }
     $env:PECOFENCE_INSTANCE = $PfInst; $env:RUST_LOG = 'pecofence=debug'
     [IO.File]::WriteAllLines("$PfRun\script.txt", @('sleep 3600000'), (New-Object Text.UTF8Encoding($false)))
+    # The command line program is run twice before the start: on a box just started its own first
+    # start takes seconds (its file is read and looked at), and its first request then reaches
+    # PecoFence after the fences show (two of three first jobs on bin-51).
+    foreach ($w in 1, 2) { $null = XTimed --timeout 150 status }
     if ($stuck) { $etid = [Th]::UiThread([G]::FindWindowW('Progman', [NullString]::Value)); $null = [Xw]::Freeze($etid, 15000, 0, 0); Start-Sleep -Milliseconds 300 }
     # A first start each time (no saved places of the loose icons): the fences wait for the
     # places Windows has its icons at, 1.5 s at most, before they show. The UI thread stood in
@@ -353,7 +357,17 @@ if ($Part -eq 'start') {
     $handed = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'the fences show when it has, the UI thread does not wait' }).Count
     $startLine = "$(@(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'startup done ms=' }) | Select-Object -First 1)" -replace '^\S+\s+\S+\s+', ''
     $waitedMs = if ($waitLine -match 'waited_ms=(\d+)') { [int]$Matches[1] } else { 0 }
-    Check "P2 $k a start that waits for the places of Windows' icons answers the command line meanwhile" ($waitedMs -lt 300 -or ($handed -ge 1 -and $cliAt -ge 0 -and $cliAt -lt $shownAt - 300)) "first answer of the command line after $cliAt ms, first fence shown after $shownAt ms; $waitLine; handed to the message loop: $handed; $startLine"
+    # Judged by PecoFence's own log: the requests that reached it between the hand-over of the wait
+    # and the fences' show ("request method=... ms=": written at the answer, ms since the request
+    # came in), so a command line that is slow to start on a cold box is not read as PecoFence's silence.
+    # A request that came while the start still did its own work waits for that (0.3 s) and is not counted.
+    $slog = @(Get-Content (PfLogPath) -Encoding UTF8)
+    $w0 = LogTime "$(@($slog -match 'the fences show when it has, the UI thread does not wait') | Select-Object -First 1)"
+    $w1 = LogTime "$(@($slog -match 'start: the fences show, after the wait') | Select-Object -First 1)"
+    $inWait = @()
+    if ($w0 -and $w1) { foreach ($l in @($slog -match 'pecofence::ipc: request method=')) { $at = LogTime $l; if ($at -and $l -match ' ms=([\d.]+)') { $came = $at.AddMilliseconds(-[double]$Matches[1]); if ($came -ge $w0 -and $came -lt $w1) { $inWait += [double]$Matches[1] } } } }
+    $worst = if ($inWait.Count) { [int](($inWait | Measure-Object -Maximum).Maximum) } else { -1 }
+    Check "P2 $k a start that waits for the places of Windows' icons answers the command line meanwhile" ($waitedMs -lt 300 -or ($handed -ge 1 -and $inWait.Count -ge 1 -and $worst -lt 300)) "requests that came to PecoFence during the wait: $($inWait.Count), the slowest answered in $worst ms; the steps had the first answer after $cliAt ms and saw the first fence after $shownAt ms; $waitLine; handed to the message loop: $handed; $startLine"
     Check "P2 $k the Windows icons end up hidden" (-not $icons) $line
     PfQuit
   }
