@@ -17,6 +17,40 @@ pub enum Edition {
     /// No other copy: 0.5.5 and before kept the configuration in the temporary folder when
     /// they were started without `APPDATA` in the environment.
     Temp,
+    /// This copy is the Store edition: the folder it kept to itself before it shared
+    /// %APPDATA%\PecoFence with the setup edition (`app/shared_folder.rs`).
+    StoreOwn,
+    /// This copy is the Store edition: the layout %APPDATA%\PecoFence held before the Store
+    /// edition's own one, saved later, came into it. Its config.json is kept aside there.
+    Shared,
+}
+
+/// What the Store edition does with the folder it kept to itself, at its first start that
+/// shares %APPDATA%\PecoFence with the setup edition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Share {
+    /// Its files go into the shared folder.
+    Copy,
+    /// The shared folder goes on as it is: only it holds a layout the user made.
+    KeepShared,
+    /// Both hold a layout the user made, and the shared folder's was saved last (or in the
+    /// same second): it goes on, and the card asks once about the Store edition's own.
+    AskAboutOwn,
+    /// Both hold one, and the Store edition's own was saved last: it comes into the shared
+    /// folder at once, and the card asks once about the one that was there.
+    AskAboutShared,
+}
+
+/// `own`, `shared`: when the folder's layout was saved, for a folder that holds a layout the
+/// user made or changed ([`fences_worth_keeping`]). `same_file`: both config.json are the same
+/// bytes or both are missing (a copy that an earlier start did not finish is made again).
+pub fn share(own: Option<i64>, shared: Option<i64>, same_file: bool) -> Share {
+    match (own, shared.filter(|_| !same_file)) {
+        (_, None) => Share::Copy,
+        (None, Some(_)) => Share::KeepShared,
+        (Some(own), Some(shared)) if own > shared => Share::AskAboutShared,
+        (Some(_), Some(_)) => Share::AskAboutOwn,
+    }
 }
 
 /// An earlier layout that can be offered. The notices file keeps the one whose take-over was
@@ -241,6 +275,32 @@ mod tests {
         let offered = saved_last(vec![store.clone(), temp.clone()]);
         assert_eq!(offered, Some(temp.clone()));
         assert_eq!(saved_last(vec![temp, candidate("l", 50)]).unwrap().dir, "l");
+    }
+
+    #[test]
+    fn the_store_edition_copies_asks_or_keeps_the_shared_folder() {
+        // (own layout saved at, shared layout saved at, same config.json) and what follows.
+        let cases = [
+            // An existing Store user, no setup edition: the files move.
+            (Some(50), None, false, Share::Copy),
+            // Nobody made a fence anywhere: the Store edition's settings move all the same.
+            (None, None, false, Share::Copy),
+            // Only the setup edition was used: its layout goes on, nothing is written over.
+            (None, Some(50), false, Share::KeepShared),
+            // Both editions were used: the layout saved last shows first, the card asks
+            // about the other one. Saved in the same second: nothing is replaced.
+            (Some(40), Some(50), false, Share::AskAboutOwn),
+            (Some(50), Some(50), false, Share::AskAboutOwn),
+            (Some(60), Some(50), false, Share::AskAboutShared),
+            // A copy that an earlier start began: made again, no question about one layout.
+            (Some(60), Some(50), true, Share::Copy),
+            (Some(40), Some(50), true, Share::Copy),
+            (None, None, true, Share::Copy),
+        ];
+        for (own, shared, same, wanted) in cases {
+            let what = format!("{own:?} {shared:?} {same}");
+            assert_eq!(share(own, shared, same), wanted, "{what}");
+        }
     }
 
     #[test]

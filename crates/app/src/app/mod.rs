@@ -90,6 +90,7 @@ mod push;
 mod rating;
 mod search;
 mod settings;
+mod shared_folder;
 mod smart;
 mod smart_editor;
 mod sync;
@@ -431,6 +432,8 @@ struct StartRest {
     desktops_differ: Rc<Cell<bool>>,
     /// Since when the fences wait for that answer; None: they showed within `create`.
     waited: Option<Instant>,
+    /// The Store edition's own layout of before, when it was saved last (`shared_folder.rs`).
+    store_first: Option<pecofence_core::found_layout::Candidate>,
 }
 
 pub struct Args {
@@ -1183,6 +1186,12 @@ impl App {
 
         let areas = work_areas();
         fences::log_monitors(&areas);
+        // The Store edition shares %APPDATA%\PecoFence with the setup edition: its own folder
+        // of before is brought over first (`shared_folder.rs`).
+        let store_asks = (process::is_packaged() && !args.portable)
+            .then(shared_folder::share_folder)
+            .flatten();
+        let (store_asks, store_first) = store_asks.unzip();
         let state = AppState::load(areas, args.portable);
         // Which file the settings came from: config.json, its .bak, a daily backup, or none
         // (a new configuration, after a first start or with every file unusable).
@@ -2615,7 +2624,7 @@ impl App {
             answered_card: None,
             roll_tip_waits: Default::default(),
             displaced_tip: None,
-            found_layout: None,
+            found_layout: store_asks,
             found_layout_unsaved: false,
             card_keys_back: None,
             undo_notice: None,
@@ -3002,6 +3011,7 @@ impl App {
             startup_snapshot,
             desktops_differ,
             waited: None,
+            store_first: store_first.flatten(),
         };
         if app.windows_places_before_show() {
             // What the start itself had to do is done; the line stands here so that its
@@ -3032,6 +3042,7 @@ impl App {
             startup_snapshot,
             desktops_differ,
             waited,
+            store_first,
         } = rest;
         let app = self;
         if let Some(a) = app.anchor.borrow_mut().as_mut() {
@@ -3092,6 +3103,10 @@ impl App {
         }
         // Before the startup entry of another copy is rewritten below: it may name the folder
         // of that copy's layout.
+        // The Store edition's own layout of before was saved last: it shows first.
+        if let Some(own) = store_first {
+            app.take_over_at_start(&own);
+        }
         app.look_for_earlier_layout(&args);
         // Portable/development runs do not change login startup. Normal releases
         // adopt the renamed entry while keeping an existing working PecoFence copy.

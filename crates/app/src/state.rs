@@ -249,7 +249,7 @@ pub fn canonical_path(path: PathBuf) -> PathBuf {
 
 /// Whether `path` really lives in the Store package's private copy of %APPDATA% (see
 /// `AppState::config_path_on_disk`).
-fn in_package_folder(path: &Path) -> bool {
+pub(crate) fn in_package_folder(path: &Path) -> bool {
     std::fs::canonicalize(path).is_ok_and(|real| real.to_string_lossy().contains(r"\Packages\"))
 }
 
@@ -714,6 +714,19 @@ impl AppState {
         }
         self.dirty = true;
         id
+    }
+
+    /// Keeps the layouts of `other`, the configuration of another copy on this PC, as a
+    /// snapshot: its items take the ids this configuration has for the same files.
+    pub fn keep_as_snapshot(&mut self, mut other: Config, name: &str) {
+        let known = |(id, item): (&ItemId, &Item)| Some((*id, *self.catalog.get(&item.key)?));
+        let map: HashMap<ItemId, ItemId> = other.items.iter().filter_map(known).collect();
+        other.rename_items(&map);
+        let id = self.save_snapshot(name);
+        if let Some(snapshot) = self.config.snapshots.iter_mut().find(|s| s.id == id) {
+            snapshot.layouts = other.layouts;
+            (snapshot.notes, snapshot.scripts) = (other.notes, other.scripts);
+        }
     }
 
     /// Restores a snapshot's layouts (settings, rules and items stay as they are) after saving
