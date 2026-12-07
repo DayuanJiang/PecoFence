@@ -2697,9 +2697,14 @@ impl AppState {
         let mut ids = Vec::new();
         let mut new_items = Vec::new();
         for entry in entries {
-            let name = known
-                .get(&entry)
-                .or_else(|| listed.get(&entry.file_name.to_lowercase()).cloned())
+            // A name that was just read with the listing comes before one kept from an
+            // earlier read. A folder that gets its desktop.ini name a moment after it was
+            // made (a copy brings the folder, then the file, then the folder's attribute)
+            // keeps its path and time through the last step: listed in between, it showed
+            // under its plain name from then on. A fence on a share lists at every change
+            // its watch reports and brings the names each time.
+            let name = (listed.get(&entry.file_name.to_lowercase()).cloned())
+                .or_else(|| known.get(&entry))
                 .or_else(|| off_thread.then(|| plain_name(&entry)));
             let item = runtime_item(entry, name);
             new_items.push(item.clone());
