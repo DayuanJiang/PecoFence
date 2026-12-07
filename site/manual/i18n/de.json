@@ -741,7 +741,7 @@
   "高度跟随内容行数，内容增减时平滑过渡": "Höhe passt sich bei geänderter Zeilenzahl fließend an",
   "外观": "Darstellung",
   "不透明度": "Deckkraft",
-  "全透明：鼠标悬停时才显示玻璃。更透明：底色更淡。更厚实：多一层底色": "Vollständig transparent: Glas erst beim Daraufzeigen. Transparenter: schwächere Grundfarbe. Deckender: zusätzliche Grundfarbe",
+  "全透明：平时不显示玻璃，鼠标悬停或栅栏收起时显示。更透明：底色更淡。更厚实：多一层底色": "Vollständig transparent: kein Glas im Ruhezustand; es erscheint beim Daraufzeigen und solange der Bereich eingeklappt ist. Transparenter: schwächere Grundfarbe. Deckender: zusätzliche Grundfarbe",
   "色调": "Farbton",
   "给玻璃染上一层颜色，标签页的色条随之变化": "Glas und Tab-Markierungen passend einfärben",
   "只给标题栏上色": "Nur die Titelleiste einfärben",

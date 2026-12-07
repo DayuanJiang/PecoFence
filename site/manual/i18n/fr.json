@@ -741,7 +741,7 @@
   "高度跟随内容行数，内容增减时平滑过渡": "La hauteur s’ajuste doucement au nombre de lignes",
   "外观": "Apparence",
   "不透明度": "Opacité",
-  "全透明：鼠标悬停时才显示玻璃。更透明：底色更淡。更厚实：多一层底色": "Entièrement transparent : le verre n’apparaît qu’au survol. Plus transparent : une couleur de fond plus légère. Plus opaque : ajoute une couleur de fond",
+  "全透明：平时不显示玻璃，鼠标悬停或栅栏收起时显示。更透明：底色更淡。更厚实：多一层底色": "Entièrement transparent : pas de verre au repos ; il apparaît au survol et tant que le groupe est replié. Plus transparent : une couleur de fond plus légère. Plus opaque : ajoute une couleur de fond",
   "色调": "Teinte",
   "给玻璃染上一层颜色，标签页的色条随之变化": "Teinter le verre et les indicateurs d’onglets",
   "只给标题栏上色": "Teinter seulement la barre de titre",

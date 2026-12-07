@@ -741,7 +741,7 @@
   "高度跟随内容行数，内容增减时平滑过渡": "A altura se ajusta suavemente ao número de linhas",
   "外观": "Aparência",
   "不透明度": "Opacidade",
-  "全透明：鼠标悬停时才显示玻璃。更透明：底色更淡。更厚实：多一层底色": "Totalmente transparente: o vidro só aparece ao passar o mouse. Mais transparente: uma camada de cor mais suave. Mais opaco: adiciona uma camada de cor",
+  "全透明：平时不显示玻璃，鼠标悬停或栅栏收起时显示。更透明：底色更淡。更厚实：多一层底色": "Totalmente transparente: sem vidro em repouso; ele aparece ao passar o mouse e enquanto o grupo está recolhido. Mais transparente: uma camada de cor mais suave. Mais opaco: adiciona uma camada de cor",
   "色调": "Tonalidade",
   "给玻璃染上一层颜色，标签页的色条随之变化": "Colorir o vidro e os indicadores das abas",
   "只给标题栏上色": "Colorir só a barra de título",

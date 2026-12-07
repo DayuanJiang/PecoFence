@@ -741,7 +741,7 @@
   "高度跟随内容行数，内容增减时平滑过渡": "La altura se ajusta suavemente al número de filas",
   "外观": "Apariencia",
   "不透明度": "Opacidad",
-  "全透明：鼠标悬停时才显示玻璃。更透明：底色更淡。更厚实：多一层底色": "Totalmente transparente: el cristal solo aparece al pasar el cursor. Más transparente: una capa de color más tenue. Más opaco: agrega una capa de color",
+  "全透明：平时不显示玻璃，鼠标悬停或栅栏收起时显示。更透明：底色更淡。更厚实：多一层底色": "Totalmente transparente: sin cristal en reposo; aparece al pasar el cursor y mientras el grupo está contraído. Más transparente: una capa de color más tenue. Más opaco: agrega una capa de color",
   "色调": "Tinte",
   "给玻璃染上一层颜色，标签页的色条随之变化": "Colorear el cristal y los indicadores de pestañas",
   "只给标题栏上色": "Colorear solo la barra de título",

@@ -741,7 +741,7 @@
   "高度跟随内容行数，内容增减时平滑过渡": "L’altezza si adatta al numero di righe e cambia gradualmente quando il contenuto aumenta o diminuisce",
   "外观": "Aspetto",
   "不透明度": "Opacità",
-  "全透明：鼠标悬停时才显示玻璃。更透明：底色更淡。更厚实：多一层底色": "Completamente trasparente: il vetro appare solo al passaggio del mouse. Più trasparente: uno sfondo più tenue. Meno trasparente: aggiunge uno sfondo pieno",
+  "全透明：平时不显示玻璃，鼠标悬停或栅栏收起时显示。更透明：底色更淡。更厚实：多一层底色": "Completamente trasparente: nessun vetro a riposo; appare al passaggio del mouse e finché il riquadro è compresso. Più trasparente: uno sfondo più tenue. Meno trasparente: aggiunge uno sfondo pieno",
   "色调": "Tonalità",
   "给玻璃染上一层颜色，标签页的色条随之变化": "Applica una tonalità al vetro e alle barre colorate delle schede",
   "只给标题栏上色": "Colora solo la barra del titolo",

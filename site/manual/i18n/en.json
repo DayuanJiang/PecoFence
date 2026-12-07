@@ -741,7 +741,7 @@
   "高度跟随内容行数，内容增减时平滑过渡": "Height adjusts smoothly as content rows change",
   "外观": "Appearance",
   "不透明度": "Opacity",
-  "全透明：鼠标悬停时才显示玻璃。更透明：底色更淡。更厚实：多一层底色": "Fully transparent: the glass appears only on hover. More transparent: a lighter backing. More opaque: adds a solid backing",
+  "全透明：平时不显示玻璃，鼠标悬停或栅栏收起时显示。更透明：底色更淡。更厚实：多一层底色": "Fully transparent: no glass at rest; it appears on hover and while the fence is rolled up. More transparent: a lighter backing. More opaque: adds a solid backing",
   "色调": "Tint",
   "给玻璃染上一层颜色，标签页的色条随之变化": "Tint the glass and matching tab indicators",
   "只给标题栏上色": "Tint the title bar only",
