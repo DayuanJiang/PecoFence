@@ -47,41 +47,8 @@ function G([scriptblock]$b, $a = @()) {
   }
 }
 
-# pf's password expires 42 days after it was set (Windows' default age limit), and the guest then
-# stops at the sign-in screen: no auto-logon, no PowerShell Direct ("invalid credentials"). The
-# limit is taken off inside the checkpoint: Copy-VMFile needs no account (the guest's service
-# writes as SYSTEM), so it puts a start-up script of the local Group Policy there, which runs at
-# the next start; the files go again and one more start brings the auto-logon back. About a minute;
-# the checkpoint restore undoes it, the guest's disk stays as it was.
-function Unexpire() {
-  L "no PowerShell Direct session: taking the age limit off pf's password (a start-up script put there by Copy-VMFile)"
-  $d = Join-Path $base "unexpire-$VM$Tag"
-  New-Item -ItemType Directory -Force $d | Out-Null
-  Set-Content (Join-Path $d 'unexpire.cmd') -Encoding ASCII -Value 'net accounts /maxpwage:unlimited > C:\pfboot\unexpire.log 2>&1'
-  Set-Content (Join-Path $d 'gpt.ini') -Encoding ASCII -Value "[General]`r`ngPCMachineExtensionNames=[{42B5FAAE-6536-11D2-AE5A-0000F87571E3}{40B6664F-4972-11D1-A7CA-0000F87571E3}]`r`nVersion=1"
-  Set-Content (Join-Path $d 'scripts.ini') -Encoding Unicode -Value "`r`n[Startup]`r`n0CmdLine=C:\pfboot\unexpire.cmd`r`n0Parameters="
-  $gp = 'C:\Windows\System32\GroupPolicy'
-  try {
-    Copy-VMFile -VMName $VM -SourcePath (Join-Path $d 'unexpire.cmd') -DestinationPath 'C:\pfboot\unexpire.cmd' -FileSource Host -CreateFullPath -Force -ErrorAction Stop
-    Copy-VMFile -VMName $VM -SourcePath (Join-Path $d 'scripts.ini') -DestinationPath "$gp\Machine\Scripts\scripts.ini" -FileSource Host -CreateFullPath -Force -ErrorAction Stop
-    Copy-VMFile -VMName $VM -SourcePath (Join-Path $d 'gpt.ini') -DestinationPath "$gp\gpt.ini" -FileSource Host -CreateFullPath -Force -ErrorAction Stop
-  } catch { L "Copy-VMFile failed: $($_.Exception.Message)"; return }
-  Stop-VM -Name $VM -Force; Start-VM -Name $VM
-  $u = Connect 30
-  if (-not $u) { L 'still no PowerShell Direct session after the start-up script'; return }
-  $r = Invoke-Command -Session $u -ScriptBlock {
-    param($gp)
-    $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy'
-    Remove-Item -Force "$gp\gpt.ini", "$gp\Machine\Scripts\scripts.ini" -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force "$key\Scripts\Startup", "$key\State\Machine\Scripts\Startup" -ErrorAction SilentlyContinue
-    $out = "$(Get-Content C:\pfboot\unexpire.log -ErrorAction SilentlyContinue)"
-    Remove-Item -Recurse -Force C:\pfboot -ErrorAction SilentlyContinue
-    $out
-  } -ArgumentList $gp
-  Remove-PSSession $u -ErrorAction SilentlyContinue
-  L "net accounts /maxpwage:unlimited: $r"
-  Stop-VM -Name $VM -Force; Start-VM -Name $VM
-}
+# pf's password never expires in the guests (set on the night of 2026-12-07, Set-LocalUser -PasswordNeverExpires): a
+# guest that stops at the sign-in screen with "invalid credentials" has another cause.
 
 # pf's desktop: Explorer runs. The seconds it took, or -1.
 function WaitDesktop($sec = 180) {
@@ -153,8 +120,7 @@ try {
   catch { L "Set-VMVideo failed: $($_.Exception.Message)" }
   Start-VM -Name $VM -ErrorAction Stop
   $t0 = Get-Date
-  $s = Connect 12
-  if (-not $s) { Unexpire; $s = Connect }
+  $s = Connect
   if (-not $s) { throw 'no PowerShell Direct session' }
   WaitDesktop | Out-Null
   L "guest desktop up after $([int]((Get-Date) - $t0).TotalSeconds) s"
