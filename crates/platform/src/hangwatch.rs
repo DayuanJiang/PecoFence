@@ -411,7 +411,19 @@ fn watch(hwnd: HWND, thread: u32, stack: (u64, u64), hang_ms: u32, posted: bool)
     loop {
         std::thread::sleep(Duration::from_millis(u64::from(pause)));
         let started = Instant::now();
-        match answers(hang_ms) {
+        // Asked in two halves, and the thread's stack is taken between them. The stack taken
+        // at the limit names what runs then: a stall that ends just over the limit is over by
+        // that time, and its record named what came after it (the desktop anchor's timer in a
+        // record of 335 ms, of which 248 ms were inside WebView2's own code and 81 ms in the
+        // hiding of Settings' window; the anchor's part was 5 ms).
+        let half = hang_ms / 2;
+        match answers(half) {
+            Some(true) => continue,
+            None => return,
+            Some(false) => {}
+        }
+        let halfway = thread_stack(thread, stack);
+        match answers(hang_ms - half) {
             Some(true) => continue,
             None => return,
             Some(false) => {}
@@ -435,6 +447,7 @@ fn watch(hwnd: HWND, thread: u32, stack: (u64, u64), hang_ms: u32, posted: bool)
         );
         let frames = thread_stack(thread, stack);
         tracing::warn!(stack = %frames.join("\n"), "UI thread stack");
+        tracing::warn!(at_ms = half, stack = %halfway.join("\n"), "UI thread stack halfway to the limit");
         let mut failed = 0u32;
         while answers(1000) == Some(false) {
             failed += 1;

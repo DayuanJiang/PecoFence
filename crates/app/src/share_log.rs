@@ -768,6 +768,7 @@ mod tests {
         ("source", "source"),          // fixed names of the file the settings came from
         ("source", "?report.menu_style"), // MenuStyleFrom: Default, MigratedOnce, Chosen
         ("stack", "%frames.join(\"\\n\")"), // crashlog: `module+rva` per frame
+        ("stack", "%halfway.join(\"\\n\")"), // hang watch: the same, halfway to the limit
         ("storage", "state.storage_kind()"), // fixed names of the config folder's kind
         ("style", "?style"),           // backdrop style enum
         ("style", "?config.settings.menu_style"), // MenuStyle enum
