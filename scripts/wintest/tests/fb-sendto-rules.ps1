@@ -190,6 +190,27 @@ function Probe($set, $how, $name, $want, $log) {
 function RouteFacts($line) { if ($line -match 'desktop item routed (.*)$') { return $Matches[1] }; return $line }
 
 $Names = @('st-tool.exe', 'st-note.txt', 'st-report.docx', 'st-paper.pdf', 'st-folder', 'st-v1.2')
+# Another program writes a shortcut in two steps: a file of no bytes, then its content 0.7 s later (the shell's Send to,
+# an installer, a sync tool). $At says where in a second of the clock the first write falls: 'same' (both writes
+# carry one second of the file's time: what was read from the empty file must not answer for the written one; the
+# sorting took the empty file's "no target" for the written shortcut and filed it as a program) or 'next' (the
+# content has the next second). The file's time is logged to its 100 ns. Each use has a file name of its own: a
+# file that comes back under a name PecoFence knew goes to the fence it was in.
+function TwoStepLnk([string]$At, [string]$Name) {
+  $bytes = [IO.File]::ReadAllBytes("$Src\st-ready.lnk")
+  $from = if ($At -eq 'same') { 30 } else { 480 }
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  while ($sw.ElapsedMilliseconds -lt 3000) { $ms = [DateTime]::UtcNow.Millisecond; if ($ms -ge $from -and $ms -le $from + 100) { break }; Start-Sleep -Milliseconds 3 }
+  [IO.File]::WriteAllBytes("$PfDesk\$Name", [byte[]]@())
+  $t0 = (Get-Item -LiteralPath "$PfDesk\$Name").LastWriteTimeUtc
+  Start-Sleep -Milliseconds 700
+  $early = ItemOf $Name
+  [IO.File]::WriteAllBytes("$PfDesk\$Name", $bytes)
+  $t1 = (Get-Item -LiteralPath "$PfDesk\$Name").LastWriteTimeUtc
+  $one = [Math]::Floor($t0.Ticks / 1e7) -eq [Math]::Floor($t1.Ticks / 1e7)
+  Log "two-step shortcut ($At): no bytes at $($t0.ToString('HH:mm:ss.fffffff')), written at $($t1.ToString('HH:mm:ss.fffffff')), $([int]($t1 - $t0).TotalMilliseconds) ms apart, one second of the file's time: $one"
+  return @{ early = $early; one = $one }
+}
 function LinkName($n) { return "$([IO.Path]::GetFileNameWithoutExtension($n)) - Shortcut.lnk" }
 if (-not $Part) { $Part = 'ABCD' }
 
@@ -258,17 +279,19 @@ CleanLinks; Start-Sleep -Seconds 1
 
 Case 'B slow writers'
 $bytes = [IO.File]::ReadAllBytes("$Src\st-ready.lnk")
-$mark = (RouteLines).Count
-[Fsw]::Take() | Out-Null
-[IO.File]::WriteAllBytes("$PfDesk\st-slow.lnk", [byte[]]@())
-Start-Sleep -Milliseconds 700
-$early = ItemOf 'st-slow.lnk'
-[IO.File]::WriteAllBytes("$PfDesk\st-slow.lnk", $bytes)
-$late = WaitItemFence 'st-slow.lnk' 'Links' 5
-$lines = @(RouteLines | Select-Object -Skip $mark | ForEach-Object { RouteFacts $_ })
-Check 'an empty .lnk waits: in no fence before its link is written' (-not $early -or -not $early.fenceTitle) "before the write: $(ItemInfo $early); log: $($lines -join ' || ')"
-Check 'then it lands by its target: Links' ($late -eq 'Links') "$(ItemInfo (ItemOf 'st-slow.lnk')); events: $([Fsw]::Take())"
-Check 'the log says it waited for the link' (($lines -join ' ') -match 'shortcut not written yet') "$($lines -join ' || ')"
+foreach ($at in 'same', 'next') {
+  $mark = (RouteLines).Count
+  [Fsw]::Take() | Out-Null
+  $slow = "st-slow-b-$at.lnk"
+  $two = TwoStepLnk $at $slow
+  $early = $two.early
+  $late = WaitItemFence $slow 'Links' 5
+  $lines = @(RouteLines | Select-Object -Skip $mark | ForEach-Object { RouteFacts $_ })
+  Check "an empty .lnk waits ($at second): in no fence before its link is written" (-not $early -or -not $early.fenceTitle) "before the write: $(ItemInfo $early); log: $($lines -join ' || ')"
+  Check "then it lands by its target ($at second): Links" ($late -eq 'Links') "$(ItemInfo (ItemOf $slow)); log: $($lines -join ' || '); events: $([Fsw]::Take())"
+  Check "the log says it waited for the link ($at second)" (($lines -join ' ') -match 'shortcut not written yet') "$($lines -join ' || ')"
+  Check "the two writes are in the $at second of the file's time" ($two.one -eq ($at -eq 'same')) "one second: $($two.one)"
+}
 [IO.File]::WriteAllBytes("$PfDesk\st-named.tmp", $bytes)
 Start-Sleep -Milliseconds 400
 Rename-Item "$PfDesk\st-named.tmp" 'st-renamed.lnk'
@@ -306,14 +329,17 @@ Probe 'D' 'explorer' 'st-folder' 'Desktop' 'outcome="?no rule matched.*what="?sh
 CloseWindows
 Set-Content "$PfDesk\st-d.txt" 'd'
 Check 'D a new .txt file goes to Docs' ((WaitItemFence 'st-d.txt' 'Docs' 5) -eq 'Docs') "$(ItemInfo (ItemOf 'st-d.txt'))"
-$bytes = [IO.File]::ReadAllBytes("$Src\st-ready.lnk")
-[IO.File]::WriteAllBytes("$PfDesk\st-slow.lnk", [byte[]]@())
-Start-Sleep -Milliseconds 700
-$early = ItemOf 'st-slow.lnk'
-[IO.File]::WriteAllBytes("$PfDesk\st-slow.lnk", $bytes)
-$late = WaitItemFence 'st-slow.lnk' 'Desktop' 5
-Check 'D an empty .lnk to a .txt: in no fence until written' (-not $early -or -not $early.fenceTitle) "before the write: $(ItemInfo $early)"
-Check 'D then no rule matches it: Desktop' ($late -eq 'Desktop') "$(ItemInfo (ItemOf 'st-slow.lnk'))"
+foreach ($at in 'same', 'next') {
+  $mark = (RouteLines).Count
+  $slow = "st-slow-d-$at.lnk"
+  $two = TwoStepLnk $at $slow
+  $early = $two.early
+  $late = WaitItemFence $slow 'Desktop' 5
+  $lines = @(RouteLines | Select-Object -Skip $mark | ForEach-Object { RouteFacts $_ })
+  Check "D an empty .lnk to a .txt ($at second): in no fence until written" (-not $early -or -not $early.fenceTitle) "before the write: $(ItemInfo $early)"
+  Check "D then no rule matches it ($at second): Desktop" ($late -eq 'Desktop') "$(ItemInfo (ItemOf $slow)); log: $($lines -join ' || ')"
+  Check "D the two writes are in the $at second of the file's time" ($two.one -eq ($at -eq 'same')) "one second: $($two.one)"
+}
 CleanLinks; Remove-Item -LiteralPath "$PfDesk\st-d.txt" -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1
 }
 

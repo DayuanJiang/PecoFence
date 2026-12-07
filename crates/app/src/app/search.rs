@@ -1047,8 +1047,8 @@ fn item_is_of(types: &[type_filter::TypeToken], it: &pecofence_core::Item) -> bo
         .and_then(|p| Path::new(p).file_name())
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| it.display_name.clone());
-    super::filter::type_fit(types, &file, it.is_folder, it.key.as_path(), Some(it.mtime))
-        == Some(true)
+    let stamp = Some((it.mtime, it.size));
+    super::filter::type_fit(types, &file, it.is_folder, it.key.as_path(), stamp) == Some(true)
 }
 
 /// `text` with Everything's words for the type tab after it.

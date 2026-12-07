@@ -1634,13 +1634,15 @@ impl AppState {
     ) -> pecofence_core::ItemFacts {
         let mut facts = Self::plain_facts(entry, last_opened, now);
         let lower = entry.file_name.to_lowercase();
+        // What a target is kept for: the time and the size (`lnk_targets::Stamp`).
+        let stamp = (entry.mtime, entry.size);
         if lower.ends_with(".lnk") {
             // The target read off the UI thread when there is one (the App keeps a new
             // shortcut out of its syncs until then, `hold_unread_shortcuts`, and the start
             // reads them on a thread, `sync::StartRead`); read here after an operation of our
             // own and for a shortcut that waited too long, once.
             let path = entry.path.to_string_lossy();
-            let known = crate::app::lnk_targets::known(&path, Some(entry.mtime));
+            let known = crate::app::lnk_targets::known(&path, Some(stamp));
             facts.shortcut_target = known.unwrap_or_else(|| {
                 let started = std::time::Instant::now();
                 crate::app::lnk_targets::test_slow_target();
@@ -1653,7 +1655,7 @@ impl AppState {
                         "a shortcut's target took long to read on the UI thread"
                     );
                 }
-                crate::app::lnk_targets::keep(&path, entry.mtime, target.clone());
+                crate::app::lnk_targets::keep(&path, stamp, target.clone());
                 target
             });
             facts.shortcut_target_ext = facts
@@ -1664,11 +1666,11 @@ impl AppState {
             // As a .lnk: read off the UI thread when the file was held back for it or came
             // with the start's read of the desktop, here otherwise.
             let path = entry.path.to_string_lossy();
-            let known = crate::app::lnk_targets::known(&path, Some(entry.mtime));
+            let known = crate::app::lnk_targets::known(&path, Some(stamp));
             facts.shortcut_target = known.unwrap_or_else(|| {
                 crate::app::lnk_targets::test_slow_target();
                 let target = shell::url_shortcut_target(&entry.path);
-                crate::app::lnk_targets::keep(&path, entry.mtime, target.clone());
+                crate::app::lnk_targets::keep(&path, stamp, target.clone());
                 target
             });
             facts.shortcut_target_ext = Some(".url".into());

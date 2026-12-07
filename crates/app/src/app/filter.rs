@@ -22,7 +22,13 @@ pub(super) fn filter_keeps(item: &pecofence_core::Item, query: &str) -> bool {
         .and_then(|p| std::path::Path::new(p).file_name())
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| item.display_name.clone());
-    type_fit(&types, &file, item.is_folder, item.path(), Some(item.mtime)) == Some(true)
+    type_fit(
+        &types,
+        &file,
+        item.is_folder,
+        item.path(),
+        Some((item.mtime, item.size)),
+    ) == Some(true)
 }
 
 /// A filter's text as the UI shows it: its `kind:` words as their labels (类型：PDF, in the UI
@@ -37,7 +43,7 @@ pub(super) fn filter_words(text: &str) -> String {
         .join(" ")
 }
 
-/// Whether the file `file` at `path` (last written at `mtime`, unix seconds; None: any time) is
+/// Whether the file `file` at `path` (as of `stamp`, its modified time and size; None: any) is
 /// of `types`, a shortcut by its real target as the rules read it (so the filter, the Peek's
 /// type tab, Everything's words and a saved smart fence agree). None while a shortcut's target
 /// is being read off the UI thread: the row is held back until it is known.
@@ -46,14 +52,14 @@ pub(super) fn type_fit(
     file: &str,
     is_folder: bool,
     path: Option<&str>,
-    mtime: Option<i64>,
+    stamp: Option<super::lnk_targets::Stamp>,
 ) -> Option<bool> {
     let target = match path {
         Some(p) if pecofence_core::type_filter::needs_target(types, file, is_folder) => {
-            match super::lnk_targets::known(p, mtime) {
+            match super::lnk_targets::known(p, stamp) {
                 Some(t) => t,
                 None => {
-                    super::lnk_targets::ask(p, mtime);
+                    super::lnk_targets::ask(p, stamp);
                     return None;
                 }
             }
@@ -130,9 +136,9 @@ impl App {
                 if let Some(p) = it.path()
                     && !it.is_folder
                     && p.to_lowercase().ends_with(".lnk")
-                    && super::lnk_targets::known(p, Some(it.mtime)).is_none()
+                    && super::lnk_targets::known(p, Some((it.mtime, it.size))).is_none()
                 {
-                    super::lnk_targets::ask(p, Some(it.mtime));
+                    super::lnk_targets::ask(p, Some((it.mtime, it.size)));
                     asked += 1;
                 }
             }

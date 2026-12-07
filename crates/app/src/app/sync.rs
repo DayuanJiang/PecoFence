@@ -118,19 +118,19 @@ impl StartRead {
                 let started = Instant::now();
                 let mut listing = DesktopListing::read(false);
                 let listed_ms = crate::share_log::millis(started.elapsed());
-                let new: Vec<(String, i64)> = (listing.entries.iter())
+                let new: Vec<(String, lnk_targets::Stamp)> = (listing.entries.iter())
                     .filter(|e| e.origin != shell::EntryOrigin::Namespace)
-                    .map(|e| (e.path.to_string_lossy().into_owned(), e.mtime))
+                    .map(|e| (e.path.to_string_lossy().into_owned(), (e.mtime, e.size)))
                     .filter(|(path, _)| !known.contains(&ItemKey::from_path(path)))
                     .collect();
                 let mut shortcuts = 0;
                 if !new.is_empty() {
                     {
                         let _sta = pecofence_platform::com::StaGuard::init();
-                        for (path, mtime) in &new {
+                        for (path, stamp) in &new {
                             let lower = path.to_lowercase();
                             if lower.ends_with(".lnk") || lower.ends_with(".url") {
-                                lnk_targets::read_here(path, *mtime);
+                                lnk_targets::read_here(path, *stamp);
                                 shortcuts += 1;
                             }
                         }
@@ -1312,7 +1312,7 @@ impl App {
                     return true;
                 }
                 let path = e.path.to_string_lossy();
-                if lnk_targets::known(&path, Some(e.mtime)).is_some() {
+                if lnk_targets::known(&path, Some((e.mtime, e.size))).is_some() {
                     return true;
                 }
                 let since = before.get(&e.path).copied().unwrap_or_else(Instant::now);
@@ -1320,7 +1320,7 @@ impl App {
                     waited_too_long += 1;
                     return true;
                 }
-                lnk_targets::ask(&path, Some(e.mtime));
+                lnk_targets::ask(&path, Some((e.mtime, e.size)));
                 held.insert(e.path.clone(), since);
                 false
             });
