@@ -18,6 +18,21 @@ const SOFTWARE_REBUILD_GROWTH: u64 = 8 << 20;
 /// The shortest time between two of those rebuilds.
 const GPU_REBUILD_MIN_GAP: Duration = Duration::from_secs(300);
 
+/// The graphics device of an idle rebuild while a thread of its own makes it
+/// (`hand_back_gpu_memory`), with what the rebuild's log line says of the moment it was asked.
+pub(super) struct PendingDevice {
+    made: std::sync::mpsc::Receiver<windows_core::Result<pecofence_render::stack::DeviceAhead>>,
+    asked: Instant,
+    /// The stack's device when it was asked for: a device loss meanwhile makes it stale.
+    generation: u32,
+    software: bool,
+    baseline: u64,
+    before: u64,
+    /// The device once it has come, while the wallpaper's pictures are decoded for it
+    /// (`glass_pictures_ready`, Liquid Glass).
+    arrived: Option<pecofence_render::stack::DeviceAhead>,
+}
+
 impl App {
     /// A fence window that is no longer needed (deleted, merged into another window as a tab)
     /// fades out before it is destroyed; until then it lives in `dying`.
@@ -45,7 +60,7 @@ impl App {
         if !self.glass_pictures_ready(Self::recover_device) {
             return;
         }
-        if let Err(e) = self.rebuild_render_stack() {
+        if let Err(e) = self.rebuild_render_stack(None) {
             tracing::error!(error = %e, "render stack recovery failed");
             self.schedule_device_retry();
             return;
@@ -144,11 +159,15 @@ impl App {
         !started
     }
 
-    /// A new GPU device, then new surfaces for every window, redrawn at once.
-    fn rebuild_render_stack(&mut self) -> windows_core::Result<()> {
+    /// A new GPU device (`made` ahead on another thread, or made here), then new surfaces for
+    /// every window, redrawn at once.
+    fn rebuild_render_stack(
+        &mut self,
+        made: Option<pecofence_render::stack::DeviceAhead>,
+    ) -> windows_core::Result<()> {
         // Streams hold textures on the old device: drop them before it goes.
         self.stop_live_streams(true);
-        self.rebuild_stack()?;
+        self.rebuild_stack(made)?;
         // The new device may be another kind (the hardware one failed and WARP took over).
         self.ctx
             .behavior
@@ -180,7 +199,10 @@ impl App {
         Ok(())
     }
 
-    fn rebuild_stack(&self) -> windows_core::Result<()> {
+    fn rebuild_stack(
+        &self,
+        made: Option<pecofence_render::stack::DeviceAhead>,
+    ) -> windows_core::Result<()> {
         #[cfg(debug_assertions)]
         {
             use std::sync::atomic::Ordering;
@@ -196,6 +218,9 @@ impl App {
         // Windows that lost their device draw at once, with WARP while the driver still
         // resets. A rebuild nothing waits for (back to the GPU, handing back GPU memory) keeps
         // the current device unless the hardware one can be created.
+        if let Some(made) = made {
+            return self.ctx.stack.recover_with(made);
+        }
         let lost = self.fences.values().any(|w| w.device_lost());
         self.ctx.stack.recover(lost)
     }
@@ -312,7 +337,18 @@ impl App {
     /// every glide frame); a new device starts without it. On integrated GPUs this is system
     /// memory. WARP and the basic display adapter report 0: there the private commit is
     /// watched instead, with `SOFTWARE_REBUILD_GROWTH`.
+    ///
+    /// The new device is made on a thread of its own, since Windows opens files inside
+    /// `D3D11CreateDevice`; its arrival arms the idle timer again, and the idle point that
+    /// finds it there swaps it in (`finish_idle_rebuild`). The fences draw with the old device
+    /// until then.
     fn hand_back_gpu_memory(&mut self) {
+        if let Some(pending) = self.device_ahead.take() {
+            self.finish_idle_rebuild(pending);
+            return;
+        }
+        // The test script's `hand-back-gpu`: a rebuild whatever the memory says.
+        let forced = std::mem::take(&mut self.test_hand_back);
         let Some((software, used)) = self.rebuild_measure() else {
             return;
         };
@@ -321,6 +357,7 @@ impl App {
             .gpu_baseline
             .filter(|&(kind, _)| kind == software)
             .map(|(_, b)| b)
+            .or(forced.then_some(used))
         else {
             tracing::debug!(software, mb = mb(used), "GPU memory baseline");
             self.gpu_baseline = Some((software, used));
@@ -331,9 +368,7 @@ impl App {
         } else {
             GPU_REBUILD_GROWTH
         };
-        // Decided before the wallpaper's pictures were decoded for it (`glass_pictures_ready`).
-        let decided = self.glass_pictures == Some(true);
-        if !decided
+        if !forced
             && (used < baseline.saturating_add(growth)
                 || self
                     .gpu_rebuilt
@@ -341,12 +376,102 @@ impl App {
         {
             return;
         }
-        if !self.glass_pictures_ready(Self::hand_back_gpu_memory) {
+        let asked = Instant::now();
+        // Also when the device cannot be made: the next try waits for the gap.
+        self.gpu_rebuilt = Some(asked);
+        let allow_warp = self.ctx.stack.starts_on_warp();
+        let (tx, made) = std::sync::mpsc::channel();
+        let control = self.control.hwnd().0 as isize;
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-device".into())
+            .spawn(move || {
+                let _ = tx.send(pecofence_render::stack::RenderStack::make_device_ahead(
+                    allow_warp,
+                ));
+                window::post_message(
+                    pecofence_platform::HWND(control as *mut core::ffi::c_void),
+                    WM_APP_DEVICE_AHEAD,
+                    0,
+                    0,
+                );
+            });
+        match spawned {
+            Ok(_) => {
+                tracing::info!(
+                    software,
+                    forced,
+                    baseline_mb = mb(baseline),
+                    before_mb = mb(used),
+                    "idle rebuild: the new graphics device is being made on a thread of its own"
+                );
+                self.device_ahead = Some(PendingDevice {
+                    made,
+                    asked,
+                    generation: self.ctx.stack.generation(),
+                    software,
+                    baseline,
+                    before: used,
+                    arrived: None,
+                });
+            }
+            // Nothing was replaced: the old device keeps drawing.
+            Err(error) => {
+                tracing::warn!(%error, "idle rebuild: no thread for the new graphics device")
+            }
+        }
+    }
+
+    /// An idle point with a device asked for earlier: still being made, it is left for the
+    /// idle point its arrival brings; made, it goes in and every window gets new surfaces.
+    fn finish_idle_rebuild(&mut self, mut pending: PendingDevice) {
+        use std::sync::mpsc::TryRecvError;
+        let waited_ms = (pending.asked.elapsed().as_secs_f32() * 1000.0).round();
+        let arrived = match pending.arrived.take() {
+            Some(made) => Ok(Ok(made)),
+            None => pending.made.try_recv(),
+        };
+        let made = match arrived {
+            Ok(Ok(made)) => made,
+            Err(TryRecvError::Empty) => {
+                tracing::debug!(
+                    waited_ms,
+                    "idle rebuild: the new graphics device is not there yet"
+                );
+                self.device_ahead = Some(pending);
+                return;
+            }
+            // Nothing was replaced: the old device keeps drawing.
+            Ok(Err(error)) => {
+                tracing::warn!(%error, waited_ms, "idle rebuild: the new graphics device was not made");
+                return;
+            }
+            Err(TryRecvError::Disconnected) => {
+                tracing::warn!(
+                    waited_ms,
+                    "idle rebuild: the thread for the new graphics device ended without one"
+                );
+                return;
+            }
+        };
+        if self.ctx.stack.generation() != pending.generation {
+            tracing::info!(
+                waited_ms,
+                "idle rebuild: the device made ahead is dropped, a device loss rebuilt the stack meanwhile"
+            );
             return;
         }
+        // Liquid Glass: the wallpaper's full pictures are decoded on a worker thread before the
+        // new device needs them (`glass_pictures_ready`); the device waits here meanwhile, and
+        // this runs again when they are in place.
+        if !self.glass_pictures_ready(Self::hand_back_gpu_memory) {
+            pending.arrived = Some(made);
+            self.device_ahead = Some(pending);
+            return;
+        }
+        let mb = |b: u64| (b as f64 / (1u64 << 20) as f64 * 10.0).round() / 10.0;
+        let device_ms = made.made_ms.round();
         let started = Instant::now();
-        self.gpu_rebuilt = Some(started);
-        if let Err(e) = self.rebuild_render_stack() {
+        if let Err(e) = self.rebuild_render_stack(Some(made)) {
             // Nothing was replaced: the old device keeps drawing.
             tracing::warn!(error = %e, "render stack rebuild for GPU memory failed");
             return;
@@ -358,11 +483,13 @@ impl App {
         self.gpu_baseline = None;
         let after = self.rebuild_measure().map_or(0, |(_, m)| m);
         tracing::info!(
-            software,
-            baseline_mb = mb(baseline),
-            before_mb = mb(used),
+            software = pending.software,
+            baseline_mb = mb(pending.baseline),
+            before_mb = mb(pending.before),
             after_mb = mb(after),
             ms = (started.elapsed().as_secs_f32() * 1000.0).round(),
+            device_ms,
+            waited_ms,
             "render stack rebuilt to hand back GPU memory"
         );
     }
