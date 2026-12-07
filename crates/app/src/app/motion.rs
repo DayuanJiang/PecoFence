@@ -575,6 +575,20 @@ impl App {
         let asked = self.state.config.settings.hide_real_icons
             && !self.no_hide_icons
             && !self.windows_desktop;
+        // A desktop that lost its picture to an earlier version's reads of the wallpaper
+        // (`pecofence_platform::wallpaper::query`): Explorer draws the desktop when the icons
+        // are hidden, and it has the picture again a few seconds after its record was put
+        // back on. The icons stay until then, this once, so that the picture comes back with
+        // their going.
+        if asked && let Some(wait) = pecofence_platform::wallpaper::picture_back_in() {
+            tracing::info!(
+                wait_ms = wait.as_millis() as u64,
+                "start: Explorer's record of the wallpaper was off; Windows' desktop icons are hidden when Explorer has the picture again"
+            );
+            let ms = wait.as_millis() as u32 + 50;
+            window::set_timer(self.control.hwnd(), TIMER_START_ICONS, ms);
+            return;
+        }
         // The watchdog shows the icons again after a crash: they are hidden only once its
         // start (on a thread of its own) has reported.
         if asked

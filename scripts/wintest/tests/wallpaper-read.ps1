@@ -8,16 +8,21 @@
 #      colour at every check: #315's flashing), and when Explorer drew the desktop again after
 #      such a read (PecoFence hides Windows' icons at its start) the desktop lost its picture.
 #      PecoFence reads the setting itself now and does not ask Explorer while the file is gone.
+#   P  a desktop that an earlier version's reads had left without its picture: Explorer's record
+#      is put back on at the start, and Windows' icons are hidden a few seconds later than usual,
+#      once, so that Explorer draws the desktop again when it has the picture (a redraw 0.3 s
+#      after the record came back left the solid colour; 4 s after brought the picture).
 #   M  Explorer names no monitor with a rectangle (#317: every read for 21 hours). No test box
 #      could be brought into that state: PECOFENCE_TEST_NO_MONITOR_RECT makes the read go that way.
 #      The fences stood in the theme's solid colour (white in light mode); the monitors Windows
 #      lists are used now, with the picture of the setting.
-# The checks marked (new) fail on 0.5.5 on a box of Windows 11's generation; the others hold what
+# The checks marked (new) fail on 0.5.5 on a box of Windows build 26100 (17763 and 20348 answer the
+# same for a file that is gone, whatever is asked: G5 and P have nothing to show there); the others hold what
 # was right before. G1 and G5 are a pair: on 0.5.5 the desktop loses its picture in one of them,
 # by how many reads a box's timing puts before Windows' icons are hidden (G1 starts with
 # Explorer's record on, G5 with the record off, as an earlier read may have left it).
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'GM' }
+if (-not $Part) { $Part = 'GPM' }
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -28,6 +33,16 @@ public interface IWrDesktopWallpaper {
 }
 public static class Wr {
   // One object as any program makes it, and what it answers for the picture ("" or its path).
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string title);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
+  [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr r);
+  // Windows' desktop icons shown or hidden (the desktop's own command 0x7402): Explorer draws the desktop again.
+  public static bool Icons() {
+    IntPtr view = FindWindowExW(FindWindowW("Progman", null), IntPtr.Zero, "SHELLDLL_DefView", null), r;
+    if (view == IntPtr.Zero) return false;
+    SendMessageTimeoutW(view, 0x111, (IntPtr)0x7402, IntPtr.Zero, 0, 2000, out r);
+    return true;
+  }
   public static string Ask() {
     var dw = (IWrDesktopWallpaper)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("C2CF3110-460E-4fc1-B9D0-8A1C0C9CC4BD")));
     IntPtr p; int hr = dw.GetWallpaper(null, out p);
@@ -126,6 +141,40 @@ function WrGone() {
   Check 'G6 (new) the log says that the record was put back on' ($put -ge 1 -or $build -lt 19045) "lines: $put (Windows build $($build); older than 19045 has no such record to put back)"
 }
 if ($Part -match 'G') { WrGone }
+
+function WrPlain() {
+  trap { PfTrap $_; continue }
+  Case 'P a desktop that lost its picture'
+  Copy-Item "$PfRun\wr-green.png" "$PfRun\wr-gone2.png"
+  WrSet "$PfRun\wr-gone2.png"
+  Start-Sleep -Seconds 12
+  $pic = WrDesk
+  Remove-Item "$PfRun\wr-gone2.png"
+  Start-Sleep -Seconds 4
+  # As a read of 0.5.5 leaves it: one object that answers with no picture, then the desktop drawn
+  # again (Windows' icons hidden and shown).
+  $answers = @()
+  foreach ($k in 1..2) { $a = [Wr]::Ask(); $answers += "'$a'"; if (-not $a) { break } }
+  Start-Sleep -Milliseconds 800
+  $view = [Wr]::Icons(); Start-Sleep -Milliseconds 2500; [Wr]::Icons() | Out-Null; Start-Sleep -Milliseconds 2500
+  $plain = WrDesk
+  Crop 'P-0-the-desktop-lost-its-picture' 100 90 700 290 | Out-Null
+  if (WrNear $plain $pic) {
+    Check 'P0 this Windows keeps the picture whatever is asked: nothing to bring back' $true "Windows build $($build); the steps' object answered $($answers -join ', '); icon view found: $view; the desktop $($plain -join ' ')"
+    return
+  }
+  WrStart
+  Start-Sleep -Seconds 6
+  $back = WrDesk
+  Crop 'P-1-after-the-start' 100 90 700 290 | Out-Null
+  $waited = @(WrLog 'record of the wallpaper was off').Count
+  PfQuit
+  Start-Sleep -Seconds 2
+  $end = WrDesk
+  Check 'P1 (new) the desktop has its picture again after the start, and keeps it after the end' ((WrNear $back $pic) -and (WrNear $end $pic)) "without its picture before the start: $($plain -join ' '); after the start: $($back -join ' '); after the end: $($end -join ' '); the picture: $($pic -join ' ')"
+  Check 'P2 (new) the log says that the icons waited for Explorer to have the picture' ($waited -ge 1) "lines: $waited"
+}
+if ($Part -match 'P') { WrPlain }
 
 function WrNoMonitor() {
   trap { PfTrap $_; continue }

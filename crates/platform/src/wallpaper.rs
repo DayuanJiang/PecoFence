@@ -557,6 +557,21 @@ fn put_picture_record_back() -> (u32, bool) {
     (2, false)
 }
 
+/// When Explorer's record of the picture was found off in this run and put back on.
+static RECORD_WAS_OFF: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// How long until Explorer has the picture again after its record was put back on in this
+/// run; `None` when the record was not off, or that time is over. A desktop that Explorer
+/// drew while the record was off shows the solid colour, and it draws the picture again the
+/// next time it draws the desktop once it has loaded it: measured on build 26100, a redraw
+/// 1 s and 2 s after the record came back still left the solid colour, one 4 s after brought
+/// the picture. PecoFence makes Explorer draw the desktop when it hides Windows' icons at its
+/// start, 0.3 s in: too early, so that hiding waits for this.
+pub fn picture_back_in() -> Option<std::time::Duration> {
+    const LOADED_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+    LOADED_AFTER.checked_sub(RECORD_WAS_OFF.get()?.elapsed())
+}
+
 /// One entry per monitor Windows shows a desktop on, each with the one picture of the setting:
 /// the wallpaper without Explorer's word on the monitors.
 fn monitors_of_windows(set_from: Option<&Path>) -> Vec<MonitorWallpaper> {
@@ -634,7 +649,7 @@ fn count_pictures(monitors: &[MonitorWallpaper]) -> (u32, u32) {
 /// - The file the picture was set from is gone (deleted, moved, on a drive that is away; a
 ///   wallpaper program that set it from a temporary file). The desktop keeps showing Windows'
 ///   copy. On Windows 11's generation (measured on build 26100; the log of feedback #315 has
-///   the same on Windows 10 build 19045, build 17763 does not do it) every
+///   the same on Windows 10 build 19045, builds 17763 and 20348 do not do it) every
 ///   `IDesktopWallpaper` object made in that state turns Explorer's own record of the picture
 ///   over, off and on again: every second read said "no picture" (the fences changed between
 ///   the picture and the solid colour at every check, which that report calls flashing), and
@@ -650,6 +665,11 @@ pub fn query() -> Result<WallpaperSnapshot> {
         static RECORD_PUT_BACK: std::sync::Once = std::sync::Once::new();
         RECORD_PUT_BACK.call_once(|| {
             let (asked, picture_named) = put_picture_record_back();
+            if asked == 1 && picture_named {
+                // The first object found the record off: the desktop may be drawn without
+                // its picture (see `picture_back_in`).
+                let _ = RECORD_WAS_OFF.set(std::time::Instant::now());
+            }
             tracing::info!(
                 asked,
                 picture_named,
