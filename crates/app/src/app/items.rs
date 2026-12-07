@@ -5,6 +5,7 @@ use super::*;
 use pecofence_platform::dragdrop;
 
 const VK_V: u32 = 0x56;
+const VK_CONTROL: u32 = 0x11;
 
 thread_local! {
     /// Ctrl+V is registered on the control window for the desktop (`App::follow_desktop_paste`).
@@ -12,14 +13,21 @@ thread_local! {
 }
 
 /// The desktop's Ctrl+V was pressed with something else in front, or while the App was busy:
-/// the shortcut is dropped and the key goes on to the window in front (the user still holds
-/// Ctrl, so it gets its Ctrl+V).
+/// the shortcut is dropped and the key goes on to the window in front. A person who still
+/// holds Ctrl gets the Ctrl+V from a V alone. After a quick Ctrl+V the Ctrl is up again by
+/// the time this runs (0.08 s after the key on a PC just started): a V alone would be typed
+/// as a letter and nothing pasted, so the whole combination goes on.
 pub(super) fn pass_on_desktop_paste(control: HWND, why: &'static str) {
     if DESKTOP_PASTE_KEY.replace(false) {
         hotkey::unregister(control, HOTKEY_DESKTOP_PASTE);
     }
-    tracing::info!(why, "Ctrl+V passed on to the window in front");
-    window::send_key(VK_V);
+    let ctrl_held = window::key_down_async(VK_CONTROL);
+    tracing::info!(why, ctrl_held, "Ctrl+V passed on to the window in front");
+    if ctrl_held {
+        window::send_key(VK_V);
+    } else {
+        window::send_key_held(VK_CONTROL, VK_V);
+    }
 }
 
 /// A paste through the shell, ready to run (`App::paste_shell_items`).

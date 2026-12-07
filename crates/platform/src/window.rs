@@ -650,6 +650,18 @@ pub fn send_key(vk: u32) {
     }
 }
 
+/// Presses and releases `vk` with `modifier` held around it, as if both were typed: a
+/// shortcut that goes on to the window in front after the person has let its modifier go.
+pub fn send_key_held(modifier: u32, vk: u32) {
+    // SAFETY: plain FFI calls injecting one key combination.
+    unsafe {
+        keybd_event(modifier as u8, 0, 0, 0);
+        keybd_event(vk as u8, 0, 0, 0);
+        keybd_event(vk as u8, 0, KEYEVENTF_KEYUP as u32, 0);
+        keybd_event(modifier as u8, 0, KEYEVENTF_KEYUP as u32, 0);
+    }
+}
+
 /// Is the given virtual key currently down?
 pub fn key_down(vk: u32) -> bool {
     // SAFETY: plain FFI call.
