@@ -2738,8 +2738,22 @@ pub fn show_properties(paths: &[&Path], owner: HWND, at: POINT) -> bool {
         return show_properties_sheet(one, owner);
     }
     let pidls = crate::shell_menu::id_lists_for(paths);
+    // Windows makes the sheet, and the hidden window that places it, on a thread that knows
+    // the system's DPI only, whatever this program is, and reads the point as that thread has
+    // the screen. On a monitor of another scale our point names another place there: the
+    // sheet stood 1.2 times as far from the screen's corner on a monitor of 125 % beside a
+    // primary of 150 %, or at the primary's edge where that place was on no monitor.
+    let (px, py) = (at.x, at.y);
+    let (x, y) = crate::monitors::point_for_system_aware_thread(px, py).unwrap_or((px, py));
+    tracing::info!(
+        px,
+        py,
+        x,
+        y,
+        "properties: the point as the sheet's thread has it"
+    );
     // The point, then each item's place relative to it (none: all at the point).
-    let mut points = [at.x.to_le_bytes(), at.y.to_le_bytes()].concat();
+    let mut points = [x.to_le_bytes(), y.to_le_bytes()].concat();
     points.resize(8 * (pidls.len() + 1), 0);
     // SAFETY: the array copies the id lists, which are freed once below; the data object
     // lives until the call returns.
