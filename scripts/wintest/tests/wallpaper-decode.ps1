@@ -155,6 +155,8 @@ function WdNew([int]$n) {
   $r = WdRow "W$n new wallpaper"
   Check "W$n the fences show the new wallpaper" ([bool]$line) "$(if ($line -match '(wallpaper refreshed.*)$') { $Matches[1] } else { 'no line wallpaper refreshed in 20 s' })"
   Check "W$n (new) every message of the UI thread stays under 50 ms" ($r.longest -lt 50 -and -not $r.stalls) "longest message $($r.longest) ms, hang records: $($r.stalls); backdrops ready after $($r.ready) ms"
+  # The same file with a new picture in it: the line says which part of the check's key changed.
+  Check "W$n (new) the line names what changed" ($line -match 'differs="?file size or time') "$(if ($line -match '(differs=.*)$') { $Matches[1] } else { 'no differs= in the line' })"
 }
 
 if ($Part -match 'I') { for ($i = 1; $i -le [int]$Runs; $i++) { WdImport $i } }

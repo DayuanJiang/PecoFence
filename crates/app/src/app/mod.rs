@@ -124,7 +124,7 @@ use visuals::{
     write_starter_theme,
 };
 use wallpaper_refresh::{
-    BackdropCache, FIRST_CHECK_MS, RefreshSchedule, WallpaperReader, supersedes,
+    BackdropCache, FIRST_CHECK_MS, RefreshSchedule, WallpaperReader, key_change, supersedes,
 };
 
 const TIMER_SAVE: usize = 40;

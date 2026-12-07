@@ -1548,6 +1548,12 @@ impl App {
                 return false;
             }
         };
+        // What Explorer answered differently from the read whose backdrops were shown.
+        let differs = self
+            .wallpaper_sig
+            .as_deref()
+            .map(|shown| key_change(shown, &signature))
+            .unwrap_or_default();
         self.wallpaper_sig = Some(signature);
         *self.ctx.backdrops.borrow_mut() = backdrops.clone();
         for window in self.fences.values() {
@@ -1565,6 +1571,7 @@ impl App {
             last_desktop_key_ms = ?desktop_key,
             last_desktops_key_ms = ?desktops_key,
             last_themes_folder_ms = ?themes_folder,
+            differs,
             "wallpaper refreshed"
         );
         true
