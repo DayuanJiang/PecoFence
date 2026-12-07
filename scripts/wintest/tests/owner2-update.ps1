@@ -147,6 +147,11 @@ Remove-Item "$PfApp\unins000.exe" -ErrorAction SilentlyContinue
 
 Case 'G: installer edition, a slow download says that it runs'
 PfQuit
+# Case F's notice ("Downloading the new version...") can still be on screen. This case's card comes up under it,
+# and the click below was made 0.8 s after the card: in 3 of 4 runs the card was back on top by then (0.6 s), in one
+# it was not (1.2 s), the click went to Windows' notice, no download began, and the check of the notice passed on
+# case F's text. Without that notice the card is on top from the start and the notice read below is this case's.
+ClearPfNotices
 Set-Content "$PfApp\unins000.exe" 'test'
 Again 8723 8723
 $card = WaitLine 'update card shown' 25
