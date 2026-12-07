@@ -17,7 +17,8 @@
 #   P  a rename that Windows refuses (a folder pf may not rename): the helper asks, the box
 #      stands 40 s without being ended; the Recycle Bin emptied in the helper
 #   F  (run.sh --extra target/wintest-shellext) the test extension as a copy hook that crashes,
-#      and one that never returns: PecoFence is the same process, the next Delete works
+#      and one that never returns: PecoFence is the same process, the next Delete works; the
+#      helper held still right after its start is ended at the 30 s limit
 #   T  times: ten Deletes on folders in a row find the process of the one before
 #   run.sh --var Part=W ... (default: WLUKPT; F needs --extra)
 trap { PfTrap $_; continue }
@@ -31,6 +32,9 @@ public static class Sf {
   [DllImport("shell32.dll")] static extern void SHGetSetSettings(IntPtr ss, uint mask, bool set);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+  [DllImport("ntdll.dll")] static extern int NtSuspendProcess(IntPtr h);
+  // Every thread of the process stands still, as inside a module that hangs while the process starts.
+  public static bool Suspend(int pid) { try { using (var p = Process.GetProcessById(pid)) { return NtSuspendProcess(p.Handle) == 0; } } catch { return false; } }
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(long p);
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
   public static IntPtr RootAt(int x, int y) { return GetAncestor(WindowFromPoint(((long)y << 32) | (uint)x), 2); }
@@ -491,6 +495,31 @@ if ($Part -match 'F') {
   $left = @(Helpers)
   Check 'F the helper process that hung is gone when PecoFence has quit' ($left.Count -eq 0) "left: $($left -join ' | ')"
   ExtUnregister
+  # The 30 s limit of an operation that shows no window: the helper stands still right after
+  # its start (every thread of it held, as inside a module that hangs while a process starts).
+  Setup @('sf f5', 'sf f6')
+  [Sf]::ConfirmRecycle($false) | Out-Null
+  $pid0 = (Get-Process pecofence | Select-Object -First 1).Id
+  $known = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+  $ln = LogN
+  $null = Sel 'sf f5'; [G]::Press(0x2E)
+  $sw = [Diagnostics.Stopwatch]::StartNew(); $held = 0; $at = -1
+  while ($sw.ElapsedMilliseconds -lt 3000 -and -not $held) {
+    foreach ($q in [Diagnostics.Process]::GetProcessesByName('pecofence-shell')) { if ($known -notcontains $q.Id -and [Sf]::Suspend($q.Id)) { $held = $q.Id; $at = $sw.ElapsedMilliseconds } }
+  }
+  $endedMs = Until { @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $ln | Where-Object { $_ -match 'files: the helper is ended at a limit' }).Count -ge 1 } 45
+  Start-Sleep -Seconds 2
+  $cli = (Measure-Command { Pf fence list | Out-Null }).TotalMilliseconds
+  $now = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
+  $left = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $held }).Count
+  $said = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $ln | Where-Object { $_ -match 'its helper process ended without the answer: one notice' }).Count
+  Note 'the helper held still right after its start' "held pid $held $at ms after the key; ended at a limit $endedMs ms after that; that process still there: $left; notices: $said; the folder is there=$(Test-Path "$PfDesk\sf f5"); the command line is answered in $([int]$cli) ms; log: $((OpLines $ln | ForEach-Object { ($_ -replace '^\S+\s+\S+\s+', '') }) -join ' || ')"
+  Check 'F a helper that stands still is ended at the 30 s limit, with one notice, and PecoFence is the same process' ($held -and $endedMs -ge 25000 -and $left -eq 0 -and $said -eq 1 -and $now -and $now.Id -eq $pid0) "held pid $held; ended after $endedMs ms; still there: $left; notices: $said"
+  Start-Sleep -Seconds 8
+  $null = Sel 'sf f6'; [G]::Press(0x2E)
+  $gone = Until { -not (Test-Path "$PfDesk\sf f6") } 8
+  Check 'F the next Delete on a folder works after the limit' ($gone -ge 0) "$gone"
+  PfQuit; Start-Sleep -Seconds 2
 }
 
 if ($Part -match 'T') {

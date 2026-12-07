@@ -18,7 +18,9 @@
 #   G  a picture dragged out of Edge
 #   H  (run.sh --extra target/wintest-shellext) the test extension as a drag-and-drop handler
 #      that crashes, and one that never returns: PecoFence is the same process and answers
-#      meanwhile, the source gets its answer at the 30 s limit, the next drop works
+#      meanwhile, the source gets its answer at the 30 s limit, the next drop works; the other
+#      two limits: the handler's entry in the menu never returns (10 s after the menu went),
+#      and the helper held still right after its start (5 s from the request)
 #   run.sh --var Part=A ... (default: AFZCG; H needs --extra)
 trap { PfTrap $_; continue }
 if (-not $Part) { $Part = 'AFZCG' }
@@ -30,6 +32,9 @@ using System; using System.Runtime.InteropServices; using System.Diagnostics;
 public static class Sd {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   public static string Proc(IntPtr h) { uint pid; GetWindowThreadProcessId(h, out pid); try { return Process.GetProcessById((int)pid).ProcessName; } catch { return "?"; } }
+  [DllImport("ntdll.dll")] static extern int NtSuspendProcess(IntPtr h);
+  // Every thread of the process stands still, as inside a module that hangs while the process starts.
+  public static bool Suspend(int pid) { try { using (var p = Process.GetProcessById(pid)) { return NtSuspendProcess(p.Handle) == 0; } } catch { return false; } }
 }
 '@
 function Note($what, $value) { "$Part" + [char]9 + $what + [char]9 + $value | Add-Content "$PfShots\shell-drop.tsv" -Encoding UTF8; Log "SD $($what): $value" }
@@ -387,6 +392,43 @@ if ($Part -match 'H') {
   ExtFault ''
   $ok = SrcDrop 'the next left-button drop after the hang' 'folder' $Folder @('--name', 'sd h5') 'sd h5'
   Check 'H the next drop works after the hang' $ok ''
+  # The other two limits. 10 s after the helper's last window went: the handler's own entry
+  # in the menu of the drop never returns, and the menu is gone by then.
+  function Ended($why) { return @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'drop: the helper process is ended' -and $_ -match $why }).Count }
+  function Notices() { return @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'one notice, the folders are read again' }).Count }
+  $pid0 = (Get-Process pecofence | Select-Object -First 1).Id
+  ExtFault 'InvokeCommand hang'; $n = ExtN; $notices = Notices
+  $ok = SrcDrop 'a right-button drop, the entry of the handler never returns' 'folder' $Folder @('--name', 'sd h6') 'sd h6' 30 -Right -Menu { $m = MenuWin 5; Start-Sleep -Milliseconds 400; if ($m -ne [IntPtr]::Zero) { $null = MenuPick '^PF fault test' $m } }
+  $now = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
+  $said = (@(SrcLines) -match 'drag ended' | Select-Object -Last 1) -join ' / '
+  Note 'the entry of the handler never returns after the menu went' "ended 10 s after its window went: $(Ended '10 s after its window went') time(s); the source: $said; notices: $((Notices) - $notices); calls: $(ExtCalls $n); helpers: $((Helpers) -join ' | ')"
+  Check 'H the helper is ended 10 s after its last window went, with one notice, and PecoFence is the same process' ((Ended '10 s after its window went') -eq 1 -and ((Notices) - $notices) -eq 1 -and $said -match 'effect None' -and $now -and $now.Id -eq $pid0) "the source: $said"
+  ExtFault ''
+  # 5 s from the request: the helper stands still right after its start (every thread of it
+  # held, as inside a module that hangs while a process starts), before the target has the data.
+  $known = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+  $notices = Notices; $ln = LogN
+  SrcStart @('--name', 'sd h7')
+  $p = FencePt 'folder'
+  Drag 170 620 $p[0] $p[1]
+  $sw = [Diagnostics.Stopwatch]::StartNew(); $held = 0; $at = -1
+  while ($sw.ElapsedMilliseconds -lt 3000 -and -not $held) {
+    foreach ($q in [Diagnostics.Process]::GetProcessesByName('pecofence-shell')) { if ($known -notcontains $q.Id -and [Sd]::Suspend($q.Id)) { $held = $q.Id; $at = $sw.ElapsedMilliseconds } }
+  }
+  for ($i = 0; $i -lt 450 -and -not (@(SrcLines) -match 'drag ended'); $i++) { Start-Sleep -Milliseconds 100 }
+  $ended = $sw.ElapsedMilliseconds
+  Start-Sleep -Seconds 2
+  $said = (@(SrcLines) -match 'drag ended' | Select-Object -Last 1) -join ' / '
+  $cli = (Measure-Command { Pf fence list | Out-Null }).TotalMilliseconds
+  $now = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
+  $left = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $held }).Count
+  Note 'the helper held still right after its start' "held pid $held $at ms after the button went up; the source: $said, $ended ms after the button went up; notices: $((Notices) - $notices); that process still there: $left; the command line is answered in $([int]$cli) ms; log: $((OpLines $ln) -join ' || ')"
+  Check 'H a helper that stands still is ended at a limit, with one notice; the source has its answer and PecoFence is the same process' ($held -and $left -eq 0 -and ((Notices) - $notices) -eq 1 -and $said -match 'effect None' -and $now -and $now.Id -eq $pid0) "held pid $held; still there: $left; the source: $said after $ended ms"
+  Remove-Item -LiteralPath "$Folder\sd h7 0.bin" -Force -ErrorAction SilentlyContinue
+  # The notice lies over the fence's corner for some seconds.
+  Start-Sleep -Seconds 10
+  $ok = SrcDrop 'the next left-button drop after the limits' 'folder' $Folder @('--name', 'sd h8') 'sd h8'
+  Check 'H the next drop works after the limits' $ok ''
   SrcStop
   ExtUnregister
 }
