@@ -184,17 +184,20 @@ if ($Part -match 'B') {
 
   # Windows 10 often reports no foreground change when a click on the desktop comes from an
   # app's window (the Copilot window at sign-in did it in the guests).
-  Case 'S2 a double-click on the desktop while Notepad is in front, 10 rounds'
+  # --var Rounds=N for more rounds: Windows takes about one press in 40 without bringing the desktop to the front.
+  $rounds = if ($Rounds) { [int]$Rounds } else { 10 }
+  Case "S2 a double-click on the desktop while Notepad is in front, $rounds rounds"
   $fails = @()
   $n = OpenNote 'App' 150 120 500 350
-  for ($k = 1; $k -le 10; $k++) {
+  for ($k = 1; $k -le $rounds; $k++) {
     [G]::Click(400, 140); Start-Sleep -Milliseconds 700
     $fg = Fg
     $q = QuickHideWorks
     if (-not $q[0]) { $fails += "round ${k}: $($q[1]) fg before=$fg" }
   }
   CloseWindows
-  Check 'with an app in front, the first double-click on the desktop hides the fences, 10 rounds' ($fails.Count -eq 0) "$($fails.Count) of 10 failed: $($fails -join ' | ')"
+  $unseen = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'a press the desktop took without coming to the front' }).Count
+  Check "with an app in front, the first double-click on the desktop hides the fences, $rounds rounds" ($fails.Count -eq 0) "$($fails.Count) of $rounds failed (presses Windows took without bringing the desktop to the front: $unseen): $($fails -join ' | ')"
 }
 
 if ($Part -match 'C') {

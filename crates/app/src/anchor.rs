@@ -2685,11 +2685,23 @@ impl DesktopAnchor {
         }
         let pt = window::cursor_pos();
         let (history, beside) = window::pointer_history(pt);
-        let from = drag_start(&history, window::tick_count()).unwrap_or(pt);
+        let set_off = drag_start(&history, window::tick_count()).unwrap_or(pt);
+        // A pointer that came from another program's window and was pressed on the desktop
+        // right away set off over that window: no press on the desktop was there. The press
+        // is where the pointer is. (The first click of a double-click was noted at the place
+        // it had come from, 700 px away, so the second one hid no fence: 1 round in 40 of the
+        // desktop tests, in 0.5.3 as well.)
+        let hit = desktop::window_from_point(set_off.x, set_off.y);
+        let from = if self.press_place(hit).is_some() {
+            pt
+        } else {
+            set_off
+        };
         self.quick
             .desktop_activated(false, true, Instant::now(), from);
         tracing::info!(
             ?from,
+            ?set_off,
             ?pt,
             reports = history.len(),
             ?beside,
