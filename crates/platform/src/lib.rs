@@ -97,6 +97,7 @@ pub mod msg;
 pub mod paint;
 pub mod pipe;
 pub mod process;
+pub mod progress_front;
 pub mod quicklook;
 pub mod rawinput;
 pub mod seer;

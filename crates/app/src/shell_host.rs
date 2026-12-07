@@ -333,6 +333,16 @@ impl State {
                 dropped(h.pid, "a single-shot line", "this is the menu helper");
                 return false;
             }
+            // Nor are the lines of the verbs `files` and `drop` (`crate::app::helper_files`,
+            // `helper_drop`).
+            Line::Item { .. } | Line::Finished { .. } | Line::Target { .. } => {
+                dropped(
+                    h.pid,
+                    "a line of the verb files or drop",
+                    "this is the menu helper",
+                );
+                return false;
+            }
             Line::Changed { menu, sub, entries } => {
                 if live != Some(*menu) {
                     dropped(h.pid, "changed", "its menu is not on screen");

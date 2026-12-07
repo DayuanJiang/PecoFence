@@ -232,10 +232,23 @@ fn millis(since: Instant) -> u32 {
 /// screen (the sheet for several items takes no count, measured; the hidden owner is never
 /// on screen). A process that ended now would take that work or that window with it.
 fn still_working() -> bool {
+    shell_helper::process_references() > 0 || !windows_on_screen().is_empty()
+}
+
+/// The windows of this process that are on screen.
+fn windows_on_screen() -> Vec<isize> {
     let me = process::current_pid();
-    let on_screen = |w| desktop::window_pid(w) == me && desktop::is_visible(w);
-    let windows = || desktop::top_level_windows().into_iter().any(on_screen);
-    shell_helper::process_references() > 0 || windows()
+    let on_screen =
+        |w: &pecofence_platform::HWND| desktop::window_pid(*w) == me && desktop::is_visible(*w);
+    let windows = desktop::top_level_windows().into_iter().filter(on_screen);
+    windows.map(|w| w.0 as isize).collect()
+}
+
+/// The other programs' modules `watch` saw come into this process, into PecoFence's log.
+fn log_loaded(watch: LoadWatch, by: &str) {
+    for file in watch.names() {
+        tracing::info!(module = %file, by, "in" = "helper", "shell extension loaded");
+    }
 }
 
 /// Whether two reads of one level of a menu are the same rows. The rows inside a submenu are
@@ -568,6 +581,14 @@ fn menu_mode(input: BufReader<std::fs::File>, out: &Out) -> ! {
 fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>, out: &Out) -> ! {
     let mut line = String::new();
     let _ = input.read_line(&mut line);
+    // The verbs `files` and `drop` read more than their first line: they take the input
+    // with them.
+    if verb == shell::VERB_FILES {
+        files::run(&line, input, out)
+    }
+    if verb == shell::VERB_DROP {
+        drop::run(&line, input, out)
+    }
     // From here the input only says that PecoFence is there: this process ends with it.
     std::thread::spawn(move || {
         let _ = input.read_to_end(&mut Vec::new());
@@ -653,3 +674,7 @@ fn selection_verb(verb: &str, line: &str) -> ! {
     tracing::info!(verb, code, why, ?error, "single-shot ends");
     process::end_now(code as u32)
 }
+
+// The single-shot verbs that have a file of their own.
+mod drop;
+mod files;

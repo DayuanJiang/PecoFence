@@ -124,6 +124,79 @@ pub enum Request {
     Retire,
 }
 
+/// The single-shot verb for Windows' own operations on folders ([`FilesRequest`]).
+pub const VERB_FILES: &str = "files";
+
+/// A request line of `--verb files`: one operation of Windows' own (`IFileOperation`) on
+/// `sources`, of which at least one is a folder, or the Recycle Bin emptied. Windows asks the
+/// copy hooks of other programs before it copies, moves, renames or deletes a folder, inside
+/// the process that runs the operation. The answers: [`Line::Ready`], [`Line::Shown`] for
+/// each window of Windows that comes up, [`Line::Item`] for what was written, and
+/// [`Line::Finished`]. The process then takes the next request line (it has the hooks
+/// loaded), and ends itself after five minutes without one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FilesRequest {
+    /// [`VERSION`] of the program that asks.
+    pub version: u32,
+    /// `copy`, `move`, `delete` (with Windows' questions), `recycle` (without), `rename`, or
+    /// `empty` (the Recycle Bin: no sources).
+    pub verb: String,
+    pub sources: Vec<String>,
+    /// copy, move: the folder they go to; rename: the new file name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to: String,
+    /// copy, move: a name that is taken gets a number. delete: for good (Shift+Delete).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flag: bool,
+    /// The operation gets a record in Windows' undo list.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub record_undo: bool,
+    /// The middle of the window that owned Windows' boxes in PecoFence: they stand there.
+    pub x: i32,
+    pub y: i32,
+    /// The window that had the foreground when the operation was asked for (0: none): the
+    /// hidden progress window gives it the foreground back.
+    #[serde(default, skip_serializing_if = "no_window")]
+    pub front: i64,
+}
+
+fn no_code(n: &i32) -> bool {
+    *n == 0
+}
+
+fn no_window(n: &i64) -> bool {
+    *n == 0
+}
+
+/// The single-shot verb for a folder's own drop target ([`DropRequest`]).
+pub const VERB_DROP: &str = "drop";
+
+/// The request line of `--verb drop`: PecoFence is about to play a drop (or a paste) of data
+/// that is no plain list of files on the own drop target of `folder`. That target loads other
+/// programs' drag-and-drop handlers into the process it lives in, so it lives in the helper:
+/// the helper answers [`Line::Ready`] and [`Line::Target`], and PecoFence calls the target
+/// through COM, as the source of a drag calls a drop target in another program. PecoFence
+/// writes [`Request::Retire`] when it has let go of the target; the process ends when
+/// nothing the drop started is left.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DropRequest {
+    /// [`VERSION`] of the program that asks.
+    pub version: u32,
+    pub folder: String,
+}
+
+/// Bytes as the text a line carries them in (a marshalled interface).
+pub fn bytes_to_text(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// The bytes of [`bytes_to_text`]; `None` when the text is not that.
+pub fn text_to_bytes(text: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(text).ok()
+}
+
 /// The helper to PecoFence. A line with an `id` answers the request of that id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "line", rename_all = "snake_case")]
@@ -180,6 +253,25 @@ pub enum Line {
     },
     /// Nothing a command started runs in the helper any more.
     Idle,
+    /// `--verb files`: one item the operation wrote at its destination, the ones it was asked
+    /// to make only (not what a copied folder holds). `born`: its creation time as read when
+    /// Windows reported it, in nanoseconds since 1970 (0: not read).
+    Item { path: String, born: u64 },
+    /// `--verb files`: the operation is over. `outcome`: `done`, `cancelled` (the person
+    /// said no or stopped it) or `failed` with Windows' `code` and the `error` text.
+    /// `recycled`: an item went into the Recycle Bin. `left`: how many sources still exist.
+    Finished {
+        outcome: String,
+        #[serde(default, skip_serializing_if = "no_code")]
+        code: i32,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        error: String,
+        recycled: bool,
+        left: u32,
+    },
+    /// `--verb drop`: the folder's drop target, marshalled for PecoFence (base64 of what
+    /// `CoMarshalInterface` wrote).
+    Target { packet: String },
     /// A line of the helper's log, for PecoFence's log file. `level`: error, warn, info, debug.
     Log { level: String, text: String },
     /// A single-shot process: the window of what it was asked for is on screen. From here
@@ -356,6 +448,91 @@ mod tests {
             ..icon.clone()
         };
         assert!(wrong.pixels().is_none());
+
+        // The lines and the request of the verb `files`.
+        let files_lines = [
+            (
+                Line::Item {
+                    path: r"C:\Users\a\Desktop\新建文件夹 - 副本".into(),
+                    born: 1_796_611_258_123_456_700,
+                },
+                r#"{"line":"item","path":"C:\\Users\\a\\Desktop\\新建文件夹 - 副本","born":1796611258123456700}"#,
+            ),
+            (
+                Line::Finished {
+                    outcome: "done".into(),
+                    code: 0,
+                    error: String::new(),
+                    recycled: true,
+                    left: 0,
+                },
+                r#"{"line":"finished","outcome":"done","recycled":true,"left":0}"#,
+            ),
+            (
+                Line::Finished {
+                    outcome: "failed".into(),
+                    code: -2147024891,
+                    error: "Access is denied.".into(),
+                    recycled: false,
+                    left: 1,
+                },
+                r#"{"line":"finished","outcome":"failed","code":-2147024891,"error":"Access is denied.","recycled":false,"left":1}"#,
+            ),
+        ];
+        for (message, json) in files_lines {
+            assert_eq!(to_line(&message), format!("{json}\n"));
+            assert_eq!(from_line::<Line>(json), Ok(message));
+        }
+        let files = FilesRequest {
+            version: VERSION,
+            verb: "move".into(),
+            sources: vec![r"C:\Users\a\Desktop\照片".into()],
+            to: r"D:\备份".into(),
+            flag: false,
+            record_undo: true,
+            x: 800,
+            y: -450,
+            front: 0x1A2B3C,
+        };
+        let json = r#"{"version":2,"verb":"move","sources":["C:\\Users\\a\\Desktop\\照片"],"to":"D:\\备份","record_undo":true,"x":800,"y":-450,"front":1715004}"#;
+        assert_eq!(to_line(&files), format!("{json}\n"));
+        assert_eq!(single_request::<FilesRequest>(json), Ok(files));
+        // The Recycle Bin emptied: no source, and what is left out reads as it was written.
+        let empty = FilesRequest {
+            version: VERSION,
+            verb: "empty".into(),
+            ..Default::default()
+        };
+        let json = r#"{"version":2,"verb":"empty","sources":[],"x":0,"y":0}"#;
+        assert_eq!(to_line(&empty), format!("{json}\n"));
+        assert_eq!(single_request::<FilesRequest>(json), Ok(empty));
+        // A request of another version is none.
+        assert!(
+            single_request::<FilesRequest>(
+                r#"{"version":1,"verb":"empty","sources":[],"x":0,"y":0}"#
+            )
+            .is_err()
+        );
+
+        // The line and the request of the verb `drop`.
+        let target = Line::Target {
+            packet: bytes_to_text(&[1, 2, 3, 4, 5, 6, 7, 8]),
+        };
+        let json = r#"{"line":"target","packet":"AQIDBAUGBwg="}"#;
+        assert_eq!(to_line(&target), format!("{json}\n"));
+        assert_eq!(from_line::<Line>(json), Ok(target));
+        assert_eq!(
+            text_to_bytes("AQIDBAUGBwg="),
+            Some(vec![1, 2, 3, 4, 5, 6, 7, 8])
+        );
+        assert_eq!(text_to_bytes("not base64"), None);
+        let drop = DropRequest {
+            version: VERSION,
+            folder: r"C:\Users\a\Desktop".into(),
+        };
+        let json = r#"{"version":2,"folder":"C:\\Users\\a\\Desktop"}"#;
+        assert_eq!(to_line(&drop), format!("{json}\n"));
+        assert_eq!(single_request::<DropRequest>(json), Ok(drop));
 
         let requests = [
             (

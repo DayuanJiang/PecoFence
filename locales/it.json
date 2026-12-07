@@ -1211,5 +1211,6 @@
   "这一项没有执行，请再试一次。": "Questa voce non è stata eseguita. Riprova.",
   "文件对话框意外关闭了，请再试一次。": "La finestra di dialogo dei file si è chiusa in modo imprevisto. Riprova.",
   "无法打开属性。": "Impossibile aprire le proprietà.",
-  "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Una versione precedente ha salvato una disposizione nella cartella temporanea. Riquadri: {0}. Ultimo salvataggio: {1}.\n{2}\nContinuare a usarla qui? La cartella originale resta com’è."
+  "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Una versione precedente ha salvato una disposizione nella cartella temporanea. Riquadri: {0}. Ultimo salvataggio: {1}.\n{2}\nContinuare a usarla qui? La cartella originale resta com’è.",
+  "文件操作没有完成，请检查文件。": "L’operazione sui file non è stata completata. Controlla i file."
 }

@@ -102,6 +102,16 @@ impl HiddenOwner {
         HWND(self.0 as *mut c_void)
     }
 
+    /// The window goes to a screen point without coming to the front: Windows places the boxes
+    /// of a file operation by their owner.
+    pub fn place_at(&self, x: i32, y: i32) {
+        let flags = (SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) as u32;
+        // SAFETY: plain FFI call on this thread's window.
+        unsafe {
+            let _ = SetWindowPos(self.hwnd(), None, x, y, 0, 0, flags);
+        }
+    }
+
     /// Before a command: the window goes to the command's screen point (Windows places a box
     /// by its owner) and takes the foreground, which PecoFence allowed this process: the UAC
     /// prompt of a command comes to the front only when its owner is in front, and waits

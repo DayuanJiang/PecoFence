@@ -1,6 +1,7 @@
 use super::dnd::url_shortcut_base_name;
-use super::fileops::{first_coming, foreground_after_progress, top_made};
 use super::items::{pasted_duplicates, pasted_to_select};
+use pecofence_platform::progress_front::{first_coming, foreground_after_progress};
+use pecofence_platform::shell::top_made;
 
 /// Files of one paste that arrive one after the other: a later one joins the pasted icons
 /// selected before, and nothing is selected (so nothing scrolls and no name box closes) while

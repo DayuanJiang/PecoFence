@@ -2,6 +2,7 @@
 
 use crate::bindings::*;
 use crate::wide::to_wide;
+use pecofence_ipc::shell::FilesRequest;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -512,6 +513,11 @@ pub fn recycle_bin_has_items_now(wait: std::time::Duration) -> Option<bool> {
 /// Empties the Recycle Bin of every drive, with Windows' own confirmation, progress and sound.
 /// Blocks until it is done: call it off the UI thread.
 pub fn empty_recycle_bin(owner: Option<HWND>) -> Result<bool> {
+    // Windows loads the copy hooks of other programs for it (measured with a folder in the
+    // bin): in `pecofence.exe` the helper does it.
+    if let Some(done) = files_outside("empty", &[], "", false, false, owner) {
+        return done.result;
+    }
     // SAFETY: plain FFI call; no root path means every drive.
     unsafe { SHEmptyRecycleBinW(owner, PCWSTR::null(), 0) }.ok()?;
     Ok(true)
@@ -1602,6 +1608,124 @@ pub fn move_to_folder(paths: &[PathBuf], dest: &Path, owner: Option<HWND>) -> Re
 /// sink: its path and its creation time as read at that moment.
 pub type MadeItem = (PathBuf, Option<std::time::SystemTime>);
 
+/// Of the items a copy reported, the ones it was asked to make: what a copied folder holds is
+/// reported too (under the folder's own path) and is no copy of its own. Told by the reported
+/// paths alone, however the destination folder is spelled.
+pub fn top_made(items: Vec<MadeItem>) -> Vec<MadeItem> {
+    // An item is under another one when a folder above it is in the list too: a look-up per
+    // folder above it. (Each item against every other: the reports of 2,000 duplicated files
+    // took 3.2 s on the UI thread, those of 10,000 kept it for 43 s at a stretch.)
+    let keep: Vec<bool> = {
+        let all: std::collections::HashSet<&Path> =
+            items.iter().map(|(p, _)| p.as_path()).collect();
+        (items.iter())
+            .map(|(p, _)| !p.ancestors().skip(1).any(|above| all.contains(above)))
+            .collect()
+    };
+    (items.into_iter().zip(keep))
+        .filter_map(|(item, keep)| keep.then_some(item))
+        .collect()
+}
+
+/// How a file operation ended that the helper process ran: what the function that asked
+/// returns, whether an item went into the Recycle Bin, and the items it wrote at the
+/// destination (the ones it was asked to make).
+pub struct FilesDone {
+    pub result: Result<bool>,
+    pub recycled: bool,
+    pub made: Vec<MadeItem>,
+}
+
+/// Has the helper process run a [`FilesRequest`] and waits for it; the window is the one that
+/// owned Windows' boxes. `None`: the process could not be created, nothing was asked of it.
+pub type FilesOutside = Box<dyn Fn(&FilesRequest, Option<HWND>) -> Option<FilesDone> + Send + Sync>;
+static FILES_OUTSIDE: std::sync::OnceLock<FilesOutside> = std::sync::OnceLock::new();
+
+/// `pecofence.exe` at its start: from here on a copy, move, delete, recycle or rename of a
+/// folder runs in the helper process (`pecofence-shell.exe --verb files`). Windows asks other
+/// programs' copy hooks about a folder inside the process that runs the operation; one that
+/// crashes or hangs there takes the helper, and PecoFence stays. The helper sets nothing and
+/// runs the operation itself.
+pub fn set_files_outside(run: FilesOutside) {
+    let _ = FILES_OUTSIDE.set(run);
+}
+
+/// The error of an operation whose helper process ended, or was ended, without its answer:
+/// what it did is not known.
+pub const E_HELPER_LOST: HRESULT = HRESULT(0xA004_0001_u32 as i32);
+
+/// The five file operations below begin here. `Some`: the helper ran it (`set_files_outside`
+/// was called and a source is a folder, or a link or junction to one). `None`: it runs in
+/// this process, as every operation on files alone does: those ask no copy hook (measured)
+/// and are the most frequent.
+fn files_outside(
+    verb: &str,
+    sources: &[&Path],
+    to: &str,
+    flag: bool,
+    record_undo: bool,
+    owner: Option<HWND>,
+) -> Option<FilesDone> {
+    let run = FILES_OUTSIDE.get()?;
+    // `is_dir` follows a link and a junction. The Recycle Bin (no source) may hold folders.
+    if !sources.is_empty() && !sources.iter().any(|p| p.is_dir()) {
+        return None;
+    }
+    let (x, y) = owner.map_or((0, 0), |h| {
+        let r = crate::window::window_rect(h);
+        ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    });
+    let request = FilesRequest {
+        version: pecofence_ipc::shell::VERSION,
+        verb: verb.into(),
+        sources: sources
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+        to: to.into(),
+        flag,
+        record_undo,
+        x,
+        y,
+        front: crate::desktop::foreground_window().0 as i64,
+    };
+    run(&request, owner)
+}
+
+/// What the helper process does with a [`FilesRequest`]: the operation, by the function of
+/// this file that `pecofence.exe` was in. `owner` owns Windows' boxes.
+pub fn run_files(request: &FilesRequest, owner: HWND) -> FilesDone {
+    let sources: Vec<PathBuf> = request.sources.iter().map(PathBuf::from).collect();
+    let made = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recycled = std::sync::Arc::new(AtomicBool::new(false));
+    let first = sources
+        .first()
+        .map(PathBuf::as_path)
+        .unwrap_or(Path::new(""));
+    let result = match request.verb.as_str() {
+        verb @ ("copy" | "move") => transfer_to_folder(
+            &sources,
+            Path::new(&request.to),
+            Some(owner),
+            verb == "copy",
+            request.flag,
+            request.record_undo,
+            Some(&made),
+        ),
+        "delete" => delete_items(&sources, Some(owner), request.flag, &recycled),
+        "recycle" => recycle_only(first, request.record_undo).map(|()| true),
+        "rename" => rename_with_prompt(first, &request.to, Some(owner)),
+        "empty" => empty_recycle_bin(Some(owner)),
+        _ => Err(E_FAIL.into()),
+    };
+    let made = made.lock().map(|mut m| std::mem::take(&mut *m));
+    FilesDone {
+        result,
+        recycled: recycled.load(Ordering::Relaxed),
+        made: top_made(made.unwrap_or_default()),
+    }
+}
+
 /// One shell file operation (`IFileOperation`, with undo and the shell's own conflict /
 /// progress UI): moves or copies `paths` into `dest`. Blocks until it finishes — callers on
 /// the UI thread run it on a worker thread with its own STA (the operation takes hundreds of
@@ -1621,6 +1745,15 @@ pub fn transfer_to_folder(
 ) -> Result<bool> {
     if paths.is_empty() {
         return Ok(true);
+    }
+    let sources: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let (verb, to) = (if copy { "copy" } else { "move" }, dest.to_string_lossy());
+    if let Some(done) = files_outside(verb, &sources, &to, rename_on_collision, record_undo, owner)
+    {
+        if let Some(mut list) = made.and_then(|m| m.lock().ok()) {
+            list.extend(done.made);
+        }
+        return done.result;
     }
     // SAFETY: COM calls on objects created here; the caller's thread has COM initialized.
     unsafe {
@@ -1718,6 +1851,9 @@ pub fn recycle_quietly(path: &Path) -> Result<()> {
 fn recycle_only(path: &Path, record_undo: bool) -> Result<()> {
     const FOFX_RECYCLEONDELETE: u32 = 0x0008_0000;
     const FOF_NOERRORUI: u32 = 0x0400;
+    if let Some(done) = files_outside("recycle", &[path], "", false, record_undo, None) {
+        return done.result.map(|_| ());
+    }
     let mut flags = (FOF_NOCONFIRMATION | FOF_SILENT) as u32;
     if record_undo {
         flags |= FOF_ALLOWUNDO as u32;
@@ -2026,6 +2162,11 @@ pub fn delete_items(
     const FOFX_RECYCLEONDELETE: u32 = 0x0008_0000;
     // Ask before an item that does not fit the bin is deleted for good, as Explorer does.
     const FOF_WANTNUKEWARNING: u32 = 0x4000;
+    let sources: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    if let Some(done) = files_outside("delete", &sources, "", permanent, !permanent, owner) {
+        recycled.store(done.recycled, Ordering::Relaxed);
+        return done.result;
+    }
     // SAFETY: COM calls on objects created here; the caller's thread has COM initialized.
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL as u32)?;
@@ -2134,6 +2275,9 @@ const E_CANCELLED: windows_core::HRESULT = windows_core::HRESULT(0x8007_04C7_u32
 /// administrator-permission prompt. Blocks like [`transfer_to_folder`]; returns false when
 /// the user cancelled.
 pub fn rename_with_prompt(path: &Path, new_name: &str, owner: Option<HWND>) -> Result<bool> {
+    if let Some(done) = files_outside("rename", &[path], new_name, false, true, owner) {
+        return done.result;
+    }
     let name = to_wide(new_name);
     // SAFETY: COM calls on objects created here; the caller's thread has COM initialized and
     // `name` outlives the operation.

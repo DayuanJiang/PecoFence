@@ -12,11 +12,11 @@
 #   C  Ctrl+C and Ctrl+X call no menu extension: with the extension set to fault in its first
 #      call they put the files on the clipboard as Explorer does (copy 5, cut 2), a cut file
 #      pastes into a folder fence and a copy pastes into an Explorer window
-#   F  a fault of another program's code that still runs inside PecoFence, the copy hook Windows
-#      asks when a folder is deleted: the crash line and the next start's notice name the DLL,
-#      the process is gone within half a second of that line, the watchdog starts PecoFence
-#      again without Windows' own icons showing in between, the layout is as before, and the
-#      item menus keep their Windows part
+#   F  a fault in the copy hook Windows asks when a folder is deleted. Windows' operations on a
+#      folder run in the helper (tests/shell-files.ps1), so the hook is asked there: its fault
+#      ends that helper process with a crash line that names the DLL, PecoFence is the same
+#      process, one notice says that the operation did not finish, the folder is still there,
+#      the next Delete on it works, and the item menus keep their Windows part
 #   M  the Windows part of the item menus switched off (the marker three deaths of the helper
 #      leave): the right-click shows PecoFence's entries with the extension still set to
 #      fault, among them a Cut and a Copy of its own that work and a Properties that opens
@@ -48,9 +48,8 @@ if (-not $Part) { $Part = 'LDCFMAHOK' }
 # the UI thread for 45 s with the test script; O makes PecoFence's own code crash on the UI thread,
 # which then writes the crash's dump. Each of these waits lies between PfStallBegin and PfStallEnd
 # (the UI thread guard); the rest of these parts is judged as in every job.
-# D deletes a folder and F is about the copy hook: Windows asks the copy hooks of other programs inside
-# pecofence.exe when PecoFence copies, moves or deletes a folder, and the test extension is one.
-if ($Part -match '[DF]') { $PfAllowModules = 'Windows asks other programs'' copy hooks inside pecofence.exe when PecoFence deletes a folder; the test extension is such a hook' }
+# D deletes a folder and F is about the copy hook: Windows asks the copy hooks of other programs in
+# the helper, where PecoFence has its operations on folders done, so the module guard is on here too.
 trap { PfTrap $_; continue }
 
 Add-Type @'
@@ -378,9 +377,7 @@ if ($dll -and $Part -match 'C') {
 
 if ($dll -and $Part -match 'F') {
   Case 'F a fault in a copy hook while a folder is deleted'
-  # A first run makes the fences and ends normally; the run under test has no test script, so
-  # the watchdog starts it again after a crash, as for a user. (Part D may have ended early
-  # with the extension still set to fault.)
+  # (Part D may have ended early with the extension still set to fault.)
   ExtDisarm
   PfStart
   Pf settings set featureTips false | Out-Null
@@ -393,75 +390,38 @@ if ($dll -and $Part -match 'F') {
   Set-Content -LiteralPath (Join-Path $folder 'in.txt') -Value 'x' -Encoding ASCII
   Start-Sleep -Seconds 2
   Pf item move $folder --to SxM | Out-Null
-  PfQuit
   Start-Sleep -Seconds 2
-  # No restart may be on record: a crash this soon after a start is answered only once in
-  # ten minutes.
-  Remove-Item $Stamp -ErrorAction SilentlyContinue
-  $env:PECOFENCE_INSTANCE = $PfInst
-  $env:RUST_LOG = 'pecofence=debug'
-  Start-Process "$PfApp\pecofence.exe" -ArgumentList '--portable' -WorkingDirectory $PfApp
-  $null = WaitWin 'PecoFence.Control' 20 -Hidden
-  Start-Sleep -Seconds 9
   $p1 = Get-Process pecofence | Select-Object -First 1
-  # A change a second before the fault must still be there afterwards.
-  Pf fence create --title 'SxKeep' --rect '900,500,300,150' | Out-Null
-  Start-Sleep -Milliseconds 300
+  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
   SxSelect 'SxM' 0
   ExtArm 'CopyCallback'
-  # One clock: t0 is the Delete key; the watch's times are moved onto it.
-  $t0 = [DateTime]::UtcNow
   [G]::Press(0x2E)
-  $off = [int]([DateTime]::UtcNow - $t0).TotalMilliseconds
-  $watch = [SxMon]::Watch($p1.Id, 90)
+  $lost = PfWaitLog 'its helper process ended without the answer' 20
+  $toast = ToastOcr 'did not finish' 8
   ExtDisarm
-  Log "watch (its clock starts $off ms after the click): $watch"
-  $w = @{}; foreach ($kv in ($watch -split ' ')) { $a = $kv -split '=', 2; $w[$a[0]] = $a[1] }
-  foreach ($k in 'exit', 'born', 'fences') { if ([int]$w[$k] -ge 0) { $w[$k] = [int]$w[$k] + $off } }
-  $toast = ToastOcr 'crashed' 8
-  $restarted = [int]$w['new_pid'] -ne 0
-  $prev = "$env:LOCALAPPDATA\PecoFence\pecofence.$PfInst.prev.log"
-  $crashLog = if ($restarted -and (Test-Path $prev)) { $prev } else { PfLogPath }
-  $crashLine = @(Get-Content $crashLog -Encoding UTF8 | Where-Object { $_ -cmatch 'CRASH \(unhandled exception\)' }) | Select-Object -Last 1
-  $crashMs = if ($crashLine) { [int]((LogTime $crashLine) - $t0).TotalMilliseconds } else { -1 }
-  Check 'F the crash line names the extension as another program''s file' ($crashLine -match ' at=pf_shellext_fault\.dll\+0x' -and $crashLine -match 'module_owner="?other') "crash line $crashMs ms after the click: $(if ($crashLine -match '(code=.*?) dump=') { $Matches[1] })"
-  Check 'F the process ends with the exception''s code and the watchdog starts PecoFence again' ($w['code'] -eq 'C0000005' -and $restarted -and [int]$w['fences'] -ge 0) "after the click: exit $($w['exit']) ms (code $($w['code'])), new process $($w['born']) ms, its first fence $($w['fences']) ms"
-  # The watchdog starts PecoFence first, and that run takes over the hidden icons: Windows'
-  # own icons do not show in between (they did for 0.3 s), and the fences are back sooner.
-  # Counted from the crash line. How long Windows takes to build the menu up to the faulting
-  # extension is the box's: 0.2 s on a box that has run for a while, 0.4 to 0.5 s in the first
-  # such job, 2.6 s as the first job after the box started, 0.8 and 1.3 s on boxes made from
-  # an image, and the same for 0.5.2, 0.5.3 and main (2026-12-01; this check counted from the
-  # click with a bound of 1 s and failed there). From the crash line to the first fence it
-  # took 215 to 243 ms in all 19 of those runs.
-  $back = if ($crashMs -ge 0 -and [int]$w['fences'] -ge 0) { [int]$w['fences'] - $crashMs } else { -1 }
-  Check 'F the fences are back within half a second of the crash, and Windows'' own icons never show in between' ([int]$w['icons'] -lt 0 -and $back -ge 0 -and $back -lt 500) "first fence $back ms after the crash line ($($w['fences']) ms after the click, the crash line at $crashMs ms); Windows' icons seen at $($w['icons']) ms (-1 = never)"
-  # Left to Windows Error Reporting, the dead process stayed 1 to 2 s on this box (about 50 s
-  # on the PC of GitHub #167).
-  $dead = [int]$w['exit'] - $crashMs
-  Check 'F the process is gone within half a second of its crash line' ($crashMs -ge 0 -and [int]$w['exit'] -ge 0 -and $dead -lt 500) "crash line at $crashMs ms, exit at $($w['exit']) ms: $dead ms"
-  if ($restarted) {
-    $new = @(Get-Content (PfLogPath) -Encoding UTF8)
-    $said = @($new | Where-Object { $_ -match 'the crash was inside another program''s module' }) | Select-Object -Last 1
-    $warm = @($new | Where-Object { $_ -match 'shell menu (pre|not pre)warmed' }) | Select-Object -Last 1
-    Check 'F the next start names the file in its notice' ($said -match 'pf_shellext_fault' -and $toast -match 'pf_shellext_fault') "log: $(if ($said -match '(the crash was.*)$') { $Matches[1] }); notice: $toast"
-    Check 'F the next start does not load the menu extensions in the background' ($warm -match 'not prewarmed') "log: $(if ($warm -match '(shell menu.*)$') { $Matches[1] })"
-    $titles = @(@(PfJson fence list) | ForEach-Object { $_.title }) -join ', '
-    Check 'F the fences are as before the fault, the newest one too' ($titles -match 'SxM' -and $titles -match 'SxKeep') "fences: $titles"
-    # The crash was in no menu: the item menus keep their Windows part.
-    ExtDisarm
-    $p = CellPt 'SxM' 1
-    [G]::RClick($p[0], $p[1])
-    $m = MenuWin 8
-    $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
-    CloseMenus
-    Check 'F the item menus keep their Windows part' ($texts -match 'PF fault test' -and $texts -match 'Send to' -and -not (Test-Path $SxMarker)) "marker there=$(Test-Path $SxMarker); menu: $texts"
-  }
-  if (PfAlive) { PfQuit }
-  Get-Process pecofence, pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Seconds 3
-  if (-not [W]::IconsVisible()) { [W]::ToggleIcons(); Start-Sleep -Seconds 1 }
-  Remove-Item $Stamp, $SxMarker -ErrorAction SilentlyContinue
+  $new = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0)
+  $crashLine = @($new | Where-Object { $_ -cmatch 'CRASH \(unhandled exception\)' }) | Select-Object -Last 1
+  $ended = @($new | Where-Object { $_ -match 'single-shot process ended' }) | Select-Object -Last 1
+  $hosts = @(Get-Content "$ExtDir\calls.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'CopyCallback' } | ForEach-Object { if ($_ -match 'host=(\S+)') { $Matches[1] } } | Sort-Object -Unique) -join ', '
+  $p2 = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
+  Check 'F the copy hook is asked in the helper, never in pecofence.exe' ($hosts -eq 'pecofence-shell.exe') "CopyCallback called in: $hosts"
+  Check 'F its fault ends the helper: the crash line is the helper''s and names the extension as another program''s file' ($crashLine -match 'pecofence::helper' -and $crashLine -match ' at=pf_shellext_fault\.dll\+0x' -and $ended -match 'code=-1073741819') "crash line: $(if ($crashLine -match '(code=.*?) dump=') { $Matches[1] }); $(if ($ended -match '(single-shot process ended.*)$') { $Matches[1] })"
+  Check 'F PecoFence is the same process and the folder is still there' ($p2 -and $p2.Id -eq $p1.Id -and (Test-Path -LiteralPath $folder)) "process before $($p1.Id), now $(if ($p2) { $p2.Id }); folder there=$(Test-Path -LiteralPath $folder)"
+  Check 'F the log says that the outcome is not known, and one notice says that the operation did not finish' ([bool]$lost -and $toast -match 'did not finish') "log: $(if ("$lost" -match '(file operation: .*)$') { $Matches[1] }); notice: $toast"
+  # The next Delete on that folder, the fault gone.
+  SxSelect 'SxM' 0
+  [G]::Press(0x2E)
+  $gone = $false
+  for ($i = 0; $i -lt 50 -and -not $gone; $i++) { Start-Sleep -Milliseconds 200; $gone = -not (Test-Path -LiteralPath $folder) }
+  Check 'F the next Delete on that folder works' $gone ''
+  $titles = @(@(PfJson fence list) | ForEach-Object { $_.title }) -join ', '
+  $p = CellPt 'SxM' 0
+  [G]::RClick($p[0], $p[1])
+  $m = MenuWin 8
+  $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
+  CloseMenus
+  Check 'F the fences are as before and the item menus keep their Windows part' ($titles -match 'SxM' -and $texts -match 'PF fault test' -and $texts -match 'Send to' -and -not (Test-Path $SxMarker)) "fences: $titles; marker there=$(Test-Path $SxMarker); menu: $texts"
+  PfQuit
   Remove-Item "$env:LOCALAPPDATA\PecoFence\crash-*.dmp" -ErrorAction SilentlyContinue
   SxClean
 }
