@@ -255,6 +255,9 @@ struct HostState {
     closing: Closing,
     /// `load` is handing the page to the browser (`SettingUp`): a `WM_CLOSE` waits for its end.
     setting_up: bool,
+    /// WebView2 was asked for the controller and has not answered yet (`load`): a close
+    /// meanwhile hides the window, and it goes when the page is in it (`Closing::Loading`).
+    creating: bool,
     /// The page gets the keyboard when it comes into the window (`reveal`): the pointer was
     /// on the title bar when the browser had the page (`pointer_on_frame`).
     focus_put_off: bool,
@@ -373,6 +376,7 @@ impl SettingsHost {
             parked: true,
             closing: Closing::No,
             setting_up: false,
+            creating: false,
             focus_put_off: false,
         }));
 
@@ -542,9 +546,17 @@ impl SettingsHost {
                         // showed, since 0.4.0 shows the frame before the page). The window hides at once; it is
                         // destroyed, and the browser closed, when the page is in the window
                         // (`reveal`: the page says it has drawn, or `REVEAL_TIMER`).
+                        // The same while WebView2 still makes the controller (`creating`):
+                        // a window destroyed then kept the UI thread 1.2 to 5.9 s inside
+                        // WebView2's own window procedure, 10 ms after it was gone, on test
+                        // boxes whose disk the browser's start kept busy (28 of 36 closes
+                        // 1.3 s after the first opening; none of 5 that came once the
+                        // controller was there and went this way).
                         msg::WM_CLOSE
                             if state.try_borrow().is_ok_and(|s| {
-                                s.parked && s.controller.is_some() && s.closing != Closing::Now
+                                s.parked
+                                    && (s.controller.is_some() || s.creating)
+                                    && s.closing != Closing::Now
                             }) =>
                         {
                             match state.try_borrow_mut() {
@@ -749,6 +761,9 @@ impl SettingsHost {
     pub fn load(&mut self, env: &WebEnvironment) -> Result<bool> {
         let (hwnd, kind, mica) = (self.window.hwnd(), self.kind, self.mica);
         let created = self.created.take();
+        if created.is_some() {
+            self.state.borrow_mut().creating = false;
+        }
         if self.asked && created.is_none() {
             // The browser is still starting, or the page is in already.
             return Ok(true);
@@ -773,6 +788,7 @@ impl SettingsHost {
                     format!("{:02X}{:02X}{:02X}{:02X}", bg.a, bg.r, bg.g, bg.b),
                 );
             }
+            self.state.borrow_mut().creating = true;
             let (answer, queue) = (self.created.clone(), self.queue.clone());
             // SAFETY: `hwnd` is a live window owned by this thread. A controller that comes
             // for a window that is gone by then is closed here; one that is in its window is
@@ -796,6 +812,14 @@ impl SettingsHost {
             // WebView2 gives up with an error when its window goes while it starts.
             Err(e) if !desktop::is_window(hwnd) => {
                 tracing::info!(?kind, error = %e, "settings: window closed while the browser started");
+                return Ok(false);
+            }
+            // No browser for a window that was closed meanwhile and waits hidden for its
+            // page (`Closing::Loading`): it goes now, and nothing is said of the failure.
+            Err(e) if self.state.borrow().closing == Closing::Loading => {
+                tracing::info!(?kind, error = %e, "settings: no browser for a window closed while it started; the window goes");
+                self.state.borrow_mut().closing = Closing::Now;
+                window::post_message(hwnd, msg::WM_CLOSE, 0, 0);
                 return Ok(false);
             }
             Err(e) => return Err(e),
