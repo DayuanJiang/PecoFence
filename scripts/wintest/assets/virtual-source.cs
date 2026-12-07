@@ -166,6 +166,10 @@ public class Src : Form {
       var r = DoDragDrop(data, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link);
       Log("drag ended: effect " + r);
     };
+    // The effect the target answers while the pointer moves over it, each time it changes.
+    var shown = (DragDropEffects)(-1);
+    MouseDown += (s, e) => { shown = (DragDropEffects)(-1); };
+    GiveFeedback += (s, e) => { if (e.Effect != shown) { shown = e.Effect; Log("feedback: " + e.Effect); } };
   }
   [STAThread] public static int Main(string[] a) {
     LogPath = a[0]; int x = int.Parse(a[1]), y = int.Parse(a[2]);

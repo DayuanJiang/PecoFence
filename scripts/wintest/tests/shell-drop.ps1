@@ -8,7 +8,8 @@
 # are on no disk is assets\virtual-source.cs. What is measured goes to shots\shell-drop.tsv.
 #   A  files that are on no disk dragged from a program onto a fence of the desktop and onto a
 #      folder fence, whole by size and hash; a file of 300 MB whose bytes come 3 s late (the UI
-#      thread answers all along); a right-button drag, its menu answered and left
+#      thread answers all along); a right-button drag, its menu answered and left; a drag held
+#      over a fence and given up with Esc (the effects the source is shown, no helper started)
 #   F  a source that turns the calls of other programs away while it waits in its drop (a
 #      message filter): its file is whole, and it saw only calls that belong to its drop
 #   Z  files out of a zip in a File Explorer window: dragged, copied and pasted, cut and pasted
@@ -89,6 +90,7 @@ function SrcDrop($what, $title, $dir, [string[]]$srcArgs, $name, [int]$wait = 20
   $calls = (@(SrcLines) -match 'message filter: |GetData FileGroup|ready on thread' | ForEach-Object { $_ -replace '^\S+ ', '' } | Group-Object | ForEach-Object { "$($_.Count) x $($_.Name)" }) -join '; '
   if ($calls) { Note "$($what): what the message filter of the source saw" $calls }
   Note "$($what): the file" "$state; the drag of the source ended after $ended ms: $said; in the fence: '$(ItemFence "$name 0.bin")'; in front: $(Front)"
+  Note "$($what): the effects the source was shown on the way" ((@(SrcLines) -match ' feedback: ' | ForEach-Object { $_ -replace '^\S+ feedback: ', '' }) -join ' > ')
   Note "$($what): log" ((OpLines $ln) -join ' || ')
   Note "$($what): helper processes 1.5 s after the file was whole" ((Helpers) -join ' | ')
   Shot ("sd-" + ($what -replace '[^a-z0-9]+', '-'))
@@ -159,6 +161,22 @@ if ($Part -match 'A') {
   $ok = SrcDrop 'a right-button drag, the menu left by a click elsewhere' 'folder' $Folder @('--name', 'sd away') 'sd away' 6 -Right -Menu { $m = MenuWin 5; Start-Sleep -Milliseconds 400; [G]::Click(1500, 860); Start-Sleep -Milliseconds 800; Note 'a right-button drag: after a click elsewhere' "menus left: $(if ((MenuWin 1) -ne [IntPtr]::Zero) { 1 } else { 0 }); in front: $(Front)" }
   Check 'A6 the click elsewhere left the menu and nothing was copied' (-not $ok -and -not (Test-Path "$Folder\sd away 0.bin")) ''
   CloseMenus
+  # The pointer rests over the fence with the button held, then Esc: the hover is PecoFence's
+  # own (the folder's target is asked at the drop only), and a drag given up starts no helper.
+  SrcStart @('--name', 'sd esc', '--delay', '3000')
+  $p = FencePt 'SD'; $ln = LogN
+  [G]::MoveTo(170, 620); Nap 150; MDown; Nap 200
+  Glide 170 620 184 634 3 30
+  Glide 184 634 $p[0] $p[1] 14 30
+  Nap 1200
+  [G]::Press(0x1B); Nap 400; MUp
+  for ($i = 0; $i -lt 50 -and -not (@(SrcLines) -match 'drag ended'); $i++) { Start-Sleep -Milliseconds 100 }
+  Start-Sleep -Milliseconds 1500
+  $said = (@(SrcLines) -match 'drag ended' | Select-Object -Last 1) -join ' / '
+  $fb = (@(SrcLines) -match ' feedback: ' | ForEach-Object { $_ -replace '^\S+ feedback: ', '' }) -join ' > '
+  $started = @(OpLines $ln | Where-Object { $_ -match 'single-shot process started' }).Count
+  Note 'a drag held over a fence for 1.2 s, then Esc' "$said; the effects the source was shown: $fb; drop processes started: $started; helpers: $((Helpers) -join ' | ')"
+  Check 'A7 a drag given up with Esc over a fence copies nothing and starts no helper' ($said -match 'effect None' -and $started -eq 0 -and -not (Test-Path "$PfDesk\sd esc 0.bin")) "effects shown while it hovered: $fb"
   SrcStop
   Mods 'part A'
 }
