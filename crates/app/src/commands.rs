@@ -106,6 +106,10 @@ pub const WM_APP_NAME_BOX_SHOWN: u32 = msg::WM_APP + 24;
 /// A mouse press anywhere while a fence is zoomed (`fence_window/zoom.rs`; lParam the screen
 /// point, x in the low word and y in the high word).
 pub const WM_APP_ZOOM_PRESS: u32 = msg::WM_APP + 45;
+/// A worker thread has Explorer's answer how many of Windows' desktop icons are selected, asked
+/// at the release of a rectangle on the empty desktop (`App::ask_desktop_icons_selected`;
+/// wParam the question's number, lParam the count or -1).
+pub const WM_APP_ICONS_SELECTED: u32 = msg::WM_APP + 51;
 /// To a fence window: a worker thread has decoded the pictures of script or plugin rows that
 /// wait for them (`FenceViewState::take_script_pictures`).
 pub const WM_APP_SCRIPT_PICTURE: u32 = msg::WM_APP + 50;

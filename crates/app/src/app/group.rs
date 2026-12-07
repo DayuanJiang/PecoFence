@@ -124,6 +124,8 @@ impl App {
                 };
                 self.set_fence_selection(kept.clone());
                 self.marquee_base = Some(kept);
+                // A new rectangle: an answer still out belongs to the one before.
+                self.offer_ask = None;
                 if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
                     w.begin_desktop_band(additive, invert);
                 }
@@ -182,7 +184,7 @@ impl App {
                 } else if let Some(fence) = self.room_for_a_fence(rect) {
                     if !self.state.config.settings.offer_new_fence {
                         tracing::info!("desktop marquee touched no fence; new fence offer is off");
-                    } else if !self.desktop_icons_selected() {
+                    } else if !self.ask_desktop_icons_selected(fence) {
                         self.offer_new_fence(fence);
                     }
                 }
@@ -194,9 +196,11 @@ impl App {
                     && self.marquee_draws_band
                 {
                     self.show_marquee_band(fence, crate::marquee_band::OFFERED);
-                } else {
+                } else if self.offer_ask.is_none() {
                     self.hide_marquee_band();
                 }
+                // (With the question to Explorer out, the rectangle stays as drawn until the
+                // answer brings the buttons or takes it away: `on_desktop_icons_selected`.)
                 let offered = offered.is_some();
                 tracing::debug!(
                     offered,
@@ -376,9 +380,14 @@ impl App {
         }
     }
 
-    /// The Windows icons show and Explorer's own marquee selected some of them: the drag was
-    /// for those files, so the new-fence offer stays out of the way of their menu.
-    fn desktop_icons_selected(&self) -> bool {
+    /// The Windows icons show, so Explorer's own rectangle may have selected some of them:
+    /// the drag was for those files then, and the new-fence offer stays out of the way of
+    /// their menu. Explorer is asked on a thread (the question stood on this one for up to
+    /// 200 ms while Explorer's desktop thread was busy), and the buttons for `fence` come when
+    /// the answer is in (`on_desktop_icons_selected`). False when nothing is asked (the icons
+    /// are hidden, or there is no desktop view): the buttons come now.
+    fn ask_desktop_icons_selected(&mut self, fence: RECT) -> bool {
+        self.offer_ask = None;
         if pecofence_platform::shell_icons::desktop_icons_hidden() {
             return false;
         }
@@ -388,16 +397,51 @@ impl App {
             .as_ref()
             .and_then(|a| a.host())
             .map(|h| h.def_view);
-        let selected = def_view
-            .and_then(pecofence_platform::shell_icons::desktop_selected_count)
-            .unwrap_or(0);
-        if selected > 0 {
+        let Some(def_view) = def_view else {
+            return false;
+        };
+        self.offer_asks += 1;
+        let asked = pecofence_platform::shell_icons::ask_desktop_selected_count(
+            def_view,
+            self.control.hwnd(),
+            crate::commands::WM_APP_ICONS_SELECTED,
+            self.offer_asks,
+        );
+        if asked {
+            self.offer_ask = Some((self.offer_asks, fence));
+        }
+        asked
+    }
+
+    /// Explorer's answer to `ask_desktop_icons_selected` (`count` -1: none within 200 ms,
+    /// which counts as no icon selected, as it did when this thread waited for it).
+    pub(super) fn on_desktop_icons_selected(&mut self, ask: usize, count: isize) {
+        let Some((_, fence)) = self.offer_ask.take_if(|(n, _)| *n == ask) else {
+            tracing::debug!(
+                ask,
+                count,
+                "an answer about selected icons for a rectangle that is gone"
+            );
+            return;
+        };
+        if count > 0 {
             tracing::info!(
-                selected,
+                selected = count,
                 "desktop marquee selected icons; no new fence offer"
             );
+            self.hide_marquee_band();
+            return;
         }
-        selected > 0
+        tracing::info!(
+            count,
+            "desktop marquee selected no icon of Windows'; the new fence offer comes"
+        );
+        self.offer_new_fence(fence);
+        if self.marquee_offer.is_some() && self.marquee_draws_band {
+            self.show_marquee_band(fence, crate::marquee_band::OFFERED);
+        } else {
+            self.hide_marquee_band();
+        }
     }
 
     fn show_marquee_band(&mut self, rect: RECT, strength: u8) {

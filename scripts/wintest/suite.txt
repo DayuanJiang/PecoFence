@@ -89,6 +89,8 @@ wallpaper-kept-lock 2  manual release wallpaper-kept-object.ps1      --var Part=
 explorer-drop      2   ec2    release explorer-busy.ps1              --var Part=drop
 explorer-quit      2   ec2    release explorer-busy.ps1              --var Part=quit
 explorer-icons     3   ec2    release explorer-busy.ps1              --var Part=icons
+# Round 2026-12-08: Windows' icons shown: a press on the desktop, a rectangle's release and a double-click each asked Explorer on the UI thread (up to 200 ms each while its desktop thread was busy); with Explorer at rest, slow and stopped the UI thread's longest message stays under 60 ms, the buttons come and the fences hide when Explorer answers (5 of 19 checks fail on the program before).
+explorer-select    2   ec2    release explorer-busy.ps1              --var Part=select
 free-placement     2   ec2    release free-placement.ps1             --var Part=A
 free-place-size    3   resize release free-placement.ps1             --part B
 free-place-scale   3   resize release free-placement.ps1             --part C

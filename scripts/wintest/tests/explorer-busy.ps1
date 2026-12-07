@@ -7,6 +7,7 @@
 #   run.sh --var Part=drop ...                               drop on the desktop, Explorer slow
 #   run.sh --var Part=quit ...                               quit while Explorer is stuck: icons back
 #   run.sh --var Part=icons ...                              Windows' icons shown / hidden, Explorer stuck
+#   run.sh --var Part=select ...                             Windows' icons shown: rectangle, double-click, Explorer stuck
 $PfAllowLogErrors = $true
 if (-not $Part) { $Part = 'freeze' }
 # Part quit ends PecoFence while Explorer's desktop thread is stopped on purpose: PecoFence hands
@@ -640,4 +641,100 @@ if ($Part -eq 'icons') {
   Check 'session end: PecoFence ends without waiting for Explorer' ($hiddenBefore -and $quitMs -lt 2500 -and $stillStopped) "icons hidden before=$hiddenBefore; quit took $quitMs ms; Explorer still stopped then=$stillStopped"
   Check 'session end: Explorer shows the icons when it is back, with PecoFence and its watchdog gone' (-not $whileStopped -and $shown) "icons while Explorer was stopped=$whileStopped, after=$shown; $handed"
   [Anim]::Set($xiAnim)
+}
+if ($Part -eq 'select') {
+  # Windows' own icons show. PecoFence asks Explorer three things there: at every press on the desktop whether it is
+  # on an icon, at the release of a rectangle how many icons Explorer's own rectangle selected (then no new-fence
+  # buttons), at a double-click whether an icon is selected (then no quick hide). It asked each on its UI thread and
+  # waited up to 200 ms while Explorer's desktop thread was busy. Now threads ask; the press, the buttons and the quick
+  # hide are carried out when the answer is in. Explorer at rest, slow (its desktop thread runs 30 ms of every 150)
+  # and stopped (3 s: no answer, and a press without one counts as on an icon, so nothing begins, as before).
+  function XsLines() { return @(Get-Content (PfLogPath) -Encoding UTF8 -ErrorAction SilentlyContinue) }
+  # The longest message of PecoFence's UI thread since log line $from, in ms, and its hang records.
+  function XsSlow([int]$from) { $max = 0.0; foreach ($l in @(XsLines | Select-Object -Skip $from)) { if ($l -match 'slow message ms=([\d.]+)') { $v = [double]$Matches[1]; if ($v -gt $max) { $max = $v } } }; return [int]$max }
+  function XsHangs([int]$from) { return @(@(XsLines | Select-Object -Skip $from) -match 'UI thread responding again').Count }
+  function XsAsks([int]$from) { $ms = @(@(XsLines | Select-Object -Skip $from) | ForEach-Object { if ($_ -match 'Explorer was asked (how many are selected|which one is under the pointer), off the UI thread.* ms=(\d+)') { [int]$Matches[2] } }); if ($ms.Count) { return "$($ms.Count) answers logged, the slowest after $(($ms | Measure-Object -Maximum).Maximum) ms on its thread" } else { return 'no slow answer logged' } }
+  function XsOffer([int]$ms) { $sw = [Diagnostics.Stopwatch]::StartNew(); while ($sw.ElapsedMilliseconds -lt $ms) { if (@([W]::Tops('PecoFence.MarqueeOffer') | Where-Object { [G]::IsWindowVisible($_) }).Count) { return [int]$sw.ElapsedMilliseconds }; Start-Sleep -Milliseconds 5 }; return -1 }
+  function XsVisible() { return @([W]::Tops('PecoFence.Fence') | Where-Object { [G]::IsWindowVisible($_) }).Count }
+  function XsFences([bool]$gone, [int]$ms) { $sw = [Diagnostics.Stopwatch]::StartNew(); while ($sw.ElapsedMilliseconds -lt $ms) { $n = XsVisible; if (($gone -and $n -eq 0) -or (-not $gone -and $n -gt 0)) { return [int]$sw.ElapsedMilliseconds }; Start-Sleep -Milliseconds 5 }; return -1 }
+  function XsHold([string]$state, $tid) { if ($state -eq 'slow') { $null = [Xw]::Freeze($tid, 4000, 120, 30); Start-Sleep -Milliseconds 300 } elseif ($state -eq 'stopped') { $null = [Xw]::Freeze($tid, 3000, 0, 0); Start-Sleep -Milliseconds 400 } }
+  function XsRest() { while ([Xw]::Frozen) { Start-Sleep -Milliseconds 100 }; Start-Sleep -Milliseconds 800 }
+  Case 'select setup'
+  if (-not [W]::IconsVisible()) { [W]::ToggleIcons(); Start-Sleep -Seconds 2 }
+  PfStart -Lang ''
+  Start-Sleep -Seconds 3
+  CloseNotice | Out-Null
+  Pf settings set hideRealIcons false | Out-Null; Start-Sleep -Seconds 5
+  [G]::Click(700, 500); Start-Sleep -Milliseconds 800
+  $rows = @()
+  foreach ($state in 'at rest', 'slow', 'stopped') {
+    $etid = [Th]::UiThread([G]::FindWindowW('Progman', [NullString]::Value))
+    Case "select, Explorer $($state): a rectangle on the empty desktop"
+    $from = (XsLines).Count
+    XsHold $state $etid
+    [G]::MoveTo(500, 300); Start-Sleep -Milliseconds 150
+    MDown; Start-Sleep -Milliseconds 70
+    Glide 500 300 900 560 16 22
+    Start-Sleep -Milliseconds 80
+    MUp
+    $shown = XsOffer 2500
+    XsRest
+    $slow = XsSlow $from; $hangs = XsHangs $from
+    $row = "rectangle, Explorer $state | the buttons $shown ms after the release (-1: none) | the UI thread's longest message $slow ms, hang records $hangs | $(XsAsks $from)"
+    Log $row; $rows += $row
+    $want = if ($state -eq 'stopped') { $shown -lt 0 } else { $shown -ge 0 }
+    Check "select, Explorer $($state): the UI thread does not wait for Explorer at a rectangle" ($slow -lt 60 -and $hangs -eq 0) $row
+    Check "select, Explorer $($state): the buttons $(if ($state -eq 'stopped') { 'stay away (Explorer said nothing of the press)' } else { 'come' })" $want $row
+    [G]::Press(0x1B); Start-Sleep -Milliseconds 900
+    [G]::Click(700, 500); Start-Sleep -Milliseconds 900
+
+    Case "select, Explorer $($state): a double-click on the empty desktop"
+    $from = (XsLines).Count
+    XsHold $state $etid
+    DblClick 700 650
+    $hid = XsFences $true 2500
+    XsRest
+    $slow = XsSlow $from; $hangs = XsHangs $from
+    $row = "double-click, Explorer $state | the fences hidden $hid ms after it (-1: they stay) | the UI thread's longest message $slow ms, hang records $hangs | $(XsAsks $from)"
+    Log $row; $rows += $row
+    $want = if ($state -eq 'stopped') { $hid -lt 0 } else { $hid -ge 0 }
+    Check "select, Explorer $($state): the UI thread does not wait for Explorer at a double-click" ($slow -lt 60 -and $hangs -eq 0) $row
+    Check "select, Explorer $($state): the fences $(if ($state -eq 'stopped') { 'stay (Explorer said nothing of the presses)' } else { 'hide' })" $want $row
+    if ((XsVisible) -eq 0) {
+      DblClick 700 650
+      $back = XsFences $false 3000
+      Check "select, Explorer $($state): a second double-click shows the fences again" ($back -ge 0) "shown after $back ms"
+    }
+    Start-Sleep -Milliseconds 1500
+  }
+  Case 'select: icons selected by Explorer''s own rectangle bring no buttons'
+  . C:\pf\kit\deskicons.ps1
+  $icons = @([DeskIcons]::List())
+  $from = (XsLines).Count
+  [G]::MoveTo(330, 420); Start-Sleep -Milliseconds 150
+  MDown; Start-Sleep -Milliseconds 70
+  Glide 330 420 6 6 16 22
+  Start-Sleep -Milliseconds 120
+  MUp
+  $shown = XsOffer 1200
+  $no = @(@(XsLines | Select-Object -Skip $from) -match 'desktop marquee selected icons; no new fence offer').Count
+  $row = "rectangle over Windows' icons ($($icons.Count) on the desktop) | buttons: $shown ms (-1: none) | the log says no offer: $no | the UI thread's longest message $(XsSlow $from) ms"
+  Log $row; $rows += $row
+  Check 'select: no buttons when the rectangle selected icons of Windows''' ($shown -lt 0 -and $no -ge 1) $row
+  Case 'select: a double-click with icons selected hides nothing'
+  # Ctrl held keeps Explorer's selection through the clicks on the empty desktop.
+  $from = (XsLines).Count
+  [G]::KeyDown(0x11); Start-Sleep -Milliseconds 60
+  DblClick 700 650
+  [G]::KeyUp(0x11)
+  $hid = XsFences $true 1500
+  $kept = @(@(XsLines | Select-Object -Skip $from) -match 'it is selected\); no quick hide').Count
+  $row = "double-click with icons selected | the fences hidden: $hid ms (-1: they stay) | the log says an icon is selected: $kept"
+  Log $row; $rows += $row
+  Check 'select: with an icon of Windows'' selected the double-click hides no fence' ($hid -lt 0 -and $kept -ge 1) $row
+  if ((XsVisible) -eq 0) { DblClick 700 650; Start-Sleep -Seconds 1 }
+  [G]::Click(700, 500); Start-Sleep -Milliseconds 600
+  Pf settings set hideRealIcons true | Out-Null; Start-Sleep -Seconds 3
+  [IO.File]::WriteAllLines("$PfRun\explorer-select.txt", [string[]]$rows)
+  Copy-Item "$PfRun\explorer-select.txt" "$PfShots\explorer-select.txt" -ErrorAction SilentlyContinue
 }

@@ -18,6 +18,17 @@ pub const SENTINEL_CLASS: &str = "PecoFence.Sentinel";
 const TIMER_ANCHOR_CHECK: usize = 10;
 const TIMER_RETRY: usize = 11;
 const TIMER_QUICKHIDE: usize = 13;
+/// To the sentinel window: Explorer's answer which of Windows' desktop icons is under the
+/// pointer (`shell_icons::ask_desktop_icon_hovered`; wParam the question's number, lParam the
+/// icon's index, -1 for none, -2 for no answer).
+const WM_ICON_HOVERED: u32 = msg::WM_APP + 2;
+/// How long a press waits for that answer at most: the thread that asks gives up after 200 ms
+/// and says so.
+const PRESS_ANSWER_LIMIT: Duration = Duration::from_millis(500);
+/// To the sentinel window: Explorer's answer how many of Windows' desktop icons are selected
+/// (`shell_icons::ask_desktop_selected_count`; wParam the question's number, lParam the count
+/// or -1).
+const WM_ICONS_SELECTED: u32 = msg::WM_APP + 1;
 /// A foreground event came while the anchor was busy (`on_foreground` after all, see the hook).
 const TIMER_FOREGROUND_LATER: usize = 14;
 /// Windows does not always report the desktop coming to the front: on Windows 10 a click on it
@@ -183,6 +194,25 @@ pub enum ShowDesktopBehavior {
 pub type AnchorCell = Rc<RefCell<Option<DesktopAnchor>>>;
 
 /// Double-click-on-empty-desktop quick hide (plan §5.4).
+/// A left press whose place Explorer is asked about (`QuickHide::press_out`).
+struct HeldPress {
+    ask: usize,
+    pt: POINT,
+    at: Instant,
+    /// `DesktopAnchor::press_at`.
+    marquee_only: bool,
+}
+
+/// A button report that waits behind a `HeldPress`: what it said, where the pointer was and
+/// when it came.
+struct HeldReport {
+    left_down: bool,
+    left_up: bool,
+    right_up: bool,
+    pt: POINT,
+    at: Instant,
+}
+
 #[derive(Default)]
 struct QuickHide {
     fences_hidden: bool,
@@ -191,6 +221,19 @@ struct QuickHide {
     pending_click: Option<(Instant, POINT)>,
     /// Double-click confirmed; the toggle fires after a short delay unless a drag starts.
     pending_toggle: Option<POINT>,
+    /// A press on Explorer's desktop list while Windows' icons show: whether it is on an icon
+    /// is asked of Explorer on a thread (`ask_press_on_icon`); the press is carried out when
+    /// the answer is in. The button reports that come meanwhile wait behind it, in order.
+    press_out: Option<HeldPress>,
+    press_asks: usize,
+    held_reports: Vec<HeldReport>,
+    /// The number of the last question to Explorer whether one of Windows' icons is selected
+    /// (`ask_icon_selected`), and that its answer is still out.
+    icon_ask: usize,
+    icon_ask_out: bool,
+    /// The double-click's release (or its fallback timer) came while that answer was out:
+    /// the toggle is made when the answer says no icon is selected.
+    toggle_held: bool,
     /// Left button went down on the bare desktop here (marquee candidate).
     marquee_origin: Option<POINT>,
     /// The pointer left the drag threshold since that press: the marquee is being drawn.
@@ -686,6 +729,22 @@ impl DesktopAnchor {
                         && let Some(anchor) = guard.as_mut()
                     {
                         anchor.on_timer(wparam);
+                    }
+                    Some(0)
+                }
+                WM_ICON_HOVERED => {
+                    if let Ok(mut guard) = cell.try_borrow_mut()
+                        && let Some(anchor) = guard.as_mut()
+                    {
+                        anchor.on_press_place_answer(wparam, _lparam);
+                    }
+                    Some(0)
+                }
+                WM_ICONS_SELECTED => {
+                    if let Ok(mut guard) = cell.try_borrow_mut()
+                        && let Some(anchor) = guard.as_mut()
+                    {
+                        anchor.on_icon_selected_answer(wparam, _lparam);
                     }
                     Some(0)
                 }
@@ -1917,7 +1976,7 @@ impl DesktopAnchor {
             // does, unless a dialog opened from a fence just closed (the fence takes it back below).
             if held {
                 if self.quick.marquee_origin.is_none() {
-                    self.begin_marquee(pt);
+                    self.press_at(pt, Instant::now(), true);
                 }
             } else if back_to.is_none() {
                 // The event is handled a moment after it happened. A fence that took the
@@ -2369,10 +2428,34 @@ impl DesktopAnchor {
         if buttons.left_down {
             self.quick.seen.presses += 1;
         }
-        if buttons.right_up {
-            self.on_desktop_menu_button_up();
+        // A press waits for Explorer's word on its place: what the buttons do meanwhile is
+        // carried out behind it, in order. Moves need nothing: the rectangle begins at the
+        // next move once the press is settled, or at the release (`on_button_report`).
+        // (An answer that never came, because this handler could not be entered when it was
+        // posted, counts as none after half a second.)
+        if let Some(press) = &self.quick.press_out
+            && press.at.elapsed() > PRESS_ANSWER_LIMIT
+        {
+            let ask = press.ask;
+            tracing::info!(
+                ask,
+                "desktop press: no word of Explorer's answer on its place came; it counts as none"
+            );
+            self.on_press_place_answer(ask, -2);
         }
-        if !buttons.left_down && !buttons.left_up {
+        if self.quick.press_out.is_some() {
+            if buttons.left_down || buttons.left_up || buttons.right_up {
+                self.quick.held_reports.push(HeldReport {
+                    left_down: buttons.left_down,
+                    left_up: buttons.left_up,
+                    right_up: buttons.right_up,
+                    pt: window::cursor_pos(),
+                    at: Instant::now(),
+                });
+            }
+            return;
+        }
+        if !buttons.left_down && !buttons.left_up && !buttons.right_up {
             // Windows hands out the raw report before it has moved the pointer: asked here,
             // the pointer is still where the report before put it, so the rectangle stands
             // one report behind. That is 1 to 8 ms with a mouse. A source that reports every
@@ -2382,8 +2465,43 @@ impl DesktopAnchor {
             self.track_marquee(buttons.moved_to.map(|(x, y)| POINT { x, y }));
             return;
         }
+        let report = HeldReport {
+            left_down: buttons.left_down,
+            left_up: buttons.left_up,
+            right_up: buttons.right_up,
+            pt: window::cursor_pos(),
+            at: Instant::now(),
+        };
+        self.on_button_report(&report, false);
+    }
+
+    /// A report of the left button going down or up, or the right one going up, on the
+    /// desktop. `held`: it waited behind a press whose place Explorer was asked about.
+    fn on_button_report(&mut self, buttons: &HeldReport, held: bool) {
+        if buttons.right_up {
+            self.on_desktop_menu_button_up();
+        }
+        if !buttons.left_down && !buttons.left_up {
+            if !held {
+                self.track_marquee(None);
+            }
+            return;
+        }
         if buttons.left_up {
-            self.on_desktop_button_up();
+            // The moves of a rectangle drawn while its press waited for Explorer were not
+            // followed: it begins here, from the press to where the button came up.
+            if held
+                && !self.quick.marquee_live
+                && let Some(origin) = self.quick.marquee_origin
+            {
+                let (sx, sy) = window::drag_threshold();
+                if (buttons.pt.x - origin.x).abs() > sx || (buttons.pt.y - origin.y).abs() > sy {
+                    tracing::debug!(?origin, pt = ?buttons.pt, "desktop marquee begins at its release: its press waited for Explorer");
+                    self.quick.marquee_live = true;
+                    self.report_marquee(origin, buttons.pt);
+                }
+            }
+            self.on_desktop_button_up(held.then_some(buttons.pt));
             // Second click of the double-click released without dragging: toggle now rather
             // than 300 ms later (TIMER_QUICKHIDE stays armed as the fallback for a lost up).
             if let Some(origin) = self.quick.pending_toggle.take() {
@@ -2391,15 +2509,93 @@ impl DesktopAnchor {
                 if self.quick_hide_drag_started(origin) {
                     tracing::debug!("quick hide cancelled (drag/marquee started)");
                 } else {
-                    self.toggle_fences_hidden();
+                    self.toggle_unless_icon();
                 }
             }
         }
         if !buttons.left_down {
             return;
         }
-        let pt = window::cursor_pos();
-        if !self.begin_marquee(pt) {
+        self.press_at(buttons.pt, buttons.at, false);
+    }
+
+    /// A left press on the desktop at `pt`: carried out now, or when Explorer has said whether
+    /// it is on one of its icons. `marquee_only`: a press found late (the desktop came to the
+    /// front with the button down, or the poll found the button down), which starts a
+    /// rectangle and is no click of a double-click.
+    fn press_at(&mut self, pt: POINT, at: Instant, marquee_only: bool) {
+        // The press is being settled already (the sink saw it, and now the desktop comes to
+        // the front with it).
+        if self.quick.press_out.is_some() {
+            return;
+        }
+        let hit = desktop::window_from_point(pt.x, pt.y);
+        // On Explorer's list of desktop icons (they show): Explorer says whether the press is
+        // on an icon. Asked on a thread: on this one the question stood for up to 200 ms at
+        // every press while Explorer's desktop thread was busy.
+        if self.press_place(hit).is_none() && desktop::class_name(hit) == "SysListView32" {
+            self.quick.press_asks += 1;
+            let ask = self.quick.press_asks;
+            if shell_icons::ask_desktop_icon_hovered(
+                hit,
+                self.sentinel.hwnd(),
+                WM_ICON_HOVERED,
+                ask,
+            ) {
+                self.quick.press_out = Some(HeldPress {
+                    ask,
+                    pt,
+                    at,
+                    marquee_only,
+                });
+                return;
+            }
+        }
+        self.press_settled(pt, at, marquee_only, on_icon(hit));
+    }
+
+    fn press_settled(&mut self, pt: POINT, at: Instant, marquee_only: bool, on_icon: bool) {
+        if !marquee_only {
+            self.press_on_desktop(pt, at, on_icon);
+        } else if self.begin_marquee(pt, on_icon) {
+            self.track_marquee(None);
+        }
+    }
+
+    /// Explorer's answer to the question of a press (`item`: the icon under the pointer, -1
+    /// for none, -2 for no answer within 200 ms, which counts as an icon, as it did when this
+    /// thread waited: nothing begins on a desktop that does not answer). The press is carried
+    /// out, then the button reports that waited behind it.
+    fn on_press_place_answer(&mut self, ask: usize, item: isize) {
+        let Some(press) = self.quick.press_out.take_if(|p| p.ask == ask) else {
+            tracing::debug!(ask, item, "an answer about a press that nothing waits for");
+            return;
+        };
+        let waited_ms = press.at.elapsed().as_millis() as u64;
+        let held = std::mem::take(&mut self.quick.held_reports);
+        if waited_ms >= 20 || !held.is_empty() {
+            tracing::info!(
+                item,
+                waited_ms,
+                held = held.len(),
+                "desktop press: Explorer's word on its place is in; the press and what waited behind it are carried out"
+            );
+        }
+        self.press_settled(press.pt, press.at, press.marquee_only, item != -1);
+        let mut held = held.into_iter();
+        while let Some(report) = held.next() {
+            self.on_button_report(&report, true);
+            // A press among them that Explorer is asked about in its turn: the rest waits on.
+            if self.quick.press_out.is_some() {
+                self.quick.held_reports.extend(held);
+                break;
+            }
+        }
+    }
+
+    /// A left press on the desktop at `pt`, `on_icon` by Explorer's word.
+    fn press_on_desktop(&mut self, pt: POINT, at: Instant, on_icon: bool) {
+        if !self.begin_marquee(pt, on_icon) {
             self.quick.pending_click = None;
             return;
         }
@@ -2409,23 +2605,16 @@ impl DesktopAnchor {
         }
         let limit = pecofence_platform::sysparams::double_click_time_ms() as u128;
         let slop = rawinput::double_click_slop_px();
-        if let Some((interval_ms, first)) =
-            self.quick.desktop_press(Instant::now(), pt, limit, slop)
-        {
-            if self.windows_icon_selected() {
-                tracing::info!(
-                    ?pt,
-                    interval_ms,
-                    "double-click on one of Windows' own desktop icons (it is selected); no quick hide"
-                );
-                return;
-            }
+        if let Some((interval_ms, first)) = self.quick.desktop_press(at, pt, limit, slop) {
+            let asked = self.ask_icon_selected();
             tracing::info!(
                 ?pt,
                 interval_ms,
                 ?first,
+                asked,
                 "double-click on empty desktop → quick hide on release"
             );
+            self.quick.toggle_held = false;
             self.quick.pending_toggle = Some(pt);
             self.sentinel.set_timer(TIMER_QUICKHIDE, QUICKHIDE_DELAY_MS);
         }
@@ -2499,35 +2688,37 @@ impl DesktopAnchor {
         let from = drag_start(&history, window::tick_count()).unwrap_or(pt);
         self.quick
             .desktop_activated(false, true, Instant::now(), from);
-        let taken = self.begin_marquee(from);
         tracing::info!(
             ?from,
             ?pt,
             reports = history.len(),
             ?beside,
-            taken,
             "the button is down and no window is in front: a press the desktop took without coming to the front"
         );
-        if taken {
-            self.track_marquee(None);
-        }
+        self.press_at(from, Instant::now(), true);
     }
 
     /// The left button is down at `pt`. On the bare desktop (not over one of our windows or one
     /// of Windows' own icons) a marquee may start there while the fences show; returns false
     /// anywhere else.
-    fn begin_marquee(&mut self, pt: POINT) -> bool {
-        let hit = desktop::window_from_point(pt.x, pt.y);
+    /// Why a press on `hit` is none on the desktop, as far as this process knows by itself.
+    fn press_place(&self, hit: HWND) -> Option<PressRefused> {
         let root = desktop::root_ancestor(hit);
-        let refused = if self.all_windows().contains(&root) {
+        if self.all_windows().contains(&root) {
             Some(PressRefused::OnOurs)
         } else if !self.is_desktop_window(hit) {
             Some(PressRefused::NotDesktop)
-        } else if on_icon(hit) {
-            Some(PressRefused::OnIcon)
         } else {
             None
-        };
+        }
+    }
+
+    fn begin_marquee(&mut self, pt: POINT, on_icon: bool) -> bool {
+        let hit = desktop::window_from_point(pt.x, pt.y);
+        let root = desktop::root_ancestor(hit);
+        let refused = self
+            .press_place(hit)
+            .or(on_icon.then_some(PressRefused::OnIcon));
         if let Some(reason) = refused {
             let seen = &mut self.quick.seen;
             match reason {
@@ -2575,12 +2766,70 @@ impl DesktopAnchor {
     /// show desktop) while the pointer rests where it was. A double-click on the icon then
     /// passed as one on the bare desktop and hid every fence (measured on Windows 10 19045
     /// and Windows 11 26300).
-    fn windows_icon_selected(&self) -> bool {
-        !shell_icons::desktop_icons_hidden()
-            && self
-                .host
-                .and_then(|h| shell_icons::desktop_selected_count(h.def_view))
-                .is_some_and(|n| n > 0)
+    ///
+    /// Explorer is asked on a thread (`shell_icons::ask_desktop_selected_count`): on this one
+    /// the question stood for up to 200 ms while Explorer's desktop thread was busy. The
+    /// toggle belongs to the release of the second click, so the answer is usually in by
+    /// then; a release that comes first holds the toggle for it (`toggle_unless_icon`).
+    /// Whether the question went out: not while the icons are hidden, when none can be
+    /// selected.
+    fn ask_icon_selected(&mut self) -> bool {
+        self.quick.icon_ask_out = false;
+        if shell_icons::desktop_icons_hidden() {
+            return false;
+        }
+        let Some(host) = self.host else {
+            return false;
+        };
+        self.quick.icon_ask += 1;
+        self.quick.icon_ask_out = shell_icons::ask_desktop_selected_count(
+            host.def_view,
+            self.sentinel.hwnd(),
+            WM_ICONS_SELECTED,
+            self.quick.icon_ask,
+        );
+        self.quick.icon_ask_out
+    }
+
+    /// The double-click's toggle is due (its release, or the timer for a release that went
+    /// unseen): made now, or when Explorer has said that no icon is selected.
+    fn toggle_unless_icon(&mut self) {
+        if self.quick.icon_ask_out {
+            tracing::debug!("quick hide waits for Explorer's answer whether an icon is selected");
+            self.quick.toggle_held = true;
+        } else {
+            self.toggle_fences_hidden();
+        }
+    }
+
+    /// Explorer's answer to `ask_icon_selected` (`count` -1: none within 200 ms, which
+    /// counts as no icon selected, as it did when this thread waited for it).
+    fn on_icon_selected_answer(&mut self, ask: usize, count: isize) {
+        if ask != self.quick.icon_ask || !self.quick.icon_ask_out {
+            tracing::debug!(
+                ask,
+                count,
+                "an answer about selected icons that nothing waits for"
+            );
+            return;
+        }
+        self.quick.icon_ask_out = false;
+        let held = std::mem::take(&mut self.quick.toggle_held);
+        if count > 0 {
+            tracing::info!(
+                count,
+                held,
+                "double-click on one of Windows' own desktop icons (it is selected); no quick hide"
+            );
+            self.quick.pending_toggle = None;
+            self.sentinel.kill_timer(TIMER_QUICKHIDE);
+        } else if held {
+            tracing::info!(
+                count,
+                "no icon of Windows' is selected: the quick hide that waited for the answer is made"
+            );
+            self.toggle_fences_hidden();
+        }
     }
 
     /// The pointer moved with the button down since a press on the bare desktop: past the drag
@@ -2591,7 +2840,7 @@ impl DesktopAnchor {
         };
         if !window::primary_button_down_async() {
             // The release went unseen: finish the marquee here.
-            self.on_desktop_button_up();
+            self.on_desktop_button_up(None);
             return;
         }
         let pt = at.unwrap_or_else(window::cursor_pos);
@@ -2639,7 +2888,7 @@ impl DesktopAnchor {
     /// Left button released after a drag that started on the bare desktop: the fences the
     /// marquee touches are selected, or a large enough one that touches none offers a new
     /// fence there (the App decides).
-    fn on_desktop_button_up(&mut self) {
+    fn on_desktop_button_up(&mut self, end: Option<POINT>) {
         let Some(origin) = self.quick.marquee_origin.take() else {
             return;
         };
@@ -2647,7 +2896,8 @@ impl DesktopAnchor {
             return;
         }
         self.sentinel.kill_timer(TIMER_MARQUEE_WATCH);
-        let rect = marquee_rect(origin, window::cursor_pos());
+        // `end`: where the button came up, for a release that waited behind its press.
+        let rect = marquee_rect(origin, end.unwrap_or_else(window::cursor_pos));
         tracing::info!(?rect, "desktop marquee");
         if rect.right - rect.left >= MARQUEE_MIN_PX && rect.bottom - rect.top >= MARQUEE_MIN_PX {
             // A marquee that began with the second click of a double-click is not a quick hide.
@@ -3207,7 +3457,7 @@ impl DesktopAnchor {
                     if moved || still_down {
                         tracing::debug!("quick hide cancelled (drag/marquee started)");
                     } else {
-                        self.toggle_fences_hidden();
+                        self.toggle_unless_icon();
                     }
                 }
             }

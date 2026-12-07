@@ -4,11 +4,11 @@ use crate::anchor::{self, AnchorCell, DesktopAnchor, ShowDesktopBehavior, ZMode}
 use crate::commands::{
     Command, CommandQueue, TransferMode, WM_APP_AFTER_SAVE, WM_APP_COMMAND, WM_APP_DEVICE_AHEAD,
     WM_APP_DIALOG_OFFER, WM_APP_EVERYTHING_SETUP, WM_APP_FRAME, WM_APP_FS_CHANGED,
-    WM_APP_LIVE_WALLPAPER, WM_APP_NAME_BOX_SHOWN, WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE,
-    WM_APP_SAVE_FAILED, WM_APP_SAVE_WRITTEN, WM_APP_SCRIPT_DONE, WM_APP_SHELL_CHANGED,
-    WM_APP_SHELL_HOST, WM_APP_SMART_FS, WM_APP_SMART_READ, WM_APP_STARTUP_BACKDROPS,
-    WM_APP_STARTUP_TASK, WM_APP_THEMES_CHANGED, WM_APP_TRAY, WM_APP_WALLPAPER,
-    WM_APP_WALLPAPER_READ,
+    WM_APP_ICONS_SELECTED, WM_APP_LIVE_WALLPAPER, WM_APP_NAME_BOX_SHOWN, WM_APP_PEEK_FOCUSED,
+    WM_APP_PREWARM_DONE, WM_APP_SAVE_FAILED, WM_APP_SAVE_WRITTEN, WM_APP_SCRIPT_DONE,
+    WM_APP_SHELL_CHANGED, WM_APP_SHELL_HOST, WM_APP_SMART_FS, WM_APP_SMART_READ,
+    WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK, WM_APP_THEMES_CHANGED, WM_APP_TRAY,
+    WM_APP_WALLPAPER, WM_APP_WALLPAPER_READ,
 };
 use crate::fence_window::{
     BackdropMode, BackdropSets, Behavior, FenceContext, FenceWindow, ItemView, SearchMarks, TabView,
@@ -672,6 +672,11 @@ pub struct App {
     /// The buttons that were clicked, fading out (their window hides itself at the end), and
     /// the rectangle that fades with them.
     marquee_offer_leaving: Option<(crate::marquee_offer::MarqueeOffer, RECT)>,
+    /// The question to Explorer whether its own rectangle selected icons is out: its number
+    /// and the fence the buttons will offer when the answer is none
+    /// (`ask_desktop_icons_selected`). `offer_asks` counts the questions.
+    offer_ask: Option<(usize, RECT)>,
+    offer_asks: usize,
     /// The folder picker of 「在此显示文件夹…」 / 「选择其他文件夹…」 is open (on its own thread).
     folder_picker_open: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The welcome, what's-new and 对话框跳转 notices may show (not under a test script or
@@ -1546,6 +1551,16 @@ impl App {
                         }
                         WM_APP_SAVE_WRITTEN => {
                             window::set_timer(hwnd, TIMER_SAVE_WRITTEN, 1);
+                            Some(0)
+                        }
+                        WM_APP_ICONS_SELECTED => {
+                            // While a menu or dialog holds the App the answer is dropped: the
+                            // rectangle it was for brings no buttons.
+                            if let Ok(mut guard) = cell.try_borrow_mut()
+                                && let Some(app) = guard.as_mut()
+                            {
+                                app.on_desktop_icons_selected(wparam, lparam);
+                            }
                             Some(0)
                         }
                         // The device of an idle rebuild is made: the next idle point
@@ -2764,6 +2779,8 @@ impl App {
             undo_waiting: false,
             marquee_offer: None,
             marquee_offer_leaving: None,
+            offer_ask: None,
+            offer_asks: 0,
             folder_picker_open: Default::default(),
             notices: args.exit_after_ms.is_none() && args.test_script.is_none(),
             tip_drags: HashMap::new(),

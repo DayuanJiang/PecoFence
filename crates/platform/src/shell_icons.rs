@@ -158,6 +158,44 @@ pub fn desktop_selected_count(def_view: HWND) -> Option<usize> {
     (ok.0 != 0).then_some(count)
 }
 
+/// [`desktop_selected_count`] asked on a thread of its own, so that the UI thread does not
+/// wait for Explorer (up to 200 ms when Explorer's desktop thread is busy). The answer is
+/// posted to `reply_to` as `message`, with `tag` in wParam and the count in lParam, -1 when
+/// there is no list or Explorer did not answer in that time. False when the thread could not
+/// be started: nothing will be posted.
+pub fn ask_desktop_selected_count(
+    def_view: HWND,
+    reply_to: HWND,
+    message: u32,
+    tag: usize,
+) -> bool {
+    let (def_view, reply_to) = (def_view.0 as isize, reply_to.0 as isize);
+    std::thread::Builder::new()
+        .name("pecofence-icons-selected".into())
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            let selected = desktop_selected_count(HWND(def_view as *mut core::ffi::c_void));
+            tracing::info!(
+                ?selected,
+                tag,
+                ms = started.elapsed().as_millis() as u64,
+                "desktop icons: Explorer was asked how many are selected, off the UI thread"
+            );
+            let count = selected.map_or(-1, |n| n as isize);
+            // SAFETY: plain FFI call; a window that is gone by now takes nothing.
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(reply_to as *mut core::ffi::c_void)),
+                    message,
+                    WPARAM(tag),
+                    LPARAM(count),
+                );
+            }
+        })
+        .is_ok()
+}
+
 /// True when the pointer is on one of Windows' own desktop icons: `window` (what
 /// `WindowFromPoint` found under it) is Explorer's desktop list view, and the icon it tracks for
 /// its hover highlight is set. False for its empty space, any other window, or no answer.
@@ -179,6 +217,50 @@ pub fn desktop_icon_hovered(window: HWND) -> bool {
         );
     }
     (item as isize) >= 0
+}
+
+/// [`desktop_icon_hovered`] asked on a thread of its own, so that the UI thread does not wait
+/// for Explorer at a press on the desktop. The answer is posted to `reply_to` as `message`,
+/// with `tag` in wParam and in lParam the index of the icon under the pointer, -1 for none,
+/// -2 when Explorer did not answer within 200 ms. False when the thread could not be started:
+/// nothing will be posted.
+pub fn ask_desktop_icon_hovered(list: HWND, reply_to: HWND, message: u32, tag: usize) -> bool {
+    let (list, reply_to) = (list.0 as isize, reply_to.0 as isize);
+    std::thread::Builder::new()
+        .name("pecofence-icon-hovered".into())
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            let mut item = usize::MAX;
+            // SAFETY: plain FFI call with a timeout; Explorer owns the list view.
+            let answered = unsafe {
+                SendMessageTimeoutW(
+                    HWND(list as *mut core::ffi::c_void),
+                    LVM_GETHOTITEM,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG as u32,
+                    200,
+                    Some(&mut item),
+                )
+            }
+            .0 != 0;
+            let item = if answered { (item as isize).max(-1) } else { -2 };
+            let ms = started.elapsed().as_millis() as u64;
+            if ms >= 20 || !answered {
+                tracing::info!(item, answered, tag, ms, "desktop icons: Explorer was asked which one is under the pointer, off the UI thread");
+            }
+            // SAFETY: plain FFI call; a window that is gone by now takes nothing.
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(reply_to as *mut core::ffi::c_void)),
+                    message,
+                    WPARAM(tag),
+                    LPARAM(item),
+                );
+            }
+        })
+        .is_ok()
 }
 
 /// How long [`desktop_icon_drop_target`] may ask Explorer in all. 1500 icons take about
