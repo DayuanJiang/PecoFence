@@ -1240,6 +1240,16 @@ pub unsafe fn windowpos_place_changed(lparam: isize) -> bool {
     pos.flags & still != still || pos.flags & (swp::SHOWWINDOW | swp::HIDEWINDOW) != 0
 }
 
+/// Inside a `WM_WINDOWPOSCHANGED` handler: the window was shown (it was hidden before).
+///
+/// # Safety
+/// `lparam` must be the `WINDOWPOS*` of a `WM_WINDOWPOSCHANGED` message being processed.
+pub unsafe fn windowpos_shown(lparam: isize) -> bool {
+    // SAFETY: caller guarantees a live WINDOWPOS.
+    unsafe { (lparam as *const WINDOWPOS).as_ref() }
+        .is_some_and(|pos| pos.flags & swp::SHOWWINDOW != 0)
+}
+
 /// Inside a `WM_WINDOWPOSCHANGED` handler: the window went to another place among the windows
 /// (its z-order changed, whatever else did).
 ///

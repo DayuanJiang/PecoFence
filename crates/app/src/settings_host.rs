@@ -266,7 +266,7 @@ struct HostState {
     /// The browser's window stands beside the client area, out of sight, until the page has
     /// drawn (`SettingsHost::reveal`).
     parked: bool,
-    /// Where a close of the settings window stands (`Closing`).
+    /// What a close of the window waits for (`Closing`).
     closing: Closing,
     /// `load` is handing the page to the browser (`SettingUp`): a `WM_CLOSE` waits for its end.
     setting_up: bool,
@@ -370,16 +370,24 @@ impl Drop for SettingUp {
     }
 }
 
-/// The settings window is asked to close: the page first finishes an edit in progress.
+/// What a window that was asked to close waits for before it goes. Whether it goes at the
+/// wait's end is not kept here: the person may open the window again meanwhile and close it
+/// once more, and each of these is recorded as it comes (`SettingsHost::open`, the window
+/// procedure's `WM_CLOSE` and `WM_WINDOWPOSCHANGED`); the wait's end acts on the last one. Read
+/// from whether the window was visible at the wait's end, a window opened again and closed
+/// again stayed on screen: the second close found a wait under way and did nothing, and the
+/// wait's end took the visible window for one that is wanted (10 of 10 with a close 40 ms
+/// after the window showed, the next open at once and a click on the close box).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Closing {
+    /// No wait.
     No,
-    /// Hidden; the page was told and `CLOSE_TIMER` runs.
+    /// The page was told to finish an edit in progress and `CLOSE_TIMER` runs.
     Asked,
-    /// The wait is over: the next `WM_CLOSE` destroys the window.
+    /// The wait is over and the window is not wanted: the next `WM_CLOSE` destroys it.
     Now,
-    /// Hidden: the close came while the page was loading (`parked`). The window is destroyed,
-    /// and its browser closed, once the page is in the window (`reveal`).
+    /// The close came while the page was loading (`parked`): the wait ends when the page is
+    /// in the window (`reveal`), since a browser closed during its load ended PecoFence.
     Loading,
 }
 
@@ -423,6 +431,8 @@ pub struct SettingsHost {
     /// WebView2 was asked for the window's controller (`load`), and its answer once it is in.
     asked: bool,
     created: Rc<Cell<Option<Result<Controller>>>>,
+    /// What the person last asked for: the window open, or closed (`Closing`).
+    open: Rc<Cell<bool>>,
     /// The browser gave no controller once, and a new one was asked (`load`).
     again: bool,
     /// Caption icons (small/big); destroyed with the host.
@@ -512,6 +522,9 @@ impl SettingsHost {
         // per-pixel transparent); windows-webview 0.100 only wraps the HWND controller, so the
         // Mica sheet stays behind an experiment flag and the page paints the theme's base colour.
         let mica_asked = pecofence_core::brand::var_os("PECOFENCE_SETTINGS_MICA").is_some();
+        // What the person last asked for: the window open (true) or closed.
+        let open = Rc::new(Cell::new(true));
+        let wanted = open.clone();
         let handler: MessageHandler = {
             let state = state.clone();
             let queue = queue.clone();
@@ -601,8 +614,22 @@ impl SettingsHost {
                                 ?kind,
                                 "settings: the page did not say it has drawn, shown anyway"
                             );
-                            reveal(hwnd, &state);
+                            reveal(hwnd, &state, &wanted);
                             Some(0)
+                        }
+                        // The window is shown again (the tray icon, a menu, the command
+                        // line) after a close was asked: open is what is asked for now.
+                        msg::WM_WINDOWPOSCHANGED => {
+                            // SAFETY: lParam is the WINDOWPOS of this message.
+                            if unsafe { window::windowpos_shown(lparam) } && !wanted.replace(true) {
+                                let waits = state.try_borrow().map(|s| s.closing).ok();
+                                tracing::info!(
+                                    ?kind,
+                                    ?waits,
+                                    "settings: shown again after a close was asked; the window is wanted open"
+                                );
+                            }
+                            None
                         }
                         msg::WM_TIMER if wparam == THEME_TIMER => {
                             // The state in use by a message being handled: the timer comes
@@ -630,10 +657,44 @@ impl SettingsHost {
                         // the UI thread 0.8 to 1.0 s (7 of 59 closes a third of a second after
                         // the window showed).
                         msg::WM_CLOSE if state.try_borrow().is_ok_and(|s| s.setting_up) => {
+                            wanted.set(false);
                             window::set_timer(hwnd, CLOSE_AGAIN_TIMER, CLOSE_AGAIN_MS);
                             tracing::info!(
                                 ?kind,
                                 "settings: close asked while the page is handed to the browser, asked again in a moment"
+                            );
+                            Some(0)
+                        }
+                        // A wait is under way (`Closing::Loading`, `Closing::Asked`) and the
+                        // window is closed again, after it was opened again: closed is what
+                        // is asked for now. The window hides, and the wait's end takes it.
+                        msg::WM_CLOSE
+                            if state.try_borrow().is_ok_and(|s| {
+                                matches!(s.closing, Closing::Loading | Closing::Asked)
+                            }) =>
+                        {
+                            let again = wanted.replace(false);
+                            if desktop::is_visible(hwnd) {
+                                desktop::hide_window(hwnd);
+                            }
+                            // Opened again and closed again while the page finishes its
+                            // edit: the page is told once more, and the wait starts anew.
+                            let told = again
+                                && state.try_borrow().is_ok_and(|s| {
+                                    s.closing == Closing::Asked
+                                        && s.webview.as_ref().is_some_and(|w| {
+                                            w.post_web_message_as_json(r#"{"type":"closing"}"#)
+                                                .is_ok()
+                                        })
+                                });
+                            if told {
+                                window::set_timer(hwnd, CLOSE_TIMER, CLOSE_AFTER_MS);
+                            }
+                            tracing::info!(
+                                ?kind,
+                                again,
+                                told,
+                                "settings: close asked while an earlier close waits; hidden, the wait's end takes the window"
                             );
                             Some(0)
                         }
@@ -658,18 +719,16 @@ impl SettingsHost {
                                     && s.closing != Closing::Now
                             }) =>
                         {
+                            wanted.set(false);
                             match state.try_borrow_mut() {
                                 Ok(mut s) => {
-                                    let first = s.closing != Closing::Loading;
                                     s.closing = Closing::Loading;
                                     drop(s);
-                                    if first {
-                                        desktop::hide_window(hwnd);
-                                        tracing::info!(
-                                            ?kind,
-                                            "settings: close asked while the page loads; hidden, the window goes once the page is in it"
-                                        );
-                                    }
+                                    desktop::hide_window(hwnd);
+                                    tracing::info!(
+                                        ?kind,
+                                        "settings: close asked while the page loads; hidden, the window goes once the page is in it"
+                                    );
                                 }
                                 // In use by a message being handled: asked again in a moment.
                                 Err(_) => {
@@ -683,6 +742,7 @@ impl SettingsHost {
                         // page is told to finish its edit, the window hides at once and goes
                         // when the page's answer had time to arrive.
                         msg::WM_CLOSE if kind == HostKind::Settings => {
+                            wanted.set(false);
                             // A close sent by another program can arrive inside a call to
                             // the browser that a handler makes with the state in hand (a
                             // resize, the focus): taking the state here ended PecoFence
@@ -703,9 +763,9 @@ impl SettingsHost {
                             let closing = s.closing;
                             drop(s);
                             match (closing, page) {
-                                // The timer's: Windows destroys the window.
+                                // The wait's end: Windows destroys the window.
                                 (Closing::Now, _) => None,
-                                // Asked again while it waits.
+                                // A wait under way has an arm of its own above.
                                 (Closing::Asked | Closing::Loading, _) => Some(0),
                                 // No page yet, or none on screen: nothing to wait for.
                                 (Closing::No, None) => None,
@@ -728,7 +788,16 @@ impl SettingsHost {
                         }
                         msg::WM_TIMER if wparam == CLOSE_AGAIN_TIMER => {
                             window::kill_timer(hwnd, CLOSE_AGAIN_TIMER);
-                            window::send_message(hwnd, msg::WM_CLOSE, 0, 0);
+                            // Opened again in the meantime: the close that was put off is
+                            // no longer what is asked for.
+                            if wanted.get() {
+                                tracing::info!(
+                                    ?kind,
+                                    "settings: the close that was put off is dropped, the window was opened again"
+                                );
+                            } else {
+                                window::send_message(hwnd, msg::WM_CLOSE, 0, 0);
+                            }
                             Some(0)
                         }
                         msg::WM_TIMER if wparam == CLOSE_TIMER => {
@@ -738,8 +807,13 @@ impl SettingsHost {
                                 return Some(0);
                             };
                             window::kill_timer(hwnd, CLOSE_TIMER);
-                            // Opened again meanwhile (the tray icon, a menu): it stays.
-                            let reopened = desktop::is_visible(hwnd);
+                            // The browser ended meanwhile: that ended the wait.
+                            if s.closing != Closing::Asked {
+                                return Some(0);
+                            }
+                            // Opened again meanwhile (the tray icon, a menu) and not closed
+                            // again: it stays.
+                            let reopened = wanted.get();
                             s.closing = if reopened { Closing::No } else { Closing::Now };
                             drop(s);
                             tracing::info!(reopened, "settings: the wait for the page is over");
@@ -825,6 +899,7 @@ impl SettingsHost {
             queue,
             asked: false,
             created: Rc::default(),
+            open,
             again: false,
             icons: Vec::new(),
             _registrations: Vec::new(),
@@ -840,11 +915,19 @@ impl SettingsHost {
             // Dropped, not closed: there is no browser left to close them in.
             (s.webview, s.controller) = (None, None);
             (s.parked, s.creating) = (true, false);
-            // A window that waits, hidden, for its page before it closes: it goes now.
+            // A window that waits for its page before it goes: the wait is over. Closed, it
+            // goes now; opened again meanwhile, it stays and loads its page again.
             if s.closing != Closing::No {
-                s.closing = Closing::Now;
-                window::post_message(self.window.hwnd(), msg::WM_CLOSE, 0, 0);
+                s.closing = if self.open.get() {
+                    Closing::No
+                } else {
+                    Closing::Now
+                };
             }
+        }
+        // Sent, not posted: no open can come between the wait's end and the window's.
+        if self.state.borrow().closing == Closing::Now {
+            window::send_message(self.window.hwnd(), msg::WM_CLOSE, 0, 0);
         }
         self._registrations.clear();
         self.created.set(None);
@@ -943,10 +1026,10 @@ impl SettingsHost {
             }
             // No browser for a window that was closed meanwhile and waits hidden for its
             // page (`Closing::Loading`): it goes now, and nothing is said of the failure.
-            Err(e) if self.state.borrow().closing == Closing::Loading => {
+            Err(e) if self.state.borrow().closing == Closing::Loading && !self.open.get() => {
                 tracing::info!(?kind, error = %e, "settings: no browser for a window closed while it started; the window goes");
                 self.state.borrow_mut().closing = Closing::Now;
-                window::post_message(hwnd, msg::WM_CLOSE, 0, 0);
+                window::send_message(hwnd, msg::WM_CLOSE, 0, 0);
                 return Ok(false);
             }
             // The browser ended while it made the controller (`hangwatch::watch_browser`, a
@@ -1145,7 +1228,7 @@ impl SettingsHost {
     /// The page says it has drawn what it was sent (`drawn`): its browser comes into the
     /// window, over the plain background the frame showed until now.
     pub fn reveal(&self) {
-        reveal(self.window.hwnd(), &self.state);
+        reveal(self.window.hwnd(), &self.state, &self.open);
     }
 
     /// 栅栏选项…: moves the window beside `fence` (screen px) on the fence's monitor, on the
@@ -1307,7 +1390,7 @@ fn icon_stand_ins(html: &str, has: impl Fn(char) -> Option<bool>) -> (String, bo
 }
 
 /// Moves the browser's window from beside the client area into it (once).
-fn reveal(hwnd: HWND, state: &Rc<RefCell<HostState>>) {
+fn reveal(hwnd: HWND, state: &Rc<RefCell<HostState>>, open: &Cell<bool>) {
     // The state in use by a message being handled: the timer comes again.
     let Ok(mut s) = state.try_borrow_mut() else {
         return;
@@ -1315,26 +1398,28 @@ fn reveal(hwnd: HWND, state: &Rc<RefCell<HostState>>) {
     window::kill_timer(hwnd, REVEAL_TIMER);
     // From here on the page has the keyboard and WebView2 hands Alt+F4 to the window.
     crate::double_ctrl::watch_close_key(hwnd, false);
-    if !std::mem::take(&mut s.parked) {
+    if !s.parked {
         return;
     }
-    // Asked to close while the page loaded: the load is over, the window goes now. Shown
-    // again meanwhile (the tray icon, a menu, the command line): it stays.
+    // Asked to close while the page loaded: the load is over, and what was asked for last
+    // decides. Closed: the window goes now. Opened again (the tray icon, a menu, the command
+    // line) and not closed again: it stays.
     if s.closing == Closing::Loading {
-        let reopened = desktop::is_visible(hwnd);
+        let reopened = open.get();
         s.closing = if reopened { Closing::No } else { Closing::Now };
-        drop(s);
         tracing::info!(
             reopened,
             "settings: the page is loaded; the window asked to close while it loaded goes now unless it was opened again"
         );
         if !reopened {
-            window::post_message(hwnd, msg::WM_CLOSE, 0, 0);
+            drop(s);
+            // Sent, not posted: no open can come between the wait's end and the window's.
+            window::send_message(hwnd, msg::WM_CLOSE, 0, 0);
             return;
         }
-    } else {
-        drop(s);
     }
+    s.parked = false;
+    drop(s);
     let (w, h) = window::client_size_of(hwnd);
     if let Some(c) = state.borrow().controller.as_ref() {
         let _ = c.set_bounds(0, 0, w, h);
