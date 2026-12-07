@@ -50,6 +50,19 @@ function Record() { $j = Get-Content $script:Notices -Raw -ErrorAction SilentlyC
 
 Case 'setup'
 CloseWindows
+# The taskbar's window of hidden icons may stand open from the job before (Windows leaves it open, and in front, when
+# the program whose tray menu was used ends: 12 of 12 quits from the tray menu on a test box; open and no longer in
+# front after a run of this file, 2 of 3): the card would be shown above it and the steps' right-click on the icon
+# would land on the card (5 checks failed, on the code before the change of 2026-12-07 as well).
+$ov = [G]::FindWindowW('TopLevelWindowForOverflowXamlIsland', [NullString]::Value)
+if ($ov -ne [IntPtr]::Zero -and [G]::IsWindowVisible($ov)) {
+  # A click on the desktop leaves it open; its arrow on the taskbar closes it.
+  $bar = [Windows.Automation.AutomationElement]::FromHandle([G]::FindWindowW('Shell_TrayWnd', [NullString]::Value))
+  $arrow = @($bar.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) | Where-Object { $_.Current.Name -match 'hidden icons|chevron' -and (OnScreen $_) } | Select-Object -First 1
+  if ($arrow) { $r = $arrow.Current.BoundingRectangle; [G]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)); Start-Sleep -Milliseconds 800 }
+  [G]::MoveTo(700, 450)
+  Log "setup: the hidden icons' window stood open from the job before; its arrow was clicked: $([bool]$arrow); open now: $([G]::IsWindowVisible($ov))"
+}
 # The feed offers the build's version plus one patch.
 # The CLI says its version without the app (kit builds have no version resource).
 $v = [version]((& "$PfBin\pecofence-cli.exe" describe 2>$null | Out-String) | ConvertFrom-Json).cli
