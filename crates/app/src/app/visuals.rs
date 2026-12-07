@@ -567,6 +567,22 @@ pub(super) fn backdrop_signature(
     signature
 }
 
+/// Mean brightness (0 to 255) of the first monitor's backdrop picture as it was built, blurred
+/// and tinted, for the "backdrops ready" line: a report of white fences (feedback #313) had that
+/// line and nothing that told a white backdrop from any other.
+fn backdrop_brightness(images: &[Image]) -> u32 {
+    let Some(image) = images.first() else {
+        return 0;
+    };
+    let every = (image.bgra.len() / 4 / 4096).max(1);
+    let (mut sum, mut count) = (0u64, 0u64);
+    for px in image.bgra.as_chunks::<4>().0.iter().step_by(every) {
+        sum += (px[0] as u64 * 29 + px[1] as u64 * 150 + px[2] as u64 * 77) >> 8;
+        count += 1;
+    }
+    (sum / count.max(1)) as u32
+}
+
 /// E_PENDING: the monitor topology or the wallpaper is not ready yet.
 fn pending() -> windows_core::Error {
     windows_core::Error::from_hresult(windows_core::HRESULT(0x8000000Au32 as i32))
@@ -765,6 +781,7 @@ impl StartupBackdrops {
         if pecofence_core::brand::var_os("PECOFENCE_SOLID").is_some() {
             return Ok((Rc::new(BackdropSets::default()), snapshot, signature));
         }
+        let brightness = backdrop_brightness(&images);
         let backdrops: Vec<MonitorBackdrop> = recipes
             .into_iter()
             .zip(images)
@@ -777,6 +794,7 @@ impl StartupBackdrops {
             position = ?snapshot.position,
             waited_ms = started.elapsed().as_millis(),
             count = backdrops.len(),
+            brightness,
             "backdrops ready"
         );
         if signature != snapshot.signature() {
@@ -1314,6 +1332,7 @@ impl App {
         };
         let started = Instant::now();
         self.decode_pictures(recipes, why, move |app, recipes, images| {
+            let brightness = images.as_deref().map_or(0, backdrop_brightness);
             let built = app.finish_backdrops(theme, &snapshot, &signature, recipes, images);
             tracing::info!(
                 why,
@@ -1321,6 +1340,7 @@ impl App {
                 error = built.as_ref().err().map(|e| e.to_string()),
                 position = ?snapshot.position,
                 elapsed_ms = started.elapsed().as_millis(),
+                brightness,
                 "backdrops ready"
             );
             then(app, built.map(|backdrops| (backdrops, signature)));
