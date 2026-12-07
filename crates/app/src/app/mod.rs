@@ -320,6 +320,9 @@ const HOTKEY_WINDOWS_DESKTOP: i32 = 3;
 /// Ctrl+V while Explorer's desktop is in front with its icons hidden (`follow_desktop_paste`).
 /// 4 is the dialog jump's Ctrl+G.
 const HOTKEY_DESKTOP_PASTE: i32 = 5;
+/// No registered hotkey: 「双击 Ctrl」 that came while a start waited for its reads, handed to
+/// the control window again when the fence windows are made (`App::start_keeps`).
+const HOTKEY_DOUBLE_CTRL_KEPT: i32 = 0x7001;
 /// The undo step of a paste through the shell (`finish_shell_paste`): Ctrl+Z stops there.
 const SHELL_PASTE_STEP: &str = "pasted through the shell";
 
@@ -446,9 +449,10 @@ struct StartRest {
     filed: bool,
     /// The fences waited for Windows' icon places (`startup done` was written before).
     places_waited: bool,
-    /// Commands or requests came while the start waited for its reads: they are taken up when
-    /// the desktop is filed (`App::start_holds`).
-    held: bool,
+    /// What came for the control window while the start waited for its reads, in the order
+    /// it came: the poke for queued commands and requests (once), hotkeys, clicks on the tray
+    /// icon. The window gets them again when the fence windows are made (`App::start_keeps`).
+    kept: Vec<(u32, usize, isize)>,
     /// So did a batch of folder changes (with its `desktop` flag, see `on_fs_batch`).
     fs_again: Option<bool>,
     /// Tells the two reader threads which window to wake when they are done.
@@ -1360,6 +1364,15 @@ impl App {
             };
             Box::new(
                 move |hwnd: HWND, message: u32, wparam: usize, lparam: isize| -> Option<isize> {
+                    // A start that still waits for its reads keeps a hotkey and a click on
+                    // the tray icon until its fence windows are made (`App::start_keeps`).
+                    if matches!(message, msg::WM_HOTKEY | WM_APP_TRAY)
+                        && let Ok(mut guard) = cell.try_borrow_mut()
+                        && let Some(app) = guard.as_mut()
+                        && app.start_keeps(message, wparam, lparam)
+                    {
+                        return Some(0);
+                    }
                     match message {
                         WM_APP_COMMAND => {
                             if let Ok(mut guard) = cell.try_borrow_mut() {
@@ -1603,9 +1616,21 @@ impl App {
                                 && let Some(app) = guard.as_mut()
                             {
                                 pecofence_core::usage::event_with("hotkey", "double_ctrl");
-                                app.search_by_double_ctrl();
+                                // During a start that waits for its reads: kept as a hotkey.
+                                let kept = (msg::WM_HOTKEY, HOTKEY_DOUBLE_CTRL_KEPT as usize, 0);
+                                if !app.start_keeps(kept.0, kept.1, kept.2) {
+                                    app.search_by_double_ctrl();
+                                }
                             }
                             None
+                        }
+                        msg::WM_HOTKEY if wparam as i32 == HOTKEY_DOUBLE_CTRL_KEPT => {
+                            if let Ok(mut guard) = cell.try_borrow_mut()
+                                && let Some(app) = guard.as_mut()
+                            {
+                                app.search_by_double_ctrl();
+                            }
+                            Some(0)
                         }
                         msg::WM_HOTKEY if wparam as i32 == crate::dialog_jump::HOTKEY_ID => {
                             pecofence_core::usage::event_with("hotkey", "dialog_jump");
@@ -3008,7 +3033,7 @@ impl App {
             waited: Duration::ZERO,
             filed: false,
             places_waited: false,
-            held: false,
+            kept: Vec::new(),
             fs_again: None,
             wake: start_wake,
             store_first: store_first.flatten(),
@@ -3031,7 +3056,7 @@ impl App {
             rest.waited += since.elapsed();
         }
         let control = self.control.hwnd();
-        let mut came = (false, None);
+        let mut came = (Vec::new(), None);
         if !rest.filed {
             // The sync runs while the wallpaper is still being decoded, as it always did.
             let synced = rest.read.is_none();
@@ -3049,7 +3074,7 @@ impl App {
             window::kill_timer(control, TIMER_START_READS);
             self.start_windows(&mut rest);
             rest.filed = true;
-            came = (rest.held, rest.fs_again.take());
+            came = (std::mem::take(&mut rest.kept), rest.fs_again.take());
             // 自由摆放 with no saved cells reads Windows' icon places: taken before the fences
             // show, so the icons do not jump into them. Explorer answers within a few ms as a
             // rule. When it does not (it is busy, or has no desktop yet at a sign-in), the
@@ -3088,15 +3113,36 @@ impl App {
     /// queue while the start kept this thread, and are taken up in the same order now
     /// (`start_catches_up`).
     fn start_holds(&mut self) -> bool {
+        self.start_keeps(WM_APP_COMMAND, 0, 0)
+    }
+
+    /// Whether a message for the control window is kept for later because the start still
+    /// waits for its reads: no fence has a window yet, and a Peek, a tray menu or a command
+    /// would act on a desktop that is not filed. The poke for queued commands, a hotkey and a
+    /// click on the tray icon are posted to the window again, in the order they came, when
+    /// the windows are made (`start_catches_up`); while the start kept this thread they
+    /// waited in its message queue just so.
+    pub(super) fn start_keeps(&mut self, message: u32, wparam: usize, lparam: isize) -> bool {
         let Some(rest) = self.start_rest.as_mut().filter(|rest| !rest.filed) else {
             return false;
         };
-        if !rest.held {
+        // The pointer's moves over the tray icon need no answer later.
+        if message == WM_APP_TRAY
+            && tray::decode_tray_message(wparam, lparam).event == msg::WM_MOUSEMOVE
+        {
+            return true;
+        }
+        // One poke takes up every queued command and request.
+        let poked = message == WM_APP_COMMAND && rest.kept.iter().any(|k| k.0 == WM_APP_COMMAND);
+        if !poked && rest.kept.len() < 64 {
+            rest.kept.push((message, wparam, lparam));
             tracing::info!(
-                "start: commands or requests came before the start's reads are in; they wait for the desktop to be filed"
+                msg_id = message,
+                id = wparam,
+                kept = rest.kept.len(),
+                "start: a command, a hotkey or a click on the tray icon came before the fence windows are made; it is taken up when they are"
             );
         }
-        rest.held = true;
         true
     }
 
@@ -3116,14 +3162,23 @@ impl App {
         true
     }
 
-    /// What came while the start waited for its reads (`start_holds`, `start_holds_fs`) is
-    /// taken up, the desktop being filed and the fence windows made.
-    fn start_catches_up(&mut self, (held, fs_again): (bool, Option<bool>)) {
-        if held {
-            self.process_commands();
+    /// What came while the start waited for its reads (`start_keeps`, `start_holds_fs`) is
+    /// handed to the control window again, in the order it came, the desktop being filed and
+    /// the fence windows made; a batch of folder changes last, behind its usual short wait.
+    fn start_catches_up(&mut self, (kept, fs_again): (Vec<(u32, usize, isize)>, Option<bool>)) {
+        let control = self.control.hwnd();
+        if !kept.is_empty() || fs_again.is_some() {
+            tracing::info!(
+                kept = kept.len(),
+                folder_changes = fs_again.is_some(),
+                "start: what came before the fence windows were made is taken up now"
+            );
+        }
+        for (message, wparam, lparam) in kept {
+            window::post_message(control, message, wparam, lparam);
         }
         if let Some(desktop) = fs_again {
-            self.on_fs_batch(desktop);
+            window::post_message(control, WM_APP_FS_CHANGED, usize::from(desktop), 0);
         }
     }
 
