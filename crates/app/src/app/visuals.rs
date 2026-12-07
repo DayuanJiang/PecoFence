@@ -1448,8 +1448,14 @@ impl App {
         }
         match built {
             Ok((backdrops, signature)) if generation == self.wallpaper_cache.generation() => {
-                self.wallpaper_cache.insert(signature, backdrops);
-                self.follow_snapshot(&snapshot, reason);
+                self.wallpaper_cache
+                    .insert(signature.clone(), backdrops.clone());
+                // The check gets the set itself. The cache keeps no set of a live wallpaper
+                // (a capture is never shown again) and none over its size: a check that
+                // looked for the decoded set there did not find it and decoded it again, at
+                // once and for ever, and the fences never got it (a player whose picture
+                // cannot be read: the fences kept the glass of the wallpaper under it).
+                self.follow_decoded(&snapshot, reason, Some((backdrops, signature)));
             }
             Ok(_) => tracing::debug!(reason, "wallpaper decoded before a rebuild; discarded"),
             Err(error) => {
@@ -1465,9 +1471,20 @@ impl App {
         snapshot: &wallpaper::WallpaperSnapshot,
         reason: &'static str,
     ) {
+        self.follow_decoded(snapshot, reason, None);
+    }
+
+    /// [`Self::follow_snapshot`], with the set a worker thread decoded for this check and the
+    /// signature it was decoded for (`show_decoded`).
+    fn follow_decoded(
+        &mut self,
+        snapshot: &wallpaper::WallpaperSnapshot,
+        reason: &'static str,
+        decoded: Option<(Rc<BackdropSets>, String)>,
+    ) {
         self.last_wallpaper = Some(snapshot.clone());
         self.detect_live_wallpapers(snapshot);
-        let refreshed = self.show_wallpaper(snapshot, reason);
+        let refreshed = self.show_wallpaper(snapshot, reason, decoded);
         // A wallpaper signal, or a new wallpaper the poll found without one.
         if reason == "notification" || (reason == "poll" && refreshed) {
             self.resettle_live_wallpapers();
@@ -1483,6 +1500,7 @@ impl App {
         &mut self,
         snapshot: &wallpaper::WallpaperSnapshot,
         reason: &'static str,
+        decoded: Option<(Rc<BackdropSets>, String)>,
     ) -> bool {
         let signature = backdrop_signature(snapshot, &self.live);
         if self.wallpaper_sig.as_ref() == Some(&signature) {
@@ -1498,7 +1516,12 @@ impl App {
         let started = Instant::now();
         let cached = self.wallpaper_cache.get(&signature);
         let cache_hit = cached.is_some();
-        let backdrops = match cached {
+        // The set decoded for this check, when it is still the one wanted (the live
+        // wallpapers were looked at again since).
+        let decoded = decoded
+            .filter(|(_, of)| *of == signature)
+            .map(|(set, _)| set);
+        let backdrops = match cached.or(decoded) {
             Some(backdrops) => backdrops,
             // A wallpaper not seen before is decoded on a worker thread, and this check runs
             // again with its pictures (`show_decoded`); the last backdrop stays until then, as
