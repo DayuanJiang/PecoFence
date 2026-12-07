@@ -44,12 +44,55 @@ pub(crate) fn prewarming_here() -> bool {
     PREWARM_THREAD.load(Ordering::Relaxed) == unsafe { GetCurrentThreadId() }
 }
 
-/// How often an extension asked a [`MenuSite`] for its window, since the process started.
-static SITE_ASKED: AtomicU32 = AtomicU32::new(0);
+/// What the menu's site was asked for since the last [`take_site_asks`], each with the modules
+/// that asked and how often: `window by shell32.dll < shellext.dll`, `service {GUID} as {GUID}
+/// by windows.storage.dll < shell32.dll`.
+static SITE_ASKS: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
 
-/// [`SITE_ASKED`], for the log of a build.
-pub fn site_asked() -> u32 {
-    SITE_ASKED.load(Ordering::Relaxed)
+/// What Windows' menu code and the menu extensions asked the menu's site for since the last
+/// call, for the log of a build: the window, and the services File Explorer's view would
+/// answer (the shell browser, the folder view), which this site has none of.
+pub fn take_site_asks() -> Vec<(String, u32)> {
+    SITE_ASKS
+        .lock()
+        .map(|mut asks| std::mem::take(&mut *asks))
+        .unwrap_or_default()
+}
+
+/// Notes one ask of the site with the modules that called in, nearest first, three at most
+/// (`shell32.dll < shellext.dll < shell32.dll`: Defender's extension, which Windows' menu code
+/// asked for its rows), this program's own frames left out.
+fn note_site_ask(what: String) {
+    let mut frames = [core::ptr::null_mut::<core::ffi::c_void>(); 24];
+    // SAFETY: the buffer holds as many frames as are asked for.
+    let n = unsafe { RtlCaptureStackBackTrace(1, frames.len() as u32, frames.as_mut_ptr(), None) };
+    let ours = crate::crashlog::module_path(None);
+    let mut by: Vec<String> = Vec::new();
+    for frame in &frames[..n as usize] {
+        let Some(module) = crate::crashlog::module_holding(*frame as usize as u64) else {
+            continue;
+        };
+        let path = crate::crashlog::module_path(Some(module));
+        let file = path.rsplit(['\\', '/']).next().unwrap_or_default();
+        // Windows' libraries of small helpers (`IUnknown_GetWindow`, `IUnknown_QueryService`)
+        // ask on behalf of their callers: they are left out too.
+        let helper = ["shcore.dll", "shlwapi.dll", "kernel32.dll", "ntdll.dll"]
+            .contains(&file.to_ascii_lowercase().as_str());
+        if path == ours || helper || by.last().is_some_and(|last| last == file) {
+            continue;
+        }
+        by.push(file.to_string());
+        if by.len() == 3 {
+            break;
+        }
+    }
+    let ask = format!("{what} by {}", by.join(" < "));
+    if let Ok(mut asks) = SITE_ASKS.lock() {
+        match asks.iter_mut().find(|(a, _)| *a == ask) {
+            Some((_, count)) => *count += 1,
+            None => asks.push((ask, 1)),
+        }
+    }
 }
 
 /// The site Windows' menu object gets, as File Explorer's view is the site of its own menus:
@@ -58,21 +101,47 @@ pub fn site_asked() -> u32 {
 /// one: it loads its icon for that window's scale. In pecofence.exe the fence that was
 /// right-clicked was the thread's active window; a thread of the shell helper never has one,
 /// and 「使用 Microsoft Defender 扫描...」 was missing from the icon menu.
+/// Asked for a service (`IServiceProvider`), it has none, as a menu object without a site
+/// has none: the ask is written down ([`take_site_asks`]).
 struct MenuSite(isize);
 
 windows_core::implement_decl! {
-    impl MenuSite as MenuSite_Impl: [IOleWindow]
+    impl MenuSite as MenuSite_Impl: [IOleWindow, IServiceProvider]
 }
 
 impl IOleWindow_Impl for MenuSite_Impl {
     fn GetWindow(&self) -> Result<HWND> {
-        SITE_ASKED.fetch_add(1, Ordering::Relaxed);
+        note_site_ask("window".to_string());
         Ok(HWND(self.0 as *mut core::ffi::c_void))
     }
     fn ContextSensitiveHelp(&self, _: windows_core::BOOL) -> Result<()> {
         // E_NOTIMPL.
         Err(Error::from_hresult(windows_core::HRESULT(
             0x80004001_u32 as i32,
+        )))
+    }
+}
+
+impl IServiceProvider_Impl for MenuSite_Impl {
+    fn QueryService(
+        &self,
+        service: *const windows_core::GUID,
+        iid: *const windows_core::GUID,
+        out: *mut *mut core::ffi::c_void,
+    ) -> Result<()> {
+        // SAFETY: the caller's two identifiers and its out pointer, each read or written only
+        // when it is there.
+        unsafe {
+            if !out.is_null() {
+                *out = core::ptr::null_mut();
+            }
+            if !service.is_null() && !iid.is_null() {
+                note_site_ask(format!("service {:?} as {:?}", *service, *iid));
+            }
+        }
+        // E_NOINTERFACE.
+        Err(Error::from_hresult(windows_core::HRESULT(
+            0x80004002_u32 as i32,
         )))
     }
 }
@@ -887,9 +956,12 @@ fn read_rows(
         };
         let icon = bitmap_picture(bitmap);
         rows.push(Entry {
-            // Only without a bitmap of the row's own: a row whose bitmap Windows draws by a
-            // callback has its picture in the same two fields and shows it as the row's.
-            mark: icon.is_some() && info.hbmpItem.0.is_null(),
+            // The picture came from the two check mark fields: Windows draws it in the check
+            // mark's place at its own size. Also for a row whose own bitmap is "drawn by a
+            // callback" (HBMMENU_CALLBACK, the second 「移动到 OneDrive」): no window asks the
+            // extension to draw here, and when PecoFence showed Windows' menu itself the
+            // picture of such a row was the one in these fields too.
+            mark: icon.is_some() && !own(info.hbmpItem),
             id: if verb_of.is_some() { info.wID } else { 0 },
             text: String::from_utf16_lossy(&text[..(info.cch as usize).min(text.len() - 1)]),
             verb: verb_of.unwrap_or_default(),
@@ -1231,7 +1303,7 @@ mod tests {
 
     /// The read-out of a menu made by hand: texts, flags, ids inside and outside the range,
     /// a submenu with its number and rows, the pixels of a row's own bitmap, and an icon that
-    /// stands in the check mark's place.
+    /// stands in the check mark's place (also beside a bitmap drawn by a callback).
     #[test]
     fn rows_are_read_out_of_a_menu_handle() {
         let pixels: [u8; 16] = [0, 0, 255, 255, 0, 128, 0, 128, 9, 9, 9, 9, 0, 0, 0, 0];
@@ -1264,6 +1336,15 @@ mod tests {
                 ..Default::default()
             };
             let _ = SetMenuItemInfoW(menu, 4, true, &marks);
+            // The same two bitmaps beside a bitmap of the row's own that is "drawn by a
+            // callback": the picture is the one of the check mark fields here too.
+            let _ = AppendMenuW(menu, string, 0x1007, windows_core::w!("callback"));
+            let callback = MENUITEMINFOW {
+                fMask: 8 | MIIM_BITMAP as u32,
+                hbmpItem: HBITMAP(-1isize as _),
+                ..marks
+            };
+            let _ = SetMenuItemInfoW(menu, 5, true, &callback);
             (menu, bitmap)
         };
         let mut subs = Vec::new();
@@ -1276,7 +1357,7 @@ mod tests {
             let _ = DeleteObject(HGDIOBJ(bitmap.0));
         }
         assert_eq!(rows, again, "a second read numbers the submenus the same");
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 6);
         let open = &rows[0];
         assert_eq!((open.id, open.text.as_str()), (0x1001, "&Open\tCtrl+O"));
         assert_eq!(open.verb, "verb1001");
@@ -1287,6 +1368,11 @@ mod tests {
         assert!(!open.mark, "the row's own bitmap is no check mark");
         let old_way = &rows[4];
         assert!(old_way.mark && old_way.icon.as_ref().is_some_and(|i| i.w == 2));
+        let callback = &rows[5];
+        assert!(
+            callback.mark && callback.icon.as_ref().is_some_and(|i| i.w == 2),
+            "a callback row's picture is its check mark bitmap, in the check mark's place"
+        );
         assert!(rows[1].separator && rows[1].id == 0 && rows[1].text.is_empty());
         let sub = rows[2].sub.as_ref().expect("a submenu");
         assert_eq!(

@@ -63,7 +63,8 @@ grep -v -E '^\s*(#|$)' "$KIT/suite.txt" |
   if [[ "$opts" == *@shellext* && ! -f "$SHELLEXT/pf_shellext_fault.dll" ]]; then echo "$name	needs the test shell extension (build.sh)" >> "$OUT/skipped"; continue; fi
   opts=${opts//@shellext/$SHELLEXT}
   # Steps that compare with the last release take it from the same folder: fetched once.
-  if grep -q 'PfExtra\\last-release' "$KIT/tests/$file" && [ ! -f "$SHELLEXT/last-release/pecofence.exe" ]; then
+  steps=$file; [[ "$opts" =~ --steps\ ([^\ ]+) ]] && steps=${BASH_REMATCH[1]}
+  if grep -q 'PfExtra\\last-release' "$KIT/tests/$steps" && [ ! -f "$SHELLEXT/last-release/pecofence.exe" ]; then
     "$KIT/last-release.sh" > "$OUT/last-release.log" 2>&1 || { echo "$name	needs the last release (last-release.sh failed: last-release.log)" >> "$OUT/skipped"; continue; }
   fi
   # A line's --extra folder is written from the repository's root: the same folder wherever

@@ -68,6 +68,9 @@ static DARK_MENUS: AtomicBool = AtomicBool::new(false);
 /// only (135 `SetPreferredAppMode`, 136 `FlushMenuThemes`), and before Windows 10 1903 (build
 /// 18362) ordinal 135 is another function, so older builds keep their light menus.
 pub fn set_dark_menus(dark: bool) {
+    // The shell helper takes the same mode before it builds a menu ([`dark_menus`]): Windows
+    // and menu extensions make a row's picture for the mode of the process they are in
+    // (「共享」: black in a light program, white in a dark one).
     /// `PreferredAppMode::ForceDark` / `ForceLight`.
     const FORCE_DARK: i32 = 2;
     const FORCE_LIGHT: i32 = 3;
@@ -556,18 +559,20 @@ fn glyph_bitmap(glyph: char, px: i32, color: u32) -> Option<HBITMAP> {
     }
 }
 
-/// A `px`-square bitmap of the picture `icon` (width, height and that many top-down BGRA
-/// pixels, colour premultiplied by alpha), scaled to fit: the format of [`glyph_bitmap`].
-fn picture_bitmap((w, h, bgra): &(u32, u32, Vec<u8>), px: i32) -> Option<HBITMAP> {
-    let (w, h, side) = (*w as usize, *h as usize, px.max(0) as usize);
-    if w == 0 || h == 0 || side == 0 || bgra.len() != w * h * 4 {
+/// A bitmap of the picture `icon` (width, height and that many top-down BGRA pixels, colour
+/// premultiplied by alpha) at its own size, as the menu extension made it: Windows draws a
+/// row's bitmap as large as it is, and so did PecoFence when it showed Windows' menu itself (a
+/// 16 px picture on a 150 % monitor stays 16 px). The format of [`glyph_bitmap`].
+fn picture_bitmap((w, h, bgra): &(u32, u32, Vec<u8>)) -> Option<HBITMAP> {
+    let (w, h) = (*w as usize, *h as usize);
+    if w == 0 || h == 0 || bgra.len() != w * h * 4 {
         return None;
     }
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: px,
-            biHeight: -px,
+            biWidth: w as i32,
+            biHeight: -(h as i32),
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB as u32,
@@ -576,35 +581,14 @@ fn picture_bitmap((w, h, bgra): &(u32, u32, Vec<u8>), px: i32) -> Option<HBITMAP
         ..Default::default()
     };
     let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
-    // SAFETY: `bits` spans px*px 4-byte pixels of the DIB section made here, which the caller
+    // SAFETY: `bits` spans w*h 4-byte pixels of the DIB section made here, which the caller
     // owns from now on.
     unsafe {
         let dib = CreateDIBSection(None, &info, DIB_RGB_COLORS as u32, &mut bits, None, 0);
         if dib.0.is_null() || bits.is_null() {
             return None;
         }
-        let out = core::slice::from_raw_parts_mut(bits.cast::<[u8; 4]>(), side * side);
-        // Each pixel is the mean of the source pixels it covers (one of them when the picture
-        // is no bigger than the bitmap): premultiplied colours average as they are.
-        for (i, pixel) in out.iter_mut().enumerate() {
-            let (x, y) = (i % side, i / side);
-            let (x0, y0) = (x * w / side, y * h / side);
-            let (x1, y1) = (
-                ((x + 1) * w / side).max(x0 + 1),
-                ((y + 1) * h / side).max(y0 + 1),
-            );
-            let mut sum = [0u32; 4];
-            for sy in y0..y1 {
-                for sx in x0..x1 {
-                    let at = (sy * w + sx) * 4;
-                    for (s, b) in sum.iter_mut().zip(&bgra[at..at + 4]) {
-                        *s += u32::from(*b);
-                    }
-                }
-            }
-            let n = ((x1 - x0) * (y1 - y0)) as u32;
-            *pixel = sum.map(|s| (s / n) as u8);
-        }
+        core::slice::from_raw_parts_mut(bits.cast::<u8>(), bgra.len()).copy_from_slice(bgra);
         Some(dib)
     }
 }
@@ -619,6 +603,11 @@ fn menu_icon_px() -> i32 {
             .map_or(USER_DEFAULT_SCREEN_DPI as u32, |m| m.dpi);
         GetSystemMetricsForDpi(SM_CXSMICON, dpi)
     }
+}
+
+/// Whether this process's menus are dark ([`set_dark_menus`]).
+pub fn dark_menus() -> bool {
+    DARK_MENUS.load(Ordering::Relaxed)
 }
 
 /// One row of a part of a menu that comes as data: Windows' entries for an icon, which the
@@ -636,7 +625,7 @@ pub struct MenuRow {
     pub default: bool,
     /// Width, height and that many top-down BGRA pixels, colour premultiplied by alpha.
     pub icon: Option<(u32, u32, Vec<u8>)>,
-    /// The icon stands where the check mark would, at its own size (one set the old way,
+    /// The icon stands where the check mark would (one set the old way,
     /// `SetMenuItemBitmaps`: Windows measures and places such a row by it).
     pub mark: bool,
     /// A submenu: its number (not 0) and the rows it has so far.
@@ -914,9 +903,9 @@ impl PopupMenu {
                 .zip(now)
                 .take(new)
                 .all(|(a, b)| a.0 == b.0 && a.0 != 0);
-        let (px, at) = (menu_icon_px(), start + head as u32);
+        let at = start + head as u32;
         for (i, row) in rows[head..head + new].iter().enumerate() {
-            self.put_row(hmenu, at + i as u32, row, px, in_place);
+            self.put_row(hmenu, at + i as u32, row, in_place);
         }
         // Taken out after the new rows are in: an open menu is never without a row.
         for _ in 0..if in_place { 0 } else { gone } {
@@ -930,7 +919,7 @@ impl PopupMenu {
     }
 
     /// One row into `hmenu` at `pos`, or in place of the row there.
-    fn put_row(&self, hmenu: HMENU, pos: u32, row: &MenuRow, px: i32, in_place: bool) {
+    fn put_row(&self, hmenu: HMENU, pos: u32, row: &MenuRow, in_place: bool) {
         const MIIM_SUBMENU: u32 = 4;
         const MIIM_CHECKMARKS: u32 = 8;
         const MFS_GRAYED: u32 = 3;
@@ -951,12 +940,8 @@ impl PopupMenu {
             dwTypeData: windows_core::PWSTR(text.as_mut_ptr()),
             ..Default::default()
         };
-        // An icon set the old way keeps its own size and the check mark's place.
-        let side = |icon: &(u32, u32, Vec<u8>)| if row.mark { icon.0 as i32 } else { px };
-        let bitmap = row
-            .icon
-            .as_ref()
-            .and_then(|icon| picture_bitmap(icon, side(icon)));
+        // An icon set the old way keeps the check mark's place.
+        let bitmap = row.icon.as_ref().and_then(picture_bitmap);
         if let Some(bitmap) = bitmap {
             match row.mark {
                 true => (info.hbmpChecked, info.hbmpUnchecked) = (bitmap, bitmap),

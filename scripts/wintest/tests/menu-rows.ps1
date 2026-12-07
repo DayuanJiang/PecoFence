@@ -15,7 +15,11 @@
 # step off in places).
 # The kit's test extension stands in for Defender's (needs-window.txt beside it: its row is
 # there only when the extension finds the menu's window, at its site or as the thread's
-# active window, and its text carries which and that window's scale).
+# active window, and its text carries which and that window's scale) and for the ways real
+# extensions give a row its picture (pictures.txt: the row's own bitmap at 16 and at 32 px
+# whatever the scale, and check mark bitmaps alone). With --var Dark=1 the menus are dark, with --var Scale=150 the desktop is at
+# 150 % (the suite line menu-rows-dark-150, of the kind resize): the pictures' colours and
+# sizes on screen are compared there too.
 #   scripts/wintest/last-release.sh                 the last release, into the @shellext folder
 #   run.sh --extra target/wintest-shellext scripts/wintest/tests/menu-rows.ps1
 # What is known to differ from the last release is in $Known below, each with its reason.
@@ -60,9 +64,13 @@ public static class MrMenu {
   // index TAB kind TAB flags TAB icon TAB text TAB L,T,R,B TAB type TAB state TAB bitmaps.
   // kind: sep, row, sub (opens a submenu); flags: grey, checked, radio, default, drawn (drawn by
   // the program that shows the menu: every row of a PecoFence menu is); icon: the pixels of
-  // the row's first 26 px on screen (the icon cell), "none" when they are one colour;
+  // the row's first cell px on screen (the icon cell: 26 px at 100 %), "none" when they are one colour;
   // type and state: MENUITEMINFO's, hexadecimal; bitmaps: the item, checked and unchecked fields.
-  public static string Rows(IntPtr menuWnd) {
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(long pt, uint flags);
+  [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr mon, int type, out uint x, out uint y);
+  // The scale of the primary monitor, as dots per inch (96 is 100 %).
+  public static uint Dpi() { uint x, y; return GetDpiForMonitor(MonitorFromPoint(0, 1), 0, out x, out y) == 0 ? x : 0; }
+  public static string Rows(IntPtr menuWnd, int cell) {
     IntPtr m = SendMessageW(menuWnd, 0x01E1, IntPtr.Zero, IntPtr.Zero);
     if (m == IntPtr.Zero) return "";
     var sb = new StringBuilder();
@@ -81,7 +89,7 @@ public static class MrMenu {
       string kind = sep ? "sep" : info.hSubMenu != IntPtr.Zero ? "sub" : "row";
       string flags = ((info.fState & 3) != 0 ? "grey " : "") + ((info.fState & 8) != 0 ? "checked " : "") + ((info.fType & 0x200) != 0 ? "radio " : "") + (i == def ? "default " : "") + ((info.fType & 0x100) != 0 ? "drawn " : "");
       bool seen = r.T >= win.T + band && r.B <= win.B - band;
-      string icon = sep ? "" : !seen ? "unseen" : Cell(r.L, r.T, Math.Min(26, r.R - r.L), r.B - r.T);
+      string icon = sep ? "" : !seen ? "unseen" : Cell(r.L, r.T, Math.Min(cell, r.R - r.L), r.B - r.T);
       sb.Append(i + "\t" + kind + "\t" + flags.Trim() + "\t" + icon + "\t" + t.ToString().Replace("\t", " ~ ").Replace("&", "") + "\t" + r.L + "," + r.T + "," + r.R + "," + r.B
         + "\t" + info.fType.ToString("x") + "\t" + info.fState.ToString("x") + "\t" + Bmp(info.hbmpItem) + "/" + Bmp(info.hbmpChecked) + "/" + Bmp(info.hbmpUnchecked) + "\n");
     }
@@ -126,13 +134,23 @@ $Known = @(
   @('\| only in this build: sub\|\|Cast to Device$|^[^|]+\| Cast to Device \| only in this build: ', 'Windows'' own row for pictures, music and videos, which File Explorer''s classic menu has: it comes with the flag Explorer builds that menu with (CMF_ASYNCVERBSTATE), which the menu of an icon is built with since 0.5.6; the release before built it without')
 )
 if (-not $Old) { $Old = "$PfExtra\last-release" }
+# --var Dark=1: PecoFence's dark theme in both builds (its menus are dark, and what Windows and
+# the extensions give a dark program shows: the picture of 「共享」 is white there).
+# --var Scale=150: the desktop at that scale, asked of tests/free-placement.sh (the suite's
+# "resize" lines), on a screen of the same size in DIPs: a picture that is not made for the
+# scale shows whether it is drawn at its own size.
+if (-not $Scale) { $Scale = 100 }
+$MrS = [int]$Scale / 100
+$MrDark = "$Dark" -eq '1'
+# --var Style=windows11: 菜单样式 Windows 11, where PecoFence draws the rows itself (the default
+# is 紧凑: Windows draws them). A row's picture goes another way in each.
 $ExtDir = "$PfRun\ext"
 $ExtClsid = '{7C0F1E5A-51B6-4E0C-9C55-70F5C0F3A167}'
 $ExtKeys = @('HKCU:\Software\Classes\*\shellex\ContextMenuHandlers\PfFaultTest', 'HKCU:\Software\Classes\Directory\shellex\ContextMenuHandlers\PfFaultTest')
 $script:MrData = @{ old = @(); new = @() }
 function MrRows($h) {
   $rows = @()
-  foreach ($line in ([MrMenu]::Rows($h) -split "`n")) {
+  foreach ($line in ([MrMenu]::Rows($h, [int][math]::Round(26 * $MrS)) -split "`n")) {
     if (-not $line) { continue }
     $p = $line -split "`t"; $r = $p[5] -split ','
     $rows += [pscustomobject]@{ i = [int]$p[0]; kind = $p[1]; flags = $p[2]; icon = $p[3]; text = $p[4]; x = [int](([int]$r[0] + [int]$r[2]) / 2); y = [int](([int]$r[1] + [int]$r[3]) / 2); size = "$([int]$r[2] - [int]$r[0])x$([int]$r[3] - [int]$r[1])"; type = $p[6]; state = $p[7]; bitmaps = $p[8] }
@@ -169,7 +187,10 @@ function MrDump($build, $target, $path, $h, $open) {
 function MrPt($start) {
   $it = @(@(PfJson item list --fence MR) | Where-Object { $_ -and "$($_.name)" -like "$start*" }) | Select-Object -First 1
   if (-not $it) { Log "MrPt: nothing in MR starts with '$start'"; return $null }
-  return (ItemPt 'MR' $it.name)
+  # ItemPt reckons the title and the rows in px at 100 %: below the fence's top they grow with the scale.
+  $p = ItemPt 'MR' $it.name
+  if ($p -and $MrS -ne 1) { $top = (FenceGet 'MR').windowRect.y; $p = @($p[0], [int]($top + ($p[1] - $top) * $MrS)) }
+  return $p
 }
 # Opens the menu of a target with the mouse; the menu's window, or zero.
 function MrOpen($t) {
@@ -185,7 +206,7 @@ function MrOpen($t) {
     [G]::RClick([int]($f.windowRect.x + $f.windowRect.w - 60), [int]($f.windowRect.y + $f.windowRect.h - 40))
   } else {
     # The bare desktop, with Shift: Windows' classic menu (the Windows 11 one is no popup menu).
-    [G]::KeyDown(0x10); [G]::RClick(1450, 700); Start-Sleep -Milliseconds 100; [G]::KeyUp(0x10)
+    [G]::KeyDown(0x10); [G]::RClick([int](1450 * $MrS), [int](700 * $MrS)); Start-Sleep -Milliseconds 100; [G]::KeyUp(0x10)
   }
   return (MenuWin 15)
 }
@@ -204,8 +225,11 @@ function MrBuild($build, $from) {
   Remove-Item "$PfShots\menu-rows-$build.tsv" -ErrorAction SilentlyContinue
   PfStart
   Pf settings set featureTips false | Out-Null
+  if ($MrDark) { Pf settings set theme dark | Out-Null; Start-Sleep -Seconds 1 }
+  if ($Style) { Pf settings set menuStyle $Style | Out-Null; Start-Sleep -Milliseconds 500 }
+  Log "build '$build': theme $(Pf settings get theme), menuStyle $(Pf settings get menuStyle), scale $Scale %"
   ClearFences | Out-Null
-  Pf fence create --title MR --rect '300,120,700,260' | Out-Null
+  Pf fence create --title MR --rect "$([int](300 * $MrS)),$([int](120 * $MrS)),$([int](700 * $MrS)),$([int](260 * $MrS))" | Out-Null
   Start-Sleep -Seconds 2
   Pf item move $script:MrFiles --to MR | Out-Null
   Pf fence set MR sort name | Out-Null
@@ -248,11 +272,19 @@ if ($has -and $dll) {
   New-Item -ItemType Directory -Force $ExtDir | Out-Null
   Copy-Item "$PfExtra\pf_shellext_fault.dll" $ExtDir -Force
   Set-Content "$ExtDir\needs-window.txt" '1' -Encoding ASCII
+  Set-Content "$ExtDir\pictures.txt" '1' -Encoding ASCII
   New-Item -Path "HKCU:\Software\Classes\CLSID\$ExtClsid\InprocServer32" -Force | Out-Null
   Set-ItemProperty -Path "HKCU:\Software\Classes\CLSID\$ExtClsid\InprocServer32" -Name '(default)' -Value "$ExtDir\pf_shellext_fault.dll"
   Set-ItemProperty -Path "HKCU:\Software\Classes\CLSID\$ExtClsid\InprocServer32" -Name 'ThreadingModel' -Value 'Apartment'
   foreach ($k in $ExtKeys) { New-Item -Path $k -Force | Out-Null; Set-ItemProperty -LiteralPath $k -Name '(default)' -Value $ExtClsid }
 
+  if ($MrS -ne 1) {
+    Case "the desktop at $Scale %"
+    Set-Content C:\pf\resize-want.txt "$([int](1600 * $MrS))x$([int](900 * $MrS))@$Scale" -Encoding ASCII
+    for ($k = 0; $k -lt 150 -and (Test-Path C:\pf\resize-want.txt); $k++) { Start-Sleep -Seconds 1 }
+    Start-Sleep -Seconds 10
+    Check "the desktop is at $Scale % (tests/free-placement.sh answers the request: a suite line of the kind resize)" ([MrMenu]::Dpi() -eq [int](96 * $MrS)) "dpi $([MrMenu]::Dpi()), screen $([G]::GetSystemMetrics(0))x$([G]::GetSystemMetrics(1))"
+  }
   Case 'the last release'
   MrBuild 'old' $Old
   PfQuit
@@ -308,8 +340,16 @@ if ($has -and $dll) {
   $winOld = @($script:MrData.old | Where-Object { $_.text -match '^PF window test \(active \d+\)$' -and -not $_.path })
   Check 'the extension that needs the menu''s window has its row in this build, by the menu''s site' ($win.Count -ge 5) "this build: $(@($win | ForEach-Object { "$($_.target): $($_.text)" }) -join ', '); the last release: $(@($winOld | ForEach-Object { "$($_.target): $($_.text)" }) -join ', ')"
 
+  $pics = @($script:MrData.new | Where-Object { $_.text -match '^PF picture ' -and $_.target -eq 'text file' -and -not $_.path })
+  Check 'the test extension''s three entries with pictures are in this build''s menu, each with a picture' ($pics.Count -eq 3 -and -not @($pics | Where-Object { $_.icon -eq 'none' }).Count) (@($pics | ForEach-Object { "$($_.text): $(if ($_.icon -eq 'none') { 'no picture' } else { [MrMenu]::Hash($_.icon) })" }) -join ', ')
+
   Case 'cleanup'
   PfQuit
+  if ($MrS -ne 1) {
+    Set-Content C:\pf\resize-want.txt '1600x900' -Encoding ASCII
+    for ($k = 0; $k -lt 150 -and (Test-Path C:\pf\resize-want.txt); $k++) { Start-Sleep -Seconds 1 }
+    Start-Sleep -Seconds 8
+  }
   foreach ($k in $ExtKeys) { Remove-Item -LiteralPath $k -Force -ErrorAction SilentlyContinue }
   Remove-Item -Path "HKCU:\Software\Classes\CLSID\$ExtClsid" -Recurse -Force -ErrorAction SilentlyContinue
   foreach ($f in $script:MrFiles) { Remove-Item -LiteralPath $f -Recurse -Force -ErrorAction SilentlyContinue }

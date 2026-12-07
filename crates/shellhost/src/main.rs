@@ -24,7 +24,7 @@ use pecofence_platform::shell as winshell;
 use pecofence_platform::shell_helper::{self, HiddenOwner};
 use pecofence_platform::shell_menu::{self, LoadWatch, MenuData};
 use pecofence_platform::{
-    POINT, com, crashlog, desktop, hangwatch, memstats, monitors, process, window,
+    POINT, com, crashlog, desktop, hangwatch, memstats, monitors, process, tray, window,
 };
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -316,6 +316,11 @@ struct Helper {
     /// When the last request came, and whether the working set was handed back since.
     asked: Instant,
     trimmed: bool,
+    /// The mode this process took for the last menu it built: dark as PecoFence's menus, or
+    /// light; none before the first.
+    dark: Option<bool>,
+    /// What the menu's site was asked for at the last build whose asks were logged.
+    site_asks: Vec<String>,
 }
 
 impl Helper {
@@ -331,7 +336,8 @@ impl Helper {
         hangwatch::running(Some(command));
         OPEN.store(open, Ordering::Relaxed);
         match request {
-            Request::Prewarm { id, paths } => {
+            Request::Prewarm { id, paths, dark } => {
+                self.take_mode(id, dark);
                 let (watch, started) = (LoadWatch::new("Prewarm"), Instant::now());
                 let result = shell_menu::prewarm_now(&paths_of(&paths), Some(self.owner.hwnd()));
                 let (ms, modules) = (millis(started), watch.names());
@@ -349,7 +355,11 @@ impl Helper {
                 first,
                 last,
                 at,
-            } => self.build(id, &paths, extended, (first, last), at),
+                dark,
+            } => {
+                self.take_mode(id, dark);
+                self.build(id, &paths, extended, (first, last), at)
+            }
             Request::Expand { id, menu, sub } => {
                 let rows = self.menu.as_mut().filter(|k| k.id == menu).and_then(|k| {
                     k.used = Instant::now();
@@ -387,6 +397,17 @@ impl Helper {
         hangwatch::running(None);
         OPEN.store(u32::MAX, Ordering::Relaxed);
         self.pace();
+    }
+
+    /// Before any extension is asked: this process takes the mode of PecoFence's menus, dark
+    /// or light. Windows and the extensions make a row's picture for the mode of the process
+    /// they are in (「共享」: black in a light program, white in a dark one).
+    fn take_mode(&mut self, id: u32, dark: bool) {
+        if self.dark != Some(dark) {
+            tray::set_dark_menus(dark);
+            tracing::info!(id, dark, was = ?self.dark, "this process takes the mode of PecoFence's menus");
+            self.dark = Some(dark);
+        }
     }
 
     /// Answers `failed`, with the menu this helper has, which says why.
@@ -429,7 +450,9 @@ impl Helper {
         if let Some((x, y)) = at {
             self.owner.place_at(x, y);
         }
-        let (window, asked_before) = (self.owner.hwnd(), shell_menu::site_asked());
+        let window = self.owner.hwnd();
+        // What an earlier request left (the menu built unseen, a submenu) is not this build's.
+        let _ = shell_menu::take_site_asks();
         let files = paths_of(paths);
         let built = MenuData::build(&files, first, last, extended, Some(window)).map(|mut data| {
             let rows = data.rows(0).unwrap_or_default();
@@ -442,7 +465,9 @@ impl Helper {
                 let rows = entries.len();
                 // `site_asked`: how often an extension asked for the menu's window; `dpi`: the
                 // scale that window had, at the point `placed` (false: where it stood before).
-                let site_asked = shell_menu::site_asked() - asked_before;
+                let asks = shell_menu::take_site_asks();
+                let windows = asks.iter().filter(|(ask, _)| ask.starts_with("window "));
+                let site_asked: u32 = windows.map(|(_, count)| count).sum();
                 let (dpi, placed) = (monitors::dpi_for_window(window), at.is_some());
                 tracing::info!(
                     id,
@@ -456,6 +481,17 @@ impl Helper {
                     placed,
                     "build: answered"
                 );
+                // What Windows' menu code and the extensions asked the site for (its window,
+                // services of File Explorer's view that it has none of), with the module
+                // that asked: written when it is not what the build before was asked.
+                let mut names: Vec<String> = asks.iter().map(|(ask, _)| ask.clone()).collect();
+                names.sort();
+                if names != self.site_asks {
+                    let counted = |(ask, count): &(String, u32)| format!("{count} x {ask}");
+                    let asked = asks.iter().map(counted).collect::<Vec<_>>().join("; ");
+                    tracing::info!(id, asked, "build: what the menu's site was asked for");
+                    self.site_asks = names;
+                }
                 self.menu = Some(Kept {
                     id,
                     data,
@@ -611,6 +647,8 @@ fn menu_mode(input: BufReader<std::fs::File>, out: &Out) -> ! {
         retired: false,
         asked: Instant::now(),
         trimmed: false,
+        dark: None,
+        site_asks: Vec::new(),
     };
     std::thread::spawn(move || {
         for line in input.lines() {

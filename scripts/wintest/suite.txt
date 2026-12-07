@@ -300,8 +300,11 @@ icon-menu-verbs-opus 3 manual release icon-menu-verbs.ps1            --var Part=
 menu-rows          4   ec2    release menu-rows.ps1                  --extra @shellext
 # The same on the box with the twelve real programs (tests/real-programs.sh <box> install): their rows against the last release's too. Manual, as real-programs.
 menu-rows-programs 6   manual release menu-rows.ps1                  --extra @shellext
+# The same with dark menus in 菜单样式 Windows 11 at 150 %, as on the owner's PC, where two pictures were drawn differently (2026-12-08: 「共享」 dark grey on the dark menu, the cloud of the second 「移动到 OneDrive」 larger): Windows makes a row's picture for the mode of the process it is in, and a picture that is not made for the scale shows whether it is drawn at its own size.
+menu-rows-dark-150 6   resize release free-placement.ps1             --steps menu-rows.ps1 --extra @shellext --var Scale=150 --var Dark=1 --var Style=windows11
 # The window the menu names to the extensions has the scale of the monitor the menu opens on, as the fence had in the last release. Manual: two monitors at different scales (the steps file's head).
 menu-window-scale  1   manual release menu-window-scale.ps1          --extra @shellext
+menu-window-scale-keys 1 manual release menu-window-scale.ps1        --extra @shellext --var Keys=1
 # After feedback #275 (0.5.5): the menu of an icon is built with the flag File Explorer builds its classic menu with (CMF_ASYNCVERBSTATE), so a packaged program's command that refuses the quick question for its state has no row (Bandizip's packaged 「Bandizip」 row, which is for the Windows 11 menu), and one that answers late no longer holds the menu: its row is grey until the answer and then enabled or gone. The test command is the test extension's second class as a loose package (needs developer mode: --devmode); Explorer's own classic menu is asked first (3 of 6 checks per menu style and 2 more fail on 0.5.5: 8 of 25).
 packaged-command   3   ec2    release packaged-command.ps1           --extra @shellext --devmode
 # Feedback #269 (0.5.2): a program's handler for its own kind of file that faults is not called by the start; the menu built in the background is for one file.

@@ -9,6 +9,8 @@
 # the virtual display driver: hyperv/vdd-prep.ps1 and hyperv/vdd-two-monitors.ps1, the kit's
 # box.sh with WINTEST_NO_RDP=1), the test extension and the last release (last-release.sh):
 #   run.sh --extra target/wintest-shellext scripts/wintest/tests/menu-window-scale.ps1
+#   run.sh --extra target/wintest-shellext --var Keys=1 scripts/wintest/tests/menu-window-scale.ps1
+# (Keys=1: the menus are opened with the Menu key on the selected icon.)
 $PfAllowSlowCommands = '^ItemMenu$'
 $PfAllowModules = 'the last release builds the icon menu inside pecofence.exe and loads the test extension there'
 trap { PfTrap $_; continue }
@@ -43,7 +45,8 @@ function MwRow($fence, $scale) {
   $f = FenceGet $fence
   $x = [int]($f.windowRect.x + 50 * $scale); $y = [int]($f.windowRect.y + 80 * $scale)
   [Mon2]::Click($x, $y, $false); Start-Sleep -Milliseconds 300
-  [Mon2]::Click($x, $y, $true)
+  # --var Keys=1: the menu comes by the Menu key on the selected icon, not by a right-click.
+  if ("$Keys" -eq '1') { [G]::Press(0x5D) } else { [Mon2]::Click($x, $y, $true) }
   $m = MenuWin 15; Start-Sleep -Milliseconds 900
   if ($m -eq [IntPtr]::Zero) { return "no menu after a right-click at $x,$y" }
   $t = MenuTexts $m

@@ -972,6 +972,7 @@ impl ShellHost {
             h.send(&Request::Prewarm {
                 id,
                 paths: strings(&prewarm),
+                dark: pecofence_platform::tray::dark_menus(),
             });
         }
     }
@@ -1169,6 +1170,7 @@ impl ShellHost {
             first,
             last,
             at,
+            dark: pecofence_platform::tray::dark_menus(),
         };
         let answer = self.ask(state, key, "build", build, deadline, wait);
         let busy = matches!(&answer, Ok((_, line)) if says_busy(line)) && after_done.is_some();

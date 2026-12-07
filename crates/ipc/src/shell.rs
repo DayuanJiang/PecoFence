@@ -92,12 +92,21 @@ pub const EXIT_VERSION: i32 = 4;
 pub enum Request {
     /// Builds Windows' menu for `paths` unseen and lets go of it, so that the first menu the
     /// user asks for finds the extensions loaded. Answered by [`Line::Prewarmed`].
-    Prewarm { id: u32, paths: Vec<String> },
+    /// `dark`: as for [`Request::Build`], so that the first menu finds the mode taken.
+    Prewarm {
+        id: u32,
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        dark: bool,
+    },
     /// Builds Windows' menu for `paths` (the first is the item under the pointer) with command
     /// ids in `first..=last`; `extended`: Shift is held; `at`: the screen point the menu opens
     /// at, where the helper puts the window its menu names to the extensions (one that sizes
-    /// its icon by that window's scale then sizes it for the menu's monitor). The helper lets
-    /// go of the menu it built before. Answered by [`Line::Built`] or [`Line::Failed`].
+    /// its icon by that window's scale then sizes it for the menu's monitor); `dark`:
+    /// PecoFence's menus are dark, and the helper takes that mode for its own process before
+    /// it builds (Windows makes the picture of 「共享」 for the mode of the process it is in).
+    /// The helper lets go of the menu it built before. Answered by [`Line::Built`] or
+    /// [`Line::Failed`].
     Build {
         id: u32,
         paths: Vec<String>,
@@ -106,6 +115,8 @@ pub enum Request {
         last: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<(i32, i32)>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        dark: bool,
     },
     /// The submenu `sub` ([`Sub::id`]) of menu `menu` opens: the extensions fill it now.
     /// Answered by [`Line::Expanded`] or [`Line::Failed`].
@@ -563,6 +574,7 @@ mod tests {
                 Request::Prewarm {
                     id: 1,
                     paths: vec![r"C:\Users\a\Desktop\说明.txt".into()],
+                    dark: false,
                 },
                 r#"{"request":"prewarm","id":1,"paths":["C:\\Users\\a\\Desktop\\说明.txt"]}"#,
             ),
@@ -574,6 +586,7 @@ mod tests {
                     first: 0x1000,
                     last: 0x6FFF,
                     at: None,
+                    dark: false,
                 },
                 r#"{"request":"build","id":2,"paths":["C:\\a.txt","C:\\b.txt"],"extended":true,"first":4096,"last":28671}"#,
             ),
@@ -585,8 +598,9 @@ mod tests {
                     first: 0x1000,
                     last: 0x6FFF,
                     at: Some((-1920, 300)),
+                    dark: true,
                 },
-                r#"{"request":"build","id":5,"paths":["C:\\a.txt"],"extended":false,"first":4096,"last":28671,"at":[-1920,300]}"#,
+                r#"{"request":"build","id":5,"paths":["C:\\a.txt"],"extended":false,"first":4096,"last":28671,"at":[-1920,300],"dark":true}"#,
             ),
             (
                 Request::Expand {

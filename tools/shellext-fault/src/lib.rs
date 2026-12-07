@@ -38,6 +38,11 @@
 //!              window's scale: `PF window test (site 96)`, `PF window test (active 144)`.
 //!              Without a window QueryContextMenu adds nothing and writes why; SetSite
 //!              writes a line too
+//!   pictures.txt  (any content) three more entries whose pictures are given the ways real
+//!              extensions give them: `PF picture item 16` and `PF picture item 32` (the
+//!              entry's own bitmap, of that size at any scale) and `PF picture marks` (no
+//!              bitmap of its own, the two check mark bitmaps hold a 16 x 16 picture, as
+//!              Windows' 「共享」 and Defender's entry have theirs)
 //!   invoke-info.txt  (any content) InvokeCommand also writes a line `InvokeInfo` with what
 //!              the host passed: size, flags, window class, directory, show command, point
 //!   command.txt  how the menu command (below) answers when Windows asks for its state
@@ -162,6 +167,27 @@ unsafe extern "system" {
     fn MessageBoxW(owner: isize, text: *const u16, caption: *const u16, kind: u32) -> i32;
     #[allow(clippy::too_many_arguments)]
     fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, module: isize, param: *const c_void) -> isize;
+}
+
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn CreateDIBSection(dc: isize, info: *const BitmapHeader, usage: u32, bits: *mut *mut u8, section: isize, offset: u32) -> isize;
+}
+
+/// BITMAPINFOHEADER.
+#[repr(C)]
+struct BitmapHeader {
+    size: u32,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bits: u16,
+    compression: u32,
+    image_size: u32,
+    x_per_meter: i32,
+    y_per_meter: i32,
+    colours: u32,
+    important: u32,
 }
 
 type TimerFn = unsafe extern "system" fn(isize, u32, usize, u32);
@@ -628,6 +654,82 @@ fn menu_window() -> (isize, &'static str) {
     (unsafe { GetActiveWindow() }, "active")
 }
 
+/// A square picture of `side` pixels, 32 bits with alpha: a disc of the colour, soft at its
+/// rim. Made anew at each call and never deleted: the menu does not own its bitmaps, and a
+/// test's process is short-lived.
+fn picture(side: i32, rgb: [u8; 3]) -> isize {
+    let header = BitmapHeader {
+        size: std::mem::size_of::<BitmapHeader>() as u32,
+        width: side,
+        height: -side,
+        planes: 1,
+        bits: 32,
+        compression: 0,
+        image_size: 0,
+        x_per_meter: 0,
+        y_per_meter: 0,
+        colours: 0,
+        important: 0,
+    };
+    let mut bits: *mut u8 = std::ptr::null_mut();
+    // SAFETY: a DIB section of side * side pixels of 4 bytes, written inside its bounds.
+    unsafe {
+        let bitmap = CreateDIBSection(0, &header, 0, &mut bits, 0, 0);
+        if bitmap == 0 || bits.is_null() {
+            return 0;
+        }
+        let (centre, radius) = ((side - 1) as f32 / 2.0, side as f32 / 2.0 - 0.5);
+        for y in 0..side {
+            for x in 0..side {
+                let d = ((x as f32 - centre).powi(2) + (y as f32 - centre).powi(2)).sqrt();
+                let alpha = ((radius - d).clamp(0.0, 1.0) * 255.0) as u32;
+                let at = bits.add(((y * side + x) * 4) as usize);
+                // Blue, green, red, each premultiplied by the alpha.
+                *at = (rgb[2] as u32 * alpha / 255) as u8;
+                *at.add(1) = (rgb[1] as u32 * alpha / 255) as u8;
+                *at.add(2) = (rgb[0] as u32 * alpha / 255) as u8;
+                *at.add(3) = alpha as u8;
+            }
+        }
+        bitmap
+    }
+}
+
+/// The three entries of pictures.txt at `index`, with command ids from `first`; how many.
+fn picture_rows(menu: isize, index: u32, first: u32) -> u32 {
+    const MIIM_ID: u32 = 0x2;
+    const MIIM_CHECKMARKS: u32 = 0x8;
+    const MIIM_STRING: u32 = 0x40;
+    const MIIM_BITMAP: u32 = 0x80;
+    // Name, the entry's own bitmap, its two check mark bitmaps.
+    let rows = [
+        ("PF picture item 16", picture(16, [220, 40, 40]), 0),
+        ("PF picture item 32", picture(32, [230, 150, 20]), 0),
+        ("PF picture marks", 0, picture(16, [40, 90, 220])),
+    ];
+    for (k, (name, item, mark)) in rows.iter().enumerate() {
+        let text = wide(name);
+        let info = MenuItemInfo {
+            size: std::mem::size_of::<MenuItemInfo>() as u32,
+            mask: MIIM_ID | MIIM_STRING | MIIM_BITMAP | MIIM_CHECKMARKS,
+            kind: 0,
+            state: 0,
+            id: first + k as u32,
+            sub_menu: 0,
+            checked: *mark,
+            unchecked: *mark,
+            data: 0,
+            text: text.as_ptr(),
+            text_len: 0,
+            bitmap: *item,
+        };
+        // SAFETY: the shell's menu; the structure and its text outlive the call.
+        unsafe { InsertMenuItemW(menu, index + k as u32, 1, &info) };
+    }
+    log("QueryContextMenu", "three entries with pictures");
+    rows.len() as u32
+}
+
 unsafe extern "system" fn query_menu(
     _: This,
     menu: isize,
@@ -731,6 +833,12 @@ unsafe extern "system" fn query_menu(
         log("QueryContextMenu", &format!("an entry drawn here, text={with_text} inserted={ok}"));
         return 1;
     }
+    // The entries with pictures take the ids after the entry's own and stand below it.
+    let extra = if folder().join("pictures.txt").exists() {
+        picture_rows(menu, index, first + 1)
+    } else {
+        0
+    };
     if folder().join("needs-window.txt").exists() {
         let (window, from) = menu_window();
         if window == 0 {
@@ -738,7 +846,7 @@ unsafe extern "system" fn query_menu(
                 "QueryContextMenu",
                 "no window at the site and no active window: no entry",
             );
-            return 0;
+            return if extra > 0 { (1 + extra) as Hresult } else { 0 };
         }
         // SAFETY: plain FFI call.
         let dpi = unsafe { GetDpiForWindow(window) };
@@ -749,13 +857,13 @@ unsafe extern "system" fn query_menu(
             "QueryContextMenu",
             &format!("an entry for the window from: {from}, dpi {dpi}"),
         );
-        return 1;
+        return (1 + extra) as Hresult;
     }
     let text = wide("PF fault test");
     // SAFETY: the shell's menu; the text outlives the call.
     unsafe { InsertMenuW(menu, index, MF_BYPOSITION, first as usize, text.as_ptr()) };
-    // One command id used.
-    1
+    // One command id used, and those of the entries with pictures.
+    (1 + extra) as Hresult
 }
 
 unsafe extern "system" fn invoke(_: This, info: *const InvokeInfo) -> Hresult {
