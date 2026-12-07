@@ -2,7 +2,9 @@
 # EC2 Windows test boxes for scripts/wintest.
 #   box.sh create <name>     launch a new box (ready about 20 minutes later)
 #   box.sh up <name>         start it if stopped, wait for ssh, keep an RDP session open
-#                            (WINTEST_SIZE, default 1600x900; WINTEST_SCALE, a desktop scale %)
+#                            (WINTEST_SIZE, default 1600x900; WINTEST_SCALE, a desktop scale %);
+#                            the first time after the box started, Windows Defender takes its
+#                            security intelligence update before that (defender.ps1: 49 to 87 s)
 #   box.sh down <name>       end the RDP session and stop the instance
 #   box.sh status            state of every box
 #   box.sh ssh <name> [cmd]  PowerShell on the box as Administrator
@@ -151,6 +153,9 @@ case "${1:-}" in
       ssh_box "$name" 'query user; exit 0' 2>/dev/null | grep -q "$([ -n "${WINTEST_NO_RDP:-}" ] && echo 'pf  *console' || echo rdp-tcp)" && break
       sleep 3
     done
+    # Defender's security intelligence update of this start of the box, taken before its first
+    # job (defender.ps1 says why); its line goes to stderr.
+    ssh_box "$name" "powershell -NoProfile -EncodedCommand $(iconv -f UTF-8 -t UTF-16LE "$(dirname "$0")/defender.ps1" | base64 -w0)" 2>/dev/null | grep '^defender:' >&2
     # query user exits with 1 on Server 2025 even when it lists the session.
     ssh_box "$name" 'Stop-Service wuauserv -Force -ErrorAction SilentlyContinue; query user; exit 0' 2>/dev/null | tail -1
     ;;
