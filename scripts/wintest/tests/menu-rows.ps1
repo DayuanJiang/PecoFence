@@ -26,7 +26,6 @@
 # job's guards.
 # On a box with the twelve real programs (tests/real-programs.sh <box> install; the suite line
 # menu-rows-programs, manual) the same steps compare those programs' rows too.
-$PfAllowSlowCommands = '^ItemMenu$'
 # The last release builds Windows' part inside pecofence.exe: the test extension is loaded
 # there by that build, which is what the shell helper ended. The new build is looked at by a
 # check of its own below.
@@ -257,9 +256,12 @@ if ($has -and $dll) {
   Case 'the last release'
   MrBuild 'old' $Old
   PfQuit
-  # The guards at the end of the job judge this build: the last release's log goes beside the
-  # tables (its icon menu is built on its UI thread, which the stall guard would count).
+  # The guards at the end of the job judge this build: the last release's logs go beside the
+  # tables (its icon menu is built on its UI thread, which the stall guard would count). Its
+  # shareable log too: left where it was, it became this build's earlier log, and its line
+  # "slow command ... ItemMenu" (326 and 309 ms in two runs) was read as this build's.
   Move-Item -LiteralPath (PfLogPath) "$PfShots\app-last-release.log" -Force -ErrorAction SilentlyContinue
+  Move-Item -LiteralPath (ShareLog) "$PfShots\app-last-release.share.log" -Force -ErrorAction SilentlyContinue
   Case 'this build'
   MrBuild 'new' $PfBin
   # The module guard's rule, for this build's process alone: nothing from outside its own
