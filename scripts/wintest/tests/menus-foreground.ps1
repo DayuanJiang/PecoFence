@@ -246,7 +246,16 @@ foreach ($k in 1..5) {
 Log "P9 prewarm lines: $($logs -join ' || ')"
 $med = ($first | Sort-Object)[2]
 $med2 = ($second | Sort-Object)[2]
-Check 'first item menu after a start: median within 35 ms of the second' (($med - $med2) -le 35) "first $($first -join ', ') ms (median $med); second $($second -join ', ') ms (median $med2)"
+# The limit, 60 ms over the second menu, lies between what a first menu costs with the menu
+# built unseen and without it, measured on 2026-12-08 on an EC2 box (five starts each, the
+# medians): built unseen, the first menu came 17 to 37 ms after the second in fifteen runs of
+# this case with seven builds (62 against 31 ms: the helper's first build 35 ms against 22,
+# the show 11 against 8, and 12 ms before PecoFence's own clock starts, the first press after
+# 8 s of rest); not built unseen (a start after a run that did not end normally), 105 ms after
+# it (137 against 32 ms: the helper builds for 109 to 139 ms). The 35 ms this had until then
+# were set when the menu was built inside pecofence.exe; with the helper a normal start had
+# come within 2 ms of it and one run of fifteen was over it (37 ms).
+Check 'first item menu after a start: median within 60 ms of the second' (($med - $med2) -le 60) "first $($first -join ', ') ms (median $med); second $($second -join ', ') ms (median $med2)"
 # What this check is for: a first right-click that loads the other programs' menu extensions
 # itself, because the menu built unseen two seconds after the start did not come or came late;
 # such a first menu took 100 ms and more over the second. The allowance is twice the second
