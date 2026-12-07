@@ -1909,17 +1909,7 @@ impl AppState {
                 .and_then(|names| names.get(&entry.file_name.to_lowercase()))
                 .cloned()
                 .or_else(|| shell::display_name(&entry.path))
-                .unwrap_or_else(|| {
-                    let stem = Path::new(&entry.file_name)
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| entry.file_name.clone());
-                    if entry.is_folder {
-                        entry.file_name.clone()
-                    } else {
-                        stem
-                    }
-                });
+                .unwrap_or_else(|| plain_name(entry));
             let item = Item {
                 id: uuid::Uuid::new_v4(),
                 key: key.clone(),
@@ -2896,9 +2886,8 @@ impl AppState {
         item.path = Some(new.to_string_lossy().into_owned());
         item.is_folder = is_folder;
         item.display_name = shell::display_name(new).unwrap_or_else(|| {
-            new.file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default()
+            let file_name = new.file_name().unwrap_or_default().to_string_lossy();
+            plain_file_name(&file_name, is_folder)
         });
         let (icon_key, _) = crate::icons::icon_key_for(new, is_folder, item.mtime);
         item.icon_key = icon_key;
@@ -4122,14 +4111,23 @@ pub(crate) fn entry_display_name(entry: &DesktopEntry) -> String {
 
 /// A folder entry's file name, a file's without its extension.
 fn plain_name(entry: &DesktopEntry) -> String {
-    if entry.is_folder {
-        entry.file_name.clone()
-    } else {
-        Path::new(&entry.file_name)
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| entry.file_name.clone())
+    plain_file_name(&entry.file_name, entry.is_folder)
+}
+
+/// The name shown for a file or folder the shell gave no name for: a folder's whole name, a
+/// file's without its extension. A name that ends in a dot or a space has no extension, and
+/// Explorer shows it whole. The shell cannot be asked for such a path (it reads `notes...` as
+/// `notes`), and `Path::file_stem` took the last dot for the start of an empty extension: the
+/// file showed as `notes..` when it arrived alone or was renamed, and as `notes...` when it
+/// was listed with its folder.
+fn plain_file_name(file_name: &str, is_folder: bool) -> String {
+    if is_folder || file_name.ends_with(['.', ' ']) {
+        return file_name.to_string();
     }
+    Path::new(file_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| file_name.to_string())
 }
 
 /// The runtime item of a folder portal's entry or a smart fence's result; `display_name` when
@@ -5318,6 +5316,17 @@ mod tests {
         let moved = add_item(&mut state, other, "1");
         assert_eq!(state.move_items(&[moved], fence), 1);
         assert_eq!(names(&state, fence), ["a", "b", "d", "c", "0", "e", "1"]);
+    }
+
+    #[test]
+    fn a_name_that_ends_in_dots_or_a_space_is_shown_whole() {
+        assert_eq!(plain_file_name("notes...", false), "notes...");
+        assert_eq!(plain_file_name("notes.", false), "notes.");
+        assert_eq!(plain_file_name("notes ", false), "notes ");
+        assert_eq!(plain_file_name("notes.txt", false), "notes");
+        assert_eq!(plain_file_name("pack.tar.gz", false), "pack.tar");
+        assert_eq!(plain_file_name(".hidden", false), ".hidden");
+        assert_eq!(plain_file_name("dir.v2", true), "dir.v2");
     }
 
     #[test]
