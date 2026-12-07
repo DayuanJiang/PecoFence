@@ -290,7 +290,10 @@ if ($Part -eq 'start') {
     $stuck = $k -ge 2
     Case "P2 start $k while Explorer adds 1400 files$(if ($stuck) { ' and its desktop is stuck 15 s' })"
     XClean 'xs-'
-    # Windows shows its icons when PecoFence starts (sign-in): Explorer draws the new ones.
+    # Windows shows its icons when PecoFence starts (sign-in): Explorer draws the new ones. The
+    # quit of the run before handed Explorer the request to show them and did not wait for it:
+    # a toggle of the steps on top of that one would hide them again.
+    for ($i = 0; $i -lt 75 -and -not [W]::IconsVisible(); $i++) { Start-Sleep -Milliseconds 200 }
     if (-not [W]::IconsVisible()) { [W]::ToggleIcons() }
     for ($i = 0; $i -lt 100 -and -not [W]::IconsVisible(); $i++) { Start-Sleep -Milliseconds 200 }
     Start-Sleep -Seconds 15
@@ -302,18 +305,23 @@ if ($Part -eq 'start') {
     $env:PECOFENCE_INSTANCE = $PfInst; $env:RUST_LOG = 'pecofence=debug'
     [IO.File]::WriteAllLines("$PfRun\script.txt", @('sleep 3600000'), (New-Object Text.UTF8Encoding($false)))
     if ($stuck) { $etid = [Th]::UiThread([G]::FindWindowW('Progman', [NullString]::Value)); $null = [Xw]::Freeze($etid, 15000, 0, 0); Start-Sleep -Milliseconds 300 }
-    # With Explorer's desktop stopped by the steps the start waits for it, by design: 1.5 s for the
-    # places of Windows' own icons before the fences show (a start of 2.1 s seen). The stretch
-    # is the start alone; the fences' answers after it are this part's own checks.
-    if ($stuck) { PfStallBegin 'the steps stop Explorer''s desktop thread for 15 s from just before this start: the start waits its 1.5 s for the places of Windows'' icons' }
+    # A first start each time (no saved places of the loose icons): the fences wait for the
+    # places Windows has its icons at, 1.5 s at most, before they show. The UI thread stood in
+    # that wait; now the start hands it to the message loop, and the command line is answered
+    # meanwhile. No stretch is marked: a stall of the UI thread fails the part.
+    Get-ChildItem "$PfApp\config" -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     $t = [Diagnostics.Stopwatch]::StartNew()
     Start-Process "$PfApp\pecofence.exe" -ArgumentList '--portable', '--test-script', "$PfRun\script.txt" -WorkingDirectory $PfApp
-    $fw = [IntPtr]::Zero
+    $fw = [IntPtr]::Zero; $cliAt = -1
     while ($t.Elapsed.TotalSeconds -lt 40 -and $fw -eq [IntPtr]::Zero) {
       $fw = @([W]::Tops('PecoFence.Fence') | Where-Object { [G]::IsWindowVisible($_) }) | Select-Object -First 1
-      if (-not $fw) { $fw = [IntPtr]::Zero; Start-Sleep -Milliseconds 20 }
+      if (-not $fw) {
+        $fw = [IntPtr]::Zero
+        # The first answer of the command line: it comes once the start's own work is done.
+        if ($cliAt -lt 0) { $null = XTimed --timeout 150 status; if ("$($script:XOut)" -match 'itemCount') { $cliAt = $t.ElapsedMilliseconds } }
+        else { Start-Sleep -Milliseconds 20 }
+      }
     }
-    if ($stuck) { Start-Sleep -Milliseconds 300; PfStallEnd }
     $shownAt = $t.ElapsedMilliseconds
     # The CLI's requests are posted to the UI thread, like input: answered once it is free.
     $lat = @(); $slowUntil = 0
@@ -339,6 +347,13 @@ if ($Part -eq 'start') {
     Log "P2 $line"
     Log "P2 fade: $(($fade | ForEach-Object { $_ -replace '^\S+\s+', '' }) -join ' | ')"
     Check "P2 $k the fences answer within 1 s of showing" ($max -lt 1000) $line
+    # The start that waited for Windows' icon places says so in the log; it must not have kept
+    # the UI thread: the command line was answered before the fences showed.
+    $waitLine = "$(@(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'free placement: Windows desktop read waited for before the fences show' }) | Select-Object -First 1)" -replace '^\S+\s+\S+\s+', ''
+    $handed = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'the fences show when it has, the UI thread does not wait' }).Count
+    $startLine = "$(@(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'startup done ms=' }) | Select-Object -First 1)" -replace '^\S+\s+\S+\s+', ''
+    $waitedMs = if ($waitLine -match 'waited_ms=(\d+)') { [int]$Matches[1] } else { 0 }
+    Check "P2 $k a start that waits for the places of Windows' icons answers the command line meanwhile" ($waitedMs -lt 300 -or ($handed -ge 1 -and $cliAt -ge 0 -and $cliAt -lt $shownAt - 300)) "first answer of the command line after $cliAt ms, first fence shown after $shownAt ms; $waitLine; handed to the message loop: $handed; $startLine"
     Check "P2 $k the Windows icons end up hidden" (-not $icons) $line
     PfQuit
   }

@@ -20,10 +20,13 @@ pub(super) const TIMER_WINDOWS_PLACES: usize = 84;
 const READ_FOR: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_millis(500);
 const GIVE_UP: Duration = Duration::from_secs(25);
-/// How long the start waits for the places before the fences show, so the icons do not stand
-/// in their columns for a frame and then jump. Explorer answers in a few ms; at sign-in, with
-/// no desktop yet, the fences show after this wait and the read goes on.
+/// How long the fences wait for the places before they show, so the icons do not stand in
+/// their columns for a frame and then jump. Explorer answers in a few ms; at sign-in, with no
+/// desktop yet, the fences show after this wait and the read goes on.
 const BEFORE_SHOW: Duration = Duration::from_millis(1500);
+/// How much of that wait the start spends on the UI thread, for the answer that comes within
+/// a few ms; the rest of it the start is handed to the message loop (`App::start_rest`).
+const BEFORE_SHOW_ON_UI: Duration = Duration::from_millis(50);
 
 /// What the worker found, and after how many reads and how long.
 type Answer = (
@@ -163,24 +166,51 @@ impl App {
         }
     }
 
-    /// At startup, before the fences show (and Windows' icons are hidden): waits up to
-    /// [`BEFORE_SHOW`] for a read in progress and takes its answer.
-    pub(super) fn windows_places_before_show(&mut self) {
-        if !matches!(self.windows_places.state, Stage::Reading(_)) {
-            return;
-        }
+    /// At startup, before the fences show (and Windows' icons are hidden): waits
+    /// [`BEFORE_SHOW_ON_UI`] for a read in progress and takes its answer. True when Explorer
+    /// has not answered by then: the caller keeps the rest of the start (`App::start_rest`),
+    /// which goes on when the answer is in or [`BEFORE_SHOW`] is over (`start_goes_on`). The
+    /// UI thread waited the whole 1.5 s here.
+    pub(super) fn windows_places_before_show(&mut self) -> bool {
+        let Stage::Reading(since) = self.windows_places.state else {
+            return false;
+        };
         let started = Instant::now();
         let mut answered = false;
-        while !answered && started.elapsed() < BEFORE_SHOW {
+        while !answered && started.elapsed() < BEFORE_SHOW_ON_UI {
             std::thread::sleep(Duration::from_millis(5));
             answered = self.windows_places.slot.lock().is_ok_and(|s| s.is_some());
         }
+        if answered {
+            tracing::info!(
+                answered,
+                waited_ms = started.elapsed().as_millis(),
+                "free placement: Windows desktop read waited for before the fences show"
+            );
+            self.finish_windows_places();
+            return false;
+        }
+        let left = BEFORE_SHOW.saturating_sub(since.elapsed()).as_millis() as u32;
+        tracing::info!(
+            left_ms = left,
+            "free placement: Explorer has not answered the Windows desktop read yet; the fences show when it has, the UI thread does not wait"
+        );
+        window::set_timer(self.control.hwnd(), TIMER_WINDOWS_PLACES, left.max(1));
+        true
+    }
+
+    /// The rest of the start that waited for Windows' icon places goes on: the fences show,
+    /// with the places (`answered`) or, after [`BEFORE_SHOW`], without them.
+    fn start_goes_on(&mut self, answered: bool) {
+        let Some(rest) = self.start_rest.take() else {
+            return;
+        };
         tracing::info!(
             answered,
-            waited_ms = started.elapsed().as_millis(),
+            waited_ms = rest.waited.map_or(0, |t| t.elapsed().as_millis()),
             "free placement: Windows desktop read waited for before the fences show"
         );
-        self.finish_windows_places();
+        self.finish_start(rest);
     }
 
     /// `TIMER_WINDOWS_PLACES`: the worker's answer, or the end of the wait for it. 「桌面」 then
@@ -198,9 +228,11 @@ impl App {
             .and_then(|mut s| s.take());
         let next = match answer {
             None if since.elapsed() < GIVE_UP => {
-                // Woken early: wait out the rest.
+                // Woken early, or the start's wait for the places is over: wait out the rest.
                 let left = GIVE_UP.saturating_sub(since.elapsed()).as_millis() as u32;
                 window::set_timer(self.control.hwnd(), TIMER_WINDOWS_PLACES, left.max(1));
+                // The fences show without the places; the icons take them when the read comes.
+                self.start_goes_on(false);
                 return;
             }
             None => {
@@ -222,8 +254,10 @@ impl App {
             }
             Some((Ok(read), tries, took)) => Stage::Read(self.windows_places_of(read, tries, took)),
         };
+        let answered = matches!(next, Stage::Read(_));
         self.windows_places.state = next;
         self.arrange_desktop_fence();
+        self.start_goes_on(answered);
     }
 
     /// The places of the icons PecoFence knows, by item. Windows lists every desktop icon,

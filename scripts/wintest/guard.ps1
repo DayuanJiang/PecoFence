@@ -7,10 +7,6 @@
 # PecoFence's own start is judged by its line "startup done ms=N" against $GuardStartMs (1 s; a
 # start takes 0.2 to 0.45 s, the first one on a box fresh from its image more): the hang watch
 # runs from 0.05 s into the start, and a start slower than $GuardMs is no frozen window.
-# A start that waited for the places of Windows' desktop icons before the fences show (Explorer
-# busy; the program's line "free placement: Windows desktop read waited for before the fences
-# show ... waited_ms=N") gets that wait on top of the limit, 1,500 ms at most: the designed
-# wait, a limit of the guard and no fix.
 # A steps file that stalls the UI thread on purpose marks the stretch in which it does: PfStallBegin
 # 'why' before the steps that crash, hang or hold something the UI thread waits for, PfStallEnd
 # after them. A stall or a slow command that begins inside a marked stretch is logged with the
@@ -134,7 +130,6 @@ function GuardFindings() {
   $script:GuardWaits = @()
   $lines = @(PfLogAll)
   $lockWait = 0
-  $placesWait = 0
   $dialogOpen = ''
   $warpSeen = ''
   for ($i = 0; $i -lt $lines.Count; $i++) {
@@ -143,8 +138,6 @@ function GuardFindings() {
     if ($l -match 'hang watch started') { $dialogOpen = ''; $warpSeen = '' }
     # What the start that follows waited for its locked configuration files.
     if ($l -match ': config files held open by another program at load; waited waited_ms=(\d+)') { $lockWait = [int]$Matches[1] }
-    # What the start that follows waited for the places of Windows' desktop icons (1.5 s by design).
-    if ($l -match ': free placement: Windows desktop read waited for before the fences show .*waited_ms=(\d+)') { $placesWait = [math]::Min([int]$Matches[1], 1500) }
     if ($l -match 'UI thread not responding ms=\d+ command="?([^" ]+)') {
       $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $mods = @(); $warp = $false
       $scriptWait = -1; $exitAt = ''; $afterEnd = $false
@@ -260,14 +253,12 @@ function GuardFindings() {
         $found += "command $name took $([math]::Round($took)) ms"
       }
     } elseif ($l -match ': startup done ms=(\d+)') {
-      $took = [int]$Matches[1]; $waited = $lockWait; $lockWait = 0; $places = $placesWait; $placesWait = 0
+      $took = [int]$Matches[1]; $waited = $lockWait; $lockWait = 0
       $why = if ($took -ge $GuardStartMs) { GuardExpected $l $took $true } else { '' }
       if ($why) {
         $script:GuardWaits += "a start took $took ms, in a stretch the steps marked: $why"
       } elseif ($PfAllowLockedStart -and $waited -gt 0 -and $took -ge $GuardStartMs -and $took - $waited -lt $GuardStartMs) {
         $script:GuardWaits += "a start took $took ms, of which it waited $waited ms for its locked configuration files: a wait by design, no slow start; $PfAllowLockedStart"
-      } elseif ($places -gt 0 -and $took -ge $GuardStartMs -and $took - $places -lt $GuardStartMs) {
-        $script:GuardWaits += "a start took $took ms, of which it waited $places ms for the places of Windows' desktop icons before the fences show: the designed wait while Explorer is busy, 1.5 s at most; a limit of the guard, no fix"
       } elseif ($took -ge $GuardStartMs) {
         $found += "the start took $took ms (limit $GuardStartMs)"
       }

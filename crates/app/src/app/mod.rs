@@ -419,6 +419,18 @@ struct BesideDrop {
     claimed: Vec<PathBuf>,
 }
 
+/// What the start still has to do from the moment the fences show (`App::finish_start`), kept
+/// while that moment waits for Explorer's answer about Windows' icon places.
+struct StartRest {
+    args: Args,
+    started: Instant,
+    after_explorer_s: Option<f64>,
+    startup_snapshot: Option<wallpaper::WallpaperSnapshot>,
+    desktops_differ: Rc<Cell<bool>>,
+    /// Since when the fences wait for that answer; None: they showed within `create`.
+    waited: Option<Instant>,
+}
+
 pub struct Args {
     pub light: bool,
     pub dark: bool,
@@ -829,6 +841,9 @@ pub struct App {
     /// What waits for Explorer's answer to a show or hide of its desktop icons
     /// (`after_icons_answer`).
     icons_then: Option<IconsThen>,
+    /// The rest of the start, while the fences wait for Windows' icon places
+    /// (`windows_places_before_show`).
+    start_rest: Option<StartRest>,
     /// A paste through the shell waiting for the App to be free (`paste_shell_items`).
     shell_paste: Option<items::ShellPaste>,
     /// 在哪个虚拟桌面显示 (see `vdesktops.rs`): whether the virtual-desktop poll runs, and (a
@@ -2674,6 +2689,7 @@ impl App {
             hotkeys_paused: false,
             windows_desktop: false,
             icons_then: None,
+            start_rest: None,
             shell_paste: None,
             desktop_poll: false,
             vd_poll_only: false,
@@ -2961,8 +2977,49 @@ impl App {
             app.create_portal(PathBuf::from(folder), cx, cy, None);
         }
         // 自由摆放 with no saved cells reads Windows' icon places: taken before the fences show,
-        // so the icons do not jump into them.
-        app.windows_places_before_show();
+        // so the icons do not jump into them. Explorer answers within a few ms as a rule. When
+        // it does not (it is busy, or has no desktop yet at a sign-in), the rest of the start
+        // waits for the answer, 1.5 s at most, without this thread: it stood in that wait
+        // before, with the tray icon and the command line unanswered.
+        let mut rest = StartRest {
+            args,
+            started,
+            after_explorer_s,
+            startup_snapshot,
+            desktops_differ,
+            waited: None,
+        };
+        if app.windows_places_before_show() {
+            // What the start itself had to do is done; the line stands here so that its
+            // time is the start's own, and the fences' show gets a line of its own.
+            tracing::info!(
+                ms = started.elapsed().as_millis() as u64,
+                windows = app.fences.len(),
+                icons_hidden = pecofence_platform::shell_icons::desktop_icons_hidden(),
+                fences_wait = true,
+                "startup done"
+            );
+            rest.waited = Some(Instant::now());
+            app.start_rest = Some(rest);
+        } else {
+            app.finish_start(rest);
+        }
+        *cell.borrow_mut() = Some(app);
+        Ok(cell)
+    }
+
+    /// The start from the moment the fences show: at once in `create`, or when Explorer has
+    /// answered the read of Windows' icon places that the fences wait for (`start_goes_on`).
+    fn finish_start(&mut self, rest: StartRest) {
+        let StartRest {
+            args,
+            started,
+            after_explorer_s,
+            startup_snapshot,
+            desktops_differ,
+            waited,
+        } = rest;
+        let app = self;
         if let Some(a) = app.anchor.borrow_mut().as_mut() {
             a.reanchor("startup");
         }
@@ -3094,12 +3151,20 @@ impl App {
                 window::set_timer(app.control.hwnd(), TIMER_TEST, 50);
             }
         }
-        tracing::info!(
-            ms = started.elapsed().as_millis() as u64,
-            windows = app.fences.len(),
-            icons_hidden = pecofence_platform::shell_icons::desktop_icons_hidden(),
-            "startup done"
-        );
+        match waited {
+            None => tracing::info!(
+                ms = started.elapsed().as_millis() as u64,
+                windows = app.fences.len(),
+                icons_hidden = pecofence_platform::shell_icons::desktop_icons_hidden(),
+                "startup done"
+            ),
+            Some(since) => tracing::info!(
+                ms = started.elapsed().as_millis() as u64,
+                waited_ms = since.elapsed().as_millis() as u64,
+                windows = app.fences.len(),
+                "start: the fences show, after the wait for the Windows desktop's icon places"
+            ),
+        }
         app.begin_usage(&args, after_explorer_s);
         // The first item menu would load every installed program's menu extensions while the
         // user waits for it: load them in the background once things have settled. Not after a
@@ -3158,8 +3223,6 @@ impl App {
                 Err(e) => tracing::warn!(error = %e, "memstats failed"),
             }
         }
-        *cell.borrow_mut() = Some(app);
-        Ok(cell)
     }
 
     fn schedule_save(&self) {
