@@ -74,9 +74,12 @@ PecoFence first; both builds share the single-instance mutex.
   after all the run goes on as 0.5.6 did. The log folder (`%LOCALAPPDATA%\PecoFence`) is left
   to Windows' rule as before: the package's `LocalCache\Local` when the Store edition was the
   first to start, the real folder when another edition's log was there first.
-  Checks with a loose package: `scripts/wintest/tests/config-one-place.ps1`. Still to check
-  with the Store-signed package before a release: the same three points (the real folder
-  made by a child process, a new file landing in it, the rename inside the package folder).
+  Checks with a loose package: `scripts/wintest/tests/config-one-place.ps1`. Checked
+  2026-12-07 with the Store-signed package (0.5.5.0 installed from the Microsoft Store, Windows 11
+  build 26300): a child process of the packaged `pecofence.exe` has no package identity and
+  makes its folder in the real `%APPDATA%`; this build, started inside that package's context
+  (`Invoke-CommandInDesktopPackage`), renamed the folder in the package, and its probe file and
+  its copies landed in the real folder; the published 0.5.5 then read and saved there.
 
 ## Submission checklist (Partner Center)
 
