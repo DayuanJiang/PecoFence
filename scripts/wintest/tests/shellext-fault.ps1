@@ -415,6 +415,11 @@ if ($dll -and $Part -match 'F') {
   $gone = $false
   for ($i = 0; $i -lt 50 -and -not $gone; $i++) { Start-Sleep -Milliseconds 200; $gone = -not (Test-Path -LiteralPath $folder) }
   Check 'F the next Delete on that folder works' $gone ''
+  # The fence takes the folder out when the helper's answer is in, up to 0.2 s after the folder left the
+  # disk, and its other icons glide into the place for a quarter of a second. A right-click made 70 ms after
+  # that (m33 on bin-71) fell between the icon that was leaving and the one that was coming and brought the
+  # fence's own menu; 118 ms after it, in a run before, the icon was there.
+  Start-Sleep -Milliseconds 700
   $titles = @(@(PfJson fence list) | ForEach-Object { $_.title }) -join ', '
   $p = CellPt 'SxM' 0
   [G]::RClick($p[0], $p[1])
