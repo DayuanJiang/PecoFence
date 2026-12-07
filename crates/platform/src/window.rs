@@ -1211,6 +1211,153 @@ pub fn claim_foreground(hwnd: HWND) -> bool {
     }
 }
 
+/// How [`claim_foreground_from_shell`] went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellClaim {
+    /// Windows gave the foreground at once, as over any ordinary window.
+    Granted,
+    /// Refused with an ordinary window in front: nothing more was tried.
+    Refused,
+    /// A window of Windows' shell was in front and gave the foreground when asked; nothing was
+    /// sent to it.
+    HandedOver,
+    /// A window of Windows' shell was in front: it was closed with Esc and the foreground taken.
+    ShellClosed,
+    /// A window of Windows' shell was in front and still is: a key stayed held, or Esc did not
+    /// close it.
+    ShellStayed,
+}
+
+/// The foreground for a window that the user's own key opened (a hotkey), also while the
+/// Start menu, Search, the notification center or Quick settings is in front.
+///
+/// Windows gives the program whose hotkey was pressed the foreground over any ordinary
+/// window, and refuses it over a window of its own shell (the bands above the ordinary one,
+/// `desktop::window_band`). Measured on build 26100 with the Start menu, Search and the
+/// notification center in front: SetForegroundWindow fails inside the hotkey's own message
+/// (error 1300) and on another thread, after an injected mouse event or Alt key, with the
+/// input queues attached (refused, error 5), through SwitchToThisWindow, SetActiveWindow, a
+/// minimize and restore, SC_HOTKEY and UI Automation. PowerToys Run has the same and leaves
+/// it ("Start menu is special ... we can't steal focus from it", PowerToys issue 8192). The
+/// shell window has to close first, and it closes at Esc, as when the user presses it: 5 to
+/// 30 ms later another window is in front and the foreground is granted.
+///
+/// So: the usual claim first. Refused with a shell window in front that is no CoreWindow,
+/// the window is asked to hand the foreground over (SC_HOTKEY). Else this waits until no key
+/// is held (with Ctrl or Alt still down an injected Esc would be Ctrl+Esc, which opens the
+/// Start menu, or Alt+Esc, which goes to the next window), sends that window one Esc and asks
+/// for the foreground again until Windows gives it. One Esc: a second one would go to the
+/// window that comes to the front next (the taskbar once Quick settings closed). A toast that
+/// has the foreground does not close at Esc and stays. It waits (up to 1 s for the keys, 1 s
+/// for the foreground): call it off the UI thread.
+pub fn claim_foreground_from_shell(hwnd: HWND) -> ShellClaim {
+    use crate::desktop::{class_name, foreground_window, window_band};
+    use std::time::{Duration, Instant};
+    const KEYS_UP: Duration = Duration::from_millis(1000);
+    const CLOSES: Duration = Duration::from_millis(1000);
+    let ours = || foreground_window() == hwnd;
+    if claim_foreground(hwnd) || ours() {
+        return ShellClaim::Granted;
+    }
+    let front = foreground_window();
+    let band = window_band(front);
+    let class = class_name(front);
+    // Hidden by Windows itself for now (a shell window that is coming up or is put away).
+    let cloaked = crate::desktop::is_cloaked(front);
+    if band <= 1 {
+        tracing::info!(%class, band, "foreground for a hotkey's window: refused with an ordinary window in front");
+        return ShellClaim::Refused;
+    }
+    // A shell window that is an ordinary window of Explorer's is asked to hand the foreground
+    // over, with the system command Windows itself sends for a window's hot key: the thread
+    // that has the foreground may give it away. The window that holds the keyboard after a
+    // sign-in while nothing is open (StartAndCortanaFocusHoldingTank, no size) does, 5 to 6 ms
+    // later, and at an Esc it does nothing; Quick settings does, and closes. The windows of
+    // the Start menu, Search and the notification center (CoreWindow) do not answer it.
+    if class != "Windows.UI.Core.CoreWindow" {
+        const HANDS_OVER: Duration = Duration::from_millis(80);
+        const SC_HOTKEY: usize = 0xF150;
+        post_message(front, WM_SYSCOMMAND as u32, SC_HOTKEY, hwnd.0 as isize);
+        let asked = Instant::now();
+        while asked.elapsed() < HANDS_OVER && !ours() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let got = ours();
+        tracing::info!(%class, band, cloaked, got, ms = asked.elapsed().as_millis() as u64, "foreground for a hotkey's window: the window of Windows' shell in front was asked to hand it over");
+        if got {
+            return ShellClaim::HandedOver;
+        }
+    }
+    // The modifiers, and the keys a hotkey is made of (a held Space would repeat into the
+    // shell window's search box). The input method's mode keys are left out: some keyboards
+    // report them as down for good.
+    let held = || {
+        let keys = [0x10u32, 0x11, 0x12, 0x5B, 0x5C].into_iter();
+        let mut keys = keys
+            .chain(0x20..=0x5A)
+            .chain(0x60..=0x87)
+            .chain(0xBA..=0xDF);
+        keys.find(|&vk| key_down_async(vk))
+    };
+    let began = Instant::now();
+    let mut key = held();
+    while key.is_some() && began.elapsed() < KEYS_UP {
+        std::thread::sleep(Duration::from_millis(10));
+        key = held();
+    }
+    let keys_ms = began.elapsed().as_millis() as u64;
+    if let Some(vk) = key {
+        tracing::info!(%class, band, cloaked, vk, keys_ms, "foreground for a hotkey's window: a window of Windows' shell is in front and a key stays held; it keeps the keyboard");
+        return ShellClaim::ShellStayed;
+    }
+    // The window this is for went away meanwhile (the hotkey pressed again while its keys were
+    // held), or the person closed the shell window: nothing is sent.
+    if !crate::desktop::is_visible(hwnd) {
+        tracing::info!(%class, band, keys_ms, "foreground for a hotkey's window: the window is gone; the window of Windows' shell stays");
+        return ShellClaim::Refused;
+    }
+    let closing = Instant::now();
+    let cloaked_at_esc = crate::desktop::is_cloaked(front);
+    let mut escapes = 0;
+    if foreground_window() == front {
+        // SAFETY: plain FFI calls; one Esc press and release, which go to the window in front.
+        unsafe {
+            keybd_event(VK_ESCAPE as u8, 0, 0, 0);
+            keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP as u32, 0);
+        }
+        escapes = 1;
+    }
+    // The claim itself says when Windows gives the foreground, whatever is in front then:
+    // another window (the usual case, 5 to 30 ms later, 0.2 s where the Start menu closes with
+    // an animation), the taskbar still in a band of the shell (once Quick settings closed), or
+    // the very window of the Start menu, hidden by now but left with the foreground (the
+    // first Start menu of a session on Windows 11 26300). So the claim is asked again until
+    // it is granted; what was in front when it was, and whether that window was hidden, is
+    // logged.
+    let mut got = false;
+    let mut hidden_at = None;
+    let mut asked = 0;
+    while !got && closing.elapsed() < CLOSES {
+        std::thread::sleep(Duration::from_millis(if asked < 10 { 5 } else { 20 }));
+        if hidden_at.is_none() && foreground_window() == front && crate::desktop::is_cloaked(front)
+        {
+            hidden_at = Some(closing.elapsed().as_millis() as u64);
+        }
+        got = claim_foreground(hwnd) || ours();
+        asked += 1;
+    }
+    let got_ms = closing.elapsed().as_millis() as u64;
+    let after = foreground_window();
+    tracing::info!(%class, band, cloaked, cloaked_at_esc, keys_ms, escapes, ?hidden_at, asked, got_ms, got, same_window = after == front, after = %class_name(after), "foreground for a hotkey's window: a window of Windows' shell was in front and got Esc");
+    if got {
+        ShellClaim::ShellClosed
+    } else if after == front {
+        ShellClaim::ShellStayed
+    } else {
+        ShellClaim::Refused
+    }
+}
+
 pub fn set_coalescable_timer(hwnd: HWND, id: usize, interval_ms: u32, tolerance_ms: u32) {
     // SAFETY: plain FFI call.
     unsafe {

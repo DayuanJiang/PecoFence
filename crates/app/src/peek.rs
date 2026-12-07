@@ -119,32 +119,96 @@ pub struct PeekOverlay {
     started: Instant,
 }
 
+/// How the primary dimmer gets the keyboard (`hand_focus`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    /// The Peek opens: Windows gives the foreground to the program a hotkey or a click went to.
+    Opening,
+    /// The Peek opens at a key of the user's (its hotkey, Ctrl twice, a plugin's shortcut): as
+    /// `Opening`, and a window of Windows' shell in front, which keeps the foreground against
+    /// every call, is closed first (`window::claim_foreground_from_shell`).
+    OpeningByKey,
+    /// Another window has the foreground by now, so the foreground lock is passed first
+    /// (`claim_foreground`), and the outcome is logged.
+    Again,
+}
+
+/// How many times the Peek is taking the keyboard right now (`hand_focus`): until that is
+/// done, what comes to the front is no move away from the Peek. Closing the Start menu for
+/// the Peek brings the window under it to the front for a moment, and Windows gives the
+/// desktop the foreground once more some milliseconds after the Start menu closed.
+static TAKING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Whether the Peek is still taking the keyboard (`TAKING`).
+pub fn taking_foreground() -> bool {
+    TAKING.load(std::sync::atomic::Ordering::Relaxed) > 0
+}
+
+/// The UI thread has a focus thread's word that it is done. Only then is that taking over:
+/// SetForegroundWindow returns before this thread has taken the activation, and a change of
+/// the window in front that is handled in between found no window of the Peek in front yet
+/// (2 of 3 runs ended the Peek the moment the Start menu had closed for it; 1 of 12 when
+/// only the first taking was waited for and the desktop came to the front a second time).
+pub fn taking_done(shell_closed: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let _ = TAKING.try_update(Relaxed, Relaxed, |n| n.checked_sub(1));
+    if shell_closed {
+        SHELL_CLOSED.with(|at| at.set(Some(Instant::now())));
+    }
+}
+
+thread_local! {
+    /// When the Peek last got the keyboard by closing a window of Windows' shell (UI thread).
+    static SHELL_CLOSED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the Peek got the keyboard by closing the Start menu or another window of Windows'
+/// shell less than `within` ago. Windows then brings the window that was under it to the
+/// front, once as it closes and once more when its closing is through (some 20 ms after the
+/// Peek had the keyboard on Windows 11 26300, where the Start menu takes 0.2 s to close):
+/// that is no move of the user's away from the Peek.
+pub fn shell_closed_within(within: Duration) -> bool {
+    SHELL_CLOSED.with(|at| at.get().is_some_and(|at| at.elapsed() < within))
+}
+
 /// Takes the keyboard on the primary dimmer so Esc works. SetForegroundWindow can block while
 /// Windows hands focus between input queues, so it runs off the UI thread. Once it completes
-/// the app restores the fence block above the activated topmost dimmer. `again`: another
-/// window has the foreground by now, so the foreground lock is passed first
-/// (`claim_foreground`), and the outcome is logged.
-fn hand_focus(dimmer: HWND, control: HWND, again: bool) {
+/// the app restores the fence block above the activated topmost dimmer.
+fn hand_focus(dimmer: HWND, control: HWND, how: Focus) {
     let dimmer = dimmer.0 as usize;
     let control = control.0 as usize;
+    TAKING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let spawned = std::thread::Builder::new()
         .name("pecofence-peek-focus".into())
         .spawn(move || {
             let h = HWND(dimmer as *mut core::ffi::c_void);
-            if again {
-                let ok = window::claim_foreground(h);
-                tracing::info!(ok, "peek took the keyboard back");
-            } else {
-                window::bring_to_front(h);
+            let mut shell_closed = false;
+            match how {
+                Focus::Again => {
+                    let ok = window::claim_foreground(h);
+                    tracing::info!(ok, "peek took the keyboard back");
+                }
+                Focus::OpeningByKey => {
+                    let claim = window::claim_foreground_from_shell(h);
+                    tracing::info!(?claim, "peek opened by a key: the keyboard");
+                    shell_closed = matches!(
+                        claim,
+                        window::ShellClaim::ShellClosed | window::ShellClaim::HandedOver
+                    );
+                }
+                Focus::Opening => window::bring_to_front(h),
             }
+            // 1: this taking of the keyboard is done; 2: and a window of Windows' shell was
+            // closed for it (`taking_done`).
             window::post_message(
                 HWND(control as *mut core::ffi::c_void),
                 WM_APP_PEEK_FOCUSED,
                 dimmer,
-                0,
+                1 + isize::from(shell_closed),
             );
         });
     if let Err(e) = spawned {
+        taking_done(false);
         tracing::warn!(error = %e, "peek focus thread failed to start");
     }
 }
@@ -168,6 +232,7 @@ impl PeekOverlay {
         queue: CommandQueue,
         control: HWND,
         dim: bool,
+        by_key: bool,
         motion: &Motion,
     ) -> Result<Self> {
         // Keys go to no fence until one is clicked in this Peek.
@@ -345,7 +410,12 @@ impl PeekOverlay {
             windows.push(w);
         }
         if let Some(first) = windows.first() {
-            hand_focus(first.hwnd(), control, false);
+            let how = if by_key {
+                Focus::OpeningByKey
+            } else {
+                Focus::Opening
+            };
+            hand_focus(first.hwnd(), control, how);
         }
         // Do not let synchronous window creation consume any of the fade's timeline.
         let now = Instant::now();
@@ -390,7 +460,7 @@ impl PeekOverlay {
     /// Takes the keyboard back on the primary dimmer (another window took the foreground).
     pub fn take_focus(&self, control: HWND) {
         if let Some(first) = self.windows.first() {
-            hand_focus(first.hwnd(), control, true);
+            hand_focus(first.hwnd(), control, Focus::Again);
         }
     }
 

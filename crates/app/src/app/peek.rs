@@ -22,6 +22,10 @@ const PEEK_FOCUS_LOST: [&str; 3] = [
 /// How long after the Peek began the desktop coming to the front is taken for the late answer
 /// to a click before the shortcut (seen 0.65 s after it on Windows 10), not for a move away.
 const PEEK_LATE_DESKTOP: Duration = Duration::from_millis(1500);
+/// How long after the Peek got the keyboard by closing a window of Windows' shell a window
+/// that comes to the front is the one Windows brings there itself
+/// (`peek::shell_closed_within`).
+const PEEK_SHELL_SETTLE: Duration = Duration::from_millis(500);
 /// Frames between making a covered fence transparent and raising it over the window that hides
 /// it: the opacity reaches the compositor only when the message loop has run again, and the
 /// fence must not come over the window while it is still opaque on screen.
@@ -348,6 +352,15 @@ impl App {
         })
     }
 
+    /// `toggle_peek` for a key of the user's (the Peek's hotkey, Ctrl twice, a plugin's
+    /// shortcut): a Peek that opens gets the keyboard also over the Start menu, Search and
+    /// the other windows of Windows' shell, which close for it.
+    pub(super) fn toggle_peek_by_key(&mut self) {
+        self.peek_by_key = true;
+        self.toggle_peek();
+        self.peek_by_key = false;
+    }
+
     /// Peek: fences float above everything (over a dimmer) until ended.
     pub(super) fn toggle_peek(&mut self) {
         if let Some(p) = self.peek.as_mut() {
@@ -381,12 +394,14 @@ impl App {
                 .is_some_and(|a| a.is_desktop_window(front));
         self.peek_from = ours.then_some(front);
         self.peek_back = None;
+        self.peek_left_held = None;
         let dim = self.state.config.settings.peek.dim;
         let overlay = match PeekOverlay::show(
             &self.peek_class,
             self.queue.clone(),
             self.control.hwnd(),
             dim,
+            self.peek_by_key,
             &self.ctx.motion,
         ) {
             Ok(o) => o,
@@ -607,6 +622,13 @@ impl App {
         self.end_peek_now();
     }
 
+    /// Whether `front` is a window of the Peek: a dimmer, a fence, the search box or another
+    /// window of PecoFence's that shows over the desktop (`DesktopAnchor::is_own_overlay`).
+    fn peek_window_in_front(&self, front: HWND) -> bool {
+        self.peek.as_ref().is_some_and(|p| p.contains(front))
+            || (self.anchor.borrow().as_ref()).is_some_and(|a| a.is_own_overlay(front))
+    }
+
     /// The asynchronous focus handoff may have raised the topmost dimmer above the fences.
     /// Reapply the Peek band only if this completion belongs to the current overlay.
     pub(super) fn on_peek_focused(&mut self, dimmer: HWND) {
@@ -614,9 +636,31 @@ impl App {
             return;
         }
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            // The Peek took the keyboard from the Start menu or another window of Windows' shell:
+            // the fences are no-activate windows again at once (a window of ours in front is not
+            // reported by the foreground hook, and a press on a fence that still counted as an
+            // ordinary window would take the keyboard from the dimmer).
+            a.fences_follow_flyout("peek focused");
             a.reanchor("peek focused");
         }
         crate::peek_search::raise();
+        // A window that came to the front while the Peek took the keyboard (`end_peek`): it ends
+        // the Peek now when it is still in front.
+        if !crate::peek::taking_foreground()
+            && let Some(reason) = self.peek_left_held.take()
+        {
+            let front = desktop::foreground_window();
+            let ours = self.peek_window_in_front(front);
+            tracing::info!(
+                reason,
+                ours,
+                class = %desktop::class_name(front),
+                "peek: the keyboard is taken; what came to the front meanwhile ends the Peek when it is still there"
+            );
+            if !ours && !front.0.is_null() {
+                return self.end_peek(reason);
+            }
+        }
         // The dimmer's focus handoff runs on another thread and can land after the search box
         // took the keyboard (double Ctrl opens both at once): give it back to the box, or
         // Enter, Backspace and the arrows would go to the dimmer. Once a fence was clicked in
@@ -833,10 +877,48 @@ impl App {
     /// during the fade are no-ops. `reason` (a fixed text) goes to the log.
     pub(super) fn end_peek(&mut self, reason: &'static str) {
         let now = Instant::now();
+        if self.peek.as_ref().is_none_or(|p| p.is_closing()) {
+            return;
+        }
+        if PEEK_FOCUS_LOST.contains(&reason) {
+            // While the Peek takes the keyboard (`peek::taking_foreground`): a Peek opened by a
+            // key closes the Start menu or another window of Windows' shell for that
+            // (`window::claim_foreground_from_shell`), and the window under it comes to the
+            // front for some milliseconds. Decided when the keyboard is taken
+            // (`on_peek_focused`).
+            if crate::peek::taking_foreground() {
+                tracing::info!(
+                    reason,
+                    "peek: a window came to the front while the Peek takes the keyboard; decided when that is done"
+                );
+                self.peek_left_held = Some(reason);
+                return;
+            }
+            // The same change, reported after the Peek got the keyboard.
+            let front = desktop::foreground_window();
+            if reason == "another window came to the front" && self.peek_window_in_front(front) {
+                tracing::info!(
+                    reason,
+                    class = %desktop::class_name(front),
+                    "peek: a window of the Peek is in front by now; peek kept"
+                );
+                return;
+            }
+        }
         let Some(p) = self.peek.as_mut() else {
             return;
         };
-        if p.is_closing() {
+        // The Start menu closed for this Peek a moment ago: Windows brings the window that was
+        // under it to the front. Keep the Peek and take the keyboard back.
+        if PEEK_FOCUS_LOST.contains(&reason) && crate::peek::shell_closed_within(PEEK_SHELL_SETTLE)
+        {
+            let front = desktop::foreground_window();
+            tracing::info!(
+                reason,
+                class = %desktop::class_name(front),
+                "peek: the window under the shell window that closed for the Peek came to the front; peek kept, the keyboard is taken back"
+            );
+            p.take_focus(self.control.hwnd());
             return;
         }
         // Windows 10 can make the desktop the foreground window about a second after a click

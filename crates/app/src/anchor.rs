@@ -1601,7 +1601,7 @@ impl DesktopAnchor {
     /// One of our fences, popups (rename, notice) or menus: show desktop goes on while it is in
     /// front. Settings and the dialogs of this process (Explorer's Properties, a confirmation)
     /// end it like any app's window, or the floating fences would cover them.
-    fn is_own_overlay(&self, hwnd: HWND) -> bool {
+    pub fn is_own_overlay(&self, hwnd: HWND) -> bool {
         let root = desktop::root_ancestor(hwnd);
         let cls = desktop::class_name(root);
         ((cls.starts_with("PecoFence.") && cls != crate::settings_host::SETTINGS_CLASS)
@@ -1855,7 +1855,7 @@ impl DesktopAnchor {
     }
 
     /// Every fence's no-activate style follows the window in front (`follow_shell_flyout`).
-    fn fences_follow_flyout(&self, seen_by: &'static str) {
+    pub fn fences_follow_flyout(&self, seen_by: &'static str) {
         let fences: Vec<HWND> = self.fences.iter().map(|(fence, _)| *fence).collect();
         let changed = follow_shell_flyout(&fences);
         if changed > 0 {

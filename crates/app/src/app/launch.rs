@@ -213,7 +213,7 @@ impl App {
             self.peek_only = Some(hwnd);
         } else if self.peek.is_none() {
             self.peek_only = Some(hwnd);
-            self.toggle_peek();
+            self.toggle_peek_by_key();
             if self.peek.is_none() {
                 tracing::info!(%fence, "plugin shortcut: no Peek opened, the fence shows as it is");
                 self.peek_only = None;

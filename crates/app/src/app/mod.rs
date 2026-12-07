@@ -808,6 +808,11 @@ pub struct App {
     /// a search result): when the Peek begins to end it stands alone and takes the foreground
     /// (`peek_open_stands_alone`).
     peek_open: Option<HWND>,
+    /// The Peek that opens now was asked for with a key (`toggle_peek_by_key`).
+    peek_by_key: bool,
+    /// The reason of an `end_peek` that came while the Peek took the keyboard; decided in
+    /// `on_peek_focused`.
+    peek_left_held: Option<&'static str>,
     /// The Peek shows this fence window alone (a plugin command's shortcut, `launch.rs`).
     peek_only: Option<HWND>,
     /// The search list (rows, Everything's answer, a dialog waiting behind the Peek).
@@ -1479,6 +1484,9 @@ impl App {
                             Some(0)
                         }
                         WM_APP_PEEK_FOCUSED => {
+                            if lparam != 0 {
+                                crate::peek::taking_done(lparam == 2);
+                            }
                             peek_focus_pending.set(Some(wparam));
                             if let Ok(mut guard) = cell.try_borrow_mut()
                                 && let Some(app) = guard.as_mut()
@@ -1685,7 +1693,7 @@ impl App {
                                 && let Some(app) = guard.as_mut()
                             {
                                 pecofence_core::usage::event_with("hotkey", "peek");
-                                app.toggle_peek();
+                                app.toggle_peek_by_key();
                             } else {
                                 menu_frames::hotkey_in_menu(wparam, lparam);
                             }
@@ -2882,6 +2890,8 @@ impl App {
             peek_from: None,
             peek_back: None,
             peek_open: None,
+            peek_by_key: false,
+            peek_left_held: None,
             peek_only: None,
             search: Default::default(),
             everything_installing: false,

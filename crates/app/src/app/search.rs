@@ -117,7 +117,7 @@ impl App {
             return;
         }
         if !peeking {
-            self.toggle_peek();
+            self.toggle_peek_by_key();
         }
         if self.peek.is_none() {
             return;
