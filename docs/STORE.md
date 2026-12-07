@@ -79,7 +79,9 @@ PecoFence first; both builds share the single-instance mutex.
   build 26300): a child process of the packaged `pecofence.exe` has no package identity and
   makes its folder in the real `%APPDATA%`; this build, started inside that package's context
   (`Invoke-CommandInDesktopPackage`), renamed the folder in the package, and its probe file and
-  its copies landed in the real folder; the published 0.5.5 then read and saved there.
+  its copies landed in the real folder; the published 0.5.5 then read and saved there. Not
+  shown, because 0.5.5 has no such code: the package's own signed `pecofence.exe` doing the
+  rename.
 
 ## Submission checklist (Partner Center)
 

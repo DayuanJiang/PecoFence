@@ -57,12 +57,11 @@ settings. Exit PecoFence from its tray menu first.
   then extract the ZIP and run `pecofence.exe`.
 - If you started the ZIP with `--portable`, its configuration is in the `config`
   folder beside the executable, which other copies do not read. From 0.5.6 the
-  installer's copy (and a ZIP started without `--portable`) finds it at its first
-  start, when the portable copy was the last PecoFence that ran or the startup
-  entry starts it: a card in the corner, 「找到了你之前的布局」, names the folder, and
-  「接着用」 brings the layout over. From 0.5.6 the Store edition
-  does the same at its first start. Later, or with an earlier version, use **Export
-  or import configuration** in Settings to carry it over.
+  installer's copy, the Store edition and a ZIP started without `--portable` find
+  it at their first start, when the portable copy was the last PecoFence that ran or
+  the startup entry starts it: a card in the corner, 「找到了你之前的布局」, names the
+  folder, and 「接着用」 brings the layout over. Later, or with an earlier version, use
+  **Export or import configuration** in Settings to carry it over.
 
 ### The Microsoft Store edition and the installer share one folder
 
@@ -308,7 +307,7 @@ no harm. After three crashes of a menu extension the later version writes the DL
 "Windows' entries are off" and show them again after 「恢复右键菜单里的 Windows 菜单项」 in the
 tray menu.
 
-The version after 0.5.5 keeps the Microsoft Store edition's configuration in
+From 0.5.6 the Microsoft Store edition keeps its configuration in
 `%APPDATA%\PecoFence` (see "The Microsoft Store edition and the installer share one folder").
 A Store edition of 0.5.5 or earlier that is started afterwards finds that folder, shows the same
 fences and saves there: Windows hands a packaged program the real folder when its package has
