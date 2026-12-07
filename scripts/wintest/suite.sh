@@ -62,6 +62,9 @@ grep -v -E '^\s*(#|$)' "$KIT/suite.txt" |
   SHELLEXT=$REPO/target/wintest-shellext
   if [[ "$opts" == *@shellext* && ! -f "$SHELLEXT/pf_shellext_fault.dll" ]]; then echo "$name	needs the test shell extension (build.sh)" >> "$OUT/skipped"; continue; fi
   opts=${opts//@shellext/$SHELLEXT}
+  # A line's --extra folder is written from the repository's root: the same folder wherever
+  # this script is called from.
+  if [[ "$opts" =~ (^|\ )--extra\ ([^/@\ ][^\ ]*) ]]; then opts=${opts/--extra ${BASH_REMATCH[2]}/--extra $REPO/${BASH_REMATCH[2]}}; fi
   line="$name	$where	$build	$file	${opts//@installers/$INST}"
   if [ "$where" = vm ] || { [ "$where" = ec2 ] && [ "$INVM" = 1 ]; }; then
     if [ -z "$VM" ]; then echo "$name	needs a guest (--vm)" >> "$OUT/skipped"; else echo "$line" >> "$OUT/queue-vm"; fi

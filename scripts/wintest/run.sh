@@ -36,6 +36,9 @@ done
 [ $# -ge 1 ] || { sed -n '2,8p' "$0"; exit 2; }
 for s in "$@"; do [ -f "$s" ] || { echo "no steps file $s"; exit 2; }; done
 [ -f "$BIN/pecofence.exe" ] || { echo "no build in $BIN (run build.sh)"; exit 2; }
+# A folder that is not there copied nothing and said nothing: the steps then ran without their
+# files (theme-cards, called from another folder than the repository's: one check failed).
+[ -z "$EXTRA" ] || [ -d "$EXTRA" ] || { echo "no --extra folder $EXTRA (a relative path counts from $(pwd))"; exit 2; }
 mkdir -p "$STATE/locks" "$OUT"
 T0=$(date +%s)
 now() { date +%s; }
