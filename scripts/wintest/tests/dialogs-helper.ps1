@@ -457,6 +457,14 @@ function FaultDialog($arm) {
   [G]::RClick($vr.L + 60, $vr.T + 62)
   return $dlg
 }
+# Windows' banner with PecoFence's notice, read: the dialog's process ended before the person answered.
+function LostNotice($tag) {
+  $text = (ToastOcr 'file dialog' 8) -replace '\s+', ' '
+  Note "X $tag notice" $text
+  Check "X $($tag): one notice says that the file dialog closed" ($text -match 'file dialog closed') $text
+  ClearPfNotices
+  Start-Sleep -Milliseconds 600
+}
 function DgPartX {
 trap { PfTrap $_; continue }
 Case 'X an extension that never returns inside the dialog'
@@ -482,6 +490,7 @@ $hp = [Dw]::Pid($dlg)
 Remove-Item "$ExtDir\fault.txt" -ErrorAction SilentlyContinue
 if ($hp) { Stop-Process -Id $hp -Force }
 EndLook 'X hang ended' $fence
+LostNotice 'hang ended'
 Note 'X hang: in front before and after a click on another fence' "$frontBefore -> $frontMeanwhile"
 Check 'X: the extension hung the dialog in the helper''s process' ($shows -and -not $enabledMeanwhile) "dialog on screen=$shows; the fence that asked took clicks=$enabledMeanwhile; the extension's calls in the helper: $hung"
 Check 'X: with the dialog hung, a click on another fence is answered: that fence comes to the front' ($frontBefore -match '^#32770' -and $frontMeanwhile -match "^PecoFence\.Fence 'Plain'") "$frontBefore -> $frontMeanwhile"
@@ -492,6 +501,7 @@ Case 'X an extension that crashes inside the dialog'
 $n0 = LogCount 'the helper''s process ended before its answer'
 $dlg = FaultDialog 'QueryContextMenu'
 EndLook 'X crash' $fence
+LostNotice 'crash'
 Remove-Item "$ExtDir\fault.txt" -ErrorAction SilentlyContinue
 $same = [bool](Get-Process pecofence | Where-Object { $_.Id -eq $pf })
 $crash = @(PfLogAll | Where-Object { $_ -cmatch 'CRASH \(' -and $_ -match 'pf_shellext_fault' }).Count
