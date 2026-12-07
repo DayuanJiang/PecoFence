@@ -1029,8 +1029,25 @@ impl WebFence {
         if let Some(win) = over {
             let ex = pecofence_platform::desktop::ex_style(win);
             if ex & WS_EX_LAYERED != 0 && ex & WS_EX_TRANSPARENT == 0 {
-                pecofence_platform::desktop::set_ex_style(win, ex | WS_EX_TRANSPARENT);
-                tracing::info!(plugin = %self.plugin.id, ex, version = self.version, "web plugin: the mouse goes through the browser's window to the fence");
+                // On a thread of its own: the call has the browser's thread change the style
+                // and waits for it. With a browser that was slow to answer it kept the fences
+                // that long (0.41 to 0.49 s in 4 of 16 starts of a web plugin fence whose
+                // browser was held 0.5 s).
+                let (win, plugin, version) =
+                    (win.0 as usize, self.plugin.id.clone(), self.version.clone());
+                let style = move || {
+                    let started = Instant::now();
+                    pecofence_platform::desktop::set_ex_style(
+                        HWND(win as *mut _),
+                        ex | WS_EX_TRANSPARENT,
+                    );
+                    let ms = started.elapsed().as_millis() as u64;
+                    tracing::info!(%plugin, ex, version, ms, "web plugin: the mouse goes through the browser's window to the fence");
+                };
+                let worker = std::thread::Builder::new().name("web-page-style".into());
+                if let Err(e) = worker.spawn(style) {
+                    tracing::warn!(error = %e, "web plugin: no thread for the style of the browser's window; the mouse over the page goes to the browser");
+                }
             }
         } else if tries == 0 && self.shown.get() {
             tracing::info!(plugin = %self.plugin.id, version = self.version, "web plugin: no browser window over the page found, the fence gets the mouse as it is");
