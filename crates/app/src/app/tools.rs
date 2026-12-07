@@ -38,15 +38,19 @@ pub(super) struct ScriptRuns {
     rx: std::sync::mpsc::Receiver<ScriptMsg>,
 }
 
-/// New rows of a script or plugin fence that wait for their pictures: since when rows of the
-/// fence have waited, the number its window gave the wait, and what is shown once the
-/// pictures are decoded.
+/// New rows of a script or plugin fence that wait for their pictures: since when, the number
+/// its window gave the wait, and what is shown once the pictures are decoded.
 pub(super) struct RowsWaiting {
     since: Instant,
     serial: u32,
     /// The fence window that decodes the pictures: the rows are shown when it goes.
     window: isize,
     content: RowsContent,
+    /// The newest rows that came meanwhile (a script that keeps printing): they have their
+    /// turn when `content` is shown; rows between the two were overtaken and are not shown.
+    next: Option<RowsContent>,
+    /// How many rows `next` overtook.
+    overtaken: u32,
 }
 
 pub(super) enum RowsContent {
@@ -847,18 +851,27 @@ impl App {
     /// up in them, and the command line reads them. The rows and their pictures then take
     /// their place in one step and one draw. Decoded in the draw, a photo of 1 MB kept the UI
     /// thread 11 to 17 ms and one of 20 MB 104 to 192 ms on a test box.
+    ///
+    /// Rows that come while earlier ones wait (a script that keeps printing, faster than its
+    /// pictures are decoded) wait behind them: the earlier rows are shown when their pictures
+    /// are there, then the newest that came meanwhile have their turn. Every screen that is
+    /// shown has its pictures, the last one printed is always shown, and what was overtaken
+    /// in between is not. Taking the place of the rows that waited, as it was first built,
+    /// showed nothing while such a script printed: of seven screens 120 ms apart, each with a
+    /// photo that takes 200 ms, one came on screen, 1.3 s after the first was printed. (A
+    /// tool fence takes no part in tabs: its window shows it alone.)
     pub(super) fn hold_rows(
         &mut self,
         fence: FenceId,
         content: RowsContent,
     ) -> Option<RowsContent> {
-        /// A script that prints new pictures faster than they are decoded would never show
-        /// any: once rows have waited this long, new rows are shown as they come, their
-        /// pictures decoded in the draw.
-        const HOLD_MAX: std::time::Duration = std::time::Duration::from_secs(1);
-        let since = (self.script_runs.rows_waiting.remove(&fence))
-            .map_or_else(Instant::now, |waiting| waiting.since);
-        let overdue = since.elapsed() > HOLD_MAX;
+        if let Some(waiting) = self.script_runs.rows_waiting.get_mut(&fence) {
+            if waiting.next.replace(content).is_some() {
+                waiting.overtaken += 1;
+            }
+            tracing::debug!(%fence, serial = waiting.serial, overtaken = waiting.overtaken, "script fence: new rows came while earlier rows wait for their pictures; they wait behind them (overtaken: rows between the two that are not shown)");
+            return None;
+        }
         let (serial, window) = {
             let rows = match &content {
                 RowsContent::Script(Outcome::Done(text), _) => {
@@ -867,25 +880,23 @@ impl App {
                 RowsContent::Script(..) => std::borrow::Cow::Owned(Vec::new()),
                 RowsContent::Plugin(_, rows, ..) => std::borrow::Cow::Borrowed(&rows[..]),
             };
-            // Only the fence its window shows: another tab's rows are decoded when it is shown.
-            let window = (self.window_for(fence)).filter(|w| w.active_fence() == fence && !overdue);
+            let window = self.window_for(fence);
             (
                 window.and_then(|w| w.prepare_script_pictures(fence, &rows)),
                 window.map_or(0, |w| w.hwnd().0 as isize),
             )
         };
         let Some(serial) = serial else {
-            if overdue {
-                tracing::debug!(%fence, waited_ms = since.elapsed().as_millis() as u64, "script fence: rows have waited for pictures for over a second while new rows kept coming; these are shown now, their pictures decoded in the draw");
-            }
             return Some(content);
         };
         tracing::debug!(%fence, serial, "script fence: the new rows are kept aside until their pictures are decoded; the rows on screen and what a click on them does stay");
         let waiting = RowsWaiting {
-            since,
+            since: Instant::now(),
             serial,
             window,
             content,
+            next: None,
+            overtaken: 0,
         };
         self.script_runs.rows_waiting.insert(fence, waiting);
         None
@@ -899,7 +910,7 @@ impl App {
             return tracing::debug!(%fence, serial, "script fence pictures ready: no rows wait for them any more");
         };
         if waiting.serial != serial {
-            tracing::debug!(%fence, serial, waits_for = waiting.serial, "script fence pictures ready: newer rows wait for other pictures");
+            tracing::debug!(%fence, serial, waits_for = waiting.serial, "script fence pictures ready: the rows that wait have another number");
             self.script_runs.rows_waiting.insert(fence, waiting);
             return;
         }
@@ -907,10 +918,23 @@ impl App {
     }
 
     /// The rows kept aside for fence `fence` take their place, with what a click on them does,
-    /// and are drawn (not when the fence's script or plugin went meanwhile).
+    /// and are drawn (not when the fence's script or plugin went meanwhile). The newest rows
+    /// that came behind them have their turn: shown at once, or kept aside for their pictures.
     fn show_rows(&mut self, fence: FenceId, waiting: RowsWaiting, why: &'static str) {
         let (serial, waited_ms) = (waiting.serial, waiting.since.elapsed().as_millis() as u64);
-        let shows = match waiting.content {
+        let shows = self.take_rows(fence, waiting.content);
+        tracing::debug!(%fence, serial, waited_ms, shows, why, behind = waiting.next.is_some(), overtaken = waiting.overtaken, "script fence: the rows kept aside take their place; rows and pictures are shown together (shows: false, the fence's script or plugin went meanwhile; behind: newer rows have their turn now)");
+        let next = waiting.next.and_then(|next| self.hold_rows(fence, next));
+        let shows_next = next.is_some_and(|next| self.take_rows(fence, next));
+        if shows || shows_next {
+            pecofence_render::stack::quiet_draws(|| self.push_tool_view(self.state.host_of(fence)));
+        }
+    }
+
+    /// `content` is what fence `fence` shows from now on. False: the fence's script or plugin
+    /// went since the rows came.
+    fn take_rows(&mut self, fence: FenceId, content: RowsContent) -> bool {
+        match content {
             RowsContent::Script(outcome, at) => {
                 let there = self.state.config.scripts.contains_key(&fence);
                 if there {
@@ -921,10 +945,6 @@ impl App {
             RowsContent::Plugin(number, rows, menu, caption) => {
                 self.show_plugin_view(fence, number, rows, menu, caption)
             }
-        };
-        tracing::debug!(%fence, serial, waited_ms, shows, why, "script fence: the rows kept aside take their place; rows and pictures are shown together (shows: false, the fence's script or plugin went meanwhile)");
-        if shows {
-            pecofence_render::stack::quiet_draws(|| self.push_tool_view(self.state.host_of(fence)));
         }
     }
 

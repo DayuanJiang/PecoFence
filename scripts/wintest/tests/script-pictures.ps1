@@ -15,10 +15,14 @@
 #      with the same number of the new output; the new rows come afterwards
 #   T  the same for a plugin's to-do: a tick on the old row while the plugin's new view waits tells the plugin
 #      the old row's id
+#   S  a script that keeps printing, twelve screens 120 ms apart, each a line and a photo of 20 MB from a file of
+#      its own (200 ms to decode): screens come on screen while it prints, each with its line and its photo in
+#      one frame, the last one printed is the one shown at the end, and none is decoded in a draw
+# (A script fence as a tab of another fence does not exist: a tool fence takes no part in tabs.)
 # Every part says the longest message of the UI thread. On a build before the change the checks marked
 # (new) fail. The text is red and the pictures blue, on a grey wallpaper: the frames are read by colour.
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'NFHICT' }
+if (-not $Part) { $Part = 'NFHICTS' }
 Add-Type -AssemblyName System.Drawing
 Add-Type -ReferencedAssemblies System.Drawing @'
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices; using System.Text;
@@ -185,7 +189,22 @@ Set-Content "$PfRun\sp-plugin\README.md" '# Blurred photo' -Encoding UTF8
 PfPlacePlugin "$PfRun\sp-plugin" 'sp-blur'
 # Parts C and T: three photos of 20 MB in the script's new rows and ten in the plugin's new view, so that they wait
 # more than half a second.
-Copy-Item "$PfRun\sp-20mb.jpg" "$PfRun\sp-20mb-b.jpg" -Force; Copy-Item "$PfRun\sp-20mb.jpg" "$PfRun\sp-20mb-c.jpg" -Force
+foreach ($n in 'bcdefghijkl'.ToCharArray()) { Copy-Item "$PfRun\sp-20mb.jpg" "$PfRun\sp-20mb-$n.jpg" -Force }
+# Part S: a script that keeps running: twelve screens 120 ms apart, each a line and a photo of 20 MB from a file of
+# its own, then it says when the last one was printed and stays.
+$stream = @'
+# <pecofence.type>streamable</pecofence.type>
+$files = @('sp-20mb.jpg') + @('bcdefghijkl'.ToCharArray() | ForEach-Object { "sp-20mb-$_.jpg" })
+foreach ($k in 1..12) {
+  $name = if ($k -eq 12) { 'the last screen' } else { "screen $k" }
+  Write-Output ("~~~" + [char]10 + "$name | color=#ff0000" + [char]10 + ' | image="RUN\' + $files[$k - 1] + '" height=120')
+  if ($k -eq 1) { [IO.File]::WriteAllText('RUN\sp-stream-first.txt', [DateTime]::UtcNow.ToString('o')) }
+  if ($k -eq 12) { [IO.File]::WriteAllText('RUN\sp-stream-last.txt', [DateTime]::UtcNow.ToString('o')) }
+  Start-Sleep -Milliseconds 120
+}
+Start-Sleep -Seconds 120
+'@
+Set-Content "$PfRun\sp-stream.ps1" -Value ($stream -replace 'RUN', $PfRun) -Encoding UTF8
 $three = (@('sp-20mb.jpg', 'sp-20mb-b.jpg', 'sp-20mb-c.jpg') | ForEach-Object { '" | image=""' + "$PfRun\$_" + '"" height=60"' }) -join $nl
 Set-Content "$PfRun\sp-click.ps1" -Value ('if (Test-Path "' + "$PfRun\sp-click-flag.txt" + '") {' + $nl + '"new first | copy=NEW-ONE"' + $nl + $three + $nl + '"new second | copy=NEW-TWO"' + $nl + '} else {' + $nl + '"old first | copy=OLD-ONE"' + $nl + '"old second | copy=OLD-TWO"' + $nl + '}') -Encoding UTF8
 New-Item -ItemType Directory -Force "$PfRun\sp-tick" | Out-Null
@@ -302,6 +321,37 @@ function SpTick() {
   Pf fence delete $id | Out-Null; Start-Sleep -Seconds 1
 }
 
+function SpStream() {
+  trap { PfTrap $_; continue }
+  Case 'S a script that keeps printing screens with photos'
+  Remove-Item "$PfRun\sp-stream-first.txt", "$PfRun\sp-stream-last.txt" -ErrorAction SilentlyContinue
+  SpMark
+  Start-Process $Cli -ArgumentList 'fence', 'create', '--script', "$PfRun\sp-stream.ps1", '--title', 'Stream', '--rect', '120,110,420,420' -WindowStyle Hidden
+  $looks = [SpCam]::Run($CamX, $CamY, $CamW, $CamH, 8000, -1, 0, 0)
+  $f = @(SpFrames 0 $CamH $CamH)
+  $said = SpSaid
+  $log = @(SpSince)
+  $apart = @($f | Where-Object { ($_.tops.Count -gt 0) -ne ($_.a -gt 500) })
+  $screens = @($f | Where-Object { $_.tops.Count -gt 0 -and $_.a -gt 500 })
+  # The screens that came on screen, by the program's own line, and when (ms after the script's first screen).
+  $stamp = { param($file) if (Test-Path $file) { [datetime]::Parse((Get-Content $file)).ToUniversalTime() } else { $null } }
+  $firstAt = & $stamp "$PfRun\sp-stream-first.txt"; $lastAt = & $stamp "$PfRun\sp-stream-last.txt"
+  $took = @($log | Where-Object { $_ -match 'the rows kept aside take their place' } | ForEach-Object { if ($_ -match '^(\S+Z)\s') { [DateTimeOffset]::Parse($Matches[1]).UtcDateTime } })
+  $tookMs = @($took | ForEach-Object { if ($firstAt) { [int]($_ - $firstAt).TotalMilliseconds } })
+  $whilePrinting = @($took | Where-Object { $lastAt -and $_ -lt $lastAt }).Count
+  $overtaken = (@($log | ForEach-Object { if ($_ -match 'they wait behind them.* overtaken=(\d+)') { [int]$Matches[1] } }) | Measure-Object -Sum).Sum
+  $lag = if ($lastAt -and $took.Count) { [int]($took[-1] - $lastAt).TotalMilliseconds } else { -1 }
+  $n = 0; foreach ($x in $screens) { [SpCam]::Save([array]::IndexOf($f, $x), "$PfShots\s-screen-$n-at-$($x.ms)ms.png"); $n++; if ($n -ge 10) { break } }
+  $out = "$(FenceOut 'Stream')" -replace '\s+', ' '
+  SpSay "S stream | looked $looks times in 8 s, $($f.Count) different frames, $($screens.Count) with a line and its photo, with one and not the other: $($apart.Count) | screens that took their place after their photo was decoded: $($took.Count), at $($tookMs -join ', ') ms after the script printed its first; $whilePrinting of them while it still printed (the last was printed at $(if ($firstAt -and $lastAt) { [int]($lastAt - $firstAt).TotalMilliseconds }) ms) | the last screen was shown $lag ms after it was printed | the fence shows: $out | $($said.text)"
+  Check 'S every screen that is shown has its line and its photo in the same frame' ($screens.Count -ge 1 -and $apart.Count -eq 0) "$($screens.Count) frames with a line and its photo, $($apart.Count) with one and not the other$(if ($apart.Count) { ': ' + (($apart | Select-Object -First 3 | ForEach-Object { SpLine $_ }) -join ' / ') })"
+  Check 'S the last screen the script printed is the one shown at the end' ($out -match 'the last screen' -and (@($f | Select-Object -Last 1).a -gt 500)) "the fence shows: $out"
+  Check 'S (new) screens come on screen while the script still prints' ($whilePrinting -ge 3) "$whilePrinting screens took their place before the last one was printed, at $($tookMs -join ', ') ms after the first was printed"
+  Check 'S (new) no photo is decoded in a draw, and the UI thread''s longest message stays under 50 ms' ($said.draw.Count -eq 0 -and $said.longest -lt 50 -and $said.worker.Count -ge 2) $said.text
+  Check 'S no screen waits for good: the last one is shown within 1.5 s of being printed' ($lag -ge 0 -and $lag -lt 1500) "the last screen took its place $lag ms after the script printed it"
+  Pf fence delete Stream | Out-Null; Start-Sleep -Seconds 1
+}
+
 function SpNew() {
   trap { PfTrap $_; continue }
   Case 'N new output with two photos takes the place of two lines of text'
@@ -416,3 +466,4 @@ if ($Part -match 'H') { SpHover }
 if ($Part -match 'I') { SpIcon }
 if ($Part -match 'C') { SpClick }
 if ($Part -match 'T') { SpTick }
+if ($Part -match 'S') { SpStream }
