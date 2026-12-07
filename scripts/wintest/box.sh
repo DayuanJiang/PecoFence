@@ -7,7 +7,7 @@
 #                            automatic update and Defender's block at first sight are switched off
 #                            (WINTEST_UPDATES=on leaves them on)
 #                            and Windows Defender takes its security intelligence update before
-#                            that (boot.ps1: 49 to 87 s)
+#                            that (boot.ps1: 34 to 87 s at the first start of a box, 1 s later)
 #   box.sh webview <name>    the WebView2 runtime on the box (its image's) and how old it is
 #   box.sh down <name>       end the RDP session and stop the instance
 #   box.sh status            state of every box

@@ -50,16 +50,32 @@ if ($todo) {
     Set-MpPreference -DisableBlockAtFirstSeen $false
     Get-ScheduledTask -TaskName 'MicrosoftEdgeUpdateTask*' | Enable-ScheduledTask | Out-Null
     & sc.exe config edgeupdate start= delayed-auto | Out-Null; Set-Service edgeupdatem -StartupType Manual
+    Remove-ItemProperty "$wu\AU" UseWUServer, NoAutoUpdate; Remove-ItemProperty $wu WUServer, WUStatusServer, DoNotConnectToWindowsUpdateInternetLocations; Remove-ItemProperty $store AutoDownload
   }
-  # Defender's update below comes through Windows Update: the policies of an earlier start are out of its way.
-  Remove-ItemProperty "$wu\AU" UseWUServer, NoAutoUpdate; Remove-ItemProperty $wu WUServer, WUStatusServer, DoNotConnectToWindowsUpdateInternetLocations; Remove-ItemProperty $store AutoDownload
 }
 
 $dmark = 'C:\pf\defender-update.txt'
 if ((Get-Content $dmark -TotalCount 1) -ne $boot) {
   $t = Get-Date; $before = (Get-MpComputerStatus).AntivirusSignatureVersion
-  & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -SignatureUpdate | Out-Null
-  $code = $LASTEXITCODE
+  # Asked again while it fails: MpCmdRun gives up at once (exit 2; 0x80070652, an installation already
+  # running, in %TEMP%\MpCmdRun.log) while an update that Defender started by itself is running. Defender
+  # starts one in the first minute of a box once the image's intelligence is seven days old (it calls it
+  # out of date then): for the image of 2026-12-01 from 2026-12-07 23:09 UTC on, on all ten boxes
+  # launched after that and on none of the 13 before. Asked once, this step printed "exit 2" after 1 s,
+  # the policies below then stopped Windows Update under the running update (Defender's event 2001,
+  # 0x8024001e), and Defender took the update 4.5 minutes after boot, where the jobs are. Asked every
+  # 5 s, the step is through after 34 to 50 s.
+  # -MMPC: straight from Microsoft's server. Without it MpCmdRun asks Windows Update first, which the
+  # policies below refuse at every later start of a box (0x8024500c, exit 2; taking the policies out just
+  # before did not help), and it goes on to Microsoft's server by itself with no intelligence at all,
+  # not with the current one.
+  $tries = 0
+  do {
+    if ($tries) { Start-Sleep -Seconds 5 }
+    $tries++
+    & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -SignatureUpdate -MMPC | Out-Null
+    $code = $LASTEXITCODE
+  } while ($code -ne 0 -and ((Get-Date) - $t).TotalSeconds -lt 180)
   $after = (Get-MpComputerStatus).AntivirusSignatureVersion
   $seen = $null
   if ($after -ne $before) {
@@ -71,7 +87,7 @@ if ((Get-Content $dmark -TotalCount 1) -ne $boot) {
     Start-Sleep -Seconds 3
   }
   Set-Content $dmark $boot
-  "defender: security intelligence $before -> $after in $([int]((Get-Date) - $t).TotalSeconds) s, MpCmdRun exit $code$(if ($after -ne $before -and -not $seen) { ', its event 2000 not seen' })"
+  "defender: security intelligence $before -> $after in $([int]((Get-Date) - $t).TotalSeconds) s, MpCmdRun exit $code$(if ($tries -gt 1) { " at try $tries" })$(if ($after -ne $before -and -not $seen) { ', its event 2000 not seen' })"
 }
 
 if ($todo) {

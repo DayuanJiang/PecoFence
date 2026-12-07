@@ -425,7 +425,9 @@ property sheet comes late) and passes the second time.
 A box keeps the versions of its image for a whole run. At its first call after each start of a box,
 `box.sh up` switches Edge's updater and Windows' automatic update off (`boot.ps1`: the updater's two
 scheduled tasks and two services, and the policies for Windows Update and for the Store's apps) and has
-Windows Defender take its security intelligence update, before the first job. Defender's "block at
+Windows Defender take its security intelligence update, before the first job (from Microsoft's server
+directly: those policies refuse Windows Update at every later start of the box; asked again while an
+update that Defender started by itself is running). Defender's "block at
 first sight" is switched off with them: with it a file Defender's cloud has not seen can wait up to
 10 s for the cloud at its first run, under Windows Security's notice "Security scan required" in the
 corner of the screen, where the checks look (it covered the window under test in four jobs on
