@@ -59,7 +59,13 @@ $GuardDialogMs = [int]$GuardDialogMs
 # first draw after a start: the top frames alone missed it) that is over within $GuardWarpMs
 # (1,000 ms) is logged as the test boxes' software renderer and is no finding: the first one
 # of a process only, a second one fails. On a PC with a graphics card the same drawing goes to
-# the card's driver, and this module is not on the way.
+# the card's driver, and this module is not on the way. Measured 2026-12-07 with the same build
+# and the hang watch at 300 ms: on a PC with a graphics card (RTX 4070; the log says
+# "composition stack ready ... warp=false") five starts of 412 to 451 ms, no stall record, no
+# window message over 100 ms, the first draws of a fence's content 0.1 to 0.5 ms; on a test box
+# just restarted three starts with stalls of 352, 776 and 1,005 ms in the first drawing (the
+# fences' frames, the names and their shadows), d3d10warp.dll on the stack each time, and a
+# first draw of a fence's content of 70 ms.
 if (-not (Get-Variable GuardWarpMs -ErrorAction SilentlyContinue)) { $GuardWarpMs = 1000 }
 $GuardWarpMs = [int]$GuardWarpMs
 $PfAllowSlowCommands = ''

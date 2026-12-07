@@ -426,8 +426,14 @@ if ($Part -eq 'S') {
   $worst = [math]::Max($worst, [math]::Max($r.worst, $s.msg))
   $mb = SpPrivMb
   Shot "S-$N"
+  # As D1: a stall inside the start (before "startup done") is the start's own time, judged by
+  # the UI thread guard's limit for the start. On the test boxes the software renderer builds
+  # its code there (0.35 to 1.0 s in starts after a restart; none on a PC with a graphics card),
+  # and S1 failed by that line once in three runs. S1 counts the lines after the start.
   $all = SpLogStalls 0
-  Check "S1 Ctrl+A, the icon menu, a drag of one icon and Delete in a 「桌面」 of $N icons each keep the fences answering within half a second" ($worst -lt 500 -and $all.hang -eq 0 -and $menu -ne [IntPtr]::Zero -and $left -eq $had - 1) "$($out -join '; '); start: longest answer $($r0.worst) ms; private memory $mb MB; hang watch lines $($all.hang)"
+  $whole = SpLogFrom 0; $k = $whole.IndexOf('startup done ms=')
+  $late = if ($k -ge 0) { [regex]::Matches($whole.Substring($k), 'UI thread (still )?not responding').Count } else { $all.hang }
+  Check "S1 Ctrl+A, the icon menu, a drag of one icon and Delete in a 「桌面」 of $N icons each keep the fences answering within half a second" ($worst -lt 500 -and $late -eq 0 -and $menu -ne [IntPtr]::Zero -and $left -eq $had - 1) "$($out -join '; '); start: longest answer $($r0.worst) ms; private memory $mb MB; hang watch lines after the start $late, inside it $($all.hang - $late)"
   PfQuit
   SpClean
 }
