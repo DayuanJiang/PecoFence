@@ -36,16 +36,62 @@ ssh_box() {
 }
 
 rdp_loop() {
-  # One RDP session for pf at the given size, reconnecting until the stop file appears.
-  local name=$1 ip
+  # One RDP session for pf at the given size, reconnecting until the stop file appears. The
+  # link draws into an X server of its own (Xvfb), and every way out of this loop ends that
+  # server: the link dropping, "down", "drop", and TERM, INT or HUP to the loop itself. Until
+  # 2026-12-07 the link ran under xvfb-run, a /bin/sh script that ends its Xvfb in an EXIT trap,
+  # which a signal skips; "down" and "drop" ended the link with a pkill -f whose pattern also
+  # matched the script's own command line, so every "down" left one Xvfb behind without a
+  # parent (681 of them, 7.5 GB, when the dev box ran out of memory that day).
+  local name=$1 ip xv= fr= disp
   ip=$(box_ip "$name")
   rm -f "$STATE/rdp-$name.stop"
+  end_link() {
+    [ -n "$fr" ] && kill "$fr" 2>/dev/null
+    [ -n "$xv" ] && kill "$xv" 2>/dev/null
+    fr=; xv=
+  }
+  trap 'end_link; exit 0' TERM INT HUP
+  trap end_link EXIT
   while true; do
-    xvfb-run -a -s "-screen 0 ${WINTEST_SIZE:-1600x900}x24" xfreerdp3 "/v:$ip" /u:pf "/p:$WINTEST_PF_PASSWORD" \
-      "/size:${WINTEST_SIZE:-1600x900}" ${WINTEST_SCALE:+/scale-desktop:$WINTEST_SCALE} /cert:ignore /log-level:WARN +auto-reconnect >> "$STATE/rdp-$name.log" 2>&1
+    : > "$STATE/rdp-$name.display"
+    # Xvfb picks a free display and writes its number; PF_WINTEST_XVFB marks the server as
+    # this kit's (sweep_xvfb).
+    PF_WINTEST_XVFB=$name Xvfb -displayfd 3 -screen 0 "${WINTEST_SIZE:-1600x900}x24" -nolisten tcp \
+      3> "$STATE/rdp-$name.display" >> "$STATE/rdp-$name.log" 2>&1 &
+    xv=$!
+    for _ in $(seq 1 50); do [ -s "$STATE/rdp-$name.display" ] && break; sleep 0.1; done
+    disp=$(head -1 "$STATE/rdp-$name.display")
+    if [ -n "$disp" ]; then
+      DISPLAY=":$disp" xfreerdp3 "/v:$ip" /u:pf "/p:$WINTEST_PF_PASSWORD" \
+        "/size:${WINTEST_SIZE:-1600x900}" ${WINTEST_SCALE:+/scale-desktop:$WINTEST_SCALE} /cert:ignore /log-level:WARN +auto-reconnect >> "$STATE/rdp-$name.log" 2>&1 &
+      fr=$!
+      wait "$fr"
+    fi
+    end_link
+    wait 2>/dev/null
     [ -f "$STATE/rdp-$name.stop" ] && exit 0
     sleep 5
   done
+}
+
+# Ends the X servers that dead RDP links left: an Xvfb without a parent, older than 5 minutes,
+# that is this kit's (PF_WINTEST_XVFB in its environment: the loop was ended by KILL) or was
+# started by xvfb-run, the kit's way until 2026-12-07 and still that of older checkouts, with
+# an authority file that no running process uses any more.
+sweep_xvfb() {
+  local pid age auth used=
+  while read -r pid age; do
+    [ "${age:-0}" -ge 300 ] || continue
+    if tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -q '^PF_WINTEST_XVFB='; then
+      kill "$pid" 2>/dev/null; continue
+    fi
+    auth=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -o '/tmp/xvfb-run\.[A-Za-z0-9]*/Xauthority')
+    [ -n "$auth" ] || continue
+    [ -n "$used" ] || used=$(cat /proc/[0-9]*/environ 2>/dev/null | tr '\0' '\n' | grep '^XAUTHORITY=' | sort -u; echo .)
+    grep -qxF "XAUTHORITY=$auth" <<< "$used" && continue
+    kill "$pid" 2>/dev/null && rm -r -- "${auth%/*}" 2>/dev/null
+  done < <(ps -eo pid=,ppid=,etimes=,comm= | awk '$2 == 1 && $4 == "Xvfb" {print $1, $3}')
 }
 
 case "${1:-}" in
@@ -74,7 +120,8 @@ case "${1:-}" in
       sleep 10
     done
     ssh_box "$name" 'Test-Path C:\userdata.done' 2>/dev/null | grep -q True || { echo "box $name: no ssh or user data not done"; exit 1; }
-    if ! pgrep -f "xfreerdp3 /v:$(box_ip "$name") " >/dev/null; then
+    sweep_xvfb
+    if ! pgrep -f "^xfreerdp3 /v:$(box_ip "$name") " >/dev/null; then
       setsid nohup "$0" _rdp "$name" >/dev/null 2>&1 < /dev/null &
     fi
     # pf's session counts as ready once it is an RDP session (the console is only 800x600).
@@ -89,7 +136,8 @@ case "${1:-}" in
   down)
     name=${2:?name}; iid=$(box_id "$name")
     touch "$STATE/rdp-$name.stop"
-    pkill -f "xfreerdp3 /v:$(box_ip "$name") " 2>/dev/null
+    # Only the link itself (the pattern is anchored): its loop then ends the link's X server.
+    pkill -f "^xfreerdp3 /v:$(box_ip "$name") " 2>/dev/null
     ssh -O exit -o ControlPath="$STATE/ssh-$name" x 2>/dev/null
     aws ec2 stop-instances --instance-ids "$iid" --query 'StoppingInstances[0].CurrentState.Name' --output text
     ;;
@@ -98,7 +146,7 @@ case "${1:-}" in
       [ -z "$name" ] && continue
       st=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].State.Name' --output text)
       lock=$(cat "$STATE/locks/$name/owner" 2>/dev/null | head -1)
-      rdp=$(pgrep -f "xfreerdp3 /v:$ip " >/dev/null && echo rdp || echo no-rdp)
+      rdp=$(pgrep -f "^xfreerdp3 /v:$ip " >/dev/null && echo rdp || echo no-rdp)
       echo "$name $iid $ip $st $rdp ${lock:+locked: $lock}"
     done < "$CONF/boxes"
     ;;
@@ -175,11 +223,11 @@ case "${1:-}" in
       ids+=("$iid")
       # The RDP loop first, so that it does not connect again once its stop file is gone.
       pkill -f "box.sh _rdp $name\$" 2>/dev/null
-      pkill -f "xfreerdp3 /v:$ip " 2>/dev/null
+      pkill -f "^xfreerdp3 /v:$ip " 2>/dev/null
       ssh -O exit -o ControlPath="$STATE/ssh-$name" x 2>/dev/null
       flock "$CONF/boxes.lock" sed -i "/^$name /d" "$CONF/boxes"
       ssh-keygen -R "$ip" -f "$CONF/known_hosts" >/dev/null 2>&1
-      rm -f "$STATE/rdp-$name.log" "$STATE/rdp-$name.stop" "$STATE/take-$name.lock"
+      rm -f "$STATE/rdp-$name.log" "$STATE/rdp-$name.stop" "$STATE/rdp-$name.display" "$STATE/take-$name.lock"
     done
     [ ${#ids[@]} -gt 0 ] && aws ec2 terminate-instances --instance-ids "${ids[@]}" \
       --query 'TerminatingInstances[].[InstanceId,CurrentState.Name]' --output text
