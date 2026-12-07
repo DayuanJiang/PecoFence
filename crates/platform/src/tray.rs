@@ -173,8 +173,9 @@ struct Call {
     what: &'static str,
     /// `NIM_ADD`, `NIM_MODIFY` or `NIM_DELETE`.
     message: u32,
-    /// A failure is told to the icon's window ([`TRAY_EVENT_ADD_FAILED`]).
-    told: bool,
+    /// Not 0: a failure is told to the icon's window ([`TRAY_EVENT_ADD_FAILED`]) with this
+    /// number, the milliseconds its asker wants before the next try.
+    retry_ms: u32,
     data: NOTIFYICONDATAW,
     asked: Instant,
 }
@@ -210,9 +211,10 @@ impl Call {
             took_ms = begun.elapsed().as_millis() as u64,
             "tray: the taskbar answered"
         );
-        if !ok && self.told {
+        if !ok && self.retry_ms > 0 {
+            let (to, message) = (self.data.hWnd, self.data.uCallbackMessage);
             let event = TRAY_EVENT_ADD_FAILED as isize;
-            crate::window::post_message(self.data.hWnd, self.data.uCallbackMessage, 0, event);
+            crate::window::post_message(to, message, self.retry_ms as usize, event);
         }
     }
 }
@@ -284,13 +286,13 @@ impl TrayIcon {
 
     /// The user wants the icon in the notification area or not. Not wanted, it is taken out
     /// now and [`Self::show`] adds nothing; a notification still brings it for as long as it
-    /// shows ([`Self::show_info`]). Wanted, it is added now.
-    pub fn set_wanted(&self, wanted: bool) {
+    /// shows ([`Self::show_info`]). Wanted, it is added now (`retry_ms`: see [`Self::show`]).
+    pub fn set_wanted(&self, wanted: bool, retry_ms: u32) {
         self.wanted.set(wanted);
         self.lent.set(None);
         crate::window::kill_timer(self.hwnd, self.loan_timer);
         if wanted {
-            self.add(true);
+            self.add(retry_ms);
         } else {
             self.remove();
         }
@@ -303,22 +305,23 @@ impl TrayIcon {
 
     /// Adds the icon to the notification area, unless the user does not want it there. Call it
     /// again on `TaskbarCreated`: a restarted Explorer starts without anyone's icons. A taskbar
-    /// that does not take it says so with [`TRAY_EVENT_ADD_FAILED`].
-    pub fn show(&self) {
+    /// that does not take it says so with [`TRAY_EVENT_ADD_FAILED`], whose wParam is
+    /// `retry_ms`: how long the caller wants to wait before it tries again.
+    pub fn show(&self, retry_ms: u32) {
         if !self.wanted.get() {
             // A new taskbar has neither the lent icon nor its notification.
             self.lent.set(None);
             return;
         }
-        self.add(true);
+        self.add(retry_ms);
     }
 
     /// Queues `call` for the tray thread.
-    fn call(&self, what: &'static str, message: i32, told: bool, data: NOTIFYICONDATAW) {
+    fn call(&self, what: &'static str, message: i32, retry_ms: u32, data: NOTIFYICONDATAW) {
         let call = Call {
             what,
             message: message as u32,
-            told,
+            retry_ms,
             data,
             asked: Instant::now(),
         };
@@ -329,7 +332,8 @@ impl TrayIcon {
         }
     }
 
-    fn add(&self, told: bool) {
+    /// `retry_ms` 0: the icon comes for a notice, and nobody is told when it does not.
+    fn add(&self, retry_ms: u32) {
         let mut data = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: self.hwnd,
@@ -340,8 +344,12 @@ impl TrayIcon {
             ..Default::default()
         };
         copy_tip(&mut data.szTip, &self.tip);
-        let what = if told { "add" } else { "add for a notice" };
-        self.call(what, NIM_ADD, told, data);
+        let what = if retry_ms > 0 {
+            "add"
+        } else {
+            "add for a notice"
+        };
+        self.call(what, NIM_ADD, retry_ms, data);
     }
 
     /// Shows a toast/balloon notification. Windows shows one only for an icon that is in the
@@ -350,7 +358,7 @@ impl TrayIcon {
     /// notification on screen away.
     pub fn show_info(&self, title: &str, text: &str, warning: bool) {
         if !self.wanted.get() && !text.is_empty() {
-            self.add(false);
+            self.add(0);
             self.lent.set(Some(Instant::now()));
             crate::window::set_timer(self.hwnd, self.loan_timer, LOAN_MAX_MS);
             tracing::debug!("hidden tray icon shown while a notification is up");
@@ -369,7 +377,7 @@ impl TrayIcon {
         };
         copy_wide(&mut data.szInfoTitle, title);
         copy_wide(&mut data.szInfo, text);
-        self.call("notice", NIM_MODIFY, false, data);
+        self.call("notice", NIM_MODIFY, 0, data);
     }
 
     /// Windows reported that a notification went away (timed out, closed or clicked): an icon
@@ -396,7 +404,7 @@ impl TrayIcon {
             uID: self.id,
             ..Default::default()
         };
-        self.call("remove", NIM_DELETE, false, data);
+        self.call("remove", NIM_DELETE, 0, data);
     }
 }
 
@@ -408,12 +416,23 @@ impl Drop for TrayIcon {
         self.calls = None;
         let begun = Instant::now();
         let ended = self.ended.recv_timeout(END_WAIT) == Err(RecvTimeoutError::Disconnected);
-        tracing::info!(
-            ended,
-            waited_ms = begun.elapsed().as_millis() as u64,
-            limit_ms = END_WAIT.as_millis() as u64,
-            "tray: icon dropped, waited for the tray thread's last call"
-        );
+        let waited_ms = begun.elapsed().as_millis() as u64;
+        let limit_ms = END_WAIT.as_millis() as u64;
+        if ended {
+            tracing::info!(
+                waited_ms,
+                limit_ms,
+                "tray: icon dropped, its removal is done"
+            );
+        } else {
+            // Explorer takes the icon out itself when it finds its window gone (as the pointer
+            // passes over it), or when it gets to the removal that is still queued.
+            tracing::warn!(
+                waited_ms,
+                limit_ms,
+                "tray: icon dropped, the taskbar did not answer: going on without its removal done"
+            );
+        }
     }
 }
 
@@ -450,7 +469,8 @@ pub const TRAY_EVENT_KEYSELECT: u32 = NIN_KEYSELECT as u32;
 pub const TRAY_EVENT_BALLOONUSERCLICK: u32 = NIN_BALLOONUSERCLICK as u32;
 pub const TRAY_EVENT_BALLOONTIMEOUT: u32 = NIN_BALLOONTIMEOUT as u32;
 pub const TRAY_EVENT_BALLOONHIDE: u32 = NIN_BALLOONHIDE as u32;
-/// From the tray thread, never from Explorer: the taskbar did not take the icon.
+/// From the tray thread, never from Explorer: the taskbar did not take the icon. wParam: the
+/// milliseconds the one who asked for the add wants before the next try.
 pub const TRAY_EVENT_ADD_FAILED: u32 = 0xffff;
 
 /// Draws the Segoe Fluent Icons `glyph` into a `px`-square top-down 32-bit DIB section in

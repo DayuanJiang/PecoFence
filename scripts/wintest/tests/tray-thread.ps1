@@ -4,17 +4,20 @@
 # taskbar does not (on c3c2b6a3 the UI thread stood for as long as the taskbar: 425 ms in
 # stress-fileops-L, 410 ms in smart-editor-B, each once). The steps stop the taskbar's thread on
 # purpose and never PecoFence's: in parts N and S no stretch is marked for the guard, so a stall
-# of PecoFence's UI thread fails the job. --var Part=N|S|Q|R (default all).
+# of PecoFence's UI thread fails the job. --var Part=N|S|Q|R|T (default all).
 #   N  a notice asked for while the taskbar is stopped 3 s: the command line is answered
 #      meanwhile, and the notice shows once the taskbar runs again.
 #   S  a start while the taskbar is stopped 3 s: the fences are there in the usual time, the icon
 #      comes once the taskbar runs again.
 #   Q  a quit: the icon is out of the notification area when the process has ended; with the
-#      taskbar stopped 6 s the end waits 2 s for it and no longer.
+#      taskbar stopped 6 s the end waits 2 s for it and no longer, and the log says that the
+#      removal was not done. Pictures of the notification area: shots/q-*.png.
 #   R  a start while there is no taskbar (Explorer ended): the add the taskbar did not take is
-#      tried again, and the icon is there once Explorer runs.
+#      tried again after 2 s, and the icon is there once Explorer runs.
+#   T  TaskbarCreated while there is no taskbar (the steps end Explorer and send the message
+#      themselves): that add is tried again after 250 ms, as it always was.
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'NSQR' }
+if (-not $Part) { $Part = 'NSQRT' }
 
 Add-Type @'
 using System; using System.Threading; using System.Runtime.InteropServices;
@@ -24,6 +27,7 @@ public static class Tb {
   [DllImport("kernel32.dll")] static extern uint ResumeThread(IntPtr h);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern uint RegisterWindowMessageW(string name);
   [StructLayout(LayoutKind.Sequential)] public struct NII { public uint cbSize; public IntPtr hWnd; public uint uID; public Guid guidItem; }
   [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, R_, B; }
   [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref NII id, out R r);
@@ -145,12 +149,18 @@ if ($Part -match 'Q') {
   Case 'Q a quit while the taskbar is stopped'
   PfStart
   $there = TtWaitThere
+  # The pictures show the taskbar's corner and the window of hidden icons above it: TrayIconRect
+  # opens that window when the icon is in there.
+  $at = TrayIconRect
+  Crop 'q-0-icon-there' 1100 560 500 340 | Out-Null
   $q0 = TtQuit
   $icon0 = [bool](TrayIconRect)
+  Crop 'q-1-after-a-quit' 1100 560 500 340 | Out-Null
   $drop0 = @(TtLines 'tray: icon dropped') | Select-Object -Last 1
-  Check 'Q0 after a quit the icon is out of the notification area' ($there -ge 0 -and -not $icon0) "the quit took $q0 ms; icon still there: $icon0; tray thread: $(TtCalls); $(if ("$drop0" -match '(ended=.*)') { $Matches[1] })"
+  Check 'Q0 after a quit the icon is out of the notification area' ($there -ge 0 -and -not $icon0 -and "$drop0" -match 'its removal is done') "the quit took $q0 ms; icon still there: $icon0; tray thread: $(TtCalls); $(if ("$drop0" -match '(tray: icon dropped.*)') { $Matches[1] })"
   PfStart
   $there = TtWaitThere
+  $at = TrayIconRect
   # The end waits for the tray thread to take the icon out, 2 s at most, by design: the steps
   # stop the thread that call waits for.
   PfStallBegin 'the steps stop the taskbar''s thread and quit: the end waits for the tray thread to take the icon out, 2 s at most, by design'
@@ -158,12 +168,19 @@ if ($Part -match 'Q') {
   $q1 = TtQuit
   $stoppedAtEnd = [Tb]::Stopped
   PfStallEnd
+  Crop 'q-2-ended-taskbar-still-stopped' 1100 560 500 340 | Out-Null
   $drop1 = @(TtLines 'tray: icon dropped') | Select-Object -Last 1
   while ([Tb]::Stopped) { Start-Sleep -Milliseconds 50 }
   Start-Sleep -Seconds 1
   $icon1 = [bool](TrayIconRect)
-  Check 'Q1 the end waits 2 s at most for a taskbar that does not answer' ($there -ge 0 -and $stoppedAtEnd -and $q1 -lt $q0 + 2600) "the quit took $q1 ms (with the taskbar running: $q0 ms); the taskbar was still stopped at the end: $stoppedAtEnd; $(if ("$drop1" -match '(ended=.*)') { $Matches[1] })"
-  Log "Q after the taskbar ran again, the ended program's icon is in the notification area: $icon1"
+  Crop 'q-3-taskbar-runs-again' 1100 560 500 340 | Out-Null
+  # What is left of the ended program's icon, if anything, goes when the pointer passes over it.
+  if ($at) { [G]::MoveTo([int]($at.X + $at.Width / 2), [int]($at.Y + $at.Height / 2)); Start-Sleep -Milliseconds 800; ParkMouse; Start-Sleep -Milliseconds 500 }
+  $icon2 = [bool](TrayIconRect)
+  Crop 'q-4-pointer-passed-over' 1100 560 500 340 | Out-Null
+  Check 'Q1 the end waits 2 s at most for a taskbar that does not answer' ($there -ge 0 -and $stoppedAtEnd -and $q1 -lt $q0 + 2600) "the quit took $q1 ms (with the taskbar running: $q0 ms); the taskbar was still stopped at the end: $stoppedAtEnd"
+  Check 'Q2 the log says that the program ended without the removal done' ("$drop1" -match 'going on without its removal done') "$(if ("$drop1" -match '(tray: icon dropped.*)') { $Matches[1] })"
+  Check 'Q3 no icon of the ended program is left once the pointer passed over its place' (-not $icon2) "icon in the notification area after the taskbar ran again: $icon1; after the pointer passed over its place: $icon2"
 }
 
 if ($Part -match 'R') {
@@ -185,6 +202,34 @@ if ($Part -match 'R') {
   $retry = @(TtLines 'tray icon not added yet; retrying').Count
   $created = @(TtLines 'TaskbarCreated: adding the tray icon again').Count
   Check 'R1 the icon is in the notification area once there is a taskbar' ($there -ge 0) "there $backMs ms after Explorer was ended; tray thread: $(TtCalls)"
-  Check 'R2 an add the taskbar did not take is tried again' ($retry -ge $refused -and ($refused -eq 0 -or $retry -ge 1)) "adds the taskbar did not take: $refused (0: Explorer was back before PecoFence asked); retries armed: $retry; TaskbarCreated heard: $created"
+  $after = (@(TtLines 'tray icon not added yet; retrying' | ForEach-Object { if ($_ -match 'retry_ms=(\d+)') { $Matches[1] } }) -join ', ')
+  Check 'R2 an add the taskbar did not take is tried again after 2 s' ($retry -ge $refused -and ($refused -eq 0 -or ($retry -ge 1 -and $after -match '^2000'))) "adds the taskbar did not take: $refused (0: Explorer was back before PecoFence asked); retries armed: $retry, after ms: $after; TaskbarCreated heard: $created"
+  PfQuit
+}
+
+if ($Part -match 'T') {
+  Case 'T TaskbarCreated while there is no taskbar'
+  PfStart
+  $there = TtWaitThere
+  $ctl = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
+  $created = [Tb]::RegisterWindowMessageW('TaskbarCreated')
+  $n0 = TtLogCount
+  # Explorer ends, and PecoFence is told of a new taskbar before Windows has started Explorer
+  # again: the add finds no taskbar.
+  PfStallBegin 'the steps end Explorer and tell PecoFence of a new taskbar before there is one'
+  Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
+  [void][Tb]::PostMessageW($ctl, $created, [IntPtr]::Zero, [IntPtr]::Zero)
+  for ($i = 0; $i -lt 6 -and -not (Get-Process explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+  if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe; Log 'Explorer started by the steps' }
+  $back = TtWaitThere 40
+  PfStallEnd
+  Start-Sleep -Seconds 3
+  $lines = @(TtLines 'tray icon not added yet; retrying|tray: the taskbar answered what="?add"? ' $n0)
+  $first = -1; for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match 'retrying') { $first = $i; break } }
+  $firstMs = if ($first -ge 0 -and $lines[$first] -match 'retry_ms=(\d+)') { [int]$Matches[1] } else { -1 }
+  $gap = -1
+  if ($first -ge 0 -and $first + 1 -lt $lines.Count) { $gap = [int]([datetime]::Parse(($lines[$first + 1] -split '\s+')[0]) - [datetime]::Parse(($lines[$first] -split '\s+')[0])).TotalMilliseconds }
+  Check 'T1 the add after TaskbarCreated that the taskbar did not take is tried again after 250 ms' ($firstMs -eq 250 -and $gap -ge 200 -and $gap -le 700) "the first retry was armed for $firstMs ms, the next add was answered $gap ms after it; retries armed: $((@($lines | ForEach-Object { if ($_ -match 'retry_ms=(\d+)') { $Matches[1] } }) -join ', '))"
+  Check 'T2 the icon is back once Explorer runs' ($there -ge 0 -and $back -ge 0) "there at the start after $there ms, back after $back ms; tray thread: $(TtCalls $n0)"
   PfQuit
 }
