@@ -214,6 +214,21 @@ struct HostState {
     closing: Closing,
     /// `load` is handing the page to the browser (`SettingUp`): a `WM_CLOSE` waits for its end.
     setting_up: bool,
+    /// The page gets the keyboard when it comes into the window (`reveal`): the pointer was
+    /// on the title bar when the browser had the page (`pointer_on_frame`).
+    focus_put_off: bool,
+}
+
+/// The pointer is on the window's title bar or frame. The keyboard handed to a page that
+/// still loads, and a press on a title bar button within the next 60 ms, lost the press's
+/// release: Windows' own loop for the pressed button held the mouse and was not woken until
+/// the mouse moved again, so the window stayed and no fence answered (the close box, a click
+/// of 40 ms with a pointer that keeps still: 18 of 1,298; held 120 ms or more, or with the
+/// page loaded: 0). A pointer that rests there is the only one that can press so soon.
+fn pointer_on_frame(hwnd: HWND) -> bool {
+    const HTCLIENT: isize = 1;
+    let at = window::cursor_pos();
+    window::send_message(hwnd, msg::WM_NCHITTEST, 0, msg::make_lparam(at.x, at.y)) > HTCLIENT
 }
 
 /// While it lives, a close of the host window is put off (`HostState::setting_up`).
@@ -317,6 +332,7 @@ impl SettingsHost {
             parked: true,
             closing: Closing::No,
             setting_up: false,
+            focus_put_off: false,
         }));
 
         let mons = monitors::enumerate();
@@ -422,10 +438,15 @@ impl SettingsHost {
                             Some(0)
                         }
                         msg::WM_SETFOCUS => {
-                            // Keyboard focus belongs to the page, not the host window.
-                            // Once its page is in the window (`reveal` hands it over first).
-                            let s = state.borrow();
-                            if let (false, Some(c)) = (s.parked, s.controller.as_ref()) {
+                            // Keyboard focus belongs to the page, not the host window. A page
+                            // that still loads gets it at `reveal` when the pointer is on the
+                            // title bar (`pointer_on_frame`).
+                            if state.try_borrow().is_ok_and(|s| s.parked) && pointer_on_frame(hwnd)
+                            {
+                                if let Ok(mut s) = state.try_borrow_mut() {
+                                    s.focus_put_off = true;
+                                }
+                            } else if let Some(c) = state.borrow().controller.as_ref() {
                                 let _ =
                                     c.move_focus(windows_webview::MoveFocusReason::Programmatic);
                             }
@@ -870,7 +891,15 @@ impl SettingsHost {
         // state gets the browser after them.
         let _ = controller.set_visible(true);
         laps.lap("visible");
-        // The keyboard stays with the window until the page is in it (`reveal`).
+        // The window took the keyboard when its frame was shown, before there was a page to
+        // hand it to (`WM_SETFOCUS`). The page gets it now, so that keys typed right after the
+        // window opened land in it; with the pointer on the title bar it gets it at `reveal`.
+        let put_off = pointer_on_frame(hwnd);
+        self.state.borrow_mut().focus_put_off = put_off;
+        if desktop::foreground_window() == hwnd && !put_off {
+            let _ = controller.move_focus(windows_webview::MoveFocusReason::Programmatic);
+        }
+        laps.lap("focus");
         drop(setting_up);
         if !desktop::is_window(hwnd) {
             tracing::info!(?kind, "settings: window closed while its page was shown");
@@ -1103,14 +1132,11 @@ fn reveal(hwnd: HWND, state: &Rc<RefCell<HostState>>) {
     if let Some(c) = state.borrow().controller.as_ref() {
         let _ = c.set_bounds(0, 0, w, h);
     }
-    // The keyboard goes to the page now, and not while the page still loads beside the
-    // window (`load`). Handed over there, with the browser's process busy on its first page, a
-    // press on the title bar in the next 60 ms lost its release: Windows' own loop for the
-    // pressed button held the mouse and was not woken until the mouse moved again (the close
-    // box: the window stayed and no fence answered; 18 of 1,298 clicks let go 0.30 to 0.45 s
-    // after the window showed). With the page loaded the same hand-over is safe (0 of 354).
-    // A close that arrives inside the call waits for it (`setting_up`).
-    if desktop::foreground_window() == hwnd {
+    // The keyboard goes to the page now when `load` put that off (`pointer_on_frame`): the
+    // page is loaded, and the hand-over is safe then (0 of 354 clicks on the close box right
+    // after it). A close that arrives inside the call waits for it (`setting_up`).
+    if std::mem::take(&mut state.borrow_mut().focus_put_off) && desktop::foreground_window() == hwnd
+    {
         state.borrow_mut().setting_up = true;
         let put_off = SettingUp(state.clone());
         if let Some(c) = state.borrow().controller.as_ref() {
@@ -1118,7 +1144,6 @@ fn reveal(hwnd: HWND, state: &Rc<RefCell<HostState>>) {
         }
         drop(put_off);
     }
-    tracing::debug!(w, h, "settings: the browser's window moved into the frame");
 }
 
 /// The title bar and the browser's own background take `mode`. The state is not borrowed
