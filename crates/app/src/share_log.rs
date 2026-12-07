@@ -714,9 +714,14 @@ mod tests {
         ("place", "place"), // shell::drive_kind of a script picture: fixed names
         ("command", "a.worst_command"), // `Command` variant name (command_name)
         ("command", "command.as_deref()"), // hangwatch::running_command: a `Command` variant name
-        ("effect", "?effect"), // DropEffect enum
+        // The same name, in the line of a browser process that was ended for giving no answer.
+        (
+            "command",
+            "running_command().as_deref().unwrap_or(\"none\")",
+        ),
+        ("effect", "?effect"),         // DropEffect enum
         ("effect", "?outcome.effect"), // DropEffect enum (a drag out of a plugin row)
-        ("family", "%f.family"), // installed font family
+        ("family", "%f.family"),       // installed font family
         // menu_w11: the family of the menus' text, Windows' menu font or a Han UI face.
         ("family", "family.as_str()"),
         // shell::log_ext: an extension of up to 10 ASCII letters and digits, `other`, `none`.
