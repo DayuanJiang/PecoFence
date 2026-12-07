@@ -665,45 +665,101 @@ fn count_pictures(monitors: &[MonitorWallpaper]) -> (u32, u32) {
 ///   PC with one monitor). There was nothing to build a backdrop from, and the fences stood in
 ///   the theme's solid colour.
 pub fn query() -> Result<WallpaperSnapshot> {
-    let set_from = picture_setting();
-    if let Some(gone) = set_from.as_deref().filter(|picture| !picture.is_file()) {
-        static RECORD_PUT_BACK: std::sync::Once = std::sync::Once::new();
-        RECORD_PUT_BACK.call_once(|| {
-            let (asked, picture_named) = put_picture_record_back();
-            if asked == 1 && picture_named {
-                // The first object found the record off: the desktop may be drawn without
-                // its picture (see `picture_back_in`).
-                let _ = RECORD_WAS_OFF.set(std::time::Instant::now());
-            }
-            tracing::info!(
-                asked,
-                picture_named,
-                "wallpaper: the file the picture was set from is gone; Explorer's record of the picture was put back on, and Explorer is not asked again while the file is gone"
+    ExplorerObject::default().query()
+}
+
+/// Explorer's wallpaper object (`IDesktopWallpaper`), kept by the thread that reads the
+/// wallpaper for all its reads. The object lives in Explorer, one for all programs, and for
+/// every new client object Explorer reads its pictures again while a flag from its start is set
+/// (`CDesktopWallpaper::CreateInstance`, see [`query`]: always on Windows 11 24H2, on Windows 10
+/// when Explorer started with two or more monitors). A new object at every check, every five
+/// seconds, made Explorer do that work for as long as PecoFence ran. A kept object answers
+/// what a new one answers after every change (picture, position, colour, a slideshow's step,
+/// a picture per monitor, a monitor removed and added: measured on builds 17763 and 26100).
+/// When Explorer ended or was started again its calls fail (0x800706BA): a new object is made
+/// once and the read is tried again.
+///
+/// Declare it after the thread's COM guard, so that it is released before COM is left.
+#[derive(Default)]
+pub struct ExplorerObject {
+    kept: Option<IDesktopWallpaper>,
+}
+
+impl ExplorerObject {
+    /// [`query`], with this object kept for the next read.
+    pub fn query(&mut self) -> Result<WallpaperSnapshot> {
+        let set_from = picture_setting();
+        if let Some(gone) = set_from.as_deref().filter(|picture| !picture.is_file()) {
+            static RECORD_PUT_BACK: std::sync::Once = std::sync::Once::new();
+            RECORD_PUT_BACK.call_once(|| {
+                let (asked, picture_named) = put_picture_record_back();
+                if asked == 1 && picture_named {
+                    // The first object found the record off: the desktop may be drawn without
+                    // its picture (see `picture_back_in`).
+                    let _ = RECORD_WAS_OFF.set(std::time::Instant::now());
+                }
+                tracing::info!(
+                    asked,
+                    picture_named,
+                    "wallpaper: the file the picture was set from is gone; Explorer's record of the picture was put back on, and Explorer is not asked again while the file is gone"
+                );
+            });
+            let snapshot = WallpaperSnapshot {
+                position: position_setting(),
+                background: background_setting(),
+                monitors: monitors_of_windows(Some(gone)),
+            };
+            let (pictures, windows_copies) = count_pictures(&snapshot.monitors);
+            note_read(
+                &snapshot,
+                ReadFacts {
+                    asked_explorer: false,
+                    listed: 0,
+                    with_rectangle: 0,
+                    rect_error: 0,
+                    monitors: snapshot.monitors.len() as u32,
+                    pictures,
+                    windows_copies,
+                },
             );
-        });
-        let snapshot = WallpaperSnapshot {
-            position: position_setting(),
-            background: background_setting(),
-            monitors: monitors_of_windows(Some(gone)),
-        };
-        let (pictures, windows_copies) = count_pictures(&snapshot.monitors);
-        note_read(
-            &snapshot,
-            ReadFacts {
-                asked_explorer: false,
-                listed: 0,
-                with_rectangle: 0,
-                rect_error: 0,
-                monitors: snapshot.monitors.len() as u32,
-                pictures,
-                windows_copies,
-            },
-        );
-        return Ok(snapshot);
+            return Ok(snapshot);
+        }
+        let from_before = self.kept.is_some();
+        let dw = self.object()?;
+        match read_explorer(&dw, set_from.as_deref()) {
+            Ok(snapshot) => Ok(snapshot),
+            Err(error) => {
+                // Whatever failed, the next read starts with a new object, as every read did
+                // before the object was kept.
+                self.kept = None;
+                if !from_before {
+                    return Err(error);
+                }
+                tracing::info!(
+                    %error,
+                    "wallpaper: the Explorer object kept from the reads before did not answer (Explorer ended or was started again); a new one is asked"
+                );
+                let dw = self.object()?;
+                read_explorer(&dw, set_from.as_deref()).inspect_err(|_| self.kept = None)
+            }
+        }
     }
-    // SAFETY: standard COM activation.
-    let dw: IDesktopWallpaper =
-        unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL as u32)? };
+
+    fn object(&mut self) -> Result<IDesktopWallpaper> {
+        if let Some(dw) = &self.kept {
+            return Ok(dw.clone());
+        }
+        // SAFETY: standard COM activation.
+        let dw: IDesktopWallpaper =
+            unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL as u32)? };
+        self.kept = Some(dw.clone());
+        Ok(dw)
+    }
+}
+
+/// One read of what Explorer says: position, background colour, and each monitor with its
+/// rectangle and picture.
+fn read_explorer(dw: &IDesktopWallpaper, set_from: Option<&Path>) -> Result<WallpaperSnapshot> {
     // SAFETY: COM calls on a live interface.
     unsafe {
         let position = match dw.GetPosition()? {
@@ -769,7 +825,7 @@ pub fn query() -> Result<WallpaperSnapshot> {
         if with_rectangle == 0 {
             // The monitors Windows lists, with the picture of the setting (the same on every
             // monitor: which picture goes where is Explorer's word too).
-            monitors = monitors_of_windows(set_from.as_deref());
+            monitors = monitors_of_windows(set_from);
         }
         let snapshot = WallpaperSnapshot {
             position,

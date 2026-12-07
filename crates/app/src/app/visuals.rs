@@ -245,7 +245,19 @@ fn tuned_tint(
 pub(super) fn wallpaper_snapshot(
     wallpaper_override: Option<&str>,
 ) -> Result<wallpaper::WallpaperSnapshot> {
-    let mut snapshot = wallpaper::query()?;
+    wallpaper_snapshot_from(
+        &mut wallpaper::ExplorerObject::default(),
+        wallpaper_override,
+    )
+}
+
+/// [`wallpaper_snapshot`] for a thread that reads more than once: `explorer` keeps Explorer's
+/// object from one read to the next.
+pub(super) fn wallpaper_snapshot_from(
+    explorer: &mut wallpaper::ExplorerObject,
+    wallpaper_override: Option<&str>,
+) -> Result<wallpaper::WallpaperSnapshot> {
+    let mut snapshot = explorer.query()?;
     if let Some(p) = wallpaper_override {
         for m in &mut snapshot.monitors {
             m.path = Some(PathBuf::from(p));

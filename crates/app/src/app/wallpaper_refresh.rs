@@ -84,9 +84,15 @@ impl WallpaperReader {
             .name("pecofence-wallpaper-read".into())
             .spawn(move || {
                 let _com = pecofence_platform::com::MtaGuard::init();
+                // One object for all reads of this thread (released before COM is left): a
+                // new one at every check made Explorer read its pictures again each time.
+                let mut explorer = pecofence_platform::wallpaper::ExplorerObject::default();
                 while jobs.recv().is_ok() {
-                    let read = super::visuals::wallpaper_snapshot(wallpaper_override.as_deref())
-                        .map_err(|error| error.to_string());
+                    let read = super::visuals::wallpaper_snapshot_from(
+                        &mut explorer,
+                        wallpaper_override.as_deref(),
+                    )
+                    .map_err(|error| error.to_string());
                     if answer.send(read).is_err() {
                         break;
                     }
