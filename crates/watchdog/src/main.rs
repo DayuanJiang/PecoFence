@@ -35,9 +35,10 @@ fn main() {
     // Block until the parent exits (or fails to open → it is already gone). Meanwhile its
     // crash dump is written from here, and a PecoFence whose dump does not finish is ended.
     let exit = process::attend(pid);
+    let seen = now_ms();
     // When the last restart happened (Unix seconds), kept beside the marker.
     let stamp = marker.with_extension("restarted");
-    if let Some((code, ran, stuck)) = exit
+    if let Some((code, ran, stuck, ended)) = exit
         && crashed(code)
         && (ran >= RESTART_MIN_RUN || !restarted_within(&stamp, QUICK_RESTART_GAP))
         && !window::SingleInstance::is_held(&mutex)
@@ -47,7 +48,7 @@ fn main() {
         // PecoFence first: the new run takes over the icons the crashed one hid (the marker
         // tells it), so Windows' own icons do not show for a moment in between. They are
         // shown below only when no PecoFence runs a while later.
-        if restart(&args[2..], code, ran, stuck) {
+        if restart(&args[2..], code, ran, stuck, [ended, seen]) {
             std::thread::sleep(RESTART_WAIT);
         }
     }
@@ -55,9 +56,13 @@ fn main() {
 }
 
 fn now_secs() -> u64 {
+    now_ms() / 1000
+}
+
+fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Whether the stamp file says the watchdog restarted PecoFence less than `gap` ago.
@@ -70,6 +75,10 @@ fn restarted_within(stamp: &Path, gap: Duration) -> bool {
 
 /// Tells the restarted run why it was started (its log's first line says so).
 const RESTARTED_AFTER: &str = "PECOFENCE_RESTARTED_AFTER";
+/// With it: when the crashed run ended, when the watchdog saw its end and when it asked for the
+/// new run (milliseconds of the Unix clock). The restarted run's first line says where the
+/// time between the two runs went.
+const RESTARTED_TIMES: &str = "PECOFENCE_RESTARTED_TIMES";
 
 /// An exception ended the process: an NTSTATUS error such as an access violation (0xC0000005)
 /// or a Rust panic's fail-fast (0xC0000409), or a C++ exception; or Windows ended it because
@@ -84,7 +93,13 @@ fn crashed(code: u32) -> bool {
 /// Starts `pecofence.exe` beside this program with the crashed run's arguments and environment
 /// (`PECOFENCE_INSTANCE` included); false when nothing was started. Not test runs: their
 /// script would run again.
-fn restart(args: &[String], code: u32, ran: Duration, stuck: bool) -> bool {
+fn restart(
+    args: &[String],
+    code: u32,
+    ran: Duration,
+    stuck: bool,
+    [ended, seen]: [u64; 2],
+) -> bool {
     if args
         .iter()
         .any(|a| a == "--test-script" || a == "--exit-after")
@@ -111,6 +126,8 @@ fn restart(args: &[String], code: u32, ran: Duration, stuck: bool) -> bool {
         return false;
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // SAFETY: as above.
+    unsafe { std::env::set_var(RESTARTED_TIMES, format!("{ended} {seen} {}", now_ms())) };
     process::spawn_detached(&exe.to_string_lossy(), &args).is_ok()
 }
 

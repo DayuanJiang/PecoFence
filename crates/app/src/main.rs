@@ -88,6 +88,7 @@ fn parse_args() -> app::Args {
         test_script: value("--test-script"),
         instance: None,
         restarted_after_crash: None,
+        restart_times: None,
     }
 }
 
@@ -275,9 +276,11 @@ fn main() -> Result<()> {
     // out of the environment at once, so programs started from here (an update's setup) do not
     // inherit it.
     let restarted_after_crash = std::env::var("PECOFENCE_RESTARTED_AFTER").ok();
+    let restart_times = std::env::var("PECOFENCE_RESTARTED_TIMES").ok();
     if restarted_after_crash.is_some() {
         // SAFETY: first statement of main, before any other thread exists.
         unsafe { std::env::remove_var("PECOFENCE_RESTARTED_AFTER") };
+        unsafe { std::env::remove_var("PECOFENCE_RESTARTED_TIMES") };
     }
     // `PECOFENCE_INSTANCE=<name>` runs a second, independent instance (developer testing with
     // `--portable`); the default name keeps one PecoFence per session. Checked before logging
@@ -323,6 +326,7 @@ fn main() -> Result<()> {
     let mut args = parse_args();
     args.instance = instance;
     args.restarted_after_crash = restarted_after_crash;
+    args.restart_times = restart_times;
     let exit_after = args.exit_after_ms;
     // Back after an update closed it. Not named test instances: their environment would be
     // lost and the restart would take the main instance's place.

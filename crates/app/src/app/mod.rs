@@ -498,6 +498,9 @@ pub struct Args {
     pub instance: Option<String>,
     /// The crashed run's exit code ("0xC0000005") when the watchdog started this one again.
     pub restarted_after_crash: Option<String>,
+    /// With it, from the watchdog: when the crashed run ended, when the watchdog saw its end
+    /// and when it asked for this run (milliseconds of the Unix clock, space-separated).
+    pub restart_times: Option<String>,
 }
 
 /// One action that waits for a save (`App::after_save`). Asked on the UI thread whether its
@@ -966,6 +969,27 @@ fn not_encrypted_hint() -> &'static str {
 
 /// Seconds from Explorer's start to this process's, to a tenth (negative: Explorer restarted
 /// since).
+/// Where the time between a crashed run's end and this run's first line went, from the
+/// watchdog's three moments: its wait until the old process was gone, its own checks up to
+/// asking for this run, Windows making this process, and this process up to here.
+fn restart_ms(times: Option<&str>) -> [Option<u64>; 4] {
+    let times: Vec<u64> = (times.unwrap_or_default().split(' '))
+        .filter_map(|t| t.parse().ok())
+        .collect();
+    let [ended, seen, asked] = times[..] else {
+        return [None; 4];
+    };
+    let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+        .map_or(0, |d| d.as_millis() as u64);
+    let made = process::made_unix_ms();
+    [
+        Some(seen.saturating_sub(ended)),
+        Some(asked.saturating_sub(seen)),
+        Some(made.saturating_sub(asked)),
+        Some(now.saturating_sub(made)),
+    ]
+}
+
 fn seconds_after_explorer() -> Option<f64> {
     let explorer = desktop::window_pid(desktop::shell_window());
     process::seconds_after_start_of(explorer).map(|s| (s * 10.0).round() / 10.0)
@@ -1216,6 +1240,12 @@ impl App {
         // Explorer shows how long a launch at sign-in waited.
         let after_explorer_s = seconds_after_explorer();
         let install = feedback::install_kind(args.portable);
+        let [
+            restart_wait_ms,
+            restart_ask_ms,
+            restart_make_ms,
+            restart_line_ms,
+        ] = restart_ms(args.restart_times.as_deref());
         tracing::info!(
             version = env!("CARGO_PKG_VERSION"),
             install = install.as_str(),
@@ -1225,6 +1255,10 @@ impl App {
             after_explorer_s = ?after_explorer_s,
             remote_desktop = sysparams::remote_session(),
             restarted_after_crash = %args.restarted_after_crash.as_deref().unwrap_or("None"),
+            ?restart_wait_ms,
+            ?restart_ask_ms,
+            ?restart_make_ms,
+            ?restart_line_ms,
             "process started"
         );
         let stack = Rc::new(RenderStack::new()?);

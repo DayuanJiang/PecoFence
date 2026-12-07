@@ -11,12 +11,13 @@ windows_core::link!("kernel32.dll" "system" fn QueryThreadCycleTime(thread: HAND
 windows_core::link!("kernel32.dll" "system" fn TerminateProcess(process: HANDLE, code: u32) -> windows_core::BOOL);
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
-/// Attends the process with `pid` until it has ended: returns its exit code, how long it ran
-/// and whether it was ended here. `None` at once if it cannot be opened. When the process
-/// crashes, its dump is written here, from outside (`crashlog::DumpLink`), on a thread of its
-/// own; a process whose dump was begun and is not written `crashlog::DUMP_LIMIT` later,
-/// whoever writes it, is ended here with the exit code `crashlog::DUMP_STUCK`.
-pub fn attend(pid: u32) -> Option<(u32, std::time::Duration, bool)> {
+/// Attends the process with `pid` until it has ended: returns its exit code, how long it ran,
+/// whether it was ended here and when it ended (milliseconds of the Unix clock). `None` at
+/// once if it cannot be opened. When the process crashes, its dump is written here, from
+/// outside (`crashlog::DumpLink`), on a thread of its own; a process whose dump was begun and
+/// is not written `crashlog::DUMP_LIMIT` later, whoever writes it, is ended here with the exit
+/// code `crashlog::DUMP_STUCK`.
+pub fn attend(pid: u32) -> Option<(u32, std::time::Duration, bool, u64)> {
     use crate::crashlog::{DUMP_LIMIT, DUMP_STUCK, DumpLink};
     // To wait for it, to end it, and to read it for its dump.
     const ACCESS: u32 = SYNCHRONIZE | 0x0001 | 0x0010 | 0x0040 | 0x0400;
@@ -58,8 +59,29 @@ pub fn attend(pid: u32) -> Option<(u32, std::time::Duration, bool)> {
         let _ = CloseHandle(h);
         // FILETIME counts 100 ns intervals.
         let ran = std::time::Duration::from_nanos(exited.saturating_sub(created) * 100);
-        ok.then_some((code, ran, stuck))
+        ok.then_some((code, ran, stuck, unix_ms(exited)))
     }
+}
+
+/// A FILETIME (100 ns intervals since 1601) as milliseconds of the Unix clock.
+fn unix_ms(filetime: u64) -> u64 {
+    (filetime / 10_000).saturating_sub(11_644_473_600_000)
+}
+
+/// When this process was made (milliseconds of the Unix clock).
+pub fn made_unix_ms() -> u64 {
+    let (mut created, mut unused) = (0u64, 0u64);
+    // SAFETY: FILETIMEs are written as u64 (same layout) into locals; a pseudo handle.
+    let _ = unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut unused,
+            &mut unused,
+            &mut unused,
+        )
+    };
+    unix_ms(created)
 }
 
 /// The program file a running process was started from.
