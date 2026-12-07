@@ -654,13 +654,13 @@ fn count_pictures(monitors: &[MonitorWallpaper]) -> (u32, u32) {
 ///   the file gone that read turns Explorer's own record of the picture over, off and on
 ///   again. Windows 11 24H2 (build 26100) never clears the flag. Windows 10 clears it at the
 ///   first paint on a single monitor and keeps it with two or more monitors: measured on
-///   build 17763 with two monitors, and feedback #315 is build 19045 with two monitors (its
-///   shell32.dll has the same code in these places; a guest of that build with one monitor
-///   answers the same every time). Every second read said "no picture" (the fences changed
-///   between the picture and the solid colour at every check), and on build 26100, when
-///   Explorer drew the desktop again after a read that left the record off (PecoFence hides
-///   Windows' icons at its start), the picture was gone from the desktop itself. So Explorer
-///   is not asked while that file is gone.
+///   builds 17763 and 19045 with two monitors (a guest of build 19045 with one monitor
+///   answers the same every time); feedback #315 is build 19045 with two monitors. Every
+///   second read said "no picture" (the fences changed between the picture and the solid
+///   colour at every check), and when Explorer drew the desktop again after a read that left
+///   the record off (PecoFence hides Windows' icons at its start), the picture was gone from
+///   the desktop itself (builds 26100 and 19045). So Explorer is not asked while that file
+///   is gone.
 /// - Explorer lists no monitor with a rectangle (feedback #317: every read for 21 hours, on a
 ///   PC with one monitor). There was nothing to build a backdrop from, and the fences stood in
 ///   the theme's solid colour.

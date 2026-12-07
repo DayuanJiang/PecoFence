@@ -4,11 +4,12 @@
 # IDesktopWallpaper object makes Explorer read its pictures again, and with the file gone that
 # read turns its record of the picture over: every second object answers "no picture". Windows 10
 # clears the flag at the first paint on a single monitor and keeps it with two or more monitors
-# (measured on build 17763); Windows 11 24H2 (build 26100) never clears it, which
+# (measured on builds 17763 and 19045); Windows 11 24H2 (build 26100) never clears it, which
 # tests/wallpaper-read.ps1 has on one monitor.
 # The fence on each monitor keeps the blurred part of the picture it had with the file there, and
 # the backdrop is not built again at every check. On 0.5.1 and 0.5.5 the check marked (new) fails
-# with 21 lines "wallpaper refreshed" in 13 s (build 17763 with Restart=1, build 26100 without).
+# with 21 lines "wallpaper refreshed" in 13 s (builds 17763 and 19045 with Restart=1, build 26100
+# without).
 # --var Left=1 puts the second monitor to the left of the primary one (negative x, as in the report).
 # --var Restart=1 starts Explorer again with both monitors there and the picture spanned, as after
 # a sign-in on a PC with two monitors: without it a box whose Explorer started on one monitor has
@@ -213,7 +214,12 @@ if ($Restart) {
 }
 Log "TM Windows build $([Environment]::OSVersion.Version.Build)"
 Log "TM answers with the file there: $([Tm]::Answers())"
-$f1 = @(($p.Bounds.X + 120), ($p.Bounds.Y + 110)); $f2 = @(($s.Bounds.X + 120), ($s.Bounds.Y + 110))
+# Each fence stands at the side of its monitor that is far from the other monitor, and the desktop
+# is looked at below it: the picture's two halves meet in the middle of both monitors together,
+# which lies inside the wider one.
+$left = $s.Bounds.X -lt $p.Bounds.X
+$f1 = @($(if ($left) { $p.Bounds.Right - 560 } else { $p.Bounds.X + 120 }), ($p.Bounds.Y + 110))
+$f2 = @($(if ($left) { $s.Bounds.X + 120 } else { $s.Bounds.Right - 560 }), ($s.Bounds.Y + 110))
 function TmStart() {
   PfStart
   Pf settings set featureTips false | Out-Null
@@ -229,7 +235,7 @@ function TmStart() {
 }
 function TmLook([string]$tag) {
   $a = TmRgb ($f1[0] + 20) ($f1[1] + 170); $b = TmRgb ($f2[0] + 20) ($f2[1] + 170)
-  $d1 = TmRgb ($p.Bounds.X + 600) ($p.Bounds.Y + 420); $d2 = TmRgb ($s.Bounds.X + 700) ($s.Bounds.Y + 420)
+  $d1 = TmRgb ($f1[0] + 100) ($p.Bounds.Y + 420); $d2 = TmRgb ($f2[0] + 100) ($s.Bounds.Y + 420)
   $n = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'wallpaper refreshed' }).Count
   $read = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'wallpaper read: what' } | ForEach-Object { $_ -replace '^.*logged when it changes\) ', '' }) -join ' ;; '
   Log "TM $tag | fence on the primary $($a -join ' ') | fence on the second $($b -join ' ') | desktop primary $($d1 -join ' ') | desktop second $($d2 -join ' ') | 'wallpaper refreshed' lines $n | $read"
