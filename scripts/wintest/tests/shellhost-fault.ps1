@@ -15,7 +15,7 @@
 #      of PecoFence's wait) and the dump is written whole, and the next right-click has
 #      Windows' entries again from a new helper
 #   H  the same entry points never return: the menu comes with own entries 5 s after the click
-#      (the submenu's grey row after 2 s), the hang watch ends nothing
+#      (the submenu opens with its grey row at once), the hang watch ends nothing
 #   W  a crash in QueryContextMenu by every way to a menu: a folder, a shortcut, two files, with
 #      Shift, the Menu key, Shift+F10, a Peek search result, and the menu built at the start
 #   T  three crashes in a row: one notice with the module's name, own entries from then on and
@@ -29,7 +29,8 @@
 #      it; the menu's Cut is PecoFence's own: the file still pastes after the helper is gone
 #   L  late and slow: a print to standard output; slow once (own entries after 5 s, Windows'
 #      entries at the second right-click, no helper died); an answer after its limit does not
-#      touch the next menu; a submenu whose rows come after it opened; an entry its handler
+#      touch the next menu; a submenu whose rows come after it opened, and one whose extension
+#      takes 1.5 s to fill it (a grey row at once, then the rows); an entry its handler
 #      draws, with and without text
 #   P  属性 in a process of its own: 300 files, the Recycle Bin, This PC (Settings opens), a
 #      property sheet handler that crashes, and the keyboard back with the fence after a sheet
@@ -50,9 +51,9 @@ if (-not $Part) { $Part = 'EHWTCLPR' }
 # A menu waits for the helper up to its 5 s (an extension that hangs or holds it, a helper that
 # takes the place of one that crashed and builds its first menu without a prewarm). The UI
 # thread handles its messages meanwhile, so these menus are judged by the UI thread guard as
-# any other. A submenu that fills when it opens is asked for inside the menu's own loop, where
-# the UI thread still waits for the helper (2 s when the extension hangs there): that stretch
-# alone is marked (PfStallBegin at the submenu, PfStallEnd when the menu is closed).
+# any other. A submenu that fills when it opens is asked for inside the menu's own loop with a
+# wait of 0.15 s at most: after it the submenu opens with one grey row, and its rows come into
+# it when the helper has them. Nothing in this file is a marked stretch.
 trap { PfTrap $_; continue }
 
 $ExtDir = "$PfRun\ext"
@@ -204,19 +205,15 @@ function Cell($entry, $kind, $way = 'file') {
   ShStart $(if ($early) { $arm } else { '' })
   if (-not $early) { ExtForget; if ($entry -eq 'HandleMenuMsg') { ExtSet 'popup.txt' '3' }; ExtSet 'fault.txt' $arm }
   $texts = 'no menu asked'; $sub = ''; $ms = 0; $subMs = 0
-  # HandleMenuMsg faults when the submenu opens: the UI thread waits for the helper there, inside
-  # the menu's loop (2 s when it hangs), and that stretch is marked.
-  $subStall = "$($label): the submenu waits for the shell helper in which the test extension $(if ($kind -eq 'hang') { 'hangs: the 2 s of a submenu' } else { 'crashes' })"
   if ($way -ne 'start') {
     $m = ShOpen $way; $texts = ShTexts $m; $ms = $script:ShMs
-    if ($entry -eq 'HandleMenuMsg' -and $texts -match 'PF popup test') { PfStallBegin $subStall; $s = ShSub $m '^PF popup test'; $subMs = $script:ShMs; $sub = if ($s -ne [IntPtr]::Zero) { MenuTexts $s } else { 'no submenu' } }
+    if ($entry -eq 'HandleMenuMsg' -and $texts -match 'PF popup test') { $s = ShSub $m '^PF popup test'; $subMs = $script:ShMs; $sub = if ($s -ne [IntPtr]::Zero) { MenuTexts $s } else { 'no submenu' } }
     if ($entry -eq 'InvokeCommand' -and $texts -match 'PF fault test') {
       $p = MenuPoint $m '^PF fault test'
       if ($way -eq 'enter') { [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 400; [G]::Press(0x0D) } else { [G]::Click($p[0], $p[1]) }
       Start-Sleep -Seconds 2
     }
     ShClose
-    PfStallEnd
   }
   $fence = @(ProcTops 'PecoFence.Fence' 'pecofence') | Select-Object -First 1
   $ping = if ($fence) { [Th]::MaxPing($fence, 300) } else { -1 }
@@ -234,7 +231,7 @@ function Cell($entry, $kind, $way = 'file') {
   $caught = $kind -eq 'crash' -and -not $died -and $texts -match 'Send to' -and $texts -notmatch 'PF fault test'
   $shown = switch ($entry) {
     'InvokeCommand' { $texts -match 'PF fault test' -and $ran -eq 1 }
-    'HandleMenuMsg' { (ShOwn $texts) -or ($sub -match '^[^|]*\(off\)$' -and ($kind -eq 'crash' -or ($subMs -ge 1500 -and $subMs -le 2900))) }
+    'HandleMenuMsg' { (ShOwn $texts) -or ($sub -match '^[^|]*\(off\)$' -and ($kind -eq 'crash' -or $subMs -le 900)) }
     default { $way -eq 'start' -or (ShOwn $texts) -or $caught }
   }
   $timed = if ($kind -eq 'hang' -and $entry -notin 'InvokeCommand', 'HandleMenuMsg') { $ms -ge 4500 -and $ms -le 5800 } else { $ms -le 5500 }
@@ -280,16 +277,16 @@ if ($dll -and $Part -match 'H') {
   Cell 'HandleMenuMsg' 'hang' 'submenu'
   Cell 'InvokeCommand' 'hang' 'click'
   # A limit is its length, by the program's own lines: the 5 s of a menu whose helper hangs and
-  # the 2 s of a submenu. (Every time-out of the wait was followed by a second wait of the same
-  # length, a step of 0.1 s: the 5 s took 5.06 to 5.12 s and the 2 s 2.05 to 2.1 s; they take
-  # 5.01 to 5.02 s and 2.01 s.)
+  # the 0.15 s after which a submenu opens with its grey row. (Every time-out of the wait was
+  # followed by a second wait of the same length, a step of 0.1 s: the 5 s took 5.06 to 5.12 s
+  # and the 0.15 s 0.2 s; they take 5.01 to 5.02 s and 0.15 to 0.17 s.)
   # Read from the program's own log alone: the shareable log has every line once more, and two
   # menus that took the same milliseconds are two menus (2026-12-07: 5003, 5006, 5006, 5010 were
   # counted as three when the values were made unique).
   $all = @(PfLogFiles | Where-Object { $_.Name -notlike '*.share*' } | ForEach-Object { Get-Content $_.FullName -Encoding UTF8 })
   $menus = @($all | ForEach-Object { if ($_ -match ': item menu built .* ms=(\d+) .*reason=Some\(Late\)') { [int]$Matches[1] } } | Sort-Object)
   $subs = @($all | ForEach-Object { if ($_ -match ': item menu: a submenu of Windows'' part opens sub=\d+ answered=false rows=\d+ ms=([\d.]+)') { [double]$Matches[1] } } | Sort-Object)
-  Check 'H a limit is its length: the menus that waited for a hung helper took 5.00 to 5.04 s, the submenu 2.00 to 2.04 s' ($menus.Count -ge 4 -and $menus[0] -ge 5000 -and $menus[-1] -le 5040 -and $subs.Count -ge 1 -and $subs[0] -ge 2000 -and $subs[-1] -le 2040) "menus without Windows' part for a late helper, ms: $($menus -join ', '); submenus without an answer, ms: $($subs -join ', ')"
+  Check 'H a limit is its length: the menus that waited for a hung helper took 5.00 to 5.04 s, the submenu opened with its grey row after 0.15 to 0.19 s' ($menus.Count -ge 4 -and $menus[0] -ge 5000 -and $menus[-1] -le 5040 -and $subs.Count -ge 1 -and $subs[0] -ge 150 -and $subs[-1] -le 190) "menus without Windows' part for a late helper, ms: $($menus -join ', '); submenus without an answer, ms: $($subs -join ', ')"
 }
 
 if ($dll -and $Part -match 'W') {
@@ -448,6 +445,20 @@ if ($dll -and $Part -match 'L') {
   $ran = @(ExtLines ' InvokeCommand command 2$').Count
   Check 'L a submenu whose rows come after it opened shows the five, and its third entry runs' ((ShSame) -and $rows -match '^PF popup entry 1 \| .* \| PF popup entry 5$' -and $picked -and $ran -eq 1) "rows: $rows; picked: $picked; command 2 ran $ran times; timer rows: $(@(ExtLines 'LateEntry').Count) in $((ExtPids 'LateEntry') -join ' ')"
   ShClose
+  # A submenu its extension takes 1.5 s to fill: it opens at once with one grey row, the rows
+  # come into the open submenu when they are there, and one of them runs.
+  ShStart
+  ExtForget; ExtSet 'popup.txt' '3'; ExtSet 'fault.txt' 'HandleMenuMsg slow 1500'
+  $m = ShOpen 'file'; $texts = ShTexts $m
+  $s = ShSub $m '^PF popup test'; $subMs = $script:ShMs
+  $first = if ($s -ne [IntPtr]::Zero) { MenuTexts $s } else { 'no submenu' }
+  Start-Sleep -Milliseconds 2200
+  $rows = if ($s -ne [IntPtr]::Zero) { MenuTexts $s } else { 'no submenu' }
+  $picked = MenuPick '^PF popup entry 2$' $s; Start-Sleep -Milliseconds 1200
+  $ran = @(ExtLines ' InvokeCommand command 1$').Count
+  Check 'L a submenu its extension takes 1.5 s to fill opens at once with a grey row, gets its rows when they are there, and its second entry runs' ((ShSame) -and $subMs -le 900 -and $first -match '^[^|]*\(off\)$' -and $rows -match '^PF popup entry 1 \| .*PF popup entry 3$' -and $picked -and $ran -eq 1) "submenu after $subMs ms with: $first; 2.2 s later: $rows; picked: $picked; command 1 ran $ran times"
+  ShClose
+  ExtSet 'fault.txt'; ExtSet 'popup.txt'
   # An entry its handler draws: with a text it is a plain row, without one it is left out.
   foreach ($kind in 'text', 'none') {
     ShStart

@@ -16,7 +16,9 @@
 //!   keys that follow the key that asked for it wait for the menu ([`Asked::Keys`]). In
 //!   the other waits (a submenu that opens inside the menu's loop, the test script's list of a
 //!   menu's rows) it answers the calls other threads send to its windows and the COM calls
-//!   into its apartment (`Signal::wait_answering`): the helper makes some on its way.
+//!   into its apartment (`Signal::wait_answering`): the helper makes some on its way. The
+//!   wait for a submenu is a short one ([`EXPAND_LIMIT`]): after it the submenu opens with a
+//!   grey row, and its rows go into it when the helper has them.
 //!   Starting and ending processes and every write to a pipe happen on threads of this module.
 //! * Late is not dead: at a deadline the menu shows without Windows' entries and the helper is
 //!   kept; its late answer is dropped. A helper is replaced when it is still busy at the next
@@ -42,8 +44,12 @@ use std::time::{Duration, Instant};
 
 /// How long the UI thread waits for Windows' part of a menu, from the click.
 pub const BUILD_LIMIT: Duration = Duration::from_secs(5);
-/// How long it waits for a submenu that fills when it opens.
-pub const EXPAND_LIMIT: Duration = Duration::from_secs(2);
+/// How long it waits for a submenu that fills when it opens: longer than the helper takes as
+/// a rule (under a millisecond; 96 ms was the most with twelve real programs), and short
+/// enough that the menu never stands still for a person to see (the grey row is on screen
+/// 0.16 s after the click). Rows that come later go into the open submenu
+/// ([`State::expanding`]).
+pub const EXPAND_LIMIT: Duration = Duration::from_millis(150);
 /// A helper that has been busy with a prewarm, a build or an expand this long is ended.
 const BUSY_LIMIT: Duration = Duration::from_secs(30);
 /// A helper that said it is crashing and has not ended this long after is ended: writing the
@@ -109,6 +115,9 @@ pub enum Without {
 enum Wait {
     /// Calls from other threads and COM calls are answered, nothing else is handled.
     Answering,
+    /// As `Answering`, for the rows of this submenu: an answer after the deadline is kept for
+    /// the open submenu ([`State::expanding`]).
+    Submenu(u32),
     /// As a menu's loop: every message is handled, and what the person does ends the wait.
     /// `front`: the window that was in front when it began, if it is one of this thread's.
     /// `keys`: the menu was asked for with the keyboard, the keys that follow wait for it.
@@ -274,6 +283,9 @@ pub(crate) struct State {
     /// The menu on screen, and its rows that changed since they were sent (submenu, rows).
     live: Option<MenuId>,
     changes: Vec<(u32, Vec<Entry>)>,
+    /// The request for a submenu's rows that missed [`EXPAND_LIMIT`], and that submenu: its
+    /// answer is no late one to drop, the rows go into the open submenu.
+    expanding: Option<(u32, u32)>,
     events: Vec<Event>,
     deaths: Vec<Instant>,
     crash: Option<String>,
@@ -458,7 +470,27 @@ impl State {
         h.answered();
         let crashing = h.killed;
         if waiting != Some(id) {
-            dropped(h.pid, "an answer", "it came after its deadline");
+            let pid = h.pid;
+            // A submenu's rows that missed the short wait, the menu still open: a change.
+            if let Line::Expanded { entries, .. } = &line
+                && let Some((_, sub)) = self.expanding.take_if(|(asked, _)| *asked == id)
+                && live.is_some()
+            {
+                let rows = entries.len();
+                tracing::info!(
+                    pid,
+                    id,
+                    sub,
+                    rows,
+                    "shell helper: a submenu's rows came after the wait; they go into the open submenu"
+                );
+                // None yet (发送到 gets its rows a moment later, as changes): the grey row stays.
+                if rows > 0 {
+                    self.changes.push((sub, entries.clone()));
+                }
+                return rows > 0;
+            }
+            dropped(pid, "an answer", "it came after its deadline");
             return false;
         }
         // In the same moment as the answer: rows that change next must find the menu live.
@@ -958,7 +990,7 @@ impl ShellHost {
         let left = until.saturating_duration_since(Instant::now());
         let step = left.min(WAIT_STEP).as_millis() as u32 + 1;
         let ended = match wait {
-            Wait::Answering => {
+            Wait::Answering | Wait::Submenu(_) => {
                 self.shared.answered.wait_answering(step);
                 None
             }
@@ -997,6 +1029,9 @@ impl ShellHost {
             }
             if Instant::now() >= deadline {
                 state.waiting = None;
+                if let Wait::Submenu(sub) = wait {
+                    state.expanding = Some((id, sub));
+                }
                 if let Some(h) = state.helper(key) {
                     h.late = true;
                     let (pid, open) = (h.pid, h.open());
@@ -1098,7 +1133,7 @@ impl ShellHost {
         // what a menu waits before its build begins (the suite's line shellhost-busy reads both).
         tracing::debug!("shell helper: a menu is asked for");
         let mut state = self.shared.lock();
-        state.live = None;
+        (state.live, state.expanding) = (None, None);
         if state.off || state.mismatch {
             return Built::Without(if state.off {
                 Without::Off
@@ -1160,7 +1195,8 @@ impl ShellHost {
     }
 
     /// The rows of submenu `sub` of `menu` as it opens; `None`: one grey row. Waits until
-    /// `deadline` at most. Rows that come later arrive through [`ShellHost::changes`].
+    /// `deadline` at most. Rows that come later arrive through [`ShellHost::changes`], and so
+    /// does the answer itself when it comes after the deadline.
     pub fn expand(&mut self, menu: MenuId, sub: u32, deadline: Instant) -> Option<Vec<Entry>> {
         let state = self.shared.lock();
         if state.live != Some(menu) {
@@ -1176,14 +1212,8 @@ impl ShellHost {
             sub,
         };
         // Inside the menu's own loop: a loop of this module's would take the menu's input.
-        match self.ask(
-            state,
-            menu.helper,
-            "expand",
-            expand,
-            deadline,
-            Wait::Answering,
-        ) {
+        let wait = Wait::Submenu(sub);
+        match self.ask(state, menu.helper, "expand", expand, deadline, wait) {
             Ok((_, Line::Expanded { entries, .. })) => Some(entries),
             other => {
                 tracing::info!(
@@ -1248,7 +1278,7 @@ impl ShellHost {
     pub fn menu_closed(&mut self, menu: MenuId) {
         let mut state = self.shared.lock();
         if state.live == Some(menu) {
-            state.live = None;
+            (state.live, state.expanding) = (None, None);
             state.changes.clear();
         }
     }
@@ -1474,6 +1504,34 @@ mod tests {
         state.helpers[0].command = Some((7, 4100, 10));
         assert_eq!(state.free_helper(), None);
         assert!(state.helpers[0].retired);
+    }
+
+    #[test]
+    fn a_submenus_rows_that_miss_the_wait_go_into_the_open_submenu() {
+        let (mut state, _written) = with_helper();
+        let expanded = |id: u32| {
+            format!(r#"{{"line":"expanded","id":{id},"entries":[{{"id":4301,"text":"a"}}]}}"#)
+        };
+        state.live = Some(MenuId {
+            helper: 1,
+            build: 7,
+        });
+        state.expanding = Some((9, 4300));
+        // Another request's late answer is dropped as ever; the one waited for is a change.
+        assert!(!state.on_line(1, &expanded(8)));
+        assert!(state.changes.is_empty() && state.expanding.is_some());
+        assert!(state.on_line(1, &expanded(9)));
+        assert_eq!(state.changes.len(), 1);
+        assert_eq!(state.changes[0].0, 4300);
+        assert!(state.expanding.is_none());
+        // No row yet: the grey row stays, nothing to take.
+        state.expanding = Some((10, 4300));
+        assert!(!state.on_line(1, r#"{"line":"expanded","id":10,"entries":[]}"#));
+        assert_eq!(state.changes.len(), 1);
+        // The menu has closed meanwhile: dropped.
+        (state.expanding, state.live) = (Some((11, 4300)), None);
+        assert!(!state.on_line(1, &expanded(11)));
+        assert_eq!(state.changes.len(), 1);
     }
 
     #[test]

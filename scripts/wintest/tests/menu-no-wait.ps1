@@ -18,8 +18,9 @@
 #      that asked for it are meant for it) and a click; and a click during a build that hangs
 #   R  (by hand: --var Part=R --var RecTag=before) the three recordings of the before / after
 #      clips: a right-click, one with a build of 300 ms, one with an extension that hangs
-#      while the pointer goes to other icons and clicks one, and a drag begun during a build
-#      of 3 s and let go where a row of the menu is by then
+#      while the pointer goes to other icons and clicks one, a drag begun during a build of
+#      3 s and let go where a row of the menu is by then, and a submenu whose extension
+#      takes 1.5 s to fill it
 #   P  (by hand, for a PC with its own programs' menu extensions; no test extension needed:
 #      --var Part=P --var GuardMs=50) five starts, the first three menus after each: the time
 #      to the menu and the longest stretch without a message, to compare two builds
@@ -421,6 +422,61 @@ if ($dll -and $Part -match 'R') {
   Log "REC drag: Notepad processes $np; icons in Nw2: $in2; in front: $(Fg); $(NwFactText (NwFacts $mark)); verbs: $((@(NwSince $mark) | Where-Object { $_ -match 'shell verb invoked' } | ForEach-Object { if ($_ -match '(cmd=\d+ verb=\S*)') { $Matches[1] } }) -join ', ')"
   NwEnd
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+  # A submenu of Windows' part whose extension takes 1.5 s to fill it as it opens.
+  NwStart
+  Set-Content "$ExtDir\popup.txt" '3' -Encoding ASCII
+  ExtSet 'HandleMenuMsg slow 1500'
+  RecStart "submenu-$RecTag" -X $rx -Y $ry -W $rw -H $rh -Fps 30
+  Start-Sleep -Milliseconds 700
+  RecMark 'right-click'
+  $mark = NwMark
+  [G]::RClick($script:NwA[0], $script:NwA[1])
+  $m = MenuWin 6
+  Start-Sleep -Milliseconds 700
+  $p = MenuPoint $m '^PF popup test'
+  RecMark 'open the submenu'
+  if ($p) { [G]::Click($p[0], $p[1]) }
+  Start-Sleep -Milliseconds 500
+  # The pointer goes to where the submenu opens, beside the row, and rests there.
+  if ($p) { Glide $p[0] $p[1] ($p[0] + 200) $p[1] 10 30 }
+  Start-Sleep -Milliseconds 2000
+  RecMark 'end'
+  Start-Sleep -Milliseconds 1200
+  RecStop
+  Log "REC submenu: $((@(NwSince $mark) | Where-Object { $_ -match 'a submenu of Windows|rows came after the wait|rows of Windows'' part changed' } | ForEach-Object { $_ -replace '^\S+\s+\S+\s+\S+\s+', '' }) -join ' ; ')"
+  NwEnd
+
+  # The same submenu with an extension that never returns from filling it, and a click on the
+  # grey row that stands for its rows.
+  NwStart
+  Set-Content "$ExtDir\popup.txt" '3' -Encoding ASCII
+  ExtSet 'HandleMenuMsg hang'
+  RecStart "submenuhang-$RecTag" -X $rx -Y $ry -W $rw -H $rh -Fps 30
+  Start-Sleep -Milliseconds 700
+  RecMark 'right-click'
+  $mark = NwMark
+  [G]::RClick($script:NwA[0], $script:NwA[1])
+  $m = MenuWin 6
+  Start-Sleep -Milliseconds 700
+  $p = MenuPoint $m '^PF popup test'
+  RecMark 'open the submenu'
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  if ($p) { [G]::Click($p[0], $p[1]) }
+  $subAt = -1
+  while ($sw.ElapsedMilliseconds -lt 2800) { if ($subAt -lt 0 -and @([W]::Tops('#32768')).Count -ge 2) { $subAt = [int]$sw.ElapsedMilliseconds }; Start-Sleep -Milliseconds 20 }
+  RecMark 'click the grey row'
+  $s2 = @([W]::Tops('#32768') | Where-Object { $_ -ne $m }) | Select-Object -First 1
+  $grey = if ($s2) { MenuTexts $s2 } else { 'no submenu' }
+  if ($p) { Glide $p[0] $p[1] ($p[0] + 200) $p[1] 8 25; [G]::Click($p[0] + 200, $p[1]) }
+  Start-Sleep -Milliseconds 1500
+  $menus = @([W]::Tops('#32768')).Count
+  RecMark 'end'
+  Start-Sleep -Milliseconds 1000
+  RecStop
+  Log "REC submenuhang: the submenu's window after $subAt ms with: $grey; popup menus on screen 1.5 s after the click on the grey row: $menus; $((@(NwSince $mark) | Where-Object { $_ -match 'a submenu of Windows|rows came after the wait|popup menu closed' } | ForEach-Object { $_ -replace '^\S+\s+\S+\s+\S+\s+', '' }) -join ' ; ')"
+  NwEnd
+  Remove-Item "$ExtDir\popup.txt" -ErrorAction SilentlyContinue
   ExtSet
 }
 

@@ -139,9 +139,10 @@ thread_local! {
 }
 
 /// A submenu of Windows' part of the open menu opens (发送到, 打开方式): the rows the helper
-/// has for it now. One grey row when it does not answer within `EXPAND_LIMIT`, and when it
-/// has no row yet (发送到 gets its rows in the half second after): Windows does not open a
-/// submenu without a row. Rows that come later arrive through `live_menu_changes`.
+/// has for it now. One grey row when it does not answer within `EXPAND_LIMIT` (a short
+/// wait: the menu does not stand still for a slow extension), and when it has no row yet
+/// (发送到 gets its rows in the half second after): Windows does not open a submenu without a
+/// row. Rows that come later arrive through `live_menu_changes`, the late answer's too.
 fn live_submenu_opens(sub: u32) {
     LIVE_MENU.with(|live| {
         let Ok(live) = live.try_borrow() else { return };
