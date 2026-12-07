@@ -229,8 +229,8 @@ impl FenceWindow {
             script_images: Vec::new(),
             script_decoding: Vec::new(),
             script_decoded: Default::default(),
-            script_waiting: None,
-            script_of: fence_id,
+            script_wanted: None,
+            script_serial: 0,
             script_fades: Fades::new(motion::FASTER, motion::FASTER, Curve::Linear),
             script_footer_form: "full",
             note_box_hover: None,
@@ -2175,30 +2175,57 @@ impl FenceWindow {
     }
 
     /// 脚本栅栏: the fence being shown is a script fence showing `script`; None = it shows items.
-    /// New rows of the script whose rows are on screen wait for their bigger pictures, which a
-    /// worker thread decodes (`hold_script_for_pictures`): the rows on screen stay until then.
     pub fn set_script(&self, script: Option<ScriptView>) {
         self.with_view(|v| {
-            // The same rows wait already.
-            if let Some((waiting, ..)) = &v.script_waiting
-                && script.as_ref() == Some(waiting)
-            {
-                return;
+            if v.script != script {
+                if script.is_none() {
+                    v.script_rows.clear();
+                    v.script_hover = None;
+                    v.slider_drag = None;
+                    v.script_scroll = ScriptScrollState::default();
+                }
+                // The first result takes the place of 「正在运行…」 with the content's
+                // cross-fade (83 ms, as a change of view), not in one frame.
+                let first_result = v.script.as_ref().is_some_and(|s| s.quiet)
+                    && script.as_ref().is_some_and(|s| !s.quiet);
+                // New rows of a fence that shows rows already: only the content is drawn
+                // again, as a clock's tick (a plugin clock's rows change every second).
+                let rows_only = v.script.is_some() && script.is_some();
+                let caption_changed = v.script.as_ref().and_then(|s| s.caption.as_deref())
+                    != script.as_ref().and_then(|s| s.caption.as_deref());
+                v.script = script;
+                if first_result && v.content_swap_shows() {
+                    tracing::debug!(fence = %v.active, "script fence: the first result fades in");
+                    v.begin_content_swap(0);
+                }
+                if !rows_only {
+                    let _ = v.redraw();
+                } else if !v.rolled_up {
+                    let _ = v.redraw_content();
+                } else if caption_changed {
+                    // Rolled up, the caption is the title row (feedback #175).
+                    let _ = v.redraw_chrome_only();
+                }
+                if caption_changed
+                    && v.compact_collapsed
+                    && v.roll_anim.is_none()
+                    && !v.peeking
+                    && v.compact_w_px() != window::window_rect_size(v.hwnd).0
+                {
+                    tracing::debug!(fence = %v.fence_id, "plugin caption: the rolled row takes its width");
+                    v.queue.push(Command::RolledWidthStale(v.fence_id));
+                }
             }
-            // Rows that waited are overtaken by these.
-            let overdue = v.script_waiting.take().map(|(_, _, since)| since);
-            if v.script == script {
-                return;
-            }
-            if let Some(new) = &script
-                && v.script.is_some()
-                && v.script_of == v.active
-                && v.hold_script_for_pictures(new, overdue)
-            {
-                return;
-            }
-            v.show_script(script);
         });
+    }
+
+    /// 脚本栅栏: before new rows of fence `fence` are shown, their bigger pictures go to a
+    /// worker thread. Some: `Command::ScriptPicturesReady` with this number follows when they
+    /// are decoded; None: nothing to wait for (`FenceViewState::prepare_script_pictures`).
+    pub fn prepare_script_pictures(&self, fence: FenceId, rows: &[ScriptRowView]) -> Option<u32> {
+        let mut serial = None;
+        self.with_view(|v| serial = v.prepare_script_pictures(fence, rows));
+        serial
     }
 
     /// 文字大小 of the note or script fence shown (0 to 3, 1 = normal).
@@ -3784,48 +3811,4 @@ fn dump_rects(rects: &[(usize, [f32; 4])]) -> String {
         .map(|(i, r)| format!("{i}:{:.1},{:.1},{:.1},{:.1}", r[0], r[1], r[2], r[3]))
         .collect::<Vec<_>>()
         .join(";")
-}
-
-impl FenceViewState {
-    /// The rows of `script` take the place of what the fence shows (None: it shows items).
-    pub(super) fn show_script(&mut self, script: Option<ScriptView>) {
-        self.script_of = self.active;
-        if script.is_none() {
-            self.script_rows.clear();
-            self.script_hover = None;
-            self.slider_drag = None;
-            self.script_scroll = ScriptScrollState::default();
-        }
-        // The first result takes the place of 「正在运行…」 with the content's
-        // cross-fade (83 ms, as a change of view), not in one frame.
-        let first_result = self.script.as_ref().is_some_and(|s| s.quiet)
-            && script.as_ref().is_some_and(|s| !s.quiet);
-        // New rows of a fence that shows rows already: only the content is drawn
-        // again, as a clock's tick (a plugin clock's rows change every second).
-        let rows_only = self.script.is_some() && script.is_some();
-        let caption_changed = self.script.as_ref().and_then(|s| s.caption.as_deref())
-            != script.as_ref().and_then(|s| s.caption.as_deref());
-        self.script = script;
-        if first_result && self.content_swap_shows() {
-            tracing::debug!(fence = %self.active, "script fence: the first result fades in");
-            self.begin_content_swap(0);
-        }
-        if !rows_only {
-            let _ = self.redraw();
-        } else if !self.rolled_up {
-            let _ = self.redraw_content();
-        } else if caption_changed {
-            // Rolled up, the caption is the title row (feedback #175).
-            let _ = self.redraw_chrome_only();
-        }
-        if caption_changed
-            && self.compact_collapsed
-            && self.roll_anim.is_none()
-            && !self.peeking
-            && self.compact_w_px() != window::window_rect_size(self.hwnd).0
-        {
-            tracing::debug!(fence = %self.fence_id, "plugin caption: the rolled row takes its width");
-            self.queue.push(Command::RolledWidthStale(self.fence_id));
-        }
-    }
 }

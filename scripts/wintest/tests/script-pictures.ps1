@@ -11,10 +11,14 @@
 #      at their final places from the first frame
 #   H  a plugin's blurred photo under the pointer: the picture is there in every frame
 #   I  an icon-size picture: decoded in the draw, the rows do not wait
+#   C  a click on a row while new rows wait for their photos: the row on screen runs (its copy=), not the row
+#      with the same number of the new output; the new rows come afterwards
+#   T  the same for a plugin's to-do: a tick on the old row while the plugin's new view waits tells the plugin
+#      the old row's id
 # Every part says the longest message of the UI thread. On a build before the change the checks marked
 # (new) fail. The text is red and the pictures blue, on a grey wallpaper: the frames are read by colour.
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'NFHI' }
+if (-not $Part) { $Part = 'NFHICT' }
 Add-Type -AssemblyName System.Drawing
 Add-Type -ReferencedAssemblies System.Drawing @'
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices; using System.Text;
@@ -121,7 +125,8 @@ function SpPhoto([string]$path, [int]$w, [int]$h, [int]$seed, [long]$quality) {
   return "$([math]::Round((Get-Item $path).Length / 1MB, 2)) MB"
 }
 $script:SpFrom = 0
-function SpMark() { $script:SpFrom = @(Get-Content (PfLogPath) -Encoding UTF8).Count }
+$script:SpBytes = 0
+function SpMark() { $script:SpFrom = @(Get-Content (PfLogPath) -Encoding UTF8).Count; $script:SpBytes = (Get-Item (PfLogPath)).Length }
 function SpSince() {
   $all = @(Get-Content (PfLogPath) -Encoding UTF8)
   if ($all.Count -le $script:SpFrom) { return @() }
@@ -135,7 +140,7 @@ function SpSaid() {
   foreach ($x in $l) { if ($x -match 'slow message ms=([\d.]+)' -and [double]$Matches[1] -gt $longest) { $longest = [double]$Matches[1] } }
   $draw = @($l | ForEach-Object { if ($_ -match 'script fence picture decoded in the draw.* ms=([\d.]+) file_bytes=(\d+)') { "$($Matches[1]) ms ($([math]::Round([double]$Matches[2] / 1MB, 1)) MB)" } })
   $worker = @($l | ForEach-Object { if ($_ -match 'script fence picture decoded on a worker thread.* ms=([\d.]+) file_bytes=(\d+).* forms=(\d+)') { "$($Matches[1]) ms ($([math]::Round([double]$Matches[2] / 1MB, 1)) MB, $($Matches[3]) form(s))" } })
-  $waited = @($l | Where-Object { $_ -match 'the new rows wait for their pictures' }).Count
+  $waited = @($l | Where-Object { $_ -match 'the new rows are kept aside until their pictures are decoded' }).Count
   $shown = @($l | ForEach-Object { if ($_ -match 'rows and pictures are shown together') { if ($_ -match 'waited_ms=(\d+)') { [int]$Matches[1] } else { 0 } } })
   return @{ longest = [int]$longest; draw = $draw; worker = $worker; waited = $waited; shown = $shown; text = "longest message of the UI thread $([int]$longest) ms; decoded in a draw: $(if ($draw.Count) { $draw -join ', ' } else { 'none' }); on a worker thread: $(if ($worker.Count) { $worker -join ', ' } else { 'none' }); rows waited for pictures $waited time(s)$(if ($shown.Count) { ", shown after $($shown -join ', ') ms" })" }
 }
@@ -178,6 +183,25 @@ Set-Content "$PfRun\sp-plugin\plugin.json" '{ "id": "sp-blur", "version": "1.0.0
 Set-Content "$PfRun\sp-plugin\main.js" 'pf.on("start", () => pf.show({ rows: [{ text: "a blurred photo", color: "#ff0000" }, { image: "photo.jpg", height: 120, blur: true }, { text: "the end", color: "#ff0000" }] }));' -Encoding UTF8
 Set-Content "$PfRun\sp-plugin\README.md" '# Blurred photo' -Encoding UTF8
 PfPlacePlugin "$PfRun\sp-plugin" 'sp-blur'
+# Parts C and T: three photos of 20 MB in the script's new rows and ten in the plugin's new view, so that they wait
+# more than half a second.
+Copy-Item "$PfRun\sp-20mb.jpg" "$PfRun\sp-20mb-b.jpg" -Force; Copy-Item "$PfRun\sp-20mb.jpg" "$PfRun\sp-20mb-c.jpg" -Force
+$three = (@('sp-20mb.jpg', 'sp-20mb-b.jpg', 'sp-20mb-c.jpg') | ForEach-Object { '" | image=""' + "$PfRun\$_" + '"" height=60"' }) -join $nl
+Set-Content "$PfRun\sp-click.ps1" -Value ('if (Test-Path "' + "$PfRun\sp-click-flag.txt" + '") {' + $nl + '"new first | copy=NEW-ONE"' + $nl + $three + $nl + '"new second | copy=NEW-TWO"' + $nl + '} else {' + $nl + '"old first | copy=OLD-ONE"' + $nl + '"old second | copy=OLD-TWO"' + $nl + '}') -Encoding UTF8
+New-Item -ItemType Directory -Force "$PfRun\sp-tick" | Out-Null
+Set-Content "$PfRun\sp-tick\plugin.json" '{ "id": "sp-tick", "version": "1.0.0", "api": 1, "layer": "light", "name": { "en": "Tick" }, "description": { "en": "For tests/script-pictures.ps1." }, "author": "DayuanJiang", "minPecoFence": "0.4.0", "permissions": {} }' -Encoding UTF8
+Set-Content "$PfRun\sp-tick\main.js" @'
+let got = "nothing";
+const first = () => pf.show({ rows: [{ text: "old task", todo: false, id: "old" }, { text: "go", id: "go" }, { text: "got: " + got }] });
+const second = () => pf.show({ rows: [{ text: "new task", todo: false, id: "new" }].concat("abcdefghij".split("").map((n) => ({ image: n + ".jpg", height: 24 })), [{ text: "got: " + got }]) });
+pf.on("start", first);
+pf.on("click", (c) => { if (c.id === "go") second(); });
+pf.on("change", (c) => { got = c.id + " " + c.value; pf.show({ rows: [{ text: "got: " + got }] }); });
+'@ -Encoding UTF8
+Set-Content "$PfRun\sp-tick\README.md" '# Tick' -Encoding UTF8
+PfPlacePlugin "$PfRun\sp-tick" 'sp-tick'
+New-Item -ItemType Directory -Force "$PfApp\config\plugins-data\sp-tick" | Out-Null
+foreach ($n in 'abcdefghij'.ToCharArray()) { Copy-Item "$PfRun\sp-plugin.jpg" "$PfApp\config\plugins-data\sp-tick\$n.jpg" -Force }
 New-Item -ItemType Directory -Force "$PfApp\config\plugins-data\sp-blur" | Out-Null
 Copy-Item "$PfRun\sp-plugin.jpg" "$PfApp\config\plugins-data\sp-blur\photo.jpg" -Force
 PfStart -Script (DumpScript 500 25 3000)
@@ -187,6 +211,96 @@ Start-Sleep -Seconds 2
 ClearFences
 ParkMouse 1300 800
 Check 'setup: the photos are drawn' ((Test-Path "$PfRun\sp-20mb.jpg") -and (Test-Path "$PfRun\sp-1mb.jpg")) "$m1, $m20, $mp"
+
+# The clickable rows of a script fence as the test script's dump has them, and the screen point of row $line.
+function SpRowPt($title, $line) {
+  $w = DumpOf $title 5
+  $v = DumpVal $w 'script_rows'
+  if (-not $v -or $v -eq '-') { return $null }
+  $p = @($v -split ';' | ForEach-Object { $pair = $_ -split ':'; $n = $pair[1] -split ','; [pscustomobject]@{ i = [int]$pair[0]; l = [double]$n[0]; t = [double]$n[1]; r = [double]$n[2]; b = [double]$n[3] } } | Where-Object { $_.i -eq $line }) | Select-Object -First 1
+  if (-not $p) { return $null }
+  $sc = [double](DumpVal $w 'content_y') / 36.0
+  return @([int]($w.l + [double](DumpVal $w 'content_x') + ($p.l + $p.r) / 2 * $sc), [int]($w.t + [double](DumpVal $w 'content_y') + ($p.t + $p.b) / 2 * $sc))
+}
+# Waits until the log has a line like $regex after the mark, looking every 15 ms; the line, or $null after $ms.
+function SpWaitLine([string]$regex, [int]$ms) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  while ($sw.ElapsedMilliseconds -lt $ms) {
+    # Only what was written since the mark is read: the whole log takes a tenth of a second.
+    $fs = [IO.File]::Open((PfLogPath), 'Open', 'Read', 'ReadWrite, Delete')
+    [void]$fs.Seek($script:SpBytes, 'Begin')
+    $buf = New-Object byte[] ([Math]::Max(0, $fs.Length - $script:SpBytes)); [void]$fs.Read($buf, 0, $buf.Length); $fs.Close()
+    $hit = @([Text.Encoding]::UTF8.GetString($buf) -split [char]10 | Where-Object { $_ -match $regex }) | Select-Object -First 1
+    if ($hit) { return $hit }
+    Start-Sleep -Milliseconds 10
+  }
+  return $null
+}
+function SpAt($line) { if ("$line" -match '^\S+T(\d\d:\d\d:\d\d\.\d{3})') { return $Matches[1] }; return 'no line' }
+
+function SpClick() {
+  trap { PfTrap $_; continue }
+  Case 'C a click on a row while the new rows wait for their photos'
+  Remove-Item "$PfRun\sp-click-flag.txt" -ErrorAction SilentlyContinue
+  Pf fence create --script "$PfRun\sp-click.ps1" --title Click --rect '120,110,420,420' | Out-Null
+  for ($k = 0; $k -lt 40 -and (FenceOut 'Click') -notmatch 'old second'; $k++) { Start-Sleep -Milliseconds 250 }
+  Start-Sleep -Seconds 2
+  $at = SpRowPt 'Click' 0
+  Set-Clipboard 'nothing copied'
+  Set-Content "$PfRun\sp-click-flag.txt" 'x' -Encoding ASCII
+  if ($at) { [G]::MoveTo($at[0], $at[1]) }
+  Start-Sleep -Milliseconds 300
+  SpMark
+  Start-Process $Cli -ArgumentList 'fence', 'refresh', 'Click' -WindowStyle Hidden
+  # The moment the new rows are kept aside: the first row, still the old one on screen, is clicked.
+  $kept = SpWaitLine 'the new rows are kept aside until their pictures are decoded' 8000
+  if ($at) { [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30; [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+  $shown = SpWaitLine 'rows and pictures are shown together' 8000
+  for ($k = 0; $k -lt 40 -and (FenceOut 'Click') -notmatch 'new second'; $k++) { Start-Sleep -Milliseconds 250 }
+  Start-Sleep -Milliseconds 500
+  $clicked = @(SpSince | Where-Object { $_ -match 'script row clicked' }) | Select-Object -First 1
+  $copied = "$(Get-Clipboard)"
+  $said = SpSaid
+  ParkMouse 1300 800
+  SpSay "C click in the wait | the new rows were kept aside at $(SpAt $kept), the click on the first row was taken at $(SpAt $clicked), rows and photos were shown at $(SpAt $shown) | the clipboard has: $copied | the fence shows afterwards: $((FenceOut 'Click') -replace '\s+', ' ') | $($said.text)"
+  Check 'C (new) the new rows waited, and the click came while the old rows were on screen' ($kept -and $clicked -and $shown -and (SpAt $kept) -le (SpAt $clicked) -and (SpAt $clicked) -le (SpAt $shown)) "kept aside at $(SpAt $kept), click taken at $(SpAt $clicked), shown at $(SpAt $shown)"
+  Check 'C (new) the click ran the row on screen: the old first row''s text is copied' ($copied -eq 'OLD-ONE') "the clipboard has '$copied' (OLD-ONE: the row on screen; NEW-ONE: the row with the same number of the output that waited)"
+  Check 'C the new rows are shown afterwards' ((FenceOut 'Click') -match 'new first' -and (FenceOut 'Click') -match 'new second') "$((FenceOut 'Click') -replace '\s+', ' ')"
+  # A click now runs the new row.
+  $at = SpRowPt 'Click' 0
+  if ($at) { [G]::Click($at[0], $at[1]) }; Start-Sleep -Milliseconds 800
+  Check 'C a click on the first row afterwards runs the new row' ("$(Get-Clipboard)" -eq 'NEW-ONE') "the clipboard has '$(Get-Clipboard)'"
+  ParkMouse 1300 800
+  Pf fence delete Click | Out-Null; Start-Sleep -Seconds 1
+}
+
+function SpTick() {
+  trap { PfTrap $_; continue }
+  Case 'T a tick on a plugin''s to-do while its new view waits for its photos'
+  $id = PfPluginFence 'Tick' '120,110,420,420' 'sp-tick'
+  for ($k = 0; $k -lt 60 -and (FenceOut $id) -notmatch 'got: nothing'; $k++) { Start-Sleep -Milliseconds 250 }
+  Start-Sleep -Seconds 2
+  $task = SpRowPt 'Tick' 0; $go = SpRowPt 'Tick' 1
+  SpMark
+  if ($go) { [G]::Click($go[0], $go[1]) }
+  # The to-do's box is at the row's left end.
+  $w = DumpOf 'Tick' 5
+  $box = if ($task) { @([int]($w.l + [double](DumpVal $w 'content_x') + 22), $task[1]) } else { $null }
+  if ($box) { [G]::MoveTo($box[0], $box[1]) }
+  $kept = SpWaitLine 'the new rows are kept aside until their pictures are decoded' 8000
+  if ($box) { [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30; [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+  for ($k = 0; $k -lt 40 -and (FenceOut $id) -notmatch 'got: (old|new)'; $k++) { Start-Sleep -Milliseconds 250 }
+  Start-Sleep -Milliseconds 500
+  $clicked = @(SpSince | Where-Object { $_ -match 'plugin fence: row clicked' }) | Select-Object -Last 1
+  $shows = "$(FenceOut $id)" -replace '\s+', ' '
+  $said = SpSaid
+  ParkMouse 1300 800
+  SpSay "T tick in the wait | the new view was kept aside at $(SpAt $kept), the tick was taken at $(SpAt $clicked) | the plugin shows: $shows | $($said.text)"
+  $worker = @(SpSince | Where-Object { $_ -match 'the worker thread is through' }) | Select-Object -First 1
+  Check 'T (new) the plugin''s new view waited for its photos when the tick came' ($kept -and $clicked -and $worker -and (SpAt $kept) -le (SpAt $clicked) -and (SpAt $clicked) -le (SpAt $worker)) "kept aside at $(SpAt $kept), tick taken at $(SpAt $clicked), the photos decoded at $(SpAt $worker)"
+  Check 'T (new) the tick told the plugin the row on screen: the old task' ($shows -match 'got: old true') "the plugin shows: $shows (old: the row on screen; new: the row with the same number of the view that waited)"
+  Pf fence delete $id | Out-Null; Start-Sleep -Seconds 1
+}
 
 function SpNew() {
   trap { PfTrap $_; continue }
@@ -300,3 +414,5 @@ if ($Part -match 'N') { SpNew }
 if ($Part -match 'F') { SpFirst }
 if ($Part -match 'H') { SpHover }
 if ($Part -match 'I') { SpIcon }
+if ($Part -match 'C') { SpClick }
+if ($Part -match 'T') { SpTick }

@@ -1916,7 +1916,7 @@ impl FenceViewState {
     ///
     /// Decoded here, in the draw, only when it is not there yet: a small file always is
     /// (`IN_DRAW_BYTES`), a bigger one when the rows did not wait for it
-    /// (`hold_script_for_pictures`: another tab's rows, another display scale, a file changed
+    /// (`prepare_script_pictures`: another tab's rows, another display scale, a file changed
     /// since).
     fn script_image_key(
         &mut self,
@@ -1977,22 +1977,18 @@ impl FenceViewState {
         }
     }
 
-    /// New rows for a fence that shows rows of the same script: whether they wait for their
-    /// pictures (true: `script_waiting` has them, the rows on screen stay). The pictures
-    /// the draw would decode, the ones of files over `IN_DRAW_BYTES`, go to a worker
-    /// thread, a blurred one with its sharp form (the draw wants that one under the pointer);
-    /// `take_script_pictures` shows rows and pictures together once they are all there. At
-    /// the draw a photo of 1 MB took 11 to 17 ms and one of 20 MB 104 to 192 ms on a test box,
-    /// with the fences standing still. `overdue`: since when rows have waited that these
-    /// take the place of.
-    pub(super) fn hold_script_for_pictures(
+    /// Before new rows of fence `fence` are shown (`App::hold_rows`): the pictures the draw
+    /// would decode, the ones of files over `IN_DRAW_BYTES` that are not decoded yet, go to
+    /// a worker thread, a blurred one with its sharp form (the draw wants that one under the
+    /// pointer). Some: they are on their way, and `Command::ScriptPicturesReady` with this
+    /// number follows when all of them are there; None: there is nothing to wait for. At the
+    /// draw a photo of 1 MB took 11 to 17 ms and one of 20 MB 104 to 192 ms on a test box,
+    /// with the fences standing still.
+    pub(super) fn prepare_script_pictures(
         &mut self,
-        script: &ScriptView,
-        overdue: Option<Instant>,
-    ) -> bool {
-        /// A script that prints new pictures faster than they are decoded would never show
-        /// any: past this the rows are shown as they come, their pictures decoded in the draw.
-        const HOLD_MAX: Duration = Duration::from_secs(1);
+        fence: FenceId,
+        rows: &[ScriptRowView],
+    ) -> Option<u32> {
         let scale = self.scale();
         // One job per file and size, with the keys wanted of it (the sharp picture, the
         // blurred one).
@@ -2034,7 +2030,7 @@ impl FenceViewState {
             }
         };
         // The pictures as `draw_script_rows` asks for them.
-        for r in &script.rows {
+        for r in rows {
             if let Some(path) = r.image.as_deref() {
                 want(path, r.image_height, r.plugin, r.blur);
             }
@@ -2051,28 +2047,9 @@ impl FenceViewState {
             }
         }
         if keys.is_empty() {
-            return false;
+            self.script_wanted = None;
+            return None;
         }
-        let since = overdue.unwrap_or_else(Instant::now);
-        let give_back = |v: &mut Self, jobs: &[PictureJob]| {
-            v.script_decoding
-                .retain(|k| !jobs.iter().any(|j| j.keys.iter().any(|(key, _)| key == k)));
-        };
-        if since.elapsed() > HOLD_MAX {
-            tracing::debug!(
-                fence = %self.active,
-                waited_ms = since.elapsed().as_millis() as u64,
-                "script fence: rows have waited for pictures for over a second while new rows kept coming; these are shown now, their pictures decoded in the draw"
-            );
-            give_back(self, &jobs);
-            return false;
-        }
-        tracing::debug!(
-            fence = %self.active,
-            pictures = keys.len(),
-            files = jobs.len(),
-            "script fence: the new rows wait for their pictures, which a worker thread decodes; the rows on screen stay until then"
-        );
         if !jobs.is_empty() {
             let (to, tell) = (
                 self.script_decoded.clone(),
@@ -2119,52 +2096,55 @@ impl FenceViewState {
                 });
             if let Err(e) = spawned {
                 tracing::warn!(error = %e, "script fence pictures: no thread to decode them; the rows are shown now, their pictures decoded in the draw");
-                give_back(self, &jobs);
-                return false;
+                self.script_decoding
+                    .retain(|k| !jobs.iter().any(|j| j.keys.iter().any(|(key, _)| key == k)));
+                self.script_wanted = None;
+                return None;
             }
         }
-        self.script_waiting = Some((script.clone(), keys, since));
-        true
+        self.script_serial = self.script_serial.wrapping_add(1);
+        tracing::debug!(
+            %fence,
+            serial = self.script_serial,
+            pictures = keys.len(),
+            files = jobs.len(),
+            "script fence: a worker thread decodes the pictures of the new rows; the app is told when they are all there"
+        );
+        self.script_wanted = Some((fence, self.script_serial, keys));
+        Some(self.script_serial)
     }
 
-    /// `WM_APP_SCRIPT_PICTURE`: a worker thread is through with its pictures. Once every picture
-    /// of the rows that wait is there, they are kept and the rows are shown: text and pictures
-    /// in the same draw.
+    /// `WM_APP_SCRIPT_PICTURE`: a worker thread is through with its pictures: they are kept, and
+    /// once every picture the app waits for is there it is told (`Command::ScriptPicturesReady`).
     pub(super) fn take_script_pictures(&mut self) {
-        let slot = self.script_decoded.clone();
-        let Ok(mut done) = slot.lock() else {
-            return;
+        let pictures = match self.script_decoded.lock() {
+            Ok(mut done) => std::mem::take(&mut *done),
+            Err(_) => Vec::new(),
         };
-        if let Some((_, keys, _)) = &self.script_waiting {
-            let missing = keys
-                .iter()
-                .filter(|k| {
-                    !done.iter().any(|(d, _)| d == *k)
-                        && !self.script_images.iter().any(|(c, _)| c == *k)
-                })
-                .count();
-            if missing > 0 {
-                tracing::debug!(
-                    missing,
-                    "script fence pictures: another worker thread still decodes some of the rows that wait"
-                );
-                return;
-            }
-        }
-        let pictures = std::mem::take(&mut *done);
-        drop(done);
         for (key, image) in pictures {
             self.script_decoding.retain(|k| *k != key);
             self.keep_script_picture(key, image);
         }
-        if let Some((script, keys, since)) = self.script_waiting.take() {
-            tracing::debug!(
-                fence = %self.active,
-                pictures = keys.len(),
-                waited_ms = since.elapsed().as_millis() as u64,
-                "script fence: the pictures of the rows that waited are decoded; rows and pictures are shown together"
-            );
-            self.show_script(Some(script));
+        let Some((fence, serial, keys)) = &self.script_wanted else {
+            return;
+        };
+        let missing = keys
+            .iter()
+            .filter(|k| !self.script_images.iter().any(|(c, _)| c == *k))
+            .count();
+        tracing::debug!(
+            %fence,
+            serial,
+            pictures = keys.len(),
+            missing,
+            "script fence pictures: are all the pictures the new rows wait for decoded (the app is told when none is missing)"
+        );
+        if missing == 0 {
+            self.queue.push(Command::ScriptPicturesReady {
+                fence: *fence,
+                serial: *serial,
+            });
+            self.script_wanted = None;
         }
     }
 
@@ -3676,7 +3656,7 @@ pub(super) fn group_header_draws(
 
 /// A picture of a script or plugin row whose file is at most this big is decoded in the draw
 /// (an icon took 0.4 to 0.6 ms on a test box); a bigger one on a worker thread before its
-/// rows are shown (`FenceViewState::hold_script_for_pictures`).
+/// rows are shown (`FenceViewState::prepare_script_pictures`).
 const IN_DRAW_BYTES: u64 = 64 * 1024;
 
 /// What is known of a row's picture before it is decoded.

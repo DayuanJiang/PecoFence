@@ -1127,6 +1127,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::SettingsActivated
             | Command::RolledWidthStale(_)
             | Command::FenceInkChanged { .. }
+            | Command::ScriptPicturesReady { .. }
             // A web plugin's page asks for these, not the user: every `pf.*` call, its
             // notifications, its own start, reload and failure.
             | Command::StartWebFence(_)
@@ -4527,6 +4528,7 @@ impl App {
                     self.script_row_clicked(fence, row, cell, fraction, dragging, double)
                 }
             }
+            Command::ScriptPicturesReady { fence, serial } => self.rows_ready(fence, serial),
             Command::FenceInkChanged { fence, light_text } => {
                 self.plugin_ink_changed(fence, light_text)
             }

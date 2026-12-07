@@ -564,6 +564,12 @@ pub enum Command {
         /// The second click of a double-click: the row's `dblaction=` runs.
         double: bool,
     },
+    /// 脚本栅栏: the pictures of the new rows of `fence` that the app keeps aside are decoded
+    /// (`serial`: the number `FenceWindow::prepare_script_pictures` gave the wait).
+    ScriptPicturesReady {
+        fence: FenceId,
+        serial: u32,
+    },
     /// A script fence's content turned to light text or back (the wallpaper behind it, the
     /// theme): its light plugin's `pf.theme` follows.
     FenceInkChanged {
