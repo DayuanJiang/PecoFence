@@ -159,7 +159,7 @@ fn watch(pid: u32, asked: Instant, over: Arc<AtomicBool>, entered: Arc<Mutex<Opt
         if over.load(Ordering::Relaxed) {
             return;
         }
-        let ended = process::end_other(pid, 1);
+        let ended = process::end_other(pid, 1, 0).ended;
         let ms = crate::share_log::millis(asked.elapsed());
         tracing::warn!(
             pid,

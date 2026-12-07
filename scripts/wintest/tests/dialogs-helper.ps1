@@ -29,11 +29,14 @@
 #      and when the helper's process is ended the fence that asked takes clicks again; one that
 #      crashes ends the dialog as cancelled, PecoFence is the same process and the fence takes
 #      clicks again (needs --extra target/wintest-shellext)
-#   run.sh [--var Part=FPNSJXLK] [--var Old=1] [--extra target/wintest-shellext] tests/dialogs-helper.ps1
+#   Q  no process of the helper outlives PecoFence: with every thread of the helper's processes
+#      held (none can end itself when its input closes) and PecoFence ended from outside, they
+#      are gone (the job they are in; runs last: PecoFence is not running after it)
+#   run.sh [--var Part=FPNSJXLKQ] [--var Old=1] [--extra target/wintest-shellext] tests/dialogs-helper.ps1
 # Old=1: a build from before the helper showed the dialogs (0.5.6's candidate); the checks that
 # are about the helper are left out, the notes are written.
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'FPNSJXLK' }
+if (-not $Part) { $Part = 'FPNSJXLKQ' }
 # Part X crashes the test extension inside the helper on purpose: its CRASH line is wanted.
 if ($Part -match 'X') { $PfAllowLogErrors = $true }
 $DgOld = [bool](Get-Variable Old -ErrorAction SilentlyContinue)
@@ -552,6 +555,48 @@ EndLook 'X after the crash, Esc' $fence
 ExtUnregister
 }
 
+function DgPartQ {
+trap { PfTrap $_; continue }
+Case 'Q no process of the helper outlives PecoFence, whatever its threads do'
+# A dialog stands. Every thread of the helper's processes (the menus' and the dialog's) is held,
+# so neither can end itself when its input closes; then PecoFence is ended from outside, as a
+# crash or Task Manager ends it. The job the helpers are in ends them: before it they stayed.
+# A program started before that by a command of Windows' part of an icon's menu (a file kind of
+# the steps with the command 'PF stay': the helper runs such commands; the program has no window)
+# is not in the job: it runs on.
+& reg.exe add 'HKCU\Software\Classes\.pfstay\shell\pfstay' /ve /d 'PF stay' /f | Out-Null
+& reg.exe add 'HKCU\Software\Classes\.pfstay\shell\pfstay\command' /ve /d 'conhost.exe --headless cmd.exe /c ping -n 90 127.0.0.1' /f | Out-Null
+Set-Content "$PfDesk\dg stay.pfstay" -Value 'stay' -Encoding ASCII
+Start-Sleep -Milliseconds 1500
+Pf item move "$PfDesk\dg stay.pfstay" --to Plain | Out-Null
+Start-Sleep -Milliseconds 800
+$stayName = "$((@(PfJson item list --fence Plain) | Where-Object { $_.name -like 'dg stay*' } | Select-Object -First 1).name)"
+$m = RClickItem 'Plain' $stayName; $null = MenuWith 'PF stay' 6; $stayRow = MenuPick '^PF stay$' $m
+if (-not $stayRow) { CloseMenus }
+Start-Sleep -Seconds 2
+$stay = @(Get-CimInstance Win32_Process -Filter "Name='conhost.exe'" | Where-Object { $_.CommandLine -match '--headless cmd\.exe /c ping -n 90' }) | Select-Object -First 1
+$m = TitleMenu $script:DgScript.id; Asked; $null = MenuPick 'Choose script' $m; $d = WaitDlg
+Start-Sleep -Milliseconds 900
+$helpers = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+$held = @($helpers | Where-Object { [Dw]::Suspend($_) }).Count
+$pf = (Get-Process pecofence | Select-Object -First 1).Id
+Stop-Process -Id $pf -Force
+$sw = [Diagnostics.Stopwatch]::StartNew()
+while ($sw.ElapsedMilliseconds -lt 5000 -and @($helpers | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count) { Start-Sleep -Milliseconds 50 }
+$ms = $sw.ElapsedMilliseconds
+$left = @($helpers | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+Note 'Q held helpers after PecoFence was ended: gone after ms' "$ms (helpers $($helpers -join ', '), held $held, left: $($left -join ', '))"
+foreach ($id in $left) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+Check 'Q: with every thread of the helper''s processes held, they are gone when PecoFence is ended' ($helpers.Count -ge 2 -and $held -eq $helpers.Count -and $left.Count -eq 0) "helpers $($helpers.Count), held $held, left $($left.Count) after $ms ms"
+$stayRuns = [bool]($stay -and (Get-Process -Id $stay.ProcessId -ErrorAction SilentlyContinue))
+Check 'Q: a program started by a command of the helper''s menu is started by the helper, is not in the job and runs on when PecoFence is gone' ($stay -and ($helpers -contains [int]$stay.ParentProcessId) -and $stayRuns) "menu row picked: $stayRow; conhost.exe $($stay.ProcessId) started by process $($stay.ParentProcessId) (the helper's: $($helpers -join ', ')); running afterwards: $stayRuns"
+Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'ping(\.exe)?"?\s+-n 90 127\.0\.0\.1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Remove-Item "$PfDesk\dg stay.pfstay" -ErrorAction SilentlyContinue
+& reg.exe delete 'HKCU\Software\Classes\.pfstay' /f 2>$null | Out-Null
+$in = LogCount 'shell helper: in the job that ends it with PecoFence'
+$out = LogCount 'shell helper: (not taken into the job|Windows gave no job object)'
+Check 'Q: the log says for every process of the helper that it is in the job' ($in -ge 2 -and $out -eq 0) "in the job: $in lines; not in it: $out lines"
+}
 if ($Part -match 'F') { DgPartF }
 if ($Part -match 'P') { DgPartP }
 if ($Part -match 'N') { DgPartN }
@@ -560,6 +605,7 @@ if ($Part -match 'J') { DgPartJ }
 if ($Part -match 'X') { DgPartX }
 if ($Part -match 'L') { DgPartL }
 if ($Part -match 'K') { DgPartK }
+if ($Part -match 'Q' -and -not $DgOld) { DgPartQ }
 
 Case 'the end'
 foreach ($d in @(Dlgs)) { Log "a dialog left open is closed: $([W]::Info($d))"; [L]::PostMessageW($d, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }

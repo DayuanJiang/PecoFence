@@ -38,6 +38,9 @@ use std::time::{Duration, Instant};
 
 /// From the ask to the helper's word that its window is on screen.
 pub const SHOWN_LIMIT: Duration = shell_host::BUILD_LIMIT;
+/// How long [`Shot::end`] waits for the process to be gone, to say in the log whether it is:
+/// one that ends as it should is gone within a few milliseconds.
+const GONE_WAIT_MS: u32 = 100;
 
 /// The verbs whose process serves one request after the other.
 const KEPT_VERBS: [&str; 2] = [shell::VERB_DIALOG, shell::VERB_FILES];
@@ -242,14 +245,39 @@ impl Shot {
             .is_some();
         let ms = crate::share_log::millis(self.asked.elapsed());
         let (what, pid) = (self.what, self.pid());
-        let ended = pid != 0 && process::end_other(pid, 1);
+        if pid == 0 {
+            tracing::warn!(
+                what,
+                open,
+                ms,
+                reason,
+                "single-shot process is ended before it started"
+            );
+            return;
+        }
+        // The process ends itself when its input closes, so Windows often refuses the end
+        // (error 5: it is ending already). What counts is that it is gone: a short wait says.
+        let end = process::end_other(pid, 1, GONE_WAIT_MS);
+        let (ended, error, gone, code) = (end.ended, end.error, end.gone, end.code);
+        let outcome = match (end.opened, ended, gone) {
+            (false, _, true) => "no such process is left",
+            (false, _, false) => "Windows did not open the process",
+            (true, true, true) => "Windows ended it",
+            (true, false, true) => "it had ended itself",
+            (true, true, false) => "Windows took the end, the process is still there",
+            (true, false, false) => "Windows refused the end, the process is still there",
+        };
         tracing::warn!(
             what,
             pid,
             open,
             ended,
+            error,
+            gone,
+            code,
             ms,
             reason,
+            outcome,
             "single-shot process is ended"
         );
     }

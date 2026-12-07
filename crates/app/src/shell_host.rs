@@ -559,6 +559,13 @@ fn verb_outcome(code: Option<i32>) -> (&'static str, bool) {
     }
 }
 
+/// Every process of the helper is in this job from its start: Windows ends them all when
+/// PecoFence's process is gone, however it went and whatever their threads are inside. (A
+/// helper also ends itself when its input closes, which takes a thread of it that runs.) Only
+/// the helpers are in it: a program opened from a menu or a dialog of theirs stays.
+static HELPERS: std::sync::OnceLock<Option<pecofence_platform::job::KillOnCloseJob>> =
+    std::sync::OnceLock::new();
+
 /// The helper program beside this one, started in `mode` with pipes and no window.
 pub(crate) fn helper_command(mode: &[&str]) -> std::io::Result<Child> {
     use std::os::windows::process::CommandExt;
@@ -575,9 +582,25 @@ pub(crate) fn helper_command(mode: &[&str]) -> std::io::Result<Child> {
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
+    let pid = child.id();
+    let job = HELPERS.get_or_init(|| {
+        let job = pecofence_platform::job::KillOnCloseJob::alone();
+        if job.is_none() {
+            let error = std::io::Error::last_os_error();
+            tracing::warn!(%error, "shell helper: Windows gave no job object: a helper ends by its closed input alone");
+        }
+        job
+    });
+    if let Some(job) = job {
+        if job.assign(&child) {
+            tracing::info!(pid, "shell helper: in the job that ends it with PecoFence");
+        } else {
+            let error = std::io::Error::last_os_error();
+            tracing::warn!(pid, %error, "shell helper: not taken into the job: it ends by its closed input alone");
+        }
+    }
     // Its crash dump is written from here, from outside the crashing process, and a helper
     // whose dump does not finish is ended (`process::attend`).
-    let pid = child.id();
     let attended = std::thread::Builder::new()
         .name("pecofence-shell-attend".into())
         .stack_size(128 * 1024)

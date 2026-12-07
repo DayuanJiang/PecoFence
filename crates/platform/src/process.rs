@@ -124,18 +124,59 @@ pub fn private_std_pipes() -> Option<(std::fs::File, std::fs::File)> {
     }
 }
 
-/// Ends process `pid` with exit code `code`. True when Windows did.
-pub fn end_other(pid: u32, code: u32) -> bool {
+/// What became of a call of [`end_other`].
+#[derive(Debug, Clone, Copy)]
+pub struct Ended {
+    /// Windows opened the process for the call (`error` is of the open when it did not).
+    pub opened: bool,
+    /// Windows took the call: the process ends with the code given.
+    pub ended: bool,
+    /// Windows' error code when it did not take the call, else 0. 5 (access denied) is also
+    /// its answer for a process that is ending already (a helper that ended itself a moment
+    /// before, when its input closed); 87: no process of that id is left.
+    pub error: u32,
+    /// The process was gone when the wait was over.
+    pub gone: bool,
+    /// Its exit code, when it was gone and Windows said one.
+    pub code: Option<u32>,
+}
+
+/// Ends process `pid` with exit code `code` and waits up to `wait_ms` for it to be gone
+/// (a process is gone when the last of its threads has left: one inside a call of a driver
+/// that does not return keeps it).
+pub fn end_other(pid: u32, code: u32, wait_ms: u32) -> Ended {
     const PROCESS_TERMINATE: u32 = 0x0001;
+    const NO_SUCH_PROCESS: u32 = 87;
     // SAFETY: plain FFI calls; the handle is closed here.
     unsafe {
-        let h = OpenProcess(PROCESS_TERMINATE, false, pid);
+        let h = OpenProcess(
+            PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            pid,
+        );
         if h.0.is_null() {
-            return false;
+            let error = GetLastError();
+            return Ended {
+                opened: false,
+                ended: false,
+                error,
+                gone: error == NO_SUCH_PROCESS,
+                code: None,
+            };
         }
         let ended = TerminateProcess(h, code).as_bool();
+        let error = if ended { 0 } else { GetLastError() };
+        let gone = WaitForSingleObject(h, wait_ms) == 0;
+        let mut exit = 0u32;
+        let code = (gone && GetExitCodeProcess(h, &mut exit).as_bool()).then_some(exit);
         let _ = CloseHandle(h);
-        ended
+        Ended {
+            opened: true,
+            ended,
+            error,
+            gone,
+            code,
+        }
     }
 }
 
