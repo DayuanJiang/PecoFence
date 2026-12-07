@@ -228,7 +228,9 @@ if ($Part -match 'E') {
   Check 'PecoFence itself is not elevated' ([RaTok]::Elevated($pf.Id) -eq 0) "elevated $([RaTok]::Elevated($pf.Id))"
   RaRuns 'with Windows'' part'
   $ways = @(RaLog 'run as administrator: started' | ForEach-Object { if ($_ -match 'what=("?)([a-z ]+)\1') { $Matches[2] } } | Sort-Object -Unique) -join ', '
-  Check 'the log names the way each start took' ($ways -match 'file' -and $ways -match 'shortcut target' -and (-not $RaTerm -or $ways -match 'packaged app')) "ways: $ways"
+  # A packaged app's shortcut is run by the shell helper in a process of its own: the log says so in a line of its own.
+  $own = @(RaLog 'run as administrator: a shortcut to a Store app, in a process of its own').Count
+  Check 'the log names the way each start took' ($ways -match 'file' -and $ways -match 'shortcut target' -and (-not $RaTerm -or $ways -match 'packaged app' -or $own -gt 0)) "ways: $ways; a Store app's shortcut in a process of its own: $own"
   # A packaged app's run is a process of its own (pecofence-shell.exe --verb runas) that ends by itself.
   Start-Sleep -Seconds 3
   $shots = @(Get-CimInstance Win32_Process -Filter "Name='pecofence-shell.exe'" | Where-Object { $_.CommandLine -match '--verb' })
