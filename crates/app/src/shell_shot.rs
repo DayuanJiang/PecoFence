@@ -180,26 +180,15 @@ impl Shot {
             .take()
             .is_some();
         let ms = crate::share_log::millis(self.asked.elapsed());
-        tracing::warn!(
-            what = self.what,
-            pid = self.pid(),
-            open,
-            ms,
-            reason,
-            "single-shot process is ended"
-        );
+        let (what, pid) = (self.what, self.pid());
+        tracing::warn!(what, pid, open, ms, reason, "single-shot process is ended");
     }
 
     /// The line that says the operation ran in the helper: the tests look for it.
     pub fn ran(&self, outcome: &'static str) {
         let ms = crate::share_log::millis(self.asked.elapsed());
-        tracing::info!(
-            what = self.what,
-            pid = self.pid(),
-            ms,
-            outcome,
-            "ran in helper"
-        );
+        let (what, pid) = (self.what, self.pid());
+        tracing::info!(what, pid, ms, outcome, "ran in helper");
     }
 }
 
