@@ -25,6 +25,8 @@ thread_local! {
     /// The shadow window whose timer watches a drag of another program (`watch_foreign_drag`);
     /// 0: none.
     static DRAG_WATCH: Cell<isize> = const { Cell::new(0) };
+    /// The shadow window that was posted `WM_GRAB_RESTACK` and has not handled it yet; 0: none.
+    static RESTACK_ASKED: Cell<isize> = const { Cell::new(0) };
 }
 
 /// `WM_TIMER` id of the shadow window that watches a drag of another program, and how often
@@ -97,6 +99,54 @@ fn foreign_drag_tick() {
     set_drag(DRAG_FOREIGN, false);
 }
 
+/// A shadow went to another place among the windows and nothing else about it changed: the
+/// frames go directly above their shadows again, all of them in one step once the pass that
+/// moved the shadows is over (a press on a fence's title puts every fence's windows in order
+/// again). Windows does not take an owned window along when its owner is placed with
+/// `SWP_NOOWNERZORDER`, as every fence and shadow is, so a frame kept the place it got when it
+/// was last put around its fence. One that got it while the fences stood above the other
+/// programs (Windows shows the desktop, a Peek, a docked fence in front for a hover: the
+/// shadow is always on top then, and so is a frame placed above it) stayed always on top when
+/// the fences went back to the desktop: with nothing to show, its strips took the pointer
+/// over every other program's window, as resize edges of a fence that lay under that window
+/// (feedback #316 and #318).
+fn ask_restack(shadow: HWND) {
+    if RESTACK_ASKED.with(Cell::get) == 0 {
+        RESTACK_ASKED.with(|a| a.set(shadow.0 as isize));
+        window::post_message(shadow, WM_GRAB_RESTACK, 0, 0);
+    }
+}
+
+/// See `ask_restack`. A hidden frame is left out: `GrabEdges::place` gives it its place when it
+/// shows again.
+fn restack_frames() {
+    RESTACK_ASKED.with(|a| a.set(0));
+    let started = std::time::Instant::now();
+    let pairs: Vec<(HWND, HWND)> = GRAB_SHADOWS.with(|s| {
+        s.borrow()
+            .iter()
+            .filter(|(_, frame)| desktop::is_visible(*frame))
+            .map(|&(shadow, frame)| (frame, shadow))
+            .collect()
+    });
+    let on_top_before = pairs
+        .iter()
+        .filter(|(f, _)| desktop::is_topmost(*f))
+        .count();
+    let moved = desktop::insert_each_directly_above(&pairs);
+    tracing::debug!(
+        frames = pairs.len(),
+        moved,
+        on_top_before,
+        on_top = pairs
+            .iter()
+            .filter(|(f, _)| desktop::is_topmost(*f))
+            .count(),
+        ms = started.elapsed().as_secs_f32() * 1000.0,
+        "grab frames: followed their shadows to another place among the windows"
+    );
+}
+
 /// How far outside a fence's edge a press still resizes it (DIPs). The fence window is exactly
 /// its visible body, so the resize zone was only the 6 DIPs inside the edge: a pointer one
 /// pixel outside drew a rectangle on the desktop instead. Windows' own windows can be
@@ -108,6 +158,9 @@ const WM_GRAB_SYNC: u32 = msg::WM_APP + 40;
 /// frame is put around the fence again. Following every step of a drag or a roll made the
 /// shadow itself late (95 ms behind a dragged edge, for 60 allowed).
 const TIMER_GRAB_SETTLE: usize = 1;
+/// Posted to a shadow window whose place among the windows changed: every frame goes directly
+/// above its shadow again (`restack_frames`), once for all the shadows a pass moved.
+const WM_GRAB_RESTACK: u32 = msg::WM_APP + 41;
 const GRAB_SETTLE_MS: u32 = 80;
 
 /// A frame of up to four strips just outside a fence's edges that hands a press to the fence
@@ -254,39 +307,6 @@ impl GrabEdges {
             window::set_timer(shadow, TIMER_GRAB_SETTLE, GRAB_SETTLE_MS);
         } else {
             window::kill_timer(shadow, TIMER_GRAB_SETTLE);
-        }
-    }
-
-    /// The shadow went to another place among the windows and nothing else about it changed:
-    /// the frame goes directly above it again. Windows does not take an owned window along
-    /// when its owner is placed with `SWP_NOOWNERZORDER`, as every fence and shadow is, so the
-    /// frame kept the place it got when it was last put around its fence. One that got it
-    /// while the fences stood above the other programs (Windows shows the desktop, a Peek, a
-    /// docked fence in front for a hover: the shadow is always on top then, and so is a frame
-    /// placed above it) stayed always on top when the fences went back to the desktop: with
-    /// nothing to show, its strips took the pointer over every other program's window, as
-    /// resize edges of a fence that lay under that window (feedback #316 and #318).
-    fn restack(&self, shadow: HWND) {
-        let frame = self.frame.hwnd();
-        if !desktop::is_visible(frame) {
-            // Hidden: `place` gives it its place when it shows again.
-            return;
-        }
-        let was_on_top = desktop::is_topmost(frame);
-        // Directly above the shadow; under a window of a program run as administrator, which
-        // Windows lets no window be placed after, as near as `insert_above` gets.
-        let placed = desktop::insert_directly_above(frame, shadow)
-            .or_else(|_| desktop::insert_above(frame, shadow).map(|_| ()));
-        let on_top = desktop::is_topmost(frame);
-        if was_on_top != on_top || placed.is_err() {
-            tracing::debug!(
-                target = ?self.target,
-                was_on_top,
-                on_top,
-                shadow_on_top = desktop::is_topmost(shadow),
-                error = placed.err().map(|e| e.to_string()),
-                "grab frame: followed its shadow to another place among the windows"
-            );
         }
     }
 
@@ -713,6 +733,11 @@ impl ShadowWindow {
                 msg::WM_NCHITTEST => Some(msg::HTTRANSPARENT),
                 msg::WM_DESTROY => {
                     GRAB_SHADOWS.with(|s| s.borrow_mut().retain(|(h, _)| *h != hwnd));
+                    // The message that asks the frames to follow went with this window: the
+                    // next shadow that moves asks again.
+                    if RESTACK_ASKED.with(Cell::get) == hwnd.0 as isize {
+                        RESTACK_ASKED.with(|a| a.set(0));
+                    }
                     // The watch of a drag of another program goes on with another shadow.
                     if DRAG_WATCH.with(Cell::get) == hwnd.0 as isize {
                         watch_foreign_drag(DRAGS.with(Cell::get) & DRAG_FOREIGN != 0);
@@ -743,10 +768,14 @@ impl ShadowWindow {
                             // of the thirty frames was hidden for that and put around its
                             // fence again 80 ms later (stress round, the frames' cost with
                             // many fences).
-                            g.restack(hwnd);
+                            ask_restack(hwnd);
                         }
                     }
                     None
+                }
+                WM_GRAB_RESTACK => {
+                    restack_frames();
+                    Some(0)
                 }
                 msg::WM_TIMER | WM_GRAB_SYNC => {
                     if let Ok(g) = strips.try_borrow()

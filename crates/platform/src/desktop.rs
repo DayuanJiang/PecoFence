@@ -476,30 +476,57 @@ fn place_above_refused(hwnd: HWND, refused: HWND, topmost: bool) -> Result<()> {
     }
 }
 
-/// Puts `hwnd` directly above `below`, a window of this process, and into its band: always on
-/// top when `below` is, an ordinary window when it is not. Does nothing when it stands there.
-pub fn insert_directly_above(hwnd: HWND, below: HWND) -> Result<()> {
+/// Puts windows directly above others in one step (`DeferWindowPos`): each pair is a window
+/// and the window of this process it goes directly above, into that window's band (always on
+/// top when that one is, ordinary when it is not). A window of `pairs` that
+/// stands above another pair's `below` now does not count as what is above it (it is on its
+/// way to its own place). Returns how many windows were moved. One by one when Windows
+/// refuses the batch.
+pub fn insert_each_directly_above(pairs: &[(HWND, HWND)]) -> usize {
     // SAFETY: plain FFI calls on caller-supplied handles.
     unsafe {
-        let above = GetWindow(below, GW_HWNDPREV as u32);
-        if above == hwnd {
-            return Ok(());
-        }
-        let on_top = is_topmost(below);
-        // `below` is the first window of its band: a window placed after the one above it
-        // would join that window's band.
-        let insert_after = if above.0.is_null() || is_topmost(above) != on_top {
-            if on_top {
-                HWND_TOPMOST
-            } else if is_topmost(hwnd) {
-                HWND_NOTOPMOST
-            } else {
-                HWND_TOP
-            }
+        let moves: Vec<(HWND, HWND)> = pairs
+            .iter()
+            .filter_map(|&(hwnd, below)| {
+                let mut above = GetWindow(below, GW_HWNDPREV as u32);
+                if above == hwnd {
+                    return None;
+                }
+                while !above.0.is_null() && pairs.iter().any(|(w, _)| *w == above) {
+                    above = GetWindow(above, GW_HWNDPREV as u32);
+                }
+                let on_top = is_topmost(below);
+                let insert_after = if above.0.is_null() || is_topmost(above) != on_top {
+                    if on_top {
+                        HWND_TOPMOST
+                    } else if is_topmost(hwnd) {
+                        HWND_NOTOPMOST
+                    } else {
+                        HWND_TOP
+                    }
+                } else {
+                    above
+                };
+                Some((hwnd, insert_after))
+            })
+            .collect();
+        let mut batch = if moves.len() > 1 {
+            BeginDeferWindowPos(moves.len() as i32)
         } else {
-            above
+            HDWP::default()
         };
-        SetWindowPos(hwnd, Some(insert_after), 0, 0, 0, 0, ANCHOR_FLAGS).ok()
+        for &(hwnd, insert_after) in &moves {
+            if batch.0.is_null() {
+                break;
+            }
+            batch = DeferWindowPos(batch, hwnd, Some(insert_after), 0, 0, 0, 0, ANCHOR_FLAGS);
+        }
+        if batch.0.is_null() || !EndDeferWindowPos(batch).as_bool() {
+            for &(hwnd, insert_after) in &moves {
+                let _ = SetWindowPos(hwnd, Some(insert_after), 0, 0, 0, 0, ANCHOR_FLAGS);
+            }
+        }
+        moves.len()
     }
 }
 
