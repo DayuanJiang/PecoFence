@@ -94,6 +94,23 @@ sweep_xvfb() {
   done < <(ps -eo pid=,ppid=,etimes=,comm= | awk '$2 == 1 && $4 == "Xvfb" {print $1, $3}')
 }
 
+# Ends what dead RDP clients left of their file clipboard. Every xfreerdp3 mounts a FUSE folder of
+# its own, /tmp/FreeRDP.<pid>.<address>, and takes it away when it ends; a client that was ended
+# by KILL (the dev box out of memory) leaves it mounted, 100 and more of them on 2026-12-07. A
+# folder whose pid is gone is unmounted and removed. Nothing here looks into such a folder or asks
+# for its state: that hangs when a client is stuck in its own folder (the mounts are read from
+# /proc/mounts, the names from a plain listing of /tmp).
+sweep_fuse() {
+  local dir pid
+  while read -r dir; do
+    pid=${dir#/tmp/FreeRDP.}; pid=${pid%%.*}
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    [ -e "/proc/$pid" ] && continue
+    grep -q " $dir fuse " /proc/mounts && fusermount -u -z "$dir" 2>/dev/null
+    rmdir "$dir" 2>/dev/null
+  done < <(command ls -1U /tmp 2>/dev/null | grep -E '^FreeRDP\.[0-9]+\.[0-9a-fx]+$' | sed 's|^|/tmp/|')
+}
+
 case "${1:-}" in
   create)
     name=${2:?name}
@@ -121,6 +138,7 @@ case "${1:-}" in
     done
     ssh_box "$name" 'Test-Path C:\userdata.done' 2>/dev/null | grep -q True || { echo "box $name: no ssh or user data not done"; exit 1; }
     sweep_xvfb
+    sweep_fuse
     # No second loop while the first one waits to connect again (its client was ended: two loops
     # then take pf's session from each other for good, and every screen grab fails).
     if ! pgrep -f "^xfreerdp3 /v:$(box_ip "$name") " >/dev/null && ! pgrep -f "box.sh _rdp $name\$" >/dev/null; then
