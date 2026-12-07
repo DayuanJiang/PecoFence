@@ -378,5 +378,11 @@ fn main() -> Result<()> {
     if app::wait_for_opens(std::time::Duration::from_secs(10)) {
         log_file::written(EXIT_WAIT);
     }
+    // The menus' helpers end in order first: Windows ends what is left of them with this
+    // process. The wait for a helper that does not end is no stall of this thread.
+    pecofence_platform::hangwatch::ending();
+    if shell_host::end_at_quit() {
+        log_file::written(EXIT_WAIT);
+    }
     std::process::exit(code);
 }

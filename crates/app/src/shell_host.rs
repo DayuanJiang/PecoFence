@@ -566,6 +566,50 @@ fn verb_outcome(code: Option<i32>) -> (&'static str, bool) {
 static HELPERS: std::sync::OnceLock<Option<pecofence_platform::job::KillOnCloseJob>> =
     std::sync::OnceLock::new();
 
+/// The helpers' state, for [`end_at_quit`]: nothing else of PecoFence is left then.
+static AT_QUIT: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
+/// How long [`end_at_quit`] waits: the time a helper gives its main thread after its input
+/// closed (500 ms), and its end.
+const QUIT_WAIT: Duration = Duration::from_millis(600);
+
+/// The last thing PecoFence does before its process ends: the input of every menu helper
+/// closes, and their ends are waited for. Windows ends what is left of the helpers the moment
+/// this process is gone (the job, [`HELPERS`]), and a helper needs a moment before that: it
+/// lets go of the menu it keeps, within milliseconds when it is idle. Ended with the menu
+/// alive, the processes Windows started for the menu's packaged commands (dllhost.exe) stay
+/// for minutes. True when a line was written to the log.
+pub fn end_at_quit() -> bool {
+    let Some(shared) = AT_QUIT.get() else {
+        return false;
+    };
+    let asked = Instant::now();
+    let helpers = {
+        let mut state = shared.lock();
+        for h in state.helpers.iter_mut() {
+            // Its end is no death from here on. Its thread finds the queue of its lines
+            // closed and lets go of its input.
+            h.retired = true;
+            h.lines = mpsc::channel().0;
+        }
+        state.helpers.len()
+    };
+    if helpers == 0 {
+        return false;
+    }
+    while asked.elapsed() < QUIT_WAIT && !shared.lock().helpers.is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let left = shared.lock().helpers.len();
+    let ms = crate::share_log::millis(asked.elapsed());
+    tracing::info!(
+        helpers,
+        left,
+        ms,
+        "shell helper: PecoFence quits: the helpers' inputs are closed and their ends waited for"
+    );
+    true
+}
+
 /// The helper program beside this one, started in `mode` with pipes and no window.
 pub(crate) fn helper_command(mode: &[&str]) -> std::io::Result<Child> {
     use std::os::windows::process::CommandExt;
@@ -821,6 +865,7 @@ impl ShellHost {
     /// another program is loaded by that. A right-click in the first seconds finds it running,
     /// where starting it for that click cost the click 25 ms. Not while Windows' entries are off.
     pub fn start(&mut self) {
+        let _ = AT_QUIT.set(self.shared.clone());
         let mut state = self.shared.lock();
         if !state.off && state.helpers.is_empty() {
             self.shared.start_helper(&mut state, "start");
