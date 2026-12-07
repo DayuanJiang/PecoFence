@@ -55,6 +55,9 @@ showdesk-settings  2   ec2    release fb300-settings-after-show-desktop.ps1
 # The same at the first Settings open of a process whose browser is slow to start (0.5.5: 173 ms on
 # a box that had just started); a debug build stands in for the unread files.
 showdesk-settings-cold 1 ec2  debug   fb300-settings-after-show-desktop.ps1 --var Part=D
+# Feedback #316 and #318: the strips outside a fence's edges do not stay above the other programs'
+# windows after the fences floated there (show desktop, a Peek, a docked fence's hover).
+strips-over-programs 5 ec2    release fb318-strips-over-programs.ps1
 showdesk-dblclick  1   vm     release owner-showdesktop-dblclick.ps1
 showdesk-win10     4   vm     release issues-vm-win10-ontop.ps1
 menu-sendto        2   vm     release issues-vm-sendto.ps1
@@ -676,3 +679,5 @@ start-held         2   ec2    release start-held.ps1
 settings-close-early 3 ec2    release settings-close-early.ps1
 # 59 real clicks of 40 ms on the close box right after Settings appeared, the pointer still afterwards (round 2026-12-07: the rest of the 0.5.5 stall, 3 of 354 clicks of a pointer that arrives 10 ms before the press).
 settings-close-click 3 ec2    release settings-close-click.ps1
+# A browser process that gives no answer (round 2026-12-07): every msedgewebview2.exe suspended for 20 s while Settings is set up, closed, minimized, a fence's menu is asked for, the page is clicked, the smart fence editor is set up and closed, a web plugin fence is set up and deleted, and at a quit: the fences answer again within 6.5 s, the page comes again, the quit takes under 1.5 s; suspended for 3 s: nothing is ended.
+browser-silent     7   ec2    release browser-silent.ps1

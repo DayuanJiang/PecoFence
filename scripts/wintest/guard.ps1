@@ -169,9 +169,10 @@ function GuardFindings() {
           if ($lines[$b] -match 'hang watch started') { $inStart = $true; break }
         }
         $doneLater = $false
-        for ($j = $i + 1; $inStart -and $j -lt [Math]::Min($i + 4000, $lines.Count); $j++) {
-          if ($lines[$j] -match 'hang watch started') { break }
-          if ($lines[$j] -match ': startup done ms=') { $doneLater = $true; break }
+        # ($q: $j stays the record's last line, which the icon menu's rule below reads to.)
+        for ($q = $i + 1; $inStart -and $q -lt [Math]::Min($i + 4000, $lines.Count); $q++) {
+          if ($lines[$q] -match 'hang watch started') { break }
+          if ($lines[$q] -match ': startup done ms=') { $doneLater = $true; break }
         }
         if ($doneLater) { continue }
       }

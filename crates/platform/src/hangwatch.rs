@@ -89,8 +89,9 @@ pub fn start(hwnd: HWND) {
         .and_then(|ms| ms.parse::<u32>().ok())
         .filter(|ms| (50..=60_000).contains(ms));
     let hang_ms = asked_ms.unwrap_or(HANG_MS);
-    // The tests' watch asks by a posted message (see `HANG_MS`).
-    let posted = asked_ms.is_some() && {
+    // The posted probe: the tests' watch asks by it (see `HANG_MS`), and the browser's watch
+    // does in every run.
+    let probe = {
         // SAFETY: plain FFI calls; the name is a wide literal.
         let (message, event) = unsafe {
             (
@@ -102,15 +103,146 @@ pub fn start(hwnd: HWND) {
         PROBE_MESSAGE.store(message, Ordering::Relaxed);
         message != 0 && !event.0.is_null()
     };
+    let posted = asked_ms.is_some() && probe;
     let _ = std::thread::Builder::new()
         .name("hang watch".into())
         .spawn(move || watch(HWND(hwnd as *mut _), thread, (low, high), hang_ms, posted));
+    if probe {
+        let _ = std::thread::Builder::new()
+            .name("browser watch".into())
+            .spawn(move || watch_browser(HWND(hwnd as *mut _), thread, (low, high)));
+    }
     // Marks the log as one of a version that also writes `process exiting` when it ends.
     tracing::info!(hang_ms, "hang watch started");
     if posted {
         tracing::debug!(
             "hang watch: asks by a posted message, a tenth of the time after each answer"
         );
+    }
+}
+
+/// How many web plugin pages there are, and the windows that have, or are getting, the
+/// browser's own window as a child (Settings, the smart fence editor): `watch_browser`.
+static BROWSER_PAGES: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static BROWSER_HOSTS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// How many checks in a row, about 0.9 s each, the browser may give no answer.
+const BROWSER_SILENT_CHECKS: u32 = 5;
+
+/// A web plugin's page was asked of WebView2 (`there`), or is gone.
+pub fn browser_page(there: bool) {
+    let by = if there { 1 } else { -1 };
+    BROWSER_PAGES.fetch_add(by, Ordering::Relaxed);
+}
+
+/// WebView2 was asked for a browser window inside `host` (`there`), or `host` is gone.
+pub fn browser_host(host: HWND, there: bool) {
+    let mut hosts = BROWSER_HOSTS.lock().unwrap_or_else(|e| e.into_inner());
+    hosts.retain(|&h| h != host.0 as usize);
+    if there {
+        hosts.push(host.0 as usize);
+    }
+}
+
+/// A window of the process `pid`, to ask whether its thread answers: a top-level one, else one
+/// of its message-only windows.
+fn browser_window(pid: u32) -> Option<HWND> {
+    let of = |w: &HWND| crate::desktop::window_pid(*w) == pid;
+    let top = crate::desktop::top_level_windows().into_iter().find(of);
+    top.or_else(|| {
+        let mut prev = None;
+        loop {
+            // SAFETY: plain FFI enumeration of the message-only windows.
+            let next = unsafe {
+                FindWindowExW(
+                    Some(HWND_MESSAGE),
+                    prev,
+                    windows_core::PCWSTR::null(),
+                    windows_core::PCWSTR::null(),
+                )
+            };
+            if next.0.is_null() || of(&next) {
+                return (!next.0.is_null()).then_some(next);
+            }
+            prev = Some(next);
+        }
+    })
+}
+
+/// Ends a browser process that gives no answer while PecoFence waits for it. In Settings and
+/// the smart fence editor the browser's window is a child of PecoFence's window and has the
+/// keyboard, so every call of Windows that changes the focus or what is shown (the hand-over
+/// of the keyboard to the page, closing or minimizing the window, a menu on a fence) waits
+/// for the browser's thread without any limit, and after a click the fences get no mouse; a
+/// web plugin fence waits when its page is closed, and WebView2's own library waits while it
+/// makes a page. The browser is the `msedgewebview2.exe` that this process started; while a
+/// page or such a window is there, it is asked every 0.4 s whether it answers within half a
+/// second. After five such checks in a row without an answer (about 4.5 s) it is ended when
+/// the UI thread takes no posted message either, or when one
+/// of those windows is open (the fences may get no mouse then, with the UI thread answering);
+/// WebView2 then tells every page, and each is made again (`Command::HostBrowserGone`,
+/// `Command::WebPageFailed`). A browser that only web plugin fences use and nobody waits for
+/// is left alone, however long it gives no answer.
+fn watch_browser(ui: HWND, thread: u32, stack: (u64, u64)) {
+    windows_core::link!("kernel32.dll" "system" fn TerminateProcess(process: HANDLE, code: u32) -> windows_core::BOOL);
+    let (mut silent, mut pid, mut window) = (0u32, 0u32, HWND::default());
+    let mut last_end: Option<Instant> = None;
+    loop {
+        std::thread::sleep(Duration::from_millis(400));
+        let host_open = !(BROWSER_HOSTS.lock().unwrap_or_else(|e| e.into_inner())).is_empty();
+        if !host_open && BROWSER_PAGES.load(Ordering::Relaxed) <= 0 {
+            silent = 0;
+            continue;
+        }
+        if !crate::desktop::is_window(window) || crate::desktop::window_pid(window) != pid {
+            pid = crate::process::child_process("msedgewebview2.exe").unwrap_or(0);
+            let found = if pid == 0 { None } else { browser_window(pid) };
+            window = found.unwrap_or_default();
+        }
+        if window.0.is_null() || answers(window, 500) != Some(false) {
+            // It answered, or there is none (yet, or any more).
+            if silent > 1 {
+                tracing::debug!(silent_checks = silent, "browser process answers again");
+            }
+            silent = 0;
+            continue;
+        }
+        silent += 1;
+        // For ten minutes after an ending the browser gets four times as long: one that is
+        // slow on this PC, not stuck, comes through at its next start.
+        let patient = last_end.is_some_and(|t| t.elapsed() < Duration::from_secs(600));
+        if silent < BROWSER_SILENT_CHECKS * if patient { 4 } else { 1 } {
+            continue;
+        }
+        let ui_waits = takes_posted(ui, 300) == Some(false);
+        if !ui_waits && !host_open {
+            continue;
+        }
+        let at = if ui_waits {
+            let frames = thread_stack(thread, stack);
+            frames[..frames.len().min(4)].join(" < ").replace("  ", "")
+        } else {
+            String::new()
+        };
+        const PROCESS_TERMINATE: u32 = 1;
+        // SAFETY: plain FFI calls; the handle is closed here.
+        let ended = unsafe {
+            let process = OpenProcess(PROCESS_TERMINATE, false, pid);
+            let ended = !process.0.is_null() && TerminateProcess(process, 1).as_bool();
+            let _ = CloseHandle(process);
+            ended
+        };
+        tracing::warn!(
+            browser_pid = pid,
+            pid = std::process::id(),
+            silent_checks = silent,
+            ui_waits,
+            host_open,
+            command = running_command().as_deref().unwrap_or("none"),
+            %at,
+            ended,
+            "browser process ended: it gave no answer while PecoFence waited for it; its pages are made again"
+        );
+        (silent, window, last_end) = (0, HWND::default(), Some(Instant::now()));
     }
 }
 

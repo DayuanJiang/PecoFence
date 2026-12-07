@@ -335,6 +335,9 @@ impl WebFence {
             drag_data: RefCell::new(None),
             files: Rc::default(),
         });
+        // A browser that gives no answer while the page is made or closed is ended
+        // (`hangwatch::watch_browser`).
+        pecofence_platform::hangwatch::browser_page(true);
         let options = ControllerOptions::new()
             .profile_name(format!("plugin-{}", web.plugin.id))
             .default_background_color(Color::TRANSPARENT);
@@ -351,7 +354,8 @@ impl WebFence {
                         window::set_timer(web.hwnd, TIMER_WEB_READY, 0);
                     }
                     (Some(web), Err(e)) => {
-                        tracing::warn!(plugin = %web.plugin.id, error = %e, "web plugin: browser not made")
+                        tracing::warn!(plugin = %web.plugin.id, error = %e, "web plugin: browser not made");
+                        web.not_made();
                     }
                     (None, Ok(comp)) => {
                         // The fence went while the browser was being made.
@@ -393,9 +397,20 @@ impl WebFence {
                 tracing::info!(plugin = %self.plugin.id, fence = %self.fence, ms, version = self.version, background = self.plugin.background, "web plugin: page loading");
             }
             Err(e) => {
-                tracing::warn!(plugin = %self.plugin.id, error = %e, "web plugin: browser setup failed")
+                tracing::warn!(plugin = %self.plugin.id, error = %e, "web plugin: browser setup failed");
+                self.not_made();
             }
         }
+    }
+
+    /// The browser gave no page (it ended meanwhile): the app makes the page anew or has the
+    /// fence show why, as after a failure of a running page (`App::web_page_failed`).
+    fn not_made(&self) {
+        let page = self.me.clone();
+        self.queue.push(Command::WebPageFailed {
+            page,
+            failure: Failure::BrowserExited,
+        });
     }
 
     fn ready(&self, comp: CompositionController, laps: &mut Laps) -> windows_core::Result<()> {
@@ -1138,6 +1153,8 @@ impl Drop for WebFence {
             let _ = live.controller.close();
             tracing::info!(plugin = %self.plugin.id, fence = %self.fence, "web plugin: page closed");
         }
+        // After the close: the browser's watch is there while the close waits.
+        pecofence_platform::hangwatch::browser_page(false);
     }
 }
 

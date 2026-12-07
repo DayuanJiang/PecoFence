@@ -951,6 +951,11 @@ impl App {
                 // As a fence's Ctrl+C: a result on a share is looked for on a thread.
                 tracing::info!(cut = cmd == CMD_CUT, "search: file to the clipboard");
                 self.files_to_clipboard(vec![path.clone()], Vec::new(), cmd == CMD_CUT);
+                // The rows are Windows' own, which choose our commands, and a Windows entry
+                // ends the Peek: it did when Windows' menu itself took the file (0.5.5), and
+                // what follows a copy is a paste somewhere under the Peek.
+                self.end_peek("search: cut or copy chosen");
+                self.end_peek_now();
             }
             CMD_PROPERTIES => {
                 // Its window would be under the Peek, which stays topmost: the Peek ends first.

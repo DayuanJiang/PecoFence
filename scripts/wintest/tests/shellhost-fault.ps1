@@ -290,6 +290,14 @@ if ($dll -and $Part -match 'H') {
   foreach ($e in 'DllMain', 'DllGetClassObject', 'Initialize', 'QueryContextMenu', 'GetCommandString') { Cell $e 'hang' }
   Cell 'HandleMenuMsg' 'hang' 'submenu'
   Cell 'InvokeCommand' 'hang' 'click'
+  # A limit is its length, by the program's own lines: the 5 s of a menu whose helper hangs and
+  # the 2 s of a submenu. (Every time-out of the wait was followed by a second wait of the same
+  # length, a step of 0.1 s: the 5 s took 5.06 to 5.12 s and the 2 s 2.05 to 2.1 s; they take
+  # 5.01 to 5.02 s and 2.01 s.)
+  $all = @(PfLogAll)
+  $menus = @($all | ForEach-Object { if ($_ -match ': item menu built .* ms=(\d+) .*reason=Some\(Late\)') { [int]$Matches[1] } } | Sort-Object -Unique)
+  $subs = @($all | ForEach-Object { if ($_ -match ': item menu: a submenu of Windows'' part opens sub=\d+ answered=false rows=\d+ ms=([\d.]+)') { [double]$Matches[1] } } | Sort-Object -Unique)
+  Check 'H a limit is its length: the menus that waited for a hung helper took 5.00 to 5.04 s, the submenu 2.00 to 2.04 s' ($menus.Count -ge 4 -and $menus[0] -ge 5000 -and $menus[-1] -le 5040 -and $subs.Count -ge 1 -and $subs[0] -ge 2000 -and $subs[-1] -le 2040) "menus without Windows' part for a late helper, ms: $($menus -join ', '); submenus without an answer, ms: $($subs -join ', ')"
 }
 
 if ($dll -and $Part -match 'W') {

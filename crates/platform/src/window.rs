@@ -424,13 +424,22 @@ impl Signal {
     /// single-threaded apartment, which the UI thread is.
     pub fn wait_answering(&self, ms: u32) -> bool {
         windows_core::link!("ole32.dll" "system" fn CoWaitForMultipleHandles(flags: u32, timeout: u32, count: u32, handles: *const HANDLE, index: *mut u32) -> windows_core::HRESULT);
-        const RPC_S_CALLPENDING: i32 = 0x8001_010A_u32 as i32;
+        /// The time-out of COM's wait. (It was written as 0x8001010A here, which is
+        /// RPC_E_SERVERCALL_RETRYLATER: every time-out was then taken for "no apartment" and
+        /// followed by a second, plain wait of the same length, so a wait of 150 ms took 202
+        /// and the 5 s of a menu 5.07 to 5.12 s.)
+        const RPC_S_CALLPENDING: i32 = 0x8001_0115_u32 as i32;
         let mut index = 0u32;
         // SAFETY: one live handle and an out value. In a single-threaded apartment the call
         // runs COM's own wait, which lets calls into the apartment through.
         let waited = unsafe { CoWaitForMultipleHandles(0, ms, 1, &self.0, &mut index) };
         answer_sent_messages();
         if waited.is_err() && waited.0 != RPC_S_CALLPENDING {
+            tracing::debug!(
+                code = format_args!("{:#010x}", waited.0),
+                ms,
+                "wait_answering: COM's wait did not wait; a plain wait follows"
+            );
             // No apartment on this thread: a plain wait, so that the caller's loop does not spin.
             // SAFETY: plain FFI call on a handle we own.
             return unsafe { WaitForSingleObject(self.0, ms) } == 0;
@@ -1229,6 +1238,17 @@ pub unsafe fn windowpos_place_changed(lparam: isize) -> bool {
     };
     let still = swp::NOMOVE | swp::NOSIZE;
     pos.flags & still != still || pos.flags & (swp::SHOWWINDOW | swp::HIDEWINDOW) != 0
+}
+
+/// Inside a `WM_WINDOWPOSCHANGED` handler: the window went to another place among the windows
+/// (its z-order changed, whatever else did).
+///
+/// # Safety
+/// `lparam` must be the `WINDOWPOS*` of a `WM_WINDOWPOSCHANGED` message being processed.
+pub unsafe fn windowpos_order_changed(lparam: isize) -> bool {
+    // SAFETY: caller guarantees a live WINDOWPOS.
+    unsafe { (lparam as *const WINDOWPOS).as_ref() }
+        .is_some_and(|pos| pos.flags & swp::NOZORDER == 0)
 }
 
 /// A pending pure move of a top-level window, in screen pixels.
