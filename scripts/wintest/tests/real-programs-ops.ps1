@@ -11,12 +11,14 @@
 # Found on 0.5.6's candidate (2026-12-06), and what the check knows as today's state: Ctrl+V
 # of a folder, a folder dragged onto a folder or onto a shortcut to one, Delete on a folder
 # and Ctrl+Z after a new folder bring the copy hooks (Dropbox, Nutstore, TortoiseGit,
-# TortoiseSVN: 14 modules), and the first letter typed in Peek brings icon overlay handlers.
+# TortoiseSVN: 14 modules). The first letter typed in Peek brought the icon overlay handlers
+# (16 modules) until the rows' icons came out of the system image list by their index; it
+# brings nothing now.
 # Every other operation brings nothing, and the job fails when one does. When the work that
 # moves those out is done (the plan of the version after 0.5.6), $Known becomes empty.
 #   run.sh --box <box> tests/real-programs-ops.ps1
 trap { PfTrap $_; continue }
-$Known = 'Ctrl\+V of a folder|a folder dragged onto|Delete on a folder|Ctrl\+Z after the new folder|a letter typed in Peek'
+$Known = 'Ctrl\+V of a folder|a folder dragged onto|Delete on a folder|Ctrl\+Z after the new folder'
 $PfAllowModules = "today's known ways in are listed in shots\rp-probe.tsv and judged by this file's own check"
 $PfAllowSlowCommands = '^ItemMenu$'
 $script:PbSeen = 0
