@@ -7,7 +7,7 @@
 
 use crate::bindings::*;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// Windows marks a window "not responding" after 5 s without messages. `PECOFENCE_HANG_MS`
@@ -48,8 +48,20 @@ const STACK_COPY: usize = 64 * 1024;
 /// `CONTEXT_FULL` on x64: control, integer and floating-point registers.
 const CONTEXT_FULL: u32 = 0x0010_000B;
 
+/// A command that has kept the UI thread from its messages for this long is written down
+/// with where the thread stands (`watch_slow_commands`).
+const SLOW_COMMAND_MS: u32 = 1000;
+
 /// The command the UI thread is running, if any (see [`running`]).
 static RUNNING: Mutex<Option<String>> = Mutex::new(None);
+/// When that command began, in ms on [`clock_ms`]; 0 while none runs.
+static RUNNING_SINCE: AtomicU64 = AtomicU64::new(0);
+
+/// Milliseconds on a clock of this process that never reads 0.
+fn clock_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
 /// A crash is being handled (`crashlog`'s filter runs): the crashed thread answers no more
 /// and the dump's writer stops every thread, and neither is a hang.
 static CRASHING: AtomicBool = AtomicBool::new(false);
@@ -72,6 +84,8 @@ pub fn crash_begun() {
 /// Records the command the UI thread starts now, or `None` when it is done.
 pub fn running(command: Option<&str>) {
     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = command.map(str::to_string);
+    let since = if command.is_some() { clock_ms() } else { 0 };
+    RUNNING_SINCE.store(since, Ordering::Relaxed);
 }
 
 /// The command the UI thread is running, for a crash line. Never waits: a crash on the UI
@@ -119,6 +133,12 @@ pub fn start(hwnd: HWND) {
         let _ = std::thread::Builder::new()
             .name("browser watch".into())
             .spawn(move || watch_browser(HWND(hwnd as *mut _), thread, (low, high)));
+    }
+    // With the tests' time the watch above writes every stall from that time on already.
+    if probe && asked_ms.is_none() {
+        let _ = std::thread::Builder::new()
+            .name("slow command watch".into())
+            .spawn(move || watch_slow_commands(HWND(hwnd as *mut _), thread, (low, high)));
     }
     // Marks the log as one of a version that also writes `process exiting` when it ends.
     tracing::info!(hang_ms, "hang watch started");
@@ -326,6 +346,48 @@ fn takes_posted(hwnd: HWND, ms: u32) -> Option<bool> {
         }
         // SAFETY: plain FFI call on the event made in `start`.
         unsafe { WaitForSingleObject(event, left) };
+    }
+}
+
+/// Writes where the UI thread stands once a command has kept it from its messages for a
+/// second, one line for each such stall. The App's "slow command" line that follows says how
+/// long the command took, and nothing said where: a user's log had a command of 1.8 s
+/// (feedback #310), and the watch below writes a stack only after 5 s. While a command runs,
+/// the thread is asked by a posted message whether it takes its messages: a command that
+/// opened a menu or a dialog does and waits for the user there, which is no stall. The looks
+/// are a quarter of a second apart, so a command of 1.25 s and more is written down for sure
+/// and one between 1 and 1.25 s when a look falls into its first part. Nothing is asked
+/// while no command runs: the UI thread is not woken for this.
+fn watch_slow_commands(hwnd: HWND, thread: u32, stack: (u64, u64)) {
+    loop {
+        std::thread::sleep(Duration::from_millis(250));
+        if RUNNING_SINCE.load(Ordering::Relaxed) == 0 {
+            continue;
+        }
+        match takes_posted(hwnd, SLOW_COMMAND_MS) {
+            Some(true) => continue,
+            None => return,
+            Some(false) => {}
+        }
+        if CRASHING.load(Ordering::Relaxed) {
+            return;
+        }
+        // The command that runs now: the one that began the second, or one handled right
+        // after it without a message taken between them.
+        let since = RUNNING_SINCE.load(Ordering::Relaxed);
+        let command = running_command();
+        if since != 0 {
+            let frames = thread_stack(thread, stack);
+            let name = command.as_deref().unwrap_or("none");
+            tracing::info!(
+                running_ms = clock_ms().saturating_sub(since),
+                command = name,
+                stack = %frames.join("\n"),
+                "UI thread took no message for a second inside a command: where it stands"
+            );
+        }
+        // One line for this stall: the next look is when the thread takes its messages again.
+        while takes_posted(hwnd, 1000) == Some(false) {}
     }
 }
 
