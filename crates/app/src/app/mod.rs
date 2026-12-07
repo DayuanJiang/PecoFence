@@ -4990,6 +4990,10 @@ impl App {
         self.tray = None;
         // Last, with the fences and the tray icon already gone: it may take up to a second.
         self.end_streams_at_quit();
+        let new_version = crate::START_NEW_VERSION.load(std::sync::atomic::Ordering::Relaxed);
+        if items::opens_under_way() > 0 || new_version {
+            self.leave_the_process(new_version);
+        }
     }
 }
 

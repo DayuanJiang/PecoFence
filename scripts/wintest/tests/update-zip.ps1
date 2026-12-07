@@ -168,6 +168,11 @@ $files = @(Get-ChildItem "$PfRun\zip\next" -Recurse -File).Count - 1
 $same = @('pecofence.exe', 'pecofence-watchdog.exe', 'pecofence-shell.exe', 'pecofence-cli.exe', 'WebView2Loader.dll' | Where-Object { (Get-FileHash "$PfApp\$_").Hash -eq (Get-FileHash "$PfRun\zip\next\$_").Hash })
 $changed = (Hashes) -ne $script:Before -and (-not $script:NextBuild -or (Get-FileHash "$PfApp\pecofence.exe").Hash -ne (Get-FileHash "$PfBin\pecofence.exe").Hash)
 Check 'the exe, the watchdog, the shell helper, the CLI and the loader are the zip''s files, and its other files are there' ($placed -match "files=$files$" -and $same.Count -eq 5 -and $changed -and (IsNext) -and "$(Get-Content "$PfApp\docs\new.md")" -eq 'a file in a folder') "$placed | the zip's bytes: $($same -join ', ') | README: $(Get-Content "$PfApp\README.md")"
+# The old process lets go of the command line's pipe and of its hotkeys before it starts the new version: a new
+# version that found the pipe taken ran without the command line (once in a run of this file, 2026-12-07).
+$taken = @(Since 'pipe name unavailable|peek hotkey taken|no peek hotkey combination')
+$bare = "$(Since 'exit: the pipe, the hooks and the windows of this PecoFence are gone')"
+Check '(new) the old process gave up its pipe, hooks and windows before the new version started, which found the pipe and the Peek shortcut free' ($bare -match 'new_version=true' -and $taken.Count -eq 0 -and @(Since 'pecofence::ipc: listening').Count -ge 1) "$(if ($bare -match '(exit: the pipe.*)$') { $Matches[1] } else { 'no line of the old process' }) | lines of a taken pipe or shortcut: $($taken.Count)"
 $st = PfJson status
 $cfg = Get-Content "$PfApp\config\config.json" -Raw
 Check 'the portable configuration, its plugin and theme and the user''s file are as they were' ($st.configPath -like "$PfApp\config\*" -and $cfg -match 'featureTips' -and $cfg -notmatch 'never bring' -and "$(Get-Content "$PfApp\config\plugins\mine\main.js")" -eq 'my plugin' -and "$(Get-Content "$PfApp\config\themes\mine.json")" -eq '{ "my": "theme" }' -and "$(Get-Content "$PfApp\my notes.txt")" -eq 'mine') "config at $($st.configPath), $($cfg.Length) chars"

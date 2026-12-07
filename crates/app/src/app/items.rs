@@ -131,11 +131,56 @@ impl Drop for OpenUnderWay {
     }
 }
 
-/// At the exit, with the fences gone: waits for the opens that are still with Windows,
-/// `limit` at most. The end of the process ends their threads, and what was clicked a moment
+/// How many opens are with Windows on their threads right now.
+pub(super) fn opens_under_way() -> usize {
+    OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+impl App {
+    /// The end of `shutdown` when the process outlives its fences: it stays for an open
+    /// that is still with Windows (`wait_for_opens`), or it starts the new version of the ZIP
+    /// edition before it ends. Nothing else of this PecoFence stays. The command line's pipe
+    /// closes, the hooks on other programs' windows and on the mouse go, and every window of
+    /// this thread goes (a settings window or a notice that was open, the Control window with
+    /// the hotkeys, timers and raw input Windows keeps for it). So no key, command or dialog
+    /// of another program reaches this process any more, and the PecoFence that starts
+    /// meanwhile finds the pipe and the hotkeys free: one that found the pipe taken ran
+    /// without the command line. The hidden owners of the opens stay: Windows calls into
+    /// them until the programs have started.
+    pub(super) fn leave_the_process(&mut self, new_version: bool) {
+        let began = Instant::now();
+        let control = self.control.hwnd();
+        pecofence_platform::hangwatch::ending();
+        self._ipc = None;
+        self._progress_watch = None;
+        self._desktop_drop_watch = None;
+        crate::dialog_jump::set_enabled(false, control);
+        crate::dialog_jump::set_offering(false, control);
+        crate::double_ctrl::set_enabled(false, control);
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.end_hooks();
+        }
+        // Their browsers close with them, as when the user closes these windows.
+        self.settings = None;
+        self.smart_editor = None;
+        let windows = window::destroy_thread_windows("PecoFence.");
+        tracing::info!(
+            opens = opens_under_way(),
+            new_version,
+            windows,
+            ms = began.elapsed().as_millis() as u64,
+            "exit: the pipe, the hooks and the windows of this PecoFence are gone; the process alone stays (for an open that is still with Windows, or to start the new version)"
+        );
+    }
+}
+
+/// The last thing of the exit, with the fences and the tray icon gone, the end's line in the
+/// log and the instance's name given up (a PecoFence started meanwhile starts as any other; a
+/// line logged from here on goes to the log that start put aside): waits for the opens that
+/// are still with Windows, `limit` at most. The end of the process ends their threads, and what was clicked a moment
 /// before the quit would not start; when the call was made inside a command on the UI
 /// thread, the quit came after it. The limit is for a box of Windows nobody answers.
-pub(crate) fn wait_for_opens(limit: Duration) {
+pub(crate) fn wait_for_opens(limit: Duration) -> bool {
     let began = Instant::now();
     let at_first = OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst);
     // With this thread's messages taken: Windows calls into the owner's thread while it
@@ -152,6 +197,7 @@ pub(crate) fn wait_for_opens(limit: Duration) {
             "exit: waited for the opens that were still with Windows on their threads (left: given up at the limit, their programs may not start)"
         );
     }
+    at_first > 0
 }
 
 /// A launch that ended on its worker thread (`App::start_launch`).

@@ -16,8 +16,11 @@
 #      short, and the log says how long Windows took on the thread
 #   P  a plugin's pf.open and pf.openSystem (the call's own thread asks Windows; the plugin gets
 #      the answer as before)
-#   Q  PecoFence quits while Windows still starts what a row opened (the program's file is kept
-#      from opening for 3 s, assets\hold-open.ps1): the program still starts, the exit waits for it
+#   Q  PecoFence quits while Windows still starts what a row or an icon opened (the program's file
+#      is kept from opening for some seconds, assets\hold-open.ps1): the fences, the tray icon and
+#      every window go at once, the end's line is in the log and the name is given up, and only
+#      the process stays until the program has started. A PecoFence started in that time starts as
+#      any other: its own helper and watchdog, the same fences; also with the log held by a viewer
 # Parts B, N and L need "scripts/wintest/uac.sh answer <box> Escape &" on the dev box beside the run (the
 # prompt is on the secure desktop). On a build before the change the checks marked (new) fail.
 trap { PfTrap $_; continue }
@@ -41,6 +44,25 @@ public static class Ou {
   [DllImport("user32.dll", SetLastError=true)] static extern IntPtr OpenInputDesktop(uint f, bool inherit, uint access);
   [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr h);
   public static uint ThreadOf(IntPtr h) { uint pid; return GetWindowThreadProcessId(h, out pid); }
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr p, EnumProc f, IntPtr l);
+  public static int PidOf(IntPtr h) { uint pid; GetWindowThreadProcessId(h, out pid); return (int)pid; }
+  [StructLayout(LayoutKind.Sequential)] struct RC { public int L, T, R, B; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RC r);
+  // The windows of a process, top-level ones and children of other programs' windows, "class 'title' left,top
+  // width x height" each. seen: those a person can see (shown, with a size); else all of PecoFence's own classes,
+  // hidden ones too, which another program finds by their class.
+  public static string Windows(int pid, bool seen) {
+    var sb = new StringBuilder();
+    EnumProc one = (h, l) => {
+      if (PidOf(h) != pid) return true;
+      RC r; GetWindowRect(h, out r); var c = new StringBuilder(256); GetClassNameW(h, c, 256); var t = new StringBuilder(256); GetWindowTextW(h, t, 256);
+      bool sized = r.R > r.L && r.B > r.T;
+      if (seen ? IsWindowVisible(h) && sized : c.ToString().StartsWith("PecoFence."))
+        sb.Append("[" + c + " '" + t + "' " + r.L + "," + r.T + " " + (r.R - r.L) + "x" + (r.B - r.T) + (IsWindowVisible(h) ? "" : " hidden") + "] ");
+      return true; };
+    EnumWindows((h, l) => { one(h, l); EnumChildWindows(h, one, IntPtr.Zero); return true; }, IntPtr.Zero);
+    return sb.ToString().Trim();
+  }
   static string Proc(IntPtr h) { uint pid; GetWindowThreadProcessId(h, out pid); try { return Process.GetProcessById((int)pid).ProcessName; } catch { return "?"; } }
   public static string Desc(IntPtr h) {
     if (h == IntPtr.Zero) return "none";
@@ -131,6 +153,8 @@ Set-Content "$PfRun\ou.manifest" @'
 Set-Content "$PfRun\ou.cs" @'
 using System; using System.Windows.Forms;
 static class P { [STAThread] static void Main(string[] a) {
+  // When it started, for the steps (it closes by itself 2.5 s later).
+  try { System.IO.File.AppendAllText(Application.ExecutablePath + ".started", DateTime.UtcNow.ToString("o") + "\r\n"); } catch { }
   var f = new Form(); f.Text = "ou program"; f.Width = 320; f.Height = 140;
   var t = new Timer(); t.Interval = 2500; t.Tick += (s, e) => f.Close(); t.Start(); Application.Run(f); } }
 '@ -Encoding ASCII
@@ -174,6 +198,10 @@ ClearFences
 Pf fence create --script "$PfRun\ou-rows.ps1" --title Rows --rect '120,110,420,260' | Out-Null
 Pf fence create --script "$PfRun\ou-other.ps1" --title Other --rect '120,420,420,120' | Out-Null
 $PlugId = PfPluginFence 'Plug' '600,110,360,160' 'ou-open'
+if ($Part -match 'Q') {
+  Copy-Item "$PfRun\ou-plain.exe" "$PfRun\ou-docs\ou-icon.exe" -Force
+  Pf fence create --portal "$PfRun\ou-docs" --title Docs --rect '1000,110,300,180' | Out-Null
+}
 $w = WaitRows 'Rows' 6
 $o = WaitRows 'Other' 1
 $pl = WaitRows 'Plug' 2
@@ -373,30 +401,186 @@ function OuPlugin() {
   ParkMouse
 }
 
+# The pecofence programs that run, oldest first: "name pid<-parent pid".
+function OuProcs() { return (@(Get-CimInstance Win32_Process -Filter "Name like 'pecofence%'" | Sort-Object CreationDate | ForEach-Object { "$($_.Name -replace '\.exe$', '') $($_.ProcessId)<-$($_.ParentProcessId)" }) -join ', ') }
+# The names of the programs in such a list that process $id started.
+function OuKids([string]$procs, [int]$id) { return (@($procs -split ', ' | Where-Object { $_ -match "<-$id$" } | ForEach-Object { ($_ -split ' ')[0] } | Sort-Object) -join ' + ') }
+function OuRuns([int]$id) { return ($id -gt 0 -and [bool](Get-Process -Id $id -ErrorAction SilentlyContinue)) }
+# The log's lines from $since on: of the run that ends and of the one started after it (a start puts the log
+# aside as .prev.log).
+function OuLogs([datetime]$since) {
+  $stamp = $since.ToString('yyyy-MM-ddTHH:mm:ss.ffffff') + 'Z'
+  $cur = PfLogPath
+  return @(@(($cur -replace '\.log$', '.prev.log'), $cur) | Where-Object { Test-Path $_ } | ForEach-Object { Get-Content $_ -Encoding UTF8 } |
+    Where-Object { $_ -match '^\d{4}-' -and [string]::CompareOrdinal($_, $stamp) -ge 0 })
+}
+function OuLine([datetime]$since, [string]$regex, [switch]$First) {
+  $l = @(OuLogs $since | Where-Object { $_ -match $regex })
+  if ($First) { return ($l | Select-Object -First 1) }
+  return ($l | Select-Object -Last 1)
+}
+# Milliseconds from log line $from to log line $line (or to a moment of this computer's clock); -1 without both.
+function OuMs($line, $from) {
+  $b = LogTime $from
+  $a = if ($line -is [datetime]) { $line } else { LogTime $line }
+  if ($a -and $b) { return [int]($a - $b).TotalMilliseconds }
+  return -1
+}
+# The place of the fences on screen (they are within 120..1300 x 110..540).
+function OuPlace([string]$name) { return (Crop $name 100 90 1240 470) }
+
+# One quit while an open is still inside Windows (the opened program's file is kept from opening for $holdMs,
+# assets\hold-open.ps1). $way: 'a row' or 'an icon'; $by: 'the tray menu' or 'the session end'; $again: '' or how
+# PecoFence is started again while the old process still waits: 'plain', or 'viewer' with the log held by a
+# program that does not let it be renamed, as a log viewer does (the new start can only copy it then).
+# -Settings: the settings window is open when PecoFence quits.
+function OuQuitRound([string]$q, [string]$way, [string]$by, [int]$holdMs, [string]$again = '', [switch]$Settings) {
+  trap { PfTrap $_; continue }
+  Case "$q PecoFence quits by $by while Windows still starts what $way opened$(if ($Settings) { ', the settings window open' })$(if ($again) { "; PecoFence is started again meanwhile ($again)" })"
+  Get-Process ou-plain, ou-icon -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  $file = if ($way -eq 'an icon') { "$PfRun\ou-docs\ou-icon.exe" } else { "$PfRun\ou-plain.exe" }
+  $prog = [IO.Path]::GetFileNameWithoutExtension($file)
+  $old = [Ou]::PidOf([G]::FindWindowW('PecoFence.Control', [NullString]::Value))
+  # Kept open: the time the process ended is asked of it afterwards.
+  $oldP = Get-Process -Id $old; [void]$oldP.Handle
+  $stateBefore = (StateText) -join ' / '
+  $procsBefore = OuProcs
+  $since = [datetime]::UtcNow
+  $out = "$PfRun\ou-hold-$q.txt"
+  Remove-Item $out -ErrorAction SilentlyContinue
+  Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\pf\kit\assets\hold-open.ps1', '-Path', $file, '-HoldMs', "$holdMs", '-Out', $out -WindowStyle Hidden
+  for ($i = 0; $i -lt 100 -and -not (Test-Path $out); $i++) { Start-Sleep -Milliseconds 100 }
+  $clicked = $false
+  if ($way -eq 'an icon') {
+    $name = @(@(PfJson item list --fence Docs) | Where-Object { $_ -and "$($_.name)" -match '^ou-icon' } | ForEach-Object { $_.name }) | Select-Object -First 1
+    $at = if ($name) { ItemPt 'Docs' $name } else { $null }
+    if ($at) { DblClick $at[0] $at[1]; $clicked = $true }
+  } else { $clicked = ClickRow 'Rows' 5 }
+  for ($i = 0; $i -lt 50 -and "$(Get-Content $out -ErrorAction SilentlyContinue)" -notmatch 'broke'; $i++) { Start-Sleep -Milliseconds 100 }
+  if ($Settings) { Pf settings open-ui | Out-Null; $sw0 = WaitWin 'PecoFence.Settings' 8; Start-Sleep -Milliseconds 500; Log "$q settings window: $sw0" }
+  Start-Sleep -Milliseconds 300
+  $shown = OuPlace "$q-0-before-the-quit"
+  if ($by -eq 'the tray menu') { $asked = [bool](TrayPick '^Exit PecoFence') }
+  else {
+    $r = [IntPtr]::Zero; $h = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
+    [G]::SendMessageTimeoutW($h, 0x11, [IntPtr]0, [IntPtr]1, 2, 5000, [ref]$r) | Out-Null
+    [G]::SendMessageTimeoutW($h, 0x16, [IntPtr]1, [IntPtr]1, 2, 5000, [ref]$r) | Out-Null
+    $asked = $h -ne [IntPtr]::Zero
+  }
+  # Every 20 ms: is a window of the old process still to be seen?
+  $goneAt = $null; $seen = ''; $sw = [Diagnostics.Stopwatch]::StartNew()
+  while (-not $goneAt -and $sw.ElapsedMilliseconds -lt 3000) { $seen = [Ou]::Windows($old, $true); if (-not $seen) { $goneAt = [datetime]::UtcNow } else { Start-Sleep -Milliseconds 20 } }
+  $endLine = $null
+  for ($i = 0; $i -lt 75 -and -not $endLine; $i++) { $endLine = OuLine $since ': process exiting'; if (-not $endLine) { Start-Sleep -Milliseconds 200 } }
+  $ranAtLine = OuRuns $old
+  $startedAtLine = [bool](@(Get-Content "$file.started" -ErrorAction SilentlyContinue | Where-Object { $_ } | Where-Object { [datetime]::Parse($_).ToUniversalTime() -ge $since }).Count)
+  # What another program still finds of the old process: its windows by their class.
+  $found = [Ou]::Windows($old, $false)
+  $quitLine = OuLine $since 'quit: the fences fade out first|session ending: quitting' -First
+  $goneMs = if ($goneAt) { OuMs $goneAt $quitLine } else { -1 }
+  $iconLeft = $null; $new = 0; $ctlMs = -1; $cli = -1; $oldRanThen = $false; $viewer = $null; $ranAtLook = $false; $procsInWait = ''; $peek = $false; $ranAtKey = $false; $stateInWait = ''
+  if (-not $again) {
+    # What is on screen while the process waits.
+    Start-Sleep -Milliseconds 1200
+    $inWait = OuPlace "$q-1-in-the-wait"
+    $ranAtLook = OuRuns $old
+    $procsInWait = OuProcs
+    if ($by -eq 'the tray menu') { $iconLeft = [bool](TrayIconRect); Crop "$q-2-notification-area" 1100 560 500 340 | Out-Null; [G]::Press(0x1B); ParkMouse }
+  } else {
+    if ($again -eq 'viewer') { $viewer = [IO.File]::Open((PfLogPath), 'Open', 'Read', 'ReadWrite') }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $np = Start-Process "$PfApp\pecofence.exe" -ArgumentList '--portable', '--test-script', "$PfRun\script.txt" -WorkingDirectory $PfApp -PassThru
+    $ctl = [IntPtr]::Zero
+    while ($ctl -eq [IntPtr]::Zero -and -not $np.HasExited -and $sw.ElapsedMilliseconds -lt 15000) { $ctl = [G]::FindWindowW('PecoFence.Control', [NullString]::Value); if ($ctl -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 50 } }
+    $ctlMs = [int]$sw.ElapsedMilliseconds
+    if ($ctl -ne [IntPtr]::Zero) { $new = [Ou]::PidOf($ctl) }
+    $oldRanThen = OuRuns $old
+    if ($new -and $new -ne $old) {
+      # The command line and the Peek shortcut, while the old process still waits.
+      $cli = OuCli 8000
+      $stateInWait = (StateText) -join ' / '
+      PeekKey
+      for ($i = 0; $i -lt 40 -and -not $peek; $i++) { $peek = @([W]::Tops('PecoFence.PeekDimmer') | Where-Object { [Ou]::PidOf($_) -eq $new }).Count -gt 0; if (-not $peek) { Start-Sleep -Milliseconds 50 } }
+      $ranAtKey = OuRuns $old
+      [G]::Press(0x1B); Start-Sleep -Milliseconds 400
+    }
+    $procsInWait = OuProcs
+    if ($viewer) { $viewer.Close() }
+  }
+  # The program writes a line when it starts.
+  $started = $false; $startedAt = [datetime]::UtcNow
+  for ($i = 0; $i -lt 130 -and -not $started; $i++) {
+    $stamp = @(Get-Content "$file.started" -ErrorAction SilentlyContinue | Where-Object { $_ } | ForEach-Object { [datetime]::Parse($_).ToUniversalTime() } | Where-Object { $_ -ge $since }) | Select-Object -First 1
+    if ($stamp) { $started = $true; $startedAt = $stamp } else { Start-Sleep -Milliseconds 100 }
+  }
+  $oldLeft = -not $oldP.WaitForExit(12000)
+  $oldGoneAt = if ($oldLeft) { [datetime]::UtcNow } else { $oldP.ExitTime.ToUniversalTime() }
+  Start-Sleep -Milliseconds 700
+  $held = "$((Get-Content $out -ErrorAction SilentlyContinue | ForEach-Object { ($_ -split ' ', 2)[1] -replace ':.*', '' }) -join ', ')"
+  $waitLine = OuLine $since 'exit: waited for the opens'
+  $said = if ("$waitLine" -match 'exit: waited for the opens.*?( at_first=.*)$') { $Matches[1] } else { ' no line' }
+  $dropLine = OuLine $since 'tray: icon dropped'
+  Get-Process $prog -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  $times = "after the quit's first line in the log: no window of PecoFence was to be seen at $goneMs ms$(if ($seen) { " (still there after 3 s: $seen)" }), the tray icon was taken out at $(OuMs $dropLine $quitLine) ms, the end's line came at $(OuMs $endLine $quitLine) ms, the program started at $(OuMs $startedAt $quitLine) ms, the process ended at $(OuMs $oldGoneAt $quitLine) ms"
+  Log "$q hold: $held; clicked=$clicked asked=$asked; $times; at the end's line the process ran: $ranAtLine and the program ran: $startedAtLine; the log:$said; programs before: $procsBefore; in the wait: $procsInWait"
+  Check "$q the open waited inside Windows when PecoFence quit" ($clicked -and $asked -and $held -match 'broke') "the hold: $held; clicked=$clicked; the quit was asked for: $asked"
+  Check "$q $(if ($Settings) { '(new) the fences, the settings window' } else { 'the fences' }) and every other window of PecoFence go at once" ($goneMs -ge 0 -and $goneMs -lt 2000) $times
+  Check "$q (new) no window of the old process is left for another program to find while it waits" ($ranAtLine -and -not $found) "windows of PecoFence's classes in the old process at the end's line: '$found'; the process ran then: $ranAtLine"
+  Check "$q the program still starts" ($started -and -not $oldLeft) "$times; the old process still runs: $oldLeft"
+  Check "$q (new) the end's line is in the log before the wait, and the process stays for the open" ($endLine -and $ranAtLine -and -not $startedAtLine) "at the end's line the process ran: $ranAtLine, the program ran already: $startedAtLine; $times"
+  Check "$q the log says that the exit waited for the open and left none" ("$waitLine" -match 'left=0') "the log:$said"
+  if (-not $again) {
+    Start-Sleep -Milliseconds 600
+    $after = OuPlace "$q-3-afterwards"
+    $left = [Math]::Round([Px]::Diff($inWait, $after, 0, 1239, 0, 469), 3)
+    $was = [Math]::Round([Px]::Diff($shown, $after, 0, 1239, 0, 469), 3)
+    Check "$q (new) nothing of PecoFence is on screen while the process waits" ($ranAtLook -and $left -lt 0.01 -and $was -gt 0.5) "the fences' place in the wait against the same place after the process was gone: mean difference $left (before the quit: $was); the process ran when the picture was taken: $ranAtLook"
+    if ($by -eq 'the tray menu') {
+      Check "$q the tray icon is out of the notification area" (-not $iconLeft -and "$dropLine" -match 'its removal is done') "an icon of PecoFence in the notification area afterwards: $iconLeft; $(if ("$dropLine" -match '(tray: icon dropped.*)') { $Matches[1] } else { 'no line of the removal' })"
+    }
+    return
+  }
+  # The PecoFence started in the wait.
+  Start-Sleep -Seconds 3
+  $procsAfter = OuProcs
+  $stateAfter = if (OuRuns $new) { (StateText) -join ' / ' } else { 'no PecoFence' }
+  $newLog = @(Get-Content (PfLogPath) -Encoding UTF8)
+  $bad = @($newLog | Where-Object { $_ -match 'previous run did not end normally|stale icons-hidden marker|restarted after a crash' })
+  $first = "$($newLog | Select-Object -First 1)" -replace '^\S+\s+', ''
+  Log "$q the new start: Control window after $ctlMs ms (pid $new, old $old, the old one ran then: $oldRanThen); fence list answered in $cli ms; programs afterwards: $procsAfter; the new log begins: $first"
+  Check "$q (new) a PecoFence started while the old process waits starts as any other" ($new -gt 0 -and $new -ne $old -and $oldRanThen -and (OuRuns $new) -and $cli -ge 0) "its Control window was there after $ctlMs ms (process $new; the old process $old still ran: $oldRanThen); the command line's fence list answered in $cli ms; it still runs: $(OuRuns $new)"
+  $keyLines = @($newLog | Where-Object { $_ -match 'peek hotkey' } | ForEach-Object { if ($_ -match '(peek hotkey.*|no peek hotkey.*)$') { $Matches[1] } })
+  Check "$q (new) the command line and the Peek shortcut reach the new PecoFence while the old process waits" ($ranAtKey -and $peek -and $stateInWait -eq $stateBefore -and "$keyLines" -match 'peek hotkey registered' -and "$keyLines" -notmatch 'taken|no peek hotkey') "the shortcut opened the new one's Peek: $peek (the old process ran then: $ranAtKey); the command line's fences, rules, items and theme are those of before the quit: $($stateInWait -eq $stateBefore); the new log: $($keyLines -join '; ')"
+  Check "$q (new) it has its own helper and watchdog, and the old ones are gone with the old process" ((OuKids $procsAfter $new) -and (OuKids $procsAfter $new) -eq (OuKids $procsBefore $old) -and -not (OuKids $procsAfter $old)) "started by the new process: $(OuKids $procsAfter $new); by the old one before the quit: $(OuKids $procsBefore $old); left of the old one: '$(OuKids $procsAfter $old)'; in the wait: $procsInWait"
+  Check "$q (new) it has the fences, rules, items and theme of before the quit" ($stateAfter -eq $stateBefore) "before: $stateBefore | after: $stateAfter"
+  Check "$q (new) its log has no line of a run that did not end as it should or of icons left hidden" ($new -gt 0 -and $bad.Count -eq 0) "$($bad.Count) such lines: $(($bad | Select-Object -First 2) -join ' | ')"
+  if ($again -eq 'viewer') {
+    $fs = [IO.File]::Open((PfLogPath), 'Open', 'Read', 'ReadWrite, Delete'); $bytes = New-Object byte[] $fs.Length; [void]$fs.Read($bytes, 0, $bytes.Length); $fs.Close()
+    $nul = [Array]::IndexOf($bytes, [byte]0)
+    $whole = @($newLog | Where-Object { $_ -match '^\S+Z\s+INFO .*exit: waited for the opens.*left=0' }).Count
+    Check "$q (new) with the log held by a viewer the old run's last line is whole in the log and the file has no gap" ($nul -lt 0 -and $whole -eq 1) "the first byte of value 0 in the log is at $nul (-1: none); the old run's line of the wait in the new run's log: $whole"
+  }
+  # The old run's log for the checks at the job's end (PfStart keeps the logs of earlier runs the same way).
+  $prev = (PfLogPath) -replace '\.log$', '.prev.log'
+  if ($new -gt 0 -and (Test-Path $prev)) {
+    New-Item -ItemType Directory -Force "$PfRun\logs" | Out-Null
+    Copy-Item $prev "$PfRun\logs\app-$(@(Get-ChildItem "$PfRun\logs\app-*.log" -ErrorAction SilentlyContinue).Count + 1).log"
+  }
+}
+
 function OuQuit() {
   trap { PfTrap $_; continue }
-  Case 'Q PecoFence quits while Windows still starts what a row opened'
-  Get-Process ou-plain -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-  $out = "$PfRun\ou-hold.txt"
-  Remove-Item $out -ErrorAction SilentlyContinue
-  Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\pf\kit\assets\hold-open.ps1', '-Path', "$PfRun\ou-plain.exe", '-HoldMs', '3000', '-Out', $out -WindowStyle Hidden
-  for ($i = 0; $i -lt 100 -and -not (Test-Path $out); $i++) { Start-Sleep -Milliseconds 100 }
-  $clicked = ClickRow 'Rows' 5
-  for ($i = 0; $i -lt 50 -and "$(Get-Content $out -ErrorAction SilentlyContinue)" -notmatch 'broke'; $i++) { Start-Sleep -Milliseconds 100 }
-  $held = "$((Get-Content $out -ErrorAction SilentlyContinue | ForEach-Object { ($_ -split ' ', 2)[1] -replace ':.*', '' }) -join ', ')"
-  Start-Sleep -Milliseconds 300
-  $sw = [Diagnostics.Stopwatch]::StartNew()
-  PfQuit
-  $quitMs = [int]$sw.ElapsedMilliseconds
-  $started = $false
-  for ($i = 0; $i -lt 80 -and -not $started; $i++) { $started = [bool](Get-Process ou-plain -ErrorAction SilentlyContinue); if (-not $started) { Start-Sleep -Milliseconds 100 } }
-  $line = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'exit: waited for the opens' }) | Select-Object -Last 1
-  $said = if ("$line" -match 'exit: waited for the opens.*?( at_first=.*)$') { $Matches[1] } else { 'no line' }
-  Log "Q hold: $held; clicked=$clicked; PecoFence was gone $quitMs ms after the quit; the program started=$started; the log:$said"
-  Check 'Q the row''s open waited inside Windows when PecoFence quit' ($clicked -and $held -match 'broke') "the hold: $held"
-  Check 'Q (new) the program still starts' $started "PecoFence was gone $quitMs ms after the quit; the program runs: $started"
-  Check 'Q (new) the log says that the exit waited for the open and left none' ("$line" -match 'left=0') "the log:$said"
-  Get-Process ou-plain -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  OuQuitRound 'Q1' 'a row' 'the tray menu' 9000
+  PfStart -Script (DumpScript 500 25 3000); WaitRows 'Rows' 6 | Out-Null; ParkMouse
+  OuQuitRound 'Q2' 'a row' 'the session end' 8000 'plain'
+  if (-not (PfAlive)) { PfStart -Script (DumpScript 500 25 3000) }
+  WaitRows 'Rows' 6 | Out-Null; ParkMouse
+  OuQuitRound 'Q3' 'a row' 'the session end' 8000 'viewer'
+  if (-not (PfAlive)) { PfStart -Script (DumpScript 500 25 3000) }
+  WaitRows 'Rows' 6 | Out-Null; ParkMouse
+  OuQuitRound 'Q4' 'an icon' 'the session end' 4000
+  PfStart -Script (DumpScript 500 25 3000); WaitRows 'Rows' 6 | Out-Null; ParkMouse
+  OuQuitRound 'Q5' 'a row' 'the session end' 9000 -Settings
 }
 
 if ($Part -match 'A') { OuGone }
@@ -409,6 +593,6 @@ if ($Part -match 'P') { OuPlugin }
 if ($Part -match 'Q') { OuQuit }
 Case 'afterwards'
 Check 'no box of Windows is left' (@(OuBoxes).Count -eq 0) "boxes: $(@(OuBoxes).Count)"
-Get-Process msedge, notepad, ou-admin, ou-plain -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-Process msedge, notepad, ou-admin, ou-plain, ou-icon -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 # A refused prompt and a gone file are failed opens in the log.
 $PfAllowLogErrors = $true

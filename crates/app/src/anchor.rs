@@ -3000,6 +3000,13 @@ impl DesktopAnchor {
         let _ = std::fs::remove_file(&self.icons.marker);
     }
 
+    /// The hooks on other programs' windows go (the show desktop detection, Explorer's
+    /// z-order): for an exit that leaves the process a little longer (`App::leave_the_process`).
+    pub fn end_hooks(&mut self) {
+        self._hook = None;
+        self.reorder_hook = None;
+    }
+
     /// At exit and at the end of the session: restores the icons, or with `keep_icons_hidden`
     /// leaves them hidden for the next sign-in. The kept marker says they are still ours, so
     /// the next start adopts them and the uninstaller shows them; the watchdog leaves them.

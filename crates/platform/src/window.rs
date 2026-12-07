@@ -1441,6 +1441,33 @@ pub fn pump_while(more: impl Fn() -> bool, limit: std::time::Duration) {
     }
 }
 
+/// Destroys the calling thread's top-level windows whose class name begins with `prefix`
+/// (their child windows go with them); how many went. What Windows keeps for a window goes
+/// with it: its hotkeys, timers, raw input and notifications.
+pub fn destroy_thread_windows(prefix: &str) -> usize {
+    windows_core::link!("user32.dll" "system" fn EnumThreadWindows(thread: u32, each: WNDENUMPROC, lparam: LPARAM) -> windows_core::BOOL);
+    unsafe extern "system" fn each(hwnd: HWND, list: LPARAM) -> windows_core::BOOL {
+        // SAFETY: `list` is the Vec of the call below, which outlives the enumeration.
+        unsafe { (*(list.0 as *mut Vec<HWND>)).push(hwnd) };
+        true.into()
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: the callback only runs during this call with a pointer to `all`.
+    unsafe {
+        let _ = EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(each),
+            LPARAM(&mut all as *mut Vec<HWND> as isize),
+        );
+    }
+    all.into_iter()
+        .filter(|&hwnd| crate::desktop::class_name(hwnd).starts_with(prefix))
+        // SAFETY: a window of this thread; one that went with its owner a moment ago is
+        // refused by Windows.
+        .filter(|&hwnd| unsafe { DestroyWindow(hwnd) }.as_bool())
+        .count()
+}
+
 /// Runs the thread's message loop until `WM_QUIT`.
 pub fn run_message_loop() -> i32 {
     /// `PeekMessageW`: take the message out of the queue.

@@ -54,6 +54,14 @@ static RUNNING: Mutex<Option<String>> = Mutex::new(None);
 /// and the dump's writer stops every thread, and neither is a hang.
 static CRASHING: AtomicBool = AtomicBool::new(false);
 
+/// The program ends and takes the watched window away itself (`App::leave_the_process`): an
+/// ask that is still out is no stall, and the watch ends without a word.
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+pub fn ending() {
+    ENDING.store(true, Ordering::Relaxed);
+}
+
 /// The crash filter has begun: the watch says nothing from here on. Its "UI thread not
 /// responding", written after the crash line when the dump took longer than the watch's
 /// time, made the next start's usage record read a crash as a run that stopped answering.
@@ -348,6 +356,12 @@ fn watch(hwnd: HWND, thread: u32, stack: (u64, u64), hang_ms: u32, posted: bool)
         }
         if CRASHING.load(Ordering::Relaxed) {
             tracing::debug!("hang watch: a crash is being handled; nothing is written");
+            return;
+        }
+        if ENDING.load(Ordering::Relaxed) {
+            tracing::debug!(
+                "hang watch: the program ends and has taken its windows away; the watch ends"
+            );
             return;
         }
         let command = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();

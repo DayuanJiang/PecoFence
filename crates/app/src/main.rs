@@ -104,6 +104,16 @@ pub(crate) fn log_dir() -> Option<std::path::PathBuf> {
 /// roll of a fence, every menu writes a line or two: about 1 MB for 2,500 of them).
 const LOG_MAX_BYTES: u64 = 16 << 20;
 
+/// What `start_log` could not do as usual, said in the log once it is there.
+static LOG_START_NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn note_log_start(note: String) {
+    LOG_START_NOTES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(note);
+}
+
 /// Starts this run's `current` log file, keeping the last run's as `previous` (a crash report
 /// needs the log of the run that crashed). A second instance (PECOFENCE_INSTANCE) keeps its own
 /// files.
@@ -122,7 +132,12 @@ fn start_log(
     let kept = match std::fs::rename(&path, &prev) {
         Ok(()) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-        Err(_) => std::fs::copy(&path, &prev).is_ok(),
+        Err(e) => {
+            let copied = std::fs::copy(&path, &prev).is_ok();
+            let which = if current.is_empty() { "log" } else { current };
+            note_log_start(format!("{which}: {e}; copied instead: {copied}"));
+            copied
+        }
     };
     if !kept {
         // Write on after the last run's lines rather than erase them.
@@ -132,7 +147,12 @@ fn start_log(
             .open(path)
             .ok();
     }
-    std::fs::File::create(path).ok()
+    // Emptied, then opened to append: a line goes to the file's end wherever it comes from. The
+    // run before may still write its last line (it waits for what it was opening when it quit,
+    // `app::wait_for_opens`), and when its log could only be copied above, this is the file it
+    // writes to.
+    std::fs::File::create(&path).ok()?;
+    std::fs::OpenOptions::new().append(true).open(path).ok()
 }
 
 /// `RUST_LOG` takes `level` and `target=level` directives, e.g. `pecofence=debug` (default
@@ -289,6 +309,9 @@ fn main() -> Result<()> {
     init_logging(instance.as_deref());
     // Lines logged before an early return below (a start that failed) are waited for.
     let _log = LogWritten;
+    for note in std::mem::take(&mut *LOG_START_NOTES.lock().unwrap_or_else(|e| e.into_inner())) {
+        tracing::info!(%note, "log file: the last run's log was not put aside by a rename (a program holds it, or the run before is still ending)");
+    }
     install_panic_hook();
     if let Some(dir) = log_dir() {
         pecofence_platform::crashlog::install(dir, instance.as_deref().unwrap_or("main"));
@@ -328,9 +351,6 @@ fn main() -> Result<()> {
         app.shutdown();
     }
     drop(cell);
-    // What was clicked right before the quit still starts: Windows took up to 5.9 s to start
-    // a program on a test box.
-    app::wait_for_opens(std::time::Duration::from_secs(10));
     // A new version of the ZIP edition that ends as it should runs: the old one's files go.
     if !START_NEW_VERSION.load(std::sync::atomic::Ordering::Relaxed) {
         app::confirm_zip_update();
@@ -343,12 +363,19 @@ fn main() -> Result<()> {
     );
     // The next start reads this line as a normal end (`feedback::log_ends_normally`).
     log_file::written(EXIT_WAIT);
+    // The name goes here: the new version, and a PecoFence that is started while this process
+    // still waits below, would end as a second instance otherwise.
+    drop(held_legacy);
+    drop(held);
     if START_NEW_VERSION.load(std::sync::atomic::Ordering::Relaxed) {
-        // The new version starts once this one gave up its name: it would end as a second
-        // instance otherwise.
-        drop(held_legacy);
-        drop(held);
         start_new_version();
+        log_file::written(EXIT_WAIT);
+    }
+    // What was clicked right before the quit still starts (Windows took up to 5.9 s to start a
+    // program on a test box). Only the process stays for it: the fences and the tray icon are
+    // gone, the line of the end is written and the name is given up, so a PecoFence started
+    // meanwhile starts as any other.
+    if app::wait_for_opens(std::time::Duration::from_secs(10)) {
         log_file::written(EXIT_WAIT);
     }
     std::process::exit(code);
