@@ -227,6 +227,35 @@ if ($UaEv) {
   UaWay 'with another window open, a Peek search row of the whole computer' { UaSearch 'uafar284' { UaOther }; Start-Sleep -Seconds 2; [G]::Press(0x0D) }
 }
 
+# --var Held=2: six ways once more, that many times, while the open of Windows' prompt program
+# (consent.exe) is kept waiting 600 ms (assets\hold-open.ps1), as a cold start, a virus scan or a
+# busy disk keep it: the prompt then comes after what PecoFence does in the first tenths of a second
+# after the open. Round 2026-12-07, a Hyper-V guest: once in ten runs the prompt of a Peek search row
+# waited minimized in the taskbar; with the hold it does every time (0.5.5 too): the Peek ends 0.1 s
+# after the open and the foreground goes to the window that had it before, so the owner Windows got
+# no longer belongs to the foreground window when the prompt comes. The other ways keep it in front.
+if ($Held) {
+  Case '2H the ways once more while Windows is slow to bring its prompt'
+  $script:UaHoldN = 0
+  function UaHeld($name, [scriptblock]$act) {
+    $script:UaHoldN++
+    $out = "$PfRun\ua-hold-$($script:UaHoldN).txt"
+    Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\pf\kit\assets\hold-open.ps1', '-Path', 'C:\Windows\System32\consent.exe', '-HoldMs', '600', '-Out', $out -WindowStyle Hidden
+    for ($i = 0; $i -lt 100 -and -not (Test-Path $out); $i++) { Start-Sleep -Milliseconds 100 }
+    UaWay "prompt held, $name" $act
+    Log "hold for '$name': $((Get-Content $out -ErrorAction SilentlyContinue) -join ' / ')"
+    Start-Sleep -Seconds 2
+  }
+  foreach ($n in 1..([int]$Held)) {
+    UaHeld "$n with another window open, a double-click on a program" { UaOther; $p = UaPt 'ua-admin'; DoubleClick $p[0] $p[1] }
+    UaHeld "$n with another window open, a double-click during a Peek" { UaOther; PeekKey; Start-Sleep -Seconds 1; $p = UaPt 'ua-admin'; DoubleClick $p[0] $p[1] }
+    UaHeld "$n with another window open, Ctrl+Shift+Enter during a Peek" { UaOther; PeekKey; Start-Sleep -Seconds 1; UaSel 'ua-admin'; UaKeys }
+    UaHeld "$n with another window open, a Peek search row of a fence" { UaSearch 'ua-admin' { UaOther }; [G]::Press(0x0D) }
+    UaHeld "$n the fences in front, a double-click on a program" { DeskClick 1500 820 | Out-Null; $p = UaPt 'ua-admin'; DoubleClick $p[0] $p[1] }
+    UaHeld "$n the fences in front, a Peek search row of a fence" { UaSearch 'ua-admin' { DeskClick 1500 820 | Out-Null }; [G]::Press(0x0D) }
+  }
+}
+
 Case 'afterwards'
 Start-Sleep -Seconds 1
 $pidNow = @(Get-Process pecofence -ErrorAction SilentlyContinue | ForEach-Object Id) -join ','
