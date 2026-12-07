@@ -17,6 +17,12 @@
 //!   handles the calling thread's messages while it waits: on the UI thread the fences work
 //!   meanwhile, as inside a dialog of Windows.
 //! * The process ends with its [`Shot`] (its standard input closes) and with PecoFence.
+//! * One process is kept: a `dialog` or `files` process that has answered is handed back
+//!   ([`Shot::keep`]) and takes the next request of either verb ([`Shots::start`] asks it
+//!   first). A process's first dialog or folder operation loads what the second finds loaded
+//!   (Windows' dialog code, the copy hooks of other programs): kept, a dialog comes as fast
+//!   as a second one did inside PecoFence. A process that is busy is not waited for: the
+//!   request starts a new one. The kept one ends itself five minutes after its last request.
 
 use crate::shell_host::{self, Shared};
 use pecofence_ipc::shell::{self, Line};
@@ -30,6 +36,13 @@ use std::time::{Duration, Instant};
 
 /// From the ask to the helper's word that its window is on screen.
 pub const SHOWN_LIMIT: Duration = shell_host::BUILD_LIMIT;
+
+/// A kept process is asked again within this time; it ends itself after five minutes.
+const KEPT_FOR: Duration = Duration::from_secs(240);
+/// The verbs whose process serves one request after the other.
+const KEPT_VERBS: [&str; 2] = [shell::VERB_DIALOG, shell::VERB_FILES];
+/// The process that has answered a request and waits for the next, and when it was asked last.
+static KEPT: Mutex<Option<(Shot, Instant)>> = Mutex::new(None);
 
 /// What [`Shot::next`] came back with.
 #[derive(Debug, PartialEq)]
@@ -59,14 +72,56 @@ pub struct Shot {
     asked: Instant,
     pid: Arc<AtomicU32>,
     came: StaReceiver<Came>,
+    /// The other end of `came`: a kept process that is asked again says [`Came::Started`] here.
+    send: Arc<com::StaSender<Came>>,
+    /// The process served a request before this one.
+    reused: bool,
     /// The process's standard input, kept open while it may run: closed, the process ends itself.
     input: Arc<Mutex<Option<ChildStdin>>>,
 }
 
 impl Shots {
-    /// Starts `pecofence-shell.exe --verb <verb>` and writes `request` as its one line, on a
-    /// thread of its own; returns at once. `fence`: the fence window the keyboard returns to
-    /// when the window of that process is closed.
+    /// The kept process, asked for `request`: `None` when there is none, it waited too long
+    /// or it is gone (dropped here, it ends).
+    fn kept<T: serde::Serialize>(
+        &self,
+        verb: &'static str,
+        what: &'static str,
+        request: &T,
+        fence: isize,
+    ) -> Option<Shot> {
+        if !KEPT_VERBS.contains(&verb) {
+            return None;
+        }
+        let (mut shot, at) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        let (pid, idle_s) = (shot.pid(), at.elapsed().as_secs());
+        // What it said after its last answer (a late `shown`) is not this request's.
+        while shot.came.recv_within(Some(Duration::ZERO)).is_ok() {}
+        // Its window (a dialog, a question of Windows) may come to the front.
+        window::allow_foreground(pid);
+        let taken = at.elapsed() < KEPT_FOR && shot.ask(&shell::again(verb, request));
+        tracing::info!(
+            what,
+            pid,
+            idle_s,
+            taken,
+            "single-shot: the kept process is asked"
+        );
+        if !taken {
+            return None;
+        }
+        if let Some(at) = self.0.lock().verbs.iter_mut().find(|(p, _)| *p == pid) {
+            at.1 = fence;
+        }
+        (shot.what, shot.reused) = (what, true);
+        shot.send.send(Came::Started);
+        Some(shot)
+    }
+
+    /// Has a process of the helper do `request`: the kept one when there is one, else
+    /// `pecofence-shell.exe --verb <verb>` is started and `request` written as its first line,
+    /// on a thread of its own. Returns at once. `fence`: the fence window the keyboard returns
+    /// to when the window of that process is closed.
     pub fn start<T: serde::Serialize>(
         &self,
         verb: &'static str,
@@ -74,6 +129,10 @@ impl Shots {
         request: &T,
         fence: Option<HWND>,
     ) -> Shot {
+        let fence = fence.map_or(0, |f| f.0 as isize);
+        if let Some(shot) = self.kept(verb, what, request, fence) {
+            return shot;
+        }
         let (send, came) = com::sta_channel();
         let send = Arc::new(send);
         let shot = Shot {
@@ -81,13 +140,11 @@ impl Shots {
             asked: Instant::now(),
             pid: Arc::default(),
             came,
+            send: send.clone(),
+            reused: false,
             input: Arc::default(),
         };
-        let (shared, line, fence) = (
-            self.0.clone(),
-            shell::to_line(request),
-            fence.map_or(0, |f| f.0 as isize),
-        );
+        let (shared, line) = (self.0.clone(), shell::to_line(request));
         let (pid_out, input_out, asked) = (shot.pid.clone(), shot.input.clone(), shot.asked);
         let failed = send.clone();
         let spawned = std::thread::Builder::new()
@@ -189,6 +246,23 @@ impl Shot {
         let mut input = self.input.lock().unwrap_or_else(|e| e.into_inner());
         let line = shell::to_line(line);
         (input.as_mut()).is_some_and(|i| i.write_all(line.as_bytes()).is_ok())
+    }
+
+    /// The process has answered and is idle: it is kept for the next request of a kept verb
+    /// (the one kept before ends). Not for a process whose answer did not come.
+    pub fn keep(self) {
+        let (what, pid) = (self.what, self.pid());
+        tracing::debug!(
+            what,
+            pid,
+            "single-shot: the process is kept for the next request"
+        );
+        *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some((self, Instant::now()));
+    }
+
+    /// The process served a request before this one.
+    pub fn reused(&self) -> bool {
+        self.reused
     }
 
     /// The line that says the operation ran in the helper: the tests look for it.

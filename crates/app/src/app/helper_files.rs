@@ -19,16 +19,8 @@ const SILENT_LIMIT: Duration = Duration::from_secs(30);
 const CANCEL_LIMIT: Duration = Duration::from_secs(10);
 /// How often the wait looks at its limits.
 const LOOK: Duration = Duration::from_millis(250);
-/// The process kept after an operation ends itself five minutes after its last one: it is
-/// asked again within four.
-const KEPT_FOR: Duration = Duration::from_secs(240);
 
 static SHOTS: OnceLock<Shots> = OnceLock::new();
-/// The process that has finished an operation and waits for the next one, with the time of
-/// its last request. It has the copy hooks of the installed programs loaded, which a new
-/// process loads again: on a test PC with twelve programs a Delete on a folder takes 0.15 s
-/// in a new process and 0.04 s in this one.
-static KEPT: Mutex<Option<(Shot, Instant)>> = Mutex::new(None);
 /// The operations that run: the process of each and the fence window it was asked from.
 static ASKED: Mutex<Vec<(u32, isize)>> = Mutex::new(Vec::new());
 
@@ -90,15 +82,6 @@ fn to_front(pid: u32) {
     );
 }
 
-/// The fence the keyboard returns to when a window of the kept process `pid` is closed: the
-/// one of this operation.
-fn set_fence(shots: &Shots, pid: u32, fence: isize) {
-    let mut state = shots.0.lock();
-    if let Some(at) = state.verbs.iter_mut().find(|(p, _)| *p == pid) {
-        at.1 = fence;
-    }
-}
-
 /// `shell::set_files_outside`: one operation, on the thread that runs it (the file operation
 /// worker, a plugin's thread). `None`: the process could not be created, the operation is
 /// done in `pecofence.exe`.
@@ -106,26 +89,18 @@ fn run(request: &FilesRequest, owner: Option<HWND>) -> Option<FilesDone> {
     let shots = SHOTS.get()?;
     let (verb, fence) = (request.verb.as_str(), owner.map_or(0, |h| h.0 as isize));
     let asked_at = Instant::now();
-    // The process kept after the operation before, when it still takes a line.
-    let mut waiting = KEPT.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let reused =
-        (waiting.as_mut()).is_some_and(|(shot, at)| at.elapsed() < KEPT_FOR && shot.ask(request));
-    let mut shot = match waiting.filter(|_| reused) {
-        Some((shot, _)) => {
-            set_fence(shots, shot.pid(), fence);
-            // A question or the progress of Windows may come to the front.
-            window::allow_foreground(shot.pid());
-            asked().push((shot.pid(), fence));
-            shot
-        }
-        None => shots.start(shell::VERB_FILES, "files", request, owner),
-    };
+    // The process kept after the request before takes this one when there is one
+    // (`Shots::start`): it has the copy hooks of the installed programs loaded, which a new
+    // process loads again. On a test PC with twelve programs a Delete on a folder takes
+    // 0.15 s in a new process and 0.04 s in a kept one.
+    let mut shot = shots.start(shell::VERB_FILES, "files", request, owner);
+    let reused = shot.reused();
     tracing::info!(verb, reused, "files: the helper is asked, once");
     let outcome = wait(&mut shot, verb, fence, asked_at);
     asked().retain(|(pid, _)| *pid != shot.pid());
     match outcome {
         Wait::Done(done) => {
-            *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some((shot, asked_at));
+            shot.keep();
             Some(done)
         }
         Wait::Lost(why) => Some(FilesDone {

@@ -581,10 +581,10 @@ fn menu_mode(input: BufReader<std::fs::File>, out: &Out) -> ! {
 fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>, out: &Out) -> ! {
     let mut line = String::new();
     let _ = input.read_line(&mut line);
-    // The verbs `files` and `drop` read more than their first line: they take the input
-    // with them.
-    if verb == shell::VERB_FILES {
-        files::run(&line, input, out)
+    // The verbs `dialog`, `files` and `drop` read more than their first line: they take the
+    // input with them.
+    if verb == shell::VERB_DIALOG || verb == shell::VERB_FILES {
+        kept_mode(verb, line, input, out)
     }
     if verb == shell::VERB_DROP {
         drop::run(&line, input, out)
@@ -596,9 +596,48 @@ fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>, out: &Out) -> ! {
     });
     match verb {
         shell::VERB_PROPERTIES | shell::VERB_RUNAS => selection_verb(verb, &line),
-        shell::VERB_DIALOG => dialog::run(&line, out),
         _ => refuse(verb, "no such verb", out),
     }
+}
+
+/// This process ends itself when no request came for this long. It is kept after a request
+/// because the next one finds loaded what the first had to load (Windows' dialog code, the
+/// copy hooks of other programs): a second dialog comes as fast as it did inside PecoFence,
+/// a Delete on a folder takes a third of the time. Five minutes later nobody is in the
+/// middle of anything.
+const KEPT_FOR: Duration = Duration::from_secs(300);
+
+/// The verbs `dialog` and `files`: one request after the other, of either verb (a later line
+/// names its verb, `shell::again`), until none came for [`KEPT_FOR`]. The request lines come
+/// through this thread's message loop; the end of the input (PecoFence is gone) ends the
+/// process, also in the middle of a request.
+fn kept_mode(verb: &str, first: String, input: BufReader<std::fs::File>, out: &Out) -> ! {
+    let (lines, queue) = com::sta_channel::<String>();
+    std::thread::spawn(move || {
+        for line in input.lines() {
+            let Ok(line) = line else { break };
+            lines.send(line);
+        }
+        process::end_now(shell::EXIT_OK as u32)
+    });
+    shell_helper::set_process_reference();
+    let owner = HiddenOwner::new();
+    let (mut verb, mut line, mut served) = (verb.to_string(), Some(first), 0u32);
+    while let Some(text) = line {
+        match verb.as_str() {
+            shell::VERB_DIALOG => dialog::one(&text, &owner, out),
+            shell::VERB_FILES => files::one(&text, &owner, out),
+            _ => refuse(&verb, "no such verb", out),
+        }
+        served += 1;
+        line = queue.recv_within(Some(KEPT_FOR)).ok();
+        verb = (line.as_deref().and_then(shell::again_verb)).unwrap_or(verb);
+    }
+    tracing::info!(
+        served,
+        "single-shot: no request for five minutes: this process ends"
+    );
+    process::end_now(shell::EXIT_OK as u32)
 }
 
 /// A single-shot verb's request was taken: the line PecoFence gets before this process asks

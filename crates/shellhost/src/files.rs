@@ -6,14 +6,13 @@
 use super::{Out, Work};
 use pecofence_ipc::shell::{self, FilesRequest, Line};
 use pecofence_platform::shell as winshell;
-use pecofence_platform::shell_helper::{self, HiddenOwner};
+use pecofence_platform::shell_helper::HiddenOwner;
 use pecofence_platform::shell_menu::LoadWatch;
-use pecofence_platform::{HWND, com, hangwatch, process, progress_front};
-use std::io::{BufRead, BufReader};
+use pecofence_platform::{HWND, com, hangwatch, progress_front};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Instant, UNIX_EPOCH};
 
 /// The window that had the foreground when PecoFence asked ([`FilesRequest::front`]).
 static FRONT: AtomicIsize = AtomicIsize::new(0);
@@ -50,36 +49,12 @@ fn watch_windows(out: Out) {
     });
 }
 
-/// This process ends itself when no request came for this long: it is kept after an
-/// operation because the next one finds the copy hooks loaded (a Delete on a folder takes a
-/// third of the time), and five minutes later nobody is in the middle of anything.
-const KEPT_FOR: Duration = Duration::from_secs(300);
-
-pub fn run(first: &str, input: BufReader<std::fs::File>, out: &Out) -> ! {
-    // The next request lines come through this thread's message loop; the end of the input
-    // (PecoFence is gone) ends the process, also in the middle of an operation.
-    let (lines, queue) = com::sta_channel::<String>();
-    std::thread::spawn(move || {
-        for line in input.lines() {
-            let Ok(line) = line else { break };
-            lines.send(line);
-        }
-        process::end_now(shell::EXIT_OK as u32)
-    });
-    shell_helper::set_process_reference();
-    let owner = HiddenOwner::new();
-    watch_windows(out.clone());
-    let mut line = Some(first.to_string());
-    while let Some(text) = line {
-        one(&text, &owner, out);
-        line = queue.recv_within(Some(KEPT_FOR)).ok();
-    }
-    tracing::info!("files: no request for five minutes: this process ends");
-    process::end_now(shell::EXIT_OK as u32)
-}
-
-/// One request: the operation and its lines.
-fn one(line: &str, owner: &HiddenOwner, out: &Out) {
+/// One request: the operation and its lines. The process is kept afterwards for the next
+/// request (`kept_mode`).
+pub fn one(line: &str, owner: &HiddenOwner, out: &Out) {
+    // Once in this process, with its first operation on a folder.
+    static WATCH: std::sync::Once = std::sync::Once::new();
+    WATCH.call_once(|| watch_windows(out.clone()));
     let request = match shell::single_request::<FilesRequest>(line) {
         Ok(request) => request,
         Err(error) => super::refuse(shell::VERB_FILES, &error, out),

@@ -40,6 +40,8 @@ pub fn install(shots: Shots) {
 enum End {
     /// The person's answer, and whether the dialog was in front when it closed.
     Answer(Option<PathBuf>, bool),
+    /// The process ended, or was ended, without an answer: as cancelled, and it is not kept.
+    Lost,
     /// No process could be created: nothing was shown, the dialog opens in this process.
     NoHelper,
 }
@@ -71,9 +73,21 @@ fn ask(shots: &Shots, dialog: &Dialog, owner: Option<HWND>) -> Option<Option<Pat
         End::Answer(answer, front) => {
             // The window that asked works again and has the keyboard the dialog had.
             let back = behind.map(|b| b.done(front));
-            let picked = answer.is_some();
-            tracing::info!(picked, front, ?back, "file dialog: answered by the helper");
+            let (picked, reused) = (answer.is_some(), shot.reused());
+            tracing::info!(
+                picked,
+                front,
+                ?back,
+                reused,
+                "file dialog: answered by the helper"
+            );
+            // Its process has loaded what a dialog needs: the next one comes faster from it.
+            shot.keep();
             Some(answer)
+        }
+        End::Lost => {
+            drop(behind);
+            Some(None)
         }
         End::NoHelper => {
             drop(behind);
@@ -120,7 +134,7 @@ fn wait(shots: &Shots, shot: &Shot, behind: Option<&Behind>) -> End {
             }
             Came::Line(Line::VerbFailed { error }) => {
                 tracing::warn!(pid = shot.pid(), %error, "file dialog: the helper could not show it: as cancelled");
-                return End::Answer(None, false);
+                return End::Lost;
             }
             Came::Line(_) => {}
             Came::Ended(code) => {
@@ -134,16 +148,16 @@ fn wait(shots: &Shots, shot: &Shot, behind: Option<&Behind>) -> End {
                 // The front is not taken: the person may be in another program by now (a
                 // fence that asked gets it back by the anchor's own rule for its dialogs).
                 shots.0.tell(Event::DialogLost);
-                return End::Answer(None, false);
+                return End::Lost;
             }
             Came::Late => {
                 shot.end("no dialog on screen within the limit");
                 shots.0.tell(Event::DialogLost);
-                return End::Answer(None, false);
+                return End::Lost;
             }
             Came::Quit => {
                 shot.end("PecoFence quits");
-                return End::Answer(None, false);
+                return End::Lost;
             }
         }
     }

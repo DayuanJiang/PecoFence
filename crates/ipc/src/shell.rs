@@ -402,6 +402,26 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// A request line for a process that is kept after its request (the verbs `dialog` and
+/// `files`): the request with one more field, `again`, the verb it is for. A kept process
+/// takes the next request of either verb.
+pub fn again<T: Serialize>(verb: &str, request: &T) -> serde_json::Value {
+    let mut fields = serde_json::to_value(request).unwrap_or_default();
+    if let Some(fields) = fields.as_object_mut() {
+        fields.insert("again".into(), verb.into());
+    }
+    fields
+}
+
+/// The verb a line made of [`again`] is for.
+pub fn again_verb(line: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Again {
+        again: String,
+    }
+    from_line::<Again>(line).ok().map(|a| a.again)
+}
+
 /// The request line of a single-shot verb other than 属性 and 以管理员身份运行. `Err` (for the
 /// log) when its `version` is not [`VERSION`] or it is no request of that verb: the process
 /// then ends with [`EXIT_VERSION`] before it asks anything of Windows.
@@ -768,6 +788,15 @@ mod tests {
         assert_eq!(single_request::<Dialog>(json), Ok(dialog.clone()));
         let older = json.replace(r#""version":2"#, r#""version":1"#);
         assert!(single_request::<Dialog>(&older).is_err());
+        // The same request for a process that is kept: one more field names its verb.
+        let again = to_line(&again(VERB_DIALOG, &dialog));
+        assert!(
+            again.starts_with(r#"{"again":"dialog","at":[-1200,40],"#),
+            "{again}"
+        );
+        assert_eq!(again_verb(&again).as_deref(), Some(VERB_DIALOG));
+        assert_eq!(single_request::<Dialog>(&again), Ok(dialog.clone()));
+        assert_eq!(again_verb(json), None);
         assert!(single_request::<Dialog>(r#"{"paths":["C:\\a.txt"],"x":1,"y":2}"#).is_err());
         assert!(single_request::<Dialog>(r#"{"version":2}"#).is_err());
         assert!(single_request::<Dialog>("").is_err());

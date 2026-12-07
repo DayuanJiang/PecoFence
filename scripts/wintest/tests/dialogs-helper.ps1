@@ -18,16 +18,19 @@
 # What is measured is written to shots\dialogs.tsv (what, value): two builds are compared by it.
 #   J  对话框跳转 leaves the dialog alone: it is PecoFence's own, as it was inside PecoFence (with an
 #      Explorer window gone to and come back from, the dialog keeps its folder)
+#   K  the process of a dialog is kept for the next request, a dialog or an operation on a
+#      folder: the second dialog comes from the process of the first (and as fast as a second
+#      dialog came inside PecoFence), a folder's delete runs in it, and what it holds at rest
 #   X  another program's menu extension faults inside the dialog (the kit's test extension, at a
 #      right-click on a file there): one that never returns leaves the other fences answering,
 #      and when the helper's process is ended the fence that asked takes clicks again; one that
 #      crashes ends the dialog as cancelled, PecoFence is the same process and the fence takes
 #      clicks again (needs --extra target/wintest-shellext)
-#   run.sh [--var Part=FPNSJX] [--var Old=1] [--extra target/wintest-shellext] tests/dialogs-helper.ps1
+#   run.sh [--var Part=FPNSJXK] [--var Old=1] [--extra target/wintest-shellext] tests/dialogs-helper.ps1
 # Old=1: a build from before the helper showed the dialogs (0.5.6's candidate); the checks that
 # are about the helper are left out, the notes are written.
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'FPNSJX' }
+if (-not $Part) { $Part = 'FPNSJXK' }
 # Part X crashes the test extension inside the helper on purpose: its CRASH line is wanted.
 if ($Part -match 'X') { $PfAllowLogErrors = $true }
 $DgOld = [bool](Get-Variable Old -ErrorAction SilentlyContinue)
@@ -374,6 +377,56 @@ EndLook 'J Esc' (FenceHwnd $script:DgScript.id)
 Pf settings set tools.dialogJump false | Out-Null
 }
 
+function DgPartK {
+trap { PfTrap $_; continue }
+Case 'K the process of a dialog is kept for the next request'
+# A dialog, Esc, a dialog again: the second is shown by the process of the first, which has
+# Windows' dialog code loaded. Then a folder goes to the Recycle Bin: the same process does it.
+$m = TitleMenu $script:DgScript.id; Asked; $null = MenuPick 'Choose script' $m; $d1 = WaitDlg; $ms1 = $script:DgMs
+$pid1 = [Dw]::Pid($d1)
+Start-Sleep -Milliseconds 900; [G]::Press(0x1B); $null = WaitNoDlg; Start-Sleep -Milliseconds 1500
+$m = TitleMenu $script:DgScript.id; Asked; $null = MenuPick 'Choose script' $m; $d2 = WaitDlg; $ms2 = $script:DgMs
+$pid2 = [Dw]::Pid($d2)
+Start-Sleep -Milliseconds 900; [G]::Press(0x1B); $null = WaitNoDlg; Start-Sleep -Milliseconds 1500
+$m = TitleMenu $script:DgScript.id; Asked; $null = MenuPick 'Choose script' $m; $d3 = WaitDlg; $ms3 = $script:DgMs
+$pid3 = [Dw]::Pid($d3)
+Start-Sleep -Milliseconds 900; [G]::Press(0x1B); $null = WaitNoDlg
+Note 'K click to dialog, three in a row, ms' "$ms1, $ms2, $ms3 (processes $pid1, $pid2, $pid3)"
+Check 'K: the second and third dialog are shown by the process of the first' ($pid1 -and $pid2 -eq $pid1 -and $pid3 -eq $pid1) "processes $pid1, $pid2, $pid3"
+Start-Sleep -Seconds 3
+$kept = Get-Process -Id $pid1 -ErrorAction SilentlyContinue
+Note 'K the kept process at rest' "working set $([math]::Round($kept.WorkingSet64 / 1MB, 1)) MB, private $([math]::Round($kept.PrivateMemorySize64 / 1MB, 1)) MB"
+Check 'K: the process is still there after its dialog, idle' ([bool]$kept) ''
+# A folder of the plain fence is deleted: Windows' operation on a folder runs in the helper too.
+New-Item -ItemType Directory -Force (Join-Path $PfDesk 'dg dir') | Out-Null
+Set-Content (Join-Path $PfDesk 'dg dir\inside.txt') 'x'
+Start-Sleep -Seconds 2
+Pf item move (Join-Path $PfDesk 'dg dir') --to Plain | Out-Null
+Start-Sleep -Seconds 2
+$p = ItemPt 'Plain' 'dg dir'
+[G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400; [G]::Press(0x2E); Start-Sleep -Seconds 3
+$files = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'ran in helper what="files" pid=(\d+)' } | ForEach-Object { if ($_ -match 'pid=(\d+)') { [int]$Matches[1] } }) | Select-Object -Last 1
+Note 'K the folder''s delete ran in process' "$files (the dialogs: $pid1)"
+Check 'K: the folder is gone and its delete ran in the process the dialogs left' (-not (Test-Path (Join-Path $PfDesk 'dg dir')) -and $files -eq $pid1) "folder there: $(Test-Path (Join-Path $PfDesk 'dg dir')); process $files, the dialogs' $pid1"
+# Three starts of PecoFence: what the kept process holds at rest after one dialog.
+$rest = @()
+for ($i = 0; $i -lt 3; $i++) {
+  PfQuit; PfStart -Lang en; Start-Sleep -Seconds 4
+  $m = TitleMenu 'Plain'
+  HoverRow $m 'Add to desktop' | Out-Null
+  $sub = MenuWith 'Show a folder on the desktop'
+  HoverRow $sub 'Show a folder on the desktop' | Out-Null
+  $folders = MenuWith 'Choose another folder'
+  Asked; $null = MenuPick 'Choose another folder' $folders; $d = WaitDlg
+  $hp = [Dw]::Pid($d)
+  Start-Sleep -Milliseconds 900; [G]::Press(0x1B); $null = WaitNoDlg; Start-Sleep -Seconds 5
+  $k = Get-Process -Id $hp -ErrorAction SilentlyContinue
+  if ($k) { $rest += "working set $([math]::Round($k.WorkingSet64 / 1MB, 1)) MB, private $([math]::Round($k.PrivateMemorySize64 / 1MB, 1)) MB" } else { $rest += 'gone' }
+}
+Note 'K the kept process at rest after one dialog, three starts' ($rest -join '; ')
+Check 'K: after each of three starts the dialog''s process is kept' (@($rest | Where-Object { $_ -ne 'gone' }).Count -eq 3) ($rest -join '; ')
+}
+
 # The test extension (tools/shellext-fault): a menu handler for every file, for pf only.
 $ExtDir = "$PfRun\ext"
 $ExtClsid = '{7C0F1E5A-51B6-4E0C-9C55-70F5C0F3A167}'
@@ -458,6 +511,7 @@ if ($Part -match 'N') { DgPartN }
 if ($Part -match 'S') { DgPartS }
 if ($Part -match 'J') { DgPartJ }
 if ($Part -match 'X') { DgPartX }
+if ($Part -match 'K') { DgPartK }
 
 Case 'the end'
 foreach ($d in @(Dlgs)) { Log "a dialog left open is closed: $([W]::Info($d))"; [L]::PostMessageW($d, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }

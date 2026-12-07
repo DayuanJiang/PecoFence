@@ -11,9 +11,13 @@ use pecofence_ipc::shell::{self, Dialog, Line};
 use pecofence_platform::shell_helper::HiddenOwner;
 use pecofence_platform::shell_menu::LoadWatch;
 use pecofence_platform::{filedialog, hangwatch, process};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub fn run(line: &str, out: &Out) -> ! {
+/// One request: the dialog and its lines. The process is kept afterwards for the next request
+/// (`kept_mode`): a process's first dialog takes a third of a second longer than its second.
+pub fn one(line: &str, owner: &HiddenOwner, out: &Out) {
     let request: Dialog = match shell::single_request(line) {
         Ok(request) => request,
         Err(error) => crate::refuse(shell::VERB_DIALOG, &error, out),
@@ -21,34 +25,32 @@ pub fn run(line: &str, out: &Out) -> ! {
     crate::ready(out);
     hangwatch::running(Some("FileDialog"));
     let (watch, started) = (LoadWatch::new("FileDialog"), Instant::now());
-    // The dialog's owner is a hidden window of this process at the corner of the window the
-    // dialog is for: Windows places the dialog by its owner. It takes the foreground, which
-    // PecoFence allowed this process, so the dialog comes up in front. No window of PecoFence
-    // owns anything here: a hang in this process must not hold PecoFence's input.
-    let owner = request.at.map(|(x, y)| {
-        let owner = HiddenOwner::new();
-        let took_front = owner.to_front_at(x, y);
-        (owner, took_front)
-    });
-    let took_front = owner.as_ref().map(|(_, took)| *took);
-    let shown = out.clone();
+    // The dialog's owner is the hidden window of this process, at the corner of the window
+    // the dialog is for: Windows places the dialog by its owner. It takes the foreground,
+    // which PecoFence allowed this process, so the dialog comes up in front. No window of
+    // PecoFence owns anything here: a hang in this process must not hold PecoFence's input.
+    let took_front = request.at.map(|(x, y)| owner.to_front_at(x, y));
+    // `shown` when the dialog is on screen; the look ends with the dialog.
+    let (closed, shown) = (Arc::new(AtomicBool::new(false)), out.clone());
+    let over = closed.clone();
     std::thread::spawn(move || {
         while !filedialog::on_screen() {
+            if over.load(Ordering::Relaxed) {
+                return;
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         let ms = started.elapsed().as_millis() as u64;
         tracing::info!(ms, ?took_front, "dialog: on screen");
         shown.send(&Line::Shown);
     });
-    let picked = filedialog::show(&request, owner.as_ref().map(|(o, _)| o.hwnd()));
+    let picked = filedialog::show(&request, took_front.map(|_| owner.hwnd()));
+    closed.store(true, Ordering::Relaxed);
     // The dialog is closed. With the hidden owner in front, the person was in the dialog to
     // the end: the window that asked takes the keyboard back, which this process allows.
-    let in_front = owner.as_ref().is_some_and(|(o, _)| o.in_front());
+    let in_front = took_front.is_some() && owner.in_front();
     process::allow_foreground_handoff();
-    let by = "FileDialog";
-    for file in watch.names() {
-        tracing::info!(module = %file, by, "in" = "helper", "shell extension loaded");
-    }
+    crate::log_loaded(watch, "FileDialog");
     let (ms, error) = (
         started.elapsed().as_millis() as u64,
         picked.as_ref().err().map(|e| e.to_string()),
@@ -65,7 +67,7 @@ pub fn run(line: &str, out: &Out) -> ! {
     };
     let picked = matches!(answer, Line::Picked { .. });
     let verb = shell::VERB_DIALOG;
-    tracing::info!(verb, picked, in_front, ms, ?error, "single-shot ends");
+    tracing::info!(verb, picked, in_front, ms, ?error, "dialog: answered");
+    hangwatch::running(None);
     out.send(&answer);
-    process::end_now(shell::EXIT_OK as u32)
 }
