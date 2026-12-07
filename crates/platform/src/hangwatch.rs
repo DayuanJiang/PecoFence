@@ -185,7 +185,7 @@ fn browser_window(pid: u32) -> Option<HWND> {
 fn watch_browser(ui: HWND, thread: u32, stack: (u64, u64)) {
     windows_core::link!("kernel32.dll" "system" fn TerminateProcess(process: HANDLE, code: u32) -> windows_core::BOOL);
     let (mut silent, mut pid, mut window) = (0u32, 0u32, HWND::default());
-    let mut last_end: Option<Instant> = None;
+    let (mut last_end, mut no_window): (Option<Instant>, u32) = (None, 0);
     loop {
         std::thread::sleep(Duration::from_millis(400));
         let host_open = !(BROWSER_HOSTS.lock().unwrap_or_else(|e| e.into_inner())).is_empty();
@@ -197,6 +197,15 @@ fn watch_browser(ui: HWND, thread: u32, stack: (u64, u64)) {
             pid = crate::process::child_process("msedgewebview2.exe").unwrap_or(0);
             let found = if pid == 0 { None } else { browser_window(pid) };
             window = found.unwrap_or_default();
+        }
+        // A browser that is starting has no window yet, and cannot be asked: nothing of
+        // PecoFence waits for it or shares a window with it at that stage.
+        if window.0.is_null() && pid != 0 && std::mem::replace(&mut no_window, pid) != pid {
+            tracing::debug!(
+                browser_pid = pid,
+                host_open,
+                "browser process has no window to ask yet"
+            );
         }
         if window.0.is_null() || answers(window, 500) != Some(false) {
             // It answered, or there is none (yet, or any more).

@@ -18,7 +18,7 @@
 # round that waits (a quit 42 s); after, 4.4 to 4.8 s in 23 rounds, a quit 0.07 s; with holds of 3 s nothing
 # is ended.
 trap { PfTrap $_; continue }
-if (-not (Get-Variable Rounds -ErrorAction SilentlyContinue)) { $Rounds = 'S:setup290:none:20000,S:loaded:close:20000,S:loaded:minimize:20000,S:loaded:menu:20000,S:loaded:clickpage:20000,E:setup300:none:20000,E:loaded:close:20000,W:setup300:none:20000,W:loaded:delete:20000,W:loaded:quit:20000,S:loaded:close:3000,S:loaded:menu:3000,W:loaded:delete:3000' }
+if (-not (Get-Variable Rounds -ErrorAction SilentlyContinue)) { $Rounds = 'S:setup60:none:20000,S:setup290:none:20000,S:loaded:close:20000,S:loaded:minimize:20000,S:loaded:menu:20000,S:loaded:clickpage:20000,E:setup300:none:20000,E:loaded:close:20000,W:setup300:none:20000,W:loaded:delete:20000,W:loaded:quit:20000,S:loaded:close:3000,S:loaded:menu:3000,W:loaded:delete:3000' }
 if (-not (Get-Variable Hold -ErrorAction SilentlyContinue)) { $Hold = '' }
 Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -118,8 +118,17 @@ foreach ($round in ($Rounds -split ',')) {
   } elseif ($long) {
     Check 'the fences answered again within six and a half seconds' ($longest -le 6500) $said
     Check 'PecoFence went on' ($ran) $said
-    if ($part -ne 'W' -or $stalls.Count) { Check 'the browser that gave no answer was ended, once' ($ended.Count -eq 1) $said }
-    if ($part -ne 'W' -and $action -in 'none', 'minimize', 'menu', 'clickpage') { Check 'the page was loaded again in the same window' ($ready -ge 1 -and ([G]::FindWindowW($cls, [NullString]::Value) -ne [IntPtr]::Zero)) $said }
+    # A browser suspended while it still starts has no window: PecoFence does not wait for it and shares no
+    # window with it, the watch cannot ask it and leaves it (its line: no window to ask yet). The page then
+    # comes by itself after the hold. A box just started is that slow (round 2026-12-07: the first case as a
+    # box's first job).
+    $early = $stage -ne 'loaded' -and -not $stalls.Count -and -not $ended.Count -and @($log -match 'browser process has no window to ask yet').Count
+    if ($early) {
+      $came = @($log -match $(if ($part -eq 'W') { 'web plugin: page loading' } elseif ($part -eq 'E') { 'smart fence editor: page ready' } else { 'settings: page ready' })).Count
+      Check 'the browser was suspended before it had a window: nothing waited for it, and the page came after the hold' ($came -ge 1) $said
+    }
+    if (-not $early -and ($part -ne 'W' -or $stalls.Count)) { Check 'the browser that gave no answer was ended, once' ($ended.Count -eq 1) $said }
+    if (-not $early -and $part -ne 'W' -and $action -in 'none', 'minimize', 'menu', 'clickpage') { Check 'the page was loaded again in the same window' ($ready -ge 1 -and ([G]::FindWindowW($cls, [NullString]::Value) -ne [IntPtr]::Zero)) $said }
     if ($part -eq 'W' -and $action -eq 'none' -and $ended.Count) { Check "the web fence's page was made again" ($ready -ge 1) $said }
     if ($action -eq 'close') { Check 'the window is gone' ([G]::FindWindowW($cls, [NullString]::Value) -eq [IntPtr]::Zero) $said }
     if ($tip -ne $null -and $part -ne 'W') { Check 'a fence shows its tooltip again' ($tip) $said }
