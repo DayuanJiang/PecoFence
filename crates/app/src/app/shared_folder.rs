@@ -1,5 +1,5 @@
 //! One configuration folder for the Microsoft Store edition and the setup edition: the real
-//! %APPDATA%\PecoFence. Until 0.5.6 the Store edition kept a copy of its own in its package
+//! %APPDATA%\PecoFence. Until 0.5.5 the Store edition kept a copy of its own in its package
 //! folder whenever it was the first to start, and a user who changed edition met an empty
 //! layout (feedback #264, GitHub #301).
 //!
