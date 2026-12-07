@@ -6,7 +6,8 @@
 # edition is the build's files where Setup puts them, started without arguments; the portable
 # edition is the same files started with --portable.
 #   Part M  every change of edition, and both side by side: what the first start of the second
-#           edition shows. --var Era=before gives the expectations of 0.5.6 (run with its build).
+#           edition shows. --var Era=before gives the expectations of a build from before this
+#           change (run with it: bin-056).
 #   Part N  a new Store installation.
 #   Part E  an existing Store user: the released files first (used: tabs, a folder fence, a
 #           rule, plugin fences, a snapshot, a theme file, seven backups), then the build under
@@ -24,7 +25,8 @@
 # write HKCU\...\Run, usage reports cannot leave the box, developer mode on), as found-layout.ps1.
 #   run.sh --extra <dir> --var Part=M [--var Era=before] scripts/wintest/tests/config-one-place.ps1
 # <dir> holds old-portable.zip (the released 0.5.5 ZIP), AppxManifest.xml (packaging/msix),
-# bin-056\ (a build of the 0.5.6 candidate) and bin-debug\ (a debug build of this one).
+# bin-056\ (a build from before this change that has the card 'Found your earlier layout'; the
+# steps call it 0.5.6) and bin-debug\ (a debug build of this one).
 if (-not $Part) { $Part = 'M' }
 if (-not $Era) { $Era = 'after' }
 $Prog = "$env:LOCALAPPDATA\Programs\PecoFence"

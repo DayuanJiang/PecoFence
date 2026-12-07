@@ -20,7 +20,7 @@
 //!    (`welcome.rs`). The real folder's is the later one: nothing is copied. The Store
 //!    edition's own is the later one: the real folder's config.json is copied aside
 //!    ([`ASIDE`]) and the own layout is taken over as the card's 「接着用」 does it, before
-//!    the first fence shows (`App::create`).
+//!    the first fence shows (`App::take_over_at_start`).
 //!
 //! `--portable` keeps its folder beside the program.
 
