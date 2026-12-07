@@ -75,12 +75,13 @@ fn read_library_ahead() {
 }
 
 /// At the program's start, on a worker thread: Windows reads the file of WebView2's library
-/// into memory, before anything asks for a WebView2 environment. Asking for one loads the
-/// library on the UI thread (`WebEnvironment::create_async`: the first opening of Settings
-/// or of the smart fence editor in a run, the first web plugin fence), and a library that
-/// Windows has not read since it started is read from the disk right there. The UI thread
-/// stood still for 592 to 1,308 ms on test boxes that had not used WebView2 since they
-/// were made, 139 to 252 ms on boxes just started that had.
+/// into memory, before anything asks for a WebView2 environment. The library is loaded for
+/// the first environment of a run (the first opening of Settings or of the smart fence
+/// editor, the first web plugin fence), and one that Windows has not read since it started
+/// is read from the disk right then: 592 to 1,308 ms on test boxes that had not used
+/// WebView2 since they were made, 139 to 252 ms on boxes just started that had. That load is
+/// on a worker thread too (`load_library`); read ahead, it is short, and the window's page
+/// comes that much sooner.
 pub fn read_library_file_ahead() {
     /// How long after the start the file is read.
     const AHEAD_AFTER_START: std::time::Duration = std::time::Duration::from_secs(3);
@@ -104,6 +105,44 @@ pub fn read_library_file_ahead() {
                 "settings: WebView2 library file read ahead"
             );
         });
+}
+
+/// On a worker thread, before the first WebView2 environment of a run is asked for: loads
+/// WebView2's library into the process. The ask (`WebEnvironment::create_async`) loads it on
+/// the asking thread, the UI thread, where it took 94 to 130 ms on test boxes and 624 to 734 ms
+/// the first time after a box's start whenever it came before the file was read ahead
+/// (`read_library_file_ahead`: Settings opened in the first 3 s of a run, a web plugin fence
+/// there at the start). With the library in the process the ask only finds it.
+pub fn load_library() {
+    let started = std::time::Instant::now();
+    let file = pecofence_platform::process::webview_library_file();
+    // Beside the load, another thread has Windows read every page of the file: the ask runs
+    // the library's code on the UI thread, and a page not read yet comes from the disk right
+    // there (the ask still took 60 to 66 ms after the load alone on test boxes just started).
+    // The load does not wait for that read: on a slow disk the whole file took 312 ms once
+    // where the load takes 54 to 65, and the window's page would come that much later.
+    if let Some(file) = file.clone() {
+        let _ = std::thread::Builder::new()
+            .name("webview-file-read".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let bytes = pecofence_platform::process::read_image_ahead(&file);
+                tracing::debug!(
+                    ms = started.elapsed().as_millis() as u64,
+                    bytes = bytes.unwrap_or(0),
+                    "settings: WebView2 library file read beside its load"
+                );
+            });
+    }
+    let loaded = file
+        .as_deref()
+        .is_some_and(pecofence_platform::process::load_library);
+    tracing::info!(
+        ms = started.elapsed().as_millis() as u64,
+        found = file.is_some(),
+        loaded,
+        "settings: WebView2 library loaded on a worker thread before the environment is asked for (not found or not loaded: the ask loads it on the UI thread, as before)"
+    );
 }
 
 /// WebView2's user data folder of this instance (the web plugins' profiles are in it too).
@@ -132,7 +171,8 @@ impl WebEnvironment {
             tracing::debug!(ok = env.is_ok(), "settings: WebView2 environment ready");
             done(env.map(|env| Self { env }))
         });
-        // The call loads WebView2's library on this thread, the UI thread.
+        // The call finds WebView2's library in the process (`load_library` ran on a worker
+        // thread before it); without that it loaded the library on this thread, the UI thread.
         tracing::debug!(
             ms = started.elapsed().as_millis() as u64,
             ok = asked.is_ok(),
@@ -185,8 +225,9 @@ impl WebEnvironment {
             );
         tracing::debug!("settings: creating WebView2 environment");
         // Debug builds: `PECOFENCE_TEST_SLOW_WEBVIEW_MS` keeps this thread that long before the
-        // environment is made, standing in for a WebView2 whose files Windows has not read
-        // since it started (the kit's showdesk-settings-cold).
+        // environment is made (the kit's showdesk-settings-cold): a stall of the UI thread
+        // while Settings opens, as a WebView2 whose files Windows had not read made one
+        // before the library was loaded on a worker thread (`load_library`).
         #[cfg(debug_assertions)]
         if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_WEBVIEW_MS")
             .ok()

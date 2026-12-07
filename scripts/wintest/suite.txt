@@ -140,6 +140,8 @@ plugin-http-save   1   ec2    release plugin-http-save.ps1
 plugin-folders     3   ec2    debug   plugin-folders.ps1
 # Local web plugins (pull request #300 in its small form): Settings › 小工具 › 加载本地插件… under the store's cards: a folder loaded, the question, an edit, a changed permission, refusals, a registration without an approval, 移除, a folder put into plugins by hand.
 plugin-local-load  4   ec2    debug   plugin-local-load.ps1
+# The first WebView2 environment of a run (round 2026-12-07): Settings asked for with the start and a web plugin fence there at the start; a worker thread reads and loads WebView2's library before the UI thread asks, the ask takes under 50 ms, one copy of the library is in the process. For the state "the box has just started": restart the box, then --var Plain=0 (the steps' header).
+web-library-load   2   ec2    debug   web-library-load.ps1
 # Web plugins that play media (pull request #302): pf.folder.url (a 6 MB file whole and by Range), pf.folder.pickFile (the dialog's title, read or read and write), streams, mediakeys, a network host written *.wikipedia.org, the User-Agent of pf.http. Needs the internet.
 plugin-media-files 2   ec2    debug   plugin-media-files.ps1
 plugin-drag        5   ec2    debug   plugin-drag.ps1

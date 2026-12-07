@@ -611,6 +611,9 @@ pub struct App {
     /// The fence Settings › 「栅栏」 is editing, which wears the selection ring (`group.rs`).
     settings_ring: Option<FenceId>,
     web_env: Option<WebEnvironment>,
+    /// WebView2's library, which a worker thread loads before the first environment is asked
+    /// for (`web_library_loaded`): None not asked yet, false being loaded, true done.
+    web_library: Option<bool>,
     /// The environment was asked for without a wait (`load_hosts`): where its answer comes.
     web_env_made: Option<Rc<Cell<Option<windows_core::Result<WebEnvironment>>>>>,
     /// The fence windows whose web plugin page starts once the environment is there.
@@ -2575,6 +2578,7 @@ impl App {
             tip_drags: HashMap::new(),
             settings_ring: None,
             web_env: None,
+            web_library: None,
             web_env_made: None,
             web_env_wanted: Vec::new(),
             settings_class,

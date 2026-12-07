@@ -641,6 +641,9 @@ impl App {
         }
         let Some(env) = self.web_env.as_ref() else {
             if self.web_env_made.is_none() {
+                if !self.web_library_loaded() {
+                    return;
+                }
                 let answer = Rc::new(Cell::new(None));
                 let (to, queue) = (answer.clone(), self.queue.clone());
                 let asked = WebEnvironment::create_async(move |env| {
@@ -672,6 +675,32 @@ impl App {
             }
             tracing::error!(error = %e, "smart fence editor window failed");
         }
+    }
+
+    /// Whether WebView2's library is in the process, so that asking for the environment does
+    /// not load it on this thread (`settings_host::load_library`). The first call has a worker
+    /// thread load it, which then has `load_hosts` run again; false until that.
+    fn web_library_loaded(&mut self) -> bool {
+        if let Some(loaded) = self.web_library {
+            return loaded;
+        }
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        let spawned = std::thread::Builder::new()
+            .name("webview-load".into())
+            .spawn(move || {
+                crate::settings_host::load_library();
+                let job: super::light_host::UiJob = Box::new(|app: &mut App| {
+                    app.web_library = Some(true);
+                    app.load_hosts();
+                });
+                Self::post_job(&jobs, control, job);
+            });
+        if let Err(e) = &spawned {
+            tracing::warn!(error = %e, "settings: no thread to load WebView2's library; the ask loads it on the UI thread");
+        }
+        // Without a thread the ask loads it, as before.
+        self.web_library = Some(spawned.is_err());
+        spawned.is_err()
     }
 
     /// The frame of a window of ours is in front and its browser starts next: the fences that

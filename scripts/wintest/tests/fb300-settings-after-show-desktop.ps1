@@ -213,7 +213,7 @@ if ($Part -eq 'D') {
     Check "$($script:Fb300N): Win+D raised the desktop over the other program's window" ($order -cmatch 'P.*W' -and $order -cmatch 'm') $order
     [G]::Click(60, $b.Height - 12)
     Start-Sleep -Milliseconds 1500
-    PfStallBegin 'the first Settings open of this process keeps the UI thread 0.3 s before WebView2 starts (the debug hook PECOFENCE_TEST_SLOW_WEBVIEW_MS), standing in for files Windows has not read'
+    PfStallBegin 'the first Settings open of this process keeps the UI thread 0.3 s before WebView2 starts (the debug hook PECOFENCE_TEST_SLOW_WEBVIEW_MS): the steps' own stall of the UI thread while Settings opens, as unread WebView2 files made one before the library was loaded on a worker thread'
     [Fb300]::Start('W')
     Pf settings open-ui | Out-Null
     # The 0.3 s lie inside that command line call (it returns when the UI thread answers again).

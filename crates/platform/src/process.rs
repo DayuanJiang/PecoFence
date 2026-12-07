@@ -328,6 +328,18 @@ pub fn webview_library_file() -> Option<std::path::PathBuf> {
     })
 }
 
+/// Loads the library file `path` into this process, on the calling thread, which should be a
+/// worker; it stays loaded for the rest of the run. Other libraries it needs are looked for
+/// beside it first. False when Windows could not load it.
+pub fn load_library(path: &std::path::Path) -> bool {
+    const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x8;
+    let wide = to_wide(&path.to_string_lossy());
+    // SAFETY: plain FFI call; the string is NUL-terminated and outlives it.
+    let module =
+        unsafe { LoadLibraryExW(PCWSTR(wide.as_ptr()), None, LOAD_WITH_ALTERED_SEARCH_PATH) };
+    !module.0.is_null()
+}
+
 /// Lets any process take the foreground window from this one, e.g. the running instance that
 /// a second launch asks to show its settings. Only works while this process may set it.
 pub fn allow_foreground_handoff() {
