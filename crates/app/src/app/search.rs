@@ -832,7 +832,14 @@ impl App {
         let (started, range) = (Instant::now(), (CMD_SHELL_FIRST, CMD_SHELL_LAST));
         let paths = [path.clone()];
         let mut host = self.shell_host.borrow_mut();
-        let built = host.build(&paths, false, range, "SearchMenu", started + BUILD_LIMIT);
+        let built = host.build(
+            &paths,
+            false,
+            range,
+            "SearchMenu",
+            Some((x, y)),
+            started + BUILD_LIMIT,
+        );
         drop(host);
         let (part, reason) = match built {
             Built::Menu {

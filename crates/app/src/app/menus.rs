@@ -687,7 +687,7 @@ impl App {
         }
         // What the user waits for: from here to the menu on screen.
         let started = Instant::now();
-        let (menu, part, paths) = self.build_item_menu(fence, &items, lead);
+        let (menu, part, paths) = self.build_item_menu(fence, &items, lead, Some((x, y)));
         let built = started.elapsed();
         let owner = self
             .window_for(fence)
@@ -918,18 +918,20 @@ impl App {
 
     /// Test dump (`--test-script item-menu`): the menu a right-click on `item` would show.
     pub(super) fn item_menu_labels(&self, fence: FenceId, item: ItemId) -> Vec<String> {
-        self.build_item_menu(fence, &[item], None).0.labels()
+        self.build_item_menu(fence, &[item], None, None).0.labels()
     }
 
     /// The item context menu: our commands, then Explorer's own menu for the same files.
     /// `lead` is the item under the pointer (or with the keyboard focus) when several are
     /// selected: Windows builds its part for the first file it is given, as Explorer builds it
-    /// for the one that was right-clicked.
+    /// for the one that was right-clicked. `at`: the screen point the menu opens at, none
+    /// for the test dump.
     fn build_item_menu(
         &self,
         fence: FenceId,
         items: &[ItemId],
         lead: Option<ItemId>,
+        at: Option<(i32, i32)>,
     ) -> (PopupMenu, Option<ShellPart>, Vec<PathBuf>) {
         let started = Instant::now();
         let menu = PopupMenu::new();
@@ -975,7 +977,14 @@ impl App {
         let extended = window::key_down(msg::VK_SHIFT);
         let range = (CMD_SHELL_FIRST, CMD_SHELL_LAST);
         let mut host = self.shell_host.borrow_mut();
-        let built = host.build(&paths, extended, range, "ItemMenu", started + BUILD_LIMIT);
+        let built = host.build(
+            &paths,
+            extended,
+            range,
+            "ItemMenu",
+            at,
+            started + BUILD_LIMIT,
+        );
         drop(host);
         let (id, entries, helper_ms, without) = match built {
             Built::Menu { menu, entries, ms } => (Some(menu), entries, ms, None),

@@ -31,6 +31,13 @@
 //!   window.txt (any content) InvokeCommand opens a window with the title `PF stays` and returns
 //!              at once: the window stays, served by the host's message loop, until it is
 //!              closed (a command that leaves a window behind, as a wizard does)
+//!   needs-window.txt  (any content) the handler's entry is there only when the handler finds
+//!              the window the menu is for, where Microsoft Defender's extension looks for
+//!              it: at its site (IObjectWithSite; the site's IOleWindow::GetWindow), else the
+//!              calling thread's active window. The entry's text says which and that
+//!              window's scale: `PF window test (site 96)`, `PF window test (active 144)`.
+//!              Without a window QueryContextMenu adds nothing and writes why; SetSite
+//!              writes a line too
 //!   invoke-info.txt  (any content) InvokeCommand also writes a line `InvokeInfo` with what
 //!              the host passed: size, flags, window class, directory, show command, point
 //!   command.txt  how the menu command (below) answers when Windows asks for its state
@@ -94,6 +101,14 @@ const IID_CONTEXT_MENU3: Guid = Guid(
     [0x8D, 0x10, 0x00, 0xA0, 0xC9, 0x0F, 0x27, 0x19],
 );
 const IID_COPY_HOOK_W: Guid = ole(0x0002_14FC);
+const IID_OLE_WINDOW: Guid = ole(0x0000_0114);
+/// IObjectWithSite, {FC4801A3-2BA9-11CF-A229-00AA003D7352}
+const IID_OBJECT_WITH_SITE: Guid = Guid(
+    0xFC48_01A3,
+    0x2BA9,
+    0x11CF,
+    [0xA2, 0x29, 0x00, 0xAA, 0x00, 0x3D, 0x73, 0x52],
+);
 /// {7C0F1E5A-51B6-4E0C-9C55-70F5C0F3A167}
 const CLSID_FAULT: Guid = Guid(
     0x7C0F_1E5A,
@@ -132,6 +147,8 @@ unsafe extern "system" {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetClassNameW(window: isize, buffer: *mut u16, size: i32) -> i32;
+    fn GetActiveWindow() -> isize;
+    fn GetDpiForWindow(window: isize) -> u32;
     fn InsertMenuW(menu: isize, position: u32, flags: u32, id: usize, text: *const u16) -> i32;
     fn AppendMenuW(menu: isize, flags: u32, id: usize, text: *const u16) -> i32;
     fn CreatePopupMenu() -> isize;
@@ -322,6 +339,20 @@ struct MenuVtbl {
     menu_msg: unsafe extern "system" fn(This, u32, usize, isize) -> Hresult,
     menu_msg2: unsafe extern "system" fn(This, u32, usize, isize, *mut isize) -> Hresult,
 }
+/// IObjectWithSite.
+#[repr(C)]
+struct SiteVtbl {
+    base: UnknownVtbl,
+    set_site: unsafe extern "system" fn(This, This) -> Hresult,
+    get_site: QueryFn,
+}
+/// IOleWindow, as the handler calls it on its site.
+#[repr(C)]
+struct OleWindowVtbl {
+    base: UnknownVtbl,
+    get_window: unsafe extern "system" fn(This, *mut isize) -> Hresult,
+    help: unsafe extern "system" fn(This, i32) -> Hresult,
+}
 #[repr(C)]
 struct HookVtbl {
     base: UnknownVtbl,
@@ -437,6 +468,14 @@ static MENU: Object<MenuVtbl> = Object(&MenuVtbl {
     menu_msg2,
 });
 static HOOK: Object<HookVtbl> = Object(&HookVtbl { base: BASE, copy });
+static WITH_SITE: Object<SiteVtbl> = Object(&SiteVtbl {
+    base: BASE,
+    set_site,
+    get_site,
+});
+/// The site the host gave last, with one reference held; 0 for none. One for the process:
+/// the handler object has no state of its own.
+static SITE: AtomicIsize = AtomicIsize::new(0);
 static COMMAND_FACTORY: Object<FactoryVtbl> = Object(&FactoryVtbl {
     base: UnknownVtbl {
         query: command_factory_query,
@@ -498,6 +537,8 @@ unsafe extern "system" fn query(_: This, iid: *const Guid, out: *mut *mut c_void
             &MENU as *const _ as *mut c_void
         } else if iid == IID_COPY_HOOK_W {
             &HOOK as *const _ as *mut c_void
+        } else if iid == IID_OBJECT_WITH_SITE {
+            &WITH_SITE as *const _ as *mut c_void
         } else {
             std::ptr::null_mut()
         };
@@ -531,6 +572,60 @@ unsafe extern "system" fn initialize(
 ) -> Hresult {
     enter("Initialize", "");
     S_OK
+}
+
+unsafe extern "system" fn set_site(_: This, site: This) -> Hresult {
+    if folder().join("needs-window.txt").exists() {
+        log("SetSite", if site.is_null() { "none" } else { "a site" });
+    }
+    // SAFETY: the host's site is a live COM object; the reference taken here is given back
+    // when the next site (or none) comes.
+    unsafe {
+        if !site.is_null() {
+            ((**(site as *mut *const UnknownVtbl)).add_ref)(site);
+        }
+        let old = SITE.swap(site as isize, Ordering::SeqCst) as This;
+        if !old.is_null() {
+            ((**(old as *mut *const UnknownVtbl)).release)(old);
+        }
+    }
+    S_OK
+}
+
+unsafe extern "system" fn get_site(_: This, iid: *const Guid, out: *mut *mut c_void) -> Hresult {
+    let site = SITE.load(Ordering::SeqCst) as This;
+    // SAFETY: COM hands valid pointers; the site is held by a reference.
+    unsafe {
+        if site.is_null() {
+            *out = std::ptr::null_mut();
+            return E_FAIL;
+        }
+        ((**(site as *mut *const UnknownVtbl)).query)(site, iid, out)
+    }
+}
+
+/// The window the menu is for, looked for where Microsoft Defender's extension looks: the
+/// site's window, else the calling thread's active window. 0 with "active" when neither is.
+fn menu_window() -> (isize, &'static str) {
+    let site = SITE.load(Ordering::SeqCst) as This;
+    if !site.is_null() {
+        // SAFETY: the site is held by a reference; its IOleWindow is released here.
+        unsafe {
+            let mut ole: *mut c_void = std::ptr::null_mut();
+            let query = (**(site as *mut *const UnknownVtbl)).query;
+            if query(site, &IID_OLE_WINDOW, &mut ole) == S_OK && !ole.is_null() {
+                let vtbl = *(ole as *mut *const OleWindowVtbl);
+                let mut window = 0isize;
+                let hr = ((*vtbl).get_window)(ole, &mut window);
+                ((*vtbl).base.release)(ole);
+                if hr == S_OK && window != 0 {
+                    return (window, "site");
+                }
+            }
+        }
+    }
+    // SAFETY: plain FFI call.
+    (unsafe { GetActiveWindow() }, "active")
 }
 
 unsafe extern "system" fn query_menu(
@@ -634,6 +729,26 @@ unsafe extern "system" fn query_menu(
         // SAFETY: the shell's menu; the structure and its text outlive the call.
         let ok = unsafe { InsertMenuItemW(menu, index, 1, &info) };
         log("QueryContextMenu", &format!("an entry drawn here, text={with_text} inserted={ok}"));
+        return 1;
+    }
+    if folder().join("needs-window.txt").exists() {
+        let (window, from) = menu_window();
+        if window == 0 {
+            log(
+                "QueryContextMenu",
+                "no window at the site and no active window: no entry",
+            );
+            return 0;
+        }
+        // SAFETY: plain FFI call.
+        let dpi = unsafe { GetDpiForWindow(window) };
+        let text = wide(&format!("PF window test ({from} {dpi})"));
+        // SAFETY: the shell's menu; the text outlives the call.
+        unsafe { InsertMenuW(menu, index, MF_BYPOSITION, first as usize, text.as_ptr()) };
+        log(
+            "QueryContextMenu",
+            &format!("an entry for the window from: {from}, dpi {dpi}"),
+        );
         return 1;
     }
     let text = wide("PF fault test");

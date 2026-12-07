@@ -33,6 +33,7 @@ the screenshots of failed checks first; the others are for reports and visual ch
 ```bash
 scripts/wintest/build.sh && scripts/wintest/build.sh --debug
 scripts/wintest/installers.sh                  # old-setup.exe, new-setup.exe, portable.zip of a CI run
+scripts/wintest/last-release.sh                # the last release's ZIP into target/wintest-shellext/last-release, for the steps that compare with it (menu-rows; suite.sh fetches it when it is missing)
 scripts/wintest/suite.sh --installers <the folder it printed>          # about 25 min on three boxes
 scripts/wintest/suite.sh --only 'tabs|rolled' --bin <older release>    # a few lines, another build
 scripts/wintest/suite.sh --fleet 48                                    # the whole suite in 18 min on boxes made for this run

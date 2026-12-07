@@ -35,7 +35,9 @@ $GuardStartMs = [int]$GuardStartMs
 # for Windows' part of the menu and its UI thread waits for the answer (ShellHost::build): the
 # person who right-clicked waits that long for the menu in any case (in 0.5.5 the same build ran
 # on the UI thread itself). The wait is told by the program's own line "item menu built ... ms=N
-# ... reason=None" (a helper that answered whole): a stall or a slow command ItemMenu that lies
+# ... reason=None" (a helper that answered whole; for a shortcut whose target has Windows' own
+# 打开文件所在的位置 the line is "item menu built: Windows' open file location (shortcut target)
+# replaces ours ... ms=N", without a reason): a stall or a slow command ItemMenu that lies
 # in that menu's time, with less than $GuardMs outside it, is judged by N against $GuardMenuMs
 # (600 ms: the longest build measured on a box that had been up was 428 ms, on one just started
 # 473 ms) and logged; over it the job fails, and a stall in ItemMenu outside a build fails at
@@ -108,7 +110,10 @@ function GuardTime([string]$line) {
 function GuardMenuBuild($lines, [int]$first, [int]$last, [datetime]$began, [datetime]$ended) {
   $best = $null
   for ($n = [Math]::Max(0, $first); $n -le [Math]::Min($last, $lines.Count - 1); $n++) {
-    if ($lines[$n] -notmatch ': item menu built .* ms=([\d.]+) .*query_ms=([\d.]+).* reason=None') { continue }
+    # Both forms of the line: the plain one says reason=None for a healthy helper, the one of a
+    # shortcut whose target has Windows' 打开文件所在的位置 has no reason (Windows' rows are there).
+    if ($lines[$n] -notmatch ': item menu built( .* reason=None|: Windows'' open file location \(shortcut target\) replaces ours )') { continue }
+    if ($lines[$n] -notmatch ' ms=([\d.]+) .*query_ms=([\d.]+)') { continue }
     $ms = [double]$Matches[1]; $query = [double]$Matches[2]
     $done = GuardTime $lines[$n]
     if (-not $done) { continue }
@@ -232,9 +237,9 @@ function GuardFindings() {
       if (-not $why -and $name -eq 'ItemMenu') {
         for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 300); $b--) {
           if ($lines[$b] -match 'slow command ms=[\d.]+ command="?ItemMenu|hang watch started') { break }
-          if ($lines[$b] -match ': item menu built .* ms=([\d.]+) .*query_ms=([\d.]+)(.*)') {
+          if ($lines[$b] -match ': item menu built(?:: Windows'' open file location \(shortcut target\) replaces ours)? .* ms=([\d.]+) .*query_ms=([\d.]+)(.*)') {
             $built = [double]$Matches[1]; $query = [double]$Matches[2]; $rest = $Matches[3]
-            if ($rest -match ' reason=None') { $menu = @{ ms = $built; query = $query } }
+            if ($rest -match ' reason=None' -or $lines[$b] -match 'replaces ours ') { $menu = @{ ms = $built; query = $query } }
             break
           }
         }

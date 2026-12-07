@@ -23,7 +23,7 @@ use pecofence_ipc::shell::{self, Entry, Line, Request, Selection, Sub};
 use pecofence_platform::shell as winshell;
 use pecofence_platform::shell_helper::{self, HiddenOwner};
 use pecofence_platform::shell_menu::{self, LoadWatch, MenuData};
-use pecofence_platform::{POINT, com, crashlog, desktop, hangwatch, process, window};
+use pecofence_platform::{POINT, com, crashlog, desktop, hangwatch, monitors, process, window};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -305,7 +305,7 @@ impl Helper {
         match request {
             Request::Prewarm { id, paths } => {
                 let (watch, started) = (LoadWatch::new("Prewarm"), Instant::now());
-                let result = shell_menu::prewarm_now(&paths_of(&paths));
+                let result = shell_menu::prewarm_now(&paths_of(&paths), Some(self.owner.hwnd()));
                 let (ms, modules) = (millis(started), watch.names());
                 let loaded = modules.len();
                 match result {
@@ -320,7 +320,8 @@ impl Helper {
                 extended,
                 first,
                 last,
-            } => self.build(id, &paths, extended, first, last),
+                at,
+            } => self.build(id, &paths, extended, (first, last), at),
             Request::Expand { id, menu, sub } => {
                 let rows = self.menu.as_mut().filter(|k| k.id == menu).and_then(|k| {
                     k.used = Instant::now();
@@ -368,7 +369,14 @@ impl Helper {
         self.out.send(&Line::Failed { id, error });
     }
 
-    fn build(&mut self, id: u32, paths: &[String], extended: bool, first: u32, last: u32) {
+    fn build(
+        &mut self,
+        id: u32,
+        paths: &[String],
+        extended: bool,
+        (first, last): (u32, u32),
+        at: Option<(i32, i32)>,
+    ) {
         // The moment the request is taken up: PecoFence's log has when it asked.
         tracing::info!(id, "build: begun");
         // What a command started still runs here (a copy, a window): nothing is bound or
@@ -388,7 +396,14 @@ impl Helper {
         // The menu before goes first: its extensions are let go before they are asked again.
         self.menu = None;
         let (watch, started) = (LoadWatch::new("ItemMenu"), Instant::now());
-        let built = MenuData::build(&paths_of(paths), first, last, extended).map(|mut data| {
+        // The window the menu names to its extensions is the hidden owner, put where the menu
+        // opens: an extension that asks for the window's scale gets the scale of that monitor.
+        if let Some((x, y)) = at {
+            self.owner.place_at(x, y);
+        }
+        let (window, asked_before) = (self.owner.hwnd(), shell_menu::site_asked());
+        let files = paths_of(paths);
+        let built = MenuData::build(&files, first, last, extended, Some(window)).map(|mut data| {
             let rows = data.rows(0).unwrap_or_default();
             (data, rows)
         });
@@ -397,7 +412,22 @@ impl Helper {
         match built {
             Ok((data, entries)) => {
                 let rows = entries.len();
-                tracing::info!(id, items, extended, rows, ms, loaded, "build: answered");
+                // `site_asked`: how often an extension asked for the menu's window; `dpi`: the
+                // scale that window had, at the point `placed` (false: where it stood before).
+                let site_asked = shell_menu::site_asked() - asked_before;
+                let (dpi, placed) = (monitors::dpi_for_window(window), at.is_some());
+                tracing::info!(
+                    id,
+                    items,
+                    extended,
+                    rows,
+                    ms,
+                    loaded,
+                    site_asked,
+                    dpi,
+                    placed,
+                    "build: answered"
+                );
                 self.menu = Some(Kept {
                     id,
                     data,

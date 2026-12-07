@@ -961,16 +961,18 @@ impl ShellHost {
 
     /// Windows' entries for `paths` (the first is the item under the pointer) with command ids
     /// in `first..=last`; `extended`: Shift is held; `by`: `ItemMenu` or `SearchMenu`, for the
-    /// log. Waits until `deadline` at most.
+    /// log; `at`: the screen point the menu opens at ([`Request::Build`]), none for a menu
+    /// that is not shown. Waits until `deadline` at most.
     pub fn build(
         &mut self,
         paths: &[PathBuf],
         extended: bool,
         (first, last): (u32, u32),
         by: &'static str,
+        at: Option<(i32, i32)>,
         deadline: Instant,
     ) -> Built {
-        let built = self.built(strings(paths), extended, (first, last), by, deadline);
+        let built = self.built(strings(paths), extended, (first, last), by, at, deadline);
         if let Built::Without(without) = &built {
             let reason = match without {
                 Without::Off => "off",
@@ -991,6 +993,7 @@ impl ShellHost {
         extended: bool,
         (first, last): (u32, u32),
         by: &'static str,
+        at: Option<(i32, i32)>,
         deadline: Instant,
     ) -> Built {
         // From here to the helper's line "build: begun" (or to the start of another helper) is
@@ -1024,6 +1027,7 @@ impl ShellHost {
             extended,
             first,
             last,
+            at,
         };
         let answer = self.ask(state, key, "build", build, deadline);
         let busy = matches!(&answer, Ok((_, line)) if says_busy(line)) && after_done.is_some();
@@ -1042,7 +1046,7 @@ impl ShellHost {
                 if let Some(h) = self.shared.lock().helper(key) {
                     h.retire("busy with what its command started");
                 }
-                self.built(again, extended, (first, last), by, deadline)
+                self.built(again, extended, (first, last), by, at, deadline)
             }
             Ok(_) => Built::Without(Without::Failed),
             Err(without) => Built::Without(without),

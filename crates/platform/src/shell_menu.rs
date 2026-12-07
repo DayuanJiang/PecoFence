@@ -44,13 +44,60 @@ pub(crate) fn prewarming_here() -> bool {
     PREWARM_THREAD.load(Ordering::Relaxed) == unsafe { GetCurrentThreadId() }
 }
 
+/// How often an extension asked a [`MenuSite`] for its window, since the process started.
+static SITE_ASKED: AtomicU32 = AtomicU32::new(0);
+
+/// [`SITE_ASKED`], for the log of a build.
+pub fn site_asked() -> u32 {
+    SITE_ASKED.load(Ordering::Relaxed)
+}
+
+/// The site Windows' menu object gets, as File Explorer's view is the site of its own menus:
+/// it names the window the menu is for. Microsoft Defender's extension (shellext.dll) asks its
+/// site for a window, then the thread for its active window, and adds no row when neither has
+/// one: it loads its icon for that window's scale. In pecofence.exe the fence that was
+/// right-clicked was the thread's active window; a thread of the shell helper never has one,
+/// and 「使用 Microsoft Defender 扫描...」 was missing from the icon menu.
+struct MenuSite(isize);
+
+windows_core::implement_decl! {
+    impl MenuSite as MenuSite_Impl: [IOleWindow]
+}
+
+impl IOleWindow_Impl for MenuSite_Impl {
+    fn GetWindow(&self) -> Result<HWND> {
+        SITE_ASKED.fetch_add(1, Ordering::Relaxed);
+        Ok(HWND(self.0 as *mut core::ffi::c_void))
+    }
+    fn ContextSensitiveHelp(&self, _: windows_core::BOOL) -> Result<()> {
+        // E_NOTIMPL.
+        Err(Error::from_hresult(windows_core::HRESULT(
+            0x80004001_u32 as i32,
+        )))
+    }
+}
+
+windows_core::link!("shlwapi.dll" "system" fn IUnknown_SetSite(object: *mut core::ffi::c_void, site: *mut core::ffi::c_void) -> windows_core::HRESULT);
+
 /// The shell's context menu object for a set of items plus the command-id range it was given.
 pub struct ShellContextMenu {
     menu: IContextMenu,
     first: u32,
     end: u32,
+    /// The menu object has a [`MenuSite`]: taken away again before the object is let go.
+    sited: bool,
     /// Dropped after `menu`: the Work Folders extension stays out until the handler is gone.
     _work_folders_out: WorkFoldersOut,
+}
+
+impl Drop for ShellContextMenu {
+    fn drop(&mut self) {
+        if self.sited {
+            // SAFETY: a live COM object; the site goes, as Explorer takes its own away, so
+            // that no extension keeps it past the menu.
+            let _ = unsafe { IUnknown_SetSite(self.menu.as_raw(), core::ptr::null_mut()) };
+        }
+    }
 }
 
 impl ShellContextMenu {
@@ -80,6 +127,7 @@ impl ShellContextMenu {
             menu: bound?,
             first: 0,
             end: 0,
+            sited: false,
             _work_folders_out: work_folders_out,
         })
     }
@@ -103,8 +151,24 @@ impl ShellContextMenu {
             menu: menu?,
             first: 0,
             end: 0,
+            sited: false,
             _work_folders_out: work_folders_out,
         })
+    }
+
+    /// Gives the menu object a site that names `window` ([`MenuSite`]), before the menu is
+    /// filled: Windows hands the site to each extension it asks for rows.
+    pub fn set_site(&mut self, window: HWND) {
+        let site: IOleWindow = MenuSite(window.0 as isize).into();
+        // SAFETY: two live COM objects; the menu object takes its own reference to the site.
+        let hr = unsafe { IUnknown_SetSite(self.menu.as_raw(), site.as_raw()) };
+        self.sited = hr.is_ok();
+        if hr.is_err() {
+            tracing::warn!(
+                hresult = hr.0,
+                "shell menu: Windows' menu object took no site; an extension that asks for the menu's window gets none"
+            );
+        }
     }
 
     /// Whether the item offers a top-level command whose canonical verb is `verb` (ASCII case
@@ -400,7 +464,7 @@ pub fn prepare_handler_cache() {
 /// Windows' 「包含到库中」 helper, where the 0.2.4 freeze started (see there), and one file and
 /// no more, since a kind's own handlers would run without the user having touched a file of
 /// that kind (AutoCAD's property handler for its drawings, feedback #269).
-pub fn prewarm_now(paths: &[&Path]) -> Result<u32> {
+pub fn prewarm_now(paths: &[&Path], window: Option<HWND>) -> Result<u32> {
     wait_for_handler_cache();
     if !CACHE_READY.load(Ordering::Acquire) {
         tracing::info!("shell menu not prewarmed: the handler cache is not prepared");
@@ -409,7 +473,7 @@ pub fn prewarm_now(paths: &[&Path]) -> Result<u32> {
     // SAFETY: plain FFI call.
     PREWARM_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
     // Ids as the item menu hands out.
-    let built = MenuData::build(paths, 0x1000, 0x6FFF, false);
+    let built = MenuData::build(paths, 0x1000, 0x6FFF, false, window);
     PREWARM_THREAD.store(0, Ordering::Relaxed);
     built.map(|menu| menu.shell.end - menu.shell.first)
 }
@@ -703,9 +767,19 @@ pub struct MenuData {
 impl MenuData {
     /// Binds Windows' menu for `paths` and fills it with command ids `first..=last`, as an
     /// icon's menu is filled ([`ShellContextMenu::populate`]), then tells the extensions that
-    /// the menu opens, as the window of a shown menu does.
-    pub fn build(paths: &[&Path], first: u32, last: u32, extended: bool) -> Result<Self> {
-        let shell = ShellContextMenu::for_paths(paths)?;
+    /// the menu opens, as the window of a shown menu does. `window`: the window the menu
+    /// object names to its extensions ([`ShellContextMenu::set_site`]).
+    pub fn build(
+        paths: &[&Path],
+        first: u32,
+        last: u32,
+        extended: bool,
+        window: Option<HWND>,
+    ) -> Result<Self> {
+        let mut shell = ShellContextMenu::for_paths(paths)?;
+        if let Some(window) = window {
+            shell.set_site(window);
+        }
         // SAFETY: a menu of our own, destroyed in `drop`.
         let hmenu = unsafe { CreatePopupMenu() };
         let (subs, verbs) = Default::default();

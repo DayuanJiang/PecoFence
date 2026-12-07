@@ -94,14 +94,18 @@ pub enum Request {
     /// user asks for finds the extensions loaded. Answered by [`Line::Prewarmed`].
     Prewarm { id: u32, paths: Vec<String> },
     /// Builds Windows' menu for `paths` (the first is the item under the pointer) with command
-    /// ids in `first..=last`; `extended`: Shift is held. The helper lets go of the menu it built
-    /// before. Answered by [`Line::Built`] or [`Line::Failed`].
+    /// ids in `first..=last`; `extended`: Shift is held; `at`: the screen point the menu opens
+    /// at, where the helper puts the window its menu names to the extensions (one that sizes
+    /// its icon by that window's scale then sizes it for the menu's monitor). The helper lets
+    /// go of the menu it built before. Answered by [`Line::Built`] or [`Line::Failed`].
     Build {
         id: u32,
         paths: Vec<String>,
         extended: bool,
         first: u32,
         last: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<(i32, i32)>,
     },
     /// The submenu `sub` ([`Sub::id`]) of menu `menu` opens: the extensions fill it now.
     /// Answered by [`Line::Expanded`] or [`Line::Failed`].
@@ -569,8 +573,20 @@ mod tests {
                     extended: true,
                     first: 0x1000,
                     last: 0x6FFF,
+                    at: None,
                 },
                 r#"{"request":"build","id":2,"paths":["C:\\a.txt","C:\\b.txt"],"extended":true,"first":4096,"last":28671}"#,
+            ),
+            (
+                Request::Build {
+                    id: 5,
+                    paths: vec![r"C:\a.txt".into()],
+                    extended: false,
+                    first: 0x1000,
+                    last: 0x6FFF,
+                    at: Some((-1920, 300)),
+                },
+                r#"{"request":"build","id":5,"paths":["C:\\a.txt"],"extended":false,"first":4096,"last":28671,"at":[-1920,300]}"#,
             ),
             (
                 Request::Expand {
