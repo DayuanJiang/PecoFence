@@ -408,9 +408,16 @@ if ($dll -and $Part -match 'C') {
   $had = @([W]::Tops('CabinetWClass'))
   Start-Process explorer.exe $ShDir
   $fw = $null; for ($k = 0; $k -lt 30 -and -not $fw; $k++) { Start-Sleep -Milliseconds 300; $fw = @([W]::Tops('CabinetWClass') | Where-Object { $had -notcontains $_ }) | Select-Object -First 1 }
-  if ($fw) { [L]::MoveWindow($fw, 880, 420, 640, 400, $true) | Out-Null }
+  # The window stands clear of the corner where Windows shows its notices. Half a minute after the
+  # notice of the case above ("This entry did not run") a click at 1320,700, in the window as it
+  # stood there, made Windows' notice window the foreground window and the notice was on screen
+  # again, so the paste went nowhere (2026-12-08: 9 of 13 runs, on builds that had passed before).
+  # Away from the corner: 4 of 4, with no notice window to be seen at the paste.
+  if ($fw) { [L]::MoveWindow($fw, 140, 430, 640, 400, $true) | Out-Null }
   Start-Sleep -Seconds 2
-  [G]::Click(1320, 700); Start-Sleep -Milliseconds 500
+  $toast = @([W]::Tops('Windows.UI.Core.CoreWindow') | Where-Object { [G]::IsWindowVisible($_) -and [W]::Title($_) -eq 'New notification' }).Count
+  [G]::Click(580, 710); Start-Sleep -Milliseconds 500
+  Log "Cut: a notice of Windows on screen at the paste: $toast; foreground before the paste: $(Fg)"
   Chord 0x11 0x56
   $moved = $false
   for ($i = 0; $i -lt 40 -and -not $moved; $i++) { Start-Sleep -Milliseconds 200; $moved = (Test-Path -LiteralPath (Join-Path $ShDir $script:ShNames[0])) -and -not (Test-Path -LiteralPath (Join-Path $PfDesk $script:ShNames[0])) }
