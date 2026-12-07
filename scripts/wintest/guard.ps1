@@ -18,15 +18,7 @@
 # (the start, the steps before and after, the quit). One whose own test program makes a command
 # slow names the commands in $PfAllowSlowCommands (a regex, with
 # the reason in a comment beside it): those commands may take long, a stall still fails the job.
-# PecoFence waits for Explorer to show or hide its desktop icons, 4 s at most, on the UI thread
-# (ICONS_RESTORE_WAIT: a toggle still out when PecoFence ends is lost), and when Explorer is at
-# work (thousands of desktop files made or deleted a moment before) the wait is that long. It is
-# told by the program's own line "desktop icons toggle answered / not done within the wait" and
-# judged by the time that line names, the designed 4 s at the most, in every line: a stall that
-# is this wait and nothing more (it ends within $GuardMs of that time) is logged and is no
-# finding. This is a limit of the guard and no fix: the wait off the UI thread is listed for
-# the next version. (It was named by the steps in $PfAllowEndWait and only at a session's end.)
-# The end of the session also gives the scripts that keep running a second to end by themselves
+# The end of the session gives the scripts that keep running a second to end by themselves
 # (end_streams_at_quit). A steps file that ends with such a script running names that in
 # $PfAllowEndWait: a record that begins after "session ending: quitting", holds the line
 # "quit: streaming scripts asked to end" with a wait of that second and ends with the process is
@@ -154,7 +146,7 @@ function GuardFindings() {
     # What the start that follows waited for the places of Windows' desktop icons (1.5 s by design).
     if ($l -match ': free placement: Windows desktop read waited for before the fences show .*waited_ms=(\d+)') { $placesWait = [math]::Min([int]$Matches[1], 1500) }
     if ($l -match 'UI thread not responding ms=\d+ command="?([^" ]+)') {
-      $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $endWait = -1; $mods = @(); $warp = $false
+      $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $mods = @(); $warp = $false
       $scriptWait = -1; $exitAt = ''; $afterEnd = $false
       for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 100); $b--) {
         if ($lines[$b] -match 'hang watch started|: process started ') { break }
@@ -166,7 +158,6 @@ function GuardFindings() {
         if ($lines[$j] -match '(?:stack=|^)\s+d3d10warp\.dll\+0x') { $warp = $true }
         if ($lines[$j] -match 'UI thread not responding|hang watch started') { break }
         if ($lines[$j] -match ': startup done ms=(\d+)') { $start = [int]$Matches[1] }
-        if ($lines[$j] -match ': desktop icons toggle (?:answered|not done within the wait) hidden=(?:true|false) .*(?:elapsed_ms|waited_ms)=(\d+)') { $endWait = [int]$Matches[1] }
         if ($lines[$j] -match ': quit: streaming scripts asked to end; .* waited_ms=(\d+)') { $scriptWait = [int]$Matches[1] }
         if ($lines[$j] -match ': process exiting ') { $exitAt = $lines[$j]; break }
         if ($lines[$j] -match 'UI thread responding again ms=(\d+)') { $total = $Matches[1]; break }
@@ -174,13 +165,6 @@ function GuardFindings() {
       # The start itself: the record holds the line "startup done" and ends with the start
       # (the UI thread answers within $GuardMs of it). The start's own time is judged below.
       if ($start -ge 0 -and $total -ne '?' -and [int]$total -le $start + $GuardMs) { continue }
-      # The wait for Explorer to show or hide its desktop icons (see the head of this file): the
-      # record holds the program's line of that wait and ends within $GuardMs of the time the
-      # line names, which is the designed 4 s at the most.
-      if ($endWait -ge 0 -and $endWait -le 4100 -and $total -ne '?' -and [int]$total -le $endWait + $GuardMs) {
-        $script:GuardWaits += "PecoFence waited $endWait ms for Explorer to show or hide its desktop icons (UI thread away $total ms): the designed wait, 4 s at most, while Explorer is busy; a limit of the guard, no fix"
-        continue
-      }
       # The test boxes' software renderer right after a start (see the head of this file).
       if ($total -ne '?' -and [int]$total -le $GuardWarpMs -and $warp) {
         $key = "$(("$l" -split '\.')[0]) $total"

@@ -47,9 +47,9 @@
 # Default: all parts.
 if (-not $Part) { $Part = 'ABCDEGHIMKJFPUVWRSX' }
 # Parts N and Q end by deleting their 2,000 and 4,000 desktop files at once, and the job ends the
-# session right after: Explorer is still at work on the deletes then, and PecoFence waits for it
-# to show its desktop icons again, 4 s at most, by design. The guard takes that wait for what it
-# is, by the program's own line of it. Every other stall of the cleanup still fails the part: the icons go to a 「桌面」 that is
+# session right after: Explorer is still at work on the deletes then, and PecoFence hands it the
+# request to show its desktop icons again without waiting for the answer (it waited 4 s on its
+# UI thread). A stall of the cleanup fails the part: the icons go to a 「桌面」 that is
 # 像桌面一样排列, most of them in columns past the screen's edge, and when their files are deleted
 # the ones out there used to fade out, all of them drawn in every frame (0.6 s and 2.6 s without
 # an answer, 1.5 s and more with 4,000).

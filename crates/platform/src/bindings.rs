@@ -2567,6 +2567,16 @@ pub unsafe fn SendMessageW(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
     unsafe { SendMessageW(hwnd, msg, wparam, lparam) }
 }
 #[inline]
+pub unsafe fn SendNotifyMessageW(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> windows_core::BOOL {
+    windows_core::link!("user32.dll" "system" fn SendNotifyMessageW(hwnd : HWND, msg : u32, wparam : WPARAM, lparam : LPARAM) -> windows_core::BOOL);
+    unsafe { SendNotifyMessageW(hwnd, msg, wparam, lparam) }
+}
+#[inline]
 pub unsafe fn SetBkColor(hdc: HDC, color: COLORREF) -> COLORREF {
     windows_core::link!("gdi32.dll" "system" fn SetBkColor(hdc : HDC, color : COLORREF) -> COLORREF);
     unsafe { SetBkColor(hdc, color) }

@@ -6,12 +6,12 @@
 #   run.sh --var Part=wallpaper ...                          picture change, slideshow, per monitor
 #   run.sh --var Part=drop ...                               drop on the desktop, Explorer slow
 #   run.sh --var Part=quit ...                               quit while Explorer is stuck: icons back
+#   run.sh --var Part=icons ...                              Windows' icons shown / hidden, Explorer stuck
 $PfAllowLogErrors = $true
 if (-not $Part) { $Part = 'freeze' }
-# Part quit ends PecoFence while Explorer's desktop thread is stopped on purpose: at its end PecoFence
-# waits for Explorer to show its desktop icons again, 4 s at most, by design, and the guard takes
-# that wait for what it is, by the program's own line of it (guard.ps1). Every other stall still
-# fails the part.
+# Part quit ends PecoFence while Explorer's desktop thread is stopped on purpose: PecoFence hands
+# Explorer the request to show its desktop icons again and ends without waiting for the answer
+# (it waited 4 s on its UI thread). A stall of the UI thread fails the part.
 
 Add-Type @'
 using System; using System.Threading; using System.Diagnostics; using System.Collections.Generic;
@@ -477,4 +477,138 @@ if ($Part -eq 'drop') {
   }
   Pf settings set hideRealIcons true | Out-Null
   XClean 'xd-'
+}
+
+if ($Part -eq 'icons') {
+  # Show and hide of Windows' own icons while Explorer's desktop does not answer: 「临时显示
+  # Windows 桌面」, the setting, 退出 and the end of the session. PecoFence's UI thread waited for
+  # Explorer's answer in each of them (4 s at most for a show, 1.5 s for a hide), with every
+  # fence standing still. Now Explorer gets the request at once, the UI thread goes on, and what
+  # followed the answer (the fences leave, the setting is settled, PecoFence ends) follows it
+  # when it comes. No stretch is marked: a stall of the UI thread fails the part.
+  function XiUntil([scriptblock]$Done, $Sec) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $Sec) { if (& $Done) { return $true }; Start-Sleep -Milliseconds 50 }
+    return [bool](& $Done)
+  }
+  # When Windows' icons showed and when the last fence left the screen, in ms from now (-1: not
+  # within $Sec seconds).
+  function XiWatch($Sec) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $iconsAt = -1; $fencesAt = -1
+    while ($sw.Elapsed.TotalSeconds -lt $Sec -and ($iconsAt -lt 0 -or $fencesAt -lt 0)) {
+      if ($iconsAt -lt 0 -and [W]::IconsVisible()) { $iconsAt = $sw.ElapsedMilliseconds }
+      if ($fencesAt -lt 0 -and (VisFences) -eq 0) { $fencesAt = $sw.ElapsedMilliseconds }
+      Start-Sleep -Milliseconds 20
+    }
+    return @{ icons = $iconsAt; fences = $fencesAt }
+  }
+  function XiWent($what) {
+    $re = 'what="' + $what + '"'
+    $last = @(XLog 'desktop icons: what waited for Explorer''s answer goes on' | Where-Object { $_ -match $re }) | Select-Object -Last 1
+    return ("$last" -replace '^\S+\s+\S+\s+', '')
+  }
+  Case 'icons setup'
+  # The fences stay until Windows' icons are back only with Windows' animations on.
+  $xiAnim = [Anim]::Get(); [Anim]::Set($true)
+  if (-not [W]::IconsVisible()) { [W]::ToggleIcons(); $null = XiUntil { [W]::IconsVisible() } 10 }
+  PfStart -Lang 'zh-CN'
+  Start-Sleep -Seconds 3
+  CloseNotice | Out-Null
+  $etid = [Th]::UiThread([G]::FindWindowW('Progman', [NullString]::Value))
+  $n = VisFences
+  $null = XiUntil { -not [W]::IconsVisible() } 10
+  Check 'icons setup: the fences show and Windows'' icons are hidden' ($n -gt 0 -and -not [W]::IconsVisible()) "fences $n, Windows icons $([W]::IconsVisible())"
+
+  Case 'the temporary Windows desktop while Explorer''s desktop does not answer for 3 s'
+  $null = [Xw]::Freeze($etid, 3000, 0, 0); Start-Sleep -Milliseconds 200
+  $ms = XTimed --timeout 60000 windows-desktop start
+  $st = XTimed --timeout 60000 status
+  $w = XiWatch 12
+  $went = XiWent 'windows desktop'
+  Check 'on: the command and the one after it are answered while Explorer is stopped' ($ms -lt 1000 -and $st -lt 1000) "windows-desktop start $ms ms, status $st ms"
+  Check 'on: the fences leave once Windows'' icons show' ($w.icons -ge 0 -and $w.fences -ge $w.icons) "icons shown after $($w.icons) ms, fences gone after $($w.fences) ms"
+  Check 'on: the log says what waited for Explorer and that it answered' ($went -match 'answered=true') "$went"
+  Pf windows-desktop end | Out-Null
+  $back = XiUntil { (VisFences) -eq $n -and -not [W]::IconsVisible() } 10
+  Check 'off: the fences are back and Windows'' icons are hidden' $back "fences $(VisFences) of $n, Windows icons $([W]::IconsVisible())"
+
+  Case 'the temporary Windows desktop on and off again while Explorer''s desktop does not answer'
+  Start-Sleep -Seconds 2
+  $null = [Xw]::Freeze($etid, 3000, 0, 0); Start-Sleep -Milliseconds 200
+  $a = XTimed --timeout 60000 windows-desktop start
+  $b = XTimed --timeout 60000 windows-desktop end
+  $fencesKept = VisFences
+  while ([Xw]::Frozen) { Start-Sleep -Milliseconds 100 }
+  $back = XiUntil { (VisFences) -eq $n -and -not [W]::IconsVisible() } 12
+  Start-Sleep -Seconds 4
+  $stays = (VisFences) -eq $n -and -not [W]::IconsVisible()
+  Check 'on and off: both commands are answered while Explorer is stopped' ($a -lt 1000 -and $b -lt 1000) "start $a ms, end $b ms"
+  Check 'on and off: the fences stay, and Windows'' icons end up hidden' ($fencesKept -eq $n -and $back -and $stays) "fences while Explorer was stopped $fencesKept of $n; back=$back; 4 s later: fences $(VisFences), Windows icons $([W]::IconsVisible()); $(XiWent 'windows desktop')"
+
+  Case 'the setting switched while Explorer''s desktop does not answer for 3 s'
+  Start-Sleep -Seconds 2
+  $null = [Xw]::Freeze($etid, 3000, 0, 0); Start-Sleep -Milliseconds 200
+  $ms = XTimed --timeout 60000 settings set hideRealIcons false
+  $st = XTimed --timeout 60000 status
+  $shown = XiUntil { [W]::IconsVisible() } 10
+  Start-Sleep -Milliseconds 500
+  $line = "$(@(XLog 'icons setting: Explorer''s answer is in') | Select-Object -Last 1)" -replace '^\S+\s+\S+\s+', ''
+  Check 'show: answered at once, the icons show when Explorer is back, the setting stands' ($ms -lt 1000 -and $st -lt 1000 -and $shown -and $line -match 'hidden=false done=true') "settings set $ms ms, status $st ms, icons shown=$shown; $line"
+  Start-Sleep -Seconds 2
+  $null = [Xw]::Freeze($etid, 3000, 0, 0); Start-Sleep -Milliseconds 200
+  $ms = XTimed --timeout 60000 settings set hideRealIcons true
+  $st = XTimed --timeout 60000 status
+  $hid = XiUntil { -not [W]::IconsVisible() } 10
+  Start-Sleep -Milliseconds 500
+  $line = "$(@(XLog 'icons setting: Explorer''s answer is in') | Select-Object -Last 1)" -replace '^\S+\s+\S+\s+', ''
+  Check 'hide: answered at once, the icons hide when Explorer is back, the setting stands' ($ms -lt 1000 -and $st -lt 1000 -and $hid -and $line -match 'hidden=true done=true') "settings set $ms ms, status $st ms, icons hidden=$hid; $line"
+
+  Case 'the tray''s switch while Explorer''s desktop does not answer for 3 s'
+  Start-Sleep -Seconds 2
+  $m = TrayMenu
+  Start-Sleep -Milliseconds 300
+  $null = [Xw]::Freeze($etid, 3000, 0, 0); Start-Sleep -Milliseconds 200
+  $picked = MenuPick '^恢复显示桌面图标$' $m
+  $st = XTimed --timeout 60000 status
+  $shown = XiUntil { [W]::IconsVisible() } 10
+  Start-Sleep -Milliseconds 500
+  $went = XiWent 'icons switch'
+  Check 'tray show: the fences answer while Explorer is stopped, and the icons show when it is back' ("$picked" -ne '' -and $st -lt 1000 -and $shown -and $went -match 'answered=true') "picked '$picked'; status $st ms; icons shown=$shown; $went"
+  Pf settings set hideRealIcons true | Out-Null
+  $null = XiUntil { -not [W]::IconsVisible() } 10
+
+  Case 'quit from the tray while Explorer''s desktop does not answer for 3 s'
+  Start-Sleep -Seconds 2
+  $hiddenBefore = -not [W]::IconsVisible()
+  $m = TrayMenu
+  Start-Sleep -Milliseconds 300
+  $null = [Xw]::Freeze($etid, 3000, 0, 0); Start-Sleep -Milliseconds 200
+  $picked = MenuPick '^退出 PecoFence$' $m
+  $st = XTimed --timeout 60000 status
+  $w = XiWatch 12
+  $gone = XiUntil { -not (PfAlive) } 10
+  $went = XiWent 'quit'
+  Check 'quit: the fences answer while the quit waits for Explorer' ("$picked" -ne '' -and $hiddenBefore -and $st -lt 1000) "picked '$picked'; icons hidden before=$hiddenBefore; status $st ms"
+  Check 'quit: the fences leave once Windows'' icons show, then PecoFence ends' ($w.icons -ge 0 -and $w.fences -ge $w.icons -and $gone -and $went -match 'answered=true') "icons shown after $($w.icons) ms, fences gone after $($w.fences) ms, process gone=$gone; $went"
+  Get-Process pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force
+
+  Case 'the session ends while Explorer''s desktop does not answer for 6 s'
+  PfStart -Lang 'zh-CN'
+  Start-Sleep -Seconds 3
+  CloseNotice | Out-Null
+  $hiddenBefore = XiUntil { -not [W]::IconsVisible() } 10
+  $null = [Xw]::Freeze($etid, 6000, 0, 0); Start-Sleep -Milliseconds 200
+  $t = [Diagnostics.Stopwatch]::StartNew()
+  PfQuit
+  $quitMs = $t.ElapsedMilliseconds
+  # Only the request PecoFence handed to Explorer is left to show the icons.
+  Get-Process pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force
+  $whileStopped = [W]::IconsVisible()
+  $stillStopped = [Xw]::Frozen
+  while ([Xw]::Frozen) { Start-Sleep -Milliseconds 100 }
+  $shown = XiUntil { [W]::IconsVisible() } 8
+  $handed = "$(@(XLog 'desktop icons toggle handed to Explorer') | Select-Object -Last 1)" -replace '^\S+\s+\S+\s+', ''
+  Check 'session end: PecoFence ends without waiting for Explorer' ($hiddenBefore -and $quitMs -lt 2500 -and $stillStopped) "icons hidden before=$hiddenBefore; quit took $quitMs ms; Explorer still stopped then=$stillStopped"
+  Check 'session end: Explorer shows the icons when it is back, with PecoFence and its watchdog gone' (-not $whileStopped -and $shown) "icons while Explorer was stopped=$whileStopped, after=$shown; $handed"
+  [Anim]::Set($xiAnim)
 }

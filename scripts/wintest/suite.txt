@@ -64,6 +64,7 @@ explorer-start     3   ec2    release explorer-busy.ps1              --var Part=
 explorer-wallpaper 1   ec2    release explorer-busy.ps1              --var Part=wallpaper
 explorer-drop      2   ec2    release explorer-busy.ps1              --var Part=drop
 explorer-quit      2   ec2    release explorer-busy.ps1              --var Part=quit
+explorer-icons     3   ec2    release explorer-busy.ps1              --var Part=icons
 free-placement     2   ec2    release free-placement.ps1             --var Part=A
 free-place-size    3   resize release free-placement.ps1             --part B
 free-place-scale   3   resize release free-placement.ps1             --part C

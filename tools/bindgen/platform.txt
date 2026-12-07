@@ -496,6 +496,7 @@
     WINEVENT_SKIPOWNPROCESS
     RegisterWindowMessageW
     SendMessageTimeoutW
+    SendNotifyMessageW
     SMTO_ABORTIFHUNG
     SMTO_BLOCK
     RtlGetVersion

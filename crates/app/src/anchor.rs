@@ -71,13 +71,11 @@ const WALLPAPER_LAYER_ANSWER: Duration = Duration::from_secs(3);
 const HIDE_ICONS_MAX_ATTEMPTS: u32 = 15;
 /// How long startup and the retries wait for Explorer to hide or show the icons. It needs
 /// about 0.3 s for 1400 icons when idle, 20 s right after sign-in: the toggle goes on without
-/// us, and the next check finds the icons hidden (`hide_desktop_icons_within`).
-const ICONS_QUICK_WAIT: Duration = Duration::from_millis(100);
-/// The same for a click in Settings or the tray, which waits for its answer.
-const ICONS_ASKED_WAIT: Duration = Duration::from_millis(1500);
-/// Showing them again (exit, the setting turned off, 「临时显示 Windows 桌面」): a toggle still out
-/// when the process ends is lost, and the icons stay hidden until the watchdog shows them.
-const ICONS_RESTORE_WAIT: Duration = Duration::from_secs(4);
+/// us, and the next check finds the icons hidden (`hide_desktop_icons`).
+/// A click in Settings or the tray, 退出 and 「临时显示 Windows 桌面」 wait no longer either:
+/// what they do with the answer follows when it comes (`App::after_icons_answer`). They held
+/// the UI thread for it, 1.5 s for a hide and 4 s for a show.
+pub(crate) const ICONS_QUICK_WAIT: Duration = Duration::from_millis(100);
 
 thread_local! {
     static ANCHORING: Cell<bool> = const { Cell::new(false) };
@@ -2147,7 +2145,7 @@ impl DesktopAnchor {
         // when the z-order is off, so the setting converges with reality without a toggle.
         if self.icons.pending && self.icons.pending_attempts < HIDE_ICONS_MAX_ATTEMPTS {
             self.icons.pending_attempts += 1;
-            if self.hide_desktop_icons_within(ICONS_QUICK_WAIT) {
+            if self.hide_desktop_icons() {
                 tracing::info!(
                     attempts = self.icons.pending_attempts,
                     "desktop icons hidden on retry"
@@ -2752,21 +2750,24 @@ impl DesktopAnchor {
         );
     }
 
-    /// Hides the real desktop icons (writing the crash-recovery marker first).
+    /// Hides the real desktop icons (writing the crash-recovery marker first), waiting
+    /// `ICONS_QUICK_WAIT` at most for Explorer. A toggle it has not answered by then stays
+    /// out with the marker: the retries (`pending`) find the icons hidden and adopt them, and
+    /// send no second toggle meanwhile.
     pub fn hide_desktop_icons(&mut self) -> bool {
-        self.hide_desktop_icons_within(ICONS_ASKED_WAIT)
-    }
-
-    /// `hide_desktop_icons`, waiting `wait` at most for Explorer. A toggle it has not answered
-    /// by then stays out with the marker: the retries (`pending`) find the icons hidden and
-    /// adopt them, and send no second toggle meanwhile.
-    fn hide_desktop_icons_within(&mut self, wait: Duration) -> bool {
+        let wait = ICONS_QUICK_WAIT;
         if self.host.is_none() {
             self.host = desktop::resolve_icon_host(self.generation);
         }
         let Some(h) = self.host else { return false };
         let kept = self.icons.kept.clone();
-        if shell_icons::desktop_icons_hidden() {
+        // A show of ours that Explorer has not answered yet: the icons still read as hidden
+        // and are about to show. Not adopted: the hide below waits for that show.
+        let showing = shell_icons::toggle_out() == Some(false);
+        if showing {
+            tracing::info!("desktop icons hide asked while a show is still out; it goes after it");
+        }
+        if shell_icons::desktop_icons_hidden() && !showing {
             if self.icons.marker.exists() || kept.exists() {
                 // Our previous run died without restoring them, or left them hidden on purpose
                 // (`release_desktop_icons`), or Explorer answered our toggle late. Taking them
@@ -2818,7 +2819,7 @@ impl DesktopAnchor {
     /// Requests hiding; if it cannot be done now (Explorer not ready) keeps retrying from
     /// ensure_anchored until it works or the retry budget is spent.
     pub fn request_hide_desktop_icons(&mut self) -> bool {
-        if self.hide_desktop_icons_within(ICONS_QUICK_WAIT) {
+        if self.hide_desktop_icons() {
             self.icons.pending = false;
             self.icons.pending_attempts = 0;
             return true;
@@ -2959,7 +2960,10 @@ impl DesktopAnchor {
     }
 
     /// Restores the icons if (and only if) we hid them. Also cancels a pending retry, so turning
-    /// the setting off never hides the icons later.
+    /// the setting off never hides the icons later. Explorer has the request from the first
+    /// moment (`show_desktop_icons_within`); when it has not answered within
+    /// `ICONS_QUICK_WAIT` the icons stay ours, with the marker, until a later call finds them
+    /// shown (the caller's `App::after_icons_answer`, the exit, the next start, the watchdog).
     pub fn restore_desktop_icons(&mut self) {
         self.cancel_pending_hide();
         if !self.icons.we_hid_them {
@@ -2969,13 +2973,15 @@ impl DesktopAnchor {
             .host
             .or_else(|| desktop::resolve_icon_host(self.generation));
         if let Some(h) = host {
-            match shell_icons::set_desktop_icons_hidden_within(
-                false,
-                h.def_view,
-                h.host,
-                ICONS_RESTORE_WAIT,
-            ) {
+            match shell_icons::show_desktop_icons_within(h.def_view, h.host, ICONS_QUICK_WAIT) {
                 shell_icons::IconToggle::Done(false) => tracing::info!("desktop icons restored"),
+                shell_icons::IconToggle::Waiting => {
+                    tracing::info!(
+                        wait_ms = ICONS_QUICK_WAIT.as_millis(),
+                        "desktop icons show out; Explorer has not answered it yet"
+                    );
+                    return;
+                }
                 other => {
                     tracing::warn!(?other, "restoring desktop icons failed");
                     // Keep ownership and the crash-recovery marker until restoration

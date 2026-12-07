@@ -283,6 +283,14 @@ const TIMER_WINDOWS_DESKTOP_FADE: usize = 87;
 /// How long the fences stay after File Explorer was asked for its icons, at 退出 and for
 /// 「临时显示 Windows 桌面」.
 const ICONS_BACK_HOLD_MS: u32 = 400;
+/// Looks whether Explorer has answered the show or hide of its desktop icons that something
+/// waits for (`App::after_icons_answer`), every 30 ms until it has.
+const TIMER_ICONS_ANSWER: usize = 171;
+/// How long that waits at most; then it goes on as it did when the UI thread itself had
+/// waited this long without an answer.
+const ICONS_ANSWER_WAIT: Duration = Duration::from_secs(4);
+/// What goes on once Explorer has answered: for the log, since when, and the step itself.
+type IconsThen = (&'static str, Instant, Box<dyn FnOnce(&mut App)>);
 const CONFIG_LOCKED_RETRY_MS: u32 = 2_000;
 const THEMES_SETTLE_MS: u32 = 300;
 const DEVICE_RETRY_MAX_MS: u32 = 30_000;
@@ -793,6 +801,9 @@ pub struct App {
     /// 「临时显示 Windows 桌面」 is on: every fence hidden, the icons PecoFence hid shown. Never
     /// saved.
     windows_desktop: bool,
+    /// What waits for Explorer's answer to a show or hide of its desktop icons
+    /// (`after_icons_answer`).
+    icons_then: Option<IconsThen>,
     /// A paste through the shell waiting for the App to be free (`paste_shell_items`).
     shell_paste: Option<items::ShellPaste>,
     /// 在哪个虚拟桌面显示 (see `vdesktops.rs`): whether the virtual-desktop poll runs, and (a
@@ -1665,6 +1676,13 @@ impl App {
                                     {
                                         window::kill_timer(hwnd, TIMER_WINDOWS_DESKTOP_FADE);
                                         app.hide_fences_for_windows_desktop();
+                                    }
+                                }
+                                TIMER_ICONS_ANSWER => {
+                                    if let Ok(mut guard) = cell.try_borrow_mut()
+                                        && let Some(app) = guard.as_mut()
+                                    {
+                                        app.icons_answer_tick(false);
                                     }
                                 }
                                 TIMER_IDLE_TRIM => {
@@ -2629,6 +2647,7 @@ impl App {
             peek_hotkey_wanted: None,
             hotkeys_paused: false,
             windows_desktop: false,
+            icons_then: None,
             shell_paste: None,
             desktop_poll: false,
             vd_poll_only: false,
@@ -4316,26 +4335,21 @@ impl App {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.release_desktop_icons();
                 }
-                // File Explorer shows its icons about a third of a second after it was asked
-                // (343 ms with Windows' animations on, measured with 45 icons), and the fences
-                // had gone after 167 ms: the desktop was empty in between. The fences stay for
-                // `ICONS_BACK_HOLD_MS` first, so that their fade ends after the icons are back.
-                let icons_coming =
-                    hidden && !pecofence_platform::shell_icons::desktop_icons_hidden();
-                let holds = icons_coming
-                    && reason != "session end"
-                    && self.ctx.motion.enabled()
-                    && !self.fences.is_empty();
-                tracing::debug!(
-                    reason,
-                    icons_coming,
-                    holds,
-                    "quit: the fences wait for File Explorer's icons"
-                );
-                if holds {
-                    window::set_timer(self.control.hwnd(), TIMER_QUIT_FADE, ICONS_BACK_HOLD_MS);
+                // The fences go once Explorer has answered, as they did when this thread
+                // waited for the answer; the end of the session does not wait.
+                if reason == "session end" {
+                    self.quit_after_icons(reason, hidden);
                 } else {
-                    self.fade_out_and_quit(reason);
+                    let out = pecofence_platform::shell_icons::toggle_out().is_some();
+                    self.after_icons_answer("quit", move |app| {
+                        // Asked once more after a wait: a show that could not go out while
+                        // a hide was still without its answer goes now, and the marker of
+                        // one that Explorer has done since is taken away.
+                        if out && let Some(a) = app.anchor.borrow_mut().as_mut() {
+                            a.release_desktop_icons();
+                        }
+                        app.quit_after_icons(reason, hidden)
+                    });
                 }
             }
             Command::SettingsActivated => self.query_store_startup(),
@@ -4370,6 +4384,74 @@ impl App {
             Command::CardKeys { from } => self.card_takes_keys(from),
             Command::CardKeysBack => self.card_gives_keys_back(),
             Command::Undo => self.undo_last("Ctrl+Z"),
+        }
+    }
+
+    /// 退出, with Explorer's answer to the show of its icons in (`hidden`: they were hidden
+    /// before it was asked).
+    fn quit_after_icons(&mut self, reason: &'static str, hidden: bool) {
+        // File Explorer shows its icons about a third of a second after it was asked
+        // (343 ms with Windows' animations on, measured with 45 icons), and the fences
+        // had gone after 167 ms: the desktop was empty in between. The fences stay for
+        // `ICONS_BACK_HOLD_MS` first, so that their fade ends after the icons are back.
+        let icons_coming = hidden && !pecofence_platform::shell_icons::desktop_icons_hidden();
+        let holds = icons_coming
+            && reason != "session end"
+            && self.ctx.motion.enabled()
+            && !self.fences.is_empty();
+        tracing::debug!(
+            reason,
+            icons_coming,
+            holds,
+            "quit: the fences wait for File Explorer's icons"
+        );
+        if holds {
+            window::set_timer(self.control.hwnd(), TIMER_QUIT_FADE, ICONS_BACK_HOLD_MS);
+        } else {
+            self.fade_out_and_quit(reason);
+        }
+    }
+
+    /// Runs `then` once Explorer has answered the show or hide of its desktop icons that is
+    /// out; at once when none is out, which is the rule (it answers within the 0.1 s the
+    /// anchor waits). The UI thread waited for that answer where this is called, up to 4 s
+    /// while Explorer was busy, with every fence standing still; now it goes on, and
+    /// `TIMER_ICONS_ANSWER` looks for the answer. `what` (a fixed text) goes to the log.
+    pub(super) fn after_icons_answer(
+        &mut self,
+        what: &'static str,
+        then: impl FnOnce(&mut App) + 'static,
+    ) {
+        // One at a time: what waited before goes on first.
+        self.icons_answer_tick(true);
+        if pecofence_platform::shell_icons::toggle_out().is_none() {
+            return then(self);
+        }
+        tracing::info!(
+            what,
+            "desktop icons: Explorer has not answered yet; what follows waits for its answer, the UI thread does not"
+        );
+        self.icons_then = Some((what, Instant::now(), Box::new(then)));
+        window::set_timer(self.control.hwnd(), TIMER_ICONS_ANSWER, 30);
+    }
+
+    /// `TIMER_ICONS_ANSWER`: what waits for Explorer's answer goes on when the answer is in,
+    /// after `ICONS_ANSWER_WAIT` without one, or `now`.
+    fn icons_answer_tick(&mut self, now: bool) {
+        let out = pecofence_platform::shell_icons::toggle_out().is_some();
+        let waits = |(_, since, _): &IconsThen| out && since.elapsed() < ICONS_ANSWER_WAIT;
+        if !now && self.icons_then.as_ref().is_some_and(waits) {
+            return;
+        }
+        window::kill_timer(self.control.hwnd(), TIMER_ICONS_ANSWER);
+        if let Some((what, since, then)) = self.icons_then.take() {
+            tracing::info!(
+                what,
+                answered = !out,
+                waited_ms = since.elapsed().as_millis() as u64,
+                "desktop icons: what waited for Explorer's answer goes on"
+            );
+            then(self);
         }
     }
 
