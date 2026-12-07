@@ -628,8 +628,24 @@ impl App {
             request,
             reply,
             arrived,
+            plugin,
         } in batch
         {
+            if let Some(call) = plugin {
+                if call.active()
+                    && let Method::PluginsCall {
+                        plugin_id,
+                        method,
+                        fence,
+                        args,
+                    } = request.method
+                    && let Err(e) =
+                        self.start_method(&plugin_id, method, &fence, args, call.clone())
+                {
+                    call.respond(Err(e));
+                }
+                continue;
+            }
             let method = request.method.name();
             if arrived.elapsed() > request_expiry(request.timeout_ms) {
                 tracing::debug!(
@@ -703,6 +719,11 @@ impl App {
     fn ipc_dispatch(&mut self, m: &Method) -> IpcResult {
         match m {
             Method::StatusGet => to_json(&self.status_dto()),
+            Method::PluginsList => Ok(self.installed_methods()),
+            Method::PluginsDescribe { plugin_id } => self.describe_methods(plugin_id),
+            Method::PluginsCall { .. } => {
+                Err(IpcError::internal("plugin calls require a reply channel"))
+            }
             Method::MonitorsList => to_json(&self.monitor_dtos()),
             Method::VirtualDesktopsList => {
                 let list: Vec<VirtualDesktopDto> = self

@@ -39,6 +39,9 @@ pub struct Request {
     /// without executing it.
     #[serde(default = "default_timeout")]
     pub timeout_ms: u32,
+    /// For a local plugin call, includes time spent connecting and transferring the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_uptime_ms: Option<u64>,
     #[serde(flatten)]
     pub method: Method,
 }
@@ -52,6 +55,7 @@ impl Request {
         Self {
             protocol: PROTOCOL_VERSION,
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            deadline_uptime_ms: None,
             method,
         }
     }
@@ -80,6 +84,17 @@ impl Request {
     rename_all_fields = "camelCase"
 )]
 pub enum Method {
+    #[serde(rename = "plugins.list")]
+    PluginsList,
+    #[serde(rename = "plugins.describe")]
+    PluginsDescribe { plugin_id: String },
+    #[serde(rename = "plugins.call")]
+    PluginsCall {
+        plugin_id: String,
+        method: String,
+        fence: String,
+        args: Value,
+    },
     // ---- read-only -------------------------------------------------------------------
     /// Version, pid, config path, counters. Result: [`StatusDto`].
     #[serde(rename = "status.get")]
@@ -406,6 +421,9 @@ impl Method {
         !matches!(
             self,
             Method::StatusGet
+                | Method::PluginsList
+                | Method::PluginsDescribe { .. }
+                | Method::PluginsCall { .. }
                 | Method::MonitorsList
                 | Method::VirtualDesktopsList
                 | Method::FencesList
@@ -495,6 +513,12 @@ impl From<Result<Value, IpcError>> for Response {
 #[cfg_attr(feature = "describe", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
+    PluginNotFound,
+    PluginMethodNotFound,
+    PluginFenceMismatch,
+    PluginNotReady,
+    PluginRuntimeGone,
+    PluginError,
     /// No PecoFence instance is listening (CLI-side).
     NotRunning,
     /// No reply within `--timeout` (CLI-side); the app is probably inside a menu or dialog.
@@ -552,6 +576,21 @@ pub struct IpcError {
 }
 
 impl IpcError {
+    /// Only a request known to have expired before delivery is safe to repeat blindly.
+    pub fn plugin_timeout(may_have_run: bool) -> Self {
+        let outcome = if may_have_run {
+            "unknown"
+        } else {
+            "not_dispatched"
+        };
+        let mut error = Self::new(ErrorCode::Timeout, "Plugin method deadline expired")
+            .details(serde_json::json!({ "outcome": outcome }));
+        if may_have_run {
+            error = error.hint("Check the plugin state before retrying a write.");
+        }
+        error
+    }
+
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,

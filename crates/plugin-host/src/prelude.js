@@ -6,6 +6,7 @@
   delete globalThis.__pf;
   const handlers = {}, timers = new Map(), waiting = new Map();
   let nextTimer = 1;
+  const methods = n.methodRegistry(n.methodReply);
   // A call PecoFence does on a worker thread: a refused one throws at once, else its answer
   // comes as a Promise.
   const call = (name, args) => {
@@ -19,6 +20,7 @@
     return id;
   };
   const pf = {
+    methods: methods.api,
     lang: n.lang,
     theme: n.theme,
     settings: JSON.parse(n.settings),
@@ -84,4 +86,5 @@
   }
   fixed("Function", refuse);
   delete globalThis.eval;
+  return (id, name, args, live) => { methods.dispatch(id, name, JSON.parse(args), live); };
 })();

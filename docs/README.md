@@ -8,6 +8,7 @@
 - [Portable edition instructions](PORTABLE.md)
 - [Windows installer instructions](INSTALLER.md)
 - [Command-line control for terminals and AI agents](CLI.md)
+- [Expose a light or web plugin method to the CLI](PLUGIN-METHODS.md)
 - [Product website: build and publishing](WEBSITE.md)
 - [Custom themes: the theme file format](THEMES.md)
 - [Usage statistics: what is sent and how to switch it off](USAGE_STATS.md)

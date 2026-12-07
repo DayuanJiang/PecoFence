@@ -52,10 +52,19 @@ pub const TIMEOUT_HINT: &str =
 pub fn send(instance: Option<&str>, method: Method, timeout_ms: u32) -> Result<Response, IpcError> {
     let timeout_ms = timeout_ms.max(MIN_TIMEOUT_MS);
     let name = pipe_name(instance)?;
-    let request = Request::new(method).with_timeout(timeout_ms);
+    let plugin_call = matches!(method, Method::PluginsCall { .. });
+    let mut request = Request::new(method).with_timeout(timeout_ms);
+    if plugin_call {
+        request.deadline_uptime_ms =
+            Some(pecofence_platform::window::uptime_ms() + u64::from(timeout_ms));
+    }
+    let deadline = request.deadline_uptime_ms;
     let mut line = serde_json::to_string(&request)
         .map_err(|e| IpcError::internal(format!("cannot encode request: {e}")))?;
     line.push('\n');
+    if line.len() as u64 > pecofence_ipc::MAX_REQUEST_BYTES {
+        return Err(IpcError::usage("request exceeds the pipe size limit"));
+    }
 
     // Blocking Win32 I/O has no portable cancellation; the exchange runs on a helper thread and
     // the main thread simply stops waiting. The process exits right after, so the thread is
@@ -64,11 +73,12 @@ pub fn send(instance: Option<&str>, method: Method, timeout_ms: u32) -> Result<R
     thread::Builder::new()
         .name("pipe".into())
         .spawn(move || {
-            let _ = tx.send(exchange(&name, &line));
+            let _ = tx.send(exchange(&name, &line, deadline));
         })
         .map_err(|e| IpcError::internal(format!("cannot start I/O thread: {e}")))?;
     match rx.recv_timeout(Duration::from_millis(u64::from(timeout_ms)) + TIMEOUT_SLACK) {
         Ok(result) => result,
+        Err(_) if plugin_call => Err(IpcError::plugin_timeout(true)),
         Err(_) => Err(IpcError::new(
             ErrorCode::Timeout,
             format!("no reply from PecoFence within {timeout_ms} ms"),
@@ -97,7 +107,7 @@ pub fn stream(
     thread::Builder::new()
         .name("pipe-stream".into())
         .spawn(move || {
-            let mut pipe = match open(&name) {
+            let mut pipe = match open(&name, None) {
                 Ok(p) => p,
                 Err(e) => {
                     let _ = tx.send(Err(e));
@@ -158,8 +168,24 @@ pub fn stream(
     Ok(false)
 }
 
-fn exchange(name: &str, line: &str) -> Result<Response, IpcError> {
-    let mut pipe = open(name)?;
+fn exchange(name: &str, line: &str, deadline: Option<u64>) -> Result<Response, IpcError> {
+    let pipe = open(name, deadline)?;
+    remaining_ms(deadline)?;
+    exchange_connected(pipe, name, line).map_err(|e| {
+        if deadline.is_some() {
+            e.details(serde_json::json!({"outcome":"unknown"}))
+                .hint("Check the plugin state before retrying a write.")
+        } else {
+            e
+        }
+    })
+}
+
+fn exchange_connected(
+    mut pipe: std::fs::File,
+    name: &str,
+    line: &str,
+) -> Result<Response, IpcError> {
     pipe.write_all(line.as_bytes())
         .and_then(|_| pipe.flush())
         .map_err(|e| match e.raw_os_error() {
@@ -192,10 +218,22 @@ fn closed() -> IpcError {
         .hint("Check the app's log; if it crashed, start it again")
 }
 
-fn open(name: &str) -> Result<std::fs::File, IpcError> {
+fn remaining_ms(deadline: Option<u64>) -> Result<u32, IpcError> {
+    let Some(end) = deadline else {
+        return Ok(u32::MAX);
+    };
+    let left = end.saturating_sub(pecofence_platform::window::uptime_ms());
+    if left == 0 {
+        return Err(IpcError::plugin_timeout(false));
+    }
+    Ok(u32::try_from(left).unwrap_or(u32::MAX))
+}
+
+fn open(name: &str, deadline: Option<u64>) -> Result<std::fs::File, IpcError> {
     let mut not_found = 0;
     let mut busy = 0;
     loop {
+        let left = remaining_ms(deadline)?;
         let attempt = OpenOptions::new()
             .read(true)
             .write(true)
@@ -208,7 +246,7 @@ fn open(name: &str) -> Result<std::fs::File, IpcError> {
         match err.raw_os_error() {
             Some(ERROR_FILE_NOT_FOUND) if not_found < NOT_FOUND_RETRIES => {
                 not_found += 1;
-                thread::sleep(NOT_FOUND_DELAY);
+                thread::sleep(NOT_FOUND_DELAY.min(Duration::from_millis(left.into())));
             }
             Some(ERROR_FILE_NOT_FOUND) => {
                 return Err(IpcError::new(
@@ -221,7 +259,7 @@ fn open(name: &str) -> Result<std::fs::File, IpcError> {
                 busy += 1;
                 let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
                 // Returns 0 on timeout; we retry the open either way and let it fail properly.
-                let _ = unsafe { WaitNamedPipeW(wide.as_ptr(), BUSY_WAIT_MS) };
+                let _ = unsafe { WaitNamedPipeW(wide.as_ptr(), BUSY_WAIT_MS.min(left)) };
             }
             Some(ERROR_PIPE_BUSY) => {
                 return Err(IpcError::new(
@@ -240,6 +278,13 @@ fn open(name: &str) -> Result<std::fs::File, IpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_expired_plugin_call_is_never_written() {
+        let err = exchange("unused", "", Some(0)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Timeout);
+        assert_eq!(err.details.unwrap()["outcome"], "not_dispatched");
+    }
 
     #[test]
     fn missing_instance_is_not_running() {

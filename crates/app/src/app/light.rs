@@ -136,10 +136,25 @@ const POINTER_EVERY_MS: u32 = 33;
 const FOCUS_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl App {
-    fn light_send(&self, cmd: host::Command) {
-        if let Some((tx, _)) = &self.light.thread {
-            let _ = tx.send(cmd);
-        }
+    pub(super) fn light_send(&self, cmd: host::Command) -> bool {
+        self.light
+            .thread
+            .as_ref()
+            .is_some_and(|(tx, _)| tx.send(cmd).is_ok())
+    }
+
+    pub(super) fn light_method_generation(
+        &self,
+        fence: FenceId,
+        id: &str,
+        version: &str,
+    ) -> Option<u32> {
+        let running = self.light.running.get(&fence)?;
+        let manifest = self.light.host.as_ref()?.manifest(fence)?;
+        (manifest.id == id
+            && manifest.version == version
+            && (running.1 || manifest.permissions.background))
+            .then_some(running.3)
     }
 
     /// The app's side of the `pf` calls (made with the first plugin or web page call).
@@ -588,6 +603,7 @@ impl App {
         let mut hosts = Vec::new();
         for output in outputs {
             let (host::Output::Show(fence, number, _)
+            | host::Output::MethodReply(fence, number, ..)
             | host::Output::Post(fence, number, _)
             | host::Output::Stopped(fence, number, _)
             | host::Output::Errored(fence, number)) = output;
@@ -597,6 +613,14 @@ impl App {
                 continue;
             };
             match output {
+                host::Output::MethodReply(fence, generation, id, answer) => {
+                    self.finish_method(
+                        fence,
+                        super::plugin_methods::Runtime::Light(generation),
+                        &id,
+                        answer,
+                    );
+                }
                 host::Output::Show(fence, _, mut view) => {
                     let menu = std::mem::take(&mut view.menu);
                     self.light.menus.insert(fence, menu);

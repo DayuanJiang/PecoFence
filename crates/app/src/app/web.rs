@@ -260,6 +260,21 @@ impl App {
         };
         let fence = web.fence;
         let plugin = web.plugin.id.clone();
+        if call == "methods.ready" {
+            web.methods_ready.set(true);
+            return;
+        }
+        if call == "methods.reply" {
+            if let Some(id) = id.as_str() {
+                self.finish_method(
+                    fence,
+                    super::plugin_methods::Runtime::Web(Rc::downgrade(&web)),
+                    id,
+                    args,
+                );
+            }
+            return;
+        }
         let gated = [
             "menu",
             "open",
@@ -267,6 +282,12 @@ impl App {
             "launch.pick",
             "media.control",
         ];
+        if call == "methods.take" {
+            if let (Some(id), Some(since)) = (id.as_str(), args.as_f64()) {
+                self.deliver_web_method(&web, id, since);
+            }
+            return;
+        }
         if gated.contains(&call.as_str()) && !web.take_press() {
             tracing::info!(plugin, %fence, call, "web plugin: refused, no click in the fence just before (or it let another call through)");
             let why = format!("pf.{call} works only right after a click in the fence");

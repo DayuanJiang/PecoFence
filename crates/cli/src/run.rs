@@ -73,6 +73,48 @@ fn is_transport_error(code: ErrorCode) -> bool {
 
 pub fn run(ctx: &Ctx, command: Command) -> Result<Reply, IpcError> {
     match command {
+        Command::Plugin { cmd } => {
+            use crate::cli::PluginCmd;
+            let method = match cmd {
+                PluginCmd::List => Method::PluginsList,
+                PluginCmd::Describe { plugin_id } => Method::PluginsDescribe { plugin_id },
+                PluginCmd::Call {
+                    plugin_id,
+                    method,
+                    fence,
+                    json,
+                    ..
+                } => {
+                    let bytes = match json {
+                        Some(text) => text.into_bytes(),
+                        None => {
+                            let mut bytes = Vec::new();
+                            std::io::stdin()
+                                .lock()
+                                .take(pecofence_ipc::MAX_REQUEST_BYTES + 1)
+                                .read_to_end(&mut bytes)
+                                .map_err(|e| IpcError::usage(e.to_string()))?;
+                            bytes
+                        }
+                    };
+                    if bytes.len() as u64 > pecofence_ipc::MAX_REQUEST_BYTES {
+                        return Err(IpcError::usage(
+                            "plugin arguments exceed the pipe request limit",
+                        ));
+                    }
+                    let text = decode_utf8_text(&bytes, "plugin arguments")?;
+                    let args = serde_json::from_str(&text)
+                        .map_err(|e| IpcError::usage(format!("expected JSON: {e}")))?;
+                    Method::PluginsCall {
+                        plugin_id,
+                        method,
+                        fence,
+                        args,
+                    }
+                }
+            };
+            ctx.call(method)
+        }
         Command::Status => ctx.call(Method::StatusGet),
         Command::Monitor {
             cmd: MonitorCmd::List,

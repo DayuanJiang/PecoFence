@@ -41,6 +41,11 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Discover installed plugins and call methods on a particular fence.
+    Plugin {
+        #[command(subcommand)]
+        cmd: PluginCmd,
+    },
     /// App version, pid, config path and counters (also the "is it running?" probe)
     #[command(after_help = "Example: pecofence-cli status")]
     Status,
@@ -144,6 +149,26 @@ pub enum Command {
     /// Where PecoFence keeps its files: config, backups, log, crash dumps (works offline)
     #[command(after_help = "Example: pecofence-cli paths")]
     Paths,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PluginCmd {
+    /// List the plugins installed in this instance.
+    List,
+    /// Describe the installed version's public methods and their JSON Schemas.
+    Describe { plugin_id: String },
+    /// Call one method on the fence with this full ID and wait for its JSON result.
+    Call {
+        plugin_id: String,
+        method: String,
+        #[arg(long)]
+        fence: String,
+        #[arg(long, required_unless_present = "stdin", conflicts_with = "stdin")]
+        json: Option<String>,
+        /// Read one UTF-8 JSON value from standard input.
+        #[arg(long)]
+        stdin: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

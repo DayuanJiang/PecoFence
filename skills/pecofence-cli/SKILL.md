@@ -136,6 +136,13 @@ pecofence-cli config export "C:\Users\me\Desktop\pecofence-backup.json"   # sett
 
 ## Script fences
 
+For installed plugins, use `plugin list`, then `plugin describe <pluginId>` for the method schemas
+and mutation flags. Read `fence list --fields 'id,title,script.path'` and match `plugin:<pluginId>`.
+Pass that fence's full UUID to `plugin call <pluginId> <method> --fence <id> --stdin` with UTF-8
+JSON, or use `--json '{}'` for an empty object. Read the returned JSON value or stderr error.
+When a write times out after dispatch its outcome is unknown. Check state before retrying.
+For `plugin_error`, inspect `error.details.pluginCode` for the plugin's reason.
+
 Each printed line is a row (at most 40 lines, 300 characters each); keep them short.
 - `text | key=value key="with spaces"` (SwiftBar's format; the parameters start at the first `|`
   followed only by `key=value` pairs). A click: `href=` opens a URL, `open=` a file or folder

@@ -18,7 +18,7 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::io::AsRawHandle;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -47,6 +47,81 @@ pub struct Pending {
     pub request: Request,
     pub reply: mpsc::Sender<Response>,
     pub arrived: Instant,
+    pub plugin: Option<MethodConnection>,
+}
+
+/// Schema checks run on the bounded connection thread. The UI keeps the runtime identity.
+pub type MethodWork = Box<dyn FnOnce() -> Option<Response> + Send>;
+
+#[derive(Clone)]
+pub struct MethodConnection {
+    pub deadline: Instant,
+    work: mpsc::Sender<MethodWork>,
+    state: Arc<AtomicU8>,
+}
+
+const QUEUED: u8 = 0;
+const DISPATCHED: u8 = 1;
+const CLOSED: u8 = 2;
+
+impl MethodConnection {
+    fn new(request: &Request) -> (Self, mpsc::Receiver<MethodWork>) {
+        let timeout = u64::from(request.timeout_ms.max(100));
+        let remaining = request.deadline_uptime_ms.map_or(timeout, |end| {
+            timeout.min(end.saturating_sub(window::uptime_ms()))
+        });
+        let (work, rx) = mpsc::channel();
+        (
+            Self {
+                deadline: Instant::now() + Duration::from_millis(remaining),
+                work,
+                state: Arc::new(AtomicU8::new(QUEUED)),
+            },
+            rx,
+        )
+    }
+
+    pub fn active(&self) -> bool {
+        Instant::now() < self.deadline && self.state.load(Ordering::Acquire) != CLOSED
+    }
+
+    pub fn begin_dispatch(&self) -> bool {
+        self.active()
+            && self
+                .state
+                .compare_exchange(QUEUED, DISPATCHED, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+    }
+
+    pub fn check(&self, work: MethodWork) {
+        let _ = self.work.send(work);
+    }
+
+    pub fn respond(&self, result: Result<serde_json::Value, IpcError>) {
+        self.check(Box::new(move || Some(result.into())));
+    }
+
+    fn wait(self, connection: &File, rx: mpsc::Receiver<MethodWork>) -> Response {
+        let response = loop {
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || !pipe::peer_connected(connection) {
+                break None;
+            }
+            match rx.recv_timeout(left.min(Duration::from_millis(100))) {
+                Ok(work) => {
+                    if let Some(response) = work() {
+                        break Some(response);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+            }
+        };
+        let old = self.state.swap(CLOSED, Ordering::AcqRel);
+        response
+            .filter(|_| Instant::now() < self.deadline)
+            .unwrap_or_else(|| Response::err(IpcError::plugin_timeout(old == DISPATCHED)))
+    }
 }
 
 pub type PendingQueue = Arc<Mutex<VecDeque<Pending>>>;
@@ -276,6 +351,8 @@ fn serve(connection: File, control: isize, pending: &PendingQueue, active: &Atom
         Ok(request) => {
             let method = request.method.name();
             let is_stream = request.method.is_stream();
+            let plugin = matches!(request.method, pecofence_ipc::Method::PluginsCall { .. })
+                .then(|| MethodConnection::new(&request));
             let timeout = Duration::from_millis(u64::from(request.timeout_ms)) + REPLY_GRACE;
             let (tx, rx) = mpsc::channel();
             if let Ok(mut q) = pending.lock() {
@@ -283,6 +360,7 @@ fn serve(connection: File, control: isize, pending: &PendingQueue, active: &Atom
                     request,
                     reply: tx,
                     arrived: Instant::now(),
+                    plugin: plugin.as_ref().map(|(call, _)| call.clone()),
                 });
             }
             window::post_message(
@@ -291,12 +369,16 @@ fn serve(connection: File, control: isize, pending: &PendingQueue, active: &Atom
                 0,
                 0,
             );
-            let response = match rx.recv_timeout(timeout) {
-                Ok(r) => r,
-                Err(_) => Response::err(
-                    IpcError::new(ErrorCode::Timeout, "PecoFence did not answer in time")
-                        .hint("Close any open PecoFence menu or dialog and retry"),
-                ),
+            let response = if let Some((call, work)) = plugin {
+                call.wait(&connection, work)
+            } else {
+                match rx.recv_timeout(timeout) {
+                    Ok(r) => r,
+                    Err(_) => Response::err(
+                        IpcError::new(ErrorCode::Timeout, "PecoFence did not answer in time")
+                            .hint("Close any open PecoFence menu or dialog and retry"),
+                    ),
+                }
             };
             let stream = (is_stream && response.ok).then_some(rx);
             (method, response, stream.is_none(), stream)
@@ -627,6 +709,34 @@ mod tests {
         drop(client);
         reader.join().unwrap();
         read
+    }
+
+    #[test]
+    fn plugin_deadline_includes_connection_time_and_an_abandoned_caller_releases_its_slot() {
+        let (server, client) = pipe_pair();
+        let mut request = Request::new(Method::StatusGet).with_timeout(30_000);
+        request.deadline_uptime_ms = Some(0);
+        let (expired, work) = MethodConnection::new(&request);
+        assert!(!expired.begin_dispatch());
+        assert_eq!(
+            expired.wait(&server, work).error.unwrap().details.unwrap()["outcome"],
+            "not_dispatched"
+        );
+
+        request.deadline_uptime_ms = None;
+        let (call, work) = MethodConnection::new(&request);
+        assert!(call.begin_dispatch());
+        assert!(!call.begin_dispatch());
+        let waiting = call.clone();
+        let worker = std::thread::spawn(move || waiting.wait(&server, work));
+        drop(client);
+        let start = Instant::now();
+        assert_eq!(
+            worker.join().unwrap().error.unwrap().details.unwrap()["outcome"],
+            "unknown"
+        );
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(!call.active());
     }
 
     #[test]
