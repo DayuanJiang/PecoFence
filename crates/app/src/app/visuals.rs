@@ -581,8 +581,8 @@ struct StartupResult {
     images: Vec<Image>,
 }
 
-/// How long `StartupBackdrops::finish` waits for Explorer to answer the wallpaper query before
-/// the fences go up with the solid backdrop. A responsive Explorer answers within a few ms; at
+/// How long the start waits (`StartupBackdrops::settled`) for Explorer to answer the wallpaper
+/// query before the fences go up with the solid backdrop. A responsive Explorer answers within a few ms; at
 /// logon or after a large copy it has taken seconds.
 const STARTUP_WALLPAPER_WAIT: Duration = Duration::from_millis(150);
 
@@ -598,20 +598,28 @@ struct StartupSlot {
 }
 
 /// The startup backdrops: the wallpaper query (a COM call into Explorer) and the decode run on
-/// a worker thread while the rest of startup runs. `finish` waits for them before the first
-/// fence window is created, unless Explorer is slow to answer: the fences then start with the
-/// solid backdrop and `App::finish_startup_backdrops` swaps the glass in when it arrives.
+/// a worker thread while the rest of startup runs. The start goes on to the first fence window
+/// when they are in (`settled`, asked by `App::start_read_in`), unless Explorer is slow to
+/// answer: the fences then start with the solid backdrop and `App::finish_startup_backdrops`
+/// swaps the glass in when it arrives.
 pub(super) struct StartupBackdrops {
     slot: Arc<Mutex<StartupSlot>>,
     /// One message when the query has been answered, one when the decode is done.
     stages: std::sync::mpsc::Receiver<()>,
+    /// What `look` has seen of them.
+    answered: bool,
+    done: bool,
     /// `BackdropCache::generation` when `finish` gave up waiting: a theme or layout change
     /// since makes the late result stale.
     pub(super) generation: u64,
 }
 
 impl StartupBackdrops {
-    pub(super) fn start(theme: &Theme, wallpaper_override: Option<&str>) -> Self {
+    pub(super) fn start(
+        theme: &Theme,
+        wallpaper_override: Option<&str>,
+        wake: super::sync::StartWake,
+    ) -> Self {
         let slot: Arc<Mutex<StartupSlot>> = Arc::default();
         let (stage_tx, stages) = std::sync::mpsc::channel();
         let theme = *theme;
@@ -648,6 +656,7 @@ impl StartupBackdrops {
                     Err(_) => 0,
                 };
                 let _ = stage_tx.send(());
+                wake.ping();
                 if notify != 0 {
                     window::post_message(
                         HWND(notify as *mut core::ffi::c_void),
@@ -667,45 +676,68 @@ impl StartupBackdrops {
         Self {
             slot,
             stages,
+            answered: false,
+            done: false,
             generation: 0,
         }
     }
 
+    /// Looks what the worker has sent since the last look: the question to Explorer answered,
+    /// the decode done.
+    fn look(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        loop {
+            match self.stages.try_recv() {
+                Ok(()) if !self.answered => self.answered = true,
+                Ok(()) | Err(TryRecvError::Disconnected) => {
+                    self.answered = true;
+                    self.done = true;
+                    return;
+                }
+                Err(TryRecvError::Empty) => return,
+            }
+        }
+    }
+
+    /// Whether the start need not wait for the wallpaper any longer: it is read and decoded,
+    /// or Explorer has not answered the question within `STARTUP_WALLPAPER_WAIT` of `asked`,
+    /// the moment after the desktop sync at which the start first asks (the fences then
+    /// start on the solid backdrop, as before). Never waits itself: the UI thread stood here
+    /// until the decode was done, 1.3 to 1.8 s in two starts right after a restart while
+    /// Windows Defender scanned.
+    pub(super) fn settled(&mut self, asked: Instant) -> bool {
+        self.look();
+        self.done || (!self.answered && asked.elapsed() >= STARTUP_WALLPAPER_WAIT)
+    }
+
     /// What `build_backdrop_sets` returns, plus the snapshot, from the worker's result. `None`
-    /// when Explorer has not answered the query within `STARTUP_WALLPAPER_WAIT`: the worker
-    /// then posts `WM_APP_STARTUP_BACKDROPS` to `control` when it is done.
+    /// when the worker is not done (Explorer has not answered the query, or the start gave up
+    /// waiting for the decode): the worker then posts `WM_APP_STARTUP_BACKDROPS` to `control`
+    /// when it is.
     pub(super) fn finish(
         &mut self,
         theme: &Theme,
         control: HWND,
     ) -> Option<Result<(Rc<BackdropSets>, wallpaper::WallpaperSnapshot, String)>> {
-        use std::sync::mpsc::RecvTimeoutError;
         let started = std::time::Instant::now();
-        match self.stages.recv_timeout(STARTUP_WALLPAPER_WAIT) {
-            Ok(()) => {}
-            Err(RecvTimeoutError::Disconnected) => return Some(self.take(theme, started)),
-            Err(RecvTimeoutError::Timeout) => {
-                let waiting = match self.slot.lock() {
-                    Ok(mut slot) if slot.outcome.is_none() => {
-                        slot.notify = control.0 as isize;
-                        true
-                    }
-                    _ => false,
-                };
-                if waiting {
-                    tracing::info!(
-                        waited_ms = started.elapsed().as_millis(),
-                        "wallpaper not answered yet; fences start with the solid backdrop"
-                    );
-                    return None;
+        self.look();
+        if !self.done {
+            let waiting = match self.slot.lock() {
+                Ok(mut slot) if slot.outcome.is_none() => {
+                    slot.notify = control.0 as isize;
+                    true
                 }
-                // The worker finished just now (the lock decides, so it will not post as well).
-                return Some(self.take(theme, started));
+                _ => false,
+            };
+            if waiting {
+                tracing::info!(
+                    answered = self.answered,
+                    "wallpaper not answered yet; fences start with the solid backdrop"
+                );
+                return None;
             }
+            // The worker finished just now (the lock decides, so it will not post as well).
         }
-        // Explorer answered: the decode is waited for as before, so the fences come up with
-        // the glass in place.
-        let _ = self.stages.recv();
         Some(self.take(theme, started))
     }
 

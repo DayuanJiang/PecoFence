@@ -44,14 +44,7 @@ impl DesktopListing {
         } else {
             Default::default()
         };
-        let names = (names && available).then(|| {
-            let _com = pecofence_platform::com::MtaGuard::init();
-            let listed = |dir: PathBuf| {
-                let names = shell::display_names_in(&dir);
-                (dir, names)
-            };
-            desktop_folders().into_iter().map(listed).collect()
-        });
+        let names = (names && available).then(desktop_names);
         Self {
             available,
             entries,
@@ -62,6 +55,119 @@ impl DesktopListing {
             syncs: 0,
             took: started.elapsed(),
         }
+    }
+}
+
+/// The names Explorer shows for what the desktop folders hold, per folder. Not on the UI thread:
+/// it lists each folder.
+fn desktop_names() -> HashMap<PathBuf, HashMap<String, String>> {
+    let _com = pecofence_platform::com::MtaGuard::init();
+    let listed = |dir: PathBuf| {
+        let names = shell::display_names_in(&dir);
+        (dir, names)
+    };
+    desktop_folders().into_iter().map(listed).collect()
+}
+
+/// The desktop as a thread reads it while the start does its other work: the listing, and for
+/// the files PecoFence has no record of (all of them at a first start) the names Explorer shows
+/// and the targets of the shortcuts among them, which the rules ask for to file a new file.
+/// The startup sync read all of that on the UI thread, before any fence showed: right after a
+/// sign-in the open of one shortcut took 0.8 s there, and the .url files of a desktop 1.3 s.
+/// The sync takes the listing when the start gets to it (`App::start_goes_on`), and finds the
+/// targets known (`lnk_targets::known`).
+/// The control window that the start's two reader threads tell when they are done, once the
+/// start waits for them with the message loop running (`App::start_goes_on`). They post the
+/// tick of `TIMER_START_READS`, so the start goes on at once; the timer itself only covers a
+/// thread that was done before the window was named here.
+#[derive(Clone, Default)]
+pub(super) struct StartWake(Arc<std::sync::atomic::AtomicIsize>);
+
+impl StartWake {
+    pub(super) fn set(&self, control: HWND) {
+        self.0
+            .store(control.0 as isize, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn ping(&self) {
+        let control = self.0.load(std::sync::atomic::Ordering::SeqCst);
+        if control != 0 {
+            window::post_message(
+                HWND(control as *mut core::ffi::c_void),
+                msg::WM_TIMER,
+                super::TIMER_START_READS,
+                0,
+            );
+        }
+    }
+}
+
+pub(super) struct StartRead {
+    /// The listing; `Some(None)` when no thread could be started for it.
+    slot: Arc<Mutex<Option<Option<DesktopListing>>>>,
+}
+
+impl StartRead {
+    pub(super) fn begin(state: &crate::state::AppState, wake: StartWake) -> Self {
+        let known = state.known_keys();
+        let slot: Arc<Mutex<Option<Option<DesktopListing>>>> = Arc::default();
+        let filled = slot.clone();
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-start-read".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let mut listing = DesktopListing::read(false);
+                let listed_ms = crate::share_log::millis(started.elapsed());
+                let new: Vec<(String, i64)> = (listing.entries.iter())
+                    .filter(|e| e.origin != shell::EntryOrigin::Namespace)
+                    .map(|e| (e.path.to_string_lossy().into_owned(), e.mtime))
+                    .filter(|(path, _)| !known.contains(&ItemKey::from_path(path)))
+                    .collect();
+                let mut shortcuts = 0;
+                if !new.is_empty() {
+                    {
+                        let _sta = pecofence_platform::com::StaGuard::init();
+                        for (path, mtime) in &new {
+                            let lower = path.to_lowercase();
+                            if lower.ends_with(".lnk") || lower.ends_with(".url") {
+                                lnk_targets::read_here(path, *mtime);
+                                shortcuts += 1;
+                            }
+                        }
+                    }
+                    listing.names = Some(desktop_names());
+                }
+                listing.took = started.elapsed();
+                tracing::info!(
+                    entries = listing.entries.len(),
+                    available = listing.available,
+                    new_files = new.len(),
+                    shortcuts,
+                    listed_ms,
+                    ms = crate::share_log::millis(listing.took),
+                    "start: the desktop read off the UI thread, with the targets of its new shortcuts"
+                );
+                if let Ok(mut slot) = filled.lock() {
+                    *slot = Some(Some(listing));
+                }
+                wake.ping();
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "no thread to read the desktop at the start: the sync reads it on the UI thread");
+            if let Ok(mut slot) = slot.lock() {
+                *slot = Some(None);
+            }
+        }
+        Self { slot }
+    }
+
+    /// The read is over (or was never started).
+    pub(super) fn done(&self) -> bool {
+        self.slot.lock().is_ok_and(|slot| slot.is_some())
+    }
+
+    fn take(self) -> Option<DesktopListing> {
+        self.slot.lock().ok().and_then(|mut slot| slot.take())?
     }
 }
 
@@ -625,11 +731,25 @@ impl App {
         own && self.delete_hold.get_or_insert_with(Instant::now).elapsed() < DELETE_HOLD
     }
 
+    /// The start's read of the desktop goes to the sync that follows (`sync_desktop_if_available`
+    /// with "startup"). Without one (it had no thread) that sync lists the desktop itself.
+    pub(super) fn take_start_read(&mut self, read: Option<StartRead>) {
+        self.desktop_listing = read.and_then(StartRead::take);
+        if self.desktop_listing.is_none() {
+            tracing::info!(
+                "start: the desktop's read had no thread; the sync reads the desktop on the UI thread"
+            );
+        }
+    }
+
     /// `TIMER_FS`: a batch of folder changes from the watchers is due (`desktop` as for
     /// `on_fs_changed`). One that touches the desktop folders has them listed off this thread
     /// first (`DesktopListing`) and is taken up when the listing is back (`desktop_listed`);
     /// the changes that come meanwhile make the next batch.
     pub(super) fn on_fs_batch(&mut self, desktop: bool) {
+        if self.start_holds_fs(desktop) {
+            return;
+        }
         if let Some((since, again)) = self.desktop_read.as_mut() {
             *again |= desktop;
             tracing::debug!(
@@ -1070,12 +1190,19 @@ impl App {
         &mut self,
         reason: &'static str,
     ) -> crate::state::SyncReport {
-        // Listed off this thread for a batch of changes (`on_fs_batch`); every other sync reads
-        // the folders here, and a listing that waits for its batch is older than this sync.
-        let listing = self
-            .desktop_listing
-            .take()
-            .filter(|_| reason == "fs change");
+        // A start that waits for its reads files the desktop itself when they are in.
+        if reason != "startup" && self.start_waits_for_reads() {
+            tracing::debug!(
+                reason,
+                "desktop sync left to the start, which waits for its reads"
+            );
+            return crate::state::SyncReport::default();
+        }
+        // Listed off this thread for a batch of changes (`on_fs_batch`) and at the start
+        // (`StartRead`); every other sync reads the folders here, and a listing that waits for
+        // its batch is older than this sync.
+        let listing =
+            (self.desktop_listing.take()).filter(|_| matches!(reason, "fs change" | "startup"));
         let listing = listing.unwrap_or_else(|| DesktopListing::read(false));
         self.desktop_syncs += 1;
         if !listing.available {
@@ -1169,10 +1296,11 @@ impl App {
         {
             entries.retain(|e| {
                 // A shortcut of no bytes is still being written: the rules leave it out.
+                let name = e.file_name.to_lowercase();
                 if e.is_folder
                     || e.size == 0
                     || e.origin == shell::EntryOrigin::Namespace
-                    || !e.file_name.to_lowercase().ends_with(".lnk")
+                    || !(name.ends_with(".lnk") || name.ends_with(".url"))
                     || self.state.live_item_by_path(&e.path).is_some()
                 {
                     return true;

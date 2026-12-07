@@ -255,7 +255,9 @@ Check 'new-note opens the editor' ($ed -ne [IntPtr]::Zero) "editor=$ed"
   an exclusive oplock on the file and lets it go a given time after another program opened the
   file, so that open takes that long (`tests/device-held.ps1`: the program's own exe file, which
   Windows opens for every graphics device; `tests/first-text-held.ps1`: Windows' font fallback
-  data). The oplock is given only while nobody else has the file open. A file of Windows that many
+  data; `tests/start-held.ps1`: a new shortcut or internet shortcut on the desktop and the
+  wallpaper, which a start reads; a file on the desktop is held a few seconds after it was
+  written, when Explorer has looked at it). The oplock is given only while nobody else has the file open. A file of Windows that many
   programs keep open is reached through a copy: `tests/first-text-held.sh` starts an
   Administrator's helper beside the job that points Windows at the copy and back. Such a helper
   runs from `C:\pf`, started by a command that does not name `C:\pf\kit\assets`: every job

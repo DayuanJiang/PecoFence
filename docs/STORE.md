@@ -57,13 +57,31 @@ PecoFence first; both builds share the single-instance mutex.
   why under the switch, and a click opens Settings > Apps > Startup. The log has
   `startup task state old=.. new=..` for each new state and `startup task set on=.. old=..
   new=..` for each click.
-- Configuration: when `%APPDATA%\PecoFence` does not exist yet, the Store edition writes
-  `config.json` into the package's virtualized AppData
-  (`%LOCALAPPDATA%\Packages\DayuanJiang.PecoFence_0bme5nfnaj27p\LocalCache\Roaming\PecoFence\`),
-  and uninstalling the package removes it. When the folder already exists (the setup or the
-  ZIP edition ran before), the Store edition reads and writes that real folder, as the other
-  editions do, and the configuration stays after the package is uninstalled (checked
-  2026-10-17 with a test-signed 0.2.2 package).
+- Configuration: the Store edition reads and writes the real `%APPDATA%\PecoFence`, as the
+  setup and the ZIP edition do, and the configuration stays after the package is uninstalled.
+  Windows sends a packaged program's new files under `%APPDATA%` to the package's virtualized
+  AppData (`%LOCALAPPDATA%\Packages\DayuanJiang.PecoFence_0bme5nfnaj27p\LocalCache\Roaming\`),
+  but hands it the real folder when that exists and the package has none of the same name
+  (checked 2026-10-17 with a test-signed 0.2.2 package, 2026-12-05 and 2026-12-06 with loose
+  packages under the Store's identity on builds 20348 and 26100). So at each start, before the
+  configuration is read (`crates/app/src/app/shared_folder.rs`): a real folder that is
+  missing is made by a child process; the folder that 0.5.5 and earlier kept in the package is
+  renamed to `PecoFence.before-shared` there (never removed by PecoFence; Windows removes
+  it with the package) and its files are copied to the real folder and compared (when both
+  folders hold a layout the user made, the one saved last shows and a card asks once about
+  the other: see docs/UPGRADING.md); a probe
+  file shows where Windows really puts a new file, and when that is the package folder
+  after all the run goes on as 0.5.5 did. The log folder (`%LOCALAPPDATA%\PecoFence`) is left
+  to Windows' rule as before: the package's `LocalCache\Local` when the Store edition was the
+  first to start, the real folder when another edition's log was there first.
+  Checks with a loose package: `scripts/wintest/tests/config-one-place.ps1`. Checked
+  2026-12-07 with the Store-signed package (0.5.5.0 installed from the Microsoft Store, Windows 11
+  build 26300): a child process of the packaged `pecofence.exe` has no package identity and
+  makes its folder in the real `%APPDATA%`; this build, started inside that package's context
+  (`Invoke-CommandInDesktopPackage`), renamed the folder in the package, and its probe file and
+  its copies landed in the real folder; the published 0.5.5 then read and saved there. Not
+  shown, because 0.5.5 has no such code: the package's own signed `pecofence.exe` doing the
+  rename.
 
 ## Submission checklist (Partner Center)
 

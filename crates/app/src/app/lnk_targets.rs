@@ -118,7 +118,7 @@ fn spawn(drive: &str) -> Option<StaSender<(String, Option<i64>)>> {
                 let started = Instant::now();
                 crate::peek_search::test_slow_read();
                 test_slow_target();
-                let target = shell::shortcut_target(Path::new(&path));
+                let target = target_of(&path);
                 let took = started.elapsed();
                 let limit = crate::peek_search::slow_limit();
                 if took.as_millis() > limit || limit == 0 {
@@ -147,6 +147,33 @@ fn spawn(drive: &str) -> Option<StaSender<(String, Option<i64>)>> {
             None
         }
     }
+}
+
+/// What the shortcut file at `path` leads to: a `.lnk`'s target, a `.url`'s address.
+fn target_of(path: &str) -> Option<String> {
+    if path.to_lowercase().ends_with(".url") {
+        shell::url_shortcut_target(Path::new(path))
+    } else {
+        shell::shortcut_target(Path::new(path))
+    }
+}
+
+/// Reads the target of the shortcut at `path` (as of `mtime`) on the calling thread and keeps
+/// it for [`known`]: the start's read of the desktop (`sync::StartRead`), on its own thread
+/// with COM set up.
+pub(super) fn read_here(path: &str, mtime: i64) {
+    test_slow_target();
+    keep(path, mtime, target_of(path));
+}
+
+/// Keeps the target read for the shortcut at `path` (as of `mtime`) for [`known`]: a sync
+/// asks for the same file's target more than once, and read the file each time.
+pub(crate) fn keep(path: &str, mtime: i64, target: Option<String>) {
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if c.len() >= CACHE_MAX {
+        c.clear();
+    }
+    c.insert(path.to_lowercase(), (mtime, target));
 }
 
 /// Debug builds: `PECOFENCE_TEST_SLOW_LNK_MS` makes every read of a shortcut's target take that

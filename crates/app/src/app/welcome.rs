@@ -329,8 +329,21 @@ impl App {
             && let Some(offer) = offer
         {
             let found = matches!(offer, Welcome::FoundLayout(_));
+            // The Store edition's question about the other of its two layouts goes to a user
+            // who is not new: no tips follow it, and without the card the layout is kept at once.
+            use pecofence_core::found_layout::Edition::{Shared, StoreOwn};
+            let own = match &offer {
+                Welcome::FoundLayout(found) if matches!(found.edition, StoreOwn | Shared) => {
+                    Some(found.clone())
+                }
+                _ => None,
+            };
             self.show_welcome(offer);
-            if found && self.welcome.is_some() {
+            if let Some(own) = own {
+                if self.welcome.is_none() {
+                    self.keep_store_layout(&own);
+                }
+            } else if found && self.welcome.is_some() {
                 // Once, whatever the answer. The first tip waits for it.
                 self.note_found_layout(None);
                 self.displaced_tip = Some(Welcome::Tip(0));
@@ -502,6 +515,14 @@ impl App {
                     ),
                     Edition::Store => pecofence_core::i18n::format(
                         "微软商店版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。",
+                        &said,
+                    ),
+                    Edition::StoreOwn => pecofence_core::i18n::format(
+                        "微软商店版现在和安装版共用一份布局。屏幕上是安装版的布局，它是最后保存的。\n商店版原来的布局有 {0} 个栅栏，最后保存于 {1}。\n要接着用商店版原来的吗？另一份会存为快照。",
+                        &said,
+                    ),
+                    Edition::Shared => pecofence_core::i18n::format(
+                        "微软商店版现在和安装版共用一份布局。屏幕上是商店版原来的布局，它是最后保存的。\n安装版的布局有 {0} 个栅栏，最后保存于 {1}。\n要接着用安装版的吗？另一份会存为快照。",
                         &said,
                     ),
                     Edition::Temp => pecofence_core::i18n::format(
@@ -722,6 +743,9 @@ impl App {
             self.live_card_told = Some(saved.live_wallpaper_told);
         }
         if event != crate::notice::NoticeEvent::Action {
+            if let Welcome::FoundLayout(found) = &which {
+                self.keep_store_layout(found);
+            }
             return;
         }
         match which {

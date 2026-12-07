@@ -15,7 +15,8 @@
 //! 布局」 (`welcome.rs`) offers it once, in place of the first tip. 「接着用」 copies what
 //! belongs to it into this copy's folder and shows it at once; the other folder stays as it
 //! is. 「不用」, × or the card's 30 seconds leave everything alone, and the tips follow.
-//! A Store edition, a portable copy and a test run never look.
+//! A portable copy and a test run never look. The Store edition reads %APPDATA%\PecoFence as
+//! the setup edition does (`shared_folder.rs`) and looks like it.
 
 use super::settings::ConfigSource;
 use super::*;
@@ -23,7 +24,7 @@ use pecofence_core::found_layout::{self, Candidate, Edition};
 
 /// The Store edition's own copy of %APPDATA%\PecoFence, under %LOCALAPPDATA% (the package
 /// family name of `packaging/msix/identity.json`).
-const STORE_FOLDER: &str =
+pub(super) const STORE_FOLDER: &str =
     r"Packages\DayuanJiang.PecoFence_0bme5nfnaj27p\LocalCache\Roaming\PecoFence";
 
 /// What 「接着用」 copies from the earlier folder besides config.json, which is read and saved
@@ -43,7 +44,7 @@ const COPIED: [&str; 7] = [
 
 /// Copies the file or folder `from` to `to`, files of the same name replaced. Returns how many
 /// files were copied (0 when `from` does not exist).
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<usize> {
+pub(super) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<usize> {
     if from.is_dir() {
         std::fs::create_dir_all(to)?;
         let mut files = 0;
@@ -60,7 +61,11 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<usize> {
 }
 
 /// Looks at one place for an earlier configuration and says in the log what is there.
-fn look(source: &'static str, edition: Edition, dir: Option<PathBuf>) -> Option<Candidate> {
+pub(super) fn look(
+    source: &'static str,
+    edition: Edition,
+    dir: Option<PathBuf>,
+) -> Option<Candidate> {
     let Some(dir) = dir else {
         tracing::info!(source, "found layout: this place names no folder");
         return None;
@@ -100,6 +105,37 @@ fn look(source: &'static str, edition: Edition, dir: Option<PathBuf>) -> Option<
     })
 }
 
+/// Reads the configuration of the earlier layout `found` and copies what belongs to it
+/// ([`COPIED`]) into the folder `to` of this copy.
+fn bring_files(
+    found: &Candidate,
+    to: &Path,
+) -> std::result::Result<pecofence_core::Config, String> {
+    let from = Path::new(&found.dir);
+    let cfg = pecofence_core::ConfigStore::parse_file(&from.join("config.json"))
+        .map_err(|error| error.to_string())?;
+    // The one daily backup here holds the fences this first start made. Not so in the folder
+    // the Store edition shares from now on: the backups there are the setup edition's and
+    // stay, and the Store edition's own stay in its folder of before.
+    let shared = matches!(found.edition, Edition::StoreOwn | Edition::Shared);
+    if !shared
+        && let Err(error) = std::fs::remove_dir_all(to.join("backups"))
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "found layout: the backup of this first start not removed");
+    }
+    for what in COPIED
+        .into_iter()
+        .filter(|what| !shared || *what != "backups")
+    {
+        match copy_tree(&from.join(what), &to.join(what)) {
+            Ok(files) => tracing::info!(what, files, "found layout: copied"),
+            Err(error) => tracing::warn!(what, %error, "found layout: not copied whole"),
+        }
+    }
+    Ok(cfg)
+}
+
 impl App {
     /// At a start, before the startup entry is rewritten: the earlier layout to offer, when
     /// this start made a new configuration in %APPDATA% (see the module).
@@ -110,13 +146,16 @@ impl App {
         let unsaved = (!s.first_run)
             .then(|| self.unsaved_found_layout())
             .flatten();
-        if !(s.first_run || unsaved.is_some()) || !s.load_failures.is_empty() {
+        // The Store edition asks about the other of its two layouts (`shared_folder.rs`): the
+        // record of its own one, taken over a moment ago, is no take-over of a run before.
+        if !(s.first_run || unsaved.is_some())
+            || !s.load_failures.is_empty()
+            || self.found_layout.is_some()
+        {
             return;
         }
         let reason = if self.portable {
             Some("a portable copy")
-        } else if process::is_packaged() {
-            Some("the Store edition")
         } else if !self.notices || args.instance.is_some() {
             Some("a test run")
         } else if unsaved.is_none() && self.found_layout_offered() {
@@ -188,10 +227,9 @@ impl App {
     /// 「接着用」 on the card: the earlier layout comes into this copy's folder and on screen.
     /// The folder it comes from is only read.
     pub(super) fn take_over_found_layout(&mut self, found: &Candidate) {
-        let from = PathBuf::from(&found.dir);
         let to = self.state.config_path_on_disk();
         let to = to.parent().unwrap_or(Path::new(".")).to_path_buf();
-        let found = found.clone();
+        let (found, read) = (found.clone(), found.clone());
         // The tips are for a new user: none follows the card. (Taken now: the card is gone
         // before the layout shows, and the tip would come in between.)
         let tip = self.displaced_tip.take();
@@ -200,28 +238,23 @@ impl App {
         // files; this thread did all of it itself until 0.5.6 and stood still meanwhile.
         let waits = self.after_save(
             "found layout",
-            move |_saved| -> std::result::Result<pecofence_core::Config, String> {
-                let cfg = pecofence_core::ConfigStore::parse_file(&from.join("config.json"))
-                    .map_err(|error| error.to_string())?;
-                // The one daily backup here holds the fences this first start made.
-                if let Err(error) = std::fs::remove_dir_all(to.join("backups"))
-                    && error.kind() != std::io::ErrorKind::NotFound
-                {
-                    tracing::warn!(%error, "found layout: the backup of this first start not removed");
-                }
-                for what in COPIED {
-                    match copy_tree(&from.join(what), &to.join(what)) {
-                        Ok(files) => tracing::info!(what, files, "found layout: copied"),
-                        Err(error) => tracing::warn!(what, %error, "found layout: not copied whole"),
-                    }
-                }
-                Ok(cfg)
-            },
+            move |_saved| bring_files(&read, &to),
             move |app, read| app.show_found_layout(read, found, tip),
         );
         // No save of this first start until the files are in: it would write its daily backup
         // again, beside the ones that are being copied.
         self.state.saves_held = waits;
+    }
+
+    /// At a start of the Store edition, before a fence shows: its own layout of before, saved
+    /// last, comes into the folder it shares from now on (`shared_folder.rs`). This thread
+    /// waits for the files itself: nothing is on screen yet, and the layout saved last shows
+    /// first.
+    pub(super) fn take_over_at_start(&mut self, found: &Candidate) {
+        self.state.save_and_wait("found layout");
+        let to = self.state.config_path_on_disk();
+        let read = bring_files(found, to.parent().unwrap_or(Path::new(".")));
+        self.show_found_layout(read, found.clone(), None);
     }
 
     /// The configuration is in its file (any save the saver thread told of, or the save at a

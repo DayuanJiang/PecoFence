@@ -1120,7 +1120,10 @@ impl App {
         // The same file in another spelling (case, trailing dots) is no other file.
         let same = ItemKey::from_path(&new.to_string_lossy())
             == ItemKey::from_path(&old.to_string_lossy());
-        let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
+        // A name that ends in a dot ("notes...") has no extension: `Path::extension` says "".
+        let ext = |p: &Path| {
+            (p.extension().map(|e| e.to_string_lossy().to_lowercase())).filter(|e| !e.is_empty())
+        };
         let (from, to) = (ext(&old), ext(&new));
         if same || it.is_folder || !suffix.is_empty() || from.is_none() || from == to {
             return None;
