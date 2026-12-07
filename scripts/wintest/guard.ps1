@@ -73,21 +73,6 @@ $GuardDialogMs = [int]$GuardDialogMs
 # the card's driver, and this module is not on the way.
 if (-not (Get-Variable GuardWarpMs -ErrorAction SilentlyContinue)) { $GuardWarpMs = 1000 }
 $GuardWarpMs = [int]$GuardWarpMs
-# The settings window closed within about a third of a second after it appeared: the close can
-# arrive while PecoFence hands the page to the browser. WebView2 hands out window messages
-# inside that call (the focus given to the browser), the close is handled there, and the call
-# then keeps the UI thread 0.8 to 1.0 s (7 of 59 such closes in stress-marquee-B; a fault of
-# the program that 0.5.6 does not fix, listed for the next version: the close put off until
-# the call has returned). The call is controller.move_focus. The program tells the case by its
-# line "settings: window closed while its page was shown", written when that call comes back,
-# and by the step times it writes next ("settings: page set up, step by step closed=true ...
-# focus=N", debug level: in the log, not in the shareable log): a stall in the command
-# BrowserStep that holds the line of the close, and the slow command BrowserStep right after
-# it, are logged and are no finding up to $GuardCloseMs (1,200 ms) when the step focus holds
-# the time (all but $GuardMs of it). Where the step line is missing (the shareable log's copy
-# of the record) the line of the close decides. A limit of the guard and no fix.
-if (-not (Get-Variable GuardCloseMs -ErrorAction SilentlyContinue)) { $GuardCloseMs = 1200 }
-$GuardCloseMs = [int]$GuardCloseMs
 $PfAllowSlowCommands = ''
 $PfAllowEndWait = ''
 $PfAllowLockedStart = ''
@@ -169,7 +154,7 @@ function GuardFindings() {
     if ($l -match ': free placement: Windows desktop read waited for before the fences show .*waited_ms=(\d+)') { $placesWait = [math]::Min([int]$Matches[1], 1500) }
     if ($l -match 'UI thread not responding ms=\d+ command="?([^" ]+)') {
       $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $endWait = -1; $mods = @()
-      $scriptWait = -1; $exitAt = ''; $afterEnd = $false; $closedIn = $false; $stepsIn = $false; $focusIn = 0
+      $scriptWait = -1; $exitAt = ''; $afterEnd = $false
       for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 100); $b--) {
         if ($lines[$b] -match 'hang watch started|: process started ') { break }
         if ($lines[$b] -match ': session ending: quitting') { $afterEnd = $true; break }
@@ -181,8 +166,6 @@ function GuardFindings() {
         if ($lines[$j] -match ': startup done ms=(\d+)') { $start = [int]$Matches[1] }
         if ($lines[$j] -match ': desktop icons toggle (?:answered|not done within the wait) hidden=(?:true|false) .*(?:elapsed_ms|waited_ms)=(\d+)') { $endWait = [int]$Matches[1] }
         if ($lines[$j] -match ': quit: streaming scripts asked to end; .* waited_ms=(\d+)') { $scriptWait = [int]$Matches[1] }
-        if ($lines[$j] -match ': settings: window closed while its page was shown') { $closedIn = $true }
-        if ($lines[$j] -match ': settings: page set up, step by step .*closed=true') { $stepsIn = $true; if ($lines[$j] -match ' focus=(\d+)') { $focusIn = [int]$Matches[1] } }
         if ($lines[$j] -match ': process exiting ') { $exitAt = $lines[$j]; break }
         if ($lines[$j] -match 'UI thread responding again ms=(\d+)') { $total = $Matches[1]; break }
       }
@@ -204,13 +187,6 @@ function GuardFindings() {
           $script:GuardWaits += "the test box draws by software (d3d10warp.dll on the stack): $total ms while the renderer builds its code (limit $GuardWarpMs ms, the first time in a process); no stall of a PC with a graphics card"
           continue
         }
-      }
-      # The settings window closed while its page was handed to the browser (see the head of this
-      # file): the record is in the command BrowserStep and holds the program's line of that close.
-      if ($cmd -eq 'BrowserStep' -and $closedIn -and $total -ne '?' -and [int]$total -le $GuardCloseMs -and (-not $stepsIn -or [int]$total - $focusIn -le $GuardMs)) {
-        $told = if ($stepsIn) { "the step focus, controller.move_focus, took $focusIn ms" } else { 'no step times in this log' }
-        $script:GuardWaits += "the settings window was closed while its page was handed to the browser: the close was handled inside WebView2's call and the UI thread stood $total ms ($told; limit $GuardCloseMs ms); a fault of the program listed for the next version, a limit of the guard, no fix"
-        continue
       }
       # The session's end giving the scripts that keep running their second, in a job whose steps
       # named that wait: the record begins after the session's end began and ends with the process.
@@ -288,22 +264,8 @@ function GuardFindings() {
           }
         }
       }
-      # The settings window closed while its page was handed to the browser (see the head of
-      # this file): the program's line of that close stands right before the command's line.
-      $closed = $false; $steps = $false; $focus = 0
-      if (-not $why -and $name -eq 'BrowserStep' -and $took -le $GuardCloseMs) {
-        for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 4); $b--) {
-          if ($lines[$b] -match 'slow command ms=') { break }
-          if ($lines[$b] -match ': settings: page set up, step by step .*closed=true') { $steps = $true; if ($lines[$b] -match ' focus=(\d+)') { $focus = [int]$Matches[1] } }
-          if ($lines[$b] -match ': settings: window closed while its page was shown') { $closed = $true; break }
-        }
-        if ($closed -and $steps -and $took - $focus -ge $GuardMs) { $closed = $false }
-      }
       if ($why) {
         $script:GuardWaits += "command $name took $([math]::Round($took)) ms, in a stretch the steps marked: $why"
-      } elseif ($closed) {
-        $told = if ($steps) { "the step focus, controller.move_focus, took $focus ms" } else { 'no step times in this log' }
-        $script:GuardWaits += "command BrowserStep took $([math]::Round($took)) ms: the settings window was closed while its page was handed to the browser ($told; limit $GuardCloseMs ms); a fault of the program listed for the next version, a limit of the guard, no fix"
       } elseif ($menu -and $took - $menu.ms -lt $GuardMs -and $menu.ms -le $GuardMenuMs) {
         $script:GuardWaits += "command ItemMenu took $([math]::Round($took)) ms, the icon menu's build $([math]::Round($menu.ms)) ms of it: the menu's own time, under the limit of $GuardMenuMs ms; no fix, the UI thread still waits for the build"
       } elseif ($menu -and $took - $menu.ms -lt $GuardMs) {
