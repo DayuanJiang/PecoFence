@@ -1558,7 +1558,13 @@ impl App {
                             }
                             // Right click (or Shift+F10) = menu; left click (or Enter) =
                             // settings, at once: no double-click action to wait for.
-                            if ev.event == tray::TRAY_EVENT_CONTEXTMENU {
+                            if ev.event == tray::TRAY_EVENT_ADD_FAILED {
+                                // From the tray thread: the taskbar is not there yet (logon).
+                                // wParam: 2 s, or 250 ms for the add after TaskbarCreated.
+                                let retry_ms = wparam as u32;
+                                tracing::warn!(retry_ms, "tray icon not added yet; retrying");
+                                window::set_timer(hwnd, TIMER_TRAY_RETRY, retry_ms);
+                            } else if ev.event == tray::TRAY_EVENT_CONTEXTMENU {
                                 if let Ok(mut guard) = cell.try_borrow_mut()
                                     && let Some(app) = guard.as_mut()
                                 {
@@ -1954,11 +1960,10 @@ impl App {
                                 }
                                 TIMER_TRAY_RETRY => {
                                     window::kill_timer(hwnd, TIMER_TRAY_RETRY);
-                                    let shown = cell
-                                        .try_borrow()
-                                        .ok()
-                                        .and_then(|g| g.as_ref().map(App::show_tray));
-                                    if shown != Some(true) {
+                                    let shown = cell.try_borrow().ok().and_then(|g| {
+                                        g.as_ref().map(|a| a.show_tray(TRAY_RETRY_MS))
+                                    });
+                                    if shown.is_none() {
                                         window::set_timer(hwnd, TIMER_TRAY_RETRY, TRAY_RETRY_MS);
                                     }
                                 }
@@ -2128,8 +2133,8 @@ impl App {
                             let shown = cell
                                 .try_borrow()
                                 .ok()
-                                .and_then(|g| g.as_ref().map(App::show_tray));
-                            if shown != Some(true) {
+                                .and_then(|g| g.as_ref().map(|a| a.show_tray(250)));
+                            if shown.is_none() {
                                 window::set_timer(hwnd, TIMER_TRAY_RETRY, 250);
                             }
                             if let Ok(mut guard) = cell.try_borrow_mut()
@@ -2445,12 +2450,10 @@ impl App {
         // 「显示托盘图标」 off: the icon is made all the same, for the notifications.
         let tray_wanted = state.config.settings.show_tray_icon;
         tracing::info!(shown = tray_wanted, "tray icon at start, by the setting");
-        if let Some(t) = &tray
-            && let Err(e) = t.set_wanted(tray_wanted)
-        {
-            // At logon the taskbar may not exist yet; TaskbarCreated or the retry adds it.
-            tracing::warn!(error = %e, "tray icon not added yet; retrying");
-            window::set_timer(control.hwnd(), TIMER_TRAY_RETRY, TRAY_RETRY_MS);
+        if let Some(t) = &tray {
+            // At logon the taskbar may not exist yet; TaskbarCreated or the retry adds it
+            // (TRAY_EVENT_ADD_FAILED).
+            t.set_wanted(tray_wanted, TRAY_RETRY_MS);
         }
 
         // Watchers.
@@ -4423,10 +4426,7 @@ impl App {
             why,
             "tray icon shown or hidden"
         );
-        if let Err(e) = t.set_wanted(wanted) {
-            tracing::warn!(error = %e, "tray icon not added yet; retrying");
-            window::set_timer(self.control.hwnd(), TIMER_TRAY_RETRY, TRAY_RETRY_MS);
-        }
+        t.set_wanted(wanted, TRAY_RETRY_MS);
     }
 
     /// A notification went away: an icon that was only there for it leaves again.
@@ -4436,18 +4436,12 @@ impl App {
         }
     }
 
-    /// (Re)adds the notification icon, unless 「显示托盘图标」 keeps it out; false while the
-    /// taskbar does not take it.
-    fn show_tray(&self) -> bool {
-        let Some(t) = &self.tray else {
-            return true;
-        };
-        match t.show() {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::debug!(error = %e, "tray icon not added");
-                false
-            }
+    /// (Re)adds the notification icon, unless 「显示托盘图标」 keeps it out. A taskbar that does
+    /// not take it says so later (TRAY_EVENT_ADD_FAILED), and the add is tried again `retry_ms`
+    /// after that.
+    fn show_tray(&self, retry_ms: u32) {
+        if let Some(t) = &self.tray {
+            t.show(retry_ms);
         }
     }
 

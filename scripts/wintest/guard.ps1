@@ -74,15 +74,6 @@ $GuardDialogMs = [int]$GuardDialogMs
 # the card's driver, and this module is not on the way.
 if (-not (Get-Variable GuardWarpMs -ErrorAction SilentlyContinue)) { $GuardWarpMs = 1000 }
 $GuardWarpMs = [int]$GuardWarpMs
-# A tray notice is shown with Shell_NotifyIcon on the UI thread, and that call waits for
-# Explorer's taskbar: 425 ms once while Explorer was busy with 2,000 files that an undo had
-# brought back (stress-fileops-L), 410 ms once in smart-editor-B. On the box the stack has no
-# names; the call is known by its shape: above PecoFence's first frame stands one frame of
-# SHELL32.dll and above it only USER32.dll and win32u.dll (the window message it waits in).
-# Such a stall is logged and is no finding up to $GuardNotifyMs (1,000 ms). A limit of the
-# guard and no fix: the notice off the UI thread is listed for the next version.
-if (-not (Get-Variable GuardNotifyMs -ErrorAction SilentlyContinue)) { $GuardNotifyMs = 1000 }
-$GuardNotifyMs = [int]$GuardNotifyMs
 $PfAllowSlowCommands = ''
 $PfAllowEndWait = ''
 $PfAllowLockedStart = ''
@@ -196,17 +187,6 @@ function GuardFindings() {
         if ($warpSeen -eq '' -or $warpSeen -eq $key) {
           $warpSeen = $key
           $script:GuardWaits += "the test box draws by software (d3d10warp.dll on the stack): $total ms while the renderer builds its code (limit $GuardWarpMs ms, the first time in a process); no stall of a PC with a graphics card"
-          continue
-        }
-      }
-      # A tray notice waiting for Explorer's taskbar (see the head of this file): one frame of
-      # SHELL32.dll right above PecoFence's first frame, only USER32.dll and win32u.dll above it
-      # (ntdll.dll's entries between them are the stack's noise).
-      if ($total -ne '?' -and [int]$total -le $GuardNotifyMs) {
-        $above = @(); $ours = $false
-        foreach ($m in $mods) { if ($m -ieq 'pecofence.exe') { $ours = $true; break }; if ($m -ine 'ntdll.dll') { $above += $m } }
-        if ($ours -and $above.Count -ge 2 -and $above[-1] -ieq 'SHELL32.dll' -and @($above | Where-Object { $_ -ieq 'SHELL32.dll' }).Count -eq 1 -and @($above | Where-Object { $_ -inotmatch '^(SHELL32|USER32|win32u)\.dll$' }).Count -eq 0) {
-          $script:GuardWaits += "a tray notice (Shell_NotifyIcon: one frame of SHELL32.dll above PecoFence's, in a window message) waited $total ms for Explorer's taskbar (limit $GuardNotifyMs ms); a limit of the guard, no fix"
           continue
         }
       }
