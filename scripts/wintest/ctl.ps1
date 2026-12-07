@@ -25,6 +25,13 @@ function StopTestProcesses() {
     $_.ProcessId -ne $PID -and $_.Name -match '^(powershell|wscript)\.exe$' -and
       "$($_.CommandLine)" -match 'C:\\pf\\job\.ps1|C:\\pf\\kit\\assets\\'
   } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  # Microsoft Pinyin's process. Five lines add Chinese to pf's languages and take it away again at
+  # their end (plugin-view, web-plugin, peek-chinese-input, owner-search-core, owner-tools). The
+  # process stays when the language goes, and once the language is added again it answers no key:
+  # Windows then has every program wait 10 s at each key pressed with that input method, its own
+  # Run dialog too (2026-12-07: the second plugin-view on a box, 10.4 s on PecoFence's UI thread
+  # at the first key, and no Chinese text in the box). Windows starts a new one at the next use.
+  Get-Process ChsIME -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
 switch ($Cmd) {
