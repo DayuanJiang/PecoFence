@@ -32,7 +32,10 @@ fn large_enough_for_a_fence(rect: RECT) -> bool {
     let (min_w, min_h) = offer_min_px(dpi);
     let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
     let fits = w >= min_w && h >= min_h;
-    tracing::debug!(
+    // At info level, once per rectangle: the buttons came or stayed away without a word,
+    // and a report's log could not say why (feedback #310: 19 of 28 rectangles brought
+    // none, each under 224 px high on a 175 % screen).
+    tracing::info!(
         w,
         h,
         min_w,

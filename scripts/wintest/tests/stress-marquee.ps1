@@ -279,6 +279,11 @@ function PartA() {
     EscOffer
   }
   Check 'A the limit is 160 x 128 at 100 %' (($seen -join ' ') -eq '159x200:False 200x127:False 160x128:True') ($seen -join ' ')
+  # Feedback #310: the log a report carries says for each rectangle that touched nothing how
+  # large it was and how large a fence must be (19 of the reporter's 28 rectangles brought no
+  # buttons, and no line said why).
+  $why = @(Get-Content (ShareLog) -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'room for a fence\?.*min_w=160 min_h=128.*fits=false' }).Count
+  Check 'A the shareable log says for a rectangle without buttons how large it was and how large a fence must be' ($why -ge 3) "lines with fits=false: $why"
 }
 if ($Part -match 'A') { PartA }
 
