@@ -196,6 +196,15 @@ type ShareListing = (
 
 /// Lists `folder`, a folder on a share. Never on the UI thread: every call here asks the server.
 fn list_share(folder: &Path, home: Option<PathBuf>) -> ShareListing {
+    // Debug builds: `PECOFENCE_TEST_SLOW_SHARE_MS` makes every listing of a share take that
+    // much longer, standing in for a server that is slow to answer (the kit's share-fence S).
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_SHARE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     let entries = shell::enumerate_folder(folder);
     // The names come with the listing: asked for on the UI thread, they had the share's
     // server asked once more from there.
@@ -1090,11 +1099,8 @@ impl App {
             let shares: Vec<FenceId> = (self.state.fences().iter())
                 .filter(|f| {
                     self.state.portal_path(f.id).is_some_and(|p| {
-                        on_share(&p)
-                            && dirs.iter().any(|d| {
-                                d.to_string_lossy().to_lowercase()
-                                    == p.to_string_lossy().to_lowercase()
-                            })
+                        let shown = crate::state::folder_key(&p);
+                        on_share(&p) && (dirs.iter()).any(|d| crate::state::folder_key(d) == shown)
                     })
                 })
                 .map(|f| f.id)

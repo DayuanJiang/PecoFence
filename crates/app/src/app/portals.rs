@@ -417,16 +417,13 @@ impl App {
     /// folders it saw; a file operation names its source and destination folders). Folder
     /// comparison is case-insensitive, like NTFS names.
     pub(super) fn refresh_portals_in(&mut self, dirs: &[PathBuf]) {
-        let wanted: Vec<String> = dirs
-            .iter()
-            .map(|d| d.to_string_lossy().to_lowercase())
-            .collect();
+        let wanted: Vec<String> = dirs.iter().map(|d| crate::state::folder_key(d)).collect();
         let ids: Vec<FenceId> = self
             .state
             .fences()
             .iter()
             .filter_map(|f| self.state.portal_path(f.id).map(|p| (f.id, p)))
-            .filter(|(_, p)| wanted.contains(&p.to_string_lossy().to_lowercase()))
+            .filter(|(_, p)| wanted.contains(&crate::state::folder_key(p)))
             .map(|(id, _)| id)
             .collect();
         let mut changed = Vec::new();

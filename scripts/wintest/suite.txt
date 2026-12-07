@@ -681,6 +681,9 @@ start-held         2   ec2    release start-held.ps1
 start-stages       5   ec2    release start-stages.ps1
 # The name under an icon is the one Explorer shows, for 24 odd kinds of item however they arrive (there at a first start, alone, with 23 others, by a rename; on the desktop and in a folder fence), with Explorer's hide-extensions setting on and off: 386 names with the share, which an Administrator makes before the job (New-SmbShare -Name pfnb; without it the share's rows are left out). On the build before the desktop's listing left the UI thread 9 names differ, all ending in dots.
 names-shown        7   ec2    release names-shown.ps1
+# A folder fence on the root of a share takes a change at once (round 2026-12-07: 50 to 56 s on 0.5.5, since the folder of a changed file, \\server\share\, was never the fence's \\server\share; Explorer 1.1 to 1.6 s): one new file, a rename, a delete and 24 new files within 3 s each, beside a fence on a subfolder and an Explorer window. Manual: an Administrator makes the share \\localhost\pfnb before the job (the command is at the head of share-fence.ps1). share-fence-slow: every listing of the share takes 3 s longer; the icon comes that much later and the fences answer meanwhile.
+share-fence        2   manual release share-fence.ps1
+share-fence-slow   1   manual debug   share-fence.ps1                --var Part=S
 # Settings closed by a message before WebView2 has made its browser (round 2026-12-07: once 1.1 s on the UI thread in tool-text-notes; 1.2 to 5.9 s on boxes launched without the warm-up).
 settings-close-early 3 ec2    release settings-close-early.ps1
 # 59 real clicks of 40 ms on the close box right after Settings appeared, the pointer still afterwards (round 2026-12-07: the rest of the 0.5.5 stall, 3 of 354 clicks of a pointer that arrives 10 ms before the press).

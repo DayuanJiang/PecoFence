@@ -963,8 +963,7 @@ impl App {
     /// A watcher batch named `dirs` (`all`: it overflowed): the smart fences with a folder that
     /// holds one of them run again shortly.
     pub(super) fn smart_folders_changed(&mut self, dirs: &[PathBuf], all: bool) {
-        let lower = |p: &Path| p.to_string_lossy().to_lowercase();
-        let dirs: Vec<String> = dirs.iter().map(|d| lower(d)).collect();
+        let dirs: Vec<String> = (dirs.iter()).map(|d| crate::state::folder_key(d)).collect();
         let hit: Vec<FenceId> = self
             .state
             .fences()

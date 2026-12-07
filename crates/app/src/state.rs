@@ -230,6 +230,16 @@ pub fn on_share(dir: &Path) -> bool {
     matches!(shell::drive_kind(dir), "network" | "unc")
 }
 
+/// A folder's path for comparing folders: lower case, no separator at its end. The folder a
+/// file of a share's root is in comes out of `Path::parent` as `\\server\share\` (the share's
+/// root directory), and a fence that shows that folder has it as `\\server\share`: compared as
+/// they are spelled, the two were never the same folder, so a fence on the root of a share took
+/// no change its watch reported and showed a new file only at the pass that lists every share
+/// once a minute (15 and 61 s measured; within a second in a subfolder of the same share).
+pub fn folder_key(dir: &Path) -> String {
+    dir.to_string_lossy().trim_end_matches('\\').to_lowercase()
+}
+
 /// `path` as the file system spells it (real casing, symlinks and junctions resolved), without
 /// the `\\?\` prefix canonicalize adds. A network share or a mapped drive comes back as
 /// `\\?\UNC\server\share\…`, which must turn into `\\server\share\…`, not a relative path.
@@ -5316,6 +5326,26 @@ mod tests {
         let moved = add_item(&mut state, other, "1");
         assert_eq!(state.move_items(&[moved], fence), 1);
         assert_eq!(names(&state, fence), ["a", "b", "d", "c", "0", "e", "1"]);
+    }
+
+    #[test]
+    fn a_file_in_the_root_of_a_share_is_in_the_folder_a_fence_shows() {
+        let shown = Path::new(r"\\Server\Scans");
+        let in_root = Path::new(r"\\server\scans\page 1.pdf").parent().unwrap();
+        assert_ne!(in_root, shown);
+        assert_eq!(folder_key(in_root), folder_key(shown));
+        let sub = Path::new(r"\\server\scans\2026\page 1.pdf")
+            .parent()
+            .unwrap();
+        assert_eq!(
+            folder_key(sub),
+            folder_key(Path::new(r"\\server\scans\2026"))
+        );
+        assert_ne!(folder_key(sub), folder_key(shown));
+        assert_eq!(
+            folder_key(Path::new(r"C:\")),
+            folder_key(Path::new(r"c:\x.txt").parent().unwrap())
+        );
     }
 
     #[test]
