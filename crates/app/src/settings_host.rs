@@ -137,11 +137,26 @@ pub fn load_library() {
     let loaded = file
         .as_deref()
         .is_some_and(pecofence_platform::process::load_library);
+    let load_ms = started.elapsed().as_millis() as u64;
+    // The browser's program file, three folders up: the library opens it when the environment
+    // is made, on the UI thread, and an open that Windows keeps waiting (an antivirus looks
+    // at the file, a cold disk) kept that thread as long: 4.0 s with the open held 4 s in a
+    // test. Opened and read once here, the wait is this thread's.
+    let program = (file.as_deref())
+        .and_then(|f| Some(f.parent()?.parent()?.parent()?.join("msedgewebview2.exe")));
+    let program_read = program.as_deref().map(|p| {
+        use std::io::Read;
+        std::fs::File::open(p)
+            .and_then(|mut f| f.read(&mut [0u8; 4096]))
+            .is_ok()
+    });
     tracing::info!(
         ms = started.elapsed().as_millis() as u64,
+        load_ms,
         found = file.is_some(),
         loaded,
-        "settings: WebView2 library loaded on a worker thread before the environment is asked for (not found or not loaded: the ask loads it on the UI thread, as before)"
+        program_read,
+        "settings: WebView2 library loaded, and the browser's program file opened once, on a worker thread before the environment is asked for (not found or not loaded: the ask loads it on the UI thread, as before)"
     );
 }
 

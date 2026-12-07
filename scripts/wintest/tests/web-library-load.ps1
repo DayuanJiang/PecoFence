@@ -5,6 +5,10 @@
 #   --var Part=S   PecoFence started with --open-settings: Settings is asked for with the start
 #   --var Part=P   prepares W: a web plugin fence is made and its configuration kept in C:\pf\wl-keep
 #   --var Part=W   a start with that web plugin fence (P ran before, in this job or an earlier one)
+#   --var Part=H   the browser's program file (msedgewebview2.exe) is kept from opening for 4 s
+#                  (assets\hold-open.ps1, as an antivirus or a cold disk keeps it) when Settings is
+#                  asked for: the worker thread opens it before the UI thread asks, so the wait
+#                  is the worker's (the UI thread stood the 4 s)
 #   --var Runs=3   that many measured starts of each part in one job (default 1)
 # One row per measured start in webload.txt and in the job's log: how long the ask kept the UI
 # thread (the log's "environment asked for"), the worker's load, the UI thread's longest message,
@@ -15,7 +19,7 @@
 trap { PfTrap $_; continue }
 $Kit = 'C:\pf\kit\assets'
 $Keep = 'C:\pf\wl-keep'
-if (-not $Part) { $Part = 'SPW' }
+if (-not $Part) { $Part = 'SPWH' }
 if (-not $Runs) { $Runs = 1 }
 $script:WlRows = @()
 function WlStart([string[]]$more = @()) {
@@ -42,7 +46,7 @@ function WlRow([string]$what, [string]$paint) {
   $since = { param($pattern) $l = @($log -match $pattern)[0]; if ($l -and $t0) { (WlMs $l) - $t0 } else { 'none' } }
   $asked = @($log -match 'settings: WebView2 environment asked for')[0]
   $askedMs = if ($asked -match ' ms=(\d+)') { $Matches[1] } else { 'not logged' }
-  $worker = @($log -match 'settings: WebView2 library (read and )?loaded on a worker thread')[0]
+  $worker = @($log -match 'settings: WebView2 library (read and )?loaded')[0]
   $reader = @($log -match 'settings: WebView2 library file read beside its load')[0]
   $workerMs = if ($worker -match ' ms=(\d+) .*found=(\w+) loaded=(\w+)') { "$($Matches[1]) ms (found=$($Matches[2]) loaded=$($Matches[3])$(if ($worker -match ' read_ms=(\d+)') { ", the file's read $($Matches[1]) ms" })$(if ($reader -match ' ms=(\d+)') { ", the file's read beside it $($Matches[1]) ms" }))" } else { 'none' }
   $longest = 0; $longestMsg = ''
@@ -140,7 +144,48 @@ function WlFence([int]$n) {
   PfQuit
 }
 
+function WlHeld([int]$n) {
+  trap { PfTrap $_; continue }
+  Case "H$n the browser's program file is kept from opening for 4 s when Settings is asked for"
+  $exe = @(Get-ChildItem 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe' | Sort-Object FullName)[-1].FullName
+  WlStart
+  Start-Sleep -Seconds 5
+  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8).Count
+  $out = "$PfRun\wl-hold-$n.txt"
+  Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\pf\kit\assets\hold-open.ps1', '-Path', ('"' + $exe + '"'), '-HoldMs', '4000', '-Out', $out -WindowStyle Hidden
+  for ($i = 0; $i -lt 100 -and -not (Test-Path $out); $i++) { Start-Sleep -Milliseconds 100 }
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
+  $frame = [IntPtr]::Zero
+  for ($i = 0; $i -lt 400 -and $frame -eq [IntPtr]::Zero; $i++) { $frame = [G]::FindWindowW('PecoFence.Settings', [NullString]::Value); if ($frame -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 25 } }
+  $frameMs = [int]$sw.ElapsedMilliseconds
+  # While the open is held: does the UI thread answer.
+  $ctl = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
+  $ping = [Th]::MaxPing($ctl, 2500)
+  $line = PfWaitLog 'settings: page drawn' 40
+  Start-Sleep -Seconds 2
+  $log = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0)
+  $hold = "$((Get-Content $out -ErrorAction SilentlyContinue | ForEach-Object { ($_ -split ' ', 2)[1] -replace ':.*', '' }) -join ', ')"
+  $longest = 0; $longestMsg = ''
+  foreach ($one in $log) { if ($one -match 'slow message ms=([0-9.]+) msg=(\S+)') { if ([double]$Matches[1] -gt $longest) { $longest = [int][double]$Matches[1]; $longestMsg = $Matches[2] } } }
+  $stalls = @($log | ForEach-Object { if ($_ -match 'UI thread responding again ms=(\d+) command="?(\w+)') { "$($Matches[1]) in $($Matches[2])" } }) -join ', '
+  $asked = if ("$(@($log -match 'settings: WebView2 environment asked for')[0])" -match ' ms=(\d+)') { $Matches[1] } else { 'not logged' }
+  $worker = @($log -match 'settings: WebView2 library loaded')[0]
+  $workerSaid = if ("$worker" -match '( ms=\d+ .*)$') { $Matches[1].Trim() } else { 'none' }
+  $drawn = if ("$line" -match ' ms=(\d+)') { $Matches[1] } else { 'none' }
+  $row = "H$n | the hold: $hold | Settings' frame after $frameMs ms | the UI thread's longest answer while the open was held $ping ms | longest message of the UI thread $longest ms ($longestMsg) | hang records: $stalls | the ask kept the UI thread $asked ms | worker: $workerSaid | page drawn $drawn ms after the frame"
+  Log "WL $row"
+  $script:WlRows += $row
+  [IO.File]::WriteAllLines("$PfRun\webload.txt", [string[]]$script:WlRows)
+  Check "H$n the open of the browser's program file was held 4 s" ($hold -match 'broke' -and $hold -match 'released after 4000') "the hold: $hold"
+  Check "H$n (new) the UI thread answers within 300 ms while the open is held, and has no hang record" ($ping -lt 300 -and $longest -lt 300 -and -not $stalls) "longest answer $ping ms, longest message $longest ms ($longestMsg), hang records: $stalls"
+  Check "H$n Settings' page comes" ([bool]$line) "page drawn $drawn ms after the frame"
+  CloseWindows
+  PfQuit
+}
+
 if ($Part -match 'S') { for ($i = 1; $i -le [int]$Runs; $i++) { WlSettings $i } }
 if ($Part -match 'P') { WlPrepare }
 if ($Part -match 'W') { for ($i = 1; $i -le [int]$Runs; $i++) { WlFence $i } }
+if ($Part -match 'H') { for ($i = 1; $i -le [int]$Runs; $i++) { WlHeld $i } }
 Remove-Item Env:\PECOFENCE_WEBVIEW_ARGS -ErrorAction SilentlyContinue
