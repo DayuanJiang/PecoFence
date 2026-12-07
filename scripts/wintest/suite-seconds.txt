@@ -53,6 +53,7 @@ first-run-layout	23
 fixes-024-A	248
 fixes-024-B	141
 fixes-024-C	116
+frame-calls	100
 frame-pacing	109
 free-place-scale	97
 free-place-size	94
