@@ -250,6 +250,7 @@ issues-covered     3   ec2    release issues-crash.ps1               --var Part=
 issues-conflict    5   ec2    release issues-crash.ps1               --var Part=C
 shellext-load      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=A
 shellext-hang      2   ec2    release shellext-fault.ps1             --extra @shellext --var Part=H
+dialogs-helper     4   ec2    release dialogs-helper.ps1             --extra @shellext
 shellext-stall     2   ec2    debug   shellext-fault.ps1             --extra @shellext --var Part=S
 # Feedback #251 (0.5.1): the log splits the wait for an icon's menu into its parts and says when the menu was on screen (a test extension that takes 0.4 s shows in both); Windows' menu object of the last icon menu is kept as File Explorer keeps the selected icon's, so a folder's menu 8 s later does not wait for Windows' helper processes again (parts T and K fail on 0.5.3). Part L: released after five minutes. Part R measures a box with real programs' extensions.
 menu-wait          2   ec2    release 251-menu-wait.ps1              --extra @shellext

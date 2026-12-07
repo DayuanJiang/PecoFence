@@ -1340,6 +1340,9 @@ function DeskLink($name) { $p = Join-Path $PfDesk $name; $s = (New-Object -ComOb
 
 # Visible windows of a class owned by a process (Properties dialogs of PecoFence, Open With).
 function ProcTops($cls, $proc) { return @([W]::Tops($cls) | Where-Object { [W]::ProcOf($_) -eq $proc }) }
+# PecoFence's own dialogs on screen: its question boxes are windows of pecofence.exe, Windows' file and
+# folder dialogs it asks for are shown by a process of its shell helper (pecofence-shell.exe).
+function PfDialogs() { return @(@([W]::Tops('#32770')) | Where-Object { @('pecofence', 'pecofence-shell') -contains [W]::ProcOf($_) }) }
 
 # ---- modules: the settings page over CDP, pixel reads, the user's copy and setup
 . "$PSScriptRoot\page.ps1"

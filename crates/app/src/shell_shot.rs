@@ -18,9 +18,6 @@
 //!   meanwhile, as inside a dialog of Windows.
 //! * The process ends with its [`Shot`] (its standard input closes) and with PecoFence.
 
-// Used by the commits that follow (the dialogs, the file operations, the drops).
-#![allow(dead_code)]
-
 use crate::shell_host::{self, Shared};
 use pecofence_ipc::shell::{self, Line};
 use pecofence_platform::com::{self, NoItem, StaReceiver};

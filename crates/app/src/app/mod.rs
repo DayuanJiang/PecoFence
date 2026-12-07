@@ -2494,6 +2494,8 @@ impl App {
             window::post_message(control, WM_APP_SHELL_HOST, 0, 0);
         };
         let shell_host = crate::shell_host::ShellHost::new(menus_off, Box::new(wake));
+        // Windows' file and folder dialogs open in a process of the helper from here on.
+        crate::shell_dialog::install(shell_host.shots());
         let mut app = App {
             state,
             ctx,

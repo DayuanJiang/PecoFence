@@ -56,12 +56,16 @@ pub const MAX_LINE_BYTES: usize = 4 << 20;
 pub const EXE: &str = "pecofence-shell.exe";
 /// Argument: the long-lived mode that serves [`Request`]s.
 pub const ARG_MENU: &str = "--menu";
-/// Argument, followed by [`VERB_PROPERTIES`] or [`VERB_RUNAS`]: the single-shot mode.
+/// Argument, followed by a verb ([`VERB_PROPERTIES`], [`VERB_RUNAS`], [`VERB_DIALOG`]): the
+/// single-shot mode.
 pub const ARG_VERB: &str = "--verb";
 /// Argument, followed by the folder for crash dumps (PecoFence's log folder).
 pub const ARG_DUMPS: &str = "--dumps";
 pub const VERB_PROPERTIES: &str = "properties";
 pub const VERB_RUNAS: &str = "runas";
+/// One of Windows' file or folder dialogs: the request line is a [`Dialog`], the lines back
+/// are [`Line::Shown`], then [`Line::Picked`] or [`Line::Cancelled`].
+pub const VERB_DIALOG: &str = "dialog";
 /// The `error` of the [`Line::Failed`] that answers a [`Request::Build`] the helper did not
 /// build because what a command started still runs in it.
 pub const ERROR_BUSY: &str = "busy";
@@ -183,6 +187,11 @@ pub enum Line {
     Shown,
     /// A single-shot process: the thing was not done; `error` is for the log.
     VerbFailed { error: String },
+    /// `--verb dialog`: the person chose `path`. `in_front`: the helper's hidden window has
+    /// the foreground now that the dialog is closed, so the window that asked takes it back.
+    Picked { path: String, in_front: bool },
+    /// `--verb dialog`: the dialog was closed without a choice.
+    Cancelled { in_front: bool },
 }
 
 /// One row of Windows' part of a menu.
@@ -271,6 +280,30 @@ pub struct Selection {
     /// The screen point of the click or of the selected icon.
     pub x: i32,
     pub y: i32,
+}
+
+/// One of Windows' file or folder dialogs, as generic fields: what PecoFence's dialog
+/// functions build, and the one line `--verb dialog` reads.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Dialog {
+    /// [`VERSION`] of the side that wrote the line.
+    pub version: u32,
+    /// "Save as" (`IFileSaveDialog`); otherwise "Open".
+    pub save: bool,
+    /// The dialog's options as Windows takes them (`FILEOPENDIALOGOPTIONS`).
+    pub options: u32,
+    /// The file types it offers: a label, already in the user's language, and its patterns
+    /// (`*.exe;*.lnk`). Empty: every file.
+    pub filters: Vec<(String, String)>,
+    /// The extension a typed name gets; empty: none.
+    pub extension: String,
+    /// The name the dialog suggests; empty: none.
+    pub name: String,
+    pub title: String,
+    /// The screen point of the top-left corner of the window the dialog is for: Windows
+    /// places a dialog by its owner, and the helper's hidden owner goes there. `None`: the
+    /// dialog has no owner.
+    pub at: Option<(i32, i32)>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -507,6 +540,17 @@ mod tests {
             ),
             (Line::Shown, r#"{"line":"shown"}"#),
             (
+                Line::Picked {
+                    path: r"C:\Users\a\布局.json".into(),
+                    in_front: true,
+                },
+                r#"{"line":"picked","path":"C:\\Users\\a\\布局.json","in_front":true}"#,
+            ),
+            (
+                Line::Cancelled { in_front: false },
+                r#"{"line":"cancelled","in_front":false}"#,
+            ),
+            (
                 Line::VerbFailed {
                     error: "0x80004005".into(),
                 },
@@ -526,6 +570,30 @@ mod tests {
         let json = r#"{"paths":["C:\\a.txt"],"x":10,"y":20}"#;
         assert_eq!(to_line(&selection), format!("{json}\n"));
         assert_eq!(from_line::<Selection>(json), Ok(selection));
+    }
+
+    /// The request line of a single-shot verb: written out, read back, and refused when it is
+    /// of another version or no request.
+    #[test]
+    fn a_single_shot_request_is_one_line_with_its_version() {
+        let dialog = Dialog {
+            version: VERSION,
+            save: true,
+            options: 0x42,
+            filters: vec![("JSON 文件 (*.json)".into(), "*.json".into())],
+            extension: "json".into(),
+            name: "pecofence-2026-12-07.json".into(),
+            title: "导出 PecoFence 配置".into(),
+            at: Some((-1200, 40)),
+        };
+        let json = r#"{"version":2,"save":true,"options":66,"filters":[["JSON 文件 (*.json)","*.json"]],"extension":"json","name":"pecofence-2026-12-07.json","title":"导出 PecoFence 配置","at":[-1200,40]}"#;
+        assert_eq!(to_line(&dialog), format!("{json}\n"));
+        assert_eq!(single_request::<Dialog>(json), Ok(dialog.clone()));
+        let older = json.replace(r#""version":2"#, r#""version":1"#);
+        assert!(single_request::<Dialog>(&older).is_err());
+        assert!(single_request::<Dialog>(r#"{"paths":["C:\\a.txt"],"x":1,"y":2}"#).is_err());
+        assert!(single_request::<Dialog>(r#"{"version":2}"#).is_err());
+        assert!(single_request::<Dialog>("").is_err());
     }
 
     #[test]

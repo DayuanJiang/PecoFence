@@ -13,7 +13,8 @@
 # and Ctrl+Z after a new folder bring the copy hooks (Dropbox, Nutstore, TortoiseGit,
 # TortoiseSVN: 14 modules). The first letter typed in Peek brought the icon overlay handlers
 # (16 modules) until the rows' icons came out of the system image list by their index; it
-# brings nothing now.
+# brings nothing now. Windows' file and folder dialogs, which brought the same 16, are shown
+# by a process of the helper: tests/dialogs-helper.ps1 on this box, with the module guard on.
 # Every other operation brings nothing, and the job fails when one does. When the work that
 # moves those out is done (the plan of the version after 0.5.6), $Known becomes empty.
 #   run.sh --box <box> tests/real-programs-ops.ps1

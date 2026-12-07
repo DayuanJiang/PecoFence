@@ -322,7 +322,10 @@ impl State {
                 return false;
             }
             // The lines of the single-shot verbs (`crate::shell_shot`) are no menu helper's.
-            Line::Shown | Line::VerbFailed { .. } => {
+            Line::Shown
+            | Line::VerbFailed { .. }
+            | Line::Picked { .. }
+            | Line::Cancelled { .. } => {
                 dropped(h.pid, "a single-shot line", "this is the menu helper");
                 return false;
             }
@@ -1077,7 +1080,6 @@ impl ShellHost {
 
     /// For the single-shot processes of a dialog, a file operation or a drop
     /// (`crate::shell_shot`): they are in this module's list of processes while they run.
-    #[allow(dead_code)] // used by the commits that follow
     pub fn shots(&self) -> crate::shell_shot::Shots {
         crate::shell_shot::Shots(self.shared.clone())
     }

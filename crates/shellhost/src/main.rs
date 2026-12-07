@@ -9,13 +9,15 @@
 //! Usage (started by PecoFence only, with pipes as standard input and output):
 //!   pecofence-shell --menu [--dumps <folder>]
 //!   pecofence-shell --verb properties|runas [--dumps <folder>]
-//!   pecofence-shell --verb <another verb> [--dumps <folder>]   (each in a file of its own)
+//!   pecofence-shell --verb dialog [--dumps <folder>]   (dialog.rs)
 //!
 //! One thread, the main thread, builds every menu and runs every command: two threads never
 //! ask Windows for a menu extension at once (TortoiseSVN's cannot take that). A reader thread
 //! hands it the requests, a ticker thread wakes it while there is something to watch.
 
 #![windows_subsystem = "windows"]
+
+mod dialog;
 
 use pecofence_ipc::shell::{self, Entry, Line, Request, Selection, Sub};
 use pecofence_platform::shell as winshell;
@@ -573,13 +575,13 @@ fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>, out: &Out) -> ! {
     });
     match verb {
         shell::VERB_PROPERTIES | shell::VERB_RUNAS => selection_verb(verb, &line),
+        shell::VERB_DIALOG => dialog::run(&line, out),
         _ => refuse(verb, "no such verb", out),
     }
 }
 
 /// A single-shot verb's request was taken: the line PecoFence gets before this process asks
 /// anything of Windows.
-#[allow(dead_code)]
 fn ready(out: &Out) {
     out.send(&Line::Ready {
         version: shell::VERSION,
