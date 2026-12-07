@@ -295,6 +295,22 @@ impl Drop for Shot {
     }
 }
 
+/// PecoFence leaves only its process behind for a while (`App::leave_the_process`: an open is
+/// still with Windows, or the new version is to be started): the kept process goes now, as
+/// the menus' helper does, and not up to ten seconds later with the process. It is idle: its
+/// input closes and it ends itself.
+pub fn let_kept_go() {
+    let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some((shot, _)) = kept {
+        let (what, pid) = (shot.what, shot.pid());
+        tracing::info!(
+            what,
+            pid,
+            "single-shot: the kept process is let go, PecoFence leaves only its process"
+        );
+    }
+}
+
 /// The line that says the operation is done inside `pecofence.exe` because no helper process
 /// could be created. A run of the tests must not show it.
 pub fn done_here(what: &'static str) {

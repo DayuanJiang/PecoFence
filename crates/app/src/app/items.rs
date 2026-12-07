@@ -186,6 +186,8 @@ impl App {
         // The helper gets no further request and ends itself: at once when it is idle, one
         // with a copy running or a prompt up when that is through.
         self.shell_host.borrow_mut().retire_all("PecoFence ends");
+        // So does the process kept for the next dialog or file operation.
+        crate::shell_shot::let_kept_go();
         let windows = window::destroy_thread_windows("PecoFence.");
         tracing::info!(
             opens = OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst),
