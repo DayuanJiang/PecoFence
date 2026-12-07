@@ -376,7 +376,7 @@
   "双击空白处": "Doppelklick auf eine freie Stelle",
   "隐藏所有栅栏，再双击一次显示": "Alle Bereiche ausblenden, ein weiterer Doppelklick zeigt sie wieder",
   "在空白处拖出一个框": "Auf einer freien Stelle ein Rechteck aufziehen",
-  "选中框碰到的栅栏。没碰到栅栏、框又放得下一个栅栏时，松开鼠标的那个角旁边会出现「新建栅栏」和「在此显示文件夹…」两个小按钮，几秒后自动消失": "Wählt die Bereiche aus, die das Rechteck berührt. Berührt es keinen und ist es groß genug für einen Bereich, erscheinen neben der Ecke, an der du loslässt, zwei kleine Schaltflächen, „Neuer Bereich“ und „Hier einen Ordner anzeigen…“, die nach ein paar Sekunden verschwinden",
+  "选中框碰到的栅栏。没碰到栅栏、框又够放一行或一列图标时，松开鼠标的那个角旁边会出现「新建栅栏」和「在此显示文件夹…」两个小按钮，几秒后自动消失；框比最小的栅栏小时，留在原处的淡色框和新栅栏会长到最小栅栏的大小": "Wählt die Bereiche aus, die das Rechteck berührt. Berührt es keinen und bietet es Platz für eine Zeile oder eine Spalte von Symbolen, erscheinen neben der Ecke, an der du loslässt, zwei kleine Schaltflächen, „Neuer Bereich“ und „Hier einen Ordner anzeigen…“, die nach ein paar Sekunden verschwinden; ist das Rechteck kleiner als der kleinste Bereich, wachsen das Rechteck und der neue Bereich auf dessen Größe",
   "按住 <kbd>Ctrl</kbd> 或 <kbd>Shift</kbd> 拖框": "Rechteck mit gedrückter <kbd>Strg</kbd>- oder <kbd>Umschalt</kbd>-Taste aufziehen",
   "在已选的栅栏之外再加几个": "Weitere Bereiche zur Auswahl hinzufügen",
   "按住其中一个的标题栏拖动": "An der Titelleiste eines ausgewählten Bereichs ziehen",

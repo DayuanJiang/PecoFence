@@ -376,7 +376,7 @@
   "双击空白处": "Double-clic sur une zone vide",
   "隐藏所有栅栏，再双击一次显示": "Masquer tous les groupes ; un nouveau double-clic les réaffiche",
   "在空白处拖出一个框": "Tracer un rectangle sur une zone vide",
-  "选中框碰到的栅栏。没碰到栅栏、框又放得下一个栅栏时，松开鼠标的那个角旁边会出现「新建栅栏」和「在此显示文件夹…」两个小按钮，几秒后自动消失": "Sélectionner les groupes touchés par le rectangle. S’il n’en touche aucun et qu’il est assez grand pour un groupe, deux petits boutons, « Nouveau groupe » et « Afficher un dossier ici… », apparaissent à côté du coin où vous relâchez et disparaissent au bout de quelques secondes",
+  "选中框碰到的栅栏。没碰到栅栏、框又够放一行或一列图标时，松开鼠标的那个角旁边会出现「新建栅栏」和「在此显示文件夹…」两个小按钮，几秒后自动消失；框比最小的栅栏小时，留在原处的淡色框和新栅栏会长到最小栅栏的大小": "Sélectionner les groupes touchés par le rectangle. S’il n’en touche aucun et qu’il a la place d’une rangée ou d’une colonne d’icônes, deux petits boutons, « Nouveau groupe » et « Afficher un dossier ici… », apparaissent à côté du coin où vous relâchez et disparaissent au bout de quelques secondes ; un rectangle plus petit que le plus petit groupe s’agrandit à cette taille, tout comme le nouveau groupe",
   "按住 <kbd>Ctrl</kbd> 或 <kbd>Shift</kbd> 拖框": "Tracer un rectangle avec <kbd>Ctrl</kbd> ou <kbd>Maj</kbd>",
   "在已选的栅栏之外再加几个": "Ajouter des groupes à la sélection",
   "按住其中一个的标题栏拖动": "Glisser la barre de titre de l’un d’eux",

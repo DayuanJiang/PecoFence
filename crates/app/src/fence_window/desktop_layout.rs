@@ -854,15 +854,12 @@ impl FenceViewState {
         }
     }
 
-    /// A rectangle drawn on the empty desktop (screen px) selects the icons it touches, as
-    /// Explorer's rubber band selects desktop icons: the icon itself or the name under it,
-    /// what a press there takes (`hit_item`). The empty rest of a cell is desktop: a
-    /// rectangle begun there selected the cell's icon without touching it (stress round
-    /// marquee-06). With Ctrl or Shift the icons selected when it started stay selected.
-    /// Returns whether any icon is in the band.
-    pub(super) fn band_desktop_items(&mut self, band: RECT) -> bool {
+    /// The icons of 像桌面一样排列 that a rectangle on the desktop (screen px) touches: the
+    /// icon itself or the name under it. Selects nothing.
+    pub(super) fn desktop_items_touched(&self, band: RECT) -> HashSet<usize> {
+        let mut hit = HashSet::new();
         if !self.bare() || self.desktop_slots.is_empty() {
-            return false;
+            return hit;
         }
         let win = window::window_rect(self.hwnd);
         let scale = self.scale();
@@ -874,12 +871,25 @@ impl FenceViewState {
             h: (band.bottom - band.top) as f32 / scale,
         };
         let m = self.grid_metrics();
-        let mut hit = HashSet::new();
         for (i, c) in self.desktop_slots.iter().take(self.items.len()).enumerate() {
             if super::hit::band_on_icon_or_label(&m, c, &band) {
                 hit.insert(i);
             }
         }
+        hit
+    }
+
+    /// A rectangle drawn on the empty desktop (screen px) selects the icons it touches, as
+    /// Explorer's rubber band selects desktop icons: the icon itself or the name under it,
+    /// what a press there takes (`hit_item`). The empty rest of a cell is desktop: a
+    /// rectangle begun there selected the cell's icon without touching it (stress round
+    /// marquee-06). With Ctrl or Shift the icons selected when it started stay selected.
+    /// Returns whether any icon is in the band.
+    pub(super) fn band_desktop_items(&mut self, band: RECT) -> bool {
+        if !self.bare() || self.desktop_slots.is_empty() {
+            return false;
+        }
+        let hit = self.desktop_items_touched(band);
         let any = !hit.is_empty();
         let base = self.desktop_band_base.clone().unwrap_or_default();
         let selected: HashSet<usize> = if self.desktop_band_invert {

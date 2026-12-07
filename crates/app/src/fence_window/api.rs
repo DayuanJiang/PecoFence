@@ -2981,6 +2981,14 @@ impl FenceWindow {
         any
     }
 
+    /// 像桌面一样排列: whether `rect` (screen px) touches an icon or its name. Selects nothing.
+    pub fn desktop_icon_under(&self, rect: RECT) -> bool {
+        self.view
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| !v.desktop_items_touched(rect).is_empty())
+    }
+
     /// The rectangle is done; returns how many icons are selected now.
     pub fn end_desktop_band(&self) -> usize {
         let mut selected = 0;

@@ -64,6 +64,8 @@ folder-sort-menu   1   ec2    release fb294-folder-sort-menu.ps1
 # Feedback #316 and #318: the strips outside a fence's edges do not stay above the other programs'
 # windows after the fences floated there (show desktop, a Peek, a docked fence's hover).
 strips-over-programs 5 ec2    release fb318-strips-over-programs.ps1
+# Feedback #310: a rectangle that is a row or a column of icons offers a fence of the smallest size.
+offer-rectangle    2   ec2    release fb310-offer-rectangle.ps1
 showdesk-dblclick  1   vm     release owner-showdesktop-dblclick.ps1
 showdesk-win10     4   vm     release issues-vm-win10-ontop.ps1
 menu-sendto        2   vm     release issues-vm-sendto.ps1

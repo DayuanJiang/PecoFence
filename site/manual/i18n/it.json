@@ -376,7 +376,7 @@
   "双击空白处": "Fai doppio clic su una zona vuota",
   "隐藏所有栅栏，再双击一次显示": "Nascondi tutti i riquadri; fai di nuovo doppio clic per mostrarli",
   "在空白处拖出一个框": "Trascina per disegnare un riquadro di selezione su una zona vuota",
-  "选中框碰到的栅栏。没碰到栅栏、框又放得下一个栅栏时，松开鼠标的那个角旁边会出现「新建栅栏」和「在此显示文件夹…」两个小按钮，几秒后自动消失": "Seleziona i riquadri toccati dal riquadro di selezione. Se non ne tocca nessuno ed è abbastanza grande per un riquadro, accanto all’angolo in cui rilasci compaiono due piccoli pulsanti, «Nuovo riquadro» e «Mostra una cartella qui…», che spariscono dopo qualche secondo",
+  "选中框碰到的栅栏。没碰到栅栏、框又够放一行或一列图标时，松开鼠标的那个角旁边会出现「新建栅栏」和「在此显示文件夹…」两个小按钮，几秒后自动消失；框比最小的栅栏小时，留在原处的淡色框和新栅栏会长到最小栅栏的大小": "Seleziona i riquadri toccati dal riquadro di selezione. Se non ne tocca nessuno e c’è spazio per una riga o una colonna di icone, accanto all’angolo in cui rilasci compaiono due piccoli pulsanti, «Nuovo riquadro» e «Mostra una cartella qui…», che spariscono dopo qualche secondo; un riquadro di selezione più piccolo del riquadro minimo cresce fino a quella dimensione, come il nuovo riquadro",
   "按住 <kbd>Ctrl</kbd> 或 <kbd>Shift</kbd> 拖框": "Tieni premuto <kbd>Ctrl</kbd> o <kbd>Shift</kbd> mentre trascini per disegnare un riquadro di selezione",
   "在已选的栅栏之外再加几个": "Aggiungi altri riquadri alla selezione",
   "按住其中一个的标题栏拖动": "Trascina la barra del titolo di uno dei riquadri selezionati",

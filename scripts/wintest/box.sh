@@ -141,12 +141,14 @@ case "${1:-}" in
     sweep_fuse
     # No second loop while the first one waits to connect again (its client was ended: two loops
     # then take pf's session from each other for good, and every screen grab fails).
-    if ! pgrep -f "^xfreerdp3 /v:$(box_ip "$name") " >/dev/null && ! pgrep -f "box.sh _rdp $name\$" >/dev/null; then
+    # WINTEST_NO_RDP=1: no RDP loop, pf stays on the console session, for a box whose monitors
+    # have different scales (hyperv/vdd-two-monitors.ps1: an RDP session gives all one scale).
+    if [ -z "${WINTEST_NO_RDP:-}" ] && ! pgrep -f "^xfreerdp3 /v:$(box_ip "$name") " >/dev/null && ! pgrep -f "box.sh _rdp $name\$" >/dev/null; then
       setsid nohup "$0" _rdp "$name" >/dev/null 2>&1 < /dev/null &
     fi
     # pf's session counts as ready once it is an RDP session (the console is only 800x600).
     for _ in $(seq 1 30); do
-      ssh_box "$name" 'query user; exit 0' 2>/dev/null | grep -q 'rdp-tcp' && break
+      ssh_box "$name" 'query user; exit 0' 2>/dev/null | grep -q "$([ -n "${WINTEST_NO_RDP:-}" ] && echo 'pf  *console' || echo rdp-tcp)" && break
       sleep 3
     done
     # query user exits with 1 on Server 2025 even when it lists the session.

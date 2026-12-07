@@ -376,7 +376,7 @@
   "双击空白处": "Doble clic en una zona vacía",
   "隐藏所有栅栏，再双击一次显示": "Ocultar todos los grupos; otro doble clic los muestra",
   "在空白处拖出一个框": "Dibujar un rectángulo en una zona vacía",
-  "选中框碰到的栅栏。没碰到栅栏、框又放得下一个栅栏时，松开鼠标的那个角旁边会出现「新建栅栏」和「在此显示文件夹…」两个小按钮，几秒后自动消失": "Seleccionar los grupos que toca. Si no toca ninguno y es lo bastante grande para un grupo, junto a la esquina donde sueltas aparecen dos botones pequeños, «Nuevo grupo» y «Mostrar una carpeta aquí…», que desaparecen a los pocos segundos",
+  "选中框碰到的栅栏。没碰到栅栏、框又够放一行或一列图标时，松开鼠标的那个角旁边会出现「新建栅栏」和「在此显示文件夹…」两个小按钮，几秒后自动消失；框比最小的栅栏小时，留在原处的淡色框和新栅栏会长到最小栅栏的大小": "Seleccionar los grupos que toca. Si no toca ninguno y cabe en él una fila o una columna de iconos, junto a la esquina donde sueltas aparecen dos botones pequeños, «Nuevo grupo» y «Mostrar una carpeta aquí…», que desaparecen a los pocos segundos; un rectángulo más pequeño que el grupo más pequeño crece hasta ese tamaño, igual que el grupo nuevo",
   "按住 <kbd>Ctrl</kbd> 或 <kbd>Shift</kbd> 拖框": "Dibujar el rectángulo con <kbd>Ctrl</kbd> o <kbd>Mayús</kbd> presionada",
   "在已选的栅栏之外再加几个": "Agregar más grupos a la selección",
   "按住其中一个的标题栏拖动": "Arrastrar la barra de título de uno de ellos",

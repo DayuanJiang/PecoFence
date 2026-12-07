@@ -273,17 +273,18 @@ function PartA() {
   Check 'A a 100 x 100 rectangle brings no buttons' ($small -lt 0) "offer after $small ms"
   Check 'A a 300 x 200 rectangle offers a new fence' ($large -ge 0) "offer after $large ms"
   $seen = @()
-  foreach ($wh in @(@(159, 200), @(200, 127), @(160, 128))) {
+  # Feedback #310: a row or a column of icons under the smallest fence (160 x 128) offers one too.
+  foreach ($wh in @(@(79, 200), @(200, 63), @(159, 127), @(159, 200), @(200, 127), @(160, 128))) {
     Marq $X0 $Y0 ($X0 + $wh[0]) ($Y0 + $wh[1]) 150
     $seen += "$($wh[0])x$($wh[1]):$([Mq]::WaitVis($OFFER, 700) -ge 0)"
     EscOffer
   }
-  Check 'A the limit is 160 x 128 at 100 %' (($seen -join ' ') -eq '159x200:False 200x127:False 160x128:True') ($seen -join ' ')
+  Check 'A the limit at 100 %: 160 one way and half the smallest fence (80 or 64) the other way' (($seen -join ' ') -eq '79x200:False 200x63:False 159x127:False 159x200:True 200x127:True 160x128:True') ($seen -join ' ')
   # Feedback #310: the log a report carries says for each rectangle that touched nothing how
-  # large it was and how large a fence must be (19 of the reporter's 28 rectangles brought no
-  # buttons, and no line said why).
-  $why = @(Get-Content (ShareLog) -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'room for a fence\?.*min_w=160 min_h=128.*fits=false' }).Count
-  Check 'A the shareable log says for a rectangle without buttons how large it was and how large a fence must be' ($why -ge 3) "lines with fits=false: $why"
+  # large it was, how large the smallest fence is and what came of it (19 of the reporter's 28
+  # rectangles brought no buttons, and no line said why).
+  $why = @(Get-Content (ShareLog) -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'the fence it offers.*fence_w=160 fence_h=128.*offers=false' }).Count
+  Check 'A the shareable log says for a rectangle without buttons how large it was and how large the smallest fence is' ($why -ge 3) "lines with offers=false: $why"
 }
 if ($Part -match 'A') { PartA }
 

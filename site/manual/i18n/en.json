@@ -376,7 +376,7 @@
   "双击空白处": "Double-click an empty spot",
   "隐藏所有栅栏，再双击一次显示": "Hide all fences. Double-click again to show them",
   "在空白处拖出一个框": "Drag a box on an empty spot",
-  "选中框碰到的栅栏。没碰到栅栏、框又放得下一个栅栏时，松开鼠标的那个角旁边会出现「新建栅栏」和「在此显示文件夹…」两个小按钮，几秒后自动消失": "Select the fences the box touches. If it touches none and is large enough for a fence, two small buttons, “New fence” and “Show a folder here…”, appear beside the corner where you let go and go away after a few seconds",
+  "选中框碰到的栅栏。没碰到栅栏、框又够放一行或一列图标时，松开鼠标的那个角旁边会出现「新建栅栏」和「在此显示文件夹…」两个小按钮，几秒后自动消失；框比最小的栅栏小时，留在原处的淡色框和新栅栏会长到最小栅栏的大小": "Select the fences the box touches. If it touches none and has room for a row or a column of icons, two small buttons, “New fence” and “Show a folder here…”, appear beside the corner where you let go and go away after a few seconds; a box smaller than the smallest fence grows to that size, and so does the new fence",
   "按住 <kbd>Ctrl</kbd> 或 <kbd>Shift</kbd> 拖框": "Hold <kbd>Ctrl</kbd> or <kbd>Shift</kbd> and drag a box",
   "在已选的栅栏之外再加几个": "Add more fences to the selection",
   "按住其中一个的标题栏拖动": "Drag the title bar of a selected fence",
