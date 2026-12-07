@@ -749,9 +749,11 @@ function AskedDrops() {
         $two = @(NewItems $Into 'one file')
         foreach ($leaf in $two) { [void]$made.Add((Join-Path $Into $leaf)); [void]$made.Add((Join-Path $PfDesk $leaf)) }
         Start-Sleep -Milliseconds 1000
+        # The point in fence Src is its bottom left: Windows' notifications come up over its
+        # bottom right (tests/shell-drop.ps1, FencePt).
         $s = (FenceGet Src).windowRect; $a = (FenceGet Apps).windowRect
         $e = ExItem $script:ExTwo $two[0]
-        if ($e) { $p = ExPt $e; DragDrop $p[0] $p[1] ([int]($s.x + $s.w - 80)) ([int]($s.y + $s.h - 60)) | Out-Null }
+        if ($e) { $p = ExPt $e; DragDrop $p[0] $p[1] ([int]($s.x + 60)) ([int]($s.y + $s.h - 60)) | Out-Null }
         Start-Sleep -Milliseconds 1200
         $s1 = FencePt 'Src' $stay[1]
         DragDrop $s1[0] $s1[1] ([int]($a.x + $a.w - 60)) ([int]($a.y + $a.h - 50)) | Out-Null
@@ -829,7 +831,7 @@ function AskedDrops() {
     if ($src -eq 'a File Explorer window' -and $two) {
       # The call is back: the file of the second window can be dragged into a fence.
       $e = ExItem $script:ExTwo $two[0]
-      if ($e) { $p = ExPt $e; DragDrop $p[0] $p[1] ([int]($s.x + $s.w - 80)) ([int]($s.y + $s.h - 60)) | Out-Null }
+      if ($e) { $p = ExPt $e; DragDrop $p[0] $p[1] ([int]($s.x + 60)) ([int]($s.y + $s.h - 60)) | Out-Null }
       Start-Sleep -Milliseconds 1500
       Check "$($tag): with the call back a file dragged from the second window goes into the fence" ((ItemFence $two[0]) -eq 'Src') "'$($two[0])' is in '$(ItemFence $two[0])'"
     }

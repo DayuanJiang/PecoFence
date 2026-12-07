@@ -26,6 +26,8 @@
 #      the end of the session. PecoFence ends, every helper process with it (the drop's, the
 #      menus', the kept one), and the end records no stall. Before the loop inside the call
 #      gave the call up at a quit, the quit was lost and PecoFence stayed with its fences gone.
+#      --var Toast=1: a notification of Windows is up at the screen's bottom right during the
+#      first case's drop.
 #   run.sh --var Part=A ... (default: AFZCG; H and Q need --extra)
 trap { PfTrap $_; continue }
 if (-not $Part) { $Part = 'AFZCG' }
@@ -73,7 +75,12 @@ function Drag($x1, $y1, $x2, $y2, [switch]$Right) {
   [G]::MoveTo($x2 + 1, $y2 + 1); Nap 300
   if ($Right) { [G]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero) } else { MUp }
 }
-function FencePt($title) { $r = (FenceGet $title).windowRect; return @([int]($r.x + $r.w - 60), [int]($r.y + $r.h - 50)) }
+# The point of a drop in a fence: its empty bottom left. Not the bottom right: Windows shows its
+# notifications at the screen's bottom right (1221,712 to 1583,838 at 1600x900), over that corner
+# of the lower fence, and a drag that comes over one leaves the fence (shell-drop-Q, 2026-12-08:
+# the drop of its first case did not land in 2 of 4 runs; the same with a notification made
+# for it, --var Toast=1).
+function FencePt($title) { $r = (FenceGet $title).windowRect; return @([int]($r.x + 150), [int]($r.y + $r.h - 50)) }
 function Mods($what) {
   ModLook $what
   $new = @($script:ModSeen.Values | Where-Object { $_.path -notlike "$env:SystemRoot\*" -and $_.path -notlike "$PfApp\*" } | ForEach-Object { [IO.Path]::GetFileName($_.path) })
@@ -461,9 +468,26 @@ if ($Part -match 'Q') {
     Start-Sleep -Seconds 2
     # The drop whose handler never returns: the call into the helper is out.
     ExtFault 'Initialize hang'
-    SrcStart @('--name', "sd q$q")
     $p = FencePt 'folder'; $ln = LogN
-    Drag 170 620 $p[0] $p[1] -Right
+    if ((Get-Variable Toast -ErrorAction SilentlyContinue) -and $q -eq 1) {
+      # A notification of Windows at the screen's bottom right, as one may come at any time.
+      Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+      $script:ni = New-Object System.Windows.Forms.NotifyIcon; $script:ni.Icon = [System.Drawing.SystemIcons]::Information; $script:ni.Visible = $true
+      $script:ni.ShowBalloonTip(8000, 'A notification', 'of Windows, at the bottom right of the screen', 'Info')
+      Start-Sleep -Milliseconds 1500
+      Shot 'sd-q-notification'
+    }
+    # The drop must be with the helper before PecoFence is told to quit: its process is looked
+    # for, and a drop that did not land is made once more (the log says what was at the point).
+    for ($try = 1; $try -le 2; $try++) {
+      SrcStart @('--name', "sd q$q")
+      Drag 170 620 $p[0] $p[1] -Right
+      for ($i = 0; $i -lt 30 -and -not (@(Helpers) -match '--verb drop'); $i++) { Start-Sleep -Milliseconds 100 }
+      if (@(Helpers) -match '--verb drop') { break }
+      Log "Q: the drop at $($p -join ',') did not reach the folder's drop target (try $try); the window at that point: $([W]::RootClassAt($p[0], $p[1])); the source: $((@(SrcLines) -match 'drag ended' | Select-Object -Last 1) -join ' / ')"
+      Shot "sd-q$q-no-drop-$try"
+      Start-Sleep -Seconds 6
+    }
     Start-Sleep -Seconds 3
     $cli = [int](Measure-Command { Pf fence list | Out-Null }).TotalMilliseconds
     $before = (Helpers) -join ' | '
