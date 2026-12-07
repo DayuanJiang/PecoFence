@@ -30,15 +30,17 @@
 #      crashes ends the dialog as cancelled, PecoFence is the same process and the fence takes
 #      clicks again (needs --extra target/wintest-shellext)
 #   Q  no process of the helper outlives PecoFence: with every thread of the helper's processes
-#      held (none can end itself when its input closes) and PecoFence ended from outside, they
-#      are gone (the job they are in; runs last: PecoFence is not running after it)
+#      held (none can end itself when its input closes) and PecoFence ended from outside, and
+#      again with PecoFence crashing (the test script's crash line), no pecofence-shell.exe is
+#      left (the job they are in; runs last: PecoFence is not running after it)
 #   run.sh [--var Part=FPNSJXLKQ] [--var Old=1] [--extra target/wintest-shellext] tests/dialogs-helper.ps1
 # Old=1: a build from before the helper showed the dialogs (0.5.6's candidate); the checks that
 # are about the helper are left out, the notes are written.
 trap { PfTrap $_; continue }
 if (-not $Part) { $Part = 'FPNSJXLKQ' }
-# Part X crashes the test extension inside the helper on purpose: its CRASH line is wanted.
-if ($Part -match 'X') { $PfAllowLogErrors = $true }
+# Part X crashes the test extension inside the helper on purpose, part Q PecoFence itself: the
+# CRASH lines are wanted.
+if ($Part -match 'X|Q') { $PfAllowLogErrors = $true }
 $DgOld = [bool](Get-Variable Old -ErrorAction SilentlyContinue)
 Add-Type @'
 using System; using System.Text; using System.Runtime.InteropServices;
@@ -596,6 +598,36 @@ Remove-Item "$PfDesk\dg stay.pfstay" -ErrorAction SilentlyContinue
 $in = LogCount 'shell helper: in the job that ends it with PecoFence'
 $out = LogCount 'shell helper: (not taken into the job|Windows gave no job object)'
 Check 'Q: the log says for every process of the helper that it is in the job' ($in -ge 2 -and $out -eq 0) "in the job: $in lines; not in it: $out lines"
+
+Case 'Q no process of the helper is left after a crash of PecoFence'
+# The same when PecoFence itself crashes (the test script's crash line, 30 s after a new start;
+# the script does not go on while a dialog stands, so the dialog is closed first and its process
+# is the kept one): every thread of the helper's processes is held, PecoFence's dump is written
+# and the process ends.
+PfStart -Script @('sleep 30000', 'crash', 'sleep 3600000') -Lang en
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$pf2 = (Get-Process pecofence | Select-Object -First 1).Id
+$m = TitleMenu $script:DgScript.id; Asked; $null = MenuPick 'Choose script' $m; $d = WaitDlg
+Start-Sleep -Milliseconds 900; [G]::Press(0x1B); $null = WaitNoDlg; Start-Sleep -Milliseconds 800
+$helpers2 = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+$held2 = @($helpers2 | Where-Object { [Dw]::Suspend($_) }).Count
+PfStallBegin 'the crash line of the test script crashes PecoFence on the UI thread'
+while ($sw.ElapsedMilliseconds -lt 90000 -and (Get-Process -Id $pf2 -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 100 }
+PfStallEnd
+$pfGone = -not (Get-Process -Id $pf2 -ErrorAction SilentlyContinue)
+$goneAt = $sw.ElapsedMilliseconds
+$t = [Diagnostics.Stopwatch]::StartNew()
+while ($t.ElapsedMilliseconds -lt 5000 -and (Get-Process pecofence-shell -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 50 }
+$ms2 = $t.ElapsedMilliseconds
+$left2 = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+$crashLines = LogCount 'CRASH \(unhandled exception\)'
+Note 'Q held helpers after PecoFence crashed: gone after ms' "$ms2 (PecoFence gone=$pfGone $goneAt ms after its start; helpers $($helpers2 -join ', '), held $held2, left: $($left2 -join ', '))"
+foreach ($id in $left2) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+Check 'Q: PecoFence crashed with every thread of the helper''s processes held (the menus'' and a dialog''s kept one): no pecofence-shell.exe is left' ($pfGone -and $crashLines -ge 1 -and $helpers2.Count -ge 2 -and $held2 -eq $helpers2.Count -and $left2.Count -eq 0) "PecoFence gone=$pfGone, CRASH lines $crashLines; helpers $($helpers2.Count), held $held2, left $($left2.Count) after $ms2 ms"
+Get-Process pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 2
+if (-not [W]::IconsVisible()) { [W]::ToggleIcons(); Start-Sleep -Seconds 1 }
+Remove-Item "$env:LOCALAPPDATA\PecoFence\crash-*.dmp" -ErrorAction SilentlyContinue
 }
 if ($Part -match 'F') { DgPartF }
 if ($Part -match 'P') { DgPartP }
