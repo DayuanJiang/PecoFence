@@ -205,6 +205,8 @@ drop-on-program-C  2   ec2    release fb-file-drop-program.ps1       --var Part=
 drop-on-program-D  3   ec2    release fb-file-drop-program.ps1       --var Part=D
 # The same drop while Windows keeps the next open of the program's file waiting 3 s, as an antivirus does with a program it has not seen (assets/hold-open.ps1), from the drag over the icon on and from the drop on, onto a program and onto a shortcut to one: the program gets the file, and the thread of the windows waits for nothing (3 s each before the program's drop target went to a thread of its own).
 drop-on-program-H  2   ec2    release fb-file-drop-program.ps1       --var Part=H
+# The same drop onto a program with the mark of a download: SmartScreen asks inside the drop, and Windows' call is back when a person has answered. While it asks, from a File Explorer window: a right-click on a fence opens its menu (it waited for the call before the keys and the mouse were handled for a drag from another program), the command line answers, no second drag begins (Windows runs one at a time), and the program gets the file after "Run anyway"; from a fence the same without the click.
+drop-on-program-W  2   ec2    release fb-file-drop-program.ps1       --var Part=W
 drop-on-notepad    1   ec2    release fb-file-drop-program.ps1       --var Part=N
 free-place-windows 3   ec2    release fb-free-place-import.ps1
 send-to-rules      2   ec2    release fb-sendto-rules.ps1

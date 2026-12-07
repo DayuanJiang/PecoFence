@@ -9,6 +9,10 @@
 #                  file is kept waiting 3 s, as an antivirus does with a program it has not seen
 #                  (assets\hold-open.ps1), from the drag over the icon on and from the drop on: the
 #                  program gets the file, and PecoFence answers meanwhile
+#   --var Part=W   a file onto a program that Windows asks about first (a program with the mark of a
+#                  download: SmartScreen's "Windows protected your PC" inside the drop), from a File Explorer
+#                  window and from a fence: while the question is open the fences answer, a click on a
+#                  fence is taken at once when the files come from another program
 #   --var Build=old  the build before #198: files onto a program go into the fence (one folder opens)
 # A copy of this file named fb-file-drop-program-<Part>.ps1 runs that part, so one run.sh call
 # can run several parts.
@@ -633,16 +637,166 @@ function HeldDrops() {
   }
 }
 
+# The drop onto a program that Windows asks about first. A program with the mark of a download
+# (Zone.Identifier, zone 3) that Windows has not seen brings SmartScreen's "Windows protected
+# your PC" inside the drop (a window of its own program), and Windows' call is back when a
+# person has answered: a call that waits as long as it likes. From a File Explorer window no
+# drag loop of PecoFence's runs, so a click on a fence is taken at once; from a fence the
+# clicks wait for the call (that drag's loop is on the thread of the windows).
+function WarnWin($had, $sec = 12) {
+  for ($i = 0; $i -lt $sec * 10; $i++) {
+    foreach ($h in @([W]::Tops('ApplicationFrameWindow'))) { if ($had -notcontains $h) { Start-Sleep -Milliseconds 700; return $h } }
+    Start-Sleep -Milliseconds 100
+  }
+  Log "no question of Windows; in front: $([W]::Info([G]::GetForegroundWindow()))"
+  return [IntPtr]::Zero
+}
+function WarnShows($h) { return ($h -ne [IntPtr]::Zero -and [G]::IsWindowVisible($h)) }
+# Presses the question's link or button whose name matches (the apostrophe of '^Don.t run$' is a
+# typographic one).
+function WarnPress($h, $regex) {
+  $root = [Windows.Automation.AutomationElement]::FromHandle($h)
+  $any = [Windows.Automation.Condition]::TrueCondition
+  for ($k = 0; $k -lt 20; $k++) {
+    $el = @($root.FindAll([Windows.Automation.TreeScope]::Descendants, $any)) | Where-Object { $_.Current.Name -match $regex } | Select-Object -First 1
+    if ($el) { $el.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep -Milliseconds 400; return $true }
+    Start-Sleep -Milliseconds 250
+  }
+  Log "the question has no '$regex': $((@($root.FindAll([Windows.Automation.TreeScope]::Descendants, $any)) | ForEach-Object { $_.Current.Name } | Where-Object { $_ }) -join ' | ')"
+  return $false
+}
+function WarnRun($h) { return ((WarnPress $h '^More info$') -and (WarnPress $h '^Run anyway$')) }
+function CallLines($since) {
+  $began = @($since | Where-Object { $_ -match "Windows' Drop is called on the target's own thread" })
+  $ended = @($since | Where-Object { $_ -match "the shell's Drop ran on the target's own thread" })
+  $stalls = @($since | Where-Object { $_ -match 'UI thread responding again' } | ForEach-Object { if ($_ -match 'ms=(\d+)') { [int]$Matches[1] } })
+  return @{
+    began = $began.Count; ended = $ended.Count
+    own = ((@($began | ForEach-Object { if ($_ -match 'own_loop=(\w+)') { $Matches[1] } })) -join ',')
+    took = ((@($ended | ForEach-Object { if ($_ -match ' ms=(\d+)') { $Matches[1] } })) -join ',')
+    worst = $(if ($stalls.Count) { ($stalls | Measure-Object -Maximum).Maximum } else { 0 })
+  }
+}
+function AskedDrops() {
+  trap { PfTrap $_; continue }
+  # A program of its own for every drop, each with other bytes: after "Run anyway" Windows
+  # asks no more about that file.
+  $webs = @('t8 web.exe', 't8 web2.exe')
+  foreach ($web in $webs) {
+    Copy-Item $Cap (Made "$PfDesk\$web")
+    [IO.File]::AppendAllText("$PfDesk\$web", "$web $(Get-Date -Format o) $(Get-Random)")
+    Set-Content -LiteralPath "$PfDesk\$web" -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+  }
+  # Windows' question stands in the middle of the screen (526,160 to 1074,667): what is clicked
+  # and dragged while it is open stands beside it.
+  Pf fence resize Src --w 470 --h 330 | Out-Null
+  Pf fence move Src --x 1090 --y 470 | Out-Null
+  $stay = @(NewItems $PfDesk 'several files')
+  foreach ($leaf in $stay) { [void]$made.Add((Join-Path $PfDesk $leaf)) }
+  Start-Sleep -Seconds 2
+  Pf item move @($webs | ForEach-Object { "$PfDesk\$_" }) --to Apps | Out-Null
+  Pf item move @($stay | ForEach-Object { Join-Path $PfDesk $_ }) --to Src | Out-Null
+  Start-Sleep -Seconds 2
+  $n = 0
+  foreach ($src in 'a File Explorer window', 'a fence') {
+    $tag = "W from $src"
+    Case $tag
+    $web = $webs[$n]; $n++; $two = $null
+    ClearRecv
+    # A question left by a run before.
+    foreach ($old in @([W]::Tops('ApplicationFrameWindow'))) { Log "a window left: $([W]::Info($old))"; WarnPress $old '^Don.t run$' | Out-Null; Start-Sleep -Seconds 1 }
+    $fromEx = $src -like 'a File Explorer*'
+    $dir = if ($fromEx) { $SrcDir } else { $PfDesk }
+    $leaves = @(NewItems $dir 'one file')
+    foreach ($leaf in $leaves) { [void]$made.Add((Join-Path $dir $leaf)) }
+    if ($fromEx) {
+      [G]::SetForegroundWindow($script:ExSrc) | Out-Null
+      Start-Sleep -Milliseconds 800
+      $p0 = ExSelect $script:ExSrc $leaves
+    } else {
+      Start-Sleep -Seconds 2
+      Pf item move @($leaves | ForEach-Object { Join-Path $PfDesk $_ }) --to Src | Out-Null
+      Start-Sleep -Milliseconds 1200
+      $p0 = FencePt 'Src' $leaves[0]
+      SelectPts @(, $p0)
+    }
+    $q = FencePt 'Apps' $web
+    if (-not $p0 -or -not $q) { Check "$($tag): the icons are there" $false "from $p0 to $q"; continue }
+    $ln = @(Get-Content (PfLogPath) -Encoding UTF8).Count
+    DragDrop $p0[0] $p0[1] $q[0] $q[1] | Out-Null
+    $w = WarnWin @()
+    Shot "W$n-question"
+    Check "$($tag): Windows asks before it starts the program" ($w -ne [IntPtr]::Zero) "$(if ($w -ne [IntPtr]::Zero) { [W]::Info($w) })"
+    if ($w -eq [IntPtr]::Zero) { RemoveItems $leaves; continue }
+    $answers = @()
+    for ($i = 0; $i -lt 3; $i++) { $answers += [int](Measure-Command { Pf fence list | Out-Null }).TotalMilliseconds; Start-Sleep -Milliseconds 200 }
+    if ($src -eq 'a File Explorer window') {
+      # A right-click on a fence's icon while the question is open.
+      $r0 = FencePt 'Src' $stay[0]
+      $sw = [Diagnostics.Stopwatch]::StartNew()
+      [G]::RClick($r0[0], $r0[1])
+      $menu = [IntPtr]::Zero
+      while ($sw.ElapsedMilliseconds -lt 4000 -and $menu -eq [IntPtr]::Zero) { $m = @([W]::Tops('#32768')); if ($m.Count) { $menu = $m[0] } else { Nap 20 } }
+      $menuMs = $sw.ElapsedMilliseconds
+      $rows = if ($menu -ne [IntPtr]::Zero) { @(MenuRows $menu).Count } else { 0 }
+      Check "$($tag): a right-click on a fence's icon opens its menu while the question is open" ($menu -ne [IntPtr]::Zero -and (WarnShows $w)) "the menu came after $menuMs ms with $rows rows; the question still shows: $(WarnShows $w)"
+      CloseMenus
+      if ($menu -ne [IntPtr]::Zero) {
+        # A second drag meanwhile. Windows runs one drag at a time: until the first drop's call
+        # is back no drag begins, from a second File Explorer window (onto Notepad as well,
+        # with no PecoFence in it: tried 2026-12-08) or from a fence. The files stay.
+        $two = @(NewItems $Into 'one file')
+        foreach ($leaf in $two) { [void]$made.Add((Join-Path $Into $leaf)); [void]$made.Add((Join-Path $PfDesk $leaf)) }
+        Start-Sleep -Milliseconds 1000
+        $s = (FenceGet Src).windowRect; $a = (FenceGet Apps).windowRect
+        $e = ExItem $script:ExTwo $two[0]
+        if ($e) { $p = ExPt $e; DragDrop $p[0] $p[1] ([int]($s.x + $s.w - 80)) ([int]($s.y + $s.h - 60)) | Out-Null }
+        Start-Sleep -Milliseconds 1200
+        $s1 = FencePt 'Src' $stay[1]
+        DragDrop $s1[0] $s1[1] ([int]($a.x + $a.w - 60)) ([int]($a.y + $a.h - 50)) | Out-Null
+        Start-Sleep -Milliseconds 1200
+        $stays = Test-Path -LiteralPath (Join-Path $Into $two[0])
+        Check "$($tag): no second drag begins while the drop is with Windows, the files stay" ($e -and $stays -and -not (ItemFence $two[0]) -and (ItemFence $stay[1]) -eq 'Src' -and (WarnShows $w)) "'$($two[0])' is still in its folder: $stays, in fence '$(ItemFence $two[0])'; '$($stay[1])' is in '$(ItemFence $stay[1])'; the question still shows: $(WarnShows $w)"
+      }
+    }
+    $mid = CallLines @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $ln)
+    Check "$($tag): PecoFence answers while the question is open, and the log has the call without its end" ((($answers | Measure-Object -Maximum).Maximum -lt 1000) -and $mid.began -eq 1 -and $mid.ended -eq 0 -and $mid.worst -lt 300 -and $mid.own -eq "$(-not $fromEx)") "the command line was answered in $($answers -join ', ') ms; calls begun $($mid.began) (own_loop $($mid.own)), ended $($mid.ended); the UI thread's longest wait: $($mid.worst) ms"
+    $pressed = WarnRun $w
+    $r = Received 'exe' 10
+    Start-Sleep -Milliseconds 800
+    # A click that waited for Windows' call (the build before) opens its menu now.
+    CloseMenus
+    if (WarnShows $w) { WarnPress $w '^Don.t run$' | Out-Null }
+    $end = CallLines @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $ln)
+    $got = @($r.args | ForEach-Object { LongP $_ })
+    $there = Test-Path -LiteralPath (Join-Path $dir $leaves[0])
+    if ($src -eq 'a File Explorer window' -and $two) {
+      # The call is back: the file of the second window can be dragged into a fence.
+      $e = ExItem $script:ExTwo $two[0]
+      if ($e) { $p = ExPt $e; DragDrop $p[0] $p[1] ([int]($s.x + $s.w - 80)) ([int]($s.y + $s.h - 60)) | Out-Null }
+      Start-Sleep -Milliseconds 1500
+      Check "$($tag): with the call back a file dragged from the second window goes into the fence" ((ItemFence $two[0]) -eq 'Src') "'$($two[0])' is in '$(ItemFence $two[0])'"
+    }
+    Check "$($tag): after 'Run anyway' the program got the file once, the file stays" ($pressed -and $r -and $r.runs -eq 1 -and $got.Count -eq 1 -and $got[0] -eq (LongP (Join-Path $dir $leaves[0])) -and $there -and $end.ended -eq 1 -and $end.worst -lt 300) "$(RecvText $r); the file is there: $there; Windows' Drop took $($end.took) ms; the UI thread's longest wait: $($end.worst) ms"
+    RemoveItems $leaves
+    ClearRecv
+    Start-Sleep -Seconds 1
+  }
+}
+
 if ($Part -eq 'X') { ExplorerOwn }
-if ($Part -in @('A', 'B', 'C', 'D', 'N', 'H')) { Case 'setup'; Setup }
+if ($Part -in @('A', 'B', 'C', 'D', 'N', 'H', 'W')) { Case 'setup'; Setup }
 # Right of the first four columns of 「桌面」, where its new icons go.
-if ($Part -eq 'C' -or $Part -eq 'D' -or $Part -eq 'N') { $script:ExSrc = ExOpen $SrcDir 340 420 540 450 }
+# Part W: a second window left of it, whose rows stay in view beside the first window.
+if ($Part -eq 'W') { $script:ExTwo = ExOpen $Into 0 430 336 420 }
+if ($Part -in @('C', 'D', 'N', 'W')) { $script:ExSrc = ExOpen $SrcDir 340 420 540 450 }
 if ($Part -eq 'A') { Matrix 'fence' }
 if ($Part -eq 'B') { Matrix 'inbox' }
 if ($Part -eq 'C') { Matrix 'explorer' }
 if ($Part -eq 'D') { foreach ($s in @('fence', 'inbox', 'explorer')) { ModDrops $s } }
 if ($Part -eq 'N') { NotepadDrops }
 if ($Part -eq 'H') { HeldDrops }
+if ($Part -eq 'W') { AskedDrops }
 if ($Part -eq 'R') { Recording }
 
 Case 'cleanup'

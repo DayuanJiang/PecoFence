@@ -772,10 +772,11 @@ pub fn is_archive_path(path: &Path) -> bool {
 /// starts the program inside the drop, and both wait for whatever keeps that file's open
 /// waiting: an antivirus that had not seen the file yet held a drop 2.9 s on a test PC, on
 /// the thread of the windows. Inside a call this thread runs its message loop, so the fences
-/// paint and answer meanwhile; the keys and the mouse stay in the queue (a drag that began in
-/// a fence has its loop on this thread, which waits for them) and are taken when the call
-/// has come back. The source of the drag waits for the call as before, and sees the target's
-/// questions as part of its own drag.
+/// paint and answer meanwhile. For a drag that began in a fence the keys and the mouse stay
+/// in the queue until the call has come back (its loop is on this thread and waits for
+/// them, [`calls_pump`]); for one from another program they are handled like the rest. The
+/// source of the drag waits for the call as before, and sees the target's questions as
+/// part of its own drag.
 pub struct ShortcutDropTarget {
     elsewhere: ElsewhereTarget,
     entered: bool,
@@ -848,7 +849,7 @@ impl ShortcutDropTarget {
         // button carried the drag from DragEnter/DragOver, not from Drop.
         let keys = keys | self.button;
         let target = self.elsewhere.target();
-        let _pump = crate::com::CallsPump::start_without_input();
+        let _pump = calls_pump();
         // SAFETY: one DragEnter per hover, balanced by Drop or DragLeave, on the target's
         // own thread through COM.
         let result = unsafe {
@@ -887,7 +888,14 @@ impl ShortcutDropTarget {
         self.elsewhere.drop_comes();
         let began = std::time::Instant::now();
         let target = self.elsewhere.target();
-        let _pump = crate::com::CallsPump::start_without_input();
+        let own_loop = OWN_DRAG_LOOPS.get() > 0;
+        // The line without the one after it: a Drop that has not come back. Its thread then
+        // stays, and the fences go on.
+        tracing::info!(
+            own_loop,
+            "drop on a program: Windows' Drop is called on the target's own thread (own_loop: the drag began in a fence, the keys and the mouse wait for the call)"
+        );
+        let _pump = calls_pump();
         // SAFETY: a successful DragEnter preceded this Drop; data lives through the call.
         let dropped = unsafe {
             target.Drop(
@@ -907,6 +915,25 @@ impl ShortcutDropTarget {
         Ok(DropEffect::from_raw(
             effect & allowed & (DROPEFFECT_COPY | DROPEFFECT_LINK) as u32,
         ))
+    }
+}
+
+thread_local! {
+    /// How many drag loops of our own run on this thread ([`do_drag_drop`]).
+    static OWN_DRAG_LOOPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The message loop this thread runs inside a call to a target of another thread. A drag
+/// that began in a fence has its loop on this thread, and that loop waits for the button to
+/// go up and for Esc: then the keys and the mouse stay in the queue (handled inside the
+/// call, the release never reached the loop and the drop came when the mouse next moved).
+/// A drag that began in another program has its loop there: every message is handled, so a
+/// click on a fence does not wait for Windows' call.
+fn calls_pump() -> Result<crate::com::CallsPump> {
+    if OWN_DRAG_LOOPS.get() > 0 {
+        crate::com::CallsPump::start_without_input()
+    } else {
+        crate::com::CallsPump::start()
     }
 }
 
@@ -1024,7 +1051,12 @@ impl DropHandler for HandsOn {
     ) -> DropEffect {
         let (mut effect, point) = (allowed, POINTL { x: pt.x, y: pt.y });
         // SAFETY: as above.
-        if unsafe { self.0.Drop(data, key_state, point, &mut effect) }.is_ok() {
+        let dropped = unsafe { self.0.Drop(data, key_state, point, &mut effect) };
+        tracing::debug!(
+            ok = dropped.is_ok(),
+            "drop on a program: Windows' Drop is back on the target's own thread"
+        );
+        if dropped.is_ok() {
             DropEffect::from_raw(effect)
         } else {
             DropEffect::None
@@ -1097,7 +1129,7 @@ fn elsewhere_thread(path: &Path, tell: &crate::com::StaSender<Bound>) {
 impl Drop for ShortcutDropTarget {
     fn drop(&mut self) {
         if self.entered {
-            let _pump = crate::com::CallsPump::start_without_input();
+            let _pump = calls_pump();
             // SAFETY: balance an entered hover when it leaves, is rejected or is cancelled.
             unsafe {
                 let _ = self.elsewhere.target().DragLeave();
@@ -1566,6 +1598,7 @@ pub fn do_drag_drop(
     );
     let source = skip_drop.map(|skip| new_drop_source(data, skip, describe));
     let mut effect: u32 = 0;
+    OWN_DRAG_LOOPS.set(OWN_DRAG_LOOPS.get() + 1);
     // SAFETY: valid HWND and interfaces; a null IDropSource asks the shell for its default one.
     let hr = unsafe {
         SHDoDragDrop(
@@ -1578,6 +1611,7 @@ pub fn do_drag_drop(
             &mut effect,
         )
     };
+    OWN_DRAG_LOOPS.set(OWN_DRAG_LOOPS.get().saturating_sub(1));
     if hr.is_err() {
         tracing::warn!(error = %windows_core::Error::from_hresult(hr), "SHDoDragDrop failed");
     }
