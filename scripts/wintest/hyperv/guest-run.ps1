@@ -179,7 +179,11 @@ try {
     # definitions and says so ("Update virus protection") over the corner where the steps read
     # PecoFence's notices; its window also takes the foreground and closes the taskbar's flyout of
     # hidden icons before a click on PecoFence's icon lands.
-    foreach ($app in 'Windows.SystemToast.SecurityAndMaintenance', 'Windows.Defender.SecurityCenter') {
+    # The same for OneDrive, which is ended as well: its "Turn On Windows Backup" notice comes a few
+    # minutes after a start, into the same corner.
+    Get-Process OneDrive -ErrorAction SilentlyContinue | Stop-Process -Force
+    Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' OneDrive -ErrorAction SilentlyContinue
+    foreach ($app in 'Windows.SystemToast.SecurityAndMaintenance', 'Windows.Defender.SecurityCenter', 'Microsoft.SkyDrive.Desktop') {
       $nk = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\$app"
       New-Item -Force $nk | Out-Null
       Set-ItemProperty $nk Enabled 0 -Type DWord
@@ -229,7 +233,9 @@ try {
       param($name, $atBoot)
       # The kit's own reset when it has one (newer kits also end Edge and left setup programs).
       if (Test-Path C:\pf\kit\ctl.ps1) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\pf\kit\ctl.ps1 reset | Out-Null }
-      Get-Process pecofence, pecofence-watchdog, pecofence-shell, pecofence-cli, notepad, msedge -ErrorAction SilentlyContinue | Stop-Process -Force
+      # Task Manager too: pf is an administrator in the guests, so it runs elevated there and the steps
+      # that started it (open-off-ui) cannot close it; left open it covers the next job's fences.
+      Get-Process pecofence, pecofence-watchdog, pecofence-shell, pecofence-cli, notepad, msedge, Taskmgr -ErrorAction SilentlyContinue | Stop-Process -Force
       Start-Sleep -Milliseconds 500
       $lo = 'C:\Users\pf\AppData\Local'; $ro = 'C:\Users\pf\AppData\Roaming'
       Remove-Item -Recurse -Force C:\pf\run, C:\pf\run.tar, "$lo\PecoFence", "$ro\PecoFence", "$ro\OpenFence" -ErrorAction SilentlyContinue

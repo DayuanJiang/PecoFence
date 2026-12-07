@@ -373,9 +373,12 @@ The guest runner:
 - with `--scale 150` sets the scale of pf's desktop before the first job (a restart), with
   `--uac` presses Esc at every UAC prompt the steps announce, as `uac.sh answer` does on a box
   (the suite's `uac` lines);
-- turns Windows Security's notices off for pf (a guest restored from a checkpoint says "Update
-  virus protection" over the corner where the steps read PecoFence's notices, and its window
-  closes the taskbar's flyout of hidden icons before a click on PecoFence's icon lands);
+- turns Windows Security's and OneDrive's notices off for pf and ends OneDrive (a guest restored
+  from a checkpoint says "Update virus protection", OneDrive "Turn On Windows Backup" a few
+  minutes after a start, both over the corner where the steps read PecoFence's notices, and
+  their window closes the taskbar's flyout of hidden icons before a click on PecoFence's icon
+  lands); between jobs it also ends Task Manager, which runs elevated there (pf is an
+  administrator) and which the steps that started it cannot close;
 - takes the age limit off pf's password when no PowerShell Direct session comes (it expires 42
   days after it was set, and the guest then stops at the sign-in screen): `Copy-VMFile`, which
   needs no account, puts a start-up script of the local Group Policy there, two restarts, about

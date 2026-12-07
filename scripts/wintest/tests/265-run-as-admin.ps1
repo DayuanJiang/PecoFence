@@ -356,7 +356,8 @@ if ($Part -match 'C') {
   Start-Sleep -Seconds 1
   # The checks come after the prompt: a failed one takes a picture, which the secure desktop refuses.
   Check 'fence list answers with the prompt up' ($txt -match 'Work' -and $ms -lt 5000) "$ms ms: $($txt.Substring(0, [Math]::Min(90, $txt.Length)))"
-  $hang = @(RaLog 'UI thread')
+  # The hang watch's own lines: other lines of the log name the UI thread too ("listed off the UI thread").
+  $hang = @(RaLog 'UI thread (still )?not responding')
   Check 'after 43 s at the prompt PecoFence is the same process and the hang watch wrote nothing' ($pids -eq "$pid0" -and $hang.Count -eq 0) "process $pids (was $pid0); hang watch lines: $($hang.Count)"
   Check 'refused after the wait: logged as a cancel' ($line -match 'run as administrator: cancelled') "$line"
 }

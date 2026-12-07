@@ -62,6 +62,10 @@ trap { PfTrap $_; continue }
 
 $ExtDir = "$PfRun\ext"
 $ExtClsid = '{7C0F1E5A-51B6-4E0C-9C55-70F5C0F3A167}'
+# An elevated process does not read the user's COM classes (Windows leaves HKCU\Software\Classes\CLSID
+# out above medium integrity): in an elevated job (part V, run-hyperv.sh --elevated) the class is
+# registered for the machine, or the elevated helper never loads the extension.
+$ExtCls = if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { 'HKLM' } else { 'HKCU' }
 $ExtParents = @('HKCU\Software\Classes\*', 'HKCU\Software\Classes\Directory')
 $ExtKeys = @(
   'HKCU\Software\Classes\*\shellex\ContextMenuHandlers\PfFaultTest',
@@ -80,16 +84,16 @@ function ExtRegister() {
   Copy-Item "$PfExtra\pf_shellext_fault.dll" $ExtDir -Force
   $script:ExtHad = @{}
   foreach ($k in $ExtParents) { $script:ExtHad[$k] = (RegHas $k) }
-  & reg.exe add "HKCU\Software\Classes\CLSID\$ExtClsid" /ve /d 'PecoFence fault test' /f | Out-Null
-  & reg.exe add "HKCU\Software\Classes\CLSID\$ExtClsid\InprocServer32" /ve /d "$ExtDir\pf_shellext_fault.dll" /f | Out-Null
-  & reg.exe add "HKCU\Software\Classes\CLSID\$ExtClsid\InprocServer32" /v ThreadingModel /d Apartment /f | Out-Null
+  & reg.exe add "$ExtCls\Software\Classes\CLSID\$ExtClsid" /ve /d 'PecoFence fault test' /f | Out-Null
+  & reg.exe add "$ExtCls\Software\Classes\CLSID\$ExtClsid\InprocServer32" /ve /d "$ExtDir\pf_shellext_fault.dll" /f | Out-Null
+  & reg.exe add "$ExtCls\Software\Classes\CLSID\$ExtClsid\InprocServer32" /v ThreadingModel /d Apartment /f | Out-Null
   foreach ($k in $ExtKeys) { & reg.exe add $k /ve /d $ExtClsid /f | Out-Null }
 }
 function ExtUnregister() {
   foreach ($k in $ExtKeys) { & reg.exe delete $k /f 2>$null | Out-Null }
-  & reg.exe delete "HKCU\Software\Classes\CLSID\$ExtClsid" /f 2>$null | Out-Null
+  & reg.exe delete "$ExtCls\Software\Classes\CLSID\$ExtClsid" /f 2>$null | Out-Null
   foreach ($k in $ExtParents) { if ($script:ExtHad -and -not $script:ExtHad[$k]) { & reg.exe delete $k /f 2>$null | Out-Null } }
-  return @(@($ExtKeys) + @("HKCU\Software\Classes\CLSID\$ExtClsid") | Where-Object { RegHas $_ }).Count
+  return @(@($ExtKeys) + @("$ExtCls\Software\Classes\CLSID\$ExtClsid") | Where-Object { RegHas $_ }).Count
 }
 # A switch file beside the DLL; no text: the switch is off.
 function ExtSet($file, $text = '') { if ($text) { Set-Content "$ExtDir\$file" $text -Encoding ASCII } else { Remove-Item "$ExtDir\$file" -ErrorAction SilentlyContinue } }
