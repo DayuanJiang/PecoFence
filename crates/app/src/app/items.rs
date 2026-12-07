@@ -71,7 +71,7 @@ pub(super) fn open_detached(
     what: &'static str,
     done: impl FnOnce(&windows_core::Result<()>) + Send + 'static,
 ) {
-    let (target, owner) = (target.into(), owner.map(open_owner));
+    let (target, owner) = (target.into(), owner.map(|at| open_owner(at, None)));
     let under_way = OpenUnderWay::new();
     let spawned = std::thread::Builder::new()
         .name("pecofence-open".into())
@@ -101,8 +101,8 @@ pub(super) fn open_detached(
 /// own (the target is gone) and the UAC prompt of a program that asks for administrator
 /// rights, which is in front only with an owner that belongs to the foreground window or is
 /// it (`OpenOwner`). Made on the UI thread; it goes with the open's thread.
-pub(super) fn open_owner(fallback: HWND) -> window::OpenOwner {
-    let owner = window::OpenOwner::new(fallback);
+pub(super) fn open_owner(fallback: HWND, from: Option<HWND>) -> window::OpenOwner {
+    let owner = window::OpenOwner::new(fallback, from);
     tracing::info!(
         of_front = owner.of_front(),
         took_front = owner.took_front(),
@@ -1491,6 +1491,7 @@ impl App {
         let owner = open_owner(
             self.window_for(fence)
                 .map_or(self.control.hwnd(), |w| w.hwnd()),
+            None,
         );
         let done = self.launches_done.clone();
         let control = self.control.hwnd().0 as isize;
@@ -2296,7 +2297,14 @@ impl App {
         let front = desktop::class_name(desktop::foreground_window());
         let of_peek = self.peek.is_some()
             && (front == crate::peek::PEEK_CLASS || front == crate::peek_search::SEARCH_CLASS);
-        let owner = open_owner(self.control.hwnd());
+        // Where the open is asked from: the Peek's window in front, else the icon's fence.
+        let from = if of_peek {
+            Some(desktop::foreground_window())
+        } else {
+            let fence = item.as_ref().map(|(_, fence)| *fence);
+            fence.and_then(|f| self.window_for(f)).map(|w| w.hwnd())
+        };
+        let owner = open_owner(self.control.hwnd(), from);
         if of_peek && owner.of_front() {
             let ending = self.peek.as_ref().is_some_and(|p| p.is_closing());
             let took = ending && window::open_owner_stands_alone(owner.hwnd());

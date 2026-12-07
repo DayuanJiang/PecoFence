@@ -501,8 +501,9 @@ pub struct OpenOwner {
 impl OpenOwner {
     /// `fallback`: the owner when the hidden window cannot be made; the hidden window is at
     /// its place, so that a box Windows places by its owner comes up where it did with
-    /// `fallback` as the owner.
-    pub fn new(fallback: HWND) -> Self {
+    /// `fallback` as the owner. `from`: the window the open is asked from, for a fallback
+    /// that is not on screen: the hidden window is at the same place of that window's monitor.
+    pub fn new(fallback: HWND, from: Option<HWND>) -> Self {
         let class = to_wide("STATIC");
         // SAFETY: plain FFI calls; the class name outlives them. The window is of a system
         // class, whose window procedure destroys it on WM_CLOSE.
@@ -512,6 +513,30 @@ impl OpenOwner {
                 !front.0.is_null() && GetWindowThreadProcessId(front, None) == GetCurrentThreadId();
             let mut at = RECT::default();
             let _ = GetWindowRect(fallback, &mut at);
+            // A fallback that is not on screen (PecoFence's control window, at the primary
+            // monitor's corner) has no place a person knows. The hidden window is then at the
+            // corner of the monitor the open is asked from: the monitor of `from` (the fence
+            // of the icon, the Peek's search box), else the pointer's. Windows puts its "open
+            // with" window in the middle of its owner's monitor: for an icon on a second
+            // monitor it stood on the primary one. (The window in front does not say the
+            // monitor: a fence is never the active window.)
+            if !IsWindowVisible(fallback).as_bool() {
+                let mut pointer = POINT::default();
+                let _ = GetCursorPos(&mut pointer);
+                let monitor = match from {
+                    Some(from) => MonitorFromWindow(from, MONITOR_DEFAULTTONEAREST as u32),
+                    None => MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST as u32),
+                };
+                if let Some(on) = crate::monitors::query(monitor) {
+                    let (width, height) = (at.right - at.left, at.bottom - at.top);
+                    at = RECT {
+                        left: on.bounds.left,
+                        top: on.bounds.top,
+                        right: on.bounds.left + width,
+                        bottom: on.bounds.top + height,
+                    };
+                }
+            }
             let hidden = CreateWindowExW(
                 WS_EX_TOOLWINDOW as u32,
                 PCWSTR(class.as_ptr()),
@@ -525,6 +550,14 @@ impl OpenOwner {
                 None,
                 None,
                 None,
+            );
+            let (x, y, asked_from) = (at.left, at.top, from.is_some());
+            tracing::debug!(
+                x,
+                y,
+                asked_from,
+                made = !hidden.0.is_null(),
+                "open: the hidden owner's place (a fallback that is not on screen: the corner of the monitor the open is asked from)"
             );
             if hidden.0.is_null() {
                 return Self {
@@ -559,9 +592,64 @@ impl OpenOwner {
     }
 }
 
+/// The longest the hidden window of an [`OpenOwner`] stays after the open's call has come
+/// back, and how often its thread looks.
+const OPEN_OWNER_BOUND: std::time::Duration = std::time::Duration::from_secs(3);
+const OPEN_OWNER_LOOK: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// A window of another program is in front.
+fn other_program_in_front() -> bool {
+    // SAFETY: plain FFI calls; the out-pointer is a local.
+    unsafe {
+        let (front, mut pid) = (GetForegroundWindow(), 0u32);
+        GetWindowThreadProcessId(front, Some(&mut pid));
+        !front.0.is_null() && pid != GetCurrentProcessId()
+    }
+}
+
 impl Drop for OpenOwner {
+    /// The hidden window closes when a window of another program is in front: the program
+    /// that was opened, or Windows' "open with" window. That window is a program of its own,
+    /// which the call gives no handle of. It is running when the call comes back and reads
+    /// the owner's monitor before its window is there, 134 to 853 ms later (measured, 36
+    /// opens): with the owner closed when the call came back it stood on the primary monitor
+    /// 7 times in 24 for an owner on a second monitor, with the owner closed once it was in
+    /// front, 0 in 12. An open that brings nothing to the front has the owner for
+    /// [`OPEN_OWNER_BOUND`]. With the opened program in front already, the owner closes at
+    /// once, as before.
     fn drop(&mut self) {
-        if self.hidden {
+        if !self.hidden {
+            return;
+        }
+        // A hidden window that is in front itself (it took the foreground for a Peek search
+        // row) closes at once as well: while it stays, the keys go to nothing.
+        // SAFETY: plain FFI call.
+        let in_front = unsafe { GetForegroundWindow() } == self.hwnd();
+        if in_front || other_program_in_front() {
+            post_message(self.hwnd(), WM_CLOSE as u32, 0, 0);
+            return;
+        }
+        let hwnd = self.hwnd;
+        let later = std::thread::Builder::new()
+            .name("pecofence-open-owner".into())
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                let began = std::time::Instant::now();
+                let mut other = false;
+                while !other && began.elapsed() < OPEN_OWNER_BOUND {
+                    std::thread::sleep(OPEN_OWNER_LOOK);
+                    other = other_program_in_front();
+                }
+                let ms = began.elapsed().as_millis() as u64;
+                tracing::debug!(
+                    ms,
+                    other,
+                    "open: the hidden owner stayed until another program's window was in front (other), or for its longest time"
+                );
+                post_message(HWND(hwnd as *mut core::ffi::c_void), WM_CLOSE as u32, 0, 0);
+            });
+        if let Err(error) = later {
+            tracing::warn!(%error, "open: no thread to close the hidden owner later; it closes now");
             post_message(self.hwnd(), WM_CLOSE as u32, 0, 0);
         }
     }

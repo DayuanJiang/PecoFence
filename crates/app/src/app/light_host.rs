@@ -1304,7 +1304,10 @@ impl pecofence_plugin_host::Host for AppHost {
                 // (`open_owner`: the UAC prompt of an item that asks for administrator rights).
                 let (path, owner) = self.on_ui(move |app| {
                     let at = (app.window_for(fence)).map_or(app.control.hwnd(), |w| w.hwnd());
-                    Ok((app.launch_path(fence, &id)?, super::items::open_owner(at)))
+                    Ok((
+                        app.launch_path(fence, &id)?,
+                        super::items::open_owner(at, None),
+                    ))
                 })?;
                 let _under_way = super::items::OpenUnderWay::new();
                 let _sta = pecofence_platform::com::OleGuard::init();
@@ -1329,7 +1332,7 @@ impl pecofence_plugin_host::Host for AppHost {
                 let owner = self.on_ui(move |app| {
                     Ok(app
                         .window_for(fence)
-                        .map(|w| super::items::open_owner(w.hwnd())))
+                        .map(|w| super::items::open_owner(w.hwnd(), None)))
                 })?;
                 let owner = owner.as_ref().map(|o| o.hwnd());
                 let _under_way = super::items::OpenUnderWay::new();

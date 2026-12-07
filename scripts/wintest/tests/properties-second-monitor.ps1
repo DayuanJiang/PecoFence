@@ -12,11 +12,11 @@
 #   icons selected, for 属性 in the icon menu, for a loose icon of 「桌面」 arranged like the desktop,
 #   for 属性 in the menu of a Peek search row, and for an icon on the primary monitor.
 # Also written down and checked: the question of Shift+Delete on a file (a window of
-# pecofence.exe) stands on the monitor it was asked from. With --var Ow=1 the same for Windows'
-# "open with" window for a file of no known type: it FAILS today, the window stands in the middle
-# of the primary monitor (Windows puts it on the monitor of the open's owner; the hidden window
-# PecoFence gives an open as its owner stands at the primary monitor's corner and is closed as soon
-# as the call has come back; File Explorer's stands on the monitor of its folder window). With S the primary monitor's scale is changed after the sign-in: a program
+# pecofence.exe) and Windows' "open with" window for a file of no known type stand on the monitor
+# they were asked from (Windows puts "open with" on the monitor of the open's owner, which for
+# PecoFence is a hidden window: it stood at the primary monitor's corner and was closed as soon as
+# the call had come back; now it stands on the monitor of the icon's fence until another program's
+# window is in front, crates/platform/src/window.rs, OpenOwner). With S the primary monitor's scale is changed after the sign-in: a program
 # started afterwards has the new scale as its system DPI, and the sheet stood right before as well.
 # Needs a box whose user is on the console session with two virtual monitors of different scale:
 #   WINTEST_NO_RDP=1 run.sh --box <console box> --var First=2560x1440@150 --var Second=1600x900@125 hyperv/vdd-two-monitors.ps1
@@ -202,7 +202,6 @@ function Cases($tag) {
   [G]::Press(0x1B); Start-Sleep -Milliseconds 1200
 
   # A file of no known type: Windows asks which program opens it, in a window of its own program.
-  if ($Ow) {
   $odd = ItemPt 'PO' 'pm odd.pmodd'; Move2 $odd[0] $odd[1]; [Mon2]::Click($odd[0], $odd[1], $false); [Mon2]::Click($odd[0], $odd[1], $false)
   # (The window is found as the window in front: a list of the top-level windows does not have it.)
   $ow = WaitTop { $h = [L]::GetForegroundWindow(); if ([W]::ProcOf($h) -eq 'OpenWith') { $h } } 12
@@ -210,7 +209,6 @@ function Cases($tag) {
   OnMon "$tag O Windows' open-with window for a file of no known type" $ow $MonB
   [G]::Press(0x1B); Start-Sleep -Milliseconds 800
   Get-Process OpenWith -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 800
-  }
 
   # 属性 in the menu of a Peek search row, Peek asked for with the pointer on the second monitor.
   Move2 $midX $midY; PeekKey; Start-Sleep -Milliseconds 900

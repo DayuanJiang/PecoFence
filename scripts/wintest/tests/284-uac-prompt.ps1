@@ -260,8 +260,11 @@ Case 'afterwards'
 Start-Sleep -Seconds 1
 $pidNow = @(Get-Process pecofence -ErrorAction SilentlyContinue | ForEach-Object Id) -join ','
 Check 'PecoFence is the same process' ($pidNow -eq "$UaPid") "process $pidNow (was $UaPid)"
-# The hidden window an open hands Windows as the owner goes when the open has ended.
-$left = [Uac284]::Count($UaPid, 'Static')
+# The hidden window an open hands Windows as the owner goes when a window of another program is in
+# front, 3 s after the open at the latest (Windows' "open with" window looks at it after the call
+# has come back).
+$left = 1
+for ($i = 0; $i -lt 16 -and $left; $i++) { Start-Sleep -Milliseconds 500; $left = [Uac284]::Count($UaPid, 'Static') }
 Check 'no hidden owner window is left' ($left -eq 0) "windows of the class Static in PecoFence: $left"
 $said = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'open: the owner of what Windows shows' })
 $lost = @($said | Where-Object { $_ -match 'of_front=false' -and $_ -match 'took_front=false' })
