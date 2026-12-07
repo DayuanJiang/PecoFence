@@ -435,6 +435,16 @@ pub struct FenceViewState {
     /// The pictures of `image=` rows decoded (the newest last, a few kept): their key (path,
     /// modification time and size), None when the file could not be decoded.
     pub(super) script_images: Vec<(String, Option<Image>)>,
+    /// The keys of the pictures worker threads are decoding (`hold_script_for_pictures`), and
+    /// where the workers leave them for `take_script_pictures`.
+    pub(super) script_decoding: Vec<String>,
+    pub(super) script_decoded: ScriptPictures,
+    /// New rows that wait for their pictures while the rows before them stay on screen: the
+    /// rows, the keys of the pictures they wait for, and since when rows have waited.
+    pub(super) script_waiting: Option<(ScriptView, Vec<String>, Instant)>,
+    /// The fence whose rows `script` are: new rows of the same fence can wait for their
+    /// pictures, another tab's rows take the place at once.
+    pub(super) script_of: FenceId,
     /// How the rows of the script scroll, as last drawn (the offset is `scroll_y`).
     pub(super) script_scroll: ScriptScrollState,
     /// The glide running was started by a script following a line: its end does not light up
@@ -876,6 +886,9 @@ pub struct FenceViewState {
     pub(super) placing: bool,
     pub(super) behavior: Rc<Behavior>,
 }
+
+/// Pictures of script and plugin rows on their way from the worker threads to the window.
+pub(super) type ScriptPictures = std::sync::Arc<std::sync::Mutex<Vec<(String, Option<Image>)>>>;
 
 impl FenceViewState {
     /// Posts `msg` with `wparam` to this window from the compositor's callback thread.

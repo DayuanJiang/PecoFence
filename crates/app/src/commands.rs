@@ -106,6 +106,9 @@ pub const WM_APP_NAME_BOX_SHOWN: u32 = msg::WM_APP + 24;
 /// A mouse press anywhere while a fence is zoomed (`fence_window/zoom.rs`; lParam the screen
 /// point, x in the low word and y in the high word).
 pub const WM_APP_ZOOM_PRESS: u32 = msg::WM_APP + 45;
+/// To a fence window: a worker thread has decoded the pictures of script or plugin rows that
+/// wait for them (`FenceViewState::take_script_pictures`).
+pub const WM_APP_SCRIPT_PICTURE: u32 = msg::WM_APP + 50;
 
 /// What a file drop does with the dropped paths (Explorer's Move / Copy / Create shortcut, the
 /// effect the drop target reported).
