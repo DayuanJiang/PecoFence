@@ -2059,7 +2059,7 @@ impl App {
                     i.offer(id).is_some() && !self.plugin(id).is_some_and(|p| p.local_source)
                 }) {
                     let url = list::page_url(&index.commit, id);
-                    let _ = pecofence_platform::shell::shell_execute(Path::new(&url), None, None);
+                    super::items::open_detached(url, None, "plugin page", |_| ());
                 }
             }
             _ => {}

@@ -975,8 +975,7 @@ impl App {
         }
         if refused {
             tracing::info!("startup switch kept by Windows; opening Windows' Startup settings");
-            let _ =
-                shell::shell_execute(std::path::Path::new("ms-settings:startupapps"), None, None);
+            super::items::open_detached("ms-settings:startupapps", None, "startup apps", |_| ());
         }
     }
 
@@ -1240,7 +1239,7 @@ impl App {
                         .spawn();
                 }
                 Some("openThemeGuide") => {
-                    let _ = shell::shell_execute(Path::new(THEME_GUIDE_URL), None, None);
+                    super::items::open_detached(THEME_GUIDE_URL, None, "theme guide", |_| ());
                 }
                 // 查找设置 in a Chinese interface: the pinyin of the page's Chinese characters.
                 Some("pinyin") => {
@@ -1454,11 +1453,11 @@ impl App {
                 ) => self.on_plugin_action(name, &v),
                 Some("openRepository") => {
                     let url = pecofence_core::brand::REPOSITORY_URL;
-                    let _ = shell::shell_execute(std::path::Path::new(url), None, None);
+                    super::items::open_detached(url, None, "repository", |_| ());
                 }
                 Some("openCliDocs") => {
                     let url = pecofence_core::brand::CLI_DOCS_URL;
-                    let _ = shell::shell_execute(std::path::Path::new(url), None, None);
+                    super::items::open_detached(url, None, "command line guide", |_| ());
                 }
                 _ => {}
             },

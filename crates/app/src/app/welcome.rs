@@ -1118,7 +1118,7 @@ impl App {
         };
         let url = format!("https://pecofence.jiang.jp/{dir}manual/{anchor}");
         tracing::info!(%url, "opening the manual");
-        let _ = shell::shell_execute(Path::new(&url), None, None);
+        super::items::open_detached(url, None, "manual", |_| ());
     }
 }
 

@@ -1019,10 +1019,12 @@ impl App {
         let mut refresh = row.refresh;
         match row.action {
             Some(RowAction::Href(_)) | Some(RowAction::Open(_)) => {
-                if let Some((_, path)) = &opens
-                    && let Err(e) = shell::shell_execute(path, None, owner)
-                {
-                    tracing::warn!(%fence, what = kind, error = %e, "script row: open failed");
+                if let Some((_, path)) = opens {
+                    super::items::open_detached(path, owner, "script row", move |opened| {
+                        if let Err(e) = opened {
+                            tracing::warn!(%fence, what = kind, error = %e, "script row: open failed");
+                        }
+                    });
                 }
             }
             Some(RowAction::Run { program, args }) => {
@@ -1055,9 +1057,14 @@ impl App {
                     // A program that asks for administrator rights (Task Manager) starts only
                     // through the shell, which shows Windows' prompt.
                     Err(e) if e.raw_os_error() == Some(740) && args.is_empty() => {
-                        let started =
-                            shell::shell_execute(std::path::Path::new(&program), None, owner);
-                        tracing::info!(%fence, ok = started.is_ok(), "script row: program started through the shell (administrator)");
+                        super::items::open_detached(
+                            program,
+                            owner,
+                            "script row program",
+                            move |started| {
+                                tracing::info!(%fence, ok = started.is_ok(), "script row: program started through the shell (administrator)");
+                            },
+                        );
                     }
                     Err(e) => {
                         tracing::warn!(%fence, error = %e, "script row: program did not start")
@@ -1401,16 +1408,21 @@ impl App {
             return;
         };
         let owner = self.window_for(fence).map(|w| w.hwnd());
-        let opened = shell::shell_execute(std::path::Path::new(&address), None, owner);
         // The address itself stays out of the log: it is the user's.
-        tracing::info!(
-            %fence,
-            line,
-            chars = address.len(),
-            https = address.to_ascii_lowercase().starts_with("https://"),
-            ok = opened.is_ok(),
-            "note link opened in the browser"
+        let (chars, https) = (
+            address.len(),
+            address.to_ascii_lowercase().starts_with("https://"),
         );
+        super::items::open_detached(address, owner, "note link", move |opened| {
+            tracing::info!(
+                %fence,
+                line,
+                chars,
+                https,
+                ok = opened.is_ok(),
+                "note link opened in the browser"
+            );
+        });
     }
 
     /// The editor closed: its text replaces the note's (line breaks stored as `\n`).

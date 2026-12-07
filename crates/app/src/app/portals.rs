@@ -553,8 +553,13 @@ impl App {
             self.refresh_portals_in(std::slice::from_ref(&dir));
             return;
         }
-        let ok = open_folder_in_explorer(&dir);
-        tracing::info!(fence = %fence, by, place = shell::path_place(&dir), ok, "folder opened in Explorer");
+        // On a thread of its own: Explorer is asked through `ShellExecuteEx`, which comes back
+        // only once it has taken the folder (`open_detached`).
+        std::thread::spawn(move || {
+            let _ole = pecofence_platform::com::OleGuard::init();
+            let ok = open_folder_in_explorer(&dir);
+            tracing::info!(fence = %fence, by, place = shell::path_place(&dir), ok, "folder opened in Explorer");
+        });
     }
 
     /// The forward button: into the folder the last up left (a subfolder, or the folder that

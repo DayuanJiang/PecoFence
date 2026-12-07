@@ -1994,11 +1994,17 @@ impl App {
                     .smart_spec(fence)
                     .map(|s| s.folders.clone())
                     .unwrap_or_default();
-                let opened = dirs
-                    .iter()
-                    .filter(|d| super::portals::open_folder_in_explorer(std::path::Path::new(d)))
-                    .count();
-                tracing::info!(%fence, folders = dirs.len(), opened, "smart fence: its folders opened in Explorer");
+                // On a thread of its own, one after the other (`open_detached`).
+                std::thread::spawn(move || {
+                    let _ole = pecofence_platform::com::OleGuard::init();
+                    let opened = dirs
+                        .iter()
+                        .filter(|d| {
+                            super::portals::open_folder_in_explorer(std::path::Path::new(d))
+                        })
+                        .count();
+                    tracing::info!(%fence, folders = dirs.len(), opened, "smart fence: its folders opened in Explorer");
+                });
             }
             CMD_FENCE_SMART_EVERYTHING => self.start_or_install_everything("fence menu"),
             c if (CMD_FENCE_SHOW_FOLDER..CMD_FENCE_SHOW_FOLDER + 4).contains(&c) => {

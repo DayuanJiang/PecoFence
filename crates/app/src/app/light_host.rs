@@ -1295,6 +1295,19 @@ impl pecofence_plugin_host::Host for AppHost {
             "folder.write" | "folder.writeBytes" | "folder.mkdir" | "folder.trash" => {
                 self.folder_change(fence, name, &args)
             }
+            // Windows is asked on this thread, the call's own: `ShellExecuteEx` comes back only
+            // once the program has started or a box of Windows is answered, and on the UI thread
+            // no fence did anything until then. The UI thread only says which item it is.
+            "launch.open" => {
+                let id = arg(0);
+                let path = self.on_ui(move |app| app.launch_path(fence, &id))?;
+                let _sta = pecofence_platform::com::OleGuard::init();
+                let _loads = pecofence_platform::shell_menu::LoadWatch::new("Launch");
+                let began = Instant::now();
+                let opened = pecofence_platform::shell::shell_execute(&path, None, None);
+                tracing::info!(%fence, id = arg(0), ok = opened.is_ok(), kind = pecofence_platform::shell::log_ext(&path), ms = began.elapsed().as_millis() as u64, "launcher item opened");
+                opened.map(|_| Value::Null).map_err(|e| e.to_string())
+            }
             n if n.starts_with("launch.") => {
                 let name = name.to_string();
                 self.on_ui(move |app| app.launch_call(fence, &name, &args))
@@ -1305,12 +1318,16 @@ impl pecofence_plugin_host::Host for AppHost {
                 } else {
                     "taskmgr.exe".into()
                 };
-                self.on_ui(move |app| {
-                    let owner = app.window_for(fence).map(|w| w.hwnd());
-                    let opened = pecofence_platform::shell::shell_execute(Path::new(&target), None, owner);
-                    tracing::info!(%fence, ok = opened.is_ok(), "plugin opened a page or Task Manager");
-                    opened.map(|_| Value::Null).map_err(|e| e.to_string())
-                })
+                // The owner of a box Windows shows for it: the plugin's fence, as before.
+                let owner =
+                    self.on_ui(move |app| Ok(app.window_for(fence).map(|w| w.hwnd().0 as isize)))?;
+                let owner = owner.map(|h| HWND(h as *mut core::ffi::c_void));
+                let _sta = pecofence_platform::com::OleGuard::init();
+                let began = Instant::now();
+                let opened =
+                    pecofence_platform::shell::shell_execute(Path::new(&target), None, owner);
+                tracing::info!(%fence, ok = opened.is_ok(), ms = began.elapsed().as_millis() as u64, "plugin opened a page or Task Manager");
+                opened.map(|_| Value::Null).map_err(|e| e.to_string())
             }
             "media.current" => self.media_current(fence),
             "media.control" => Ok(json!(self.media.control(&arg(0), self.control)?)),

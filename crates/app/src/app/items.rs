@@ -44,6 +44,44 @@ pub(super) fn run_shell_paste(job: &ShellPaste) -> dragdrop::DropEffect {
     })
 }
 
+/// Hands `target` (a file, a folder, a web address, a `ms-settings:` page) to Windows on a
+/// thread of its own, as an icon's double-click is (`App::start_launch`). `ShellExecuteEx`
+/// comes back only once the program has started, or once a box of Windows is answered (the
+/// target is gone, the program asks for administrator rights), and inside a command on the
+/// UI thread no fence did anything until then (418 ms for the manual on a test box; a box
+/// left open: for as long as it stood). `owner` owns such a box, as it did before. `what`
+/// names the caller in the log; `done` gets the outcome on that thread (the caller's own
+/// log line).
+pub(super) fn open_detached(
+    target: impl Into<PathBuf>,
+    owner: Option<HWND>,
+    what: &'static str,
+    done: impl FnOnce(&windows_core::Result<()>) + Send + 'static,
+) {
+    let (target, owner) = (target.into(), owner.map(|h| h.0 as isize));
+    let spawned = std::thread::Builder::new()
+        .name("pecofence-open".into())
+        .spawn(move || {
+            // The shell's verbs and the programs' own handlers want an STA.
+            let _sta = pecofence_platform::com::OleGuard::init();
+            let began = Instant::now();
+            let owner = owner.map(|h| HWND(h as *mut core::ffi::c_void));
+            let opened = shell::shell_execute(&target, None, owner);
+            tracing::info!(
+                what,
+                ok = opened.is_ok(),
+                error = opened.as_ref().err().map(|e| e.to_string()),
+                owned = owner.is_some(),
+                ms = crate::share_log::millis(began.elapsed()),
+                "open: Windows was asked on a thread of its own and has answered (ms: until the program had started or a box of Windows was closed)"
+            );
+            done(&opened);
+        });
+    if let Err(e) = spawned {
+        tracing::warn!(what, error = %e, "open: no thread for it; nothing was opened");
+    }
+}
+
 /// A launch that ended on its worker thread (`App::start_launch`).
 pub(super) struct Launched {
     /// The fence item and the fence it was opened from; None for a path that is no item (a row

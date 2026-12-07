@@ -213,9 +213,14 @@ impl App {
         }
         if download && cell == 0 {
             let owner = self.window_for(fence).map(|w| w.hwnd());
-            let path = std::path::Path::new(WEBVIEW2_DOWNLOAD);
-            let ok = shell::shell_execute(path, None, owner).is_ok();
-            tracing::info!(%fence, ok, "web plugin: the WebView2 download page opened");
+            super::items::open_detached(
+                WEBVIEW2_DOWNLOAD,
+                owner,
+                "WebView2 download",
+                move |opened| {
+                    tracing::info!(%fence, ok = opened.is_ok(), "web plugin: the WebView2 download page opened");
+                },
+            );
         } else {
             tracing::info!(%fence, "web plugin: 重新加载, the page starts again");
             self.web_pages.stopped.remove(&fence);
