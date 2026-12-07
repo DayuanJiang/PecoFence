@@ -2367,6 +2367,9 @@ impl App {
                             // (WM_QUERYENDSESSION saved and showed the icons). Staying makes
                             // Windows wait, then kill it and report a hang.
                             tracing::info!(close_app = lparam & 1 != 0, "session ending: quitting");
+                            if lparam & 1 == 0 {
+                                items::session_ends_now();
+                            }
                             // Windows may end the process any time from here: the line
                             // that says why is in the file first.
                             pecofence_core::log_file::written(pecofence_core::log_file::LINE_WAIT);

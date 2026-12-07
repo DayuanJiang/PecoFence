@@ -114,6 +114,17 @@ pub(super) fn open_owner(fallback: HWND) -> window::OpenOwner {
 /// How many opens are with Windows on a thread of their own (`OpenUnderWay`).
 static OPENS_UNDER_WAY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// The Windows session ends (a sign-out, a shutdown or a restart; not a request to close this
+/// program alone, as a package update makes): the exit waits for no open then. Windows ends
+/// every program of the session, the opened one as well, and a process that stayed would be
+/// one more for it to end.
+static SESSION_ENDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `WM_ENDSESSION` came for the end of the session itself.
+pub(super) fn session_ends_now() {
+    SESSION_ENDS.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// An open that is with Windows on a thread of its own, from the click until the call is
 /// back: the exit waits for these (`wait_for_opens`).
 pub(super) struct OpenUnderWay(());
@@ -131,9 +142,18 @@ impl Drop for OpenUnderWay {
     }
 }
 
-/// How many opens are with Windows on their threads right now.
+/// How many opens the exit stays for: the ones with Windows on their threads right now; none
+/// when the session ends (the line says how many are left to Windows then).
 pub(super) fn opens_under_way() -> usize {
-    OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst)
+    let opens = OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst);
+    if opens > 0 && SESSION_ENDS.load(std::sync::atomic::Ordering::SeqCst) {
+        tracing::info!(
+            opens,
+            "exit: the session ends; the opens that are still with Windows are not waited for (Windows ends the session's programs, and a process that stayed would hold nothing back)"
+        );
+        return 0;
+    }
+    opens
 }
 
 impl App {
@@ -163,9 +183,12 @@ impl App {
         // Their browsers close with them, as when the user closes these windows.
         self.settings = None;
         self.smart_editor = None;
+        // The helper gets no further request and ends itself: at once when it is idle, one
+        // with a copy running or a prompt up when that is through.
+        self.shell_host.borrow_mut().retire_all("PecoFence ends");
         let windows = window::destroy_thread_windows("PecoFence.");
         tracing::info!(
-            opens = opens_under_way(),
+            opens = OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst),
             new_version,
             windows,
             ms = began.elapsed().as_millis() as u64,
@@ -183,6 +206,9 @@ impl App {
 pub(crate) fn wait_for_opens(limit: Duration) -> bool {
     let began = Instant::now();
     let at_first = OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst);
+    if SESSION_ENDS.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
     // With this thread's messages taken: Windows calls into the owner's thread while it
     // starts the program, and an exit that only slept kept the open waiting to the limit.
     window::pump_while(

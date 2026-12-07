@@ -1154,6 +1154,14 @@ impl ShellHost {
         self.shared.lock().off
     }
 
+    /// No helper gets a further request: each ends itself when it is idle (`Helper::retire`).
+    pub fn retire_all(&mut self, reason: &'static str) {
+        let mut state = self.shared.lock();
+        for helper in state.helpers.iter_mut().filter(|h| !h.retired) {
+            helper.retire(reason);
+        }
+    }
+
     /// The tray menu's 「恢复右键菜单里的 Windows 菜单项」: the deaths are forgotten and a helper
     /// starts, without a prewarm.
     pub fn turn_on(&mut self) {

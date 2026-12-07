@@ -20,7 +20,8 @@
 #      is kept from opening for some seconds, assets\hold-open.ps1): the fences, the tray icon and
 #      every window go at once, the end's line is in the log and the name is given up, and only
 #      the process stays until the program has started. A PecoFence started in that time starts as
-#      any other: its own helper and watchdog, the same fences; also with the log held by a viewer
+#      any other: its own helper and watchdog, the same fences; also with the log held by a viewer.
+#      At the end of the Windows session itself the process does not stay
 # Parts B, N and L need "scripts/wintest/uac.sh answer <box> Escape &" on the dev box beside the run (the
 # prompt is on the secure desktop). On a build before the change the checks marked (new) fail.
 trap { PfTrap $_; continue }
@@ -430,7 +431,9 @@ function OuMs($line, $from) {
 function OuPlace([string]$name) { return (Crop $name 100 90 1240 470) }
 
 # One quit while an open is still inside Windows (the opened program's file is kept from opening for $holdMs,
-# assets\hold-open.ps1). $way: 'a row' or 'an icon'; $by: 'the tray menu' or 'the session end'; $again: '' or how
+# assets\hold-open.ps1). $way: 'a row' or 'an icon'; $by: 'the tray menu', 'a request to close' (WM_ENDSESSION with
+# ENDSESSION_CLOSEAPP, as a package update and the kit's PfQuit send it) or 'the end of the session' (WM_ENDSESSION
+# without it, as a sign-out sends it: the exit does not wait then); $again: '' or how
 # PecoFence is started again while the old process still waits: 'plain', or 'viewer' with the log held by a
 # program that does not let it be renamed, as a log viewer does (the new start can only copy it then).
 # -Settings: the settings window is open when PecoFence quits.
@@ -463,8 +466,9 @@ function OuQuitRound([string]$q, [string]$way, [string]$by, [int]$holdMs, [strin
   if ($by -eq 'the tray menu') { $asked = [bool](TrayPick '^Exit PecoFence') }
   else {
     $r = [IntPtr]::Zero; $h = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
-    [G]::SendMessageTimeoutW($h, 0x11, [IntPtr]0, [IntPtr]1, 2, 5000, [ref]$r) | Out-Null
-    [G]::SendMessageTimeoutW($h, 0x16, [IntPtr]1, [IntPtr]1, 2, 5000, [ref]$r) | Out-Null
+    $kind = if ($by -eq 'the end of the session') { [IntPtr]0 } else { [IntPtr]1 }
+    [G]::SendMessageTimeoutW($h, 0x11, [IntPtr]0, $kind, 2, 5000, [ref]$r) | Out-Null
+    [G]::SendMessageTimeoutW($h, 0x16, [IntPtr]1, $kind, 2, 5000, [ref]$r) | Out-Null
     $asked = $h -ne [IntPtr]::Zero
   }
   # Every 20 ms: is a window of the old process still to be seen?
@@ -478,6 +482,21 @@ function OuQuitRound([string]$q, [string]$way, [string]$by, [int]$holdMs, [strin
   $found = [Ou]::Windows($old, $false)
   $quitLine = OuLine $since 'quit: the fences fade out first|session ending: quitting' -First
   $goneMs = if ($goneAt) { OuMs $goneAt $quitLine } else { -1 }
+  if ($by -eq 'the end of the session') {
+    # Windows ends the session's programs: the process does not stay for the open.
+    $oldLeft = -not $oldP.WaitForExit(12000)
+    $oldGoneAt = if ($oldLeft) { [datetime]::UtcNow } else { $oldP.ExitTime.ToUniversalTime() }
+    $sesLine = OuLine $since 'exit: the session ends'
+    Start-Sleep -Milliseconds ($holdMs + 1500)
+    $startedLater = [bool](@(Get-Content "$file.started" -ErrorAction SilentlyContinue | Where-Object { $_ } | Where-Object { [datetime]::Parse($_).ToUniversalTime() -ge $since }).Count)
+    $held = "$((Get-Content $out -ErrorAction SilentlyContinue | ForEach-Object { ($_ -split ' ', 2)[1] -replace ':.*', '' }) -join ', ')"
+    $said = if ("$sesLine" -match '(exit: the session ends.*)$') { $Matches[1] } else { 'no line' }
+    Log "$q hold: $held; clicked=$clicked asked=$asked; the process ended $(OuMs $oldGoneAt $quitLine) ms after the quit's first line (the end's line at $(OuMs $endLine $quitLine) ms, no window to be seen at $goneMs ms); the program started later: $startedLater; the log: $said"
+    Check "$q the open waited inside Windows when the session ended" ($clicked -and $asked -and $held -match 'broke') "the hold: $held; clicked=$clicked"
+    Check "$q (new) the end of the session is not held: the process is gone at once, and the log says that the open is left to Windows" (-not $oldLeft -and (OuMs $oldGoneAt $quitLine) -lt 1500 -and $sesLine) "the process ended $(OuMs $oldGoneAt $quitLine) ms after the quit's first line in the log; the open was held for $holdMs ms; the program started afterwards (in a session that ends Windows ends it too): $startedLater; the log: $said"
+    Get-Process $prog -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    return
+  }
   $iconLeft = $null; $new = 0; $ctlMs = -1; $cli = -1; $oldRanThen = $false; $viewer = $null; $ranAtLook = $false; $procsInWait = ''; $peek = $false; $ranAtKey = $false; $stateInWait = ''
   if (-not $again) {
     # What is on screen while the process waits.
@@ -529,12 +548,16 @@ function OuQuitRound([string]$q, [string]$way, [string]$by, [int]$holdMs, [strin
   Check "$q the program still starts" ($started -and -not $oldLeft) "$times; the old process still runs: $oldLeft"
   Check "$q (new) the end's line is in the log before the wait, and the process stays for the open" ($endLine -and $ranAtLine -and -not $startedAtLine) "at the end's line the process ran: $ranAtLine, the program ran already: $startedAtLine; $times"
   Check "$q the log says that the exit waited for the open and left none" ("$waitLine" -match 'left=0') "the log:$said"
+  Check "$q (new) the old process's helper has ended while the process waits; its watchdog attends it to the end" ($procsInWait -notmatch "pecofence-shell \d+<-$old(,|$)" -and $procsInWait -match "pecofence-watchdog \d+<-$old(,|$)") "programs in the wait: $procsInWait"
   if (-not $again) {
     Start-Sleep -Milliseconds 600
     $after = OuPlace "$q-3-afterwards"
     $left = [Math]::Round([Px]::Diff($inWait, $after, 0, 1239, 0, 469), 3)
     $was = [Math]::Round([Px]::Diff($shown, $after, 0, 1239, 0, 469), 3)
     Check "$q (new) nothing of PecoFence is on screen while the process waits" ($ranAtLook -and $left -lt 0.01 -and $was -gt 0.5) "the fences' place in the wait against the same place after the process was gone: mean difference $left (before the quit: $was); the process ran when the picture was taken: $ranAtLook"
+    Start-Sleep -Seconds 2
+    $procsEnd = OuProcs
+    Check "$q no PecoFence runs afterwards: the watchdog took the process that waited for no crash and started none" (-not $procsEnd -and -not ((OuLogs $since) -match 'UI thread not responding')) "programs 3 s after the process ended: '$procsEnd'"
     if ($by -eq 'the tray menu') {
       Check "$q the tray icon is out of the notification area" (-not $iconLeft -and "$dropLine" -match 'its removal is done') "an icon of PecoFence in the notification area afterwards: $iconLeft; $(if ("$dropLine" -match '(tray: icon dropped.*)') { $Matches[1] } else { 'no line of the removal' })"
     }
@@ -572,15 +595,17 @@ function OuQuit() {
   trap { PfTrap $_; continue }
   OuQuitRound 'Q1' 'a row' 'the tray menu' 9000
   PfStart -Script (DumpScript 500 25 3000); WaitRows 'Rows' 6 | Out-Null; ParkMouse
-  OuQuitRound 'Q2' 'a row' 'the session end' 8000 'plain'
+  OuQuitRound 'Q2' 'a row' 'a request to close' 8000 'plain'
   if (-not (PfAlive)) { PfStart -Script (DumpScript 500 25 3000) }
   WaitRows 'Rows' 6 | Out-Null; ParkMouse
-  OuQuitRound 'Q3' 'a row' 'the session end' 8000 'viewer'
+  OuQuitRound 'Q3' 'a row' 'a request to close' 8000 'viewer'
   if (-not (PfAlive)) { PfStart -Script (DumpScript 500 25 3000) }
   WaitRows 'Rows' 6 | Out-Null; ParkMouse
-  OuQuitRound 'Q4' 'an icon' 'the session end' 4000
+  OuQuitRound 'Q4' 'an icon' 'a request to close' 4000
   PfStart -Script (DumpScript 500 25 3000); WaitRows 'Rows' 6 | Out-Null; ParkMouse
-  OuQuitRound 'Q5' 'a row' 'the session end' 9000 -Settings
+  OuQuitRound 'Q5' 'a row' 'a request to close' 9000 -Settings
+  PfStart -Script (DumpScript 500 25 3000); WaitRows 'Rows' 6 | Out-Null; ParkMouse
+  OuQuitRound 'Q6' 'a row' 'the end of the session' 5000
 }
 
 if ($Part -match 'A') { OuGone }
