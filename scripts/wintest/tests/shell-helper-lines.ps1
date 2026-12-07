@@ -99,7 +99,7 @@ if ($Part -match 'R') {
   $hosts = @(Get-Process dllhost -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
   $p = HelperStart "--menu --dumps `"$PfRun`""
   $ready = HelperLine $p
-  Check 'R the first line is ready, with the protocol version and the process id' ($ready -and $ready.line -eq 'ready' -and $ready.version -eq 1 -and $ready.pid -eq $p.Id) "$($ready | ConvertTo-Json -Compress)"
+  Check 'R the first line is ready, with the protocol version and the process id' ($ready -and $ready.line -eq 'ready' -and $ready.version -eq 2 -and $ready.pid -eq $p.Id) "$($ready | ConvertTo-Json -Compress)"
   HelperSend $p ('{"request":"build","id":7,"paths":[' + ($file | ConvertTo-Json) + '],"extended":false,"first":4096,"last":28671}')
   $a = HelperAnswer $p
   Check 'R a build request gets the answer with its id' ($a -and $a.id -eq 7 -and $a.line -in 'built', 'failed') (ShBrief $a)
