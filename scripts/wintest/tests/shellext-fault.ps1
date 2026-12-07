@@ -428,6 +428,19 @@ if ($dll -and $Part -match 'F') {
   CloseMenus
   Check 'F the fences are as before and the item menus keep their Windows part' ($titles -match 'SxM' -and $texts -match 'PF fault test' -and $texts -match 'Send to' -and -not (Test-Path $SxMarker)) "fences: $titles; marker there=$(Test-Path $SxMarker); menu: $texts"
   PfQuit
+  # The helper's process died inside Windows' file operation, which holds Windows' file change
+  # notices back while it works and lets them go at its end. Until 2026-12-08 nothing let them
+  # go: Windows' desktop and File Explorer no longer followed their folders for the rest of
+  # Explorer's run, and every later job on the box met a desktop that listed no new file
+  # (keys-D, "Delete right after an empty marquee": the typed name selected another file).
+  . C:\pf\kit\deskicons.ps1
+  $probe = "sx follows $(Get-Random -Minimum 10000 -Maximum 99999)"
+  Set-Content -LiteralPath (Join-Path $PfDesk "$probe.txt") -Value 'x' -Encoding ASCII
+  $listed = $false
+  for ($i = 0; $i -lt 20 -and -not $listed; $i++) { Start-Sleep -Milliseconds 500; $listed = [bool](@([DeskIcons]::List()) -match [regex]::Escape($probe)) }
+  Remove-Item -LiteralPath (Join-Path $PfDesk "$probe.txt") -Force -ErrorAction SilentlyContinue
+  $resumed = @(PfLogAll | Where-Object { $_ -match 'file change notices, which the ended process had held back, flow again' }).Count
+  Check 'F after the fault Windows'' desktop still follows its folder: a new file is listed there' ($listed -and $resumed -ge 1) "listed=$listed after $($i * 0.5) s; lines in the log that say the notices flow again: $resumed"
   Remove-Item "$env:LOCALAPPDATA\PecoFence\crash-*.dmp" -ErrorAction SilentlyContinue
   SxClean
 }

@@ -7,6 +7,9 @@
 #   [DeskIcons]::Flags() / SetFlags   the view's FWF_ flags (1 自动排列图标, 4 将图标与网格对齐)
 #   [DeskIcons]::Origin()             the listview's client origin on the screen "x,y"
 #   [DeskIcons]::ListSpacing()        the list view's own spacing (LVM_GETITEMSPACING) "cx,cy"
+#   [DeskIcons]::ResumeNotices(n)     lets Windows' file change notices flow again, n times (a
+#                                     process that died inside a file operation left them held)
+#   [DeskIcons]::Refresh()            the desktop view's own 刷新
 #   [DeskIcons]::ExplorerDpi()        the scale Explorer started at: Spacing() stays in it after a
 #                                     scale change until Explorer restarts (the places do not)
 # Positions are the listview's client coordinates, as IFolderView reports them; Origin() turns
@@ -176,6 +179,15 @@ public static class DeskIcons {
     long v = r.ToInt64(); return (v & 0xFFFF) + "," + ((v >> 16) & 0xFFFF);
   }
 
+  [DllImport("shell32.dll")] static extern bool SHChangeNotifySuspendResume(bool suspend, byte[] pidl, bool recursive, uint reserved);
+  [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  // Windows' file operation holds the file change notices of the folders it works in back and
+  // lets them go at its end; a process that dies inside one never does, and each such death
+  // adds one hold (measured: two holds need two resumes; a resume with none held changes
+  // nothing). Everything under the desktop's root, as the operation held it.
+  public static void ResumeNotices(int times) { for (int i = 0; i < times; i++) SHChangeNotifySuspendResume(false, new byte[4], true, 0); }
+  // The desktop view's 刷新 (its own command 0x7103).
+  public static void Refresh() { IntPtr dv; View(out dv); if (dv != IntPtr.Zero) PostMessageW(dv, 0x111, (IntPtr)0x7103, IntPtr.Zero); }
   [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);

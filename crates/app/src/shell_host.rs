@@ -536,6 +536,17 @@ impl State {
         if open == "prewarm" {
             tracing::warn!(pid, "shell menu prewarm failed");
         }
+        // It died while a chosen entry ran in it (Windows' own 删除 asks the copy hooks as a
+        // Delete in a fence does): Windows' file change notices, which a file operation of
+        // the dead process may have held back, flow again.
+        if death && open == "invoke" {
+            let resumed = pecofence_platform::shell_notify::resume_after_lost_operation();
+            tracing::info!(
+                pid,
+                resumed,
+                "shell helper: it ended inside a chosen entry: Windows' file change notices flow again"
+            );
+        }
         if self.waiting.is_some_and(|(_, k)| k == key) {
             self.answer = Some(Err(Without::Ended));
         }

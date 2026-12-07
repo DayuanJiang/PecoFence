@@ -382,6 +382,15 @@ impl App {
                 self.toast(
                     pecofence_core::i18n::text("文件操作没有完成，请检查文件。").to_string(),
                 );
+                // The process died inside Windows' file operation, which had held Windows'
+                // file change notices back: they flow again, or Windows' desktop and File
+                // Explorer would not follow their folders until Explorer starts again.
+                let resumed = pecofence_platform::shell_notify::resume_after_lost_operation();
+                tracing::info!(
+                    serial,
+                    resumed,
+                    "file operation: Windows' file change notices, which the ended process had held back, flow again"
+                );
                 (result, unknown) = (Ok(false), true);
             }
             self.on_fileop_done(serial, then, result);

@@ -82,6 +82,20 @@ if ($onEc2 -or (Test-Path -LiteralPath (Join-Path $PfDesk 'EC2 Feedback.url'))) 
   # their columns again when 自动排列图标 is switched on for a moment.
   try {
     . C:\pf\kit\deskicons.ps1
+    # And for Windows' file change notices: a process that died inside one of Windows' file
+    # operations (shellext-crash: the shell helper, in a copy hook, while a folder on the
+    # desktop is deleted; a build from before 2026-12-08 never let them go) left them held
+    # back, once per death, for the rest of Explorer's run: Windows' desktop then lists no new
+    # file and keeps the rows of files that are gone (keys-D failed on such a box: the typed
+    # name selected another file, which Delete deleted). A resume with nothing held changes
+    # nothing, so they are resumed at every job's start; rows of files that are gone say that
+    # it was needed, and the view is refreshed.
+    [DeskIcons]::ResumeNotices(64)
+    $stale = @([DeskIcons]::List() | Where-Object { $p = ($_ -split '\|')[0]; $p -like '?:\*' -and -not (Test-Path -LiteralPath $p) })
+    if ($stale.Count) {
+      Log "desktop: Windows' desktop still listed $($stale.Count) files that are gone (its file change notices were held back by an earlier job's process that died inside a file operation): resumed and refreshed"
+      [DeskIcons]::Refresh(); Start-Sleep -Milliseconds 800
+    }
     $cx = [int](([DeskIcons]::Spacing() -split ',')[0])
     $far = @([DeskIcons]::List() | Where-Object { [int](($_ -split '\|')[1]) -ge $cx })
     if ($far.Count -and -not ([DeskIcons]::Flags() -band 1)) {
