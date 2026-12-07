@@ -1890,7 +1890,7 @@ impl App {
             title_on_hover: text("titleOnHover"),
             transparent_on_hover: flag("transparentOnHover"),
             layout: layout_name(f.view.layout).to_string(),
-            sort: sort_name(f.view.sort).to_string(),
+            sort: sort_name(self.state.shown_sort(f)).to_string(),
             reverse: f.view.reverse,
             group_by_date: f.view.group_by_date,
             folders_first: f.view.folders_first,

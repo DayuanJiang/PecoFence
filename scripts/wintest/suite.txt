@@ -58,6 +58,9 @@ showdesk-settings-cold 1 ec2  debug   fb300-settings-after-show-desktop.ps1 --va
 # A command that keeps the UI thread over a second is written down with its stack (the watch a
 # user has: no PECOFENCE_HANG_MS, so the guard is off for this line).
 slow-command-stack 1 ec2    release slow-command-stack.ps1         --var GuardMs=0
+# Feedback #294: inside a folder shown in a fence the menu ticks the order really used (by name),
+# 手动 is greyed, and a refused drag says why.
+folder-sort-menu   1   ec2    release fb294-folder-sort-menu.ps1
 # Feedback #316 and #318: the strips outside a fence's edges do not stay above the other programs'
 # windows after the fences floated there (show desktop, a Peek, a docked fence's hover).
 strips-over-programs 5 ec2    release fb318-strips-over-programs.ps1

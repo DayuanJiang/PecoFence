@@ -1576,47 +1576,50 @@ impl App {
             menu.submenu(pecofence_core::i18n::text("视图"), view_menu)
                 .icon(glyph::VIEW_ALL)
                 .key('V');
+            // What the fence really shows: a folder's files and a smart fence's results have
+            // no order by hand, so 「手动」 is greyed there and the tick is on the order used.
+            let sort = self.state.shown_sort(&f);
             let sort_menu = PopupMenu::new();
             sort_menu
                 .item(
                     CMD_FENCE_SORT_MANUAL,
                     pecofence_core::i18n::text("手动"),
-                    f.view.sort == SortMode::Manual,
-                    false,
+                    sort == SortMode::Manual,
+                    !self.state.keeps_manual_order(&f),
                 )
                 .radio()
                 .item(
                     CMD_FENCE_SORT_NAME,
                     pecofence_core::i18n::text("按名称"),
-                    f.view.sort == SortMode::Name,
+                    sort == SortMode::Name,
                     false,
                 )
                 .radio()
                 .item(
                     CMD_FENCE_SORT_TYPE,
                     pecofence_core::i18n::text("按类型"),
-                    f.view.sort == SortMode::Type,
+                    sort == SortMode::Type,
                     false,
                 )
                 .radio()
                 .item(
                     CMD_FENCE_SORT_DATE,
                     pecofence_core::i18n::text("按修改日期"),
-                    f.view.sort == SortMode::Date,
+                    sort == SortMode::Date,
                     false,
                 )
                 .radio()
                 .item(
                     CMD_FENCE_SORT_SIZE,
                     pecofence_core::i18n::text("按大小"),
-                    f.view.sort == SortMode::Size,
+                    sort == SortMode::Size,
                     false,
                 )
                 .radio()
                 .item(
                     CMD_FENCE_SORT_OPENED,
                     pecofence_core::i18n::text("按打开次数"),
-                    f.view.sort == SortMode::OpenCount,
+                    sort == SortMode::OpenCount,
                     false,
                 )
                 .radio()

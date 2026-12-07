@@ -236,7 +236,7 @@ impl App {
                     w.set_incoming_tab_view(GridSpec::of(&f.view));
                 }
                 w.set_items(self.item_views(f));
-                w.set_sort_indicator(f.view.sort, f.view.reverse);
+                w.set_sort_indicator(self.state.shown_sort(f), f.view.reverse);
             }
         }
         // 自由摆放: the window takes the saved cells again (a new sort order clears them).
@@ -347,7 +347,7 @@ impl App {
             );
             w.set_columns_visible(shown.view.columns_visible.unwrap_or([true; 3]));
             w.set_group_by_date(shown.view.group_by_date);
-            w.set_sort_indicator(shown.view.sort, shown.view.reverse);
+            w.set_sort_indicator(self.state.shown_sort(&shown), shown.view.reverse);
             w.set_auto_height(f.view.auto_height);
             if w.is_rolled() != f.rolled_up {
                 w.set_rolled(f.rolled_up);

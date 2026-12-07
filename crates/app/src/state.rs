@@ -2225,9 +2225,35 @@ impl AppState {
         self.sorted_members(fence, true)
     }
 
+    /// Whether `fence` keeps an order of its own for what it shows: its own icons do, each
+    /// with a place a drag can change. The files of a folder (a folder fence, a folder opened
+    /// in a fence) and a smart fence's results are listed anew at every read and have none.
+    pub fn keeps_manual_order(&self, fence: &Fence) -> bool {
+        self.folder_root(fence.id).is_none() && fence.smart.is_none()
+    }
+
+    /// The order `fence` shows its items in: its `view.sort`, and by name where that is 手动
+    /// and there is no order by hand to show (`keeps_manual_order`). A fence is in 手动 order
+    /// unless the user chose another, and a folder opened in it takes that over: its files
+    /// came in the order of their names, the menu ticked 「手动」, and an icon dragged to
+    /// another place was refused without the reason the other orders give (feedback #294).
+    pub fn shown_sort(&self, fence: &Fence) -> SortMode {
+        if fence.view.sort == SortMode::Manual && !self.keeps_manual_order(fence) {
+            SortMode::Name
+        } else {
+            fence.view.sort
+        }
+    }
+
     fn sorted_members(&self, fence: &Fence, held: bool) -> Vec<&Item> {
         let mut items = self.fence_members(fence, held);
-        match fence.view.sort {
+        // The fence's own icons, held while it shows a folder opened in it, are in its own order.
+        let sort = if held && self.portal_root(fence.id).is_none() && fence.smart.is_none() {
+            fence.view.sort
+        } else {
+            self.shown_sort(fence)
+        };
+        match sort {
             SortMode::Manual => items.sort_by_cached_key(|(r, it)| {
                 (
                     r.and_then(|r| r.manual_index).unwrap_or(u32::MAX),
@@ -2261,7 +2287,7 @@ impl AppState {
                     .then_with(|| natural_cmp(&a.1.display_name, &b.1.display_name))
             }),
         }
-        if fence.view.sort != SortMode::Manual {
+        if sort != SortMode::Manual {
             // Explorer keeps the Recycle Bin and friends ahead of files whatever the order.
             items.sort_by_key(|(_, it)| !it.is_namespace());
         }
@@ -2271,10 +2297,7 @@ impl AppState {
         // After the reverse, so folders stay on top in either direction, under the Recycle Bin
         // and the other system items. Date groups keep their order: a folder moved out of its
         // section would break the headers.
-        if fence.view.folders_first
-            && fence.view.sort != SortMode::Manual
-            && !fence.view.group_by_date
-        {
+        if fence.view.folders_first && sort != SortMode::Manual && !fence.view.group_by_date {
             items.sort_by_key(|(_, it)| (!it.is_namespace(), !it.is_folder));
         }
         items.into_iter().map(|(_, it)| it).collect()
@@ -5071,6 +5094,58 @@ mod tests {
         assert!(state.portal_path(fence).is_none());
         assert_eq!(shown(&state), [own]);
         assert!(!state.portal_up(fence));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Feedback #294: a folder opened in a fence that is in 手动 order (every fence's first
+    /// order) shows its files by name, and the order shown is named so (the menu's tick,
+    /// Settings, `fence get`, the reason at a refused drag all read `shown_sort`). The
+    /// fence's own icons keep their order by hand and have it again when the folder is left.
+    #[test]
+    fn a_folder_opened_in_a_manual_fence_is_shown_by_name() {
+        let root = std::env::temp_dir().join(format!("pecofence-browse-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["file10.txt", "b.txt", "file2.txt"] {
+            std::fs::write(root.join(name), b"").unwrap();
+        }
+        let mut state = test_state();
+        let fence = state.fences()[0].id;
+        add_item(&mut state, fence, "own");
+        let shown = |state: &AppState| -> Vec<String> {
+            let f = state.fence(fence).unwrap();
+            (state.items_of(f).iter())
+                .map(|it| it.display_name.trim_end_matches(".txt").to_string())
+                .collect()
+        };
+        let f = state.fence(fence).unwrap();
+        assert_eq!(f.view.sort, SortMode::Manual);
+        assert_eq!(state.shown_sort(f), SortMode::Manual);
+        assert!(state.keeps_manual_order(f));
+
+        assert!(state.open_folder(fence, &root));
+        let f = state.fence(fence).unwrap();
+        assert_eq!(f.view.sort, SortMode::Manual);
+        assert_eq!(state.shown_sort(f), SortMode::Name);
+        assert!(!state.keeps_manual_order(f));
+        // By name as the order 「按名称」 has it: 2 before 10.
+        assert_eq!(shown(&state), ["b", "file2", "file10"]);
+        // Another order chosen there is that order.
+        state.set_sort(fence, SortMode::Size);
+        assert_eq!(
+            state.shown_sort(state.fence(fence).unwrap()),
+            SortMode::Size
+        );
+        state.set_sort(fence, SortMode::Manual);
+        assert_eq!(
+            state.shown_sort(state.fence(fence).unwrap()),
+            SortMode::Name
+        );
+
+        assert!(state.portal_up(fence));
+        let f = state.fence(fence).unwrap();
+        assert_eq!(state.shown_sort(f), SortMode::Manual);
+        assert!(state.keeps_manual_order(f));
+        assert_eq!(shown(&state), ["own"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 
