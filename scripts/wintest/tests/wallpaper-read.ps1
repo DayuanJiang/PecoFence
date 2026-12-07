@@ -16,8 +16,9 @@
 #      could be brought into that state: PECOFENCE_TEST_NO_MONITOR_RECT makes the read go that way.
 #      The fences stood in the theme's solid colour (white in light mode); the monitors Windows
 #      lists are used now, with the picture of the setting.
-# The checks marked (new) fail on 0.5.5 on a box of Windows build 26100 (17763, 19045 and 20348 answer the
-# same for a file that is gone, whatever is asked: G5 and P have nothing to show there); the others hold what
+# The checks marked (new) fail on 0.5.5 on a box of Windows build 26100 (on one monitor, 17763, 19045 and
+# 20348 answer the same for a file that is gone, whatever is asked: G5 and P have nothing to show there;
+# Windows 10 with two monitors does it too, tests/wallpaper-two-monitors.ps1); the others hold what
 # was right before. G1 and G5 are a pair: on 0.5.5 the desktop loses its picture in one of them,
 # by how many reads a box's timing puts before Windows' icons are hidden (G1 starts with
 # Explorer's record on, G5 with the record off, as an earlier read may have left it).
