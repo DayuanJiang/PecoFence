@@ -14,6 +14,9 @@
 #      its backdrop, and the desktop has its picture after PecoFence's end. On build 26100 a new
 #      object per read turned Explorer's record over in that state too (the fences changed colour
 #      at every check, the desktop was plain afterwards): N's checks fail there on the code before.
+#      Then two starts with the file already no picture: the reads at a start made three objects,
+#      which left the record off and the desktop plain at every start. Explorer is not asked in
+#      that state now, as with a file that is gone, and Windows' copy goes behind the fences.
 #   L  the session locked and unlocked: a change after that is followed. Manual: the steps
 #      disconnect the box's RDP session (the kit's link signs in again, which unlocks it), so
 #      the line is not in a suite run. run.sh --var Part=L tests/wallpaper-kept-object.ps1
@@ -207,7 +210,7 @@ if ($Part -match 'N') {
   Start-Sleep -Seconds 6
   ParkMouse
   $first = KwFenceRgb 'W'
-  $n = (KwLog 'wallpaper refreshed').Count
+  $n = @(KwLog 'wallpaper refreshed reason=[a-z]').Count
   Set-Content "$wp\turns.jpg" -Value ('no picture ' * 200) -Encoding ASCII
   $other = 0; $seen = @()
   foreach ($k in 1..15) {
@@ -215,14 +218,38 @@ if ($Part -match 'N') {
     $c = KwFenceRgb 'W'; $seen += ($c -join ',')
     if (-not $c -or [math]::Abs($c[0] - $first[0]) + [math]::Abs($c[1] - $first[1]) + [math]::Abs($c[2] - $first[2]) -gt 30) { $other++ }
   }
-  $built = (KwLog 'wallpaper refreshed').Count - $n
+  # Counted in the shareable log (reason=poll there, reason="poll" in the other).
+  $built = @(KwLog 'wallpaper refreshed reason=[a-z]').Count - $n
   Check 'N1 (new) the fence keeps its backdrop for 30 s' ($first -and $first[0] -gt $first[2] + 25 -and $other -eq 0) "at first $($first -join ','); looks of 15 that differ: $other; seen: $(($seen | Sort-Object -Unique) -join ' / ')"
-  Check 'N2 (new) the backdrop is not built again' ($built -eq 0) "lines 'wallpaper refreshed' in the log files: $built"
+  Check 'N2 (new) the backdrop is built once more at most (from Windows'' copy)' ($built -le 1) "lines 'wallpaper refreshed': $built"
   Shot 'kw-no-picture'
   PfQuit
   Start-Sleep -Seconds 4
   $b = [Px]::Grab(900, 500, 60, 40); $desk = MeanRgb $b; $b.Dispose()
   Check 'N3 (new) the desktop has its picture after the end' ($desk[0] -gt $desk[2] + 25) "desktop rgb=$($desk -join ',')"
+  # Two starts with the file already no picture.
+  $plain = 0; $asked = 0; $notAsked = 0; $noGlass = 0; $rows = @()
+  foreach ($round in 1..2) {
+    PfStart
+    Pf settings set featureTips false | Out-Null
+    if (-not (PfFence 'W')) { Pf fence create --title W --rect '80,80,360,220' | Out-Null }
+    Start-Sleep -Seconds 10
+    ParkMouse
+    $f = KwFenceRgb 'W'
+    $b = [Px]::Grab(900, 500, 60, 40); $d = MeanRgb $b; $b.Dispose()
+    $log = @(Get-Content (PfLogPath) -Encoding UTF8)
+    $asked += @($log | Where-Object { $_ -match 'wallpaper read: what.*asked_explorer=true' }).Count
+    $notAsked += @($log | Where-Object { $_ -match 'wallpaper read: what.*asked_explorer=false' }).Count
+    PfQuit
+    Start-Sleep -Seconds 4
+    $b = [Px]::Grab(900, 500, 60, 40); $after = MeanRgb $b; $b.Dispose()
+    if ($d[0] -lt $d[2] + 25 -or $after[0] -lt $after[2] + 25) { $plain++ }
+    if (-not $f -or $f[0] -lt $f[2] + 25) { $noGlass++ }
+    $rows += "start $($round): fence $($f -join ','), desktop $($d -join ','), after the end $($after -join ',')"
+  }
+  Check 'N4 (new) two starts with that file: the desktop keeps its picture' ($plain -eq 0) ($rows -join '; ')
+  Check 'N5 (new) Explorer is not asked while the file is no picture' ($asked -eq 0 -and $notAsked -ge 2) "read lines that asked Explorer: $asked, that did not: $notAsked"
+  Check 'N6 (new) the fence has Windows'' copy of the picture behind it' ($noGlass -eq 0) ($rows -join '; ')
 }
 # The box as it was.
 if ($oldPicture -and (Test-Path -LiteralPath $oldPicture)) { [Kw]::Picture($oldPicture) | Out-Null }

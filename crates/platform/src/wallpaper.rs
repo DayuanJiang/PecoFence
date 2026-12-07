@@ -519,17 +519,18 @@ fn background_setting() -> [u8; 3] {
 }
 
 /// The picture Windows shows for `set_from`: the file itself, or Windows' own copy of it once
-/// the file is gone (the copy whose record names the file, else the copy of the one picture
-/// all monitors share).
+/// the file is gone or is no picture any more (the copy whose record names the file, else the
+/// copy of the one picture all monitors share; a copy that is itself no picture is left out).
 fn shown_picture(set_from: &Path) -> PathBuf {
-    if set_from.is_file() {
+    if is_picture(set_from) {
         return set_from.to_path_buf();
     }
     windows_copy(set_from)
+        .filter(|copy| is_picture(copy))
         .or_else(|| {
             let shared = PathBuf::from(std::env::var_os("APPDATA")?)
                 .join(r"Microsoft\Windows\Themes\TranscodedWallpaper");
-            shared.is_file().then_some(shared)
+            is_picture(&shared).then_some(shared)
         })
         .unwrap_or_else(|| set_from.to_path_buf())
 }
@@ -540,7 +541,16 @@ fn shown_picture(set_from: &Path) -> PathBuf {
 /// `IDesktopWallpaper` object turns the record over, and the object's answer tells how it left it:
 /// the picture's path when the record is on again. So at most two objects are made, until one
 /// answers with a path. Returns how many were made and whether the last one named a picture.
-fn put_picture_record_back() -> (u32, bool) {
+/// An object `kept` from the reads before is asked first, which turns nothing over: when it
+/// names a picture the record is on and no object is made.
+fn put_picture_record_back(kept: Option<&IDesktopWallpaper>) -> (u32, bool) {
+    // SAFETY: a call on the live interface.
+    if let Some(dw) = kept
+        && unsafe { dw.GetWallpaper(PCWSTR::null()) }
+            .is_ok_and(|path| !take_string(path).is_empty())
+    {
+        return (0, true);
+    }
     for made in 1..=2 {
         // SAFETY: standard COM activation and a call on the live interface.
         let named = unsafe {
@@ -660,7 +670,12 @@ fn count_pictures(monitors: &[MonitorWallpaper]) -> (u32, u32) {
 ///   colour at every check), and when Explorer drew the desktop again after a read that left
 ///   the record off (PecoFence hides Windows' icons at its start), the picture was gone from
 ///   the desktop itself (builds 26100 and 19045). So Explorer is not asked while that file
-///   is gone.
+///   is gone. A file that is there and is no picture any more (overwritten in place) is
+///   worse: Explorer cannot load it either, and for a new object it reads the file again and
+///   gives up its own copy of the picture too. On build 26100 the three objects made at a
+///   start (the startup read, its check, the reading thread's) left the desktop plain at
+///   every start. Explorer is not asked in that state either, and no object is made to put
+///   the record back.
 /// - Explorer lists no monitor with a rectangle (feedback #317: every read for 21 hours, on a
 ///   PC with one monitor). There was nothing to build a backdrop from, and the fences stood in
 ///   the theme's solid colour.
@@ -689,21 +704,37 @@ impl ExplorerObject {
     /// [`query`], with this object kept for the next read.
     pub fn query(&mut self) -> Result<WallpaperSnapshot> {
         let set_from = picture_setting();
-        if let Some(gone) = set_from.as_deref().filter(|picture| !picture.is_file()) {
-            static RECORD_PUT_BACK: std::sync::Once = std::sync::Once::new();
-            RECORD_PUT_BACK.call_once(|| {
-                let (asked, picture_named) = put_picture_record_back();
-                if asked == 1 && picture_named {
-                    // The first object found the record off: the desktop may be drawn without
-                    // its picture (see `picture_back_in`).
-                    let _ = RECORD_WAS_OFF.set(std::time::Instant::now());
-                }
-                tracing::info!(
-                    asked,
-                    picture_named,
-                    "wallpaper: the file the picture was set from is gone; Explorer's record of the picture was put back on, and Explorer is not asked again while the file is gone"
-                );
-            });
+        // A file that is gone, or that is there and is no picture any more (overwritten in
+        // place): Explorer cannot load either, and that is when a new object turns its record
+        // over.
+        if let Some(gone) = set_from.as_deref().filter(|picture| !is_picture(picture)) {
+            if gone.is_file() {
+                // No object at all here, not even to put the record back: for a new object
+                // Explorer reads the file again, finds no picture in it and gives up its own
+                // copy too (build 26100: two objects at a start, and the desktop was plain
+                // from the next time it was drawn, at every start).
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::info!(
+                        "wallpaper: the file the picture was set from is no picture any more; Explorer is not asked while it is, Windows' copy of the picture goes behind the fences"
+                    );
+                });
+            } else {
+                static RECORD_PUT_BACK: std::sync::Once = std::sync::Once::new();
+                RECORD_PUT_BACK.call_once(|| {
+                    let (asked, picture_named) = put_picture_record_back(self.kept.as_ref());
+                    if asked == 1 && picture_named {
+                        // The first object found the record off: the desktop may be drawn
+                        // without its picture (see `picture_back_in`).
+                        let _ = RECORD_WAS_OFF.set(std::time::Instant::now());
+                    }
+                    tracing::info!(
+                        asked,
+                        picture_named,
+                        "wallpaper: the file the picture was set from is gone; Explorer's record of the picture was put back on, and Explorer is not asked again while the file is gone"
+                    );
+                });
+            }
             let snapshot = WallpaperSnapshot {
                 position: position_setting(),
                 background: background_setting(),
@@ -920,12 +951,14 @@ pub fn decode_native(
 
 /// The WIC pipeline of both: `size` maps the picture's size to the size it is scaled to and
 /// the part of the scaled picture (x, y, width, height) that is copied out.
-fn decode(
-    path: &Path,
-    size: impl FnOnce(u32, u32) -> ((u32, u32), [u32; 4]),
-) -> Result<DecodedImage> {
+/// Opens `path` as a picture: the WIC factory, the first frame and its size. Fails for a file
+/// that is no picture.
+///
+/// # Safety
+/// COM must be initialized on this thread.
+unsafe fn open_picture(path: &Path) -> Result<(IWICImagingFactory, IWICBitmapSource, u32, u32)> {
     let wide: Vec<u16> = path.as_os_str().encode_wide_nul();
-    // SAFETY: standard WIC pipeline; every interface is owned for the duration of the call.
+    // SAFETY: standard WIC calls; the caller has COM initialized.
     unsafe {
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -942,6 +975,48 @@ fn decode(
         if w == 0 || h == 0 {
             return Err(windows_core::Error::from_hresult(E_FAIL));
         }
+        Ok((factory, frame_src, w, h))
+    }
+}
+
+/// Whether the file `path` is a picture Windows can show (it opens as one). Asked at every
+/// read of the wallpaper, so the answer is kept for as long as the file's size and time stay.
+/// Requires COM on this thread.
+fn is_picture(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // The file of the setting and Windows' copies of it: a handful at most.
+    static CHECKED: std::sync::Mutex<Vec<(PathBuf, u64, u64, bool)>> =
+        std::sync::Mutex::new(Vec::new());
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    let stamp = (meta.file_size(), meta.last_write_time());
+    if let Ok(checked) = CHECKED.lock()
+        && let Some((.., picture)) = checked
+            .iter()
+            .find(|(of, size, time, _)| of == path && (*size, *time) == stamp)
+    {
+        return *picture;
+    }
+    // SAFETY: the callers read the wallpaper with COM initialized.
+    let picture = stamp.0 > 0 && unsafe { open_picture(path) }.is_ok();
+    if let Ok(mut checked) = CHECKED.lock() {
+        checked.retain(|(of, ..)| of != path);
+        if checked.len() >= 8 {
+            checked.remove(0);
+        }
+        checked.push((path.to_path_buf(), stamp.0, stamp.1, picture));
+    }
+    picture
+}
+
+fn decode(
+    path: &Path,
+    size: impl FnOnce(u32, u32) -> ((u32, u32), [u32; 4]),
+) -> Result<DecodedImage> {
+    // SAFETY: standard WIC pipeline; every interface is owned for the duration of the call.
+    unsafe {
+        let (factory, frame_src, w, h) = open_picture(path)?;
         let ((dst_w, dst_h), [x, y, out_w, out_h]) = size(w, h);
 
         let scaler = factory.CreateBitmapScaler()?;
