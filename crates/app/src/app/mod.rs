@@ -762,6 +762,10 @@ pub struct App {
     /// The signature of a wallpaper not seen before that a worker thread decodes for a check
     /// (`show_wallpaper`).
     decoding: Option<String>,
+    /// Liquid Glass before a rebuild of the render stack (`glass_pictures_ready`): Some(false)
+    /// while a worker thread decodes the wallpaper's full pictures for it, Some(true) once
+    /// they are back in the backdrops.
+    glass_pictures: Option<bool>,
     /// The theme a worker thread decodes the wallpaper for (`refresh_visuals`), and how many
     /// such decodes were started: only the last one's pictures are taken.
     refreshing: Option<Theme>,
@@ -2700,6 +2704,7 @@ impl App {
             last_wallpaper: None,
             wallpaper_cache: BackdropCache::default(),
             decoding: None,
+            glass_pictures: None,
             refreshing: None,
             refresh_jobs: 0,
             decoded: None,

@@ -1280,8 +1280,32 @@ impl App {
         } else {
             monitor_recipes(&theme, &snapshot, &self.live)
         };
-        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
         let started = Instant::now();
+        self.decode_pictures(recipes, why, move |app, recipes, images| {
+            let built = app.finish_backdrops(theme, &snapshot, &signature, recipes, images);
+            tracing::info!(
+                why,
+                ok = built.is_ok(),
+                error = built.as_ref().err().map(|e| e.to_string()),
+                position = ?snapshot.position,
+                elapsed_ms = started.elapsed().as_millis(),
+                "backdrops ready"
+            );
+            then(app, built.map(|backdrops| (backdrops, signature)));
+        })
+    }
+
+    /// Builds the pictures of `recipes` on a worker thread (the decode, the blur and the tint)
+    /// and hands them to `then` on this thread. False: no thread for it, `then` is not called.
+    pub(super) fn decode_pictures(
+        &self,
+        recipes: Vec<MonitorRecipe>,
+        why: &'static str,
+        then: impl FnOnce(&mut App, Vec<MonitorRecipe>, std::result::Result<Vec<Image>, String>)
+        + Send
+        + 'static,
+    ) -> bool {
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
         tracing::debug!(
             why,
             monitors = recipes.len(),
@@ -1296,18 +1320,8 @@ impl App {
                         .collect::<Result<Vec<_>>>()
                 })
                 .map_err(|error| error.to_string());
-            let job: super::light_host::UiJob = Box::new(move |app: &mut App| {
-                let built = app.finish_backdrops(theme, &snapshot, &signature, recipes, images);
-                tracing::info!(
-                    why,
-                    ok = built.is_ok(),
-                    error = built.as_ref().err().map(|e| e.to_string()),
-                    position = ?snapshot.position,
-                    elapsed_ms = started.elapsed().as_millis(),
-                    "backdrops ready"
-                );
-                then(app, built.map(|backdrops| (backdrops, signature)));
-            });
+            let job: super::light_host::UiJob =
+                Box::new(move |app: &mut App| then(app, recipes, images));
             Self::post_job(&jobs, control, job);
         };
         let spawned = std::thread::Builder::new()

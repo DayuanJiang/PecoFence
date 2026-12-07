@@ -42,6 +42,9 @@ impl App {
             self.device_retry_ms = DEVICE_RETRY_FIRST_MS;
             return;
         }
+        if !self.glass_pictures_ready(Self::recover_device) {
+            return;
+        }
         if let Err(e) = self.rebuild_render_stack() {
             tracing::error!(error = %e, "render stack recovery failed");
             self.schedule_device_retry();
@@ -79,6 +82,68 @@ impl App {
         self.recover_device();
     }
 
+    /// Before the render stack is rebuilt under Liquid Glass: the wallpaper's full pictures are
+    /// back in the backdrops. They leave memory when they are uploaded, a new device needs them
+    /// again, and the draw that uploads them decoded the wallpaper once more on this thread
+    /// (the device's recovery took 90 to 106 ms on a test box where Fluent takes under 20).
+    /// False: a worker thread decodes them now, and `again` (the caller) runs when they are
+    /// in place. True: nothing to wait for, or no thread: the draw decodes, as before.
+    fn glass_pictures_ready(&mut self, again: fn(&mut App)) -> bool {
+        match self.glass_pictures.take() {
+            Some(true) => return true,
+            // One decode at a time: every window reports its lost device.
+            Some(false) => {
+                self.glass_pictures = Some(false);
+                return false;
+            }
+            None => {}
+        }
+        let sets = self.ctx.backdrops.borrow().clone();
+        let gone =
+            (sets.acrylic.iter()).any(|b| b.gpu.as_ref().is_some_and(|g| g.retained_bytes() == 0));
+        let (Some(snapshot), Some(signature)) =
+            (self.last_wallpaper.clone(), self.wallpaper_sig.clone())
+        else {
+            return true;
+        };
+        let theme = *self.ctx.theme.borrow();
+        let recipes = visuals::monitor_recipes(&theme, &snapshot, &self.live);
+        let same = visuals::backdrop_signature(&snapshot, &self.live) == signature
+            && recipes.len() == sets.acrylic.len();
+        tracing::debug!(
+            gone,
+            same,
+            monitors = recipes.len(),
+            "render stack rebuild: are the wallpaper's full pictures gone (uploaded), and are the backdrops still the ones of the last wallpaper read"
+        );
+        if !gone || !same {
+            return true;
+        }
+        let generation = self.wallpaper_cache.generation();
+        let started = self.decode_pictures(recipes, "new graphics device", move |app, _, images| {
+            // Back into the backdrops they were uploaded from, unless those were replaced.
+            let sets = app.ctx.backdrops.borrow().clone();
+            let current = app.wallpaper_sig.as_deref() == Some(signature.as_str())
+                && generation == app.wallpaper_cache.generation();
+            let restored = images.is_ok() && current;
+            if let (Ok(images), true) = (images, current) {
+                for (backdrop, image) in sets.acrylic.iter().zip(images) {
+                    if let Some(gpu) = &backdrop.gpu {
+                        gpu.restore(image);
+                    }
+                }
+            }
+            tracing::info!(
+                restored,
+                "render stack rebuild: the wallpaper's full pictures were decoded on a worker thread first (not restored: the draw decodes them, as before)"
+            );
+            app.glass_pictures = Some(true);
+            again(app);
+        });
+        self.glass_pictures = started.then_some(false);
+        !started
+    }
+
     /// A new GPU device, then new surfaces for every window, redrawn at once.
     fn rebuild_render_stack(&mut self) -> windows_core::Result<()> {
         // Streams hold textures on the old device: drop them before it goes.
@@ -90,6 +155,21 @@ impl App {
             .software_rendering
             .set(self.ctx.stack.software());
         self.ctx.bitmaps.borrow_mut().clear();
+        // Liquid Glass: the wallpapers prepared for the other virtual desktops had their full
+        // pictures uploaded to the old device too, and a switch to one of them would decode it
+        // on this thread. They are dropped and prepared again by the worker.
+        if self.ctx.theme.borrow().liquid_glass {
+            let current = self.ctx.backdrops.borrow().clone();
+            self.wallpaper_cache.clear();
+            if let Some(signature) = self.wallpaper_sig.clone() {
+                self.wallpaper_cache.insert(signature, current);
+            }
+            window::set_timer(
+                self.control.hwnd(),
+                TIMER_WALLPAPER_PREWARM,
+                WALLPAPER_PREWARM_DELAY_MS,
+            );
+        }
         self.ctx.chrome.forget_text_layouts();
         for w in self.fences.values() {
             w.recreate_surfaces(&self.ctx.stack);
@@ -251,11 +331,17 @@ impl App {
         } else {
             GPU_REBUILD_GROWTH
         };
-        if used < baseline.saturating_add(growth)
-            || self
-                .gpu_rebuilt
-                .is_some_and(|t| t.elapsed() < GPU_REBUILD_MIN_GAP)
+        // Decided before the wallpaper's pictures were decoded for it (`glass_pictures_ready`).
+        let decided = self.glass_pictures == Some(true);
+        if !decided
+            && (used < baseline.saturating_add(growth)
+                || self
+                    .gpu_rebuilt
+                    .is_some_and(|t| t.elapsed() < GPU_REBUILD_MIN_GAP))
         {
+            return;
+        }
+        if !self.glass_pictures_ready(Self::hand_back_gpu_memory) {
             return;
         }
         let started = Instant::now();
