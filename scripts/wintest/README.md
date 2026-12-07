@@ -364,13 +364,31 @@ The guest runner:
   the secure desktop);
 - runs one PFJob job per steps file, with the kit's `ctl.ps1 reset` before each, and packs
   `C:\pf\run` as `run.sh` does;
+- between two steps files takes `@restart`, a cold boot (the guest shut down and started again;
+  the job after it is started by pf's sign-in itself, a logon trigger of PFJob, as a program
+  that starts with Windows is: PowerShell Direct answers only half a minute later), and
+  `@signin`, pf's password typed at the sign-in screen through Hyper-V's keyboard after steps
+  that ended with `shutdown /l` (`tests/signout-icons.ps1`, `tests/cold-boot-first.ps1`); steps
+  that restart the guest themselves (`shutdown /r /t 0`) need neither;
+- with `--scale 150` sets the scale of pf's desktop before the first job (a restart), with
+  `--uac` presses Esc at every UAC prompt the steps announce, as `uac.sh answer` does on a box
+  (the suite's `uac` lines);
+- turns Windows Security's notices off for pf (a guest restored from a checkpoint says "Update
+  virus protection" over the corner where the steps read PecoFence's notices, and its window
+  closes the taskbar's flyout of hidden icons before a click on PecoFence's icon lands);
+- takes the age limit off pf's password when no PowerShell Direct session comes (it expires 42
+  days after it was set, and the guest then stops at the sign-in screen): `Copy-VMFile`, which
+  needs no account, puts a start-up script of the local Group Policy there, two restarts, about
+  a minute; the checkpoint restore undoes it and the guest's disk stays as it was;
 - turns the guest off, restores the checkpoint and the video settings and deletes the checkpoint.
 
 All steps files take about 30 minutes in one guest; a Win11 and a Win10 guest can run at the same
 time (keep at most four guests running across sessions). Where the guests differ from the EC2 box:
 they are no Remote Desktop session (the feedback form's "remote desktop" fact), pf is an
 administrator there (no UAC prompt for the Public Desktop), and Windows 10 keeps the tray icon in
-the overflow window, which `TrayPick` does not open yet. Windows 10 also reports the desktop
+the overflow window, which `TrayPick` does not open yet (the three tray checks of `explorer-icons`
+fail there for that). A guest has OneDrive: its `FileSyncShell64.dll` comes into `pecofence.exe`
+with Windows' folder dialog, which the module guard reports (`plugin-question-looks`). Windows 10 also reports the desktop
 coming to the front late or not at all now and then: a step that clicks the desktop and acts at
 once can see that.
 

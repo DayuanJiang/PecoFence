@@ -10,17 +10,18 @@
 #                                     (late) before the press, or stands there before the window appears
 #   --var First=235 --var Span=110    the waits before the press, ms after the window showed
 #   --var Count=59
+#   --var Hold=40                     how long the button is held, ms (120: a slow mouse click)
 # Measured 2026-12-07, each group 59 clicks on a box of its own: flick 0 of 531 windows stayed, late 0 of 59,
 # before 0 of 59.
 trap { PfTrap $_; continue }
-foreach ($v in 'Pointer=flick', 'First=235', 'Span=110', 'Count=59') {
+foreach ($v in 'Pointer=flick', 'First=235', 'Span=110', 'Count=59', 'Hold=40') {
   $k, $d = $v -split '=', 2
   if (-not (Get-Variable $k -ErrorAction SilentlyContinue)) { Set-Variable $k $d }
 }
 $lastX = 0; $lastY = 0
 function SettingsWin() { return [G]::FindWindowW('PecoFence.Settings', [NullString]::Value) }
 function Gone($h) { return ($h -eq [IntPtr]::Zero -or -not [G]::IsWindowVisible($h)) }
-Case "clicks on the close box of Settings right after it showed (pointer $Pointer)"
+Case "clicks on the close box of Settings right after it showed (pointer $Pointer, held $Hold ms)"
 PfStart -Lang 'zh-CN'
 Start-Sleep -Seconds 6
 # One open before the measured ones: the browser's own first start on this box.
@@ -42,7 +43,7 @@ for ($k = 0; $k -lt [int]$Count -and $alive; $k++) {
   $lastX = $r.R - 30; $lastY = $r.T + 15
   Start-Sleep -Milliseconds $d
   if ($Pointer -ne 'before') { [G]::MoveTo($lastX, $lastY); Start-Sleep -Milliseconds $(if ($Pointer -eq 'flick') { 10 } else { 100 }) }
-  [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40; [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+  [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds ([int]$Hold); [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
   $sw = [Diagnostics.Stopwatch]::StartNew()
   while (-not (Gone $h) -and $sw.ElapsedMilliseconds -lt 3000) { Start-Sleep -Milliseconds 2 }
   $ms = [int]$sw.ElapsedMilliseconds

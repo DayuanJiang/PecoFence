@@ -692,3 +692,9 @@ settings-close-click 3 ec2    release settings-close-click.ps1
 browser-silent     7   ec2    release browser-silent.ps1
 # Settings closed while its page loads, opened again at once and its close box clicked (round 2026-12-07, a Hyper-V guest whose browser started slowly: 1 of 59 clicks of settings-close-click): the click did nothing, the window stayed until it was closed once more (10 of 10 before the fix).
 settings-close-reopen 2 ec2   release settings-close-reopen.ps1
+# Round 2026-12-07, Hyper-V guests only (hyperv/run-hyperv.sh; the command is in each file's header). A real end of the session with Windows' icons hidden by PecoFence: sign-out, restart, sign-out while Explorer takes in 1,500 new files; the icons are back after signing in again.
+signout-icons      4   manual release signout-icons.ps1
+# The first start after a cold boot (the job started by pf's sign-in): the first tooltip and the first Settings open, one row with the UI thread's longest message; with tests/web-library-load.ps1 (Plain=0) for the web plugin fence and Settings at the start.
+cold-boot-first    4   manual release cold-boot-first.ps1
+# The question before a local plugin with 14 permissions is loaded, at 150 % (run-hyperv.sh --scale 150), at the window's first and smallest size, light and dark: inside the page, what does not fit scrolls, the real wheel reaches the end, 取消 closes it.
+plugin-question-looks 2 manual debug  plugin-question-looks.ps1
