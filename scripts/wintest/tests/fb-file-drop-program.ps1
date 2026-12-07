@@ -12,7 +12,8 @@
 #   --var Part=W   a file onto a program that Windows asks about first (a program with the mark of a
 #                  download: SmartScreen's "Windows protected your PC" inside the drop), from a File Explorer
 #                  window and from a fence: while the question is open the fences answer, a click on a
-#                  fence is taken at once when the files come from another program
+#                  fence is taken at once when the files come from another program, and a quit
+#                  (退出 in the tray menu, the end of the session) ends PecoFence
 #   --var Build=old  the build before #198: files onto a program go into the fence (one folder opens)
 # A copy of this file named fb-file-drop-program-<Part>.ps1 runs that part, so one run.sh call
 # can run several parts.
@@ -681,7 +682,7 @@ function AskedDrops() {
   trap { PfTrap $_; continue }
   # A program of its own for every drop, each with other bytes: after "Run anyway" Windows
   # asks no more about that file.
-  $webs = @('t8 web.exe', 't8 web2.exe')
+  $webs = @('t8 web.exe', 't8 web2.exe', 't8 web3.exe', 't8 web4.exe', 't8 web5.exe')
   foreach ($web in $webs) {
     Copy-Item $Cap (Made "$PfDesk\$web")
     [IO.File]::AppendAllText("$PfDesk\$web", "$web $(Get-Date -Format o) $(Get-Random)")
@@ -698,7 +699,7 @@ function AskedDrops() {
   Pf item move @($stay | ForEach-Object { Join-Path $PfDesk $_ }) --to Src | Out-Null
   Start-Sleep -Seconds 2
   $n = 0
-  foreach ($src in 'a File Explorer window', 'a fence') {
+  foreach ($src in 'a File Explorer window', 'a fence', 'a File Explorer window, then 退出 and Run anyway', 'a File Explorer window, then 退出 with the question left', 'a File Explorer window, then the session ends') {
     $tag = "W from $src"
     Case $tag
     $web = $webs[$n]; $n++; $two = $null
@@ -761,6 +762,61 @@ function AskedDrops() {
     }
     $mid = CallLines @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $ln)
     Check "$($tag): PecoFence answers while the question is open, and the log has the call without its end" ((($answers | Measure-Object -Maximum).Maximum -lt 1000) -and $mid.began -eq 1 -and $mid.ended -eq 0 -and $mid.worst -lt 300 -and $mid.own -eq "$(-not $fromEx)") "the command line was answered in $($answers -join ', ') ms; calls begun $($mid.began) (own_loop $($mid.own)), ended $($mid.ended); the UI thread's longest wait: $($mid.worst) ms"
+    if ($src -like '*the session ends') {
+      # What Windows sends a program when the session ends (a sign-out): WM_QUERYENDSESSION,
+      # then WM_ENDSESSION with the session ending and ENDSESSION_LOGOFF. PecoFence waits
+      # for no open then: Windows ends the session's programs.
+      $h = [G]::FindWindowW('PecoFence.Control', [NullString]::Value); $r0 = [IntPtr]::Zero
+      $sw = [Diagnostics.Stopwatch]::StartNew()
+      [G]::SendMessageTimeoutW($h, 0x11, [IntPtr]0, [IntPtr]2147483648, 2, 5000, [ref]$r0) | Out-Null
+      [G]::SendMessageTimeoutW($h, 0x16, [IntPtr]1, [IntPtr]2147483648, 2, 5000, [ref]$r0) | Out-Null
+      while ($sw.ElapsedMilliseconds -lt 16000 -and (PfAlive)) { Nap 100 }
+      $ms = $sw.ElapsedMilliseconds
+      for ($i = 0; $i -lt 30 -and (Get-Process pecofence-shell -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 100 }
+      $helpers = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue).Count
+      $stalls = @(PfLogAll | Where-Object { $_ -match 'UI thread not responding|UI thread took no message' }).Count
+      Check "$($tag): PecoFence ends at once, its helpers with it, and the end records no stall" (-not (PfAlive) -and $ms -lt 5000 -and $helpers -eq 0 -and $stalls -eq 0) "PecoFence runs: $(PfAlive) ($ms ms after the messages); helper processes left: $helpers; stall lines in the log: $stalls; the question still shows: $(WarnShows $w)"
+      if (WarnShows $w) { WarnPress $w '^Don.t run$' | Out-Null }
+      Get-Process pecofence, pecofence-watchdog, pecofence-shell -ErrorAction SilentlyContinue | Stop-Process -Force
+      RemoveItems $leaves
+      ClearRecv
+      continue
+    }
+    if ($src -like '*退出*') {
+      # 退出 in the tray menu while Windows' call is out: the fences and the tray icon go at
+      # once; the process stays for the drop as for an open that is still with Windows, 10 s
+      # at most, so the program still gets the file when the question is answered in time.
+      $picked = TrayPick '^(退出|Quit|Exit)'
+      $sw = [Diagnostics.Stopwatch]::StartNew()
+      if ($src -like '*Run anyway') {
+        Start-Sleep -Seconds 2
+        $fences = @([W]::Tops('PecoFence.Fence')).Count
+        $alive = PfAlive
+        $pressed = WarnRun $w
+        $sw.Restart()
+        $r = Received 'exe' 8
+        while ($sw.ElapsedMilliseconds -lt 12000 -and (PfAlive)) { Nap 100 }
+        $ms = $sw.ElapsedMilliseconds
+        Start-Sleep -Milliseconds 500
+        $helpers = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue).Count
+        $stalls = @(PfLogAll | Where-Object { $_ -match 'UI thread not responding|UI thread took no message' }).Count
+        $got = @($r.args | ForEach-Object { LongP $_ })
+        Check "$($tag): the fences go at once, the program still gets the file, then PecoFence ends" ("$picked" -ne '' -and $fences -eq 0 -and $pressed -and $r -and $r.runs -eq 1 -and $got.Count -eq 1 -and -not (PfAlive) -and $helpers -eq 0 -and $stalls -eq 0) "picked '$picked'; 2 s later: fence windows $fences, the process runs: $alive; after 'Run anyway': $(RecvText $r); PecoFence runs: $(PfAlive) ($ms ms after the answer); helper processes left: $helpers; stall lines in the log: $stalls"
+      } else {
+        while ($sw.ElapsedMilliseconds -lt 16000 -and (PfAlive)) { Nap 100 }
+        $ms = $sw.ElapsedMilliseconds
+        $r = Received 'exe' 2
+        $helpers = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue).Count
+        $stalls = @(PfLogAll | Where-Object { $_ -match 'UI thread not responding|UI thread took no message' }).Count
+        Check "$($tag): PecoFence ends when it has waited 10 s for the drop" ("$picked" -ne '' -and -not (PfAlive) -and $ms -gt 8000 -and $ms -lt 14000 -and -not $r -and $helpers -eq 0 -and $stalls -eq 0) "picked '$picked'; PecoFence runs: $(PfAlive) ($ms ms after the pick); the question still shows: $(WarnShows $w); $(RecvText $r); helper processes left: $helpers; stall lines in the log: $stalls"
+      }
+      if (WarnShows $w) { WarnPress $w '^Don.t run$' | Out-Null }
+      Get-Process pecofence, pecofence-watchdog, pecofence-shell -ErrorAction SilentlyContinue | Stop-Process -Force
+      RemoveItems $leaves
+      ClearRecv
+      if ($n -lt $webs.Count) { PfStart; Start-Sleep -Seconds 3 }
+      continue
+    }
     $pressed = WarnRun $w
     $r = Received 'exe' 10
     Start-Sleep -Milliseconds 800

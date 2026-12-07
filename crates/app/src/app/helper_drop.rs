@@ -9,7 +9,7 @@ use crate::shell_shot::{self, Came, SHOWN_LIMIT, Shot, Shots};
 use pecofence_ipc::shell::{self, DropRequest, Line, Request};
 use pecofence_platform::dragdrop::{self, DropSession, IDropTarget};
 use pecofence_platform::shell::E_HELPER_LOST;
-use pecofence_platform::{Error, HWND, com, desktop, process};
+use pecofence_platform::{Error, HWND, com, desktop, process, window};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -82,7 +82,15 @@ impl DropSession for RemoteDrop {
         // the folder's drop target answered with.
         let code = error.map_or(0, |e| e.code().0 as u32);
         let of_the_call = code >> 16 == 0x8001 || (0x8007_06A4..=0x8007_0778).contains(&code);
-        if of_the_call {
+        // RPC_E_CALL_CANCELED at a quit: the loop inside the call gave it up
+        // (`com::CallsPump`), and the helper ends with PecoFence.
+        if code == 0x8001_0002 && window::quit_posted() {
+            let pid = self.pid;
+            tracing::info!(
+                pid,
+                "drop: the call into the helper was given up, PecoFence quits: the helper is ended, without a notice"
+            );
+        } else if of_the_call {
             let pid = self.pid;
             tracing::warn!(
                 pid,
@@ -103,6 +111,10 @@ impl Drop for RemoteDrop {
         let Some(mut shot) = self.shot.take() else {
             return;
         };
+        if window::quit_posted() {
+            shot.end("PecoFence quits");
+            return;
+        }
         // Gone already, or a call did not come back: a handler of another program ended the
         // helper, or the watch did. What the drop did is not known then: one notice.
         let told = shot.ask(&Request::Retire);

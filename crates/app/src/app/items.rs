@@ -114,6 +114,12 @@ pub(super) fn open_owner(fallback: HWND, from: Option<HWND>) -> window::OpenOwne
 /// How many opens are with Windows on a thread of their own (`OpenUnderWay`).
 static OPENS_UNDER_WAY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// The opens, and the drops onto a program, that are with Windows on a thread of their own.
+fn with_windows() -> usize {
+    OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst)
+        + pecofence_platform::dragdrop::program_drops_with_windows()
+}
+
 /// The Windows session ends (a sign-out, a shutdown or a restart; not a request to close this
 /// program alone, as a package update makes): the exit waits for no open then. Windows ends
 /// every program of the session, the opened one as well, and a process that stayed would be
@@ -145,7 +151,7 @@ impl Drop for OpenUnderWay {
 /// How many opens the exit stays for: the ones with Windows on their threads right now; none
 /// when the session ends (the line says how many are left to Windows then).
 pub(super) fn opens_under_way() -> usize {
-    let opens = OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst);
+    let opens = with_windows();
     if opens > 0 && SESSION_ENDS.load(std::sync::atomic::Ordering::SeqCst) {
         tracing::info!(
             opens,
@@ -190,7 +196,7 @@ impl App {
         crate::shell_shot::let_kept_go();
         let windows = window::destroy_thread_windows("PecoFence.");
         tracing::info!(
-            opens = OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst),
+            opens = with_windows(),
             new_version,
             windows,
             ms = began.elapsed().as_millis() as u64,
@@ -207,20 +213,17 @@ impl App {
 /// thread, the quit came after it. The limit is for a box of Windows nobody answers.
 pub(crate) fn wait_for_opens(limit: Duration) -> bool {
     let began = Instant::now();
-    let at_first = OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst);
+    let at_first = with_windows();
     if SESSION_ENDS.load(std::sync::atomic::Ordering::SeqCst) {
         return false;
     }
     // With this thread's messages taken: Windows calls into the owner's thread while it
     // starts the program, and an exit that only slept kept the open waiting to the limit.
-    window::pump_while(
-        || OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst) > 0,
-        limit,
-    );
+    window::pump_while(|| with_windows() > 0, limit);
     if at_first > 0 {
         tracing::info!(
             at_first,
-            left = OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst),
+            left = with_windows(),
             waited_ms = began.elapsed().as_millis() as u64,
             "exit: waited for the opens that were still with Windows on their threads (left: given up at the limit, their programs may not start)"
         );

@@ -257,6 +257,12 @@ mod calls_pump {
         }
     }
 
+    thread_local! {
+        /// The exit code of a WM_QUIT that a pump of this thread took: posted again when
+        /// that pump ends, for the loop outside the call.
+        pub static QUIT_TAKEN: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    }
+
     /// `keys_and_mouse`: the keys and the mouse are handled as well.
     pub struct Pump {
         pub keys_and_mouse: bool,
@@ -278,7 +284,21 @@ mod calls_pump {
         /// A message waits in this thread's queue while a call is out: every waiting message
         /// is handled here, and the call goes on (PENDINGMSG_WAITNOPROCESS). Without the keys
         /// and the mouse, those stay in the queue for the loop that waits for them.
+        ///
+        /// WM_QUIT (PecoFence is told to quit while the call is out) gives the call up
+        /// (PENDINGMSG_CANCELCALL): the loop that ends the program is outside the call, and
+        /// the message is posted again when the pump ends. Handled like any message it was
+        /// lost, and PecoFence stayed for ever with its fences faded out.
         unsafe fn MessagePending(&self, _: Raw, _: u32, _: u32) -> u32 {
+            // The quit of a session's end is posted while COM's own loop looks at the queue:
+            // that loop keeps WM_QUIT back until the call has returned, and this one never
+            // sees it.
+            if crate::window::quit_posted() {
+                tracing::info!(
+                    "a call to another thread or process is given up: PecoFence was told to quit while it was out"
+                );
+                return 0;
+            }
             // The messages of the mouse outside a window's own area, the keys, the mouse.
             const INPUT: [(u32, u32); 3] = [(0x00A0, 0x00AD), (0x0100, 0x0109), (0x0200, 0x020E)];
             let ranges: &[(u32, u32)] = if self.keys_and_mouse {
@@ -296,6 +316,13 @@ mod calls_pump {
             unsafe {
                 for &(from, to) in ranges {
                     while PeekMessageW(&mut msg, None, from, to, PM_REMOVE as u32).as_bool() {
+                        if msg.message == WM_QUIT as u32 {
+                            QUIT_TAKEN.set(Some(msg.wParam.0 as i32));
+                            tracing::info!(
+                                "a call to another thread or process is given up: WM_QUIT came while it was out"
+                            );
+                            return 0;
+                        }
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
@@ -350,6 +377,9 @@ impl Drop for CallsPump {
                 if !held.is_null() {
                     drop(windows_core::IUnknown::from_raw(held));
                 }
+            }
+            if let Some(code) = calls_pump::QUIT_TAKEN.take() {
+                PostQuitMessage(code);
             }
         }
     }

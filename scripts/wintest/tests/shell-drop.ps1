@@ -21,10 +21,15 @@
 #      meanwhile, the source gets its answer at the 30 s limit, the next drop works; the other
 #      two limits: the handler's entry in the menu never returns (10 s after the menu went),
 #      and the helper held still right after its start (5 s from the request)
-#   run.sh --var Part=A ... (default: AFZCG; H needs --extra)
+#   Q  (run.sh --extra target/wintest-shellext) PecoFence is told to quit while the drop's call
+#      into the helper is out (the test handler never returns): by 退出 in the tray menu, and by
+#      the end of the session. PecoFence ends, every helper process with it (the drop's, the
+#      menus', the kept one), and the end records no stall. Before the loop inside the call
+#      gave the call up at a quit, the quit was lost and PecoFence stayed with its fences gone.
+#   run.sh --var Part=A ... (default: AFZCG; H and Q need --extra)
 trap { PfTrap $_; continue }
 if (-not $Part) { $Part = 'AFZCG' }
-if ($Part -match 'H') { $PfAllowLogErrors = $true }
+if ($Part -match 'H|Q') { $PfAllowLogErrors = $true }
 $Sd = "$PfRun\sd"; $SrcLog = "$Sd\src.log"; $Folder = "$Sd\folder"
 New-Item -ItemType Directory -Force $Sd, $Folder | Out-Null
 Add-Type @'
@@ -436,10 +441,67 @@ if ($Part -match 'H') {
   ExtUnregister
 }
 
-Case 'where the drops ran'
-$ran = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'ran in helper what="?drop' })
-$here = @(PfLogAll | Where-Object { $_ -match 'done in pecofence\.exe' })
-Check 'every drop and paste through the shell ran in the helper (the log names its process), none in pecofence.exe' ($ran.Count -ge 1 -and $here.Count -eq 0) "ran in helper: $($ran.Count) lines in the last run of PecoFence; done in pecofence.exe: $($here.Count)"
+if ($Part -match 'Q') {
+  ExtRegister
+  $q = 0
+  foreach ($how in "退出 in the tray menu", 'the end of the session') {
+    Case "Q: $how while the drop's call into the helper is out"
+    $q++
+    if (-not (Running)) { PfStart; Start-Sleep -Seconds 4; $null = PfWaitLog 'shell menu prewarmed|shell menu prewarm failed|shell menu not prewarmed' 60; Start-Sleep -Seconds 2 }
+    # A kept process: a folder deleted through the helper.
+    ExtFault ''
+    New-Item -ItemType Directory -Force "$PfDesk\sd qdel$q" | Out-Null
+    Start-Sleep -Seconds 2
+    Pf item move "$PfDesk\sd qdel$q" --to SD | Out-Null
+    Start-Sleep -Milliseconds 1500
+    $d = ItemPt 'SD' "sd qdel$q"
+    [G]::Click($d[0], $d[1]); Start-Sleep -Milliseconds 500
+    [G]::Press(0x2E)
+    for ($i = 0; $i -lt 40 -and (Test-Path "$PfDesk\sd qdel$q"); $i++) { if (@([W]::Tops('#32770')).Count) { [G]::Press(0x0D) }; Start-Sleep -Milliseconds 250 }
+    Start-Sleep -Seconds 2
+    # The drop whose handler never returns: the call into the helper is out.
+    ExtFault 'Initialize hang'
+    SrcStart @('--name', "sd q$q")
+    $p = FencePt 'folder'; $ln = LogN
+    Drag 170 620 $p[0] $p[1] -Right
+    Start-Sleep -Seconds 3
+    $cli = [int](Measure-Command { Pf fence list | Out-Null }).TotalMilliseconds
+    $before = (Helpers) -join ' | '
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    if ($q -eq 1) {
+      $picked = TrayPick '^(退出|Quit|Exit)'
+      $sw.Restart()
+    } else {
+      # What Windows sends a program when the session ends (a sign-out): WM_QUERYENDSESSION,
+      # then WM_ENDSESSION with the session ending and ENDSESSION_LOGOFF.
+      $h = [G]::FindWindowW('PecoFence.Control', [NullString]::Value); $r = [IntPtr]::Zero
+      [G]::SendMessageTimeoutW($h, 0x11, [IntPtr]0, [IntPtr]2147483648, 2, 5000, [ref]$r) | Out-Null
+      [G]::SendMessageTimeoutW($h, 0x16, [IntPtr]1, [IntPtr]2147483648, 2, 5000, [ref]$r) | Out-Null
+      $picked = 'sent'
+    }
+    while ($sw.ElapsedMilliseconds -lt 20000 -and (Running)) { Nap 100 }
+    $ms = $sw.ElapsedMilliseconds; $gone = -not (Running)
+    for ($i = 0; $i -lt 30 -and @(Helpers).Count; $i++) { Start-Sleep -Milliseconds 100 }
+    $left = (Helpers) -join ' | '
+    $since = @(PfLogAll | Where-Object { $_ -match 'UI thread not responding|UI thread took no message|UI thread responding again' })
+    $said = (@(SrcLines) -match 'drag ended' | Select-Object -Last 1) -join ' / '
+    Note "$how while the call into the helper is out" "the command line answered in $cli ms before it; helpers before: $before; PecoFence gone: $gone, $ms ms after it; helpers left: $left; stall lines in the log: $($since.Count); the source: $said; log: $((OpLines $ln) -join ' || ')"
+    Check "Q $($how): PecoFence ends, every helper with it, and the end records no stall" ("$picked" -ne '' -and $before -match '--menu' -and $before -match '--verb drop' -and $before -match '--verb (files|dialog)|--kept' -and $gone -and $ms -lt 5000 -and -not $left -and $since.Count -eq 0) "helpers before: $before; PecoFence gone: $gone, $ms ms after it; helpers left: $left; stall lines: $($since.Count)"
+    Get-Process pecofence, pecofence-watchdog, pecofence-shell -ErrorAction SilentlyContinue | Stop-Process -Force
+    SrcStop
+    Start-Sleep -Seconds 1
+  }
+  ExtFault ''
+  ExtUnregister
+}
+
+# (Part Q alone ends with a PecoFence that played no drop.)
+if ($Part -ne 'Q') {
+  Case 'where the drops ran'
+  $ran = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'ran in helper what="?drop' })
+  $here = @(PfLogAll | Where-Object { $_ -match 'done in pecofence\.exe' })
+  Check 'every drop and paste through the shell ran in the helper (the log names its process), none in pecofence.exe' ($ran.Count -ge 1 -and $here.Count -eq 0) "ran in helper: $($ran.Count) lines in the last run of PecoFence; done in pecofence.exe: $($here.Count)"
+}
 
 Case 'end'
 SrcStop

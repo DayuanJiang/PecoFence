@@ -9,7 +9,7 @@ use crate::wide::to_wide;
 use std::cell::RefCell;
 use std::path::Path;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use windows_core::{GUID, HRESULT, Interface, PCWSTR, Result};
 
 pub use crate::bindings::{IDataObject, IDropTarget, POINTL};
@@ -997,12 +997,27 @@ impl ElsewhereTarget {
 
 impl Drop for ElsewhereTarget {
     fn drop(&mut self) {
+        // At a quit the target is left as it is: letting it go is a call to its thread, which
+        // may be inside Windows' Drop and answer when that is through.
+        if crate::window::quit_posted() {
+            std::mem::forget(self.target.take());
+        }
         self.target.take();
         // SAFETY: plain FFI call.
         unsafe {
             let _ = PostThreadMessageW(self.thread, DROP_CALLS_OVER, WPARAM(0), LPARAM(0));
         }
     }
+}
+
+/// Drops that are with Windows on a target's own thread right now. The exit of the program
+/// waits for these as for an open: a quit gives up the call the thread of the windows made,
+/// and the end of the process would end the thread before the program has its files.
+static DROPS_WITH_WINDOWS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many drops onto a program are with Windows right now.
+pub fn program_drops_with_windows() -> usize {
+    DROPS_WITH_WINDOWS.load(Ordering::SeqCst)
 }
 
 /// Hands every call on to the shell's target, on the thread that has it.
@@ -1050,8 +1065,10 @@ impl DropHandler for HandsOn {
         allowed: u32,
     ) -> DropEffect {
         let (mut effect, point) = (allowed, POINTL { x: pt.x, y: pt.y });
+        DROPS_WITH_WINDOWS.fetch_add(1, Ordering::SeqCst);
         // SAFETY: as above.
         let dropped = unsafe { self.0.Drop(data, key_state, point, &mut effect) };
+        DROPS_WITH_WINDOWS.fetch_sub(1, Ordering::SeqCst);
         tracing::debug!(
             ok = dropped.is_ok(),
             "drop on a program: Windows' Drop is back on the target's own thread"

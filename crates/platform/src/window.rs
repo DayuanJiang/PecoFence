@@ -1758,8 +1758,12 @@ pub fn session_ending() -> bool {
 
 pub fn post_quit(code: i32) {
     QUIT_POSTED.store(true, std::sync::atomic::Ordering::Relaxed);
-    // SAFETY: plain FFI call.
-    unsafe { PostQuitMessage(code) };
+    // SAFETY: plain FFI calls. The empty message wakes a loop inside a call to another
+    // thread or process (`com::CallsPump`), which gives the call up at a quit.
+    unsafe {
+        PostQuitMessage(code);
+        let _ = PostThreadMessageW(GetCurrentThreadId(), 0, WPARAM(0), LPARAM(0));
+    }
 }
 
 thread_local! {
