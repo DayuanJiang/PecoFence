@@ -51,6 +51,23 @@ function DsCrash([int]$wait) {
   Log "crash of $($p1.Id) ($how): ended after $ended ms with $code; another PecoFence: $([bool]$p2) after $ms ms; icons hidden before=$hidden, Windows' icons seen after $icons ms"
   return @{ how = $how; ended = $ended; code = $code; again = [bool]$p2; after = $ms; icons = $icons; hidden = $hidden }
 }
+# Where the time between the two runs went, by the restarted run's first line: the watchdog's part
+# (its wait until the old process is gone, its checks up to asking for the new one), Windows' part
+# (making the process) and the new process's own (up to that line), in ms.
+function DsParts($line) {
+  if ($line -match 'restart_wait_ms=Some\((\d+)\) restart_ask_ms=Some\((\d+)\) restart_make_ms=Some\((\d+)\) restart_line_ms=Some\((\d+)\)') {
+    return @{ watchdog = [int]$Matches[1] + [int]$Matches[2]; made = [int]$Matches[3]; line = [int]$Matches[4] }
+  }
+  return $null
+}
+# A start renames the last log to .prev.log and a third start drops it: a copy of the log at a case's
+# end and of the run's before it (job m24 had neither run of its failing case left).
+function DsKeep($case) {
+  New-Item -ItemType Directory -Force "$PfRun\logs" | Out-Null
+  $cur = PfLogPath
+  Copy-Item $cur "$PfRun\logs\case-$case.log" -ErrorAction SilentlyContinue
+  Copy-Item ($cur -replace '\.log$', '.prev.log') "$PfRun\logs\case-$case.before.log" -ErrorAction SilentlyContinue
+}
 function DsFirstLine() { return (Get-Content (PfLogPath) -Encoding UTF8 -TotalCount 5 | Where-Object { $_ -match 'process started' } | Select-Object -First 1) }
 function DsEnd() {
   if (Get-Process pecofence -ErrorAction SilentlyContinue) { PfQuit }
@@ -69,12 +86,19 @@ DsEnd
 DsStart $true
 $r = DsCrash 15
 Check 'A the watchdog ends PecoFence 15 s after its dump began' ($r.how -eq 'ok' -and $r.ended -ge 14500 -and $r.ended -le 18000 -and $r.code -eq 'CFFFFFFE') "ended after $($r.ended) ms with exit code $($r.code)"
-Check 'A PecoFence is back, as soon as after any crash' ($r.again -and ($r.after - $r.ended) -le 2000) "another PecoFence $($r.after - $r.ended) ms after the end"
 Start-Sleep -Milliseconds 2500
 Check 'A Windows'' own icons did not show between the crash and the restart' ($r.hidden -and $null -eq $r.icons -and -not [W]::IconsVisible()) "hidden before=$($r.hidden); seen after $($r.icons) ms (empty = never); hidden 2.5 s after the restart=$(-not [W]::IconsVisible())"
 Start-Sleep -Seconds 3
 $line = DsFirstLine
 Check 'A the restarted run''s first line says that a dump did not finish' ($line -match 'restarted_after_crash="?0xCFFFFFFE after \d+ s: its crash dump did not finish in 15 s, the watchdog ended it') "$(if ($line -match '(restarted_after_crash=.*)$') { $Matches[1] })"
+# The 2 s are for the watchdog's part. Windows' part is 1 ms, and 0.4 to 2.1 s for the first process
+# made from a program file after Windows Defender took new security intelligence, which a test box
+# does about 11.5 minutes after its start (6 boxes, 4,170 process creations: the 6 first ones after
+# the update took 417 to 2,064 ms). Job m24 saw 2,035 ms at this restart, 11 minutes after its box
+# started.
+$p = DsParts $line
+Check 'A PecoFence is back, as soon as after any crash' ($r.again -and $null -ne $p -and $p.watchdog -le 2000 -and ($r.after - $r.ended) -le 10000) "another PecoFence $($r.after - $r.ended) ms after the end; by its first line: the watchdog asked for it $($p.watchdog) ms after the old run's end, Windows made the process in $($p.made) ms, its first line came $($p.line) ms later"
+DsKeep 'A'
 
 Case 'B a second stuck dump right after: the rule for a start that keeps crashing'
 # The restarted run has the test's environment too. It ran under a minute and the watchdog
@@ -82,6 +106,7 @@ Case 'B a second stuck dump right after: the rule for a start that keeps crashin
 $r = DsCrash 8
 Check 'B it is ended after 15 s too, and not started again' ($r.how -eq 'ok' -and $r.ended -ge 14500 -and $r.ended -le 18000 -and $r.code -eq 'CFFFFFFE' -and -not $r.again) "ended after $($r.ended) ms with $($r.code); another PecoFence: $($r.again)"
 Check 'B nothing was started, so Windows'' own icons are shown again' ($null -ne $r.icons) "icons back after $($r.icons) ms"
+DsKeep 'B'
 DsEnd
 
 Case 'C an ordinary crash: the dump is written whole, and the watchdog leaves the end to Windows'
@@ -94,6 +119,7 @@ Check 'C its dump is written whole' ($dumps.Count -eq 1 -and $whole -eq 1) "dump
 Start-Sleep -Seconds 5
 $line = DsFirstLine
 Check 'C PecoFence is back, and its first line names the crash alone' ($r.again -and $line -match 'restarted_after_crash="?0xC0000005 after \d+ s"?( |$)') "$(if ($line -match '(restarted_after_crash=.*)$') { $Matches[1] })"
+DsKeep 'C'
 
 Case 'cleanup'
 DsEnd
