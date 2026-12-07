@@ -263,6 +263,14 @@ Check 'new-note opens the editor' ($ed -ne [IntPtr]::Zero) "editor=$ed"
   runs from `C:\pf`, started by a command that does not name `C:\pf\kit\assets`: every job
   begins by ending the script hosts whose command line names a file of that folder (leftovers of
   earlier jobs).
+- What a start reads from the disk through page faults: `hf-trace.sh <box> <bin dir> <out dir>
+  <steps.ps1>` restarts the box, records the kernel's hard page faults with file names while the
+  steps run as the first job, and prints which files pecofence.exe's threads read and how long
+  each read waited (`hf-analyze.py`). A stall inside drawing or text code right after a start
+  has no telling stack: the thread stands in ordinary code of d2d1, dwrite or d3d10warp while a
+  page of it is read. The boxes run Windows Server, which reads nothing ahead for a program (no
+  Prefetch), so such reads fall on the first use here; a PC with Windows 10 or 11 reads them at
+  the program's start.
 - An RDP session starts with Windows' client-area animations off, so PecoFence snaps where a
   normal desktop animates: switch them on in the steps when a test is about animation.
 - pf's Explorer shows icons only, never thumbnails (IconsOnly=1): switch it off for a thumbnail
