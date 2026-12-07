@@ -1020,13 +1020,45 @@ function LogTime($line) { if ($line -match '^(\S+Z)\s') { return [DateTimeOffset
 
 # Windows' client-area animations (SPI_GETCLIENTAREAANIMATION): an RDP session starts with them
 # off, which makes PecoFence snap where a normal desktop animates (tab slides, fades).
+# Set(false) is what Windows' own switch "Animation effects" does (Settings, Accessibility, Visual effects;
+# read on a test box by turning that switch, 2026-12-07): with the client-area animations it turns off the
+# window animation (MinAnimate), the menu, combo box and tooltip animations, the UI effects and the
+# selection fade. With only the first one off, Windows went on fading a window in as it opens, on a
+# machine that has its animations on (a Windows 11 PC; an RDP box has them all off), and stress-marquee's
+# part L took those frames for the page's own fade. Set(true) puts the others back as they were before
+# the last Set(false) and turns the client-area animations on.
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class Anim {
+  [StructLayout(LayoutKind.Sequential)] struct ANIMATIONINFO { public uint cbSize; public int iMinAnimate; }
   [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint a, uint b, ref int v, uint f);
   [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint a, uint b, IntPtr v, uint f);
+  [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint a, uint b, ref ANIMATIONINFO v, uint f);
+  // menu, combo box and tooltip animation, UI effects, selection fade: the number that reads each (the one after it sets it).
+  static readonly uint[] Others = { 0x1002, 0x1004, 0x1016, 0x103E, 0x1014 };
+  static int[] was;
+  static int Window() { var ai = new ANIMATIONINFO(); ai.cbSize = 8; SystemParametersInfoW(0x0048, 8, ref ai, 0); return ai.iMinAnimate; }
+  static void Window(int on) { var ai = new ANIMATIONINFO(); ai.cbSize = 8; ai.iMinAnimate = on; SystemParametersInfoW(0x0049, 8, ref ai, 3); }
   public static bool Get() { int v = 0; SystemParametersInfoW(0x1042, 0, ref v, 0); return v != 0; }
-  public static void Set(bool on) { SystemParametersInfoW(0x1043, 0, (IntPtr)(on ? 1 : 0), 3); }
+  public static void Set(bool on) {
+    if (!on && was == null) {
+      was = new int[Others.Length + 1];
+      for (int i = 0; i < Others.Length; i++) SystemParametersInfoW(Others[i], 0, ref was[i], 0);
+      was[Others.Length] = Window();
+    }
+    if (was != null) {
+      for (int i = 0; i < Others.Length; i++) SystemParametersInfoW(Others[i] + 1, 0, (IntPtr)(on ? was[i] : 0), 3);
+      Window(on ? was[Others.Length] : 0);
+      if (on) was = null;
+    }
+    SystemParametersInfoW(0x1043, 0, (IntPtr)(on ? 1 : 0), 3);
+  }
+  // What a program reads now: "client area 1, window 1, menu 1, combo box 1, tooltip 1, UI effects 1, selection fade 1".
+  public static string All() {
+    var names = new[] { "menu", "combo box", "tooltip", "UI effects", "selection fade" }; var s = "client area " + (Get() ? 1 : 0) + ", window " + Window();
+    for (int i = 0; i < Others.Length; i++) { int v = 0; SystemParametersInfoW(Others[i], 0, ref v, 0); s += ", " + names[i] + " " + (v != 0 ? 1 : 0); }
+    return s;
+  }
 }
 '@
 

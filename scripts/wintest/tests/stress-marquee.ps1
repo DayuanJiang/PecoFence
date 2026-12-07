@@ -696,7 +696,7 @@ function PartL() {
     [Anim]::Set($false); Start-Sleep -Milliseconds 600
     Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
     $o = [OpenShot]::Run(1800, $sheet)
-    Log "L-OPEN $mode animations off: plain frames $($o[0]), fade frames $($o[1]), other $($o[2]); frames: $([OpenShot]::Series)"
+    Log "L-OPEN $mode animations off ($([Anim]::All())): plain frames $($o[0]), fade frames $($o[1]), other $($o[2]); frames: $([OpenShot]::Series)"
     CloseSettings; Start-Sleep -Seconds 2
     Check "L $mode mode, the animations of Windows off: the page comes in at once" ($o[1] -le 1 -and $o[0] -ge 3) "fade frames $($o[1]), plain frames $($o[0])"
   }
