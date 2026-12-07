@@ -6,8 +6,9 @@
 #   C  changes while PecoFence runs: the position and the background colour through another
 #      program's object, the picture without the interface (SystemParametersInfo). The log line
 #      "wallpaper refreshed" names the part (differs=...), the fence shows it.
-#   E  Explorer started again, and Explorer away for 12 s: the kept object's calls fail, one new
-#      object is made (one log line) and a change after that is followed.
+#   E  Explorer started again (ended by force once), and Explorer away for 12 s (it leaves by
+#      itself): the kept object's calls fail, one new object is made (one log line) and a change
+#      after that is followed.
 #   S  PecoFence started while Explorer is away (as at a sign-in before Explorer is up): once
 #      Explorer is there the fence has the picture.
 #   N  the picture's file overwritten in place with something that is no picture: the fence keeps
@@ -44,6 +45,7 @@ public static class Kw {
   static IKwDesktopWallpaper New() { return (IKwDesktopWallpaper)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("C2CF3110-460E-4fc1-B9D0-8A1C0C9CC4BD"))); }
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SystemParametersInfoW(uint action, uint param, string value, uint flags);
   [DllImport("user32.dll")] public static extern bool LockWorkStation();
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
   // The picture as a program without the interface sets it: no object is made.
   public static bool Picture(string path) { return SystemParametersInfoW(0x14, 0, path, 3); }
   public static string Position(int pos) { var dw = New(); int a = dw.SetPosition(pos); Marshal.ReleaseComObject(dw); return "0x" + a.ToString("X8"); }
@@ -75,17 +77,38 @@ function KwWait([int]$before, [int]$sec = 14) {
   }
   return ''
 }
-# Ends Explorer and keeps it away for $away seconds (Windows starts the shell again each time),
-# then waits until it is there again.
-function KwEndExplorer([int]$away) {
-  $until = (Get-Date).AddSeconds($away); $ends = 0
-  do { $p = @(Get-Process explorer -ErrorAction SilentlyContinue); if ($p.Count) { $p | Stop-Process -Force; $ends++ }; Start-Sleep -Milliseconds 300 } while ((Get-Date) -lt $until)
-  Start-Sleep -Seconds 5
+# Explorer leaves by itself when its taskbar gets this message (what "Exit Explorer" in the
+# taskbar's menu sends), and Windows does not start it again: true when it is gone. An Explorer
+# that is ended by force comes back at once, and one ended again and again while it starts (38
+# times in 12 s in this file's first version) left 34 virtual desktops on the box.
+function KwExplorerLeaves() {
+  $tray = [G]::FindWindowW('Shell_TrayWnd', [NullString]::Value)
+  if ($tray -eq [IntPtr]::Zero) { return $false }
+  [Kw]::PostMessageW($tray, 0x5B4, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  for ($i = 0; $i -lt 40 -and (Get-Process explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
+  return (-not (Get-Process explorer -ErrorAction SilentlyContinue))
+}
+function KwExplorerBack() {
   if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
   for ($i = 0; $i -lt 60 -and ([G]::FindWindowW('Progman', [NullString]::Value) -eq [IntPtr]::Zero); $i++) { Start-Sleep -Milliseconds 500 }
   Start-Sleep -Seconds 8
-  Log "Explorer ended $ends times over $away s; now pid $(@(Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) -join ',')"
 }
+# $away 0: Explorer is ended by force once and Windows starts it again. Otherwise it leaves and
+# is started again $away seconds later.
+function KwEndExplorer([int]$away) {
+  if ($away -gt 0) {
+    $left = KwExplorerLeaves
+    Start-Sleep -Seconds $away
+    $how = "left by itself: $left, away for $away s"
+  } else {
+    Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep -Seconds 5
+    $how = 'ended by force once'
+  }
+  KwExplorerBack
+  Log "Explorer $how; now pid $(@(Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) -join ',')"
+}
+function KwDesktops() { $ids = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops' -ErrorAction SilentlyContinue).VirtualDesktopIDs; if ($ids) { return [int]($ids.Length / 16) }; return 1 }
 # A new picture set without the interface is followed: the line and the fence's colour.
 function KwFollows([string]$what, [string]$file, [int]$channel) {
   $n = (KwLog 'wallpaper refreshed').Count
@@ -102,6 +125,7 @@ KwPicture "$wp\red.jpg" 200 30 30; KwPicture "$wp\blue.jpg" 30 40 210; KwPicture
 KwPicture "$wp\small-red.jpg" 200 30 30 400 300
 $oldState = [Kw]::State()
 $oldPicture = (Get-ItemProperty 'HKCU:\Control Panel\Desktop').WallPaper
+$desktops0 = KwDesktops
 Log "position and colour before: $oldState; picture: $([IO.Path]::GetFileName("$oldPicture"))"
 [Kw]::Position(4) | Out-Null; [Kw]::Colour(0) | Out-Null
 [Kw]::Picture("$wp\small-red.jpg") | Out-Null
@@ -177,17 +201,14 @@ if ($Part -match 'S') {
   [Kw]::Position(4) | Out-Null
   [Kw]::Picture("$wp\red.jpg") | Out-Null
   Start-Sleep -Seconds 3
-  # Another PowerShell keeps Explorer away for 15 s while PecoFence starts.
-  $loop = '$u = (Get-Date).AddSeconds(15); while ((Get-Date) -lt $u) { Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 300 }'
-  $killer = Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-Command', $loop -PassThru
-  Start-Sleep -Seconds 2
+  # Explorer leaves, PecoFence starts, and 12 s later Explorer is started again.
+  $left = KwExplorerLeaves
+  Log "Explorer left by itself: $left"
   PfStart
   $early = (KwLog 'wallpaper refreshed|backdrops ready').Count
-  $killer.WaitForExit(30000) | Out-Null
-  Start-Sleep -Seconds 5
-  if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
-  for ($i = 0; $i -lt 60 -and ([G]::FindWindowW('Progman', [NullString]::Value) -eq [IntPtr]::Zero); $i++) { Start-Sleep -Milliseconds 500 }
   Start-Sleep -Seconds 12
+  KwExplorerBack
+  Start-Sleep -Seconds 6
   Pf settings set featureTips false | Out-Null
   if (-not (PfFence 'W')) { Pf fence create --title W --rect '80,80,360,220' | Out-Null; Start-Sleep -Seconds 3 }
   ParkMouse; Start-Sleep -Seconds 2
@@ -251,6 +272,7 @@ if ($Part -match 'N') {
   Check 'N5 (new) Explorer is not asked while the file is no picture' ($asked -eq 0 -and $notAsked -ge 2) "read lines that asked Explorer: $asked, that did not: $notAsked"
   Check 'N6 (new) the fence has Windows'' copy of the picture behind it' ($noGlass -eq 0) ($rows -join '; ')
 }
+Check 'the job leaves as many virtual desktops as it found' ((KwDesktops) -eq $desktops0) "before $desktops0, now $(KwDesktops)"
 # The box as it was.
 if ($oldPicture -and (Test-Path -LiteralPath $oldPicture)) { [Kw]::Picture($oldPicture) | Out-Null }
 $parts = $oldState -split ' '
