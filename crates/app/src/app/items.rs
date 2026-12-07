@@ -49,23 +49,28 @@ pub(super) fn run_shell_paste(job: &ShellPaste) -> dragdrop::DropEffect {
 /// comes back only once the program has started, or once a box of Windows is answered (the
 /// target is gone, the program asks for administrator rights), and inside a command on the
 /// UI thread no fence did anything until then (418 ms for the manual on a test box; a box
-/// left open: for as long as it stood). `owner` owns such a box, as it did before. `what`
-/// names the caller in the log; `done` gets the outcome on that thread (the caller's own
-/// log line).
+/// left open: for as long as it stood). `what` names the caller in the log; `done` gets the
+/// outcome on that thread (the caller's own log line).
+///
+/// `owner`: the window of the caller (a fence). What Windows shows for the open is owned by a
+/// hidden window at its place, as for an icon (`open_owner`, GitHub #284): with the fence
+/// itself as the owner, the UAC prompt of a program that asks for administrator rights
+/// waited in the taskbar whenever another program's window was in front (5 of 5 for a
+/// script row).
 pub(super) fn open_detached(
     target: impl Into<PathBuf>,
     owner: Option<HWND>,
     what: &'static str,
     done: impl FnOnce(&windows_core::Result<()>) + Send + 'static,
 ) {
-    let (target, owner) = (target.into(), owner.map(|h| h.0 as isize));
+    let (target, owner) = (target.into(), owner.map(open_owner));
     let spawned = std::thread::Builder::new()
         .name("pecofence-open".into())
         .spawn(move || {
             // The shell's verbs and the programs' own handlers want an STA.
             let _sta = pecofence_platform::com::OleGuard::init();
             let began = Instant::now();
-            let owner = owner.map(|h| HWND(h as *mut core::ffi::c_void));
+            let owner = owner.as_ref().map(|o| o.hwnd());
             let opened = shell::shell_execute(&target, None, owner);
             tracing::info!(
                 what,
@@ -80,6 +85,20 @@ pub(super) fn open_detached(
     if let Err(e) = spawned {
         tracing::warn!(what, error = %e, "open: no thread for it; nothing was opened");
     }
+}
+
+/// The owner of what Windows shows for an open or a start as administrator: a box of its
+/// own (the target is gone) and the UAC prompt of a program that asks for administrator
+/// rights, which is in front only with an owner that belongs to the foreground window or is
+/// it (`OpenOwner`). Made on the UI thread; it goes with the open's thread.
+pub(super) fn open_owner(fallback: HWND) -> window::OpenOwner {
+    let owner = window::OpenOwner::new(fallback);
+    tracing::info!(
+        of_front = owner.of_front(),
+        took_front = owner.took_front(),
+        "open: the owner of what Windows shows for it (a box of its own, the UAC prompt) is a hidden window that belongs to the foreground window (of_front) or took the foreground itself (took_front); with neither the UAC prompt may wait in the taskbar"
+    );
+    owner
 }
 
 /// A launch that ended on its worker thread (`App::start_launch`).
@@ -1339,7 +1358,7 @@ impl App {
             );
             return;
         }
-        let owner = self.open_owner(
+        let owner = open_owner(
             self.window_for(fence)
                 .map_or(self.control.hwnd(), |w| w.hwnd()),
         );
@@ -2115,20 +2134,6 @@ impl App {
         self.start_launch(Some((item, from)), path, is_folder, again);
     }
 
-    /// The owner of what Windows shows for an open or a start as administrator: a box of its
-    /// own (the shortcut's target is gone) and the UAC prompt of a program that asks for
-    /// administrator rights, which is in front only with an owner that belongs to the
-    /// foreground window or is it (`OpenOwner`).
-    fn open_owner(&self, fallback: HWND) -> window::OpenOwner {
-        let owner = window::OpenOwner::new(fallback);
-        tracing::info!(
-            of_front = owner.of_front(),
-            took_front = owner.took_front(),
-            "open: the owner of what Windows shows for it (a box of its own, the UAC prompt) is a hidden window that belongs to the foreground window (of_front) or took the foreground itself (took_front); with neither the UAC prompt may wait in the taskbar"
-        );
-        owner
-    }
-
     /// Opens `path` with the shell on a thread of its own; `drain_launches` takes the outcome
     /// (`item`: the fence item it is and the fence it was opened from). The shell's call comes
     /// back only once the program has started, and for a cloud file that is only online (a
@@ -2147,7 +2152,7 @@ impl App {
     ) {
         let done = self.launches_done.clone();
         let control = self.control.hwnd().0 as isize;
-        let owner = self.open_owner(self.control.hwnd());
+        let owner = open_owner(self.control.hwnd());
         let spawned = std::thread::Builder::new()
             .name("pecofence-launch".into())
             .spawn(move || {

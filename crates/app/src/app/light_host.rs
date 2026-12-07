@@ -1300,11 +1300,17 @@ impl pecofence_plugin_host::Host for AppHost {
             // no fence did anything until then. The UI thread only says which item it is.
             "launch.open" => {
                 let id = arg(0);
-                let path = self.on_ui(move |app| app.launch_path(fence, &id))?;
+                // With the owner of what Windows shows for it, made on the UI thread
+                // (`open_owner`: the UAC prompt of an item that asks for administrator rights).
+                let (path, owner) = self.on_ui(move |app| {
+                    let at = (app.window_for(fence)).map_or(app.control.hwnd(), |w| w.hwnd());
+                    Ok((app.launch_path(fence, &id)?, super::items::open_owner(at)))
+                })?;
                 let _sta = pecofence_platform::com::OleGuard::init();
                 let _loads = pecofence_platform::shell_menu::LoadWatch::new("Launch");
                 let began = Instant::now();
-                let opened = pecofence_platform::shell::shell_execute(&path, None, None);
+                let opened =
+                    pecofence_platform::shell::shell_execute(&path, None, Some(owner.hwnd()));
                 tracing::info!(%fence, id = arg(0), ok = opened.is_ok(), kind = pecofence_platform::shell::log_ext(&path), ms = began.elapsed().as_millis() as u64, "launcher item opened");
                 opened.map(|_| Value::Null).map_err(|e| e.to_string())
             }
@@ -1318,10 +1324,13 @@ impl pecofence_plugin_host::Host for AppHost {
                 } else {
                     "taskmgr.exe".into()
                 };
-                // The owner of a box Windows shows for it: the plugin's fence, as before.
-                let owner =
-                    self.on_ui(move |app| Ok(app.window_for(fence).map(|w| w.hwnd().0 as isize)))?;
-                let owner = owner.map(|h| HWND(h as *mut core::ffi::c_void));
+                // The owner of what Windows shows for it, at the plugin's fence (`open_owner`).
+                let owner = self.on_ui(move |app| {
+                    Ok(app
+                        .window_for(fence)
+                        .map(|w| super::items::open_owner(w.hwnd())))
+                })?;
+                let owner = owner.as_ref().map(|o| o.hwnd());
                 let _sta = pecofence_platform::com::OleGuard::init();
                 let began = Instant::now();
                 let opened =
