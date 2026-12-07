@@ -38,6 +38,18 @@ impl App {
     /// still ticking, and returns its command. `kind` names the menu for the usage statistics,
     /// which record that an entry was chosen.
     pub(super) fn track_menu(&mut self, kind: &'static str, show: impl FnOnce() -> u32) -> u32 {
+        self.begin_menu_frames();
+        let cmd = show();
+        self.end_menu_frames(kind, cmd)
+    }
+
+    /// The first half of [`App::track_menu`], for a menu whose build handles the thread's
+    /// messages before it shows (an icon menu waiting for Windows' part): the animations go
+    /// on from here. `track_menu` or [`App::end_menu_frames`] must follow.
+    pub(super) fn begin_menu_frames(&self) {
+        if MENU_FRAMES.with(|m| m.borrow().is_some()) {
+            return;
+        }
         let windows = self
             .fences
             .values()
@@ -59,7 +71,11 @@ impl App {
                 hotkey: None,
             })
         });
-        let cmd = show();
+    }
+
+    /// The second half of [`App::track_menu`]: the menu has closed with `cmd`, or never came
+    /// (0).
+    pub(super) fn end_menu_frames(&mut self, kind: &'static str, cmd: u32) -> u32 {
         // What the shell helper left while the menu held the App.
         self.on_shell_events();
         if cmd != 0 {

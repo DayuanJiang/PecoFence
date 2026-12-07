@@ -446,6 +446,157 @@ impl Signal {
         }
         waited.is_ok()
     }
+
+    /// Waits until it is set, `ms` at most, the way a popup menu waits for the person: this
+    /// thread's messages are handled meanwhile, so its windows go on painting, animating and
+    /// answering the pointer, and what other threads send and COM calls are answered as in
+    /// [`Signal::wait_answering`]. For the wait before a menu that a click or a key asked for.
+    /// `Err(what)`: the person did something else first, for which a menu that is open would
+    /// close: a mouse button or the wheel, a key going down (not one that is held), a hotkey,
+    /// or another window in front than `front` ([`own_foreground`] when the wait began). The
+    /// message that says so stays in the queue for the loop that runs next, which handles it
+    /// as at any other time; Esc alone is taken, as a menu takes it. `keys_wait`: the menu was
+    /// asked for with the keyboard, and the keys that follow are meant for it (the Menu key,
+    /// then Down): no key message is looked at, they all stay in the queue for the menu.
+    pub fn wait_pumping(
+        &self,
+        ms: u32,
+        front: Option<HWND>,
+        keys_wait: bool,
+    ) -> std::result::Result<bool, &'static str> {
+        windows_core::link!("user32.dll" "system" fn MsgWaitForMultipleObjectsEx(count: u32, handles: *const HANDLE, ms: u32, mask: u32, flags: u32) -> u32);
+        const QS_ALLINPUT: u32 = 0x04FF;
+        /// Also for messages a look has seen and left in the queue.
+        const MWMO_INPUTAVAILABLE: u32 = 0x0004;
+        const PM_NOREMOVE: u32 = 0;
+        /// A key message in the queue wakes the wait.
+        const QS_KEY: u32 = 0x0001;
+        // The messages looked at: all of them, or those below and above the key messages
+        // (WM_KEYDOWN 0x100 to WM_UNICHAR 0x109), which then wake nothing either.
+        let (ranges, wake): (&[(u32, u32)], u32) = if keys_wait {
+            (&[(0x10A, u32::MAX), (0, 0xFF)], QS_ALLINPUT & !QS_KEY)
+        } else {
+            (&[(0, 0)], QS_ALLINPUT)
+        };
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(ms.into());
+        let mut msg = MSG::default();
+        loop {
+            // SAFETY: a live out value for each look; a message is handled as the thread's own
+            // loop handles it.
+            unsafe {
+                let mut range = 0;
+                while range < ranges.len() {
+                    let (low, high) = ranges[range];
+                    if !PeekMessageW(&mut msg, None, low, high, PM_NOREMOVE).as_bool() {
+                        range += 1;
+                        continue;
+                    }
+                    range = 0;
+                    let means = in_menu_wait(&msg);
+                    if let InMenuWait::Ends(what) = means {
+                        return Err(what);
+                    }
+                    // The same message, taken out: none of its kind stands in front of it (a
+                    // WM_NULL, kind 0, cannot be asked for alone: the first of its range).
+                    let kind = msg.message;
+                    let (low, high) = if kind == 0 { (low, high) } else { (kind, kind) };
+                    if !PeekMessageW(&mut msg, None, low, high, PM_REMOVE as u32).as_bool() {
+                        continue;
+                    }
+                    match in_menu_wait(&msg) {
+                        InMenuWait::EndsTaken(what) => return Err(what),
+                        InMenuWait::Dropped => {}
+                        means => {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                            // Only when another message came in front in this very moment.
+                            if let InMenuWait::Ends(what) = means {
+                                return Err(what);
+                            }
+                        }
+                    }
+                    // Looked at after every message: a queue that never runs empty (frames
+                    // of an animation, a pointer that keeps moving) must not keep the menu.
+                    if WaitForSingleObject(self.0, 0) == 0 {
+                        return Ok(true);
+                    }
+                }
+                let now = GetForegroundWindow();
+                if front.is_some_and(|front| !now.0.is_null() && now != front) {
+                    return Err("another window in front");
+                }
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                let waited = MsgWaitForMultipleObjectsEx(
+                    1,
+                    &self.0,
+                    left.as_millis() as u32,
+                    wake,
+                    MWMO_INPUTAVAILABLE,
+                );
+                match waited {
+                    0 => return Ok(true),
+                    1 => {}
+                    _ => return Ok(false),
+                }
+            }
+        }
+    }
+}
+
+/// What a message means while a menu is being built ([`Signal::wait_pumping`]).
+#[derive(Debug, PartialEq)]
+enum InMenuWait {
+    /// Handled as at any other time.
+    Handled,
+    /// Something the person does for which an open menu would close: the wait ends and the
+    /// message stays in the queue.
+    Ends(&'static str),
+    /// Esc: the wait ends and the key is taken, as a menu takes it.
+    EndsTaken(&'static str),
+    /// A key that is held (the Shift of a Shift+right-click, the F10 of Shift+F10): its
+    /// repeats go nowhere, as an open menu takes them; handled, each repeat of Shift+F10
+    /// would ask for the menu again.
+    Dropped,
+}
+
+fn in_menu_wait(msg: &MSG) -> InMenuWait {
+    // The buttons going down in a window and on its frame, their double clicks.
+    const BUTTONS: [u32; 12] = [
+        0x00A1, 0x00A4, 0x00A7, 0x00AB, 0x0201, 0x0203, 0x0204, 0x0206, 0x0207, 0x0209, 0x020B,
+        0x020D,
+    ];
+    /// Bit 30 of a key message: the key was down before.
+    const HELD: isize = 1 << 30;
+    let kind = msg.message;
+    if BUTTONS.contains(&kind) {
+        InMenuWait::Ends("a mouse button")
+    } else if kind == WM_MOUSEWHEEL as u32 || kind == WM_MOUSEHWHEEL as u32 {
+        InMenuWait::Ends("the wheel")
+    } else if kind == WM_KEYDOWN as u32 || kind == WM_SYSKEYDOWN as u32 {
+        if msg.lParam.0 & HELD != 0 {
+            InMenuWait::Dropped
+        } else if msg.wParam.0 == VK_ESCAPE as usize {
+            InMenuWait::EndsTaken("Esc")
+        } else {
+            InMenuWait::Ends("a key")
+        }
+    } else if kind == WM_HOTKEY as u32 {
+        InMenuWait::Ends("a hotkey")
+    } else if kind == WM_QUIT as u32 {
+        InMenuWait::Ends("the program ends")
+    } else {
+        InMenuWait::Handled
+    }
+}
+
+/// The window in front, when it is one of this thread's.
+pub fn own_foreground() -> Option<HWND> {
+    // SAFETY: plain FFI calls.
+    unsafe {
+        let front = GetForegroundWindow();
+        let ours = GetWindowThreadProcessId(front, None) == GetCurrentThreadId();
+        (!front.0.is_null() && ours).then_some(front)
+    }
 }
 
 impl Drop for Signal {
@@ -1712,6 +1863,43 @@ pub fn create_click_through(class: &WindowClass, title: &str) -> Result<Window> 
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+
+    #[test]
+    fn what_ends_the_wait_for_a_menu_that_is_being_built() {
+        let means = |message: i32, wparam: usize, lparam: isize| {
+            in_menu_wait(&MSG {
+                message: message as u32,
+                wParam: WPARAM(wparam),
+                lParam: LPARAM(lparam),
+                ..MSG::default()
+            })
+        };
+        // A press, the wheel, a key that goes down, a hotkey: no menu, and the message stays.
+        let ends = InMenuWait::Ends;
+        assert_eq!(means(WM_LBUTTONDOWN, 1, 0), ends("a mouse button"));
+        assert_eq!(means(WM_RBUTTONDOWN, 2, 0), ends("a mouse button"));
+        assert_eq!(means(WM_NCLBUTTONDOWN, 2, 0), ends("a mouse button"));
+        assert_eq!(means(WM_LBUTTONDBLCLK, 1, 0), ends("a mouse button"));
+        assert_eq!(means(WM_MOUSEWHEEL, 0, 0), ends("the wheel"));
+        assert_eq!(means(WM_KEYDOWN, 0x4D, 0x0032_0001), ends("a key"));
+        assert_eq!(means(WM_SYSKEYDOWN, 0x12, 0x2038_0001), ends("a key"));
+        assert_eq!(means(WM_HOTKEY, 1, 0), ends("a hotkey"));
+        // Esc is taken; a key that is held (bit 30) goes nowhere.
+        let esc = means(WM_KEYDOWN, VK_ESCAPE as usize, 0x0001_0001);
+        assert_eq!(esc, InMenuWait::EndsTaken("Esc"));
+        assert_eq!(means(WM_KEYDOWN, 0x10, 0x402A_0001), InMenuWait::Dropped);
+        // The pointer moving, a button or a key coming up, painting and timers go on.
+        for message in [
+            WM_MOUSEMOVE,
+            WM_RBUTTONUP,
+            WM_LBUTTONUP,
+            WM_KEYUP,
+            WM_PAINT,
+            WM_TIMER,
+        ] {
+            assert_eq!(means(message, 0, 0), InMenuWait::Handled, "{message:#x}");
+        }
+    }
 
     #[test]
     fn custom_frame_has_no_native_inset_before_its_first_paint() -> Result<()> {

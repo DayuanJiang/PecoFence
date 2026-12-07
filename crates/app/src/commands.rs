@@ -404,6 +404,9 @@ pub enum Command {
         lead: Option<ItemId>,
         x: i32,
         y: i32,
+        /// Asked for with the keyboard (the Menu key, Shift+F10): the keys that follow are
+        /// for the menu.
+        keys: bool,
     },
     RenameFence {
         fence: FenceId,

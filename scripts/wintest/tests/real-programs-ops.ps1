@@ -24,7 +24,6 @@
 trap { PfTrap $_; continue }
 $Known = '(?!)'
 $PfAllowModules = "no way in is known any more; what an operation brings is listed in shots\rp-probe.tsv and judged by this file's own check"
-$PfAllowSlowCommands = '^ItemMenu$'
 $script:PbSeen = 0
 $script:PbLog = @{}
 # The lines "ran in helper" of every log of this job so far.

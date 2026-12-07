@@ -44,10 +44,11 @@
 # Parts: run.sh --var Part=D ... (default: all). About 4 minutes.
 $PfAllowLogErrors = $true
 if (-not $Part) { $Part = 'LDCFMAHOK' }
-# A, H and K have menus that wait for a helper the extension crashes or hangs (up to 5 s); S stalls
-# the UI thread for 45 s with the test script; O makes PecoFence's own code crash on the UI thread,
-# which then writes the crash's dump. Each of these waits lies between PfStallBegin and PfStallEnd
-# (the UI thread guard); the rest of these parts is judged as in every job.
+# S stalls the UI thread for 45 s with the test script; O makes PecoFence's own code crash on the
+# UI thread, which then writes the crash's dump. Each of these two lies between PfStallBegin and
+# PfStallEnd (the UI thread guard). The menus of A, H and K that wait for a helper the extension
+# crashes or hangs (up to 5 s) are judged as any other: the UI thread handles its messages
+# while it waits for the helper.
 # D deletes a folder and F is about the copy hook: Windows asks the copy hooks of other programs in
 # the helper, where PecoFence has its operations on folders done, so the module guard is on here too.
 trap { PfTrap $_; continue }
@@ -536,14 +537,11 @@ if ($dll -and $Part -match 'A') {
   $p0 = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
   $p = CellPt 'SxA' 0
   # The helper lives (Windows catches the fault and fails the load), but it is slow under the
-  # fault: the menu built unseen took it 457 ms, this one 370 ms. The UI thread waits for the
-  # helper's answer by design, the 5 s of a menu at the most.
-  PfStallBegin 'the menu waits for the shell helper, in which the test extension faults while its DLL is loaded: the wait for the helper is by design and ends with the 5 s of a menu at the latest'
+  # fault: the menu built unseen took it 457 ms, this one 370 ms.
   [G]::RClick($p[0], $p[1])
   $m = MenuWin 8
   $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
   CloseMenus
-  PfStallEnd
   Start-Sleep -Milliseconds 500
   $p0b = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
   $crash = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -cmatch 'CRASH \(' }).Count
@@ -565,22 +563,18 @@ if ($dll -and $Part -match 'A') {
   # A right-click now, the extension still set to fault: a second helper ends, PecoFence shows
   # its own entries.
   $p = CellPt 'SxA' 0
-  PfStallBegin 'the menu waits for a new shell helper, which starts for this click and which the test extension crashes while it builds the menu'
   [G]::RClick($p[0], $p[1])
   $m = MenuWin 8
   $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
   CloseMenus
-  PfStallEnd
   Start-Sleep -Milliseconds 500
   $p3 = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
   Check 'A a right-click with the extension still set to fault shows PecoFence''s entries, and PecoFence stays' ($texts -match 'Delete' -and $texts -notmatch 'PF fault test' -and $p3 -and $p3.Id -eq $p1.Id) "same process=$($p3 -and $p3.Id -eq $p1.Id); extension calls: $((ExtCalls) -join ', '); menu: $texts"
   ExtDisarm
-  PfStallBegin 'the first menu after a crash of the shell helper waits for a new helper, which starts for this click and builds the menu without a menu built in the background before (140 to 320 ms)'
   [G]::RClick($p[0], $p[1])
   $m = MenuWin 8
   $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
   CloseMenus
-  PfStallEnd
   Check 'A with the fault gone the menu has Windows'' entries again' ($texts -match 'PF fault test' -and $texts -match 'Send to') "menu: $texts"
   if (PfAlive) { PfQuit }
   Get-Process pecofence, pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -607,14 +601,12 @@ if ($dll -and $Part -match 'H') {
   $p1 = Get-Process pecofence | Select-Object -First 1
   $p = CellPt 'SxH' 0
   ExtArm 'QueryContextMenu hang'
-  PfStallBegin 'the menu waits 5 s for the shell helper, in which the test extension never returns from the build of the menu'
   $sw = [Diagnostics.Stopwatch]::StartNew()
   [G]::RClick($p[0], $p[1])
   $m = MenuWin 9
   $ms = [int]$sw.ElapsedMilliseconds
   $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
   CloseMenus
-  PfStallEnd
   $line = @(Get-Content "$ExtDir\calls.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'hanging now' }) | Select-Object -Last 1
   $hung = if ($line -match 'host=pecofence-shell\.exe pid=(\d+)') { [int]$Matches[1] } else { 0 }
   Check 'H the menu comes with PecoFence''s entries about 5 s after the click' ($hung -and $ms -ge 4500 -and $ms -le 5800 -and $texts -match 'Delete' -and $texts -notmatch 'PF fault test') "menu after $ms ms; the extension hangs in: $(if ($line -match '(host=\S+ pid=\d+)') { $Matches[1] } else { 'no call' }); menu: $texts"
@@ -626,12 +618,10 @@ if ($dll -and $Part -match 'H') {
   $gone = [bool]($hung -and -not (Get-Process -Id $hung -ErrorAction SilentlyContinue))
   Check 'H 40 s later PecoFence is the same process, the hang watch ended nothing, and the helper that hung is gone' ($p2 -and $p2.Id -eq $p1.Id -and $ended -eq 0 -and $gone) "same process=$($p2 -and $p2.Id -eq $p1.Id); 'HANG: ending' lines: $ended; helper $hung gone=$gone"
   ExtDisarm
-  PfStallBegin 'the first menu after the hung shell helper was ended waits for a new helper, which starts for this click and builds the menu without a menu built in the background before (140 to 320 ms)'
   [G]::RClick($p[0], $p[1])
   $m = MenuWin 8
   $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
   CloseMenus
-  PfStallEnd
   Check 'H the next right-click has Windows'' entries again' ($texts -match 'PF fault test' -and $texts -match 'Send to') "menu: $texts"
   if (PfAlive) { PfQuit }
   Get-Process pecofence, pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -730,12 +720,10 @@ if ($dll -and $Part -match 'K') {
   Check 'K the item menus keep their Windows part' ($texts -match 'Send to' -and -not $off -and -not (Test-Path $SxMarker)) "marker there=$(Test-Path $SxMarker); log: $(if ($off -match '(item menus.*)$') { $Matches[1] } else { 'no line about menus without the Windows part' }); menu: $texts"
   # A right-click on a file of that kind: the fault is the helper's.
   $p = CellPt 'SxK' 1
-  PfStallBegin 'the menu of the file of that kind waits for the shell helper, which the test extension crashes while it builds the menu'
   [G]::RClick($p[0], $p[1])
   $m = MenuWin 8
   $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
   CloseMenus
-  PfStallEnd
   Start-Sleep -Milliseconds 500
   $p3 = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
   Check 'K a right-click on a file of that kind shows PecoFence''s entries, and PecoFence stays' ($texts -match 'Delete' -and $texts -notmatch 'PF fault test' -and $p3 -and $p3.Id -eq $p1.Id) "same process=$($p3 -and $p3.Id -eq $p1.Id); extension calls: $((ExtCalls) -join ', '); menu: $texts"

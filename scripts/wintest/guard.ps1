@@ -31,21 +31,6 @@ if (-not (Get-Variable GuardMs -ErrorAction SilentlyContinue)) { $GuardMs = 300 
 $GuardMs = [int]$GuardMs
 if (-not (Get-Variable GuardStartMs -ErrorAction SilentlyContinue)) { $GuardStartMs = 1000 }
 $GuardStartMs = [int]$GuardStartMs
-# An icon menu's build, like the start, has a limit of its own. PecoFence asks the shell helper
-# for Windows' part of the menu and its UI thread waits for the answer (ShellHost::build): the
-# person who right-clicked waits that long for the menu in any case (in 0.5.5 the same build ran
-# on the UI thread itself). The wait is told by the program's own line "item menu built ... ms=N
-# ... reason=None" (a helper that answered whole; for a shortcut whose target has Windows' own
-# 打开文件所在的位置 the line is "item menu built: Windows' open file location (shortcut target)
-# replaces ours ... ms=N", without a reason): a stall or a slow command ItemMenu that lies
-# in that menu's time, with less than $GuardMs outside it, is judged by N against $GuardMenuMs
-# (600 ms: the longest build measured on a box that had been up was 428 ms, on one just started
-# 473 ms) and logged; over it the job fails, and a stall in ItemMenu outside a build fails at
-# $GuardMs as before. This is a limit of the guard and no fix: the cause, the UI thread waiting
-# for the build, is listed for the version after 0.5.6 (the menu shown when the helper has it).
-#   run.sh --var GuardMenuMs=400 ...    another limit
-if (-not (Get-Variable GuardMenuMs -ErrorAction SilentlyContinue)) { $GuardMenuMs = 600 }
-$GuardMenuMs = [int]$GuardMenuMs
 # The test boxes have no graphics card: Windows draws for them by software (d3d10warp.dll), and
 # that renderer builds its code for a kind of drawing the first time it meets it: 0.4 to 0.6 s
 # in the lines that fill a fence with 500 icons, at the first draw of them (ten seconds after
@@ -103,28 +88,6 @@ function GuardExpected([string]$line, [double]$ms, [bool]$overlap = $false) {
 function GuardTime([string]$line) {
   if ($line -match '^(\S+Z)\s') { return [datetime]::Parse($Matches[1]).ToUniversalTime() }
   return $null
-}
-# The icon menu a healthy helper built whose time holds most of the span $began to $ended, looked
-# for in the log lines $first to $last: its line's ms (the menu's build), query_ms (the helper's
-# part) and the milliseconds of the span that lie outside the build; $null when there is none.
-function GuardMenuBuild($lines, [int]$first, [int]$last, [datetime]$began, [datetime]$ended) {
-  $best = $null
-  for ($n = [Math]::Max(0, $first); $n -le [Math]::Min($last, $lines.Count - 1); $n++) {
-    # Both forms of the line: the plain one says reason=None for a healthy helper, the one of a
-    # shortcut whose target has Windows' 打开文件所在的位置 has no reason (Windows' rows are there).
-    if ($lines[$n] -notmatch ': item menu built( .* reason=None|: Windows'' open file location \(shortcut target\) replaces ours )') { continue }
-    if ($lines[$n] -notmatch ' ms=([\d.]+) .*query_ms=([\d.]+)') { continue }
-    $ms = [double]$Matches[1]; $query = [double]$Matches[2]
-    $done = GuardTime $lines[$n]
-    if (-not $done) { continue }
-    $from = $done.AddMilliseconds(-$ms)
-    $a = if ($began -gt $from) { $began } else { $from }
-    $b = if ($ended -lt $done) { $ended } else { $done }
-    $inside = [Math]::Max(0, ($b - $a).TotalMilliseconds)
-    $outside = ($ended - $began).TotalMilliseconds - $inside
-    if (-not $best -or $outside -lt $best.outside) { $best = @{ ms = $ms; query = $query; outside = $outside } }
-  }
-  return $best
 }
 
 # What the logs hold: one line per stall (how long, the command, the first frames of PecoFence's
@@ -212,44 +175,12 @@ function GuardFindings() {
         $script:GuardWaits += "stall of $total ms in command $cmd, in a stretch the steps marked: $why"
         continue
       }
-      # The wait for a healthy helper's build of the icon menu: judged by the menu's own time
-      # (see $GuardMenuMs above). The menu's line stands a few lines before the record or in it.
-      $at = GuardTime $l
-      if ($cmd -eq 'ItemMenu' -and $total -ne '?' -and $at) {
-        $began = $at.AddMilliseconds(-$said)
-        $menu = GuardMenuBuild $lines ($i - 40) $j $began ($began.AddMilliseconds([double]$total))
-        if ($menu -and $menu.outside -lt $GuardMs) {
-          if ($menu.ms -le $GuardMenuMs) {
-            $script:GuardWaits += "the icon menu's build took $([math]::Round($menu.ms)) ms, the shell helper's part of it $([math]::Round($menu.query)) ms (UI thread away $total ms): the menu's own time, under the limit of $GuardMenuMs ms; no fix, the UI thread still waits for the build"
-          } else {
-            $found += "the icon menu's build took $([math]::Round($menu.ms)) ms (limit $GuardMenuMs): the UI thread waited for the shell helper"
-          }
-          continue
-        }
-      }
       $found += "stall of $total ms in command $cmd at $($frames -join ' < ')"
     } elseif ($l -match 'slow command ms=([\d.]+) command="?(\w+)' -and [double]$Matches[1] -ge $GuardMs -and -not ($PfAllowSlowCommands -and $Matches[2] -match $PfAllowSlowCommands)) {
       $took = [double]$Matches[1]; $name = $Matches[2]
       $why = GuardExpected $l $took $true
-      # The menu this command built (its line is the nearest one before the command's): judged
-      # by the menu's own time when less than $GuardMs of the command lies outside the build.
-      $menu = $null
-      if (-not $why -and $name -eq 'ItemMenu') {
-        for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 300); $b--) {
-          if ($lines[$b] -match 'slow command ms=[\d.]+ command="?ItemMenu|hang watch started') { break }
-          if ($lines[$b] -match ': item menu built(?:: Windows'' open file location \(shortcut target\) replaces ours)? .* ms=([\d.]+) .*query_ms=([\d.]+)(.*)') {
-            $built = [double]$Matches[1]; $query = [double]$Matches[2]; $rest = $Matches[3]
-            if ($rest -match ' reason=None' -or $lines[$b] -match 'replaces ours ') { $menu = @{ ms = $built; query = $query } }
-            break
-          }
-        }
-      }
       if ($why) {
         $script:GuardWaits += "command $name took $([math]::Round($took)) ms, in a stretch the steps marked: $why"
-      } elseif ($menu -and $took - $menu.ms -lt $GuardMs -and $menu.ms -le $GuardMenuMs) {
-        $script:GuardWaits += "command ItemMenu took $([math]::Round($took)) ms, the icon menu's build $([math]::Round($menu.ms)) ms of it: the menu's own time, under the limit of $GuardMenuMs ms; no fix, the UI thread still waits for the build"
-      } elseif ($menu -and $took - $menu.ms -lt $GuardMs) {
-        $found += "the icon menu's build took $([math]::Round($menu.ms)) ms (limit $GuardMenuMs): the UI thread waited for the shell helper"
       } else {
         $found += "command $name took $([math]::Round($took)) ms"
       }

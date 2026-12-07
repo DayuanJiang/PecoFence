@@ -34,9 +34,8 @@
 # of the file under Subversion are taller than the screen and scroll, so rows below the fold
 # are compared by text and state, and a submenu down there is not opened; Dropbox and Nutstore
 # are not signed in, so Dropbox adds no row and Nutstore's entry shows nothing.
-# The first menus take 0.3 to 1.4 s with twelve programs' extensions, in the helper as before
-# it; the UI thread answers meanwhile, and a stall still fails the job.
-$PfAllowSlowCommands = '^ItemMenu$'
+# The first menus take 0.3 to 1.4 s with twelve programs' extensions, in the helper; the UI
+# thread handles its messages meanwhile.
 if (-not $Part) { $Part = 'MEP' }
 trap { PfTrap $_; continue }
 

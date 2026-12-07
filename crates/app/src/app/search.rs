@@ -6,7 +6,7 @@
 use super::menus::ShellPart;
 use super::*;
 use crate::peek_search::Row;
-use crate::shell_host::{BUILD_LIMIT, Built};
+use crate::shell_host::{Asked, BUILD_LIMIT, Built, Without};
 use pecofence_core::everything as ev;
 use pecofence_core::matcher;
 use pecofence_core::type_filter;
@@ -831,6 +831,12 @@ impl App {
         // commands; without it the three are rows of ours.
         let (started, range) = (Instant::now(), (CMD_SHELL_FIRST, CMD_SHELL_LAST));
         let paths = [path.clone()];
+        let limit = started + BUILD_LIMIT;
+        let asked = if at.is_some() {
+            Asked::Pointer
+        } else {
+            Asked::Keys
+        };
         let mut host = self.shell_host.borrow_mut();
         let built = host.build(
             &paths,
@@ -838,10 +844,17 @@ impl App {
             range,
             "SearchMenu",
             Some((x, y)),
-            started + BUILD_LIMIT,
+            limit,
+            asked,
         );
         drop(host);
         let (part, reason) = match built {
+            // The person did something else before the menu was built (typed on, clicked,
+            // pressed Esc): no menu.
+            Built::Without(Without::Cancelled(by)) => {
+                tracing::info!(row = index, by, "search actions: no menu");
+                return;
+            }
             Built::Menu {
                 menu: id, entries, ..
             } => {

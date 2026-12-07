@@ -1174,6 +1174,7 @@ pub(super) fn on_rbuttonup(
                 lead: Some(v.items[i].id),
                 x: pt.x,
                 y: pt.y,
+                keys: false,
             };
             drop(guard);
             focus_session(view, hwnd);

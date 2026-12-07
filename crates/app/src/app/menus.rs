@@ -3,7 +3,9 @@
 use super::tools::TOOL_MENU_ENTRIES;
 use super::*;
 use crate::layout::ICON_SIZE_PRESETS;
-use crate::shell_host::{BUILD_LIMIT, Built, EXPAND_LIMIT, Event, MenuId, ShellHost};
+use crate::shell_host::{
+    Asked, BUILD_LIMIT, Built, EXPAND_LIMIT, Event, MenuId, ShellHost, Without,
+};
 use pecofence_ipc::shell::Entry;
 use pecofence_platform::tray::MenuRow;
 
@@ -679,15 +681,24 @@ impl App {
         fence: FenceId,
         items: Vec<ItemId>,
         lead: Option<ItemId>,
-        x: i32,
-        y: i32,
+        (x, y): (i32, i32),
+        keys: bool,
     ) {
         if items.is_empty() {
             return;
         }
-        // What the user waits for: from here to the menu on screen.
+        // What the user waits for: from here to the menu on screen. The fences' animations go on
+        // from here, while Windows' part is built, as they do while the menu is open.
         let started = Instant::now();
-        let (menu, part, paths) = self.build_item_menu(fence, &items, lead, Some((x, y)));
+        self.begin_menu_frames();
+        let asked = if keys { Asked::Keys } else { Asked::Pointer };
+        let Some((menu, part, paths)) =
+            self.build_item_menu(fence, &items, lead, Some((x, y)), asked)
+        else {
+            // The person did something else before the menu was built: no menu.
+            self.end_menu_frames("item", 0);
+            return;
+        };
         let built = started.elapsed();
         let owner = self
             .window_for(fence)
@@ -918,21 +929,24 @@ impl App {
 
     /// Test dump (`--test-script item-menu`): the menu a right-click on `item` would show.
     pub(super) fn item_menu_labels(&self, fence: FenceId, item: ItemId) -> Vec<String> {
-        self.build_item_menu(fence, &[item], None, None).0.labels()
+        let menu = self.build_item_menu(fence, &[item], None, None, Asked::Rows);
+        menu.map_or_else(Vec::new, |(menu, ..)| menu.labels())
     }
 
     /// The item context menu: our commands, then Explorer's own menu for the same files.
     /// `lead` is the item under the pointer (or with the keyboard focus) when several are
     /// selected: Windows builds its part for the first file it is given, as Explorer builds it
     /// for the one that was right-clicked. `at`: the screen point the menu opens at, none
-    /// for the test dump.
+    /// for the test dump. `asked`: how (see `ShellHost::build`); `None` when the person did
+    /// something else before Windows' part was built, and no menu is to come.
     fn build_item_menu(
         &self,
         fence: FenceId,
         items: &[ItemId],
         lead: Option<ItemId>,
         at: Option<(i32, i32)>,
-    ) -> (PopupMenu, Option<ShellPart>, Vec<PathBuf>) {
+        asked: Asked,
+    ) -> Option<(PopupMenu, Option<ShellPart>, Vec<PathBuf>)> {
         let started = Instant::now();
         let menu = PopupMenu::new();
         // Namespace items (Recycle Bin, ...) have no file: rename and "open location" are off.
@@ -976,18 +990,13 @@ impl App {
         // click at the latest, and the menu then shows with our own entries.
         let extended = window::key_down(msg::VK_SHIFT);
         let range = (CMD_SHELL_FIRST, CMD_SHELL_LAST);
+        let (by, limit) = ("ItemMenu", started + BUILD_LIMIT);
         let mut host = self.shell_host.borrow_mut();
-        let built = host.build(
-            &paths,
-            extended,
-            range,
-            "ItemMenu",
-            at,
-            started + BUILD_LIMIT,
-        );
+        let built = host.build(&paths, extended, range, by, at, limit, asked);
         drop(host);
         let (id, entries, helper_ms, without) = match built {
             Built::Menu { menu, entries, ms } => (Some(menu), entries, ms, None),
+            Built::Without(Without::Cancelled(_)) => return None,
             Built::Without(without) => (None, Vec::new(), 0, Some(without)),
         };
         // The helper's own time is `query_ms` in the log; `bind_ms` is what the way there
@@ -1252,7 +1261,7 @@ impl App {
                 );
             }
         }
-        (menu, part, paths)
+        Some((menu, part, paths))
     }
 
     /// Fence background / title menu. Frequent actions only; per-fence properties (appearance,

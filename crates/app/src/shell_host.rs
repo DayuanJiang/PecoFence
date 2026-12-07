@@ -8,10 +8,16 @@
 //!
 //! * The UI thread waits for the helper only inside [`ShellHost::build`] and
 //!   [`ShellHost::expand`], until the deadline it is given and no longer; the deadline starts
-//!   at the click and covers a helper that has to be started first. While it waits it answers
-//!   the calls other threads send to its windows (`window::answer_sent_messages`) and the COM
-//!   calls into its apartment (`window::Signal`): the helper makes some on its way. Starting
-//!   and ending processes and every write to a pipe happen on threads of this module.
+//!   at the click and covers a helper that has to be started first. The wait for a menu that
+//!   will be shown is a loop that handles the thread's messages, as the menu's own loop does
+//!   after it (`Signal::wait_pumping`): the fences go on painting, animating and answering the
+//!   pointer, and the menu belongs to the click or key that asked for it: a press, a key or
+//!   another window in front before it shows and no menu comes ([`Without::Cancelled`]); the
+//!   keys that follow the key that asked for it wait for the menu ([`Asked::Keys`]). In
+//!   the other waits (a submenu that opens inside the menu's loop, the test script's list of a
+//!   menu's rows) it answers the calls other threads send to its windows and the COM calls
+//!   into its apartment (`Signal::wait_answering`): the helper makes some on its way.
+//!   Starting and ending processes and every write to a pipe happen on threads of this module.
 //! * Late is not dead: at a deadline the menu shows without Windows' entries and the helper is
 //!   kept; its late answer is dropped. A helper is replaced when it is still busy at the next
 //!   request, and ended only when it has been busy with a build or an expand for 30 seconds.
@@ -92,6 +98,37 @@ pub enum Without {
     Ended,
     /// The helper answered that it could not build it.
     Failed,
+    /// No menu at all: before it was built the person did something else, for which an open
+    /// menu would close (what, for the log). The helper is kept as one that is late: its
+    /// answer is dropped, and it is replaced when it is still busy at the next menu.
+    Cancelled(&'static str),
+}
+
+/// How the UI thread waits for an answer.
+#[derive(Clone, Copy)]
+enum Wait {
+    /// Calls from other threads and COM calls are answered, nothing else is handled.
+    Answering,
+    /// As a menu's loop: every message is handled, and what the person does ends the wait.
+    /// `front`: the window that was in front when it began, if it is one of this thread's.
+    /// `keys`: the menu was asked for with the keyboard, the keys that follow wait for it.
+    Menu { front: Option<HWND>, keys: bool },
+}
+
+/// How a menu was asked for ([`ShellHost::build`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// With the pointer (a right-click): the menu will be shown, so the wait handles the
+    /// thread's messages, and it ends with [`Without::Cancelled`] when the person does
+    /// something else first, a key included.
+    Pointer,
+    /// With the keyboard (the Menu key, Shift+F10): as `Pointer`, but the keys that follow
+    /// are meant for the menu (the Menu key, then Down and Enter) and wait for it in the
+    /// queue, as they did when the thread took no message at all.
+    Keys,
+    /// For a list of its rows alone (the test script): no menu is shown, the wait answers
+    /// calls and handles nothing else.
+    Rows,
 }
 
 /// What happened since the last [`ShellHost::events`], for the UI thread.
@@ -909,13 +946,28 @@ impl ShellHost {
 
     /// One wait of the UI thread for a thread of this module, `until` at most. The helper may
     /// ask this thread on its way: for the files a copy in a fence put on the clipboard, say.
-    /// Those calls are answered while it waits.
-    fn pause<'a>(&'a self, state: MutexGuard<'a, State>, until: Instant) -> MutexGuard<'a, State> {
+    /// Those calls are answered while it waits. `Some`: what the person did that ends the wait
+    /// for a menu ([`Wait::Menu`]).
+    fn pause<'a>(
+        &'a self,
+        state: MutexGuard<'a, State>,
+        until: Instant,
+        wait: Wait,
+    ) -> (MutexGuard<'a, State>, Option<&'static str>) {
         drop(state);
         let left = until.saturating_duration_since(Instant::now());
         let step = left.min(WAIT_STEP).as_millis() as u32 + 1;
-        self.shared.answered.wait_answering(step);
-        self.shared.lock()
+        let ended = match wait {
+            Wait::Answering => {
+                self.shared.answered.wait_answering(step);
+                None
+            }
+            // The windows work meanwhile: no time a command kept them waiting.
+            Wait::Menu { front, keys } => {
+                window::pumping(|| self.shared.answered.wait_pumping(step, front, keys)).err()
+            }
+        };
+        (self.shared.lock(), ended)
     }
 
     /// Sends helper `key` the request `make` gives for its id (a `what`, for the log) and waits
@@ -927,7 +979,9 @@ impl ShellHost {
         what: &'static str,
         make: impl FnOnce(u32) -> Request,
         deadline: Instant,
+        wait: Wait,
     ) -> Result<(u32, Line), Without> {
+        let asked = Instant::now();
         let id = state.id();
         let h = state.helper(key).ok_or(Without::Ended)?;
         h.asked(what);
@@ -955,14 +1009,33 @@ impl ShellHost {
                 }
                 return Err(Without::Late);
             }
-            state = self.pause(state, deadline);
+            let (guard, ended) = self.pause(state, deadline, wait);
+            state = guard;
+            if let Some(by) = ended {
+                // Nobody waits for the answer any more, and no menu of it is on screen. The
+                // helper is as one that missed its deadline: kept, and replaced when it is
+                // still at this request at the next menu.
+                (state.waiting, state.live) = (None, None);
+                let pid = state.helper(key).map_or(0, |h| {
+                    h.late = true;
+                    h.pid
+                });
+                tracing::info!(
+                    pid,
+                    id,
+                    by,
+                    waited_ms = crate::share_log::millis(asked.elapsed()),
+                    "shell helper: the wait for a menu ended by what the person did; the helper is kept, its answer will be dropped"
+                );
+                return Err(Without::Cancelled(by));
+            }
         }
     }
 
     /// Windows' entries for `paths` (the first is the item under the pointer) with command ids
     /// in `first..=last`; `extended`: Shift is held; `by`: `ItemMenu` or `SearchMenu`, for the
     /// log; `at`: the screen point the menu opens at ([`Request::Build`]), none for a menu
-    /// that is not shown. Waits until `deadline` at most.
+    /// that is not shown. Waits until `deadline` at most, the way `asked` says.
     pub fn build(
         &mut self,
         paths: &[PathBuf],
@@ -971,17 +1044,41 @@ impl ShellHost {
         by: &'static str,
         at: Option<(i32, i32)>,
         deadline: Instant,
+        asked: Asked,
     ) -> Built {
-        let built = self.built(strings(paths), extended, (first, last), by, at, deadline);
+        let wait = match asked {
+            Asked::Rows => Wait::Answering,
+            _ => Wait::Menu {
+                front: window::own_foreground(),
+                keys: asked == Asked::Keys,
+            },
+        };
+        let built = self.built(
+            strings(paths),
+            extended,
+            (first, last),
+            by,
+            at,
+            deadline,
+            wait,
+        );
         if let Built::Without(without) = &built {
+            let menu = if by == "SearchMenu" { "search" } else { "icon" };
             let reason = match without {
                 Without::Off => "off",
                 Without::Version => "version",
                 Without::Late => "late",
                 Without::Ended => "ended",
                 Without::Failed => "failed",
+                Without::Cancelled(by) => {
+                    tracing::info!(
+                        by,
+                        menu,
+                        "item menu not shown: the person did something else before it was built"
+                    );
+                    return built;
+                }
             };
-            let menu = if by == "SearchMenu" { "search" } else { "icon" };
             tracing::info!(reason, menu, "item menu: without the Windows part");
         }
         built
@@ -995,6 +1092,7 @@ impl ShellHost {
         by: &'static str,
         at: Option<(i32, i32)>,
         deadline: Instant,
+        wait: Wait,
     ) -> Built {
         // From here to the helper's line "build: begun" (or to the start of another helper) is
         // what a menu waits before its build begins (the suite's line shellhost-busy reads both).
@@ -1013,7 +1111,15 @@ impl ShellHost {
         let after_done = state.helpers.last().and_then(Helper::after_done);
         let from = after_done.map_or_else(Instant::now, |from| from.min(deadline));
         while Instant::now() < from {
-            state = self.pause(state, from);
+            let (guard, ended) = self.pause(state, from, wait);
+            state = guard;
+            if let Some(by) = ended {
+                tracing::info!(
+                    by,
+                    "shell helper: the wait for a menu ended by what the person did, before the helper was asked"
+                );
+                return Built::Without(Without::Cancelled(by));
+            }
         }
         let free = state.free_helper();
         let key = free.unwrap_or_else(|| self.shared.start_helper(&mut state, "a menu"));
@@ -1029,7 +1135,7 @@ impl ShellHost {
             last,
             at,
         };
-        let answer = self.ask(state, key, "build", build, deadline);
+        let answer = self.ask(state, key, "build", build, deadline, wait);
         let busy = matches!(&answer, Ok((_, line)) if says_busy(line)) && after_done.is_some();
         if after_done.is_some() {
             tracing::info!(busy, "shell helper: asked again right after its command");
@@ -1046,7 +1152,7 @@ impl ShellHost {
                 if let Some(h) = self.shared.lock().helper(key) {
                     h.retire("busy with what its command started");
                 }
-                self.built(again, extended, (first, last), by, at, deadline)
+                self.built(again, extended, (first, last), by, at, deadline, wait)
             }
             Ok(_) => Built::Without(Without::Failed),
             Err(without) => Built::Without(without),
@@ -1069,7 +1175,15 @@ impl ShellHost {
             menu: menu.build,
             sub,
         };
-        match self.ask(state, menu.helper, "expand", expand, deadline) {
+        // Inside the menu's own loop: a loop of this module's would take the menu's input.
+        match self.ask(
+            state,
+            menu.helper,
+            "expand",
+            expand,
+            deadline,
+            Wait::Answering,
+        ) {
             Ok((_, Line::Expanded { entries, .. })) => Some(entries),
             other => {
                 tracing::info!(
