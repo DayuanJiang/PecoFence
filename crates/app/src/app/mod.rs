@@ -2,12 +2,13 @@
 
 use crate::anchor::{self, AnchorCell, DesktopAnchor, ShowDesktopBehavior, ZMode};
 use crate::commands::{
-    Command, CommandQueue, TransferMode, WM_APP_AFTER_SAVE, WM_APP_COMMAND, WM_APP_DIALOG_OFFER,
-    WM_APP_EVERYTHING_SETUP, WM_APP_FRAME, WM_APP_FS_CHANGED, WM_APP_LIVE_WALLPAPER,
-    WM_APP_NAME_BOX_SHOWN, WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE, WM_APP_SAVE_FAILED,
-    WM_APP_SAVE_WRITTEN, WM_APP_SCRIPT_DONE, WM_APP_SHELL_CHANGED, WM_APP_SHELL_HOST,
-    WM_APP_SMART_FS, WM_APP_SMART_READ, WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK,
-    WM_APP_THEMES_CHANGED, WM_APP_TRAY, WM_APP_WALLPAPER, WM_APP_WALLPAPER_READ,
+    Command, CommandQueue, TransferMode, WM_APP_AFTER_SAVE, WM_APP_COMMAND, WM_APP_DEVICE_AHEAD,
+    WM_APP_DIALOG_OFFER, WM_APP_EVERYTHING_SETUP, WM_APP_FRAME, WM_APP_FS_CHANGED,
+    WM_APP_LIVE_WALLPAPER, WM_APP_NAME_BOX_SHOWN, WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE,
+    WM_APP_SAVE_FAILED, WM_APP_SAVE_WRITTEN, WM_APP_SCRIPT_DONE, WM_APP_SHELL_CHANGED,
+    WM_APP_SHELL_HOST, WM_APP_SMART_FS, WM_APP_SMART_READ, WM_APP_STARTUP_BACKDROPS,
+    WM_APP_STARTUP_TASK, WM_APP_THEMES_CHANGED, WM_APP_TRAY, WM_APP_WALLPAPER,
+    WM_APP_WALLPAPER_READ,
 };
 use crate::fence_window::{
     BackdropMode, BackdropSets, Behavior, FenceContext, FenceWindow, ItemView, SearchMarks, TabView,
@@ -101,6 +102,7 @@ mod testscript;
 mod tools;
 mod undo;
 mod updates;
+pub(crate) use items::wait_for_opens;
 pub(crate) use updates::{confirm_zip_update, finish_zip_update};
 mod usage;
 mod vdesktops;
@@ -285,6 +287,14 @@ const TIMER_WINDOWS_DESKTOP_FADE: usize = 87;
 /// How long the fences stay after File Explorer was asked for its icons, at 退出 and for
 /// 「临时显示 Windows 桌面」.
 const ICONS_BACK_HOLD_MS: u32 = 400;
+/// Looks whether Explorer has answered the show or hide of its desktop icons that something
+/// waits for (`App::after_icons_answer`), every 30 ms until it has.
+const TIMER_ICONS_ANSWER: usize = 171;
+/// How long that waits at most; then it goes on as it did when the UI thread itself had
+/// waited this long without an answer.
+const ICONS_ANSWER_WAIT: Duration = Duration::from_secs(4);
+/// What goes on once Explorer has answered: for the log, since when, and the step itself.
+type IconsThen = (&'static str, Instant, Box<dyn FnOnce(&mut App)>);
 const CONFIG_LOCKED_RETRY_MS: u32 = 2_000;
 const THEMES_SETTLE_MS: u32 = 300;
 const DEVICE_RETRY_MAX_MS: u32 = 30_000;
@@ -413,6 +423,18 @@ struct BesideDrop {
     claimed: Vec<PathBuf>,
 }
 
+/// What the start still has to do from the moment the fences show (`App::finish_start`), kept
+/// while that moment waits for Explorer's answer about Windows' icon places.
+struct StartRest {
+    args: Args,
+    started: Instant,
+    after_explorer_s: Option<f64>,
+    startup_snapshot: Option<wallpaper::WallpaperSnapshot>,
+    desktops_differ: Rc<Cell<bool>>,
+    /// Since when the fences wait for that answer; None: they showed within `create`.
+    waited: Option<Instant>,
+}
+
 pub struct Args {
     pub light: bool,
     pub dark: bool,
@@ -451,6 +473,10 @@ pub struct App {
     /// private commit instead: software rendering reports no GPU memory.
     gpu_baseline: Option<(bool, u64)>,
     gpu_rebuilt: Option<Instant>,
+    /// The device of an idle rebuild while its thread makes it (`motion::PendingDevice`).
+    device_ahead: Option<motion::PendingDevice>,
+    /// The test script asked for an idle rebuild (`hand-back-gpu`).
+    test_hand_back: bool,
     /// `--test-script` state while a script runs.
     test: Option<testscript::TestScript>,
     /// 发送使用统计: set in a run that may record (`usage.rs`).
@@ -608,6 +634,9 @@ pub struct App {
     /// The fence Settings › 「栅栏」 is editing, which wears the selection ring (`group.rs`).
     settings_ring: Option<FenceId>,
     web_env: Option<WebEnvironment>,
+    /// WebView2's library, which a worker thread loads before the first environment is asked
+    /// for (`web_library_loaded`): None not asked yet, false being loaded, true done.
+    web_library: Option<bool>,
     /// The environment was asked for without a wait (`load_hosts`): where its answer comes.
     web_env_made: Option<Rc<Cell<Option<windows_core::Result<WebEnvironment>>>>>,
     /// The fence windows whose web plugin page starts once the environment is there.
@@ -720,6 +749,14 @@ pub struct App {
     /// A batch held for that delete asked for a sync of the desktop: the batch that is taken
     /// next carries the request.
     delete_held_desktop: bool,
+    /// A batch of folder changes waits for the listing of the desktop that a thread of its own
+    /// reads (`on_fs_batch`): since when, and whether a batch that came due meanwhile asked for
+    /// a sync of the desktop.
+    desktop_read: Option<(Instant, bool)>,
+    /// That listing, back: the batch it is for files it.
+    desktop_listing: Option<sync::DesktopListing>,
+    /// How many times the desktop was synced: tells a listing that an other sync overtook.
+    desktop_syncs: u64,
     /// The tray told the user that the configuration cannot be saved (once per run).
     save_failure_shown: bool,
     /// Actions that go on once a save is written, oldest first (`after_save`).
@@ -753,6 +790,20 @@ pub struct App {
     /// desktops' prepared pictures are laid out by.
     last_wallpaper: Option<wallpaper::WallpaperSnapshot>,
     wallpaper_cache: BackdropCache,
+    /// The signature of a wallpaper not seen before that a worker thread decodes for a check
+    /// (`show_wallpaper`).
+    decoding: Option<String>,
+    /// Liquid Glass before a rebuild of the render stack (`glass_pictures_ready`): Some(false)
+    /// while a worker thread decodes the wallpaper's full pictures for it, Some(true) once
+    /// they are back in the backdrops.
+    glass_pictures: Option<bool>,
+    /// The theme a worker thread decodes the wallpaper for (`refresh_visuals`), and how many
+    /// such decodes were started: only the last one's pictures are taken.
+    refreshing: Option<Theme>,
+    refresh_jobs: u64,
+    /// The backdrops a worker thread decoded for a theme, for the `refresh_visuals` that
+    /// asked for them and runs again with them.
+    decoded: Option<(Theme, windows_core::Result<(Rc<BackdropSets>, String)>)>,
     /// Another virtual desktop's wallpaper being decoded ahead of a switch there.
     prewarm: Option<visuals::PrewarmJob>,
     /// The startup wallpaper worker, while Explorer has not answered it (see `StartupBackdrops`).
@@ -798,6 +849,12 @@ pub struct App {
     /// 「临时显示 Windows 桌面」 is on: every fence hidden, the icons PecoFence hid shown. Never
     /// saved.
     windows_desktop: bool,
+    /// What waits for Explorer's answer to a show or hide of its desktop icons
+    /// (`after_icons_answer`).
+    icons_then: Option<IconsThen>,
+    /// The rest of the start, while the fences wait for Windows' icon places
+    /// (`windows_places_before_show`).
+    start_rest: Option<StartRest>,
     /// A paste through the shell waiting for the App to be free (`paste_shell_items`).
     shell_paste: Option<items::ShellPaste>,
     /// 在哪个虚拟桌面显示 (see `vdesktops.rs`): whether the virtual-desktop poll runs, and (a
@@ -1383,6 +1440,12 @@ impl App {
                             window::set_timer(hwnd, TIMER_SAVE_WRITTEN, 1);
                             Some(0)
                         }
+                        // The device of an idle rebuild is made: the next idle point
+                        // puts it in (`App::hand_back_gpu_memory`).
+                        WM_APP_DEVICE_AHEAD => {
+                            window::set_timer(hwnd, TIMER_IDLE_TRIM, 1);
+                            Some(0)
+                        }
                         WM_APP_SAVE_FAILED => {
                             // While a menu or dialog holds the App, the next save takes
                             // the failure.
@@ -1620,7 +1683,7 @@ impl App {
                                         window::kill_timer(hwnd, TIMER_FS);
                                         fs_armed.set(false);
                                         let started = Instant::now();
-                                        app.on_fs_changed(fs_desktop.take());
+                                        app.on_fs_batch(fs_desktop.take());
                                         fs_took.set(started.elapsed());
                                         if fs_own.take() {
                                             fs_own_at.set(Some(Instant::now()));
@@ -1670,6 +1733,13 @@ impl App {
                                     {
                                         window::kill_timer(hwnd, TIMER_WINDOWS_DESKTOP_FADE);
                                         app.hide_fences_for_windows_desktop();
+                                    }
+                                }
+                                TIMER_ICONS_ANSWER => {
+                                    if let Ok(mut guard) = cell.try_borrow_mut()
+                                        && let Some(app) = guard.as_mut()
+                                    {
+                                        app.icons_answer_tick(false);
                                     }
                                 }
                                 TIMER_IDLE_TRIM => {
@@ -2569,6 +2639,7 @@ impl App {
             tip_drags: HashMap::new(),
             settings_ring: None,
             web_env: None,
+            web_library: None,
             web_env_made: None,
             web_env_wanted: Vec::new(),
             settings_class,
@@ -2628,6 +2699,8 @@ impl App {
             device_retry_ms: DEVICE_RETRY_FIRST_MS,
             gpu_baseline: None,
             gpu_rebuilt: None,
+            device_ahead: None,
+            test_hand_back: false,
             test: None,
             usage: None,
             marquee_base: None,
@@ -2641,6 +2714,8 @@ impl App {
             peek_hotkey_wanted: None,
             hotkeys_paused: false,
             windows_desktop: false,
+            icons_then: None,
+            start_rest: None,
             shell_paste: None,
             desktop_poll: false,
             vd_poll_only: false,
@@ -2651,6 +2726,9 @@ impl App {
             lnk_filed: Instant::now(),
             delete_hold: None,
             delete_held_desktop: false,
+            desktop_read: None,
+            desktop_listing: None,
+            desktop_syncs: 0,
             save_failure_shown: false,
             after_saves: VecDeque::new(),
             config_lock_tries: 0,
@@ -2678,6 +2756,11 @@ impl App {
             wallpaper_reader,
             last_wallpaper: None,
             wallpaper_cache: BackdropCache::default(),
+            decoding: None,
+            glass_pictures: None,
+            refreshing: None,
+            refresh_jobs: 0,
+            decoded: None,
             prewarm: None,
             startup_backdrops: None,
             live: Vec::new(),
@@ -2920,8 +3003,49 @@ impl App {
             app.create_portal(PathBuf::from(folder), cx, cy, None);
         }
         // 自由摆放 with no saved cells reads Windows' icon places: taken before the fences show,
-        // so the icons do not jump into them.
-        app.windows_places_before_show();
+        // so the icons do not jump into them. Explorer answers within a few ms as a rule. When
+        // it does not (it is busy, or has no desktop yet at a sign-in), the rest of the start
+        // waits for the answer, 1.5 s at most, without this thread: it stood in that wait
+        // before, with the tray icon and the command line unanswered.
+        let mut rest = StartRest {
+            args,
+            started,
+            after_explorer_s,
+            startup_snapshot,
+            desktops_differ,
+            waited: None,
+        };
+        if app.windows_places_before_show() {
+            // What the start itself had to do is done; the line stands here so that its
+            // time is the start's own, and the fences' show gets a line of its own.
+            tracing::info!(
+                ms = started.elapsed().as_millis() as u64,
+                windows = app.fences.len(),
+                icons_hidden = pecofence_platform::shell_icons::desktop_icons_hidden(),
+                fences_wait = true,
+                "startup done"
+            );
+            rest.waited = Some(Instant::now());
+            app.start_rest = Some(rest);
+        } else {
+            app.finish_start(rest);
+        }
+        *cell.borrow_mut() = Some(app);
+        Ok(cell)
+    }
+
+    /// The start from the moment the fences show: at once in `create`, or when Explorer has
+    /// answered the read of Windows' icon places that the fences wait for (`start_goes_on`).
+    fn finish_start(&mut self, rest: StartRest) {
+        let StartRest {
+            args,
+            started,
+            after_explorer_s,
+            startup_snapshot,
+            desktops_differ,
+            waited,
+        } = rest;
+        let app = self;
         if let Some(a) = app.anchor.borrow_mut().as_mut() {
             a.reanchor("startup");
         }
@@ -3053,12 +3177,20 @@ impl App {
                 window::set_timer(app.control.hwnd(), TIMER_TEST, 50);
             }
         }
-        tracing::info!(
-            ms = started.elapsed().as_millis() as u64,
-            windows = app.fences.len(),
-            icons_hidden = pecofence_platform::shell_icons::desktop_icons_hidden(),
-            "startup done"
-        );
+        match waited {
+            None => tracing::info!(
+                ms = started.elapsed().as_millis() as u64,
+                windows = app.fences.len(),
+                icons_hidden = pecofence_platform::shell_icons::desktop_icons_hidden(),
+                "startup done"
+            ),
+            Some(since) => tracing::info!(
+                ms = started.elapsed().as_millis() as u64,
+                waited_ms = since.elapsed().as_millis() as u64,
+                windows = app.fences.len(),
+                "start: the fences show, after the wait for the Windows desktop's icon places"
+            ),
+        }
         app.begin_usage(&args, after_explorer_s);
         // The first item menu would load every installed program's menu extensions while the
         // user waits for it: load them in the background once things have settled. Not after a
@@ -3117,8 +3249,6 @@ impl App {
                 Err(e) => tracing::warn!(error = %e, "memstats failed"),
             }
         }
-        *cell.borrow_mut() = Some(app);
-        Ok(cell)
     }
 
     fn schedule_save(&self) {
@@ -4328,26 +4458,21 @@ impl App {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.release_desktop_icons();
                 }
-                // File Explorer shows its icons about a third of a second after it was asked
-                // (343 ms with Windows' animations on, measured with 45 icons), and the fences
-                // had gone after 167 ms: the desktop was empty in between. The fences stay for
-                // `ICONS_BACK_HOLD_MS` first, so that their fade ends after the icons are back.
-                let icons_coming =
-                    hidden && !pecofence_platform::shell_icons::desktop_icons_hidden();
-                let holds = icons_coming
-                    && reason != "session end"
-                    && self.ctx.motion.enabled()
-                    && !self.fences.is_empty();
-                tracing::debug!(
-                    reason,
-                    icons_coming,
-                    holds,
-                    "quit: the fences wait for File Explorer's icons"
-                );
-                if holds {
-                    window::set_timer(self.control.hwnd(), TIMER_QUIT_FADE, ICONS_BACK_HOLD_MS);
+                // The fences go once Explorer has answered, as they did when this thread
+                // waited for the answer; the end of the session does not wait.
+                if reason == "session end" {
+                    self.quit_after_icons(reason, hidden);
                 } else {
-                    self.fade_out_and_quit(reason);
+                    let out = pecofence_platform::shell_icons::toggle_out().is_some();
+                    self.after_icons_answer("quit", move |app| {
+                        // Asked once more after a wait: a show that could not go out while
+                        // a hide was still without its answer goes now, and the marker of
+                        // one that Explorer has done since is taken away.
+                        if out && let Some(a) = app.anchor.borrow_mut().as_mut() {
+                            a.release_desktop_icons();
+                        }
+                        app.quit_after_icons(reason, hidden)
+                    });
                 }
             }
             Command::SettingsActivated => self.query_store_startup(),
@@ -4382,6 +4507,74 @@ impl App {
             Command::CardKeys { from } => self.card_takes_keys(from),
             Command::CardKeysBack => self.card_gives_keys_back(),
             Command::Undo => self.undo_last("Ctrl+Z"),
+        }
+    }
+
+    /// 退出, with Explorer's answer to the show of its icons in (`hidden`: they were hidden
+    /// before it was asked).
+    fn quit_after_icons(&mut self, reason: &'static str, hidden: bool) {
+        // File Explorer shows its icons about a third of a second after it was asked
+        // (343 ms with Windows' animations on, measured with 45 icons), and the fences
+        // had gone after 167 ms: the desktop was empty in between. The fences stay for
+        // `ICONS_BACK_HOLD_MS` first, so that their fade ends after the icons are back.
+        let icons_coming = hidden && !pecofence_platform::shell_icons::desktop_icons_hidden();
+        let holds = icons_coming
+            && reason != "session end"
+            && self.ctx.motion.enabled()
+            && !self.fences.is_empty();
+        tracing::debug!(
+            reason,
+            icons_coming,
+            holds,
+            "quit: the fences wait for File Explorer's icons"
+        );
+        if holds {
+            window::set_timer(self.control.hwnd(), TIMER_QUIT_FADE, ICONS_BACK_HOLD_MS);
+        } else {
+            self.fade_out_and_quit(reason);
+        }
+    }
+
+    /// Runs `then` once Explorer has answered the show or hide of its desktop icons that is
+    /// out; at once when none is out, which is the rule (it answers within the 0.1 s the
+    /// anchor waits). The UI thread waited for that answer where this is called, up to 4 s
+    /// while Explorer was busy, with every fence standing still; now it goes on, and
+    /// `TIMER_ICONS_ANSWER` looks for the answer. `what` (a fixed text) goes to the log.
+    pub(super) fn after_icons_answer(
+        &mut self,
+        what: &'static str,
+        then: impl FnOnce(&mut App) + 'static,
+    ) {
+        // One at a time: what waited before goes on first.
+        self.icons_answer_tick(true);
+        if pecofence_platform::shell_icons::toggle_out().is_none() {
+            return then(self);
+        }
+        tracing::info!(
+            what,
+            "desktop icons: Explorer has not answered yet; what follows waits for its answer, the UI thread does not"
+        );
+        self.icons_then = Some((what, Instant::now(), Box::new(then)));
+        window::set_timer(self.control.hwnd(), TIMER_ICONS_ANSWER, 30);
+    }
+
+    /// `TIMER_ICONS_ANSWER`: what waits for Explorer's answer goes on when the answer is in,
+    /// after `ICONS_ANSWER_WAIT` without one, or `now`.
+    fn icons_answer_tick(&mut self, now: bool) {
+        let out = pecofence_platform::shell_icons::toggle_out().is_some();
+        let waits = |(_, since, _): &IconsThen| out && since.elapsed() < ICONS_ANSWER_WAIT;
+        if !now && self.icons_then.as_ref().is_some_and(waits) {
+            return;
+        }
+        window::kill_timer(self.control.hwnd(), TIMER_ICONS_ANSWER);
+        if let Some((what, since, then)) = self.icons_then.take() {
+            tracing::info!(
+                what,
+                answered = !out,
+                waited_ms = since.elapsed().as_millis() as u64,
+                "desktop icons: what waited for Explorer's answer goes on"
+            );
+            then(self);
         }
     }
 

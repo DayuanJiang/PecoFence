@@ -7,7 +7,7 @@
 
 use crate::bindings::*;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// Windows marks a window "not responding" after 5 s without messages. `PECOFENCE_HANG_MS`
@@ -50,6 +50,16 @@ const CONTEXT_FULL: u32 = 0x0010_000B;
 
 /// The command the UI thread is running, if any (see [`running`]).
 static RUNNING: Mutex<Option<String>> = Mutex::new(None);
+/// A crash is being handled (`crashlog`'s filter runs): the crashed thread answers no more
+/// and the dump's writer stops every thread, and neither is a hang.
+static CRASHING: AtomicBool = AtomicBool::new(false);
+
+/// The crash filter has begun: the watch says nothing from here on. Its "UI thread not
+/// responding", written after the crash line when the dump took longer than the watch's
+/// time, made the next start's usage record read a crash as a run that stopped answering.
+pub fn crash_begun() {
+    CRASHING.store(true, Ordering::Relaxed);
+}
 
 /// Records the command the UI thread starts now, or `None` when it is done.
 pub fn running(command: Option<&str>) {
@@ -194,6 +204,10 @@ fn watch(hwnd: HWND, thread: u32, stack: (u64, u64), hang_ms: u32, posted: bool)
             Some(true) => continue,
             None => return,
             Some(false) => {}
+        }
+        if CRASHING.load(Ordering::Relaxed) {
+            tracing::debug!("hang watch: a crash is being handled; nothing is written");
+            return;
         }
         let command = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let name = command.as_deref().unwrap_or("none");

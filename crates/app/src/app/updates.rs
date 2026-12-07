@@ -98,10 +98,11 @@ fn test_feed() -> bool {
 
 /// The release page in the browser (the ZIP edition's download, 「查看新功能」).
 fn open_release_page(page: &str) {
-    match shell::shell_execute(Path::new(page), None, None) {
-        Ok(_) => tracing::info!(page, "update: release page opened"),
+    let shown = page.to_string();
+    super::items::open_detached(page, None, "release page", move |opened| match opened {
+        Ok(_) => tracing::info!(page = shown, "update: release page opened"),
         Err(e) => tracing::warn!(error = %e, "opening the release page failed"),
-    }
+    });
 }
 const MAX_SETUP_BYTES: usize = 64 * 1024 * 1024;
 /// How long the new exe of a zip may take to start once and end (antivirus reads it first).

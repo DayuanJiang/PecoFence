@@ -62,8 +62,15 @@ explorer-freeze    2   ec2    release explorer-busy.ps1              --var Part=
 explorer-burst     3   ec2    release explorer-busy.ps1              --var Part=burst
 explorer-start     3   ec2    release explorer-busy.ps1              --var Part=start
 explorer-wallpaper 1   ec2    release explorer-busy.ps1              --var Part=wallpaper
+# The wallpaper is decoded on a worker thread (round 2026-12-07): a configuration import, the colour mode switched to dark and back (theme and backdrop in one step, as before), a wallpaper not seen before; the UI thread's messages stay under 50 ms.
+wallpaper-decode   2   ec2    release wallpaper-decode.ps1
+# Liquid Glass and a lost graphics device (round 2026-12-07): the wallpaper's full pictures are decoded on a worker thread before the device is rebuilt; three losses, the third with two rebuilds that fail first; no recovery keeps the UI thread 50 ms.
+glass-device-lost  2   ec2    debug   glass-device-lost.ps1
+# Liquid Glass and the idle rebuild of the graphics device (2026-12-07, where the two changes above and idle-rebuild-held met): the device made ahead waits while the wallpaper's full pictures are decoded on a worker thread, then goes in; two rebuilds asked for by the test script, each a swap of about 15 ms with no window message of 50 ms.
+glass-idle-rebuild 2   ec2    release glass-idle-rebuild.ps1
 explorer-drop      2   ec2    release explorer-busy.ps1              --var Part=drop
 explorer-quit      2   ec2    release explorer-busy.ps1              --var Part=quit
+explorer-icons     3   ec2    release explorer-busy.ps1              --var Part=icons
 free-placement     2   ec2    release free-placement.ps1             --var Part=A
 free-place-size    3   resize release free-placement.ps1             --part B
 free-place-scale   3   resize release free-placement.ps1             --part C
@@ -139,6 +146,8 @@ plugin-http-save   1   ec2    release plugin-http-save.ps1
 plugin-folders     3   ec2    debug   plugin-folders.ps1
 # Local web plugins (pull request #300 in its small form): Settings › 小工具 › 加载本地插件… under the store's cards: a folder loaded, the question, an edit, a changed permission, refusals, a registration without an approval, 移除, a folder put into plugins by hand.
 plugin-local-load  4   ec2    debug   plugin-local-load.ps1
+# The first WebView2 environment of a run (round 2026-12-07): Settings asked for with the start and a web plugin fence there at the start; a worker thread reads and loads WebView2's library before the UI thread asks, the ask takes under 50 ms, one copy of the library is in the process. For the state "the box has just started": restart the box, then --var Plain=0 (the steps' header).
+web-library-load   2   ec2    debug   web-library-load.ps1
 # Web plugins that play media (pull request #302): pf.folder.url (a 6 MB file whole and by Range), pf.folder.pickFile (the dialog's title, read or read and write), streams, mediakeys, a network host written *.wikipedia.org, the User-Agent of pf.http. Needs the internet.
 plugin-media-files 2   ec2    debug   plugin-media-files.ps1
 plugin-drag        5   ec2    debug   plugin-drag.ps1
@@ -528,6 +537,8 @@ st-launch-pointer  3   ec2    release stress-launch.ps1              --var Part=
 st-launch-box      1   ec2    release stress-launch.ps1              --var Part=G
 # GitHub #284, feedback #268 (0.5.2, 0.5.3): the UAC prompt of a program opened from a fence is in front, for every way of opening (pf's own prompt: the box needs no other state).
 uac-prompt         3   uac    release 284-uac-prompt.ps1
+# ShellExecuteEx off the UI thread (round 2026-12-07): a script row whose file is gone (Windows' box stands, the other fences and the command line answer), a row whose program asks for administrator rights (the prompt as before, PecoFence answers while it waits), rows that open a web address, a file and a folder (the click's command is short, the log has Windows' time on the thread); the prompt in front with another program's window or a fence in front, for a row and a launcher plugin's item; a quit while Windows still starts what a row opened (the program still starts).
+open-off-ui        2   uac    release open-off-ui.ps1
 # Feedback #296 (0.5.4): an icon opens from a fence as Windows itself opens the file (a kind with one program, with two and no pick, with none, a shortcut), and the log names the kind of file.
 fb296-open-kinds   1   ec2    release fb296-open-with.ps1
 # An icon that is opened stays still (the dip of 0.5.2 to 0.5.4 is gone): by a double-click, Enter, in the list and details views, by Windows' single click.
@@ -577,6 +588,8 @@ stress-perf-B      1   ec2    debug   stress-perf.ps1                --var Part=
 stress-perf-T      1   ec2    release stress-perf.ps1                --var Part=T
 # Stress round 2026-11-27: 2,000 files appear on the desktop at once while the app runs: every file is in 「桌面」, the fences answer within a second all the time and the memory stays under 600 MB (on df3bcdc6: no answer, 3.7 GB).
 stress-perf-A      1   ec2    release stress-perf.ps1                --var Part=A
+# 600 files appear on the desktop in six lots while every listing of the desktop folders for a batch of changes lasts 600 ms longer (debug build): the folders are listed off the UI thread with the names Explorer shows, the fences never stand still for 300 ms, and no shortcut shows under its file name (before: the UI thread listed the folders and asked for the names, 0.35 to 0.5 s a batch while Explorer brought 2,000 files back).
+stress-perf-K      1   ec2    debug   stress-perf.ps1                --var Part=K
 # Stress round 2026-11-27: 2,000 icons selected in a fence and cut with Ctrl+X: all are on the clipboard and the fences answer within half a second (on df3bcdc6: 1.9 s).
 stress-perf-C      2   ec2    release stress-perf.ps1                --var Part=C
 # Stress round 2026-11-27: 60 icons dragged to another fence, then into an Explorer window, while the drag shield is up (from 20 dragged icons on Windows' desktop does not see the drag: it looked at every file first, 15 to 70 s for 2,000): both drops arrive, none comes to the shield; with Ctrl held the shield is out of the way and Windows makes the copies, and once Ctrl is let go it is back and the release is PecoFence's own move (review 3: it stayed away for the rest of the drag). stress-perf-G checks that the drag to the bare desktop ends within 3 s of the release.
@@ -641,3 +654,11 @@ real-programs      8   manual release real-programs.ps1
 real-programs-ops  8   manual release real-programs-ops.ps1
 # Tray calls off the UI thread (2026-12-07): a thread of its own makes every Shell_NotifyIcon call (the icon's add, change and removal, the notices) in the order asked for. The steps stop the taskbar's thread on purpose: a notice asked for meanwhile leaves the command line answered and shows once the taskbar runs again, a start takes its usual time and the icon comes afterwards, and a quit waits 2 s at most for the icon's removal (on c3c2b6a3 the UI thread stood as long as the taskbar: parts N, S and Q1 fail there). With Explorer ended: an add the taskbar does not take is tried again after 2 s at a start and after 250 ms after TaskbarCreated.
 tray-thread        2   ec2    release tray-thread.ps1
+# The first tooltip of a run while the open of Windows' font fallback data is kept waiting 2 s (round 2026-12-07: once 2.1 s on the UI thread inside the first tooltip, on a box just started). Run it with tests/first-text-held.sh: an Administrator's helper points that file at a copy for the job and back, so it is a manual line.
+first-text-held    1   manual release first-text-held.ps1
+# The idle rebuild of the graphics device while the open that D3D11CreateDevice makes of the program's own file is kept waiting 1.5 s (round 2026-12-07: once 0.4 s on the UI thread in render-memory).
+idle-rebuild-held  1   ec2    release device-held.ps1
+# Settings closed by a message before WebView2 has made its browser (round 2026-12-07: once 1.1 s on the UI thread in tool-text-notes; 1.2 to 5.9 s on boxes launched without the warm-up).
+settings-close-early 3 ec2    release settings-close-early.ps1
+# 59 real clicks of 40 ms on the close box right after Settings appeared, the pointer still afterwards (round 2026-12-07: the rest of the 0.5.5 stall, 3 of 354 clicks of a pointer that arrives 10 ms before the press).
+settings-close-click 3 ec2    release settings-close-click.ps1

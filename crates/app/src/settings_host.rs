@@ -75,12 +75,13 @@ fn read_library_ahead() {
 }
 
 /// At the program's start, on a worker thread: Windows reads the file of WebView2's library
-/// into memory, before anything asks for a WebView2 environment. Asking for one loads the
-/// library on the UI thread (`WebEnvironment::create_async`: the first opening of Settings
-/// or of the smart fence editor in a run, the first web plugin fence), and a library that
-/// Windows has not read since it started is read from the disk right there. The UI thread
-/// stood still for 592 to 1,308 ms on test boxes that had not used WebView2 since they
-/// were made, 139 to 252 ms on boxes just started that had.
+/// into memory, before anything asks for a WebView2 environment. The library is loaded for
+/// the first environment of a run (the first opening of Settings or of the smart fence
+/// editor, the first web plugin fence), and one that Windows has not read since it started
+/// is read from the disk right then: 592 to 1,308 ms on test boxes that had not used
+/// WebView2 since they were made, 139 to 252 ms on boxes just started that had. That load is
+/// on a worker thread too (`load_library`); read ahead, it is short, and the window's page
+/// comes that much sooner.
 pub fn read_library_file_ahead() {
     /// How long after the start the file is read.
     const AHEAD_AFTER_START: std::time::Duration = std::time::Duration::from_secs(3);
@@ -104,6 +105,59 @@ pub fn read_library_file_ahead() {
                 "settings: WebView2 library file read ahead"
             );
         });
+}
+
+/// On a worker thread, before the first WebView2 environment of a run is asked for: loads
+/// WebView2's library into the process. The ask (`WebEnvironment::create_async`) loads it on
+/// the asking thread, the UI thread, where it took 94 to 130 ms on test boxes and 624 to 734 ms
+/// the first time after a box's start whenever it came before the file was read ahead
+/// (`read_library_file_ahead`: Settings opened in the first 3 s of a run, a web plugin fence
+/// there at the start). With the library in the process the ask only finds it.
+pub fn load_library() {
+    let started = std::time::Instant::now();
+    let file = pecofence_platform::process::webview_library_file();
+    // Beside the load, another thread has Windows read every page of the file: the ask runs
+    // the library's code on the UI thread, and a page not read yet comes from the disk right
+    // there (the ask still took 60 to 66 ms after the load alone on test boxes just started).
+    // The load does not wait for that read: on a slow disk the whole file took 312 ms once
+    // where the load takes 54 to 65, and the window's page would come that much later.
+    if let Some(file) = file.clone() {
+        let _ = std::thread::Builder::new()
+            .name("webview-file-read".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let bytes = pecofence_platform::process::read_image_ahead(&file);
+                tracing::debug!(
+                    ms = started.elapsed().as_millis() as u64,
+                    bytes = bytes.unwrap_or(0),
+                    "settings: WebView2 library file read beside its load"
+                );
+            });
+    }
+    let loaded = file
+        .as_deref()
+        .is_some_and(pecofence_platform::process::load_library);
+    let load_ms = started.elapsed().as_millis() as u64;
+    // The browser's program file, three folders up: the library opens it when the environment
+    // is made, on the UI thread, and an open that Windows keeps waiting (an antivirus looks
+    // at the file, a cold disk) kept that thread as long: 4.0 s with the open held 4 s in a
+    // test. Opened and read once here, the wait is this thread's.
+    let program = (file.as_deref())
+        .and_then(|f| Some(f.parent()?.parent()?.parent()?.join("msedgewebview2.exe")));
+    let program_read = program.as_deref().map(|p| {
+        use std::io::Read;
+        std::fs::File::open(p)
+            .and_then(|mut f| f.read(&mut [0u8; 4096]))
+            .is_ok()
+    });
+    tracing::info!(
+        ms = started.elapsed().as_millis() as u64,
+        load_ms,
+        found = file.is_some(),
+        loaded,
+        program_read,
+        "settings: WebView2 library loaded, and the browser's program file opened once, on a worker thread before the environment is asked for (not found or not loaded: the ask loads it on the UI thread, as before)"
+    );
 }
 
 /// WebView2's user data folder of this instance (the web plugins' profiles are in it too).
@@ -132,7 +186,8 @@ impl WebEnvironment {
             tracing::debug!(ok = env.is_ok(), "settings: WebView2 environment ready");
             done(env.map(|env| Self { env }))
         });
-        // The call loads WebView2's library on this thread, the UI thread.
+        // The call finds WebView2's library in the process (`load_library` ran on a worker
+        // thread before it); without that it loaded the library on this thread, the UI thread.
         tracing::debug!(
             ms = started.elapsed().as_millis() as u64,
             ok = asked.is_ok(),
@@ -185,8 +240,9 @@ impl WebEnvironment {
             );
         tracing::debug!("settings: creating WebView2 environment");
         // Debug builds: `PECOFENCE_TEST_SLOW_WEBVIEW_MS` keeps this thread that long before the
-        // environment is made, standing in for a WebView2 whose files Windows has not read
-        // since it started (the kit's showdesk-settings-cold).
+        // environment is made (the kit's showdesk-settings-cold): a stall of the UI thread
+        // while Settings opens, as a WebView2 whose files Windows had not read made one
+        // before the library was loaded on a worker thread (`load_library`).
         #[cfg(debug_assertions)]
         if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_WEBVIEW_MS")
             .ok()
@@ -214,6 +270,9 @@ struct HostState {
     closing: Closing,
     /// `load` is handing the page to the browser (`SettingUp`): a `WM_CLOSE` waits for its end.
     setting_up: bool,
+    /// WebView2 was asked for the controller and has not answered yet (`load`): a close
+    /// meanwhile hides the window, and it goes when the page is in it (`Closing::Loading`).
+    creating: bool,
     /// The page gets the keyboard when it comes into the window (`reveal`): the pointer was
     /// on the title bar when the browser had the page (`pointer_on_frame`).
     focus_put_off: bool,
@@ -229,6 +288,78 @@ fn pointer_on_frame(hwnd: HWND) -> bool {
     const HTCLIENT: isize = 1;
     let at = window::cursor_pos();
     window::send_message(hwnd, msg::WM_NCHITTEST, 0, msg::make_lparam(at.x, at.y)) > HTCLIENT
+}
+
+// `WM_NCHITTEST` answers for the three title bar buttons.
+const HTMINBUTTON: usize = 8;
+const HTMAXBUTTON: usize = 9;
+const HTCLOSE: usize = 20;
+/// How often `TitlePress` looks whether the button is up while Windows' loop still runs.
+const TITLE_PRESS_CHECK: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// Lives while Windows follows a pressed title bar button (its own loop inside
+/// `DefWindowProc`, which ends at the button's release). The browser is another process
+/// whose window is a child of this one, so both share one input queue; a release that came
+/// while the browser took the keyboard (`controller.move_focus` and some tens of
+/// milliseconds after it) stayed in that queue: Windows' loop was not given it until the
+/// pointer really moved, the window stayed and no fence answered (real clicks of 40 ms with
+/// a pointer that keeps still, the hand-over at load whatever the pointer is on: 61 of 531;
+/// presses handled later than 63 ms after the hand-over: none). A message sent to the
+/// window, input that moves the pointer by nothing and a release sent only once the window
+/// had the mouse did not bring it; setting the pointer to where it is does (`SetCursorPos`:
+/// nothing moves, Windows looks at the queue again): 0 of 177, the loop over within 125 ms.
+/// A thread of its own does that every 30 ms while the button is up and the loop still
+/// runs. Windows' loop then decides as always: the window closes when the release was on
+/// the button.
+struct TitlePress(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl TitlePress {
+    fn begin(kind: HostKind, button: usize) -> Self {
+        use std::sync::atomic::Ordering;
+        let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = over.clone();
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-title-press".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let mut set = 0u32;
+                // A button held for minutes is the user's; the thread does not outlive it
+                // by more than the check.
+                while !seen.load(Ordering::Acquire) {
+                    std::thread::sleep(TITLE_PRESS_CHECK);
+                    if seen.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if !window::primary_button_down_async() && window::set_cursor_where_it_is() {
+                        set += 1;
+                    }
+                }
+                let ms = started.elapsed().as_millis() as u64;
+                // One check can fall between the release and the loop's end; with more of
+                // them the loop still ran 30 ms and more after the release.
+                if set > 1 {
+                    tracing::info!(
+                        ?kind,
+                        button,
+                        ms,
+                        set,
+                        "settings: Windows' loop for a pressed title bar button went on after the release; the pointer was set to where it is until the loop ended"
+                    );
+                } else {
+                    tracing::debug!(?kind, button, ms, set, "settings: title bar button followed");
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "settings: no thread to follow the title bar button's press");
+        }
+        Self(over)
+    }
+}
+
+impl Drop for TitlePress {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// While it lives, a close of the host window is put off (`HostState::setting_up`).
@@ -332,6 +463,7 @@ impl SettingsHost {
             parked: true,
             closing: Closing::No,
             setting_up: false,
+            creating: false,
             focus_put_off: false,
         }));
 
@@ -452,6 +584,16 @@ impl SettingsHost {
                             }
                             Some(0)
                         }
+                        // Windows follows the pressed button in a loop of its own; the
+                        // release reaches it for sure (`TitlePress`).
+                        msg::WM_NCLBUTTONDOWN
+                            if [HTMINBUTTON, HTMAXBUTTON, HTCLOSE].contains(&wparam) =>
+                        {
+                            let press = TitlePress::begin(kind, wparam);
+                            let result = window::def_window_proc(hwnd, message, wparam, lparam);
+                            drop(press);
+                            Some(result)
+                        }
                         msg::WM_TIMER if wparam == REVEAL_TIMER => {
                             tracing::warn!(
                                 ?kind,
@@ -501,9 +643,17 @@ impl SettingsHost {
                         // showed, since 0.4.0 shows the frame before the page). The window hides at once; it is
                         // destroyed, and the browser closed, when the page is in the window
                         // (`reveal`: the page says it has drawn, or `REVEAL_TIMER`).
+                        // The same while WebView2 still makes the controller (`creating`):
+                        // a window destroyed then kept the UI thread 1.2 to 5.9 s inside
+                        // WebView2's own window procedure, 10 ms after it was gone, on test
+                        // boxes whose disk the browser's start kept busy (28 of 36 closes
+                        // 1.3 s after the first opening; none of 5 that came once the
+                        // controller was there and went this way).
                         msg::WM_CLOSE
                             if state.try_borrow().is_ok_and(|s| {
-                                s.parked && s.controller.is_some() && s.closing != Closing::Now
+                                s.parked
+                                    && (s.controller.is_some() || s.creating)
+                                    && s.closing != Closing::Now
                             }) =>
                         {
                             match state.try_borrow_mut() {
@@ -708,6 +858,9 @@ impl SettingsHost {
     pub fn load(&mut self, env: &WebEnvironment) -> Result<bool> {
         let (hwnd, kind, mica) = (self.window.hwnd(), self.kind, self.mica);
         let created = self.created.take();
+        if created.is_some() {
+            self.state.borrow_mut().creating = false;
+        }
         if self.asked && created.is_none() {
             // The browser is still starting, or the page is in already.
             return Ok(true);
@@ -732,6 +885,7 @@ impl SettingsHost {
                     format!("{:02X}{:02X}{:02X}{:02X}", bg.a, bg.r, bg.g, bg.b),
                 );
             }
+            self.state.borrow_mut().creating = true;
             let (answer, queue) = (self.created.clone(), self.queue.clone());
             // SAFETY: `hwnd` is a live window owned by this thread. A controller that comes
             // for a window that is gone by then is closed here; one that is in its window is
@@ -755,6 +909,14 @@ impl SettingsHost {
             // WebView2 gives up with an error when its window goes while it starts.
             Err(e) if !desktop::is_window(hwnd) => {
                 tracing::info!(?kind, error = %e, "settings: window closed while the browser started");
+                return Ok(false);
+            }
+            // No browser for a window that was closed meanwhile and waits hidden for its
+            // page (`Closing::Loading`): it goes now, and nothing is said of the failure.
+            Err(e) if self.state.borrow().closing == Closing::Loading => {
+                tracing::info!(?kind, error = %e, "settings: no browser for a window closed while it started; the window goes");
+                self.state.borrow_mut().closing = Closing::Now;
+                window::post_message(hwnd, msg::WM_CLOSE, 0, 0);
                 return Ok(false);
             }
             Err(e) => return Err(e),

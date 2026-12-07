@@ -96,6 +96,9 @@ pub const WM_APP_AFTER_SAVE: u32 = msg::WM_APP + 46;
 /// `state::tell_next_write` asked for it (a layout taken over from an earlier copy waits for
 /// that).
 pub const WM_APP_SAVE_WRITTEN: u32 = msg::WM_APP + 47;
+/// The graphics device of an idle rebuild is made, told by the thread that made it
+/// (`App::hand_back_gpu_memory`).
+pub const WM_APP_DEVICE_AHEAD: u32 = msg::WM_APP + 48;
 /// An icon's name box is on screen: a worker thread waited for Windows' next frame after the
 /// box was painted (`rename::notify_when_shown`), and the fence may now draw the icon without
 /// its name.

@@ -641,6 +641,9 @@ impl App {
         }
         let Some(env) = self.web_env.as_ref() else {
             if self.web_env_made.is_none() {
+                if !self.web_library_loaded() {
+                    return;
+                }
                 let answer = Rc::new(Cell::new(None));
                 let (to, queue) = (answer.clone(), self.queue.clone());
                 let asked = WebEnvironment::create_async(move |env| {
@@ -672,6 +675,32 @@ impl App {
             }
             tracing::error!(error = %e, "smart fence editor window failed");
         }
+    }
+
+    /// Whether WebView2's library is in the process, so that asking for the environment does
+    /// not load it on this thread (`settings_host::load_library`). The first call has a worker
+    /// thread load it, which then has `load_hosts` run again; false until that.
+    fn web_library_loaded(&mut self) -> bool {
+        if let Some(loaded) = self.web_library {
+            return loaded;
+        }
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        let spawned = std::thread::Builder::new()
+            .name("webview-load".into())
+            .spawn(move || {
+                crate::settings_host::load_library();
+                let job: super::light_host::UiJob = Box::new(|app: &mut App| {
+                    app.web_library = Some(true);
+                    app.load_hosts();
+                });
+                Self::post_job(&jobs, control, job);
+            });
+        if let Err(e) = &spawned {
+            tracing::warn!(error = %e, "settings: no thread to load WebView2's library; the ask loads it on the UI thread");
+        }
+        // Without a thread the ask loads it, as before.
+        self.web_library = Some(spawned.is_err());
+        spawned.is_err()
     }
 
     /// The frame of a window of ours is in front and its browser starts next: the fences that
@@ -975,8 +1004,7 @@ impl App {
         }
         if refused {
             tracing::info!("startup switch kept by Windows; opening Windows' Startup settings");
-            let _ =
-                shell::shell_execute(std::path::Path::new("ms-settings:startupapps"), None, None);
+            super::items::open_detached("ms-settings:startupapps", None, "startup apps", |_| ());
         }
     }
 
@@ -1240,7 +1268,7 @@ impl App {
                         .spawn();
                 }
                 Some("openThemeGuide") => {
-                    let _ = shell::shell_execute(Path::new(THEME_GUIDE_URL), None, None);
+                    super::items::open_detached(THEME_GUIDE_URL, None, "theme guide", |_| ());
                 }
                 // 查找设置 in a Chinese interface: the pinyin of the page's Chinese characters.
                 Some("pinyin") => {
@@ -1454,11 +1482,11 @@ impl App {
                 ) => self.on_plugin_action(name, &v),
                 Some("openRepository") => {
                     let url = pecofence_core::brand::REPOSITORY_URL;
-                    let _ = shell::shell_execute(std::path::Path::new(url), None, None);
+                    super::items::open_detached(url, None, "repository", |_| ());
                 }
                 Some("openCliDocs") => {
                     let url = pecofence_core::brand::CLI_DOCS_URL;
-                    let _ = shell::shell_execute(std::path::Path::new(url), None, None);
+                    super::items::open_detached(url, None, "command line guide", |_| ());
                 }
                 _ => {}
             },
@@ -1487,7 +1515,20 @@ impl App {
     /// Both rescue buttons and the tray use the same idempotent operation. A second
     /// request must still repair Explorer's state if it changed outside PecoFence.
     pub(super) fn set_desktop_icons_hidden(&mut self, hidden: bool) {
-        if self.apply_desktop_icons_hidden(hidden) {
+        // Asked now. What follows (the setting, the notice) waits for Explorer's answer
+        // when it has not answered at once, and then asks how it went.
+        let done = self.apply_desktop_icons_hidden(hidden);
+        let out = !done && pecofence_platform::shell_icons::toggle_out().is_some();
+        self.after_icons_answer("icons switch", move |app| {
+            let done = done || (out && app.apply_desktop_icons_hidden(hidden));
+            app.desktop_icons_switched(hidden, done);
+        });
+    }
+
+    /// The Windows icons were asked to show or hide by the tray or a rescue button, and
+    /// Explorer has answered: `done` says whether they are as asked.
+    fn desktop_icons_switched(&mut self, hidden: bool, done: bool) {
+        if done {
             self.state.config.settings.hide_real_icons = hidden;
             self.settings_mutated();
             self.desktop_icons_setting_changed();
@@ -1514,6 +1555,24 @@ impl App {
         self.offer_icons_twice("icons switched");
     }
 
+    /// The Settings page chose to show or hide the Windows icons while Explorer was slow to
+    /// answer, and now it has (or the wait is over): asks how it went.
+    fn desktop_icons_setting_answered(&mut self, hidden: bool) {
+        let done = self.apply_desktop_icons_hidden(hidden);
+        tracing::info!(hidden, done, "icons setting: Explorer's answer is in");
+        if !done {
+            self.state.config.settings.hide_real_icons = !hidden;
+            self.settings_mutated();
+            self.settings_error(pecofence_core::i18n::text(
+                "桌面图标状态未能更改，请稍后重试。",
+            ));
+        }
+        // Again with the icons as they are now: the card for icons that show twice, the
+        // page's buttons, the desktop items in 「桌面」.
+        self.desktop_icons_setting_changed();
+        self.push_settings_state();
+    }
+
     fn apply_desktop_icons_hidden(&self, hidden: bool) -> bool {
         let mut guard = self.anchor.borrow_mut();
         let Some(a) = guard.as_mut() else {
@@ -1526,8 +1585,12 @@ impl App {
         if pecofence_platform::shell_icons::desktop_icons_hidden()
             && let Some(h) = desktop::resolve_icon_host(a.generation)
         {
-            let _ = pecofence_platform::shell_icons::set_desktop_icons_hidden(
-                false, h.def_view, h.host,
+            // Hidden by the user or another program, or our own show is still out (then
+            // nothing more is sent): shown all the same, without this thread waiting.
+            let _ = pecofence_platform::shell_icons::show_desktop_icons_within(
+                h.def_view,
+                h.host,
+                crate::anchor::ICONS_QUICK_WAIT,
             );
             // Clear our recovery marker only after Explorer actually restored the icons.
             a.restore_desktop_icons();
@@ -1563,10 +1626,19 @@ impl App {
         if new.hide_real_icons != old.hide_real_icons
             && !self.apply_desktop_icons_hidden(new.hide_real_icons)
         {
-            new.hide_real_icons = old.hide_real_icons;
-            self.settings_error(pecofence_core::i18n::text(
-                "桌面图标状态未能更改，请稍后重试。",
-            ));
+            if pecofence_platform::shell_icons::toggle_out().is_some() {
+                // Explorer has the request and has not answered yet: the setting stands as
+                // chosen, and is taken back should Explorer not do it after all.
+                let hidden = new.hide_real_icons;
+                self.after_icons_answer("icons setting", move |app| {
+                    app.desktop_icons_setting_answered(hidden)
+                });
+            } else {
+                new.hide_real_icons = old.hide_real_icons;
+                self.settings_error(pecofence_core::i18n::text(
+                    "桌面图标状态未能更改，请稍后重试。",
+                ));
+            }
         }
         let icons_toggled = new.hide_real_icons != old.hide_real_icons;
         if new.keep_icons_hidden != old.keep_icons_hidden

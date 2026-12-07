@@ -62,6 +62,9 @@ pub struct AppState {
     /// Fences that new desktop files of these paths go to at once, whatever the rules say: the
     /// files a paste or a drop is bringing (`set_routes_for_new`).
     routes_for_new: HashMap<ItemKey, FenceId>,
+    /// The names Explorer shows for the desktop's files, per folder, as a thread listed them
+    /// for the next sync (`set_names_read`): that sync asks the shell for no folder's names.
+    names_read: Option<HashMap<PathBuf, HashMap<String, String>>>,
     /// The desktop files the last sync put into fences that already showed icons, with the
     /// fence each went to (`take_arrived`).
     arrived: Vec<(FenceId, ItemId)>,
@@ -437,6 +440,7 @@ impl AppState {
             note_inputs: HashSet::new(),
             tmp_settle_at: std::cell::Cell::new(None),
             routes_for_new: HashMap::new(),
+            names_read: None,
             arrived: Vec::new(),
             work_areas,
             unplaced: Vec::new(),
@@ -785,6 +789,7 @@ impl AppState {
             note_inputs: HashSet::new(),
             tmp_settle_at: std::cell::Cell::new(None),
             routes_for_new: HashMap::new(),
+            names_read: None,
             arrived: Vec::new(),
             work_areas: self.work_areas.clone(),
             unplaced: Vec::new(),
@@ -1541,6 +1546,12 @@ impl AppState {
         self.routes_for_new = routes;
     }
 
+    /// The names of the desktop's files that came with a listing made off the UI thread
+    /// (`App::on_fs_batch`), for the sync that follows; None: that sync asks the shell itself.
+    pub fn set_names_read(&mut self, names: Option<HashMap<PathBuf, HashMap<String, String>>>) {
+        self.names_read = names;
+    }
+
     /// `id` if it is a fence that can hold routed desktop items. A folder portal never shows
     /// `fence.items` (its content comes from the folder), so routing into one would make the
     /// item vanish from every fence.
@@ -1744,13 +1755,14 @@ impl AppState {
         // what the rules read to place them (a shortcut's target).
         let names_started = std::time::Instant::now();
         let mut route_time = std::time::Duration::ZERO;
-        let listed: HashMap<&Path, HashMap<String, String>> = if new_count > 2 {
-            new_dirs
+        let listed: HashMap<PathBuf, HashMap<String, String>> = match self.names_read.take() {
+            // Listed off the UI thread, with the folders.
+            Some(read) => read,
+            None if new_count > 2 => new_dirs
                 .iter()
-                .map(|d| (*d, shell::display_names_in(d)))
-                .collect()
-        } else {
-            HashMap::new()
+                .map(|d| (d.to_path_buf(), shell::display_names_in(d)))
+                .collect(),
+            None => HashMap::new(),
         };
         let names_time = names_started.elapsed();
 
@@ -4224,6 +4236,7 @@ mod tests {
             note_inputs: HashSet::new(),
             tmp_settle_at: std::cell::Cell::new(None),
             routes_for_new: HashMap::new(),
+            names_read: None,
             arrived: Vec::new(),
             work_areas,
             unplaced: Vec::new(),

@@ -44,6 +44,108 @@ pub(super) fn run_shell_paste(job: &ShellPaste) -> dragdrop::DropEffect {
     })
 }
 
+/// Hands `target` (a file, a folder, a web address, a `ms-settings:` page) to Windows on a
+/// thread of its own, as an icon's double-click is (`App::start_launch`). `ShellExecuteEx`
+/// comes back only once the program has started, or once a box of Windows is answered (the
+/// target is gone, the program asks for administrator rights), and inside a command on the
+/// UI thread no fence did anything until then (418 ms for the manual on a test box; a box
+/// left open: for as long as it stood). `what` names the caller in the log; `done` gets the
+/// outcome on that thread (the caller's own log line).
+///
+/// `owner`: the window of the caller (a fence). What Windows shows for the open is owned by a
+/// hidden window at its place, as for an icon (`open_owner`, GitHub #284): with the fence
+/// itself as the owner, the UAC prompt of a program that asks for administrator rights
+/// waited in the taskbar whenever another program's window was in front (5 of 5 for a
+/// script row).
+pub(super) fn open_detached(
+    target: impl Into<PathBuf>,
+    owner: Option<HWND>,
+    what: &'static str,
+    done: impl FnOnce(&windows_core::Result<()>) + Send + 'static,
+) {
+    let (target, owner) = (target.into(), owner.map(open_owner));
+    let under_way = OpenUnderWay::new();
+    let spawned = std::thread::Builder::new()
+        .name("pecofence-open".into())
+        .spawn(move || {
+            let _under_way = under_way;
+            // The shell's verbs and the programs' own handlers want an STA.
+            let _sta = pecofence_platform::com::OleGuard::init();
+            let began = Instant::now();
+            let owner = owner.as_ref().map(|o| o.hwnd());
+            let opened = shell::shell_execute(&target, None, owner);
+            tracing::info!(
+                what,
+                ok = opened.is_ok(),
+                error = opened.as_ref().err().map(|e| e.to_string()),
+                owned = owner.is_some(),
+                ms = crate::share_log::millis(began.elapsed()),
+                "open: Windows was asked on a thread of its own and has answered (ms: until the program had started or a box of Windows was closed)"
+            );
+            done(&opened);
+        });
+    if let Err(e) = spawned {
+        tracing::warn!(what, error = %e, "open: no thread for it; nothing was opened");
+    }
+}
+
+/// The owner of what Windows shows for an open or a start as administrator: a box of its
+/// own (the target is gone) and the UAC prompt of a program that asks for administrator
+/// rights, which is in front only with an owner that belongs to the foreground window or is
+/// it (`OpenOwner`). Made on the UI thread; it goes with the open's thread.
+pub(super) fn open_owner(fallback: HWND) -> window::OpenOwner {
+    let owner = window::OpenOwner::new(fallback);
+    tracing::info!(
+        of_front = owner.of_front(),
+        took_front = owner.took_front(),
+        "open: the owner of what Windows shows for it (a box of its own, the UAC prompt) is a hidden window that belongs to the foreground window (of_front) or took the foreground itself (took_front); with neither the UAC prompt may wait in the taskbar"
+    );
+    owner
+}
+
+/// How many opens are with Windows on a thread of their own (`OpenUnderWay`).
+static OPENS_UNDER_WAY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// An open that is with Windows on a thread of its own, from the click until the call is
+/// back: the exit waits for these (`wait_for_opens`).
+pub(super) struct OpenUnderWay(());
+
+impl OpenUnderWay {
+    pub(super) fn new() -> Self {
+        OPENS_UNDER_WAY.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(())
+    }
+}
+
+impl Drop for OpenUnderWay {
+    fn drop(&mut self) {
+        OPENS_UNDER_WAY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// At the exit, with the fences gone: waits for the opens that are still with Windows,
+/// `limit` at most. The end of the process ends their threads, and what was clicked a moment
+/// before the quit would not start; when the call was made inside a command on the UI
+/// thread, the quit came after it. The limit is for a box of Windows nobody answers.
+pub(crate) fn wait_for_opens(limit: Duration) {
+    let began = Instant::now();
+    let at_first = OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst);
+    // With this thread's messages taken: Windows calls into the owner's thread while it
+    // starts the program, and an exit that only slept kept the open waiting to the limit.
+    window::pump_while(
+        || OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        limit,
+    );
+    if at_first > 0 {
+        tracing::info!(
+            at_first,
+            left = OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst),
+            waited_ms = began.elapsed().as_millis() as u64,
+            "exit: waited for the opens that were still with Windows on their threads (left: given up at the limit, their programs may not start)"
+        );
+    }
+}
+
 /// A launch that ended on its worker thread (`App::start_launch`).
 pub(super) struct Launched {
     /// The fence item and the fence it was opened from; None for a path that is no item (a row
@@ -1301,15 +1403,17 @@ impl App {
             );
             return;
         }
-        let owner = self.open_owner(
+        let owner = open_owner(
             self.window_for(fence)
                 .map_or(self.control.hwnd(), |w| w.hwnd()),
         );
         let done = self.launches_done.clone();
         let control = self.control.hwnd().0 as isize;
+        let under_way = OpenUnderWay::new();
         let spawned = std::thread::Builder::new()
             .name("pecofence-run-as-admin".into())
             .spawn(move || {
+                let _under_way = under_way;
                 // The shell's verbs want an STA.
                 let _sta = pecofence_platform::com::OleGuard::init();
                 let started = Instant::now();
@@ -2077,20 +2181,6 @@ impl App {
         self.start_launch(Some((item, from)), path, is_folder, again);
     }
 
-    /// The owner of what Windows shows for an open or a start as administrator: a box of its
-    /// own (the shortcut's target is gone) and the UAC prompt of a program that asks for
-    /// administrator rights, which is in front only with an owner that belongs to the
-    /// foreground window or is it (`OpenOwner`).
-    fn open_owner(&self, fallback: HWND) -> window::OpenOwner {
-        let owner = window::OpenOwner::new(fallback);
-        tracing::info!(
-            of_front = owner.of_front(),
-            took_front = owner.took_front(),
-            "open: the owner of what Windows shows for it (a box of its own, the UAC prompt) is a hidden window that belongs to the foreground window (of_front) or took the foreground itself (took_front); with neither the UAC prompt may wait in the taskbar"
-        );
-        owner
-    }
-
     /// Opens `path` with the shell on a thread of its own; `drain_launches` takes the outcome
     /// (`item`: the fence item it is and the fence it was opened from). The shell's call comes
     /// back only once the program has started, and for a cloud file that is only online (a
@@ -2109,10 +2199,12 @@ impl App {
     ) {
         let done = self.launches_done.clone();
         let control = self.control.hwnd().0 as isize;
-        let owner = self.open_owner(self.control.hwnd());
+        let owner = open_owner(self.control.hwnd());
+        let under_way = OpenUnderWay::new();
         let spawned = std::thread::Builder::new()
             .name("pecofence-launch".into())
             .spawn(move || {
+                let _under_way = under_way;
                 // The shell's verbs and the programs' own handlers want an STA.
                 let _sta = pecofence_platform::com::OleGuard::init();
                 let _loads = pecofence_platform::shell_menu::LoadWatch::new("Launch");

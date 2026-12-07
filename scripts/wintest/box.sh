@@ -121,7 +121,9 @@ case "${1:-}" in
     done
     ssh_box "$name" 'Test-Path C:\userdata.done' 2>/dev/null | grep -q True || { echo "box $name: no ssh or user data not done"; exit 1; }
     sweep_xvfb
-    if ! pgrep -f "^xfreerdp3 /v:$(box_ip "$name") " >/dev/null; then
+    # No second loop while the first one waits to connect again (its client was ended: two loops
+    # then take pf's session from each other for good, and every screen grab fails).
+    if ! pgrep -f "^xfreerdp3 /v:$(box_ip "$name") " >/dev/null && ! pgrep -f "box.sh _rdp $name\$" >/dev/null; then
       setsid nohup "$0" _rdp "$name" >/dev/null 2>&1 < /dev/null &
     fi
     # pf's session counts as ready once it is an RDP session (the console is only 800x600).

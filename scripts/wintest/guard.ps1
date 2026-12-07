@@ -7,10 +7,6 @@
 # PecoFence's own start is judged by its line "startup done ms=N" against $GuardStartMs (1 s; a
 # start takes 0.2 to 0.45 s, the first one on a box fresh from its image more): the hang watch
 # runs from 0.05 s into the start, and a start slower than $GuardMs is no frozen window.
-# A start that waited for the places of Windows' desktop icons before the fences show (Explorer
-# busy; the program's line "free placement: Windows desktop read waited for before the fences
-# show ... waited_ms=N") gets that wait on top of the limit, 1,500 ms at most: the designed
-# wait, a limit of the guard and no fix.
 # A steps file that stalls the UI thread on purpose marks the stretch in which it does: PfStallBegin
 # 'why' before the steps that crash, hang or hold something the UI thread waits for, PfStallEnd
 # after them. A stall or a slow command that begins inside a marked stretch is logged with the
@@ -18,15 +14,7 @@
 # (the start, the steps before and after, the quit). One whose own test program makes a command
 # slow names the commands in $PfAllowSlowCommands (a regex, with
 # the reason in a comment beside it): those commands may take long, a stall still fails the job.
-# PecoFence waits for Explorer to show or hide its desktop icons, 4 s at most, on the UI thread
-# (ICONS_RESTORE_WAIT: a toggle still out when PecoFence ends is lost), and when Explorer is at
-# work (thousands of desktop files made or deleted a moment before) the wait is that long. It is
-# told by the program's own line "desktop icons toggle answered / not done within the wait" and
-# judged by the time that line names, the designed 4 s at the most, in every line: a stall that
-# is this wait and nothing more (it ends within $GuardMs of that time) is logged and is no
-# finding. This is a limit of the guard and no fix: the wait off the UI thread is listed for
-# the next version. (It was named by the steps in $PfAllowEndWait and only at a session's end.)
-# The end of the session also gives the scripts that keep running a second to end by themselves
+# The end of the session gives the scripts that keep running a second to end by themselves
 # (end_streams_at_quit). A steps file that ends with such a script running names that in
 # $PfAllowEndWait: a record that begins after "session ending: quitting", holds the line
 # "quit: streaming scripts asked to end" with a wait of that second and ends with the process is
@@ -61,7 +49,13 @@ $GuardMenuMs = [int]$GuardMenuMs
 # first draw after a start: the top frames alone missed it) that is over within $GuardWarpMs
 # (1,000 ms) is logged as the test boxes' software renderer and is no finding: the first one
 # of a process only, a second one fails. On a PC with a graphics card the same drawing goes to
-# the card's driver, and this module is not on the way.
+# the card's driver, and this module is not on the way. Measured 2026-12-07 with the same build
+# and the hang watch at 300 ms: on a PC with a graphics card (RTX 4070; the log says
+# "composition stack ready ... warp=false") five starts of 412 to 451 ms, no stall record, no
+# window message over 100 ms, the first draws of a fence's content 0.1 to 0.5 ms; on a test box
+# just restarted three starts with stalls of 352, 776 and 1,005 ms in the first drawing (the
+# fences' frames, the names and their shadows), d3d10warp.dll on the stack each time, and a
+# first draw of a fence's content of 70 ms.
 if (-not (Get-Variable GuardWarpMs -ErrorAction SilentlyContinue)) { $GuardWarpMs = 1000 }
 $GuardWarpMs = [int]$GuardWarpMs
 $PfAllowSlowCommands = ''
@@ -132,7 +126,6 @@ function GuardFindings() {
   $script:GuardWaits = @()
   $lines = @(PfLogAll)
   $lockWait = 0
-  $placesWait = 0
   $warpSeen = ''
   for ($i = 0; $i -lt $lines.Count; $i++) {
     $l = $lines[$i]
@@ -140,10 +133,8 @@ function GuardFindings() {
     if ($l -match 'hang watch started') { $warpSeen = '' }
     # What the start that follows waited for its locked configuration files.
     if ($l -match ': config files held open by another program at load; waited waited_ms=(\d+)') { $lockWait = [int]$Matches[1] }
-    # What the start that follows waited for the places of Windows' desktop icons (1.5 s by design).
-    if ($l -match ': free placement: Windows desktop read waited for before the fences show .*waited_ms=(\d+)') { $placesWait = [math]::Min([int]$Matches[1], 1500) }
     if ($l -match 'UI thread not responding ms=\d+ command="?([^" ]+)') {
-      $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $endWait = -1; $mods = @(); $warp = $false
+      $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $mods = @(); $warp = $false
       $scriptWait = -1; $exitAt = ''; $afterEnd = $false
       for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 100); $b--) {
         if ($lines[$b] -match 'hang watch started|: process started ') { break }
@@ -155,7 +146,6 @@ function GuardFindings() {
         if ($lines[$j] -match '(?:stack=|^)\s+d3d10warp\.dll\+0x') { $warp = $true }
         if ($lines[$j] -match 'UI thread not responding|hang watch started') { break }
         if ($lines[$j] -match ': startup done ms=(\d+)') { $start = [int]$Matches[1] }
-        if ($lines[$j] -match ': desktop icons toggle (?:answered|not done within the wait) hidden=(?:true|false) .*(?:elapsed_ms|waited_ms)=(\d+)') { $endWait = [int]$Matches[1] }
         if ($lines[$j] -match ': quit: streaming scripts asked to end; .* waited_ms=(\d+)') { $scriptWait = [int]$Matches[1] }
         if ($lines[$j] -match ': process exiting ') { $exitAt = $lines[$j]; break }
         if ($lines[$j] -match 'UI thread responding again ms=(\d+)') { $total = $Matches[1]; break }
@@ -163,13 +153,6 @@ function GuardFindings() {
       # The start itself: the record holds the line "startup done" and ends with the start
       # (the UI thread answers within $GuardMs of it). The start's own time is judged below.
       if ($start -ge 0 -and $total -ne '?' -and [int]$total -le $start + $GuardMs) { continue }
-      # The wait for Explorer to show or hide its desktop icons (see the head of this file): the
-      # record holds the program's line of that wait and ends within $GuardMs of the time the
-      # line names, which is the designed 4 s at the most.
-      if ($endWait -ge 0 -and $endWait -le 4100 -and $total -ne '?' -and [int]$total -le $endWait + $GuardMs) {
-        $script:GuardWaits += "PecoFence waited $endWait ms for Explorer to show or hide its desktop icons (UI thread away $total ms): the designed wait, 4 s at most, while Explorer is busy; a limit of the guard, no fix"
-        continue
-      }
       # The test boxes' software renderer right after a start (see the head of this file).
       if ($total -ne '?' -and [int]$total -le $GuardWarpMs -and $warp) {
         $key = "$(("$l" -split '\.')[0]) $total"
@@ -243,14 +226,12 @@ function GuardFindings() {
         $found += "command $name took $([math]::Round($took)) ms"
       }
     } elseif ($l -match ': startup done ms=(\d+)') {
-      $took = [int]$Matches[1]; $waited = $lockWait; $lockWait = 0; $places = $placesWait; $placesWait = 0
+      $took = [int]$Matches[1]; $waited = $lockWait; $lockWait = 0
       $why = if ($took -ge $GuardStartMs) { GuardExpected $l $took $true } else { '' }
       if ($why) {
         $script:GuardWaits += "a start took $took ms, in a stretch the steps marked: $why"
       } elseif ($PfAllowLockedStart -and $waited -gt 0 -and $took -ge $GuardStartMs -and $took - $waited -lt $GuardStartMs) {
         $script:GuardWaits += "a start took $took ms, of which it waited $waited ms for its locked configuration files: a wait by design, no slow start; $PfAllowLockedStart"
-      } elseif ($places -gt 0 -and $took -ge $GuardStartMs -and $took - $places -lt $GuardStartMs) {
-        $script:GuardWaits += "a start took $took ms, of which it waited $places ms for the places of Windows' desktop icons before the fences show: the designed wait while Explorer is busy, 1.5 s at most; a limit of the guard, no fix"
       } elseif ($took -ge $GuardStartMs) {
         $found += "the start took $took ms (limit $GuardStartMs)"
       }

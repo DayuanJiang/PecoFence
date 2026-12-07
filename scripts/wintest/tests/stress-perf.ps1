@@ -11,6 +11,8 @@
 #   B  N=40 new shortcuts to programs appear on the desktop at once (a setup, an unpacked archive);
 #      a debug build makes every read of a target last 60 ms (--var Slow=...)
 #   A  N=2000 files appear on the desktop at once while the app runs (another program copies them)
+#   K  N=600 files appear on the desktop while the disk is slow to list it: a debug build makes
+#      every listing of the desktop folders for a batch of changes last 600 ms longer (--var Slow=...)
 #   C  N=2000 icons selected in a fence and cut with Ctrl+X
 #   E  N=200 files of a folder fence deleted with one Delete: their icons leave together
 #   N  「桌面」 with N=200 more icons than it has cells: the +N mark at its corner, its tip, a click
@@ -42,8 +44,38 @@ function SpLogFrom($pos) {
   try { if ($pos -gt 0 -and $pos -le $fs.Length) { $fs.Position = $pos }; return (New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $fs.Close() }
 }
 # The longest window message and the longest draw of a fence the app logged from $pos on, and
-# its hang watch lines.
-function SpLogStalls($pos) { return (SpStallsOf (SpLogFrom $pos)) }
+# its stalls: hang = the hang watch's records the UI thread guard does not let pass (the number
+# the checks want to be 0), records = all of them.
+function SpLogStalls($pos) { $s = SpStallsOf (SpLogFrom $pos); $s.records = $s.hang; $s.hang = SpGuardStalls $pos $s.records; return $s }
+# The stalls a check counts: the hang watch's records from byte $pos of the log on that the UI
+# thread guard does not let pass. The guard's own function judges them (GuardFindings in
+# guard.ps1, the one the job's last check runs), so a check here and the guard cannot disagree:
+# the test boxes' software renderer building its code at the first draw of hundreds of icons
+# (once in a process, d3d10warp.dll on the stack), a start's own time and whatever else the
+# guard has a rule for is no stall for a check either, and a stall the guard fails the job for
+# fails the check. The guard reads the whole log and the log before $pos; what the whole log
+# has more came from $pos on. $records: the records from $pos on (none: nothing to judge).
+function SpGuardStalls($pos, $records) {
+  if ($records -le 0) { return 0 }
+  $p = PfLogPath; if (-not (Test-Path $p)) { return $records }
+  $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite')
+  try {
+    $bytes = New-Object byte[] $fs.Length; $got = 0
+    while ($got -lt $bytes.Length) { $n = $fs.Read($bytes, $got, $bytes.Length - $got); if ($n -le 0) { break }; $got += $n }
+  } finally { $fs.Close() }
+  $cut = [int][Math]::Min([Math]::Max([long]$pos, 0), $got)
+  # The guard reads its lines through PfLogAll: here it gets the lines of the text handed in.
+  $count = {
+    param($SpGuardText)
+    function PfLogAll() { return @($SpGuardText -split '\r?\n') }
+    return @(GuardFindings | Where-Object { $_ -match '^stall of |^the icon menu''s build took ' }).Count
+  }
+  $waits = $script:GuardWaits
+  $whole = & $count ([Text.Encoding]::UTF8.GetString($bytes, 0, $got))
+  $before = if ($cut -gt 0) { & $count ([Text.Encoding]::UTF8.GetString($bytes, 0, $cut)) } else { 0 }
+  $script:GuardWaits = $waits
+  return [Math]::Max(0, $whole - $before)
+}
 function SpStallsOf($t) {
   $msg = 0.0; foreach ($m in [regex]::Matches($t, 'slow message ms=([\d.]+)')) { $v = [double]$m.Groups[1].Value; if ($v -gt $msg) { $msg = $v } }
   # The draws of the fence with the most icons: the middle one's time, the most icons in one.
@@ -191,7 +223,7 @@ if ($Part -eq 'R') {
   Start-Sleep -Seconds 3
   $mb3 = SpPrivMb
   Shot "R-$N"
-  $d = "the UI thread's longest answer $($r.worst) ms (watched $($r.total) ms); the app's longest window message $($s.msg) ms; middle draw $($s.draw) ms; hang watch lines $($s.hang); private memory $mb0 MB before, $($r.peak) MB at the peak, $mb3 MB three seconds after the fences were calm"
+  $d = "the UI thread's longest answer $($r.worst) ms (watched $($r.total) ms); the app's longest window message $($s.msg) ms; middle draw $($s.draw) ms; stalls the guard does not let pass $($s.hang) of $($s.records) hang watch records; private memory $mb0 MB before, $($r.peak) MB at the peak, $mb3 MB three seconds after the fences were calm"
   Check "R1 the fences answer within a second after the delete (before: 6 s, or not at all)" ($r.worst -lt 1000 -and $s.msg -lt 1000 -and $s.hang -eq 0) $d
   # The peak lasts a moment and moves from run to run (24 runs on two boxes, three builds:
   # 118 to 259 MB, one run in four over 180 MB, the same on 592699f3 as on ff32b6a5); what
@@ -248,7 +280,7 @@ if ($Part -eq 'G') {
   $s = SpStallsOf $(if ($cut -ge 0) { $t.Substring($cut) } else { $t })
   $left = SpInFence 'SP 大'
   Shot "G-$N"
-  $d = "the drag ended: $([bool]$ended), $dragEnd ms after the release ($Steps moves over the desktop); after it the UI thread's longest answer $($r.worst) ms (watched $($r.total) ms); the app's longest window message $($s.msg) ms; hang watch lines $($s.hang); private memory at the peak $($r.peak) MB; icons left in the fence: $left"
+  $d = "the drag ended: $([bool]$ended), $dragEnd ms after the release ($Steps moves over the desktop); after it the UI thread's longest answer $($r.worst) ms (watched $($r.total) ms); the app's longest window message $($s.msg) ms; stalls the guard does not let pass $($s.hang) of $($s.records) hang watch records; private memory at the peak $($r.peak) MB; icons left in the fence: $left"
   # The desktop has about 150 cells: that many icons go there, the others stay in their fence
   # (dndin-06), none is left without a cell.
   $outG = [regex]::Matches($(if ($cut -ge 0) { $t.Substring($cut) } else { $t }), 'past_the_edge=').Count
@@ -305,7 +337,7 @@ if ($Part -eq 'X') {
   $s = SpLogStalls $pos
   $in = SpInFence 'SP 拖入'
   Shot "X-$N"
-  $d = "files on the desktop after $($r.doneAt) ms, calm after $($r.total) ms; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; the fences' lists changed $($s.lists) times; hang watch lines $($s.hang); private memory at the peak $($r.peak) MB; in the fence: $in"
+  $d = "files on the desktop after $($r.doneAt) ms, calm after $($r.total) ms; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; the fences' lists changed $($s.lists) times; stalls the guard does not let pass $($s.hang) of $($s.records) hang watch records; private memory at the peak $($r.peak) MB; in the fence: $in"
   Check "X1 all $N dragged files are in the fence" ($in -eq $N) $d
   Check "X2 the fences never stand still for more than 500 ms (before: 5.8 s with 200 files, 19 s and 22 s with 500)" ($r.worst -lt 500 -and $s.msg -lt 500 -and $s.hang -eq 0) $d
   Check "X3 private memory stays under 300 MB (before: 3.2 GB with 500 files)" ($r.peak -lt 300) $d
@@ -424,8 +456,14 @@ if ($Part -eq 'S') {
   $worst = [math]::Max($worst, [math]::Max($r.worst, $s.msg))
   $mb = SpPrivMb
   Shot "S-$N"
+  # As D1: a stall inside the start (before "startup done") is the start's own time, judged by
+  # the UI thread guard's limit for the start. On the test boxes the software renderer builds
+  # its code there (0.35 to 1.0 s in starts after a restart; none on a PC with a graphics card),
+  # and S1 failed by that line once in three runs. S1 counts the lines after the start.
   $all = SpLogStalls 0
-  Check "S1 Ctrl+A, the icon menu, a drag of one icon and Delete in a 「桌面」 of $N icons each keep the fences answering within half a second" ($worst -lt 500 -and $all.hang -eq 0 -and $menu -ne [IntPtr]::Zero -and $left -eq $had - 1) "$($out -join '; '); start: longest answer $($r0.worst) ms; private memory $mb MB; hang watch lines $($all.hang)"
+  $whole = SpLogFrom 0; $k = $whole.IndexOf('startup done ms=')
+  $late = if ($k -ge 0) { [regex]::Matches($whole.Substring($k), 'UI thread (still )?not responding').Count } else { $all.hang }
+  Check "S1 Ctrl+A, the icon menu, a drag of one icon and Delete in a 「桌面」 of $N icons each keep the fences answering within half a second" ($worst -lt 500 -and $late -eq 0 -and $menu -ne [IntPtr]::Zero -and $left -eq $had - 1) "$($out -join '; '); start: longest answer $($r0.worst) ms; private memory $mb MB; hang watch lines after the start $late, inside it $($all.hang - $late)"
   PfQuit
   SpClean
 }
@@ -481,7 +519,7 @@ if ($Part -eq 'B') {
   $onUi = [regex]::Matches($text, "a shortcut's target took long to read on the UI thread").Count
   $waited = [regex]::Matches($text, 'new shortcuts stay out of the sync').Count
   Shot "B-$N"
-  $d = "$N shortcuts made in $made ms; all in 「程序」 after $($r.doneAt) ms; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; hang watch lines $($s.hang); in 「程序」: $in, left in 「桌面」: $inbox; syncs that waited for targets: $waited; slow reads on the UI thread: $onUi"
+  $d = "$N shortcuts made in $made ms; all in 「程序」 after $($r.doneAt) ms; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; stalls the guard does not let pass $($s.hang) of $($s.records) hang watch records; in 「程序」: $in, left in 「桌面」: $inbox; syncs that waited for targets: $waited; slow reads on the UI thread: $onUi"
   Check "B1 all $N shortcuts are in the fence of the rule for programs" ($in -eq $N -and $inbox -eq 0) $d
   Check "B2 the fences never stand still for more than 300 ms while the shortcuts come (before: 1.4 to 3.5 s)" ($r.worst -lt 300 -and $s.msg -lt 300 -and $s.hang -eq 0) $d
   Check "B3 the targets of the new shortcuts are read off the UI thread (before: the sync read them itself)" ($waited -ge 1 -and $onUi -eq 0) $d
@@ -551,10 +589,73 @@ if ($Part -eq 'A') {
   $s = SpLogStalls $pos
   $in = -1; try { $in = SpInFence 'inbox' } catch { }
   Shot "A-$N"
-  $d = "$N files written in $made ms; all in 「桌面」 after $($r.doneAt) ms; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; hang watch lines $($s.hang); private memory $mb0 MB before, $($r.peak) MB at the peak; in 「桌面」: $in"
+  # A1 is for the fault this part was written on: PecoFence gave no answer for two and a half
+  # minutes when 2,000 files came at once. It wants every file in the fence, an answer of the UI
+  # thread within a second all the time, and no stall of PecoFence's own from the moment the
+  # files are written. What counts as such a stall is the UI thread guard's to say (SpGuardStalls):
+  # the software renderer's 356 ms at the first draw of the 2,000 icons (2026-12-07) is the
+  # guard's rule, and A1 passes with it, as the job does.
+  $d = "$N files written in $made ms; all in 「桌面」 after $($r.doneAt) ms; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; stalls the guard does not let pass $($s.hang) of $($s.records) hang watch records; private memory $mb0 MB before, $($r.peak) MB at the peak; in 「桌面」: $in"
   Check "A1 every file is in 「桌面」 and the fences answered within a second all the time (before: no answer for two and a half minutes)" ($in -ge $N -and $r.worst -lt 1000 -and $s.msg -lt 1000 -and $s.hang -eq 0) $d
   Check "A2 private memory stays under 600 MB (before: 3.7 GB)" ($r.peak -lt 600) $d
   PfQuit
+  SpClean
+}
+
+if ($Part -eq 'K') {
+  if (-not $N) { $N = 600 }
+  $N = [int]$N
+  if (-not $Slow) { $Slow = 600 }
+  Case "K: $N files appear on the desktop while its listing takes $Slow ms"
+  CloseWindows
+  SpClean
+  Get-ChildItem -LiteralPath $PfDesk -Filter 'spk-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+  # A debug build takes this: every listing of the desktop folders for a batch of changes lasts
+  # $Slow ms longer, as on a disk that is at work on the same folder (a release build lists as
+  # fast as the disk answers).
+  $env:PECOFENCE_TEST_SLOW_DESKTOP_LIST_MS = "$Slow"
+  PfStart
+  Remove-Item Env:\PECOFENCE_TEST_SLOW_DESKTOP_LIST_MS
+  Start-Sleep -Seconds 2
+  $null = ClearFences
+  Pf settings set featureTips false | Out-Null
+  $sh = New-Object -ComObject WScript.Shell; $tmp = Join-Path $PfRun 'spk.lnk'
+  $s0 = $sh.CreateShortcut($tmp); $s0.TargetPath = "$env:WINDIR\notepad.exe"; $s0.Save()
+  $pos = SpLogLen
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  # Six lots, as from a copy that takes a while. Every tenth file is a shortcut: Explorer shows
+  # its name without ".lnk", and a shortcut that showed with it had its raw file name.
+  $raw = 0; $looks = 0; $lot = [int][math]::Ceiling($N / 6)
+  for ($a = 1; $a -le $N; $a += $lot) {
+    foreach ($k in $a..([math]::Min($a + $lot - 1, $N))) {
+      if ($k % 10 -eq 0) { Copy-Item -LiteralPath $tmp -Destination ("$PfDesk\spk-{0:D4}.lnk" -f $k) -Force }
+      else { [IO.File]::WriteAllText(("$PfDesk\spk-{0:D4}.zzq" -f $k), 'x') }
+    }
+    foreach ($look in 1..3) {
+      $now = @(@(PfJson item list) | Where-Object { $_ -and $_.fileName -like 'spk-*.lnk' })
+      $raw += @($now | Where-Object { $_.name -like '*.lnk' }).Count; $looks++
+      Start-Sleep -Milliseconds 120
+    }
+  }
+  $made = $sw.ElapsedMilliseconds
+  $r = SpWatch { try { @(@(PfJson item list) | Where-Object { $_ -and $_.fileName -like 'spk-*' }).Count -ge $N } catch { $false } } 90000
+  Start-Sleep -Seconds 1
+  $text = SpLogFrom $pos
+  $s = SpStallsOf $text
+  $items = @(@(PfJson item list) | Where-Object { $_ -and $_.fileName -like 'spk-*' })
+  $links = @($items | Where-Object { $_.fileName -like '*.lnk' })
+  $rawEnd = @($links | Where-Object { $_.name -like '*.lnk' }).Count
+  $off = [regex]::Matches($text, 'desktop folders listed off the UI thread for a batch of changes').Count
+  $named = [regex]::Matches($text, 'desktop folders listed off the UI thread for a batch of changes [^\r\n]*names=true').Count
+  $onUi = [regex]::Matches($text, 'no thread to list the desktop folders').Count
+  Shot "K-$N"
+  $d = "$N files written in $made ms; all in the fences after $($r.doneAt) ms; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; stalls the guard does not let pass $($s.hang) of $($s.records) hang watch records; listings off the UI thread: $off ($named with the names), on it for want of a thread: $onUi; items: $($items.Count), shortcuts: $($links.Count); a shortcut seen under its file name: $raw in $looks looks while they came, $rawEnd at the end"
+  Check "K1 every file is in the fences" ($items.Count -ge $N) $d
+  Check "K2 the fences never stand still for more than 300 ms while the files come (before: $Slow ms and more for every batch)" ($r.worst -lt 300 -and $s.msg -lt 300 -and $s.hang -eq 0) $d
+  Check "K3 the desktop folders are listed off the UI thread, the names with them (before: the UI thread listed them and asked for the names)" ($off -ge 1 -and $named -ge 1 -and $onUi -eq 0) $d
+  Check "K4 no shortcut shows under its file name, neither while the files come nor after" ($links.Count -ge [int][math]::Floor($N / 10) -and $raw -eq 0 -and $rawEnd -eq 0) $d
+  PfQuit
+  Get-ChildItem -LiteralPath $PfDesk -Filter 'spk-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
   SpClean
 }
 
@@ -581,7 +682,7 @@ if ($Part -eq 'C') {
   # Esc takes the cut back, so nothing is moved by a later paste.
   [G]::Press(0x1B); Start-Sleep -Milliseconds 300
   [Windows.Forms.Clipboard]::Clear()
-  $d = "icons in the fence: $have; files on the clipboard: $clip; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; hang watch lines $($s.hang); id lists: $($took.Value)"
+  $d = "icons in the fence: $have; files on the clipboard: $clip; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; stalls the guard does not let pass $($s.hang) of $($s.records) hang watch records; id lists: $($took.Value)"
   Check "C1 all $N files are on the clipboard" ($have -eq $N -and $clip -eq $N) $d
   Check "C2 the fences answer within half a second after Ctrl+X (before: 1.6 s)" ($r.worst -lt 500 -and $s.msg -lt 500 -and $s.hang -eq 0) $d
   PfQuit

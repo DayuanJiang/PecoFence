@@ -98,7 +98,7 @@ impl App {
             if let Ok(mut pending) = self.fs_pending.lock() {
                 pending.extend(self.lnk_held.keys().cloned().map(FsEvent::Added));
             }
-            self.on_fs_changed(true);
+            self.on_fs_batch(true);
         }
         if !read {
             return;

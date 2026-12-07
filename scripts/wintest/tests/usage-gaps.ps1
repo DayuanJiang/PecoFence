@@ -112,12 +112,11 @@ function UgRunEnd() {
   # An access violation inside the program: its log has the CRASH line. The watchdog does not
   # start a test-script run again, so the steps start the next run.
   Remove-Item (UsageFile) -ErrorAction SilentlyContinue
-  # This run has the hang watch a person has (5 s): with the tests' 300 ms the watch writes "UI
-  # thread not responding" while the crash's dump is written (about 2 s), and the record of the
-  # next start then says that the run stopped unresponsive. The check below is about a crash.
-  $watch = $env:PECOFENCE_HANG_MS; Remove-Item Env:\PECOFENCE_HANG_MS -ErrorAction SilentlyContinue
+  # The crash's dump takes about 2 s, longer than the tests' hang watch waits (300 ms): the
+  # watch must write nothing about a thread that crashed (it wrote "UI thread not responding"
+  # after the crash line, and the record of the next start said that the run stopped
+  # unresponsive; for a person the same with a dump of over 5 s).
   PfStart -Script @('sleep 4000', 'crash') -Lang ''
-  if ($watch) { $env:PECOFENCE_HANG_MS = $watch }
   for ($i = 0; $i -lt 60 -and (PfAlive); $i++) { Start-Sleep -Milliseconds 250 }
   $gone = -not (PfAlive)
   Start-Sleep -Seconds 2
@@ -129,6 +128,8 @@ function UgRunEnd() {
   Check 'C crashed (log): crashed is true, cutOff is false' ($h.crashed -eq $true -and $h.cutOff -eq $false) "health=$($h | ConvertTo-Json -Compress)"
   Check 'C crashed (log): an exception in PecoFence''s own code while it ran' ($h.crashKind -eq 'exception' -and $h.crashIn -eq 'pecofence' -and $h.stoppedIn -eq 'running') "health=$($h | ConvertTo-Json -Compress)"
   $said = @(PfLogAll | Where-Object { $_ -match 'previous run: how it ended' }) -join ' | '
+  $watchSaid = @(PfLogAll | Where-Object { $_ -match 'UI thread not responding' }).Count
+  Check 'C crashed (log): the hang watch wrote nothing about the crashed thread while the dump was written' ($watchSaid -eq 0) "lines 'UI thread not responding': $watchSaid"
   Check 'C crashed (log): the log says the same words' ($said -match 'what=crashKind outcome=exception' -and $said -match 'what=crashIn outcome=pecofence') $said
   # Ended with an access violation's exit code before it could log anything: the watchdog
   # starts it again (a plain start, as a user's; the variables reach the new run).

@@ -142,6 +142,20 @@ pub(super) fn on_timer_tip(
 ) -> Option<isize> {
     let HandlerCtx { view, .. } = h;
     window::kill_timer(hwnd, TIMER_TIP);
+    // Windows still prepares the first text of the process on its own thread (a slow disk or
+    // an antivirus right after the PC started): the tip waits for that outside the UI thread
+    // and comes when it is over.
+    if !pecofence_platform::tooltip::text_ready() {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::info!(
+                retry_ms = TIP_RETRY_MS,
+                "infotip put off: Windows' first-text preparation is not over yet"
+            );
+        });
+        window::set_timer(hwnd, TIMER_TIP, TIP_RETRY_MS);
+        return Some(0);
+    }
     if let Ok(mut guard) = view.try_borrow_mut()
         && let Some(v) = guard.as_mut()
     {

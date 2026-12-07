@@ -311,6 +311,8 @@ fn main() -> Result<()> {
     }
 
     window::set_process_dpi_awareness_v2();
+    // Windows' one-time work for the first tooltip's text, off the UI thread.
+    pecofence_platform::tooltip::prepare_text();
     let _ole = OleGuard::init()?;
 
     let cell = app::App::create(args)?;
@@ -326,6 +328,9 @@ fn main() -> Result<()> {
         app.shutdown();
     }
     drop(cell);
+    // What was clicked right before the quit still starts: Windows took up to 5.9 s to start
+    // a program on a test box.
+    app::wait_for_opens(std::time::Duration::from_secs(10));
     // A new version of the ZIP edition that ends as it should runs: the old one's files go.
     if !START_NEW_VERSION.load(std::sync::atomic::Ordering::Relaxed) {
         app::confirm_zip_update();

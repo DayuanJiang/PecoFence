@@ -268,13 +268,54 @@ const TOGGLE_SHOW: u8 = 2;
 /// about 0.3 s when idle; at sign-in, or with a large copy into the desktop, it took 20 s.
 const TOGGLE_ANSWER_MS: u32 = 60_000;
 
+/// The state a toggle of this process leads to (true: hidden) that Explorer has not answered
+/// yet; None when none is out.
+pub fn toggle_out() -> Option<bool> {
+    match TOGGLE_OUT.load(std::sync::atomic::Ordering::Acquire) {
+        TOGGLE_HIDE => Some(true),
+        TOGGLE_SHOW => Some(false),
+        _ => None,
+    }
+}
+
 /// [`set_desktop_icons_hidden`] on a worker thread, waiting `wait` at most for it. The UI
 /// thread waited on Explorer for 20.6 s here (the 1000 ms timeout of the call did not hold
 /// there), with every fence frozen. A toggle the other way still out is waited for first
-/// (within `wait`); one the same way is not sent again. A toggle still out when the process
-/// ends is lost: exit waits longer.
+/// (within `wait`); one the same way is not sent again. A toggle the worker has not sent, or
+/// that Explorer has not taken, when the process ends is lost: PecoFence shows the icons with
+/// [`show_desktop_icons_within`].
 pub fn set_desktop_icons_hidden_within(
     hidden: bool,
+    def_view: HWND,
+    fallback: HWND,
+    wait: std::time::Duration,
+) -> IconToggle {
+    toggle_within(hidden, false, def_view, fallback, wait)
+}
+
+/// Shows the icons again, with the toggle handed to Explorer before anything is waited for
+/// (`SendNotifyMessageW`) when they are hidden and no toggle of this process is out. Handed
+/// over like this it stays in Explorer's queue and is done even when this process has ended
+/// before Explorer took it; one sent with a wait for its answer (`SendMessageTimeoutW`) is
+/// dropped then (Windows Server 2025, the sender ended while Explorer's desktop thread was
+/// stopped: 2 of 2 each way). So the end of the session and 退出 need not hold the UI thread
+/// until Explorer answers (4 s when it was busy): the worker only waits for the answer, and
+/// `wait` is how long the caller cares to know it. Without the question that goes first in
+/// [`set_desktop_icons_hidden_within`]: the icons PecoFence shows are the ones it hid, and no
+/// toggle of its own is out.
+pub fn show_desktop_icons_within(
+    def_view: HWND,
+    fallback: HWND,
+    wait: std::time::Duration,
+) -> IconToggle {
+    toggle_within(false, true, def_view, fallback, wait)
+}
+
+/// `ahead`: the toggle goes to Explorer before the worker starts (see
+/// [`show_desktop_icons_within`]).
+fn toggle_within(
+    hidden: bool,
+    ahead: bool,
     def_view: HWND,
     fallback: HWND,
     wait: std::time::Duration,
@@ -296,6 +337,30 @@ pub fn set_desktop_icons_hidden_within(
     };
     if target.0.is_null() {
         return IconToggle::Failed;
+    }
+    if ahead {
+        if desktop_icons_hidden() != hidden {
+            // SAFETY: plain FFI call that does not wait; Explorer owns the target window.
+            let handed = unsafe {
+                SendNotifyMessageW(
+                    target,
+                    WM_COMMAND as u32,
+                    WPARAM(CMD_TOGGLE_DESKTOP_ICONS),
+                    LPARAM(0),
+                )
+            }
+            .as_bool();
+            tracing::info!(
+                hidden,
+                handed,
+                "desktop icons toggle handed to Explorer ahead of its answer"
+            );
+            if !handed {
+                return IconToggle::Failed;
+            }
+        } else {
+            return IconToggle::Done(hidden);
+        }
     }
     let (answer, answered) = std::sync::mpsc::channel();
     let target = target.0 as isize;
@@ -328,8 +393,9 @@ pub fn set_desktop_icons_hidden_within(
             // one to act on. Without it the watchdog toggled the icons back to hidden.
             let state = if !send(WM_NULL as u32, 0) {
                 None
-            } else if desktop_icons_hidden() == hidden {
-                Some(hidden)
+            } else if ahead || desktop_icons_hidden() == hidden {
+                // Handed over before: Explorer has done it by the time it answers this.
+                Some(desktop_icons_hidden())
             } else {
                 send(WM_COMMAND as u32, CMD_TOGGLE_DESKTOP_ICONS).then(desktop_icons_hidden)
             };
@@ -344,6 +410,9 @@ pub fn set_desktop_icons_hidden_within(
         });
     if spawned.is_err() {
         TOGGLE_OUT.store(0, Ordering::Release);
+        if ahead {
+            return IconToggle::Waiting;
+        }
         return set_desktop_icons_hidden(hidden, def_view, fallback)
             .map_or(IconToggle::Failed, IconToggle::Done);
     }
