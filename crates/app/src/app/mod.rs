@@ -67,6 +67,7 @@ mod fileops;
 mod filter;
 mod found_layout;
 mod group;
+mod helper_drop;
 mod helper_files;
 mod ipc;
 mod items;
@@ -2498,8 +2499,10 @@ impl App {
             window::post_message(control, WM_APP_SHELL_HOST, 0, 0);
         };
         let shell_host = crate::shell_host::ShellHost::new(menus_off, Box::new(wake));
-        // From here on Windows' operations on folders run in processes of the helper.
+        // From here on Windows' operations on folders and the drops on a folder's own drop
+        // target run in processes of the helper.
         helper_files::install(shell_host.shots());
+        helper_drop::install(shell_host.shots(), wake);
         let mut app = App {
             state,
             ctx,

@@ -164,6 +164,35 @@ fn no_window(n: &i64) -> bool {
     *n == 0
 }
 
+/// The single-shot verb for a folder's own drop target ([`DropRequest`]).
+pub const VERB_DROP: &str = "drop";
+
+/// The request line of `--verb drop`: PecoFence is about to play a drop (or a paste) of data
+/// that is no plain list of files on the own drop target of `folder`. That target loads other
+/// programs' drag-and-drop handlers into the process it lives in, so it lives in the helper:
+/// the helper answers [`Line::Ready`] and [`Line::Target`], and PecoFence calls the target
+/// through COM, as the source of a drag calls a drop target in another program. PecoFence
+/// writes [`Request::Retire`] when it has let go of the target; the process ends when
+/// nothing the drop started is left.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DropRequest {
+    /// [`VERSION`] of the program that asks.
+    pub version: u32,
+    pub folder: String,
+}
+
+/// Bytes as the text a line carries them in (a marshalled interface).
+pub fn bytes_to_text(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// The bytes of [`bytes_to_text`]; `None` when the text is not that.
+pub fn text_to_bytes(text: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(text).ok()
+}
+
 /// The helper to PecoFence. A line with an `id` answers the request of that id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "line", rename_all = "snake_case")]
@@ -236,6 +265,9 @@ pub enum Line {
         recycled: bool,
         left: u32,
     },
+    /// `--verb drop`: the folder's drop target, marshalled for PecoFence (base64 of what
+    /// `CoMarshalInterface` wrote).
+    Target { packet: String },
     /// A line of the helper's log, for PecoFence's log file. `level`: error, warn, info, debug.
     Log { level: String, text: String },
     /// A single-shot process: the window of what it was asked for is on screen. From here
@@ -448,6 +480,26 @@ mod tests {
             )
             .is_err()
         );
+
+        // The line and the request of the verb `drop`.
+        let target = Line::Target {
+            packet: bytes_to_text(&[1, 2, 3, 4, 5, 6, 7, 8]),
+        };
+        let json = r#"{"line":"target","packet":"AQIDBAUGBwg="}"#;
+        assert_eq!(to_line(&target), format!("{json}\n"));
+        assert_eq!(from_line::<Line>(json), Ok(target));
+        assert_eq!(
+            text_to_bytes("AQIDBAUGBwg="),
+            Some(vec![1, 2, 3, 4, 5, 6, 7, 8])
+        );
+        assert_eq!(text_to_bytes("not base64"), None);
+        let drop = DropRequest {
+            version: VERSION,
+            folder: r"C:\Users\a\Desktop".into(),
+        };
+        let json = r#"{"version":2,"folder":"C:\\Users\\a\\Desktop"}"#;
+        assert_eq!(to_line(&drop), format!("{json}\n"));
+        assert_eq!(single_request::<DropRequest>(json), Ok(drop));
 
         let requests = [
             (

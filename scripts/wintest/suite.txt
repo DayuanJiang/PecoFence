@@ -281,8 +281,8 @@ shellhost-sheets   2   ec2    release shellhost-fault.ps1            --extra @sh
 shellhost-sendto   3   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=S
 shellhost-busy     2   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=R
 shellhost-elevated 1   manual release shellhost-fault.ps1            --extra @shellext --var Part=V
-# plan-rest.md step 4: Windows' operations on a folder run in the shell helper (pecofence-shell.exe --verb files).
-# Each line reads from the log that the helper did it; -F wants the test extension.
+# plan-rest.md steps 3 and 4: Windows' operations on a folder and the drops of what is no plain list of files run in the shell helper
+# (pecofence-shell.exe --verb files / drop). Each line reads from the log that the helper did it; -F and -H want the test extension.
 shell-files-W      2   ec2    release shell-files.ps1                --var Part=W
 shell-files-L      3   ec2    release shell-files.ps1                --var Part=L
 shell-files-U      1   ec2    release shell-files.ps1                --var Part=U
@@ -290,6 +290,12 @@ shell-files-K      2   ec2    release shell-files.ps1                --var Part=
 shell-files-P      2   ec2    release shell-files.ps1                --var Part=P
 shell-files-F      3   ec2    release shell-files.ps1                --extra @shellext --var Part=F
 shell-files-T      3   ec2    release shell-files.ps1                --var Part=T
+shell-drop-A       2   ec2    release shell-drop.ps1                 --var Part=A
+shell-drop-F       1   ec2    release shell-drop.ps1                 --var Part=F
+shell-drop-Z       2   ec2    release shell-drop.ps1                 --var Part=Z
+shell-drop-C       2   ec2    release shell-drop.ps1                 --var Part=C
+shell-drop-G       2   ec2    release shell-drop.ps1                 --var Part=G
+shell-drop-H       4   ec2    release shell-drop.ps1                 --extra @shellext --var Part=H
 # 属性 comes up where 0.5.6 before the shell helper opened it, for each way in: at the pointer for Alt+Enter and Alt+double-click, at the menu's point for 属性 chosen in a menu, moved into the work area where it would not fit (the helper builder's steps).
 properties-place   1   ec2    release properties-place.ps1
 owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scripts/wintest/assets/old-examples

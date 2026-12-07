@@ -326,9 +326,14 @@ impl State {
                 dropped(h.pid, "a single-shot line", "this is the menu helper");
                 return false;
             }
-            // Nor are the lines of the verb `files` (`crate::app::helper_files`).
-            Line::Item { .. } | Line::Finished { .. } => {
-                dropped(h.pid, "a line of the verb files", "this is the menu helper");
+            // Nor are the lines of the verbs `files` and `drop` (`crate::app::helper_files`,
+            // `helper_drop`).
+            Line::Item { .. } | Line::Finished { .. } | Line::Target { .. } => {
+                dropped(
+                    h.pid,
+                    "a line of the verb files or drop",
+                    "this is the menu helper",
+                );
                 return false;
             }
             Line::Changed { menu, sub, entries } => {

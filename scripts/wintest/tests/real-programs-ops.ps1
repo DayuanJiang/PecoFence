@@ -10,12 +10,13 @@
 #      it for the ones after
 # Found on 0.5.6's candidate (2026-12-06): Ctrl+V of a folder, a folder dragged onto a folder or
 # onto a shortcut to one, Delete on a folder and Ctrl+Z after a new folder brought the copy
-# hooks (Dropbox, Nutstore, TortoiseGit, TortoiseSVN: 14 modules), and the first letter typed in
-# Peek icon overlay handlers. The operations on folders run in the shell helper now
-# (plan-rest.md step 4): each of them must leave a line "ran in helper" in the log, no line may
-# say "done in pecofence.exe", and none brings a module. What the check still knows as today's
-# state is $Known; every other operation brings nothing, and the job fails when one does. When
-# the last of that plan is done, $Known is empty.
+# hooks (Dropbox, Nutstore, TortoiseGit, TortoiseSVN: 14 modules), a paste or drop of what is no
+# plain list of files the drag-and-drop handlers (13 to 16), and the first letter typed in Peek
+# icon overlay handlers. The operations on folders and those drops run in the shell helper now
+# (plan-rest.md steps 3 and 4): each of them must leave a line "ran in helper" in the log, no
+# line may say "done in pecofence.exe", and none brings a module. What the check still knows
+# as today's state is $Known; every other operation brings nothing, and the job fails when one
+# does. When the last of that plan is done, $Known is empty.
 #   run.sh --box <box> tests/real-programs-ops.ps1
 trap { PfTrap $_; continue }
 $Known = 'a letter typed in Peek'
@@ -24,7 +25,7 @@ $PfAllowSlowCommands = '^ItemMenu$'
 $script:PbSeen = 0
 $script:PbLog = @{}
 # The lines "ran in helper" of every log of this job so far.
-function PbRan() { return @(PfLogAll | Where-Object { $_ -match 'ran in helper what="?files' }).Count }
+function PbRan() { return @(PfLogAll | Where-Object { $_ -match 'ran in helper what="?(files|drop)' }).Count }
 # -Helper: the operation is one the shell helper does; its line must have come since the probe before.
 function Probe($what, [switch]$Helper) {
   Start-Sleep -Milliseconds 1500
@@ -269,6 +270,21 @@ Probe 'F2 on a folder that pf may not rename (Windows'' box, then Esc)' -Helper
 & icacls.exe "$locked\pb inner" /remove:d $env:USERNAME | Out-Null
 Pf fence delete 'pb locked' | Out-Null
 
+Fresh 'files out of a zip'
+# What is no plain list of files: a file inside a zip, pasted and dragged.
+New-Item -ItemType Directory -Force "$PfRun\pbzip" | Out-Null
+foreach ($k in 'a', 'b') { Set-Content -LiteralPath "$PfRun\pbzip\pb zipped $k.txt" "from a zip $k" }
+Compress-Archive -Path "$PfRun\pbzip\*" -DestinationPath "$PfRun\pb pack.zip" -Force
+$ex = PbExOpen "$PfRun\pb pack.zip" 20 440 860 400
+$a = PbExPick $ex 'pb zipped a.txt'
+if ($a) { [G]::Click($a[0], $a[1]); Start-Sleep -Milliseconds 300; Chord 0x11 0x43; Start-Sleep -Milliseconds 500 }
+[G]::Click($bx, $by); Start-Sleep -Milliseconds 300; Chord 0x11 0x56; Start-Sleep -Seconds 3
+Probe 'a file copied inside a zip, Ctrl+V in a fence' -Helper
+$a = PbExPick $ex 'pb zipped b.txt'
+if ($a) { [G]::MoveTo($a[0], $a[1]); Start-Sleep -Milliseconds 150; MDown; Nap 200; Glide $a[0] $a[1] ($a[0] + 14) ($a[1] + 14) 3 30; Glide ($a[0] + 14) ($a[1] + 14) $bx $by 14 30; Nap 400; [G]::MoveTo($bx + 1, $by + 1); Nap 300; MUp; Start-Sleep -Seconds 3 }
+Probe 'a file dragged out of a zip onto a fence' -Helper
+CloseWindows
+
 Fresh 'Peek'
 DeskClick | Out-Null; Start-Sleep -Milliseconds 500
 PeekKey; Start-Sleep -Seconds 2
@@ -286,9 +302,9 @@ $lines = @(Get-Content "$PfShots\rp-probe.tsv" -Encoding UTF8 | Where-Object { $
 $with = @($lines | Where-Object { $_.n -gt 0 })
 $new = @($with | Where-Object { $_.what -notmatch $Known })
 foreach ($l in $with) { Log "brings modules in: $($l.what): $($l.n) ($($l.mods))" }
-Check 'every operation was done' ($lines.Count -ge 58) "$($lines.Count) lines"
+Check 'every operation was done' ($lines.Count -ge 61) "$($lines.Count) lines"
 $unseen = @($script:PbLog.Keys | Where-Object { $script:PbLog[$_] -lt 1 })
-Check 'each operation the shell helper does left its line "ran in helper" in the log' ($script:PbLog.Count -ge 10 -and $unseen.Count -eq 0) "$($script:PbLog.Count) such operations; without a line: $($unseen -join '; ')"
+Check 'each operation the shell helper does left its line "ran in helper" in the log' ($script:PbLog.Count -ge 12 -and $unseen.Count -eq 0) "$($script:PbLog.Count) such operations; without a line: $($unseen -join '; ')"
 $here = @(PfLogAll | Where-Object { $_ -match 'done in pecofence\.exe' })
 Check 'no line says that an operation was done in pecofence.exe' ($here.Count -eq 0) "$($here.Count) lines; $(($here | Select-Object -First 2) -join ' | ')"
 Check 'no operation but the known ones brings another program''s module into pecofence.exe' ($new.Count -eq 0) "known today: $(($with | Where-Object { $_.what -match $Known } | ForEach-Object { "$($_.what) ($($_.n))" }) -join '; '); others: $(($new | ForEach-Object { "$($_.what): $($_.mods)" }) -join '; ')"

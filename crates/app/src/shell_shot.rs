@@ -185,8 +185,8 @@ impl Shot {
     }
 
     /// Writes one more line to the process, for a verb whose process takes more than its
-    /// first line (`files`: the next request). The times in the log count from here. False
-    /// when the process is gone.
+    /// first line (`files`: the next request; `drop`: the word that its target is let go
+    /// of). The times in the log count from here. False when the process is gone.
     pub fn ask<T: serde::Serialize>(&mut self, line: &T) -> bool {
         self.asked = Instant::now();
         let mut input = self.input.lock().unwrap_or_else(|e| e.into_inner());

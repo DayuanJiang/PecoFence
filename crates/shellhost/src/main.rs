@@ -579,9 +579,13 @@ fn menu_mode(input: BufReader<std::fs::File>, out: &Out) -> ! {
 fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>, out: &Out) -> ! {
     let mut line = String::new();
     let _ = input.read_line(&mut line);
-    // The verb `files` reads more than its first line: it takes the input with it.
+    // The verbs `files` and `drop` read more than their first line: they take the input
+    // with them.
     if verb == shell::VERB_FILES {
         files::run(&line, input, out)
+    }
+    if verb == shell::VERB_DROP {
+        drop::run(&line, input, out)
     }
     // From here the input only says that PecoFence is there: this process ends with it.
     std::thread::spawn(move || {
@@ -670,4 +674,5 @@ fn selection_verb(verb: &str, line: &str) -> ! {
 }
 
 // The single-shot verbs that have a file of their own.
+mod drop;
 mod files;
