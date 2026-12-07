@@ -3625,6 +3625,15 @@ impl App {
         // The helper process starts now, with PecoFence, so that a right-click in the first
         // two seconds does not have to start it; what loads the menu extensions comes later.
         app.shell_host.borrow_mut().start();
+        // Where File Explorer has not made its list of 新建's kinds yet, the fence menu's 新建
+        // reads them from the registry's classes (41 ms for 3,600 classes): now, off this
+        // thread, and not at the first fence menu.
+        if let Err(e) = std::thread::Builder::new()
+            .name("new kinds".into())
+            .spawn(pecofence_platform::shell_new::warm)
+        {
+            tracing::warn!(error = %e, "new kinds: no thread to read the registry's classes at the start");
+        }
         if !app.previous_run_ended_normally() {
             tracing::info!("shell menu not prewarmed: the previous run did not end normally");
         } else if app.windows_menu_off() {

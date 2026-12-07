@@ -210,10 +210,15 @@ function MrOpen($t) {
   }
   return (MenuWin 15)
 }
+# The desktop comes first: Explorer makes its list of the kinds its 新建 offers when that submenu
+# is first opened, and the fence menu's 新建 reads the list. With the desktop last the first
+# build met a PC without the list and the second one with it (the Windows 10 guest: two rows
+# more in the fence menu's 新建 of the second build, "listed=0" against "listed=9").
 $Targets = @(
+  @{ name = 'desktop' },
   @{ name = 'text file'; icon = 'mr text' }, @{ name = 'shortcut'; icon = 'mr link' }, @{ name = 'folder'; icon = 'mr folder' },
   @{ name = 'picture'; icon = 'mr picture' }, @{ name = 'two files'; icon = 'mr two a'; second = 'mr two b' },
-  @{ name = 'fence background' }, @{ name = 'desktop' }
+  @{ name = 'fence background' }
 )
 # One build: started, the fence made, every target's menu opened twice and the second read.
 function MrBuild($build, $from) {
