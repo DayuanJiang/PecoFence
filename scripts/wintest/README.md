@@ -251,6 +251,16 @@ Check 'new-note opens the editor' ($ed -ne [IntPtr]::Zero) "editor=$ed"
   pf may not change: run such steps with `run.sh --devmode` (`run-hyperv.sh --devmode` in a
   guest). Windows takes a new package's commands in over the next ten seconds or so; until
   then a menu can lack the row without the command having been asked.
+- A file's open kept waiting, as an antivirus or a busy disk keeps it: `assets\hold-open.ps1` takes
+  an exclusive oplock on the file and lets it go a given time after another program opened the
+  file, so that open takes that long (`tests/device-held.ps1`: the program's own exe file, which
+  Windows opens for every graphics device; `tests/first-text-held.ps1`: Windows' font fallback
+  data). The oplock is given only while nobody else has the file open. A file of Windows that many
+  programs keep open is reached through a copy: `tests/first-text-held.sh` starts an
+  Administrator's helper beside the job that points Windows at the copy and back. Such a helper
+  runs from `C:\pf`, started by a command that does not name `C:\pf\kit\assets`: every job
+  begins by ending the script hosts whose command line names a file of that folder (leftovers of
+  earlier jobs).
 - An RDP session starts with Windows' client-area animations off, so PecoFence snaps where a
   normal desktop animates: switch them on in the steps when a test is about animation.
 - pf's Explorer shows icons only, never thumbnails (IconsOnly=1): switch it off for a thumbnail
