@@ -87,6 +87,10 @@ const HIDE_ICONS_MAX_ATTEMPTS: u32 = 15;
 /// what they do with the answer follows when it comes (`App::after_icons_answer`). They held
 /// the UI thread for it, 1.5 s for a hide and 4 s for a show.
 pub(crate) const ICONS_QUICK_WAIT: Duration = Duration::from_millis(100);
+/// How long a hide of the Windows desktop icons waits on this thread for its marker to be
+/// written (`DesktopAnchor::marker_written`): a write takes under a millisecond on a disk at
+/// rest.
+const MARKER_WAIT: Duration = Duration::from_millis(30);
 
 thread_local! {
     static ANCHORING: Cell<bool> = const { Cell::new(false) };
@@ -413,6 +417,12 @@ struct DesktopIcons {
     /// The watchdog is being started on a thread of its own (`spawn_watchdog_in_background`):
     /// its process id, or None when the start failed, comes here.
     watchdog_starting: Option<std::sync::mpsc::Receiver<Option<u32>>>,
+    /// The marker of a hide is being written on a thread of its own (`marker_written`): its
+    /// word comes here, and the flag tells the thread that this thread no longer waits.
+    marker_write: Option<(
+        std::sync::mpsc::Receiver<()>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    )>,
 }
 
 impl DesktopIcons {
@@ -452,6 +462,7 @@ impl DesktopIcons {
             pending_attempts: 0,
             watchdogs: Vec::new(),
             watchdog_starting: None,
+            marker_write: None,
         }
     }
 }
@@ -3039,12 +3050,11 @@ impl DesktopAnchor {
                 // (`release_desktop_icons`), or Explorer answered our toggle late. Taking them
                 // back lets exit restore or keep them as the setting says, and a fresh watchdog
                 // covers a crash.
-                tracing::info!("desktop icons hidden under our marker; adopting");
-                if let Some(dir) = self.icons.marker.parent() {
-                    let _ = std::fs::create_dir_all(dir);
+                if !self.marker_written() {
+                    self.icons.pending = true;
+                    return false;
                 }
-                let _ = std::fs::write(&self.icons.marker, b"pecofence hid desktop icons\n");
-                let _ = std::fs::remove_file(&kept);
+                tracing::info!("desktop icons hidden under our marker; adopting");
                 self.icons.we_hid_them = true;
                 self.spawn_watchdog();
             } else {
@@ -3052,12 +3062,12 @@ impl DesktopAnchor {
             }
             return true;
         }
-        // Shown by the user since: nothing of ours to keep.
-        let _ = std::fs::remove_file(&kept);
-        if let Some(dir) = self.icons.marker.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        // The marker first (and the kept one goes: shown by the user since, nothing of ours
+        // to keep).
+        if !self.marker_written() {
+            self.icons.pending = true;
+            return false;
         }
-        let _ = std::fs::write(&self.icons.marker, b"pecofence hid desktop icons\n");
         match shell_icons::set_desktop_icons_hidden_within(true, h.def_view, h.host, wait) {
             shell_icons::IconToggle::Done(true) => {
                 self.icons.we_hid_them = true;
@@ -3080,6 +3090,85 @@ impl DesktopAnchor {
                 false
             }
         }
+    }
+
+    /// Has the crash-recovery marker of a hide written (and the kept one removed) on a thread
+    /// of its own, and says whether that is done: this thread waits `MARKER_WAIT` for it. The
+    /// write ran here, and a disk that is busy right after a sign-in kept this thread in it
+    /// for 743 ms, with the fences on screen and not answering (a Windows 10 guest; 28 bytes
+    /// into a new file). A write that takes longer stays out: the hide is not done yet, and
+    /// the thread has the sentinel run the pending hide (`TIMER_RETRY`) when it has written.
+    fn marker_written(&mut self) -> bool {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc::RecvTimeoutError;
+        let (rx, late) = match self.icons.marker_write.take() {
+            Some(out) => out,
+            None => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let late = std::sync::Arc::new(AtomicBool::new(false));
+                let (marker, kept) = (self.icons.marker.clone(), self.icons.kept.clone());
+                let (sentinel, waits) = (self.sentinel.hwnd().0 as isize, late.clone());
+                let write = move || {
+                    let started = Instant::now();
+                    test_slow_marker();
+                    if let Some(dir) = marker.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let written = std::fs::write(&marker, b"pecofence hid desktop icons\n");
+                    let _ = std::fs::remove_file(&kept);
+                    let ms = started.elapsed().as_millis() as u64;
+                    let _ = tx.send(());
+                    let late = waits.load(Ordering::Acquire);
+                    if late || written.is_err() {
+                        tracing::info!(
+                            ms,
+                            ok = written.is_ok(),
+                            late,
+                            "desktop icons marker written on its own thread"
+                        );
+                    }
+                    if late {
+                        window::post_message(
+                            HWND(sentinel as *mut core::ffi::c_void),
+                            msg::WM_TIMER,
+                            TIMER_RETRY,
+                            0,
+                        );
+                    }
+                };
+                let spawned = std::thread::Builder::new()
+                    .name("pecofence-icons-marker".into())
+                    .spawn(write);
+                if let Err(error) = spawned {
+                    // No thread: written here, as it was.
+                    tracing::warn!(%error, "no thread for the desktop icons marker; written here");
+                    if let Some(dir) = self.icons.marker.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let _ = std::fs::write(&self.icons.marker, b"pecofence hid desktop icons\n");
+                    let _ = std::fs::remove_file(&self.icons.kept);
+                    return true;
+                }
+                (rx, late)
+            }
+        };
+        let written = match rx.recv_timeout(MARKER_WAIT) {
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => true,
+            Err(RecvTimeoutError::Timeout) => {
+                // The thread posts the retry when it finds this set after its word; a word
+                // that came just before is taken here.
+                late.store(true, Ordering::Release);
+                rx.try_recv().is_ok()
+            }
+        };
+        if !written {
+            tracing::info!(
+                wait_ms = MARKER_WAIT.as_millis() as u64,
+                "desktop icons hide waits: its marker is not written yet"
+            );
+            self.icons.marker_write = Some((rx, late));
+        }
+        written
     }
 
     /// Requests hiding; if it cannot be done now (Explorer not ready) keeps retrying from
@@ -3113,6 +3202,22 @@ impl DesktopAnchor {
         self.icons.pending = false;
         self.icons.pending_attempts = 0;
         self.icons.left_hidden = false;
+        // A marker still being written for the hide that is given up: it goes when it is
+        // there, unless the icons are ours by then.
+        if let Some((rx, _)) = self.icons.marker_write.take()
+            && !self.icons.we_hid_them
+        {
+            let marker = self.icons.marker.clone();
+            tracing::info!(
+                "desktop icons hide given up while its marker is written; the marker goes"
+            );
+            let _ = std::thread::Builder::new()
+                .name("pecofence-icons-marker-undo".into())
+                .spawn(move || {
+                    let _ = rx.recv();
+                    let _ = std::fs::remove_file(&marker);
+                });
+        }
     }
 
     /// Starts `pecofence-watchdog.exe` (next to our exe): after a crash it starts PecoFence
@@ -3601,6 +3706,19 @@ impl Drop for DesktopAnchor {
         // A clean exit released the icons already; a panic unwinding to here shows them.
         self.restore_desktop_icons();
         self.set_raw_input_sink(false);
+    }
+}
+
+/// Debug builds: `PECOFENCE_TEST_SLOW_MARKER_MS` makes the write of the desktop icons' marker
+/// take that long, standing in for a disk that is busy right after a sign-in (the kit's
+/// stress-perf M).
+fn test_slow_marker() {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_MARKER_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
     }
 }
 

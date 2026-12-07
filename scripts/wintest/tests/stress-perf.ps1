@@ -25,6 +25,8 @@
 #      Ctrl held it is out of the way, and back when Ctrl is let go
 #   W  a debug build whose watchdog takes 3 s to start (--var Slow=...): the start of PecoFence
 #      does not wait for it, and the Windows icons are hidden only after it
+#   M  a debug build whose write of the Windows icons' marker takes 1.5 s (--var Slow=...), as on a disk that is
+#      busy right after a sign-in: the fences answer meanwhile, and the icons are hidden when it is written
 #   T  N=30 folders shown in fences: each fence hears of a new file, and the app has a few
 #      watcher threads, not one per folder
 # Every check states the fixed behaviour. On df3bcdc6: D never answered within 80 s and took
@@ -1031,6 +1033,34 @@ if ($Part -eq 'W') {
   Check "W1 the start is done within 2 s (the watchdog's start ran on the thread that owns the windows: fences on screen, no answer for $Slow ms)" ($done -ge 0 -and $done -lt 2000) $d
   Check "W2 the Windows desktop icons are hidden only after the watchdog has started, and are hidden in the end" ($iw -ge 0 -and $ih -gt $iw -and -not $vis) $d
   PfQuit
+  SpClean
+}
+if ($Part -eq 'M') {
+  if (-not $Slow) { $Slow = 1500 }
+  $Slow = [int]$Slow
+  Case "M: the fences answer while the write of the Windows icons' marker takes $Slow ms"
+  CloseWindows
+  SpClean
+  $env:PECOFENCE_TEST_SLOW_MARKER_MS = "$Slow"
+  PfStart
+  Remove-Item Env:\PECOFENCE_TEST_SLOW_MARKER_MS
+  Start-Sleep -Milliseconds ($Slow + 3000)
+  $t = SpLogFrom 0
+  $stalls = @([regex]::Matches($t, 'UI thread responding again ms=(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
+  $longest = 0.0; foreach ($x in [regex]::Matches($t, 'slow message ms=([\d.]+)')) { $v = [double]$x.Groups[1].Value; if ($v -gt $longest) { $longest = $v } }
+  $iWait = $t.IndexOf('desktop icons hide waits: its marker is not written yet')
+  $iWritten = $t.IndexOf('desktop icons marker written on its own thread')
+  $took = if ($t -match 'desktop icons marker written on its own thread ms=(\d+)') { [int]$Matches[1] } else { -1 }
+  $m = [regex]::Match($t, 'desktop icons hidden \(0x7402\)|desktop icons hidden under our marker')
+  $ih = if ($m.Success) { $m.Index } else { -1 }
+  $vis = [W]::IconsVisible()
+  $d = "the UI thread's longest message: $([int]$longest) ms; records of a UI thread that did not answer: $($stalls.Count) ($($stalls -join ', ') ms); in the log the hide's wait stands at $iWait, the marker's write at $iWritten ($took ms) and the hiding of the Windows icons at $ih; Windows icons visible in the end: $vis"
+  Log "M | $d"
+  Check "M1 the write of the marker does not keep the UI thread (it ran on it: fences on screen, no answer for $Slow ms)" ($stalls.Count -eq 0 -and $longest -lt 300) $d
+  Check 'M2 the Windows desktop icons are hidden when the marker is written, and are hidden in the end' ($iWait -ge 0 -and $iWritten -gt $iWait -and $ih -gt $iWritten -and $took -ge $Slow -and -not $vis) $d
+  PfQuit
+  Start-Sleep -Seconds 1
+  Check 'M3 after the quit the Windows icons show again' ([W]::IconsVisible()) "visible: $([W]::IconsVisible())"
   SpClean
 }
 [Anim]::Set($SpAnimWas)

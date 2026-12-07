@@ -652,6 +652,8 @@ scroll-fence-options 2 ec2   debug   scroll-fence-options.ps1
 stress-perf-F      1   ec2    release stress-perf.ps1                --var Part=F
 # Stress round 2026-11-27: a watchdog that takes 3 s to start (debug hook) does not hold the start of PecoFence (it ran on the thread that owns the windows: startup done after 3.8 s, now 0.25 s), and the Windows desktop icons are hidden only after it has started.
 stress-perf-W      1   ec2    debug   stress-perf.ps1                --var Part=W
+# Round 2026-12-08: a write of the Windows icons' marker that takes 1.5 s (debug hook; 743 ms on a Windows 10 guest right after a sign-in) does not keep the UI thread (it ran on it), and the icons are hidden when it is written.
+stress-perf-M      1   ec2    debug   stress-perf.ps1                --var Part=M
 # Third review of the stress round 2026-11-27 (T1, T2, T5, T6, T11): the settings window closed while it is resized; a fence name kept
 # when the page answers the close late; two fences 2 px apart each keep their own edge; a right-click and a double-click on the strip
 # outside an edge; a 「桌面」 with a few icons draws parts under the pointer (parts B to E fail on 1dea058b).
