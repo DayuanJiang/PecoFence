@@ -773,6 +773,10 @@ pub struct App {
     /// (`end_peek_now`).
     peek_from: Option<HWND>,
     peek_back: Option<HWND>,
+    /// The hidden owner of an open that was made with a window of the Peek in front (Enter on
+    /// a search result): when the Peek begins to end it stands alone and takes the foreground
+    /// (`peek_open_stands_alone`).
+    peek_open: Option<HWND>,
     /// The Peek shows this fence window alone (a plugin command's shortcut, `launch.rs`).
     peek_only: Option<HWND>,
     /// The search list (rows, Everything's answer, a dialog waiting behind the Peek).
@@ -2782,6 +2786,7 @@ impl App {
             peek_rest_in: None,
             peek_from: None,
             peek_back: None,
+            peek_open: None,
             peek_only: None,
             search: Default::default(),
             everything_installing: false,

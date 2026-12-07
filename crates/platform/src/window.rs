@@ -567,6 +567,21 @@ impl Drop for OpenOwner {
     }
 }
 
+/// The hidden window of an [`OpenOwner`] that belongs to a window which is about to go (the
+/// Peek's, when a search result was opened): it lets go of that window, which would take it
+/// along, and takes the foreground itself. So what Windows shows for the open afterwards (the
+/// UAC prompt) still has an owner that is the foreground window. True: it has the foreground.
+/// Called on the UI thread, which made the window.
+pub fn open_owner_stands_alone(hidden: HWND) -> bool {
+    /// `SetWindowLongPtrW`: the window's owner.
+    const GWLP_HWNDPARENT: i32 = -8;
+    // SAFETY: plain FFI calls on a window of this thread.
+    unsafe {
+        SetWindowLongPtrW(hidden, GWLP_HWNDPARENT, 0);
+    }
+    claim_foreground(hidden)
+}
+
 /// Captures the mouse for `hwnd`.
 pub fn set_capture(hwnd: HWND) {
     // SAFETY: plain FFI call.

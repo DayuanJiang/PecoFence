@@ -867,6 +867,8 @@ impl App {
             .peek_from
             .take()
             .filter(|_| PEEK_CLOSED_BY_USER.contains(&reason));
+        // Before the search box closes below.
+        self.peek_open_stands_alone();
         if !self.ctx.motion.enabled() {
             self.end_peek_now();
             return;
@@ -904,11 +906,36 @@ impl App {
         );
     }
 
+    /// The Peek ends, and a search result was opened from it a moment ago (`peek_open`): the
+    /// open's hidden owner belongs to the search box, which goes with the Peek and would take
+    /// it along (it goes when its own fade is over, before or after the dimmer's). The owner
+    /// stands alone and takes the foreground now, so that what Windows shows for the open
+    /// later, the UAC prompt of a program that asks for administrator rights, has an owner in
+    /// front; nothing gets the foreground back afterwards. The Peek fades as it did. GitHub
+    /// #284: the prompt waited in the taskbar whenever it came after the Peek's windows had
+    /// gone (5 of 5 with the prompt's program held for 0.6 s; about 1 in 10 without).
+    fn peek_open_stands_alone(&mut self) {
+        let Some(owner) = self.peek_open.take() else {
+            return;
+        };
+        let there = desktop::is_window(owner);
+        let took = there && window::open_owner_stands_alone(owner);
+        if there {
+            self.peek_back = None;
+        }
+        tracing::info!(
+            there,
+            took,
+            "peek ends with an open made from its search box: the open's hidden owner stands alone and takes the foreground (there: false, Windows had answered the open already; took: false, the UAC prompt may wait in the taskbar)"
+        );
+    }
+
     pub(super) fn end_peek_now(&mut self) {
         if self.peek.is_none() {
             return;
         }
         let started = Instant::now();
+        self.peek_open_stands_alone();
         self.end_peek_search();
         let searched = Instant::now();
         self.ctx.behavior.floating.set(false);

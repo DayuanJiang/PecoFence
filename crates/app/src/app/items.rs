@@ -2284,7 +2284,27 @@ impl App {
     ) {
         let done = self.launches_done.clone();
         let control = self.control.hwnd().0 as isize;
+        // Enter on a Peek search result: the Peek has begun to end a moment ago and its search
+        // box, still in front while it fades, goes with it; a hidden owner that belongs to it
+        // would go along, before or after the Peek's last frame. It stands alone and takes
+        // the foreground now, so that the UAC prompt of a program that asks for administrator
+        // rights, which comes later, has an owner in front (GitHub #284: the prompt waited in
+        // the taskbar when it came after the box had gone: 5 of 5 with the prompt's program
+        // held for 0.6 s, about 1 in 10 without). Nothing gets the foreground back afterwards;
+        // the Peek fades as it did. With the Peek's window in front and the Peek not ending,
+        // the owner is remembered for its end (`peek_open_stands_alone`).
+        let front = desktop::class_name(desktop::foreground_window());
+        let of_peek = self.peek.is_some()
+            && (front == crate::peek::PEEK_CLASS || front == crate::peek_search::SEARCH_CLASS);
         let owner = open_owner(self.control.hwnd());
+        if of_peek && owner.of_front() {
+            let ending = self.peek.as_ref().is_some_and(|p| p.is_closing());
+            let took = ending && window::open_owner_stands_alone(owner.hwnd());
+            if !ending {
+                self.peek_open = Some(owner.hwnd());
+            }
+            tracing::info!(%front, ending, took, "open: made with the Peek's window in front; its hidden owner stands alone and takes the foreground, now when the Peek is ending (took: false, the UAC prompt may wait in the taskbar), else when it ends");
+        }
         let under_way = OpenUnderWay::new();
         let spawned = std::thread::Builder::new()
             .name("pecofence-launch".into())
