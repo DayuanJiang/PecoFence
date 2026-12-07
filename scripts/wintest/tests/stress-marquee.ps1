@@ -166,7 +166,12 @@ public static class OpenShot {
   //            frame's brightness (the fade in; up to a tenth of the pixels may be outside: text
   //            is drawn without ClearType while it fades, and a page's own entrance moves)
   //   done     as the last frame
-  //   other    anything else (the desktop while Windows brings the window in, a wrong colour)
+  //   arriving before the first plain frame: the pixels lie between what was on screen when the
+  //            window showed (the first frame) and the background colour, and so does the frame's
+  //            brightness: Windows brings the window in (with its animations on it fades the
+  //            window in over what was there, for about 0.15 s, and starts 0.03 to 0.18 s after
+  //            the window showed: 14 openings in the Windows 11 guests on 2026-12-07)
+  //   other    anything else (a wrong colour)
   // Returns { plain frames, fade frames, other frames later than 200 ms after the window showed,
   // ms the plain colour stood, ms the fade took, colour of the plain frames or -1 when they differ,
   // background colour of the finished page, lowest and highest mean brightness after those 200 ms }.
@@ -180,26 +185,30 @@ public static class OpenShot {
     while (sw.ElapsedMilliseconds < ms) { at.Add(sw.ElapsedMilliseconds); frames.Add(Px(x, y, w, hh)); }
     var last = frames[frames.Count - 1];
     long lastSum = 0; for (int k = 0; k < n; k++) lastSum += Lum(last[k] & 0xFFFFFF);
-    int lastLum = (int)(lastSum / n), sheetLum = Lum(sheet);
+    var first = frames[0];
+    long firstSum = 0; for (int k = 0; k < n; k++) firstSum += Lum(first[k] & 0xFFFFFF);
+    int lastLum = (int)(lastSum / n), sheetLum = Lum(sheet), firstLum = (int)(firstSum / n);
     int plain = 0, fade = 0, other = 0, colour = -2, lo = 255, hi = 0; long plainFrom = -1, plainTo = -1, fadeFrom = -1, fadeTo = -1;
     var sb = new StringBuilder();
     for (int f = 0; f < frames.Count; f++) {
-      var px = frames[f]; int offSheet = 0, offLast = 0, outside = 0; long sum = 0;
+      var px = frames[f]; int offSheet = 0, offLast = 0, outside = 0, outsideFirst = 0; long sum = 0;
       for (int k = 0; k < n; k++) {
-        int p = px[k] & 0xFFFFFF, q = last[k] & 0xFFFFFF; sum += Lum(p);
-        bool s = false, l = false, o = false;
+        int p = px[k] & 0xFFFFFF, q = last[k] & 0xFFFFFF, d = first[k] & 0xFFFFFF; sum += Lum(p);
+        bool s = false, l = false, o = false, a = false;
         for (int c = 0; c <= 16; c += 8) {
-          int v = (p >> c) & 255, sv = (sheet >> c) & 255, lv = (q >> c) & 255;
+          int v = (p >> c) & 255, sv = (sheet >> c) & 255, lv = (q >> c) & 255, dv = (d >> c) & 255;
           if (Math.Abs(v - sv) > 6) s = true;
           if (Math.Abs(v - lv) > 24) l = true;
           if (v < Math.Min(sv, lv) - 16 || v > Math.Max(sv, lv) + 16) o = true;
+          if (v < Math.Min(sv, dv) - 16 || v > Math.Max(sv, dv) + 16) a = true;
         }
-        if (s) offSheet++; if (l) offLast++; if (o) outside++;
+        if (s) offSheet++; if (l) offLast++; if (o) outside++; if (a) outsideFirst++;
       }
       int mean = (int)(sum / n); string kind;
       if (offSheet <= 20) { kind = "plain"; plain++; if (plainFrom < 0) plainFrom = at[f]; plainTo = at[f];
         int c0 = px[5 * w + 5] & 0xFFFFFF; colour = colour == -2 || colour == c0 ? c0 : -1; }
       else if (offLast <= 40) kind = "done";
+      else if (plainFrom < 0 && outsideFirst <= n / 10 && mean >= Math.Min(sheetLum, firstLum) - 4 && mean <= Math.Max(sheetLum, firstLum) + 4) kind = "arriving";
       else if (outside <= n / 10 && mean >= Math.Min(sheetLum, lastLum) - 4 && mean <= Math.Max(sheetLum, lastLum) + 4) { kind = "fade"; fade++; if (fadeFrom < 0) fadeFrom = at[f]; fadeTo = at[f]; }
       else { kind = "other"; if (at[f] > 200) other++; }
       if (at[f] > 200) { lo = Math.Min(lo, mean); hi = Math.Max(hi, mean); }
