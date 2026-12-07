@@ -454,12 +454,9 @@ if ($Part -match 'L') {
   Pf fence delete Few | Out-Null
   Pf fence create --title Many --rect '420,440,660,300' | Out-Null
   Pf rule add --name many --ext dat --to Many | Out-Null; Start-Sleep -Seconds 1
-  # The mark ends when the 2,000 files are in their fence; what this part checks comes after it.
-  PfStallBegin 'the steps write 2,000 files onto the desktop: each batch of the desktop''s changes asks Windows for the desktop folder and for the new files'' names on the UI thread, 0.36 to 0.52 s each once Explorer is busy with the same files (0.5.5 the same; listed for the next version)'
   foreach ($k in 1..2000) { [IO.File]::WriteAllText((Join-Path $PfDesk ('m{0:D4} 多.dat' -f $k)), "file $k") }
   $t = [Diagnostics.Stopwatch]::StartNew(); while (@(SfNames 'Many').Count -lt 2000 -and $t.ElapsedMilliseconds -lt 60000) { Start-Sleep -Milliseconds 800 }
   Start-Sleep -Seconds 2
-  PfStallEnd
   $p = CellPt 'Many' 1; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 300
   [G]::KeyDown(0x11); [G]::Press(0x41); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 600; ParkMouse
   [G]::Press(0x2E)
@@ -495,12 +492,9 @@ if ($Part -match 'N') {
   Clear-RecycleBin -Force -ErrorAction SilentlyContinue
   Pf fence create --title Many --rect '420,440,660,300' | Out-Null
   Pf rule add --name many --ext dat --to Many | Out-Null; Start-Sleep -Seconds 1
-  # The mark ends when the 2,000 files are in their fence; what this part checks comes after it.
-  PfStallBegin 'the steps write 2,000 files onto the desktop: each batch of the desktop''s changes asks Windows for the desktop folder and for the new files'' names on the UI thread, 0.36 to 0.52 s each once Explorer is busy with the same files (0.5.5 the same; listed for the next version)'
   foreach ($k in 1..2000) { [IO.File]::WriteAllText((Join-Path $PfDesk ('m{0:D4} 多.dat' -f $k)), "file $k") }
   $t = [Diagnostics.Stopwatch]::StartNew(); while (@(SfNames 'Many').Count -lt 2000 -and $t.ElapsedMilliseconds -lt 60000) { Start-Sleep -Milliseconds 800 }
   ParkMouse; Start-Sleep -Seconds 2
-  PfStallEnd
   Start-Sleep -Seconds 3
   # Three rounds: Windows' undo is quick at times (under a second) and takes 10 to 60 s at others,
   # mostly from the second one on (129 s once, on a busy box); Explorer's desktop thread works all

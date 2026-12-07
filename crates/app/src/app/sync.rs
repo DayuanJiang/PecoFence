@@ -10,6 +10,61 @@ const LNK_HOLD_MAX: Duration = Duration::from_secs(5);
 /// (`holds_for_own_delete`): 200 files take 1.2 s on the test boxes.
 const DELETE_HOLD: Duration = Duration::from_millis(1500);
 
+/// What a thread read of the desktop for a batch of folder changes (`App::on_fs_batch`). The UI
+/// thread listed the desktop folders itself and asked the shell for the new files' names, which
+/// lists each folder once more: both stand in the disk's directory read
+/// (`NtQueryDirectoryFile`), and while Explorer brought 2,000 deleted files back that read took
+/// 0.35 to 0.5 s a batch, with every fence standing still. A batch from the folder watchers now
+/// waits for this listing, and the UI thread files what it brings.
+pub(super) struct DesktopListing {
+    /// The user's desktop folder could be read.
+    available: bool,
+    entries: Vec<shell::DesktopEntry>,
+    unread: Vec<shell::EntryOrigin>,
+    /// The names Explorer shows for what each desktop folder holds; None when they were not
+    /// asked for (a batch that brings no new file, a sync on the UI thread).
+    names: Option<HashMap<PathBuf, HashMap<String, String>>>,
+    /// How many of the pending changes it is for: the ones that were there when it began.
+    events: usize,
+    /// The batch asks for a sync of the desktop whatever folders its events name.
+    desktop: bool,
+    /// `App::desktop_syncs` when it began: a sync since then read a newer desktop.
+    syncs: u64,
+    took: Duration,
+}
+
+impl DesktopListing {
+    /// Lists the desktop folders: on a thread of its own for a batch of changes (with the
+    /// `names`), on the UI thread for every other sync.
+    fn read(names: bool) -> Self {
+        let started = Instant::now();
+        let available = shell::desktop_available();
+        let (entries, unread) = if available {
+            shell::enumerate_desktop_reporting()
+        } else {
+            Default::default()
+        };
+        let names = (names && available).then(|| {
+            let _com = pecofence_platform::com::MtaGuard::init();
+            let listed = |dir: PathBuf| {
+                let names = shell::display_names_in(&dir);
+                (dir, names)
+            };
+            desktop_folders().into_iter().map(listed).collect()
+        });
+        Self {
+            available,
+            entries,
+            unread,
+            names,
+            events: 0,
+            desktop: false,
+            syncs: 0,
+            took: started.elapsed(),
+        }
+    }
+}
+
 /// How often a gone folder shown in a fence is looked for (`check_missing_portals`).
 const PORTAL_BACK_MS: u32 = 1500;
 
@@ -570,13 +625,152 @@ impl App {
         own && self.delete_hold.get_or_insert_with(Instant::now).elapsed() < DELETE_HOLD
     }
 
+    /// `TIMER_FS`: a batch of folder changes from the watchers is due (`desktop` as for
+    /// `on_fs_changed`). One that touches the desktop folders has them listed off this thread
+    /// first (`DesktopListing`) and is taken up when the listing is back (`desktop_listed`);
+    /// the changes that come meanwhile make the next batch.
+    pub(super) fn on_fs_batch(&mut self, desktop: bool) {
+        if let Some((since, again)) = self.desktop_read.as_mut() {
+            *again |= desktop;
+            tracing::debug!(
+                desktop,
+                waited_ms = since.elapsed().as_millis() as u64,
+                "desktop change batch waits: the desktop folders are being listed off the UI thread"
+            );
+            return;
+        }
+        // A sync since the listing began read a newer desktop, and may have taken up the
+        // changes it was for: the batch is listed again.
+        let syncs = self.desktop_syncs;
+        let listing = self.desktop_listing.take().filter(|l| l.syncs == syncs);
+        if listing.is_none() {
+            let pending: Vec<FsEvent> = self
+                .fs_pending
+                .lock()
+                .map(|p| p.clone())
+                .unwrap_or_default();
+            let desktops = desktop_folders();
+            let touches = desktop
+                || self.delete_held_desktop
+                || pending.is_empty()
+                || pending.iter().any(|ev| match ev {
+                    FsEvent::Overflow => true,
+                    FsEvent::Added(p)
+                    | FsEvent::Removed(p)
+                    | FsEvent::Modified(p)
+                    | FsEvent::RenamedOld(p)
+                    | FsEvent::RenamedNew(p) => {
+                        p.parent().is_some_and(|d| desktops.iter().any(|x| x == d))
+                    }
+                });
+            // A batch held back for a delete of our own is listed when it is taken up.
+            if touches
+                && !self.holds_for_own_delete(&pending)
+                && self.read_desktop(&pending, desktop)
+            {
+                return;
+            }
+        }
+        self.fs_changed(desktop, listing);
+    }
+
+    /// Starts the listing of the desktop for the batch of `pending` changes. False when no
+    /// thread could be started: the batch is then listed on this thread, as every batch was.
+    fn read_desktop(&mut self, pending: &[FsEvent], desktop: bool) -> bool {
+        // The names are for new files: a batch of files that went or changed needs none.
+        let gone = |ev: &FsEvent| matches!(ev, FsEvent::Removed(_) | FsEvent::Modified(_));
+        let names = pending.is_empty() || !pending.iter().all(gone);
+        let (events, syncs) = (pending.len(), self.desktop_syncs);
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-desktop-list".into())
+            .spawn(move || {
+                // Tests: a disk that answers this slowly (tests/stress-fileops.ps1, part T).
+                #[cfg(debug_assertions)]
+                if let Some(ms) = pecofence_core::brand::var("PECOFENCE_TEST_SLOW_DESKTOP_LIST_MS")
+                    .ok()
+                    .and_then(|ms| ms.parse().ok())
+                {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
+                let listing = DesktopListing {
+                    events,
+                    desktop,
+                    syncs,
+                    ..DesktopListing::read(names)
+                };
+                let job: light_host::UiJob =
+                    Box::new(move |app: &mut App| app.desktop_listed(listing));
+                App::post_job(&jobs, control, job);
+            });
+        match spawned {
+            Ok(_) => {
+                self.desktop_read = Some((Instant::now(), false));
+                tracing::debug!(
+                    events,
+                    names,
+                    desktop,
+                    "desktop change batch: the desktop folders are listed off the UI thread first"
+                );
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, "no thread to list the desktop folders: the batch is listed on the UI thread");
+                false
+            }
+        }
+    }
+
+    /// The listing a batch of changes waits for is back. `TIMER_FS` takes the batch up at once,
+    /// so that the time it takes sets the wait before the next batch, as before.
+    fn desktop_listed(&mut self, mut listing: DesktopListing) {
+        let Some((since, again)) = self.desktop_read.take() else {
+            return;
+        };
+        listing.desktop |= again;
+        let old = listing.syncs != self.desktop_syncs;
+        let pending = self.fs_pending.lock().map_or(0, |p| p.len());
+        tracing::debug!(
+            ms = crate::share_log::millis(listing.took),
+            waited_ms = since.elapsed().as_millis() as u64,
+            entries = listing.entries.len(),
+            names = listing.names.is_some(),
+            available = listing.available,
+            old,
+            pending,
+            "desktop folders listed off the UI thread for a batch of changes"
+        );
+        // Another sync took the batch up meanwhile and nothing came since: nothing is left to do.
+        if old && pending == 0 && !listing.desktop {
+            return;
+        }
+        self.desktop_listing = Some(listing);
+        window::set_timer(self.control.hwnd(), TIMER_FS, 1);
+    }
+
     /// `desktop`: the batch carries a shell notice or a menu's request, so the desktop is
-    /// synced whatever folders its events name.
+    /// synced whatever folders its events name. The desktop folders are listed here, on the UI
+    /// thread, at once: for a caller that shows what an operation of our own just did.
     pub(super) fn on_fs_changed(&mut self, desktop: bool) {
+        self.fs_changed(desktop, None);
+    }
+
+    /// Takes up the pending folder changes: all of them, or with a `listing` of the desktop
+    /// (`on_fs_batch`) the ones it was made for, which the sync then files from it.
+    fn fs_changed(&mut self, desktop: bool, listing: Option<DesktopListing>) {
+        let desktop = desktop | listing.as_ref().is_some_and(|l| l.desktop);
         let events: Vec<FsEvent> = self
             .fs_pending
             .lock()
-            .map(|mut p| p.drain(..).collect())
+            .map(|mut p| {
+                let n = listing.as_ref().map_or(p.len(), |l| {
+                    let n = l.events.min(p.len());
+                    // A rename's two halves stay in one batch.
+                    let halved = n > 0 && n < p.len() && matches!(p[n - 1], FsEvent::RenamedOld(_));
+                    n + usize::from(halved)
+                });
+                p.drain(..n).collect()
+            })
             .unwrap_or_default();
         // A delete of our own is running and this batch is nothing but its files going: the
         // fences show it when the delete is done (`drain_fileops` comes here again), all its
@@ -603,7 +797,14 @@ impl App {
             return;
         }
         let desktop = desktop | std::mem::take(&mut self.delete_held_desktop);
-        tracing::debug!(count = events.len(), "desktop change batch");
+        tracing::debug!(
+            count = events.len(),
+            listed = listing.is_some(),
+            "desktop change batch"
+        );
+        // For the sync below; a listing that came for another batch is older than this one.
+        let listed = listing.is_some();
+        self.desktop_listing = listing;
         // What a shell drop onto a virtual fence writes after the fact (a shortcut per item)
         // goes into that fence: the new shortcuts of the first batch that has any. Other files
         // that land meanwhile, and paths already routed elsewhere, are left alone.
@@ -845,6 +1046,12 @@ impl App {
         self.push_workspace_summary();
         // A folder shown in a fence that this batch took away is looked for from now on.
         self.arm_portal_back_check();
+        self.desktop_listing = None;
+        // The changes that came while the desktop was listed: the next batch, armed as theirs
+        // was before this one was taken up.
+        if listed && self.fs_pending.lock().is_ok_and(|p| !p.is_empty()) {
+            window::post_message(self.control.hwnd(), WM_APP_FS_CHANGED, 0, 0);
+        }
     }
 
     /// TIMER_TMP_SETTLE: the `.tmp` the rules held back are old enough now.
@@ -863,7 +1070,15 @@ impl App {
         &mut self,
         reason: &'static str,
     ) -> crate::state::SyncReport {
-        if !shell::desktop_available() {
+        // Listed off this thread for a batch of changes (`on_fs_batch`); every other sync reads
+        // the folders here, and a listing that waits for its batch is older than this sync.
+        let listing = self
+            .desktop_listing
+            .take()
+            .filter(|_| reason == "fs change");
+        let listing = listing.unwrap_or_else(|| DesktopListing::read(false));
+        self.desktop_syncs += 1;
+        if !listing.available {
             if !self.desktop_unavailable {
                 tracing::warn!(reason, "desktop folder unavailable; keeping item records");
                 if let Some(t) = &self.tray {
@@ -885,7 +1100,13 @@ impl App {
         }
         self.follow_moved_desktop(reason);
         let started = Instant::now();
-        let (mut entries, unread) = shell::enumerate_desktop_reporting();
+        let DesktopListing {
+            mut entries,
+            unread,
+            names,
+            took,
+            ..
+        } = listing;
         // With the real icons hidden, the Recycle Bin and the other special desktop items would
         // be unreachable: surface the ones Windows shows inside the inbox fence. When the
         // setting is off they drop out of the listing and are orphaned (hidden) at once.
@@ -897,7 +1118,8 @@ impl App {
             entries.extend(shell::enumerate_special_desktop_items());
         }
         self.hold_unread_shortcuts(reason, &mut entries);
-        let listed = started.elapsed();
+        let listed = took + started.elapsed();
+        self.state.set_names_read(names);
         // The files a paste or a drop is bringing go into their fence with this pass
         // (`route_pending_creation` then only gives them their place between its icons).
         if !self.pending_routes.is_empty() {
@@ -910,7 +1132,7 @@ impl App {
         if !self.pending_routes.is_empty() {
             self.state.set_routes_for_new(HashMap::new());
         }
-        let synced = started.elapsed() - listed;
+        let synced = (took + started.elapsed()).saturating_sub(listed);
         if let Some(at) = self.state.take_tmp_settle_at() {
             let wait_s = (at - pecofence_core::now_unix()).max(0) as u32;
             window::set_timer(self.control.hwnd(), TIMER_TMP_SETTLE, wait_s * 1000 + 500);

@@ -726,6 +726,14 @@ pub struct App {
     /// A batch held for that delete asked for a sync of the desktop: the batch that is taken
     /// next carries the request.
     delete_held_desktop: bool,
+    /// A batch of folder changes waits for the listing of the desktop that a thread of its own
+    /// reads (`on_fs_batch`): since when, and whether a batch that came due meanwhile asked for
+    /// a sync of the desktop.
+    desktop_read: Option<(Instant, bool)>,
+    /// That listing, back: the batch it is for files it.
+    desktop_listing: Option<sync::DesktopListing>,
+    /// How many times the desktop was synced: tells a listing that an other sync overtook.
+    desktop_syncs: u64,
     /// The tray told the user that the configuration cannot be saved (once per run).
     save_failure_shown: bool,
     /// Actions that go on once a save is written, oldest first (`after_save`).
@@ -1643,7 +1651,7 @@ impl App {
                                         window::kill_timer(hwnd, TIMER_FS);
                                         fs_armed.set(false);
                                         let started = Instant::now();
-                                        app.on_fs_changed(fs_desktop.take());
+                                        app.on_fs_batch(fs_desktop.take());
                                         fs_took.set(started.elapsed());
                                         if fs_own.take() {
                                             fs_own_at.set(Some(Instant::now()));
@@ -2676,6 +2684,9 @@ impl App {
             lnk_filed: Instant::now(),
             delete_hold: None,
             delete_held_desktop: false,
+            desktop_read: None,
+            desktop_listing: None,
+            desktop_syncs: 0,
             save_failure_shown: false,
             after_saves: VecDeque::new(),
             config_lock_tries: 0,

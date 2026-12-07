@@ -11,6 +11,8 @@
 #   B  N=40 new shortcuts to programs appear on the desktop at once (a setup, an unpacked archive);
 #      a debug build makes every read of a target last 60 ms (--var Slow=...)
 #   A  N=2000 files appear on the desktop at once while the app runs (another program copies them)
+#   K  N=600 files appear on the desktop while the disk is slow to list it: a debug build makes
+#      every listing of the desktop folders for a batch of changes last 600 ms longer (--var Slow=...)
 #   C  N=2000 icons selected in a fence and cut with Ctrl+X
 #   E  N=200 files of a folder fence deleted with one Delete: their icons leave together
 #   N  「桌面」 with N=200 more icons than it has cells: the +N mark at its corner, its tip, a click
@@ -555,6 +557,63 @@ if ($Part -eq 'A') {
   Check "A1 every file is in 「桌面」 and the fences answered within a second all the time (before: no answer for two and a half minutes)" ($in -ge $N -and $r.worst -lt 1000 -and $s.msg -lt 1000 -and $s.hang -eq 0) $d
   Check "A2 private memory stays under 600 MB (before: 3.7 GB)" ($r.peak -lt 600) $d
   PfQuit
+  SpClean
+}
+
+if ($Part -eq 'K') {
+  if (-not $N) { $N = 600 }
+  $N = [int]$N
+  if (-not $Slow) { $Slow = 600 }
+  Case "K: $N files appear on the desktop while its listing takes $Slow ms"
+  CloseWindows
+  SpClean
+  Get-ChildItem -LiteralPath $PfDesk -Filter 'spk-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+  # A debug build takes this: every listing of the desktop folders for a batch of changes lasts
+  # $Slow ms longer, as on a disk that is at work on the same folder (a release build lists as
+  # fast as the disk answers).
+  $env:PECOFENCE_TEST_SLOW_DESKTOP_LIST_MS = "$Slow"
+  PfStart
+  Remove-Item Env:\PECOFENCE_TEST_SLOW_DESKTOP_LIST_MS
+  Start-Sleep -Seconds 2
+  $null = ClearFences
+  Pf settings set featureTips false | Out-Null
+  $sh = New-Object -ComObject WScript.Shell; $tmp = Join-Path $PfRun 'spk.lnk'
+  $s0 = $sh.CreateShortcut($tmp); $s0.TargetPath = "$env:WINDIR\notepad.exe"; $s0.Save()
+  $pos = SpLogLen
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  # Six lots, as from a copy that takes a while. Every tenth file is a shortcut: Explorer shows
+  # its name without ".lnk", and a shortcut that showed with it had its raw file name.
+  $raw = 0; $looks = 0; $lot = [int][math]::Ceiling($N / 6)
+  for ($a = 1; $a -le $N; $a += $lot) {
+    foreach ($k in $a..([math]::Min($a + $lot - 1, $N))) {
+      if ($k % 10 -eq 0) { Copy-Item -LiteralPath $tmp -Destination ("$PfDesk\spk-{0:D4}.lnk" -f $k) -Force }
+      else { [IO.File]::WriteAllText(("$PfDesk\spk-{0:D4}.zzq" -f $k), 'x') }
+    }
+    foreach ($look in 1..3) {
+      $now = @(@(PfJson item list) | Where-Object { $_ -and $_.fileName -like 'spk-*.lnk' })
+      $raw += @($now | Where-Object { $_.name -like '*.lnk' }).Count; $looks++
+      Start-Sleep -Milliseconds 120
+    }
+  }
+  $made = $sw.ElapsedMilliseconds
+  $r = SpWatch { try { @(@(PfJson item list) | Where-Object { $_ -and $_.fileName -like 'spk-*' }).Count -ge $N } catch { $false } } 90000
+  Start-Sleep -Seconds 1
+  $text = SpLogFrom $pos
+  $s = SpStallsOf $text
+  $items = @(@(PfJson item list) | Where-Object { $_ -and $_.fileName -like 'spk-*' })
+  $links = @($items | Where-Object { $_.fileName -like '*.lnk' })
+  $rawEnd = @($links | Where-Object { $_.name -like '*.lnk' }).Count
+  $off = [regex]::Matches($text, 'desktop folders listed off the UI thread for a batch of changes').Count
+  $named = [regex]::Matches($text, 'desktop folders listed off the UI thread for a batch of changes [^\r\n]*names=true').Count
+  $onUi = [regex]::Matches($text, 'no thread to list the desktop folders').Count
+  Shot "K-$N"
+  $d = "$N files written in $made ms; all in the fences after $($r.doneAt) ms; the UI thread's longest answer $($r.worst) ms; the app's longest window message $($s.msg) ms; hang watch lines $($s.hang); listings off the UI thread: $off ($named with the names), on it for want of a thread: $onUi; items: $($items.Count), shortcuts: $($links.Count); a shortcut seen under its file name: $raw in $looks looks while they came, $rawEnd at the end"
+  Check "K1 every file is in the fences" ($items.Count -ge $N) $d
+  Check "K2 the fences never stand still for more than 300 ms while the files come (before: $Slow ms and more for every batch)" ($r.worst -lt 300 -and $s.msg -lt 300 -and $s.hang -eq 0) $d
+  Check "K3 the desktop folders are listed off the UI thread, the names with them (before: the UI thread listed them and asked for the names)" ($off -ge 1 -and $named -ge 1 -and $onUi -eq 0) $d
+  Check "K4 no shortcut shows under its file name, neither while the files come nor after" ($links.Count -ge [int][math]::Floor($N / 10) -and $raw -eq 0 -and $rawEnd -eq 0) $d
+  PfQuit
+  Get-ChildItem -LiteralPath $PfDesk -Filter 'spk-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
   SpClean
 }
 
