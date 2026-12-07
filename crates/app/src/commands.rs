@@ -719,6 +719,9 @@ pub enum Command {
     Quit(&'static str),
     /// A window was destroyed (unregister).
     WindowGone(HWND),
+    /// The browser process of Settings or of the smart fence editor (the window) ended: its
+    /// page is loaded again in the same window (`App::host_browser_gone`).
+    HostBrowserGone(HWND),
     /// The settings window became the active window (back from Windows' Startup page, say).
     SettingsActivated,
     /// A retired fence window (deleted / merged) finished fading out: destroy it now.

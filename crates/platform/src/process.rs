@@ -528,17 +528,9 @@ windows_core::link!("kernel32.dll" "system" fn Process32FirstW(snapshot: HANDLE,
 windows_core::link!("kernel32.dll" "system" fn Process32NextW(snapshot: HANDLE, entry: *mut ProcessEntry) -> windows_core::BOOL);
 windows_core::link!("kernel32.dll" "system" fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> windows_core::BOOL);
 
-/// The program names (`spotify.exe`, in lowercase) that run in this sign-in session, each once.
-pub fn running_programs() -> Vec<String> {
+/// Every running process: its id, its parent's id and its program name in lowercase.
+fn processes() -> Vec<(u32, u32, String)> {
     const TH32CS_SNAPPROCESS: u32 = 2;
-    let session = |pid: u32| {
-        let mut id = u32::MAX;
-        // SAFETY: plain FFI call with an out parameter.
-        unsafe { ProcessIdToSessionId(pid, &mut id) }
-            .as_bool()
-            .then_some(id)
-    };
-    let ours = session(current_pid());
     let mut found = Vec::new();
     // SAFETY: plain FFI calls on a snapshot closed below; the entry's size is set first.
     unsafe {
@@ -552,12 +544,37 @@ pub fn running_programs() -> Vec<String> {
         while more {
             let len = e.exe.iter().position(|c| *c == 0).unwrap_or(e.exe.len());
             let exe = String::from_utf16_lossy(&e.exe[..len]).to_lowercase();
-            if !found.contains(&exe) && session(e.pid) == ours {
-                found.push(exe);
-            }
+            found.push((e.pid, e.parent, exe));
             more = Process32NextW(snapshot, &mut e).as_bool();
         }
         let _ = CloseHandle(snapshot);
+    }
+    found
+}
+
+/// The process named `exe` (in lowercase) that this process started, if one runs.
+pub fn child_process(exe: &str) -> Option<u32> {
+    let ours = current_pid();
+    let mut all = processes().into_iter();
+    all.find(|(_, parent, name)| *parent == ours && name == exe)
+        .map(|p| p.0)
+}
+
+/// The program names (`spotify.exe`, in lowercase) that run in this sign-in session, each once.
+pub fn running_programs() -> Vec<String> {
+    let session = |pid: u32| {
+        let mut id = u32::MAX;
+        // SAFETY: plain FFI call with an out parameter.
+        unsafe { ProcessIdToSessionId(pid, &mut id) }
+            .as_bool()
+            .then_some(id)
+    };
+    let ours = session(current_pid());
+    let mut found = Vec::new();
+    for (pid, _, exe) in processes() {
+        if !found.contains(&exe) && session(pid) == ours {
+            found.push(exe);
+        }
     }
     found
 }

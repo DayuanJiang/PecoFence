@@ -621,6 +621,19 @@ impl App {
     /// of WebView2 (`Command::BrowserStep`). Waiting inside the command that opened the
     /// window took 2.8 s the first time and 0.3 s later, with every other command queued
     /// behind it.
+    /// The browser process ended under Settings or the smart fence editor (`hwnd`): a new
+    /// environment is asked for, and the window loads its page again (`load_hosts`).
+    pub(super) fn host_browser_gone(&mut self, hwnd: HWND) {
+        self.web_env = None;
+        let editor = self.smart_editor.as_mut().map(|ed| &mut ed.host);
+        for host in [self.settings.as_mut(), editor].into_iter().flatten() {
+            if host.hwnd() == hwnd {
+                host.browser_gone();
+            }
+        }
+        self.queue.push(Command::BrowserStep);
+    }
+
     pub(super) fn load_hosts(&mut self) {
         if let Some(made) = self.web_env_made.as_ref().and_then(|answer| answer.take()) {
             self.web_env_made = None;

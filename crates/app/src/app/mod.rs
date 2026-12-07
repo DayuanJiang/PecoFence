@@ -1125,6 +1125,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::WebNotification { .. }
             | Command::WebPageReload { .. }
             | Command::WebPageFailed { .. }
+            | Command::HostBrowserGone(_)
             // One for every row of a plugin fence the pointer goes onto or off.
             | Command::PluginHover { .. }
             // One for every frame while the 「新建栅栏」 button fades away by itself.
@@ -4393,6 +4394,7 @@ impl App {
                 self.plugin_notify(fence, &title, &body, false)
             }
             Command::WebPageFailed { page, failure } => self.web_page_failed(page, failure),
+            Command::HostBrowserGone(hwnd) => self.host_browser_gone(hwnd),
             Command::WebPageReload { page, uri } => self.reload_web_page(page, uri),
             Command::EditNote { fence, caret } => self.edit_note(fence, caret),
             Command::NoteEditState {
@@ -4901,7 +4903,17 @@ impl App {
         if self.state.save_and_wait("exit") {
             self.note_take_over_saved();
         }
-        self.fences.clear();
+        // A fence with a web page is taken off the screen and left to end with the process.
+        // Destroying its window has WebView2 take leave of the browser on this thread, and
+        // closing its page does the same: a quit stood as long as a browser gave no answer
+        // (42 s in a test). The browser's processes end by themselves once this one is gone.
+        for (id, w) in self.fences.drain() {
+            if w.web().is_some() {
+                w.cloak();
+                tracing::info!(fence = %id, "web plugin: quitting, the fence's window and its page are left to end with the process");
+                std::mem::forget(w);
+            }
+        }
         self.dying.clear();
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
             a.release_desktop_icons();

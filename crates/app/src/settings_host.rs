@@ -423,6 +423,8 @@ pub struct SettingsHost {
     /// WebView2 was asked for the window's controller (`load`), and its answer once it is in.
     asked: bool,
     created: Rc<Cell<Option<Result<Controller>>>>,
+    /// The browser gave no controller once, and a new one was asked (`load`).
+    again: bool,
     /// Caption icons (small/big); destroyed with the host.
     icons: Vec<pecofence_platform::tray::OwnedIcon>,
     _registrations: Vec<windows_webview::EventRegistration>,
@@ -751,6 +753,7 @@ impl SettingsHost {
                             None
                         }
                         msg::WM_DESTROY => {
+                            pecofence_platform::hangwatch::browser_host(hwnd, false);
                             crate::double_ctrl::watch_close_key(hwnd, false);
                             // Where the window stood, for the next open. A maximized or
                             // minimized window has no place of its own to keep.
@@ -822,9 +825,32 @@ impl SettingsHost {
             queue,
             asked: false,
             created: Rc::default(),
+            again: false,
             icons: Vec::new(),
             _registrations: Vec::new(),
         })
+    }
+
+    /// The browser process ended (a crash, or `hangwatch::watch_browser` ended one that gave
+    /// no answer): the window stays, and `load` asks a new browser for the page as at the
+    /// window's opening. What was typed into a field of the page and not yet taken is lost.
+    pub fn browser_gone(&mut self) {
+        {
+            let mut s = self.state.borrow_mut();
+            // Dropped, not closed: there is no browser left to close them in.
+            (s.webview, s.controller) = (None, None);
+            (s.parked, s.creating) = (true, false);
+            // A window that waits, hidden, for its page before it closes: it goes now.
+            if s.closing != Closing::No {
+                s.closing = Closing::Now;
+                window::post_message(self.window.hwnd(), msg::WM_CLOSE, 0, 0);
+            }
+        }
+        self._registrations.clear();
+        self.created.set(None);
+        (self.asked, self.ready, self.drawn) = (false, false, false);
+        window::kill_timer(self.window.hwnd(), REVEAL_TIMER);
+        tracing::warn!(kind = ?self.kind, "settings: the browser process ended; the page is loaded again in this window");
     }
 
     /// Puts the window on screen before its page exists: the frame with the title, and the
@@ -886,6 +912,10 @@ impl SettingsHost {
                 );
             }
             self.state.borrow_mut().creating = true;
+            // The browser's window becomes this window's child: a browser that gives no
+            // answer from here on is ended (`hangwatch::watch_browser`), and the page is
+            // loaded again (`browser_gone`).
+            pecofence_platform::hangwatch::browser_host(hwnd, true);
             let (answer, queue) = (self.created.clone(), self.queue.clone());
             // SAFETY: `hwnd` is a live window owned by this thread. A controller that comes
             // for a window that is gone by then is closed here; one that is in its window is
@@ -918,6 +948,13 @@ impl SettingsHost {
                 self.state.borrow_mut().closing = Closing::Now;
                 window::post_message(hwnd, msg::WM_CLOSE, 0, 0);
                 return Ok(false);
+            }
+            // The browser ended while it made the controller (`hangwatch::watch_browser`, a
+            // crash): a new browser is asked for this window, once.
+            Err(e) if !std::mem::replace(&mut self.again, true) => {
+                tracing::warn!(?kind, error = %e, "settings: the browser gave no controller; a new browser is asked once more");
+                self.queue.push(Command::HostBrowserGone(hwnd));
+                return Ok(true);
             }
             Err(e) => return Err(e),
         };
@@ -983,6 +1020,14 @@ impl SettingsHost {
                     HostKind::Settings => Command::SettingsMessage(json),
                     HostKind::SmartEditor => Command::EditorMessage(json),
                 });
+            })?);
+        }
+        {
+            let queue = self.queue.clone();
+            registrations.push(webview.on_process_failed(move |args| {
+                if args.kind() == windows_webview::ProcessFailedKind::BrowserProcessExited {
+                    queue.push(Command::HostBrowserGone(hwnd));
+                }
             })?);
         }
         laps.lap("message handler");

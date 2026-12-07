@@ -660,3 +660,5 @@ start-held         2   ec2    release start-held.ps1
 settings-close-early 3 ec2    release settings-close-early.ps1
 # 59 real clicks of 40 ms on the close box right after Settings appeared, the pointer still afterwards (round 2026-12-07: the rest of the 0.5.5 stall, 3 of 354 clicks of a pointer that arrives 10 ms before the press).
 settings-close-click 3 ec2    release settings-close-click.ps1
+# A browser process that gives no answer (round 2026-12-07): every msedgewebview2.exe suspended for 20 s while Settings is set up, closed, minimized, a fence's menu is asked for, the page is clicked, the smart fence editor is set up and closed, a web plugin fence is set up and deleted, and at a quit: the fences answer again within 6.5 s, the page comes again, the quit takes under 1.5 s; suspended for 3 s: nothing is ended.
+browser-silent     7   ec2    release browser-silent.ps1
