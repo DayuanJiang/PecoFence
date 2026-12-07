@@ -507,7 +507,7 @@ if ($Part -match 'F') {
   while ($sw.ElapsedMilliseconds -lt 3000 -and -not $held) {
     foreach ($q in [Diagnostics.Process]::GetProcessesByName('pecofence-shell')) { if ($known -notcontains $q.Id -and [Sf]::Suspend($q.Id)) { $held = $q.Id; $at = $sw.ElapsedMilliseconds } }
   }
-  $endedMs = Until { @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $ln | Where-Object { $_ -match 'files: the helper is ended at a limit' }).Count -ge 1 } 45
+  $endedMs = Until { @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $ln | Where-Object { $_ -match 'single-shot process is ended what="?files' }).Count -ge 1 } 45
   Start-Sleep -Seconds 2
   $cli = (Measure-Command { Pf fence list | Out-Null }).TotalMilliseconds
   $now = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1

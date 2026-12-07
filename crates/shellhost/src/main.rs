@@ -600,17 +600,14 @@ fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>, out: &Out) -> ! {
     }
 }
 
-/// This process ends itself when no request came for this long. It is kept after a request
-/// because the next one finds loaded what the first had to load (Windows' dialog code, the
-/// copy hooks of other programs): a second dialog comes as fast as it did inside PecoFence,
-/// a Delete on a folder takes a third of the time. Five minutes later nobody is in the
-/// middle of anything.
-const KEPT_FOR: Duration = Duration::from_secs(300);
-
 /// The verbs `dialog` and `files`: one request after the other, of either verb (a later line
-/// names its verb, `shell::again`), until none came for [`KEPT_FOR`]. The request lines come
-/// through this thread's message loop; the end of the input (PecoFence is gone) ends the
-/// process, also in the middle of a request.
+/// names its verb, `shell::again`). The process is kept after a request because the next one
+/// finds loaded what the first had to load (Windows' dialog code, the copy hooks of other
+/// programs): a second dialog comes as fast as it did inside PecoFence, a Delete on a folder
+/// takes a third of the time. It stays until PecoFence quits: a person deletes a folder or
+/// opens a dialog now and then, and each time would be a first one again. The request lines
+/// come through this thread's message loop; the end of the input (PecoFence is gone, or let
+/// this process go) ends the process, also in the middle of a request.
 fn kept_mode(verb: &str, first: String, input: BufReader<std::fs::File>, out: &Out) -> ! {
     let (lines, queue) = com::sta_channel::<String>();
     std::thread::spawn(move || {
@@ -630,12 +627,12 @@ fn kept_mode(verb: &str, first: String, input: BufReader<std::fs::File>, out: &O
             _ => refuse(&verb, "no such verb", out),
         }
         served += 1;
-        line = queue.recv_within(Some(KEPT_FOR)).ok();
+        line = queue.recv_within(None).ok();
         verb = (line.as_deref().and_then(shell::again_verb)).unwrap_or(verb);
     }
     tracing::info!(
         served,
-        "single-shot: no request for five minutes: this process ends"
+        "single-shot: this thread's message loop is over: this process ends"
     );
     process::end_now(shell::EXIT_OK as u32)
 }

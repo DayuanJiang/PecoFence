@@ -202,16 +202,7 @@ fn target(
                 return Some(Err(lost("the helper process ended without its answer")));
             }
             Came::Late => {
-                // Its input closes, and Windows ends it as well: a process whose threads all
-                // stand still (a module that hangs while the process starts) reads no input.
                 shot.end("no drop target within 5 s");
-                let pid = shot.pid();
-                let ended = process::end_other(pid, 1);
-                tracing::warn!(
-                    pid,
-                    ended,
-                    "drop: the helper gave no drop target within 5 s and is ended"
-                );
                 return Some(Err(lost("the helper gave no drop target within 5 s")));
             }
         }

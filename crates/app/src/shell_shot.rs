@@ -22,12 +22,14 @@
 //!   first). A process's first dialog or folder operation loads what the second finds loaded
 //!   (Windows' dialog code, the copy hooks of other programs): kept, a dialog comes as fast
 //!   as a second one did inside PecoFence. A process that is busy is not waited for: the
-//!   request starts a new one. The kept one ends itself five minutes after its last request.
+//!   request starts a new one. The kept one stays until PecoFence quits (a person deletes a
+//!   folder or opens a dialog now and then, mostly more than a few minutes apart); one that
+//!   has ended is replaced by a new process at the next request.
 
 use crate::shell_host::{self, Shared};
 use pecofence_ipc::shell::{self, Line};
 use pecofence_platform::com::{self, NoItem, StaReceiver};
-use pecofence_platform::{HWND, window};
+use pecofence_platform::{HWND, process, window};
 use std::io::{BufRead, BufReader, Write};
 use std::process::ChildStdin;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -37,8 +39,6 @@ use std::time::{Duration, Instant};
 /// From the ask to the helper's word that its window is on screen.
 pub const SHOWN_LIMIT: Duration = shell_host::BUILD_LIMIT;
 
-/// A kept process is asked again within this time; it ends itself after five minutes.
-const KEPT_FOR: Duration = Duration::from_secs(240);
 /// The verbs whose process serves one request after the other.
 const KEPT_VERBS: [&str; 2] = [shell::VERB_DIALOG, shell::VERB_FILES];
 /// The process that has answered a request and waits for the next, and when it was asked last.
@@ -95,15 +95,20 @@ impl Shots {
         }
         let (mut shot, at) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).take()?;
         let (pid, idle_s) = (shot.pid(), at.elapsed().as_secs());
-        // What it said after its last answer (a late `shown`) is not this request's.
-        while shot.came.recv_within(Some(Duration::ZERO)).is_ok() {}
+        // What it said after its last answer (a late `shown`) is not this request's; that
+        // it has ended is: a new process takes the request.
+        let mut gone = false;
+        while let Ok(came) = shot.came.recv_within(Some(Duration::ZERO)) {
+            gone |= matches!(came, Came::Ended(_));
+        }
         // Its window (a dialog, a question of Windows) may come to the front.
         window::allow_foreground(pid);
-        let taken = at.elapsed() < KEPT_FOR && shot.ask(&shell::again(verb, request));
+        let taken = !gone && shot.ask(&shell::again(verb, request));
         tracing::info!(
             what,
             pid,
             idle_s,
+            gone,
             taken,
             "single-shot: the kept process is asked"
         );
@@ -225,7 +230,9 @@ impl Shot {
         }
     }
 
-    /// Ends the process now, whatever it is inside: its input closes.
+    /// Ends the process now, whatever it is inside: its input closes, and Windows ends it as
+    /// well. A process whose threads all stand still (a module that hangs while the process
+    /// starts) reads no input: with the input closed alone it stayed after its limit.
     pub fn end(&self, reason: &'static str) {
         let open = self
             .input
@@ -235,7 +242,16 @@ impl Shot {
             .is_some();
         let ms = crate::share_log::millis(self.asked.elapsed());
         let (what, pid) = (self.what, self.pid());
-        tracing::warn!(what, pid, open, ms, reason, "single-shot process is ended");
+        let ended = pid != 0 && process::end_other(pid, 1);
+        tracing::warn!(
+            what,
+            pid,
+            open,
+            ended,
+            ms,
+            reason,
+            "single-shot process is ended"
+        );
     }
 
     /// Writes one more line to the process, for a verb whose process takes more than its

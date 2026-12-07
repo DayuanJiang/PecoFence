@@ -8,7 +8,7 @@
 use crate::shell_shot::{self, Came, Shot, Shots};
 use pecofence_ipc::shell::{self, FilesRequest, Line};
 use pecofence_platform::shell::{self as winshell, FilesDone};
-use pecofence_platform::{Error, HWND, desktop, process, window};
+use pecofence_platform::{Error, HWND, desktop, window};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -200,17 +200,7 @@ fn wait(shot: &mut Shot, verb: &str, fence: isize, asked_at: Instant) -> Wait {
                     }
                     _ => continue,
                 };
-                // Its input closes, and Windows ends it as well: a process whose threads all
-                // stand still reads no input.
                 shot.end(why);
-                let ended = process::end_other(pid, 1);
-                tracing::warn!(
-                    verb,
-                    pid,
-                    why,
-                    ended,
-                    "files: the helper is ended at a limit"
-                );
                 return Wait::Lost(why);
             }
         }
