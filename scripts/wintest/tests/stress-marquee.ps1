@@ -175,11 +175,12 @@ public static class OpenShot {
   // Returns { plain frames, fade frames, other frames later than 200 ms after the window showed,
   // ms the plain colour stood, ms the fade took, colour of the plain frames or -1 when they differ,
   // background colour of the finished page, lowest and highest mean brightness after those 200 ms,
-  // ms after which the first frame came that differs from what was on screen (-1: none) }.
+  // ms after which the first frame came that differs from what was on screen (-1: none),
+  // frames that show the finished page }.
   public static int[] Run(int ms, int sheet) {
     var sw = Stopwatch.StartNew(); IntPtr h = IntPtr.Zero;
     while (sw.ElapsedMilliseconds < 20000) { h = FindWindowW("PecoFence.Settings", null); if (h != IntPtr.Zero && IsWindowVisible(h)) break; h = IntPtr.Zero; Thread.Sleep(2); }
-    if (h == IntPtr.Zero) return new int[] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+    if (h == IntPtr.Zero) return new int[] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
     RECT r; GetWindowRect(h, out r);
     int x = r.L + 12, y = r.T + 44, w = 178, hh = 380, n = w * hh;
     var frames = new List<int[]>(); var at = new List<long>(); sw.Restart();
@@ -189,7 +190,7 @@ public static class OpenShot {
     var first = frames[0];
     long firstSum = 0; for (int k = 0; k < n; k++) firstSum += Lum(first[k] & 0xFFFFFF);
     int lastLum = (int)(lastSum / n), sheetLum = Lum(sheet), firstLum = (int)(firstSum / n);
-    int plain = 0, fade = 0, other = 0, colour = -2, lo = 255, hi = 0; long plainFrom = -1, plainTo = -1, fadeFrom = -1, fadeTo = -1, came = -1;
+    int plain = 0, fade = 0, other = 0, colour = -2, lo = 255, hi = 0; long plainFrom = -1, plainTo = -1, fadeFrom = -1, fadeTo = -1, came = -1; int finished = 0;
     var sb = new StringBuilder();
     for (int f = 0; f < frames.Count; f++) {
       var px = frames[f]; int offSheet = 0, offLast = 0, outside = 0, outsideFirst = 0; long sum = 0;
@@ -208,7 +209,7 @@ public static class OpenShot {
       int mean = (int)(sum / n); string kind;
       if (offSheet <= 20) { kind = "plain"; plain++; if (plainFrom < 0) plainFrom = at[f]; plainTo = at[f];
         int c0 = px[5 * w + 5] & 0xFFFFFF; colour = colour == -2 || colour == c0 ? c0 : -1; }
-      else if (offLast <= 40) kind = "done";
+      else if (offLast <= 40) { kind = "done"; finished++; }
       else if (plainFrom < 0 && outsideFirst <= n / 10 && mean >= Math.Min(sheetLum, firstLum) - 4 && mean <= Math.Max(sheetLum, firstLum) + 4) kind = "arriving";
       else if (outside <= n / 10 && mean >= Math.Min(sheetLum, lastLum) - 4 && mean <= Math.Max(sheetLum, lastLum) + 4) { kind = "fade"; fade++; if (fadeFrom < 0) fadeFrom = at[f]; fadeTo = at[f]; }
       else { kind = "other"; if (at[f] > 200) other++; }
@@ -218,7 +219,7 @@ public static class OpenShot {
     }
     Series = sb.ToString().Trim();
     int pageBg = last[(hh - 6) * w + 5] & 0xFFFFFF;
-    return new int[] { plain, fade, other, plainFrom < 0 ? 0 : (int)(plainTo - plainFrom), fadeFrom < 0 ? 0 : (int)(fadeTo - fadeFrom), colour, pageBg, lo, hi, (int)came };
+    return new int[] { plain, fade, other, plainFrom < 0 ? 0 : (int)(plainTo - plainFrom), fadeFrom < 0 ? 0 : (int)(fadeTo - fadeFrom), colour, pageBg, lo, hi, (int)came, finished };
   }
 }
 '@
@@ -694,12 +695,18 @@ function PartL() {
     # no plain frame to judge (one of 24 openings in the Windows 11 guests on 2026-12-07 and 12-08: the desktop
     # until 303 ms after the window showed, though the program had painted the frame after 5 ms and drawn
     # the page after 409 ms; with Windows' animations off the frame is on screen after 15 to 51 ms). It is
-    # opened again, three times at most.
+    # opened again, three times at most, and so is one whose page did not come while the frames were taken.
     for ($try = 1; $try -le 3; $try++) {
       Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
       $o = [OpenShot]::Run(1800, $sheet)
-      if ($try -eq 3 -or $o[0] -ge 3 -or $o[9] -lt 300) { break }
-      Log "L-OPEN $mode try $try, Windows had the window on screen $($o[9]) ms after it showed, with the page in it: nothing to judge, opened again; frames: $([OpenShot]::Series)"
+      if ($try -eq 3) { break }
+      if ($o[0] -lt 3 -and $o[9] -ge 300) {
+        Log "L-OPEN $mode try $try, Windows had the window on screen $($o[9]) ms after it showed, with the page in it: nothing to judge, opened again; frames: $([OpenShot]::Series)"
+      } elseif ($o[10] -eq 0) {
+        # The browser started slowly (once on a test box 11 minutes after its start, while Windows installed
+        # updates: the controller after 4.2 s where 0.3 s is usual): the plain colour stood all the time.
+        Log "L-OPEN $mode try $try, the page was not in the window 1.8 s after it showed: nothing to judge of its coming, opened again; plain frames $($o[0])"
+      } else { break }
       CloseSettings; Start-Sleep -Seconds 2
     }
     Log "L-OPEN $mode $Rec plain frames $($o[0]) for $($o[3]) ms, fade frames $($o[1]) over $($o[4]) ms, other frames after 200 ms $($o[2]); plain colour $('{0:X6}' -f $o[5]), page background $('{0:X6}' -f $o[6]); brightness $($o[7]) to $($o[8]); frames (ms:kind:brightness): $([OpenShot]::Series)"
