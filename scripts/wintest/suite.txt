@@ -203,6 +203,8 @@ drop-on-program-A  2   ec2    release fb-file-drop-program.ps1       --var Part=
 drop-on-program-B  2   ec2    release fb-file-drop-program.ps1       --var Part=B
 drop-on-program-C  2   ec2    release fb-file-drop-program.ps1       --var Part=C
 drop-on-program-D  3   ec2    release fb-file-drop-program.ps1       --var Part=D
+# The same drop while Windows keeps the next open of the program's file waiting 3 s, as an antivirus does with a program it has not seen (assets/hold-open.ps1), from the drag over the icon on and from the drop on, onto a program and onto a shortcut to one: the program gets the file, and the thread of the windows waits for nothing (3 s each before the program's drop target went to a thread of its own).
+drop-on-program-H  2   ec2    release fb-file-drop-program.ps1       --var Part=H
 drop-on-notepad    1   ec2    release fb-file-drop-program.ps1       --var Part=N
 free-place-windows 3   ec2    release fb-free-place-import.ps1
 send-to-rules      2   ec2    release fb-sendto-rules.ps1

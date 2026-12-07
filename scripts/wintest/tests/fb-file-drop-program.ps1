@@ -5,6 +5,10 @@
 #   --var Part=C   from a File Explorer window    --var Part=D   Ctrl / Shift / Alt / right-button drags
 #   --var Part=N   Notepad opens a .txt dropped on its shortcut, from every source
 #   --var Part=R   the before/after recording
+#   --var Part=H   a file onto a program and onto a shortcut to one while the next open of the program's
+#                  file is kept waiting 3 s, as an antivirus does with a program it has not seen
+#                  (assets\hold-open.ps1), from the drag over the icon on and from the drop on: the
+#                  program gets the file, and PecoFence answers meanwhile
 #   --var Build=old  the build before #198: files onto a program go into the fence (one folder opens)
 # A copy of this file named fb-file-drop-program-<Part>.ps1 runs that part, so one run.sh call
 # can run several parts.
@@ -563,8 +567,74 @@ function Recording() {
 
 # ---- run the part
 
+# The drop onto a program while Windows keeps the program file's open waiting. Windows opens the
+# file when the drag comes over the program's icon and starts the program inside the drop: the
+# open is held either from before the drag ('over') or from the moment the pointer rests on the
+# icon with the button still down ('drop'), so that the start is what waits.
+function HoldArm($file, $holdMs, $out) {
+  for ($try = 0; $try -lt 4; $try++) {
+    Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\pf\kit\assets\hold-open.ps1', '-Path', "`"$file`"", '-HoldMs', "$holdMs", '-Out', "`"$out`"" -WindowStyle Hidden
+    for ($i = 0; $i -lt 40 -and -not (Test-Path $out); $i++) { Start-Sleep -Milliseconds 250 }
+    Start-Sleep -Milliseconds 300
+    if (@(Get-Content $out -ErrorAction SilentlyContinue) -match ' armed ') { return $true }
+    Log "hold-open: $((Get-Content $out -ErrorAction SilentlyContinue) -join ' / ')"; Start-Sleep -Seconds 1
+  }
+  return $false
+}
+function HeldDrops() {
+  trap { PfTrap $_; continue }
+  $holdMs = 3000
+  foreach ($t in @(@{ what = 'a program'; file = 't2 exe.exe'; held = "$PfDesk\t2 exe.exe" }, @{ what = 'a shortcut to a program'; file = 't1 app.lnk'; held = $Cap })) {
+    foreach ($at in 'over', 'drop') {
+      $tag = "H onto $($t.what), the open held from the $(if ($at -eq 'over') { 'drag over' } else { 'drop' })"
+      Case "$tag ($holdMs ms)"
+      ClearRecv
+      $leaves = @(NewItems $PfDesk 'one file')
+      foreach ($leaf in $leaves) { [void]$made.Add((Join-Path $PfDesk $leaf)) }
+      Start-Sleep -Seconds 2
+      Pf item move @($leaves | ForEach-Object { Join-Path $PfDesk $_ }) --to Src | Out-Null
+      Start-Sleep -Milliseconds 1200
+      $p0 = FencePt 'Src' $leaves[0]; $q = FencePt 'Apps' $t.file
+      $out = "$Fd\hold.txt"
+      SelectPts @(, $p0)
+      $ln = @(Get-Content (PfLogPath) -Encoding UTF8).Count
+      if ($at -eq 'over') {
+        $armed = HoldArm $t.held $holdMs $out
+        DragDrop $p0[0] $p0[1] $q[0] $q[1] | Out-Null
+      } else {
+        [G]::MoveTo($p0[0], $p0[1]); Start-Sleep -Milliseconds 150
+        [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Nap 200
+        Glide $p0[0] $p0[1] ($p0[0] + 14) ($p0[1] + 14) 3 30
+        Glide ($p0[0] + 14) ($p0[1] + 14) $q[0] $q[1] 16 35
+        Nap 500
+        [G]::MoveTo($q[0] + 1, $q[1] + 1); Nap 600
+        $armed = HoldArm $t.held $holdMs $out
+        [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Nap 1000
+      }
+      # While the open is held: how long PecoFence takes to answer.
+      $answers = @()
+      for ($i = 0; $i -lt 3; $i++) { $answers += [int](Measure-Command { Pf fence list | Out-Null }).TotalMilliseconds; Start-Sleep -Milliseconds 300 }
+      for ($i = 0; $i -lt 60 -and -not (@(Get-Content $out -ErrorAction SilentlyContinue) -match ' released'); $i++) { Start-Sleep -Milliseconds 250 }
+      $r = Received 'exe' 10
+      $hold = (@(Get-Content $out -ErrorAction SilentlyContinue) | ForEach-Object { ($_ -replace '^\S+ ', '') -replace ' [A-Z]:\\.*$', '' }) -join ' / '
+      $since = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $ln)
+      $stalls = @($since | Where-Object { $_ -match 'UI thread responding again' } | ForEach-Object { if ($_ -match 'ms=(\d+)') { [int]$Matches[1] } })
+      $worst = if ($stalls.Count) { ($stalls | Measure-Object -Maximum).Maximum } else { 0 }
+      $took = (@($since | Where-Object { $_ -match "the shell's Drop ran on the target's own thread" } | ForEach-Object { if ($_ -match ' ms=(\d+)') { $Matches[1] } }) -join ', ')
+      $got = @($r.args | Where-Object { $_ -ne 'saved arg' } | ForEach-Object { LongP $_ })
+      Check "$($tag): the open was held and let go" ($armed -and $hold -match 'broke' -and $hold -match 'released after') "hold: $hold"
+      Check "$($tag): the program got the file once, the file stays" ($r -and $r.runs -eq 1 -and $got.Count -eq 1 -and $got[0] -eq (LongP (Join-Path $PfDesk $leaves[0])) -and (ItemFence $leaves[0]) -eq 'Src') "$(RecvText $r); the file is in '$(ItemFence $leaves[0])'"
+      Check "$($tag): PecoFence answered while the open was held" ((($answers | Measure-Object -Maximum).Maximum -lt 1000) -and $worst -lt 300) "the command line was answered in $($answers -join ', ') ms; the UI thread's longest wait in the log: $worst ms; Windows' Drop took (ms): $took"
+      RemoveItems $leaves
+      ClearRecv
+      Start-Sleep -Seconds 1
+    }
+  }
+}
+
 if ($Part -eq 'X') { ExplorerOwn }
-if ($Part -in @('A', 'B', 'C', 'D', 'N')) { Case 'setup'; Setup }
+if ($Part -in @('A', 'B', 'C', 'D', 'N', 'H')) { Case 'setup'; Setup }
 # Right of the first four columns of 「桌面」, where its new icons go.
 if ($Part -eq 'C' -or $Part -eq 'D' -or $Part -eq 'N') { $script:ExSrc = ExOpen $SrcDir 340 420 540 450 }
 if ($Part -eq 'A') { Matrix 'fence' }
@@ -572,6 +642,7 @@ if ($Part -eq 'B') { Matrix 'inbox' }
 if ($Part -eq 'C') { Matrix 'explorer' }
 if ($Part -eq 'D') { foreach ($s in @('fence', 'inbox', 'explorer')) { ModDrops $s } }
 if ($Part -eq 'N') { NotepadDrops }
+if ($Part -eq 'H') { HeldDrops }
 if ($Part -eq 'R') { Recording }
 
 Case 'cleanup'

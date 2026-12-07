@@ -257,7 +257,10 @@ mod calls_pump {
         }
     }
 
-    pub struct Pump;
+    /// `keys_and_mouse`: the keys and the mouse are handled as well.
+    pub struct Pump {
+        pub keys_and_mouse: bool,
+    }
 
     windows_core::implement_decl! {
         impl Pump as pub Pump_Impl: [IPumpFilter]
@@ -273,14 +276,29 @@ mod calls_pump {
             u32::MAX
         }
         /// A message waits in this thread's queue while a call is out: every waiting message
-        /// is handled here, and the call goes on (PENDINGMSG_WAITNOPROCESS).
+        /// is handled here, and the call goes on (PENDINGMSG_WAITNOPROCESS). Without the keys
+        /// and the mouse, those stay in the queue for the loop that waits for them.
         unsafe fn MessagePending(&self, _: Raw, _: u32, _: u32) -> u32 {
+            // The messages of the mouse outside a window's own area, the keys, the mouse.
+            const INPUT: [(u32, u32); 3] = [(0x00A0, 0x00AD), (0x0100, 0x0109), (0x0200, 0x020E)];
+            let ranges: &[(u32, u32)] = if self.keys_and_mouse {
+                &[(0, 0)]
+            } else {
+                &[
+                    (0, INPUT[0].0 - 1),
+                    (INPUT[0].1 + 1, INPUT[1].0 - 1),
+                    (INPUT[1].1 + 1, INPUT[2].0 - 1),
+                    (INPUT[2].1 + 1, u32::MAX),
+                ]
+            };
             let mut msg = MSG::default();
             // SAFETY: `msg` is a live out-struct.
             unsafe {
-                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE as u32).as_bool() {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+                for &(from, to) in ranges {
+                    while PeekMessageW(&mut msg, None, from, to, PM_REMOVE as u32).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
                 }
             }
             1
@@ -299,8 +317,20 @@ windows_core::link!("ole32.dll" "system" fn CoRegisterMessageFilter(filter: *mut
 
 impl CallsPump {
     pub fn start() -> Result<Self> {
+        Self::start_with(true)
+    }
+
+    /// As [`CallsPump::start`], but the keys and the mouse stay in the queue: for a call made
+    /// from inside a drag, whose own loop waits for the button to go up and for Esc. Handled
+    /// here, the button's release never reached that loop, and the drop came when the mouse
+    /// next moved.
+    pub fn start_without_input() -> Result<Self> {
+        Self::start_with(false)
+    }
+
+    fn start_with(keys_and_mouse: bool) -> Result<Self> {
         use windows_core::Interface;
-        let filter: calls_pump::IPumpFilter = calls_pump::Pump.into();
+        let filter: calls_pump::IPumpFilter = calls_pump::Pump { keys_and_mouse }.into();
         let mut before = core::ptr::null_mut();
         // SAFETY: a live object, which COM keeps a reference to, and an out value.
         unsafe { CoRegisterMessageFilter(filter.as_raw(), &mut before).ok()? };
