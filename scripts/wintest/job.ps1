@@ -43,6 +43,15 @@ if ($front -ne [IntPtr]::Zero -and ($frontNotice -or -not $frontShows)) {
 # cleaned there from then on, and on 2026-11-13 three files of the evening before made two lines
 # of the release suite fail).
 $onEc2 = (Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).Manufacturer -eq 'Amazon EC2'
+# Windows' UI effects: an older kit's [Anim]::Set($false) wrote them into pf's profile as off (lib.ps1), and
+# with the profile's bit off, menu animation, menu fade and drop shadows cannot be switched on. The profile is
+# read, not the session: an RDP session answers "off" at its start whatever the profile says. Only on an EC2
+# box: on a PC they are the owner's own setting.
+$uiMask = (Get-ItemProperty 'HKCU:\Control Panel\Desktop' -ErrorAction SilentlyContinue).UserPreferencesMask
+if ($onEc2 -and $uiMask -and $uiMask.Count -ge 4 -and -not ($uiMask[3] -band 0x80)) {
+  [Anim]::UiEffectsOn()
+  Log 'UI effects were off in the profile (what an earlier job left): on again'
+}
 if ($onEc2 -or (Test-Path -LiteralPath (Join-Path $PfDesk 'EC2 Feedback.url'))) {
   Get-ChildItem -LiteralPath $PfDesk -Force -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -ne 'desktop.ini' -and $_.Name -notlike 'EC2 *.url' } |
@@ -85,6 +94,8 @@ if ($onEc2 -or (Test-Path -LiteralPath (Join-Path $PfDesk 'EC2 Feedback.url'))) 
 . $PfSteps
 Case 'end'
 if (PfAlive) { PfQuit }
+# Steps that end with [Anim]::Set($false) leave the other animation settings as they found them.
+[Anim]::Leave()
 # What the steps put on the desktop goes again: left there, it shows up in the next job's fences
 # (2026-11-12: a file copied by an earlier job read as "Ctrl+drag makes a copy").
 Get-ChildItem -LiteralPath $PfDesk -Force -ErrorAction SilentlyContinue |

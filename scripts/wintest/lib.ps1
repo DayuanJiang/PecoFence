@@ -1027,6 +1027,15 @@ function LogTime($line) { if ($line -match '^(\S+Z)\s') { return [DateTimeOffset
 # machine that has its animations on (a Windows 11 PC; an RDP box has them all off), and stress-marquee's
 # part L took those frames for the page's own fade. Set(true) puts the others back as they were before
 # the last Set(false) and turns the client-area animations on.
+# The other six are turned for the session only, never written into the profile, and Leave() puts them back
+# when the steps end with Set(false): the end of every job calls it (job.ps1). Until 2026-12-08 they were
+# written into the profile. An RDP session answers "off" for the UI effects at its start whatever the profile
+# says, so Set(false) wrote "off" into pf's profile and Set(true) put that same "off" back; on a PC, steps
+# that end with Set(false) (stress-dndout part A, the zoom lines, o2-scale) or a job stopped between the two
+# calls left all six off. With the profile's bit for the UI effects off, menu animation, menu fade and drop
+# shadows cannot be switched on: stress-menus failed its setup on every standing box that had run a job
+# (eight of nine looked at; measured on ec2-3: the bit put back, stress-menus passes; stress-dndout-A with
+# the old Set, the bit is off, stress-menus fails). UiEffectsOn() is for such a box (job.ps1, EC2 boxes only).
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class Anim {
@@ -1038,7 +1047,7 @@ public static class Anim {
   static readonly uint[] Others = { 0x1002, 0x1004, 0x1016, 0x103E, 0x1014 };
   static int[] was;
   static int Window() { var ai = new ANIMATIONINFO(); ai.cbSize = 8; SystemParametersInfoW(0x0048, 8, ref ai, 0); return ai.iMinAnimate; }
-  static void Window(int on) { var ai = new ANIMATIONINFO(); ai.cbSize = 8; ai.iMinAnimate = on; SystemParametersInfoW(0x0049, 8, ref ai, 3); }
+  static void Window(int on) { var ai = new ANIMATIONINFO(); ai.cbSize = 8; ai.iMinAnimate = on; SystemParametersInfoW(0x0049, 8, ref ai, 2); }
   public static bool Get() { int v = 0; SystemParametersInfoW(0x1042, 0, ref v, 0); return v != 0; }
   public static void Set(bool on) {
     if (!on && was == null) {
@@ -1047,12 +1056,20 @@ public static class Anim {
       was[Others.Length] = Window();
     }
     if (was != null) {
-      for (int i = 0; i < Others.Length; i++) SystemParametersInfoW(Others[i] + 1, 0, (IntPtr)(on ? was[i] : 0), 3);
+      for (int i = 0; i < Others.Length; i++) SystemParametersInfoW(Others[i] + 1, 0, (IntPtr)(on ? was[i] : 0), 2);
       Window(on ? was[Others.Length] : 0);
       if (on) was = null;
     }
     SystemParametersInfoW(0x1043, 0, (IntPtr)(on ? 1 : 0), 3);
   }
+  // The other six as they were before the last Set(false), when the steps left them off.
+  public static void Leave() {
+    if (was == null) return;
+    for (int i = 0; i < Others.Length; i++) SystemParametersInfoW(Others[i] + 1, 0, (IntPtr)was[i], 2);
+    Window(was[Others.Length]); was = null;
+  }
+  // Windows' UI effects on, in the profile too.
+  public static void UiEffectsOn() { SystemParametersInfoW(0x103F, 0, (IntPtr)1, 3); }
   // What a program reads now: "client area 1, window 1, menu 1, combo box 1, tooltip 1, UI effects 1, selection fade 1".
   public static string All() {
     var names = new[] { "menu", "combo box", "tooltip", "UI effects", "selection fade" }; var s = "client area " + (Get() ? 1 : 0) + ", window " + Window();
