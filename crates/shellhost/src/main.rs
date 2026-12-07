@@ -9,6 +9,7 @@
 //! Usage (started by PecoFence only, with pipes as standard input and output):
 //!   pecofence-shell --menu [--dumps <folder>]
 //!   pecofence-shell --verb properties|runas [--dumps <folder>]
+//!   pecofence-shell --verb <another verb> [--dumps <folder>]   (each in a file of its own)
 //!
 //! One thread, the main thread, builds every menu and runs every command: two threads never
 //! ask Windows for a menu extension at once (TortoiseSVN's cannot take that). A reader thread
@@ -167,7 +168,7 @@ fn main() {
     if args.iter().any(|a| a == shell::ARG_MENU) {
         menu_mode(input, &out)
     } else if let Some(verb) = arg_after(&args, shell::ARG_VERB) {
-        verb_mode(verb, input)
+        verb_mode(verb, input, &out)
     } else {
         tracing::warn!(?args, "started without a mode");
         process::end_now(shell::EXIT_FAILED as u32)
@@ -562,19 +563,49 @@ fn menu_mode(input: BufReader<std::fs::File>, out: &Out) -> ! {
 
 /// The single-shot mode: one line that says what the verb is for, the verb, and the end when
 /// nothing it opened is left.
-fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>) -> ! {
+fn verb_mode(verb: &str, mut input: BufReader<std::fs::File>, out: &Out) -> ! {
     let mut line = String::new();
     let _ = input.read_line(&mut line);
-    let selection = shell::from_line::<Selection>(&line).ok();
-    let Some(at) = selection.filter(|s| !s.paths.is_empty()) else {
-        tracing::warn!(verb, "single-shot ends: no selection line");
-        process::end_now(shell::EXIT_FAILED as u32)
-    };
     // From here the input only says that PecoFence is there: this process ends with it.
     std::thread::spawn(move || {
         let _ = input.read_to_end(&mut Vec::new());
         process::end_now(shell::EXIT_OK as u32)
     });
+    match verb {
+        shell::VERB_PROPERTIES | shell::VERB_RUNAS => selection_verb(verb, &line),
+        _ => refuse(verb, "no such verb", out),
+    }
+}
+
+/// A single-shot verb's request was taken: the line PecoFence gets before this process asks
+/// anything of Windows.
+#[allow(dead_code)]
+fn ready(out: &Out) {
+    out.send(&Line::Ready {
+        version: shell::VERSION,
+        pid: process::current_pid(),
+        packaged: process::is_packaged(),
+        elevated: process::is_elevated(process::current_pid()).unwrap_or(false),
+    });
+}
+
+/// Ends a single-shot process whose request line is of another version or no request of its
+/// verb (`shell::single_request`), before anything is asked of Windows.
+fn refuse(verb: &str, error: &str, out: &Out) -> ! {
+    tracing::warn!(verb, error, "single-shot ends: the request is not taken");
+    out.send(&Line::VerbFailed {
+        error: error.to_string(),
+    });
+    process::end_now(shell::EXIT_VERSION as u32)
+}
+
+/// 属性 and 以管理员身份运行 for the selection of `line`.
+fn selection_verb(verb: &str, line: &str) -> ! {
+    let selection = shell::from_line::<Selection>(line).ok();
+    let Some(at) = selection.filter(|s| !s.paths.is_empty()) else {
+        tracing::warn!(verb, "single-shot ends: no selection line");
+        process::end_now(shell::EXIT_FAILED as u32)
+    };
     shell_helper::set_process_reference();
     // The names PecoFence's log has for the two since phase 1, for a `CRASH` line too.
     let by = match verb {

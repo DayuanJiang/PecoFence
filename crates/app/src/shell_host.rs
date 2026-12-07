@@ -222,7 +222,7 @@ impl Helper {
 
 /// What the threads of this module and the UI thread share.
 #[derive(Default)]
-struct State {
+pub(crate) struct State {
     /// The live helper processes, the newest last.
     helpers: Vec<Helper>,
     /// The last number handed out: request ids and helpers' numbers.
@@ -239,7 +239,7 @@ struct State {
     off: bool,
     mismatch: bool,
     /// The single-shot processes that run: process id and the fence each came from.
-    verbs: Vec<(u32, isize)>,
+    pub(crate) verbs: Vec<(u32, isize)>,
 }
 
 impl State {
@@ -319,6 +319,11 @@ impl State {
             Line::Idle => {
                 tracing::info!(pid = h.pid, retired = h.retired, "shell helper idle");
                 (h.command, h.done_at) = (None, None);
+                return false;
+            }
+            // The lines of the single-shot verbs (`crate::shell_shot`) are no menu helper's.
+            Line::Shown | Line::VerbFailed { .. } => {
+                dropped(h.pid, "a single-shot line", "this is the menu helper");
                 return false;
             }
             Line::Changed { menu, sub, entries } => {
@@ -470,7 +475,7 @@ impl State {
 
 /// A line of a helper. One that does not parse is tried again from the last `{"line":` in it:
 /// a menu extension may have printed in front of it.
-fn parse(raw: &str) -> Result<Line, String> {
+pub(crate) fn parse(raw: &str) -> Result<Line, String> {
     shell::from_line(raw).or_else(|error| match raw.rfind("{\"line\":") {
         Some(at) if at > 0 => {
             tracing::info!(
@@ -514,7 +519,7 @@ fn log_modules(modules: &[String], by: &'static str) {
 }
 
 /// A log line of helper process `pid`, into the log file.
-fn log_helper(pid: u32, level: &str, text: &str) {
+pub(crate) fn log_helper(pid: u32, level: &str, text: &str) {
     use tracing::Level;
     match level {
         "error" => tracing::event!(target: LOG_TARGET, Level::ERROR, helper = pid, "{text}"),
@@ -538,7 +543,7 @@ fn verb_outcome(code: Option<i32>) -> (&'static str, bool) {
 }
 
 /// The helper program beside this one, started in `mode` with pipes and no window.
-fn helper_command(mode: &[&str]) -> std::io::Result<Child> {
+pub(crate) fn helper_command(mode: &[&str]) -> std::io::Result<Child> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let exe = std::env::current_exe()?.with_file_name(shell::EXE);
@@ -566,7 +571,7 @@ fn helper_command(mode: &[&str]) -> std::io::Result<Child> {
     Ok(child)
 }
 
-struct Shared {
+pub(crate) struct Shared {
     state: Mutex<State>,
     /// Set when [`State::answer`] may be there: at every change a thread of this module makes.
     answered: window::Signal,
@@ -578,7 +583,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn lock(&self) -> MutexGuard<'_, State> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -1068,6 +1073,13 @@ impl ShellHost {
         if let Err(e) = spawned {
             tracing::warn!(error = %e, verb, "shell verb process: no thread for it");
         }
+    }
+
+    /// For the single-shot processes of a dialog, a file operation or a drop
+    /// (`crate::shell_shot`): they are in this module's list of processes while they run.
+    #[allow(dead_code)] // used by the commits that follow
+    pub fn shots(&self) -> crate::shell_shot::Shots {
+        crate::shell_shot::Shots(self.shared.clone())
     }
 
     /// What happened since the last call. Called on the UI thread after `wake`.

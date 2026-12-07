@@ -126,6 +126,61 @@ impl<T> StaReceiver<T> {
     }
 }
 
+/// Why [`StaReceiver::recv_within`] came back without an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoItem {
+    /// The limit passed.
+    Late,
+    /// The thread was told to quit (`WM_QUIT`, posted again for the loop outside).
+    Quit,
+}
+
+impl<T> StaReceiver<T> {
+    /// [`recv`](Self::recv) with an end: the next item, handling every message of this thread
+    /// while there is none, for `limit` at most (`None`: as long as it takes). On the UI
+    /// thread this is a message loop like the one inside a dialog of Windows: the fences
+    /// work, and calls into the thread's apartment are answered.
+    pub fn recv_within(
+        &self,
+        limit: Option<std::time::Duration>,
+    ) -> std::result::Result<T, NoItem> {
+        windows_core::link!("user32.dll" "system" fn MsgWaitForMultipleObjects(count: u32, handles: *const HANDLE, all: windows_core::BOOL, ms: u32, mask: u32) -> u32);
+        const QS_ALLINPUT: u32 = 0x04FF;
+        let deadline = limit.map(|l| std::time::Instant::now() + l);
+        loop {
+            let item = self
+                .0
+                .items
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pop_front();
+            if let Some(item) = item {
+                return Ok(item);
+            }
+            let ms = match deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()))
+            {
+                Some(left) if left.is_zero() => return Err(NoItem::Late),
+                Some(left) => left.as_millis().min(60_000) as u32 + 1,
+                None => u32::MAX,
+            };
+            let event = HANDLE(self.0.event as *mut core::ffi::c_void);
+            // SAFETY: one live event handle; `msg` is a live out-struct for PeekMessageW.
+            unsafe {
+                MsgWaitForMultipleObjects(1, &event, false.into(), ms, QS_ALLINPUT);
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE as u32).as_bool() {
+                    if msg.message == WM_QUIT as u32 {
+                        PostQuitMessage(msg.wParam.0 as i32);
+                        return Err(NoItem::Quit);
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+    }
+}
+
 /// Initializes a multithreaded apartment on a worker thread (icon extraction etc.).
 pub struct MtaGuard(());
 

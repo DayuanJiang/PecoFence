@@ -16,6 +16,12 @@
 //!   shortcut to a Store app) and ends by itself when what it started is over (a property
 //!   sheet holds the process reference while it is open). Its exit code is one of the
 //!   `EXIT_*` values; its standard output carries [`Line::Log`] only.
+//! * `pecofence-shell.exe --verb <another verb> --dumps <folder>`: one request line on its
+//!   standard input, a struct of that verb whose `version` is [`VERSION`]
+//!   ([`single_request`]). The process answers [`Line::Ready`] before it calls Windows, or
+//!   ends with [`EXIT_VERSION`] when the line is of another version or no request. Then it
+//!   does that one thing and writes the lines of its verb; [`Line::Shown`] says that its
+//!   window is on screen, [`Line::VerbFailed`] that the thing was not done.
 //!
 //! Either way the process ends itself at once when its standard input closes: that is how it
 //! ends with PecoFence, however PecoFence ended.
@@ -34,12 +40,16 @@
 //!   when what the command started still runs in it (a copy, a window of its own): PecoFence
 //!   then retires that helper and asks a new one, inside the same deadline.
 //!
+//! * Once the request line of a single-shot process is written, the thing is never done in
+//!   PecoFence and never asked a second time, whatever comes back. PecoFence does it itself
+//!   only when the process could not be created: nothing was sent then.
+//!
 //! Bump [`VERSION`] with every change an older peer would misread.
 
 use serde::{Deserialize, Serialize};
 
 /// The version in [`Line::Ready`].
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The longest line either side writes or reads.
 pub const MAX_LINE_BYTES: usize = 4 << 20;
 /// The helper's file name, beside `pecofence.exe`.
@@ -69,6 +79,8 @@ pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_CANCELLED: i32 = 2;
 /// The item does not offer the verb (a Store app that cannot be elevated): no notice.
 pub const EXIT_NO_VERB: i32 = 3;
+/// The request line was of another [`VERSION`] or no request: nothing was asked of Windows.
+pub const EXIT_VERSION: i32 = 4;
 
 /// PecoFence to the helper in menu mode.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -166,6 +178,11 @@ pub enum Line {
     Idle,
     /// A line of the helper's log, for PecoFence's log file. `level`: error, warn, info, debug.
     Log { level: String, text: String },
+    /// A single-shot process: the window of what it was asked for is on screen. From here
+    /// on PecoFence waits for the person, without a limit.
+    Shown,
+    /// A single-shot process: the thing was not done; `error` is for the log.
+    VerbFailed { error: String },
 }
 
 /// One row of Windows' part of a menu.
@@ -258,6 +275,20 @@ pub struct Selection {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+/// The request line of a single-shot verb other than 属性 and 以管理员身份运行. `Err` (for the
+/// log) when its `version` is not [`VERSION`] or it is no request of that verb: the process
+/// then ends with [`EXIT_VERSION`] before it asks anything of Windows.
+pub fn single_request<T: serde::de::DeserializeOwned>(line: &str) -> Result<T, String> {
+    #[derive(Deserialize)]
+    struct Versioned {
+        version: u32,
+    }
+    match from_line::<Versioned>(line)?.version {
+        VERSION => from_line(line),
+        other => Err(format!("a request of version {other}, this is {VERSION}")),
+    }
 }
 
 /// One line for the pipe, with its `\n`.
@@ -374,7 +405,7 @@ mod tests {
                     packaged: false,
                     elevated: true,
                 },
-                r#"{"line":"ready","version":1,"pid":4242,"packaged":false,"elevated":true}"#,
+                r#"{"line":"ready","version":2,"pid":4242,"packaged":false,"elevated":true}"#,
             ),
             (
                 Line::Prewarmed {
@@ -473,6 +504,13 @@ mod tests {
                     text: "shell extension loaded module=7-zip.dll".into(),
                 },
                 r#"{"line":"log","level":"info","text":"shell extension loaded module=7-zip.dll"}"#,
+            ),
+            (Line::Shown, r#"{"line":"shown"}"#),
+            (
+                Line::VerbFailed {
+                    error: "0x80004005".into(),
+                },
+                r#"{"line":"verb_failed","error":"0x80004005"}"#,
             ),
         ];
         for (message, json) in lines {

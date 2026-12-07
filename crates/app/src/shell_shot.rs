@@ -1,0 +1,216 @@
+//! One single-shot process of the shell helper for a request that is more than a selection:
+//! a file or folder dialog of Windows, a file operation on a folder, a paste or drop of shell
+//! items. Windows loads other programs' code for each of these (icon overlay handlers, copy
+//! hooks, drag-and-drop handlers) into the process that asks: that process is the helper's.
+//! The lines are in `pecofence_ipc::shell`.
+//!
+//! What every user of [`Shot`] keeps to:
+//!
+//! * The thing is done in `pecofence.exe` only after [`Came::NotStarted`]: the process could
+//!   not be created and nothing was sent ([`done_here`] writes the line the tests look for).
+//!   Once [`Came::Started`] came it is never done here and never asked again, whatever follows.
+//! * Every wait has an end: [`SHOWN_LIMIT`] from the ask to [`Line::Shown`], 30 s for an
+//!   operation that shows no window, 10 s after a cancelled operation's window is gone. Past
+//!   a limit the caller ends the process ([`Shot::end`]). A window that stands waits for the
+//!   person.
+//! * The process is started, written to and read on a thread of its own. [`Shot::next`]
+//!   handles the calling thread's messages while it waits: on the UI thread the fences work
+//!   meanwhile, as inside a dialog of Windows.
+//! * The process ends with its [`Shot`] (its standard input closes) and with PecoFence.
+
+// Used by the commits that follow (the dialogs, the file operations, the drops).
+#![allow(dead_code)]
+
+use crate::shell_host::{self, Shared};
+use pecofence_ipc::shell::{self, Line};
+use pecofence_platform::com::{self, NoItem, StaReceiver};
+use pecofence_platform::{HWND, window};
+use std::io::{BufRead, BufReader, Write};
+use std::process::ChildStdin;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// From the ask to the helper's word that its window is on screen.
+pub const SHOWN_LIMIT: Duration = shell_host::BUILD_LIMIT;
+
+/// What [`Shot::next`] came back with.
+#[derive(Debug, PartialEq)]
+pub enum Came {
+    /// The process could not be created. Nothing was sent: the caller does the thing itself.
+    NotStarted,
+    /// The process runs and its request line is written.
+    Started,
+    /// A line of the verb ([`Line::Log`] and [`Line::Ready`] are handled here).
+    Line(Line),
+    /// The process ended, with its exit code.
+    Ended(Option<i32>),
+    /// The limit of this wait passed.
+    Late,
+    /// The calling thread was told to quit while it waited.
+    Quit,
+}
+
+/// The single-shot processes of this PecoFence; a clone for every thread that starts them.
+#[derive(Clone)]
+pub struct Shots(pub(crate) Arc<Shared>);
+
+/// One single-shot process. Dropped, the process ends.
+pub struct Shot {
+    /// The operation's name in the log lines: `dialog`, `files`, `drop`.
+    what: &'static str,
+    asked: Instant,
+    pid: Arc<AtomicU32>,
+    came: StaReceiver<Came>,
+    /// The process's standard input, kept open while it may run: closed, the process ends itself.
+    input: Arc<Mutex<Option<ChildStdin>>>,
+}
+
+impl Shots {
+    /// Starts `pecofence-shell.exe --verb <verb>` and writes `request` as its one line, on a
+    /// thread of its own; returns at once. `fence`: the fence window the keyboard returns to
+    /// when the window of that process is closed.
+    pub fn start<T: serde::Serialize>(
+        &self,
+        verb: &'static str,
+        what: &'static str,
+        request: &T,
+        fence: Option<HWND>,
+    ) -> Shot {
+        let (send, came) = com::sta_channel();
+        let send = Arc::new(send);
+        let shot = Shot {
+            what,
+            asked: Instant::now(),
+            pid: Arc::default(),
+            came,
+            input: Arc::default(),
+        };
+        let (shared, line, fence) = (
+            self.0.clone(),
+            shell::to_line(request),
+            fence.map_or(0, |f| f.0 as isize),
+        );
+        let (pid_out, input_out, asked) = (shot.pid.clone(), shot.input.clone(), shot.asked);
+        let failed = send.clone();
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-shell-shot".into())
+            .spawn(move || {
+                let mut child = match shell_host::helper_command(&[shell::ARG_VERB, verb]) {
+                    Ok(child) => child,
+                    Err(e) => {
+                        tracing::warn!(error = %e, what, "single-shot process could not be started");
+                        return send.send(Came::NotStarted);
+                    }
+                };
+                let pid = child.id();
+                pid_out.store(pid, Ordering::SeqCst);
+                shared.lock().verbs.push((pid, fence));
+                // Its window (a dialog, a question of Windows) may come to the front.
+                window::allow_foreground(pid);
+                let mut input = child.stdin.take();
+                let written = input
+                    .as_mut()
+                    .is_some_and(|i| i.write_all(line.as_bytes()).is_ok());
+                *input_out.lock().unwrap_or_else(|e| e.into_inner()) = input;
+                let ms = crate::share_log::millis(asked.elapsed());
+                tracing::info!(what, pid, written, ms, "single-shot process started");
+                send.send(Came::Started);
+                let output = child.stdout.take();
+                for raw in output
+                    .into_iter()
+                    .flat_map(|o| BufReader::new(o).split(b'\n'))
+                {
+                    let Ok(raw) = raw else { break };
+                    match shell_host::parse(&String::from_utf8_lossy(&raw)) {
+                        Ok(Line::Log { level, text }) => shell_host::log_helper(pid, &level, &text),
+                        Ok(Line::Ready { version, .. }) => {
+                            tracing::debug!(what, pid, version, "single-shot process took its request")
+                        }
+                        Ok(line) => send.send(Came::Line(line)),
+                        Err(error) => {
+                            tracing::info!(what, pid, %error, "single-shot process: a line that is no line skipped")
+                        }
+                    }
+                }
+                let code = child.wait().ok().and_then(|s| s.code());
+                input_out.lock().unwrap_or_else(|e| e.into_inner()).take();
+                shared.lock().verbs.retain(|(p, _)| *p != pid);
+                let outcome = match code {
+                    Some(shell::EXIT_OK) => "ended",
+                    Some(shell::EXIT_FAILED) => "failed",
+                    Some(shell::EXIT_VERSION) => "refused the request: another version",
+                    Some(_) => "crashed or was ended",
+                    None => "ended without a code",
+                };
+                let ms = crate::share_log::millis(asked.elapsed());
+                tracing::info!(what, pid, code, ms, outcome, "single-shot process ended");
+                send.send(Came::Ended(code));
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, what, "single-shot process: no thread for it");
+            failed.send(Came::NotStarted);
+        }
+        shot
+    }
+}
+
+impl Shot {
+    /// The process's id; 0 before [`Came::Started`].
+    pub fn pid(&self) -> u32 {
+        self.pid.load(Ordering::SeqCst)
+    }
+
+    /// What the process sends next, waited for `limit` at most (`None`: as long as it
+    /// takes). The calling thread's messages are handled meanwhile.
+    pub fn next(&self, limit: Option<Duration>) -> Came {
+        match self.came.recv_within(limit) {
+            Ok(came) => came,
+            Err(NoItem::Late) => Came::Late,
+            Err(NoItem::Quit) => Came::Quit,
+        }
+    }
+
+    /// Ends the process now, whatever it is inside: its input closes.
+    pub fn end(&self, reason: &'static str) {
+        let open = self
+            .input
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .is_some();
+        let ms = crate::share_log::millis(self.asked.elapsed());
+        tracing::warn!(
+            what = self.what,
+            pid = self.pid(),
+            open,
+            ms,
+            reason,
+            "single-shot process is ended"
+        );
+    }
+
+    /// The line that says the operation ran in the helper: the tests look for it.
+    pub fn ran(&self, outcome: &'static str) {
+        let ms = crate::share_log::millis(self.asked.elapsed());
+        tracing::info!(
+            what = self.what,
+            pid = self.pid(),
+            ms,
+            outcome,
+            "ran in helper"
+        );
+    }
+}
+
+impl Drop for Shot {
+    fn drop(&mut self) {
+        self.input.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+/// The line that says the operation is done inside `pecofence.exe` because no helper process
+/// could be created. A run of the tests must not show it.
+pub fn done_here(what: &'static str) {
+    tracing::warn!(what, "done in pecofence.exe: the helper did not start");
+}
