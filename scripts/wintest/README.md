@@ -425,7 +425,11 @@ property sheet comes late) and passes the second time.
 A box keeps the versions of its image for a whole run. At its first call after each start of a box,
 `box.sh up` switches Edge's updater and Windows' automatic update off (`boot.ps1`: the updater's two
 scheduled tasks and two services, and the policies for Windows Update and for the Store's apps) and has
-Windows Defender take its security intelligence update, before the first job. Left to itself a box
+Windows Defender take its security intelligence update, before the first job. Defender's "block at
+first sight" is switched off with them: with it a file Defender's cloud has not seen can wait up to
+10 s for the cloud at its first run, under Windows Security's notice "Security scan required" in the
+corner of the screen, where the checks look (it covered the window under test in four jobs on
+2026-12-07, on standing boxes). Left to itself a box
 just launched replaces Edge and the WebView2 runtime four to seven minutes after its start and installs
 Windows components for a quarter of an hour, in the middle of the lines. Two things follow:
 
@@ -438,8 +442,8 @@ Windows components for a quarter of an hour, in the middle of the lines. Two thi
   is installing (three to six minutes: it replaces Edge as well), `box.sh image <name>`.
 - The release test's install pass runs with Windows' own behaviour, updates on, since that is what a
   person's PC does: `WINTEST_UPDATES=on scripts/wintest/suite.sh --installers <folder> --fleet 3`.
-  With `WINTEST_UPDATES=on`, `up` leaves the updaters as Windows has them, and switches them on again on
-  a box that had them off.
+  With `WINTEST_UPDATES=on`, `up` leaves the updaters and Defender's block at first sight as Windows has
+  them, and switches them on again on a box that had them off.
 
 Private settings live outside the repo in `~/.config/pecofence-wintest/`: `config.sh` (pf's
 password, AMI, subnet, security group, `WINTEST_IMAGE`, `WINTEST_TAGS` for more tags on what a

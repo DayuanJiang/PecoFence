@@ -4,7 +4,8 @@
 #   box.sh up <name>         start it if stopped, wait for ssh, keep an RDP session open
 #                            (WINTEST_SIZE, default 1600x900; WINTEST_SCALE, a desktop scale %);
 #                            the first time after the box started, Edge's updater and Windows'
-#                            automatic update are switched off (WINTEST_UPDATES=on leaves them on)
+#                            automatic update and Defender's block at first sight are switched off
+#                            (WINTEST_UPDATES=on leaves them on)
 #                            and Windows Defender takes its security intelligence update before
 #                            that (boot.ps1: 49 to 87 s)
 #   box.sh webview <name>    the WebView2 runtime on the box (its image's) and how old it is
@@ -270,5 +271,5 @@ case "${1:-}" in
     ssh_box "$name" '$f = Get-Item "C:\Program Files (x86)\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe" | Sort-Object LastWriteTime | Select-Object -Last 1; $busy = Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "*\Microsoft\EdgeUpdate\Install\*" -or ($_.Name -eq "setup.exe" -and $_.ExecutablePath -like "*\Microsoft\Edge*") }; "WebView2 runtime " + $f.VersionInfo.FileVersion + ", built " + $f.LastWriteTimeUtc.ToString("yyyy-MM-dd") + ", " + [int]((Get-Date).ToUniversalTime() - $f.LastWriteTimeUtc).TotalDays + " days ago" + $(if ($busy) { "; the updater of Edge is installing" }); exit 0'
     ;;
   ssh) name=${2:?name}; shift 2; ssh_box "$name" "$@" ;;
-  *) sed -n '2,18p' "$0"; exit 1 ;;
+  *) sed -n '2,19p' "$0"; exit 1 ;;
 esac

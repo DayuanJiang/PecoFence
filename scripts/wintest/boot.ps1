@@ -14,6 +14,11 @@
 #    like that, since a person's PC updates itself. An installer the updater is running already is let
 #    finish first (6 minutes at most): ended halfway it leaves Edge or the runtime in pieces.
 #    The image must be made again on purpose for a current WebView2 runtime: README.md, "The boxes".
+#    With them goes Defender's "block at first sight": the first run of a program file Defender's cloud
+#    has not seen waits for the cloud's answer, up to 10 s, under Windows Security's notice "Security
+#    scan required", which stands over the corner of the screen. Every new build's four programs are
+#    such files on every box: the notice covered the window under test in four jobs on 2026-12-07.
+#    Off on a test box, on again with WINTEST_UPDATES=on.
 #
 # 2. Windows Defender takes new security intelligence about 11.5 minutes after a box starts, and the
 #    first process made from each program file after that waits 0.4 to 2.1 s for Defender's look at
@@ -40,7 +45,9 @@ if ($todo) {
     Get-ScheduledTask -TaskName 'MicrosoftEdgeUpdateTask*' | Disable-ScheduledTask | Out-Null
     foreach ($s in 'edgeupdate', 'edgeupdatem') { Stop-Service $s -Force; Set-Service $s -StartupType Disabled }
     Get-Process MicrosoftEdgeUpdate | Stop-Process -Force
+    Set-MpPreference -DisableBlockAtFirstSeen $true
   } else {
+    Set-MpPreference -DisableBlockAtFirstSeen $false
     Get-ScheduledTask -TaskName 'MicrosoftEdgeUpdateTask*' | Enable-ScheduledTask | Out-Null
     & sc.exe config edgeupdate start= delayed-auto | Out-Null; Set-Service edgeupdatem -StartupType Manual
   }
@@ -82,7 +89,7 @@ if ($todo) {
     Start-Service UsoSvc
   }
   $webview = (Get-Item 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe' | Sort-Object LastWriteTime | Select-Object -Last 1).VersionInfo.FileVersion
-  $state = "Edge's updater: tasks $((@(Get-ScheduledTask -TaskName 'MicrosoftEdgeUpdateTask*') | ForEach-Object { $_.State }) -join ', '), services $((Get-Service edgeupdate, edgeupdatem | ForEach-Object { $_.StartType }) -join ', '); Windows Update: server '$((Get-ItemProperty $wu).WUServer)', no automatic update '$((Get-ItemProperty "$wu\AU").NoAutoUpdate)'"
+  $state = "Edge's updater: tasks $((@(Get-ScheduledTask -TaskName 'MicrosoftEdgeUpdateTask*') | ForEach-Object { $_.State }) -join ', '), services $((Get-Service edgeupdate, edgeupdatem | ForEach-Object { $_.StartType }) -join ', '); Windows Update: server '$((Get-ItemProperty $wu).WUServer)', no automatic update '$((Get-ItemProperty "$wu\AU").NoAutoUpdate)'; Defender's block at first sight $(if ((Get-MpPreference).DisableBlockAtFirstSeen) { 'off' } else { 'on' })"
   Set-Content $mark "$boot $PfUpdates"
   "updates: $(if ($off) { 'off' } else { 'as Windows has them' }) ($state); WebView2 runtime $webview$(if ($waited -ge 2) { "; waited $waited s for an installer of the updater" })"
 }
