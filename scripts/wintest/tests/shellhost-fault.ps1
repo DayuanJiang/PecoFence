@@ -298,9 +298,12 @@ if ($dll -and $Part -match 'H') {
   # the 2 s of a submenu. (Every time-out of the wait was followed by a second wait of the same
   # length, a step of 0.1 s: the 5 s took 5.06 to 5.12 s and the 2 s 2.05 to 2.1 s; they take
   # 5.01 to 5.02 s and 2.01 s.)
-  $all = @(PfLogAll)
-  $menus = @($all | ForEach-Object { if ($_ -match ': item menu built .* ms=(\d+) .*reason=Some\(Late\)') { [int]$Matches[1] } } | Sort-Object -Unique)
-  $subs = @($all | ForEach-Object { if ($_ -match ': item menu: a submenu of Windows'' part opens sub=\d+ answered=false rows=\d+ ms=([\d.]+)') { [double]$Matches[1] } } | Sort-Object -Unique)
+  # Read from the program's own log alone: the shareable log has every line once more, and two
+  # menus that took the same milliseconds are two menus (2026-12-07: 5003, 5006, 5006, 5010 were
+  # counted as three when the values were made unique).
+  $all = @(PfLogFiles | Where-Object { $_.Name -notlike '*.share*' } | ForEach-Object { Get-Content $_.FullName -Encoding UTF8 })
+  $menus = @($all | ForEach-Object { if ($_ -match ': item menu built .* ms=(\d+) .*reason=Some\(Late\)') { [int]$Matches[1] } } | Sort-Object)
+  $subs = @($all | ForEach-Object { if ($_ -match ': item menu: a submenu of Windows'' part opens sub=\d+ answered=false rows=\d+ ms=([\d.]+)') { [double]$Matches[1] } } | Sort-Object)
   Check 'H a limit is its length: the menus that waited for a hung helper took 5.00 to 5.04 s, the submenu 2.00 to 2.04 s' ($menus.Count -ge 4 -and $menus[0] -ge 5000 -and $menus[-1] -le 5040 -and $subs.Count -ge 1 -and $subs[0] -ge 2000 -and $subs[-1] -le 2040) "menus without Windows' part for a late helper, ms: $($menus -join ', '); submenus without an answer, ms: $($subs -join ', ')"
 }
 
