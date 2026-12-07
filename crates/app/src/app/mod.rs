@@ -67,6 +67,7 @@ mod fileops;
 mod filter;
 mod found_layout;
 mod group;
+mod helper_files;
 mod ipc;
 mod items;
 mod keyfocus;
@@ -531,6 +532,9 @@ pub struct App {
     _progress_watch: Option<pecofence_platform::winevent::WinEventHook>,
     /// Hears drags of other programs that end on the bare desktop (`dnd::watch_desktop_drops`).
     _desktop_drop_watch: Option<pecofence_platform::winevent::WinEventHook>,
+    /// The items of each copy or move that runs, by the operation's serial: another operation
+    /// on one of them is not started (`start_fileop`).
+    transferring: Vec<(u64, Vec<PathBuf>)>,
     /// Files a shell delete is running for; another Delete leaves them out (`start_shell_delete`).
     deleting: HashSet<PathBuf>,
     /// CLI requests waiting for the UI thread (see `ipc_server.rs` / `ipc.rs`).
@@ -2494,6 +2498,8 @@ impl App {
             window::post_message(control, WM_APP_SHELL_HOST, 0, 0);
         };
         let shell_host = crate::shell_host::ShellHost::new(menus_off, Box::new(wake));
+        // From here on Windows' operations on folders run in processes of the helper.
+        helper_files::install(shell_host.shots());
         let mut app = App {
             state,
             ctx,
@@ -2517,6 +2523,7 @@ impl App {
             apply_to_all_rects: Vec::new(),
             fits_at_once: false,
             fs_pending,
+            transferring: Vec::new(),
             fileops_done: Arc::new(Mutex::new(Vec::new())),
             launches_done: Arc::new(Mutex::new(Vec::new())),
             resort_waiting: Vec::new(),

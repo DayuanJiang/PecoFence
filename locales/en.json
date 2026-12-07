@@ -1210,5 +1210,6 @@
   "微软商店版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "The Microsoft Store edition still has a layout. Fences: {0}. Last saved: {1}.\n{2}\nKeep using it here? The original folder stays as it is.",
   "这一项没有执行，请再试一次。": "This entry did not run. Please try again.",
   "无法打开属性。": "Could not open Properties.",
-  "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "An earlier version kept a layout in the temporary folder. Fences: {0}. Last saved: {1}.\n{2}\nKeep using it here? The original folder stays as it is."
+  "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "An earlier version kept a layout in the temporary folder. Fences: {0}. Last saved: {1}.\n{2}\nKeep using it here? The original folder stays as it is.",
+  "文件操作没有完成，请检查文件。": "The file operation did not finish. Please check the files."
 }

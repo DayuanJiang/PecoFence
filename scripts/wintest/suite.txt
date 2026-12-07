@@ -281,6 +281,15 @@ shellhost-sheets   2   ec2    release shellhost-fault.ps1            --extra @sh
 shellhost-sendto   3   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=S
 shellhost-busy     2   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=R
 shellhost-elevated 1   manual release shellhost-fault.ps1            --extra @shellext --var Part=V
+# plan-rest.md step 4: Windows' operations on a folder run in the shell helper (pecofence-shell.exe --verb files).
+# Each line reads from the log that the helper did it; -F wants the test extension.
+shell-files-W      2   ec2    release shell-files.ps1                --var Part=W
+shell-files-L      3   ec2    release shell-files.ps1                --var Part=L
+shell-files-U      1   ec2    release shell-files.ps1                --var Part=U
+shell-files-K      2   ec2    release shell-files.ps1                --var Part=K
+shell-files-P      2   ec2    release shell-files.ps1                --var Part=P
+shell-files-F      3   ec2    release shell-files.ps1                --extra @shellext --var Part=F
+shell-files-T      3   ec2    release shell-files.ps1                --var Part=T
 # 属性 comes up where 0.5.6 before the shell helper opened it, for each way in: at the pointer for Alt+Enter and Alt+double-click, at the menu's point for 属性 chosen in a menu, moved into the work area where it would not fit (the helper builder's steps).
 properties-place   1   ec2    release properties-place.ps1
 owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scripts/wintest/assets/old-examples

@@ -184,6 +184,16 @@ impl Shot {
         tracing::warn!(what, pid, open, ms, reason, "single-shot process is ended");
     }
 
+    /// Writes one more line to the process, for a verb whose process takes more than its
+    /// first line (`files`: the next request). The times in the log count from here. False
+    /// when the process is gone.
+    pub fn ask<T: serde::Serialize>(&mut self, line: &T) -> bool {
+        self.asked = Instant::now();
+        let mut input = self.input.lock().unwrap_or_else(|e| e.into_inner());
+        let line = shell::to_line(line);
+        (input.as_mut()).is_some_and(|i| i.write_all(line.as_bytes()).is_ok())
+    }
+
     /// The line that says the operation ran in the helper: the tests look for it.
     pub fn ran(&self, outcome: &'static str) {
         let ms = crate::share_log::millis(self.asked.elapsed());

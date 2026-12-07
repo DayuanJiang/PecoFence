@@ -1210,5 +1210,6 @@
   "微软商店版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "A edição da Store ainda tem um layout. Grupos: {0}. Salvo pela última vez: {1}.\n{2}\nContinuar usando aqui? A pasta original fica como está.",
   "这一项没有执行，请再试一次。": "Esta entrada não foi executada. Tente novamente.",
   "无法打开属性。": "Não foi possível abrir as propriedades.",
-  "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Uma versão anterior guardou um layout na pasta temporária. Grupos: {0}. Salvo pela última vez: {1}.\n{2}\nContinuar usando aqui? A pasta original fica como está."
+  "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Uma versão anterior guardou um layout na pasta temporária. Grupos: {0}. Salvo pela última vez: {1}.\n{2}\nContinuar usando aqui? A pasta original fica como está.",
+  "文件操作没有完成，请检查文件。": "A operação com os arquivos não foi concluída. Verifique os arquivos."
 }
