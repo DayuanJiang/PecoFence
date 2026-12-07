@@ -1312,6 +1312,16 @@ impl PopupMenu {
                 "popup menu keeps clear of a rectangle"
             );
         }
+        // A word being composed in a window of this thread (Peek's search box, an icon's name
+        // box) is dropped first. Its window loses the keyboard to the menu, the input method
+        // then puts the word's letters in, and the menu took them as the letters of its rows:
+        // pinyin "bao" in Peek's search box and a right-click on an icon, and the "a" ran
+        // 复制为路径 in a menu that was on screen for 19 ms.
+        if crate::ime::drop_composition_in_focus() {
+            tracing::info!(
+                "popup menu: a word being composed was dropped before the menu took the keyboard"
+            );
+        }
         // A menu opened while another thread has the foreground never gets Esc, and clicks
         // outside it go to the other window: it stays open until an item is chosen, and the
         // UI thread waits in it all that time (a Windows Security toast took the foreground

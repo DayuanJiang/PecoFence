@@ -30,6 +30,11 @@
 #      the first monitor during the build
 #   T  (by hand: --var Part=T) a finger and a pen, sent as pointer input: a held press brings
 #      the menu when it is built, a tap on another icon during the build means no menu
+#   E  (by hand: --var Part=E) an input method is composing a word (Microsoft Pinyin, the
+#      Japanese and the Korean input method) in Peek's search box, behind a search with
+#      results and in an icon's name box when the right-click comes: the menu comes and
+#      stays, no letter of the word runs one of its rows, the search, its results and the
+#      icon's name are what they were
 # Parts: run.sh --var Part=N ... (default: NI). About 5 minutes.
 $PfAllowLogErrors = $true
 if (-not $Part) { $Part = 'NI' }
@@ -620,6 +625,157 @@ public static class NwPtr {
     Check "T a tap of the $dev on another icon while the menu is being built: no menu comes, the icon is selected" (@($seen).Count -eq 0 -and $sel -match 'focused=Some\("nw b"\)') "$(NwMenus $seen); $sel; not shown: $($f.ended)"
   }
   ExtSet
+}
+
+if ($dll -and $Part -match 'E') {
+  Case 'E an input method is composing when the right-click comes'
+  # By hand: a word is being composed (Microsoft Pinyin: bao; the Japanese input method: a kana
+  # run, kana; the Korean one: a Hangul syllable, ga) in Peek's search box, in an icon's name box
+  # and behind a search of Peek, and an icon or a result row is right-clicked before the word is
+  # put in. The menu comes and stays, and nothing of the word is put anywhere. --var Ime=pinyin
+  # (or japanese, korean) runs one of them.
+  Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class NwKl {
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint tid);
+  public static string Layout() { uint pid; uint tid = GetWindowThreadProcessId(GetForegroundWindow(), out pid); return ((long)GetKeyboardLayout(tid) & 0xFFFF).ToString("x4"); }
+}
+'@
+  # keys: virtual key and scan code of each letter; put: the key that puts the word in; done: what
+  # the box then holds; mode: the key that switches the input method to its own letters; inline: the
+  # syllable being composed is text of the box already (Hangul), so it is no word to drop: it stays
+  # in the search box and changes the search, and a name box that closes takes it as a typed letter.
+  $imes = @(
+    @{ id = 'pinyin'; name = 'Microsoft Pinyin'; tag = 'zh-Hans-CN'; like = 'zh-Hans*'; layout = '0804'; keys = @(@(0x42, 0x30), @(0x41, 0x1E), @(0x4F, 0x18)); put = 0x20; done = '[一-鿿]'; mode = 0x10 },
+    @{ id = 'japanese'; name = 'the Japanese input method'; tag = 'ja'; like = 'ja*'; layout = '0411'; keys = @(@(0x4B, 0x25), @(0x41, 0x1E), @(0x4E, 0x31), @(0x41, 0x1E)); put = 0x0D; done = '[぀-ヿ]'; mode = 0x19 },
+    @{ id = 'korean'; name = 'the Korean input method'; tag = 'ko'; like = 'ko*'; layout = '0412'; keys = @(@(0x52, 0x13), @(0x4B, 0x25)); put = 0x27; done = '[가-힣]'; mode = 0x15; inline = $true })
+  if ($Ime) { $imes = @($imes | Where-Object { $_.id -eq $Ime }) }
+  $langs = Get-WinUserLanguageList
+  $first = $langs[0].LanguageTag
+  $added = @()
+  foreach ($i in $imes) { if (-not ($langs | Where-Object { $_.LanguageTag -like $i.like })) { $langs.Add($i.tag); $added += $i.like } }
+  New-Item -Path 'HKCU:\Software\Microsoft\InputMethod\Settings\CHS' -Force | Out-Null
+  Set-ItemProperty 'HKCU:\Software\Microsoft\InputMethod\Settings\CHS' -Name 'Default Mode' -Value 0 -Type DWord
+  if ($added.Count) { Set-WinUserLanguageList $langs -Force; Start-Sleep -Seconds 3 }
+  # Win+Space until the layout is $want. An input method's own code keeps the thread of the program
+  # in front when Windows switches to it (imjptip.dll: 0.4 s) and at its first key (1.1 s): those
+  # stretches are marked for the UI thread guard.
+  function ToLayout($want) {
+    if ([NwKl]::Layout() -eq $want) { return $true }
+    PfStallBegin 'an input method loads when Windows switches to it'
+    for ($n = 0; $n -lt 5 -and [NwKl]::Layout() -ne $want; $n++) { [G]::KeyDown(0x5B); [G]::Press(0x20); [G]::KeyUp(0x5B); Start-Sleep -Milliseconds 1200 }
+    PfStallEnd
+    return ([NwKl]::Layout() -eq $want)
+  }
+  function TypeWord($i) { foreach ($k in $i.keys) { [L]::ScanKey($k[0], $k[1], $false); Start-Sleep -Milliseconds 40; [L]::ScanKey($k[0], $k[1], $true); Start-Sleep -Milliseconds 150 } }
+  function Peeking() { return [G]::IsWindowVisible([G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value)) }
+  function EndPeek() { for ($n = 0; $n -lt 4 -and ((Peeking) -or [M]::BoxText() -ne $null); $n++) { [G]::Press(0x1B); Start-Sleep -Milliseconds 700 } }
+  function BoxRect() { $bx = [G]::FindWindowW('PecoFence.PeekSearch', [NullString]::Value); if ($bx -eq [IntPtr]::Zero -or -not [G]::IsWindowVisible($bx)) { return '' }; $r = Rect $bx; return "$($r.L),$($r.T) $($r.R - $r.L)x$($r.B - $r.T)" }
+  function Names() { return (@(TJson item list --fence 'Nw' | Where-Object { $_ -and $_.name } | ForEach-Object { $_.name } | Sort-Object) -join ', ') }
+  # A right-click at $pt with a build of $Slow ms; the menus seen in 6.5 s and what the log says.
+  function RcWatch($pt) {
+    ExtSet "QueryContextMenu slow $Slow"
+    $mark = NwMark
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    [G]::RClick($pt[0], $pt[1])
+    $seen = @(NwWatch $sw 6500)
+    # At the click's point, or moved up by Windows when it does not fit under it.
+    $o = [pscustomobject]@{ seen = $seen; said = (NwMenus $seen); box = [M]::BoxText(); rect = (BoxRect); mark = $mark; near = @($seen | Where-Object { [Math]::Abs($_.x - $pt[0]) -le 12 -and $_.y -le $pt[1] + 12 }) }
+    return $o
+  }
+  NwStart
+  Pf settings set peek.doubleCtrl true | Out-Null
+  Start-Sleep -Seconds 2
+  foreach ($i in $imes) {
+    DeskClick | Out-Null
+    $tag = $i.id
+    # The input method is shown to work first: the word typed in Peek's search box and put in.
+    DoubleCtrl; Start-Sleep -Milliseconds 1500
+    $lay = ToLayout $i.layout
+    PfStallBegin "$($i.name) loads at its first key"
+    $works = $false; $tries = ''
+    foreach ($try in 1..3) {
+      if (-not $lay) { break }
+      TypeWord $i; Start-Sleep -Milliseconds 1000
+      [G]::Press($i.put); Start-Sleep -Milliseconds 900
+      $t = [M]::BoxText(); $tries += "try $try box='$t'; "
+      Chord 0x11 0x41; [G]::Press(0x08); Start-Sleep -Milliseconds 400
+      if ($t -match $i.done) { $works = $true; break }
+      [G]::Press($i.mode); Start-Sleep -Milliseconds 700
+    }
+    PfStallEnd
+    if (-not $works) {
+      Log "E $($tag): $($i.name) does not compose on this box (layout wanted $($i.layout), now $([NwKl]::Layout()); $tries): its checks are left out"
+      EndPeek; [void](ToLayout '0409'); continue
+    }
+    # E1 composing in Peek's search box, an icon of a fence is right-clicked.
+    TypeWord $i; Start-Sleep -Milliseconds 1000
+    $during = [M]::BoxText()
+    Shot "E1-$tag-composing"
+    $o = RcWatch $script:NwA
+    [G]::Shot("$PfShots\E1-$tag-end.png")
+    NwEnd; Start-Sleep -Milliseconds 600
+    $f = NwFacts $o.mark
+    Log "OBS E1 $tag | box while composing '$during', with the menu up '$($o.box)' | $($o.said) | $(NwFactText $f)"
+    Check "E1 $($i.name), a word being composed in Peek's search box, an icon right-clicked: the menu comes when it is built and stays, with Windows' entries, and $(if ($i.inline) { 'the box holds the syllable as before' } else { 'nothing of the word is in the box' })" (@($o.seen).Count -eq 1 -and $o.near.Count -eq 1 -and $o.near[0].at -ge ($Slow - 300) -and $o.near[0].texts -match 'PF fault test' -and $o.box -eq $(if ($i.inline) { $during } else { '' }) -and $f.gap -lt 150) "box while composing '$during', with the menu up '$($o.box)'; $($o.said); not shown: $($f.ended)"
+    EndPeek
+
+    if ($i.inline) { Log "E3 $($tag): left out: the syllable being composed is part of the search already" } else {
+    # E3 a search with results ("nw"), a word being composed behind it, a result row right-clicked.
+    DeskClick | Out-Null
+    [void](ToLayout '0409')
+    DoubleCtrl; Start-Sleep -Milliseconds 1500
+    [G]::Type('nw'); Start-Sleep -Milliseconds 1600
+    $rect0 = BoxRect; $box0 = [M]::BoxText()
+    [void](ToLayout $i.layout)
+    TypeWord $i; Start-Sleep -Milliseconds 1000
+    Shot "E3-$tag-composing"
+    $bx = Rect ([G]::FindWindowW('PecoFence.PeekSearch', [NullString]::Value))
+    # The fourth row, right of the input method's own list of candidates.
+    $row = @(($bx.L + 450), ($bx.T + 144 + 44 * 3))
+    $o = RcWatch $row
+    [G]::Shot("$PfShots\E3-$tag-end.png")
+    NwEnd; Start-Sleep -Milliseconds 600
+    $f = NwFacts $o.mark
+    Log "OBS E3 $tag | search '$box0' window $rect0; with the menu up: box '$($o.box)' window $($o.rect) | $($o.said) | $(NwFactText $f)"
+    Check "E3 $($i.name), a word being composed behind a search, a result row right-clicked: the row's menu comes and stays, the search and its results are what they were" ($box0 -eq 'nw' -and @($o.seen).Count -eq 1 -and $o.near.Count -eq 1 -and $o.near[0].texts -match 'Open' -and $o.box -eq 'nw' -and $o.rect -eq $rect0 -and $rect0) "search '$box0' window $rect0; with the menu up: box '$($o.box)' window $($o.rect); $($o.said); not shown: $($f.ended)"
+    EndPeek
+    }
+
+    # E2 the name box of "nw b" (F2), a word being composed there, "nw a" right-clicked.
+    DeskClick | Out-Null
+    $names0 = Names
+    [G]::Click($script:NwB[0], $script:NwB[1]); Start-Sleep -Milliseconds 500
+    [G]::Press(0x71); Start-Sleep -Milliseconds 900
+    $open = [G]::IsWindowVisible([G]::FindWindowW('PecoFence.Rename', [NullString]::Value))
+    [void](ToLayout $i.layout)
+    TypeWord $i; Start-Sleep -Milliseconds 1000
+    Shot "E2-$tag-composing"
+    $o = RcWatch $script:NwA
+    $still = [G]::IsWindowVisible([G]::FindWindowW('PecoFence.Rename', [NullString]::Value))
+    [G]::Shot("$PfShots\E2-$tag-end.png")
+    NwEnd; Start-Sleep -Milliseconds 900
+    $f = NwFacts $o.mark
+    $names1 = Names
+    # The names the fence should have: as before; with a syllable that is text of the box, the
+    # box closes as after a typed letter and the icon has that name.
+    $wantNames = if ($i.inline) { (@(($names0 -split ', ') | ForEach-Object { if ($_ -eq 'nw b') { $during } else { $_ } } | Sort-Object) -join ', ') } else { $names0 }
+    Log "OBS E2 $tag | name box open: $open, with the menu up: $still | $($o.said) | names before: $names0; after: $names1 | $(NwFactText $f)"
+    Check "E2 $($i.name), a word being composed in an icon's name box, another icon right-clicked: the menu comes when it is built and stays, and $(if ($i.inline) { 'the icon is named by the syllable, as by a typed letter' } else { 'the icon has the name it had' })" ($open -and @($o.seen).Count -eq 1 -and $o.near.Count -eq 1 -and $o.near[0].at -ge ($Slow - 300) -and $o.near[0].texts -match 'PF fault test' -and $names1 -eq $wantNames -and $f.gap -lt 150) "name box open: $open; $($o.said); names before: $names0; after: $names1; not shown: $($f.ended)"
+    if ($i.inline) { Get-ChildItem -LiteralPath $PfDesk -File | Where-Object { $_.BaseName -eq $during } | Remove-Item -Force -ErrorAction SilentlyContinue }
+    [void](ToLayout '0409')
+  }
+  ExtSet
+  EndPeek
+  Pf settings set peek.doubleCtrl false | Out-Null
+  if ($added.Count) {
+    $all = Get-WinUserLanguageList
+    $keep = New-WinUserLanguageList $first
+    foreach ($x in $all) { $gone = $false; foreach ($a in $added) { if ($x.LanguageTag -like $a) { $gone = $true } }; if (-not $gone -and $x.LanguageTag -ne $first) { $keep.Add($x.LanguageTag) } }
+    Set-WinUserLanguageList $keep -Force
+  }
 }
 
 Case 'cleanup'
