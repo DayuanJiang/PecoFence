@@ -121,7 +121,9 @@ fn rc_source(ico: &Path) -> String {
     // Windows shows the file description as the program's name: the source line of its
     // notifications, Task Manager's process list, Settings > Apps > Startup. The app is
     // "PecoFence" there; the watchdog keeps its sentence, which tells the two processes apart.
-    let description = if name == "pecofence" {
+    // The shell helper is "PecoFence" too: it shows Windows' file dialogs for PecoFence, and
+    // the taskbar button of a dialog without a window behind it names its program by this.
+    let description = if name == "pecofence" || name == "pecofence-shell" {
         "PecoFence".to_string()
     } else if description.is_empty() {
         name.clone()

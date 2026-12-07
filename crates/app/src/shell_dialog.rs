@@ -19,6 +19,7 @@
 //! did inside Windows' own loop. It ends [`SHOWN_LIMIT`] after the ask when no dialog is on
 //! screen by then; a dialog that stands waits for the person.
 
+use crate::shell_host::Event;
 use crate::shell_shot::{self, Came, SHOWN_LIMIT, Shot, Shots};
 use pecofence_ipc::shell::{self, Dialog, Line};
 use pecofence_platform::filedialog::{self, Behind};
@@ -63,7 +64,7 @@ fn ask(shots: &Shots, dialog: &Dialog, owner: Option<HWND>) -> Option<Option<Pat
     let (owned, placed) = (owner.is_some(), request.at.is_some());
     tracing::info!(owned, placed, "file dialog: asked of the helper");
     let shot = shots.start(shell::VERB_DIALOG, "dialog", &request, owner);
-    let end = window::pumping(|| wait(&shot, behind.as_ref()));
+    let end = window::pumping(|| wait(shots, &shot, behind.as_ref()));
     OPENING.store(false, Ordering::SeqCst);
     filedialog::note_helper(shot.pid(), false);
     match end {
@@ -83,7 +84,7 @@ fn ask(shots: &Shots, dialog: &Dialog, owner: Option<HWND>) -> Option<Option<Pat
 }
 
 /// Waits for the dialog's end with this thread's messages handled.
-fn wait(shot: &Shot, behind: Option<&Behind>) -> End {
+fn wait(shots: &Shots, shot: &Shot, behind: Option<&Behind>) -> End {
     let asked = Instant::now();
     let mut shown = false;
     loop {
@@ -129,12 +130,15 @@ fn wait(shot: &Shot, behind: Option<&Behind>) -> End {
                     shown,
                     "file dialog: the helper's process ended before its answer: as cancelled"
                 );
+                // One notice: a dialog that goes without a word leaves the person guessing.
                 // The front is not taken: the person may be in another program by now (a
                 // fence that asked gets it back by the anchor's own rule for its dialogs).
+                shots.0.tell(Event::DialogLost);
                 return End::Answer(None, false);
             }
             Came::Late => {
                 shot.end("no dialog on screen within the limit");
+                shots.0.tell(Event::DialogLost);
                 return End::Answer(None, false);
             }
             Came::Quit => {

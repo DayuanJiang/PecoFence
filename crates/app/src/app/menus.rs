@@ -877,6 +877,9 @@ impl App {
                 Event::NotRun => self
                     .toast(pecofence_core::i18n::text("这一项没有执行，请再试一次。").to_string()),
                 Event::Died { crash, off } => self.on_shell_helper_died(crash.as_deref(), off),
+                Event::DialogLost => self.toast(
+                    pecofence_core::i18n::text("文件对话框意外关闭了，请再试一次。").to_string(),
+                ),
                 Event::VerbFailed { verb } => {
                     let text = if verb == pecofence_ipc::shell::VERB_RUNAS {
                         pecofence_core::i18n::text("无法以管理员身份运行。")

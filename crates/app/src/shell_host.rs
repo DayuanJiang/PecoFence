@@ -108,6 +108,10 @@ pub enum Event {
     Died { crash: Option<String>, off: bool },
     /// A single-shot process ended with a failure: the notice for that verb.
     VerbFailed { verb: &'static str },
+    /// The process that showed a file or folder dialog ended before the person answered (an
+    /// extension crashed in it, it was ended), or no dialog came: the notice
+    /// 「文件对话框意外关闭了，请再试一次」.
+    DialogLost,
 }
 
 /// One menu helper process.
@@ -588,6 +592,14 @@ pub(crate) struct Shared {
 impl Shared {
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// One more thing for [`ShellHost::events`], from any thread.
+    pub(crate) fn tell(&self, event: Event) {
+        self.update(|s| {
+            s.events.push(event);
+            true
+        });
     }
 
     /// Runs `change` on the state from a thread of this module and tells the UI thread.
