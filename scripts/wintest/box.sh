@@ -3,8 +3,11 @@
 #   box.sh create <name>     launch a new box (ready about 20 minutes later)
 #   box.sh up <name>         start it if stopped, wait for ssh, keep an RDP session open
 #                            (WINTEST_SIZE, default 1600x900; WINTEST_SCALE, a desktop scale %);
-#                            the first time after the box started, Windows Defender takes its
-#                            security intelligence update before that (defender.ps1: 49 to 87 s)
+#                            the first time after the box started, Edge's updater and Windows'
+#                            automatic update are switched off (WINTEST_UPDATES=on leaves them on)
+#                            and Windows Defender takes its security intelligence update before
+#                            that (boot.ps1: 49 to 87 s)
+#   box.sh webview <name>    the WebView2 runtime on the box (its image's) and how old it is
 #   box.sh down <name>       end the RDP session and stop the instance
 #   box.sh status            state of every box
 #   box.sh ssh <name> [cmd]  PowerShell on the box as Administrator
@@ -153,11 +156,12 @@ case "${1:-}" in
       ssh_box "$name" 'query user; exit 0' 2>/dev/null | grep -q "$([ -n "${WINTEST_NO_RDP:-}" ] && echo 'pf  *console' || echo rdp-tcp)" && break
       sleep 3
     done
-    # Defender's security intelligence update of this start of the box, taken before its first
-    # job (defender.ps1 says why); its line goes to stderr.
-    ssh_box "$name" "powershell -NoProfile -EncodedCommand $(iconv -f UTF-8 -t UTF-16LE "$(dirname "$0")/defender.ps1" | base64 -w0)" 2>/dev/null | grep '^defender:' >&2
+    # Once per start of the box, before its first job: Edge's updater and Windows' automatic update
+    # off (or left on: WINTEST_UPDATES=on), Defender's security intelligence update taken (boot.ps1
+    # says why); its lines go to stderr.
+    ssh_box "$name" "powershell -NoProfile -EncodedCommand $({ echo "\$PfUpdates = '${WINTEST_UPDATES:-off}'"; grep -v '^#' "$(dirname "$0")/boot.ps1"; } | iconv -f UTF-8 -t UTF-16LE | base64 -w0)" 2>/dev/null | grep -E '^(updates|defender):' >&2
     # query user exits with 1 on Server 2025 even when it lists the session.
-    ssh_box "$name" 'Stop-Service wuauserv -Force -ErrorAction SilentlyContinue; query user; exit 0' 2>/dev/null | tail -1
+    ssh_box "$name" "$([ "${WINTEST_UPDATES:-off}" = on ] || echo 'Stop-Service wuauserv -Force -ErrorAction SilentlyContinue; ')query user; exit 0" 2>/dev/null | tail -1
     ;;
   _rdp) rdp_loop "${2:?name}" ;;
   down)
@@ -259,6 +263,12 @@ case "${1:-}" in
     [ ${#ids[@]} -gt 0 ] && aws ec2 terminate-instances --instance-ids "${ids[@]}" \
       --query 'TerminatingInstances[].[InstanceId,CurrentState.Name]' --output text
     ;;
+  webview)
+    # The runtime every web page of PecoFence runs on. A box keeps its image's (boot.ps1): a newer
+    # one comes only with a new image (README.md, "The boxes").
+    name=${2:?name}
+    ssh_box "$name" '$f = Get-Item "C:\Program Files (x86)\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe" | Sort-Object LastWriteTime | Select-Object -Last 1; $busy = Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "*\Microsoft\EdgeUpdate\Install\*" -or ($_.Name -eq "setup.exe" -and $_.ExecutablePath -like "*\Microsoft\Edge*") }; "WebView2 runtime " + $f.VersionInfo.FileVersion + ", built " + $f.LastWriteTimeUtc.ToString("yyyy-MM-dd") + ", " + [int]((Get-Date).ToUniversalTime() - $f.LastWriteTimeUtc).TotalDays + " days ago" + $(if ($busy) { "; the updater of Edge is installing" }); exit 0'
+    ;;
   ssh) name=${2:?name}; shift 2; ssh_box "$name" "$@" ;;
-  *) sed -n '2,13p' "$0"; exit 1 ;;
+  *) sed -n '2,18p' "$0"; exit 1 ;;
 esac

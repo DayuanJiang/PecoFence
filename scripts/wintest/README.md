@@ -422,6 +422,25 @@ of 359 lines fail the first time on 48 boxes; with the files read ahead it was 1
 that had been stopped. `dialog-jump-old` still fails the first time on every fleet box (its
 property sheet comes late) and passes the second time.
 
+A box keeps the versions of its image for a whole run. At its first call after each start of a box,
+`box.sh up` switches Edge's updater and Windows' automatic update off (`boot.ps1`: the updater's two
+scheduled tasks and two services, and the policies for Windows Update and for the Store's apps) and has
+Windows Defender take its security intelligence update, before the first job. Left to itself a box
+just launched replaces Edge and the WebView2 runtime four to seven minutes after its start and installs
+Windows components for a quarter of an hour, in the middle of the lines. Two things follow:
+
+- The WebView2 runtime under test is the image's. `box.sh webview <name>` prints it and its age
+  ("WebView2 runtime 158.0.4370.45, built 2026-11-25, 12 days ago"). Before a release, and whenever it
+  is weeks old, make the image again with the current one: on a box of your own (`box.sh fleet 1`),
+  `WINTEST_UPDATES=on scripts/wintest/box.sh up <name>` puts the updaters back,
+  `box.sh ssh <name> "Get-ScheduledTask -TaskName 'MicrosoftEdgeUpdateTaskMachineUA*' | Start-ScheduledTask"`
+  starts Edge's; when `box.sh webview <name>` shows the new version and no longer says that the updater
+  is installing (three to six minutes: it replaces Edge as well), `box.sh image <name>`.
+- The release test's install pass runs with Windows' own behaviour, updates on, since that is what a
+  person's PC does: `WINTEST_UPDATES=on scripts/wintest/suite.sh --installers <folder> --fleet 3`.
+  With `WINTEST_UPDATES=on`, `up` leaves the updaters as Windows has them, and switches them on again on
+  a box that had them off.
+
 Private settings live outside the repo in `~/.config/pecofence-wintest/`: `config.sh` (pf's
 password, AMI, subnet, security group, `WINTEST_IMAGE`, `WINTEST_TAGS` for more tags on what a
 launch makes), `boxes` (`name instance-id private-ip` per line), the ssh key `pfwin` and
