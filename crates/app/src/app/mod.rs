@@ -17,6 +17,7 @@ use crate::icons::{IconCache, IconVariant, WM_APP_ICON_READY};
 use crate::ipc_server::{IpcServer, PendingQueue};
 use crate::layout::GridSpec;
 use crate::peek::PeekOverlay;
+use crate::quiet_timer::QuietTimer;
 use crate::settings_host::{HostKind, SettingsHost, WebEnvironment};
 use crate::shadow::{ShadowStyle, ShadowWindow};
 use crate::state::{AppState, FolderFrom};
@@ -168,8 +169,8 @@ const TIMER_WALLPAPER_POLL: usize = 50;
 const TIMER_IPC_EVENTS: usize = 53;
 /// Read only the 16-byte desktop identity, never images/COM, while otherwise idle.
 const TIMER_DESKTOP_ID: usize = 51;
-/// Re-armed by every panel draw: fires once drawing has been quiet this long and releases
-/// GPU scratch memory (`RenderStack::trim`).
+/// Pushed back by every panel draw (`GPU_TRIM`): due once drawing has been quiet this long,
+/// and releases GPU scratch memory (`RenderStack::trim`).
 const TIMER_GPU_TRIM: usize = 54;
 const GPU_TRIM_IDLE_MS: u32 = 3_000;
 /// Prepares the other virtual desktops' wallpapers once wallpaper signals have been quiet
@@ -191,7 +192,7 @@ const TIMER_SYSTEM_SETTINGS_RETRY: usize = 52;
 /// Rebuilding the GPU device failed (driver reset in progress): try again, backing off.
 const TIMER_DEVICE_RETRY: usize = 59;
 const DEVICE_RETRY_FIRST_MS: u32 = 1_000;
-/// Re-armed by every panel draw, like `TIMER_GPU_TRIM`: once drawing has been quiet this long,
+/// Pushed back by every panel draw, like `TIMER_GPU_TRIM`: once drawing has been quiet this long,
 /// hands the memory the last burst of work touched back to Windows
 /// (`memstats::trim_working_set`). While memory is plentiful Windows leaves a normal-priority
 /// process's pages resident, so without it Task Manager keeps counting everything any earlier
@@ -199,6 +200,24 @@ const DEVICE_RETRY_FIRST_MS: u32 = 1_000;
 /// ~3 MB.
 const TIMER_IDLE_TRIM: usize = 60;
 const IDLE_TRIM_MS: u32 = 30_000;
+
+// No call into Windows per draw: the two only note the time (`QuietTimer`). Until they are
+// due, Windows' timers tick once a second and once in five seconds.
+thread_local! {
+    static GPU_TRIM: QuietTimer = const { QuietTimer::new(TIMER_GPU_TRIM, 1_000) };
+    static IDLE_TRIM: QuietTimer = const { QuietTimer::new(TIMER_IDLE_TRIM, 5_000) };
+}
+
+/// The GPU trim is due `ms` from now (`QuietTimer::arm`).
+fn arm_gpu_trim(control: HWND, ms: u32) {
+    GPU_TRIM.with(|t| t.arm(control, ms));
+}
+
+/// The idle trim is due `ms` from now.
+fn arm_idle_trim(control: HWND, ms: u32) {
+    IDLE_TRIM.with(|t| t.arm(control, ms));
+}
+
 /// The live wallpaper capture worker finished (`WM_APP_LIVE_WALLPAPER`); retried while the App
 /// is borrowed.
 const TIMER_LIVE_CAPTURED: usize = 61;
@@ -1566,7 +1585,7 @@ impl App {
                         // The device of an idle rebuild is made: the next idle point
                         // puts it in (`App::hand_back_gpu_memory`).
                         WM_APP_DEVICE_AHEAD => {
-                            window::set_timer(hwnd, TIMER_IDLE_TRIM, 1);
+                            arm_idle_trim(hwnd, 1);
                             Some(0)
                         }
                         WM_APP_SAVE_FAILED => {
@@ -1831,11 +1850,20 @@ impl App {
                                     }
                                 }
                                 TIMER_GPU_TRIM => {
-                                    if let Ok(mut guard) = cell.try_borrow_mut()
-                                        && let Some(app) = guard.as_mut()
-                                    {
-                                        window::kill_timer(hwnd, TIMER_GPU_TRIM);
-                                        app.trim_gpu_if_idle();
+                                    if GPU_TRIM.with(|t| t.due(hwnd)) {
+                                        if let Ok(mut guard) = cell.try_borrow_mut()
+                                            && let Some(app) = guard.as_mut()
+                                        {
+                                            let quiet_ms = GPU_TRIM.with(|t| t.stop(hwnd));
+                                            tracing::debug!(quiet_ms, "GPU trim timer due");
+                                            app.trim_gpu_if_idle();
+                                        } else {
+                                            GPU_TRIM.with(|t| t.again(hwnd));
+                                        }
+                                    } else {
+                                        tracing::debug!(
+                                            "GPU trim timer: pushed back since it was set; it waits for the rest"
+                                        );
                                     }
                                 }
                                 TIMER_START_ICONS => {
@@ -1885,11 +1913,20 @@ impl App {
                                     }
                                 }
                                 TIMER_IDLE_TRIM => {
-                                    if let Ok(mut guard) = cell.try_borrow_mut()
-                                        && let Some(app) = guard.as_mut()
-                                    {
-                                        window::kill_timer(hwnd, TIMER_IDLE_TRIM);
-                                        app.trim_if_idle();
+                                    if IDLE_TRIM.with(|t| t.due(hwnd)) {
+                                        if let Ok(mut guard) = cell.try_borrow_mut()
+                                            && let Some(app) = guard.as_mut()
+                                        {
+                                            let quiet_ms = IDLE_TRIM.with(|t| t.stop(hwnd));
+                                            tracing::debug!(quiet_ms, "idle trim timer due");
+                                            app.trim_if_idle();
+                                        } else {
+                                            IDLE_TRIM.with(|t| t.again(hwnd));
+                                        }
+                                    } else {
+                                        tracing::debug!(
+                                            "idle trim timer: pushed back since it was set; it waits for the rest"
+                                        );
                                     }
                                 }
                                 crate::dialog_jump::RECHECK_TIMER => {
@@ -3080,15 +3117,15 @@ impl App {
         let control = app.control.hwnd();
         crate::commands::CONTROL.store(control.0 as isize, std::sync::atomic::Ordering::Relaxed);
         pecofence_render::stack::set_draw_hook(move || {
-            window::set_timer(control, TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
-            window::set_timer(control, TIMER_IDLE_TRIM, IDLE_TRIM_MS);
+            arm_gpu_trim(control, GPU_TRIM_IDLE_MS);
+            arm_idle_trim(control, IDLE_TRIM_MS);
             // A fence that draws may need its live wallpaper's frames again.
             if live_wallpaper::wake_live_streams() {
                 window::set_timer(control, TIMER_LIVE_FRAME, 1);
             }
         });
-        window::set_timer(control, TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
-        window::set_timer(control, TIMER_IDLE_TRIM, IDLE_TRIM_MS);
+        arm_gpu_trim(control, GPU_TRIM_IDLE_MS);
+        arm_idle_trim(control, IDLE_TRIM_MS);
         // What is left of the start needs the desktop's listing and the wallpaper, which two
         // threads have been reading since the start began: it goes on when they are in.
         let rest = StartRest {
@@ -3736,7 +3773,7 @@ impl App {
         // Icons no window needs any more, if a change left some behind without a redraw; the
         // GPU trim then frees the released uploads.
         if self.prune_icons() {
-            window::set_timer(self.control.hwnd(), TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
+            arm_gpu_trim(self.control.hwnd(), GPU_TRIM_IDLE_MS);
         }
         self.revive_watchers();
         // A themes folder made by hand gets its watcher here.

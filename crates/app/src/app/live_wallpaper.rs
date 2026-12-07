@@ -1038,7 +1038,7 @@ impl App {
     fn live_streams_changed(&mut self) {
         self.ctx.bitmaps.borrow_mut().forget_live_wallpapers();
         self.gpu_baseline = None;
-        window::set_timer(self.control.hwnd(), TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
+        arm_gpu_trim(self.control.hwnd(), GPU_TRIM_IDLE_MS);
     }
 
     /// Hands the streams' newest frames to the fences, per monitor of `players` (see

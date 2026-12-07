@@ -162,6 +162,8 @@ const TIMER_GRAB_SETTLE: usize = 1;
 /// above its shadow again (`restack_frames`), once for all the shadows a pass moved.
 const WM_GRAB_RESTACK: u32 = msg::WM_APP + 41;
 const GRAB_SETTLE_MS: u32 = 80;
+/// While the shadow moves, its timer ticks this often and looks whether it stands still.
+const GRAB_SETTLE_TICK_MS: u32 = 40;
 
 /// A frame of up to four strips just outside a fence's edges that hands a press to the fence
 /// as a press on its own resize edge. It is one window with nothing to show (no redirection
@@ -181,6 +183,9 @@ struct GrabEdges {
     /// The shadow is moving or changing size: the frame is hidden until it has stood still
     /// for `GRAB_SETTLE_MS` (`place`).
     parked: Cell<bool>,
+    /// The timer of that wait. Every step of a drag or a roll pushes it back, without a call
+    /// into Windows (a SetTimer per step, and so per frame of a roll, until 2026-12-08).
+    settle: crate::quiet_timer::QuietTimer,
 }
 
 /// What the fence answers for the point of its edge nearest to the screen point (`x`, `y`).
@@ -293,6 +298,7 @@ impl GrabEdges {
             pad: Cell::new(0),
             width: Cell::new(0),
             parked: Cell::new(false),
+            settle: crate::quiet_timer::QuietTimer::new(TIMER_GRAB_SETTLE, GRAB_SETTLE_TICK_MS),
         })
     }
 
@@ -304,16 +310,16 @@ impl GrabEdges {
             self.frame.hide();
         }
         if desktop::is_visible(shadow) {
-            window::set_timer(shadow, TIMER_GRAB_SETTLE, GRAB_SETTLE_MS);
+            self.settle.arm(shadow, GRAB_SETTLE_MS);
         } else {
-            window::kill_timer(shadow, TIMER_GRAB_SETTLE);
+            self.settle.stop(shadow);
         }
     }
 
     /// Puts the frame around the body the shadow stands for, with a strip for every edge the
     /// fence resizes now.
     fn place(&self, shadow: HWND) {
-        window::kill_timer(shadow, TIMER_GRAB_SETTLE);
+        self.settle.stop(shadow);
         self.parked.set(false);
         let (pad, g) = (self.pad.get(), self.width.get());
         let s = window::window_rect(shadow);
@@ -780,6 +786,8 @@ impl ShadowWindow {
                 msg::WM_TIMER | WM_GRAB_SYNC => {
                     if let Ok(g) = strips.try_borrow()
                         && let Some(g) = g.as_ref()
+                        // The shadow moved again since the timer was set: it waits for the rest.
+                        && (message != msg::WM_TIMER || g.settle.due(hwnd))
                     {
                         g.place(hwnd);
                     }

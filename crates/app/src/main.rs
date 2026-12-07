@@ -23,6 +23,7 @@ mod note_edit;
 mod notice;
 mod peek;
 mod peek_search;
+mod quiet_timer;
 mod rename;
 mod scripts;
 mod settings_host;

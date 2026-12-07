@@ -42,7 +42,7 @@ impl App {
             self.dying.push(w);
         }
         // Its icons may be needed nowhere now: the GPU trim prunes them (see `prune_icons`).
-        window::set_timer(self.control.hwnd(), TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
+        arm_gpu_trim(self.control.hwnd(), GPU_TRIM_IDLE_MS);
     }
 
     /// `DXGI_ERROR_DEVICE_REMOVED`: rebuild the device, drop GPU bitmaps, recreate every surface.
@@ -233,7 +233,7 @@ impl App {
             .frame_prev
             .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
         {
-            window::set_timer(self.control.hwnd(), TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
+            arm_gpu_trim(self.control.hwnd(), GPU_TRIM_IDLE_MS);
             return;
         }
         // Before the trim, which then frees the GPU memory of the bitmaps dropped here.
@@ -305,7 +305,7 @@ impl App {
             .frame_prev
             .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
         {
-            window::set_timer(self.control.hwnd(), TIMER_IDLE_TRIM, GPU_TRIM_IDLE_MS);
+            arm_idle_trim(self.control.hwnd(), GPU_TRIM_IDLE_MS);
             return;
         }
         if self.settings.is_some()
@@ -314,7 +314,7 @@ impl App {
             || self.ctx.behavior.size_move.borrow().is_some()
             || window::key_down(msg::VK_LBUTTON)
         {
-            window::set_timer(self.control.hwnd(), TIMER_IDLE_TRIM, IDLE_TRIM_MS);
+            arm_idle_trim(self.control.hwnd(), IDLE_TRIM_MS);
             return;
         }
         self.hand_back_gpu_memory();

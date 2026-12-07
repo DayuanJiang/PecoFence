@@ -273,8 +273,11 @@ impl FenceViewState {
     }
 
     pub(super) fn update_shadow_now(&mut self) {
-        window::kill_timer(self.hwnd, TIMER_SHADOW);
-        self.shadow_timer = false;
+        // Only a timer that waits is ended: this runs at every frame of a roll.
+        if self.shadow_timer {
+            window::kill_timer(self.hwnd, TIMER_SHADOW);
+            self.shadow_timer = false;
+        }
         let mut r = self.plate_rect();
         // A plate that moves its bottom edge: the shadow ends straight at the height of
         // `shadow_step_rect`, without the edge under the body (`ShadowWindow::set_cut`).
