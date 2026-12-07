@@ -67,7 +67,8 @@ $GuardDialogMs = [int]$GuardDialogMs
 # that renderer builds its code for a kind of drawing the first time it meets it: 0.4 to 0.6 s
 # in the lines that fill a fence with 500 icons, at the first draw of them (ten seconds after
 # the start there, so the rule is by the stack and not by the time since the start). A stall
-# with d3d10warp.dll among the first frames of its stack that is over within $GuardWarpMs
+# with d3d10warp.dll anywhere on its recorded stack (under a dozen frames of Direct2D at the
+# first draw after a start: the top frames alone missed it) that is over within $GuardWarpMs
 # (1,000 ms) is logged as the test boxes' software renderer and is no finding: the first one
 # of a process only, a second one fails. On a PC with a graphics card the same drawing goes to
 # the card's driver, and this module is not on the way.
@@ -153,7 +154,7 @@ function GuardFindings() {
     # What the start that follows waited for the places of Windows' desktop icons (1.5 s by design).
     if ($l -match ': free placement: Windows desktop read waited for before the fences show .*waited_ms=(\d+)') { $placesWait = [math]::Min([int]$Matches[1], 1500) }
     if ($l -match 'UI thread not responding ms=\d+ command="?([^" ]+)') {
-      $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $endWait = -1; $mods = @()
+      $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $endWait = -1; $mods = @(); $warp = $false
       $scriptWait = -1; $exitAt = ''; $afterEnd = $false
       for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 100); $b--) {
         if ($lines[$b] -match 'hang watch started|: process started ') { break }
@@ -162,6 +163,7 @@ function GuardFindings() {
       for ($j = $i + 1; $j -lt [Math]::Min($i + 600, $lines.Count); $j++) {
         if ($lines[$j] -match '^\s+(pecofence\.exe\+0x[0-9a-f]+)' -and $frames.Count -lt 4) { $frames += $Matches[1] }
         if ($mods.Count -lt 8 -and $lines[$j] -match '(?:stack=|^)\s+([^\s+]+)\+0x[0-9a-f]+\s*$') { $mods += $Matches[1] }
+        if ($lines[$j] -match '(?:stack=|^)\s+d3d10warp\.dll\+0x') { $warp = $true }
         if ($lines[$j] -match 'UI thread not responding|hang watch started') { break }
         if ($lines[$j] -match ': startup done ms=(\d+)') { $start = [int]$Matches[1] }
         if ($lines[$j] -match ': desktop icons toggle (?:answered|not done within the wait) hidden=(?:true|false) .*(?:elapsed_ms|waited_ms)=(\d+)') { $endWait = [int]$Matches[1] }
@@ -180,7 +182,7 @@ function GuardFindings() {
         continue
       }
       # The test boxes' software renderer right after a start (see the head of this file).
-      if ($total -ne '?' -and [int]$total -le $GuardWarpMs -and @($mods | Where-Object { $_ -ieq 'd3d10warp.dll' }).Count -gt 0) {
+      if ($total -ne '?' -and [int]$total -le $GuardWarpMs -and $warp) {
         $key = "$(("$l" -split '\.')[0]) $total"
         if ($warpSeen -eq '' -or $warpSeen -eq $key) {
           $warpSeen = $key
