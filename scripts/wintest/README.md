@@ -191,8 +191,8 @@ Check 'new-note opens the editor' ($ed -ne [IntPtr]::Zero) "editor=$ed"
   of each case, at each quit and at the end of the job, and the job fails on a module that is
   neither PecoFence's own (in its folder), nor Windows' own (under `%SystemRoot%` with a valid
   signature of Microsoft's; the path comes first), nor on the short list in the file (the
-  WebView2 runtime, the graphics driver's libraries, Windows Defender, an input method registered
-  with Windows). `pecofence-shell.exe` is not looked at: other programs' menu extensions and
+  WebView2 runtime, the graphics driver's libraries, the capture library of NVIDIA's overlay,
+  Windows Defender, an input method registered with Windows). `pecofence-shell.exe` is not looked at: other programs' menu extensions and
   property pages belong there. The finding names the module, its company and signer, the check at
   which it was first seen and, where PecoFence's log has `shell extension loaded module=… by=…`,
   the operation; `logs/modules.tsv` of the job has every module that is neither PecoFence's nor

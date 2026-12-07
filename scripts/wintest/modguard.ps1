@@ -27,7 +27,12 @@ $script:ModSeen = @{}
 $ModLetIn = @(
   @('\\Microsoft\\EdgeWebView\\Application\\', 'the WebView2 runtime''s client library: the settings page and web plugins run on it'),
   @('\\System32\\DriverStore\\FileRepository\\', 'the graphics driver''s own libraries, which Direct3D loads'),
-  @('\\Windows Defender\\', 'Windows Defender, the antivirus of the box: Windows calls its scan interface for files that come from elsewhere')
+  @('\\Windows Defender\\', 'Windows Defender, the antivirus of the box: Windows calls its scan interface for files that come from elsewhere'),
+  # C:\Windows\System32\nvspcap64.dll, signed by "NVIDIA Corporation" (not by Microsoft, so the rule for Windows' own
+  # files does not take it): the capture library of NVIDIA's overlay. The overlay puts it into every program that draws
+  # with Direct3D, a released 0.5.5 on the same PC has it too, and it has no part in menus, dialogs or file operations,
+  # which are what the shell helper keeps out of pecofence.exe. Met on the home PC (RTX 4070, 2026-12-07).
+  @('\\System32\\nvspcap64\.dll$', 'the capture library of NVIDIA''s overlay, which the overlay puts into every program that draws with Direct3D')
 )
 # The input methods registered with Windows (text services: HKLM\SOFTWARE\Microsoft\CTF\TIP): an
 # input method loads into every program that takes text. Their folders outside %SystemRoot%,
