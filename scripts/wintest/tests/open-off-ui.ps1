@@ -163,6 +163,18 @@ static class P { [STAThread] static void Main(string[] a) {
 # The same program without the manifest: it starts without a prompt (part Q).
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$PfRun\ou-plain.exe" "$PfRun\ou.cs" | Out-Null
 Check 'setup: the test programs are built' ((Test-Path "$PfRun\ou-admin.exe") -and (Test-Path "$PfRun\ou-plain.exe")) ''
+# A program runs once here before a timed part opens it: Windows checks a program file it has never run, and on a
+# box just started that took 1.0 to 3.2 s for a new program (0.03 to 0.08 s on a box that has run for a while;
+# 0.005 s the second time). With that check on top, the open of part Q1, held for 9 s, was still out when the
+# exit's 10 s were over: the program did not start (once in three runs as a box's first job).
+function OuFirstRun([string]$exe) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  Start-Process $exe
+  for ($i = 0; $i -lt 300 -and -not (Test-Path "$exe.started"); $i++) { Start-Sleep -Milliseconds 50 }
+  Log "setup: the first run of $(Split-Path $exe -Leaf) began $([int]$sw.ElapsedMilliseconds) ms after it was asked for (Windows' check of a program it has never run)"
+  Get-Process ([IO.Path]::GetFileNameWithoutExtension($exe)) -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+}
+OuFirstRun "$PfRun\ou-plain.exe"
 $rows = @"
 # <pecofence.allow>run</pecofence.allow>
 "gone | open=$PfRun\gone-file.txt"
@@ -201,6 +213,7 @@ Pf fence create --script "$PfRun\ou-other.ps1" --title Other --rect '120,420,420
 $PlugId = PfPluginFence 'Plug' '600,110,360,160' 'ou-open'
 if ($Part -match 'Q') {
   Copy-Item "$PfRun\ou-plain.exe" "$PfRun\ou-docs\ou-icon.exe" -Force
+  OuFirstRun "$PfRun\ou-docs\ou-icon.exe"
   Pf fence create --portal "$PfRun\ou-docs" --title Docs --rect '1000,110,300,180' | Out-Null
 }
 $w = WaitRows 'Rows' 6
@@ -540,7 +553,7 @@ function OuQuitRound([string]$q, [string]$way, [string]$by, [int]$holdMs, [strin
   $said = if ("$waitLine" -match 'exit: waited for the opens.*?( at_first=.*)$') { $Matches[1] } else { ' no line' }
   $dropLine = OuLine $since 'tray: icon dropped'
   Get-Process $prog -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-  $times = "after the quit's first line in the log: no window of PecoFence was to be seen at $goneMs ms$(if ($seen) { " (still there after 3 s: $seen)" }), the tray icon was taken out at $(OuMs $dropLine $quitLine) ms, the end's line came at $(OuMs $endLine $quitLine) ms, the program started at $(OuMs $startedAt $quitLine) ms, the process ended at $(OuMs $oldGoneAt $quitLine) ms"
+  $times = "after the quit's first line in the log: no window of PecoFence was to be seen at $goneMs ms$(if ($seen) { " (still there after 3 s: $seen)" }), the tray icon was taken out at $(OuMs $dropLine $quitLine) ms, the end's line came at $(OuMs $endLine $quitLine) ms, $(if ($started) { "the program started at $(OuMs $startedAt $quitLine) ms" } else { 'the program did not start' }), the process ended at $(OuMs $oldGoneAt $quitLine) ms"
   Log "$q hold: $held; clicked=$clicked asked=$asked; $times; at the end's line the process ran: $ranAtLine and the program ran: $startedAtLine; the log:$said; programs before: $procsBefore; in the wait: $procsInWait"
   Check "$q the open waited inside Windows when PecoFence quit" ($clicked -and $asked -and $held -match 'broke') "the hold: $held; clicked=$clicked; the quit was asked for: $asked"
   Check "$q $(if ($Settings) { '(new) the fences, the settings window' } else { 'the fences' }) and every other window of PecoFence go at once" ($goneMs -ge 0 -and $goneMs -lt 2000) $times
@@ -593,7 +606,9 @@ function OuQuitRound([string]$q, [string]$way, [string]$by, [int]$holdMs, [strin
 
 function OuQuit() {
   trap { PfTrap $_; continue }
-  OuQuitRound 'Q1' 'a row' 'the tray menu' 9000
+  # 7 s: the quit comes about 2 s after the open began to wait (the tray menu), which leaves the exit's 10 s five
+  # seconds for Windows to start the program once the file is let go.
+  OuQuitRound 'Q1' 'a row' 'the tray menu' 7000
   PfStart -Script (DumpScript 500 25 3000); WaitRows 'Rows' 6 | Out-Null; ParkMouse
   OuQuitRound 'Q2' 'a row' 'a request to close' 8000 'plain'
   if (-not (PfAlive)) { PfStart -Script (DumpScript 500 25 3000) }
