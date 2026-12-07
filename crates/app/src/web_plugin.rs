@@ -260,6 +260,8 @@ pub(crate) struct Laps {
 
 impl Laps {
     pub(crate) fn new() -> Self {
+        #[cfg(debug_assertions)]
+        test_hold_browser("start");
         Self {
             at: std::time::Instant::now(),
             took: Vec::new(),
@@ -271,7 +273,9 @@ impl Laps {
         let now = std::time::Instant::now();
         self.took
             .push((what, (now - self.at).as_secs_f32() * 1000.0));
-        self.at = now;
+        #[cfg(debug_assertions)]
+        test_hold_browser(what);
+        self.at = std::time::Instant::now();
     }
 
     pub(crate) fn total(&self) -> u32 {
@@ -285,6 +289,27 @@ impl Laps {
             .map(|(what, ms)| format!("{what}={ms:.0}"))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+}
+
+/// Debug builds, `PECOFENCE_TEST_HOLD_AFTER=<step>:<ms>`: when that step of a page's set-up has
+/// ended (`start`: before the first), every process of the browser stands still for so long:
+/// the steps after it show in the log which of them wait for the browser.
+#[cfg(debug_assertions)]
+fn test_hold_browser(step: &str) {
+    let Ok(wanted) = pecofence_core::brand::var("PECOFENCE_TEST_HOLD_AFTER") else {
+        return;
+    };
+    let Some((name, ms)) = wanted.split_once(':') else {
+        return;
+    };
+    if name == step {
+        let ms = ms.parse().unwrap_or(500);
+        let held = pecofence_platform::process::test_hold_descendants(
+            "msedgewebview2.exe",
+            std::time::Duration::from_millis(ms),
+        );
+        tracing::debug!(step, ms, held, "test: the browser's processes stand still");
     }
 }
 

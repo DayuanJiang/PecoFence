@@ -631,6 +631,50 @@ fn processes() -> Vec<(u32, u32, String)> {
 }
 
 /// The process named `exe` (in lowercase) that this process started, if one runs.
+/// Debug builds, for tests: every process named `exe` that descends from this one stands still
+/// for `hold` (suspended at once, resumed by a thread of its own). Returns how many.
+#[cfg(debug_assertions)]
+pub fn test_hold_descendants(exe: &str, hold: std::time::Duration) -> usize {
+    windows_core::link!("ntdll.dll" "system" fn NtSuspendProcess(process: HANDLE) -> i32);
+    windows_core::link!("ntdll.dll" "system" fn NtResumeProcess(process: HANDLE) -> i32);
+    const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
+    let all = processes();
+    let mut ours = vec![current_pid()];
+    let mut held = Vec::new();
+    // Parents come before their children often, not always: until nothing new is found.
+    loop {
+        let before = ours.len();
+        for (pid, parent, name) in &all {
+            if ours.contains(parent) && !ours.contains(pid) {
+                ours.push(*pid);
+                if name.eq_ignore_ascii_case(exe) {
+                    // SAFETY: plain FFI calls; the handle is closed by the thread below.
+                    let h = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, false, *pid) };
+                    if !h.0.is_null() {
+                        unsafe { NtSuspendProcess(h) };
+                        held.push(h.0 as usize);
+                    }
+                }
+            }
+        }
+        if ours.len() == before {
+            break;
+        }
+    }
+    let n = held.len();
+    std::thread::spawn(move || {
+        std::thread::sleep(hold);
+        for h in held {
+            // SAFETY: handles opened above, used by this thread alone from here on.
+            unsafe {
+                NtResumeProcess(HANDLE(h as _));
+                let _ = CloseHandle(HANDLE(h as _));
+            }
+        }
+    });
+    n
+}
+
 pub fn child_process(exe: &str) -> Option<u32> {
     let ours = current_pid();
     let mut all = processes().into_iter();

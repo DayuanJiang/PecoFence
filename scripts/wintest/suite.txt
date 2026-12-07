@@ -741,6 +741,8 @@ plugin-question-looks 2 manual debug  plugin-question-looks.ps1
 dialogs-second-monitor 3 manual debug dialogs-second-monitor.ps1
 # The desktop anchor looks at every top-level window at each change of the window in front: 200 windows of a helper whose thread takes no message, one of them over a fence, thirty changes: the UI thread takes every message (round 2026-12-07: a record of 335 ms named that look; it took 5 ms of it).
 anchor-deaf-windows 2 ec2   release anchor-deaf-windows.ps1
+# Which steps of the Settings page's set-up wait for the browser: a debug build has the browser's processes stand still for 0.5 s after each of the nine steps in turn, the window open and closed while it loads; the keyboard's hand-over is the one that waits, and another step that begins to wait fails the line (round 2026-12-08: a guest's record of 398 ms with 199 ms in the background colour and 154 ms in the navigation; neither waits for the browser).
+page-steps-held    3   ec2    debug   page-steps-held.ps1
 # No call into Windows' window manager per frame: SetTimer and the other calls of pecofence.exe counted during a roll, an expansion under the pointer, a scroll and a drag (round 2026-12-08: two SetTimer per drawn surface and one per step of the shadow made single frames of 15 to 22 ms on the owner's PC with its display on); the GPU trim and the idle trim still come 3 s and 30 s after the last draw.
 frame-calls        2   ec2    release frame-calls.ps1
 # The hang watch takes the UI thread's stack halfway to the limit too: a stall of 450 ms by the test script has both stacks in its record (round 2026-12-07: the stack at the limit named what ran after a stall of 335 ms).
