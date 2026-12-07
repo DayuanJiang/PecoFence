@@ -93,6 +93,11 @@ function SgCliEnd($c, [int]$sec = 30) {
 }
 function SgStalls() { return @(SgLog | ForEach-Object { if ($_ -match 'UI thread responding again ms=(\d+)') { [int]$Matches[1] } }) }
 
+# A box's first start of PecoFence and of the command line program takes seconds (nothing of them is in memory yet):
+# one start and two calls before the timed ones, so that a hold of HoldMs is still on when the calls are made.
+if (PfAlive) { PfQuit }
+PfStart -Lang ''; $null = SgDone; foreach ($w in 1, 2) { $null = SgCliEnd (SgCli 'warm' @('fence', 'list')) }; PfQuit
+
 foreach ($stage in 'desktop', 'wallpaper') {
   if ($Part -match 'Q') {
     Case "Q the session ends while the start waits for the $stage"
@@ -126,10 +131,16 @@ foreach ($stage in 'desktop', 'wallpaper') {
   }
   if ($Part -match 'C') {
     Case "C commands, a hotkey and new files while the start waits for the $stage"
+    # Another program's window is in front when the hotkey is pressed, as on a PC in use.
+    # (A real click brings it there. With a window of Windows' own shell in front, Start or Search, which also has the
+    # keyboard on a box just signed in, no Peek gets the keyboard, pressed after the start or during it; 0.5.5 alike.)
+    CloseWindows; Start-Process notepad.exe -WorkingDirectory C:\pf; Start-Sleep -Seconds 2
+    $nh = @(Get-Process notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1 | ForEach-Object { $_.MainWindowHandle })
+    if ($nh.Count) { TitleClick $nh[0] }
     $b = SgBegin $stage $HoldMs "c-$stage"
     $c1 = SgCli 'a' @('fence', 'create', '--title', 'SgA', '--rect', '100,500,300,200'); Start-Sleep -Milliseconds 250
     $c2 = SgCli 'b' @('fence', 'create', '--title', 'SgB', '--rect', '450,500,300,200'); Start-Sleep -Milliseconds 250
-    PeekKey; Start-Sleep -Milliseconds 250
+    $fgAsked = Fg; PeekKey; Start-Sleep -Milliseconds 250
     [IO.File]::WriteAllText("$PfDesk\sg-new1.txt", 'n1'); [IO.File]::WriteAllText("$PfDesk\sg-new2.txt", 'n2')
     $s = (New-Object -ComObject WScript.Shell).CreateShortcut("$PfDesk\sg-new3.lnk"); $s.TargetPath = "$env:WINDIR\System32\mspaint.exe"; $s.Save()
     Start-Sleep -Milliseconds 250
@@ -139,8 +150,10 @@ foreach ($stage in 'desktop', 'wallpaper') {
     $done = SgDone
     $peek = $false; for ($i = 0; $i -lt 60 -and -not $peek; $i++) { $peek = SgPeekOn; if (-not $peek) { Start-Sleep -Milliseconds 50 } }
     Start-Sleep -Milliseconds 800
+    $fgPeek = Fg
     [G]::Press(0x1B); Start-Sleep -Milliseconds 1500
-    $peekAgain = SgPeekOn; if ($peekAgain) { [G]::Press(0x1B); Start-Sleep -Milliseconds 800 }
+    # Still open: Esc went to another window. The hotkey closes it then.
+    $peekLeft = SgPeekOn; if ($peekLeft) { PeekKey; Start-Sleep -Milliseconds 800 }
     Start-Sleep -Seconds 3
     $fences = @(PfJson fence list)
     $nA = @($fences | Where-Object { $_.title -eq 'SgA' }).Count; $nB = @($fences | Where-Object { $_.title -eq 'SgB' }).Count
@@ -150,17 +163,20 @@ foreach ($stage in 'desktop', 'wallpaper') {
     $kept = @($log -match 'start: a command, a hotkey or a click on the tray icon came before').Count
     $fsKept = @($log -match 'start: folder changes came before').Count
     $taken = @($log -match 'start: what came before the fence windows were made is taken up now').Count
+    $peekOns = @($log -match 'pecofence::anchor: peek on ').Count
     $own = if ("$done" -match ' ms=(\d+)') { [int]$Matches[1] } else { -1 }
     $stalls = SgStalls
-    $row = "C $stage (hold: $(SgHold $b)) | in the wait when the last call was made: $stillWaiting | fence create SgA: exit $($r1.code) after $($r1.ms) ms; SgB: exit $($r2.code) after $($r2.ms) ms; fence list: exit $($r3.code) after $($r3.ms) ms, it lists $(@($listed | Where-Object { $_ -match '^Sg' }) -join ' then ') | fences afterwards: SgA x$nA, SgB x$nB | Peek open after the start: $peek, again after Esc: $peekAgain | new files: $($new -join ', ') | kept: $kept messages, $fsKept folder batch, taken up $taken time | start's own time $own ms, hang records: $(if ($stalls.Count) { $stalls -join ', ' } else { 'none' })"
+    $row = "C $stage (hold: $(SgHold $b)) | in the wait when the last call was made: $stillWaiting | fence create SgA: exit $($r1.code) after $($r1.ms) ms; SgB: exit $($r2.code) after $($r2.ms) ms; fence list: exit $($r3.code) after $($r3.ms) ms, it lists $(@($listed | Where-Object { $_ -match '^Sg' }) -join ' then ') | fences afterwards: SgA x$nA, SgB x$nB | in front when the hotkey was pressed: $fgAsked | Peek open after the start: $peek, opened $peekOns time, in front then: $fgPeek, still open after Esc: $peekLeft | new files: $($new -join ', ') | kept: $kept messages, $fsKept folder batch, taken up $taken time | start's own time $own ms, hang records: $(if ($stalls.Count) { $stalls -join ', ' } else { 'none' })"
     Log $row; $script:SgRows += $row
     Check "C $stage everything was asked while the start was in the wait" ($b.inWait -and $stillWaiting -and $kept -ge 2) "in the wait: $($b.inWait), still at the last call: $stillWaiting; kept lines: $kept"
     Check "C $stage each command line call is answered once the windows are made (exit 0)" ($r1.code -eq 0 -and $r2.code -eq 0 -and $r3.code -eq 0) "SgA: $($r1.code) after $($r1.ms) ms [$($r1.short)]; SgB: $($r2.code) after $($r2.ms) ms; list: $($r3.code) after $($r3.ms) ms"
     Check "C $stage the two fences are made once each, and the list that was asked last has both, in order" ($nA -eq 1 -and $nB -eq 1 -and (@($listed | Where-Object { $_ -match '^Sg' }) -join ',') -eq 'SgA,SgB') "afterwards SgA x$nA, SgB x$nB; the list call printed: $(@($listed) -join ', ')"
-    Check "C $stage the Peek opens once, after the start" ($peek -and -not $peekAgain) "open after the start: $peek; open again after Esc: $peekAgain"
+    Check "C $stage the Peek opens once, after the start" ($peek -and $peekOns -eq 1) "open after the start: $peek; opened $peekOns time"
+    Check "C $stage the Peek has the keyboard though another program's window was in front, and Esc closes it" ($fgAsked -match 'Notepad' -and $fgPeek -match 'PecoFence' -and -not $peekLeft) "in front when the hotkey was pressed: $fgAsked; with the Peek open: $fgPeek; still open after Esc: $peekLeft"
     Check "C $stage the files that arrived, and the nine that were there, have one item each in a fence" (@(($new + $old) | Where-Object { $_ -match ' x\d' -or $_ -match '=$' }).Count -eq 0 -and $fsKept -ge 1) "new: $($new -join ', '); there before: $($old -join ', '); folder batch kept: $fsKept"
     Check "C $stage the UI thread answered throughout and the start's own time is under 1 s" ($stalls.Count -eq 0 -and $own -ge 0 -and $own -lt 1000) "own $own ms; hang records: $($stalls -join ', ')"
     PfQuit
+    CloseWindows
   }
 }
 if ($Part -match 'R') {
