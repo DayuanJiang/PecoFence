@@ -156,6 +156,11 @@ impl App {
     /// After tabs/fences were added, removed, merged or split: create/destroy windows, put new
     /// ones into the desktop z-band and show them.
     pub(super) fn resync_windows(&mut self) {
+        // A start that waits for its reads makes every window itself when they are in.
+        if self.start_waits_for_reads() {
+            tracing::debug!("fence windows left to the start, which waits for its reads");
+            return;
+        }
         let before: Vec<HWND> = self.fences.values().map(|w| w.hwnd()).collect();
         self.sync_fence_windows();
         // A deleted script fence (or one switched off) ends its streaming script now.

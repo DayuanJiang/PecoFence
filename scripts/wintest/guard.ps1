@@ -7,6 +7,9 @@
 # PecoFence's own start is judged by its line "startup done ms=N" against $GuardStartMs (1 s; a
 # start takes 0.2 to 0.45 s, the first one on a box fresh from its image more): the hang watch
 # runs from 0.05 s into the start, and a start slower than $GuardMs is no frozen window.
+# A start that waits for a disk or for Explorer does so with the message loop running and goes on
+# in a later message: the line's ms= is the start's own time on the UI thread, every stretch of it,
+# and a hang record that ends before the line is one of those stretches.
 # A steps file that stalls the UI thread on purpose marks the stretch in which it does: PfStallBegin
 # 'why' before the steps that crash, hang or hold something the UI thread waits for, PfStallEnd
 # after them. A stall or a slow command that begins inside a marked stretch is logged with the
@@ -164,6 +167,25 @@ function GuardFindings() {
       # The start itself: the record holds the line "startup done" and ends with the start
       # (the UI thread answers within $GuardMs of it). The start's own time is judged below.
       if ($start -ge 0 -and $total -ne '?' -and [int]$total -le $start + $GuardMs) { continue }
+      # A start that has to wait for a disk or for Explorer hands the wait to the message loop and
+      # goes on in a later message (the reads of the desktop and the wallpaper, Windows' icon
+      # places): a record that ends before the process wrote "startup done" is a stretch of the
+      # start. Every such stretch is in the time that line names (ms=: the start's own time on the
+      # UI thread; waited_ms=: how long the loop ran meanwhile), which is judged below. A start
+      # that never writes the line keeps its records as findings.
+      if ($start -lt 0 -and $total -ne '?') {
+        $inStart = $false
+        for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 4000); $b--) {
+          if ($lines[$b] -match ': startup done ms=') { break }
+          if ($lines[$b] -match 'hang watch started') { $inStart = $true; break }
+        }
+        $doneLater = $false
+        for ($j = $i + 1; $inStart -and $j -lt [Math]::Min($i + 4000, $lines.Count); $j++) {
+          if ($lines[$j] -match 'hang watch started') { break }
+          if ($lines[$j] -match ': startup done ms=') { $doneLater = $true; break }
+        }
+        if ($doneLater) { continue }
+      }
       # The test boxes' software renderer right after a start (see the head of this file).
       if ($total -ne '?' -and [int]$total -le $GuardWarpMs -and $warp) {
         $key = "$(("$l" -split '\.')[0]) $total"

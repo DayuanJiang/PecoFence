@@ -422,19 +422,58 @@ struct BesideDrop {
     claimed: Vec<PathBuf>,
 }
 
-/// What the start still has to do from the moment the fences show (`App::finish_start`), kept
-/// while that moment waits for Explorer's answer about Windows' icon places.
+/// What the start still has to do from the desktop sync on (`App::start_goes_on`), kept while
+/// it waits, with the message loop running, for the reads of the desktop and the wallpaper and
+/// then for Explorer's answer about Windows' icon places.
 struct StartRest {
     args: Args,
     started: Instant,
     after_explorer_s: Option<f64>,
-    startup_snapshot: Option<wallpaper::WallpaperSnapshot>,
     desktops_differ: Rc<Cell<bool>>,
-    /// Since when the fences wait for that answer; None: they showed within `create`.
-    waited: Option<Instant>,
+    /// The desktop as a thread has been reading it since the start began; the sync takes it.
+    read: Option<sync::StartRead>,
+    /// The wallpaper, read and decoded by a thread; taken when the fence windows are made.
+    backdrops: Option<StartupBackdrops>,
+    startup_snapshot: Option<wallpaper::WallpaperSnapshot>,
+    /// When the start first asked whether the desktop's read is in, and the wallpaper's.
+    desktop_asked: Option<Instant>,
+    wallpaper_asked: Option<Instant>,
+    /// Since when the start waits with the message loop running; None: it runs.
+    waits: Option<Instant>,
+    /// How long it has waited so in all: not the start's own time.
+    waited: Duration,
+    /// The desktop is synced (`read` is taken then) and the fence windows are made.
+    filed: bool,
+    /// The fences waited for Windows' icon places (`startup done` was written before).
+    places_waited: bool,
+    /// Commands or requests came while the start waited for its reads: they are taken up when
+    /// the desktop is filed (`App::start_holds`).
+    held: bool,
+    /// So did a batch of folder changes (with its `desktop` flag, see `on_fs_batch`).
+    fs_again: Option<bool>,
+    /// Tells the two reader threads which window to wake when they are done.
+    wake: sync::StartWake,
     /// The Store edition's own layout of before, when it was saved last (`shared_folder.rs`).
     store_first: Option<pecofence_core::found_layout::Candidate>,
 }
+
+impl StartRest {
+    /// The start's own time on the UI thread so far, in ms.
+    fn own_ms(&self) -> u64 {
+        let waiting = self.waits.map_or(Duration::ZERO, |since| since.elapsed());
+        self.started
+            .elapsed()
+            .saturating_sub(self.waited + waiting)
+            .as_millis() as u64
+    }
+}
+
+/// How long the start waits on the UI thread for its reads (`App::start_read_in`): they are
+/// in by then on a PC at rest.
+const START_READS_ON_UI: Duration = Duration::from_millis(30);
+/// Looks whether the start's reads are in (`App::start_reads_tick`).
+const TIMER_START_READS: usize = 172;
+const START_READS_TICK_MS: u32 = 10;
 
 pub struct Args {
     pub light: bool,
@@ -1248,8 +1287,15 @@ impl App {
             accent.as_ref(),
         );
         // Decoded on a worker while the rest of startup runs; in place before the first fence.
-        let mut startup_backdrops =
-            StartupBackdrops::start(&theme, args.wallpaper_override.as_deref());
+        let start_wake = sync::StartWake::default();
+        let startup_backdrops = StartupBackdrops::start(
+            &theme,
+            args.wallpaper_override.as_deref(),
+            start_wake.clone(),
+        );
+        // The desktop is listed, and the targets of its new shortcuts are read, on a thread
+        // as well: the sync takes them when the start gets there.
+        let start_read = sync::StartRead::begin(&state, start_wake.clone());
 
         let queue = CommandQueue::new();
         // Whether a virtual-desktop switch can change the picture (see `sync_desktops_differ`).
@@ -1744,6 +1790,13 @@ impl App {
                                         && let Some(app) = guard.as_mut()
                                     {
                                         app.icons_answer_tick(false);
+                                    }
+                                }
+                                TIMER_START_READS => {
+                                    if let Ok(mut guard) = cell.try_borrow_mut()
+                                        && let Some(app) = guard.as_mut()
+                                    {
+                                        app.start_reads_tick();
                                     }
                                 }
                                 TIMER_IDLE_TRIM => {
@@ -2938,7 +2991,205 @@ impl App {
         });
         window::set_timer(control, TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
         window::set_timer(control, TIMER_IDLE_TRIM, IDLE_TRIM_MS);
-        // Initial desktop sync + windows.
+        // What is left of the start needs the desktop's listing and the wallpaper, which two
+        // threads have been reading since the start began: it goes on when they are in.
+        let rest = StartRest {
+            args,
+            started,
+            after_explorer_s,
+            desktops_differ,
+            read: Some(start_read),
+            backdrops: Some(startup_backdrops),
+            startup_snapshot: None,
+            desktop_asked: None,
+            wallpaper_asked: None,
+            waits: None,
+            waited: Duration::ZERO,
+            filed: false,
+            places_waited: false,
+            held: false,
+            fs_again: None,
+            wake: start_wake,
+            store_first: store_first.flatten(),
+        };
+        app.start_goes_on(rest);
+        *cell.borrow_mut() = Some(app);
+        Ok(cell)
+    }
+
+    /// Takes the start as far as it goes without this thread waiting for a disk or for
+    /// Explorer: the desktop sync once the desktop is read, the fence windows once the
+    /// wallpaper is (`start_read_in`), then the fences' show, once Windows' icon places are
+    /// in (`windows_places_before_show`). Where it has to wait, the rest is kept in
+    /// `start_rest` and the message loop runs: `TIMER_START_READS` or `start_after_places`
+    /// come back here. The start stood in each of these waits on the UI thread: 0.8 s for one
+    /// shortcut's file and 1.3 to 1.8 s for the wallpaper's right after a sign-in, 1.5 s for
+    /// the places.
+    fn start_goes_on(&mut self, mut rest: StartRest) {
+        if let Some(since) = rest.waits.take() {
+            rest.waited += since.elapsed();
+        }
+        let control = self.control.hwnd();
+        let mut came = (false, None);
+        if !rest.filed {
+            // The sync runs while the wallpaper is still being decoded, as it always did.
+            let synced = rest.read.is_none();
+            if !self.start_read_in(&mut rest, synced) {
+                rest.wake.set(control);
+                rest.waits = Some(Instant::now());
+                self.start_rest = Some(rest);
+                window::set_timer(control, TIMER_START_READS, START_READS_TICK_MS);
+                return;
+            }
+            if !synced {
+                self.start_syncs(&mut rest);
+                return self.start_goes_on(rest);
+            }
+            window::kill_timer(control, TIMER_START_READS);
+            self.start_windows(&mut rest);
+            rest.filed = true;
+            came = (rest.held, rest.fs_again.take());
+            // 自由摆放 with no saved cells reads Windows' icon places: taken before the fences
+            // show, so the icons do not jump into them. Explorer answers within a few ms as a
+            // rule. When it does not (it is busy, or has no desktop yet at a sign-in), the
+            // fences wait for the answer, 1.5 s at most.
+            if self.windows_places_before_show() {
+                // What the start itself had to do is done; the line stands here so that its
+                // time is the start's own, and the fences' show gets a line of its own.
+                tracing::info!(
+                    ms = rest.own_ms(),
+                    waited_ms = rest.waited.as_millis() as u64,
+                    windows = self.fences.len(),
+                    icons_hidden = pecofence_platform::shell_icons::desktop_icons_hidden(),
+                    fences_wait = true,
+                    "startup done"
+                );
+                rest.places_waited = true;
+                rest.waits = Some(Instant::now());
+                self.start_rest = Some(rest);
+                self.start_catches_up(came);
+                return;
+            }
+        }
+        self.finish_start(rest);
+        self.start_catches_up(came);
+    }
+
+    /// Whether the start still waits for its reads with the message loop running. The desktop
+    /// is not filed and no fence has a window yet, so what comes meanwhile is not taken up
+    /// before that is done.
+    pub(super) fn start_waits_for_reads(&self) -> bool {
+        self.start_rest.as_ref().is_some_and(|rest| !rest.filed)
+    }
+
+    /// Commands, requests of other programs and results of our own threads that come while
+    /// the start waits for its reads stay where they are queued: they waited in the message
+    /// queue while the start kept this thread, and are taken up in the same order now
+    /// (`start_catches_up`).
+    fn start_holds(&mut self) -> bool {
+        let Some(rest) = self.start_rest.as_mut().filter(|rest| !rest.filed) else {
+            return false;
+        };
+        if !rest.held {
+            tracing::info!(
+                "start: commands or requests came before the start's reads are in; they wait for the desktop to be filed"
+            );
+        }
+        rest.held = true;
+        true
+    }
+
+    /// As `start_holds`, for a batch of folder changes (`on_fs_batch`): the changes stay
+    /// pending, and the batch is taken up when the desktop is filed.
+    pub(super) fn start_holds_fs(&mut self, desktop: bool) -> bool {
+        let Some(rest) = self.start_rest.as_mut().filter(|rest| !rest.filed) else {
+            return false;
+        };
+        if rest.fs_again.is_none() {
+            tracing::info!(
+                desktop,
+                "start: folder changes came before the start's reads are in; the batch waits for the desktop to be filed"
+            );
+        }
+        rest.fs_again = Some(rest.fs_again.unwrap_or(false) | desktop);
+        true
+    }
+
+    /// What came while the start waited for its reads (`start_holds`, `start_holds_fs`) is
+    /// taken up, the desktop being filed and the fence windows made.
+    fn start_catches_up(&mut self, (held, fs_again): (bool, Option<bool>)) {
+        if held {
+            self.process_commands();
+        }
+        if let Some(desktop) = fs_again {
+            self.on_fs_batch(desktop);
+        }
+    }
+
+    /// Whether one of the start's two reads is in: the desktop's listing with the new
+    /// shortcuts' targets (`sync::StartRead`), which the sync needs, or with `wallpaper` the
+    /// wallpaper, read and decoded, which the fence windows need (`StartupBackdrops`; an
+    /// Explorer that does not answer the wallpaper's question within 150 ms is not waited
+    /// for, as before: the fences then start on the plain backdrop). The first time this
+    /// thread gives the read `START_READS_ON_UI`, which is all the desktop needs on a PC at
+    /// rest. However long it takes after that, the start waits for it as it always did,
+    /// with the message loop running now.
+    fn start_read_in(&mut self, rest: &mut StartRest, wallpaper: bool) -> bool {
+        let slot = if wallpaper {
+            &mut rest.wallpaper_asked
+        } else {
+            &mut rest.desktop_asked
+        };
+        let first = slot.is_none();
+        let asked = *slot.get_or_insert_with(Instant::now);
+        let ready = |rest: &mut StartRest| {
+            if wallpaper {
+                (rest.backdrops.as_mut()).is_none_or(|backdrops| backdrops.settled(asked))
+            } else {
+                rest.read.as_ref().is_none_or(|read| read.done())
+            }
+        };
+        let mut is_in = ready(rest);
+        while first && !is_in && asked.elapsed() < START_READS_ON_UI {
+            std::thread::sleep(Duration::from_millis(2));
+            is_in = ready(rest);
+        }
+        let since_asked_ms = asked.elapsed().as_millis() as u64;
+        match (wallpaper, is_in) {
+            (false, false) if first => tracing::info!(
+                "start: the desktop is not read yet; the start goes on when it is, the UI thread does not wait"
+            ),
+            (true, false) if first => tracing::info!(
+                "start: the wallpaper is not read yet; the start goes on when it is, the UI thread does not wait"
+            ),
+            (false, true) if !first => tracing::info!(
+                since_asked_ms,
+                "start: the desktop's read is in, the start goes on"
+            ),
+            (true, true) if !first => tracing::info!(
+                since_asked_ms,
+                "start: the wallpaper is in, the start goes on"
+            ),
+            _ => {}
+        }
+        is_in
+    }
+
+    /// `TIMER_START_READS`: looks again whether the start's reads are in.
+    fn start_reads_tick(&mut self) {
+        match self.start_rest.take_if(|rest| !rest.filed) {
+            Some(rest) => self.start_goes_on(rest),
+            // Not waiting for the reads (any more): nothing to look for.
+            None => window::kill_timer(self.control.hwnd(), TIMER_START_READS),
+        }
+    }
+
+    /// The start's desktop sync, with what the read of the desktop brought.
+    fn start_syncs(&mut self, rest: &mut StartRest) {
+        let app = self;
+        // The listing and the targets of the new shortcuts come from the thread that read
+        // them; a read that had no thread is made here.
+        app.take_start_read(rest.read.take());
         app.sync_desktop_if_available("startup");
         // A folder on a share is not read here: at a sign-in while its server is off, each such
         // folder kept the start waiting until the network gave up, before any fence showed
@@ -2966,22 +3217,32 @@ impl App {
                 Self::post_job(&jobs, control, job);
             });
         }
-        let mut startup_snapshot = None;
-        match startup_backdrops.finish(&app.ctx.theme.borrow(), app.control.hwnd()) {
-            Some(Ok((backdrops, snapshot, signature))) => {
+    }
+
+    /// The start's fence windows, on the wallpaper that was read for them.
+    fn start_windows(&mut self, rest: &mut StartRest) {
+        let app = self;
+        let args = &rest.args;
+        match rest.backdrops.take().map(|mut backdrops| {
+            let taken = backdrops.finish(&app.ctx.theme.borrow(), app.control.hwnd());
+            (taken, backdrops)
+        }) {
+            Some((Some(Ok((backdrops, snapshot, signature))), _)) => {
                 *app.ctx.backdrops.borrow_mut() = backdrops.clone();
                 app.wallpaper_cache.insert(signature.clone(), backdrops);
                 app.wallpaper_sig = Some(signature);
-                startup_snapshot = Some(snapshot);
+                rest.startup_snapshot = Some(snapshot);
             }
-            Some(Err(error)) => {
+            Some((Some(Err(error)), _)) => {
                 tracing::warn!(%error, "wallpaper unavailable at startup; solid backdrop");
             }
-            // Explorer is slow to answer: the fences go up now, the glass follows.
-            None => {
-                startup_backdrops.generation = app.wallpaper_cache.generation();
-                app.startup_backdrops = Some(startup_backdrops);
+            // Explorer is slow to answer, or the wallpaper took too long to read: the fences
+            // go up now, the glass follows.
+            Some((None, mut backdrops)) => {
+                backdrops.generation = app.wallpaper_cache.generation();
+                app.startup_backdrops = Some(backdrops);
             }
+            None => {}
         }
         app.sync_fence_windows();
         if app.state.first_run {
@@ -2999,37 +3260,6 @@ impl App {
                 .unwrap_or((400, 300));
             app.create_portal(PathBuf::from(folder), cx, cy, None);
         }
-        // 自由摆放 with no saved cells reads Windows' icon places: taken before the fences show,
-        // so the icons do not jump into them. Explorer answers within a few ms as a rule. When
-        // it does not (it is busy, or has no desktop yet at a sign-in), the rest of the start
-        // waits for the answer, 1.5 s at most, without this thread: it stood in that wait
-        // before, with the tray icon and the command line unanswered.
-        let mut rest = StartRest {
-            args,
-            started,
-            after_explorer_s,
-            startup_snapshot,
-            desktops_differ,
-            waited: None,
-            store_first: store_first.flatten(),
-        };
-        if app.windows_places_before_show() {
-            // What the start itself had to do is done; the line stands here so that its
-            // time is the start's own, and the fences' show gets a line of its own.
-            tracing::info!(
-                ms = started.elapsed().as_millis() as u64,
-                windows = app.fences.len(),
-                icons_hidden = pecofence_platform::shell_icons::desktop_icons_hidden(),
-                fences_wait = true,
-                "startup done"
-            );
-            rest.waited = Some(Instant::now());
-            app.start_rest = Some(rest);
-        } else {
-            app.finish_start(rest);
-        }
-        *cell.borrow_mut() = Some(app);
-        Ok(cell)
     }
 
     /// The start from the moment the fences show: at once in `create`, or when Explorer has
@@ -3043,6 +3273,8 @@ impl App {
             desktops_differ,
             waited,
             store_first,
+            places_waited,
+            ..
         } = rest;
         let app = self;
         if let Some(a) = app.anchor.borrow_mut().as_mut() {
@@ -3180,19 +3412,24 @@ impl App {
                 window::set_timer(app.control.hwnd(), TIMER_TEST, 50);
             }
         }
-        match waited {
-            None => tracing::info!(
-                ms = started.elapsed().as_millis() as u64,
+        // `ms`: the start's own time on this thread; `waited_ms`: how long it waited meanwhile
+        // for a disk or for Explorer with the message loop running.
+        let own_ms = started.elapsed().saturating_sub(waited).as_millis() as u64;
+        if places_waited {
+            tracing::info!(
+                ms = own_ms,
+                waited_ms = waited.as_millis() as u64,
+                windows = app.fences.len(),
+                "start: the fences show, after the wait for the Windows desktop's icon places"
+            );
+        } else {
+            tracing::info!(
+                ms = own_ms,
+                waited_ms = waited.as_millis() as u64,
                 windows = app.fences.len(),
                 icons_hidden = pecofence_platform::shell_icons::desktop_icons_hidden(),
                 "startup done"
-            ),
-            Some(since) => tracing::info!(
-                ms = started.elapsed().as_millis() as u64,
-                waited_ms = since.elapsed().as_millis() as u64,
-                windows = app.fences.len(),
-                "start: the fences show, after the wait for the Windows desktop's icon places"
-            ),
+            );
         }
         app.begin_usage(&args, after_explorer_s);
         // The first item menu would load every installed program's menu extensions while the
@@ -3506,6 +3743,9 @@ impl App {
 
     /// Drains and executes queued commands. Loops because handlers may enqueue more.
     pub fn process_commands(&mut self) {
+        if self.start_holds() {
+            return;
+        }
         self.check_cut_clipboard();
         self.drain_fileops();
         self.drain_launches();

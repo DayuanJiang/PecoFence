@@ -1555,6 +1555,12 @@ impl AppState {
     /// The fences the files of a running paste or drop go to (the App's pending routes), named
     /// before a sync: a new desktop file among them is put into its fence by that sync itself.
     /// It was first filed by the rules (into 「桌面」, mostly) and moved from there right after.
+    /// The keys of the desktop files and folders PecoFence has a record of: what the start's
+    /// read of the desktop (`sync::StartRead`) need not read targets or names for.
+    pub fn known_keys(&self) -> HashSet<ItemKey> {
+        self.catalog.keys().cloned().collect()
+    }
+
     pub fn set_routes_for_new(&mut self, routes: HashMap<ItemKey, FenceId>) {
         self.routes_for_new = routes;
     }
@@ -1620,10 +1626,11 @@ impl AppState {
         let lower = entry.file_name.to_lowercase();
         if lower.ends_with(".lnk") {
             // The target read off the UI thread when there is one (the App keeps a new
-            // shortcut out of its syncs until then, `hold_unread_shortcuts`); read here at
-            // the start and for a shortcut that waited too long.
-            let known =
-                crate::app::lnk_targets::known(&entry.path.to_string_lossy(), Some(entry.mtime));
+            // shortcut out of its syncs until then, `hold_unread_shortcuts`, and the start
+            // reads them on a thread, `sync::StartRead`); read here after an operation of our
+            // own and for a shortcut that waited too long, once.
+            let path = entry.path.to_string_lossy();
+            let known = crate::app::lnk_targets::known(&path, Some(entry.mtime));
             facts.shortcut_target = known.unwrap_or_else(|| {
                 let started = std::time::Instant::now();
                 crate::app::lnk_targets::test_slow_target();
@@ -1636,6 +1643,7 @@ impl AppState {
                         "a shortcut's target took long to read on the UI thread"
                     );
                 }
+                crate::app::lnk_targets::keep(&path, entry.mtime, target.clone());
                 target
             });
             facts.shortcut_target_ext = facts
@@ -1643,7 +1651,16 @@ impl AppState {
                 .as_deref()
                 .map(pecofence_core::rules::target_ext);
         } else if lower.ends_with(".url") {
-            facts.shortcut_target = shell::url_shortcut_target(&entry.path);
+            // As a .lnk: read off the UI thread when the file was held back for it or came
+            // with the start's read of the desktop, here otherwise.
+            let path = entry.path.to_string_lossy();
+            let known = crate::app::lnk_targets::known(&path, Some(entry.mtime));
+            facts.shortcut_target = known.unwrap_or_else(|| {
+                crate::app::lnk_targets::test_slow_target();
+                let target = shell::url_shortcut_target(&entry.path);
+                crate::app::lnk_targets::keep(&path, entry.mtime, target.clone());
+                target
+            });
             facts.shortcut_target_ext = Some(".url".into());
         }
         facts

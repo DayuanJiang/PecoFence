@@ -169,7 +169,7 @@ impl App {
     /// At startup, before the fences show (and Windows' icons are hidden): waits
     /// [`BEFORE_SHOW_ON_UI`] for a read in progress and takes its answer. True when Explorer
     /// has not answered by then: the caller keeps the rest of the start (`App::start_rest`),
-    /// which goes on when the answer is in or [`BEFORE_SHOW`] is over (`start_goes_on`). The
+    /// which goes on when the answer is in or [`BEFORE_SHOW`] is over (`start_after_places`). The
     /// UI thread waited the whole 1.5 s here.
     pub(super) fn windows_places_before_show(&mut self) -> bool {
         let Stage::Reading(since) = self.windows_places.state else {
@@ -201,16 +201,17 @@ impl App {
 
     /// The rest of the start that waited for Windows' icon places goes on: the fences show,
     /// with the places (`answered`) or, after [`BEFORE_SHOW`], without them.
-    fn start_goes_on(&mut self, answered: bool) {
-        let Some(rest) = self.start_rest.take() else {
+    fn start_after_places(&mut self, answered: bool) {
+        // A start that still waits for its reads has not asked for the places yet.
+        let Some(rest) = self.start_rest.take_if(|rest| rest.filed) else {
             return;
         };
         tracing::info!(
             answered,
-            waited_ms = rest.waited.map_or(0, |t| t.elapsed().as_millis()),
+            waited_ms = rest.waits.map_or(0, |since| since.elapsed().as_millis()),
             "free placement: Windows desktop read waited for before the fences show"
         );
-        self.finish_start(rest);
+        self.start_goes_on(rest);
     }
 
     /// `TIMER_WINDOWS_PLACES`: the worker's answer, or the end of the wait for it. 「桌面」 then
@@ -232,7 +233,7 @@ impl App {
                 let left = GIVE_UP.saturating_sub(since.elapsed()).as_millis() as u32;
                 window::set_timer(self.control.hwnd(), TIMER_WINDOWS_PLACES, left.max(1));
                 // The fences show without the places; the icons take them when the read comes.
-                self.start_goes_on(false);
+                self.start_after_places(false);
                 return;
             }
             None => {
@@ -257,7 +258,7 @@ impl App {
         let answered = matches!(next, Stage::Read(_));
         self.windows_places.state = next;
         self.arrange_desktop_fence();
-        self.start_goes_on(answered);
+        self.start_after_places(answered);
     }
 
     /// The places of the icons PecoFence knows, by item. Windows lists every desktop icon,
