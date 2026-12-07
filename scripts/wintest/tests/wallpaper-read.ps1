@@ -1,11 +1,11 @@
-# The wallpaper read (feedback #313, #315, #317, round 2026-12-07): a fence's background is a blurred
+# The wallpaper read (feedback #313, #317, round 2026-12-07): a fence's background is a blurred
 # copy of the wallpaper that PecoFence reads itself. Two states left it without one, or with the
 # wrong one:
 #   G  the file the picture was set from is gone (deleted, moved, a wallpaper program's temporary
-#      file); the desktop keeps showing Windows' copy. On Windows 11's generation every
+#      file); the desktop keeps showing Windows' copy. On Windows build 26100 every
 #      IDesktopWallpaper object made in that state turns Explorer's record of the picture over:
 #      every second read said "no picture" (the fences changed between the picture and the solid
-#      colour at every check: #315's flashing), and when Explorer drew the desktop again after
+#      colour at every check), and when Explorer drew the desktop again after
 #      such a read (PecoFence hides Windows' icons at its start) the desktop lost its picture.
 #      PecoFence reads the setting itself now and does not ask Explorer while the file is gone.
 #   P  a desktop that an earlier version's reads had left without its picture: Explorer's record
@@ -16,7 +16,7 @@
 #      could be brought into that state: PECOFENCE_TEST_NO_MONITOR_RECT makes the read go that way.
 #      The fences stood in the theme's solid colour (white in light mode); the monitors Windows
 #      lists are used now, with the picture of the setting.
-# The checks marked (new) fail on 0.5.5 on a box of Windows build 26100 (17763 and 20348 answer the
+# The checks marked (new) fail on 0.5.5 on a box of Windows build 26100 (17763, 19045 and 20348 answer the
 # same for a file that is gone, whatever is asked: G5 and P have nothing to show there); the others hold what
 # was right before. G1 and G5 are a pair: on 0.5.5 the desktop loses its picture in one of them,
 # by how many reads a box's timing puts before Windows' icons are hidden (G1 starts with
@@ -138,7 +138,7 @@ function WrGone() {
   Start-Sleep -Seconds 2
   $d2 = WrDesk
   Check 'G5 the desktop keeps its picture when Explorer''s record of it was off at the start' ((WrNear $d1 $refDesk) -and (WrNear $d2 $refDesk) -and (WrNear $f1 $refFence)) "the steps' object answered $($answers -join ', '); the desktop while PecoFence runs $($d1 -join ' '), after its end $($d2 -join ' '), the fence $($f1 -join ' ')"
-  Check 'G6 (new) the log says that the record was put back on' ($put -ge 1 -or $build -lt 19045) "lines: $put (Windows build $($build); older than 19045 has no such record to put back)"
+  Check 'G6 (new) the log says that the record was put back on' ($put -ge 1) "lines: $put (Windows build $($build))"
 }
 if ($Part -match 'G') { WrGone }
 

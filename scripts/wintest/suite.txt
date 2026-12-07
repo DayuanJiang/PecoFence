@@ -77,7 +77,7 @@ wallpaper-decode   2   ec2    release wallpaper-decode.ps1
 glass-device-lost  2   ec2    debug   glass-device-lost.ps1
 # Liquid Glass and the idle rebuild of the graphics device (2026-12-07, where the two changes above and idle-rebuild-held met): the device made ahead waits while the wallpaper's full pictures are decoded on a worker thread, then goes in; two rebuilds asked for by the test script, each a swap of about 15 ms with no window message of 50 ms.
 glass-idle-rebuild 2   ec2    release glass-idle-rebuild.ps1
-# The wallpaper read (feedback #313, #315, #317; round 2026-12-07): the file the picture was set from is gone (Explorer is not asked while it is, so the backdrop is not built again at every check and the desktop keeps its picture, also when Explorer's record of it was off at the start), and Explorer names no monitor with a rectangle (PECOFENCE_TEST_NO_MONITOR_RECT: the monitors Windows lists are used). G3, G4, G6 and M2 fail on 0.5.5 on a box of Windows 11's generation.
+# The wallpaper read (feedback #313, #317; round 2026-12-07): the file the picture was set from is gone (Explorer is not asked while it is, so the backdrop is not built again at every check and the desktop keeps its picture, also when Explorer's record of it was off at the start), and Explorer names no monitor with a rectangle (PECOFENCE_TEST_NO_MONITOR_RECT: the monitors Windows lists are used). G3, G4, G6 and M2 fail on 0.5.5 on a box of Windows 11's generation.
 wallpaper-read     4   ec2    release wallpaper-read.ps1
 explorer-drop      2   ec2    release explorer-busy.ps1              --var Part=drop
 explorer-quit      2   ec2    release explorer-busy.ps1              --var Part=quit

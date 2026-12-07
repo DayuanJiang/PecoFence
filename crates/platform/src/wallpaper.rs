@@ -648,14 +648,13 @@ fn count_pictures(monitors: &[MonitorWallpaper]) -> (u32, u32) {
 ///
 /// - The file the picture was set from is gone (deleted, moved, on a drive that is away; a
 ///   wallpaper program that set it from a temporary file). The desktop keeps showing Windows'
-///   copy. On Windows 11's generation (measured on build 26100; the log of feedback #315 has
-///   the same on Windows 10 build 19045, builds 17763 and 20348 do not do it) every
-///   `IDesktopWallpaper` object made in that state turns Explorer's own record of the picture
-///   over, off and on again: every second read said "no picture" (the fences changed between
-///   the picture and the solid colour at every check, which that report calls flashing), and
-///   when Explorer drew the desktop again after a read that left the record off (PecoFence
-///   hides Windows' icons at its start) the picture was gone from the desktop itself. So
-///   Explorer is not asked while that file is gone.
+///   copy. On Windows 11 24H2 (measured on build 26100; builds 17763, 19045 and 20348 answer
+///   the same every time and do not do it) every `IDesktopWallpaper` object made in that
+///   state turns Explorer's own record of the picture over, off and on again: every second
+///   read said "no picture" (the fences changed between the picture and the solid colour at
+///   every check), and when Explorer drew the desktop again after a read that left the
+///   record off (PecoFence hides Windows' icons at its start) the picture was gone from the
+///   desktop itself. So Explorer is not asked while that file is gone.
 /// - Explorer lists no monitor with a rectangle (feedback #317: every read for 21 hours, on a
 ///   PC with one monitor). There was nothing to build a backdrop from, and the fences stood in
 ///   the theme's solid colour.
