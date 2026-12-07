@@ -1306,6 +1306,7 @@ impl pecofence_plugin_host::Host for AppHost {
                     let at = (app.window_for(fence)).map_or(app.control.hwnd(), |w| w.hwnd());
                     Ok((app.launch_path(fence, &id)?, super::items::open_owner(at)))
                 })?;
+                let _under_way = super::items::OpenUnderWay::new();
                 let _sta = pecofence_platform::com::OleGuard::init();
                 let _loads = pecofence_platform::shell_menu::LoadWatch::new("Launch");
                 let began = Instant::now();
@@ -1331,6 +1332,7 @@ impl pecofence_plugin_host::Host for AppHost {
                         .map(|w| super::items::open_owner(w.hwnd())))
                 })?;
                 let owner = owner.as_ref().map(|o| o.hwnd());
+                let _under_way = super::items::OpenUnderWay::new();
                 let _sta = pecofence_platform::com::OleGuard::init();
                 let began = Instant::now();
                 let opened =

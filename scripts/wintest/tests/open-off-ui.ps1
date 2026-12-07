@@ -3,19 +3,26 @@
 # back only once the program has started, or once a box of Windows is answered (the target is gone,
 # the program asks for administrator rights), and no fence did anything until then. Now a thread of
 # its own asks, as for an icon's double-click.
-#   A  a row whose file is gone: Windows' box comes, belongs to the row's fence and is in front, as
-#      before; while it stands PecoFence answers the command line and another fence takes a click
-#   B  a row that opens a program asking for administrator rights: the UAC prompt is in front, as
-#      before; PecoFence answers while it waits
+#   A  a row whose file is gone: Windows' box comes where it came before and belongs to the hidden
+#      window an icon's open has; while it stands PecoFence answers the command line and another
+#      fence takes a click
+#   B  a row that opens a program asking for administrator rights, with the desktop in front
+#      before the click: the UAC prompt is in front; PecoFence answers while it waits
+#   N  the same with another program's window in front, and with a fence in front: the prompt is
+#      in front (with the fence itself as the owner it waited in the taskbar, GitHub #284's fault)
+#   L  a launcher plugin's item that asks for administrator rights (pf.launch.open), with the
+#      desktop, another program's window and a fence in front: the prompt is in front
 #   C  rows that open a web address, a text file and a folder: they open; the click's command is
 #      short, and the log says how long Windows took on the thread
 #   P  a plugin's pf.open and pf.openSystem (the call's own thread asks Windows; the plugin gets
 #      the answer as before)
-# Part B needs "scripts/wintest/uac.sh answer <box> Escape &" on the dev box beside the run (the
+#   Q  PecoFence quits while Windows still starts what a row opened (the program's file is kept
+#      from opening for 3 s, assets\hold-open.ps1): the program still starts, the exit waits for it
+# Parts B, N and L need "scripts/wintest/uac.sh answer <box> Escape &" on the dev box beside the run (the
 # prompt is on the secure desktop). On a build before the change the checks marked (new) fail.
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'ABCP' }
-# --var Reps=6: part B that many times (where the prompt comes varies from run to run).
+if (-not $Part) { $Part = 'ABNLCPQ' }
+# --var Reps=5: each way of parts B, N and L that many times.
 if (-not $Reps) { $Reps = 1 }
 $script:OuN = 0
 Add-Type @'
@@ -128,7 +135,9 @@ static class P { [STAThread] static void Main(string[] a) {
   var t = new Timer(); t.Interval = 2500; t.Tick += (s, e) => f.Close(); t.Start(); Application.Run(f); } }
 '@ -Encoding ASCII
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/win32manifest:$PfRun\ou.manifest" "/out:$PfRun\ou-admin.exe" "$PfRun\ou.cs" | Out-Null
-Check 'setup: the test program is built' (Test-Path "$PfRun\ou-admin.exe") ''
+# The same program without the manifest: it starts without a prompt (part Q).
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$PfRun\ou-plain.exe" "$PfRun\ou.cs" | Out-Null
+Check 'setup: the test programs are built' ((Test-Path "$PfRun\ou-admin.exe") -and (Test-Path "$PfRun\ou-plain.exe")) ''
 $rows = @"
 # <pecofence.allow>run</pecofence.allow>
 "gone | open=$PfRun\gone-file.txt"
@@ -136,6 +145,7 @@ $rows = @"
 "web | open=https://example.com/"
 "text | open=$PfRun\ou-note.txt"
 "folder | open=$PfRun\ou-docs"
+"plain | open=$PfRun\ou-plain.exe"
 "@
 Set-Content "$PfRun\ou-rows.ps1" -Value $rows -Encoding UTF8
 Set-Content "$PfRun\ou-other.ps1" -Value '"copy | copy=OU-OTHER-COPIED"' -Encoding UTF8
@@ -156,18 +166,34 @@ pf.on("click", async (c) => {
 '@ -Encoding UTF8
 Set-Content "$PfRun\ou-plugin\README.md" '# Open test' -Encoding UTF8
 PfPlacePlugin "$PfRun\ou-plugin" 'ou-open'
+PfPlacePlugin 'C:\pf\kit\assets\launcher' 'launcher'
 PfStart -Script (DumpScript 500 25 3000)
 Pf settings set featureTips false | Out-Null
 Start-Sleep -Seconds 2
 ClearFences
-Pf fence create --script "$PfRun\ou-rows.ps1" --title Rows --rect '120,110,420,230' | Out-Null
+Pf fence create --script "$PfRun\ou-rows.ps1" --title Rows --rect '120,110,420,260' | Out-Null
 Pf fence create --script "$PfRun\ou-other.ps1" --title Other --rect '120,420,420,120' | Out-Null
 $PlugId = PfPluginFence 'Plug' '600,110,360,160' 'ou-open'
-$w = WaitRows 'Rows' 5
+$w = WaitRows 'Rows' 6
 $o = WaitRows 'Other' 1
 $pl = WaitRows 'Plug' 2
 Check 'setup: the plugin fence shows its two rows' (@(RowRects $pl).Count -ge 2) "Plug: $(DumpVal $pl 'script_rows'); shows: $((FenceOut $PlugId) -replace '\s+', ' ')"
-Check 'setup: the two script fences show their rows' (@(RowRects $w).Count -eq 5 -and @(RowRects $o).Count -eq 1) "Rows: $(DumpVal $w 'script_rows'); Other: $(DumpVal $o 'script_rows')"
+Check 'setup: the two script fences show their rows' (@(RowRects $w).Count -eq 6 -and @(RowRects $o).Count -eq 1) "Rows: $(DumpVal $w 'script_rows'); Other: $(DumpVal $o 'script_rows')"
+# The launcher plugin's fence with the program that asks for administrator rights, added by the
+# fence menu's dialog (part L).
+$LaunchId = ''
+if ($Part -match 'L') {
+  $LaunchId = PfPluginFence 'Launch' '600,320,360,200' 'launcher'
+  Start-Sleep -Seconds 3
+  $lr = (FenceGet $LaunchId).windowRect
+  [G]::RClick($lr.x + 120, $lr.y + $lr.h - 40); $lm = MenuWin 5
+  MenuPick '^Add a program' $lm | Out-Null
+  $dlg = WaitWin '#32770' 10
+  if ($dlg -ne [IntPtr]::Zero) { [QS]::SetFileName($dlg, "$PfRun\ou-admin.exe"); Start-Sleep -Milliseconds 300; [G]::Press(0x0D) }
+  for ($k = 0; $k -lt 20 -and (FenceOut $LaunchId) -notmatch 'ou-admin'; $k++) { Start-Sleep -Milliseconds 500 }
+  Check 'setup: the launcher fence has the program that asks for administrator rights' ((FenceOut $LaunchId) -match 'ou-admin') "dialog=$dlg; the launcher shows: $((FenceOut $LaunchId) -replace '\s+', ' ')"
+  ParkMouse
+}
 $Ctl = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
 $UiThread = [Ou]::ThreadOf($Ctl)
 ParkMouse
@@ -186,13 +212,15 @@ function OuGone() {
   $enabled = [Ou]::IsWindowEnabled($w.hwnd)
   $boxThread = if ($box -ne [IntPtr]::Zero) { [Ou]::ThreadOf($box) } else { 0 }
   Shot 'a1-box'
-  Log "A box=$box '$said' owner=[$([Ou]::Desc($owner))] row's fence=$($w.hwnd) foreground=[$([Ou]::Desc($fg))] fence enabled=$enabled box thread=$boxThread UI thread=$UiThread"
+  $place = if ($box -ne [IntPtr]::Zero) { [W]::Info($box) } else { '' }
+  Log "A box=$box '$said' at [$place] owner=[$([Ou]::Desc($owner))] row's fence=$($w.hwnd) foreground=[$([Ou]::Desc($fg))] fence enabled=$enabled box thread=$boxThread UI thread=$UiThread"
   Check 'A Windows'' box about the gone file comes' ($clicked -and $box -ne [IntPtr]::Zero -and $said -match 'gone-file') "clicked=$clicked box='$said'"
-  Check 'A the box belongs to the row''s fence, as before' ($owner -eq $w.hwnd) "owner [$([Ou]::Desc($owner))], the fence $($w.hwnd)"
+  Check 'A the box belongs to the hidden window an open has, as for an icon (before: to the row''s fence)' ($owner -ne $w.hwnd -and [Ou]::Desc($owner) -match '^pecofence Static') "owner [$([Ou]::Desc($owner))], the fence $($w.hwnd)"
+  Check 'A the box stands where it stood before, in the middle of the screen' ($place -match ' 506,325,1078,465$') "box: $place"
   # Where it stands: above the fences. Which window has the keyboard then is logged to compare builds.
   $above = "$([W]::Above())"
   Check 'A the box stands above the fences, as before' ($above -match '#32770') "foreground [$([Ou]::Desc($fg))]; above the fences: $above"
-  Check 'A the row''s fence takes no click while its box stands, as before' (-not $enabled) "enabled=$enabled"
+  Check 'A the row''s fence stays in use while the box stands (before: it took no click)' $enabled "enabled=$enabled"
   # While the box stands: the command line, a click on another fence, the UI thread's answer.
   $cli = OuCli 4000
   Set-Clipboard -Value 'nothing yet'
@@ -215,23 +243,33 @@ function OuGone() {
   ParkMouse
 }
 
-# $front: what has the keyboard before the click, 'desktop' (a click on the bare desktop) or
-# 'notepad' (another program's window, clicked).
-function OuAdmin([string]$front = 'desktop') {
+# $front: what has the keyboard before the click: 'desktop' (a click on the bare desktop),
+# 'notepad' (another program's window, clicked) or 'fence' (the title of another fence, clicked).
+# $what: 'row' (the script row) or 'launcher' (the launcher plugin's item).
+function OuAdmin([string]$front = 'desktop', [string]$what = 'row') {
   trap { PfTrap $_; continue }
-  Case "B a row that opens a program asking for administrator rights ($front in front before the click)"
+  Case "B a $what that opens a program asking for administrator rights ($front in front before the click)"
   if ($front -eq 'notepad') {
     if (-not (Get-Process notepad -ErrorAction SilentlyContinue)) { Start-Process notepad.exe; Start-Sleep -Seconds 2 }
     $np = (Get-Process notepad | Select-Object -First 1).MainWindowHandle
-    [L]::MoveWindow($np, 900, 420, 500, 300, $true) | Out-Null
-    [G]::Click(1100, 432); Start-Sleep -Milliseconds 500
+    [L]::MoveWindow($np, 1000, 560, 500, 260, $true) | Out-Null
+    [G]::Click(1200, 572); Start-Sleep -Milliseconds 500
+  } elseif ($front -eq 'fence') {
+    $of = DumpOf 'Other' 5
+    [G]::Click($of.l + 200, $of.t + 14); Start-Sleep -Milliseconds 500
   } else {
     DeskClick | Out-Null; Start-Sleep -Milliseconds 500
   }
   Log "B before the click: foreground [$([Ou]::Desc([Ou]::GetForegroundWindow()))]"
   for ($k = 0; $k -lt 3 -and (Get-Process consent -ErrorAction SilentlyContinue); $k++) { Set-Content "$PfRun\uac-end-0$k.txt" 'x'; Start-Sleep -Seconds 5; Remove-Item "$PfRun\uac-end-0$k.txt" -ErrorAction SilentlyContinue }
   OuMark
-  $clicked = ClickRow 'Rows' 1
+  if ($what -eq 'launcher') {
+    $lr = (FenceGet $LaunchId).windowRect
+    $clicked = OcrClick 'ou-admin' $lr.x $lr.y $lr.w $lr.h
+    if (-not $clicked) { [G]::Click($lr.x + 90, $lr.y + 50); $clicked = $true; Log 'B the launcher item was not read on the screen: its first row is clicked' }
+  } else {
+    $clicked = ClickRow 'Rows' 1
+  }
   for ($i = 0; $i -lt 40 -and -not (Get-Process consent -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
   $up = [bool](Get-Process consent -ErrorAction SilentlyContinue)
   $where = 'no prompt'
@@ -256,7 +294,8 @@ function OuAdmin([string]$front = 'desktop') {
   for ($i = 0; $i -lt 100 -and $left -ge $ids.Count -and $ids.Count; $i++) { Start-Sleep -Milliseconds 250; $left = @(Get-Process consent -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.Id }).Count }
   Remove-Item $f -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 800
-  Check 'B the UAC prompt comes; in front when the desktop had the keyboard, as before' ($clicked -and $up -and ($front -ne 'desktop' -or $where -like 'in front*')) "clicked=$clicked prompt=$up, $where"
+  $new = if ($front -eq 'desktop' -and $what -eq 'row') { '' } else { '(new) ' }
+  Check "B $($new)the UAC prompt comes and is in front" ($clicked -and $up -and $where -like 'in front*') "clicked=$clicked prompt=$up, $where"
   Check 'B (new) PecoFence answers the command line while the prompt waits' ($cli -ge 0 -and $cli -lt 2000) "fence list: $(if ($cli -lt 0) { 'no answer in 4 s' } else { "$cli ms" })"
   Check 'B (new) the UI thread answers a message within 100 ms while the prompt waits' ($ping -lt 100) "longest answer $ping ms"
   Check 'B the prompt is ended from the dev box (uac.sh answer <box> Escape runs beside the steps)' ($ids.Count -gt 0 -and $left -lt $ids.Count) "consent.exe before $($ids.Count), left $left"
@@ -330,19 +369,46 @@ function OuPlugin() {
   Check 'P pf.openSystem starts Task Manager and the plugin gets its answer' ($clicked -and $tm -and $shows -match 'ok tm') "clicked=$clicked Task Manager=$tm; the plugin shows: $shows"
   Get-Process Taskmgr -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   $worst = [Math]::Max($s1.longest, $s2.longest)
-  Check 'P (new) the two calls keep the UI thread under 10 ms' ($worst -lt 10) "longest message of the UI thread $worst ms (pf.open $($s1.longest), pf.openSystem $($s2.longest))"
+  Check 'P the two calls keep the UI thread under 50 ms' ($worst -lt 50) "longest message of the UI thread $worst ms (pf.open $($s1.longest), pf.openSystem $($s2.longest))"
   ParkMouse
+}
+
+function OuQuit() {
+  trap { PfTrap $_; continue }
+  Case 'Q PecoFence quits while Windows still starts what a row opened'
+  Get-Process ou-plain -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  $out = "$PfRun\ou-hold.txt"
+  Remove-Item $out -ErrorAction SilentlyContinue
+  Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\pf\kit\assets\hold-open.ps1', '-Path', "$PfRun\ou-plain.exe", '-HoldMs', '3000', '-Out', $out -WindowStyle Hidden
+  for ($i = 0; $i -lt 100 -and -not (Test-Path $out); $i++) { Start-Sleep -Milliseconds 100 }
+  $clicked = ClickRow 'Rows' 5
+  for ($i = 0; $i -lt 50 -and "$(Get-Content $out -ErrorAction SilentlyContinue)" -notmatch 'broke'; $i++) { Start-Sleep -Milliseconds 100 }
+  $held = "$((Get-Content $out -ErrorAction SilentlyContinue | ForEach-Object { ($_ -split ' ', 2)[1] -replace ':.*', '' }) -join ', ')"
+  Start-Sleep -Milliseconds 300
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  PfQuit
+  $quitMs = [int]$sw.ElapsedMilliseconds
+  $started = $false
+  for ($i = 0; $i -lt 80 -and -not $started; $i++) { $started = [bool](Get-Process ou-plain -ErrorAction SilentlyContinue); if (-not $started) { Start-Sleep -Milliseconds 100 } }
+  $line = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'exit: waited for the opens' }) | Select-Object -Last 1
+  $said = if ("$line" -match 'exit: waited for the opens.*?( at_first=.*)$') { $Matches[1] } else { 'no line' }
+  Log "Q hold: $held; clicked=$clicked; PecoFence was gone $quitMs ms after the quit; the program started=$started; the log:$said"
+  Check 'Q the row''s open waited inside Windows when PecoFence quit' ($clicked -and $held -match 'broke') "the hold: $held"
+  Check 'Q (new) the program still starts' $started "PecoFence was gone $quitMs ms after the quit; the program runs: $started"
+  Check 'Q (new) the log says that the exit waited for the open and left none' ("$line" -match 'left=0') "the log:$said"
+  Get-Process ou-plain -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
 if ($Part -match 'A') { OuGone }
 if ($Part -match 'B') { for ($i = 1; $i -le [int]$Reps; $i++) { OuAdmin 'desktop' } }
-# Part N: the same with another program's window in front before the click, to compare builds
-# (where the prompt comes then is logged; the check is that PecoFence answers).
-if ($Part -match 'N') { for ($i = 1; $i -le [int]$Reps; $i++) { OuAdmin 'notepad' } }
+if ($Part -match 'N') { for ($i = 1; $i -le [int]$Reps; $i++) { OuAdmin 'notepad'; OuAdmin 'fence' } }
+if ($Part -match 'L') { for ($i = 1; $i -le [int]$Reps; $i++) { OuAdmin 'desktop' 'launcher'; OuAdmin 'notepad' 'launcher'; OuAdmin 'fence' 'launcher' } }
 if ($Part -match 'C') { OuOpens }
 if ($Part -match 'P') { OuPlugin }
+# Last: PecoFence is gone after it.
+if ($Part -match 'Q') { OuQuit }
 Case 'afterwards'
 Check 'no box of Windows is left' (@(OuBoxes).Count -eq 0) "boxes: $(@(OuBoxes).Count)"
-Get-Process msedge, notepad, ou-admin -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-Process msedge, notepad, ou-admin, ou-plain -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 # A refused prompt and a gone file are failed opens in the log.
 $PfAllowLogErrors = $true

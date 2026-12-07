@@ -521,7 +521,7 @@ st-launch-pointer  3   ec2    release stress-launch.ps1              --var Part=
 st-launch-box      1   ec2    release stress-launch.ps1              --var Part=G
 # GitHub #284, feedback #268 (0.5.2, 0.5.3): the UAC prompt of a program opened from a fence is in front, for every way of opening (pf's own prompt: the box needs no other state).
 uac-prompt         3   uac    release 284-uac-prompt.ps1
-# ShellExecuteEx off the UI thread (round 2026-12-07): a script row whose file is gone (Windows' box stands, the other fences and the command line answer), a row whose program asks for administrator rights (the prompt as before, PecoFence answers while it waits), rows that open a web address, a file and a folder (the click's command is short, the log has Windows' time on the thread).
+# ShellExecuteEx off the UI thread (round 2026-12-07): a script row whose file is gone (Windows' box stands, the other fences and the command line answer), a row whose program asks for administrator rights (the prompt as before, PecoFence answers while it waits), rows that open a web address, a file and a folder (the click's command is short, the log has Windows' time on the thread); the prompt in front with another program's window or a fence in front, for a row and a launcher plugin's item; a quit while Windows still starts what a row opened (the program still starts).
 open-off-ui        2   uac    release open-off-ui.ps1
 # Feedback #296 (0.5.4): an icon opens from a fence as Windows itself opens the file (a kind with one program, with two and no pick, with none, a shortcut), and the log names the kind of file.
 fb296-open-kinds   1   ec2    release fb296-open-with.ps1

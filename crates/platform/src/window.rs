@@ -1377,6 +1377,28 @@ pub fn outermost_message() -> bool {
     MESSAGE_DEPTH.with(|d| d.get()) == 1
 }
 
+/// Takes the thread's messages for as long as `more` says, `limit` at most. For a wait after
+/// the message loop has ended: other threads still call into this thread's windows (an open
+/// that Windows was handed with one of them as the owner does), and a thread that only
+/// sleeps keeps them waiting.
+pub fn pump_while(more: impl Fn() -> bool, limit: std::time::Duration) {
+    windows_core::link!("user32.dll" "system" fn MsgWaitForMultipleObjects(count: u32, handles: *const HANDLE, all: windows_core::BOOL, ms: u32, mask: u32) -> u32);
+    const PM_REMOVE: u32 = 1;
+    const QS_ALLINPUT: u32 = 0x04FF;
+    let began = std::time::Instant::now();
+    // SAFETY: a standard message pump; no handle is waited for, only the queue and the time.
+    unsafe {
+        let mut msg = MSG::default();
+        while more() && began.elapsed() < limit {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            MsgWaitForMultipleObjects(0, core::ptr::null(), false.into(), 20, QS_ALLINPUT);
+        }
+    }
+}
+
 /// Runs the thread's message loop until `WM_QUIT`.
 pub fn run_message_loop() -> i32 {
     /// `PeekMessageW`: take the message out of the queue.
