@@ -1184,8 +1184,11 @@ impl App {
         let theme = *self.ctx.theme.borrow();
         match job.take(&theme, Instant::now()) {
             Ok((backdrops, snapshot, signature)) => {
-                self.wallpaper_cache.insert(signature, backdrops);
-                self.follow_snapshot(&snapshot, "startup");
+                self.wallpaper_cache
+                    .insert(signature.clone(), backdrops.clone());
+                // The check gets the set itself, as in `show_decoded`: a set over the
+                // cache's size is not kept there, and the check decoded it a second time.
+                self.follow_decoded(&snapshot, "startup", Some((backdrops, signature)));
                 // The registry watchers were up before this snapshot was taken, so only the
                 // other desktops are left to prepare (as the normal startup path does).
                 window::set_timer(control, TIMER_WALLPAPER_PREWARM, WALLPAPER_PREWARM_DELAY_MS);
