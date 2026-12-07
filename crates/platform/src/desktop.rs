@@ -476,6 +476,33 @@ fn place_above_refused(hwnd: HWND, refused: HWND, topmost: bool) -> Result<()> {
     }
 }
 
+/// Puts `hwnd` directly above `below`, a window of this process, and into its band: always on
+/// top when `below` is, an ordinary window when it is not. Does nothing when it stands there.
+pub fn insert_directly_above(hwnd: HWND, below: HWND) -> Result<()> {
+    // SAFETY: plain FFI calls on caller-supplied handles.
+    unsafe {
+        let above = GetWindow(below, GW_HWNDPREV as u32);
+        if above == hwnd {
+            return Ok(());
+        }
+        let on_top = is_topmost(below);
+        // `below` is the first window of its band: a window placed after the one above it
+        // would join that window's band.
+        let insert_after = if above.0.is_null() || is_topmost(above) != on_top {
+            if on_top {
+                HWND_TOPMOST
+            } else if is_topmost(hwnd) {
+                HWND_NOTOPMOST
+            } else {
+                HWND_TOP
+            }
+        } else {
+            above
+        };
+        SetWindowPos(hwnd, Some(insert_after), 0, 0, 0, 0, ANCHOR_FLAGS).ok()
+    }
+}
+
 /// The lowest window above `host` that paints a surface, which `insert_above` places `hwnd`
 /// under; `hwnd` itself when it comes first, a null HWND when there is none.
 pub fn surface_window_above(host: HWND, hwnd: HWND) -> HWND {

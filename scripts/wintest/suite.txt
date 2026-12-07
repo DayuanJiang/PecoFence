@@ -55,6 +55,9 @@ showdesk-settings  2   ec2    release fb300-settings-after-show-desktop.ps1
 # The same at the first Settings open of a process whose browser is slow to start (0.5.5: 173 ms on
 # a box that had just started); a debug build stands in for the unread files.
 showdesk-settings-cold 1 ec2  debug   fb300-settings-after-show-desktop.ps1 --var Part=D
+# Feedback #316 and #318: the strips outside a fence's edges do not stay above the other programs'
+# windows after the fences floated there (show desktop, a Peek, a docked fence's hover).
+strips-over-programs 5 ec2    release fb318-strips-over-programs.ps1
 showdesk-dblclick  1   vm     release owner-showdesktop-dblclick.ps1
 showdesk-win10     4   vm     release issues-vm-win10-ontop.ps1
 menu-sendto        2   vm     release issues-vm-sendto.ps1

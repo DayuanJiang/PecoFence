@@ -257,6 +257,39 @@ impl GrabEdges {
         }
     }
 
+    /// The shadow went to another place among the windows and nothing else about it changed:
+    /// the frame goes directly above it again. Windows does not take an owned window along
+    /// when its owner is placed with `SWP_NOOWNERZORDER`, as every fence and shadow is, so the
+    /// frame kept the place it got when it was last put around its fence. One that got it
+    /// while the fences stood above the other programs (Windows shows the desktop, a Peek, a
+    /// docked fence in front for a hover: the shadow is always on top then, and so is a frame
+    /// placed above it) stayed always on top when the fences went back to the desktop: with
+    /// nothing to show, its strips took the pointer over every other program's window, as
+    /// resize edges of a fence that lay under that window (feedback #316 and #318).
+    fn restack(&self, shadow: HWND) {
+        let frame = self.frame.hwnd();
+        if !desktop::is_visible(frame) {
+            // Hidden: `place` gives it its place when it shows again.
+            return;
+        }
+        let was_on_top = desktop::is_topmost(frame);
+        // Directly above the shadow; under a window of a program run as administrator, which
+        // Windows lets no window be placed after, as near as `insert_above` gets.
+        let placed = desktop::insert_directly_above(frame, shadow)
+            .or_else(|_| desktop::insert_above(frame, shadow).map(|_| ()));
+        let on_top = desktop::is_topmost(frame);
+        if was_on_top != on_top || placed.is_err() {
+            tracing::debug!(
+                target = ?self.target,
+                was_on_top,
+                on_top,
+                shadow_on_top = desktop::is_topmost(shadow),
+                error = placed.err().map(|e| e.to_string()),
+                "grab frame: followed its shadow to another place among the windows"
+            );
+        }
+    }
+
     /// Puts the frame around the body the shadow stands for, with a strip for every edge the
     /// fence resizes now.
     fn place(&self, shadow: HWND) {
@@ -691,17 +724,27 @@ impl ShadowWindow {
                     Some(0)
                 }
                 msg::WM_WINDOWPOSCHANGED => {
-                    // A shadow that only goes to another place among the windows takes the
-                    // frame it owns along. A press on a fence's title puts every fence's
-                    // windows in order again: each of the thirty frames was hidden for that
-                    // and put around its fence again 80 ms later (stress round, the frames' cost
-                    // with many fences).
                     // SAFETY: lparam is the WINDOWPOS of the message being processed.
-                    if unsafe { window::windowpos_place_changed(lparam) }
-                        && let Ok(g) = strips.try_borrow()
+                    let (place, order) = unsafe {
+                        (
+                            window::windowpos_place_changed(lparam),
+                            window::windowpos_order_changed(lparam),
+                        )
+                    };
+                    if let Ok(g) = strips.try_borrow()
                         && let Some(g) = g.as_ref()
                     {
-                        g.follow(hwnd);
+                        if place {
+                            g.follow(hwnd);
+                        } else if order {
+                            // A shadow that only goes to another place among the windows:
+                            // the frame stays as it is and goes there with it. A press on a
+                            // fence's title puts every fence's windows in order again: each
+                            // of the thirty frames was hidden for that and put around its
+                            // fence again 80 ms later (stress round, the frames' cost with
+                            // many fences).
+                            g.restack(hwnd);
+                        }
                     }
                     None
                 }

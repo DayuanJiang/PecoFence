@@ -551,6 +551,10 @@ pub struct WindowReport {
     pub above_windows: usize,
     /// The classes of those windows (three at most).
     pub covered_classes: Vec<String>,
+    /// The frames just outside the fences' edges (`shadow::GRAB_EDGE_CLASS`) that stand above
+    /// such a window: nothing of them shows, and they take the pointer there as a fence's
+    /// resize edge (feedback #316 and #318, where the fences themselves counted 0).
+    pub strips_above_windows: usize,
     /// On no monitor at all.
     pub off_screen: usize,
     pub quick_hidden: bool,
@@ -3241,6 +3245,24 @@ impl DesktopAnchor {
                     .collect()
             })
             .collect();
+        // The same for the frames outside the fences' edges, which belong to no fence here.
+        let strips_above_windows = order
+            .iter()
+            .enumerate()
+            .take(host_at.unwrap_or(order.len()))
+            .filter(|&(at, &w)| {
+                desktop::class_name(w) == crate::shadow::GRAB_EDGE_CLASS
+                    && desktop::window_pid(w) == me
+                    && desktop::has_visible_surface(w)
+                    && order[at + 1..host_at.unwrap_or(order.len())]
+                        .iter()
+                        .any(|&x| {
+                            desktop::window_pid(x) != me
+                                && !self.is_desktop_window(x)
+                                && desktop::has_visible_surface(x)
+                        })
+            })
+            .count();
         // What they are, for the report: the first three classes.
         let mut covered_classes: Vec<String> = Vec::new();
         for &w in covered.iter().flatten() {
@@ -3272,6 +3294,7 @@ impl DesktopAnchor {
             below_host: count(&below_host),
             above_windows: covered.iter().filter(|c| !c.is_empty()).count(),
             covered_classes,
+            strips_above_windows,
             off_screen: count(&off_screen),
             quick_hidden: self.quick.fences_hidden,
             peeking: self.peeking,
