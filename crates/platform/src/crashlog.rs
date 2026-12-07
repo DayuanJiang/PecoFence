@@ -303,6 +303,7 @@ unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
             fault,
         )
     };
+    crate::hangwatch::crash_begun();
     if let Some(first) = FIRST.get() {
         first();
     }
