@@ -107,6 +107,9 @@ function SrcDrop($what, $title, $dir, [string[]]$srcArgs, $name, [int]$wait = 20
 # DragDropHandlers, a handler of the menu of a right-button drop.
 $ExtDir = "$PfRun\ext"
 $ExtClsid = '{7C0F1E5A-51B6-4E0C-9C55-70F5C0F3A167}'
+# An elevated process does not read the user's COM classes: in an elevated job (run-hyperv.sh --elevated)
+# the class is registered for the machine, or the elevated helper never loads the extension.
+$ExtCls = if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { 'HKLM' } else { 'HKCU' }
 $ExtKeys = @(
   'HKCU\Software\Classes\Directory\shellex\CopyHookHandlers\PfFaultTest',
   'HKCU\Software\Classes\Directory\shellex\DragDropHandlers\PfFaultTest',
@@ -114,14 +117,14 @@ $ExtKeys = @(
 function ExtRegister() {
   New-Item -ItemType Directory -Force $ExtDir | Out-Null
   Copy-Item "$PfExtra\pf_shellext_fault.dll" $ExtDir -Force
-  & reg.exe add "HKCU\Software\Classes\CLSID\$ExtClsid" /ve /d 'PecoFence fault test' /f | Out-Null
-  & reg.exe add "HKCU\Software\Classes\CLSID\$ExtClsid\InprocServer32" /ve /d "$ExtDir\pf_shellext_fault.dll" /f | Out-Null
-  & reg.exe add "HKCU\Software\Classes\CLSID\$ExtClsid\InprocServer32" /v ThreadingModel /d Apartment /f | Out-Null
+  & reg.exe add "$ExtCls\Software\Classes\CLSID\$ExtClsid" /ve /d 'PecoFence fault test' /f | Out-Null
+  & reg.exe add "$ExtCls\Software\Classes\CLSID\$ExtClsid\InprocServer32" /ve /d "$ExtDir\pf_shellext_fault.dll" /f | Out-Null
+  & reg.exe add "$ExtCls\Software\Classes\CLSID\$ExtClsid\InprocServer32" /v ThreadingModel /d Apartment /f | Out-Null
   foreach ($k in $ExtKeys) { & reg.exe add $k /ve /d $ExtClsid /f | Out-Null }
 }
 function ExtUnregister() {
   foreach ($k in $ExtKeys) { & reg.exe delete $k /f 2>$null | Out-Null }
-  & reg.exe delete "HKCU\Software\Classes\CLSID\$ExtClsid" /f 2>$null | Out-Null
+  & reg.exe delete "$ExtCls\Software\Classes\CLSID\$ExtClsid" /f 2>$null | Out-Null
 }
 function ExtFault($text) { if ($text) { Set-Content "$ExtDir\fault.txt" $text -Encoding ASCII } else { Remove-Item "$ExtDir\fault.txt" -ErrorAction SilentlyContinue } }
 # The calls the extension wrote down since line $n, as "host entry" with their count.

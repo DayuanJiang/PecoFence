@@ -436,18 +436,21 @@ Check 'K: after each of three starts the dialog''s process is kept' (@($rest | W
 # The test extension (tools/shellext-fault): a menu handler for every file, for pf only.
 $ExtDir = "$PfRun\ext"
 $ExtClsid = '{7C0F1E5A-51B6-4E0C-9C55-70F5C0F3A167}'
+# An elevated process does not read the user's COM classes: in an elevated job (run-hyperv.sh --elevated)
+# the class is registered for the machine, or the elevated helper never loads the extension.
+$ExtCls = if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { 'HKLM' } else { 'HKCU' }
 $ExtKey = 'HKCU\Software\Classes\*\shellex\ContextMenuHandlers\PfFaultTest'
 function ExtRegister() {
   New-Item -ItemType Directory -Force $ExtDir | Out-Null
   Copy-Item "$PfExtra\pf_shellext_fault.dll" $ExtDir -Force
-  & reg.exe add "HKCU\Software\Classes\CLSID\$ExtClsid" /ve /d 'PecoFence fault test' /f | Out-Null
-  & reg.exe add "HKCU\Software\Classes\CLSID\$ExtClsid\InprocServer32" /ve /d "$ExtDir\pf_shellext_fault.dll" /f | Out-Null
-  & reg.exe add "HKCU\Software\Classes\CLSID\$ExtClsid\InprocServer32" /v ThreadingModel /d Apartment /f | Out-Null
+  & reg.exe add "$ExtCls\Software\Classes\CLSID\$ExtClsid" /ve /d 'PecoFence fault test' /f | Out-Null
+  & reg.exe add "$ExtCls\Software\Classes\CLSID\$ExtClsid\InprocServer32" /ve /d "$ExtDir\pf_shellext_fault.dll" /f | Out-Null
+  & reg.exe add "$ExtCls\Software\Classes\CLSID\$ExtClsid\InprocServer32" /v ThreadingModel /d Apartment /f | Out-Null
   & reg.exe add $ExtKey /ve /d $ExtClsid /f | Out-Null
 }
 function ExtUnregister() {
   & reg.exe delete $ExtKey /f 2>$null | Out-Null
-  & reg.exe delete "HKCU\Software\Classes\CLSID\$ExtClsid" /f 2>$null | Out-Null
+  & reg.exe delete "$ExtCls\Software\Classes\CLSID\$ExtClsid" /f 2>$null | Out-Null
 }
 # The script fence's dialog, gone into C:\pf\run\dg, and a right-click on its first file.
 function FaultDialog($arm) {
