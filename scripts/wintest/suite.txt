@@ -690,3 +690,5 @@ settings-close-early 3 ec2    release settings-close-early.ps1
 settings-close-click 3 ec2    release settings-close-click.ps1
 # A browser process that gives no answer (round 2026-12-07): every msedgewebview2.exe suspended for 20 s while Settings is set up, closed, minimized, a fence's menu is asked for, the page is clicked, the smart fence editor is set up and closed, a web plugin fence is set up and deleted, and at a quit: the fences answer again within 6.5 s, the page comes again, the quit takes under 1.5 s; suspended for 3 s: nothing is ended.
 browser-silent     7   ec2    release browser-silent.ps1
+# Settings closed while its page loads, opened again at once and its close box clicked (round 2026-12-07, a Hyper-V guest whose browser started slowly: 1 of 59 clicks of settings-close-click): the click did nothing, the window stayed until it was closed once more (10 of 10 before the fix).
+settings-close-reopen 2 ec2   release settings-close-reopen.ps1
