@@ -23,7 +23,9 @@ use pecofence_ipc::shell::{self, Entry, Line, Request, Selection, Sub};
 use pecofence_platform::shell as winshell;
 use pecofence_platform::shell_helper::{self, HiddenOwner};
 use pecofence_platform::shell_menu::{self, LoadWatch, MenuData};
-use pecofence_platform::{POINT, com, crashlog, desktop, hangwatch, monitors, process, window};
+use pecofence_platform::{
+    POINT, com, crashlog, desktop, hangwatch, memstats, monitors, process, window,
+};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -38,6 +40,28 @@ const SLOW_MS: u32 = 500;
 /// The menu object is let go this long after the last request that named it: Windows' own
 /// helper processes of packaged commands stay warm for the next menu meanwhile.
 const KEEP_MENU: Duration = Duration::from_secs(300);
+/// A helper at rest hands its working set back to Windows this long after its last request,
+/// as PecoFence does after its last drawing (`TIMER_IDLE_TRIM`). Windows leaves the pages of
+/// a process in its working set while memory is plentiful: Task Manager went on counting
+/// what a menu, a dialog or an operation had touched (11 MB for the menus' helper at rest on
+/// a PC with six programs' extensions). The pages stay on Windows' standby list and come back
+/// at their next touch.
+const TRIM_AFTER: Duration = Duration::from_secs(30);
+
+/// Hands the working set back; `what` says which helper for the log.
+fn hand_back_memory(what: &'static str) {
+    let before = memstats::MemoryStats::current().ok();
+    let started = Instant::now();
+    memstats::trim_working_set();
+    if let Some(m) = before {
+        tracing::debug!(
+            what,
+            private_ws_kb = m.private_working_set / 1024,
+            ms = started.elapsed().as_secs_f32() * 1000.0,
+            "working set handed back"
+        );
+    }
+}
 /// A command's work is over when nothing of it has been left ([`still_working`]) for this
 /// long after `InvokeCommand` returned (measured: a copy takes its count on the process
 /// reference 23 ms after the return).
@@ -289,10 +313,14 @@ struct Helper {
     quiet_since: Instant,
     /// `retire` came: no request follows, the process ends when it is idle.
     retired: bool,
+    /// When the last request came, and whether the working set was handed back since.
+    asked: Instant,
+    trimmed: bool,
 }
 
 impl Helper {
     fn serve(&mut self, request: Request) {
+        (self.asked, self.trimmed) = (Instant::now(), false);
         // For the `CRASH` line, should an extension end the process inside this request:
         // the names PecoFence's reports and the test steps know.
         let (command, open) = match &request {
@@ -523,6 +551,10 @@ impl Helper {
                 }
             }
         }
+        if !self.trimmed && !self.busy && self.asked.elapsed() >= TRIM_AFTER {
+            hand_back_memory("menus");
+            self.trimmed = true;
+        }
         self.pace();
     }
 
@@ -546,6 +578,8 @@ impl Helper {
         let ms = match (watched || ending, self.menu.is_some() || self.busy) {
             (true, _) => FAST_MS,
             (false, true) => SLOW_MS,
+            // Until the working set is handed back, [`TRIM_AFTER`] after the last request.
+            (false, false) if !self.trimmed => SLOW_MS,
             (false, false) => 0,
         };
         set_pace(&self.ticker, ms);
@@ -575,6 +609,8 @@ fn menu_mode(input: BufReader<std::fs::File>, out: &Out) -> ! {
         working: false,
         quiet_since: Instant::now(),
         retired: false,
+        asked: Instant::now(),
+        trimmed: false,
     };
     std::thread::spawn(move || {
         for line in input.lines() {
@@ -657,7 +693,15 @@ fn kept_mode(verb: &str, first: String, input: BufReader<std::fs::File>, out: &O
             _ => refuse(&verb, "no such verb", out),
         }
         served += 1;
-        line = queue.recv_within(None).ok();
+        line = match queue.recv_within(Some(TRIM_AFTER)) {
+            Ok(line) => Some(line),
+            // No request for that long: at rest.
+            Err(com::NoItem::Late) => {
+                hand_back_memory("dialogs and files");
+                queue.recv_within(None).ok()
+            }
+            Err(com::NoItem::Quit) => None,
+        };
         verb = (line.as_deref().and_then(shell::again_verb)).unwrap_or(verb);
     }
     tracing::info!(

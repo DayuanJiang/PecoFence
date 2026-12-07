@@ -436,6 +436,15 @@ for ($i = 0; $i -lt 3; $i++) {
 }
 Note 'K the kept process at rest after one dialog, three starts' ($rest -join '; ')
 Check 'K: after each of three starts the dialog''s process is kept' (@($rest | Where-Object { $_ -ne 'gone' }).Count -eq 3) ($rest -join '; ')
+# At rest the helper's processes hand their working set back to Windows, 30 s after their last
+# request, as pecofence.exe does: Task Manager's figure for them went on counting what the last
+# menu and dialog had touched (working sets of 37 and 50 MB on a test box before this).
+ParkMouse
+Start-Sleep -Seconds 36
+$sets = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue | ForEach-Object { $_.Refresh(); [math]::Round($_.WorkingSet64 / 1MB, 1) })
+$handed = LogCount 'working set handed back what="?(menus|dialogs and files)'
+Note 'K the helper''s processes 40 s after the last dialog: working set MB' ($sets -join ', ')
+Check 'K: 40 s after the last dialog the helper''s processes have handed their working set back' ($sets.Count -ge 2 -and @($sets | Where-Object { $_ -gt 10 }).Count -eq 0 -and $handed -ge 2) "working sets: $($sets -join ', ') MB; lines 'working set handed back' of the helper: $handed"
 }
 
 # The test extension (tools/shellext-fault): a menu handler for every file, for pf only.
