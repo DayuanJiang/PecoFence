@@ -309,6 +309,8 @@ fn main() -> Result<()> {
     }
 
     window::set_process_dpi_awareness_v2();
+    // Windows' one-time work for the first tooltip's text, off the UI thread.
+    pecofence_platform::tooltip::prepare_text();
     let _ole = OleGuard::init()?;
 
     let cell = app::App::create(args)?;

@@ -33,6 +33,9 @@ pub(super) const TIMER_SCROLLBAR: usize = 34;
 pub(super) const TIMER_RENAME: usize = 35;
 /// Infotip delay (SPI_GETMOUSEHOVERTIME) after the pointer settles on an item / tab / button.
 pub(super) const TIMER_TIP: usize = 36;
+/// How soon a tip that waits for Windows' first-text preparation is tried again
+/// (`pecofence_platform::tooltip::text_ready`).
+pub(super) const TIP_RETRY_MS: u32 = 100;
 /// Infotip auto-pop (SPI_GETMESSAGEDURATION, default 5 s), comctl32's TTDT_AUTOPOP equivalent;
 /// TTF_TRACK tips do not pop on their own.
 pub(super) const TIMER_TIP_HIDE: usize = 38;

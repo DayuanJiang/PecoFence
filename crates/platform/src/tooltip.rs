@@ -6,6 +6,7 @@ use crate::bindings::*;
 use crate::wide::to_wide;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows_core::{Error, PCWSTR, PWSTR, Result};
 
@@ -135,6 +136,43 @@ pub fn place_tip(
         at.1
     };
     (x, y)
+}
+
+/// Windows' one-time preparation for the first text of the process is over, or was never
+/// asked for (`prepare_text`).
+static TEXT_READY: AtomicBool = AtomicBool::new(true);
+
+/// Has a thread of its own make Windows do what the first tooltip of a process costs: GDI
+/// opens the file of its font fallback data at the first text it lays out, with a lock held
+/// that every later text of the process needs. That open is Windows' own, made inside the
+/// tooltip control's first measuring; on the UI thread it kept every fence still for 2.1 s
+/// once, on a PC that had just started (20 ms and more on any PC). Call it once at the start;
+/// `text_ready` says when it is over.
+pub fn prepare_text() {
+    TEXT_READY.store(false, Ordering::Release);
+    let spawned = std::thread::Builder::new()
+        .name("pecofence-text".into())
+        .spawn(|| {
+            let started = Instant::now();
+            let measured = crate::menu_w11::measure_first_text();
+            TEXT_READY.store(true, Ordering::Release);
+            tracing::info!(
+                measured,
+                ms = started.elapsed().as_secs_f32() * 1000.0,
+                "tooltip text: Windows' first-text preparation done on a thread of its own"
+            );
+        });
+    if let Err(error) = spawned {
+        // The first tooltip pays for it, as before.
+        TEXT_READY.store(true, Ordering::Release);
+        tracing::warn!(%error, "tooltip text: no thread for the first-text preparation");
+    }
+}
+
+/// False while `prepare_text`'s thread is still inside Windows: a tooltip shown now would wait
+/// for it on the UI thread.
+pub fn text_ready() -> bool {
+    TEXT_READY.load(Ordering::Acquire)
 }
 
 pub struct Tooltip {
