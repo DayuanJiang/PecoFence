@@ -3755,6 +3755,7 @@ impl App {
             log_layered_covers();
         }
         app.begin_usage(&args, after_explorer_s);
+        crate::read_own_file_ahead();
         // The first item menu would load every installed program's menu extensions while the
         // user waits for it: load them in the background once things have settled. Not after a
         // run that crashed or stopped: one of them may have been the cause, and loading it at

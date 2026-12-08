@@ -216,6 +216,28 @@ fn init_logging(instance: Option<&str>) {
     }
 }
 
+/// On a thread of its own, once the start is over and the fences show (not during the start:
+/// what the start reads goes first), at background priority: Windows reads the whole of this
+/// program's file into memory (`process::read_own_image_ahead`), so that the first run of a
+/// piece of code (the first one-minute check, the first opening of Settings, the first
+/// search) does not wait for the disk on the thread of the windows. The pages are the program's image, shared
+/// and not counted as its private memory; Windows may take them back when memory is short,
+/// and a piece of code used after that is read from the disk again.
+pub(crate) fn read_own_file_ahead() {
+    let _ = std::thread::Builder::new()
+        .name("own-file-ahead".into())
+        .spawn(|| {
+            let started = std::time::Instant::now();
+            let bytes = pecofence_platform::process::read_own_image_ahead();
+            tracing::debug!(
+                ms = started.elapsed().as_secs_f32() * 1000.0,
+                bytes = bytes.unwrap_or(0),
+                read = bytes.is_some(),
+                "the program's own file read into memory ahead of its first uses"
+            );
+        });
+}
+
 /// Panics inside a window procedure or COM callback abort the process (GUI subsystem: no
 /// console to print to), so the message and a backtrace go to the log first.
 fn install_panic_hook() {

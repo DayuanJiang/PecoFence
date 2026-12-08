@@ -275,6 +275,48 @@ pub fn read_module_ahead(name: &str) -> Option<usize> {
     }
 }
 
+/// Has Windows read this program's own file into memory, on the calling thread, which should
+/// be a worker: every page of the image the program runs from is asked for. A program's code
+/// is read from its file a few pages at a time when a piece of it first runs, on the thread
+/// that runs it: on the thread of the windows that read is a wait no stack names (the thread
+/// stands at the first instruction of a function of its own). Measured with the kernel's
+/// page fault trace on test boxes: the first one-minute check took 4 to 9 such reads of
+/// pecofence.exe, 112 to 190 ms in all, in 6 of 10 runs; 106 reads and 1,054 ms after memory
+/// that was not in use had been taken away. The thread reads in Windows' background mode
+/// (the lowest priority for the disk and the processor): at a sign-in the disk is at its
+/// busiest, and what the start itself and the other programs read goes first. Returns the
+/// bytes asked for, `None` when Windows refused.
+pub fn read_own_image_ahead() -> Option<usize> {
+    windows_core::link!("kernel32.dll" "system" fn SetThreadPriority(thread: HANDLE, priority: i32) -> windows_core::BOOL);
+    const THREAD_MODE_BACKGROUND_BEGIN: i32 = 0x0001_0000;
+    const THREAD_MODE_BACKGROUND_END: i32 = 0x0002_0000;
+    windows_core::link!("kernel32.dll" "system" fn SetThreadInformation(thread: HANDLE, class: i32, info: *const core::ffi::c_void, bytes: u32) -> windows_core::BOOL);
+    const THREAD_MEMORY_PRIORITY: i32 = 0;
+    const MEMORY_PRIORITY_NORMAL: u32 = 5;
+    // SAFETY: the program's own image is mapped at its module handle for the whole run; the
+    // priority is this thread's own.
+    unsafe {
+        let module = GetModuleHandleW(PCWSTR::null());
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        // Background mode also gives the pages this thread brings in the lowest priority in
+        // memory: Windows then takes them back first, before the program has used them (on a
+        // test box whose memory was full of copied files the thread of the windows read the
+        // file again in 7 of 7 runs). They are the program's code: the usual priority.
+        let normal = MEMORY_PRIORITY_NORMAL;
+        let _ = SetThreadInformation(
+            GetCurrentThread(),
+            THREAD_MEMORY_PRIORITY,
+            (&raw const normal).cast(),
+            4,
+        );
+        let bytes = (!module.0.is_null())
+            .then(|| read_image_pages(module.0 as *const u8))
+            .flatten();
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+        bytes
+    }
+}
+
 /// Asks Windows for every page of the library image mapped at `base`; the bytes asked for.
 ///
 /// # Safety
