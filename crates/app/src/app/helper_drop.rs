@@ -5,7 +5,7 @@
 //! `pecofence_platform::dragdrop::shell_folder_drop` asks [`target`] for the target and calls
 //! it through COM on the UI thread; the rules of the wait are those of `crate::shell_shot`.
 
-use crate::shell_shot::{self, Came, SHOWN_LIMIT, Shot, Shots};
+use crate::shell_shot::{self, Came, SHOWN_LIMIT, START_LIMIT, Shot, Shots};
 use pecofence_ipc::shell::{self, DropRequest, Line, Request};
 use pecofence_platform::dragdrop::{self, DropSession, IDropTarget};
 use pecofence_platform::shell::E_HELPER_LOST;
@@ -145,7 +145,7 @@ impl Drop for RemoteDrop {
 }
 
 /// The calls of a drop are made by the UI thread, which is inside them: this thread ends the
-/// helper when the target has not taken `DragEnter` 5 s after the request, or when, after
+/// helper when the target has not taken `DragEnter` 5 s after its process started, or when, after
 /// that, no window of the helper is on screen for 30 s (10 s once one was). A window on
 /// screen waits for the person.
 fn watch(pid: u32, asked: Instant, over: Arc<AtomicBool>, entered: Arc<Mutex<Option<Instant>>>) {
@@ -196,9 +196,19 @@ fn target(
         folder: folder.to_string_lossy().into_owned(),
     };
     let asked = Instant::now();
+    // The 5 s to the drop target run from the start of its process, as a dialog's do
+    // (`crate::shell_dialog`): Windows can take seconds to make the process (the helper's
+    // first run after an update, held by a virus scanner). Counted from the ask, a start held
+    // 6 s gave "nothing was dropped" and the notice at 5 s; the program the data comes from
+    // waits in its drop either way.
+    let mut started: Option<Instant> = None;
     let shot = shots.start(shell::VERB_DROP, "drop", &request, None);
     let packet = loop {
-        match shot.next(Some(SHOWN_LIMIT.saturating_sub(asked.elapsed()))) {
+        let limit = match started {
+            Some(at) => SHOWN_LIMIT.saturating_sub(at.elapsed()),
+            None => START_LIMIT.saturating_sub(asked.elapsed()),
+        };
+        match shot.next(Some(limit)) {
             Came::NotStarted => {
                 shell_shot::done_here("drop");
                 return None;
@@ -209,13 +219,26 @@ fn target(
                 tracing::warn!(pid, %error, "drop: the helper has no drop target, nothing was done");
                 return Some(Err(lost("the helper gave no drop target")));
             }
-            Came::Started | Came::Line(_) => {}
+            Came::Started => {
+                started = Some(Instant::now());
+                let (pid, start_ms) = (shot.pid(), crate::share_log::millis(asked.elapsed()));
+                tracing::info!(
+                    pid,
+                    start_ms,
+                    "drop: its process is there, the time to the drop target runs from here"
+                );
+            }
+            Came::Line(_) => {}
             Came::Ended(_) | Came::Quit => {
                 return Some(Err(lost("the helper process ended without its answer")));
             }
-            Came::Late => {
+            Came::Late if started.is_some() => {
                 shot.end("no drop target within 5 s");
                 return Some(Err(lost("the helper gave no drop target within 5 s")));
+            }
+            Came::Late => {
+                shot.end("its process did not start within the limit");
+                return Some(Err(lost("the helper's process did not start within 30 s")));
             }
         }
     };
@@ -240,7 +263,7 @@ fn target(
     let _ = std::thread::Builder::new()
         .name("pecofence-shell-drop-watch".into())
         .stack_size(128 * 1024)
-        .spawn(move || watch(pid, asked, done, at));
+        .spawn(move || watch(pid, started.unwrap_or(asked), done, at));
     let session = RemoteDrop {
         shot: Some(shot),
         pid,

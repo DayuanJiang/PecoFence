@@ -173,6 +173,19 @@ if ($Part -match 'A') {
   Check 'A3 the file of a source with a message filter is whole' $ok ''
   $ok = SrcDrop 'a file of 300 MB whose bytes come 3 s late' 'folder' $Folder @('--name', 'sd big', '--size', '314572800', '--delay', '3000') 'sd big' 90
   Check 'A4 the large late file is whole' $ok ''
+  # The helper's program file is new after every update, and a virus scanner checks a new program
+  # file at its first run: Windows makes the drop's process only when the check is over. Its
+  # open is kept waiting 7 s (assets\hold-open.ps1). The 5 s to the drop target ran from the ask:
+  # held 6 s nothing was dropped and the notice came; they run from the process's start.
+  $out = "$PfRun\sd-hold.txt"; Remove-Item $out -ErrorAction SilentlyContinue
+  Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\pf\kit\assets\hold-open.ps1', '-Path', "$PfApp\pecofence-shell.exe", '-HoldMs', '7000', '-WaitSec', '60', '-Out', $out -WindowStyle Hidden
+  for ($i = 0; $i -lt 150 -and -not (Test-Path $out); $i++) { Start-Sleep -Milliseconds 100 }
+  $ln = LogN
+  $ok = SrcDrop 'a small file, the start of the drop''s process held 7 s' 'SD' $PfDesk @('--name', 'sd held') 'sd held' 30
+  $failed = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $ln | Where-Object { $_ -match 'shell drop failed|is ended before it started|came after its ask was given up' }).Count
+  $start = "$(@(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $ln | Where-Object { $_ -match 'drop: its process is there' }) | Select-Object -Last 1)"
+  $startMs = if ($start -match 'start_ms=([\d.]+)') { [double]$Matches[1] } else { -1 }
+  Check 'A5 with the start of its process held 7 s the drop lands when the process is there, without a notice' ($ok -and $failed -eq 0 -and $startMs -ge 6500) "whole: $ok; lines of a failed drop: $failed; its process there after $startMs ms; hold: $((Get-Content $out -ErrorAction SilentlyContinue) -join ' / ')"
   Start-Sleep -Seconds 4
   Note 'helper processes 5 s later' ((Helpers) -join ' | ')
   # The right button: the folder's own menu of the drop, answered by keyboard, then by a click elsewhere.

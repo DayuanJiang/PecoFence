@@ -9,10 +9,10 @@
 //! * The thing is done in `pecofence.exe` only after [`Came::NotStarted`]: the process could
 //!   not be created and nothing was sent ([`done_here`] writes the line the tests look for).
 //!   Once [`Came::Started`] came it is never done here and never asked again, whatever follows.
-//! * Every wait has an end: for a dialog [`START_LIMIT`] from the ask to the process's start
-//!   and [`SHOWN_LIMIT`] from there to [`Line::Shown`]; for a drop target, which is asked
-//!   for inside a drag, [`SHOWN_LIMIT`] from the ask; 30 s for an operation that shows no
-//!   window, 10 s after a cancelled operation's window is gone. Past a limit the caller ends
+//! * Every wait has an end: for a dialog and for a drop target [`START_LIMIT`] from the ask
+//!   to the process's start and [`SHOWN_LIMIT`] from there to [`Line::Shown`] or to the
+//!   target; 30 s for an operation that shows no window, 10 s after a cancelled operation's
+//!   window is gone. Past a limit the caller ends
 //!   the process ([`Shot::end`]). A window that stands waits for the person.
 //! * A process that Windows is still making when its ask is given up gets no request: it is
 //!   ended the moment it is there. Nothing of it comes on screen after the notice.
@@ -39,8 +39,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// To the helper's word that its window is on screen: from the process's start for a dialog,
-/// from the ask for a drop target.
+/// From the process's start to the helper's word that its window is on screen (a dialog) or
+/// to its drop target.
 pub const SHOWN_LIMIT: Duration = shell_host::BUILD_LIMIT;
 /// From the ask to the process's start, for a caller whose [`SHOWN_LIMIT`] runs from that
 /// start. Windows makes the process, and that can be held: a virus scanner checks a program
