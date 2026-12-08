@@ -126,28 +126,6 @@ $want = @(
 Check 'to-do note: Ctrl+Backspace stops at the start of a line, then takes the line break, a to-do''s words, its check box, and the line break before it' (($seen -join ' >> ') -eq ($want -join ' >> ')) ($seen -join ' >> ')
 [G]::Press(0x1B); Start-Sleep -Milliseconds 500
 
-Case 'a note while an input method composes'
-$r = (FenceGet 'N3').windowRect
-[G]::Click([int]($r.x + 60), [int]($r.y + 50)); Start-Sleep -Milliseconds 800
-Chord 0x11 0x23; Start-Sleep -Milliseconds 200
-$l0 = [L]::Layout()
-for ($i = 0; $i -lt 3 -and [L]::Layout() -notmatch '0804$'; $i++) { [G]::KeyDown(0x5B); [G]::Press(0x20); [G]::KeyUp(0x5B); Start-Sleep -Milliseconds 1200 }
-$l1 = [L]::Layout()
-# b, a, o by their scan codes, as a keyboard sends them: the input method composes "bao".
-foreach ($k in @(@(0x42, 0x30), @(0x41, 0x1E), @(0x4F, 0x18))) { [L]::ScanKey($k[0], $k[1], $false); Start-Sleep -Milliseconds 40; [L]::ScanKey($k[0], $k[1], $true); Start-Sleep -Milliseconds 150 }
-Start-Sleep -Milliseconds 700; $c0 = St
-Shot 'ime-composing'
-Chord 0x11 0x08; Start-Sleep -Milliseconds 400; $c1 = St
-[G]::Press(0x20); Start-Sleep -Milliseconds 1000; $c2 = St
-for ($i = 0; $i -lt 3 -and [L]::Layout() -match '0804$'; $i++) { [G]::KeyDown(0x5B); [G]::Press(0x20); [G]::KeyUp(0x5B); Start-Sleep -Milliseconds 1200 }
-$composed = $l1 -match '0804$' -and $c2 -match '[\u4e00-\u9fff]'
-if ($composed) {
-  Check 'note: Ctrl+Backspace while the input method composes deletes nothing of the text, and Space then puts the word in' ($c0 -match '^gamma delta' -and $c1 -match '^gamma delta' -and $c2 -match '^gamma delta[\u4e00-\u9fff]+\|$') "$c0 -> $c1 -> $c2"
-} else {
-  Log "the box's input method does not compose: the check is left out. layout $l0 > $l1; $c0 -> $c1 -> $c2"
-}
-[G]::Press(0x1B); Start-Sleep -Milliseconds 500
-
 Case 'the name box of an icon'
 $p = ItemPt 'Plain' 'kx one'
 [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500
@@ -175,6 +153,44 @@ PeekKey; Start-Sleep -Milliseconds 900
 [G]::Type('alpha beta, gamma'); Start-Sleep -Milliseconds 300
 BoxKeys 'Peek search'
 [G]::Press(0x1B); Start-Sleep -Milliseconds 500
+Case 'a note while an input method composes'
+# Microsoft Pinyin as an input method of pf for this case (taken away again below), in its
+# Chinese mode.
+$langs = Get-WinUserLanguageList
+$addedZh = -not ($langs | Where-Object { $_.LanguageTag -like 'zh-Hans*' })
+New-Item -Path 'HKCU:\Software\Microsoft\InputMethod\Settings\CHS' -Force | Out-Null
+Set-ItemProperty 'HKCU:\Software\Microsoft\InputMethod\Settings\CHS' -Name 'Default Mode' -Value 0 -Type DWord
+if ($addedZh) { $langs.Add('zh-Hans-CN'); Set-WinUserLanguageList $langs -Force; Start-Sleep -Seconds 3 }
+$r = (FenceGet 'N3').windowRect
+[G]::Click([int]($r.x + 60), [int]($r.y + 50)); Start-Sleep -Milliseconds 800
+Chord 0x11 0x23; Start-Sleep -Milliseconds 200
+$l0 = [L]::Layout()
+# The input method's own code keeps the thread of the program in front when Windows switches to
+# it and at its first key: those stretches are no fault of PecoFence.
+PfStallBegin 'Windows switches the note to Microsoft Pinyin, whose own code runs on the thread of the windows'
+for ($i = 0; $i -lt 3 -and [L]::Layout() -notmatch '0804$'; $i++) { [G]::KeyDown(0x5B); [G]::Press(0x20); [G]::KeyUp(0x5B); Start-Sleep -Milliseconds 1500 }
+$l1 = [L]::Layout()
+# b, a, o by their scan codes, as a keyboard sends them: the input method composes "bao".
+foreach ($k in @(@(0x42, 0x30), @(0x41, 0x1E), @(0x4F, 0x18))) { [L]::ScanKey($k[0], $k[1], $false); Start-Sleep -Milliseconds 40; [L]::ScanKey($k[0], $k[1], $true); Start-Sleep -Milliseconds 250 }
+Start-Sleep -Milliseconds 900; $c0 = St
+PfStallEnd
+Shot 'ime-composing'
+Chord 0x11 0x08; Start-Sleep -Milliseconds 400; $c1 = St
+[G]::Press(0x20); Start-Sleep -Milliseconds 1000; $c2 = St
+for ($i = 0; $i -lt 3 -and [L]::Layout() -match '0804$'; $i++) { [G]::KeyDown(0x5B); [G]::Press(0x20); [G]::KeyUp(0x5B); Start-Sleep -Milliseconds 1200 }
+$composed = $l1 -match '0804$' -and $c2 -match '[一-鿿]'
+if ($composed) {
+  Check 'note: Ctrl+Backspace while the input method composes deletes nothing of the text, and Space then puts the word in' ($c0 -match '^gamma delta' -and $c1 -match '^gamma delta' -and $c2 -match '^gamma delta[一-鿿]+\|$') "$c0 -> $c1 -> $c2"
+} else {
+  Log "the box's input method does not compose: the check is left out. layout $l0 > $l1; $c0 -> $c1 -> $c2"
+}
+[G]::Press(0x1B); Start-Sleep -Milliseconds 500
+if ($addedZh) {
+  $langs = Get-WinUserLanguageList
+  foreach ($x in @($langs | Where-Object { $_.LanguageTag -like 'zh-Hans*' })) { [void]$langs.Remove($x) }
+  Set-WinUserLanguageList $langs -Force
+}
+
 Check 'the file kept its name through the name box''s Esc' (Test-Path "$PfDesk\kx one.txt") ''
 Remove-Item "$PfDesk\kx one.txt" -ErrorAction SilentlyContinue
 Remove-Item C:\pf\run\kxdir -Recurse -Force -ErrorAction SilentlyContinue
