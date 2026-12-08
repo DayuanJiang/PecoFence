@@ -292,6 +292,46 @@ pub fn box_of_another_thread_shows() -> bool {
     })
 }
 
+/// The windows of other programs that Windows has to look into whenever it finds the window
+/// under the pointer, wherever the pointer is: visible, layered, not transparent to the mouse
+/// and as large as the monitor they are on (an overlay: NVIDIA's has two). Class and program
+/// file name of each. Windows reads such a window's picture from the graphics card for that,
+/// with the window manager's lock held, after every change of a window's place or size.
+pub fn layered_covers() -> Vec<(String, String)> {
+    let own = crate::process::current_pid();
+    top_level_windows()
+        .into_iter()
+        .filter_map(|h| {
+            let ex = ex_style(h);
+            // SAFETY: plain query on a window handle that may be gone by now.
+            let visible = unsafe { IsWindowVisible(h).as_bool() };
+            if ex & WS_EX_LAYERED as u32 == 0
+                || ex & WS_EX_TRANSPARENT as u32 != 0
+                || !visible
+                || is_cloaked(h)
+            {
+                return None;
+            }
+            let pid = window_pid(h);
+            if pid == own {
+                return None;
+            }
+            let r = crate::window::window_rect(h);
+            let monitor =
+                crate::monitors::monitor_from_point((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            let b = crate::monitors::query(monitor)?.bounds;
+            let covers = (r.right - r.left) * 10 >= (b.right - b.left) * 9
+                && (r.bottom - r.top) * 10 >= (b.bottom - b.top) * 9;
+            covers.then(|| {
+                let module = crate::process::image_path(pid)
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .unwrap_or_default();
+                (class_name(h), module)
+            })
+        })
+        .collect()
+}
+
 /// Enumerates top-level windows in z-order (top to bottom).
 pub fn top_level_windows() -> Vec<HWND> {
     let mut out: Vec<HWND> = Vec::new();

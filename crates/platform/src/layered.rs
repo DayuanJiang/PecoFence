@@ -17,6 +17,9 @@ pub struct LayeredImage {
     height: i32,
     /// The rows of it, from the top, that hold the image.
     rows: i32,
+    /// A second section of the same size for `present_in_room`: its memory DC, the bitmap, the
+    /// DC's own bitmap, the pixels, and how many of its rows are not clear.
+    stage: Option<(HDC, HBITMAP, HGDIOBJ, *mut u8, i32)>,
 }
 
 impl LayeredImage {
@@ -75,6 +78,7 @@ impl LayeredImage {
                 width: w,
                 height: room_h,
                 rows: h,
+                stage: None,
             })
         }
     }
@@ -163,6 +167,104 @@ impl LayeredImage {
     }
 }
 
+impl LayeredImage {
+    /// [`Self::present_top`] in a window that keeps the section's whole room for its size: the
+    /// image's first `rows` rows show, the rest of the window is clear. A window that keeps
+    /// its place and size while its picture changes is nothing Windows looks at; one whose
+    /// size follows the image makes Windows find the window under the pointer anew at every
+    /// present, and on a PC where a full-screen layered window of another program lies under
+    /// the pointer that takes up to a display refresh, with the window manager's lock held
+    /// (2026-12-08: NVIDIA's overlay; the UI thread waited behind it in its next call).
+    pub fn present_in_room(
+        &mut self,
+        hwnd: HWND,
+        x: i32,
+        y: i32,
+        alpha: u8,
+        rows: i32,
+    ) -> Result<()> {
+        let rows = rows.clamp(1, self.rows);
+        let stride = (self.width * 4) as usize;
+        // SAFETY: both sections hold `width` x `height` pixels for as long as `self` lives; the
+        // stage's objects are made here once and released in `Drop`; the screen DC is released
+        // before returning.
+        unsafe {
+            if self.stage.is_none() {
+                let screen = GetDC(None);
+                let mem = CreateCompatibleDC(Some(screen));
+                let info = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: self.width,
+                        biHeight: -self.height, // top-down
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB as u32,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
+                let dib = CreateDIBSection(
+                    Some(screen),
+                    &info,
+                    DIB_RGB_COLORS as u32,
+                    &mut bits,
+                    None,
+                    0,
+                );
+                let _ = ReleaseDC(None, screen);
+                if dib.0.is_null() || bits.is_null() {
+                    let err = Error::from_thread();
+                    let _ = DeleteDC(mem);
+                    return Err(err);
+                }
+                // A new section is clear.
+                let old = SelectObject(mem, HGDIOBJ(dib.0));
+                self.stage = Some((mem, dib, old, bits.cast::<u8>(), 0));
+            }
+            let Some((mem, _, _, bits, filled)) = self.stage.as_mut() else {
+                return Err(Error::from_hresult(E_INVALIDARG));
+            };
+            core::ptr::copy_nonoverlapping(self.bits, *bits, rows as usize * stride);
+            if *filled > rows {
+                core::ptr::write_bytes(
+                    bits.add(rows as usize * stride),
+                    0,
+                    (*filled - rows) as usize * stride,
+                );
+            }
+            *filled = rows;
+            let screen = GetDC(None);
+            let dst = POINT { x, y };
+            let size = SIZE {
+                cx: self.width,
+                cy: self.height,
+            };
+            let src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: alpha,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let ok = UpdateLayeredWindow(
+                hwnd,
+                Some(screen),
+                Some(&dst),
+                Some(&size),
+                Some(*mem),
+                Some(&src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA as u32,
+            );
+            let _ = ReleaseDC(None, screen);
+            ok.ok()
+        }
+    }
+}
+
 /// Changes only the constant alpha of a layered window whose content was presented before.
 /// The system keeps that content, so the source bitmap may already be gone
 /// (`UpdateLayeredWindow` with a NULL source DC: "the shape and visual context of the window
@@ -198,6 +300,11 @@ impl Drop for LayeredImage {
             let _ = SelectObject(self.mem, self.old);
             let _ = DeleteObject(HGDIOBJ(self.dib.0));
             let _ = DeleteDC(self.mem);
+            if let Some((mem, dib, old, _, _)) = self.stage.take() {
+                let _ = SelectObject(mem, old);
+                let _ = DeleteObject(HGDIOBJ(dib.0));
+                let _ = DeleteDC(mem);
+            }
         }
     }
 }

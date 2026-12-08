@@ -92,7 +92,21 @@ pub(super) fn on_nchittest(
     let Some(v) = guard.as_ref() else {
         return Some(msg::HTCLIENT);
     };
-    let hit = hit_code(v, &window::window_rect(hwnd), x, y, v.locked);
+    let mut rect = window::window_rect(hwnd);
+    // A height animation in a window that keeps its size: below the part that shows, a fence
+    // that opens is already there (the press is on it), one that rolls up is gone, and
+    // nothing takes the press for those 150 to 350 ms.
+    if let Some((shown, shrinks)) = v.behavior.step_height(hwnd) {
+        if y >= rect.top + shown && y < rect.bottom {
+            return Some(if shrinks {
+                msg::HTNOWHERE
+            } else {
+                msg::HTCLIENT
+            });
+        }
+        rect.bottom = rect.top + shown;
+    }
+    let hit = hit_code(v, &rect, x, y, v.locked);
     // The roll animation owns the window bounds until it lands.
     if v.roll_anim.is_some() && (msg::HTLEFT..=msg::HTBOTTOMRIGHT).contains(&hit) {
         return Some(msg::HTCLIENT);
@@ -430,6 +444,7 @@ pub(super) fn on_nclbuttondown(
                     return Some(0);
                 }
                 if v.theme.liquid_glass {
+                    v.height_step_dropped();
                     v.height_anim = None;
                     v.glide = None;
                     v.remote_drag = Some(RemoteDrag {
@@ -706,7 +721,10 @@ pub(super) fn on_size(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) 
         let crop_done = Instant::now();
         // The parts of an animated step's draw, for the `resize stages` line.
         let (mut clip_us, mut surface_us) = (0, 0);
-        let drawn = if v.height_animating() {
+        let drawn = if v.height_animating() && v.behavior.step_height(hwnd).is_some() {
+            // The animation's one resize: the frame draws its steps (`height_step_draw`).
+            Ok(())
+        } else if v.height_animating() {
             // Frame-clock resize: the content surface is frozen at its
             // expanded size; only the chrome (backdrop, rim) follows.
             let clipped = v.update_shape_clip(w, h);
@@ -821,6 +839,7 @@ pub(super) fn on_entersizemove(
     if let Ok(mut guard) = view.try_borrow_mut()
         && let Some(v) = guard.as_mut()
     {
+        v.height_step_dropped();
         v.height_anim = None;
         v.glide = None;
     }

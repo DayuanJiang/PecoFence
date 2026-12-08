@@ -272,6 +272,10 @@ pub struct Behavior {
     /// Height animations whose last step is in `frame_positions`, with the rolled state they
     /// end in: they land (`FrameHandle::land`) once the batch is applied.
     pub frame_landings: std::cell::RefCell<Vec<(HWND, Option<bool>)>>,
+    /// Height animations that size their window once (`FenceWindow::on_frame`): the window, the
+    /// height of the part of it that shows at this step, and whether the fence gets smaller.
+    /// The window is larger than that part meanwhile; `frame_rect` gives the part that shows.
+    pub step_heights: std::cell::RefCell<Vec<(HWND, i32, bool)>>,
     /// A rolled fence expanded under the pointer: the next rolled fence the pointer comes to
     /// waits `TAB_HOVER_NEXT_MS` only (as the tabs of a strip do after a hover switch).
     pub roll_quick: std::cell::Cell<bool>,
@@ -432,24 +436,52 @@ impl Behavior {
         true
     }
 
+    /// The step of a height animation that sizes `hwnd` once: the height that shows, and
+    /// whether the fence gets smaller (`step_heights`).
+    pub fn step_height(&self, hwnd: HWND) -> Option<(i32, bool)> {
+        self.step_heights
+            .borrow()
+            .iter()
+            .find(|s| s.0 == hwnd)
+            .map(|s| (s.1, s.2))
+    }
+
+    /// Notes the step (`step_heights`), or with `None` that the window is its fence again.
+    pub fn set_step_height(&self, hwnd: HWND, step: Option<(i32, bool)>) {
+        let mut steps = self.step_heights.borrow_mut();
+        steps.retain(|s| s.0 != hwnd);
+        if let Some((h, shrinks)) = step {
+            steps.push((hwnd, h, shrinks));
+        }
+    }
+
+    /// `hwnd` holds another fence away from its resting place now (the push pass).
+    pub fn pushes(&self, hwnd: HWND) -> bool {
+        self.pushed.borrow().iter().any(|p| p.by.contains(&hwnd))
+    }
+
     /// The rectangle `hwnd` has once the frame's batch is applied: what the rest of the frame
     /// lays out for. Outside a frame, and for a window the frame does not move, its rect now.
     pub fn frame_rect(&self, hwnd: HWND) -> RECT {
-        let r = window::window_rect(hwnd);
+        let mut r = window::window_rect(hwnd);
         let guard = self.frame_positions.borrow();
-        let Some(p) = guard
+        if let Some(p) = guard
             .as_ref()
             .and_then(|batch| batch.iter().find(|p| p.hwnd == hwnd))
-        else {
-            return r;
-        };
-        let (w, h) = p.size.unwrap_or((r.right - r.left, r.bottom - r.top));
-        RECT {
-            left: p.x,
-            top: p.y,
-            right: p.x + w,
-            bottom: p.y + h,
+        {
+            let (w, h) = p.size.unwrap_or((r.right - r.left, r.bottom - r.top));
+            r = RECT {
+                left: p.x,
+                top: p.y,
+                right: p.x + w,
+                bottom: p.y + h,
+            };
         }
+        // A height animation that sizes its window once: the fence is the part that shows.
+        if let Some((h, _)) = self.step_height(hwnd) {
+            r.bottom = r.top + h;
+        }
+        r
     }
 
     /// `rect`, `hwnd`'s window rectangle, without the push shift: what the layout records.
