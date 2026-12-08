@@ -1393,6 +1393,19 @@ impl AppState {
             .map(|f| f.id)
     }
 
+    /// The loose areas, 「桌面」 first: it and the fences made for the loose icons of the other
+    /// monitors. None while 「桌面」 is not arranged like the desktop.
+    pub fn loose_areas(&self) -> Vec<FenceId> {
+        let mut areas: Vec<&Fence> = (self.fences().iter())
+            .filter(|f| f.is_loose_area() && f.desktop_layout)
+            .collect();
+        areas.sort_by_key(|f| f.kind != FenceKind::Inbox);
+        match areas.first() {
+            Some(first) if first.kind == FenceKind::Inbox => areas.iter().map(|f| f.id).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The fences kept without a window: 为空时自动隐藏 is on and they show no items (a
     /// portal only at its root folder and a regular fence not while it shows a folder opened in
     /// it, so opening an empty folder keeps it), and the inbox while 显示 Windows 桌面图标时隐藏
@@ -1403,6 +1416,7 @@ impl AppState {
         // 像桌面一样排列 draws the loose icons where Windows shows its own: with the Windows
         // icons shown they would be there twice, so 「桌面」 goes as with the option below.
         let for_windows_icons = !settings.hide_real_icons;
+        let areas = self.loose_areas();
         self.fences()
             .iter()
             .filter(|f| {
@@ -1411,8 +1425,8 @@ impl AppState {
                     && !self.can_go_up(f.id)
                     && self.unsorted_held_items_of(f).next().is_none();
                 let beside_windows_icons = for_windows_icons
-                    && f.kind == FenceKind::Inbox
-                    && (settings.hide_inbox_when_icons_shown || f.desktop_layout);
+                    && (areas.contains(&f.id)
+                        || (f.kind == FenceKind::Inbox && settings.hide_inbox_when_icons_shown));
                 // A tool that is switched off shows nothing (tool fences never join tabs).
                 let tool_off = f.tool.is_some_and(|t| !t.enabled(&settings.tools));
                 tool_off
@@ -6202,6 +6216,40 @@ mod tests {
         let again = id_of(&state, &names[20]);
         assert_ne!(again, placed_by_default);
         assert_eq!(state.config.fence_of_item(0, again), routed_to);
+    }
+
+    /// Feedback #283, #285: a fence made for another monitor's loose icons is a loose area
+    /// while 「桌面」 is arranged like the desktop, after 「桌面」 in the order; with Windows' own
+    /// icons shown it has no window, as 「桌面」.
+    #[test]
+    fn loose_areas_follow_the_inbox() {
+        let mut state = test_state();
+        let inbox = state.inbox_id().unwrap();
+        let other = state.fences().iter().find(|f| f.id != inbox).unwrap().id;
+        let item = add_item(&mut state, other, "loose");
+        state.set_desktop_layout(other, true);
+        state.set_desktop_layout(inbox, false);
+        assert!(state.loose_areas().is_empty(), "「桌面」 is a fence");
+        state.set_desktop_layout(inbox, true);
+        assert_eq!(state.loose_areas(), vec![inbox, other]);
+        // As a tab it is part of another window.
+        state.attach_tab(other, inbox);
+        assert_eq!(state.loose_areas(), vec![inbox]);
+        state.detach_tab(other);
+        assert_eq!(state.loose_areas(), vec![inbox, other]);
+        state.config.settings.hide_real_icons = false;
+        let hidden = state.hidden_fences();
+        assert!(hidden.contains(&inbox) && hidden.contains(&other));
+        state.config.settings.hide_real_icons = true;
+        state.set_hide_when_empty(other, true);
+        assert!(!state.hidden_fences().contains(&other), "it holds an icon");
+        state.move_items(&[item], inbox);
+        assert!(state.hidden_fences().contains(&other));
+        assert_eq!(
+            state.loose_areas(),
+            vec![inbox, other],
+            "empty, it is still there"
+        );
     }
 
     /// Issue #39: the inbox cannot be deleted, but 为空时自动隐藏 keeps an empty one out of sight.

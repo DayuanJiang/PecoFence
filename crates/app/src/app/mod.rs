@@ -579,7 +579,7 @@ pub struct App {
     name_box_due: Option<(FenceId, ItemId, Instant)>,
     /// Whether 「桌面」 had saved cells in the last arrange: cells gone since mean a sort lined
     /// the icons up again, and a right-click before it is dropped.
-    desktop_had_cells: bool,
+    desktop_had_cells: HashSet<FenceId>,
     /// Our rubber band for desktop marquees (created on first use), and whether the marquee in
     /// progress shows it (only while Explorer's icons are hidden: Explorer draws its own).
     marquee_band: Option<crate::marquee_band::MarqueeBand>,
@@ -2976,7 +2976,7 @@ impl App {
             desktop_menu_at: None,
             name_after_menu: None,
             name_box_due: None,
-            desktop_had_cells: false,
+            desktop_had_cells: HashSet::new(),
             marquee_band: None,
             marquee_work: Default::default(),
             marquee_draws_band: false,

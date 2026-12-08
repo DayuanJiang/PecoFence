@@ -153,24 +153,24 @@ fn rect_holds(outer: &RECT, inner: &RECT) -> bool {
         && outer.bottom >= inner.bottom
 }
 
-/// 像桌面一样排列: the fence window arranged like the desktop (0 = none). It stays under the
-/// other fences, and their snapping, overlap and push rules leave it out.
-static DESKTOP_FENCE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// 像桌面一样排列: the fence windows arranged like the desktop (「桌面」, and one per other
+/// monitor that has loose icons). They stay under the other fences, and their snapping,
+/// overlap and push rules leave them out.
+static DESKTOP_FENCES: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
 
-/// Marks or unmarks `hwnd` as the fence arranged like the desktop.
+/// Marks or unmarks `hwnd` as a fence arranged like the desktop.
 pub fn set_desktop_fence(hwnd: HWND, on: bool) {
-    use std::sync::atomic::Ordering;
     let id = hwnd.0 as isize;
+    let mut all = DESKTOP_FENCES.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|h| *h != id);
     if on {
-        DESKTOP_FENCE.store(id, Ordering::Relaxed);
-    } else {
-        let _ = DESKTOP_FENCE.compare_exchange(id, 0, Ordering::Relaxed, Ordering::Relaxed);
+        all.push(id);
     }
 }
 
 pub fn is_desktop_fence(hwnd: HWND) -> bool {
-    let id = DESKTOP_FENCE.load(std::sync::atomic::Ordering::Relaxed);
-    id != 0 && hwnd.0 as isize == id
+    let all = DESKTOP_FENCES.lock().unwrap_or_else(|e| e.into_inner());
+    all.contains(&(hwnd.0 as isize))
 }
 
 /// True while this module is repositioning windows; fence handlers let z-order changes through
@@ -1022,17 +1022,14 @@ impl DesktopAnchor {
         self.keep_desktop_fence_lowest();
     }
 
-    /// 像桌面一样排列: that fence lies under every other one, like the desktop's own icons.
+    /// 像桌面一样排列: those fences lie under every other one, like the desktop's own icons.
     /// Returns whether the order changed.
     fn keep_desktop_fence_lowest(&mut self) -> bool {
-        match self.fences.iter().position(|(h, _)| is_desktop_fence(*h)) {
-            Some(pos) if pos > 0 => {
-                let entry = self.fences.remove(pos);
-                self.fences.insert(0, entry);
-                true
-            }
-            _ => false,
+        let lowest = self.fences.is_sorted_by_key(|(h, _)| !is_desktop_fence(*h));
+        if !lowest {
+            self.fences.sort_by_key(|(h, _)| !is_desktop_fence(*h));
         }
+        !lowest
     }
 
     /// Re-anchors when the desktop-arranged fence is not the lowest yet.
@@ -1043,6 +1040,7 @@ impl DesktopAnchor {
     }
 
     pub fn unregister_fence(&mut self, hwnd: HWND) {
+        set_desktop_fence(hwnd, false);
         self.fences.retain(|(h, _)| *h != hwnd);
         self.off_desktop.remove(&(hwnd.0 as isize));
         self.hover_raised.retain(|(h, _)| *h != hwnd);

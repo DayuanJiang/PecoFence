@@ -204,9 +204,10 @@ shows that folder inside the fence instead of opening File Explorer; off by defa
 `portalNavigate` (portals: double-clicking a subfolder opens it inside the portal; on by default),
 `portalTitleIcon`, `hideWhenEmpty` (no window while the fence is empty, and back at its saved spot
 when an item lands in it; a portal hides only at its root folder, a tab or a host of tabs stays;
-this is also how to keep the inbox, which cannot be deleted, out of sight), `desktopLayout` (the inbox
-only: no title row, glass or edges; its icons stand down columns from the top-left of the monitor
-like the Windows desktop, around the other fences), `freePlacement` (the inbox only, while
+this is also how to keep the inbox, which cannot be deleted, out of sight), `desktopLayout` (the inbox,
+and the fence 「桌面 2」 made for another monitor's loose icons, where it sets the inbox's switch:
+no title row, glass or edges; its icons stand down columns from the top-left of the monitor
+like the Windows desktop, around the other fences), `freePlacement` (the same fences, while
 `desktopLayout` is on: an icon dropped on the desktop stays in that grid cell, as on a Windows desktop
 with auto arrange off; on in a new configuration; with no cells saved yet the icons start in the cells of
 their places on the Windows desktop; new icons take the first free cell down the columns; `fence get` lists each

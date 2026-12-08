@@ -653,6 +653,7 @@ impl App {
     /// 像桌面一样排列: the inbox's icons stand on the desktop like Windows' own (other fences
     /// keep their look; the flag is saved but has no effect on them).
     pub(super) fn set_fence_desktop_layout(&mut self, fence: FenceId, on: bool, from: &str) {
+        let fence = self.desk_switches_of(fence);
         tracing::info!(%fence, on, from, "desktop layout switched");
         self.state.set_desktop_layout(fence, on);
         if on {
@@ -663,11 +664,27 @@ impl App {
         self.schedule_save();
     }
 
-    /// 自由摆放 of the 「桌面」 fence arranged like the desktop.
+    /// 像桌面一样排列 and 自由摆放 are one switch each for the whole desktop: asked on the loose
+    /// area of another monitor (which keeps its own mark and follows 「桌面」), it is 「桌面」's.
+    fn desk_switches_of(&self, fence: FenceId) -> FenceId {
+        let area = (self.state.fence(fence))
+            .is_some_and(|f| f.kind == FenceKind::Virtual && f.is_loose_area());
+        self.state.inbox_id().filter(|_| area).unwrap_or(fence)
+    }
+
+    /// 自由摆放 of the 「桌面」 fence arranged like the desktop, and of the other monitors'
+    /// loose areas with it.
     pub(super) fn set_fence_free_placement(&mut self, fence: FenceId, on: bool, from: &str) {
+        let fence = self.desk_switches_of(fence);
         let cells = self.state.fence(fence).map_or(0, |f| f.desktop_cells.len());
         tracing::info!(%fence, on, from, saved_cells = cells, "free placement switched");
         self.state.set_free_placement(fence, on);
+        if self.state.inbox_id() == Some(fence) {
+            let areas = self.state.fences().iter().filter(|f| f.is_loose_area());
+            for id in areas.map(|f| f.id).collect::<Vec<_>>() {
+                self.state.set_free_placement(id, on);
+            }
+        }
         if on {
             self.want_windows_places();
         }

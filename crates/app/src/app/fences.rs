@@ -243,7 +243,7 @@ impl App {
         if self
             .state
             .fence(host)
-            .is_some_and(|f| f.kind == FenceKind::Inbox && f.free_placement)
+            .is_some_and(|f| f.is_loose_area() && f.free_placement)
         {
             self.arrange_desktop_fence();
         }
@@ -521,37 +521,68 @@ impl App {
         self.schedule_save();
     }
 
-    /// 像桌面一样排列 (`Fence::desktop_layout`): hands the 「桌面」 fence the work area of its
-    /// monitor and the other fences' rects; it lays its icons out down the columns around
-    /// them and lies under every other fence. Called whenever a fence moves, resizes, comes or
-    /// goes, and when the items change.
+    /// 像桌面一样排列 (`Fence::desktop_layout`): hands each loose area (「桌面」, and the fence
+    /// of another monitor's loose icons, feedback #283) the work area of its monitor and the
+    /// other fences' rects; it lays its icons out down the columns around them and lies under
+    /// every other fence. One area per monitor, 「桌面」 first: a second one there shows as a
+    /// fence, as all do while 「桌面」 is a fence. Called whenever a fence moves, resizes, comes
+    /// or goes, and when the items change.
     pub(super) fn arrange_desktop_fence(&mut self) {
-        let Some((id, on)) = self
-            .state
-            .fences()
-            .iter()
-            .find(|f| f.kind == FenceKind::Inbox && f.tab_host.is_none())
-            .map(|f| (f.id, f.desktop_layout))
-        else {
-            return;
-        };
-        // A 「桌面」 that holds tabs stays a fence (its tab strip has nowhere to go).
-        let on = on && self.state.tabs_of(id).len() <= 1;
+        let areas = self.state.loose_areas();
+        let (mut spread, mut monitors): (Vec<FenceId>, Vec<(i32, i32)>) = Default::default();
+        let mut plain = Vec::new();
+        let mut all: Vec<_> = (self.state.fences().iter())
+            .filter(|f| f.is_loose_area())
+            .collect();
+        all.sort_by_key(|f| f.kind != FenceKind::Inbox);
+        for f in all {
+            // One of another virtual desktop stays as it is until that desktop shows.
+            let Some(w) = self
+                .fences
+                .get(&f.id)
+                .filter(|_| self.on_current_desktop(f.id))
+            else {
+                continue;
+            };
+            let r = w.rect();
+            let monitor = self
+                .work_area_at((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+                .map(|wa| (wa.left, wa.top));
+            // A 「桌面」 that holds tabs stays a fence (its tab strip has nowhere to go).
+            let on = areas.contains(&f.id) && self.state.tabs_of(f.id).len() <= 1;
+            match monitor.filter(|m| on && !monitors.contains(m)) {
+                Some(m) => {
+                    spread.push(f.id);
+                    monitors.push(m);
+                }
+                None => plain.push(f.id),
+            }
+        }
+        for id in plain {
+            let Some(w) = self.fences.get(&id).filter(|w| w.is_desktop_arranged()) else {
+                continue;
+            };
+            w.set_desktop_area(None);
+            // Back where the fence was before (its saved rect was kept meanwhile), out of the
+            // way of fences moved there since.
+            if let Some(f) = self.state.fence(id).cloned() {
+                self.place_from_state(&f);
+                self.move_out_of_overlap(id);
+            }
+        }
+        for id in &spread {
+            self.arrange_loose_area(*id, &spread);
+        }
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.lower_desktop_fence();
+        }
+    }
+
+    /// [`Self::arrange_desktop_fence`] for one loose area; `spread`: all of them.
+    fn arrange_loose_area(&mut self, id: FenceId, spread: &[FenceId]) {
         let Some(w) = self.fences.get(&id) else {
             return;
         };
-        if !on {
-            if w.is_desktop_arranged() {
-                w.set_desktop_area(None);
-                // Back where the fence was before (its saved rect was kept meanwhile), out of the
-                // way of fences moved there since.
-                if let Some(f) = self.state.fence(id).cloned() {
-                    self.place_from_state(&f);
-                    self.move_out_of_overlap(id);
-                }
-            }
-            return;
-        }
         let r = w.rect();
         let Some(wa) = self.work_area_at((r.left + r.right) / 2, (r.top + r.bottom) / 2) else {
             return;
@@ -586,7 +617,7 @@ impl App {
         let covered: Vec<RECT> = self
             .fences
             .iter()
-            .filter(|(fid, _)| **fid != id && self.on_current_desktop(**fid))
+            .filter(|(fid, _)| !spread.contains(fid) && self.on_current_desktop(**fid))
             .map(|(_, o)| {
                 let r = o.resting_rect();
                 let hwnd = o.hwnd();
@@ -619,27 +650,34 @@ impl App {
             .fence(id)
             .filter(|f| f.free_placement && self.state.portal_path(id).is_none())
             .map(|f| f.desktop_cells.clone());
-        // None saved yet: the places Windows' own desktop has the icons at (#204).
-        let windows = self.windows_places_for(id, &mut free);
+        // None saved yet: the places Windows' own desktop has the icons of 「桌面」 at (#204).
+        let windows = match self.state.inbox_id() == Some(id) {
+            true => self.windows_places_for(id, &mut free),
+            false => None,
+        };
         let Some(w) = self.fences.get(&id) else {
             return;
+        };
+        // The right-click's point, for the area of its monitor.
+        let here = |pt: &POINT| {
+            pt.x >= work.left && pt.x < work.right && pt.y >= work.top && pt.y < work.bottom
         };
         // A right-click on the desktop a moment ago: its 新建 or 粘贴 put the next new icons
         // under it (#238). Not once the icons lost their saved cells (a sort lines them up
         // again): that click was not for them. An empty 「桌面」 lost none, it had none.
-        let had_cells = std::mem::replace(
-            &mut self.desktop_had_cells,
-            free.as_ref().is_some_and(|cells| !cells.is_empty()),
-        );
+        let had_cells = match free.as_ref().is_some_and(|cells| !cells.is_empty()) {
+            true => !self.desktop_had_cells.insert(id),
+            false => self.desktop_had_cells.remove(&id),
+        };
         if had_cells
             && free.as_ref().is_some_and(|cells| cells.is_empty())
-            && self.desktop_menu_at.take().is_some()
+            && self.desktop_menu_at.take_if(|(_, pt)| here(pt)).is_some()
         {
             tracing::debug!("desktop menu's click dropped: the icons are placed anew");
         }
         let menu_at = self
             .desktop_menu_at
-            .filter(|(until, _)| Instant::now() < *until)
+            .filter(|(until, pt)| Instant::now() < *until && here(pt))
             .map(|(_, pt)| (pt.x, pt.y));
         w.set_desktop_area(Some(crate::fence_window::DesktopArea {
             work,
@@ -648,9 +686,51 @@ impl App {
             windows,
             menu_at,
         }));
-        if let Some(a) = self.anchor.borrow_mut().as_mut() {
-            a.lower_desktop_fence();
+    }
+
+    /// The loose area for icons let go, or made by the desktop's menu, at screen point `pt`
+    /// of the bare desktop (feedback #283, #285): 「桌面」 while it is a fence; arranged like
+    /// the desktop, the area of that monitor, and on a monitor that has none a new one, a
+    /// fence 「桌面 2」 that shows its icons loose there and has no window while it is empty.
+    pub(super) fn loose_area_at(&mut self, pt: (i32, i32)) -> Option<FenceId> {
+        let inbox = self.state.inbox_id()?;
+        let areas = self.state.loose_areas();
+        let (Some(wa), false) = (self.work_area_at(pt.0, pt.1), areas.is_empty()) else {
+            return Some(inbox);
+        };
+        let on_wa = |r: RECT| {
+            let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            x >= wa.left && x < wa.right && y >= wa.top && y < wa.bottom
+        };
+        // Where each stands: its window, or the place it is saved at while it has none.
+        let here = areas
+            .iter()
+            .copied()
+            .filter(|id| self.on_current_desktop(*id));
+        let there = { here }.find(|id| {
+            let saved = self.state.fence(*id).map(|f| self.state.fence_px_rect(f));
+            let place = (self.fences.get(id).map(|w| w.rect())).or(saved.map(|px| RECT {
+                left: px.left,
+                top: px.top,
+                right: px.right,
+                bottom: px.bottom,
+            }));
+            place.is_some_and(on_wa)
+        });
+        if there.is_some() {
+            return there;
         }
+        let title = format!("{} {}", pecofence_core::i18n::text("桌面"), areas.len() + 1);
+        let rect = self.place_new_fence(4, 300.0, pt.0, pt.1, None);
+        let free = self.state.fence(inbox).is_some_and(|f| f.free_placement);
+        let Some(id) = self.state.new_fence(&title, rect) else {
+            return Some(inbox);
+        };
+        self.state.set_desktop_layout(id, true);
+        self.state.set_free_placement(id, free);
+        self.state.set_hide_when_empty(id, true);
+        tracing::info!(%id, title, ?pt, monitor = ?(wa.left, wa.top), "a loose area for that monitor's desktop icons");
+        Some(id)
     }
 
     pub(super) fn apply_auto_height(&mut self, id: FenceId) {
@@ -1279,7 +1359,12 @@ impl App {
     /// on (they would find no cell either). One Ctrl+Z puts them all back and takes the fence
     /// away; the fence's name box opens as for any new fence.
     pub(super) fn spill_to_new_fence(&mut self, items: Vec<ItemId>) {
-        let Some(inbox) = self.state.inbox_id() else {
+        // The loose area whose mark it was: the one that holds these icons.
+        let first = items.first().copied();
+        let holds =
+            (self.state.fences().iter()).find(|f| first.is_some_and(|i| f.contains_item(i)));
+        let area = holds.map(|f| f.id);
+        let Some(inbox) = area.or(self.state.inbox_id()) else {
             return;
         };
         let Some(r) = self.fences.get(&inbox).map(|w| w.rect()) else {

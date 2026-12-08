@@ -626,11 +626,15 @@ impl App {
             let dy = (r.top - pt.y).max(pt.y - r.bottom).max(0) as f64;
             dx.hypot(dy)
         };
+        // 像桌面一样排列 (feedback #283): they stay on that monitor as loose icons, under the
+        // click (`desktop_menu_at` is for its loose area then).
+        let area = self.loose_area_at((pt.x, pt.y)).filter(|a| *a != inbox);
         let pick = self
             .fences
             .iter()
             .filter(|(host, w)| {
-                self.on_current_desktop(**host)
+                area.is_none()
+                    && self.on_current_desktop(**host)
                     && pecofence_platform::desktop::is_visible(w.hwnd())
                     && on_wa(w.rect())
                     && self.state.fence(**host).is_some_and(|f| !f.locked)
@@ -644,15 +648,18 @@ impl App {
                         .is_some_and(|f| f.kind == FenceKind::Virtual && f.holds_items())
             })
             .map(|(host, id, r)| (gap(r), host, id))
-            .min_by(|a, b| a.0.total_cmp(&b.0));
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .or(area.map(|a| (0.0, a, a)));
         // The click is used up by these icons, as 「桌面」's own (#238).
-        self.desktop_menu_at = None;
+        if area.is_none() {
+            self.desktop_menu_at = None;
+        }
         let Some((distance, host, fence)) = pick else {
             tracing::info!(click = ?pt, monitor = ?wa, items = new.len(), "desktop menu on a monitor without 「桌面」: no fence there takes new items, 「桌面」 keeps them");
             return;
         };
         let rolled = self.fences.get(&host).is_some_and(|w| w.is_rolled());
-        tracing::info!(click = ?pt, monitor = ?wa, %fence, distance = distance.round(), rolled, items = new.len(), "desktop menu on a monitor without 「桌面」: new items go to the fence nearest the click");
+        tracing::info!(click = ?pt, monitor = ?wa, %fence, distance = distance.round(), rolled, loose = area.is_some(), items = new.len(), "desktop menu on a monitor without 「桌面」: new items go to the fence nearest the click, or stay loose there (loose)");
         // A rolled fence opens, as a click on it would, so the new icon and its name box show.
         if rolled {
             self.set_roll(host, false);
@@ -662,8 +669,7 @@ impl App {
         let waited = self.name_wait_live("new items on a monitor without 「桌面」");
         self.name_after_menu = None;
         if moved > 0 && new.len() == 1 && waited && self.made_by_new(new[0]) {
-            self.refresh_fence(fence);
-            self.name_box_after_menu(fence, new[0]);
+            self.name_new_item(fence, new[0]);
         }
         self.schedule_save();
     }
@@ -777,7 +783,12 @@ impl App {
             );
             return;
         };
-        // 「桌面」 with free places gives the icon its cell under the click first
+        self.name_new_item(fence, item);
+    }
+
+    /// The name box of the item the desktop menu's 新建 made, where it landed.
+    fn name_new_item(&mut self, fence: FenceId, item: ItemId) {
+        // A loose area with free places gives the icon its cell under the click first
         // (`Command::DesktopCellsPlaced`): the box opens on the icon's place then.
         let waits_for_cell = (self.state.fence(fence))
             .is_some_and(|f| f.free_placement && f.desktop_layout)
@@ -2710,8 +2721,14 @@ impl App {
         items: &[ItemId],
         at: Option<crate::commands::DesktopDrop>,
     ) {
+        // 「桌面」, or the loose area of the monitor they were let go on (feedback #283).
+        let cursor = at.as_ref().map(|at| at.cursor);
+        let desk = match cursor {
+            Some(pt) => self.loose_area_at(pt),
+            None => self.state.inbox_id(),
+        };
         // Only as many as the desktop has free cells for: the others stay in their fences.
-        let (items, at) = self.keep_room_on_desktop(items, at);
+        let (items, at) = self.keep_room_on_desktop(items, at, desk);
         let items = &items[..];
         if items.is_empty() {
             return;
@@ -2743,12 +2760,19 @@ impl App {
                 },
             ));
         }
-        let placed = self
-            .state
-            .inbox_id()
+        let placed = desk
             .zip(at)
             .is_some_and(|(inbox, at)| self.drop_on_free_desktop(inbox, items, &at));
-        if !placed && let Some(inbox) = self.state.inbox_id() {
+        if !placed && let Some(inbox) = desk {
+            // A loose area without a window (new, or empty until now) cannot say which cells
+            // they were let go on: they land at that point as the new icons of a right-click.
+            if let Some((x, y)) = cursor
+                && !self.fences.contains_key(&inbox)
+                && self.state.inbox_id() != Some(inbox)
+            {
+                let until = Instant::now() + super::fences::MENU_PLACE_FOR;
+                self.desktop_menu_at = Some((until, POINT { x, y }));
+            }
             // 像桌面一样排列: icons of 「桌面」 itself dropped on the empty desktop beside
             // them go to the end of the columns (sorted 手动), as on a desktop that
             // arranges its icons.
@@ -2767,7 +2791,7 @@ impl App {
                 self.move_items(items, inbox);
             }
         }
-        if let Some(inbox) = self.state.inbox_id() {
+        if let Some(inbox) = desk {
             self.show_dropped(items, inbox);
         }
     }
@@ -2781,8 +2805,8 @@ impl App {
         &mut self,
         items: &[ItemId],
         at: Option<crate::commands::DesktopDrop>,
+        inbox: Option<FenceId>,
     ) -> (Vec<ItemId>, Option<crate::commands::DesktopDrop>) {
-        let inbox = self.state.inbox_id();
         let room = inbox
             .and_then(|id| self.fences.get(&id))
             .and_then(|w| w.desktop_room());

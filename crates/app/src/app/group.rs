@@ -126,7 +126,7 @@ impl App {
                 self.marquee_base = Some(kept);
                 // A new rectangle: an answer still out belongs to the one before.
                 self.offer_ask = None;
-                if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
+                for w in self.fences.values().filter(|w| w.is_desktop_arranged()) {
                     w.begin_desktop_band(additive, invert);
                 }
                 // The rectangle the 「＋ 新建栅栏」 buttons stand beside stays for now: the press
@@ -143,7 +143,7 @@ impl App {
                 self.marquee_draws_band = pecofence_platform::shell_icons::desktop_icons_hidden();
             }
             MarqueeEvent::Moved(rect) => {
-                if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
+                for w in self.fences.values().filter(|w| w.is_desktop_arranged()) {
                     w.band_desktop_items(rect);
                 }
                 let selection = self.marquee_selection(rect);
@@ -157,8 +157,8 @@ impl App {
                 // 像桌面一样排列: icons the rectangle selected count as touched (no new-fence
                 // offer for them, as for selected Windows icons).
                 let mut banded = false;
-                if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
-                    banded = w.band_desktop_items(rect);
+                for w in self.fences.values().filter(|w| w.is_desktop_arranged()) {
+                    banded |= w.band_desktop_items(rect);
                     let selected = w.end_desktop_band();
                     if selected > 0 {
                         // The press and the release went to Explorer's desktop, which kept
@@ -211,7 +211,7 @@ impl App {
             MarqueeEvent::Cancelled => {
                 self.hide_marquee_band();
                 self.marquee_base = None;
-                if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
+                for w in self.fences.values().filter(|w| w.is_desktop_arranged()) {
                     w.end_desktop_band();
                 }
             }
@@ -221,7 +221,7 @@ impl App {
                 let fences = kept.len();
                 self.set_fence_selection(kept);
                 let mut icons = 0;
-                if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
+                for w in self.fences.values().filter(|w| w.is_desktop_arranged()) {
                     // A rectangle that touches no icon leaves the ones kept at the press.
                     let nowhere = RECT {
                         left: i32::MIN,
@@ -230,7 +230,7 @@ impl App {
                         bottom: i32::MIN,
                     };
                     w.band_desktop_items(nowhere);
-                    icons = w.end_desktop_band();
+                    icons += w.end_desktop_band();
                 }
                 tracing::info!(
                     fences,
@@ -289,8 +289,7 @@ impl App {
             && fence.is_some_and(|f| {
                 self.fences
                     .values()
-                    .find(|w| w.is_desktop_arranged())
-                    .is_some_and(|w| w.desktop_icon_under(f))
+                    .any(|w| w.is_desktop_arranged() && w.desktop_icon_under(f))
             });
         tracing::info!(
             w = rect.right - rect.left,

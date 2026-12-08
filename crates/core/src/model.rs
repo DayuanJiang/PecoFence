@@ -1447,9 +1447,10 @@ pub struct Fence {
     /// rolled up, its title row sits at the bottom of `geometry` instead of at the top.
     #[serde(default)]
     pub bottom_anchored: bool,
-    /// 像桌面一样排列 (the inbox only): no plate, title row, rim or shadow; the icons stand
-    /// down columns from the top-left of the monitor's work area, around the other fences,
-    /// like the Windows desktop with 自动排列图标.
+    /// 像桌面一样排列 (the inbox, and the fence made for another monitor's loose icons, which
+    /// follows the inbox's switch): no plate, title row, rim or shadow; the icons stand down
+    /// columns from the top-left of the monitor's work area, around the other fences, like the
+    /// Windows desktop with 自动排列图标.
     #[serde(default)]
     pub desktop_layout: bool,
     /// 自由摆放 (with `desktop_layout`): an icon stays in the grid cell it is dropped in, as
@@ -1593,6 +1594,15 @@ impl Fence {
 
     pub fn contains_item(&self, id: ItemId) -> bool {
         self.items.iter().any(|r| r.item_id == id)
+    }
+
+    /// 「桌面」, or a fence made for another monitor's loose icons (feedback #283, #285):
+    /// arranged like the desktop there while 「桌面」 is.
+    pub fn is_loose_area(&self) -> bool {
+        let made_for_it = self.kind == FenceKind::Virtual && self.desktop_layout;
+        self.tab_host.is_none()
+            && self.holds_items()
+            && (self.kind == FenceKind::Inbox || made_for_it)
     }
 
     /// A double-clicked folder opens inside the fence: `portal_navigate` for a folder portal,
