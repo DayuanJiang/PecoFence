@@ -6,7 +6,12 @@
 # line each: armed, broke, released (or failed with Windows' error number; 300 = somebody has the file open).
 #   Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\pf\kit\assets\hold-open.ps1',
 #     '-Path', $file, '-HoldMs', '1500', '-Out', "$PfRun\hold.txt" -WindowStyle Hidden
-param([string]$Path, [int]$HoldMs = 2000, [int]$WaitSec = 60, [string]$Out = 'C:\pf\run\hold.txt')
+# -Probe: right after the break this script opens the file a second time, as one more program would, and
+# says when that open came through. It comes through when Windows lets opens of the file through: at the
+# release as a rule. Once in four elevated runs in a Windows 11 guest (2026-12-08, dialogs-helper part W) the
+# program under test had the file 21.8 s into a hold of 33 s; the states could not say whether Windows had let
+# every open through early or only that one, so the break's level and this second open are written down.
+param([string]$Path, [int]$HoldMs = 2000, [int]$WaitSec = 60, [string]$Out = 'C:\pf\run\hold.txt', [switch]$Probe)
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class Hold {
@@ -28,6 +33,21 @@ public static class Hold {
     CloseHandle(file); return err == 0 ? -1 : err;
   }
   public static bool WaitBreak(int ms) { return WaitForSingleObject(ev, (uint)ms) == 0; }
+  // How the oplock broke: the status and the information of the request that held it (7: to level 2, 8: to none).
+  public static string BreakInfo() {
+    long st = Marshal.ReadIntPtr(ov, 0).ToInt64(), info = Marshal.ReadIntPtr(ov, IntPtr.Size).ToInt64();
+    return "status 0x" + st.ToString("x") + ", " + (info == 7 ? "to level 2" : info == 8 ? "to none" : "information " + info);
+  }
+  // A second open of the file on a thread of its own: ProbeMs is how long it waited (-1: refused, -2: still waiting).
+  public static long ProbeMs = -2;
+  public static void Probe(string path) {
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    var t = new System.Threading.Thread(() => {
+      IntPtr h = CreateFileW(path, 0x80000000, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
+      if (h == (IntPtr)(-1)) { ProbeMs = -1; } else { ProbeMs = sw.ElapsedMilliseconds; CloseHandle(h); }
+    });
+    t.IsBackground = true; t.Start();
+  }
   public static void Release() { CloseHandle(file); }
 }
 '@
@@ -36,8 +56,13 @@ $e = [Hold]::Arm($Path)
 if ($e -ne 0) { Say "failed: the oplock on $Path was not given (error $e)"; exit 1 }
 Say "armed $Path"
 if ([Hold]::WaitBreak($WaitSec * 1000)) {
-  Say 'broke: another program opens the file and waits'
+  Say "broke: another program opens the file and waits ($([Hold]::BreakInfo()))"
+  if ($Probe) { [Hold]::Probe($Path) }
   Start-Sleep -Milliseconds $HoldMs
+  $early = [Hold]::ProbeMs
   [Hold]::Release()
-  Say "released after $HoldMs ms"
+  if ($Probe) {
+    for ($i = 0; $i -lt 20 -and [Hold]::ProbeMs -eq -2; $i++) { Start-Sleep -Milliseconds 100 }
+    Say "released after $HoldMs ms; a second open of the file, asked at the break, $(if ($early -ge 0) { "had come through $early ms after it, BEFORE the release" } elseif ([Hold]::ProbeMs -ge 0) { "came through $([Hold]::ProbeMs) ms after it" } else { "did not come through ($([Hold]::ProbeMs))" })"
+  } else { Say "released after $HoldMs ms" }
 } else { [Hold]::Release(); Say "released: nobody opened the file in $WaitSec s" }

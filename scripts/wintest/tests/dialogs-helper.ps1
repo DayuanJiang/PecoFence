@@ -579,7 +579,7 @@ function DgHeldAsk($holdMs) {
   Get-CimInstance Win32_Process -Filter "Name='pecofence-shell.exe'" | Where-Object { $_.CommandLine -match '--verb' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   Start-Sleep -Milliseconds 800
   $out = "$PfRun\dg-hold-$holdMs.txt"; Remove-Item $out -ErrorAction SilentlyContinue
-  Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\pf\kit\assets\hold-open.ps1', '-Path', "$PfApp\pecofence-shell.exe", '-HoldMs', "$holdMs", '-WaitSec', '60', '-Out', $out -WindowStyle Hidden
+  Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\pf\kit\assets\hold-open.ps1', '-Path', "$PfApp\pecofence-shell.exe", '-HoldMs', "$holdMs", '-WaitSec', '60', '-Out', $out, '-Probe' -WindowStyle Hidden
   for ($i = 0; $i -lt 150 -and -not (Test-Path $out); $i++) { Start-Sleep -Milliseconds 100 }
   $m = TitleMenu $script:DgScript.id; Asked; $null = MenuPick 'Choose script' $m
   return $out
@@ -603,12 +603,27 @@ Check 'W: no notice and no process ended on the way' ($n1 -eq $n0 -and $early -e
 [G]::Press(0x1B); $null = WaitNoDlg; Start-Sleep -Milliseconds 1500
 
 Case 'W the dialog''s process starts 33 s late: the ask is given up at 30 s and nothing comes after'
-$out = DgHeldAsk 33000
-$sw = [Diagnostics.Stopwatch]::StartNew()
-Start-Sleep -Milliseconds 800
-$offMeanwhile = -not [Dw]::IsWindowEnabled($fence)
-while ($sw.ElapsedMilliseconds -lt 40000 -and -not [Dw]::IsWindowEnabled($fence)) { Start-Sleep -Milliseconds 100 }
-$ms = $sw.ElapsedMilliseconds
+# The hold has to last: once in four elevated runs in the Windows 11 guest (2026-12-08) the dialog's process was
+# there 21.8 s into the 33 s, the rig still holding (cause not found; the rig writes down since how the oplock
+# broke and when a second open of the file came through). A hold that did not last is said and done once more.
+$lasted = $false; $ms = 0; $offMeanwhile = $false
+foreach ($try in 1, 2) {
+  $n0 = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'file dialog: its process is there' }).Count
+  $out = DgHeldAsk 33000
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  Start-Sleep -Milliseconds 800
+  $offMeanwhile = -not [Dw]::IsWindowEnabled($fence)
+  while ($sw.ElapsedMilliseconds -lt 40000 -and -not [Dw]::IsWindowEnabled($fence)) { Start-Sleep -Milliseconds 100 }
+  $ms = $sw.ElapsedMilliseconds
+  $there = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'file dialog: its process is there' })
+  $early = if ($there.Count -gt $n0 -and "$($there[-1])" -match 'start_ms=([\d.]+)' -and [double]$Matches[1] -lt 29000) { [int][double]$Matches[1] } else { -1 }
+  if ($early -lt 0) { $lasted = $true; break }
+  for ($i = 0; $i -lt 400 -and "$(Get-Content $out -ErrorAction SilentlyContinue)" -notmatch 'released'; $i++) { Start-Sleep -Milliseconds 100 }
+  Note "W start held 33 s, try $($try): the hold did not last" "the dialog's process was there after $early ms; the rig: $((Get-Content $out -ErrorAction SilentlyContinue) -join ' / ')"
+  if (@(Dlgs).Count) { [G]::Press(0x1B); $null = WaitNoDlg }
+  Start-Sleep -Milliseconds 1500
+}
+Check 'W: the rig kept the start of the dialog''s process waiting for the 33 s (in one of two tries)' $lasted "the rig: $((Get-Content $out -ErrorAction SilentlyContinue) -join ' / ')"
 Check 'W: the ask is given up 30 s after it and the fence takes clicks again' ($offMeanwhile -and $ms -ge 28000 -and $ms -le 33000 -and @(Dlgs).Count -eq 0) "after $ms ms; the fence was off meanwhile: $offMeanwhile; dialogs $(@(Dlgs).Count)"
 LostNotice 'start'
 while ($sw.ElapsedMilliseconds -lt 39000) { Start-Sleep -Milliseconds 200 }
