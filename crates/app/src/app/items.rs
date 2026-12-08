@@ -658,11 +658,48 @@ impl App {
             self.set_roll(host, false);
         }
         let moved = self.move_items_placed(&new, fence, None);
-        if moved > 0 && new.len() == 1 && self.made_by_new(new[0]) {
+        // The first new items after the menu end the wait for what its 新建 makes.
+        let waited = self.name_wait_live("new items on a monitor without 「桌面」");
+        self.name_after_menu = None;
+        if moved > 0 && new.len() == 1 && waited && self.made_by_new(new[0]) {
             self.refresh_fence(fence);
-            self.begin_item_rename(fence, new[0]);
+            self.name_box_after_menu(fence, new[0]);
         }
         self.schedule_save();
+    }
+
+    /// Whether the wait for what the desktop menu's 新建 makes still stands
+    /// (`name_after_menu`): its time is not over, and the keyboard is still with Windows'
+    /// desktop or its menu. With a fence or another program's window in front it is over.
+    fn name_wait_live(&mut self, why: &str) -> bool {
+        let Some(until) = self.name_after_menu else {
+            return false;
+        };
+        let front = desktop::foreground_window();
+        let explorer = desktop::window_pid(desktop::shell_window());
+        let live = Instant::now() < until && desktop::window_pid(front) == explorer;
+        if !live {
+            tracing::info!(
+                why,
+                front = %desktop::class_name(desktop::root_ancestor(front)),
+                "the wait for what the desktop menu's 新建 makes is over: its time passed, or another window than Windows' desktop is in front"
+            );
+            self.name_after_menu = None;
+        }
+        live
+    }
+
+    /// Another program's window came to the front while the wait stands: what comes to the
+    /// desktop from now on is not what the desktop menu's 新建 made.
+    pub(super) fn name_wait_front(&mut self, front: HWND) {
+        if self.name_after_menu.is_some()
+            && desktop::window_pid(front) != desktop::window_pid(desktop::shell_window())
+        {
+            self.name_after_menu = None;
+            tracing::debug!(
+                "the wait for what the desktop menu's 新建 makes is over: another program's window in front"
+            );
+        }
     }
 
     /// Whether the item is as 新建 makes one: an empty folder, or a file that holds what
@@ -703,13 +740,12 @@ impl App {
     /// as on a Windows desktop, wherever it lands: in 「桌面」, in the fence a rule files it in.
     /// (On a monitor without 「桌面」 `route_to_menu_monitor` has done it.) Windows' own name
     /// box does not open while its icons are hidden, and the fences opened one only for what
-    /// their own menu made. Within `MENU_PLACE_FOR` of a right-click on the bare desktop,
-    /// for one new item that is as 新建 makes it; the place of a drop is no such click.
+    /// their own menu made. The wait begins with a right-click on the bare desktop
+    /// (`name_after_menu`, `MENU_PLACE_FOR` long) and is for one thing: the first new desktop
+    /// items end it, whatever they are, and so does another program's window in front, or a
+    /// fence in front when the items come. One new item that is as 新建 makes it gets the box.
     pub(super) fn name_what_the_desktop_menu_made(&mut self, added: &[PathBuf]) {
-        let Some((until, _)) = self.desktop_menu_at else {
-            return;
-        };
-        if Instant::now() >= until || self.desktop_drop_at.is_some() {
+        if self.name_after_menu.is_none() {
             return;
         }
         let desktops = [shell::user_desktop(), shell::public_desktop()];
@@ -718,7 +754,15 @@ impl App {
             .filter(|p| desktops.iter().flatten().any(|d| p.parent() == Some(d)))
             .filter_map(|p| self.state.item_id_for_path(p))
             .collect();
+        if new.is_empty() || !self.name_wait_live("new desktop items") {
+            return;
+        }
+        self.name_after_menu = None;
         let [item] = new[..] else {
+            tracing::info!(
+                items = new.len(),
+                "new desktop items after the desktop menu: several, no name box"
+            );
             return;
         };
         let fence = (self.state.fences().iter())
@@ -747,14 +791,26 @@ impl App {
             self.name_box_due = Some((fence, item, Instant::now()));
             return;
         }
-        // The click is used up by this item.
-        self.desktop_menu_at = None;
         // A rolled fence opens, as a click on it would, so the new icon and its name box show.
         let host = self.state.host_of(fence);
         if self.fences.get(&host).is_some_and(|w| w.is_rolled()) {
             self.set_roll(host, false);
         }
         self.refresh_fence(fence);
+        self.name_box_after_menu(fence, item);
+    }
+
+    /// Opens the name box of what the desktop menu's 新建 made. Windows' desktop has the
+    /// foreground then, and the fence takes it first: when the box closes, the keyboard goes
+    /// back to the window that had it before the box. With the desktop before it, that was a
+    /// window of Windows' shell on a PC where Search or the Start menu had been open (seen on
+    /// one of three test PCs), which the fence may not take the foreground from: the renamed
+    /// item was left without the keyboard, Ctrl+C or Delete went nowhere.
+    pub(super) fn name_box_after_menu(&mut self, fence: FenceId, item: ItemId) {
+        if let Some(w) = self.window_for(fence) {
+            let got = window::claim_foreground(w.hwnd());
+            tracing::debug!(%fence, got, "the fence takes the foreground before the name box of a new desktop item");
+        }
         self.begin_item_rename(fence, item);
     }
 

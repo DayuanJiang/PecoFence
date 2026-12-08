@@ -13,13 +13,16 @@
 #      by a click elsewhere
 #   O  the desktop's own menu while a rule takes the file into a fence that is rolled up: it opens
 #   V  the desktop menu's 粘贴 of a copied file: Windows opens no name box for it, nor does a fence
-#   run.sh [--var Part=FKPDLRGOV] tests/gh314-new-rename.ps1
+#   W  the wait for what the menu makes is for one thing: an empty file that another program puts
+#      on the desktop within the 30 s gets no name box after the menu's own new item, after a
+#      click on a fence, and after another program's window came to the front
+#   run.sh [--var Part=FKPDLRGOVW] tests/gh314-new-rename.ps1
 #   --var Rec=before|after   records the desktop menu's 新建 > 文本文档 for the before / after clip
 #   --var Explorer=1   what Windows does by itself (no PecoFence, its own icons): case D only
 # What is seen goes to shots\gh314.tsv: where the item landed, whether Windows' own (unseen) name
 # box was up, PecoFence's name box, and what a typed name did.
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'FKPDLRGOV' }
+if (-not $Part) { $Part = 'FKPDLRGOVW' }
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class Lv {
@@ -211,6 +214,34 @@ if ($Explorer) {
     Check "R recorded ($Rec)" $true "the new item is named '$($new -join ', ')'"
     CloseDeskMenu
     foreach ($n in $new) { Remove-Item -LiteralPath (Join-Path $PfDesk $n) -Force -ErrorAction SilentlyContinue }
+  }
+  if ($Part -match 'W') {
+    Case 'W: the wait is for one thing, and ends with a fence or another program in front'
+    # An empty file as another program writes one, a moment after $then: no name box.
+    function Other($case, [scriptblock]$then) {
+      $p = FreeSpot 700 620
+      [G]::RClick($p[0], $p[1]); Start-Sleep -Milliseconds 1300
+      & $then
+      Start-Sleep -Milliseconds 600
+      $leaf = "gh314 other $([guid]::NewGuid().ToString('N').Substring(0, 6)).txt"
+      [IO.File]::WriteAllBytes((Join-Path $PfDesk $leaf), [byte[]]@())
+      $box = BoxUp 3000
+      $where = WaitItemFence $leaf '' 1
+      Note $case "an empty file written to the desktop landed in '$(ItemFence $leaf)'; PecoFence's name box: $(if ($box -ge 0) { "up after $box ms" } else { 'none' }); in front: $([W]::Cls([L]::GetForegroundWindow()))"
+      Check "$($case): no name box opens" ($box -lt 0) "name box: $box ms"
+      if ($box -ge 0) { [G]::Press(0x1B); Start-Sleep -Milliseconds 400 }
+      Remove-Item -LiteralPath (Join-Path $PfDesk $leaf) -Force -ErrorAction SilentlyContinue
+      Start-Sleep -Milliseconds 1200
+    }
+    Other 'W after the menu''s own new item (its box closed with Esc)' {
+      $before = Names $PfDesk
+      $null = WinMenuClick 'New'; Start-Sleep -Milliseconds 900; $null = WinMenuClick 'Text Document'
+      $null = BoxUp 3000; Start-Sleep -Milliseconds 500; [G]::Press(0x1B); Start-Sleep -Milliseconds 800
+      $script:WMade = @(Names $PfDesk | Where-Object { $before -notcontains $_ })
+    }
+    foreach ($n in $script:WMade) { Remove-Item -LiteralPath (Join-Path $PfDesk $n) -Force -ErrorAction SilentlyContinue }
+    Other 'W after the menu was left and a fence clicked' { CloseDeskMenu; $r = (FenceGet Alpha).windowRect; [G]::Click($r.x + 150, $r.y + $r.h - 40) }
+    Other 'W after the menu was left and another program''s window came to the front' { CloseDeskMenu; Start-Process notepad.exe; for ($i = 0; $i -lt 60 -and -not (@([W]::Tops('Notepad')).Count); $i++) { Start-Sleep -Milliseconds 250 }; Start-Sleep -Milliseconds 800; Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 800 }
   }
   if ($Part -match 'V') {
     Case 'V: the desktop menu''s 粘贴 of a copied file'

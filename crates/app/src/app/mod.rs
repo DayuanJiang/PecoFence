@@ -568,6 +568,10 @@ pub struct App {
     /// `dnd::DROP_PLACE_FOR` after a drop that was only heard); taken by the first icons
     /// placed.
     desktop_menu_at: Option<(Instant, POINT)>,
+    /// Until when the wait for what the desktop menu's 新建 makes stands, whose name box is
+    /// due: from a right-click on the bare desktop until the first new desktop items or
+    /// another program's window in front (`name_what_the_desktop_menu_made`, GitHub #314).
+    name_after_menu: Option<Instant>,
     /// An item the desktop menu's 新建 made in 「桌面」 with free places (its fence, since
     /// when): its name box opens once its cell is placed (`name_what_the_desktop_menu_made`).
     name_box_due: Option<(FenceId, ItemId, Instant)>,
@@ -2349,6 +2353,7 @@ impl App {
                                     "registry"
                                 });
                                 if wparam == 1 {
+                                    app.name_wait_front(HWND(lparam as *mut core::ffi::c_void));
                                     app.notices_below(HWND(lparam as *mut core::ffi::c_void));
                                     app.follow_desktop_paste(HWND(
                                         lparam as *mut core::ffi::c_void,
@@ -2960,6 +2965,7 @@ impl App {
             usage: None,
             marquee_base: None,
             desktop_menu_at: None,
+            name_after_menu: None,
             name_box_due: None,
             desktop_had_cells: false,
             marquee_band: None,
@@ -4395,7 +4401,7 @@ impl App {
                 // What the desktop menu's 新建 made has its cell now (GitHub #314).
                 if let Some((due, item, since)) = self.name_box_due.take() {
                     if due == fence && since.elapsed() < Duration::from_secs(5) {
-                        self.begin_item_rename(fence, item);
+                        self.name_box_after_menu(fence, item);
                     } else {
                         tracing::info!(%due, placed = %fence, "name box of a new desktop item not opened: its cell came late or for another fence");
                     }

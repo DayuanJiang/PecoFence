@@ -249,6 +249,7 @@ impl App {
                     "desktop menu opened there: the next new icons go under it"
                 );
                 self.desktop_menu_at = Some((Instant::now() + super::fences::MENU_PLACE_FOR, pt));
+                self.name_after_menu = Some(Instant::now() + super::fences::MENU_PLACE_FOR);
             }
         }
     }
