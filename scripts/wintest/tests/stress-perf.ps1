@@ -1124,6 +1124,10 @@ if ($Part -eq 'M') {
   Check "M0 a first start does not wait for the write of the notices' record (it ran on the UI thread before the fences showed)" ($done -ge 0 -and $done -lt 1000 -and $noticeMs -ge $Slow -and (Test-Path -LiteralPath $nf)) $n
   Check "M1 the write of the marker does not keep the UI thread (it ran on it: fences on screen, no answer for $Slow ms)" ($stalls.Count -eq 0 -and $longest -lt 300) $d
   Check 'M2 the Windows desktop icons are hidden when the marker is written, and are hidden in the end' ($iWait -ge 0 -and $iWritten -gt $iWait -and $ih -gt $iWritten -and $took -ge $Slow -and -not $vis) $d
+  # The hide was asked and only waits for its marker: the log says that, and keeps its warning for a desktop
+  # that is not ready (the warning came here too, and start-before-shell takes it for such a desktop).
+  $way = [regex]::Matches($t, 'desktop icons hide is on its way').Count; $warned = [regex]::Matches($t, 'desktop icons not hidden yet').Count
+  Check 'M2b a hide that only waits for its marker says so, without the warning of a desktop that is not ready' ($way -ge 1 -and $warned -eq 0) "lines 'hide is on its way': $way; warnings 'not hidden yet': $warned"
   # The icons shown again: the marker's removal takes $Slow ms as well.
   $marker = Join-Path $env:LOCALAPPDATA "PecoFence\icons-hidden.$PfInst.marker"
   $had = Test-Path -LiteralPath $marker

@@ -3190,14 +3190,23 @@ impl DesktopAnchor {
     /// Requests hiding; if it cannot be done now (Explorer not ready) keeps retrying from
     /// ensure_anchored until it works or the retry budget is spent.
     pub fn request_hide_desktop_icons(&mut self) -> bool {
+        // Set again by a hide that is asked and only not done within its own short waits.
+        self.icons.pending = false;
         if self.hide_desktop_icons() {
             self.icons.pending = false;
             self.icons.pending_attempts = 0;
             return true;
         }
+        // Asked, and not done within the hide's short waits (its marker's file, 30 ms; Explorer's
+        // answer, 100 ms): the next look takes it up, a moment later. That is no desktop that
+        // is not ready, which is what the warning is for.
+        if self.icons.pending {
+            tracing::info!("desktop icons hide is on its way; the next look takes it up");
+        } else {
+            tracing::warn!("desktop icons not hidden yet; will retry when the desktop is ready");
+        }
         self.icons.pending = true;
         self.icons.pending_attempts = 0;
-        tracing::warn!("desktop icons not hidden yet; will retry when the desktop is ready");
         false
     }
 

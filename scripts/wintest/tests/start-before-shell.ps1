@@ -71,13 +71,14 @@ function SbStart([int]$away) {
   $procs = @(Get-Process pecofence -ErrorAction SilentlyContinue).Count
   Check "$away s: one PecoFence runs" ($procs -eq 1) "processes: $procs"
   # Hidden soon, and not given up. The hide's own two short waits (100 ms for Explorer's answer, 30 ms for
-  # its marker file) may run out right after Explorer's start: "desktop icons not hidden yet; will retry"
-  # then, and the icons are hidden at the next look, a tenth of a second later. That line is no sign of a
-  # start without the desktop (bin-101: 2 of 9 runs had it, the icons hidden 0.01 and 0.13 s after it).
+  # its marker file) may run out right after Explorer's start: the log then says "desktop icons hide is on
+  # its way" and the icons are hidden at the next look, a tenth of a second later (bin-101: 2 of 9 runs).
+  # The warning "desktop icons not hidden yet" is written only when the hide could not be sent at all, as
+  # in a start without the desktop: it is one of the signs below.
   $hidS = if ($hid -and $shellAt) { ($hid - $shellAt).TotalSeconds } else { -1 }
   $gaveUp = @(SbLines 'hiding desktop icons kept failing').Count
-  Check "$away s: the Windows icons are hidden within 10 s of the shell's window, and the hide is not given up" ($hidS -ge -1 -and $hid -and $hidS -le 10 -and $gaveUp -eq 0) "hidden after $(SbSince $hid $shellAt) s; given up: $gaveUp; lines 'not hidden yet': $(@(SbLines 'desktop icons not hidden yet').Count)"
-  $bare = @(SbLines 'no icon host found|wallpaper unavailable at startup|generation probes disagree|answered=false')
+  Check "$away s: the Windows icons are hidden within 10 s of the shell's window, and the hide is not given up" ($hidS -ge -1 -and $hid -and $hidS -le 10 -and $gaveUp -eq 0) "hidden after $(SbSince $hid $shellAt) s; given up: $gaveUp; lines 'hide is on its way': $(@(SbLines 'desktop icons hide is on its way').Count)"
+  $bare = @(SbLines 'no icon host found|wallpaper unavailable at startup|generation probes disagree|desktop icons not hidden yet|answered=false')
   Check "$away s: nothing of a start without the desktop is in the log" ($bare.Count -eq 0) "$($bare.Count) lines, the first: $("$($bare | Select-Object -First 1)" -replace '^\S+\s+', '')"
   $warn = @(SbLines ' WARN | ERROR ')
   Log "$away s away: WARN and ERROR lines: $($warn.Count)$(if ($warn.Count) { ': ' + ((@($warn | Select-Object -First 4) | ForEach-Object { ($_ -replace '^\S+\s+', '') }) -join ' // ') })"
