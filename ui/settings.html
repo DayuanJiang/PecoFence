@@ -1451,7 +1451,8 @@
     const names = [...(state.fontFamilies || [])];
     if (chosen && !names.includes(chosen)) names.push(chosen);
     const wanted = ['', ...names];
-    if ([...select.options].map(o => o.value).join('\n') !== wanted.join('\n')) {
+    // No row yet and no family listed (Windows gave the host none): 默认 goes in all the same.
+    if (!select.options.length || [...select.options].map(o => o.value).join('\n') !== wanted.join('\n')) {
       select.replaceChildren(new Option(t("默认"), ''), ...names.map(name => {
         const option = new Option(name, name);
         option.style.fontFamily = `"${name}"`;
