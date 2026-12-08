@@ -251,10 +251,10 @@ impl FenceViewState {
     /// the clip, the chrome's surface and its picture for `w` x `h`, as WM_SIZE does them for
     /// a window that has that size, and the shadow.
     pub(super) fn height_step_draw(&mut self, w: i32, h: i32) {
-        // As WM_SIZE does for a window of this size: the edge state and the backdrop (Liquid
-        // Glass has its lens and bezel, with the rounded lower corners and the light along the
-        // lower edge, where the backdrop's rectangle ends).
-        self.note_edge_top();
+        // As WM_SIZE does for a window of this size: the backdrop (Liquid Glass has its lens
+        // and bezel, with the rounded lower corners and the light along the lower edge, where
+        // the backdrop's rectangle ends). The top edge stays where it is in these animations:
+        // whether it lies on the screen's edge is not asked again at every step.
         self.update_backdrop();
         Self::trace_height_step(self.fence_id, w, h);
         let drawn = self

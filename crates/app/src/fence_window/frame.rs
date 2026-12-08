@@ -298,18 +298,21 @@ impl FrameHandle {
                 }
                 // Noted before the resize: its WM_SIZE draws nothing then.
                 b.set_step_height(hwnd, Some((h, shrinks)));
+                // A step of the same height draws nothing new, as a window that keeps its size
+                // gets no WM_SIZE.
+                if was.map(|(shown, _)| shown) != Some(h)
+                    && let Some(v) = self.view.borrow_mut().as_mut()
+                {
+                    v.height_step_draw(w, h);
+                }
+                // The window's one new size comes after the step's picture and right after the
+                // shadow's (the end of `height_step_draw`): Windows looks for the window under
+                // the pointer once for the two, and while it looks (up to a display refresh on
+                // a PC with an overlay) this frame has no call left that would wait behind it.
+                // Sized first, the draw that followed waited 12 ms in its first call, and the
+                // shadow's new size a few ms later made the next frame wait as well (owner's PC).
                 if target > cur_h {
                     let _ = window::set_window_bounds(hwnd, r.left, top, w, target);
-                }
-                // A step of the same height draws nothing new, as a window that keeps its size
-                // gets no WM_SIZE; the shadow of a fence that gets smaller is looked at all the
-                // same, as the batch of a size per step does (it runs a step ahead of the plate).
-                if let Some(v) = self.view.borrow_mut().as_mut() {
-                    if was.map(|(shown, _)| shown) != Some(h) {
-                        v.height_step_draw(w, h);
-                    } else if shrinks {
-                        v.update_shadow();
-                    }
                 }
                 if !done {
                     return true;
