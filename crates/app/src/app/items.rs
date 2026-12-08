@@ -789,10 +789,12 @@ impl App {
     /// The name box of the item the desktop menu's 新建 made, where it landed.
     fn name_new_item(&mut self, fence: FenceId, item: ItemId) {
         // A loose area with free places gives the icon its cell under the click first
-        // (`Command::DesktopCellsPlaced`): the box opens on the icon's place then.
-        let waits_for_cell = (self.state.fence(fence))
-            .is_some_and(|f| f.free_placement && f.desktop_layout)
-            && self.state.portal_path(fence).is_none();
+        // (`Command::DesktopCellsPlaced`): the box opens on the icon's place then. Not when
+        // it has its cell already: the minute's own look at the desktop found the file
+        // before the folder's change notice came, and no cells are placed after that.
+        let waits_for_cell = (self.state.fence(fence)).is_some_and(|f| {
+            f.free_placement && f.desktop_layout && !f.desktop_cells.contains_key(&item)
+        }) && self.state.portal_path(fence).is_none();
         tracing::info!(
             %fence,
             waits_for_cell,
