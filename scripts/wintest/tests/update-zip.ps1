@@ -28,7 +28,17 @@ function NoticeWin() { $n = [G]::FindWindowW('PecoFence.Notice', [NullString]::V
 function Lines($re) { return @(PfLogAll | Where-Object { $_ -match $re -and $_ -notmatch 'omitted' } | Sort-Object -Unique) }
 function Since($re) { return @(Lines $re | Where-Object { $_.Length -gt 27 -and $_.Substring(0, 27) -ge $script:Since }) }
 function WaitLine($re, $sec = 20) { for ($i = 0; $i -lt $sec * 4; $i++) { $l = Since $re; if ($l.Count) { return $l[-1] }; Start-Sleep -Milliseconds 250 }; return $null }
-function CardText($name) { $n = NoticeWin; if ($n -eq [IntPtr]::Zero) { return '' }; $r = Rect $n; return (OcrText $r.L $r.T ($r.R - $r.L) ($r.B - $r.T) $name) }
+# The card's text, read from the card's own picture: on screen a notification of Windows can lie
+# over the card (part Q ends PecoFence by force, and the next start sends Windows' notice that
+# the desktop icons were not restored: the whole-suite round of 2026-12-08 read that text twice
+# in four runs). The screen is read only when the window's picture has no text.
+function CardText($name) {
+  $n = NoticeWin; if ($n -eq [IntPtr]::Zero) { return '' }
+  $t = OcrWindow $n $name
+  if ($t) { return $t }
+  Log "card: the window's own picture has no text; the screen is read"
+  $r = Rect $n; return (OcrText $r.L $r.T ($r.R - $r.L) ($r.B - $r.T) "$name-screen")
+}
 function ZipHits() { return @(Get-Content "$PfRun\feed.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'portable\.zip' }).Count }
 function AppPid() { $p = @(Get-Process pecofence -ErrorAction SilentlyContinue); if ($p.Count -eq 1) { return $p[0].Id }; return "$($p.Count) processes" }
 # The program's files with their hashes (the configuration and the update's own folders left out).
