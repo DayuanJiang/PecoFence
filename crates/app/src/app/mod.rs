@@ -3997,6 +3997,7 @@ impl App {
                     Command::MoveItems { .. } | Command::ExternalDrop { .. }
                 );
                 let started = Instant::now();
+                let cpu_before = pecofence_platform::busy::own_thread_cpu();
                 let in_menus = tray::time_in_menus();
                 pecofence_platform::hangwatch::running(Some(&name));
                 self.handle(cmd);
@@ -4022,10 +4023,16 @@ impl App {
                     // One by one from 50 ms: shorter ones (a raise, a settings message) come by
                     // the dozen in an hour and filled the feedback logs; the activity line
                     // counts them.
+                    // `cpu_ms`: the processor time of this thread over the command. Far less
+                    // than `ms` (a state for Settings that takes 10 ms as a rule took 331 and
+                    // 379 ms on two test boxes): the thread waited and did not work.
+                    let cpu_ms = cpu_before
+                        .zip(pecofence_platform::busy::own_thread_cpu())
+                        .map(|(before, after)| after.saturating_sub(before).as_millis() as u64);
                     if spent >= Duration::from_millis(50) {
-                        tracing::info!(ms, command = name, "slow command");
+                        tracing::info!(ms, command = name, cpu_ms, "slow command");
                     } else {
-                        tracing::debug!(ms, command = name, "slow command");
+                        tracing::debug!(ms, command = name, cpu_ms, "slow command");
                     }
                 }
             }

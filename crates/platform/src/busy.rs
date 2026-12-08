@@ -156,6 +156,19 @@ pub fn window_thread_cpu(hwnd: HWND) -> Option<Duration> {
     }
 }
 
+/// Processor time (kernel and user) the calling thread has used so far. Taken before and
+/// after a piece of work, the difference against the time that passed says whether the
+/// thread worked or waited: for the processor, a disk, a lock or another process.
+pub fn own_thread_cpu() -> Option<Duration> {
+    // SAFETY: GetCurrentThread is a pseudo handle; FILETIMEs are written into local u64s.
+    unsafe {
+        let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+        GetThreadTimes(GetCurrentThread(), &mut c, &mut e, &mut k, &mut u)
+            .as_bool()
+            .then(|| Duration::from_nanos((k + u) * 100))
+    }
+}
+
 /// Every thread of this process: id, name (empty when it has none) and processor time so far.
 ///
 /// The threads are walked with `NtGetNextThread`, which hands out this process's threads

@@ -1962,6 +1962,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // How long the outermost message kept the thread: what a user waits for.
             let depth = MESSAGE_DEPTH.with(|d| d.replace(d.get() + 1));
             let started = std::time::Instant::now();
+            // The thread's own processor time over the message: far less than the time that
+            // passed says it waited (for the processor, a disk, a lock, another process)
+            // and did not work. Windows counts it in steps of its clock (up to 16 ms).
+            let cpu_before = (depth == 0).then(crate::busy::own_thread_cpu).flatten();
             handled = handler(hwnd, msg, wparam.0, lparam.0);
             MESSAGE_DEPTH.with(|d| d.set(depth));
             let spent = started.elapsed();
@@ -1969,9 +1973,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 crate::busy::note_message(msg, wparam.0, spent);
             }
             if depth == 0 && spent >= std::time::Duration::from_millis(4) {
+                let cpu_ms = cpu_before
+                    .zip(crate::busy::own_thread_cpu())
+                    .map(|(before, after)| after.saturating_sub(before).as_millis() as u64);
                 tracing::debug!(
                     ms = (spent.as_secs_f64() * 10000.0).round() / 10.0,
                     msg = format_args!("{msg:#06x}"),
+                    cpu_ms,
                     "slow message"
                 );
             }
