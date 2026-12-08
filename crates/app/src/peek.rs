@@ -139,6 +139,16 @@ enum Focus {
 /// desktop the foreground once more some milliseconds after the Start menu closed.
 static TAKING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// The dimmer told the control window that it went to another place among the windows, and
+/// the control window has not taken that up yet: one message for however many moves.
+static MASK_MOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The control window takes up the dimmer's move among the windows (`WM_APP_PEEK_FOCUSED`
+/// with lparam 3).
+pub fn mask_move_taken() {
+    MASK_MOVED.store(false, std::sync::atomic::Ordering::Release);
+}
+
 /// Whether the Peek is still taking the keyboard (`TAKING`).
 pub fn taking_foreground() -> bool {
     TAKING.load(std::sync::atomic::Ordering::Relaxed) > 0
@@ -363,6 +373,28 @@ impl PeekOverlay {
                                     hwnd.0 as usize,
                                     0,
                                 );
+                                None
+                            }
+                            // The dimmer went to another place among the windows. Windows brings
+                            // a window to the top of its band when it is made the foreground
+                            // window, also when it still has its thread's focus: no WM_SETFOCUS
+                            // comes then. The Peek takes the keyboard back that way from the
+                            // window under a Start menu that closed for it, and the raise landed
+                            // after the fences had been put above the dimmer once in 120 such
+                            // openings: a click on a fence hit the dimmer and ended the Peek.
+                            // The fences go back above it, as after the focus.
+                            // SAFETY: lparam is the WINDOWPOS of the message being handled.
+                            msg::WM_WINDOWPOSCHANGED
+                                if unsafe { window::windowpos_order_changed(lparam) } =>
+                            {
+                                if !MASK_MOVED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                                    window::post_message(
+                                        control,
+                                        WM_APP_PEEK_FOCUSED,
+                                        hwnd.0 as usize,
+                                        3,
+                                    );
+                                }
                                 None
                             }
                             // Typing searches the fences: the first characters open the search

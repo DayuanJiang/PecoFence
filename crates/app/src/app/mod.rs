@@ -1483,6 +1483,21 @@ impl App {
                             }
                             Some(0)
                         }
+                        // The dimmer went to another place among the windows: the fences go
+                        // back above it (no change of the keyboard).
+                        WM_APP_PEEK_FOCUSED if lparam == 3 => {
+                            crate::peek::mask_move_taken();
+                            if let Ok(mut guard) = cell.try_borrow_mut()
+                                && let Some(app) = guard.as_mut()
+                            {
+                                app.on_peek_mask_moved(HWND(wparam as *mut core::ffi::c_void));
+                            } else {
+                                // The App is busy: the focus path's retry puts them back too.
+                                peek_focus_pending.set(Some(wparam));
+                                window::set_timer(hwnd, TIMER_PEEK_FOCUS_RETRY, 50);
+                            }
+                            Some(0)
+                        }
                         WM_APP_PEEK_FOCUSED => {
                             if lparam != 0 {
                                 crate::peek::taking_done(lparam == 2);

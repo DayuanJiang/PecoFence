@@ -14,14 +14,21 @@
 #           are in it
 #   Part T  the tray icon right-clicked with the Start menu in front, Settings chosen: the press closes the Start menu
 #           (nothing is sent to it), the menu and Settings have the keyboard
+#   Part O  the fences stand over the Peek's dimmer after the Peek took the keyboard from the Start menu: Rounds
+#           openings (5; --var Rounds=N), each with the window under a point on a fence's title read; and the dimmer
+#           raised to the top of its band from outside, as Windows raises it when it makes it the foreground window
+#           once more without a change of the focus (1 opening in 120 had the dimmer over the fences that way, and a
+#           click on a fence ended the Peek): the fences are over it again 300 ms later
 #   Known, Windows 11 preview build 26300: the first Start menu of a session closes at the Esc and Windows leaves
 #   the foreground on its hidden window; it gives it to no program until a click (the log: got=false same_window=true
 #   with hidden_at). The Peek is open without the keyboard there, as in 0.5.5. Such a case checks that state instead
 #   (the Start menu has closed, the hotkey closes the Peek, a click on a fence gives the Peek the keyboard and Esc
 #   closes it) and runs once more: from the second Start menu on the case holds.
-#   run.sh peek-shell-front.ps1 [--var Part=SHKDT] [--var Rec=before|after]   (Rec: a recording of the Start menu case)
+#   run.sh peek-shell-front.ps1 [--var Part=SHKDTO] [--var Rec=before|after]   (Rec: a recording of the Start menu case)
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'SHKDT' }
+if (-not $Part) { $Part = 'SHKDTO' }
+if (-not $Rounds) { $Rounds = 5 }
+$Rounds = [int]$Rounds
 $script:PsRows = @()
 Add-Type -TypeDefinition @'
 using System; using System.Text; using System.Runtime.InteropServices;
@@ -41,6 +48,26 @@ public static class PsWin {
     }
     return null;
   }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] static extern IntPtr GetTopWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  static string Cls(IntPtr h) { StringBuilder s = new StringBuilder(128); GetClassNameW(h, s, 128); return s.ToString(); }
+  // The class of the top-level window under a point.
+  public static string At(int x, int y) { POINT p; p.X = x; p.Y = y; return Cls(GetAncestor(WindowFromPoint(p), 2)); }
+  // PecoFence's visible top-level windows from the top down: F a fence, D the Peek's dimmer, o another.
+  public static string Order() {
+    StringBuilder s = new StringBuilder(); IntPtr h = GetTopWindow(IntPtr.Zero); int n = 0;
+    while (h != IntPtr.Zero && n < 400) { n++;
+      if (IsWindowVisible(h)) { string c = Cls(h); if (c == "PecoFence.Fence") s.Append('F'); else if (c == "PecoFence.PeekDimmer") s.Append('D'); else if (c.StartsWith("PecoFence.")) s.Append('o'); }
+      h = GetWindow(h, 2); }
+    return s.ToString();
+  }
+  // The window goes to the top of its band without being activated.
+  public static bool Raise(IntPtr h) { return SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0013); }
   public static string BoxText() {
     IntPtr box = FindWindowW("PecoFence.PeekSearch", null); if (box == IntPtr.Zero) return "(no box)";
     IntPtr edit = FindWindowExW(box, IntPtr.Zero, "Edit", null); if (edit == IntPtr.Zero) return "(no edit)";
@@ -284,6 +311,43 @@ if ($Part -match 'T') {
   if ($sw -ne [IntPtr]::Zero) { [L]::PostMessageW($sw, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Seconds 2 }
   PsEnd
   }
+}
+if ($Part -match 'O') {
+  Case "O the fences over the Peek's dimmer after the keyboard was taken from the Start menu ($Rounds openings)"
+  $pt = [PsWin]::FenceTitle()
+  $under = 0; $rows = @()
+  for ($r = 1; $r -le $Rounds -and $pt; $r++) {
+    PsFront 'start'
+    $from = (PsLog).Count
+    PeekKey
+    $peek = $false; for ($i = 0; $i -lt 60 -and -not $peek; $i++) { $peek = PsPeekOn; if (-not $peek) { Start-Sleep -Milliseconds 50 } }
+    Start-Sleep -Milliseconds 700
+    $at = [PsWin]::At($pt[0], $pt[1]); $order = [PsWin]::Order()
+    $new = @(PsLog | Select-Object -Skip $from)
+    $back = @($new -match 'the keyboard is taken back').Count; $moved = @($new -match 'reason="?peek mask moved').Count
+    if ($at -ne 'PecoFence.Fence') { $under++; Shot "O-mask-over-$r" }
+    $rows += "$r $at $order back=$back moved=$moved"
+    PsEnd
+  }
+  $row = "O | the point: $($pt -join ',') | openings with the dimmer under the point: $under of $Rounds | each: $($rows -join '; ')"
+  Log $row; $script:PsRows += $row
+  Check 'O a fence is under the point on its title in every opening, the Peek open' ($pt -and $under -eq 0 -and @($rows -match 'D').Count -eq $Rounds) "$under of $Rounds; $($rows -join '; ')"
+  Case 'O the dimmer raised to the top of its band from outside'
+  PsFront 'start'
+  PeekKey
+  $peek = $false; for ($i = 0; $i -lt 60 -and -not $peek; $i++) { $peek = PsPeekOn; if (-not $peek) { Start-Sleep -Milliseconds 50 } }
+  Start-Sleep -Milliseconds 1000
+  $d = [G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value)
+  $o0 = [PsWin]::Order(); $ok = [PsWin]::Raise($d); $o1 = [PsWin]::Order()
+  Start-Sleep -Milliseconds 300
+  $o2 = [PsWin]::Order(); $at = if ($pt) { [PsWin]::At($pt[0], $pt[1]) } else { '' }
+  if ($pt) { [G]::Click($pt[0], $pt[1]); Start-Sleep -Milliseconds 700 }
+  $on = PsPeekOn; $fg = Fg
+  PsEnd
+  $row = "O raised | order before: $o0 | raised ($ok), at once: $o1 | 300 ms later: $o2, under the point: $at | after a click on the fence's title: Peek open $on, in front $fg"
+  Log $row; $script:PsRows += $row
+  Check 'O the fences are over the dimmer again 300 ms after it was raised' ($ok -and $o2 -notmatch '^[o]*D' -and $at -eq 'PecoFence.Fence') "before $o0; at once $o1; 300 ms later $o2; under the point: $at"
+  Check 'O a click on the fence then goes to the fence: the Peek stays and PecoFence has the keyboard' ($on -and $fg -match 'PecoFence') "Peek open: $on; in front: $fg"
 }
 if ($Part -match 'D') {
   Pf settings set peek.doubleCtrl true | Out-Null; Start-Sleep -Seconds 1

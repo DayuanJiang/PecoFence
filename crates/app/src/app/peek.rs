@@ -629,6 +629,24 @@ impl App {
             || (self.anchor.borrow().as_ref()).is_some_and(|a| a.is_own_overlay(front))
     }
 
+    /// The Peek's dimmer went to another place among the windows (`WM_WINDOWPOSCHANGED` with
+    /// a new order): the fences, and the search box over them, go back above it. Windows
+    /// raises the dimmer when it makes it the foreground window, with or without a change of
+    /// the focus, and that can land after the last time the fences were put above it.
+    pub(super) fn on_peek_mask_moved(&mut self, dimmer: HWND) {
+        if !self
+            .peek
+            .as_ref()
+            .is_some_and(|p| p.contains(dimmer) && !p.is_closing())
+        {
+            return;
+        }
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.reanchor("peek mask moved");
+        }
+        crate::peek_search::raise();
+    }
+
     /// The asynchronous focus handoff may have raised the topmost dimmer above the fences.
     /// Reapply the Peek band only if this completion belongs to the current overlay.
     pub(super) fn on_peek_focused(&mut self, dimmer: HWND) {
