@@ -477,12 +477,24 @@ if ($Part -match 'L') {
   }
   $lookMs = [int]$t.ElapsedMilliseconds
   $putOff = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0 | Where-Object { $_ -match 'undo of a delete: are the files back' -and $_ -match 'at_work=true' }).Count
-  # Read until the notice's own line shows: the first frames of a notice that slides in hold its title only.
-  $toast = ToastOcr 'Ctrl|回收站|Recycle' 8
+  # The notice, by the program's own log: after the look that found nothing back, the notification was handed
+  # to the taskbar and taken (the log has no text of it). On screen it is looked for by its Latin title only:
+  # the line under it is Chinese here, and the OCR, which has no Chinese, read "Ctrl" out of it on most boxes
+  # and nothing on one that lays the line out otherwise (ec2-9, 2026-12-09, two builds alike).
+  $sent = $false
+  for ($i = 0; $i -lt 24 -and -not $sent; $i++) {
+    $after = $false
+    foreach ($l in @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $n0)) {
+      if ($l -match 'undo of a delete: are the files back' -and $l -notmatch 'at_work=true') { $after = $true }
+      elseif ($after -and $l -match 'tray: the taskbar answered what="notice" ok=true') { $sent = $true }
+    }
+    if (-not $sent) { Start-Sleep -Milliseconds 250 }
+  }
+  $toast = ToastOcr 'PecoFence' 8
   Start-Sleep -Seconds 2
   RecStop
   $back = SfCount '\.dat$'
-  Check 'L1 Windows brings nothing back, and a notice says where the files are' ($back -eq 0 -and "$toast" -match 'Ctrl|回收站|Recycle') "files back: $back of 2000; notice: [$toast]; the look came $lookMs ms after Ctrl+Z, put off $putOff times before because Explorer was still at work"
+  Check 'L1 Windows brings nothing back, and a notice says where the files are' ($back -eq 0 -and $sent -and "$toast" -match 'PecoFence') "files back: $back of 2000; the notice handed to the taskbar after the look: $sent; on screen: [$toast]; the look came $lookMs ms after Ctrl+Z, put off $putOff times before because Explorer was still at work"
   ClearPfNotices
   Clear-RecycleBin -Force -ErrorAction SilentlyContinue
 }

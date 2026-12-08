@@ -15,13 +15,14 @@ using System; using System.Runtime.InteropServices;
 public static class Sb {
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern IntPtr GetShellWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 }
 '@
 function SbLines($regex) { return @(Get-Content (PfLogPath) -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match $regex }) }
 function SbAt($regex) { $l = SbLines $regex | Select-Object -First 1; if ($l) { return (LogTime $l) }; return $null }
 function SbSince($t, $t0) { if ($t -and $t0) { return ('{0:n1}' -f ($t - $t0).TotalSeconds) }; return 'never' }
 function SbExplorerBack() {
-  if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
+  if ([Sb]::GetShellWindow() -eq [IntPtr]::Zero) { Start-Process explorer.exe }
   for ($i = 0; $i -lt 60 -and ([Sb]::GetShellWindow() -eq [IntPtr]::Zero); $i++) { Start-Sleep -Milliseconds 500 }
 }
 function SbStart([int]$away) {
@@ -31,9 +32,15 @@ function SbStart([int]$away) {
   # Explorer leaves by itself (the message of its own exit command), so Windows does not start it again.
   $tray = [G]::FindWindowW('Shell_TrayWnd', [NullString]::Value)
   [Sb]::PostMessageW($tray, 0x5B4, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-  for ($i = 0; $i -lt 40 -and (Get-Process explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
-  $left = -not (Get-Process explorer -ErrorAction SilentlyContinue)
-  Check "$away s: Explorer left and there is no shell window" ($left -and [Sb]::GetShellWindow() -eq [IntPtr]::Zero) "left $left, shell window $([Sb]::GetShellWindow())"
+  # The shell's own process is the one that has to leave: the one the taskbar's window belongs to. Another
+  # explorer.exe may stay (a folder window's process, the one Windows starts for a file dialog or a drop:
+  # an earlier job leaves such a one for minutes; the whole-suite round of 2026-12-09 failed here twice on a
+  # box that had one, with the shell's window gone).
+  $shellPid = [uint32]0; [Sb]::GetWindowThreadProcessId($tray, [ref]$shellPid) | Out-Null
+  for ($i = 0; $i -lt 40 -and $shellPid -and (Get-Process -Id $shellPid -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
+  $left = [bool]$shellPid -and -not (Get-Process -Id $shellPid -ErrorAction SilentlyContinue)
+  $others = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessId): $($_.CommandLine)" })
+  Check "$away s: Explorer left and there is no shell window" ($left -and [Sb]::GetShellWindow() -eq [IntPtr]::Zero) "the shell's process $shellPid left: $left, shell window $([Sb]::GetShellWindow()); other explorer.exe: $($others -join ' | ')"
   $cur = PfLogPath
   if (Test-Path $cur) { New-Item -ItemType Directory -Force "$PfRun\logs" | Out-Null; Copy-Item $cur "$PfRun\logs\app-$(@(Get-ChildItem "$PfRun\logs\app-*.log" -ErrorAction SilentlyContinue).Count + 1).log" }
   if (-not (Test-Path "$PfApp\pecofence.exe")) { Copy-Item "$PfBin\*" $PfApp -Force }
