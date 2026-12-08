@@ -70,7 +70,14 @@ function SbStart([int]$away) {
   Check "$away s: the tray icon is added, the Windows icons are hidden, the wallpaper is read" ($trayOk -and $hid -and $wall) "tray $(SbSince $trayOk $shellAt) s, icons $(SbSince $hid $shellAt) s, wallpaper $(SbSince $wall $shellAt) s after the shell's window"
   $procs = @(Get-Process pecofence -ErrorAction SilentlyContinue).Count
   Check "$away s: one PecoFence runs" ($procs -eq 1) "processes: $procs"
-  $bare = @(SbLines 'no icon host found|wallpaper unavailable at startup|generation probes disagree|desktop icons not hidden yet|answered=false')
+  # Hidden soon, and not given up. The hide's own two short waits (100 ms for Explorer's answer, 30 ms for
+  # its marker file) may run out right after Explorer's start: "desktop icons not hidden yet; will retry"
+  # then, and the icons are hidden at the next look, a tenth of a second later. That line is no sign of a
+  # start without the desktop (bin-101: 2 of 9 runs had it, the icons hidden 0.01 and 0.13 s after it).
+  $hidS = if ($hid -and $shellAt) { ($hid - $shellAt).TotalSeconds } else { -1 }
+  $gaveUp = @(SbLines 'hiding desktop icons kept failing').Count
+  Check "$away s: the Windows icons are hidden within 10 s of the shell's window, and the hide is not given up" ($hidS -ge -1 -and $hid -and $hidS -le 10 -and $gaveUp -eq 0) "hidden after $(SbSince $hid $shellAt) s; given up: $gaveUp; lines 'not hidden yet': $(@(SbLines 'desktop icons not hidden yet').Count)"
+  $bare = @(SbLines 'no icon host found|wallpaper unavailable at startup|generation probes disagree|answered=false')
   Check "$away s: nothing of a start without the desktop is in the log" ($bare.Count -eq 0) "$($bare.Count) lines, the first: $("$($bare | Select-Object -First 1)" -replace '^\S+\s+', '')"
   $warn = @(SbLines ' WARN | ERROR ')
   Log "$away s away: WARN and ERROR lines: $($warn.Count)$(if ($warn.Count) { ': ' + ((@($warn | Select-Object -First 4) | ForEach-Object { ($_ -replace '^\S+\s+', '') }) -join ' // ') })"
