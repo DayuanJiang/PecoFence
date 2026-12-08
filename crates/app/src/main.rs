@@ -65,6 +65,36 @@ fn signin_task_switched_off() -> bool {
     true
 }
 
+/// The sign-in task starts PecoFence 0.3 to 0.8 s after the sign-in, before Explorer has made its
+/// desktop (0.5 to 1 s after it on a fast PC, much later on a slow one). A start that went on
+/// then put the fences on a bare screen within a second, could not read where Windows has the
+/// desktop's icons, and took the kind of desktop (the one of Windows 11 24H2 or the one before)
+/// from half of its signs. So this start waits for the desktop's icon view with nothing on
+/// screen, for as long as that takes: a session without Explorer's desktop has no use for fences.
+fn wait_for_the_desktop() {
+    use pecofence_platform::desktop::{Generation, resolve_icon_host};
+    let there = || resolve_icon_host(Generation::Legacy).is_some();
+    let asked = std::time::Instant::now();
+    if there() {
+        tracing::info!("sign-in start: Explorer's desktop is there");
+        return;
+    }
+    tracing::info!("sign-in start: Explorer's desktop is not there yet; nothing shows until it is");
+    while !there() {
+        // A sign-in is over in seconds; a desktop that does not come costs one look a second.
+        let rest = if asked.elapsed().as_secs() < 30 {
+            50
+        } else {
+            1000
+        };
+        std::thread::sleep(std::time::Duration::from_millis(rest));
+    }
+    tracing::info!(
+        waited_ms = asked.elapsed().as_millis() as u64,
+        "sign-in start: Explorer's desktop is there, the start goes on"
+    );
+}
+
 /// Starts this program's exe again with the same arguments. After an update of the ZIP edition
 /// the file at that place is the new version's; antivirus may hold it for a moment.
 fn start_new_version() {
@@ -405,6 +435,9 @@ fn main() -> Result<()> {
         tracing::warn!(error = %e, "restart after updates not registered");
     }
 
+    if by_signin_task {
+        wait_for_the_desktop();
+    }
     window::set_process_dpi_awareness_v2();
     // Windows' one-time work for the first tooltip's text, off the UI thread.
     pecofence_platform::tooltip::prepare_text();

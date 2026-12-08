@@ -293,6 +293,7 @@ st-scroll-pixels	67
 st-scroll-rows	75
 st-scroll-time	40
 stack-expand-207	125
+start-before-shell	133
 start-menu-drop	56
 store-unreachable	79
 stress-dndin	204

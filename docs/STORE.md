@@ -115,38 +115,53 @@ the update. In this order, each step on fresh snapshots where it says so:
 1. Public version to flight A through the Store. The log has `sign-in task registered` with
    `renewed=false` (and not `the Store did not sign this package`); both aliases of
    `pecofence.exe` are there (`%LOCALAPPDATA%\Microsoft\WindowsApps` and the package's folder
-   in it); `pecofence-cli` still runs in a terminal, and an alias the user had turned off under
-   Windows' app execution aliases is still off.
-2. Defender at the registration, on fresh snapshots of both systems: no detection, no event,
+   in it).
+2. The command line program, which has an Application entry of its own from this version on:
+   `pecofence-cli fence list` in a terminal reaches the running PecoFence and answers (before
+   and after the update); on a PC where the user had turned `pecofence-cli.exe` off under
+   Windows' app execution aliases before the update, it is still off after it. Nothing new in
+   Start, in the search, in Settings' list of installed apps, in the Startup list and in
+   "Open with" (measured with a stand-in package on build 26100: the apps folder that Start and
+   the search read has the main program only, "Open with" is unchanged for five kinds of files;
+   the page of the app execution aliases lists the alias under the name "PecoFence CLI").
+3. Defender at the registration, on fresh snapshots of both systems: no detection, no event,
    a quick scan, the exe and the task still there. In the Task Scheduler: the name, the
    description, the trigger with its end date, the settings.
-3. Three cold sign-ins on each system: seconds from the sign-in (System event 7001) to the
+4. Three cold sign-ins on each system: seconds from the sign-in (System event 7001) to the
    process and to `startup done` in the log; `this run was started by the sign-in task`; no
    window and no error box at any moment (a window watcher from the sign-in on); tray icon,
    wallpaper and hidden desktop icons right at once; one process after the package's own
    startup task came, and no Settings window; `renewed=true` at each start.
-4. The shell late (held back 8 s by a logon script) and the PC under load (one processor,
-   busy threads), on each system: the fences come after the shell without an error box.
-5. A program opened from a fence after a start by the task: normal priority; what ending the
+5. The shell late (held back 8 s by a logon script) and the PC under load (one processor,
+   busy threads), on each system. The task starts PecoFence 0.3 to 0.8 s after the sign-in,
+   before the shell; a start with `--autostart` waits for Explorer's desktop with no window of
+   its own and without a limit (`sign-in start: Explorer's desktop is not there yet`, then
+   `... is there, the start goes on` with `waited_ms`). Expected, as measured without a task
+   (`scripts/wintest/tests/start-before-shell.ps1`, Explorer away for 8 s and for 70 s in a
+   running session on build 26100, four runs): nothing of PecoFence on screen and no message
+   box until the shell's window is there; the fences 1.0 to 1.7 s after it, the tray icon 1.0
+   to 1.4 s, the Windows icons hidden 1.1 to 1.8 s, the wallpaper read 0.3 to 1.1 s; one
+   process.
+6. A program opened from a fence after a start by the task: normal priority; what ending the
    task in the Task Scheduler does to PecoFence and to that program.
-6. The switch: off in Task Manager while PecoFence runs, then a sign-in: no fences, the task's
+7. The switch: off in Task Manager while PecoFence runs, then a sign-in: no fences, the task's
    last result 2, the task gone, and the package's startup task does not start it either; on
    again in Windows' settings and PecoFence opened: registered again. Off and on in PecoFence's
    own settings: deleted and registered at once. How long the read of the switch takes at a
    start by the task (the time between the task's start and the log's first line).
-7. A second, standard user who never opened PecoFence: nothing starts at that sign-in and no
+8. A second, standard user who never opened PecoFence: nothing starts at that sign-in and no
    task is registered; after that user opened PecoFence once: a task of their own, and each
    user's sign-in starts their own.
-8. A notebook, if one is at hand: a sign-in on battery, and the power plug pulled while
+9. A notebook, if one is at hand: a sign-in on battery, and the power plug pulled while
    PecoFence runs.
-9. Flight A to flight B with the task untouched: the next sign-in starts B, the task's
+10. Flight A to flight B with the task untouched: the next sign-in starts B, the task's
    definition is the same, `renewed=true`.
-10. Uninstall with the switch on, two sign-ins: no window, no box, the task's last result.
+11. Uninstall with the switch on, two sign-ins: no window, no box, the task's last result.
     Then the clock 31 days ahead: when the task leaves the library (at the end time, at a
     sign-in, at a restart).
-11. Install again, a sign-in before PecoFence was opened: whether the task that was left
+12. Install again, a sign-in before PecoFence was opened: whether the task that was left
     starts it, and what Windows reports for the switch then. After the first start: registered.
-12. Last, on a PC with many startup programs (27 to 46 s today): the seconds to the fences.
+13. Last, on a PC with many startup programs (27 to 46 s today): the seconds to the fences.
 
 ## Submission checklist (Partner Center)
 
