@@ -182,8 +182,11 @@ impl LayeredImage {
         y: i32,
         alpha: u8,
         rows: i32,
+        window_rows: i32,
     ) -> Result<()> {
-        let rows = rows.clamp(1, self.rows);
+        // The window is `window_rows` tall (at most the section's room), whatever the image.
+        let window_rows = window_rows.clamp(1, self.height);
+        let rows = rows.clamp(1, self.rows).min(window_rows);
         let stride = (self.width * 4) as usize;
         // SAFETY: both sections hold `width` x `height` pixels for as long as `self` lives; the
         // stage's objects are made here once and released in `Drop`; the screen DC is released
@@ -239,7 +242,7 @@ impl LayeredImage {
             let dst = POINT { x, y };
             let size = SIZE {
                 cx: self.width,
-                cy: self.height,
+                cy: window_rows,
             };
             let src = POINT { x: 0, y: 0 };
             let blend = BLENDFUNCTION {
