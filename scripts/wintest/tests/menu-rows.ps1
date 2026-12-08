@@ -28,7 +28,10 @@
 # release and this build one right after the other, and only what differs then is a difference
 # (shots\menu-rows-old2.tsv and menu-rows-new2.tsv). --var Late=1 makes such a change for the
 # line's own proof: a row "PF late row" comes into every file's menu after the last release's
-# first reading; the checks pass, and the log names the second look and the row.
+# first reading; the checks pass, and the log names the second look and the row. --var Differ=1
+# is the proof the other way: a row "PF new-only row" is in every reading of this build and in
+# none of the last release; each target with a file is read a second time, and its check then
+# wants that row reported as the one difference.
 # A menu taller than the screen scrolls (with the twelve programs on 1600 x 900): a row that is
 # not on screen when the menu opens is compared by text, state and size, and its submenu not at
 # all (the log names them; Windows gives a row's place as if the menu did not scroll, so the
@@ -235,6 +238,13 @@ function MrBuild($build, $from, $only = @()) {
   $version = (Get-Item "$PfApp\pecofence.exe").VersionInfo.FileVersion
   Log "build '$build': $from, version $version, shell helper beside it: $(Test-Path "$PfApp\pecofence-shell.exe")"
   Remove-Item "$PfShots\menu-rows-$build.tsv" -ErrorAction SilentlyContinue
+  # Differ=1: a row that every reading of this build has and no reading of the last release.
+  if ($Differ) {
+    if ($build -like 'new*') {
+      & reg.exe add 'HKCU\Software\Classes\*\shell\pfonlynew' /ve /d 'PF new-only row' /f | Out-Null
+      & reg.exe add 'HKCU\Software\Classes\*\shell\pfonlynew\command' /ve /d 'cmd.exe /c rem' /f | Out-Null
+    } else { & reg.exe delete 'HKCU\Software\Classes\*\shell\pfonlynew' /f 2>$null | Out-Null }
+  }
   PfStart
   Pf settings set featureTips false | Out-Null
   if ($MrDark) { Pf settings set theme dark | Out-Null; Start-Sleep -Seconds 1 }
@@ -415,6 +425,12 @@ if ($has -and $dll) {
     $rows = "$($o.Count) rows in the last release, $($n.Count) in this build"
     if ($second) { $rows += "; read a second time, the first reading differed by: $(@($firstLook[$t.name] | Select-Object -First 3) -join ' || ')" }
     $shown = $o.Count -gt 1 -and $n.Count -gt 1 -and -not @(@($o) + @($n) | Where-Object { $_.kind -eq 'no menu' }).Count
+    if ($Differ -and $second) {
+      # The line's own proof: the row only this build has is still a difference after the second reading.
+      $kept = @($real | Where-Object { $_ -match 'only in this build: row\|[^|]*\|PF new-only row$' })
+      Check "$($t.name): a row that only this build has is still reported after the second reading (Differ=1)" ($kept.Count -eq 1 -and $real.Count -eq 1) "$rows; reported: $(@($real | Select-Object -First 4) -join ' || ')"
+      continue
+    }
     Check "$($t.name): the menu on screen has the last release's rows" ($shown -and $real.Count -eq 0) "$rows; known differences $($told.Count); $(@($real | Select-Object -First 4) -join ' || ')"
   }
   if ($script:MrSkipped.Count) { Log "submenus not compared, their row is not on screen in a menu taller than the screen: $($script:MrSkipped -join ' ;; ')" }
@@ -429,6 +445,7 @@ if ($has -and $dll) {
   Case 'cleanup'
   PfQuit
   if ($Late) { & reg.exe delete 'HKCU\Software\Classes\*\shell\pflate' /f | Out-Null }
+  if ($Differ) { & reg.exe delete 'HKCU\Software\Classes\*\shell\pfonlynew' /f 2>$null | Out-Null }
   if ($MrS -ne 1) {
     Set-Content C:\pf\resize-want.txt '1600x900' -Encoding ASCII
     for ($k = 0; $k -lt 150 -and (Test-Path C:\pf\resize-want.txt); $k++) { Start-Sleep -Seconds 1 }
