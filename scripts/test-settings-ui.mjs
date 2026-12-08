@@ -5,7 +5,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 
 const settingsUrl = new URL('../ui/settings.html', import.meta.url);
-const languageTags = ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it'];
+const languageTags = ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it', 'tr'];
 const catalogs = Object.fromEntries(await Promise.all(languageTags.map(async language =>
   [language, JSON.parse(await readFile(new URL('../locales/' + language + '.json', import.meta.url), 'utf8'))])));
 const port = Number(process.env.PECOFENCE_UI_TEST_PORT || 43190);
