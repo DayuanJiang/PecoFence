@@ -299,6 +299,10 @@ folder does not play, a radio is refused, the media keys stay with the other pro
 whose `network` names a `*.` host does not start at all there. Nothing of it is lost: back in the
 later version it works as before, with the folders that were picked.
 
+This also applies to offline image previews. A plugin can save the original image path and
+request a fresh URL when the page reopens. See the [Web plugin image preview contract](FEATURES.md#web-插件预览本地图片)
+for the per-fence folder grant and supported file types.
+
 The version after 0.5.5 has a fourth program, `pecofence-shell.exe`, in which other programs'
 right-click menu entries and property pages run. 0.5.5 and earlier do not use it: they build
 those menus inside PecoFence again, and a ZIP copy that goes back may keep the file, which does
