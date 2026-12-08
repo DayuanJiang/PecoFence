@@ -1812,6 +1812,16 @@ impl App {
     }
 
     pub(super) fn apply_fonts(&mut self) {
+        // A setting or a theme that changes while the start waits for its reads and texts:
+        // the start sets the fonts itself when it goes on, from what the settings say then
+        // (`start_goes_on`). Setting a font lays a text out, and the font's file may be the
+        // one the texts' thread still waits for.
+        if self.start_waits_for_reads() {
+            tracing::info!(
+                "fonts: a change during the start's wait is taken up when the fence windows are made"
+            );
+            return;
+        }
         let (title_family, title_weight, label) = self.wanted_fonts(true);
         let titles = self
             .ctx

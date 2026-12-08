@@ -478,6 +478,8 @@ struct StartRest {
     kept: Vec<(u32, usize, isize)>,
     /// So did a batch of folder changes (with its `desktop` flag, see `on_fs_batch`).
     fs_again: Option<bool>,
+    /// A display or work area change came meanwhile (`App::start_holds_display`).
+    display_again: bool,
     /// Tells the two reader threads which window to wake when they are done.
     wake: sync::StartWake,
     /// The Store edition's own layout of before, when it was saved last (`shared_folder.rs`).
@@ -2276,6 +2278,10 @@ impl App {
                                     if let Ok(mut guard) = cell.try_borrow_mut()
                                         && let Some(app) = guard.as_mut()
                                     {
+                                        if app.start_holds_display() {
+                                            window::set_timer(hwnd, TIMER_WORKAREA, 250);
+                                            return Some(0);
+                                        }
                                         display_settling.set(false);
                                         live_wallpaper::screen_away(
                                             live_wallpaper::AWAY_SETTLING,
@@ -3206,6 +3212,7 @@ impl App {
             places_waited: false,
             kept: Vec::new(),
             fs_again: None,
+            display_again: false,
             wake: start_wake,
             store_first: store_first.flatten(),
         };
@@ -3338,6 +3345,23 @@ impl App {
             );
         }
         rest.fs_again = Some(rest.fs_again.unwrap_or(false) | desktop);
+        true
+    }
+
+    /// As `start_holds_fs`, for a display or work area change (`TIMER_WORKAREA`):
+    /// `on_display_changed` makes the window of every fence that has none, and in this wait
+    /// that is all of them, before the wallpaper is in and the fonts are set. The timer comes
+    /// again, and the change is taken up when the start has made the windows.
+    pub(super) fn start_holds_display(&mut self) -> bool {
+        let Some(rest) = self.start_rest.as_mut().filter(|rest| !rest.filed) else {
+            return false;
+        };
+        if !rest.display_again {
+            rest.display_again = true;
+            tracing::info!(
+                "start: a display or work area change came before the fence windows are made; it is taken up when they are"
+            );
+        }
         true
     }
 

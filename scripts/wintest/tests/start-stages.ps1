@@ -1,20 +1,37 @@
 # What comes while a start waits for its reads, and a quit in the middle of that wait. The start waits for the read of
-# the desktop (before the desktop sync) and for the wallpaper (before the fence windows are made) with the message loop
-# running; no fence has a window then. The steps keep the open of one file waiting with an oplock
-# (assets\hold-open.ps1), so the start stays in one of the two waits for HoldMs, and meanwhile
+# the desktop (before the desktop sync), for the wallpaper and for the fences' texts laid out on their thread (both
+# before the fence windows are made) with the message loop running; no fence has a window then. The steps keep the
+# open of one file waiting with an oplock (assets\hold-open.ps1): a shortcut on the desktop, the wallpaper's picture
+# or the file of the fences' font (设置 → 外观 → 字体 set to a font no program has open; that wait ends by itself after
+# 2 s, so its hold is 1.9 s at most). The start stays in that wait for HoldMs, and meanwhile
 #   Part Q  end the session (as the kit's quit does): the process ends at once, nothing is lost, the next start is whole
 #   Part C  ask the command line for two fences and a list, press the Peek hotkey, put three files on the desktop: every
 #           one is carried out once the windows are made, in the order it came, none lost, none twice
 #   Part R  right-click the tray icon: its menu opens once, when the windows are made
+#   Part M  Windows tells the program of a changed setting, theme, wallpaper, display, work area and time and of a new
+#           taskbar (Explorer started again), and the clipboard changes: the UI thread answers throughout, the fences
+#           come as on any start, the tray icon is added again once, and the fonts are set and the display change is
+#           carried out when the windows are made
 #   Part T  a command line call with --timeout 1000 while the wait lasts 6 s: what it prints, and that the request is
 #           not carried out later
 # One row a part and wait in start-stages.txt: how long each call waited and what it printed.
 #   Part I  a second copy is started: it ends by itself and the first start goes on
 #   Part N  a start with a folder fence on a share that does not answer (the configuration is pointed at one)
 #   Part B  a first and a second start with 1,200 and with 2,000 files on the desktop
-#   run.sh start-stages.ps1 --var Part=QCRTINB --var HoldMs=3500
+#   run.sh start-stages.ps1 --var Part=QCMRTINB --var HoldMs=3500 [--var Stages=desktop,wallpaper,text]
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'QCRTINB' }
+if (-not $Part) { $Part = 'QCMRTINB' }
+if (-not $Stages) { $Stages = 'desktop,wallpaper,text' }
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class SgMsg {
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern uint RegisterWindowMessageW(string name);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+}
+'@
+# A font of Windows that no program has open as a rule: the wait for the texts is a hold on its file.
+$SgFont = @(@{ family = 'Gabriola'; file = 'Gabriola.ttf' }, @{ family = 'Ink Free'; file = 'Inkfree.ttf' }, @{ family = 'Javanese Text'; file = 'javatext.ttf' }, @{ family = 'Bahnschrift'; file = 'bahnschrift.ttf' }) | Where-Object { Test-Path "$env:WINDIR\Fonts\$($_.file)" } | Select-Object -First 1
 if (-not (Get-Variable HoldMs -ErrorAction SilentlyContinue)) { $HoldMs = '3500' }
 $HoldMs = [int]$HoldMs
 $script:SgRows = @()
@@ -36,8 +53,9 @@ $SgFiles = @('sg-prog1.lnk', 'sg-prog2.lnk', 'sg-prog3.lnk', 'sg-site1.url', 'sg
 function SgLog() { return @(Get-Content (PfLogPath) -Encoding UTF8 -ErrorAction SilentlyContinue) }
 function SgClean() { Get-ChildItem -LiteralPath $PfDesk -Filter 'sg-*' -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue }
 function SgPeekOn() { $h = [G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value); return ($h -ne [IntPtr]::Zero -and [G]::IsWindowVisible($h)) }
-# A first start that stays HoldMs in the wait named by $stage ('desktop' or 'wallpaper'); the hold's file, and whether
-# the log says the start is in that wait.
+# A first start that stays HoldMs in the wait named by $stage ('desktop' or 'wallpaper'), or for 'text' a second start
+# with the fences' font set to $SgFont (a start before it sets the font); the hold's file, and whether the log says
+# the start is in that wait.
 function SgBegin([string]$stage, [int]$holdMs, [string]$tag) {
   if (PfAlive) { PfQuit }
   $cur = PfLogPath
@@ -52,7 +70,14 @@ function SgBegin([string]$stage, [int]$holdMs, [string]$tag) {
   foreach ($i in 1..3) { $s = $sh.CreateShortcut("$PfDesk\sg-prog$i.lnk"); $s.TargetPath = "$env:WINDIR\System32\mspaint.exe"; $s.Save() }
   foreach ($i in 1..3) { [IO.File]::WriteAllText("$PfDesk\sg-site$i.url", "[InternetShortcut]" + $nl + "URL=https://example.com/$i" + $nl) }
   foreach ($i in 1..3) { [IO.File]::WriteAllText("$PfDesk\sg-doc$i.txt", "x $i") }
-  $held = if ($stage -eq 'desktop') { "$PfDesk\sg-prog2.lnk" } else { $SgWall }
+  $held = if ($stage -eq 'desktop') { "$PfDesk\sg-prog2.lnk" } elseif ($stage -eq 'text') { "$env:WINDIR\Fonts\$($SgFont.file)" } else { $SgWall }
+  if ($stage -eq 'text') {
+    PfStart -Lang ''; $null = SgDone; Start-Sleep -Seconds 2
+    Pf settings set font $SgFont.family | Out-Null; Start-Sleep -Seconds 2
+    PfQuit
+    # The texts' wait ends by itself after 2 s (START_TEXT_LIMIT): the hold stays under it.
+    $holdMs = [Math]::Min($holdMs, 1900)
+  }
   Start-Sleep -Seconds 6
   $out = "$PfRun\hold-$tag.txt"; Remove-Item $out -ErrorAction SilentlyContinue
   Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\pf\kit\assets\hold-open.ps1', '-Path', $held, '-HoldMs', "$holdMs", '-WaitSec', '40', '-Out', $out -WindowStyle Hidden
@@ -62,7 +87,7 @@ function SgBegin([string]$stage, [int]$holdMs, [string]$tag) {
   [IO.File]::WriteAllLines("$PfRun\script.txt", [string[]]@('sleep 3600000'), (New-Object Text.UTF8Encoding($false)))
   $t = [Diagnostics.Stopwatch]::StartNew()
   Start-Process "$PfApp\pecofence.exe" -ArgumentList '--portable', '--test-script', "$PfRun\script.txt", '--wallpaper', $SgWall -WorkingDirectory $PfApp
-  $want = if ($stage -eq 'desktop') { 'start: the desktop is not read yet' } else { 'start: the wallpaper is not read yet' }
+  $want = if ($stage -eq 'desktop') { 'start: the desktop is not read yet' } elseif ($stage -eq 'text') { 'start: the texts are not laid out yet' } else { 'start: the wallpaper is not read yet' }
   $in = $false
   for ($i = 0; $i -lt 200 -and -not $in; $i++) { Start-Sleep -Milliseconds 50; $in = [bool](@(SgLog) -match $want).Count }
   Log "start for $($tag): in the wait for the $stage after $($t.ElapsedMilliseconds) ms: $in"
@@ -98,7 +123,8 @@ function SgStalls() { return @(SgLog | ForEach-Object { if ($_ -match 'UI thread
 if (PfAlive) { PfQuit }
 PfStart -Lang ''; $null = SgDone; foreach ($w in 1, 2) { $null = SgCliEnd (SgCli 'warm' @('fence', 'list')) }; PfQuit
 
-foreach ($stage in 'desktop', 'wallpaper') {
+foreach ($stage in @('desktop', 'wallpaper', 'text' | Where-Object { $Stages -match $_ })) {
+  if ($stage -eq 'text' -and -not $SgFont) { Log 'text: skipped, this Windows has none of the fonts the steps know'; continue }
   if ($Part -match 'Q') {
     Case "Q the session ends while the start waits for the $stage"
     $b = SgBegin $stage $HoldMs "q-$stage"
@@ -177,6 +203,53 @@ foreach ($stage in 'desktop', 'wallpaper') {
     Check "C $stage the UI thread answered throughout and the start's own time is under 1 s" ($stalls.Count -eq 0 -and $own -ge 0 -and $own -lt 1000) "own $own ms; hang records: $($stalls -join ', ')"
     PfQuit
     CloseWindows
+  }
+  if ($Part -match 'M') {
+    Case "M Windows' broadcasts while the start waits for the $stage"
+    $b = SgBegin $stage $HoldMs "m-$stage"
+    $h = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
+    $created = [SgMsg]::RegisterWindowMessageW('TaskbarCreated')
+    $scr = [SgMsg]::GetSystemMetrics(0) -bor ([SgMsg]::GetSystemMetrics(1) -shl 16)
+    # A setting (WM_SETTINGCHANGE), the theme (WM_THEMECHANGED), the accent colour (WM_DWMCOLORIZATIONCOLORCHANGED),
+    # the wallpaper (SPI_SETDESKWALLPAPER), the display (WM_DISPLAYCHANGE), the work area (SPI_SETWORKAREA), a new
+    # taskbar, the time (WM_TIMECHANGE); the clipboard changes for real. Sent as Windows sends a broadcast (a
+    # WM_SETTINGCHANGE cannot be posted); the new taskbar's message is posted, as Explorer does.
+    $sent = 0; $res = [IntPtr]::Zero
+    foreach ($m in @(@(0x1A, 0, 0), @(0x31A, 0, 0), @(0x320, 0, 0), @(0x1A, 0x14, 0), @(0x7E, 32, $scr), @(0x1A, 0x2F, 0), @(0x1E, 0, 0))) {
+      if ([G]::SendMessageTimeoutW($h, [uint32]$m[0], [IntPtr][int]$m[1], [IntPtr][int]$m[2], 2, 5000, [ref]$res) -ne [IntPtr]::Zero) { $sent++ }
+      Start-Sleep -Milliseconds 30
+    }
+    if ([SgMsg]::PostMessageW($h, [uint32]$created, [IntPtr]::Zero, [IntPtr]::Zero)) { $sent++ }
+    Set-Clipboard -Value "sg $stage"
+    Start-Sleep -Milliseconds 300
+    $stillWaiting = @((SgLog) -match 'startup done ms=').Count -eq 0
+    $done = SgDone
+    Start-Sleep -Seconds 4
+    $r = SgCliEnd (SgCli 'm' @('fence', 'list'))
+    $log = SgLog
+    $errs = @($log | Where-Object { $_ -cmatch ' ERROR |panicked|CRASH' })
+    $own = if ("$done" -match ' ms=(\d+)') { [int]$Matches[1] } else { -1 }
+    $stalls = SgStalls
+    $longest = 0.0; foreach ($l in $log) { if ($l -match 'slow message ms=([\d.]+)') { $v = [double]$Matches[1]; if ($v -gt $longest) { $longest = $v } } }
+    $tray = @($log -match 'TaskbarCreated: adding the tray icon again').Count
+    $fontsLater = @($log -match "fonts: a change during the start's wait is taken up when the fence windows are made").Count
+    # The display change: left alone while the start waits, carried out once the fence windows are made.
+    $displayHeld = @($log -match 'start: a display or work area change came before the fence windows are made').Count
+    $iDone = -1; $iDisplay = -1
+    for ($i = 0; $i -lt $log.Count; $i++) { if ($iDone -lt 0 -and $log[$i] -match 'startup done ms=') { $iDone = $i }; if ($iDisplay -lt 0 -and $log[$i] -match 'pecofence::app::fences: display changed') { $iDisplay = $i } }
+    $display = @($log -match 'pecofence::app::fences: display changed').Count
+    $old = SgItems $SgFiles
+    $sw = [SgMsg]::GetSystemMetrics(0); $sh = [SgMsg]::GetSystemMetrics(1)
+    $wins = @([W]::Tops('PecoFence.Fence') | Where-Object { [G]::IsWindowVisible($_) })
+    $out = @($wins | Where-Object { $q = Rect $_; $q.L -lt -8 -or $q.T -lt -8 -or $q.R -gt $sw + 8 -or $q.B -gt $sh + 8 }).Count
+    $row = "M $stage (hold: $(SgHold $b)) | $sent of 8 messages sent, in the wait after the last: $stillWaiting | start's own time $own ms, longest message $([int]$longest) ms, hang records $(if ($stalls.Count) { $stalls -join ', ' } else { 'none' }), error lines $($errs.Count) | tray icon added again: $tray; fonts left for the start: $fontsLater; display change held in the wait: $displayHeld, carried out $display time(s), $(if ($iDisplay -gt $iDone -and $iDone -ge 0) { 'after' } else { 'BEFORE' }) the fence windows were made | fences shown: $($wins.Count), outside the screen: $out | fence list: exit $($r.code) after $($r.ms) ms | files: $($old -join ', ')"
+    Log $row; $script:SgRows += $row
+    Check "M $stage the messages were sent while the start was in the wait" ($b.inWait -and $stillWaiting -and $sent -eq 8) "in the wait: $($b.inWait), still after the last: $stillWaiting; sent: $sent"
+    Check "M $stage the UI thread answered throughout, the start's own time is under 1 s, no error line" ($stalls.Count -eq 0 -and $longest -lt 300 -and $own -ge 0 -and $own -lt 1000 -and $errs.Count -eq 0) "own $own ms; longest message $([int]$longest) ms; hang records: $($stalls -join ', '); errors: $($errs -join ' / ')"
+    Check "M $stage the tray icon is added again once, and the fonts are set by the start (not in the wait)" ($tray -eq 1 -and $fontsLater -ge 1) "added again: $tray; fonts left for the start: $fontsLater"
+    Check "M $stage the display change is carried out once, after the fence windows are made" ($display -eq 1 -and $iDone -ge 0 -and $iDisplay -gt $iDone) "held in the wait: $displayHeld; carried out: $display; log line $iDisplay, 'startup done' at line $iDone"
+    Check "M $stage the fences are there on the screen, every desktop file has one item, the command line answers" ($wins.Count -ge 3 -and $out -eq 0 -and @($old | Where-Object { $_ -match ' x\d' -or $_ -match '=$' }).Count -eq 0 -and $r.code -eq 0) "fences: $($wins.Count), outside: $out; files: $($old -join ', '); fence list: exit $($r.code)"
+    PfQuit
   }
 }
 if ($Part -match 'R') {

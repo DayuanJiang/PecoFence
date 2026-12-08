@@ -390,6 +390,19 @@ impl App {
     /// `TIMER_CONFIG_LOCKED`: the config file another program held open at start is read as
     /// soon as it opens, and replaces what showed meanwhile (which was never saved).
     pub(super) fn retry_locked_config(&mut self) {
+        // A start that waits for its reads has no fence window yet, and a configuration taken
+        // over now would change the fences under it: the file is tried again after the start.
+        if self.start_waits_for_reads() {
+            tracing::info!(
+                "config file: the retry of a locked file waits until the start has made the fence windows"
+            );
+            window::set_timer(
+                self.control.hwnd(),
+                super::TIMER_CONFIG_LOCKED,
+                super::CONFIG_LOCKED_RETRY_MS,
+            );
+            return;
+        }
         self.config_lock_tries += 1;
         let Some((outcome, report)) = self.state.load_after_lock() else {
             if let Some(path) = &self.state.locked_config {
