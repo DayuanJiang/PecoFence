@@ -261,6 +261,33 @@ function MrBuild($build, $from) {
 # is the thread's active window in the last release and the menu's site in the shell helper.
 function MrKey($r) { return "$($r.kind)|$($r.flags)|$($r.text -replace '\((site|active) (\d+)\)', '(window $2)')" }
 
+# File Explorer's own classic menu of the text file, read in a window on the desktop's folder
+# (Shift + right-click): what Windows itself offers at that moment. The two builds are compared
+# on the same Windows only when this is the same before the first and after the second: in the
+# Windows 10 guest, which is online, Windows put "Ask Copilot" into every file's menu 153 to
+# 173 s after the boot in two of four runs, in the middle of the job, and the build that came
+# second had one row more (the last release had it too once it was there). '' when it cannot be read.
+function MrWindowsOwn() {
+  trap { Log "Windows' own menu was not read: $_"; CloseMenus; CloseWindows; return '' }
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  CloseWindows
+  Start-Process explorer.exe $PfDesk
+  $win = $null
+  for ($i = 0; $i -lt 50 -and -not $win; $i++) { Start-Sleep -Milliseconds 200; $win = @((New-Object -ComObject Shell.Application).Windows()) | Where-Object { try { $_.Document.Folder.Self.Path -eq $PfDesk } catch { $false } } | Select-Object -First 1 }
+  if (-not $win) { return '' }
+  $win.Left = 60; $win.Top = 60; $win.Width = [int]([G]::GetSystemMetrics(0) * 0.6); $win.Height = [int]([G]::GetSystemMetrics(1) * 0.7); Start-Sleep -Seconds 2
+  $item = UiaFind ([IntPtr]$win.HWND) 'mr text.txt'; if (-not $item) { $item = UiaFind ([IntPtr]$win.HWND) 'mr text' }
+  if (-not $item) { CloseWindows; return '' }
+  $r = $item.Current.BoundingRectangle
+  $x = [int]($r.X + 20); $y = [int]($r.Y + $r.Height / 2)
+  [G]::Click($x, $y); Start-Sleep -Milliseconds 400
+  [G]::KeyDown(0x10); [G]::RClick($x, $y); Start-Sleep -Milliseconds 150; [G]::KeyUp(0x10)
+  $m = MenuWin 8; Start-Sleep -Milliseconds 900
+  $rows = if ($m -ne [IntPtr]::Zero) { "$(MenuTexts $m)" } else { '' }
+  CloseMenus; CloseWindows
+  return $rows
+}
+
 Case 'setup'
 CloseWindows
 $has = Test-Path "$Old\pecofence.exe"
@@ -274,6 +301,9 @@ if ($has -and $dll) {
   $picture = Join-Path $PfDesk 'mr picture.png'
   $bmp = New-Object Drawing.Bitmap 64, 64; $gfx = [Drawing.Graphics]::FromImage($bmp); $gfx.Clear([Drawing.Color]::SteelBlue); $gfx.Dispose(); $bmp.Save($picture, [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
   $script:MrFiles = @($text, $ta, $tb, $folder, $link, $picture)
+  # Before the test extension is registered: File Explorer would load it and keep its file open.
+  $script:MrOwn0 = MrWindowsOwn
+  Log "Windows' own menu of the text file before the builds: $($script:MrOwn0)"
   # The test extension for files and folders: its row needs the menu's window.
   New-Item -ItemType Directory -Force $ExtDir | Out-Null
   Copy-Item "$PfExtra\pf_shellext_fault.dll" $ExtDir -Force
@@ -310,6 +340,13 @@ if ($has -and $dll) {
   Check 'no other program''s module is in pecofence.exe of this build after its menus' ($foreign.Count -eq 0) ($foreign -join '; ')
 
   Case 'the menus on screen are the last release''s'
+  # The menus of both builds are read: the test extension goes before File Explorer is asked again.
+  foreach ($k in $ExtKeys) { Remove-Item -LiteralPath $k -Force -ErrorAction SilentlyContinue }
+  Remove-Item -Path "HKCU:\Software\Classes\CLSID\$ExtClsid" -Recurse -Force -ErrorAction SilentlyContinue
+  $script:MrOwn1 = MrWindowsOwn
+  $own0 = @($script:MrOwn0 -split ' \| '); $own1 = @($script:MrOwn1 -split ' \| ')
+  $came = @($own1 | Where-Object { $own0 -notcontains $_ }); $went = @($own0 | Where-Object { $own1 -notcontains $_ })
+  Check 'Windows'' own menu of a file is what it was before the two builds (a program that installs itself during the job changes the menus of one build alone: run the line again)' ($script:MrOwn0 -eq $script:MrOwn1) "came: $($came -join ', '); went: $($went -join ', '); read before: $([bool]$script:MrOwn0), after: $([bool]$script:MrOwn1); now: $($script:MrOwn1)"
   $diff = @(); $script:MrSkipped = @()
   foreach ($t in $Targets) {
     $o = @($script:MrData.old | Where-Object { $_.target -eq $t.name }); $n = @($script:MrData.new | Where-Object { $_.target -eq $t.name })
