@@ -9,6 +9,21 @@ pub(super) fn roll_target_of(rolling_to: Option<bool>, rolled_up: bool) -> bool 
 
 /// Top of window rect `r` once it is `h` tall: the top edge stays, or the bottom edge when the
 /// title row is at the bottom (a 向上展开 fence that opened upward).
+/// A height animation may size its window once (`FenceWindow::on_frame`). PECOFENCE_SIZE_PER_STEP
+/// in the environment keeps the size per step, for a comparison of the two on one build.
+pub(super) fn sizes_once() -> bool {
+    static ONCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ONCE.get_or_init(|| {
+        let per_step = pecofence_core::brand::var_os("PECOFENCE_SIZE_PER_STEP").is_some();
+        if per_step {
+            tracing::info!(
+                "PECOFENCE_SIZE_PER_STEP: height animations size their window at every step"
+            );
+        }
+        !per_step
+    })
+}
+
 pub(super) fn top_for_height(row_bottom: bool, r: &RECT, h: i32) -> i32 {
     if row_bottom { r.bottom - h } else { r.top }
 }
@@ -232,6 +247,29 @@ impl FenceViewState {
         self.sync_idle_fade(Instant::now());
     }
 
+    /// One step of a height animation whose window keeps its size (`FenceWindow::on_frame`):
+    /// the clip, the chrome's surface and its picture for `w` x `h`, as WM_SIZE does them for
+    /// a window that has that size, and the shadow.
+    pub(super) fn height_step_draw(&mut self, w: i32, h: i32) {
+        let drawn = self
+            .update_shape_clip(w, h)
+            .and_then(|_| self.chrome_panel.resize(w, h))
+            .and_then(|_| self.draw_chrome_panel());
+        if let Err(e) = drawn {
+            tracing::error!(error = %e, "height step redraw failed");
+        }
+        self.update_shadow();
+    }
+
+    /// A height animation is dropped where it stands (a drag, a placement): when it sized the
+    /// window once, the next frame gives the window the size of the part that shows
+    /// (`FenceWindow::end_height_step`).
+    pub(super) fn height_step_dropped(&self) {
+        if self.behavior.step_height(self.hwnd).is_some() {
+            self.frames.request();
+        }
+    }
+
     pub(super) fn update_shadow(&mut self) {
         if pecofence_core::brand::var_os("PECOFENCE_NO_SHADOW").is_some() {
             self.shadow.hide();
@@ -328,6 +366,9 @@ impl FenceViewState {
             }))
         });
         self.shadow.keep_upload(tallest);
+        // The fence's window keeps its size through this animation: the shadow's too.
+        self.shadow
+            .keep_size(self.behavior.step_height(self.hwnd).is_some());
         let started = Instant::now();
         self.shadow.update(r, self.dpi);
         let now = Instant::now();
@@ -914,7 +955,11 @@ impl FenceViewState {
     /// under the view borrow (WindowFromPoint would send WM_NCHITTEST to this window).
     pub(super) fn pointer_in_rect(&self) -> bool {
         let pt = window::cursor_pos();
-        let r = window::window_rect(self.hwnd);
+        let mut r = window::window_rect(self.hwnd);
+        // Rolling up in a window that keeps its size: the part rolled away is not the fence.
+        if let Some((h, true)) = self.behavior.step_height(self.hwnd) {
+            r.bottom = r.top + h;
+        }
         pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
     }
 
@@ -1074,7 +1119,8 @@ impl FenceViewState {
         // The roll owns the height (and the content panel) from here on.
         self.height_anim = None;
         self.finish_content_swap_now();
-        let cur = window::window_rect(self.hwnd);
+        // The part that shows, where an animation in flight keeps the window larger.
+        let cur = self.behavior.frame_rect(self.hwnd);
         let (cur_w, cur_h) = (cur.right - cur.left, cur.bottom - cur.top);
         // A fence with a left tab column collapses to the column (its title bar) rather than
         // to a title row, and with `rollUp.compactRolled` the title row is only as wide as it

@@ -247,6 +247,7 @@ impl FrameHandle {
         // Phase 2: window geometry with no borrow held (WM_SIZE re-enters the handler; while
         // an animation runs it only redraws the chrome and moves the shadow).
         let Some((w, h, done, rolled_at_end)) = height else {
+            self.end_height_step();
             return more;
         };
         let r = window::window_rect(hwnd);
@@ -261,6 +262,71 @@ impl FrameHandle {
         // fences it pushes move after that, out from under it. Moved in one batch with the
         // resize, they stood a step away from the plate's old edge until the fill came.
         let behavior = self.view.borrow().as_ref().map(|v| v.behavior.clone());
+        // A height that moves the lower edge alone, of a fence that holds no other fence away:
+        // the window is sized once for the animation (the larger of its two ends: at the first
+        // step when it grows, after the last when it gets smaller) and the steps in between
+        // change the clip and the chrome's picture only. Every new size of a top-level window
+        // makes Windows find the window under the pointer anew; on a PC where a full-screen
+        // layered window of another program lies under the pointer (NVIDIA's overlay) that
+        // takes up to a display refresh with the window manager's lock held, and this thread
+        // waited behind it in its next call (owner's PC, 2026-12-08: 12 to 13 frames of 12 ms
+        // and more in six rolls and openings; with the fence under the pointer none).
+        if let Some(b) = behavior.as_ref() {
+            let was = b.step_height(hwnd);
+            let (cur_w, cur_h) = (r.right - r.left, r.bottom - r.top);
+            let target = self
+                .view
+                .borrow()
+                .as_ref()
+                .and_then(|v| v.height_target_px());
+            let pushes = b.pushes(hwnd);
+            if let Some(target) = target
+                && super::roll::sizes_once()
+                && top == r.top
+                && w == cur_w
+                && !pushes
+            {
+                let shrinks = target < h || (target == h && was.is_some_and(|(_, s)| s));
+                if was.is_none() {
+                    tracing::debug!(
+                        fence = %self.id,
+                        window_h = cur_h,
+                        step_h = h,
+                        target,
+                        "height animation: the window is sized once"
+                    );
+                }
+                // Noted before the resize: its WM_SIZE draws nothing then.
+                b.set_step_height(hwnd, Some((h, shrinks)));
+                if target > cur_h {
+                    let _ = window::set_window_bounds(hwnd, r.left, top, w, target);
+                }
+                if let Some(v) = self.view.borrow_mut().as_mut() {
+                    v.height_step_draw(w, h);
+                }
+                if !done {
+                    return true;
+                }
+                b.set_step_height(hwnd, None);
+                if window::window_rect_size(hwnd).1 != h {
+                    let _ = window::set_window_bounds(hwnd, r.left, top, w, h);
+                }
+                self.land(rolled_at_end);
+                return more;
+            }
+            if was.is_some() {
+                // It pushes a fence now, or its top or width began to move: a size per step
+                // from here on, as before.
+                b.set_step_height(hwnd, None);
+                tracing::debug!(
+                    fence = %self.id,
+                    pushes,
+                    top_moves = top != r.top,
+                    width_moves = w != cur_w,
+                    "height animation: the window is sized at every step again"
+                );
+            }
+        }
         let pos = window::WindowPos {
             hwnd,
             x: r.left,
@@ -286,6 +352,30 @@ impl FrameHandle {
         }
         self.land(rolled_at_end);
         more
+    }
+
+    /// A height animation that sized the window once (`on_frame`) is gone without landing (a
+    /// drag, a placement, the fence retired): the window takes the size of the part that
+    /// showed, and is its fence again.
+    fn end_height_step(&self) {
+        let hwnd = self.hwnd();
+        let Some(b) = self
+            .view
+            .try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|v| v.behavior.clone()))
+        else {
+            return;
+        };
+        let Some((h, _)) = b.step_height(hwnd) else {
+            return;
+        };
+        b.set_step_height(hwnd, None);
+        let r = window::window_rect(hwnd);
+        tracing::debug!(fence = %self.id, window_h = r.bottom - r.top, step_h = h, "height animation gone without landing: the window takes the height that showed");
+        if r.bottom - r.top != h {
+            let _ = window::set_window_bounds(hwnd, r.left, r.top, r.right - r.left, h);
+        }
     }
 
     /// Before the frame's batch of window positions is applied. For a window the batch only

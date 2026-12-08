@@ -716,6 +716,10 @@ pub struct ShadowWindow {
     /// every frame was up to half of what a roll frame's shadow cost.
     keep: Option<i32>,
     canvas: Option<LayeredImage>,
+    /// While `keep` holds: the window keeps the size of the section's whole room and only its
+    /// picture changes from frame to frame (`keep_size`); and the window has that size now.
+    fixed: bool,
+    roomy: bool,
     /// The frame outside a fence's edges (`set_grab_target`); none for a notice's shadow.
     grab: Rc<RefCell<Option<GrabEdges>>>,
     /// `Some(rows)`: only the body's first `rows` rows show, the shadow is cut off straight
@@ -820,6 +824,8 @@ impl ShadowWindow {
             cut: None,
             last_cut: None,
             canvas: None,
+            fixed: false,
+            roomy: false,
         })
     }
 
@@ -855,7 +861,22 @@ impl ShadowWindow {
         self.keep = tallest_body;
         if tallest_body.is_none() {
             self.canvas = None;
+            self.fixed = false;
+            // The window still has the animation's size: the next `update` gives it the
+            // shadow's own, also for the body it showed last.
+            if std::mem::take(&mut self.roomy) {
+                self.last = None;
+            }
         }
+    }
+
+    /// With `keep_upload`: the shadow window takes the size of the tallest body once and keeps
+    /// it while the height animates; the frames change its picture only (the rows below the
+    /// shadow are clear). For a fence whose own window keeps its size through the animation:
+    /// a window that changes its size at every frame makes Windows find the window under the
+    /// pointer anew at every frame (`LayeredImage::present_in_room`).
+    pub fn keep_size(&mut self, on: bool) {
+        self.fixed = on && self.keep.is_some();
     }
 
     pub fn ring(&self) -> Option<SelectionRing> {
@@ -1009,13 +1030,14 @@ impl ShadowWindow {
             let prev_h = prev.bottom - prev.top;
             tpl.restretch(w, prev_h, h, section.pixels_mut());
             let written = started.elapsed();
-            let presented = section.present_top(
-                self.window.hwnd(),
-                body.left - pad,
-                body.top - pad,
-                self.alpha,
-                shown_rows,
-            );
+            let (hwnd, x, y) = (self.window.hwnd(), body.left - pad, body.top - pad);
+            let presented = if self.fixed {
+                self.roomy = true;
+                section.present_in_room(hwnd, x, y, self.alpha, shown_rows)
+            } else {
+                self.roomy = false;
+                section.present_top(hwnd, x, y, self.alpha, shown_rows)
+            };
             tracing::trace!(
                 target: "pecofence::render_timing",
                 w,
@@ -1123,14 +1145,15 @@ impl ShadowWindow {
             }
         };
         let copied = started.elapsed();
-        let presented = upload.and_then(|up| {
-            let done = up.present_top(
-                self.window.hwnd(),
-                body.left - pad,
-                body.top - pad,
-                self.alpha,
-                shown_rows,
-            );
+        let fixed = self.fixed;
+        self.roomy = fixed;
+        let presented = upload.and_then(|mut up| {
+            let (hwnd, x, y) = (self.window.hwnd(), body.left - pad, body.top - pad);
+            let done = if fixed {
+                up.present_in_room(hwnd, x, y, self.alpha, shown_rows)
+            } else {
+                up.present_top(hwnd, x, y, self.alpha, shown_rows)
+            };
             if self.keep.is_some() {
                 self.canvas = Some(up);
             }
