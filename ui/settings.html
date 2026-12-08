@@ -1640,7 +1640,9 @@
   const KIND = { exact: 6, prefix: 5, word: 4, pinyin: 3, substring: 2, fuzzy: 1 };
   let pinyinMap = {}, pinyinAsked = '';
   const isCjk = c => /[⺀-鿿가-힯豈-﫿＀-￯]/.test(c);
-  const foldChars = text => [...text].map(c => { const l = c.toLowerCase(); return l.length === 1 ? l : c; });
+  // Turkish İ becomes two characters in lower case (i and a combining dot): it is taken as i, so that
+  // indir finds İndir.
+  const foldChars = text => [...text].map(c => { if (c === 'İ') return 'i'; const l = c.toLowerCase(); return l.length === 1 ? l : c; });
   const wordStart = (orig, i) => {
     if (i === 0) return true;
     const p = orig[i - 1], c = orig[i];

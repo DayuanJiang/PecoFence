@@ -1573,7 +1573,7 @@ async function runTests() {
   await test('A dragged slider keeps its row still and its tick labels apart in every window width and language', async () => {
     doc.querySelector('[data-page=fences]').click();
     change(doc, 'fenceSel', 'fence-a');
-    for (const language of ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it']) {
+    for (const language of ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it', 'tr']) {
       change(doc, 'language', language); await settle();
       for (const [id, values] of [['fenceIconSize', ['52', '128', '24', '48']], ['fenceSpacing', ['4', '-12', '32', '0']]]) {
         const input = doc.getElementById(id), card = input.closest('.card');
@@ -3154,7 +3154,7 @@ async function runTests() {
     doc.getElementById('nrName').value = 'My rule 中文 {0}';
     change(doc, 'nrKind', 'type');
     doc.querySelector('#nrCats input').checked = true;
-    for (const language of ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it', 'zh-CN', 'system']) {
+    for (const language of ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it', 'tr', 'zh-CN', 'system']) {
       change(doc, 'language', language);
       await settle();
       const locale = language === 'system' ? 'en' : language;
@@ -3447,7 +3447,7 @@ async function runTests() {
       const w = doc.getElementById('seWindow');
       seType(w.querySelector('.se-name'), 'Kept name');
       rowsOf(doc)[6].querySelector('.se-text').value = 'kept text';
-      for (const language of ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it', 'zh-CN']) {
+      for (const language of ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it', 'tr', 'zh-CN']) {
         const catalogs = JSON.parse(doc.getElementById('fixture-catalogs').textContent);
         ew().testReceive({ ...ew().testState, locale: language, translations: catalogs[language] || {} }); await settle();
         const w2 = doc.getElementById('seWindow');

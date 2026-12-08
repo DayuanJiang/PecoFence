@@ -542,7 +542,7 @@ Every run gets these environment variables:
 | `PECOFENCE_DATA` | a folder of this fence's own for what the script keeps: `<config folder>\scripts-data\<fence id>` (`pecofence-cli paths` shows the config folder). PecoFence creates it, and removes it with what is in it at the first start after the fence is deleted (not while a snapshot still has the fence, and not after a start from a backup) |
 | `PECOFENCE_THEME` | `light` or `dark`, PecoFence's theme |
 | `PECOFENCE_FENCE` | the fence's id |
-| `PECOFENCE_LANGUAGE` | PecoFence's display language: `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `de`, `fr`, `es`, `pt-BR`, `ru` or `it` |
+| `PECOFENCE_LANGUAGE` | PecoFence's display language: `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `de`, `fr`, `es`, `pt-BR`, `ru`, `it` or `tr` |
 
 A to-do list kept in a text file and ticked from the fence (Windows PowerShell 5.1 reads a script
 without a BOM in the ANSI code page: save a script that contains non-ASCII text, such as emoji or

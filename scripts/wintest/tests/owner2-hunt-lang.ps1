@@ -13,7 +13,7 @@
 # The crops are named <surface>-<lang>.png; menu texts go to job.log as "TEXT <surface> <lang>: ...".
 
 if (-not $Part) { $Part = 'C' }
-if (-not $Langs) { $Langs = 'zh-CN,en,ja,zh-TW,ko,de,fr,es,pt-BR,ru,it' }
+if (-not $Langs) { $Langs = 'zh-CN,en,ja,zh-TW,ko,de,fr,es,pt-BR,ru,it,tr' }
 $LangList = @($Langs -split '[,; ]+' | Where-Object { $_ })
 
 function HlMenuLine($h) {
@@ -272,7 +272,7 @@ if ($Part -match 'R') {
   foreach ($n in $HrFiles) { Pf item move (Join-Path $PfDesk $n) --to $long | Out-Null }
   Pf fence roll $long | Out-Null
   Start-Sleep -Seconds 2
-  foreach ($lang in @('zh-CN', 'en', 'ja', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it', 'zh-TW')) {
+  foreach ($lang in @('zh-CN', 'en', 'ja', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it', 'tr', 'zh-TW')) {
     Pf settings set language $lang | Out-Null
     Start-Sleep -Milliseconds 1500
     ParkMouse 1500 840
