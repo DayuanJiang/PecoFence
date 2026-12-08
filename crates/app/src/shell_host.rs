@@ -813,7 +813,20 @@ impl Shared {
                     .flat_map(|o| BufReader::new(o).split(b'\n'));
                 for raw in lines {
                     let Ok(raw) = raw else { break };
+                    let taking = Instant::now();
                     shared.update(|s| s.on_line(key, &String::from_utf8_lossy(&raw)));
+                    // A menu's rows with their pictures are a long line (175 KB for 40 rows
+                    // at 200 %, read in 0.4 ms): said when reading one takes far longer.
+                    let ms = taking.elapsed().as_secs_f32() * 1000.0;
+                    if ms >= 5.0 {
+                        let bytes = raw.len();
+                        tracing::info!(
+                            helper = key,
+                            bytes,
+                            ms,
+                            "shell helper: a line took long to read"
+                        );
+                    }
                 }
                 // Its output is closed: it has ended, or is ending.
                 let status = reader_child

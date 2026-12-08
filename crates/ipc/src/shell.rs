@@ -105,8 +105,8 @@ pub enum Request {
     /// its icon by that window's scale then sizes it for the menu's monitor); `dark`:
     /// PecoFence's menus are dark, and the helper takes that mode for its own process before
     /// it builds (Windows makes the picture of 「共享」 for the mode of the process it is in).
-    /// The helper lets go of the menu it built before. Answered by [`Line::Built`] or
-    /// [`Line::Failed`].
+    /// The helper lets go of the menu it built before a moment after this one's rows went
+    /// out. Answered by [`Line::Built`] or [`Line::Failed`].
     Build {
         id: u32,
         paths: Vec<String>,

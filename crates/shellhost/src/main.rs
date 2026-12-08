@@ -40,6 +40,16 @@ const SLOW_MS: u32 = 500;
 /// The menu object is let go this long after the last request that named it: Windows' own
 /// helper processes of packaged commands stay warm for the next menu meanwhile.
 const KEEP_MENU: Duration = Duration::from_secs(300);
+/// A built menu's line that takes this long to write and send is said in the log.
+const SLOW_SEND_MS: f32 = 5.0;
+/// The menu before is let go this long after the next menu's rows went out. Letting go of it
+/// runs the extensions' own code (10 ms with twelve programs' extensions on a test box), and
+/// the helper did it before it built the next menu: that time stood between the right-click
+/// and every menu but the first (0.5.5, which built its menus itself, let go of the menu
+/// before when the next one had closed). Right after the answer it ran while PecoFence was
+/// showing the menu, and on a PC with two processors the menu was on screen as late as
+/// before; by now the menu is on screen and its late rows have come.
+const LET_GO_AFTER: Duration = Duration::from_millis(300);
 /// A helper at rest hands its working set back to Windows this long after its last request,
 /// as PecoFence does after its last drawing (`TIMER_IDLE_TRIM`). Windows leaves the pages of
 /// a process in its working set while memory is plentiful: Task Manager went on counting
@@ -79,7 +89,11 @@ struct Out(Arc<Mutex<std::fs::File>>);
 
 impl Out {
     fn send(&self, line: &Line) {
-        let text = shell::to_line(line);
+        self.write(&shell::to_line(line));
+    }
+
+    /// One line as it goes out (`shell::to_line` made it).
+    fn write(&self, text: &str) {
         let mut pipe = self.0.lock().unwrap_or_else(|e| e.into_inner());
         // A failure means PecoFence is gone: the read of the next request ends this process.
         let _ = pipe.write_all(text.as_bytes());
@@ -305,6 +319,9 @@ struct Helper {
     owner: HiddenOwner,
     ticker: std::thread::Thread,
     menu: Option<Kept>,
+    /// The menu built before `menu`, and when the answer of `menu` went out: let go
+    /// [`LET_GO_AFTER`] later.
+    before: Option<(Kept, Instant)>,
     /// A command runs or what it started may still run: no `idle` was sent since.
     busy: bool,
     /// What a command started was still there at the last look ([`still_working`]).
@@ -442,8 +459,10 @@ impl Helper {
             let error = shell::ERROR_BUSY.to_string();
             return self.out.send(&Line::Failed { id, error });
         }
-        // The menu before goes first: its extensions are let go before they are asked again.
-        self.menu = None;
+        // A menu before the last one that is still kept (two right-clicks within
+        // [`LET_GO_AFTER`]) goes first; the last one stays until this one's rows are out.
+        self.let_go_before("the next menu is asked for");
+        let before = self.menu.take();
         let (watch, started) = (LoadWatch::new("ItemMenu"), Instant::now());
         // The window the menu names to its extensions is the hidden owner, put where the menu
         // opens: an extension that asks for the window's scale gets the scale of that monitor.
@@ -454,10 +473,13 @@ impl Helper {
         // What an earlier request left (the menu built unseen, a submenu) is not this build's.
         let _ = shell_menu::take_site_asks();
         let files = paths_of(paths);
-        let built = MenuData::build(&files, first, last, extended, Some(window)).map(|mut data| {
+        let built = MenuData::build(&files, first, last, extended, Some(window));
+        let menu_ms = started.elapsed().as_secs_f32() * 1000.0;
+        let built = built.map(|mut data| {
             let rows = data.rows(0).unwrap_or_default();
             (data, rows)
         });
+        let rows_ms = started.elapsed().as_secs_f32() * 1000.0 - menu_ms;
         let (ms, modules, items) = (millis(started), watch.names(), paths.len());
         let loaded = modules.len();
         match built {
@@ -479,6 +501,8 @@ impl Helper {
                     site_asked,
                     dpi,
                     placed,
+                    menu_ms,
+                    rows_ms,
                     "build: answered"
                 );
                 // What Windows' menu code and the extensions asked the site for (its window,
@@ -498,18 +522,35 @@ impl Helper {
                     sent: vec![(0, entries.clone())],
                     used: Instant::now(),
                 });
-                self.out.send(&Line::Built {
+                let encoding = Instant::now();
+                let text = shell::to_line(&Line::Built {
                     id,
                     entries,
                     ms,
                     modules,
                 });
+                let encode_ms = encoding.elapsed().as_secs_f32() * 1000.0;
+                self.out.write(&text);
+                let write_ms = encoding.elapsed().as_secs_f32() * 1000.0 - encode_ms;
+                // Measured with a menu of 40 rows at 200 % (a line of 175 KB): 0.3 ms to
+                // write the line, 0.2 ms to send it. Said when it takes far longer.
+                if encode_ms + write_ms >= SLOW_SEND_MS {
+                    let bytes = text.len();
+                    tracing::info!(
+                        id,
+                        bytes,
+                        encode_ms,
+                        write_ms,
+                        "build: the rows took long to send"
+                    );
+                }
             }
             Err(e) => self.fail(
                 id,
                 format!("build: {e} ({items} items, {ms} ms, {loaded} modules loaded)"),
             ),
         }
+        self.before = before.map(|kept| (kept, Instant::now()));
     }
 
     fn invoke(
@@ -552,8 +593,25 @@ impl Helper {
         self.out.send(&done);
     }
 
+    /// Lets go of the menu built before the kept one, if it is still there.
+    fn let_go_before(&mut self, why: &'static str) {
+        if let Some((kept, since)) = self.before.take() {
+            let (menu, kept_ms, letting) = (kept.id, millis(since), Instant::now());
+            drop(kept);
+            let ms = letting.elapsed().as_secs_f32() * 1000.0;
+            tracing::info!(menu, kept_ms, ms, why, "the menu before let go");
+        }
+    }
+
     /// The rows that changed since they were sent, the menu's age, the end of busy.
     fn tick(&mut self) {
+        if self
+            .before
+            .as_ref()
+            .is_some_and(|(_, since)| since.elapsed() >= LET_GO_AFTER)
+        {
+            self.let_go_before("the next menu's rows went out a moment ago");
+        }
         if self.menu_unused().is_some_and(|t| t >= KEEP_MENU) {
             tracing::info!("menu let go: no request named it for five minutes");
             self.menu = None;
@@ -598,6 +656,7 @@ impl Helper {
     /// started for the menu's packaged commands (dllhost.exe) end within seconds; ended
     /// with the object alive, they stayed until COM gave them up minutes later.
     fn end(&mut self) -> ! {
+        self.before = None;
         self.menu = None;
         process::end_now(shell::EXIT_OK as u32)
     }
@@ -611,7 +670,10 @@ impl Helper {
     fn pace(&self) {
         let watched = self.menu_unused().is_some_and(|t| t < FAST_FOR);
         let ending = self.busy && !self.working;
-        let ms = match (watched || ending, self.menu.is_some() || self.busy) {
+        let ms = match (
+            watched || ending || self.before.is_some(),
+            self.menu.is_some() || self.busy,
+        ) {
             (true, _) => FAST_MS,
             (false, true) => SLOW_MS,
             // Until the working set is handed back, [`TRIM_AFTER`] after the last request.
@@ -641,6 +703,7 @@ fn menu_mode(input: BufReader<std::fs::File>, out: &Out) -> ! {
         owner: HiddenOwner::new(),
         ticker: start_ticker(work.clone()),
         menu: None,
+        before: None,
         busy: false,
         working: false,
         quiet_since: Instant::now(),
