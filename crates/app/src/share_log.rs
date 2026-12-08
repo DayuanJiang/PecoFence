@@ -104,12 +104,14 @@ pub fn safe_text(name: &str, value: &str) -> String {
 }
 
 /// Code-defined text, still refused when it looks like it could be anything else (a path, a
-/// quoted string, non-ASCII text).
+/// quoted string, non-ASCII text). `;` is let through for the class of a WPF window
+/// (`HwndWrapper[Program.exe;;id]`): feedback #306 named the window that ended a Peek
+/// `class=<omitted>`.
 fn code_text(value: &str) -> Option<String> {
     let plain = value.len() <= 4096
         && value
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || " _.:+-()[]{},=#<>!*&|`'\n".contains(c));
+            .all(|c| c.is_ascii_alphanumeric() || " _.:;+-()[]{},=#<>!*&|`'\n".contains(c));
     plain.then(|| value.to_string())
 }
 
@@ -527,6 +529,13 @@ mod tests {
                 "ERROR pecofence::share_log::tests: PANIC location=crates/app/src/main.rs:12:5",
             ]
         );
+    }
+
+    #[test]
+    fn a_wpf_window_class_is_written() {
+        let class = "HwndWrapper[Listary.exe;;c55bfaee-1452-4cc1-92a1-b86890842080]";
+        assert_eq!(safe_text("class", class), class);
+        assert_eq!(safe_text("class", r"C:\Users\jane\a;b"), OMITTED);
     }
 
     #[test]

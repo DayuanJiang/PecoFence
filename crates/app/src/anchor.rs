@@ -1874,6 +1874,11 @@ impl DesktopAnchor {
         }
     }
 
+    /// Whether `on_foreground` was last told of `hwnd`, and that at or after `since`.
+    pub fn told_of_front_since(&self, hwnd: HWND, since: Instant) -> bool {
+        self.last_foreground == hwnd.0 as isize && self.last_foreground_at >= since
+    }
+
     pub fn on_foreground(&mut self, hwnd: HWND) {
         self.last_foreground = hwnd.0 as isize;
         self.last_foreground_at = Instant::now();

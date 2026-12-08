@@ -26,6 +26,9 @@ const PEEK_LATE_DESKTOP: Duration = Duration::from_millis(1500);
 /// that comes to the front is the one Windows brings there itself
 /// (`peek::shell_closed_within`).
 const PEEK_SHELL_SETTLE: Duration = Duration::from_millis(500);
+/// The one late look of `peek_keyboard_left`: a window of the Peek lost the keyboard and no
+/// window had it yet.
+const PEEK_FRONT_LATE_MS: u32 = 30;
 /// Frames between making a covered fence transparent and raising it over the window that hides
 /// it: the opacity reaches the compositor only when the message loop has run again, and the
 /// fence must not come over the window while it is still opaque on screen.
@@ -395,6 +398,7 @@ impl App {
         self.peek_from = ours.then_some(front);
         self.peek_back = None;
         self.peek_left_held = None;
+        self.peek_passed_over = None;
         let dim = self.state.config.settings.peek.dim;
         let overlay = match PeekOverlay::show(
             &self.peek_class,
@@ -647,6 +651,54 @@ impl App {
         crate::peek_search::raise();
     }
 
+    /// A window of the Peek (the search box, the dimmer) lost the keyboard to a window of
+    /// another thread (`Command::PeekKeyboardLeft`; `late`: the one look 30 ms after it), in a
+    /// Peek in which a window's coming to the front was passed over because a window of the
+    /// Peek was in front by the time it was handled (`peek_passed_over`). That window can take
+    /// the foreground once more, and Windows sends no second event for it: Listary's launcher,
+    /// which opens at Ctrl twice as the Peek does, took the foreground 21 to 30 ms after the
+    /// Peek began, the Peek took it back 1 to 13 ms later (the dimmer's claim, or the search
+    /// box's as the dimmer's hand-over ended, `on_peek_focused`), and the launcher took it
+    /// again 15 to 85 ms after that. The Peek stayed open under it, without the keyboard.
+    /// The loss of the keyboard is the one sign of that second taking: the window in front
+    /// then goes through `DesktopAnchor::on_foreground` as the change it is, unless its event
+    /// did come since (`told`: the window under a Start menu that closed for the Peek comes to
+    /// the front twice, with an event each time).
+    pub(super) fn peek_keyboard_left(&mut self, late: bool) {
+        let Some(passed) = self.peek_passed_over else {
+            return;
+        };
+        if !self.peek.as_ref().is_some_and(|p| !p.is_closing()) {
+            return;
+        }
+        let front = desktop::foreground_window();
+        let ours = self.peek_window_in_front(front);
+        let told =
+            (self.anchor.borrow().as_ref()).is_some_and(|a| a.told_of_front_since(front, passed));
+        tracing::info!(
+            late,
+            ours,
+            told,
+            class = %desktop::class_name(front),
+            "peek: a window of the Peek lost the keyboard after a window's coming to the front was passed over; the window in front decides"
+        );
+        if front.0.is_null() {
+            // The window that takes the keyboard is not active yet: one look later.
+            if !late {
+                window::set_timer(self.control.hwnd(), TIMER_PEEK_FRONT, PEEK_FRONT_LATE_MS);
+            }
+            return;
+        }
+        if ours || told {
+            // The Peek took the keyboard back meanwhile, or the event is handled already.
+            return;
+        }
+        self.peek_passed_over = None;
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.on_foreground(front);
+        }
+    }
+
     /// The asynchronous focus handoff may have raised the topmost dimmer above the fences.
     /// Reapply the Peek band only if this completion belongs to the current overlay.
     pub(super) fn on_peek_focused(&mut self, dimmer: HWND) {
@@ -678,6 +730,7 @@ impl App {
             if !ours && !front.0.is_null() {
                 return self.end_peek(reason);
             }
+            self.peek_passed_over = Some(Instant::now());
         }
         // The dimmer's focus handoff runs on another thread and can land after the search box
         // took the keyboard (double Ctrl opens both at once): give it back to the box, or
@@ -920,6 +973,9 @@ impl App {
                     class = %desktop::class_name(front),
                     "peek: a window of the Peek is in front by now; peek kept"
                 );
+                // That window can take the foreground once more, without a second event
+                // (`peek_keyboard_left`).
+                self.peek_passed_over = Some(Instant::now());
                 return;
             }
         }

@@ -678,6 +678,9 @@ pub enum Command {
     TogglePeek,
     /// End the peek; the reason (a fixed text) goes to the log.
     EndPeek(&'static str),
+    /// A window of the Peek (the search box, a dimmer) lost the keyboard to a window of another
+    /// thread, which Windows does not name with the message (`App::peek_keyboard_left`).
+    PeekKeyboardLeft,
     /// A file drag out of a fence started: during a Peek the dimmer fades away while it runs.
     PeekDragStarted,
     /// That drag ended; `elsewhere`: it was dropped on another program's window, which ends a

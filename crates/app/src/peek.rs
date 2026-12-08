@@ -418,6 +418,8 @@ impl PeekOverlay {
                                 let other = HWND(lparam as *mut core::ffi::c_void);
                                 if !keeps_peek(other) {
                                     queue.push(Command::EndPeek("dimmer lost the focus"));
+                                } else if other.0.is_null() {
+                                    queue.push(Command::PeekKeyboardLeft);
                                 }
                                 None
                             }

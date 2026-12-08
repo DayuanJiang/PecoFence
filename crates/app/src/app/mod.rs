@@ -252,6 +252,8 @@ const TIMER_AFTER_SAVE: usize = 103;
 const TIMER_SAVE_WRITTEN: usize = 104;
 /// 脚本栅栏: a run PecoFence started by itself has taken a second: its footer says so now.
 const TIMER_SCRIPT_QUIET: usize = 131;
+/// Peek: the one late look at the window in front (`peek_keyboard_left`).
+const TIMER_PEEK_FRONT: usize = 173;
 /// Search box: the typing pause before Everything is asked is over.
 const TIMER_EVERYTHING: usize = 68;
 /// 搜索整台电脑: Everything was installed or started; the settings card asks again.
@@ -835,6 +837,9 @@ pub struct App {
     /// The reason of an `end_peek` that came while the Peek took the keyboard; decided in
     /// `on_peek_focused`.
     peek_left_held: Option<&'static str>,
+    /// In this Peek a window's coming to the front was passed over, a window of the Peek being
+    /// in front by the time it was handled (`peek_keyboard_left`).
+    peek_passed_over: Option<Instant>,
     /// The Peek shows this fence window alone (a plugin command's shortcut, `launch.rs`).
     peek_only: Option<HWND>,
     /// The search list (rows, Everything's answer, a dialog waiting behind the Peek).
@@ -1205,6 +1210,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::PeekDragEnded { .. }
             | Command::PeekDropElsewhere
             | Command::PeekKeysToFence
+            | Command::PeekKeyboardLeft
             | Command::PeekSearchFaded
             | Command::NoteCaretBlink { .. }
             | Command::SmartResults { .. }
@@ -2012,6 +2018,7 @@ impl App {
                                 | TIMER_SAVE_WRITTEN
                                 | TIMER_SCRIPT_QUIET
                                 | TIMER_EVERYTHING
+                                | TIMER_PEEK_FRONT
                                 | TIMER_EVERYTHING_STATUS
                                 | TIMER_EVERYTHING_SETUP
                                 | TIMER_DIALOG_OFFER
@@ -2051,6 +2058,7 @@ impl App {
                                             TIMER_SAVE_WRITTEN => app.note_take_over_saved(),
                                             TIMER_SCRIPT_QUIET => app.show_long_script_runs(),
                                             TIMER_EVERYTHING => app.send_everything_query(),
+                                            TIMER_PEEK_FRONT => app.peek_keyboard_left(true),
                                             TIMER_EVERYTHING_STATUS => {
                                                 // Everything was started or installed: the
                                                 // smart fences waiting for it search now
@@ -2950,6 +2958,7 @@ impl App {
             peek_open: None,
             peek_by_key: false,
             peek_left_held: None,
+            peek_passed_over: None,
             peek_only: None,
             search: Default::default(),
             everything_installing: false,
@@ -4972,6 +4981,7 @@ impl App {
             Command::DeviceLost => self.recover_device(),
             Command::TogglePeek => self.toggle_peek(),
             Command::EndPeek(reason) => self.end_peek(reason),
+            Command::PeekKeyboardLeft => self.peek_keyboard_left(false),
             Command::PeekDragStarted => self.peek_drag(true),
             Command::DragOverDesktop { pt } => {
                 let title = self
