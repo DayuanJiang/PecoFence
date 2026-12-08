@@ -16,11 +16,12 @@
 //! * While a dialog opens (asked for, not yet on screen) a second ask opens none.
 //!
 //! The wait is a message loop on the thread that asked: the fences work meanwhile, as they
-//! did inside Windows' own loop. It ends [`SHOWN_LIMIT`] after the ask when no dialog is on
-//! screen by then; a dialog that stands waits for the person.
+//! did inside Windows' own loop. It ends when the dialog's process has not started
+//! [`START_LIMIT`] after the ask, or when no dialog is on screen [`SHOWN_LIMIT`] after that
+//! start; a dialog that stands waits for the person.
 
 use crate::shell_host::Event;
-use crate::shell_shot::{self, Came, SHOWN_LIMIT, Shot, Shots};
+use crate::shell_shot::{self, Came, SHOWN_LIMIT, START_LIMIT, Shot, Shots};
 use pecofence_ipc::shell::{self, Dialog, Line};
 use pecofence_platform::filedialog::{self, Behind};
 use pecofence_platform::{HWND, POINT, window};
@@ -100,13 +101,29 @@ fn ask(shots: &Shots, dialog: &Dialog, owner: Option<HWND>) -> Option<Option<Pat
 /// Waits for the dialog's end with this thread's messages handled.
 fn wait(shots: &Shots, shot: &Shot, behind: Option<&Behind>) -> End {
     let asked = Instant::now();
+    let mut started: Option<Instant> = None;
     let mut shown = false;
     loop {
         // Until the dialog is on screen the wait has an end; then it waits for the person.
-        let limit = (!shown).then(|| SHOWN_LIMIT.saturating_sub(asked.elapsed()));
+        // The time to "on screen" runs from the start of the dialog's process: Windows can
+        // take seconds to make it (the helper's first run after an update, held by a virus
+        // scanner: 3 to 10 s), and a dialog asked for then comes when the process is there.
+        // Counted from the ask, a start held 6 s gave the notice at 5 s and the dialog at
+        // 6.5 s, with nobody waiting for it.
+        let limit = (!shown).then(|| match started {
+            Some(at) => SHOWN_LIMIT.saturating_sub(at.elapsed()),
+            None => START_LIMIT.saturating_sub(asked.elapsed()),
+        });
         match shot.next(limit) {
             Came::NotStarted => return End::NoHelper,
             Came::Started => {
+                started = Some(Instant::now());
+                let start_ms = crate::share_log::millis(asked.elapsed());
+                tracing::info!(
+                    pid = shot.pid(),
+                    start_ms,
+                    "file dialog: its process is there, the time to the dialog runs from here"
+                );
                 filedialog::note_helper(shot.pid(), true);
                 if let Some(behind) = behind {
                     behind.helper(shot.pid());
@@ -151,7 +168,11 @@ fn wait(shots: &Shots, shot: &Shot, behind: Option<&Behind>) -> End {
                 return End::Lost;
             }
             Came::Late => {
-                shot.end("no dialog on screen within the limit");
+                shot.end(if started.is_some() {
+                    "no dialog on screen within the limit"
+                } else {
+                    "its process did not start within the limit"
+                });
                 shots.0.tell(Event::DialogLost);
                 return End::Lost;
             }

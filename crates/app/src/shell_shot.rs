@@ -9,10 +9,13 @@
 //! * The thing is done in `pecofence.exe` only after [`Came::NotStarted`]: the process could
 //!   not be created and nothing was sent ([`done_here`] writes the line the tests look for).
 //!   Once [`Came::Started`] came it is never done here and never asked again, whatever follows.
-//! * Every wait has an end: [`SHOWN_LIMIT`] from the ask to [`Line::Shown`], 30 s for an
-//!   operation that shows no window, 10 s after a cancelled operation's window is gone. Past
-//!   a limit the caller ends the process ([`Shot::end`]). A window that stands waits for the
-//!   person.
+//! * Every wait has an end: for a dialog [`START_LIMIT`] from the ask to the process's start
+//!   and [`SHOWN_LIMIT`] from there to [`Line::Shown`]; for a drop target, which is asked
+//!   for inside a drag, [`SHOWN_LIMIT`] from the ask; 30 s for an operation that shows no
+//!   window, 10 s after a cancelled operation's window is gone. Past a limit the caller ends
+//!   the process ([`Shot::end`]). A window that stands waits for the person.
+//! * A process that Windows is still making when its ask is given up gets no request: it is
+//!   ended the moment it is there. Nothing of it comes on screen after the notice.
 //! * The process is started, written to and read on a thread of its own. [`Shot::next`]
 //!   handles the calling thread's messages while it waits: on the UI thread the fences work
 //!   meanwhile, as inside a dialog of Windows.
@@ -32,12 +35,19 @@ use pecofence_platform::com::{self, NoItem, StaReceiver};
 use pecofence_platform::{HWND, process, window};
 use std::io::{BufRead, BufReader, Write};
 use std::process::ChildStdin;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// From the ask to the helper's word that its window is on screen.
+/// To the helper's word that its window is on screen: from the process's start for a dialog,
+/// from the ask for a drop target.
 pub const SHOWN_LIMIT: Duration = shell_host::BUILD_LIMIT;
+/// From the ask to the process's start, for a caller whose [`SHOWN_LIMIT`] runs from that
+/// start. Windows makes the process, and that can be held: a virus scanner checks a program
+/// file at its first run, and after every update the helper is a new file (Microsoft
+/// Defender's cloud check takes up to ten seconds); a busy disk adds to it. Past this limit
+/// the ask is given up.
+pub const START_LIMIT: Duration = Duration::from_secs(30);
 /// How long [`Shot::end`] waits for the process to be gone, to say in the log whether it is:
 /// one that ends as it should is gone within a few milliseconds.
 const GONE_WAIT_MS: u32 = 100;
@@ -81,6 +91,9 @@ pub struct Shot {
     reused: bool,
     /// The process's standard input, kept open while it may run: closed, the process ends itself.
     input: Arc<Mutex<Option<ChildStdin>>>,
+    /// The ask is over ([`Shot::end`], or the shot is dropped): a process that Windows is
+    /// still making then is ended as soon as it is there, without its request.
+    given_up: Arc<AtomicBool>,
 }
 
 impl Shots {
@@ -151,9 +164,11 @@ impl Shots {
             send: send.clone(),
             reused: false,
             input: Arc::default(),
+            given_up: Arc::default(),
         };
         let (shared, line) = (self.0.clone(), shell::to_line(request));
         let (pid_out, input_out, asked) = (shot.pid.clone(), shot.input.clone(), shot.asked);
+        let given_up = shot.given_up.clone();
         let failed = send.clone();
         let spawned = std::thread::Builder::new()
             .name("pecofence-shell-shot".into())
@@ -167,6 +182,23 @@ impl Shots {
                 };
                 let pid = child.id();
                 pid_out.store(pid, Ordering::SeqCst);
+                // The ask was given up while Windows was still making the process (the id is
+                // stored before this look, and `Shot::end` sets the word before it reads the
+                // id: one of the two ends the process). It gets no request: a dialog or an
+                // operation that came after the notice would have nobody waiting for it.
+                if given_up.load(Ordering::SeqCst) {
+                    let ended = child.kill().is_ok();
+                    let _ = child.wait();
+                    let ms = crate::share_log::millis(asked.elapsed());
+                    tracing::warn!(
+                        what,
+                        pid,
+                        ended,
+                        ms,
+                        "single-shot process came after its ask was given up: ended, nothing was sent"
+                    );
+                    return send.send(Came::Ended(None));
+                }
                 shared.lock().verbs.push((pid, fence));
                 // Its window (a dialog, a question of Windows) may come to the front.
                 window::allow_foreground(pid);
@@ -237,6 +269,7 @@ impl Shot {
     /// well. A process whose threads all stand still (a module that hangs while the process
     /// starts) reads no input: with the input closed alone it stayed after its limit.
     pub fn end(&self, reason: &'static str) {
+        self.given_up.store(true, Ordering::SeqCst);
         let open = self
             .input
             .lock()
@@ -319,6 +352,8 @@ impl Shot {
 
 impl Drop for Shot {
     fn drop(&mut self) {
+        // A process Windows is still making has nobody to answer to any more.
+        self.given_up.store(true, Ordering::SeqCst);
         self.input.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 }

@@ -33,11 +33,15 @@
 #      held (none can end itself when its input closes) and PecoFence ended from outside, and
 #      again with PecoFence crashing (the test script's crash line), no pecofence-shell.exe is
 #      left (the job they are in; runs last: PecoFence is not running after it)
-#   run.sh [--var Part=FPNSJXLKQ] [--var Old=1] [--extra target/wintest-shellext] tests/dialogs-helper.ps1
+#   W  the start of the dialog's process is held, as a virus scanner holds the first run of a
+#      new program file: held 7 s the dialog comes when the process is there, without a notice;
+#      held 33 s the ask is given up at 30 s with one notice, and the process that comes after
+#      it is ended without its request: no dialog comes with nobody waiting for it
+#   run.sh [--var Part=FPNSJXLKWQ] [--var Old=1] [--extra target/wintest-shellext] tests/dialogs-helper.ps1
 # Old=1: a build from before the helper showed the dialogs (0.5.6's candidate); the checks that
 # are about the helper are left out, the notes are written.
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'FPNSJXLKQ' }
+if (-not $Part) { $Part = 'FPNSJXLKWQ' }
 # Part X crashes the test extension inside the helper on purpose, part Q PecoFence itself: the
 # CRASH lines are wanted.
 if ($Part -match 'X|Q') { $PfAllowLogErrors = $true }
@@ -566,6 +570,58 @@ EndLook 'X after the crash, Esc' $fence
 ExtUnregister
 }
 
+# The helper's program file is new after every update, and a virus scanner checks a new program
+# file at its first run: Windows makes the process only when the check is over (Microsoft
+# Defender's cloud check: up to 10 s). The steps keep the open of pecofence-shell.exe waiting
+# (assets\hold-open.ps1) while a dialog is asked for.
+function DgHeldAsk($holdMs) {
+  # No process is kept: the ask has to start one.
+  Get-CimInstance Win32_Process -Filter "Name='pecofence-shell.exe'" | Where-Object { $_.CommandLine -match '--verb' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  Start-Sleep -Milliseconds 800
+  $out = "$PfRun\dg-hold-$holdMs.txt"; Remove-Item $out -ErrorAction SilentlyContinue
+  Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\pf\kit\assets\hold-open.ps1', '-Path', "$PfApp\pecofence-shell.exe", '-HoldMs', "$holdMs", '-WaitSec', '60', '-Out', $out -WindowStyle Hidden
+  for ($i = 0; $i -lt 150 -and -not (Test-Path $out); $i++) { Start-Sleep -Milliseconds 100 }
+  $m = TitleMenu $script:DgScript.id; Asked; $null = MenuPick 'Choose script' $m
+  return $out
+}
+function DgPartW {
+trap { PfTrap $_; continue }
+Case 'W the dialog''s process starts 7 s late: the dialog comes then, without a notice'
+$fence = FenceHwnd $script:DgScript.id
+$n0 = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'what="notice"' }).Count
+$out = DgHeldAsk 7000
+$d = WaitDlg 20
+$ms = $script:DgMs
+Start-Sleep -Milliseconds 800
+$line = "$(@(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'file dialog: its process is there' }) | Select-Object -Last 1)"
+$startMs = if ($line -match 'start_ms=([\d.]+)') { [double]$Matches[1] } else { -1 }
+$early = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'single-shot process is ended before it started|came after its ask was given up' }).Count
+$n1 = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'what="notice"' }).Count
+Note 'W start held 7 s: the dialog after ms' "$ms (its process there after $startMs ms; hold: $((Get-Content $out -ErrorAction SilentlyContinue) -join ' / '))"
+Check 'W: with its process''s start held 7 s the dialog comes when the process is there' ($d -ne [IntPtr]::Zero -and $ms -ge 6500 -and $ms -le 9500 -and $startMs -ge 6500) "dialog after $ms ms, process after $startMs ms"
+Check 'W: no notice and no process ended on the way' ($n1 -eq $n0 -and $early -eq 0) "notices $n0 -> $n1; lines of an end before the start: $early"
+[G]::Press(0x1B); $null = WaitNoDlg; Start-Sleep -Milliseconds 1500
+
+Case 'W the dialog''s process starts 33 s late: the ask is given up at 30 s and nothing comes after'
+$out = DgHeldAsk 33000
+$sw = [Diagnostics.Stopwatch]::StartNew()
+Start-Sleep -Milliseconds 800
+$offMeanwhile = -not [Dw]::IsWindowEnabled($fence)
+while ($sw.ElapsedMilliseconds -lt 40000 -and -not [Dw]::IsWindowEnabled($fence)) { Start-Sleep -Milliseconds 100 }
+$ms = $sw.ElapsedMilliseconds
+Check 'W: the ask is given up 30 s after it and the fence takes clicks again' ($offMeanwhile -and $ms -ge 28000 -and $ms -le 33000 -and @(Dlgs).Count -eq 0) "after $ms ms; the fence was off meanwhile: $offMeanwhile; dialogs $(@(Dlgs).Count)"
+LostNotice 'start'
+while ($sw.ElapsedMilliseconds -lt 39000) { Start-Sleep -Milliseconds 200 }
+$late = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'came after its ask was given up: ended, nothing was sent' }).Count
+$left = @(Get-CimInstance Win32_Process -Filter "Name='pecofence-shell.exe'" | Where-Object { $_.CommandLine -match '--verb' }).Count
+Note 'W start held 33 s' "given up after $ms ms; 6 s after the hold: dialogs $(@(Dlgs).Count), single-shot processes $left, lines of the late process's end $late; hold: $((Get-Content $out -ErrorAction SilentlyContinue) -join ' / ')"
+Check 'W: the process that came after the notice was ended without its request: no dialog comes' (@(Dlgs).Count -eq 0 -and $late -eq 1 -and $left -eq 0) "dialogs $(@(Dlgs).Count), lines $late, processes $left"
+$m = TitleMenu $script:DgScript.id; Asked; $null = MenuPick 'Choose script' $m; $d2 = WaitDlg
+Check 'W: the next dialog opens' ($d2 -ne [IntPtr]::Zero) "after $($script:DgMs) ms"
+Start-Sleep -Milliseconds 900; [G]::Press(0x1B)
+EndLook 'W Esc' $fence
+}
+
 function DgPartQ {
 trap { PfTrap $_; continue }
 Case 'Q no process of the helper outlives PecoFence, whatever its threads do'
@@ -646,6 +702,7 @@ if ($Part -match 'J') { DgPartJ }
 if ($Part -match 'X') { DgPartX }
 if ($Part -match 'L') { DgPartL }
 if ($Part -match 'K') { DgPartK }
+if ($Part -match 'W' -and -not $DgOld) { DgPartW }
 if ($Part -match 'Q' -and -not $DgOld) { DgPartQ }
 
 Case 'the end'
