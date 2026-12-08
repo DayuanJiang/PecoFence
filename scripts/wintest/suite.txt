@@ -175,6 +175,7 @@ plugin-local-load  4   ec2    debug   plugin-local-load.ps1
 web-library-load   2   ec2    debug   web-library-load.ps1
 # Web plugins that play media (pull request #302): pf.folder.url (a 6 MB file whole and by Range), pf.folder.pickFile (the dialog's title, read or read and write), streams, mediakeys, a network host written *.wikipedia.org, the User-Agent of pf.http. Needs the internet.
 plugin-media-files 2   ec2    debug   plugin-media-files.ps1
+# The offline part of the steps above alone (pull request #312): a page shows local pictures with pf.folder.url (jpg, png, webp; the folder grant of each fence, a file outside the grant refused, the address asked for again after a reload, a path from the clipboard). Needs no internet.
 plugin-image-previews 1 ec2   debug   plugin-media-files.ps1          --var Part=Images
 plugin-drag        5   ec2    debug   plugin-drag.ps1
 plugin-drag-mon    3   manual debug   plugin-drag-monitors.ps1

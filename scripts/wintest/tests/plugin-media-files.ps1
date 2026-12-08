@@ -146,6 +146,9 @@ if ($Part -eq 'Images') {
   Check 'the same clipboard path previews after the grant' ($size -eq 'loaded 16x9') "$size"
   return
 }
+# A step of the part above that throws leaves the block early (the kit's trap goes on after it), past the
+# return at its end: the media steps below, which need the internet, must not run then.
+if ($Part -eq 'Images') { return }
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class HotTry {
