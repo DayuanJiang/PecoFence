@@ -204,6 +204,19 @@ pub(super) enum Tip {
     Tabs,
 }
 
+/// Debug builds: `PECOFENCE_TEST_SLOW_NOTICES_MS` makes every write of the notices' record
+/// take that long, standing in for a disk that is busy right after a sign-in (the kit's
+/// stress-perf M).
+fn test_slow_notices() {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_NOTICES_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
 impl App {
     fn notices_path(&self) -> PathBuf {
         self.state
@@ -214,8 +227,12 @@ impl App {
     }
 
     fn load_notices(&self) -> Saved {
-        std::fs::read(self.notices_path())
-            .ok()
+        // What was saved last and is not in the file yet (`save_notices`) comes first.
+        let unwritten = (self.notices_unwritten.lock())
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        unwritten
+            .or_else(|| std::fs::read(self.notices_path()).ok())
             .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
             .unwrap_or_default()
     }
@@ -242,17 +259,78 @@ impl App {
         self.save_notices(&saved);
     }
 
+    /// Writes the notices' record on a thread of its own. The write ran on the UI thread, and
+    /// a first start records itself here before its fences show: on a Windows 10 PC that had
+    /// just signed in, with its disk busy, that kept the start for 759 ms. Writes go in the
+    /// order they were asked for; until one is in the file, `load_notices` gives what it
+    /// writes; the exit waits for the last one (`notices_written`).
     fn save_notices(&self, saved: &Saved) {
+        let json = match serde_json::to_vec_pretty(saved) {
+            Ok(json) => json,
+            Err(error) => {
+                tracing::warn!(%error, "notice state not saved");
+                return;
+            }
+        };
         let path = self.notices_path();
-        // The first start records itself before the first configuration save made the folder.
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Err(error) = serde_json::to_vec_pretty(saved)
-            .map_err(std::io::Error::other)
-            .and_then(|j| std::fs::write(&path, j))
+        let lock = |unwritten: &std::sync::Mutex<Option<Vec<u8>>>, to: Option<Vec<u8>>| {
+            *unwritten.lock().unwrap_or_else(|e| e.into_inner()) = to;
+        };
+        lock(&self.notices_unwritten, Some(json.clone()));
+        let unwritten = self.notices_unwritten.clone();
+        let earlier = self.notices_write.take();
+        let (file, bytes) = (path.clone(), json.clone());
+        let write = move || {
+            if let Some(earlier) = earlier {
+                let _ = earlier.join();
+            }
+            let started = Instant::now();
+            test_slow_notices();
+            // The first start records itself before the first configuration save made the
+            // folder.
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let written = std::fs::write(&file, &bytes);
+            // In the file now: the next read is the file's, unless a newer record waits.
+            {
+                let mut unwritten = unwritten.lock().unwrap_or_else(|e| e.into_inner());
+                if unwritten.as_deref() == Some(&bytes[..]) {
+                    *unwritten = None;
+                }
+            }
+            let ms = started.elapsed().as_millis() as u64;
+            match written {
+                Err(error) => tracing::warn!(%error, "notice state not saved"),
+                Ok(()) if ms >= 30 => {
+                    tracing::info!(ms, "notice state saved on its own thread")
+                }
+                Ok(()) => {}
+            }
+        };
+        match std::thread::Builder::new()
+            .name("pecofence-notices".into())
+            .spawn(write)
         {
-            tracing::warn!(%error, "notice state not saved");
+            Ok(writing) => self.notices_write.set(Some(writing)),
+            Err(_) => {
+                // No thread: written here, as it was.
+                lock(&self.notices_unwritten, None);
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                if let Err(error) = std::fs::write(&path, json) {
+                    tracing::warn!(%error, "notice state not saved");
+                }
+            }
+        }
+    }
+
+    /// The notices' record is in its file: waited for at the exit, where the process ends
+    /// right after (a card that showed once must not show again for a write that was cut).
+    pub(super) fn notices_written(&self) {
+        if let Some(writing) = self.notices_write.take() {
+            let _ = writing.join();
         }
     }
 

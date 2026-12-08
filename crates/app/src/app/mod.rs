@@ -663,6 +663,10 @@ pub struct App {
     /// The first start's tip, the what's-new notice or a 对话框跳转 notice while it is on screen
     /// (see `welcome.rs`).
     welcome: Option<(crate::notice::Notice, welcome::Welcome)>,
+    /// The notices' record that was saved last, until it is in its file (`save_notices`).
+    notices_unwritten: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    /// The thread that writes the notices' record last (`save_notices`).
+    notices_write: Cell<Option<std::thread::JoinHandle<()>>>,
     /// Ctrl+Z in a fence: the newest undoable step last (see `undo.rs`).
     undo: Vec<undo::UndoStep>,
     /// A welcome card whose button was just clicked, while the app acts on it: a card that
@@ -2412,6 +2416,7 @@ impl App {
                                 if let Some(a) = app.anchor.borrow_mut().as_mut() {
                                     a.release_desktop_icons();
                                 }
+                                app.notices_written();
                                 app.save_usage();
                             } else {
                                 // The session may end before the menu or dialog returns.
@@ -2805,6 +2810,8 @@ impl App {
             updates: Default::default(),
             rating,
             welcome: None,
+            notices_unwritten: Default::default(),
+            notices_write: Cell::new(None),
             undo: Vec::new(),
             answered_card: None,
             roll_tip_waits: Default::default(),
@@ -5094,6 +5101,7 @@ impl App {
             a.release_desktop_icons();
         }
         pecofence_core::usage::event("exit");
+        self.notices_written();
         self.save_usage();
         self.tray = None;
         // Last, with the fences and the tray icon already gone: it may take up to a second.

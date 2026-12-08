@@ -28,7 +28,8 @@
 #   M  a debug build whose write of the Windows icons' marker takes 1.5 s (--var Slow=...), as on a disk that is
 #      busy right after a sign-in: the fences answer meanwhile, and the icons are hidden when it is written; the
 #      marker's removal takes as long when the icons are shown again (the setting off) and at the end of the
-#      session: neither is waited for
+#      session: neither is waited for; the write of the notices' record takes as long too: the start does not
+#      wait for it
 #   T  N=30 folders shown in fences: each fence hears of a new file, and the app has a few
 #      watcher threads, not one per folder
 # Every check states the fixed behaviour. On df3bcdc6: D never answered within 80 s and took
@@ -1044,8 +1045,11 @@ if ($Part -eq 'M') {
   CloseWindows
   SpClean
   $env:PECOFENCE_TEST_SLOW_MARKER_MS = "$Slow"
+  # The record of the notices (a first start writes it before its fences show) takes as long.
+  $env:PECOFENCE_TEST_SLOW_NOTICES_MS = "$Slow"
   PfStart
   Remove-Item Env:\PECOFENCE_TEST_SLOW_MARKER_MS
+  Remove-Item Env:\PECOFENCE_TEST_SLOW_NOTICES_MS
   Start-Sleep -Milliseconds ($Slow + 3000)
   $t = SpLogFrom 0
   $stalls = @([regex]::Matches($t, 'UI thread responding again ms=(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
@@ -1058,6 +1062,12 @@ if ($Part -eq 'M') {
   $vis = [W]::IconsVisible()
   $d = "the UI thread's longest message: $([int]$longest) ms; records of a UI thread that did not answer: $($stalls.Count) ($($stalls -join ', ') ms); in the log the hide's wait stands at $iWait, the marker's write at $iWritten ($took ms) and the hiding of the Windows icons at $ih; Windows icons visible in the end: $vis"
   Log "M | $d"
+  $done = if ($t -match 'startup done ms=(\d+)') { [int]$Matches[1] } else { -1 }
+  $noticeMs = if ($t -match 'notice state saved on its own thread ms=(\d+)') { [int]$Matches[1] } else { -1 }
+  $nf = Join-Path (Split-Path ((TJson paths).config)) 'notices.json'
+  $n = "startup done after $done ms; the notices' record written on its own thread in $noticeMs ms; notices.json is there: $(Test-Path -LiteralPath $nf)"
+  Log "M notices | $n"
+  Check "M0 a first start does not wait for the write of the notices' record (it ran on the UI thread before the fences showed)" ($done -ge 0 -and $done -lt 1000 -and $noticeMs -ge $Slow -and (Test-Path -LiteralPath $nf)) $n
   Check "M1 the write of the marker does not keep the UI thread (it ran on it: fences on screen, no answer for $Slow ms)" ($stalls.Count -eq 0 -and $longest -lt 300) $d
   Check 'M2 the Windows desktop icons are hidden when the marker is written, and are hidden in the end' ($iWait -ge 0 -and $iWritten -gt $iWait -and $ih -gt $iWritten -and $took -ge $Slow -and -not $vis) $d
   # The icons shown again: the marker's removal takes $Slow ms as well.
