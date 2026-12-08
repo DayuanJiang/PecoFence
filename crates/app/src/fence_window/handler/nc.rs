@@ -726,6 +726,7 @@ pub(super) fn on_size(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) 
             // The animation's one resize: the frame draws its steps (`height_step_draw`).
             Ok(())
         } else if v.height_animating() {
+            FenceViewState::trace_height_step(v.fence_id, w, h);
             // Frame-clock resize: the content surface is frozen at its
             // expanded size; only the chrome (backdrop, rim) follows.
             let clipped = v.update_shape_clip(w, h);
@@ -748,7 +749,10 @@ pub(super) fn on_size(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) 
             tracing::error!(error = %e, "fence resize/redraw failed");
         }
         let draw_done = Instant::now();
-        v.update_shadow();
+        // (The one resize of an animation that sizes the window once: its step draws the shadow.)
+        if !(v.height_animating() && v.behavior.step_height(hwnd).is_some()) {
+            v.update_shadow();
+        }
         if tracing::enabled!(target: "pecofence::frame_shape", tracing::Level::TRACE)
             && v.theme.liquid_glass
         {

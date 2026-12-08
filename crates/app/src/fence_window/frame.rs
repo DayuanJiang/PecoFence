@@ -301,8 +301,15 @@ impl FrameHandle {
                 if target > cur_h {
                     let _ = window::set_window_bounds(hwnd, r.left, top, w, target);
                 }
+                // A step of the same height draws nothing new, as a window that keeps its size
+                // gets no WM_SIZE; the shadow of a fence that gets smaller is looked at all the
+                // same, as the batch of a size per step does (it runs a step ahead of the plate).
                 if let Some(v) = self.view.borrow_mut().as_mut() {
-                    v.height_step_draw(w, h);
+                    if was.map(|(shown, _)| shown) != Some(h) {
+                        v.height_step_draw(w, h);
+                    } else if shrinks {
+                        v.update_shadow();
+                    }
                 }
                 if !done {
                     return true;

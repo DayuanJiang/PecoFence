@@ -251,6 +251,12 @@ impl FenceViewState {
     /// the clip, the chrome's surface and its picture for `w` x `h`, as WM_SIZE does them for
     /// a window that has that size, and the shadow.
     pub(super) fn height_step_draw(&mut self, w: i32, h: i32) {
+        // As WM_SIZE does for a window of this size: the edge state and the backdrop (Liquid
+        // Glass has its lens and bezel, with the rounded lower corners and the light along the
+        // lower edge, where the backdrop's rectangle ends).
+        self.note_edge_top();
+        self.update_backdrop();
+        Self::trace_height_step(self.fence_id, w, h);
         let drawn = self
             .update_shape_clip(w, h)
             .and_then(|_| self.chrome_panel.resize(w, h))
@@ -259,6 +265,25 @@ impl FenceViewState {
             tracing::error!(error = %e, "height step redraw failed");
         }
         self.update_shadow();
+    }
+
+    /// One line per step of a height animation, at trace level under its own target
+    /// (`RUST_LOG=...,pecofence::height_step=trace`): the size the fence shows from this step
+    /// on, whichever way the step is made (the window sized for it, or once for the animation).
+    /// What the desktop tests read where they used to read the window's height. Switched off it
+    /// costs the level check of a log line.
+    pub(super) fn trace_height_step(fence: FenceId, w: i32, h: i32) {
+        tracing::trace!(target: "pecofence::height_step", %fence, w, h, "height step");
+    }
+
+    /// The window's rectangle; while a height animation keeps the window larger than the fence
+    /// (`FenceWindow::on_frame`), the part of it that shows.
+    pub(super) fn shown_rect(&self) -> RECT {
+        let mut r = window::window_rect(self.hwnd);
+        if let Some((h, _)) = self.behavior.step_height(self.hwnd) {
+            r.bottom = r.top + h;
+        }
+        r
     }
 
     /// A height animation is dropped where it stands (a drag, a placement): when it sized the
@@ -1289,7 +1314,8 @@ impl FenceViewState {
         if self.roll_anim.is_some() {
             return false;
         }
-        let cur_h = window::window_rect_size(self.hwnd).1;
+        let shown = self.shown_rect();
+        let cur_h = shown.bottom - shown.top;
         let now = Instant::now();
         if (to_h - cur_h).abs() < 2 || !self.motion.enabled() || !desktop::is_visible(self.hwnd) {
             return false;
