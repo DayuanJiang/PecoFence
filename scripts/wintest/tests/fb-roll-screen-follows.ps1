@@ -138,16 +138,13 @@ function Away() { [HvTrack]::Move(1500, 880, 120, 8); Start-Sleep -Milliseconds 
 # screen showed its icons down to 80 % of that (ms from the window's first step).
 function Opening($t, [scriptblock]$how, $name) {
   $h = Hw $t; $r = Rect $h
-  $fid = "$((FenceGet $t).id)"; $sp = StepPos
   [HvTrack]::Start([IntPtr[]]@($h))
-  $u0 = [DateTime]::UtcNow; $m0 = [HvTrack]::Clock().Elapsed.TotalMilliseconds
   [HvSee]::Start([int[]]@(($r.L + 130)), 0, 6, $ScreenB, [HvTrack]::Clock())
   & $how
   Start-Sleep -Milliseconds 1600
   $see = [HvSee]::Stop(); $rows = [HvTrack]::Stop()
   [IO.File]::WriteAllLines("$PfShots\track-$name.tsv", [string[]]($rows + $see))
-  # The height the fence shows, from the program's steps: the window is at its full height from the first one.
-  $hs = @(StepsSince $sp $fid | ForEach-Object { [pscustomobject]@{ ms = $m0 + ($_.utc - $u0).TotalMilliseconds; h = $_.h } })
+  $hs = @($rows | Where-Object { $_ -match "^([\d.]+)\tH\t0\t(\d+)" } | ForEach-Object { $p = $_ -split "\t"; [pscustomobject]@{ ms = [double]$p[0]; h = [int]$p[3] } })
   $vs = @($see | Where-Object { $_ -match "\tV\t0\t" } | ForEach-Object { $p = $_ -split "\t"; [pscustomobject]@{ ms = [double]$p[0]; plate = [int]$p[3]; icons = [int]$p[4] } })
   $full = ($hs | Measure-Object h -Maximum).Maximum
   $first = $hs | Where-Object { $_.h -gt 60 } | Select-Object -First 1

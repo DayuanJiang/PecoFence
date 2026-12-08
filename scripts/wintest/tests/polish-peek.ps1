@@ -454,11 +454,8 @@ if ($Part -match 'C') {
   if ($Record) { RecStart 'MF-12' -X 270 -Y 120 -W 400 -H 530 -Fps 30; Start-Sleep -Milliseconds 400; RecMark '栅栏比图标需要的高'; Start-Sleep -Milliseconds 700; RecMark '运行 pecofence-cli fence fit' }
   # Not through Pf: the heights are read while the command runs.
   $out = "$PfRun\pk-fit.json"
-  # The heights the fence shows on its way: the program's own steps (the window keeps its size till the end).
-  $sp = StepPos
   $proc = Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'fence', 'fit', 'Fit' -NoNewWindow -PassThru -RedirectStandardOutput $out
-  Start-Sleep -Milliseconds 1200
-  $seen = @($from) + @(StepsSince $sp | ForEach-Object { $_.h } | Select-Object -Unique)
+  $seen = PkHeights 1200
   $proc.WaitForExit(5000) | Out-Null
   $reply = Get-Content -LiteralPath $out -Raw -ErrorAction SilentlyContinue
   if ($Record) { Start-Sleep -Milliseconds 300; RecStop }

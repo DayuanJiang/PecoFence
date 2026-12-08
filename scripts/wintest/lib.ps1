@@ -380,7 +380,7 @@ function Shot($name) {
 # A second PfStart in the same job keeps the config, so it tests a restart.
 # Variables set in $env: before PfStart reach the app (PECOFENCE_WEBVIEW_ARGS,
 # PECOFENCE_UI_TEST_WINDOWS for a debug build).
-function PfStart([string[]]$Script = @('sleep 3600000'), [string]$Lang = 'en', [string]$LogLevel = 'pecofence=debug,pecofence::height_step=trace') {
+function PfStart([string[]]$Script = @('sleep 3600000'), [string]$Lang = 'en', [string]$LogLevel = 'pecofence=debug') {
   if (Get-Process pecofence -ErrorAction SilentlyContinue) { PfQuit }
   # A start renames the last log to .prev.log and a third start drops it: keep a copy of every
   # earlier run's log for PfLogAll and the end-of-job check.
@@ -673,23 +673,6 @@ function Pf {
 function PfJson { return ((Pf @args) | ConvertFrom-Json) }
 
 function PfLogPath() { return "$env:LOCALAPPDATA\PecoFence\pecofence.$PfInst.log" }
-
-# The size a fence shows during a height animation, step by step, as the program logs it: one line
-# "height step" per step, at trace level under pecofence::height_step (PfStart's log level has it). A
-# fence whose lower edge alone moves keeps its window at the larger size for the whole animation and
-# clips its picture in between, so the window's rectangle says nothing of the steps: these lines do,
-# whichever way the steps are made. StepPos: a place in the log to read from. StepsSince: the steps
-# logged after it (utc, fence id, w, h), of one fence with its id. ShownH: the last of them, -1 for none.
-function StepPos() { $fs = [IO.File]::Open((PfLogPath), 'Open', 'Read', 'ReadWrite'); try { return $fs.Length } finally { $fs.Close() } }
-function StepsSince([long]$pos, [string]$Fence = '') {
-  $fs = [IO.File]::Open((PfLogPath), 'Open', 'Read', 'ReadWrite')
-  try { $fs.Position = $pos; $text = (New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $fs.Close() }
-  foreach ($m in [regex]::Matches($text, '(?m)^(\S+Z)\s+TRACE pecofence::height_step: height step fence=(\S+) w=(\d+) h=(\d+)')) {
-    if ($Fence -and $m.Groups[2].Value -ne $Fence) { continue }
-    [pscustomobject]@{ utc = [DateTime]::Parse($m.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal); fence = $m.Groups[2].Value; w = [int]$m.Groups[3].Value; h = [int]$m.Groups[4].Value }
-  }
-}
-function ShownH([long]$pos, [string]$Fence = '') { $s = @(StepsSince $pos $Fence); if ($s.Count) { return $s[-1].h }; return -1 }
 
 # Every app log of this job: the test instance's earlier runs (kept by PfStart) and the logs in
 # %LOCALAPPDATA%\PecoFence, which run.sh empties before each job, so an installed or portable

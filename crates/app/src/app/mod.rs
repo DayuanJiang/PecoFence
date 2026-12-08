@@ -2748,7 +2748,6 @@ impl App {
                 opening_since: std::cell::Cell::new(None),
                 opening_plain: std::cell::Cell::new(false),
                 frame_landings: std::cell::RefCell::new(Vec::new()),
-                step_heights: std::cell::RefCell::new(Vec::new()),
             }),
         });
 
@@ -3281,7 +3280,6 @@ impl App {
                     fences_wait = true,
                     "startup done"
                 );
-                log_layered_covers();
                 rest.places_waited = true;
                 rest.waits = Some(Instant::now());
                 self.start_rest = Some(rest);
@@ -3733,7 +3731,6 @@ impl App {
                 icons_hidden = pecofence_platform::shell_icons::desktop_icons_hidden(),
                 "startup done"
             );
-            log_layered_covers();
         }
         app.begin_usage(&args, after_explorer_s);
         // The first item menu would load every installed program's menu extensions while the
@@ -5329,18 +5326,4 @@ fn prewarm_file(shortcuts: &[PathBuf], files: &[PathBuf], items: usize) -> Optio
         "shell menu prewarm: the file it is made for, by kind"
     );
     file.map(|(p, _)| p.to_path_buf())
-}
-
-/// At the start: another program's full-screen layered window over the desktop, by class and
-/// program file name (`desktop::layered_covers`). With one, every change of a window's place or
-/// size takes Windows up to a display refresh (2026-12-08, NVIDIA's overlay on the owner's PC):
-/// a report of animations that lose frames can be read against this line.
-fn log_layered_covers() {
-    for (class, module) in pecofence_platform::desktop::layered_covers() {
-        tracing::info!(
-            class = %class,
-            module = %module,
-            "a full-screen layered window of another program lies over the desktop"
-        );
-    }
 }

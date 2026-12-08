@@ -547,7 +547,6 @@ impl FenceWindow {
             v.retired = true;
             // A dying window is not ticked any more: freeze motion in flight and stop the
             // hover-peek timers instead of leaving them to fire into a fading window.
-            v.height_step_dropped();
             v.roll_anim = None;
             v.height_anim = None;
             window::kill_timer(hwnd, TIMER_PEEK_OPEN);
@@ -577,16 +576,7 @@ impl FenceWindow {
             // moment's look, not a place the layout, the other fences or a save may use.
             return r;
         }
-        // The part that shows, where a height animation keeps the window larger meanwhile.
-        let mut r = self.window.window_rect();
-        if let Ok(guard) = self.view.try_borrow()
-            && let Some((h, _)) = guard
-                .as_ref()
-                .and_then(|v| v.behavior.step_height(self.hwnd()))
-        {
-            r.bottom = r.top + h;
-        }
-        r
+        self.window.window_rect()
     }
 
     /// The app has given the window a place it is not at yet: a display change's move that
@@ -901,8 +891,6 @@ impl FenceWindow {
         let cur = self.window.window_rect();
         let hwnd = self.hwnd();
         let deferred = self.view.borrow_mut().as_mut().is_some_and(|v| {
-            // This placement gives the window its size.
-            v.behavior.set_step_height(hwnd, None);
             v.height_anim = None;
             // The height glide an icon size step waited for is over: its "selection back in
             // view" does not wait for some later glide.
@@ -952,8 +940,6 @@ impl FenceWindow {
                 v.apply_dpi(dpi);
             }
             v.finish_content_swap_now();
-            // This placement gives the window its size.
-            v.behavior.set_step_height(hwnd, None);
             v.roll_anim = None;
             v.height_anim = None;
             v.peeking = false;

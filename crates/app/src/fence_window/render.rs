@@ -1311,7 +1311,7 @@ impl FenceViewState {
     /// so the moving bottom edge only reveals or conceals finished pixels. Liquid Glass
     /// instead follows the curved bottom bezel each frame. Returns whether the crop changed.
     pub(super) fn update_backdrop(&mut self) -> bool {
-        let r = self.shown_rect();
+        let r = window::window_rect(self.hwnd);
         self.update_backdrop_at(r)
     }
 

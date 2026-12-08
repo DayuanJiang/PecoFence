@@ -11,13 +11,12 @@
 # has) and counts the WM_NCHITTEST it gets. First for single window calls, then for a roll and an opening.
 if (-not (Get-Variable Rounds -ErrorAction SilentlyContinue)) { $Rounds = 4 }
 if (-not (Get-Variable AppEnv -ErrorAction SilentlyContinue)) { $AppEnv = '' }
-# 2026-12-08: a fence that sized its window and its shadow's at every step: 81 questions in 129 frames of
-# four rolls and four openings (0.63 a frame). Sized once per animation (the window at the larger of its
-# two ends, the steps by the clip; the shadow's window likewise, only its picture changing): 18 in 131
-# (0.14: the one new size of each window and the resize strips going and coming).
-# $AppEnv: NAME=VALUE;... for the program's environment (PECOFENCE_SIZE_PER_STEP=1 with --var
-# MaxPerFrame=1 gives the size per step again). run.sh with a release build. About a minute.
-if (-not (Get-Variable MaxPerFrame -ErrorAction SilentlyContinue)) { $MaxPerFrame = 0.3 }
+# 2026-12-08: 81 questions in 129 frames of four rolls and four openings (0.63 a frame): the fence's own
+# resize and the shadow window's new size at every step. A roll that sizes its windows once (experiment
+# PECOFENCE_TEST_SIZE_ONCE of branch frame-wait-exp): 12 in 131. $MaxPerFrame is to come down with that.
+# $AppEnv: NAME=VALUE;... for the program's environment (an experiment's switch). run.sh with a release
+# build. About a minute.
+if (-not (Get-Variable MaxPerFrame -ErrorAction SilentlyContinue)) { $MaxPerFrame = 1.0 }
 Add-Type @'
 using System; using System.Runtime.InteropServices; using System.Threading;
 public static class Under {
