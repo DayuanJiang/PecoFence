@@ -278,20 +278,26 @@ if ($Part -match 'N' -and $MB) {
     Check 'N: the new file stands on the second monitor, at the click' ($w1 -and $w1.pt -and $w1.mon -eq $MB.label -and [math]::Abs($w1.pt[0] - $at[0]) -le 100 -and [math]::Abs($w1.pt[1] - $at[1]) -le 110) "right-click at $($at -join ','); $(Fmtw $w1)"
   } else { Check 'N: bare desktop found on the second monitor' $false "work $(Fmt $MB.workArea)" }
   if ($at) {
-    Case 'N the desktop menu''s New > Text Document on the second monitor: there, with its name box'
+    Case 'N the desktop menu''s New > Text Document (or Folder) on the second monitor: there, with its name box'
     $at2 = Bare $MB.workArea 250 -200
     $before = @(Get-ChildItem -LiteralPath $PfDesk -Force | ForEach-Object Name)
     [Mon2]::Click($at2[0], $at2[1], $true); Start-Sleep -Milliseconds 1300
-    $made = (WinMenuClick 'New'); Start-Sleep -Milliseconds 900; $made = $made -and (WinMenuClick 'Text Document')
+    # A text document, or a folder where 新建 offers no text document (Windows 11 without
+    # Notepad, as the Hyper-V runner leaves a guest); --var NewKind=Folder asks for the folder.
+    $kinds = if (Get-Variable NewKind -ErrorAction SilentlyContinue) { @("$NewKind") } else { @('Text Document', 'Folder') }
+    $made = (WinMenuClick 'New'); Start-Sleep -Milliseconds 900
+    $kind = ''
+    foreach ($k in $kinds) { if ($made -and -not $kind -and (WinMenuClick $k)) { $kind = $k } }
+    $made = $made -and $kind
     $box = BoxUp 4000
     if (-not $made) { CloseDeskMenu }
     Start-Sleep -Milliseconds 600
     ShotAll 'la-n-named'
     [G]::Type('la named'); Start-Sleep -Milliseconds 300; [G]::Press(0x0D); Start-Sleep -Milliseconds 1500
     $new = @(Get-ChildItem -LiteralPath $PfDesk -Force | ForEach-Object Name | Where-Object { $before -notcontains $_ })
-    $w2 = WaitWhere 'la named.txt'
-    Note 'N menu' "right-click at $($at2 -join ','); menu taken $made; name box $(if ($box -ge 0) { "up after $box ms" } else { 'none' }); new: $($new -join ', '); $(Fmtw $w2)"
-    Check 'N: New > Text Document on the second monitor stands at the click, its name box opened and the typed name is kept' ($made -and $box -ge 0 -and (OnB $w2 $at2)) "name box $box ms; new: $($new -join ', '); right-click at $($at2 -join ','); $(Fmtw $w2)"
+    $w2 = WaitWhere $(if ($kind -eq 'Folder') { 'la named' } else { 'la named.txt' })
+    Note 'N menu' "right-click at $($at2 -join ','); New > $kind taken $([bool]$made); name box $(if ($box -ge 0) { "up after $box ms" } else { 'none' }); new: $($new -join ', '); $(Fmtw $w2)"
+    Check 'N: what New makes on the second monitor (a text document, or a folder) stands at the click, its name box opened and the typed name is kept' ($made -and $box -ge 0 -and (OnB $w2 $at2)) "name box $box ms; new: $($new -join ', '); right-click at $($at2 -join ','); $(Fmtw $w2)"
 
     Case 'N the desktop menu''s Paste on the second monitor: there'
     $srcDir = "$PfRun\la-src"; New-Item -ItemType Directory -Force $srcDir | Out-Null
@@ -832,5 +838,5 @@ if ($Part -match 'J' -and $MB) {
 Case 'cleanup'
 CloseDeskMenu
 if (PfAlive) { PfQuit }
-Get-ChildItem -LiteralPath $PfDesk -Force | Where-Object { $_.Name -like 'la *.la1' -or $_.Name -like 'la named*' -or $_.Name -like 'report*' -or $_.Name -like 'New Text Document*' } | Remove-Item -Force -ErrorAction SilentlyContinue
+Get-ChildItem -LiteralPath $PfDesk -Force | Where-Object { $_.Name -like 'la *.la1' -or $_.Name -like 'la named*' -or $_.Name -like 'report*' -or $_.Name -like 'New Text Document*' -or $_.Name -like 'New folder*' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force "$PfRun\la-src", "$PfRun\la-dir", "$PfRun\la-ext" -ErrorAction SilentlyContinue
