@@ -15,6 +15,8 @@ windows_core::link!("kernel32.dll" "system" fn LocalFree(mem: *mut core::ffi::c_
 windows_core::link!("kernel32.dll" "system" fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> HANDLE);
 windows_core::link!("kernel32.dll" "system" fn Thread32First(snapshot: HANDLE, entry: *mut ThreadEntry) -> windows_core::BOOL);
 windows_core::link!("kernel32.dll" "system" fn Thread32Next(snapshot: HANDLE, entry: *mut ThreadEntry) -> windows_core::BOOL);
+windows_core::link!("kernel32.dll" "system" fn GetThreadId(thread: HANDLE) -> u32);
+windows_core::link!("ntdll.dll" "system" fn NtGetNextThread(process: HANDLE, thread: HANDLE, access: u32, attributes: u32, flags: u32, next: *mut HANDLE) -> i32);
 windows_core::link!("ntdll.dll" "system" fn NtQueryInformationThread(thread: HANDLE, class: u32, info: *mut core::ffi::c_void, len: u32, ret: *mut u32) -> i32);
 windows_core::link!("kernel32.dll" "system" fn GetModuleHandleExW(flags: u32, address: *const core::ffi::c_void, module: *mut HMODULE) -> windows_core::BOOL);
 windows_core::link!("kernel32.dll" "system" fn GetModuleFileNameW(module: HMODULE, name: *mut u16, size: u32) -> u32);
@@ -155,11 +157,49 @@ pub fn window_thread_cpu(hwnd: HWND) -> Option<Duration> {
 }
 
 /// Every thread of this process: id, name (empty when it has none) and processor time so far.
+///
+/// The threads are walked with `NtGetNextThread`, which hands out this process's threads
+/// alone: 0.03 ms for 20 threads. The Toolhelp snapshot this used lists every thread of the
+/// PC, and each step of its walk costs 5.6 µs: 5.6 ms for the 995 threads of a test box and
+/// 10 ms inside PecoFence, once a minute on the thread of the windows, growing with what
+/// else runs on the PC. It stays as the way when ntdll refuses the first thread.
 pub fn thread_cpu() -> Vec<(u32, String, Duration)> {
+    /// After the last thread.
+    const STATUS_NO_MORE_ENTRIES: i32 = 0x8000_001A_u32 as i32;
+    let mut out = Vec::new();
+    // SAFETY: plain FFI calls; every thread handle NtGetNextThread gives is closed, the last
+    // one after the call that follows it.
+    unsafe {
+        let process = GetCurrentProcess();
+        let mut thread = HANDLE::default();
+        loop {
+            let mut next = HANDLE::default();
+            let status = NtGetNextThread(process, thread, THREAD_QUERY, 0, 0, &mut next);
+            if !thread.0.is_null() {
+                let _ = CloseHandle(thread);
+            }
+            if status != 0 {
+                if out.is_empty() && status != STATUS_NO_MORE_ENTRIES {
+                    tracing::debug!(
+                        status,
+                        "threads: NtGetNextThread gave none, the snapshot of every thread is walked"
+                    );
+                    return thread_cpu_by_snapshot();
+                }
+                break;
+            }
+            thread = next;
+            out.extend(read_thread(thread, GetThreadId(thread)));
+        }
+    }
+    out
+}
+
+/// [`thread_cpu`] by Toolhelp's snapshot of every thread of the PC.
+fn thread_cpu_by_snapshot() -> Vec<(u32, String, Duration)> {
     let pid = std::process::id();
     let mut out = Vec::new();
-    // SAFETY: plain FFI calls; the snapshot and every opened thread handle are closed below,
-    // the description is freed with LocalFree as GetThreadDescription asks.
+    // SAFETY: plain FFI calls; the snapshot and every opened thread handle are closed below.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if snap.0.is_null() || snap.0 as isize == -1 {
@@ -174,28 +214,8 @@ pub fn thread_cpu() -> Vec<(u32, String, Duration)> {
             if entry.owner_pid == pid {
                 let thread = OpenThread(THREAD_QUERY, false, entry.thread_id);
                 if !thread.0.is_null() {
-                    let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
-                    let cpu = GetThreadTimes(thread, &mut c, &mut e, &mut k, &mut u)
-                        .as_bool()
-                        .then(|| Duration::from_nanos((k + u) * 100));
-                    let mut desc = PWSTR::null();
-                    let mut name =
-                        if GetThreadDescription(thread, &mut desc).is_ok() && !desc.is_null() {
-                            let s = desc.to_string().unwrap_or_default();
-                            LocalFree(desc.0.cast());
-                            s
-                        } else {
-                            String::new()
-                        };
-                    // No name (a thread of Windows or of a library): the module it started in,
-                    // such as d3d10warp.dll for the software renderer.
-                    if name.is_empty() {
-                        name = start_module(thread).unwrap_or_default();
-                    }
+                    out.extend(read_thread(thread, entry.thread_id));
                     let _ = CloseHandle(thread);
-                    if let Some(cpu) = cpu {
-                        out.push((entry.thread_id, name, cpu));
-                    }
                 }
             }
             entry.size = size_of::<ThreadEntry>() as u32;
@@ -204,6 +224,32 @@ pub fn thread_cpu() -> Vec<(u32, String, Duration)> {
         let _ = CloseHandle(snap);
     }
     out
+}
+
+/// One thread of this process, by a handle that may ask for its times and its start address.
+unsafe fn read_thread(thread: HANDLE, id: u32) -> Option<(u32, String, Duration)> {
+    // SAFETY: `thread` is a live handle of the caller; the description is freed with
+    // LocalFree as GetThreadDescription asks.
+    unsafe {
+        let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+        let cpu = GetThreadTimes(thread, &mut c, &mut e, &mut k, &mut u)
+            .as_bool()
+            .then(|| Duration::from_nanos((k + u) * 100))?;
+        let mut desc = PWSTR::null();
+        let mut name = if GetThreadDescription(thread, &mut desc).is_ok() && !desc.is_null() {
+            let s = desc.to_string().unwrap_or_default();
+            LocalFree(desc.0.cast());
+            s
+        } else {
+            String::new()
+        };
+        // No name (a thread of Windows or of a library): the module it started in, such as
+        // d3d10warp.dll for the software renderer.
+        if name.is_empty() {
+            name = start_module(thread).unwrap_or_default();
+        }
+        Some((id, name, cpu))
+    }
 }
 
 /// The file name of the module where `thread` started.
