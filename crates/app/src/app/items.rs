@@ -1456,6 +1456,12 @@ impl App {
     /// The file is renamed (`rename_on_disk`): the item table, the views and a folder fence's
     /// ids follow.
     fn renamed(&mut self, item: ItemId, old: &Path, new: &Path, same: bool) {
+        // The item table is ahead of every listing of the desktop that was read before this
+        // rename: one that is on its way (`DesktopListing::syncs`) is thrown away and the
+        // folders are listed again. Taken up, it had the file under its old name: the renamed
+        // icon left its fence and the old name came into 「桌面」 as a new file, until the next
+        // batch of changes put it right.
+        self.desktop_syncs += 1;
         if same {
             // Same name, another case: the item keeps its key, its path and name take the new
             // spelling. (Callers already skipped unchanged names.)

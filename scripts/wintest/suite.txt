@@ -236,6 +236,8 @@ big-copy-save-A    2   ec2    release big-copy-save.ps1              --var Part=
 big-copy-save-B    1   ec2    release big-copy-save.ps1              --var Part=B
 polish-undo        2   ec2    release polish-undo.ps1
 polish-undo-C      1   ec2    debug   polish-undo.ps1                --var Part=C
+# A listing of the desktop folders that was read before PecoFence renamed a file, or before a paste read the desktop itself, and is taken up after it (found on a Windows 10 guest by new-rename, once in three runs: the renamed icon left its fence for 0.4 s and came back unselected). A debug build holds each listing 2 s between its read and its use: the name box renames an icon while one is held, a new desktop file is cut and pasted into a fence while one is held; the icon stays in its fence and selected, and the old name is never taken for a new file. 4 of 11 checks fail without the fix.
+rename-listing     1   ec2    debug   rename-during-listing.ps1
 polish-undo-D      1   ec2    release polish-undo.ps1                --var Part=D
 polish-undo-E      1   ec2    release polish-undo.ps1                --var Part=E
 polish-rename      1   ec2    release polish-rename.ps1

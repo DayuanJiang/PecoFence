@@ -868,7 +868,8 @@ pub struct App {
     desktop_read: Option<(Instant, bool)>,
     /// That listing, back: the batch it is for files it.
     desktop_listing: Option<sync::DesktopListing>,
-    /// How many times the desktop was synced: tells a listing that an other sync overtook.
+    /// How many times the item table moved on by itself, by a sync of the desktop or a rename
+    /// of PecoFence's own: tells a listing that it was overtaken.
     desktop_syncs: u64,
     /// The tray told the user that the configuration cannot be saved (once per run).
     save_failure_shown: bool,
@@ -4520,9 +4521,11 @@ impl App {
                         .parent()
                         .is_some_and(|parent| desktop_dirs.iter().any(|d| d == parent))
                     {
-                        // On the desktop but not yet synced: sync then retry.
+                        // On the desktop but not yet synced: sync then retry. A listing that
+                        // was read before the file came is older than this sync.
                         let entries = shell::enumerate_desktop();
                         self.state.sync_desktop(&entries);
+                        self.desktop_syncs += 1;
                         if let Some(id) = self.state.item_by_path(&p) {
                             ids.push(id);
                         }

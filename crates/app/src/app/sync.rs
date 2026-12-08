@@ -28,7 +28,8 @@ pub(super) struct DesktopListing {
     events: usize,
     /// The batch asks for a sync of the desktop whatever folders its events name.
     desktop: bool,
-    /// `App::desktop_syncs` when it began: a sync since then read a newer desktop.
+    /// `App::desktop_syncs` when it began: a sync since then read a newer desktop, or
+    /// PecoFence renamed a file since (`App::renamed`).
     syncs: u64,
     took: Duration,
 }
@@ -828,6 +829,15 @@ impl App {
                     syncs,
                     ..DesktopListing::read(names)
                 };
+                // Tests: a listing that is back this long after it was read, so that what
+                // PecoFence does meanwhile is newer than it (tests/rename-during-listing.ps1).
+                #[cfg(debug_assertions)]
+                if let Some(ms) = pecofence_core::brand::var("PECOFENCE_TEST_HELD_DESKTOP_LIST_MS")
+                    .ok()
+                    .and_then(|ms| ms.parse().ok())
+                {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
                 let job: light_host::UiJob =
                     Box::new(move |app: &mut App| app.desktop_listed(listing));
                 App::post_job(&jobs, control, job);
