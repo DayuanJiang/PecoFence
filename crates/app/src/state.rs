@@ -13,6 +13,21 @@ use pecofence_platform::shell::{self, DesktopEntry, EntryOrigin};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+/// The names the shell shows for the files of some folders: per folder, by lowercase file name.
+pub type DisplayNames = HashMap<PathBuf, HashMap<String, String>>;
+
+/// The shell's listing of each folder (`State::display_name_folders`), for a thread that may
+/// wait: a COM apartment is the caller's.
+pub fn list_display_names(folders: Vec<PathBuf>) -> DisplayNames {
+    folders
+        .into_iter()
+        .map(|dir| {
+            let names = shell::display_names_in(&dir);
+            (dir, names)
+        })
+        .collect()
+}
+
 /// How long the record of a deleted desktop item the user placed is kept, so the item goes back
 /// to its fence and spot when it returns (a restore from the Recycle Bin, a re-download).
 const ORPHAN_GC_SECS: i64 = 7 * 24 * 3600;
@@ -2864,27 +2879,47 @@ impl AppState {
             .any(|r| r.item_id == id && r.assigned_by == AssignedBy::User)
     }
 
-    /// Asks the shell again for the name of every desktop item (one listing per folder) and
-    /// takes the ones that changed; returns how many. A name is otherwise asked once, when its
+    /// The shell is asked again for the name of every desktop item (one listing per folder) and
+    /// the ones that changed are taken. A name is otherwise asked once, when its
     /// file first shows: after Explorer's 「文件扩展名」 was switched, the icons already there
     /// kept their old spelling beside new files in the new one, across restarts too.
-    pub fn refresh_display_names(&mut self) -> usize {
-        let mut listed: HashMap<PathBuf, HashMap<String, String>> = HashMap::new();
+    ///
+    /// The listing is the shell's and can wait for a disk or a server (a desktop folder in
+    /// OneDrive or on a share): [`Self::display_name_folders`] says which folders to list,
+    /// a thread lists them ([`list_display_names`]) and [`Self::take_display_names`] takes
+    /// what it found.
+    pub fn display_name_folders(&self) -> Vec<PathBuf> {
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for item in self.config.items.values() {
+            if item.is_namespace() {
+                continue;
+            }
+            if let Some(dir) = item.path.as_deref().and_then(|p| Path::new(p).parent())
+                && !folders.iter().any(|f| f == dir)
+            {
+                folders.push(dir.to_path_buf());
+            }
+        }
+        folders
+    }
+
+    /// Takes the names of [`list_display_names`] that differ from the ones kept; returns how
+    /// many.
+    pub fn take_display_names(&mut self, listed: &DisplayNames) -> usize {
         let mut changed = 0;
         for item in self.config.items.values_mut() {
             if item.is_namespace() {
                 continue;
             }
-            let Some(path) = item.path.as_deref().map(PathBuf::from) else {
+            let Some(path) = item.path.as_deref().map(Path::new) else {
                 continue;
             };
             let (Some(dir), Some(file)) = (path.parent(), path.file_name()) else {
                 continue;
             };
-            let names = listed
-                .entry(dir.to_path_buf())
-                .or_insert_with(|| shell::display_names_in(dir));
-            if let Some(name) = names.get(&file.to_string_lossy().to_lowercase())
+            if let Some(name) = listed
+                .get(dir)
+                .and_then(|names| names.get(&file.to_string_lossy().to_lowercase()))
                 && *name != item.display_name
             {
                 item.display_name = name.clone();

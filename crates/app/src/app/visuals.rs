@@ -1592,18 +1592,76 @@ impl App {
     /// Explorer's 「文件扩展名」 setting: when it is not what was seen last (or `anyway`, once
     /// in a run), every icon's name is asked from the shell again, so all names are written
     /// the same way, as on Windows' desktop.
+    ///
+    /// The shell lists each folder of the desktop for that, which a thread of its own does
+    /// (`names_listed` takes the names): on the thread of the windows the listing was most
+    /// of the first one-minute tick (18 of 20 ms as a rule on a test box, 62 and 163 ms on a
+    /// busy one), and it waits as long as the folder does (OneDrive, a share).
     pub(super) fn follow_extensions_setting(&mut self, anyway: bool) {
         let show = pecofence_platform::shell_icons::show_extensions();
         let switched = std::mem::replace(&mut self.show_extensions, show) != show;
         if !switched && !anyway {
             return;
         }
-        let renamed = self.state.refresh_display_names();
+        let folders = self.state.display_name_folders();
+        self.names_asked += 1;
+        let (serial, count) = (self.names_asked, folders.len());
+        let (out, control) = (self.names_listed.clone(), self.control.hwnd().0 as isize);
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-icon-names".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let _apartment = pecofence_platform::com::MtaGuard::init();
+                test_slow_names();
+                let listed = crate::state::list_display_names(folders);
+                let ms = started.elapsed().as_millis() as u64;
+                *out.lock().unwrap_or_else(|e| e.into_inner()) = Some((serial, listed, ms));
+                window::post_message(
+                    HWND(control as *mut core::ffi::c_void),
+                    crate::commands::WM_APP_NAMES_LISTED,
+                    0,
+                    0,
+                );
+            });
+        let started = spawned.is_ok();
         tracing::info!(
             show_extensions = show,
             switched,
+            folders = count,
+            serial,
+            started,
+            "Explorer's file name extensions setting was read: the icons' names are asked again, on a thread of their own"
+        );
+    }
+
+    /// The thread of `follow_extensions_setting` has the shell's names: the ones that differ
+    /// are taken, unless the names were asked again since (that ask's thread brings them).
+    pub(super) fn names_listed(&mut self) {
+        let left = self
+            .names_listed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let Some((serial, listed, ms)) = left else {
+            return;
+        };
+        if serial != self.names_asked {
+            let last = self.names_asked;
+            tracing::info!(
+                serial,
+                last,
+                ms,
+                "the icons' names were listed: dropped, they were asked again since"
+            );
+            return;
+        }
+        let renamed = self.state.take_display_names(&listed);
+        tracing::info!(
+            serial,
+            folders = listed.len(),
             renamed,
-            "Explorer's file name extensions setting was read: the icons' names are asked again"
+            ms,
+            "the icons' names were listed: the changed ones are taken"
         );
         if renamed > 0 {
             self.refresh_portals();
@@ -2089,5 +2147,18 @@ mod ready_theme_tests {
             assert!(!name.is_empty(), "{language:?}");
             assert!(!name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']));
         }
+    }
+}
+
+/// Debug builds: `PECOFENCE_TEST_SLOW_NAMES_MS` makes the shell's listing of the icons' names
+/// take that long, standing in for a desktop folder that answers slowly (OneDrive, a share,
+/// a disk that is busy; the kit's stress-perf U).
+fn test_slow_names() {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_NAMES_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
     }
 }

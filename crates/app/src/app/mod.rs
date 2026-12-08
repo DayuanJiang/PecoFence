@@ -4,11 +4,11 @@ use crate::anchor::{self, AnchorCell, DesktopAnchor, ShowDesktopBehavior, ZMode}
 use crate::commands::{
     Command, CommandQueue, TransferMode, WM_APP_AFTER_SAVE, WM_APP_COMMAND, WM_APP_DEVICE_AHEAD,
     WM_APP_DIALOG_OFFER, WM_APP_EVERYTHING_SETUP, WM_APP_FRAME, WM_APP_FS_CHANGED,
-    WM_APP_ICONS_SELECTED, WM_APP_LIVE_WALLPAPER, WM_APP_NAME_BOX_SHOWN, WM_APP_PEEK_FOCUSED,
-    WM_APP_PREWARM_DONE, WM_APP_SAVE_FAILED, WM_APP_SAVE_WRITTEN, WM_APP_SCRIPT_DONE,
-    WM_APP_SHELL_CHANGED, WM_APP_SHELL_HOST, WM_APP_SMART_FS, WM_APP_SMART_READ,
-    WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK, WM_APP_THEMES_CHANGED, WM_APP_TRAY,
-    WM_APP_WALLPAPER, WM_APP_WALLPAPER_READ,
+    WM_APP_ICONS_SELECTED, WM_APP_LIVE_WALLPAPER, WM_APP_NAME_BOX_SHOWN, WM_APP_NAMES_LISTED,
+    WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE, WM_APP_SAVE_FAILED, WM_APP_SAVE_WRITTEN,
+    WM_APP_SCRIPT_DONE, WM_APP_SHELL_CHANGED, WM_APP_SHELL_HOST, WM_APP_SMART_FS,
+    WM_APP_SMART_READ, WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK, WM_APP_THEMES_CHANGED,
+    WM_APP_TRAY, WM_APP_WALLPAPER, WM_APP_WALLPAPER_READ,
 };
 use crate::fence_window::{
     BackdropMode, BackdropSets, Behavior, FenceContext, FenceWindow, ItemView, SearchMarks, TabView,
@@ -974,6 +974,11 @@ pub struct App {
     show_extensions: bool,
     /// The names were asked again once in this run (at the first housekeeping).
     names_asked_again: bool,
+    /// How often the names were asked again (`follow_extensions_setting`), and what the
+    /// thread of an ask left: its number, the names and how long the listing took. The names
+    /// of an ask that is no longer the last are dropped.
+    names_asked: u64,
+    names_listed: Arc<Mutex<Option<(u64, crate::state::DisplayNames, u64)>>>,
     /// The shell helper `pecofence-shell.exe`: Windows' part of the icon menus comes from
     /// it, and 属性 opens in a process of its own. Shared with the menu that is open, which
     /// holds the App (`menus::live_menu_changes`).
@@ -1183,6 +1188,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::RedrawAll
             | Command::WindowGone(_)
             | Command::BrowserStep
+            | Command::NamesListed
             | Command::FadeOutDone(_)
             | Command::ToolShownChanged
             | Command::SettingsActivated
@@ -1643,6 +1649,10 @@ impl App {
                         }
                         lnk_targets::WM_APP_LNK_TARGETS => {
                             window::set_timer(hwnd, lnk_targets::TIMER_LNK_TARGETS, 1);
+                            Some(0)
+                        }
+                        WM_APP_NAMES_LISTED => {
+                            queue.push(Command::NamesListed);
                             Some(0)
                         }
                         // Everything's answer to a smart fence's search.
@@ -2964,6 +2974,8 @@ impl App {
             undone_delete: None,
             show_extensions: pecofence_platform::shell_icons::show_extensions(),
             names_asked_again: false,
+            names_asked: 0,
+            names_listed: Arc::default(),
             shell_host: Rc::new(RefCell::new(shell_host)),
             shell_resync: false,
             cut_clip_seq: 0,
@@ -4948,6 +4960,7 @@ impl App {
                 self.dying.retain(|w| w.hwnd() != hwnd);
             }
             Command::BrowserStep => self.load_hosts(),
+            Command::NamesListed => self.names_listed(),
             Command::SettingsMessage(json) => self.on_settings_message(&json),
             Command::EditorMessage(json) => self.on_editor_message(&json),
             Command::Notice(card, event) => {

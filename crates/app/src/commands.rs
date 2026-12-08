@@ -106,6 +106,9 @@ pub const WM_APP_NAME_BOX_SHOWN: u32 = msg::WM_APP + 24;
 /// A mouse press anywhere while a fence is zoomed (`fence_window/zoom.rs`; lParam the screen
 /// point, x in the low word and y in the high word).
 pub const WM_APP_ZOOM_PRESS: u32 = msg::WM_APP + 45;
+/// A worker thread has the shell's names of the icons, asked again
+/// (`App::follow_extensions_setting`, `Command::NamesListed`).
+pub const WM_APP_NAMES_LISTED: u32 = msg::WM_APP + 52;
 /// A worker thread has Explorer's answer how many of Windows' desktop icons are selected, asked
 /// at the release of a rectangle on the empty desktop (`App::ask_desktop_icons_selected`;
 /// wParam the question's number, lParam the count or -1).
@@ -772,6 +775,9 @@ pub enum Command {
     BrowserStep,
     /// JSON message from the settings page.
     SettingsMessage(String),
+    /// The thread that asked the shell for the icons' names is done
+    /// (`App::follow_extensions_setting`).
+    NamesListed,
     /// JSON message from the smart fence editor's page.
     EditorMessage(String),
     /// The rating notice was clicked or went away (see `notice.rs`).

@@ -36,6 +36,9 @@
 #      wait for it
 #   T  N=30 folders shown in fences: each fence hears of a new file, and the app has a few
 #      watcher threads, not one per folder
+#   U  a debug build whose listing of the icons' names takes 1.5 s (--var Slow=...), as a desktop folder in
+#      OneDrive or on a share that answers slowly: the first one-minute tick and a switch of Explorer's
+#      文件扩展名 do not wait for the names (they come when the listing is back)
 # Every check states the fixed behaviour. On df3bcdc6: D never answered within 80 s and took
 # 3.3 GB; P kept the fences busy for 2 s with 200 files and 20 s with 500; R took 3 GB and 6 s
 # to minutes; G 2.4 s with 1,000 icons and no end with 2,000.
@@ -1148,6 +1151,64 @@ if ($Part -eq 'M') {
   Log "M session end | $d"
   Check "M4 the end of the session does not wait for the marker's removal (it waited $Slow ms on the UI thread), the icons show again and the marker is gone 3 s later" ($hiddenAgain -and $endMs -lt 1000 -and $vis -and -not $left) $d
   PfQuit
+  SpClean
+}
+if ($Part -eq 'U') {
+  if (-not $Slow) { $Slow = 1500 }
+  $Slow = [int]$Slow
+  Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class SpTold {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, string l, uint f, uint t, out IntPtr r);
+  [DllImport("shell32.dll")] static extern void SHGetSetSettings(byte[] s, uint mask, bool set);
+  // Explorer's 文件扩展名, read and set as Explorer's folder options do (SSF_SHOWEXTENSIONS), and every program told.
+  public static bool Shown() { var s = new byte[64]; SHGetSetSettings(s, 2, false); return (s[0] & 2) != 0; }
+  public static void Show(bool on) {
+    var s = new byte[64]; SHGetSetSettings(s, 2, false);
+    s[0] = on ? (byte)(s[0] | 2) : (byte)(s[0] & ~2);
+    SHGetSetSettings(s, 2, true);
+    IntPtr r; SendMessageTimeoutW((IntPtr)0xffff, 0x1A, IntPtr.Zero, "ShellState", 2, 3000, out r);
+  }
+}
+'@
+  $shownWas = [SpTold]::Shown()
+  [SpTold]::Show($false)
+  CloseWindows
+  SpClean
+  $file = Join-Path $PfDesk 'spu-name.txt'; Set-Content -LiteralPath $file -Value 'x' -Encoding ASCII
+  Start-Sleep -Seconds 2
+  Case "U: the first one-minute tick while the shell's listing of the icons' names takes $Slow ms"
+  $env:PECOFENCE_TEST_SLOW_NAMES_MS = "$Slow"
+  PfStart -Script @('sleep 9000', 'housekeeping', 'sleep 3600000')
+  Remove-Item Env:\PECOFENCE_TEST_SLOW_NAMES_MS
+  Pf settings set featureTips false | Out-Null
+  $null = PfWaitLog 'names were listed: the changed ones are taken' ([int](14 + $Slow / 1000))
+  Start-Sleep -Milliseconds 500
+  $t = SpLogFrom 0
+  $stalls = @([regex]::Matches($t, 'UI thread responding again ms=(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
+  $tick = if ($t -match '(?s)>> housekeeping.*?slow command ms=([\d.]+) command="?TestScript') { [double]$Matches[1] } else { 0 }
+  $longest = 0.0; foreach ($x in [regex]::Matches(($t -replace '(?s)^.*?>> housekeeping', ''), 'slow message ms=([\d.]+)')) { $v = [double]$x.Groups[1].Value; if ($v -gt $longest) { $longest = $v } }
+  $listMs = if ($t -match 'names were listed: the changed ones are taken[^\r\n]*? ms=(\d+)') { [int]$Matches[1] } else { -1 }
+  $d = "the UI thread's longest message from the tick on: $([int]$longest) ms (the tick's own command: $([int]$tick) ms); records of a UI thread that did not answer: $($stalls.Count) ($($stalls -join ', ') ms); the listing took $listMs ms on its thread"
+  Log "U names | $d"
+  Check "U1 the first one-minute tick does not wait for the shell's listing of the icons' names (it ran on the UI thread: no answer for $Slow ms)" ($stalls.Count -eq 0 -and $longest -lt 300 -and $listMs -ge $Slow) $d
+  # Explorer's 文件扩展名 switched while PecoFence runs: the names follow when the listing is back.
+  $name0 = "$(@(PfJson item list) | Where-Object { $_.fileName -eq 'spu-name.txt' } | ForEach-Object { $_.name } | Select-Object -First 1)"
+  $pos = SpLogLen
+  [SpTold]::Show($true)
+  $sw = [Diagnostics.Stopwatch]::StartNew(); $name1 = $name0
+  while ($sw.ElapsedMilliseconds -lt $Slow + 6000 -and $name1 -eq $name0) { Start-Sleep -Milliseconds 150; $name1 = "$(@(PfJson item list) | Where-Object { $_.fileName -eq 'spu-name.txt' } | ForEach-Object { $_.name } | Select-Object -First 1)" }
+  $after = $sw.ElapsedMilliseconds
+  Start-Sleep -Milliseconds 500
+  $t = SpLogFrom $pos
+  $stalls = @([regex]::Matches($t, 'UI thread responding again ms=(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
+  $longest = 0.0; foreach ($x in [regex]::Matches($t, 'slow message ms=([\d.]+)')) { $v = [double]$x.Groups[1].Value; if ($v -gt $longest) { $longest = $v } }
+  $d = "the name was '$name0' and is '$name1' $after ms after the switch; the UI thread's longest message meanwhile: $([int]$longest) ms; records of a UI thread that did not answer: $($stalls.Count)"
+  Log "U switch | $d"
+  Check "U2 with 文件扩展名 switched on, the icon's name gets its extension when the listing is back, and the fences answer meanwhile" ($name0 -eq 'spu-name' -and $name1 -eq 'spu-name.txt' -and $after -ge $Slow - 200 -and $stalls.Count -eq 0 -and $longest -lt 300) $d
+  PfQuit
+  [SpTold]::Show($shownWas)
+  Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
   SpClean
 }
 [Anim]::Set($SpAnimWas)
