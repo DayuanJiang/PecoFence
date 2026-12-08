@@ -371,7 +371,8 @@ how long the pointer or a dragged file rests on a rolled fence before it expands
 the pointer rests on a tab before `rollUp.switchTabOnHover` switches to it, `fast` 150 ms,
 `normal` Windows' mouse hover time (400 ms unless changed), `slow` 1 s; default `normal`; that
 is the wait of the first one: after one rolled fence has expanded under the pointer, the next
-rolled fence the pointer comes to within a second expands after 50 ms, and after one tab
+rolled fence the pointer comes to within a second expands 50 ms after the pointer has come to
+rest on its title row (a pointer that only crosses the row opens nothing), and after one tab
 switch the next tabs of the strip follow the pointer after 50 ms; the full wait is back when
 the pointer has been off the rolled titles, or the tabs, for a second or a mouse button was
 pressed),

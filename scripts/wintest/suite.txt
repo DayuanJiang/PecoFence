@@ -119,6 +119,8 @@ roll-screen-follows 1  ec2    release fb-roll-screen-follows.ps1
 issues-hover-G     3   ec2    release issues-hover.ps1               --var Part=G
 issues-hover-H     4   ec2    release issues-hover.ps1               --var Part=H
 issues-hover-MX    3   ec2    release issues-hover.ps1               --var Part=MX
+# GitHub #307: three rolled fences in a column, the first opened by a resting pointer; on its way to the third the pointer crosses the second's title row at 200 to 800 px a second: the second stays rolled, the third opens when the pointer rests on it, no fence lies over another, and all roll up when the pointer leaves (before: from 400 px a second the second opened too, pushed the third to the bottom of the screen, and the third opened over it). At 125 %: tests/free-placement.sh --steps hover-pass.ps1 --var Scale=125.
+hover-pass         3   ec2    release hover-pass.ps1
 keys-A             3   ec2    release keyboard-and-menu-items.ps1    --var Part=A
 keys-B             2   ec2    release keyboard-and-menu-items.ps1    --var Part=B
 keys-C             2   ec2    release keyboard-and-menu-items.ps1    --var Part=C

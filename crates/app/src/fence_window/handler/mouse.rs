@@ -118,6 +118,7 @@ pub(super) fn on_mouseleave(
         // pointer has left the fence.
         window::kill_timer(hwnd, TIMER_PEEK_OPEN);
         peek_armed.set(false);
+        note_peek_passed(h);
     }
     let mut guard = view.borrow_mut();
     if let Some(v) = guard.as_mut() {

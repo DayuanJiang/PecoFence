@@ -237,7 +237,6 @@ pub(super) fn on_ncmousemove(
     let HandlerCtx {
         view,
         behavior,
-        peek_armed,
         menu_open,
         in_size_move,
         ..
@@ -309,9 +308,8 @@ pub(super) fn on_ncmousemove(
             && !behavior.click_to_expand.get()
             && !in_size_move.get()
             && !menu_open.get()
-            && !peek_armed.replace(true)
         {
-            window::set_timer(hwnd, TIMER_PEEK_OPEN, behavior.peek_open_wait_ms());
+            arm_peek_open(h, hwnd);
         }
         behavior.note_rolled_title_pointer(v.rolled_up || v.peeking);
         if v.peeking {
@@ -342,6 +340,7 @@ pub(super) fn on_ncmouseleave(
         // pending hover-peek keeps counting; WM_MOUSEMOVE takes over.
         window::kill_timer(hwnd, TIMER_PEEK_OPEN);
         peek_armed.set(false);
+        note_peek_passed(h);
     }
     // A press on the title row pairs only with a release there: once the pointer has left the
     // non-client area (into the chevron, a tab, another window) the release goes elsewhere,

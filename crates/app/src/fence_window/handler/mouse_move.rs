@@ -12,7 +12,6 @@ pub(super) fn on_mousemove(
         view,
         queue,
         behavior,
-        peek_armed,
         menu_open,
         in_size_move,
         ..
@@ -849,9 +848,8 @@ pub(super) fn on_mousemove(
         && !behavior.click_to_expand.get()
         && !in_size_move.get()
         && !menu_open.get()
-        && !peek_armed.replace(true)
     {
-        window::set_timer(hwnd, TIMER_PEEK_OPEN, behavior.peek_open_wait_ms());
+        arm_peek_open(h, hwnd);
     }
     behavior.note_rolled_title_pointer(in_title && (v.rolled_up || v.peeking));
     if v.peeking {

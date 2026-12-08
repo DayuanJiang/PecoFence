@@ -313,6 +313,13 @@ pub(super) fn on_timer_peek_open(
             }
             v.peeking = true;
             v.pointer_peek = true;
+            if let Some((_, ms, again)) = h.peek_rest.take() {
+                tracing::debug!(
+                    ms,
+                    began_again = again,
+                    "hover expand: the pointer rested on the rolled title row for the short wait; opening"
+                );
+            }
             let pt = window::cursor_pos();
             let c = window::screen_to_client(hwnd, pt);
             v.peek_arrow_at = v

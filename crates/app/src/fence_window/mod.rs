@@ -402,12 +402,14 @@ impl Behavior {
 
     /// The wait before the rolled fence the pointer came to expands: the hover delay of
     /// 「展开快慢」, or the short wait once a hover has expanded a rolled fence.
-    pub fn peek_open_wait_ms(&self) -> u32 {
+    /// With whether it is the short wait, which counts only while the pointer rests
+    /// (`handler::arm_peek_open`).
+    pub fn peek_open_wait(&self) -> (u32, bool) {
         self.note_rolled_title_pointer(true);
         let quick = self.roll_quick.get();
         let ms = tab_hover_wait_ms(self.hover_open_ms(), quick);
         tracing::debug!(ms, quick, "hover expand armed");
-        ms
+        (ms, quick)
     }
 
     /// A rolled fence expanded under the pointer: the next ones wait the short time.
