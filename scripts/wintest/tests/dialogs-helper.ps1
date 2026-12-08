@@ -447,8 +447,17 @@ ParkMouse
 Start-Sleep -Seconds 36
 $sets = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue | ForEach-Object { $_.Refresh(); [math]::Round($_.WorkingSet64 / 1MB, 1) })
 $handed = LogCount 'working set handed back what="?(menus|dialogs and files)'
+# With less than 2,048 MB of physical memory available the working set is kept (78eaff3c: handed back
+# then, its pages would not stay in memory, and the next touch would wait for the page file). The log
+# says so with the available memory, and the check follows the rule: kept for short memory is right
+# (a guest with 764 MB available, 2026-12-09); else the hand-back is expected as before.
+$keptMb = @(PfLogAll | Where-Object { $_ -match 'working set kept: memory is short' -and $_ -match 'what="?(menus|dialogs and files)' } | ForEach-Object { if ($_ -match 'available_mb=(\d+)') { [int]$Matches[1] } else { -1 } })
 Note 'K the helper''s processes 40 s after the last dialog: working set MB' ($sets -join ', ')
-Check 'K: 40 s after the last dialog the helper''s processes have handed their working set back' ($sets.Count -ge 2 -and @($sets | Where-Object { $_ -gt 10 }).Count -eq 0 -and $handed -ge 2) "working sets: $($sets -join ', ') MB; lines 'working set handed back' of the helper: $handed"
+if ($keptMb.Count -and $handed -lt 2) {
+  Check 'K: 40 s after the last dialog the helper''s processes have handed their working set back' ($sets.Count -ge 2 -and ($keptMb.Count + $handed) -ge 2 -and @($keptMb | Where-Object { $_ -lt 0 -or $_ -ge 2048 }).Count -eq 0) "kept, as the rule is with memory short: available $($keptMb -join ', ') MB where 2048 are needed; working sets: $($sets -join ', ') MB; lines 'working set kept' of the helper: $($keptMb.Count), 'handed back': $handed"
+} else {
+  Check 'K: 40 s after the last dialog the helper''s processes have handed their working set back' ($sets.Count -ge 2 -and @($sets | Where-Object { $_ -gt 10 }).Count -eq 0 -and $handed -ge 2) "working sets: $($sets -join ', ') MB; lines 'working set handed back' of the helper: $handed"
+}
 }
 
 # The test extension (tools/shellext-fault): a menu handler for every file, for pf only.

@@ -150,7 +150,12 @@ $text = FcLogFrom $pos
 $gpu = if ($text -match 'GPU trim timer due quiet_ms=(\d+)') { [int]$Matches[1] } else { -1 }
 $idle = if ($text -match 'idle trim timer due quiet_ms=(\d+)') { [int]$Matches[1] } else { -1 }
 Check 'the GPU trim is due 3 s after the last draw' ($gpu -ge 3000 -and $gpu -le 3100 -and $text -match 'GPU caches trimmed') "due $gpu ms after the last push; 'GPU caches trimmed' in the log: $($text -match 'GPU caches trimmed')"
-Check 'the idle trim is due 30 s after the last draw' ($idle -ge 30000 -and $idle -le 30150 -and $text -match 'working set handed back') "due $idle ms after the last push; 'working set handed back' in the log: $($text -match 'working set handed back')"
+# With less than 2,048 MB of physical memory available the working set is kept at that moment (78eaff3c),
+# and the log says so with the available memory: that is the rule, and the check passes on it.
+$keptLine = @($text -split "\r?\n" | Where-Object { $_ -match 'working set kept: memory is short' }) | Select-Object -Last 1
+$keptMb = if ("$keptLine" -match 'available_mb=(\d+)') { [int]$Matches[1] } else { -1 }
+$trimDone = ($text -match 'working set handed back') -or ($keptMb -ge 0 -and $keptMb -lt 2048)
+Check 'the idle trim is due 30 s after the last draw' ($idle -ge 30000 -and $idle -le 30150 -and $trimDone) "due $idle ms after the last push; 'working set handed back' in the log: $($text -match 'working set handed back'); kept for short memory: $(if ($keptMb -ge 0) { "available $keptMb MB where 2048 are needed" } else { 'no' })"
 
 Case 'cleanup'
 PfQuit
