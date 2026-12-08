@@ -972,7 +972,9 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, refdata: 
             && GetKeyState(VK_CONTROL) < 0
             && crate::ime::composing(hwnd)
         {
-            tracing::debug!("edit: Ctrl+Backspace while an input method composes: nothing is deleted");
+            tracing::debug!(
+                "edit: Ctrl+Backspace while an input method composes: nothing is deleted"
+            );
             return DefSubclassProc(hwnd, msg, wparam, lparam);
         }
         if msg == WM_KEYDOWN as u32 && refdata != 0 {
