@@ -749,10 +749,11 @@ pub(super) fn on_size(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) 
             tracing::error!(error = %e, "fence resize/redraw failed");
         }
         let draw_done = Instant::now();
-        // (The one resize of an animation that sizes the window once: its step draws the shadow.)
-        if !(v.height_animating() && v.behavior.step_height(hwnd).is_some()) {
-            v.update_shadow();
-        }
+        // (In the one resize of an animation that sizes the window once this gives the shadow's
+        // window its size for the animation in the same breath: Windows then looks once for
+        // the window under the pointer, where a resize now and a new shadow size a draw later
+        // made it look twice, and the frame after waited behind the second look as well.)
+        v.update_shadow();
         if tracing::enabled!(target: "pecofence::frame_shape", tracing::Level::TRACE)
             && v.theme.liquid_glass
         {
