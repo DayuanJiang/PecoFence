@@ -34,6 +34,9 @@ if ($front -ne [IntPtr]::Zero -and ($frontNotice -or -not $frontShows)) {
   if ($frontNotice -and $frontShows) { ClearPfNotices; Start-Sleep -Milliseconds 500 }
   DeskClick | Out-Null
 }
+# Windows' desktop as in a session in which Win+D was never pressed: what an earlier job left
+# raised is put back, and the log says so (lib.ps1, DesktopBack).
+DesktopBack 'at the start of this job' | Out-Null
 # An EC2 box's desktop starts every job with only the two shortcuts the box came with. What an
 # earlier job left (a job that was stopped, files moved there with an older creation time, which
 # the cleanup at the end of this file does not see) shows up in this job's fences (2026-11-12:
@@ -110,6 +113,8 @@ Case 'end'
 if (PfAlive) { PfQuit }
 # Steps that end with [Anim]::Set($false) leave the other animation settings as they found them.
 [Anim]::Leave()
+# Steps that pressed Win+D leave the desktop as they found it (lib.ps1, DesktopBack).
+DesktopBack 'at the end of this job' | Out-Null
 # What the steps put on the desktop goes again: left there, it shows up in the next job's fences
 # (2026-11-12: a file copied by an earlier job read as "Ctrl+drag makes a copy").
 Get-ChildItem -LiteralPath $PfDesk -Force -ErrorAction SilentlyContinue |

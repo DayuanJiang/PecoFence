@@ -726,6 +726,39 @@ function TitleClick($h) { $r = Rect $h; [G]::Click($r.L + 260, $r.T + 14); Start
 function NotepadTitles() { (Get-Process notepad -ErrorAction SilentlyContinue | ForEach-Object { $_.MainWindowTitle }) -join ' | ' }
 
 # Closes Explorer folder windows and Notepads (left over from earlier cases).
+# Windows' "show desktop" (Win+D) raises the desktop's window over every window. It does not
+# go back to the bottom by itself: closed while the desktop is shown, the windows that were
+# open leave it raised, and the next job starts with it so (stress-perf-G took 57 s and 67 s
+# on boxes that had run gh180-paste before: PecoFence's drag shield, a window "at the bottom",
+# lay under the desktop, 2026-12-08). Steps that press Win+D call this at their end, and every
+# job starts with it (job.ps1). The state is told by a window that is never shown: sent to the
+# bottom of all windows, does it stand above the desktop's window ([W]::BottomIsAboveDesktop)?
+# True when the desktop had to be put back.
+function DesktopBack([string]$when = '') {
+  if ([W]::BottomIsAboveDesktop()) { return $false }
+  $below = [W]::BelowDesktop()
+  # A program's window that comes to the front ends it (a window of this job, clicked, did
+  # not get the foreground over the raised desktop; the desktop's window sent to the bottom
+  # by hand stayed above a window sent there after it). A Notepad that is still there from
+  # the steps would take the new one in as a tab of its minimized window: it goes first.
+  Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep -Milliseconds 400
+  Start-Process notepad.exe
+  for ($i = 0; $i -lt 60 -and -not (@([W]::Tops('Notepad')).Count); $i++) { Start-Sleep -Milliseconds 250 }
+  for ($i = 0; $i -lt 20 -and -not [W]::BottomIsAboveDesktop(); $i++) { Start-Sleep -Milliseconds 250 }
+  $how = 'Notepad was opened and closed'
+  if (-not [W]::BottomIsAboveDesktop()) {
+    # Windows still counts the desktop as shown: Win+D once more brings the windows back.
+    Chord 0x5B 0x44
+    for ($i = 0; $i -lt 12 -and -not [W]::BottomIsAboveDesktop(); $i++) { Start-Sleep -Milliseconds 250 }
+    $how += ', then Win+D was pressed'
+  }
+  Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep -Milliseconds 500
+  Log "desktop: a window sent to the bottom stood under the desktop's window $when, as Win+D leaves it (${below}: windows below the desktop's, of them on screen). To end it $how; a window at the bottom is above the desktop now: $([W]::BottomIsAboveDesktop())"
+  return $true
+}
+
 function CloseWindows() {
   (New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -973,6 +1006,33 @@ public static class W {
   public static bool IconsVisible() { var d = DefView(); if (d == IntPtr.Zero) return false; var lv = FindWindowExW(d, IntPtr.Zero, "SysListView32", null); return lv != IntPtr.Zero && IsWindowVisible(lv); }
   // Explorer's View > Show desktop icons.
   public static void ToggleIcons() { var d = DefView(); if (d != IntPtr.Zero) PostMessageW(d, 0x111, (IntPtr)0x7402, IntPtr.Zero); }
+  [DllImport("user32.dll", EntryPoint="SetWindowPos")] static extern bool SetWindowPosZ(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  // The window that holds the desktop's icons (Progman, or the WorkerW they were moved into).
+  public static IntPtr DesktopWindow() { var d = DefView(); return d == IntPtr.Zero ? IntPtr.Zero : GetAncestor(d, 2); }
+  // "below shown": how many top-level windows stand below the desktop's window, and how many of
+  // those show. None in a session in which Windows has not shown the desktop (Win+D) yet.
+  public static string BelowDesktop() {
+    IntPtr host = DesktopWindow(); int below = 0, shown = 0; bool past = false;
+    EnumWindows((h, l) => { if (h == host) { past = true; return true; } if (past) { below++; if (IsWindowVisible(h)) shown++; } return true; }, IntPtr.Zero);
+    return below + " " + shown;
+  }
+  // The desktop's window back at the bottom of all windows (HWND_BOTTOM; no move, size or activation).
+  public static bool DesktopToBottom() { IntPtr host = DesktopWindow(); return host != IntPtr.Zero && SetWindowPosZ(host, (IntPtr)1, 0, 0, 0, 0, 0x0013); }
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr CreateWindowExW(uint ex, string cls, string name, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr p);
+  [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr h);
+  // Does a window sent to the bottom of all windows (HWND_BOTTOM) stand above the desktop's
+  // window? It does while Windows keeps the desktop's window as the bottom one; not while the
+  // desktop is shown (Win+D) or was left so. Tried with a window that is never shown.
+  public static bool BottomIsAboveDesktop() {
+    IntPtr host = DesktopWindow(); if (host == IntPtr.Zero) return true;
+    IntPtr probe = CreateWindowExW(0x08000080, "Static", "pf bottom probe", 0x80000000, 0, 0, 1, 1, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    if (probe == IntPtr.Zero) return true;
+    SetWindowPosZ(probe, (IntPtr)1, 0, 0, 0, 0, 0x0013);
+    int at = -1, hostAt = -1, i = 0;
+    EnumWindows((h, l) => { if (h == probe) at = i; if (h == host) hostAt = i; i++; return true; }, IntPtr.Zero);
+    DestroyWindow(probe);
+    return at >= 0 && hostAt >= 0 && at < hostAt;
+  }
 }
 '@
 
@@ -1311,6 +1371,12 @@ public static class Th {
   public static bool Freeze(uint tid, int ms) {
     var h = OpenThread(0x0002, false, tid); if (h == IntPtr.Zero) return false;
     SuspendThread(h); System.Threading.Thread.Sleep(ms); ResumeThread(h); CloseHandle(h); return true;
+  }
+  // The same without waiting here: the thread stops now and goes on `ms` later.
+  public static bool FreezeFor(uint tid, int ms) {
+    var h = OpenThread(0x0002, false, tid); if (h == IntPtr.Zero) return false;
+    var t = new System.Threading.Thread(() => { SuspendThread(h); System.Threading.Thread.Sleep(ms); ResumeThread(h); CloseHandle(h); });
+    t.IsBackground = true; t.Start(); return true;
   }
   public static IntPtr Suspend(uint tid) { var h = OpenThread(0x0002, false, tid); if (h != IntPtr.Zero) SuspendThread(h); return h; }
   public static int Terminate(int pid, uint code) {

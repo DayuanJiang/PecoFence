@@ -149,5 +149,7 @@ $handed = @(PfLogAll | Where-Object { $_ -match 'Ctrl\+V passed on to the window
 Check 'five quick Ctrl+V on a fence each pasted the file into it' ($quick -eq 5) "pasted $quick of 5; Ctrl still held at the hand-over: $($handed -join ', ')"
 
 Case 'cleanup'
+# The 'wind' ways pressed Win+D: the desktop is put back for the jobs after this one.
+DesktopBack 'at the end of gh180-desktop-paste' | Out-Null
 GpClean
 Remove-Item -Recurse -Force $GpSrc -ErrorAction SilentlyContinue
