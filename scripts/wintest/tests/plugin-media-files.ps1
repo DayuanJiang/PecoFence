@@ -9,6 +9,7 @@
 # mfiles (folders read, streams, mediakeys), mfilesn (neither), mfilesrw (folders readwrite),
 # mfilesw (the wildcard host). Needs the internet (wikimedia.org, wikipedia.org). Debug build (CDP on the plugin's page), Chinese interface.
 #   run.sh --bin target/wintest-bin-debug tests/plugin-media-files.ps1
+#   --var Part=Images runs only the offline image preview cases.
 $Src = 'C:\pf\kit\assets\media-files'
 $Media = 'C:\pf\run\media'
 $Media2 = 'C:\pf\run\media2'
@@ -44,11 +45,16 @@ function OpenPage([string]$id, [string]$rect) {
   Log "page $id fence=$script:Fid cdp=$reached ready=$ready"
   return [bool]($reached -and $ready)
 }
-function Variant([string]$id, [string]$from, [string]$to) {
+function Variant([string]$id, [string]$from, [string]$to, [hashtable]$permissions) {
   PfPlacePlugin $Src $id
   $j = "$script:Config\plugins\$id\1.0.0\plugin.json"
   $t = [IO.File]::ReadAllText($j)
   if ($from) { $t = [regex]::Replace($t, $from, $to) }
+  if ($permissions) {
+    $manifest = $t | ConvertFrom-Json
+    $manifest.permissions = $permissions
+    $t = $manifest | ConvertTo-Json -Depth 8
+  }
   [IO.File]::WriteAllText($j, $t)
 }
 function StandinLines() { return @([Radio]::Seen.ToArray()) }
@@ -65,6 +71,84 @@ function AnswerDialog([string]$path, [string]$shot) {
   WaitGoneWin '#32770' 5 | Out-Null
   return $title
 }
+
+if ($Part -eq 'Images') {
+  Case 'offline image previews'
+  if (-not $PfDebugBuild) { Check 'a debug build is required for CDP' $false $PfBin; return }
+  $script:Config = Join-Path $PfApp 'config'
+  Variant 'image-read' -permissions @{ folders = 'read' }
+  Variant 'image-clip' -permissions @{ folders = 'read'; clipboard = 'read' }
+  $env:PECOFENCE_WEBVIEW_ARGS = '--remote-debugging-port=9352'
+  PfStart -Lang en
+  if (-not (OpenPage 'image-read' '80,80,300,260')) { Check 'preview fence A opened' $false ''; return }
+
+  # Encode real images locally with WebView2, then read them back through the plugin API.
+  $album = (New-Item -ItemType Directory -Force (Join-Path $PfRun 'preview album')).FullName
+  $width = 16
+  foreach ($ext in 'png','jpg','jpeg','webp') {
+    $mime = if ($ext -in 'jpg','jpeg') { 'image/jpeg' } else { "image/$ext" }
+    $data = Js "(() => { const c = document.createElement('canvas'); c.width = $width; c.height = 9; return c.toDataURL('$mime'); })()"
+    if (-not $data.StartsWith("data:$mime;base64,")) { throw "Missing test image encoder for $mime" }
+    [IO.File]::WriteAllBytes((Join-Path $album "cover.$ext"), [Convert]::FromBase64String($data.Split(',')[1]))
+    $width++
+  }
+  $png = Join-Path $album 'cover.png'
+  function GrantPicture([string]$path) {
+    Ask "window.t.pickStart(['png'])" | Out-Null
+    AnswerDialog $path '' | Out-Null
+    $picked = JsWait "window.picked !== 'waiting' && window.picked" 10
+    Check 'user granted the folder of the selected picture' ($picked -eq "ok $path") "$picked"
+  }
+  GrantPicture $png
+  $width = 16
+  foreach ($ext in 'png','jpg','jpeg','webp') {
+    $path = J (Join-Path $album "cover.$ext")
+    $sameOrigin = Ask "new URL(await pf.folder.url($path)).origin === location.origin"
+    $size = Ask "window.t.picture($path)"
+    Check "a same-origin .$ext decodes with folders read alone" ($sameOrigin -eq $true -and $size -eq "loaded ${width}x9") "$size"
+    $width++
+  }
+
+  Case 'reload fence A and open a second fence of the same plugin'
+  $savedPath = J $png
+  $oldUrl = J (Ask "pf.folder.url($savedPath)")
+  # Navigating to the same page with a query rebuilds its WebView. The query also lets CDP
+  # distinguish A from B even though both fences use the same plugin and origin.
+  Js "(setTimeout(() => location.search = 'preview=A', 0), true)" | Out-Null
+  $reloaded = 'pecofence-plugin://image-read/index.html?preview=A'
+  if (-not (CdpOpen -Url $reloaded) -or -not (JsWait '!!window.t')) { Check 'fence A reloaded' $false ''; return }
+  $stale = Ask "window.t.image($oldUrl)"
+  Check 'the old URL cannot load before the new page asks for one' ($stale -eq 'refused') "$stale"
+  $size = Ask "window.t.picture($savedPath)"
+  Check 'the saved path previews again after reload' ($size -eq 'loaded 16x9') "$size"
+  $urlFromA = J (Ask "pf.folder.url($savedPath)")
+  PfPluginFence 'Preview B' '420,80,300,260' 'image-read' | Out-Null
+  if (-not (CdpOpen -Url 'pecofence-plugin://image-read/index.html') -or -not (JsWait '!!window.t')) { Check 'fence B opened' $false ''; return }
+  $denied = Ask "window.t.url($savedPath)"
+  Check 'the same plugin in B has no grant from A' ($denied -like 'error*not inside a folder the user picked*') "$denied"
+  $direct = Ask "window.t.image($urlFromA)"
+  Check 'B cannot display the URL issued to A' ($direct -eq 'refused') "$direct"
+
+  Case 'a clipboard path requires its own folder grant'
+  if (-not (OpenPage 'image-clip' '760,80,300,260')) { Check 'clipboard fence opened' $false ''; return }
+  $other = (New-Item -ItemType Directory -Force (Join-Path $PfRun 'clipboard album')).FullName
+  $copied = Join-Path $other 'copied.png'
+  Copy-Item -LiteralPath $png -Destination $copied
+  GrantPicture $png
+  Set-Clipboard -LiteralPath $copied
+  $fromClipboard = Ask "(await pf.clipboard.files())[0]"
+  Check 'Explorer-format clipboard supplies the file path' ($fromClipboard -eq $copied) "$fromClipboard"
+  $path = J $fromClipboard
+  $denied = Ask "window.t.url($path)"
+  Check 'clipboard access gives no grant to the other folder' ($denied -like 'error*not inside a folder the user picked*') "$denied"
+  GrantPicture $copied
+  $size = Ask "window.t.picture($path)"
+  Check 'the same clipboard path previews after the grant' ($size -eq 'loaded 16x9') "$size"
+  return
+}
+# A step of the part above that throws leaves the block early (the kit's trap goes on after it), past the
+# return at its end: the media steps below, which need the internet, must not run then.
+if ($Part -eq 'Images') { return }
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class HotTry {

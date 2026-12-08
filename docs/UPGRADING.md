@@ -299,6 +299,12 @@ folder does not play, a radio is refused, the media keys stay with the other pro
 whose `network` names a `*.` host does not start at all there. Nothing of it is lost: back in the
 later version it works as before, with the folders that were picked.
 
+This also applies to offline image previews: a page that shows local pictures with
+`pf.folder.url` shows none in 0.5.5. A plugin that saves the picture's path and asks for a fresh
+address when its page opens again has them back in the later version. See
+[网页插件预览本地图片](FEATURES.md#网页插件预览本地图片) for the folder grant of each fence and the
+kinds of files.
+
 The version after 0.5.5 has a fourth program, `pecofence-shell.exe`, in which other programs'
 right-click menu entries and property pages run. 0.5.5 and earlier do not use it: they build
 those menus inside PecoFence again, and a ZIP copy that goes back may keep the file, which does
