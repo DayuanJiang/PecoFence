@@ -917,7 +917,7 @@ unsafe extern "system" fn subclass_proc(
 
 /// Where the word before `caret` starts in `text` (UTF-16 units): the blanks before the
 /// caret are passed, then the run of one kind before them (letters and digits, or signs).
-fn word_start_before(text: &[u16], caret: usize) -> usize {
+pub fn word_start_before(text: &[u16], caret: usize) -> usize {
     // 0 blank, 1 letter or digit (half of a surrogate pair too), 2 a sign.
     let kind = |u: u16| match char::from_u32(u32::from(u)) {
         Some(c) if c.is_whitespace() => 0,

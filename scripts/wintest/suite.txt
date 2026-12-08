@@ -768,3 +768,5 @@ pointer-asks       1   ec2    release pointer-asks.ps1
 hang-halfway       1   ec2    debug   hang-halfway.ps1
 # "Always show icons, never thumbnails" switched in File Explorer's folder options while PecoFence runs: the thumbnails and folder previews already shown follow at once, like the ones that come later (before, the ones shown kept their kind until PecoFence started again, so both kinds stood side by side; five checks fail on 0.5.5). The steps click in the folder options window at its places in a session at 100 %.
 thumbs-switch      2   ec2    release thumbnails-switch.ps1
+# Feedback #320: Ctrl+Backspace in a note deletes the word before the caret (it did nothing, 0.5.2 to 0.5.5), within the line's own text: a to-do's check box and the line break go at the start of it. Ctrl+Delete, Ctrl+Left / Right, Ctrl+Shift+Left and Ctrl+A with it, in a note, the name boxes of an icon and of a fence title, a folder fence's filter box and the Peek's search box (5 of 22 checks fail on bin-87).
+text-keys          1   ec2    release text-keys.ps1
