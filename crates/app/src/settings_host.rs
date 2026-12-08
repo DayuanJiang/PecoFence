@@ -981,19 +981,12 @@ impl SettingsHost {
         let mode = self.state.borrow().mode;
         let Some(created) = created else {
             self.asked = true;
-            // WebView2 reads this variable when it makes the controller: the browser's window
-            // then has the page's background colour from its first paint on, in a host that
-            // is already on screen. `set_default_background_color` below can only be called
-            // once the controller exists.
-            let bg = page_background(mode, mica);
-            // SAFETY: Windows keeps the environment block behind a lock of its own; no other
-            // thread of this process reads this variable.
-            unsafe {
-                std::env::set_var(
-                    "WEBVIEW2_DEFAULT_BACKGROUND_COLOR",
-                    format!("{:02X}{:02X}{:02X}{:02X}", bg.a, bg.r, bg.g, bg.b),
-                );
-            }
+            // No background colour for the whole process here (the variable
+            // WEBVIEW2_DEFAULT_BACKGROUND_COLOR): WebView2 gives it to every controller made
+            // afterwards, over the controller's own options, and a web plugin's fence made
+            // after this window had the page's grey behind it and hid the fence's glass (pull
+            // request #311). The browser stands beside the client area until its page has
+            // drawn (`reveal`), and its background is set below, before the page is loaded.
             self.state.borrow_mut().creating = true;
             // The browser's window becomes this window's child: a browser that gives no
             // answer from here on is ended (`hangwatch::watch_browser`), and the page is
