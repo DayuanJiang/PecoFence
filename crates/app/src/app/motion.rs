@@ -320,11 +320,22 @@ impl App {
         self.hand_back_gpu_memory();
         let before = pecofence_platform::memstats::MemoryStats::current().ok();
         let started = Instant::now();
-        pecofence_platform::memstats::trim_working_set();
+        let (handed_back, available_mb) = pecofence_platform::memstats::trim_working_set();
+        if !handed_back {
+            // The next drawing makes the trim due again, as always: no timer of its own
+            // while memory stays short.
+            tracing::debug!(
+                available_mb,
+                needs_mb = pecofence_platform::memstats::TRIM_NEEDS_AVAILABLE_MB,
+                "working set kept: memory is short, its pages would not stay in memory"
+            );
+            return;
+        }
         if let Some(m) = before {
             tracing::debug!(
                 private_ws_mb = m.private_working_set / (1 << 20),
                 ms = started.elapsed().as_secs_f32() * 1000.0,
+                available_mb,
                 "working set handed back"
             );
         }

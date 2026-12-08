@@ -62,12 +62,22 @@ const TRIM_AFTER: Duration = Duration::from_secs(30);
 fn hand_back_memory(what: &'static str) {
     let before = memstats::MemoryStats::current().ok();
     let started = Instant::now();
-    memstats::trim_working_set();
+    let (handed_back, available_mb) = memstats::trim_working_set();
+    if !handed_back {
+        tracing::debug!(
+            what,
+            available_mb,
+            needs_mb = memstats::TRIM_NEEDS_AVAILABLE_MB,
+            "working set kept: memory is short, its pages would not stay in memory"
+        );
+        return;
+    }
     if let Some(m) = before {
         tracing::debug!(
             what,
             private_ws_kb = m.private_working_set / 1024,
             ms = started.elapsed().as_secs_f32() * 1000.0,
+            available_mb,
             "working set handed back"
         );
     }
