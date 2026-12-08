@@ -13,6 +13,9 @@
 #      as File Explorer does): the tab comes up and the file lands in it
 #   G  a rolled-up fence with tabs: it opens under the drag, and the drag resting on the pill of
 #      the other tab then brings that tab up
+#   M  (only with --var Mon2=X,Y, the top left corner of a second monitor in screen pixels, on a
+#      box or guest that has one) the fence with the tabs stands on the second monitor and the icon
+#      comes from the first: the tab comes up, and the icon let go in the middle of it lands there
 # The tabs' places and the tab shown come from the test script's dump lines.
 trap { PfTrap $_; continue }
 Add-Type @'
@@ -151,6 +154,38 @@ Check 'G a rolled-up fence opens under the drag, and the drag resting on the pil
 Pf fence unroll TabA | Out-Null; Start-Sleep -Milliseconds 800
 $lines = LogCount 'a drag rested on another tab for the hover delay'
 Check 'the log has a line for each tab that came up under a drag' ($lines -ge 5) "lines: $lines"
+
+if (Get-Variable Mon2 -ErrorAction SilentlyContinue) {
+Case 'M from the first monitor to a fence with tabs on the second'
+$mx, $my = "$Mon2" -split ',' | ForEach-Object { [int]$_ }
+foreach ($n in 'dm one.txt', 'ma 1.txt', 'mb 1.txt') { DeskFile $n | Out-Null }
+Start-Sleep -Milliseconds 1500
+Pf fence create --title MonA --rect "$($mx + 120),$($my + 120),340,240" | Out-Null
+Pf fence create --title MonB --rect "$($mx + 120),$($my + 420),340,240" | Out-Null
+Start-Sleep -Seconds 1
+Pf item move "$PfDesk\dm one.txt" --to Src | Out-Null
+Pf item move "$PfDesk\ma 1.txt" --to MonA | Out-Null
+Pf item move "$PfDesk\mb 1.txt" --to MonB | Out-Null
+Pf fence merge MonB --into MonA | Out-Null
+Start-Sleep -Seconds 2
+FenceIds
+function MonShown() { $d = DumpOf 'MonA'; return "$($script:IdTitle[$d.active])" }
+function MonPill($name) { $d = DumpOf 'MonA'; $i = [array]::IndexOf(@($d.tabs), $name); $s = ($d.r - $d.l) / [math]::Max(1, $d.cw); return @([int]($d.l + $d.ox + ($d.rects[$i][0] + $d.rects[$i][1] / 2) * $s), [int]($d.t + $d.oy + 18 * $s)) }
+$d = DumpOf 'MonA'
+$hidden = if ((MonShown) -eq 'MonA') { 'MonB' } else { 'MonA' }
+$to = MonPill $hidden
+Log "M the fence on the second monitor: window $($d.l),$($d.t),$($d.r),$($d.b), chrome $($d.cw) px wide; tab not shown: $hidden, its pill at $($to -join ',')"
+$p = Grab 'Src' 'dm one'
+Creep $p[0] $p[1] $to[0] $to[1]
+$sw = [Diagnostics.Stopwatch]::StartNew(); $ms = -1
+while ($sw.ElapsedMilliseconds -lt 3000 -and $ms -lt 0) { if ((MonShown) -eq $hidden) { $ms = [int]$sw.ElapsedMilliseconds }; Start-Sleep -Milliseconds 40 }
+Shot 'm-second-monitor-tab-up'
+$mid = @([int](($d.l + $d.r) / 2), [int](($d.t + $d.b) / 2 + 30))
+Creep $to[0] $to[1] $mid[0] $mid[1]; Start-Sleep -Milliseconds 600
+[DtMouse]::Up(); Start-Sleep -Milliseconds 1800
+Check 'M a drag from the first monitor resting on the pill of a tab on the second brings that tab up, and the icon lands in it' ($ms -ge 0 -and (Names $hidden) -match 'dm one') "$hidden shown after $ms ms; $($hidden): $(Names $hidden); Src: $(Names 'Src'); shown: $(MonShown)"
+foreach ($n in 'dm one.txt', 'ma 1.txt', 'mb 1.txt') { Remove-Item "$PfDesk\$n" -ErrorAction SilentlyContinue }
+}
 foreach ($n in 'dt one.txt', 'dt two.txt', 'dt three.txt', 'ta 1.txt', 'tb 1.txt') { Remove-Item "$PfDesk\$n" -ErrorAction SilentlyContinue }
 Remove-Item "$PfDesk\tb folder" -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item "$PfDesk\ext one.txt" -ErrorAction SilentlyContinue
