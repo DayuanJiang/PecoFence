@@ -131,7 +131,8 @@ public static class MrMenu {
 # over a line of the difference list ("<menu> | <submenu path> | <what>: <row>").
 $Known = @(
   @('\| missing in this build: sub\|\|Bandizip$|^[^|]+\| Bandizip \| missing in this build: ', 'Bandizip''s packaged entry, which File Explorer''s classic menu leaves out: its command refuses the question Windows asks under the flag Explorer builds that menu with (CMF_ASYNCVERBSTATE), which the menu of an icon is built with since 0.5.6; Bandizip''s own entries stay (CHANGELOG, feedback #275)'),
-  @('\| only in this build: sub\|\|Cast to Device$|^[^|]+\| Cast to Device \| only in this build: ', 'Windows'' own row for pictures, music and videos, which File Explorer''s classic menu has: it comes with the flag Explorer builds that menu with (CMF_ASYNCVERBSTATE), which the menu of an icon is built with since 0.5.6; the release before built it without')
+  @('\| only in this build: sub\|\|Cast to Device$|^[^|]+\| Cast to Device \| only in this build: ', 'Windows'' own row for pictures, music and videos, which File Explorer''s classic menu has: it comes with the flag Explorer builds that menu with (CMF_ASYNCVERBSTATE), which the menu of an icon is built with since 0.5.6; the release before built it without'),
+  @('^fence background \| New \| only in this build: row\|[^|]*\|(Rich Text Document|RTF 文档|RTF 格式)$', 'RTF 文档 in the fence menu''s 新建 where Windows offers it (Windows 10: File Explorer''s own 新建 has it): its starting content is text in the registry, and the last release read starting bytes alone and left the kind out.')
 )
 if (-not $Old) { $Old = "$PfExtra\last-release" }
 # --var Dark=1: PecoFence's dark theme in both builds (its menus are dark, and what Windows and
