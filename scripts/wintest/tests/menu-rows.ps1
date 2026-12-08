@@ -23,6 +23,12 @@
 #   scripts/wintest/last-release.sh                 the last release, into the @shellext folder
 #   run.sh --extra target/wintest-shellext scripts/wintest/tests/menu-rows.ps1
 # What is known to differ from the last release is in $Known below, each with its reason.
+# Windows changes its own menus in the minutes after a boot (a program it installs, an icon it
+# replaces): a target whose menus differ between the two builds is read a second time, the last
+# release and this build one right after the other, and only what differs then is a difference
+# (shots\menu-rows-old2.tsv and menu-rows-new2.tsv). --var Late=1 makes such a change for the
+# line's own proof: a row "PF late row" comes into every file's menu after the last release's
+# first reading; the checks pass, and the log names the second look and the row.
 # A menu taller than the screen scrolls (with the twelve programs on 1600 x 900): a row that is
 # not on screen when the menu opens is compared by text, state and size, and its submenu not at
 # all (the log names them; Windows gives a row's place as if the menu did not scroll, so the
@@ -221,8 +227,8 @@ $Targets = @(
   @{ name = 'picture'; icon = 'mr picture' }, @{ name = 'two files'; icon = 'mr two a'; second = 'mr two b' },
   @{ name = 'fence background' }
 )
-# One build: started, the fence made, every target's menu opened twice and the second read.
-function MrBuild($build, $from) {
+# One build: started, the fence made, every target's menu (or the ones named) opened twice and the second read.
+function MrBuild($build, $from, $only = @()) {
   if (Get-Process pecofence -ErrorAction SilentlyContinue) { PfQuit }
   Get-ChildItem -LiteralPath $PfApp -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
   Copy-Item "$from\*" $PfApp -Recurse -Force
@@ -242,6 +248,7 @@ function MrBuild($build, $from) {
   $null = PfWaitLog 'shell menu prewarmed|shell menu prewarm failed|shell menu not prewarmed' 60
   Start-Sleep -Seconds 2
   foreach ($t in $Targets) {
+    if ($only.Count -and $only -notcontains $t.name) { continue }
     $first = MrOpen $t
     Start-Sleep -Milliseconds 1200
     $m = MrOpen $t
@@ -261,12 +268,38 @@ function MrBuild($build, $from) {
 # is the thread's active window in the last release and the menu's site in the shell helper.
 function MrKey($r) { return "$($r.kind)|$($r.flags)|$($r.text -replace '\((site|active) (\d+)\)', '(window $2)')" }
 
+# What differs between two readings of one target's menus (the keys of $script:MrData), one line each.
+function MrDiff($t, $ok, $nk) {
+  $o = @($script:MrData[$ok] | Where-Object { $_.target -eq $t.name }); $n = @($script:MrData[$nk] | Where-Object { $_.target -eq $t.name })
+  $mine = @()
+  foreach ($path in @(@($o) + @($n) | ForEach-Object { $_.path } | Select-Object -Unique)) {
+    $a = @($o | Where-Object { $_.path -eq $path }); $b = @($n | Where-Object { $_.path -eq $path })
+    if (@(@($a) + @($b) | Where-Object { $_.kind -eq 'not on screen' }).Count) { $script:MrSkipped += "$($t.name) | $path"; continue }
+    $ka = @($a | ForEach-Object { MrKey $_ }); $kb = @($b | ForEach-Object { MrKey $_ })
+    $where = "$($t.name) | $(if ($path) { $path } else { 'top' })"
+    foreach ($d in @(Compare-Object $ka $kb -SyncWindow 200)) { $mine += "$where | $(if ($d.SideIndicator -eq '<=') { 'missing in this build' } else { 'only in this build' }): $($d.InputObject)" }
+    if (($ka -join "`n") -ne ($kb -join "`n") -and -not @(Compare-Object $ka $kb -SyncWindow 200).Count) { $mine += "$where | the same rows in another order: $($kb -join ' / ')" }
+    # The rows both have, in order: their size and their icon.
+    $used = @{}
+    for ($i = 0; $i -lt $a.Count; $i++) {
+      $j = -1
+      for ($k = 0; $k -lt $b.Count; $k++) { if (-not $used[$k] -and $kb[$k] -eq $ka[$i]) { $j = $k; break } }
+      if ($j -lt 0) { continue }
+      $used[$j] = $true
+      if ($a[$i].size -ne $b[$j].size) { $mine += "$where | another size ($($a[$i].size) -> $($b[$j].size)): $($ka[$i])" }
+      $far = [MrMenu]::Far($a[$i].icon, $b[$j].icon)
+      if ($far -ne 0) { $mine += "$where | another icon ($([MrMenu]::Hash($a[$i].icon)) -> $([MrMenu]::Hash($b[$j].icon)), $(if ($far -lt 0) { 'one has none' } else { "$far colour values more than two steps apart" })): $($ka[$i])" }
+    }
+  }
+  return @{ mine = @($mine); o = $o; n = $n }
+}
+function MrReal($mine) { return @($mine | Where-Object { $line = $_; -not @($Known | Where-Object { $line -match $_[0] }).Count }) }
+
 # File Explorer's own classic menu of the text file, read in a window on the desktop's folder
-# (Shift + right-click): what Windows itself offers at that moment. The two builds are compared
-# on the same Windows only when this is the same before the first and after the second: in the
-# Windows 10 guest, which is online, Windows put "Ask Copilot" into every file's menu 153 to
-# 173 s after the boot in two of four runs, in the middle of the job, and the build that came
-# second had one row more (the last release had it too once it was there). '' when it cannot be read.
+# (Shift + right-click): what Windows itself offers at that moment, read before the builds and
+# after them for the log (in the Windows 10 guest, which is online, Windows put "Ask Copilot"
+# into every file's menu 153 to 173 s after the boot, in the middle of the job). '' when it
+# cannot be read.
 function MrWindowsOwn() {
   trap { Log "Windows' own menu was not read: $_"; CloseMenus; CloseWindows; return '' }
   Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -330,6 +363,11 @@ if ($has -and $dll) {
   # "slow command ... ItemMenu" (326 and 309 ms in two runs) was read as this build's.
   Move-Item -LiteralPath (PfLogPath) "$PfShots\app-last-release.log" -Force -ErrorAction SilentlyContinue
   Move-Item -LiteralPath (ShareLog) "$PfShots\app-last-release.share.log" -Force -ErrorAction SilentlyContinue
+  if ($Late) {
+    & reg.exe add 'HKCU\Software\Classes\*\shell\pflate' /ve /d 'PF late row' /f | Out-Null
+    & reg.exe add 'HKCU\Software\Classes\*\shell\pflate\command' /ve /d 'cmd.exe /c rem' /f | Out-Null
+    Log 'Late=1: a row "PF late row" is in every file''s menu from here on, as a program that Windows installs meanwhile puts one there'
+  }
   Case 'this build'
   MrBuild 'new' $PfBin
   # The module guard's rule, for this build's process alone: nothing from outside its own
@@ -340,40 +378,42 @@ if ($has -and $dll) {
   Check 'no other program''s module is in pecofence.exe of this build after its menus' ($foreign.Count -eq 0) ($foreign -join '; ')
 
   Case 'the menus on screen are the last release''s'
+  $script:MrSkipped = @()
+  # Windows changes its own menus by itself in the minutes after a boot: on the guests "Ask Copilot"
+  # came into every file's menu 153 to 173 s after the boot, and the icon of "Snip & Sketch" in
+  # 打开方式 changed some minutes later. A build read before such a change and a build read after it
+  # differ by Windows' doing. So a target whose menus differ is read once more, the last release
+  # and this build one right after the other, and only what differs then is a difference.
+  $again = @($Targets | Where-Object { @(MrReal (MrDiff $_ 'old' 'new').mine).Count -gt 0 })
+  $firstLook = @{}
+  if ($again.Count) {
+    foreach ($t in $again) { $firstLook[$t.name] = @(MrReal (MrDiff $t 'old' 'new').mine) }
+    Log "a second look: the menus of $(@($again | ForEach-Object { $_.name }) -join ', ') differ between the two builds; both are read once more, one right after the other"
+    $script:MrSkipped = @()
+    $script:MrData['old2'] = @(); $script:MrData['new2'] = @()
+    MrBuild 'old2' $Old @($again | ForEach-Object { $_.name })
+    PfQuit
+    Move-Item -LiteralPath (PfLogPath) "$PfShots\app-last-release-2.log" -Force -ErrorAction SilentlyContinue
+    Move-Item -LiteralPath (ShareLog) "$PfShots\app-last-release-2.share.log" -Force -ErrorAction SilentlyContinue
+    MrBuild 'new2' $PfBin @($again | ForEach-Object { $_.name })
+  }
   # The menus of both builds are read: the test extension goes before File Explorer is asked again.
   foreach ($k in $ExtKeys) { Remove-Item -LiteralPath $k -Force -ErrorAction SilentlyContinue }
   Remove-Item -Path "HKCU:\Software\Classes\CLSID\$ExtClsid" -Recurse -Force -ErrorAction SilentlyContinue
   $script:MrOwn1 = MrWindowsOwn
   $own0 = @($script:MrOwn0 -split ' \| '); $own1 = @($script:MrOwn1 -split ' \| ')
   $came = @($own1 | Where-Object { $own0 -notcontains $_ }); $went = @($own0 | Where-Object { $own1 -notcontains $_ })
-  Check 'Windows'' own menu of a file is what it was before the two builds (a program that installs itself during the job changes the menus of one build alone: run the line again)' ($script:MrOwn0 -eq $script:MrOwn1) "came: $($came -join ', '); went: $($went -join ', '); read before: $([bool]$script:MrOwn0), after: $([bool]$script:MrOwn1); now: $($script:MrOwn1)"
-  $diff = @(); $script:MrSkipped = @()
+  Log "Windows' own menu of a file, before the builds and after them: $(if ($script:MrOwn0 -eq $script:MrOwn1) { 'the same' } else { "changed by Windows meanwhile (came: $($came -join ', '); went: $($went -join ', '))" }); read before: $([bool]$script:MrOwn0), after: $([bool]$script:MrOwn1)"
+  $diff = @()
   foreach ($t in $Targets) {
-    $o = @($script:MrData.old | Where-Object { $_.target -eq $t.name }); $n = @($script:MrData.new | Where-Object { $_.target -eq $t.name })
-    $mine = @()
-    foreach ($path in @(@($o) + @($n) | ForEach-Object { $_.path } | Select-Object -Unique)) {
-      $a = @($o | Where-Object { $_.path -eq $path }); $b = @($n | Where-Object { $_.path -eq $path })
-      if (@(@($a) + @($b) | Where-Object { $_.kind -eq 'not on screen' }).Count) { $script:MrSkipped += "$($t.name) | $path"; continue }
-      $ka = @($a | ForEach-Object { MrKey $_ }); $kb = @($b | ForEach-Object { MrKey $_ })
-      $where = "$($t.name) | $(if ($path) { $path } else { 'top' })"
-      foreach ($d in @(Compare-Object $ka $kb -SyncWindow 200)) { $mine += "$where | $(if ($d.SideIndicator -eq '<=') { 'missing in this build' } else { 'only in this build' }): $($d.InputObject)" }
-      if (($ka -join "`n") -ne ($kb -join "`n") -and -not @(Compare-Object $ka $kb -SyncWindow 200).Count) { $mine += "$where | the same rows in another order: $($kb -join ' / ')" }
-      # The rows both have, in order: their size and their icon.
-      $used = @{}
-      for ($i = 0; $i -lt $a.Count; $i++) {
-        $j = -1
-        for ($k = 0; $k -lt $b.Count; $k++) { if (-not $used[$k] -and $kb[$k] -eq $ka[$i]) { $j = $k; break } }
-        if ($j -lt 0) { continue }
-        $used[$j] = $true
-        if ($a[$i].size -ne $b[$j].size) { $mine += "$where | another size ($($a[$i].size) -> $($b[$j].size)): $($ka[$i])" }
-        $far = [MrMenu]::Far($a[$i].icon, $b[$j].icon)
-        if ($far -ne 0) { $mine += "$where | another icon ($([MrMenu]::Hash($a[$i].icon)) -> $([MrMenu]::Hash($b[$j].icon)), $(if ($far -lt 0) { 'one has none' } else { "$far colour values more than two steps apart" })): $($ka[$i])" }
-      }
-    }
-    $told = @($mine | Where-Object { $line = $_; @($Known | Where-Object { $line -match $_[0] }).Count -gt 0 })
-    $real = @($mine | Where-Object { $told -notcontains $_ })
+    $second = $firstLook.ContainsKey($t.name)
+    $d = if ($second) { MrDiff $t 'old2' 'new2' } else { MrDiff $t 'old' 'new' }
+    $mine = @($d.mine); $o = @($d.o); $n = @($d.n)
+    $real = @(MrReal $mine)
+    $told = @($mine | Where-Object { $real -notcontains $_ })
     $diff += $mine
     $rows = "$($o.Count) rows in the last release, $($n.Count) in this build"
+    if ($second) { $rows += "; read a second time, the first reading differed by: $(@($firstLook[$t.name] | Select-Object -First 3) -join ' || ')" }
     $shown = $o.Count -gt 1 -and $n.Count -gt 1 -and -not @(@($o) + @($n) | Where-Object { $_.kind -eq 'no menu' }).Count
     Check "$($t.name): the menu on screen has the last release's rows" ($shown -and $real.Count -eq 0) "$rows; known differences $($told.Count); $(@($real | Select-Object -First 4) -join ' || ')"
   }
@@ -388,6 +428,7 @@ if ($has -and $dll) {
 
   Case 'cleanup'
   PfQuit
+  if ($Late) { & reg.exe delete 'HKCU\Software\Classes\*\shell\pflate' /f | Out-Null }
   if ($MrS -ne 1) {
     Set-Content C:\pf\resize-want.txt '1600x900' -Encoding ASCII
     for ($k = 0; $k -lt 150 -and (Test-Path C:\pf\resize-want.txt); $k++) { Start-Sleep -Seconds 1 }
