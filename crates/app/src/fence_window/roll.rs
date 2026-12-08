@@ -277,14 +277,67 @@ impl FenceViewState {
     }
 
     /// The height animation that runs is one that sizes the fence's window and the shadow's
-    /// once (`FenceWindow::on_frame` decides the same for the fence's window at every step):
-    /// the lower edge alone moves, at this width, and the fence pushes no other.
+    /// once: the lower edge alone moves, at this width, the fence pushes no other and reaches
+    /// none on its way. Decided when it is first asked after the animation began or got a new
+    /// end, and kept for the whole animation: a fence that began to push another a step or
+    /// two into its opening (nothing is pushed before the first step) had taken its full size
+    /// by then, went back to the size of its step and grew again (a room for dragged icons
+    /// over two fences below: the window's height read 150, 246, 158 and on to 246).
     pub(super) fn height_once(&self) -> bool {
-        sizes_once()
-            && self.height_animating()
-            && !self.anim_upward
-            && self.roll_anim.as_ref().is_none_or(|a| a.width.is_none())
-            && !self.behavior.pushes(self.hwnd)
+        if !self.height_animating() {
+            self.once.set(None);
+            return false;
+        }
+        if let Some(once) = self.once.get() {
+            return once;
+        }
+        let width_moves = self.roll_anim.as_ref().is_some_and(|a| a.width.is_some());
+        let pushes = self.behavior.pushes(self.hwnd);
+        let reaches = self
+            .height_target_px()
+            .is_some_and(|t| self.reaches_fence_below(t));
+        let once = sizes_once() && !self.anim_upward && !width_moves && !pushes && !reaches;
+        tracing::debug!(
+            fence = %self.fence_id,
+            once,
+            upward = self.anim_upward,
+            width_moves,
+            pushes,
+            reaches_fence_below = reaches,
+            "height animation: its window is sized once or at every step, decided for the whole animation"
+        );
+        self.once.set(Some(once));
+        once
+    }
+
+    /// From here to the animation's end its window is sized at every step.
+    pub(super) fn size_per_step(&self) {
+        self.once.set(Some(false));
+    }
+
+    /// The animation began or got a new end: how it sizes its window is asked anew. One that
+    /// sizes at every step keeps doing so until it has landed.
+    fn height_anim_begins(&self, running: bool) {
+        if !(running && self.once.get() == Some(false)) {
+            self.once.set(None);
+        }
+    }
+
+    /// Another fence lies where this one's lower edge goes on its way to `target_h`: under
+    /// its top edge, in its columns, and nearer to the edge's end than the gap fences keep.
+    /// Such a fence is pushed down (`app/push.rs`), or stops this one short. Read from the
+    /// windows as they stand, so it says yes a little more often than the push does.
+    fn reaches_fence_below(&self, target_h: i32) -> bool {
+        let r = self.shown_rect();
+        let end = if target_h > r.bottom - r.top {
+            let scale = self.dpi.max(96) as f32 / 96.0;
+            r.top + target_h + snap_gap_px(self.behavior.snap_gap_dip.get(), scale).max(0)
+        } else {
+            r.bottom
+        };
+        snap::other_fence_rects(self.hwnd)
+            .iter()
+            .any(|o| o.left < r.right && r.left < o.right && o.top > r.top && o.top < end)
     }
 
     /// The window's rectangle; while a height animation keeps the window larger than the fence
@@ -1103,6 +1156,7 @@ impl FenceViewState {
         let now = Instant::now();
         let h = self.rolled_h_px() as f32;
         // The height's tween carries the end of the run (`tick` lands when it is done).
+        self.height_anim_begins(false);
         self.roll_anim = Some(RollAnim {
             height: self.motion.tween(h, h, motion::FAST, Curve::Smooth, now),
             width: Some(self.motion.tween(
@@ -1286,6 +1340,7 @@ impl FenceViewState {
         } else {
             curve
         };
+        self.height_anim_begins(mid_roll);
         self.roll_anim = Some(RollAnim {
             height: self
                 .motion
@@ -1344,6 +1399,7 @@ impl FenceViewState {
         if (to_h - cur_h).abs() < 2 || !self.motion.enabled() || !desktop::is_visible(self.hwnd) {
             return false;
         }
+        self.height_anim_begins(self.height_anim.is_some());
         match self.height_anim.as_mut() {
             Some(t) => t.retarget(to_h as f32, motion::NORMAL, Curve::PointToPoint, now),
             None => {

@@ -710,6 +710,10 @@ pub struct FenceViewState {
     pub(super) row_bottom: bool,
     /// The `row_bottom` the running height animation started with: it keeps moving that edge.
     pub(super) anim_upward: bool,
+    /// How the height animation that runs sizes its windows, decided once for the whole
+    /// animation (`height_once`): once for the animation, or at every step. None: not asked
+    /// yet since the animation began.
+    pub(super) once: std::cell::Cell<Option<bool>>,
     /// Per-fence material override; None follows the global setting.
     pub(super) backdrop_override: Option<BackdropMode>,
     /// Per-fence opacity multiplier for the glass layer (1.0 = default).

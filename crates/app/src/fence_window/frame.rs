@@ -280,8 +280,11 @@ impl FrameHandle {
                 .as_ref()
                 .and_then(|v| v.height_target_px());
             let pushes = b.pushes(hwnd);
+            // Decided once for the animation (`height_once`); what it could not see ahead (a
+            // top or a width that began to move, a push after all) ends it for good below.
+            let once = (self.view.borrow().as_ref()).is_some_and(|v| v.height_once());
             if let Some(target) = target
-                && super::roll::sizes_once()
+                && once
                 && top == r.top
                 && w == cur_w
                 && !pushes
@@ -329,9 +332,12 @@ impl FrameHandle {
                 self.land(rolled_at_end);
                 return more;
             }
+            if once && let Some(v) = self.view.borrow().as_ref() {
+                v.size_per_step();
+            }
             if was.is_some() {
                 // It pushes a fence now, or its top or width began to move: a size per step
-                // from here on, as before.
+                // from here to the animation's end, as before.
                 b.set_step_height(hwnd, None);
                 tracing::debug!(
                     fence = %self.id,

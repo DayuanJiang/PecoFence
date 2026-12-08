@@ -354,6 +354,7 @@ impl FenceWindow {
             expand_upward,
             row_bottom,
             anim_upward: row_bottom,
+            once: std::cell::Cell::new(None),
             backdrop_override: None,
             opacity: 1.0,
             desktop: None,
