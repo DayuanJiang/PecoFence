@@ -462,6 +462,8 @@ struct StartRest {
     /// When the start first asked whether the desktop's read is in, and the wallpaper's.
     desktop_asked: Option<Instant>,
     wallpaper_asked: Option<Instant>,
+    /// And whether its texts are laid out (`App::start_text_in`).
+    text_asked: Option<Instant>,
     /// Since when the start waits with the message loop running; None: it runs.
     waits: Option<Instant>,
     /// How long it has waited so in all: not the start's own time.
@@ -496,6 +498,12 @@ impl StartRest {
 /// How long the start waits on the UI thread for its reads (`App::start_read_in`): they are
 /// in by then on a PC at rest.
 const START_READS_ON_UI: Duration = Duration::from_millis(30);
+/// How long the start waits, with the message loop running, for the thread that lays the
+/// fences' titles out (`App::start_text_in`). A font's file that Windows keeps from opening
+/// for longer is opened by the first drawing itself, as it was before that thread: the
+/// fences do not come sooner for it, and the start does not hang on a file that never opens
+/// for another thread. The opens seen held after a sign-in took 0.4 to 0.9 s.
+const START_TEXT_LIMIT: Duration = Duration::from_secs(2);
 /// Looks whether the start's reads are in (`App::start_reads_tick`).
 const TIMER_START_READS: usize = 172;
 const START_READS_TICK_MS: u32 = 10;
@@ -663,6 +671,11 @@ pub struct App {
     /// The first start's tip, the what's-new notice or a 对话框跳转 notice while it is on screen
     /// (see `welcome.rs`).
     welcome: Option<(crate::notice::Notice, welcome::Welcome)>,
+    /// The start's texts being laid out on threads of their own (`prepare_start_text`): each
+    /// flag is set when its thread is done; the start's fence windows wait for all of them.
+    start_texts: Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// The texts handed to those threads so far: the second hand-over takes the new ones.
+    start_texts_laid: std::collections::HashSet<String>,
     /// The notices' record that was saved last, until it is in its file (`save_notices`).
     notices_unwritten: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     /// The thread that writes the notices' record last (`save_notices`).
@@ -2843,6 +2856,8 @@ impl App {
             updates: Default::default(),
             rating,
             welcome: None,
+            start_texts: Vec::new(),
+            start_texts_laid: Default::default(),
             notices_unwritten: Default::default(),
             notices_write: Cell::new(None),
             undo: Vec::new(),
@@ -3031,8 +3046,10 @@ impl App {
         app.sync_windows_desktop_hotkey();
         app.sync_dialog_jump();
         app.sync_theme_watcher();
-        // Before the first fence: a custom theme's fonts.
-        app.apply_fonts();
+        // The titles and names the first fences show are laid out on a thread from here on,
+        // in the fonts they will have: the fonts' files are opened there. The fonts are set
+        // when that is done, before the first fence (`start_goes_on`).
+        app.prepare_start_text(Some(&start_wake));
         if let Some(a) = app.anchor.borrow_mut().as_mut() {
             let q = app.queue.clone();
             a.on_peek_interrupted = Some(Box::new(move || {
@@ -3182,6 +3199,7 @@ impl App {
             startup_snapshot: None,
             desktop_asked: None,
             wallpaper_asked: None,
+            text_asked: None,
             waits: None,
             waited: Duration::ZERO,
             filed: false,
@@ -3213,7 +3231,10 @@ impl App {
         if !rest.filed {
             // The sync runs while the wallpaper is still being decoded, as it always did.
             let synced = rest.read.is_none();
-            if !self.start_read_in(&mut rest, synced) {
+            // The fence windows wait for the wallpaper and for the texts' fonts alike.
+            let read = self.start_read_in(&mut rest, synced);
+            let text = !synced || self.start_text_in(&mut rest);
+            if !(read && text) {
                 rest.wake.set(control);
                 rest.waits = Some(Instant::now());
                 self.start_rest = Some(rest);
@@ -3225,6 +3246,11 @@ impl App {
                 return self.start_goes_on(rest);
             }
             window::kill_timer(control, TIMER_START_READS);
+            self.start_texts.clear();
+            self.start_texts_laid = Default::default();
+            // Before the first fence: a custom theme's fonts, the chosen font, Windows' icon
+            // font. Setting a font lays a text out; the threads above have its file open.
+            self.apply_fonts();
             self.start_windows(&mut rest);
             rest.filed = true;
             came = (std::mem::take(&mut rest.kept), rest.fs_again.take());
@@ -3384,6 +3410,41 @@ impl App {
         is_in
     }
 
+    /// Whether the start's texts are laid out on their threads (`prepare_start_text`): the
+    /// fonts' files are opened there, and a fence drawn before that would wait for the same
+    /// open on this thread. The first time this thread gives them `START_READS_ON_UI`, as it
+    /// gives the reads; after that the start waits with the message loop running.
+    fn start_text_in(&mut self, rest: &mut StartRest) -> bool {
+        use std::sync::atomic::Ordering;
+        let first = rest.text_asked.is_none();
+        let asked = *rest.text_asked.get_or_insert_with(Instant::now);
+        let ready = |app: &Self| app.start_texts.iter().all(|t| t.load(Ordering::Acquire));
+        let mut is_in = ready(self);
+        while first && !is_in && asked.elapsed() < START_READS_ON_UI {
+            std::thread::sleep(Duration::from_millis(2));
+            is_in = ready(self);
+        }
+        match (is_in, first) {
+            (false, true) => tracing::info!(
+                limit_ms = START_TEXT_LIMIT.as_millis() as u64,
+                "start: the texts are not laid out yet; the start goes on when they are or at the limit, the UI thread does not wait"
+            ),
+            (true, false) => tracing::info!(
+                since_asked_ms = asked.elapsed().as_millis() as u64,
+                "start: the texts are laid out, the start goes on"
+            ),
+            (false, false) if asked.elapsed() >= START_TEXT_LIMIT => {
+                tracing::warn!(
+                    since_asked_ms = asked.elapsed().as_millis() as u64,
+                    "start: the texts are not laid out within the limit; the start goes on, the first drawing opens the fonts' files itself"
+                );
+                return true;
+            }
+            _ => {}
+        }
+        is_in
+    }
+
     /// `TIMER_START_READS`: looks again whether the start's reads are in.
     fn start_reads_tick(&mut self) {
         match self.start_rest.take_if(|rest| !rest.filed) {
@@ -3400,6 +3461,9 @@ impl App {
         // them; a read that had no thread is made here.
         app.take_start_read(rest.read.take());
         app.sync_desktop_if_available("startup");
+        // The names the desktop brought (a first start knows none before): laid out on a
+        // thread while the wallpaper is decoded.
+        app.prepare_start_text(None);
         // A folder on a share is not read here: at a sign-in while its server is off, each such
         // folder kept the start waiting until the network gave up, before any fence showed
         // (63 s in a test). Its fence comes up without icons and is filled when the share

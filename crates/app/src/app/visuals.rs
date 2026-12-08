@@ -1710,7 +1710,73 @@ impl App {
     /// and titles the theme's title font. 「字体」 (`font`, feedback #208) takes the place of
     /// both families, at the sizes and weights they have. When a font changed, every fence
     /// refits its labels and re-lays out its grid or rows, then settles its auto height.
-    pub(super) fn apply_fonts(&mut self) {
+    /// The texts the start is about to draw, laid out ahead on a thread of their own
+    /// (`fence_chrome::prepare_text`). With `wake`, when the App is made: the fences' titles,
+    /// which the start waits for (`start_text_in`: the flag in `start_texts`, `wake` has the
+    /// waiting start look again), and behind them the names of the icons known from the last
+    /// run. Without, after the start's sync of the desktop: the names it brought (a first
+    /// start knows none before), which nothing waits for.
+    pub(super) fn prepare_start_text(&mut self, wake: Option<&sync::StartWake>) {
+        /// Names laid out ahead at most: what a text needs from a font's file is shared by
+        /// the texts of its script, and a start shows a few hundred names at most.
+        const NAMES: usize = 400;
+        let mut new = |texts: &mut dyn Iterator<Item = String>, most: usize| -> Vec<String> {
+            let texts: Vec<String> = texts
+                .filter(|text| !text.is_empty() && !self.start_texts_laid.contains(text))
+                .take(most)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            self.start_texts_laid.extend(texts.iter().cloned());
+            texts
+        };
+        let titles: Vec<String> = self
+            .state
+            .fences()
+            .iter()
+            .map(|f| f.title.clone())
+            .collect();
+        let names: Vec<String> = (self.state.config.items.values())
+            .map(|item| item.display_name.clone())
+            .collect();
+        let titles = new(&mut titles.into_iter(), usize::MAX);
+        let names = new(&mut names.into_iter(), NAMES);
+        if titles.is_empty() && names.is_empty() {
+            return;
+        }
+        // Set when the titles are laid out, and also when no thread could be had for them.
+        struct Done(
+            std::sync::Arc<std::sync::atomic::AtomicBool>,
+            Option<sync::StartWake>,
+        );
+        impl Drop for Done {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Release);
+                if let Some(wake) = &self.1 {
+                    wake.ping();
+                }
+            }
+        }
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if wake.is_some() {
+            self.start_texts.push(flag.clone());
+        }
+        let done = Done(flag, wake.cloned());
+        // The fonts as `apply_fonts` will set them: it runs when the titles are laid out, so
+        // that its own first layout finds the fonts' files open.
+        let (title_face, title_weight, label) = self.wanted_fonts(false);
+        pecofence_render::fence_chrome::prepare_text(
+            pecofence_render::fence_chrome::TextFonts::new(title_face, title_weight, label),
+            titles,
+            names,
+            Box::new(move || drop(done)),
+        );
+    }
+
+    /// The fonts the fences are to be drawn in (see `apply_fonts`): the titles' family and
+    /// weight, and the icon names' family, size and weight. `say`: a chosen font that is not
+    /// installed is logged.
+    fn wanted_fonts(&self, say: bool) -> (Option<String>, Option<i32>, Option<(String, f32, i32)>) {
         let fonts = self
             .custom_theme
             .as_ref()
@@ -1719,23 +1785,18 @@ impl App {
         let chosen = self.state.config.settings.font.clone();
         let chosen = chosen.filter(|face| !face.trim().is_empty()).filter(|face| {
             let installed = pecofence_platform::fonts::font_family_exists(face);
-            if !installed {
+            if !installed && say {
                 tracing::warn!(font = %face, "the chosen font is not installed; the built-in fonts stay");
             }
             installed
         });
         let title_family = chosen.clone().or(fonts.title_family);
-        let titles = self
-            .ctx
-            .chrome
-            .set_title_font(title_family.as_deref(), fonts.title_weight)
-            .unwrap_or(false);
         let system = sysparams::icon_title_font();
         let text_scale = sysparams::text_scale_percent() as f32 / 100.0;
         let family = chosen
             .or(fonts.label_family)
             .or_else(|| system.as_ref().map(|f| f.family.clone()));
-        let labels = family.as_ref().is_some_and(|family| {
+        let label = family.map(|family| {
             let size = fonts
                 .label_size
                 .map(|s| s * text_scale)
@@ -1745,14 +1806,28 @@ impl App {
                 .label_weight
                 .or(system.as_ref().map(|f| f.weight))
                 .unwrap_or(400);
+            (family, size, weight)
+        });
+        (title_family, fonts.title_weight, label)
+    }
+
+    pub(super) fn apply_fonts(&mut self) {
+        let (title_family, title_weight, label) = self.wanted_fonts(true);
+        let titles = self
+            .ctx
+            .chrome
+            .set_title_font(title_family.as_deref(), title_weight)
+            .unwrap_or(false);
+        let labels = label.as_ref().is_some_and(|(family, size, weight)| {
             self.ctx
                 .chrome
-                .set_icon_title_font(family, size, pecofence_render::FontWeight(weight))
+                .set_icon_title_font(family, *size, pecofence_render::FontWeight(*weight))
                 .unwrap_or(false)
         });
         if !titles && !labels {
             return;
         }
+        let family = label.map(|(family, _, _)| family);
         tracing::info!(label = ?family, title = ?title_family, "fonts changed");
         // The shadows a theme draws under text were made from the old font's glyphs.
         self.ctx.chrome.forget_text_shadows();
