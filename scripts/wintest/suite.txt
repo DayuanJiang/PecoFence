@@ -770,3 +770,5 @@ hang-halfway       1   ec2    debug   hang-halfway.ps1
 thumbs-switch      2   ec2    release thumbnails-switch.ps1
 # Feedback #320: Ctrl+Backspace in a note deletes the word before the caret (it did nothing, 0.5.2 to 0.5.5), within the line's own text: a to-do's check box and the line break go at the start of it. Ctrl+Delete, Ctrl+Left / Right, Ctrl+Shift+Left and Ctrl+A with it, in a note, the name boxes of an icon and of a fence title, a folder fence's filter box and the Peek's search box (5 of 22 checks fail on bin-87).
 text-keys          1   ec2    release text-keys.ps1
+# Feedback #321, #213, #286: a drag that rests on the pill of a tab that is not shown brings that tab up after the hover delay (from another fence into a folder of that tab, from a tab of the same fence, a pass over the pill, Esc after the switch, a drop on the pill right away; 4 of 8 checks fail on bin-87).
+drag-tab           1   ec2    release drag-tab.ps1

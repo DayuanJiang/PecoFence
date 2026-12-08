@@ -552,6 +552,7 @@ impl FenceWindow {
                     msg::WM_TIMER if wparam == TIMER_DRAG_PEEK => {
                         timers::on_timer_drag_peek(h, hwnd, wparam, lparam)
                     }
+                    msg::WM_TIMER if wparam == TIMER_DRAG_TAB => timers::on_timer_drag_tab(h, hwnd),
                     msg::WM_TIMER if wparam == TIMER_TAB_HOVER => {
                         timers::on_timer_tab_hover(h, hwnd, wparam, lparam)
                     }

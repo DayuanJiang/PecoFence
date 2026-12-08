@@ -136,6 +136,7 @@ impl FenceWindow {
             tab_settle: None,
             drop_tab: None,
             drag_peek_armed: false,
+            drag_tab_switch: None,
             rbutton_press: None,
             renaming: None,
             title_renaming: false,

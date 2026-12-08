@@ -220,6 +220,8 @@ pub struct FenceViewState {
     pub(super) drop_tab: Option<usize>,
     /// Drag dwell timer: the rolled-fence unroll is armed.
     pub(super) drag_peek_armed: bool,
+    /// The tab a drag rests on, which `TIMER_DRAG_TAB` will show.
+    pub(super) drag_tab_switch: Option<FenceId>,
     /// Client point of a plain right button press, which took the capture: the release opens a
     /// menu only when it pairs with one here and the pointer stayed on it (a right drag that
     /// starts on an icon becomes the shell drag and takes this, one from anywhere else opens

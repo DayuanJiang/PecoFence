@@ -378,6 +378,28 @@ pub(super) fn on_timer_drag_peek(
     Some(0)
 }
 
+/// A drag rested on the pill of a tab that is not shown for the hover delay: that tab shows
+/// (`FenceViewState::drag_over_tab`), at once, without the swap's fade: the drag goes on over it.
+pub(super) fn on_timer_drag_tab(h: &HandlerCtx, hwnd: HWND) -> Option<isize> {
+    window::kill_timer(hwnd, TIMER_DRAG_TAB);
+    if let Ok(mut guard) = h.view.try_borrow_mut()
+        && let Some(v) = guard.as_mut()
+        && let Some(tab) = v.drag_tab_switch.take()
+    {
+        let there = v.tabs.iter().any(|t| t.id == tab);
+        let shown = !v.retired && there && tab != v.active && (!v.rolled_up || v.peeking);
+        tracing::debug!(%tab, shown, "a drag rested on another tab for the hover delay");
+        if shown {
+            v.tab_swap_at_once = true;
+            h.queue.push(Command::SwitchTab {
+                host: h.fence_id,
+                tab,
+            });
+        }
+    }
+    Some(0)
+}
+
 /// A dragged icon rested on a place between the icons: they make room.
 pub(super) fn on_timer_drop_room(h: &HandlerCtx, hwnd: HWND) -> Option<isize> {
     window::kill_timer(hwnd, TIMER_DROP_ROOM);
