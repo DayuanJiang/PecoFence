@@ -72,8 +72,28 @@ function WaitSet([int]$n, [int]$since) {
   }
   return $false
 }
-function Gone() { $c = LogLines; $r = [MonSets]::Go('alone'); Log "the second monitor goes: $r; PecoFence saw one monitor: $(WaitSet 1 $c)" }
-function Back() { $c = LogLines; $r = [MonSets]::Go('both'); Log "the second monitor is back: $r; PecoFence saw two monitors: $(WaitSet 2 $c)" }
+# A display change is Windows' own doing in the fences' windows: for 0.2 to 0.3 s it moves them (SetWindowPos
+# of the shadow windows beside WM_DPICHANGED), and timer messages of 100 ms and more come together (r11-pc,
+# a Windows 11 guest, bin-97 and bin-104 alike: 4 to 11 such messages at a change, the longest 186 to 288 ms;
+# once in seven runs two fell together and the guard read 335 ms without an answer). The change and the
+# fences' glide after it are marked for the UI thread guard, which sets no limit inside a marked stretch,
+# so the steps hold the stretch themselves: every record of the UI thread without an answer in it is over
+# within 1 s (the guard's limit for a start and for the software renderer's first drawing), and none is
+# left open. A real hang at a display change still fails the job.
+function SetGo([string]$set, [int]$n, [string]$said, [string]$saw) {
+  $c = LogLines
+  PfStallBegin "a display change: Windows moves the fences' windows for 0.2 to 0.3 s; the steps hold the stretch to 1 s themselves"
+  $r = [MonSets]::Go($set); $seen = WaitSet $n $c
+  PfStallEnd
+  Log "$($said): $r; $($saw): $seen"
+  $lines = @(Get-Content (PfLogPath) -Encoding UTF8 -ErrorAction SilentlyContinue | Select-Object -Skip $c)
+  $long = @($lines | ForEach-Object { if ($_ -match 'UI thread responding again ms=(\d+)') { [int]$Matches[1] } })
+  $open = @($lines | Where-Object { $_ -match 'UI thread not responding' }).Count - $long.Count
+  $worst = 0; foreach ($ms in $long) { if ($ms -gt $worst) { $worst = $ms } }
+  Check "$($said): the fences answer again within 1 s" ($worst -lt 1000 -and $open -le 0) "records of the UI thread without an answer: $($long.Count), the longest $worst ms, left open: $open"
+}
+function Gone() { SetGo 'alone' 1 'the second monitor goes' 'PecoFence saw one monitor' }
+function Back() { SetGo 'both' 2 'the second monitor is back' 'PecoFence saw two monitors' }
 # Title -> place, size and roll state of every fence (the desktop fence, arranged like the desktop, covers the icon columns: left out).
 function Fences() {
   $s = @{}

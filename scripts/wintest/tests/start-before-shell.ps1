@@ -31,12 +31,13 @@ function SbStart([int]$away) {
   SbExplorerBack; Start-Sleep -Seconds 6
   # Explorer leaves by itself (the message of its own exit command), so Windows does not start it again.
   $tray = [G]::FindWindowW('Shell_TrayWnd', [NullString]::Value)
-  [Sb]::PostMessageW($tray, 0x5B4, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   # The shell's own process is the one that has to leave: the one the taskbar's window belongs to. Another
   # explorer.exe may stay (a folder window's process, the one Windows starts for a file dialog or a drop:
   # an earlier job leaves such a one for minutes; the whole-suite round of 2026-12-09 failed here twice on a
-  # box that had one, with the shell's window gone).
+  # box that had one, with the shell's window gone). Its id is read before the message goes out: an
+  # Explorer that leaves quickly takes the taskbar's window with it.
   $shellPid = [uint32]0; [Sb]::GetWindowThreadProcessId($tray, [ref]$shellPid) | Out-Null
+  [Sb]::PostMessageW($tray, 0x5B4, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   for ($i = 0; $i -lt 40 -and $shellPid -and (Get-Process -Id $shellPid -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
   $left = [bool]$shellPid -and -not (Get-Process -Id $shellPid -ErrorAction SilentlyContinue)
   $others = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessId): $($_.CommandLine)" })
@@ -97,4 +98,4 @@ foreach ($a in ($Aways -split ',')) { SbStart ([int]$a) }
 Case 'cleanup'
 SbExplorerBack
 Remove-Item "$PfDesk\sb-file-*.txt" -Force -ErrorAction SilentlyContinue
-Check 'Explorer runs again' ([bool](Get-Process explorer -ErrorAction SilentlyContinue)) ''
+Check 'Explorer runs again' ([Sb]::GetShellWindow() -ne [IntPtr]::Zero) "shell window $([Sb]::GetShellWindow())"
