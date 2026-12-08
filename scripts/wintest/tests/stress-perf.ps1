@@ -4,6 +4,10 @@
 #   P  N=300 files copied in a folder and pasted into a plain fence (Ctrl+V)
 #   R  a fence of N=1000 icons is deleted: its icons go back to 「桌面」
 #   G  N=2000 icons selected in a fence and dragged to the bare desktop
+#      --var Desk=shown: while Windows shows the desktop (Win+D with a window open): its window
+#      is raised over every window and the fences float over it. --var Desk=left: the desktop
+#      was shown and the window closed before PecoFence started (what a person, or an earlier
+#      job, left). In both a window "at the bottom of all windows" is under the desktop's.
 #   X  N=300 files selected in an Explorer window and dragged into a plain fence
 #   L  N=20 files opened from a fence, one a second: the configuration is not saved once per file
 #   S  everyday actions in a 「桌面」 of N=1200 icons: Ctrl+A, the icon menu, a drag of one icon, Delete
@@ -248,19 +252,51 @@ if ($Part -eq 'G') {
   CloseWindows
   SpClean
   [G]::SystemParametersInfoW(0x25, 1, [NullString]::Value, 3) | Out-Null
+  function GNotepad() { Start-Process notepad.exe; for ($i = 0; $i -lt 60 -and -not (@([W]::Tops('Notepad')).Count); $i++) { Start-Sleep -Milliseconds 250 }; Start-Sleep -Seconds 1 }
+  if ($Desk -eq 'left') {
+    GNotepad; Chord 0x5B 0x44; Start-Sleep -Seconds 2
+    Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 1
+  }
   PfStart
   Start-Sleep -Seconds 2
   $null = ClearFences
   Pf settings set featureTips false | Out-Null
   $have = SpFill 'SP 大' '300,140,880,500' 'spg' $N
   Check "G setup: the fence holds $N icons" ($have -eq $N) "icons: $have"
+  # With --var Desk or One the drag itself is what is measured: Windows' desktop first takes in
+  # the $N files that were just made (its window does not answer meanwhile, for a minute with
+  # 2,000), and the drag waits until it answers again.
+  function GDeskAnswers([int]$max = 300) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $calm = 0
+    while ($sw.Elapsed.TotalSeconds -lt $max -and $calm -lt 8) { if ([Th]::MaxPing([W]::DesktopWindow(), 250) -lt 100) { $calm++ } else { $calm = 0 }; Start-Sleep -Milliseconds 250 }
+    return [int]$sw.ElapsedMilliseconds
+  }
+  if ($Desk -or $One -or $Hold) { Log "G: Windows' desktop answered again after $(GDeskAnswers) ms" }
+  if ($Desk -eq 'shown') {
+    GNotepad; Chord 0x5B 0x44
+    # The desktop gets the foreground with it; in a session driven by sent keys the window
+    # that was minimized may keep it: then the bare desktop is clicked, as a person's hand
+    # would be there.
+    if (-not (PfWaitLog 'show desktop: floating the fences above the raised desktop' 4)) { DeskClick 1320 700 | Out-Null; $null = PfWaitLog 'show desktop: floating the fences above the raised desktop' 4 }
+    Start-Sleep -Seconds 1
+  }
+  if ($Desk) {
+    $floats = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'show desktop: floating the fences above the raised desktop' }).Count
+    Check "G0 the desktop is ${Desk}: a window sent to the bottom of all windows stands under the desktop's window" (-not [W]::BottomIsAboveDesktop()) "windows below the desktop's, of them on screen: $([W]::BelowDesktop()); PecoFence's log says that its fences float over the raised desktop: $floats time(s); in front: $([W]::Info([G]::GetForegroundWindow()))"
+  }
   $p = CellPt 'SP 大' 1
   [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
-  [G]::KeyDown(0x11); Start-Sleep -Milliseconds 30; [G]::Press(0x41); Start-Sleep -Milliseconds 30; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 600
+  # --var One=1: one icon of the $N is dragged (no Ctrl+A).
+  if (-not $One) { [G]::KeyDown(0x11); Start-Sleep -Milliseconds 30; [G]::Press(0x41); Start-Sleep -Milliseconds 30; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 600 }
   $to = FreeSpot 1320 700
   # Windows' desktop may be busy with the 2,000 files that just passed over it (its window is
   # then a ghost, not the desktop): wait for it.
   for ($k = 0; $k -lt 90 -and -not $to; $k++) { Start-Sleep -Seconds 1; $to = FreeSpot 1320 700 }
+  if ($Desk -or $One -or $Hold) { Log "G: before the drag Windows' desktop answered after $(GDeskAnswers) ms" }
+  # --var Hold=ms (8000 with --var Desk): Windows' desktop does not answer for that long from
+  # the press on, as while it takes in new files: a drag that reaches its window waits for it.
+  if ($Desk -and -not $Hold) { $Hold = 8000 }
+  if ($Hold) { $held = [Th]::FreezeFor([Th]::UiThread([W]::DesktopWindow()), [int]$Hold); Log "G: Windows' desktop is held for $Hold ms: $held" }
   $pos = SpLogLen
   if ($Rec) { RecStart "G-$Rec" -X 0 -Y 0 -W 1600 -H 900 -Fps 6; RecMark "全选 $N 个图标，拖到桌面空白处" }
   [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 200
@@ -293,8 +329,11 @@ if ($Part -eq 'G') {
   Check "G2 once the drop is taken the fences answer within half a second (before: 3.9 s and then no end with 2,000 icons)" ($ended -and $r.worst -lt 500 -and $s.msg -lt 500 -and $s.hang -eq 0) $d
   Check "G3 private memory stays under 300 MB" ($r.peak -lt 300) $d
   $shield = [regex]::Matches($t, 'drag shield raised').Count
-  Check "G4 the drag ends within 3 s of the release (before: Windows' desktop looked at every file first, 15 to 70 s)" ($ended -and $dragEnd -lt 3000) "the drag ended $dragEnd ms after the release; drag shield raised: $shield"
+  $aboveDesk = ([regex]::Matches($t, 'drag shield raised[^\r\n]*above_desktop=(\w+)') | ForEach-Object { $_.Groups[1].Value }) -join ','
+  $carried = ([regex]::Matches($t, 'drag out begins[^\r\n]*icons=(\d+)') | ForEach-Object { $_.Groups[1].Value }) -join ','
+  Check "G4 the drag ends within 3 s of the release (before: Windows' desktop looked at every file first, 15 to 70 s)" ($ended -and $dragEnd -lt 3000) "the drag of $carried icon(s) ended $dragEnd ms after the release$(if ($Hold) { " (Windows' desktop held $Hold ms from the press on)" }); drag shield raised: $shield; above the desktop's window: $aboveDesk; icons that left the fence: $($N - $left) of $N, now in '$((@(PfJson item list) | Where-Object { $_ -and $_.fileName -like 'spg-*' -and $_.fenceTitle -ne 'SP 大' } | Group-Object fenceTitle | ForEach-Object { "$($_.Name): $($_.Count)" }) -join ', ')'"
   PfQuit
+  if ($Desk) { DesktopBack 'at the end of stress-perf G' | Out-Null }
   SpClean
 }
 

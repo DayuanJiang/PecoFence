@@ -55,6 +55,9 @@ showdesk-settings  2   ec2    release fb300-settings-after-show-desktop.ps1
 # The same at the first Settings open of a process whose browser is slow to start (0.5.5: 173 ms on
 # a box that had just started); a debug build stands in for the unread files.
 showdesk-settings-cold 1 ec2  debug   fb300-settings-after-show-desktop.ps1 --var Part=D
+# The rectangle drawn on the bare desktop, its new-fence buttons and the loose icons of 「桌面」 while Windows shows the desktop, and after it was shown and left so before PecoFence started (parts A and D of stress-marquee in those states).
+showdesk-marquee    2  ec2    release stress-marquee.ps1             --var Part=AD --var Desk=shown
+showdesk-marquee-left 2 ec2   release stress-marquee.ps1             --var Part=AD --var Desk=left
 # A command that keeps the UI thread over a second is written down with its stack (the watch a
 # user has: no PECOFENCE_HANG_MS, so the guard is off for this line).
 slow-command-stack 1 ec2    release slow-command-stack.ps1         --var GuardMs=0
@@ -622,6 +625,9 @@ stress-perf-P      1   ec2    release stress-perf.ps1                --var Part=
 stress-perf-X      1   ec2    release stress-perf.ps1                --var Part=X
 stress-perf-R      1   ec2    release stress-perf.ps1                --var Part=R
 stress-perf-G      2   ec2    release stress-perf.ps1                --var Part=G
+# The same drag in the two states in which a window "at the bottom of all windows" is under the desktop's window: while Windows shows the desktop (Win+D with a window open; the fences float over the raised desktop), and after the desktop was shown and left so before PecoFence started. Windows' desktop is held for 8 s from the press on (as while it takes in new files): the drag ends within 3 s of the release, because the drag shield stands directly above the desktop's window. Before, the shield stood at the bottom of all windows, under the desktop in these states: the drag waited for Windows' desktop (6.5 to 6.8 s here; 35 to 86 s after 2,000 new files, which is how stress-perf-G failed on boxes that had run gh180-paste).
+stress-perf-G-shown 2  ec2    release stress-perf.ps1                --var Part=G --var Desk=shown
+stress-perf-G-left 2   ec2    release stress-perf.ps1                --var Part=G --var Desk=left
 # Stress round 2026-11-27: 20 files opened from a fence, one a second: the configuration is saved at most twice meanwhile, and the number of opens is in it after the exit.
 stress-perf-L      1   ec2    release stress-perf.ps1                --var Part=L
 # Stress round 2026-11-27: Ctrl+A, the icon menu, a drag of one icon and Delete in a 「桌面」 of 1,200 icons each answer within half a second (on df3bcdc6 the fences never answered).

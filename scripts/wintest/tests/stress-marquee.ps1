@@ -26,6 +26,11 @@
 #                  first frame, no other colour, the navigation and the title fade in
 #   S  perf-01, motion-12  the rectangle reaches to where the last report put the pointer: it is
 #                  drawn after one move past the drag threshold, with no report after it
+#   --var Desk=shown  the parts run while Windows shows the desktop (Win+D with a window open: the
+#                     desktop's window is raised over every window, the fences float over it);
+#   --var Desk=left   after the desktop was shown and left so before PecoFence started. The
+#                     rectangle, the new-fence buttons and 「桌面」 must work there as ever
+#                     (suite lines showdesk-marquee, showdesk-marquee-left: parts A and D).
 #   run.sh tests/stress-marquee.ps1                       all parts, about 5 minutes, release build
 #   run.sh --var Part=ACD --var Rec=after tests/...       some parts; Rec records rec-<part>-<Rec>
 #                                                         for the before / after animations
@@ -249,6 +254,8 @@ CloseWindows
 [Anim]::Set($true)
 $wp0 = (Get-ItemProperty 'HKCU:\Control Panel\Desktop').WallPaper
 $made = @()
+function SmNotepad() { Start-Process notepad.exe; for ($i = 0; $i -lt 60 -and -not (@([W]::Tops('Notepad')).Count); $i++) { Start-Sleep -Milliseconds 250 }; Start-Sleep -Seconds 1 }
+if ($Desk -eq 'left') { SmNotepad; Chord 0x5B 0x44; Start-Sleep -Seconds 2; Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 1 }
 PfStart -Lang 'zh-CN'
 Start-Sleep -Seconds 5
 Pf settings set featureTips false | Out-Null
@@ -265,6 +272,17 @@ $fq = FreeRect 520 400 700 300
 Check 'setup: a free 520 x 400 piece of desktop' ($null -ne $fq) "rect=$fq"
 $X0 = $fq[0] + 40; $Y0 = $fq[1] + 40
 DeskClick $X0 $Y0 | Out-Null
+if ($Desk -eq 'shown') {
+  SmNotepad; Chord 0x5B 0x44
+  # In a session driven by sent keys the minimized window may keep the foreground: the bare
+  # desktop is clicked then, as a person's hand would be there.
+  if (-not (PfWaitLog 'show desktop: floating the fences above the raised desktop' 4)) { DeskClick $X0 $Y0 | Out-Null; $null = PfWaitLog 'show desktop: floating the fences above the raised desktop' 4 }
+  Start-Sleep -Seconds 1
+}
+if ($Desk) {
+  $floats = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'show desktop: floating the fences above the raised desktop' }).Count
+  Check "setup: the desktop is ${Desk}: a window sent to the bottom of all windows stands under the desktop's window" (-not [W]::BottomIsAboveDesktop()) "PecoFence's log says that its fences float over the raised desktop: $floats time(s); in front: $([W]::Info([G]::GetForegroundWindow()))"
+}
 
 function PartA() {
   trap { PfTrap $_; continue }

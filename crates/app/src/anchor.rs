@@ -1379,6 +1379,10 @@ impl DesktopAnchor {
         {
             tracing::warn!(error = %e, "topmost placement failed");
         }
+        // The drag shield stays directly above the raised desktop, under the floating fences.
+        if let (Some(shield), Some(host), false) = (drag_shield(), self.host, self.peeking) {
+            let _ = desktop::insert_above(shield, host.host);
+        }
         // Once per show desktop: what the fences float behind.
         if !self.peeking && !std::mem::replace(&mut self.band_logged, true) {
             match band.get(skipped) {

@@ -429,8 +429,11 @@ pub(super) fn on_mousemove(
                 queue.push(Command::PeekDragStarted);
                 // Many desktop icons on their way out of a fence: Windows' desktop must not see
                 // the drag (see `DragShield`).
+                let desktop_window = (h.anchor.try_borrow().ok())
+                    .and_then(|a| a.as_ref().and_then(|a| a.host()))
+                    .map(|host| host.host);
                 let shield = (!from_portal && !right_drag && paths.len() >= SHIELD_FROM)
-                    .then(DragShield::raise)
+                    .then(|| DragShield::raise(desktop_window))
                     .flatten();
                 // The strip just outside a fence's edge is the bare desktop for the drag: no
                 // grab frame stands there until it has ended.
@@ -880,14 +883,23 @@ const SHIELD_FROM: usize = 20;
 const TIMER_SHIELD_BACK: usize = 1;
 const SHIELD_BACK_MS: u32 = 50;
 
-/// An unseen window over all monitors and under every other window, up while many desktop
-/// icons are dragged out of a fence. Windows' desktop looks at every dragged file when the
-/// drag comes over it, and for files that already are on the desktop that took 15 to 70 s
-/// with 2,000 icons (1.5 to 16 s with 1,000): the icons stayed in their fence that long after
-/// the button was up. The release over the bare desktop ends in the drop source anyway
-/// (`skip_drop`), so nothing is lost when the drag meets this window there instead. Only
-/// while PecoFence shows the desktop's icons (Windows' own hidden): shown, one of them may
-/// be what the drop is for.
+/// An unseen window over all monitors, directly above the desktop's window and under every
+/// other window, up while many desktop icons are dragged out of a fence. A drag that comes
+/// over Windows' desktop waits for it, and Windows' desktop may not answer for a long time:
+/// it takes in the files that were just put there (21 to 81 s for 2,000), and the drag stood
+/// still that long, the icons in their fence after the button was up (15 to 70 s with 2,000
+/// icons, 1.5 to 16 s with 1,000, in the stress round of 2026-11-27, whose files were new).
+/// With a desktop that answers, the same drag takes 0.1 to 0.2 s (2026-12-08). The release
+/// over the bare desktop ends in the drop source anyway (`skip_drop`), so nothing is lost
+/// when the drag meets this window there instead. Only while PecoFence shows the desktop's
+/// icons (Windows' own hidden): shown, one of them may be what the drop is for.
+///
+/// Its place is counted from the desktop's window (`shield_to_its_place`), not from the
+/// bottom of all windows. Windows keeps the desktop's window below a window sent to the
+/// bottom only until it has shown the desktop once (Win+D): while the desktop is shown, and
+/// afterwards until a program's window has come to the front, a shield at the bottom lay
+/// under the desktop's window, and the drag met Windows' desktop after all (57 and 67 s for
+/// 2,000 icons on test PCs where an earlier test had pressed Win+D).
 struct DragShield {
     // Revoked before the window goes.
     _target: dragdrop::DropTargetRegistration,
@@ -964,7 +976,7 @@ impl dragdrop::DropHandler for ShieldTarget {
 }
 
 impl DragShield {
-    fn raise() -> Option<Self> {
+    fn raise(desktop_window: Option<HWND>) -> Option<Self> {
         use pecofence_platform::window::{
             ClassOptions, WindowBuilder, WindowClass, ZOrder, style, swp,
         };
@@ -992,23 +1004,25 @@ impl DragShield {
                     style::EX_NOREDIRECTIONBITMAP | style::EX_NOACTIVATE | style::EX_TOOLWINDOW,
                 )
                 .bounds(left, top, right - left, bottom - top)
-                .create(Box::new(|hwnd, message, wparam, _lparam| match message {
-                    msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
-                    msg::WM_TIMER if wparam == TIMER_SHIELD_BACK => {
-                        if !window::key_down_async(msg::VK_CONTROL)
-                            && !window::key_down_async(msg::VK_MENU)
-                        {
-                            window::kill_timer(hwnd, TIMER_SHIELD_BACK);
-                            let _ = desktop::send_to_bottom(hwnd);
-                            desktop::show_no_activate(hwnd);
-                            tracing::info!(
-                                "drag shield: Ctrl and Alt are up, it is back under the drag"
-                            );
+                .create(Box::new(
+                    move |hwnd, message, wparam, _lparam| match message {
+                        msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
+                        msg::WM_TIMER if wparam == TIMER_SHIELD_BACK => {
+                            if !window::key_down_async(msg::VK_CONTROL)
+                                && !window::key_down_async(msg::VK_MENU)
+                            {
+                                window::kill_timer(hwnd, TIMER_SHIELD_BACK);
+                                shield_to_its_place(hwnd, desktop_window);
+                                desktop::show_no_activate(hwnd);
+                                tracing::info!(
+                                    "drag shield: Ctrl and Alt are up, it is back under the drag"
+                                );
+                            }
+                            Some(0)
                         }
-                        Some(0)
-                    }
-                    _ => None,
-                }))
+                        _ => None,
+                    },
+                ))
                 .ok()
         });
         let window = std::rc::Rc::new(made?);
@@ -1021,8 +1035,8 @@ impl DragShield {
             }),
         )
         .ok()?;
-        // Under every window there is: the fences and other programs' windows get the drag as
-        // before, the shield only where the bare desktop would.
+        // Under every window there is but the desktop's: the fences and other programs'
+        // windows get the drag as before, the shield only where the bare desktop would.
         let shown = window.set_bounds_z(
             left,
             top,
@@ -1031,13 +1045,15 @@ impl DragShield {
             ZOrder::Bottom,
             swp::SHOWWINDOW,
         );
+        let above_desktop = shield_to_its_place(window.hwnd(), desktop_window);
         tracing::debug!(
             left,
             top,
             width = right - left,
             height = bottom - top,
             shown = shown.is_ok(),
-            "drag shield raised: Windows' desktop does not see this drag"
+            above_desktop,
+            "drag shield raised: Windows' desktop does not see this drag (above_desktop: it stands above the desktop's window; false: under it, the desktop meets the drag)"
         );
         crate::anchor::set_drag_shield(Some(window.hwnd()));
         Some(Self {
@@ -1052,6 +1068,22 @@ impl Drop for DragShield {
     fn drop(&mut self) {
         crate::anchor::set_drag_shield(None);
     }
+}
+
+/// Puts the shield directly above the desktop's window, as the fences are put there
+/// (`desktop::insert_above`), or at the bottom of all windows when that window is not known.
+/// True when the shield then stands above the desktop's window.
+fn shield_to_its_place(shield: HWND, desktop_window: Option<HWND>) -> bool {
+    let Some(host) = desktop_window else {
+        let _ = desktop::send_to_bottom(shield);
+        return false;
+    };
+    if let Err(error) = desktop::insert_above(shield, host) {
+        tracing::warn!(%error, "drag shield: not placed above the desktop's window");
+    }
+    let windows = desktop::top_level_windows();
+    let at = |w: HWND| windows.iter().position(|&x| x == w);
+    matches!((at(shield), at(host)), (Some(shield), Some(host)) if shield < host)
 }
 
 /// Drags out what a plugin row carries: its data file (a copy, never a move: the file stays
