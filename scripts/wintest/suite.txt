@@ -766,3 +766,5 @@ frame-calls        2   ec2    release frame-calls.ps1
 pointer-asks       1   ec2    release pointer-asks.ps1
 # The hang watch takes the UI thread's stack halfway to the limit too: a stall of 450 ms by the test script has both stacks in its record (round 2026-12-07: the stack at the limit named what ran after a stall of 335 ms).
 hang-halfway       1   ec2    debug   hang-halfway.ps1
+# "Always show icons, never thumbnails" switched in File Explorer's folder options while PecoFence runs: the thumbnails and folder previews already shown follow at once, like the ones that come later (before, the ones shown kept their kind until PecoFence started again, so both kinds stood side by side; five checks fail on 0.5.5). The steps click in the folder options window at its places in a session at 100 %.
+thumbs-switch      2   ec2    release thumbnails-switch.ps1

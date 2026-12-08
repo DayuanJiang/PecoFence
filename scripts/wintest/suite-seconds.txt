@@ -332,6 +332,7 @@ tab-fit-208	67
 tabs	210
 tabs-compact	124
 theme-cards	77
+thumbs-switch	112
 tips	110
 tips-chinese	113
 tips-off	79

@@ -15,6 +15,8 @@ const SHOW_INFO_TIP_BIT: u32 = 1 << 11; // SHELLSTATE::fShowInfoTip
 const SSF_SHOWINFOTIP: u32 = 0x2000;
 const SHOW_EXTENSIONS_BIT: u32 = 1 << 1; // SHELLSTATE::fShowExtensions
 const SSF_SHOWEXTENSIONS: u32 = 0x2;
+const ICONS_ONLY_BIT: u32 = 1 << 4; // SHELLSTATE::fIconsOnly, in the second bit field
+const SSF_ICONSONLY: u32 = 0x0100_0000;
 const CMD_TOGGLE_DESKTOP_ICONS: usize = 0x7402;
 /// The desktop view's Edit › Undo (`SFVIDM_EDIT_UNDO`).
 const CMD_UNDO: usize = 0x701B;
@@ -24,14 +26,19 @@ const LVM_GETITEMCOUNT: u32 = 0x1000 + 4; // LVM_FIRST + 4
 const LVM_GETITEMSTATE: u32 = 0x1000 + 44; // LVM_FIRST + 44
 const LVIS_DROPHILITED: isize = 0x0008;
 
-/// The first bit field of the shell's `SHELLSTATE`, with the flags in `mask` filled in.
-fn shell_flags(mask: u32) -> u32 {
+/// The shell's `SHELLSTATE`, with the flags in `mask` filled in.
+fn shell_state(mask: u32) -> SHELLSTATEW {
     let mut state = SHELLSTATEW::default();
     // SAFETY: SHELLSTATEA and SHELLSTATEW share the same layout; `state` outlives the call.
     unsafe {
         SHGetSetSettings(Some((&mut state as *mut SHELLSTATEW).cast()), mask, false);
     }
-    state._bitfield1.0 as u32
+    state
+}
+
+/// The first bit field of the shell's `SHELLSTATE`, with the flags in `mask` filled in.
+fn shell_flags(mask: u32) -> u32 {
+    shell_state(mask)._bitfield1.0 as u32
 }
 
 /// True when the shell currently hides desktop icons.
@@ -55,6 +62,12 @@ pub fn show_info_tips() -> bool {
 /// extensions): the names the shell gives for files then carry them.
 pub fn show_extensions() -> bool {
     shell_flags(SSF_SHOWEXTENSIONS) & SHOW_EXTENSIONS_BIT != 0
+}
+
+/// True when Explorer shows type icons in place of thumbnails (Folder Options › View › "Always
+/// show icons, never thumbnails"): the shell then hands out no thumbnails and no folder previews.
+pub fn icons_only() -> bool {
+    shell_state(SSF_ICONSONLY)._bitfield2.0 as u32 & ICONS_ONLY_BIT != 0
 }
 
 /// Sends the toggle command to the desktop view (falls back to `Progman` when `def_view` is

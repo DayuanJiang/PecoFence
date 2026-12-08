@@ -987,6 +987,9 @@ pub struct App {
     /// Explorer's 「文件扩展名」 as last seen: when it changes, the icons' names are asked again
     /// (`follow_extensions_setting`).
     show_extensions: bool,
+    /// Explorer's 「始终显示图标，从不显示缩略图」 as last seen: when it changes, the thumbnails
+    /// and folder previews are asked again (`on_system_settings_changed`).
+    icons_only: bool,
     /// The names were asked again once in this run (at the first housekeeping).
     names_asked_again: bool,
     /// How often the names were asked again (`follow_extensions_setting`), and what the
@@ -2995,6 +2998,7 @@ impl App {
             refused_reopened: None,
             undone_delete: None,
             show_extensions: pecofence_platform::shell_icons::show_extensions(),
+            icons_only: pecofence_platform::shell_icons::icons_only(),
             names_asked_again: false,
             names_asked: 0,
             names_listed: Arc::default(),

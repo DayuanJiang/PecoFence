@@ -330,6 +330,9 @@ pub struct IconCache {
     /// For each cached picture of an item with an icon of its own: the request that made it
     /// and the file it was read out of (`recheck_sources`).
     made: HashMap<(String, u32), (Request, shell::IconSource)>,
+    /// For each cached thumbnail and folder preview: the request that made it
+    /// (`recheck_previews`).
+    previews: HashMap<(String, u32), Request>,
     tx: Sender<Request>,
     rx: Receiver<Ready>,
     /// Ids of the queued requests still wanted. A request dropped from `pending` while it
@@ -526,6 +529,7 @@ impl IconCache {
             recheck: Vec::new(),
             replaced: Vec::new(),
             made: HashMap::new(),
+            previews: HashMap::new(),
             tx,
             rx,
             live,
@@ -547,6 +551,7 @@ impl IconCache {
         self.map.clear();
         self.calm_map.clear();
         self.made.clear();
+        self.previews.clear();
         self.pending.clear();
         self.live_lock().clear();
         self.retry.clear();
@@ -749,6 +754,9 @@ impl IconCache {
                 Some(source) => self.made.insert(k.clone(), (f.req.clone(), source)),
                 None => self.made.remove(&k),
             };
+            if !f.req.icon_only {
+                self.previews.insert(k.clone(), f.req.clone());
+            }
             self.pending.remove(&k);
             if self.calm
                 && let Some(img) = &r.image
@@ -809,6 +817,26 @@ impl IconCache {
                 (k.clone(), req)
             })
             .collect();
+        self.ask_again(ask)
+    }
+
+    /// Explorer's 「始终显示图标，从不显示缩略图」 switched, and the shell hands out the other kind
+    /// of picture from then on: asks again for every cached thumbnail and folder preview. A
+    /// picture that comes back different replaces the one shown (`take_replaced`). Returns how
+    /// many pictures are asked again.
+    pub fn recheck_previews(&mut self) -> usize {
+        let ask = self
+            .previews
+            .iter()
+            .filter(|(k, _)| self.map.contains_key(*k))
+            .map(|(k, req)| (k.clone(), req.clone()))
+            .collect();
+        self.ask_again(ask)
+    }
+
+    /// Sends `ask` to the workers as re-checks of pictures already cached. A re-check of the
+    /// same picture that is still on its way is dropped: its answer may be the old one.
+    fn ask_again(&mut self, ask: Vec<((String, u32), Request)>) -> usize {
         let asked = ask.len();
         for (k, req) in ask {
             self.next_id += 1;
@@ -818,14 +846,14 @@ impl IconCache {
                 ..req
             };
             self.send(&req);
-            self.pending.insert(
-                k,
-                InFlight {
-                    req,
-                    attempts: RETRY_ATTEMPTS,
-                    recheck: true,
-                },
-            );
+            let fresh = InFlight {
+                req,
+                attempts: RETRY_ATTEMPTS,
+                recheck: true,
+            };
+            if let Some(old) = self.pending.insert(k, fresh) {
+                self.live_lock().remove(&old.req.id);
+            }
         }
         asked
     }
@@ -932,6 +960,7 @@ impl IconCache {
         };
         self.map.retain(|(k, _), _| !hit(k));
         self.made.retain(|(k, _), _| !hit(k));
+        self.previews.retain(|(k, _), _| !hit(k));
         self.calm_map
             .retain(|k, _| !hit(k.rsplit_once('@').map_or(k.as_str(), |(k, _)| k)));
         self.drop_pending(|(k, _)| !hit(k));
@@ -948,6 +977,8 @@ impl IconCache {
         self.map
             .retain(|(k, px), _| needed.contains(&format!("{k}@{px}")));
         self.made
+            .retain(|(k, px), _| needed.contains(&format!("{k}@{px}")));
+        self.previews
             .retain(|(k, px), _| needed.contains(&format!("{k}@{px}")));
         self.calm_map.retain(|k, _| needed.contains(k));
         self.drop_unneeded_requests(needed);
@@ -1535,6 +1566,55 @@ mod tests {
         // A picture that is dropped is no longer asked about.
         cache.invalidate(&IconKey::ByExt(".pf-source0".into()));
         assert_eq!(cache.recheck_sources(), 1);
+    }
+
+    /// Explorer's 「始终显示图标，从不显示缩略图」 switched: the thumbnails and folder previews are
+    /// asked again, the type icons are not; an answer to an earlier ask is not taken.
+    #[test]
+    fn a_switch_of_icons_only_asks_again_for_thumbnails_and_previews_only() {
+        let mut cache = IconCache::new(HWND::default());
+        let (done, rx) = channel();
+        cache.rx = rx;
+        let path = Path::new("C:\\pf-test-missing.png");
+        let keys: Vec<String> = (0..3).map(|i| format!("ext:.pf-preview{i}")).collect();
+        let answer = |cache: &mut IconCache, k: &str, id: Option<u64>, image: u8| {
+            let id = id.unwrap_or_else(|| cache.pending[&(k.to_string(), 48)].req.id);
+            done.send(Ready {
+                key: k.to_string(),
+                size_px: 48,
+                id,
+                image: Some(Image::solid(1, 1, [image; 3])),
+                calm: None,
+                error: None,
+                still_there: false,
+                source: None,
+                unchanged: false,
+            })
+            .unwrap();
+            cache.drain_results();
+        };
+        // Two thumbnails and a type icon.
+        for (k, icon_only) in keys.iter().zip([false, false, true]) {
+            let key = IconKey::ByExt(k.trim_start_matches("ext:").to_string());
+            cache.get(&key, path, 48, 96, icon_only);
+            answer(&mut cache, k, None, 1);
+        }
+        assert_eq!(cache.recheck_previews(), 2);
+        assert!(!cache.pending.contains_key(&(keys[2].clone(), 48)));
+        // Switched once more before the first answer came: that answer is not taken.
+        let early = cache.pending[&(keys[0].clone(), 48)].req.id;
+        assert_eq!(cache.recheck_previews(), 2);
+        answer(&mut cache, &keys[0], Some(early), 5);
+        assert!(cache.take_replaced().is_empty());
+        // The shell hands out another picture for the first, the same for the second.
+        answer(&mut cache, &keys[0], None, 9);
+        answer(&mut cache, &keys[1], None, 1);
+        let want: HashSet<String> = [format!("{}@48", keys[0])].into();
+        assert_eq!(cache.take_replaced(), want);
+        assert!(cache.pending.is_empty());
+        // A picture that is dropped is no longer asked about.
+        cache.invalidate(&IconKey::ByExt(".pf-preview0".into()));
+        assert_eq!(cache.recheck_previews(), 1);
     }
 
     /// Feedback #290: the shell is asked only about an icon file that is as it was before

@@ -1690,6 +1690,15 @@ impl App {
             tracing::info!(info_tips, "Explorer's pop-up description setting changed");
         }
         self.follow_extensions_setting(false);
+        let icons_only = pecofence_platform::shell_icons::icons_only();
+        if std::mem::replace(&mut self.icons_only, icons_only) != icons_only {
+            let asked = self.ctx.icons.borrow_mut().recheck_previews();
+            tracing::info!(
+                icons_only,
+                asked,
+                "Explorer's always show icons, never thumbnails setting changed: the thumbnails and folder previews are asked again"
+            );
+        }
         self.apply_fonts();
         // Any broadcast that reaches us after the work area moved (taskbar, DPI, resolution
         // races) must re-layout, or every later set_fence_bounds normalizes against a stale
