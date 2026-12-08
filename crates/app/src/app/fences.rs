@@ -271,12 +271,21 @@ impl App {
         if changed.is_empty() {
             return;
         }
+        // A loose area that goes with its last icon while it has the keyboard (its icons
+        // were deleted): 「桌面」 takes it, so the Ctrl+Z that brings them back is heard. It
+        // went to Windows' desktop.
+        let front = desktop::foreground_window();
+        let had_keys = (changed.iter().filter_map(|id| self.fences.get(id)))
+            .any(|w| w.hwnd() == front && w.is_desktop_arranged());
         self.resync_windows();
         // While it had no window, another fence may have grown or moved over its spot.
         for id in changed {
             if self.fences.contains_key(&id) {
                 self.move_out_of_overlap(id);
             }
+        }
+        if let Some(inbox) = self.state.inbox_id().filter(|_| had_keys) {
+            self.give_keyboard(inbox, "the loose area in front went with its last icon");
         }
     }
 

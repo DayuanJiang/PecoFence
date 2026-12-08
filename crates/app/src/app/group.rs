@@ -157,20 +157,33 @@ impl App {
                 // 像桌面一样排列: icons the rectangle selected count as touched (no new-fence
                 // offer for them, as for selected Windows icons).
                 let mut banded = false;
-                for w in self.fences.values().filter(|w| w.is_desktop_arranged()) {
-                    banded |= w.band_desktop_items(rect);
-                    let selected = w.end_desktop_band();
-                    if selected > 0 {
-                        // The press and the release went to Explorer's desktop, which kept
-                        // the keyboard: Delete, F2, Enter or Ctrl+C did nothing to the icons
-                        // (feedback #108). Their fence takes it, as a click on an icon does.
-                        let foreground = window::claim_foreground(w.hwnd());
-                        tracing::info!(
-                            selected,
-                            foreground,
-                            "icons selected on the desktop; their fence takes the keyboard"
-                        );
+                // The loose area that takes the keyboard: 「桌面」 when icons of several
+                // monitors are selected (its Ctrl+C and Delete are for all of them,
+                // `with_loose_selection`).
+                let inbox = self.state.inbox_id();
+                let mut keys: Option<(bool, HWND)> = None;
+                let mut selected = 0;
+                for (id, w) in &self.fences {
+                    if !w.is_desktop_arranged() {
+                        continue;
                     }
+                    banded |= w.band_desktop_items(rect);
+                    let here = w.end_desktop_band();
+                    selected += here;
+                    if here > 0 && keys.is_none_or(|(is_inbox, _)| !is_inbox) {
+                        keys = Some((Some(*id) == inbox, w.hwnd()));
+                    }
+                }
+                if let Some((_, hwnd)) = keys {
+                    // The press and the release went to Explorer's desktop, which kept the
+                    // keyboard: Delete, F2, Enter or Ctrl+C did nothing to the icons
+                    // (feedback #108). Their fence takes it, as a click on an icon does.
+                    let foreground = window::claim_foreground(hwnd);
+                    tracing::info!(
+                        selected,
+                        foreground,
+                        "icons selected on the desktop; their fence takes the keyboard"
+                    );
                 }
                 let touched = banded
                     || !self.fences_touching(rect).is_empty()
@@ -550,6 +563,28 @@ impl App {
     /// Replaces the selection, updating the rings of the fences that joined or left it.
     /// Ends the icon selection in every fence window but `except`, as a click elsewhere on the
     /// Windows desktop does (the fences and the desktop are one view to the user).
+    /// 像桌面一样排列: a rectangle drawn over icons of several monitors selects them in each
+    /// monitor's loose area, and Ctrl+C, Ctrl+X or Delete pressed then is for all of them, as
+    /// on a Windows desktop. `items` of the loose area `fence`, with the icons selected in
+    /// the other areas (a press on a fence ends the selection of every other one, so those
+    /// are of the same rectangle).
+    pub(super) fn with_loose_selection(
+        &self,
+        fence: FenceId,
+        mut items: Vec<ItemId>,
+    ) -> Vec<ItemId> {
+        let host = self.state.host_of(fence);
+        let loose = |id: &FenceId| self.fences.get(id).is_some_and(|w| w.is_desktop_arranged());
+        if loose(&host) {
+            let others = self
+                .fences
+                .iter()
+                .filter(|(id, _)| **id != host && loose(id));
+            items.extend(others.flat_map(|(_, w)| w.selected_items()));
+        }
+        items
+    }
+
     pub(super) fn end_item_selection(&self, except: HWND) {
         for w in self.fences.values() {
             if w.hwnd() != except {

@@ -4683,7 +4683,10 @@ impl App {
                 y,
                 keys,
             } => self.show_item_menu(fence, items, lead, (x, y), keys),
-            Command::ClipboardVerb { fence, items, cut } => self.clipboard_verb(fence, &items, cut),
+            Command::ClipboardVerb { fence, items, cut } => {
+                let items = self.with_loose_selection(fence, items);
+                self.clipboard_verb(fence, &items, cut)
+            }
             Command::Paste { fence } => self.paste_into(fence),
             Command::NewFolder { fence } => self.create_desktop_item(fence, true),
             Command::StepIconSize { fence, larger } => self.step_icon_size(fence, larger),
@@ -4978,7 +4981,10 @@ impl App {
                 fence,
                 items,
                 permanent,
-            } => self.delete_items(fence, &items, permanent),
+            } => {
+                let items = self.with_loose_selection(fence, items);
+                self.delete_items(fence, &items, permanent)
+            }
             Command::DeviceLost => self.recover_device(),
             Command::TogglePeek => self.toggle_peek(),
             Command::EndPeek(reason) => self.end_peek(reason),

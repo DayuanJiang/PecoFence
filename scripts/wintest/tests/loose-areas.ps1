@@ -10,6 +10,8 @@
 #      desktop menu's New > Text Document there, with its name box; the menu's Paste there
 #   H  an icon of the area moved by hand to another cell
 #   M  a rectangle drawn on the second monitor selects the area's icons, Ctrl+C copies them
+#   2  a rectangle drawn over icons of both monitors selects them all: Ctrl+C copies them,
+#      Delete deletes them, Ctrl+Z brings each back to its monitor
 #   B  an icon of the area dragged back to the first monitor's empty desktop
 #   I  an icon of the area dragged into a fence on the second monitor
 #   Z  Ctrl+Z after an icon was let go on the second monitor
@@ -35,6 +37,8 @@
 #   U  the second monitor goes: the area is a fence with its icons on the first; it comes back:
 #      loose in the same cells
 #   L  the area's fence deleted: its icons are in 「桌面」
+#   4  the only icon of an area deleted with Delete (the area's window goes with it): Ctrl+Z
+#      brings it back to its cell on the second monitor
 #   --var Place=left|above   the second monitor to the left of the first, or above it
 #   --var Rec=before|after   with Part=V: the desktop menu's New > Text Document beside a fence
 #                            on the second monitor, recorded for the before / after clip; with
@@ -42,10 +46,10 @@
 # Needs a box whose user is on the console session with two virtual monitors (the second to the
 # right of the first):
 #   WINTEST_NO_RDP=1 run.sh --box <console box> --var First=1920x1080@125 --var Second=1920x1080@100 hyperv/vdd-two-monitors.ps1
-#   WINTEST_NO_RDP=1 run.sh --box <console box> [--var Part=TDFNHMBIZEGA3XQWKRPOCY1SUL] tests/loose-areas.ps1
+#   WINTEST_NO_RDP=1 run.sh --box <console box> [--var Part=TDFNHM2BIZEGA3XQWKRPOCY1SUL4] tests/loose-areas.ps1
 # Where each icon ended goes to shots\loose-areas.tsv.
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'TDFNHMBIZEGA3XQWKRPOCY1SUL' }
+if (-not $Part) { $Part = 'TDFNHM2BIZEGA3XQWKRPOCY1SUL4' }
 . C:\pf\kit\mon2.ps1
 Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -332,6 +336,46 @@ if ($Part -match 'M' -and $MB) {
   [Windows.Forms.Clipboard]::Clear()
   Note 'M' "Ctrl+C after the rectangle copied: $got"
   Check 'M: both icons are selected and Ctrl+C copies them' ($got -eq 'la sel a.la1,la sel b.la1') "copied: $got"
+  [Mon2]::Click($x0, $y0, $false); Start-Sleep -Milliseconds 400
+}
+
+if ($Part -match '2' -and $MB) {
+  Case '2 a rectangle drawn over icons of both monitors'
+  # One icon on each side of the edge the monitors share.
+  $ra = $MA.rect; $rb = $MB.rect; $wkB = $MB.workArea
+  if ($rb.x -ge $ra.x + $ra.w) { $pa = @(($ra.x + $ra.w - 170), ($ra.y + 420)); $pb = @(($rb.x + 170), ($rb.y + 420)) }
+  elseif ($rb.x + $rb.w -le $ra.x) { $pa = @(($ra.x + 170), ($ra.y + 420)); $pb = @(($rb.x + $rb.w - 170), ($rb.y + 420)) }
+  else { $pa = @(($ra.x + 900), ($ra.y + 170)); $pb = @(($rb.x + 900), ($wkB.y + $wkB.h - 220)) }
+  Set-Content -LiteralPath (Join-Path $PfDesk 'la two a.la1') 'x'
+  $t0 = WaitWhere 'la two a.la1'
+  LaDrag $t0.pt[0] $t0.pt[1] $pa[0] $pa[1]
+  $ta = WaitWhere 'la two a.la1'
+  $tb = Loosen 'la two b.la1' $pb
+  ParkMouse
+  $x0 = [math]::Min($ta.pt[0], $tb.pt[0]) - 80; $y0 = [math]::Min($ta.pt[1], $tb.pt[1]) - 90
+  $x1 = [math]::Max($ta.pt[0], $tb.pt[0]) + 80; $y1 = [math]::Max($ta.pt[1], $tb.pt[1]) + 110
+  Log "2 icons $(Fmtw $ta) | $(Fmtw $tb); rectangle $x0,$y0 to $x1,$y1; at its start: $([W]::RootClassAt($x0, $y0))"
+  [Windows.Forms.Clipboard]::Clear()
+  LaDrag $x0 $y0 $x1 $y1
+  ShotAll 'la-2-selected'
+  Chord 0x11 0x43; Start-Sleep -Milliseconds 700
+  $got = Copied
+  [Windows.Forms.Clipboard]::Clear()
+  Check '2: the icons of both monitors are selected and Ctrl+C copies them all' ($ta.kind -eq 'inbox' -and $ta.mon -eq $MA.label -and (OnB $tb $null) -and $got -eq 'la two a.la1,la two b.la1') "copied: $got; $(Fmtw $ta) | $(Fmtw $tb)"
+  [G]::Press(0x2E)
+  $gone = $false
+  for ($i = 0; $i -lt 24 -and -not $gone; $i++) { Start-Sleep -Milliseconds 250; $gone = -not (Test-Path (Join-Path $PfDesk 'la two a.la1')) -and -not (Test-Path (Join-Path $PfDesk 'la two b.la1')) }
+  $left = @('la two a.la1', 'la two b.la1' | Where-Object { Test-Path (Join-Path $PfDesk $_) }) -join ', '
+  Check '2: Delete deletes them all' $gone "still on the desktop: $left; in front: $(Fg)"
+  Start-Sleep -Milliseconds 800
+  Chord 0x11 0x5A
+  $back = $false
+  for ($i = 0; $i -lt 32 -and -not $back; $i++) { Start-Sleep -Milliseconds 250; $back = (Test-Path (Join-Path $PfDesk 'la two a.la1')) -and (Test-Path (Join-Path $PfDesk 'la two b.la1')) }
+  Start-Sleep -Seconds 2
+  $ua = WaitWhere 'la two a.la1' 3; $ub = WaitWhere 'la two b.la1' 3
+  ShotAll 'la-2-undone'
+  Note '2' "copied: $got; deleted: $gone; after Ctrl+Z back on the desktop: $back; $(Fmtw $ua) | $(Fmtw $ub)"
+  Check '2: Ctrl+Z brings them back, each to its monitor and cell' ($back -and $ua -and $ua.kind -eq 'inbox' -and $ua.cell -eq $ta.cell -and (OnB $ub $null) -and $ub.cell -eq $tb.cell) "back: $back; was $(Fmtw $ta) | $(Fmtw $tb); now $(Fmtw $ua) | $(Fmtw $ub)"
   [Mon2]::Click($x0, $y0, $false); Start-Sleep -Milliseconds 400
 }
 
@@ -712,6 +756,27 @@ if ($Part -match 'L' -and $MB) {
   $now = @($names | ForEach-Object { $w = LaWhere $_; "$_ in '$($w.fence)' ($($w.kind))" })
   Note 'L' "deleted '$($a.title)'; $($now -join '; '); areas left: $(@(Areas).Count)"
   Check 'L: the icons of the deleted area are in 「桌面」' ($names.Count -gt 0 -and @($now | Where-Object { $_ -notmatch '\(inbox\)$' }).Count -eq 0 -and @(Areas).Count -eq 0) "$($now -join '; '); areas left: $(@(Areas).Count)"
+}
+
+if ($Part -match '4' -and $MB) {
+  Case '4 the only icon of an area deleted, and Ctrl+Z'
+  foreach ($f in @(Areas)) { foreach ($it in @(PfJson item list --fence $f.id)) { if ($it.path) { Pf item move $it.path --to $fi.id | Out-Null } } }
+  Start-Sleep -Seconds 2
+  # Let go there, the icon is selected and its area has the keyboard.
+  $w0 = Loosen 'la only.la1' (Bare $MB.workArea 120 -120)
+  [G]::Press(0x2E)
+  $gone = $false
+  for ($i = 0; $i -lt 24 -and -not $gone; $i++) { Start-Sleep -Milliseconds 250; $gone = -not (Test-Path (Join-Path $PfDesk 'la only.la1')) }
+  Start-Sleep -Seconds 2
+  $a1 = @(Areas) | Select-Object -First 1
+  $front = Fg
+  Chord 0x11 0x5A
+  $back = $false
+  for ($i = 0; $i -lt 32 -and -not $back; $i++) { Start-Sleep -Milliseconds 250; $back = Test-Path (Join-Path $PfDesk 'la only.la1') }
+  Start-Sleep -Seconds 2
+  $w1 = WaitWhere 'la only.la1' 3
+  Note '4' "let go: $(Fmtw $w0); deleted: $gone, the area's window then: $(Fmt $a1.windowRect), in front: $front; after Ctrl+Z back: $back; $(Fmtw $w1)"
+  Check '4: Delete takes the only icon of the area away with the area''s window, and Ctrl+Z brings it back to its cell on the second monitor' ((OnB $w0 $null) -and $gone -and $a1 -and -not $a1.windowRect -and $back -and (OnB $w1 $null) -and $w1.cell -eq $w0.cell) "let go: $(Fmtw $w0); deleted: $gone; window then: $(Fmt $a1.windowRect); in front then: $front; back: $back; $(Fmtw $w1)"
 }
 
 if ($Part -match 'V' -and $MB) {
