@@ -780,3 +780,5 @@ thumbs-switch      2   ec2    release thumbnails-switch.ps1
 text-keys          1   ec2    release text-keys.ps1
 # Feedback #321, #213, #286: a drag that rests on the pill of a tab that is not shown brings that tab up after the hover delay (from another fence into a folder of that tab, from a tab of the same fence, a pass over the pill, Esc after the switch, a drop on the pill right away; 4 of 8 checks fail on bin-87).
 drag-tab           1   ec2    release drag-tab.ps1
+# Round 2026-12-08: a starter that gives PecoFence a pipe for stderr and does not read it (a launcher, a script). Every log line was also written there by the thread that logged it, and the start stopped after the first 4 KB of lines; now nothing goes to stderr while there is a log file.
+stderr-unread      1   ec2    release stderr-unread.ps1

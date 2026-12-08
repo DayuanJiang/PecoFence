@@ -1,6 +1,6 @@
 //! PecoFence — open-source Fences-style desktop organizer for Windows 11.
 // GUI subsystem: no console window when launched from Explorer. Logs go to a file (see
-// `init_logging`); stderr is still used when a console is attached (e.g. `cargo run`).
+// `init_logging`).
 #![windows_subsystem = "windows"]
 
 mod anchor;
@@ -159,12 +159,17 @@ fn start_log(
 
 /// `RUST_LOG` takes `level` and `target=level` directives, e.g. `pecofence=debug` (default
 /// `info`). `Targets` instead of `EnvFilter` keeps the regex engine out of the binary; span and
-/// field filters are not supported. Output goes to the log file and to stderr; the latter only
-/// shows up when a console is attached. The shareable log (`share_log`) runs beside them.
+/// field filters are not supported. Output goes to the log file. The shareable log
+/// (`share_log`) runs beside it. Nothing goes to stderr while there is a log file: a line
+/// written there is written by the thread that logs it, under the log's lock, and a starter
+/// that gave PecoFence a pipe for stderr and did not read it stopped the start after the
+/// first 4 KB of lines (28 lines), every thread behind the one that waited; one that gave a
+/// file made every line wait for the disk. A program started by Explorer, from a terminal or
+/// by the test kit has no stderr at all (the handle is 0). Without a log folder the lines
+/// still go to stderr, the only place left.
 fn init_logging(instance: Option<&str>) {
     use pecofence_core::brand;
     use tracing_subscriber::filter::Targets;
-    use tracing_subscriber::fmt::writer::MakeWriterExt;
     use tracing_subscriber::prelude::*;
     let filter = std::env::var("RUST_LOG")
         .ok()
@@ -195,7 +200,7 @@ fn init_logging(instance: Option<&str>) {
                 .with(
                     tracing_subscriber::fmt::layer()
                         .with_ansi(false)
-                        .with_writer(file.and(std::io::stderr)),
+                        .with_writer(file),
                 )
                 .with(share)
                 .with(filter)
@@ -315,6 +320,14 @@ fn main() -> Result<()> {
     let _log = LogWritten;
     for note in std::mem::take(&mut *LOG_START_NOTES.lock().unwrap_or_else(|e| e.into_inner())) {
         tracing::info!(%note, "log file: the last run's log was not put aside by a rename (a program holds it, or the run before is still ending)");
+    }
+    {
+        use std::os::windows::io::AsRawHandle;
+        let given = !std::io::stderr().as_raw_handle().is_null();
+        tracing::debug!(
+            given,
+            "stderr of the starter: no log line goes there, the log file has them"
+        );
     }
     install_panic_hook();
     if let Some(dir) = log_dir() {
