@@ -276,6 +276,17 @@ impl FenceViewState {
         tracing::trace!(target: "pecofence::height_step", %fence, w, h, "height step");
     }
 
+    /// The height animation that runs is one that sizes the fence's window and the shadow's
+    /// once (`FenceWindow::on_frame` decides the same for the fence's window at every step):
+    /// the lower edge alone moves, at this width, and the fence pushes no other.
+    pub(super) fn height_once(&self) -> bool {
+        sizes_once()
+            && self.height_animating()
+            && !self.anim_upward
+            && self.roll_anim.as_ref().is_none_or(|a| a.width.is_none())
+            && !self.behavior.pushes(self.hwnd)
+    }
+
     /// The window's rectangle; while a height animation keeps the window larger than the fence
     /// (`FenceWindow::on_frame`), the part of it that shows.
     pub(super) fn shown_rect(&self) -> RECT {
@@ -391,9 +402,16 @@ impl FenceViewState {
             }))
         });
         self.shadow.keep_upload(tallest);
-        // The fence's window keeps its size through this animation: the shadow's too.
-        self.shadow
-            .keep_size(self.behavior.step_height(self.hwnd).is_some());
+        // The fence's window keeps its size through this animation: the shadow's too, at the
+        // height it has at the taller end (the one it has now, or the one it lands with).
+        let fixed = self.height_once().then(|| {
+            let now = window::window_rect(self.shadow.hwnd());
+            let end = self.height_target_px().map_or(0, |t| {
+                t - self.plate_inset_px + self.square_top_px() + self.shadow.pad_px(self.dpi) * 2
+            });
+            (now.bottom - now.top).max(end)
+        });
+        self.shadow.keep_size(fixed);
         let started = Instant::now();
         self.shadow.update(r, self.dpi);
         let now = Instant::now();
@@ -1277,7 +1295,13 @@ impl FenceViewState {
         });
         // A fence that gets smaller: its shadow sets out a frame before the plate does
         // (`shadow_step_rect`), so the first step finds no shadow standing below the plate.
-        if to_h < cur_h || to_w.is_some_and(|w| w < cur_w) {
+        // Where the animation sizes its windows once (`height_once`) the first step does it:
+        // the shadow's window keeps its height there and only its picture changes, and a new
+        // picture in a window that keeps its size is on screen with the plate's step of the
+        // same frame (a new size takes a frame longer, which is why the present for a size per
+        // step is made here, a frame ahead). Made here as well, the shadow lost its lower band
+        // two refreshes before the plate moved (every picture of a roll-up at 1/100 speed).
+        if (to_h < cur_h || to_w.is_some_and(|w| w < cur_w)) && !self.height_once() {
             self.update_shadow_now();
         }
         // Chevron angle (and anything else reading the roll progress) moves with the height:

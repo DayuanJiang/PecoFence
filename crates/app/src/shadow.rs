@@ -718,7 +718,7 @@ pub struct ShadowWindow {
     canvas: Option<LayeredImage>,
     /// While `keep` holds: the window keeps the size of the section's whole room and only its
     /// picture changes from frame to frame (`keep_size`); and the window has that size now.
-    fixed: bool,
+    fixed: Option<i32>,
     roomy: bool,
     /// The frame outside a fence's edges (`set_grab_target`); none for a notice's shadow.
     grab: Rc<RefCell<Option<GrabEdges>>>,
@@ -824,7 +824,7 @@ impl ShadowWindow {
             cut: None,
             last_cut: None,
             canvas: None,
-            fixed: false,
+            fixed: None,
             roomy: false,
         })
     }
@@ -861,7 +861,7 @@ impl ShadowWindow {
         self.keep = tallest_body;
         if tallest_body.is_none() {
             self.canvas = None;
-            self.fixed = false;
+            self.fixed = None;
             // The window still has the animation's size: the next `update` gives it the
             // shadow's own, also for the body it showed last.
             if std::mem::take(&mut self.roomy) {
@@ -870,13 +870,15 @@ impl ShadowWindow {
         }
     }
 
-    /// With `keep_upload`: the shadow window takes the size of the tallest body once and keeps
-    /// it while the height animates; the frames change its picture only (the rows below the
-    /// shadow are clear). For a fence whose own window keeps its size through the animation:
-    /// a window that changes its size at every frame makes Windows find the window under the
-    /// pointer anew at every frame (`LayeredImage::present_in_room`).
-    pub fn keep_size(&mut self, on: bool) {
-        self.fixed = on && self.keep.is_some();
+    /// With `keep_upload`: the shadow window is `window_h` px tall while the height animates,
+    /// the height its window has at the taller end of the animation; the frames change its
+    /// picture only (the rows below the shadow are clear). For a fence whose own window keeps
+    /// its size through the animation: a window that changes its size makes Windows find the
+    /// window under the pointer anew each time (`LayeredImage::present_in_room`). A fence that
+    /// gets smaller starts with its shadow's window at that height already, so its shadow
+    /// asks nothing of Windows until the animation has landed.
+    pub fn keep_size(&mut self, window_h: Option<i32>) {
+        self.fixed = window_h.filter(|_| self.keep.is_some());
     }
 
     pub fn ring(&self) -> Option<SelectionRing> {
@@ -1031,9 +1033,9 @@ impl ShadowWindow {
             tpl.restretch(w, prev_h, h, section.pixels_mut());
             let written = started.elapsed();
             let (hwnd, x, y) = (self.window.hwnd(), body.left - pad, body.top - pad);
-            let presented = if self.fixed {
+            let presented = if let Some(window_h) = self.fixed {
                 self.roomy = true;
-                section.present_in_room(hwnd, x, y, self.alpha, shown_rows)
+                section.present_in_room(hwnd, x, y, self.alpha, shown_rows, window_h)
             } else {
                 self.roomy = false;
                 section.present_top(hwnd, x, y, self.alpha, shown_rows)
@@ -1146,11 +1148,11 @@ impl ShadowWindow {
         };
         let copied = started.elapsed();
         let fixed = self.fixed;
-        self.roomy = fixed;
+        self.roomy = fixed.is_some();
         let presented = upload.and_then(|mut up| {
             let (hwnd, x, y) = (self.window.hwnd(), body.left - pad, body.top - pad);
-            let done = if fixed {
-                up.present_in_room(hwnd, x, y, self.alpha, shown_rows)
+            let done = if let Some(window_h) = fixed {
+                up.present_in_room(hwnd, x, y, self.alpha, shown_rows, window_h)
             } else {
                 up.present_top(hwnd, x, y, self.alpha, shown_rows)
             };

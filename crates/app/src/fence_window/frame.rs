@@ -300,10 +300,15 @@ impl FrameHandle {
                 b.set_step_height(hwnd, Some((h, shrinks)));
                 // A step of the same height draws nothing new, as a window that keeps its size
                 // gets no WM_SIZE.
-                if was.map(|(shown, _)| shown) != Some(h)
-                    && let Some(v) = self.view.borrow_mut().as_mut()
-                {
-                    v.height_step_draw(w, h);
+                if let Some(v) = self.view.borrow_mut().as_mut() {
+                    if was.map(|(shown, _)| shown) != Some(h) {
+                        v.height_step_draw(w, h);
+                    }
+                    // The first step: from here on the shadow ends straight under the plate
+                    // (`update_shadow_now`), also while the height is still the one at rest.
+                    if was.is_none() {
+                        v.update_shadow_now();
+                    }
                 }
                 // The window's one new size comes after the step's picture and right after the
                 // shadow's (the end of `height_step_draw`): Windows looks for the window under
