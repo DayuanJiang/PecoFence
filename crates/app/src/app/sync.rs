@@ -1092,6 +1092,7 @@ impl App {
             })
             .collect();
         self.route_to_menu_monitor(&added);
+        self.name_what_the_desktop_menu_made(&added);
         if all {
             self.refresh_portals();
         } else {

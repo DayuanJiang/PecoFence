@@ -658,23 +658,104 @@ impl App {
             self.set_roll(host, false);
         }
         let moved = self.move_items_placed(&new, fence, None);
-        // What 新建 makes is empty; an empty file pasted with the menu gets the box too (accepted).
-        let fresh = |id: &ItemId| {
-            self.state
-                .item(*id)
-                .and_then(|it| it.path().map(PathBuf::from))
-                .is_some_and(|p| {
-                    std::fs::read_dir(&p).map_or_else(
-                        |_| std::fs::metadata(&p).is_ok_and(|m| m.len() == 0),
-                        |mut d| d.next().is_none(),
-                    )
-                })
-        };
-        if moved > 0 && new.len() == 1 && fresh(&new[0]) {
+        if moved > 0 && new.len() == 1 && self.made_by_new(new[0]) {
             self.refresh_fence(fence);
             self.begin_item_rename(fence, new[0]);
         }
         self.schedule_save();
+    }
+
+    /// Whether the item is as 新建 makes one: an empty folder, or a file that holds what
+    /// Windows starts its kind with (nothing for a text document, the kind's starting bytes,
+    /// a copy of its template). A file pasted with the menu that holds just that gets the
+    /// name box too (accepted for feedback #207).
+    fn made_by_new(&self, id: ItemId) -> bool {
+        use pecofence_platform::shell_new::{NewContent, new_kinds};
+        let Some(path) = (self.state.item(id)).and_then(|it| it.path().map(PathBuf::from)) else {
+            return false;
+        };
+        if let Ok(mut entries) = std::fs::read_dir(&path) {
+            return entries.next().is_none();
+        }
+        let Ok(len) = std::fs::metadata(&path).map(|m| m.len()) else {
+            return false;
+        };
+        if len == 0 {
+            return true;
+        }
+        // A template is a few kilobytes; nothing larger is read for the comparison.
+        let ext = (path.extension()).map(|e| format!(".{}", e.to_string_lossy()));
+        let kind = (new_kinds().into_iter()).find(|k| {
+            ext.as_deref()
+                .is_some_and(|e| k.ext.eq_ignore_ascii_case(e))
+        });
+        let starts_as = match kind.map(|k| k.content) {
+            Some(NewContent::Data(bytes)) => Some(bytes),
+            Some(NewContent::Template(from)) => std::fs::read(from).ok(),
+            Some(NewContent::Empty) | None => None,
+        };
+        starts_as.is_some_and(|bytes| {
+            bytes.len() as u64 == len && std::fs::read(&path).is_ok_and(|have| have == bytes)
+        })
+    }
+
+    /// GitHub #314: what the desktop's own menu makes with 新建 has its name in edit at once,
+    /// as on a Windows desktop, wherever it lands: in 「桌面」, in the fence a rule files it in.
+    /// (On a monitor without 「桌面」 `route_to_menu_monitor` has done it.) Windows' own name
+    /// box does not open while its icons are hidden, and the fences opened one only for what
+    /// their own menu made. Within `MENU_PLACE_FOR` of a right-click on the bare desktop,
+    /// for one new item that is as 新建 makes it; the place of a drop is no such click.
+    pub(super) fn name_what_the_desktop_menu_made(&mut self, added: &[PathBuf]) {
+        let Some((until, _)) = self.desktop_menu_at else {
+            return;
+        };
+        if Instant::now() >= until || self.desktop_drop_at.is_some() {
+            return;
+        }
+        let desktops = [shell::user_desktop(), shell::public_desktop()];
+        let new: Vec<ItemId> = added
+            .iter()
+            .filter(|p| desktops.iter().flatten().any(|d| p.parent() == Some(d)))
+            .filter_map(|p| self.state.item_id_for_path(p))
+            .collect();
+        let [item] = new[..] else {
+            return;
+        };
+        let fence = (self.state.fences().iter())
+            .find(|f| f.items.iter().any(|r| r.item_id == item))
+            .map(|f| f.id);
+        let as_new = self.made_by_new(item);
+        let Some(fence) = fence.filter(|_| as_new) else {
+            tracing::info!(
+                as_new,
+                in_a_fence = fence.is_some(),
+                "a new desktop item after the desktop menu: no name box (not as 新建 makes one, or in no fence)"
+            );
+            return;
+        };
+        // 「桌面」 with free places gives the icon its cell under the click first
+        // (`Command::DesktopCellsPlaced`): the box opens on the icon's place then.
+        let waits_for_cell = (self.state.fence(fence))
+            .is_some_and(|f| f.free_placement && f.desktop_layout)
+            && self.state.portal_path(fence).is_none();
+        tracing::info!(
+            %fence,
+            waits_for_cell,
+            "the desktop menu's 新建 made an item: its name box opens where it landed"
+        );
+        if waits_for_cell {
+            self.name_box_due = Some((fence, item, Instant::now()));
+            return;
+        }
+        // The click is used up by this item.
+        self.desktop_menu_at = None;
+        // A rolled fence opens, as a click on it would, so the new icon and its name box show.
+        let host = self.state.host_of(fence);
+        if self.fences.get(&host).is_some_and(|w| w.is_rolled()) {
+            self.set_roll(host, false);
+        }
+        self.refresh_fence(fence);
+        self.begin_item_rename(fence, item);
     }
 
     /// Moves portal items out to the real desktop and routes them into `to` once they appear.

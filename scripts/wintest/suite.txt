@@ -239,6 +239,8 @@ polish-undo-C      1   ec2    debug   polish-undo.ps1                --var Part=
 polish-undo-D      1   ec2    release polish-undo.ps1                --var Part=D
 polish-undo-E      1   ec2    release polish-undo.ps1                --var Part=E
 polish-rename      1   ec2    release polish-rename.ps1
+# GitHub #314: what 新建 makes has its name in edit at once, by every way and in every place: a fence's own menu and Ctrl+Shift+N (a plain fence, a folder fence), and the desktop's own menu (「桌面」 arranged like the desktop with and without 自由摆放, a plain 「桌面」, a rule that takes the file into a fence, one that is rolled up); Enter or a click elsewhere keeps the typed name and the item is selected, Esc keeps the default name; the menu's 粘贴 opens no box.
+new-rename         4   ec2    release gh314-new-rename.ps1
 rename-in-use-207  1   ec2    release 207-rename-in-use.ps1
 polish-drop        2   ec2    release polish-drop.ps1
 stress-dndin       3   ec2    release stress-dndin.ps1
