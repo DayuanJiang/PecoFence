@@ -964,6 +964,17 @@ fn delete_word_back(edit: EditHandle) {
 unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, refdata: usize) -> LRESULT {
     // SAFETY: refdata is the `KeyHandler` fn pointer registered in `create`.
     unsafe {
+        // Ctrl+Backspace while an input method composes a word: the key is the input method's.
+        // One that hands it on gets no word deleted from the text behind its letters, in a
+        // note or in a name box; the character the control makes of the key is refused below.
+        if msg == WM_KEYDOWN as u32
+            && wparam.0 == VK_BACK as usize
+            && GetKeyState(VK_CONTROL) < 0
+            && crate::ime::composing(hwnd)
+        {
+            tracing::debug!("edit: Ctrl+Backspace while an input method composes: nothing is deleted");
+            return DefSubclassProc(hwnd, msg, wparam, lparam);
+        }
         if msg == WM_KEYDOWN as u32 && refdata != 0 {
             let handler: KeyHandler = core::mem::transmute::<usize, KeyHandler>(refdata);
             let handled = handler(wparam.0 as u32);

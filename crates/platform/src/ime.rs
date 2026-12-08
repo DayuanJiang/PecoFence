@@ -34,6 +34,21 @@ pub fn key_taken(hwnd: HWND, lparam: isize) -> u32 {
     }
 }
 
+/// Whether an input method is composing a word in `hwnd` (letters typed and not yet put into
+/// the text).
+pub fn composing(hwnd: HWND) -> bool {
+    // SAFETY: plain FFI calls; the context is released before returning.
+    unsafe {
+        let himc = ImmGetContext(hwnd);
+        if himc == 0 {
+            return false;
+        }
+        let open = ImmGetCompositionStringW(himc, GCS_COMPSTR, std::ptr::null_mut(), 0) > 0;
+        let _ = ImmReleaseContext(hwnd, himc);
+        open
+    }
+}
+
 /// Drops the composition `hwnd` has open, with nothing committed. False when the window has
 /// no input context or the input method refused.
 pub fn cancel_composition(hwnd: HWND) -> bool {

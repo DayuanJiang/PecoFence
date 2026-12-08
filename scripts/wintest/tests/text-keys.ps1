@@ -8,6 +8,9 @@
 #                   plain line joins the line before. Ctrl+Z brings the word back.
 #   Ctrl+Delete     what stands up to the start of the next word goes (Windows' own, as before)
 #   Ctrl+Left / Right, Ctrl+Shift+Left, Ctrl+A   Windows' own, as before
+#   While an input method composes a word (Microsoft Pinyin, letters typed and not yet put into
+#   the text), Ctrl+Backspace deletes nothing of the text behind the letters: the key is the
+#   input method's. Left out with a log line on a box whose input method does not compose.
 # The text and the caret are read from the box's control: "alpha |beta" is a caret before beta,
 # "[alpha]" a selection, " / " a line break.
 trap { PfTrap $_; continue }
@@ -88,6 +91,7 @@ New-Item -ItemType Directory -Force C:\pf\run\kxdir | Out-Null
 Set-Content 'C:\pf\run\kxdir\kf one.txt' 'x'
 Pf fence create --title Fold --portal C:\pf\run\kxdir --rect '120,400,320,200' | Out-Null
 Pf fence create --tool note --title N1 --text 'alpha beta, gamma' --rect '500,120,360,240' | Out-Null
+Pf fence create --tool note --title N3 --text 'gamma delta' --rect '500,400,360,200' | Out-Null
 Pf fence create --tool note --title N2 --text "first line here$([char]10)[ ] milk eggs$([char]10)last" --rect '900,120,360,240' | Out-Null
 Start-Sleep -Seconds 2
 
@@ -120,6 +124,28 @@ $want = @(
   'first line here|'
 )
 Check 'to-do note: Ctrl+Backspace stops at the start of a line, then takes the line break, a to-do''s words, its check box, and the line break before it' (($seen -join ' >> ') -eq ($want -join ' >> ')) ($seen -join ' >> ')
+[G]::Press(0x1B); Start-Sleep -Milliseconds 500
+
+Case 'a note while an input method composes'
+$r = (FenceGet 'N3').windowRect
+[G]::Click([int]($r.x + 60), [int]($r.y + 50)); Start-Sleep -Milliseconds 800
+Chord 0x11 0x23; Start-Sleep -Milliseconds 200
+$l0 = [L]::Layout()
+for ($i = 0; $i -lt 3 -and [L]::Layout() -notmatch '0804$'; $i++) { [G]::KeyDown(0x5B); [G]::Press(0x20); [G]::KeyUp(0x5B); Start-Sleep -Milliseconds 1200 }
+$l1 = [L]::Layout()
+# b, a, o by their scan codes, as a keyboard sends them: the input method composes "bao".
+foreach ($k in @(@(0x42, 0x30), @(0x41, 0x1E), @(0x4F, 0x18))) { [L]::ScanKey($k[0], $k[1], $false); Start-Sleep -Milliseconds 40; [L]::ScanKey($k[0], $k[1], $true); Start-Sleep -Milliseconds 150 }
+Start-Sleep -Milliseconds 700; $c0 = St
+Shot 'ime-composing'
+Chord 0x11 0x08; Start-Sleep -Milliseconds 400; $c1 = St
+[G]::Press(0x20); Start-Sleep -Milliseconds 1000; $c2 = St
+for ($i = 0; $i -lt 3 -and [L]::Layout() -match '0804$'; $i++) { [G]::KeyDown(0x5B); [G]::Press(0x20); [G]::KeyUp(0x5B); Start-Sleep -Milliseconds 1200 }
+$composed = $l1 -match '0804$' -and $c2 -match '[\u4e00-\u9fff]'
+if ($composed) {
+  Check 'note: Ctrl+Backspace while the input method composes deletes nothing of the text, and Space then puts the word in' ($c0 -match '^gamma delta' -and $c1 -match '^gamma delta' -and $c2 -match '^gamma delta[\u4e00-\u9fff]+\|$') "$c0 -> $c1 -> $c2"
+} else {
+  Log "the box's input method does not compose: the check is left out. layout $l0 > $l1; $c0 -> $c1 -> $c2"
+}
 [G]::Press(0x1B); Start-Sleep -Milliseconds 500
 
 Case 'the name box of an icon'
