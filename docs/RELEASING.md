@@ -135,7 +135,10 @@ separate migration.
 
 The Microsoft Store package is built locally with `./scripts/make-msix.ps1`
 and uploaded in Partner Center, see
-[STORE.md](STORE.md).
+[STORE.md](STORE.md). The release workflow does not build it. From 0.5.6 on the script
+needs four exes (`pecofence-shell.exe` too, beside `pecofence.exe`, `pecofence-watchdog.exe`
+and `pecofence-cli.exe`): with `-SkipBuild` put all four from the released ZIP into
+`target/package/release`. Its `-TestSign` needs an interactive session (it fails over ssh).
 
 ## Config JSON Schema on the website
 

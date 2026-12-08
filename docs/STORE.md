@@ -28,9 +28,17 @@ package after certification, so no code-signing certificate is needed.
 ./scripts/make-msix.ps1 -TestSign    # also writes a self-signed copy for local installs
 ```
 
-Requires the Windows SDK (`winget install Microsoft.WindowsSDK.10.0.26100`) and Python
-with Pillow. The package version is `<Cargo.toml version>.0`; the Store requires the
-fourth part to be 0.
+Requires the Windows SDK (`winget install Microsoft.WindowsSDK.10.0.26100`), Python
+with Pillow, and cargo (the licence notices are read with `cargo metadata`). The package
+version is `<Cargo.toml version>.0`; the Store requires the fourth part to be 0.
+`-Version 0.5.6` sets it without a version commit.
+
+With `-SkipBuild` the script takes four exes from `<TargetDir>/release`: `pecofence.exe`,
+`pecofence-watchdog.exe`, `pecofence-shell.exe` (the shell helper, from 0.5.6 on) and
+`pecofence-cli.exe`; without one of them it stops at the copy. `-TestSign` needs an
+interactive session: over ssh `New-SelfSignedCertificate` and `signtool` with a `.pfx` are
+refused (NTE_PERM). The release workflow on GitHub makes the ZIP and the setup only, never
+this package.
 
 Local install test: import `dist/pecofence-test-signing.cer` into
 `Cert:\LocalMachine\TrustedPeople` (administrator), then
@@ -44,6 +52,17 @@ PecoFence first; both builds share the single-instance mutex.
   the MSVC runtime statically (`+crt-static`); verify with a dependency scan before
   uploading that only `api-ms-win-crt-*` (Universal CRT, part of Windows) and system DLLs
   remain.
+- The Windows App Certification Kit (10.0.26100.7705) on the package of 0.5.6, a test-signed
+  copy on build 26100 (2026-12-09): overall PASS. Two optional items fail: "One package
+  should not define more than one app in the manifest", new with the second Application
+  (see "If certification refuses the second Application" below), and "references to process
+  launch APIs and blocked executables", which the package of 0.5.5 has as well. The kit's
+  "High-DPI support" warned about `pecofence-cli.exe` once that was an Application of its
+  own (overall WARNING); the exe says PerMonitorV2 in its manifest since
+  (`crates/app/build.rs`), which changes nothing for a program without a window. Run it
+  elevated in an interactive session: `appcert.exe reset`, then `appcert.exe test
+  -appxpackagepath <msix> -reportoutputpath <xml>`; it takes under a minute and starts no
+  program of the package.
 
 ## Behavior differences in the packaged build
 
@@ -162,6 +181,24 @@ the update. In this order, each step on fresh snapshots where it says so:
 12. Install again, a sign-in before PecoFence was opened: whether the task that was left
     starts it, and what Windows reports for the switch then. After the first start: registered.
 13. Last, on a PC with many startup programs (27 to 46 s today): the seconds to the fences.
+
+### If certification refuses the second Application
+
+The package has two Application entries because Windows takes one execution alias extension
+per Application, and the sign-in task needs an alias of `pecofence.exe` beside the one of
+`pecofence-cli.exe`. The Windows App Certification Kit notes that as an optional item ("One
+package should not define more than one app in the manifest"); optional items do not decide
+a desktop app's onboarding, and Store packages with several Applications exist (Python's
+has four). Should a flight's certification object all the same, the way back to one
+Application, not built: the main program's alias and the entry `PecoFenceCli` go, the CLI's
+alias returns to the Application `PecoFence` as in 0.5.5, and the sign-in task's action
+becomes that alias with a new command of the command line program that starts
+`pecofence.exe --autostart` from the package and ends at once. A console program started
+by the Task Scheduler gets a console window: with a command that returns at once it was a
+window of size zero for 16 to 760 ms in the stand-in runs of 2026-12-09 (the published 0.5.5,
+`pecofence-cli --version` as the task's action), and a start through the CLI is the
+application `PecoFence` as well. What the flight would have to show again then: no window
+at a sign-in, and the task's rows of the list above.
 
 ## Submission checklist (Partner Center)
 

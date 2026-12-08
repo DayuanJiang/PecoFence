@@ -85,9 +85,18 @@ fn link_options(out_dir: &Path) {
     }
     // The helper too: the property sheets and the boxes other programs' menu commands show in
     // it are themed as they were inside the app.
-    if package == "pecofence" || package == "pecofence-shell" {
+    // The command line program says that it is DPI-aware. It has no window, so nothing changes
+    // for it; the Store package lists it as an Application of its own (its execution alias),
+    // and the Windows App Certification Kit warns about an Application that neither says so
+    // in its manifest nor calls the DPI-awareness functions, as pecofence.exe does at its start.
+    let embedded = match package.as_str() {
+        "pecofence" | "pecofence-shell" => Some(APP_MANIFEST),
+        "pecofence-cli" => Some(CLI_MANIFEST),
+        _ => None,
+    };
+    if let Some(text) = embedded {
         let manifest = out_dir.join("pecofence.manifest");
-        std::fs::write(&manifest, APP_MANIFEST).expect("write manifest");
+        std::fs::write(&manifest, text).expect("write manifest");
         println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
         println!(
             "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
@@ -106,6 +115,17 @@ const APP_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="y
   <asmv3:application>
     <asmv3:windowsSettings xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">
       <heapType>SegmentHeap</heapType>
+    </asmv3:windowsSettings>
+  </asmv3:application>
+</assembly>
+"#;
+
+const CLI_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
+  <asmv3:application>
+    <asmv3:windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
     </asmv3:windowsSettings>
   </asmv3:application>
 </assembly>
