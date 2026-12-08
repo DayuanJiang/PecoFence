@@ -2167,6 +2167,11 @@ pub fn prepare_text(
         .name("pecofence-text-layout".into())
         .spawn(move || {
             let started = std::time::Instant::now();
+            // A DirectWrite factory of this thread's own: while it waits for a font's file
+            // here, the shared factory's lock is free for the UI thread's texts.
+            let own_factory = windows_canvas::isolate_text_on_this_thread()
+                .map_err(|error| tracing::warn!(%error, "text: no DirectWrite factory of its own for the texts' thread; it uses the shared one"))
+                .is_ok();
             let titles =
                 FenceChrome::build_title_fonts(fonts.title_face.as_deref(), fonts.title_weight);
             let (family, size, weight) = &fonts.label;
@@ -2182,6 +2187,7 @@ pub fn prepare_text(
             tracing::info!(
                 texts = first.len(),
                 ms = started.elapsed().as_secs_f32() * 1000.0,
+                own_factory,
                 "text: the fences' titles laid out on a thread of their own"
             );
             done();
