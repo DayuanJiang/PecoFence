@@ -99,10 +99,16 @@ if ($onEc2 -or (Test-Path -LiteralPath (Join-Path $PfDesk 'EC2 Feedback.url'))) 
       Log "desktop: Windows' desktop still listed $($stale.Count) files that are gone (its file change notices were held back by an earlier job's process that died inside a file operation): resumed and refreshed"
       [DeskIcons]::Refresh(); Start-Sleep -Milliseconds 800
     }
-    $cx = [int](([DeskIcons]::Spacing() -split ',')[0])
+    $cx = [int](([DeskIcons]::Spacing() -split ',')[0]); $cy = [int]((([DeskIcons]::Spacing() -split ',')[1] -split ' ')[0])
     $far = @([DeskIcons]::List() | Where-Object { [int](($_ -split '\|')[1]) -ge $cx })
-    if ($far.Count -and -not ([DeskIcons]::Flags() -band 1)) {
-      Log "desktop: Windows' icons an earlier job left out of the first column are packed again: $(($far | ForEach-Object { ($_ -split '\|')[3] }) -join ', ')"
+    # And a first column with an empty cell in it (2026-12-08: on ec2-9 the Recycle Bin stood at the
+    # column's foot, on ec2-2 the column began one cell down, and offer-rectangle's case I, which
+    # draws below the lowest of Windows' icons, failed there and passed on the image's layout).
+    $ys = @([DeskIcons]::List() | ForEach-Object { [int](($_ -split '\|')[2]) } | Sort-Object)
+    $gap = $false
+    for ($i = 0; $i -lt $ys.Count; $i++) { if ($ys[$i] - $(if ($i) { $ys[$i - 1] } else { -$cy / 2 }) -gt $cy * 1.5) { $gap = $true } }
+    if (($far.Count -or $gap) -and -not ([DeskIcons]::Flags() -band 1)) {
+      Log "desktop: Windows' icons an earlier job left out of the first column or with an empty cell between them are packed again: $(([DeskIcons]::List() | ForEach-Object { ($_ -split '\|')[3] + ' ' + ($_ -split '\|')[1] + ',' + ($_ -split '\|')[2] }) -join '; ')"
       [DeskIcons]::SetFlags(1, 1) | Out-Null; Start-Sleep -Milliseconds 700
       [DeskIcons]::SetFlags(1, 0) | Out-Null; Start-Sleep -Milliseconds 300
     }
