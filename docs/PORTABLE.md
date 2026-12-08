@@ -15,7 +15,7 @@ Windows 10 1809 or later, or Windows 11 (x64), and Microsoft Edge WebView2 Runti
 
 Right-click the tray icon to open Settings or exit. Under General, choose your
 display language: English, Simplified/Traditional Chinese, Japanese, Korean,
-German, French, Spanish, Portuguese (Brazil), Russian, Italian or Follow system.
+German, French, Spanish, Portuguese (Brazil), Russian, Italian, Turkish or Follow system.
 
 By default, settings are saved in `%APPDATA%\PecoFence\config.json`. Launch with
 `--portable` to use a `config` folder beside the executable.

@@ -130,7 +130,7 @@ pub struct RunEnv {
     /// `PECOFENCE_FENCE`: the fence's id.
     pub fence: String,
     /// `PECOFENCE_LANGUAGE`: PecoFence's display language (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`,
-    /// `de`, `fr`, `es`, `pt-BR`, `ru` or `it`).
+    /// `de`, `fr`, `es`, `pt-BR`, `ru`, `it` or `tr`).
     pub language: &'static str,
 }
 
