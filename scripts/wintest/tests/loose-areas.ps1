@@ -341,10 +341,12 @@ if ($Part -match 'M' -and $MB) {
 
 if ($Part -match '2' -and $MB) {
   Case '2 a rectangle drawn over icons of both monitors'
-  # One icon on each side of the edge the monitors share.
-  $ra = $MA.rect; $rb = $MB.rect; $wkB = $MB.workArea
-  if ($rb.x -ge $ra.x + $ra.w) { $pa = @(($ra.x + $ra.w - 170), ($ra.y + 420)); $pb = @(($rb.x + 170), ($rb.y + 420)) }
-  elseif ($rb.x + $rb.w -le $ra.x) { $pa = @(($ra.x + 170), ($ra.y + 420)); $pb = @(($rb.x + $rb.w - 170), ($rb.y + 420)) }
+  # One icon on each side of the edge the monitors share, low on the screens: the first
+  # columns of 「桌面」 hold other icons higher up, and the rectangle is for these two only.
+  $ra = $MA.rect; $rb = $MB.rect; $wkA = $MA.workArea; $wkB = $MB.workArea
+  $low = [math]::Min($wkA.y + $wkA.h, $wkB.y + $wkB.h) - 230
+  if ($rb.x -ge $ra.x + $ra.w) { $pa = @(($ra.x + $ra.w - 170), $low); $pb = @(($rb.x + 170), $low) }
+  elseif ($rb.x + $rb.w -le $ra.x) { $pa = @(($ra.x + 170), $low); $pb = @(($rb.x + $rb.w - 170), $low) }
   else { $pa = @(($ra.x + 900), ($ra.y + 170)); $pb = @(($rb.x + 900), ($wkB.y + $wkB.h - 220)) }
   Set-Content -LiteralPath (Join-Path $PfDesk 'la two a.la1') 'x'
   $t0 = WaitWhere 'la two a.la1'

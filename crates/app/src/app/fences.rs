@@ -284,8 +284,15 @@ impl App {
                 self.move_out_of_overlap(id);
             }
         }
-        if let Some(inbox) = self.state.inbox_id().filter(|_| had_keys) {
-            self.give_keyboard(inbox, "the loose area in front went with its last icon");
+        // (Claimed as after a rectangle drawn on the desktop: the window of 「桌面」 is its icons
+        // only, and `give_keyboard` takes the bare desktop between them for a window over it.)
+        let inbox = self.state.inbox_id().filter(|_| had_keys);
+        if let Some(w) = inbox.and_then(|id| self.fences.get(&id)) {
+            let got = window::claim_foreground(w.hwnd());
+            tracing::debug!(
+                got,
+                "the loose area in front went with its last icon: 「桌面」 takes the keyboard"
+            );
         }
     }
 
