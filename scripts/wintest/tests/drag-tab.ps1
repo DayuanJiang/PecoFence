@@ -11,6 +11,8 @@
 #   E  a drop on the pill right away lands in that tab, as before
 #   F  a file dragged out of another program (a window of the steps that starts a drag of a file,
 #      as File Explorer does): the tab comes up and the file lands in it
+#   G  a rolled-up fence with tabs: it opens under the drag, and the drag resting on the pill of
+#      the other tab then brings that tab up
 # The tabs' places and the tab shown come from the test script's dump lines.
 trap { PfTrap $_; continue }
 Add-Type @'
@@ -129,8 +131,26 @@ Creep $to[0] $to[1] $e[0] $e[1]; Start-Sleep -Milliseconds 600
 [DtMouse]::Up(); Start-Sleep -Milliseconds 2500
 Check 'F a file dragged out of another program''s window: TabB comes up under it, and the file lands in TabB' ([bool]$sw -and $ms -ge 0 -and (Names 'TabB') -match 'ext one') "the source's window: $([bool]$sw); TabB shown after $ms ms; TabB: $(Names 'TabB'); shown: $(Shown)"
 if ($sp) { Stop-Process -Id $sp.Id -Force -ErrorAction SilentlyContinue }
+
+Case 'G a rolled-up fence with tabs'
+Show 'TabA'
+Pf fence roll TabA | Out-Null; Start-Sleep -Milliseconds 1500
+ParkMouse 300 500; Start-Sleep -Milliseconds 600
+$d0 = DumpOf 'TabA'; $h0 = $d0.b - $d0.t
+$p = Grab 'Src' 'dt two'; $to = Pill 'TabB'
+Creep $p[0] $p[1] $to[0] $to[1]
+# It opens first (the hover delay), then the tab comes up (the hover delay again).
+$sw = [Diagnostics.Stopwatch]::StartNew(); $opened = -1
+while ($sw.ElapsedMilliseconds -lt 3000 -and $opened -lt 0) { $d = DumpOf 'TabA'; if (($d.b - $d.t) -gt $h0 + 40) { $opened = [int]$sw.ElapsedMilliseconds }; Start-Sleep -Milliseconds 40 }
+$ms = WaitShown 'TabB' 4000
+Shot 'g-rolled-open-tab-up'
+$e = TabCell 4
+Creep $to[0] $to[1] $e[0] $e[1]; Start-Sleep -Milliseconds 600
+[DtMouse]::Up(); Start-Sleep -Milliseconds 1800
+Check 'G a rolled-up fence opens under the drag, and the drag resting on the pill of TabB brings TabB up' ($opened -ge 0 -and $ms -ge 0 -and (Names 'TabB') -match 'dt two') "rolled height $h0; opened $opened ms after the pointer came to rest; TabB shown $ms ms after that; TabB: $(Names 'TabB'); Src: $(Names 'Src')"
+Pf fence unroll TabA | Out-Null; Start-Sleep -Milliseconds 800
 $lines = LogCount 'a drag rested on another tab for the hover delay'
-Check 'the log has a line for each tab that came up under a drag' ($lines -ge 4) "lines: $lines"
+Check 'the log has a line for each tab that came up under a drag' ($lines -ge 5) "lines: $lines"
 foreach ($n in 'dt one.txt', 'dt two.txt', 'dt three.txt', 'ta 1.txt', 'tb 1.txt') { Remove-Item "$PfDesk\$n" -ErrorAction SilentlyContinue }
 Remove-Item "$PfDesk\tb folder" -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item "$PfDesk\ext one.txt" -ErrorAction SilentlyContinue
