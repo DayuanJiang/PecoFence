@@ -26,7 +26,9 @@
 #   W  a debug build whose watchdog takes 3 s to start (--var Slow=...): the start of PecoFence
 #      does not wait for it, and the Windows icons are hidden only after it
 #   M  a debug build whose write of the Windows icons' marker takes 1.5 s (--var Slow=...), as on a disk that is
-#      busy right after a sign-in: the fences answer meanwhile, and the icons are hidden when it is written
+#      busy right after a sign-in: the fences answer meanwhile, and the icons are hidden when it is written; the
+#      marker's removal takes as long when the icons are shown again (the setting off) and at the end of the
+#      session: neither is waited for
 #   T  N=30 folders shown in fences: each fence hears of a new file, and the app has a few
 #      watcher threads, not one per folder
 # Every check states the fixed behaviour. On df3bcdc6: D never answered within 80 s and took
@@ -1058,9 +1060,45 @@ if ($Part -eq 'M') {
   Log "M | $d"
   Check "M1 the write of the marker does not keep the UI thread (it ran on it: fences on screen, no answer for $Slow ms)" ($stalls.Count -eq 0 -and $longest -lt 300) $d
   Check 'M2 the Windows desktop icons are hidden when the marker is written, and are hidden in the end' ($iWait -ge 0 -and $iWritten -gt $iWait -and $ih -gt $iWritten -and $took -ge $Slow -and -not $vis) $d
+  # The icons shown again: the marker's removal takes $Slow ms as well.
+  $marker = Join-Path $env:LOCALAPPDATA "PecoFence\icons-hidden.$PfInst.marker"
+  $had = Test-Path -LiteralPath $marker
+  $pos = (Get-Item (PfLogPath)).Length
+  Pf settings set hideRealIcons false | Out-Null
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  while ($sw.ElapsedMilliseconds -lt 5000 -and -not [W]::IconsVisible()) { Start-Sleep -Milliseconds 50 }
+  $shownMs = $sw.ElapsedMilliseconds
+  Start-Sleep -Milliseconds ($Slow + 1500)
+  $t = SpLogFrom $pos
+  $stalls = @([regex]::Matches($t, 'UI thread responding again ms=(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
+  $longest = 0.0; foreach ($x in [regex]::Matches($t, 'slow message ms=([\d.]+)')) { $v = [double]$x.Groups[1].Value; if ($v -gt $longest) { $longest = $v } }
+  $took = if ($t -match 'desktop icons marker removed on its own thread ms=(\d+)') { [int]$Matches[1] } else { -1 }
+  $left = Test-Path -LiteralPath $marker
+  $d = "the marker was there while the icons were hidden: $had; Windows icons visible $shownMs ms after the setting; the UI thread's longest message: $([int]$longest) ms; records of a UI thread that did not answer: $($stalls.Count) ($($stalls -join ', ') ms); the removal took $took ms; the marker is there afterwards: $left"
+  Log "M shown again | $d"
+  Check "M3 the icons shown again: the removal of the marker does not keep the UI thread (it ran on it), and the marker is gone" ($had -and $stalls.Count -eq 0 -and $longest -lt 300 -and $took -ge $Slow -and -not $left -and [W]::IconsVisible()) $d
+  # Hidden again, then the end of the session: it is answered without the removal, and the watchdog removes the
+  # marker the process left when it finds the icons shown.
+  Pf settings set hideRealIcons true | Out-Null
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  while ($sw.ElapsedMilliseconds -lt ($Slow + 5000) -and [W]::IconsVisible()) { Start-Sleep -Milliseconds 100 }
+  $hiddenAgain = -not [W]::IconsVisible()
+  Start-Sleep -Milliseconds 500
+  $h = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
+  $r = [IntPtr]::Zero
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  [G]::SendMessageTimeoutW($h, 0x11, [IntPtr]0, [IntPtr]1, 2, 8000, [ref]$r) | Out-Null
+  [G]::SendMessageTimeoutW($h, 0x16, [IntPtr]1, [IntPtr]1, 2, 8000, [ref]$r) | Out-Null
+  $endMs = $sw.ElapsedMilliseconds
+  for ($i = 0; $i -lt 50 -and (Get-Process pecofence -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 100 }
+  $goneMs = $sw.ElapsedMilliseconds
+  $vis = [W]::IconsVisible()
+  Start-Sleep -Seconds 3
+  $left = Test-Path -LiteralPath $marker
+  $d = "hidden again before the end: $hiddenAgain; the end of the session answered after $endMs ms, the process gone after $goneMs ms; Windows icons visible then: $vis; the marker is there 3 s later: $left"
+  Log "M session end | $d"
+  Check "M4 the end of the session does not wait for the marker's removal (it waited $Slow ms on the UI thread), the icons show again and the marker is gone 3 s later" ($hiddenAgain -and $endMs -lt 1000 -and $vis -and -not $left) $d
   PfQuit
-  Start-Sleep -Seconds 1
-  Check 'M3 after the quit the Windows icons show again' ([W]::IconsVisible()) "visible: $([W]::IconsVisible())"
   SpClean
 }
 [Anim]::Set($SpAnimWas)

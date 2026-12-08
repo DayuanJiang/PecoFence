@@ -423,6 +423,9 @@ struct DesktopIcons {
         std::sync::mpsc::Receiver<()>,
         std::sync::Arc<std::sync::atomic::AtomicBool>,
     )>,
+    /// The last removal of a marker, on a thread of its own (`remove_marker_later`): the next
+    /// removal and the marker's next write go after it.
+    marker_removal: Option<std::thread::JoinHandle<()>>,
 }
 
 impl DesktopIcons {
@@ -463,6 +466,7 @@ impl DesktopIcons {
             watchdogs: Vec::new(),
             watchdog_starting: None,
             marker_write: None,
+            marker_removal: None,
         }
     }
 }
@@ -3086,7 +3090,7 @@ impl DesktopAnchor {
             }
             other => {
                 tracing::warn!(?other, "hiding desktop icons failed");
-                let _ = std::fs::remove_file(&self.icons.marker);
+                self.remove_marker_later(self.icons.marker.clone(), "the hide failed");
                 false
             }
         }
@@ -3108,7 +3112,12 @@ impl DesktopAnchor {
                 let late = std::sync::Arc::new(AtomicBool::new(false));
                 let (marker, kept) = (self.icons.marker.clone(), self.icons.kept.clone());
                 let (sentinel, waits) = (self.sentinel.hwnd().0 as isize, late.clone());
+                let removal = self.icons.marker_removal.take();
                 let write = move || {
+                    // A removal that is still out goes first: it must not take this marker.
+                    if let Some(removal) = removal {
+                        let _ = removal.join();
+                    }
                     let started = Instant::now();
                     test_slow_marker();
                     if let Some(dir) = marker.parent() {
@@ -3211,12 +3220,18 @@ impl DesktopAnchor {
             tracing::info!(
                 "desktop icons hide given up while its marker is written; the marker goes"
             );
-            let _ = std::thread::Builder::new()
+            // In the removals' order: a hide asked for again writes its marker after this.
+            let earlier = self.icons.marker_removal.take();
+            self.icons.marker_removal = std::thread::Builder::new()
                 .name("pecofence-icons-marker-undo".into())
                 .spawn(move || {
+                    if let Some(earlier) = earlier {
+                        let _ = earlier.join();
+                    }
                     let _ = rx.recv();
                     let _ = std::fs::remove_file(&marker);
-                });
+                })
+                .ok();
         }
     }
 
@@ -3364,7 +3379,46 @@ impl DesktopAnchor {
             return;
         }
         self.icons.we_hid_them = false;
-        let _ = std::fs::remove_file(&self.icons.marker);
+        self.remove_marker_later(self.icons.marker.clone(), "the icons are shown again");
+    }
+
+    /// Removes a marker (the crash-recovery one or the kept one) on a thread of its own: a
+    /// removal waits on a busy disk as a write does, and it ran on this thread when the icons
+    /// were shown again and at the exit. Nothing waits for it. A marker that outlives the
+    /// process (a quit while the disk is busy) says nothing wrong: the watchdog, which looks
+    /// 0.3 s after the process has gone, finds the icons shown and removes it, and so does
+    /// the next start (`forget_stale_marker`). Removals run in the order they were asked
+    /// for, and the marker's next write after them (`marker_written`).
+    fn remove_marker_later(&mut self, path: PathBuf, why: &'static str) {
+        let earlier = self.icons.marker_removal.take();
+        let gone = path.clone();
+        let remove = move || {
+            if let Some(earlier) = earlier {
+                let _ = earlier.join();
+            }
+            let started = Instant::now();
+            test_slow_marker();
+            let removed = std::fs::remove_file(&path);
+            let ms = started.elapsed().as_millis() as u64;
+            if ms >= MARKER_WAIT.as_millis() as u64 {
+                tracing::info!(
+                    ms,
+                    why,
+                    ok = removed.is_ok(),
+                    "desktop icons marker removed on its own thread"
+                );
+            }
+        };
+        match std::thread::Builder::new()
+            .name("pecofence-icons-marker".into())
+            .spawn(remove)
+        {
+            Ok(removal) => self.icons.marker_removal = Some(removal),
+            // No thread: removed here, as it was.
+            Err(_) => {
+                let _ = std::fs::remove_file(&gone);
+            }
+        }
     }
 
     /// The hooks on other programs' windows go (the show desktop detection, Explorer's
@@ -3380,6 +3434,9 @@ impl DesktopAnchor {
     pub fn release_desktop_icons(&mut self) {
         if self.keep_icons_hidden && self.icons.we_hid_them {
             self.cancel_pending_hide();
+            // On this thread, and waited for: the process ends right after (at the end of a
+            // session Windows ends it), and the watchdog, 0.3 s later, shows the icons of a
+            // marker that is still there. Both files must be as they are meant to be by then.
             let _ = std::fs::write(&self.icons.kept, b"pecofence keeps desktop icons hidden\n");
             self.icons.we_hid_them = false;
             self.icons.left_hidden = true;
@@ -3416,7 +3473,7 @@ impl DesktopAnchor {
             }
             tracing::info!("desktop icons kept hidden by our previous run shown again");
         }
-        let _ = std::fs::remove_file(&kept);
+        self.remove_marker_later(kept, "the kept icons are shown");
     }
 
     /// True when a previous run left the marker behind (crashed without restoring).
@@ -3428,7 +3485,7 @@ impl DesktopAnchor {
     /// before it removed the marker. Kept, it would take a later hide by the user for ours.
     pub fn forget_stale_marker(&mut self) {
         if !self.icons.we_hid_them {
-            let _ = std::fs::remove_file(&self.icons.marker);
+            self.remove_marker_later(self.icons.marker.clone(), "a stale marker");
         }
     }
 
@@ -3710,8 +3767,8 @@ impl Drop for DesktopAnchor {
 }
 
 /// Debug builds: `PECOFENCE_TEST_SLOW_MARKER_MS` makes the write of the desktop icons' marker
-/// take that long, standing in for a disk that is busy right after a sign-in (the kit's
-/// stress-perf M).
+/// and every removal of it take that long, standing in for a disk that is busy right after a
+/// sign-in (the kit's stress-perf M).
 fn test_slow_marker() {
     #[cfg(debug_assertions)]
     if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_MARKER_MS")
