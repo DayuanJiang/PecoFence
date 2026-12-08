@@ -86,6 +86,9 @@ function M2WaitWhere($file, $sec = 8) {
 # classic one), found by UI Automation; false when it is not there.
 function M2MenuClick($name) {
   $cond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, $name)
+  # Windows 10's classic desktop menu (#32768) hands its rows to UI Automation only after the
+  # top-level windows were listed once (build 19045: 'New' was not found in 5 s without this).
+  try { $null = [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition) } catch { }
   for ($i = 0; $i -lt 10; $i++) {
     foreach ($h in @([W]::Tops('Microsoft.UI.Content.PopupWindowSiteBridge')) + @([W]::Tops('XamlExplorerHostIslandWindow_WASDK')) + @([W]::Tops('#32768'))) {
       try {

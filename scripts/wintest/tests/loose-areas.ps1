@@ -148,6 +148,9 @@ function BoxUp([int]$ms = 3000) {
 # Clicks the item of an open menu of Windows by its name (Windows 11's menu, or the classic one).
 function WinMenuClick($name) {
   $cond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, $name)
+  # Windows 10's classic desktop menu (#32768) hands its rows to UI Automation only after the
+  # top-level windows were listed once (build 19045: 'New' was not found in 5 s without this).
+  try { $null = [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition) } catch { }
   for ($i = 0; $i -lt 12; $i++) {
     foreach ($h in @([W]::Tops('Microsoft.UI.Content.PopupWindowSiteBridge')) + @([W]::Tops('XamlExplorerHostIslandWindow_WASDK')) + @([W]::Tops('#32768'))) {
       try { $e = [Windows.Automation.AutomationElement]::FromHandle($h).FindFirst([Windows.Automation.TreeScope]::Descendants, $cond) } catch { $e = $null }
