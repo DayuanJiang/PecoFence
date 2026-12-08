@@ -87,6 +87,11 @@ pub struct AppState {
     /// Fences with no spot saved on the current monitors (see [`Self::ensure_layout`]): they
     /// sit where their spot elsewhere puts them until the App moves them out of the others' way.
     pub unplaced: Vec<FenceId>,
+    /// The last change of monitors, for the log's line per fence: the fences that kept their
+    /// spot because their monitor is as it was, and those that took the spot these monitors
+    /// saved but give way to the first ones where they overlap (they are in `unplaced` too).
+    pub stayed: Vec<FenceId>,
+    pub gives_way: Vec<FenceId>,
     pub first_run: bool,
     pub recovered_from: Option<PathBuf>,
     /// Where an unreadable `config.json` was moved at load (see `ConfigStore::load_reporting`).
@@ -469,6 +474,8 @@ impl AppState {
             arrived: Vec::new(),
             work_areas,
             unplaced: Vec::new(),
+            stayed: Vec::new(),
+            gives_way: Vec::new(),
             first_run,
             recovered_from,
             unreadable_moved_to: report.moved_to,
@@ -831,6 +838,8 @@ impl AppState {
             arrived: Vec::new(),
             work_areas: self.work_areas.clone(),
             unplaced: Vec::new(),
+            stayed: Vec::new(),
+            gives_way: Vec::new(),
             first_run: false,
             recovered_from: None,
             unreadable_moved_to: None,
@@ -1008,12 +1017,46 @@ impl AppState {
                 "new monitor set: spots taken from layouts with the same monitor, resolution and scale"
             );
         }
+        self.stayed.clear();
+        self.gives_way.clear();
         let mut unplaced = if source == target {
             // Import / snapshot restore run this twice before the App settles them: keep the
             // fences the first pass found no spot for.
             std::mem::take(&mut self.unplaced)
         } else {
-            let unplaced = self.config.carry_fences(source, target);
+            let carried = self.config.carry_fences(source, target, &self.work_areas);
+            let mut unplaced = carried.unplaced;
+            // A screen that is as it was has been arranged anew since these monitors were shown
+            // last: the spots they saved for the other fences were found around its fences as
+            // they stood then. One that lies on a fence that stayed gives way now (a locked one
+            // keeps its spot; 像桌面一样排列 lies under the others anyway).
+            if carried.rearranged {
+                let fences = &self.config.layouts[target].fences;
+                let alone = |f: &&Fence| f.tab_host.is_none() && !f.desktop_layout;
+                let stayed = |f: &&Fence| carried.stayed.contains(&f.id);
+                let kept: Vec<PxRect> = (fences.iter().filter(alone).filter(stayed))
+                    .map(|f| self.fence_px_rect(f))
+                    .collect();
+                let on_one = |f: &&Fence| {
+                    let r = self.fence_px_rect(f);
+                    let on = |k: &PxRect| {
+                        r.left < k.right && k.left < r.right && r.top < k.bottom && k.top < r.bottom
+                    };
+                    !f.locked && !stayed(f) && !unplaced.contains(&f.id) && kept.iter().any(on)
+                };
+                self.gives_way = (fences.iter().filter(alone).filter(on_one))
+                    .map(|f| f.id)
+                    .collect();
+            }
+            tracing::info!(
+                layout = target,
+                from_layout = source,
+                stayed = carried.stayed.len(),
+                rearranged = carried.rearranged,
+                give_way = self.gives_way.len(),
+                "fences on a monitor that is as it was keep their spots"
+            );
+            self.stayed = carried.stayed;
             // Fences snapped together go to the new work area as one piece: placed one by
             // one, each by its own anchor, a column or a pair comes apart.
             let gap = self.config.settings.snapping.gap_px.clamp(0, 64) as f32;
@@ -1030,6 +1073,7 @@ impl AppState {
                 kept,
                 "fences without a spot here: snapped groups carried as one piece"
             );
+            unplaced.extend(&self.gives_way);
             unplaced
         };
         // A spot on a monitor that is not connected is no spot (older versions cloned a whole
@@ -4343,6 +4387,8 @@ mod tests {
             arrived: Vec::new(),
             work_areas,
             unplaced: Vec::new(),
+            stayed: Vec::new(),
+            gives_way: Vec::new(),
             first_run: true,
             recovered_from: None,
             unreadable_moved_to: None,
@@ -4719,11 +4765,13 @@ mod tests {
         state.work_areas = vec![laptop.clone(), big.clone()];
         state.ensure_layout();
         assert_eq!(state.layout, 0);
-        // Back at the docked spots, plus the new fence, which has no spot here yet.
+        // Back at the docked spots, plus the new fence, which stays where it was made: the laptop's screen is as it was.
         let f = state.fence(first).unwrap();
         assert_eq!(f.title, "Laptop title");
         assert_eq!(f.geometry, docked[0].geometry);
-        assert_eq!(state.unplaced, vec![made]);
+        assert_eq!(state.stayed, vec![made]);
+        // The docked fences are on the big monitor: none lies on the new one.
+        assert!(state.unplaced.is_empty() && state.gives_way.is_empty());
         assert_eq!(
             state.fence(made).unwrap().geometry.monitor,
             laptop.device_path
@@ -4738,6 +4786,50 @@ mod tests {
             laptop.device_path
         );
         assert!(!state.unplaced.contains(&first));
+    }
+
+    /// Feedback #319: what is arranged on the notebook's screen while the external monitor is
+    /// connected stays when the monitor goes, and when it is back.
+    #[test]
+    fn a_screen_that_is_as_it_was_keeps_what_was_arranged_on_it() {
+        let laptop = monitor("BOE0A1B#4&1A&0&UID1", 0, 1920, 1020, 120);
+        let big = monitor("GSM7787#5&2C948443&0&UID24832", 1920, 1920, 1032, 96);
+        let mut state = state_on(vec![laptop.clone()]);
+        let first = state.fences()[0].id;
+        let alone = state.fence(first).unwrap().geometry.clone();
+        state.work_areas = vec![laptop.clone(), big.clone()];
+        state.ensure_layout();
+        assert_eq!(state.fence(first).unwrap().geometry, alone);
+        // With the monitor: a fence moved and rolled on the laptop, one made on the monitor.
+        state.unplaced.clear();
+        state.set_fence_bounds(first, rect(700, 300, 300, 40), true, 200, false, false);
+        let moved = state.fence(first).unwrap().geometry.clone();
+        let away = state
+            .new_fence("On the monitor", rect(2000, 100, 300, 200))
+            .unwrap();
+
+        state.work_areas = vec![laptop.clone()];
+        state.ensure_layout();
+        let f = state.fence(first).unwrap();
+        assert_eq!((&f.geometry, f.rolled_up), (&moved, true));
+        assert!(state.stayed.contains(&first) && state.unplaced.contains(&away));
+        // The App moves the monitor's fence to a free spot on the laptop and records it there.
+        state.unplaced.clear();
+        state.set_fence_bounds(away, rect(1200, 500, 300, 200), false, 200, false, false);
+        let parked = state.fence(away).unwrap().geometry.clone();
+
+        state.work_areas = vec![laptop.clone(), big.clone()];
+        state.ensure_layout();
+        let f = state.fence(first).unwrap();
+        assert_eq!((&f.geometry, f.rolled_up), (&moved, true));
+        assert_eq!(state.fence(away).unwrap().geometry.monitor, big.device_path);
+        // Nothing was arranged anew while the monitor was away: no fence gives way.
+        assert!(state.gives_way.is_empty() && state.unplaced.is_empty());
+
+        state.work_areas = vec![laptop];
+        state.ensure_layout();
+        assert_eq!(state.fence(away).unwrap().geometry, parked);
+        assert!(state.unplaced.is_empty());
     }
 
     /// Files from 0.1.3 kept separate fences per monitor set: the first start merges them.

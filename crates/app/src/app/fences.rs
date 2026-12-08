@@ -838,9 +838,10 @@ impl App {
 
     /// One line per fence after a display change: where its window was (`from`), where the
     /// layout has it (`want`), where its window is now (`to`: a WM_DPICHANGED during the move
-    /// may have resized it), its monitor and why it is there: the spot these monitors saved,
-    /// the same layout as before, or no spot here (kept from the other layout, then moved out
-    /// of the others' way).
+    /// may have resized it), its monitor and why it is there: the spot it has (its monitor is
+    /// as it was), the spot these monitors saved (giving way where a fence that stayed stands
+    /// there now), the same layout as before, or no spot here (kept from the other layout,
+    /// then moved out of the others' way).
     fn log_placement(
         &mut self,
         before: &HashMap<FenceId, RECT>,
@@ -865,7 +866,11 @@ impl App {
                 cx >= a.mon_left && cx < a.mon_right && cy >= a.mon_top && cy < a.mon_bottom
             });
             let dpi = monitor.map(|i| self.state.work_areas[i].dpi);
-            let reason = if unplaced.contains(&fence.id) {
+            let reason = if self.state.stayed.contains(&fence.id) {
+                "its monitor is as it was"
+            } else if self.state.gives_way.contains(&fence.id) {
+                "saved for these monitors, gives way to the fences that stayed"
+            } else if unplaced.contains(&fence.id) {
                 "no spot on these monitors"
             } else if from_layout == self.state.layout {
                 "same layout"
