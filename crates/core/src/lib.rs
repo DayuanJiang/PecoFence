@@ -18,6 +18,7 @@ pub mod page_csp;
 pub mod plugins;
 pub mod rules;
 pub mod script_output;
+pub mod signin_task;
 pub mod smart;
 pub mod type_filter;
 pub mod updates;

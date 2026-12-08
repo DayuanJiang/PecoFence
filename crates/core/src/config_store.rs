@@ -1032,6 +1032,11 @@ pub fn today_yyyy_mm_dd() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+    yyyy_mm_dd(secs)
+}
+
+/// The UTC date of `secs` (seconds of the Unix clock).
+pub fn yyyy_mm_dd(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);

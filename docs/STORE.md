@@ -7,7 +7,8 @@ package after certification, so no code-signing certificate is needed.
 
 - `packaging/msix/AppxManifest.xml`: manifest template. `runFullTrust` (desktop hooks,
   icon host, tray), Windows 10 2004 minimum (`10.0.19041.0`), x64, a `windows.startupTask`
-  for run-at-logon, tile assets under `Assets\`.
+  for run-at-logon, the execution aliases of `pecofence.exe` (for the sign-in task, see below)
+  and `pecofence-cli.exe` (an Application entry of its own), tile assets under `Assets\`.
 - `packaging/msix/identity.json`: the identity Partner Center assigned
   (Product management > Product identity). These values are not secret and must match
   the manifest exactly or the upload is rejected.
@@ -57,6 +58,23 @@ PecoFence first; both builds share the single-instance mutex.
   why under the switch, and a click opens Settings > Apps > Startup. The log has
   `startup task state old=.. new=..` for each new state and `startup task set on=.. old=..
   new=..` for each click.
+- Start at the sign-in: Windows runs the manifest's startup task after the programs of the Run
+  key (27 to 46 s after the sign-in on a PC with about ten of them). While the startup switch
+  is on, the Store edition therefore keeps a sign-in task in the Task Scheduler's library,
+  `PecoFence start at sign-in (<user name>)`, registered through the Task Scheduler's COM
+  interface as the signed-in user (`crates/platform/src/signin_task.rs`; the definition and
+  the reasons for its settings: `crates/core/src/signin_task.rs`). Its action is the package's
+  execution alias of `pecofence.exe` with `--autostart`. Only a package the Store signed
+  registers it (`Package.Current.SignatureKind`): a test-signed or loose package never does.
+  The task follows Windows' startup switch (registered or renewed when it is read as on,
+  deleted when it is read as off; a start by the task with the switch off deletes the task
+  and ends with exit code 2). The manifest's startup task stays as the fallback, and its
+  later start ends quietly when PecoFence runs. After an uninstall the task stays, starts
+  nothing (the alias is gone) and is deleted by Windows when its trigger has ended, 30 days
+  after the last start. The manifest has two Application entries for it: Windows takes one
+  `windows.appExecutionAlias` extension per Application, so `pecofence-cli.exe` has the entry
+  `PecoFenceCli` (`AppListEntry="none"`) and the main program's alias is on `PecoFence`;
+  started through its alias, PecoFence is the application `…!PecoFence`, as from the Start menu.
 - Configuration: the Store edition reads and writes the real `%APPDATA%\PecoFence`, as the
   setup and the ZIP edition do, and the configuration stays after the package is uninstalled.
   Windows sends a packaged program's new files under `%APPDATA%` to the package's virtualized
@@ -82,6 +100,53 @@ PecoFence first; both builds share the single-instance mutex.
   its copies landed in the real folder; the published 0.5.5 then read and saved there. Not
   shown, because 0.5.5 has no such code: the package's own signed `pecofence.exe` doing the
   rename.
+
+## The sign-in task in a package flight
+
+Nothing with autostart runs on a build of our own (unsigned builds that registered a sign-in
+task were taken by Microsoft Defender in October 2026), so the sign-in task is proved with
+Store-signed packages only: a package flight to a known user group, before the public
+submission. Needed: the group with the testers' Microsoft accounts in Partner Center, the
+flight's submission, and a tester account signed in to the Store app on each test PC
+(Windows 11 and Windows 10 22H2, Defender's real-time, behaviour and cloud protection on).
+Flight A is the release candidate; flight B is the same program with a higher version, for
+the update. In this order, each step on fresh snapshots where it says so:
+
+1. Public version to flight A through the Store. The log has `sign-in task registered` with
+   `renewed=false` (and not `the Store did not sign this package`); both aliases of
+   `pecofence.exe` are there (`%LOCALAPPDATA%\Microsoft\WindowsApps` and the package's folder
+   in it); `pecofence-cli` still runs in a terminal, and an alias the user had turned off under
+   Windows' app execution aliases is still off.
+2. Defender at the registration, on fresh snapshots of both systems: no detection, no event,
+   a quick scan, the exe and the task still there. In the Task Scheduler: the name, the
+   description, the trigger with its end date, the settings.
+3. Three cold sign-ins on each system: seconds from the sign-in (System event 7001) to the
+   process and to `startup done` in the log; `this run was started by the sign-in task`; no
+   window and no error box at any moment (a window watcher from the sign-in on); tray icon,
+   wallpaper and hidden desktop icons right at once; one process after the package's own
+   startup task came, and no Settings window; `renewed=true` at each start.
+4. The shell late (held back 8 s by a logon script) and the PC under load (one processor,
+   busy threads), on each system: the fences come after the shell without an error box.
+5. A program opened from a fence after a start by the task: normal priority; what ending the
+   task in the Task Scheduler does to PecoFence and to that program.
+6. The switch: off in Task Manager while PecoFence runs, then a sign-in: no fences, the task's
+   last result 2, the task gone, and the package's startup task does not start it either; on
+   again in Windows' settings and PecoFence opened: registered again. Off and on in PecoFence's
+   own settings: deleted and registered at once. How long the read of the switch takes at a
+   start by the task (the time between the task's start and the log's first line).
+7. A second, standard user who never opened PecoFence: nothing starts at that sign-in and no
+   task is registered; after that user opened PecoFence once: a task of their own, and each
+   user's sign-in starts their own.
+8. A notebook, if one is at hand: a sign-in on battery, and the power plug pulled while
+   PecoFence runs.
+9. Flight A to flight B with the task untouched: the next sign-in starts B, the task's
+   definition is the same, `renewed=true`.
+10. Uninstall with the switch on, two sign-ins: no window, no box, the task's last result.
+    Then the clock 31 days ahead: when the task leaves the library (at the end time, at a
+    sign-in, at a restart).
+11. Install again, a sign-in before PecoFence was opened: whether the task that was left
+    starts it, and what Windows reports for the switch then. After the first start: registered.
+12. Last, on a PC with many startup programs (27 to 46 s today): the seconds to the fences.
 
 ## Submission checklist (Partner Center)
 

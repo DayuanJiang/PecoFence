@@ -12582,6 +12582,41 @@ pub struct IRecordInfo_Vtbl {
 }
 impl windows_core::RuntimeName for IRecordInfo {}
 windows_core::imp::define_interface!(
+    IRegisteredTask,
+    IRegisteredTask_Vtbl,
+    0x9c86f320_dee3_4dd1_b972_a303f26b061e
+);
+impl core::ops::Deref for IRegisteredTask {
+    type Target = IDispatch;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+windows_core::imp::interface_hierarchy!(IRegisteredTask, windows_core::IUnknown, IDispatch);
+#[repr(C)]
+pub struct IRegisteredTask_Vtbl {
+    pub base__: IDispatch_Vtbl,
+    Name: usize,
+    Path: usize,
+    State: usize,
+    Enabled: usize,
+    SetEnabled: usize,
+    Run: usize,
+    RunEx: usize,
+    GetInstances: usize,
+    LastRunTime: usize,
+    LastTaskResult: usize,
+    NumberOfMissedRuns: usize,
+    NextRunTime: usize,
+    Definition: usize,
+    Xml: usize,
+    GetSecurityDescriptor: usize,
+    SetSecurityDescriptor: usize,
+    Stop: usize,
+    GetRunTimes: usize,
+}
+impl windows_core::RuntimeName for IRegisteredTask {}
+windows_core::imp::define_interface!(
     ISequentialStream,
     ISequentialStream_Vtbl,
     0x0c733a30_2a1c_11ce_ade5_00aa0044773d
@@ -15757,6 +15792,237 @@ impl windows_core::RuntimeName for IStream {}
 pub struct ITEMIDLIST {
     pub mkid: SHITEMID,
 }
+windows_core::imp::define_interface!(
+    ITaskDefinition,
+    ITaskDefinition_Vtbl,
+    0xf5bc8fc5_536d_4f77_b852_fbc1356fdeb6
+);
+impl core::ops::Deref for ITaskDefinition {
+    type Target = IDispatch;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+windows_core::imp::interface_hierarchy!(ITaskDefinition, windows_core::IUnknown, IDispatch);
+impl ITaskDefinition {
+    pub(crate) unsafe fn SetXmlText(&self, xml: &windows_core::BSTR) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetXmlText)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(xml),
+            )
+        }
+    }
+}
+#[repr(C)]
+pub struct ITaskDefinition_Vtbl {
+    pub base__: IDispatch_Vtbl,
+    RegistrationInfo: usize,
+    SetRegistrationInfo: usize,
+    Triggers: usize,
+    SetTriggers: usize,
+    Settings: usize,
+    SetSettings: usize,
+    Data: usize,
+    SetData: usize,
+    Principal: usize,
+    SetPrincipal: usize,
+    Actions: usize,
+    SetActions: usize,
+    XmlText: usize,
+    pub SetXmlText: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+impl windows_core::RuntimeName for ITaskDefinition {}
+windows_core::imp::define_interface!(
+    ITaskFolder,
+    ITaskFolder_Vtbl,
+    0x8cfac062_a080_4c15_9a88_aa7c2af80dfc
+);
+impl core::ops::Deref for ITaskFolder {
+    type Target = IDispatch;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+windows_core::imp::interface_hierarchy!(ITaskFolder, windows_core::IUnknown, IDispatch);
+impl ITaskFolder {
+    pub(crate) unsafe fn GetTask(
+        &self,
+        path: &windows_core::BSTR,
+    ) -> windows_core::Result<IRegisteredTask> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetTask)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(path),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
+    pub(crate) unsafe fn DeleteTask(
+        &self,
+        name: &windows_core::BSTR,
+        flags: i32,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).DeleteTask)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(name),
+                flags,
+            )
+        }
+    }
+    pub(crate) unsafe fn RegisterTask(
+        &self,
+        path: &windows_core::BSTR,
+        xmltext: &windows_core::BSTR,
+        flags: i32,
+        userid: &VARIANT,
+        password: &VARIANT,
+        logontype: TASK_LOGON_TYPE,
+        sddl: &VARIANT,
+    ) -> windows_core::Result<IRegisteredTask> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).RegisterTask)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(path),
+                core::mem::transmute_copy(xmltext),
+                flags,
+                core::mem::transmute_copy(userid),
+                core::mem::transmute_copy(password),
+                logontype,
+                core::mem::transmute_copy(sddl),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
+}
+#[repr(C)]
+pub struct ITaskFolder_Vtbl {
+    pub base__: IDispatch_Vtbl,
+    Name: usize,
+    Path: usize,
+    GetFolder: usize,
+    GetFolders: usize,
+    CreateFolder: usize,
+    DeleteFolder: usize,
+    pub GetTask: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    GetTasks: usize,
+    pub DeleteTask: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        i32,
+    ) -> windows_core::HRESULT,
+    pub RegisterTask: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        i32,
+        VARIANT,
+        VARIANT,
+        TASK_LOGON_TYPE,
+        VARIANT,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    RegisterTaskDefinition: usize,
+    GetSecurityDescriptor: usize,
+    SetSecurityDescriptor: usize,
+}
+impl windows_core::RuntimeName for ITaskFolder {}
+windows_core::imp::define_interface!(
+    ITaskService,
+    ITaskService_Vtbl,
+    0x2faba4c7_4da9_4013_9697_20cc3fd40f85
+);
+impl core::ops::Deref for ITaskService {
+    type Target = IDispatch;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+windows_core::imp::interface_hierarchy!(ITaskService, windows_core::IUnknown, IDispatch);
+impl ITaskService {
+    pub(crate) unsafe fn GetFolder(
+        &self,
+        path: &windows_core::BSTR,
+    ) -> windows_core::Result<ITaskFolder> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetFolder)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(path),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
+    pub(crate) unsafe fn NewTask(&self, flags: u32) -> windows_core::Result<ITaskDefinition> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).NewTask)(
+                windows_core::Interface::as_raw(self),
+                flags,
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
+    pub(crate) unsafe fn Connect(
+        &self,
+        servername: &VARIANT,
+        user: &VARIANT,
+        domain: &VARIANT,
+        password: &VARIANT,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).Connect)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(servername),
+                core::mem::transmute_copy(user),
+                core::mem::transmute_copy(domain),
+                core::mem::transmute_copy(password),
+            )
+        }
+    }
+}
+#[repr(C)]
+pub struct ITaskService_Vtbl {
+    pub base__: IDispatch_Vtbl,
+    pub GetFolder: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    GetRunningTasks: usize,
+    pub NewTask: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Connect: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        VARIANT,
+        VARIANT,
+        VARIANT,
+        VARIANT,
+    ) -> windows_core::HRESULT,
+    Connected: usize,
+    TargetServer: usize,
+    ConnectedUser: usize,
+    ConnectedDomain: usize,
+    HighestVersion: usize,
+}
+impl windows_core::RuntimeName for ITaskService {}
 windows_core::imp::define_interface!(
     IVirtualDesktopManager,
     IVirtualDesktopManager_Vtbl,
@@ -21344,6 +21610,10 @@ pub const ShellLink: windows_core::GUID =
     windows_core::GUID::from_u128(0x00021401_0000_0000_c000_000000000046);
 pub const ShellWindows: windows_core::GUID =
     windows_core::GUID::from_u128(0x9ba05972_f6a8_11cf_a442_00a0c90a8f39);
+pub const TASK_CREATE_OR_UPDATE: TASK_CREATION = 6;
+pub type TASK_CREATION = i32;
+pub const TASK_LOGON_INTERACTIVE_TOKEN: TASK_LOGON_TYPE = 3;
+pub type TASK_LOGON_TYPE = i32;
 #[repr(C)]
 #[cfg(target_arch = "x86")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21467,6 +21737,8 @@ pub struct TTTOOLINFOW {
 pub type TUNNEL_TYPE = i32;
 pub type TYMED = i32;
 pub const TYMED_HGLOBAL: TYMED = 1;
+pub const TaskScheduler: windows_core::GUID =
+    windows_core::GUID::from_u128(0x0f87369f_a4e5_4cfc_bd3e_73e6154572dd);
 pub const TokenUser: TOKEN_INFORMATION_CLASS = 1;
 pub const ULW_ALPHA: i32 = 2;
 #[repr(C, packed(1))]

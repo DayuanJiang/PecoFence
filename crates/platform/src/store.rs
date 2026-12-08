@@ -4,8 +4,9 @@
 
 use crate::HWND;
 use crate::store_bindings::{
-    self, IInitializeWithWindow, QUNS_ACCEPTS_NOTIFICATIONS, SHQueryUserNotificationState,
-    StartupTask, StartupTaskState, StoreContext, StoreRateAndReviewStatus,
+    self, ActivationKind, AppInstance, IInitializeWithWindow, Package, PackageSignatureKind,
+    QUNS_ACCEPTS_NOTIFICATIONS, SHQueryUserNotificationState, StartupTask, StartupTaskState,
+    StoreContext, StoreRateAndReviewStatus,
 };
 use windows_core::{HRESULT, Interface, Result};
 
@@ -109,9 +110,9 @@ impl StartupState {
     }
 }
 
-fn startup_task() -> Result<StartupTask> {
-    // The activation factory is cached for the process. Keep the MTA it lives in alive, or the
-    // worker leaving it tears it down and the next call crashes in combase.
+/// The activation factories are cached for the process. Keeps the MTA they live in alive, or the
+/// worker leaving it tears it down and the next call crashes in combase.
+fn keep_mta() {
     static MTA: std::sync::Once = std::sync::Once::new();
     MTA.call_once(|| {
         windows_core::link!("ole32.dll" "system" fn CoIncrementMTAUsage(cookie: *mut *mut core::ffi::c_void) -> HRESULT);
@@ -119,7 +120,33 @@ fn startup_task() -> Result<StartupTask> {
         // SAFETY: out-pointer to a local; the usage is never released.
         let _ = unsafe { CoIncrementMTAUsage(&mut cookie) };
     });
+}
+
+fn startup_task() -> Result<StartupTask> {
+    keep_mta();
     StartupTask::GetAsync(&windows_core::HSTRING::from("PecoFenceStartup"))?.join()
+}
+
+/// Whether the Microsoft Store signed the package this process runs from. A test package (a
+/// developer's certificate, a loose registration) and an unpackaged copy are not: they never
+/// get the sign-in task (`pecofence_core::signin_task`). Asks WinRT: call it on a worker.
+pub fn store_signed() -> bool {
+    keep_mta();
+    Package::Current()
+        .and_then(|package| package.SignatureKind())
+        .is_ok_and(|kind| kind == PackageSignatureKind::Store)
+}
+
+/// Whether Windows started this process for the package's startup task (and not a person, the
+/// sign-in task or another program).
+pub fn started_by_startup_task() -> bool {
+    if !crate::process::is_packaged() {
+        return false;
+    }
+    keep_mta();
+    AppInstance::GetActivatedEventArgs()
+        .and_then(|args| args.Kind())
+        .is_ok_and(|kind| kind == ActivationKind::StartupTask)
 }
 
 /// The state of Windows' startup switch for the package. Waits for WinRT, so call it on a
@@ -159,5 +186,12 @@ mod tests {
         }
         assert_eq!(StartupState::from_code(0), None);
         assert_eq!(StartupState::from_code(6), None);
+    }
+
+    /// The test program runs outside a package: Windows names no package and no startup task.
+    #[test]
+    fn a_copy_outside_a_package_is_not_store_signed() {
+        assert!(!super::store_signed());
+        assert!(!super::started_by_startup_task());
     }
 }

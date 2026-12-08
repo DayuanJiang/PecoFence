@@ -45,6 +45,26 @@ use windows_core::Result;
 pub(crate) static START_NEW_VERSION: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// The Store edition's sign-in task started this process (`--autostart`).
+pub(crate) static BY_SIGNIN_TASK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// A start by the Store edition's sign-in task (`pecofence_core::signin_task`) follows Windows'
+/// startup switch for the package. Switched off there (Task Manager, Settings > Apps > Startup)
+/// while PecoFence did not look, the task is still in the library: it is deleted here and
+/// nothing starts. A switch that cannot be read starts as usual and deletes nothing.
+fn signin_task_switched_off() -> bool {
+    use pecofence_core::signin_task::{Step, step};
+    use pecofence_platform::{process, signin_task, store};
+    if !process::is_packaged() || !store::startup_task_state().is_ok_and(|state| !state.is_on()) {
+        return false;
+    }
+    if step(false, store::store_signed()) == Step::Delete {
+        let _ = signin_task::delete();
+    }
+    true
+}
+
 /// Starts this program's exe again with the same arguments. After an update of the ZIP edition
 /// the file at that place is the new version's; antivirus may hold it for a moment.
 fn start_new_version() {
@@ -326,8 +346,11 @@ fn main() -> Result<()> {
         // Started again from the Start menu or a shortcut: Windows 11 hides new tray icons
         // in the overflow, so show the running copy's settings rather than exit silently.
         // With an argument it ends quietly with exit code 0: the ZIP edition of an older
-        // version starts the new exe this way (`--update-probe`) before it replaces its files.
-        if std::env::args().len() == 1 {
+        // version starts the new exe this way (`--update-probe`) before it replaces its files,
+        // and the Store edition's sign-in task starts it with `--autostart`. So does the Store
+        // package's own startup task, which comes 27 to 46 s after the sign-in task on a PC with
+        // many startup programs, however long this instance has run by then.
+        if std::env::args().len() == 1 && !pecofence_platform::store::started_by_startup_task() {
             show_running_settings(instance.as_deref());
         }
         return Ok(());
@@ -336,6 +359,15 @@ fn main() -> Result<()> {
     let Some(held_legacy) = window::SingleInstance::acquire(&legacy_name) else {
         return Ok(());
     };
+
+    // Before the log starts: a start that ends here leaves the last run's log as it is. The
+    // exit code is what the task's "Last Run Result" shows.
+    let by_signin_task =
+        std::env::args().any(|arg| arg == pecofence_core::signin_task::AUTOSTART_ARG);
+    if by_signin_task && signin_task_switched_off() {
+        std::process::exit(2);
+    }
+    BY_SIGNIN_TASK.store(by_signin_task, std::sync::atomic::Ordering::Relaxed);
 
     init_logging(instance.as_deref());
     // Lines logged before an early return below (a start that failed) are waited for.

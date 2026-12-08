@@ -572,6 +572,17 @@ pub fn is_packaged() -> bool {
     status != APPMODEL_ERROR_NO_PACKAGE
 }
 
+/// The family name of the package this process runs from (`Name_publisherid`), if any.
+pub fn package_family_name() -> Option<String> {
+    windows_core::link!("kernel32.dll" "system" fn GetCurrentPackageFamilyName(length: *mut u32, name: windows_core::PWSTR) -> i32);
+    // A family name has at most 64 characters.
+    let mut buffer = [0u16; 128];
+    let mut length = buffer.len() as u32;
+    // SAFETY: the buffer and its length in characters.
+    let status = unsafe { GetCurrentPackageFamilyName(&mut length, PWSTR(buffer.as_mut_ptr())) };
+    (status == 0).then(|| crate::wide::from_wide(&buffer))
+}
+
 /// Asks Windows to start this program again (without arguments) after it closed for an update:
 /// a Store package update or an installer using Restart Manager. Not after a crash, a hang or
 /// a reboot, where the watchdog and the startup entry take care of it.

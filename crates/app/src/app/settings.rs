@@ -195,6 +195,57 @@ const SETTINGS_PAGES: &[&str] = &[
     "general", "layout", "fences", "rules", "peek", "tools", "about",
 ];
 
+/// Store edition: the sign-in task follows Windows' startup switch for the package
+/// (`pecofence_core::signin_task`): registered or renewed while the switch is on, deleted when
+/// it is off, and never touched by a package the Store did not sign. On a worker: Windows and
+/// the Task Scheduler are asked.
+fn follow_signin_task(on: bool) {
+    let _ = std::thread::Builder::new()
+        .name("pecofence-signin-task".into())
+        .spawn(move || {
+            use pecofence_core::signin_task::{Step, step};
+            use pecofence_platform::{signin_task, store};
+            static STARTED_BY: std::sync::Once = std::sync::Once::new();
+            STARTED_BY.call_once(|| {
+                if crate::BY_SIGNIN_TASK.load(std::sync::atomic::Ordering::Relaxed) {
+                    tracing::info!("this run was started by the sign-in task");
+                } else if store::started_by_startup_task() {
+                    tracing::info!("this run was started by the package's startup task");
+                } else {
+                    tracing::info!("this run was started by a person or another program");
+                }
+            });
+            match step(on, store::store_signed()) {
+                Step::Leave => {
+                    tracing::info!(
+                        on,
+                        "sign-in task: none, the Store did not sign this package"
+                    )
+                }
+                Step::Register => match signin_task::register() {
+                    Ok(Some(task)) => tracing::info!(
+                        task = task.name,
+                        program = task.program,
+                        end = task.end,
+                        renewed = task.renewed,
+                        "sign-in task registered"
+                    ),
+                    Ok(None) => tracing::warn!(
+                        "sign-in task: not registered, the package has no alias of the main program"
+                    ),
+                    Err(e) => tracing::warn!(error = %e, "sign-in task: registering failed"),
+                },
+                Step::Delete => match signin_task::delete() {
+                    Ok(there) => tracing::info!(
+                        there,
+                        "sign-in task: deleted, Windows' startup switch for the package is off"
+                    ),
+                    Err(e) => tracing::warn!(error = %e, "sign-in task: deleting failed"),
+                },
+            }
+        });
+}
+
 /// The names of the top-level settings that differ (`hideRealIcons,quickHide`): field names of
 /// `Settings`, never their values (a path, a hotkey).
 fn changed_settings(old: &pecofence_core::Settings, new: &pecofence_core::Settings) -> String {
@@ -1018,6 +1069,8 @@ impl App {
             if changed {
                 tracing::info!(old = ?self.store_startup_state, new = ?state, "startup task state");
                 self.store_startup_state = Some(state);
+                // The first read of a run comes here too: every start renews the task.
+                follow_signin_task(state.is_on());
             }
             let on = state.is_on();
             if self.state.config.settings.autostart != on {

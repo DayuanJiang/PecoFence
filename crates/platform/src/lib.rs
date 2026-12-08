@@ -107,6 +107,7 @@ pub mod shell_icons;
 pub mod shell_menu;
 pub mod shell_new;
 pub mod shell_notify;
+pub mod signin_task;
 pub mod store;
 pub mod sysinfo;
 pub mod sysparams;
