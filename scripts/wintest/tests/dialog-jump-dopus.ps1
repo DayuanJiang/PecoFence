@@ -6,6 +6,9 @@
 #   DOpusInstall-13.25.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
 # from https://www.gpsoft.com.au/download/release); its first start asks a welcome dialog, which
 # these steps answer with every choice off (no Explorer replacement, no autostart).
+# Directory Opus 12.33 (https://cdn.gpsoft.com.au/files/Opus12/DOpusInstall.exe, the same options)
+# serves as well: its first start shows an initialisation wizard, which these steps close; the
+# start after it uses the defaults.
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class DO {
@@ -34,6 +37,13 @@ if ($welcome -ne [IntPtr]::Zero) {
   foreach ($k in $kids) { if ([L]::Cls($k) -eq 'Button' -and [L]::Text($k) -eq 'OK') { $r = Rect $k; [G]::Click([int](($r.L + $r.R) / 2), [int](($r.T + $r.B) / 2)) } }
   Start-Sleep -Seconds 2
   Log 'Directory Opus welcome answered'
+}
+$wizard = [G]::FindWindowW('#32770', 'Directory Opus Initialisation Wizard')
+if ($wizard -ne [IntPtr]::Zero) {
+  [L]::PostMessageW($wizard, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Seconds 2
+  Get-Process dopus -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 2
+  Start-Process "$opus\dopus.exe"; Start-Sleep -Seconds 8
+  Log "Directory Opus 12's initialisation wizard closed, Directory Opus started again; the wizard is there now: $([G]::FindWindowW('#32770', 'Directory Opus Initialisation Wizard') -ne [IntPtr]::Zero)"
 }
 foreach ($w in @([W]::Tops('dopus.lister'))) { [L]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
 Start-Sleep -Seconds 1
@@ -118,5 +128,9 @@ Check 'the log names the folder read from Directory Opus' ($read -ge 3) "lines=$
 Case 'cleanup'
 [L]::PostMessageW($dlg, 0x111, [IntPtr]2, [IntPtr]0) | Out-Null; Start-Sleep -Seconds 1
 PfQuit
-CloseWindows
+# The listers go first: Directory Opus 12 puts an object for each of them into Windows' list of
+# shell windows, and that object has no Quit for CloseWindows to call.
 foreach ($w in @([W]::Tops('dopus.lister'))) { [L]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+for ($i = 0; $i -lt 20 -and @([W]::Tops('dopus.lister')).Count -gt 0; $i++) { Start-Sleep -Milliseconds 250 }
+Start-Sleep -Milliseconds 500
+CloseWindows
