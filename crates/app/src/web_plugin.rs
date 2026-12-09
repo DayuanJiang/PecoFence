@@ -228,6 +228,7 @@ pub struct WebFence {
     version: String,
     /// The last press of a mouse button in the page.
     pressed: Cell<Option<Instant>>,
+    pub methods_ready: Cell<bool>,
     /// The size last told to the page (`resize`, DIPs).
     told: Cell<(i32, i32)>,
     live: RefCell<Option<Live>>,
@@ -343,6 +344,7 @@ impl WebFence {
             me: me.clone(),
             queue,
             dark: Cell::new(init["theme"] == "dark"),
+            methods_ready: Cell::new(false),
             init,
             at,
             version: env.browser_version(),
@@ -854,6 +856,17 @@ impl WebFence {
         }
     }
 
+    pub fn post_method(&self, msg: serde_json::Value) -> bool {
+        if !self.methods_ready.get() || !self.runs() {
+            return false;
+        }
+        self.live.borrow().as_ref().is_some_and(|live| {
+            live.webview
+                .post_web_message_as_json(&msg.to_string())
+                .is_ok()
+        })
+    }
+
     /// The answer to the page's call `id`: its Promise resolves or rejects.
     pub fn reply(&self, id: &serde_json::Value, result: Result<serde_json::Value, String>) {
         let ok = result.is_ok();
@@ -1239,8 +1252,26 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
   const failed = () => {{ if (++errors <= 3) wv.postMessage({{ call: "errored", args: [] }}); }};
   addEventListener("error", failed);
   addEventListener("unhandledrejection", failed);
+  const methods = ({method_registry})((id, answer) => {{
+    const msg = {{call: "methods.reply", id, args: answer}};
+    if (new TextEncoder().encode(JSON.stringify(msg)).length > {max}) return false;
+    wv.postMessage(msg);
+    return true;
+  }});
+  const now = performance.now.bind(performance);
+  addEventListener("DOMContentLoaded", () => wv.postMessage({{call:"methods.ready"}}), {{once:true}});
   wv.addEventListener("message", e => {{
     const m = e.data;
+    if (m && m.methodOffer) {{
+      wv.postMessage({{call:"methods.take", id:m.methodOffer, args:now()}});
+      return;
+    }}
+    if (m && m.methodCall) {{
+      if (now() - m.since >= m.remaining)
+        wv.postMessage({{call:"methods.reply", id:m.methodCall, args:'{{"status":"expired"}}'}});
+      else methods.dispatch(m.methodCall, m.name, m.args);
+      return;
+    }}
     if (m && m.event) {{
       if (m.event === "settings" || m.event === "theme" || m.event === "lang") state[m.event] = m.data;
       if (m.event === "resize") Object.assign(state.fence, m.data);
@@ -1261,6 +1292,7 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
     wv.postMessage(m);
   }});
   const pf = {{
+    methods: methods.api,
     on(name, fn) {{ (handlers[name] = handlers[name] || []).push(fn); }},
     post: data => call("post", [data === undefined ? null : data]),
   }};
@@ -1281,6 +1313,7 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
   }});
 }})();"#,
         calls = CALLS,
+        method_registry = pecofence_plugin_host::METHOD_REGISTRY,
         max = pecofence_plugin_host::MAX_POST,
         no_drags = no_drags,
     )

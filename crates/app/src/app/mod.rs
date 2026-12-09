@@ -87,6 +87,7 @@ mod menus;
 mod migrate;
 mod motion;
 mod peek;
+mod plugin_methods;
 mod plugins;
 mod portals;
 mod push;
@@ -167,6 +168,7 @@ const TIMER_PEEK_SEARCH_READY: usize = 132;
 const TIMER_WALLPAPER_POLL: usize = 50;
 /// `events.subscribe` diff tick while at least one CLI stream is open (see `ipc.rs`).
 const TIMER_IPC_EVENTS: usize = 53;
+const TIMER_PLUGIN_METHODS: usize = 140;
 /// Read only the 16-byte desktop identity, never images/COM, while otherwise idle.
 const TIMER_DESKTOP_ID: usize = 51;
 /// Pushed back by every panel draw (`GPU_TRIM`): due once drawing has been quiet this long,
@@ -661,6 +663,7 @@ pub struct App {
     ipc_disk: Option<ipc::DiskPart>,
     /// Open `events.subscribe` streams and the last tick's state they are diffed against.
     ipc_subscribers: Vec<ipc::IpcSubscriber>,
+    plugin_calls: HashMap<String, plugin_methods::PendingMethod>,
     ipc_event_state: Option<ipc::EventState>,
     /// `PECOFENCE_INSTANCE` of this process (reported by `status.get`).
     instance: Option<String>,
@@ -2112,6 +2115,13 @@ impl App {
                                         app.housekeeping();
                                     }
                                 }
+                                TIMER_PLUGIN_METHODS => {
+                                    if let Ok(mut guard) = cell.try_borrow_mut()
+                                        && let Some(app) = guard.as_mut()
+                                    {
+                                        app.expire_methods();
+                                    }
+                                }
                                 TIMER_IPC_EVENTS => {
                                     if let Ok(mut guard) = cell.try_borrow_mut()
                                         && let Some(app) = guard.as_mut()
@@ -2872,6 +2882,7 @@ impl App {
             ipc_warnings: Vec::new(),
             ipc_disk: None,
             ipc_subscribers: Vec::new(),
+            plugin_calls: HashMap::new(),
             ipc_event_state: None,
             instance: args.instance.clone(),
             settings: None,

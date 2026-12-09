@@ -28,6 +28,24 @@ macro_rules! entry {
 
 pub const COMMANDS: &[Entry] = &[
     entry!(
+        "plugin list",
+        Some("plugins.list"),
+        "Installed plugins in this instance",
+        "pecofence-cli plugin list"
+    ),
+    entry!(
+        "plugin describe",
+        Some("plugins.describe"),
+        "Public methods, JSON Schemas and mutation flags",
+        "pecofence-cli plugin describe webdemo"
+    ),
+    entry!(
+        "plugin call",
+        Some("plugins.call"),
+        "Call a method on a full fence ID using --json or UTF-8 --stdin",
+        "pecofence-cli plugin call method-light state --fence 4389c413-9512-4350-8887-b96e22d96a66 --json '{}'"
+    ),
+    entry!(
         "status",
         Some("status.get"),
         "App version, pid, config path, counters; the is-it-running probe",
@@ -376,6 +394,24 @@ const EXTRA_METHODS: &[&str] = &[
 ];
 
 pub const ERROR_CODES: &[(ErrorCode, &str)] = &[
+    (ErrorCode::PluginNotFound, "Plugin is not installed"),
+    (ErrorCode::PluginMethodNotFound, "Method is not declared"),
+    (
+        ErrorCode::PluginFenceMismatch,
+        "Fence runs a different plugin",
+    ),
+    (
+        ErrorCode::PluginNotReady,
+        "Target runtime or handler is unavailable",
+    ),
+    (
+        ErrorCode::PluginRuntimeGone,
+        "Target runtime closed or changed",
+    ),
+    (
+        ErrorCode::PluginError,
+        "Handler rejected the call; details.pluginCode is the plugin's code",
+    ),
     (
         ErrorCode::NotRunning,
         "No PecoFence instance is listening (exit 3)",

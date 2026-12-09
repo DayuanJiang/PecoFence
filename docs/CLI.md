@@ -73,7 +73,8 @@ instance of the account it runs as from any session, an ssh login included. Only
 SYSTEM and elevated administrators can open the pipe.
 
 Every CLI call opens one connection, sends one JSON request line, reads one JSON response line and
-exits; there is no daemon and nothing stays resident. Requests are executed on the app's UI thread, so while a PecoFence context menu or dialog is open the reply waits; after
+exits; there is no daemon and nothing stays resident. The app dispatches requests on its UI thread.
+Plugin handlers return asynchronously while the desktop continues processing events. While a PecoFence context menu or dialog is open a request may wait; after
 `--timeout` (default 15 s) the CLI gives up with exit code 4 and the app discards the request instead
 of running it late. A request the app picked up right before that deadline may still have run, so
 after an exit 4 read the state back (`fence list`) before retrying a mutation.
@@ -474,6 +475,29 @@ pecofence-cli fence set Weather scriptInterval 15
 ```
 
 ## Plugins
+
+`plugin list` returns the plugins installed in the selected instance, including loaded local plugins.
+Each entry has `pluginId`, `name`, `version` and `hasMethods`. Use `plugin describe <pluginId>`
+to read the installed version's method names, descriptions, input and output JSON Schemas and
+`mutates` flags. Discovery also works when the plugin has no open fence.
+
+```powershell
+pecofence-cli plugin list
+pecofence-cli plugin describe my-plugin
+pecofence-cli fence list --fields 'id,title,script.path'
+# For a plugin that declares echo, use the full ID of a fence running that plugin.
+@{ text = "First line`nSecond line" } | ConvertTo-Json -Compress |
+    pecofence-cli plugin call my-plugin echo --fence $fenceId --stdin
+```
+
+Supply exactly one of `--json '<JSON>'` and `--stdin`. Windows PowerShell 5.1 users can set
+`$OutputEncoding = [Text.UTF8Encoding]::new($false)` before piping non-ASCII text.
+The handler's JSON result goes to stdout when its Promise settles. Errors go to stderr.
+`--instance` selects the same application instance for discovery and execution.
+`--timeout` bounds the wait. A definitive pre-dispatch timeout has
+`error.details.outcome = "not_dispatched"`. After delivery, a timeout or lost connection can leave
+the outcome unknown. Check the plugin's state before repeating a write.
+See the [plugin method contract](PLUGIN-METHODS.md) for the manifest and handler interface.
 
 Plugins come from the plugin store (the repository DayuanJiang/PecoFence-plugins on GitHub) and are
 installed, updated and uninstalled in Settings › 小工具 › 插件, where each install first shows what
@@ -894,7 +918,7 @@ The app ignores the field's value.
 
 ## Output contract
 
-- Success: the result on stdout. Read-only commands return the object or array itself; every mutating
+- Success: the result on stdout. Plugin calls return their declared JSON value. Read-only app commands return the object or array itself; each mutating app
   command returns `{"changed": bool, ...}` plus the affected object (`fence`, `rule`, `settings`,
   ...). `changed: false` means the state was already as requested; it is not an error.
 - `snapshotId` is present only on the commands that take an automatic layout snapshot first:
@@ -938,7 +962,7 @@ The app ignores the field's value.
 | `code` | Meaning |
 |---|---|
 | `not_running` | No PecoFence instance of this Windows account is listening on the pipe (checked by the CLI). |
-| `timeout` | No reply within `--timeout`; the app is probably inside a menu or dialog. |
+| `timeout` | The app or plugin did not reply within `--timeout`. Check the target's state before repeating a write. |
 | `busy` | Too many concurrent CLI connections; retry shortly. |
 | `usage` | Malformed request, unknown method, missing or mistyped parameter. |
 | `version_mismatch` | CLI and app speak different protocol versions; update both. |
@@ -950,10 +974,14 @@ The app ignores the field's value.
 | `snapshot_not_found` | No snapshot matches the id or name, or several share that name (`details.candidates`; use the id). |
 | `invalid_value` | A parameter is out of range or not one of `details.allowed` (also: off-screen or oversized rects, names over 256 characters, a non-UTF-8 rules file). |
 | `invalid_path` | The `settings` path does not exist in Settings. |
-| `validation_failed` | The patched object did not deserialize; `details.expected` says what was expected. |
+| `validation_failed` | A patched object did not deserialize, or a plugin's arguments or result failed its declared schema. |
 | `limit_reached` | The maximum number of fences or snapshots already exists, or four `watch` streams are already open. |
 | `unsupported` | The operation does not apply to this target (inbox fence, hosted tab, ...). |
 | `internal` | Unexpected failure in the app or in the transport. |
+| `plugin_not_found`, `plugin_method_not_found` | The plugin is absent, or its installed manifest does not declare the method. |
+| `plugin_fence_mismatch` | The fence runs a different plugin. |
+| `plugin_not_ready`, `plugin_runtime_gone` | The runtime or handler is unavailable, or the targeted runtime ended during the call. |
+| `plugin_error` | The handler rejected the call. Its code is in `error.details.pluginCode`. |
 
 ## Units and coordinates
 

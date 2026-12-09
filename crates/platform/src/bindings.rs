@@ -1868,6 +1868,27 @@ pub unsafe fn PeekMessageW(
     }
 }
 #[inline]
+pub unsafe fn PeekNamedPipe(
+    hnamedpipe: HANDLE,
+    lpbuffer: Option<*mut core::ffi::c_void>,
+    nbuffersize: u32,
+    lpbytesread: Option<*mut u32>,
+    lptotalbytesavail: Option<*mut u32>,
+    lpbytesleftthismessage: Option<*mut u32>,
+) -> windows_core::BOOL {
+    windows_core::link!("kernel32.dll" "system" fn PeekNamedPipe(hnamedpipe : HANDLE, lpbuffer : *mut core::ffi::c_void, nbuffersize : u32, lpbytesread : *mut u32, lptotalbytesavail : *mut u32, lpbytesleftthismessage : *mut u32) -> windows_core::BOOL);
+    unsafe {
+        PeekNamedPipe(
+            hnamedpipe,
+            lpbuffer.unwrap_or(core::mem::zeroed()) as _,
+            nbuffersize,
+            lpbytesread.unwrap_or(core::mem::zeroed()) as _,
+            lptotalbytesavail.unwrap_or(core::mem::zeroed()) as _,
+            lpbytesleftthismessage.unwrap_or(core::mem::zeroed()) as _,
+        )
+    }
+}
+#[inline]
 pub unsafe fn PostMessageW(
     hwnd: Option<HWND>,
     msg: u32,

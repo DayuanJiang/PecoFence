@@ -278,6 +278,12 @@ pub fn connect_self(name: &str) {
         .open(name);
 }
 
+/// Probe the peer without consuming data while its connection thread waits for a plugin.
+pub fn peer_connected(file: &File) -> bool {
+    // SAFETY: the borrowed server handle stays open, no bytes or output buffers are requested.
+    unsafe { PeekNamedPipe(HANDLE(file.as_raw_handle()), None, 0, None, None, None) }.as_bool()
+}
+
 /// Win32 error code a client sees when the server closed the pipe (`ERROR_BROKEN_PIPE`) or
 /// when it wrote to a pipe the peer has already closed (`ERROR_NO_DATA`).
 pub fn is_peer_gone(error: &std::io::Error) -> bool {
