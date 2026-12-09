@@ -128,8 +128,26 @@ Store-signed packages only: a package flight to a known user group, before the p
 submission. Needed: the group with the testers' Microsoft accounts in Partner Center, the
 flight's submission, and a tester account signed in to the Store app on each test PC
 (Windows 11 and Windows 10 22H2, Defender's real-time, behaviour and cloud protection on).
-Flight A is the release candidate; flight B is the same program with a higher version, for
-the update. In this order, each step on fresh snapshots where it says so:
+
+The route (decided 2026-12-09):
+
+- The flight's package is the release's own package: made in the release flow from the
+  version commit's CI exes with `scripts/make-msix.ps1` (docs/RELEASING.md), never from a
+  test build. The Store wants the fourth part of a package's version to be 0, and two
+  packages of one architecture cannot have the same version, so a version number is uploaded
+  once: a package made from other exes would use it up. (A rehearsal package of 2026-12-09,
+  made from a dev box build whose exes still said 0.5.5, proved the packaging, the
+  registration and the certification kit's result and was not uploaded for that reason.)
+- It goes to the flight first. The rows below run on the test PCs.
+- After they pass, the same package is copied into the public submission: on the Packages
+  page of a new submission Partner Center offers to copy packages from a package flight, so
+  nothing is uploaded a second time. The same validation rules apply to it there.
+- If a row fails, the fix takes the next version number, goes to the flight in the same
+  way, and the public Store edition stays on the version it has (0.5.5 for the first flight)
+  until a package has passed.
+
+In this order, each step on fresh snapshots where it says so (flight A is the package under
+test):
 
 1. Public version to flight A through the Store. The log has `sign-in task registered` with
    `renewed=false` (and not `the Store did not sign this package`); both aliases of
@@ -173,8 +191,12 @@ the update. In this order, each step on fresh snapshots where it says so:
    user's sign-in starts their own.
 9. A notebook, if one is at hand: a sign-in on battery, and the power plug pulled while
    PecoFence runs.
-10. Flight A to flight B with the task untouched: the next sign-in starts B, the task's
-   definition is the same, `renewed=true`.
+10. An update with the task untouched: the next sign-in starts the new version, the task's
+    definition is the same, §renewed=true§. This needs a second package with a higher version
+    after flight A, and there is one only with the next version (or with a fix, when a row
+    failed): it is run at that package's flight, and is not a condition for copying flight A
+    into the public submission. Until then: the task's action has no version in its path,
+    and an update of a stand-in package wrote all four alias files again (build 26100).
 11. Uninstall with the switch on, two sign-ins: no window, no box, the task's last result.
     Then the clock 31 days ahead: when the task leaves the library (at the end time, at a
     sign-in, at a restart).

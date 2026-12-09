@@ -140,6 +140,22 @@ needs four exes (`pecofence-shell.exe` too, beside `pecofence.exe`, `pecofence-w
 and `pecofence-cli.exe`): with `-SkipBuild` put all four from the released ZIP into
 `target/package/release`. Its `-TestSign` needs an interactive session (it fails over ssh).
 
+From 0.5.6 on the Store package goes to a package flight first and to everyone after it
+(STORE.md, "The sign-in task in a package flight"):
+
+1. Make the package once, from the release's own exes (the released ZIP of the version
+   commit's CI build). A version number can be uploaded once, so no package from a test
+   build goes to Partner Center.
+2. Submit it to the package flight (the known user group of testers). Everyone else keeps
+   the public version.
+3. Run the rows of STORE.md's list on the test PCs with the Store-signed flight package.
+4. After they pass, make the public submission and copy the package from the flight on its
+   Packages page ("copy packages from one of your package flights"); do not upload it again.
+5. If a row fails, fix it under the next version number and start at 1 with that version's
+   exes; the public Store edition stays on the version it has until a package has passed.
+
+The GitHub release, the setup and the ZIP do not wait for the flight.
+
 ## Config JSON Schema on the website
 
 `config.json` carries `"$schema": "https://pecofence.jiang.jp/schema/config.json"`. That file is
