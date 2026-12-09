@@ -39,8 +39,17 @@ function Restart([string]$url = '', [switch]$Installer, [switch]$KeepNotices, [s
   [G]::MoveTo(700, 450)
 }
 function Since($re) { return @(Lines $re | Where-Object { $_.Length -gt 27 -and $_.Substring(0, 27) -ge $script:Since }) }
-# How many times it was logged since the restart (the share log has each line too, a few us apart).
-function Times($re) { return @(Since $re | ForEach-Object { $_.Substring(0, 23) } | Sort-Object -Unique).Count }
+# How many times it was logged since the restart. The share log has each line too, a few us apart: two lines less
+# than a millisecond apart are one event (the first 23 characters of the two stamps differed when the event fell on
+# both sides of a millisecond, 42.542990 and 42.543010 in the release test of 0.5.6, and one check counted as two).
+function Times($re) {
+  $n = 0; $last = [DateTime]::MinValue
+  foreach ($t in @(Since $re | ForEach-Object { [DateTime]::Parse($_.Substring(0, 27), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) } | Sort-Object)) {
+    if (($t - $last).TotalMilliseconds -ge 1) { $n++ }
+    $last = $t
+  }
+  return $n
+}
 function WaitLine($re, $sec = 20) { for ($i = 0; $i -lt $sec * 4; $i++) { $l = Since $re; if ($l.Count) { return $l[-1] }; Start-Sleep -Milliseconds 250 }; return $null }
 function CardText($name) { $n = NoticeWin; if ($n -eq [IntPtr]::Zero) { return '' }; $r = Rect $n; return (OcrText $r.L $r.T ($r.R - $r.L) ($r.B - $r.T) $name) }
 # What Windows sends after a sleep (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC).
