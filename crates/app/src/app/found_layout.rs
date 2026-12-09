@@ -275,6 +275,8 @@ impl App {
         tip: Option<welcome::Welcome>,
     ) {
         self.state.saves_held = false;
+        // The folder's files are others now: where config.json really is gets asked again.
+        self.state.forget_config_on_disk();
         let cfg = match read {
             Ok(cfg) => cfg,
             Err(error) => {

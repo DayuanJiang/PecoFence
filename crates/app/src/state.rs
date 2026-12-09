@@ -71,6 +71,8 @@ pub struct AppState {
     /// Plugin fences whose view holds a note (`input: note`): their text is a note's, kept in
     /// `Config::notes`, and they are edited and ticked as note fences are.
     pub note_inputs: HashSet<FenceId>,
+    /// The real path of config.json, kept ([`Self::config_path_on_disk`]).
+    on_disk: std::cell::RefCell<OnDisk>,
     /// When the youngest `.tmp` the rules skipped as too new has lasted `TMP_SETTLE_SECS`
     /// (Unix seconds): the App syncs the desktop again then (`take_tmp_settle_at`).
     tmp_settle_at: std::cell::Cell<Option<i64>>,
@@ -265,16 +267,32 @@ pub fn folder_key(dir: &Path) -> String {
 /// `\\?\UNC\server\share\…`, which must turn into `\\server\share\…`, not a relative path.
 /// `path` itself when it cannot be resolved.
 pub fn canonical_path(path: PathBuf) -> PathBuf {
-    match std::fs::canonicalize(&path) {
-        Ok(real) => {
-            let s = real.to_string_lossy();
-            match s.strip_prefix(r"\\?\UNC\") {
-                Some(unc) => PathBuf::from(format!(r"\\{unc}")),
-                None => PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s)),
-            }
-        }
-        Err(_) => path,
-    }
+    resolved_path(&path).unwrap_or(path)
+}
+
+/// [`canonical_path`]'s answer; None when the file system cannot resolve `path`.
+fn resolved_path(path: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(path).ok()?;
+    let s = real.to_string_lossy();
+    Some(match s.strip_prefix(r"\\?\UNC\") {
+        Some(unc) => PathBuf::from(format!(r"\\{unc}")),
+        None => PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s)),
+    })
+}
+
+/// How long `AppState::config_path_on_disk` leaves the file system alone after it asked in
+/// vain (no config.json yet: a first start before its first save).
+const ON_DISK_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What `AppState::config_path_on_disk` keeps.
+#[derive(Default)]
+struct OnDisk {
+    /// The real path, once the file system gave it.
+    real: Option<PathBuf>,
+    /// When it was last asked in vain.
+    in_vain: Option<std::time::Instant>,
+    /// How many times the file system was asked.
+    asks: u32,
 }
 
 /// Whether `path` really lives in the Store package's private copy of %APPDATA% (see
@@ -468,6 +486,7 @@ impl AppState {
             portal_waiting: HashMap::new(),
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
+            on_disk: Default::default(),
             tmp_settle_at: std::cell::Cell::new(None),
             routes_for_new: HashMap::new(),
             names_read: None,
@@ -552,8 +571,42 @@ impl AppState {
     /// `config_path` where Explorer can find it. The Store package's writes under %APPDATA%
     /// land in its `LocalCache\Roaming`, so only this process sees the file at the %APPDATA%
     /// path; the final path of the opened file names the real one.
+    ///
+    /// The file system is asked until it gives the path, at most once a second, and never
+    /// after: the folder is chosen before the configuration is read and stays for the run.
+    /// The App wants this path at every picture a plugin fence sends, and each ask opens the
+    /// file: one open took 628 ms on the thread of the windows (the release test of 0.5.6;
+    /// every version before asked each time). [`Self::forget_config_on_disk`] drops the
+    /// answer where the folder's files are replaced.
     pub fn config_path_on_disk(&self) -> PathBuf {
-        canonical_path(self.config_path())
+        let path = self.config_path();
+        let mut kept = self.on_disk.borrow_mut();
+        if let Some(real) = &kept.real {
+            return real.clone();
+        }
+        if kept.in_vain.is_some_and(|at| at.elapsed() < ON_DISK_RETRY) {
+            return path;
+        }
+        kept.real = resolved_path(&path);
+        kept.in_vain = kept.real.is_none().then(std::time::Instant::now);
+        kept.asks += 1;
+        tracing::debug!(
+            resolved = kept.real.is_some(),
+            asks = kept.asks,
+            "config path on disk: the file system was asked"
+        );
+        kept.real.clone().unwrap_or(path)
+    }
+
+    /// The next [`Self::config_path_on_disk`] asks the file system again: an earlier layout's
+    /// files were brought into the folder (the card 「找到了你之前的布局」, and the Store
+    /// edition's own layout at its start).
+    pub fn forget_config_on_disk(&self) {
+        let asks = self.on_disk.borrow().asks;
+        *self.on_disk.borrow_mut() = OnDisk {
+            asks,
+            ..Default::default()
+        };
     }
 
     /// Where the configuration lives, as a fixed name for the log and feedback: the portable
@@ -832,6 +885,7 @@ impl AppState {
             portal_waiting: HashMap::new(),
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
+            on_disk: Default::default(),
             tmp_settle_at: std::cell::Cell::new(None),
             routes_for_new: HashMap::new(),
             names_read: None,
@@ -4350,6 +4404,38 @@ mod tests {
         assert_eq!(by_key, by_cmp);
     }
 
+    /// The real path of config.json is asked of the file system until it is there, at most
+    /// once a second, and never after (`config_path_on_disk`): a plugin fence's every picture
+    /// wants it, and each ask opened the file on the thread of the windows until 0.5.6.
+    #[test]
+    fn the_config_path_on_disk_is_asked_once() {
+        let asks = |state: &AppState| state.on_disk.borrow().asks;
+        let mut state = test_state();
+        let asked = state.config_path();
+        // No file yet: the path as asked, and no second look within the second.
+        assert_eq!(state.config_path_on_disk(), asked);
+        assert_eq!(state.config_path_on_disk(), asked);
+        assert_eq!(asks(&state), 1);
+        state.mark_dirty();
+        assert!(state.save_and_wait("config path on disk"));
+        // The file is there and the second is over (here: the answer is dropped).
+        state.forget_config_on_disk();
+        let real = state.config_path_on_disk();
+        assert!(real.is_file(), "{}", real.display());
+        assert_eq!(asks(&state), 2);
+        // Twenty pictures of a plugin fence later the file system was not asked again, even
+        // with the file gone.
+        std::fs::remove_file(&real).unwrap();
+        for _ in 0..20 {
+            assert_eq!(state.config_path_on_disk(), real);
+        }
+        assert_eq!(asks(&state), 2);
+        // An earlier layout's files came into the folder: asked again.
+        state.forget_config_on_disk();
+        assert_eq!(state.config_path_on_disk(), asked);
+        assert_eq!(asks(&state), 3);
+    }
+
     fn monitor(id: &str, left: i32, w: i32, h: i32, dpi: u32) -> WorkArea {
         WorkArea {
             device_path: id.into(),
@@ -4395,6 +4481,7 @@ mod tests {
             portal_waiting: HashMap::new(),
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
+            on_disk: Default::default(),
             tmp_settle_at: std::cell::Cell::new(None),
             routes_for_new: HashMap::new(),
             names_read: None,
