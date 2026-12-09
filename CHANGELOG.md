@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Liquid Glass reads more like glass: the refracted wallpaper now splits red, green and blue by a few percent at the lens edge (the faint colour fringe of thick glass), its colours are a touch more vivid, and the plate carries a broad specular glaze with a darker lower edge over the GPU-lit rim, instead of a uniformly lit surface.
+
 ## 0.5.6
 
 - Other programs' right-click menu entries and property pages no longer run inside PecoFence (reports of an extension that ended PecoFence or froze it: GitHub #167 by @dudantas, #178 by @Jjiaoziao, feedback #97, #269, #276, #298; the TortoiseSVN crash below). Windows loads the menu extensions and property pages of the installed programs into whatever program asks for a file's right-click menu or its 属性. That program was PecoFence, so an extension that crashed ended PecoFence (the watchdog started it again, with Windows' entries off), and one that hung stopped every fence for about 35 seconds until PecoFence ended itself. A new program beside `pecofence.exe` takes them now: `pecofence-shell.exe`, the shell helper (in Task Manager: "PecoFence helper").

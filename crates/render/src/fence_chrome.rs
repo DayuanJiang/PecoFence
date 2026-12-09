@@ -1219,7 +1219,7 @@ fn draw_plate(
                 inset as f32,
                 scale,
                 radius,
-                opacity.min(1.0) * plate_a,
+                glass_material_alpha(opacity, plate_a, live.is_some()),
                 hover,
                 live.as_ref(),
             );
@@ -1239,6 +1239,21 @@ fn draw_plate(
                 c.a *= opacity.min(1.0) * plate_a;
                 let layer = session.create_solid_brush(c)?;
                 session.fill_rect(&outer, &layer);
+                // A broad specular glaze and a darker lower edge: what makes the plate read
+                // as polished glass rather than a clear cut-out. The GPU lens lights the rim.
+                let white = ColorF::new(1.0, 1.0, 1.0, 1.0);
+                let glaze = session.create_linear_gradient(
+                    Vector2::new(outer.left, plate_top),
+                    Vector2::new(outer.right, outer.bottom.max(plate_top + 1.0)),
+                    &[
+                        GradientStop::new(0.0, with_alpha(white, 0.10 * plate_a)),
+                        GradientStop::new(0.12, with_alpha(white, 0.032 * plate_a)),
+                        GradientStop::new(0.36, ColorF::TRANSPARENT),
+                        GradientStop::new(0.74, ColorF::TRANSPARENT),
+                        GradientStop::new(1.0, ColorF::new(0.04, 0.06, 0.09, 0.07 * plate_a)),
+                    ],
+                )?;
+                session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &glaze);
             }
         }
         Backdrop::MicaLike(crop) if crop.image.width > 0 && crop.image.height > 0 => {
@@ -1572,6 +1587,20 @@ pub const GLASS_OPACITY: f32 = 0.55;
 
 pub(crate) fn glass_alpha(opacity: f32) -> f32 {
     (GLASS_OPACITY * opacity).clamp(0.1, 1.0)
+}
+
+/// Alpha the Liquid Glass plate is drawn at. A real-time capture on a 更透明 fence is the
+/// desktop's own wallpaper one frame late: under the plate's alpha the real wallpaper shows
+/// through as a second, refracted copy of the same picture, a few pixels apart, for as long as
+/// the fence stands. That is one picture twice, so the capture is drawn at full strength and
+/// only the tint layer above it thins. A still capture keeps the see-through look (it is not
+/// the desktop's picture any more, only a softer pane), and a plate fading in keeps its fade.
+fn glass_material_alpha(opacity: f32, plate_a: f32, live: bool) -> f32 {
+    if live && opacity < 1.0 && plate_a >= 0.999 {
+        1.0
+    } else {
+        opacity.min(1.0) * plate_a
+    }
 }
 
 const NOISE_BITMAP_KEY: &str = "backdrop:noise";
@@ -7505,6 +7534,21 @@ fn balanced_wrap_span(text: &str, format: &TextFormat, width: f32) -> (f32, f32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_capture_on_a_clearer_plate_is_one_picture() {
+        // 更透明 (0.55) with the plate fully shown: the real-time frame must cover the
+        // desktop's own wallpaper behind it, not blend with it into a double image.
+        assert_eq!(glass_material_alpha(0.55, 1.0, true), 1.0);
+        // A still capture is not the desktop's picture: it keeps the see-through look.
+        assert_eq!(glass_material_alpha(0.55, 1.0, false), 0.55);
+        // 默认 (1.0) and 更厚实 (1.6) are opaque either way.
+        assert_eq!(glass_material_alpha(1.0, 1.0, true), 1.0);
+        assert_eq!(glass_material_alpha(1.6, 1.0, true), 1.0);
+        // A plate fading in (全透明) keeps its fade, live frame or not.
+        assert_eq!(glass_material_alpha(1.0, 0.5, true), 0.5);
+        assert_eq!(glass_material_alpha(1.0, 0.5, false), 0.5);
+    }
 
     #[test]
     fn the_text_of_an_empty_fence_breaks_into_lines_of_about_one_length() {
