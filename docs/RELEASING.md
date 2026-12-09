@@ -143,9 +143,10 @@ and `pecofence-cli.exe`): with `-SkipBuild` put all four from the released ZIP i
 From 0.5.6 on the Store package goes to a package flight first and to everyone after it
 (STORE.md, "The sign-in task in a package flight"):
 
-1. Make the package once, from the release's own exes (the released ZIP of the version
-   commit's CI build). A version number can be uploaded once, so no package from a test
-   build goes to Partner Center.
+1. After the tag, make the package once, from the four exes of the released ZIP on the
+   release page (the Release workflow's build of the tag; check the ZIP against the page's
+   digest and its `.sha256` asset). Not from a CI run of the pull request and not from a
+   test build: a version number can be uploaded once, and each build gives other bytes.
 2. Submit it to the package flight (the known user group of testers). Everyone else keeps
    the public version.
 3. Run the rows of STORE.md's list on the test PCs with the Store-signed flight package.
@@ -154,7 +155,8 @@ From 0.5.6 on the Store package goes to a package flight first and to everyone a
 5. If a row fails, fix it under the next version number and start at 1 with that version's
    exes; the public Store edition stays on the version it has until a package has passed.
 
-The GitHub release, the setup and the ZIP do not wait for the flight.
+The GitHub release, the setup and the ZIP do not wait for the flight; the flight starts
+after them.
 
 ## Config JSON Schema on the website
 

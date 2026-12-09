@@ -131,14 +131,18 @@ flight's submission, and a tester account signed in to the Store app on each tes
 
 The route (decided 2026-12-09):
 
-- The flight's package is the release's own package: made in the release flow from the
-  version commit's CI exes with `scripts/make-msix.ps1` (docs/RELEASING.md), never from a
-  test build. The Store wants the fourth part of a package's version to be 0, and two
+- The flight's package is the release's own package: made after the tag, from the four exes
+  of the released ZIP on the release page (the build GitHub's Release workflow made for the
+  tag, so the Store's exes are the published ones, byte for byte, and their hashes match the
+  release page), with `scripts/make-msix.ps1` (docs/RELEASING.md). Never from a test build
+  and never from a CI run of the release's pull request: each build gives other bytes. The
+  Store wants the fourth part of a package's version to be 0, and two
   packages of one architecture cannot have the same version, so a version number is uploaded
   once: a package made from other exes would use it up. (A rehearsal package of 2026-12-09,
   made from a dev box build whose exes still said 0.5.5, proved the packaging, the
   registration and the certification kit's result and was not uploaded for that reason.)
-- It goes to the flight first. The rows below run on the test PCs.
+- It goes to the flight first, so the flight starts after the tag; the GitHub release, the
+  setup and the ZIP do not wait for it. The rows below run on the test PCs.
 - After they pass, the same package is copied into the public submission: on the Packages
   page of a new submission Partner Center offers to copy packages from a package flight, so
   nothing is uploaded a second time. The same validation rules apply to it there.
