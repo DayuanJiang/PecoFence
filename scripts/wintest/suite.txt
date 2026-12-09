@@ -26,7 +26,7 @@ runas-menu         1   ec2    release 265-run-as-admin.ps1           --var Part=
 runas-elevated     2   manual release 265-run-as-admin.ps1           --extra @shellext --var Part=E
 runas-refused      1   manual release 265-run-as-admin.ps1           --var Part=C
 tools-030          2   ec2    debug   030-tools.ps1
-everything-15      2   manual release 030-everything15.ps1
+everything-15      2   manual debug   030-everything15.ps1
 tabs               4   ec2    release holdout-tabs.ps1
 tabs-compact       2   ec2    release tabs-column-compact.ps1
 # Feedback #221: a rolled strip that scrolls takes the item count's room; tabs that fit keep it.
