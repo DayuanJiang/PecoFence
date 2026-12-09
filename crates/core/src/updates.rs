@@ -605,6 +605,11 @@ mod tests {
             let url = store_notes_url(RAW_BASE, "0.5.6", tag)
                 .unwrap_or_else(|| panic!("no Store notes address for {tag}"));
             let name = url.rsplit('/').next().unwrap();
+            // The files are read where the sources are (the dev box, CI); the test boxes get
+            // the test programs alone, and there the addresses above are the whole check.
+            if !folder.is_dir() {
+                continue;
+            }
             let json = std::fs::read_to_string(folder.join(name))
                 .unwrap_or_else(|e| panic!("docs/store/v2-i18n/{name}: {e}"));
             assert!(
