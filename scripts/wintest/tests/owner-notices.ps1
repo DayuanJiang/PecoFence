@@ -279,6 +279,13 @@ function OnPartN() {
   # centre keeps no tray notices: nothing to read there.)
   CloseToast
   Start-Process 'ms-settings:notifications'; Start-Sleep -Seconds 7
+  # Settings opens in the size it was closed in. On a box where an earlier job had left it small (plugin-caret-text
+  # types into its search box) the page showed its first rows only, and the list of senders stood under the window's
+  # edge: the release test of 0.5.6, twice on one fleet box, and ec2-7 before. The window gets its size here.
+  $sized = @([W]::Tops('ApplicationFrameWindow') | Where-Object { [L]::Text($_) -match 'Settings' })
+  foreach ($sw in $sized) { [L]::MoveWindow($sw, 40, 20, 1040, 820, $true) | Out-Null }
+  Log "Settings window(s) put at 40,20 1040x820: $($sized.Count)"
+  Start-Sleep -Seconds 2
   $st = OcrText 0 0 1600 860 'n-settings'
   Shot 'n-settings-notifications'
   Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force
