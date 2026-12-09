@@ -125,8 +125,12 @@ $names = @(@(PfJson item list --fence $fid) | ForEach-Object name)
 Check 'setup: the fence shows the four folders' ($names.Count -eq 4 -and $wr) "items: $($names -join ', '); window $($wr.x),$($wr.y) $($wr.w)x$($wr.h)"
 # The second folder: its icon, its name, the blank part of its row (or its cell's icon and name).
 if ($View -eq 'icons') {
-  $c = CellPt $fid 1
-  $places = [ordered]@{ icon = @($c[0], $c[1]); name = @($c[0], ($c[1] + 40)) }
+  # In the screen's pixels at the desktop's scale: the kit's CellPt counts cells of 80 x 96 px,
+  # which is right at 100 % only (at 150 % its name point lay on the icon's lower half, and a
+  # slow second click there renames nothing).
+  $cols = [math]::Max(1, [math]::Floor($wr.w / (80 * $s))); $pitch = $wr.w / $cols
+  $cx = [int]($wr.x + (1 % $cols) * $pitch + $pitch / 2)
+  $places = [ordered]@{ icon = @($cx, ($wr.y + [int](76 * $s))); name = @($cx, ($wr.y + [int](116 * $s))) }
 } else {
   $ry = $wr.y + [int]((36 + 4 + 28 + 14 + $(if ($View -eq 'details') { 28 } else { 0 })) * $s)
   $places = [ordered]@{ icon = @(($wr.x + [int](18 * $s)), $ry); name = @(($wr.x + [int](70 * $s)), $ry); blank = @(($wr.x + $(if ($View -eq 'details') { [int](215 * $s) } else { $wr.w - [int](60 * $s) })), $ry) }
