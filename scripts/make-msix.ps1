@@ -91,14 +91,37 @@ if ($manifest -match "__[A-Z_]+__") { throw "Unreplaced manifest token: $($Match
 $manifestPath = Join-Path $stage "AppxManifest.xml"
 [IO.File]::WriteAllText($manifestPath, $manifest, (New-Object Text.UTF8Encoding $false))
 
-# Resource index so scale-qualified assets resolve.
+# The name of the second Start menu entry (ms-resource:SettingsEntry in the manifest) in each
+# language of the manifest: the settings window's title in locales/<language>.json, whose keys
+# are the Chinese (zh-CN) texts.
+$settingsKey = "PecoFence " + [char]0x8BBE + [char]0x7F6E
+foreach ($lang in ([regex]::Matches($manifest, '<Resource Language="([^"]+)"') | ForEach-Object { $_.Groups[1].Value })) {
+    $name = $settingsKey
+    if ($lang -ne "zh-CN") {
+        $file = if ($lang -eq "en-US") { "locales/en.json" } else { "locales/$lang.json" }
+        $text = [IO.File]::ReadAllText((Join-Path $root $file), [Text.Encoding]::UTF8)
+        $found = [regex]::Match($text, '"' + [regex]::Escape($settingsKey) + '"\s*:\s*("(?:[^"\\]|\\.)*")')
+        if (-not $found.Success) { throw "No settings window title in $file" }
+        $name = [string]($found.Groups[1].Value | ConvertFrom-Json)
+    }
+    $strings = Join-Path $stage "Strings\$lang"
+    New-Item -ItemType Directory -Path $strings -Force | Out-Null
+    $resw = '<?xml version="1.0" encoding="utf-8"?><root><data name="SettingsEntry" xml:space="preserve"><value>' + [Security.SecurityElement]::Escape($name) + '</value></data></root>'
+    [IO.File]::WriteAllText((Join-Path $strings "Resources.resw"), $resw, (New-Object Text.UTF8Encoding $false))
+}
+
+# Resource index so scale-qualified assets and the entry's name resolve. The strings of every
+# language go into resources.pri itself: language resource packs belong to a bundle.
 $priConfig = Join-Path $distRoot "pecofence-$Version-priconfig.xml"
 if (Test-Path -LiteralPath $priConfig) { Remove-Item -LiteralPath $priConfig }
 & $makepri createconfig /cf $priConfig /dq en-US /pv 10.0.0 /o
 if ($LASTEXITCODE -ne 0) { throw "makepri createconfig failed" }
+$config = [IO.File]::ReadAllText($priConfig)
+[IO.File]::WriteAllText($priConfig, ($config -replace '\s*<autoResourcePackage qualifier="Language"\s*/>', ''))
 & $makepri new /pr $stage /cf $priConfig /of (Join-Path $stage "resources.pri") /mn $manifestPath /o
 if ($LASTEXITCODE -ne 0) { throw "makepri new failed" }
 Remove-Item -LiteralPath $priConfig
+Remove-Item -LiteralPath (Join-Path $stage "Strings") -Recurse -Force
 
 $msix = Join-Path $distRoot "pecofence-$Version-x64.msix"
 if (Test-Path -LiteralPath $msix) { Remove-Item -LiteralPath $msix }
