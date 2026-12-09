@@ -140,13 +140,21 @@ needs four exes (`pecofence-shell.exe` too, beside `pecofence.exe`, `pecofence-w
 and `pecofence-cli.exe`): with `-SkipBuild` put all four from the released ZIP into
 `target/package/release`. Its `-TestSign` needs an interactive session (it fails over ssh).
 
+Partner Center's package validation is stricter than the certification kit and shows only
+at an upload: the first package of 0.5.6, with a second Application that the Start menu did
+not show, passed the kit and was refused there (STORE.md, "Partner Center refuses an
+Application that is not shown"). Upload a package with a changed manifest to a flight's
+draft early. `make-msix.ps1` also writes the second Start menu entry's name in the
+manifest's languages from `locales/<language>.json`.
+
 From 0.5.6 on the Store package goes to a package flight first and to everyone after it
 (STORE.md, "The sign-in task in a package flight"):
 
 1. After the tag, make the package once, from the four exes of the released ZIP on the
    release page (the Release workflow's build of the tag; check the ZIP against the page's
    digest and its `.sha256` asset). Not from a CI run of the pull request and not from a
-   test build: a version number can be uploaded once, and each build gives other bytes.
+   test build: a version number can be uploaded once, and each build gives other bytes (a
+   package refused at the upload does not use its number up).
 2. Submit it to the package flight (the known user group of testers). Everyone else keeps
    the public version.
 3. Run the rows of STORE.md's list on the test PCs with the Store-signed flight package.

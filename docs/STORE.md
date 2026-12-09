@@ -53,11 +53,13 @@ PecoFence first; both builds share the single-instance mutex.
   uploading that only `api-ms-win-crt-*` (Universal CRT, part of Windows) and system DLLs
   remain.
 - The Windows App Certification Kit (10.0.26100.7705) on the package of 0.5.6, a test-signed
-  copy on build 26100 (2026-12-09): overall PASS. Two optional items fail: "One package
-  should not define more than one app in the manifest", new with the second Application
-  (see "If certification refuses the second Application" below), and "references to process
-  launch APIs and blocked executables", which the package of 0.5.5 has as well. The kit's
-  "High-DPI support" warned about `pecofence-cli.exe` once that was an Application of its
+  copy on build 26100 (2026-12-10): overall PASS. Two optional items fail: "One package
+  should not define more than one app in the manifest", new with the second Application,
+  and "references to process launch APIs and blocked executables", which the package of
+  0.5.5 has as well. The kit is not Partner Center's package validation: a first package of
+  0.5.6, whose second Application was hidden, had the same kit result and was refused at the
+  upload (see "Partner Center refuses an Application that is not shown" below). The kit's
+  "High-DPI support" warned about `pecofence-cli.exe` while that was an Application of its
   own (overall WARNING); the exe says PerMonitorV2 in its manifest since
   (`crates/app/build.rs`), which changes nothing for a program without a window. Run it
   elevated in an interactive session: `appcert.exe reset`, then `appcert.exe test
@@ -91,9 +93,21 @@ PecoFence first; both builds share the single-instance mutex.
   later start ends quietly when PecoFence runs. After an uninstall the task stays, starts
   nothing (the alias is gone) and is deleted by Windows when its trigger has ended, 30 days
   after the last start. The manifest has two Application entries for it: Windows takes one
-  `windows.appExecutionAlias` extension per Application, so `pecofence-cli.exe` has the entry
-  `PecoFenceCli` (`AppListEntry="none"`) and the main program's alias is on `PecoFence`;
-  started through its alias, PecoFence is the application `…!PecoFence`, as from the Start menu.
+  `windows.appExecutionAlias` extension per Application, so the main program's alias is on
+  `PecoFence` and the alias of `pecofence-cli.exe` is on a second entry,
+  `PecoFenceSettings`; started through its alias, PecoFence is the application
+  `…!PecoFence`, as from the Start menu.
+- The second Start menu entry: `PecoFenceSettings` is `pecofence.exe` again, without an
+  argument, and the Start menu shows it under the settings window's title in the display
+  language (「PecoFence 设置」, "PecoFence Settings"; `ms-resource:SettingsEntry`, written by
+  `scripts/make-msix.ps1` from `locales/<language>.json` for the manifest's twelve
+  languages). While PecoFence runs it opens the Settings window in the running copy, as a
+  second start from the first entry does (and like it not within 30 s of PecoFence's start);
+  when PecoFence does not run it starts PecoFence. The entry is there because the Store
+  refuses an Application that the Start menu does not show, and it has no argument because a
+  second start with an argument ends quietly in 0.5.6 (`crates/app/src/main.rs`): with
+  `--open-settings` it opened nothing while PecoFence ran. Both are in "Partner Center
+  refuses an Application that is not shown" below.
 - Configuration: the Store edition reads and writes the real `%APPDATA%\PecoFence`, as the
   setup and the ZIP edition do, and the configuration stays after the package is uninstalled.
   Windows sends a packaged program's new files under `%APPDATA%` to the package's virtualized
@@ -122,6 +136,14 @@ PecoFence first; both builds share the single-instance mutex.
 
 ## The sign-in task in a package flight
 
+State on 2026-12-10: the flight "0.5.6 sign-in task" (the known user group "PecoFence flight
+testers", ranked above the non-flighted submission) has the package of 0.5.6 with the
+visible second entry. It was submitted at 00:24 JST, had passed certification twelve minutes
+later without a note and was in the Store for the group by the morning. The rows below run
+on it; row 1 is its update row (the public 0.5.5 to the flight's 0.5.6), and row 10 waits
+for the next package. A first package, with the second Application hidden, was refused at
+the upload (see "Partner Center refuses an Application that is not shown").
+
 Nothing with autostart runs on a build of our own (unsigned builds that registered a sign-in
 task were taken by Microsoft Defender in October 2026), so the sign-in task is proved with
 Store-signed packages only: a package flight to a known user group, before the public
@@ -149,22 +171,32 @@ The route (decided 2026-12-09):
 - If a row fails, the fix takes the next version number, goes to the flight in the same
   way, and the public Store edition stays on the version it has (0.5.5 for the first flight)
   until a package has passed.
+- In Partner Center: Customer groups (a known user group with the testers' Microsoft
+  accounts), then on the product's overview "Create new package flight" (a name, the group,
+  the rank above "Non-flighted submission"), the package on the flight's Packages page, Save,
+  "Submit to the Store". A flight has no listing. Its draft's Delete removes the flight.
 
 In this order, each step on fresh snapshots where it says so (flight A is the package under
 test):
 
-1. Public version to flight A through the Store. The log has `sign-in task registered` with
-   `renewed=false` (and not `the Store did not sign this package`); both aliases of
+1. Public version to flight A through the Store (the update row). The log has `sign-in task
+   registered` with `renewed=false` (and neither `the Store did not sign this package` nor
+   `not registered, the package has no alias of the main program`); both aliases of
    `pecofence.exe` are there (`%LOCALAPPDATA%\Microsoft\WindowsApps` and the package's folder
-   in it).
-2. The command line program, which has an Application entry of its own from this version on:
-   `pecofence-cli fence list` in a terminal reaches the running PecoFence and answers (before
-   and after the update); on a PC where the user had turned `pecofence-cli.exe` off under
-   Windows' app execution aliases before the update, it is still off after it. Nothing new in
-   Start, in the search, in Settings' list of installed apps, in the Startup list and in
-   "Open with" (measured with a stand-in package on build 26100: the apps folder that Start and
-   the search read has the main program only, "Open with" is unchanged for five kinds of files;
-   the page of the app execution aliases lists the alias under the name "PecoFence CLI").
+   in it); the fences and settings of the version before are as they were.
+2. The command line program and the second entry. `pecofence-cli fence list` in a terminal
+   reaches the running PecoFence and answers (before and after the update); on a PC where the
+   user had turned `pecofence-cli.exe` off under Windows' app execution aliases before the
+   update, it is still off after it. Start's list and the search have two entries, PecoFence
+   and the settings entry under its name in the display language; one entry as before in
+   Settings' list of installed apps, in the Startup list and in "Open with". The second entry
+   clicked while PecoFence has run for more than 30 s opens Settings in the running copy (one
+   process, one tray icon); clicked while PecoFence does not run it starts PecoFence. Shown
+   without a sign-in on build 26100, with the package's files as a loose package without its
+   startup task (2026-12-10): Settings after 0.3 s in the running copy, from the apps folder
+   and from Start's search alike; a start with the fences when it does not run;
+   `pecofence-cli --version` and `fence list` from cmd.exe; all four alias files; the name
+   Windows gives for the entry in each of the twelve languages.
 3. Defender at the registration, on fresh snapshots of both systems: no detection, no event,
    a quick scan, the exe and the task still there. In the Task Scheduler: the name, the
    description, the trigger with its end date, the settings.
@@ -208,23 +240,58 @@ test):
     starts it, and what Windows reports for the switch then. After the first start: registered.
 13. Last, on a PC with many startup programs (27 to 46 s today): the seconds to the fences.
 
-### If certification refuses the second Application
+### Partner Center refuses an Application that is not shown (2026-12-09)
 
-The package has two Application entries because Windows takes one execution alias extension
-per Application, and the sign-in task needs an alias of `pecofence.exe` beside the one of
-`pecofence-cli.exe`. The Windows App Certification Kit notes that as an optional item ("One
-package should not define more than one app in the manifest"); optional items do not decide
-a desktop app's onboarding, and Store packages with several Applications exist (Python's
-has four). Should a flight's certification object all the same, the way back to one
-Application, not built: the main program's alias and the entry `PecoFenceCli` go, the CLI's
-alias returns to the Application `PecoFence` as in 0.5.5, and the sign-in task's action
-becomes that alias with a new command of the command line program that starts
-`pecofence.exe --autostart` from the package and ends at once. A console program started
-by the Task Scheduler gets a console window: with a command that returns at once it was a
-window of size zero for 16 to 760 ms in the stand-in runs of 2026-12-09 (the published 0.5.5,
-`pecofence-cli --version` as the task's action), and a start through the CLI is the
-application `PecoFence` as well. What the flight would have to show again then: no window
-at a sign-in, and the task's rows of the list above.
+Windows takes one execution alias extension per Application, and the sign-in task starts
+PecoFence through an alias of `pecofence.exe` beside the one of `pecofence-cli.exe`, so the
+package has two Application entries. In the first package of 0.5.6 the second one was the
+command line program with `AppListEntry="none"`, so that the Start menu kept one entry.
+Uploaded to a package flight on 2026-12-09, it was refused by the Packages page before
+anything could be saved:
+
+> Package acceptance validation error: The package file pecofence-0.5.6-x64.msix specifies a
+> headless app. You don't have permission to create a headless app. Please update
+> AppListEntry="none" in the AppxManifest file and also ensure you have the waiver
+> "HeadlessAppBypass" associated to this app.
+
+An Application that the Start menu does not list is a "headless app" for the Store and needs
+a waiver from Microsoft, which this product does not have. The check runs at the upload, not
+at certification, and the Windows App Certification Kit does not have it: the same package
+passed the kit and registered on build 26100 and on Windows 10 (19045). A package with a
+changed manifest is uploaded to a flight's draft early; that is the only place where this
+validation shows. A refused upload does not use its version number up: a second 0.5.6.0 was
+taken afterwards.
+
+What the package of 0.5.6 has instead (uploaded and accepted on 2026-12-10): the second
+Application is shown. It is `pecofence.exe` under the settings window's title and carries
+the command line program's alias; everything else is the tag's manifest, and the exes are
+the released ones, so the sign-in task is the released one. Two things were learned on the
+way:
+
+- The entry has no argument. With `uap10:Parameters="--open-settings"` it opened Settings
+  only when PecoFence did not run: a second start of `pecofence.exe` with any argument ends
+  quietly in 0.5.6 (the single-instance branch of `crates/app/src/main.rs`; that is how
+  `--autostart` and `--update-probe` stay silent), and only one
+  without arguments asks the running copy for its Settings window. On the list for the next
+  version: a second start with `--open-settings` tells the running copy, and the entry gets
+  the argument then, so that it opens Settings at a first start too.
+- Its name is a string resource. `scripts/make-msix.ps1` writes `Strings/<language>/
+  Resources.resw` for the manifest's languages before `makepri` runs, takes the language
+  resource packs out of makepri's configuration (a single msix loads `resources.pri` only)
+  and removes the folder before packing. Two dashes in a comment of the manifest make
+  makepri fail (PRI191, "Incorrect syntax was used in a comment").
+
+Looked at and not taken for 0.5.6:
+
+- One Application and no alias of the main program (the manifest of 0.5.5 plus Turkish). The
+  released exes then find no alias and register no task (`sign-in task: not registered, the
+  package has no alias of the main program`), so the Store edition would start as 0.5.5 did.
+  That package was built and checked and is kept as the fall-back, should the flight fail.
+- One Application, and the task's action the alias of `pecofence-cli.exe` with a command
+  that starts `pecofence.exe --autostart`. A console program started by the Task Scheduler
+  gets a console window: of size zero for 16 to 760 ms on build 26100, and a Windows Terminal
+  window of 1044 x 635 for 0.1 to 0.8 s at every sign-in on Windows 11 26300, where the
+  terminal is the default console host (measured with the published 0.5.5 on 2026-12-09).
 
 ## Submission checklist (Partner Center)
 
@@ -236,7 +303,11 @@ at a sign-in, and the task's rows of the list above.
 5. Store listings: all eleven app languages (en-US, zh-CN, zh-TW, ja, ko, de, fr, es,
    pt-BR, ru, it). Turkish, a language of the package since 0.5.6, has a listing of text
    only: `docs/store/v2-i18n/tr.json` holds its fields, and its screenshots, hero art and
-   trailer are the English ones. Review the second revision at
+   trailer are the English ones. Partner Center marks a language that a package newly
+   declares as Incomplete and wants its whole listing before the submission can go
+   (description, features, short description, seven keywords, the screenshots with their
+   captions, the hero art, the trailer chosen from the uploaded videos with its thumbnail
+   and title). Review the second revision at
    `dist/store-listing-v2/index.html`. Rebuild from its local native captures with
    `uv run --with pillow python scripts/make-store-v2.py`.
    Its `PecoFence-store-v2.zip` contains five native screenshots, matching localized
