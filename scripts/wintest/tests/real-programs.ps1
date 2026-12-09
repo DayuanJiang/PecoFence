@@ -20,6 +20,11 @@
 #   run.sh --box <box> --out <new> tests/real-programs.ps1
 #   python3 -I scripts/wintest/real-programs-compare.py <old>/real-programs <new>/real-programs
 #   tests/real-programs.sh <box> remove                        (then drop the box)
+# Compare on a screen taller than the tallest menu (WINTEST_SIZE=2560x1440 box.sh up <box>, after
+# the box's RDP link was ended): with the twelve programs the menus are 921 to 1151 px high and
+# scroll on 1600x900, the icon cells of the two or three rows at the fold are read wrong, and when
+# one build's menu has a row more they come out one row apart (0.5.6 against 0.5.5, which had
+# Bandizip's packaged entry: 21 icon cells differed on 1600x900, none on 2560x1440).
 # The comparison lists every row that is missing, new, moved, in another state, of another
 # size or with another icon, program by program, and ends with 1 when there is one. On
 # 2026-12-06 (0.5.6's candidate against the build before the shell helper): 95 menus, 1,055
