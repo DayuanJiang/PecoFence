@@ -230,7 +230,9 @@ at a sign-in, and the task's rows of the list above.
 3. Age ratings: IARC questionnaire, utility with no user-generated or online content.
 4. Packages: upload `dist/pecofence-<version>-x64.msix`.
 5. Store listings: all eleven app languages (en-US, zh-CN, zh-TW, ja, ko, de, fr, es,
-   pt-BR, ru, it). Review the second revision at
+   pt-BR, ru, it). Turkish, a language of the package since 0.5.6, has a listing of text
+   only: `docs/store/v2-i18n/tr.json` holds its fields, and its screenshots, hero art and
+   trailer are the English ones. Review the second revision at
    `dist/store-listing-v2/index.html`. Rebuild from its local native captures with
    `uv run --with pillow python scripts/make-store-v2.py`.
    Its `PecoFence-store-v2.zip` contains five native screenshots, matching localized

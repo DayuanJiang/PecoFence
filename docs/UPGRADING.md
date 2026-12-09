@@ -283,7 +283,7 @@ its configuration with everything in it.
 
 ## Going back to 0.5.5
 
-Local plugins (Settings › 小工具 › 加载本地插件…) come after 0.5.5. 0.5.5 and earlier do not run
+Local plugins (Settings › 小工具 › 加载本地插件…) come with 0.5.6. 0.5.5 and earlier do not run
 them: their fences stay where they are and say 这个插件还没有安装. Such a version also saves
 `config.json` without the part `plugins`, where the later version keeps which folders are local
 plugins. Back in the later version the fences are still there and still empty: load each plugin
@@ -292,7 +292,7 @@ settings and what it saved (`plugins-data\<id>`) are kept through the trip.
 
 A web plugin that plays the files of a picked folder, internet radios, or takes the keyboard's
 media keys (`pf.folder.url`, `pf.folder.pickFile`, the permissions `streams` and `mediakeys`, a
-`network` host written `*.example.com`) needs the version after 0.5.5 and says so in
+`network` host written `*.example.com`) needs 0.5.6 or later and says so in
 `minPecoFence`. 0.5.5 and earlier do not install such a plugin from the store (需要更新 PecoFence).
 One that is already installed stays, and 0.5.5 starts its page without those calls: a file of a
 folder does not play, a radio is refused, the media keys stay with the other programs. A plugin
@@ -305,8 +305,9 @@ address when its page opens again has them back in the later version. See
 [网页插件预览本地图片](FEATURES.md#网页插件预览本地图片) for the folder grant of each fence and the
 kinds of files.
 
-The version after 0.5.5 has a fourth program, `pecofence-shell.exe`, in which other programs'
-right-click menu entries and property pages run. 0.5.5 and earlier do not use it: they build
+0.5.6 has a fourth program, `pecofence-shell.exe` ("PecoFence helper" in Task Manager), in which
+other programs' right-click menu entries and property pages run and which shows Windows' file
+dialogs. 0.5.5 and earlier do not use it: they build
 those menus inside PecoFence again, and a ZIP copy that goes back may keep the file, which does
 no harm. After three crashes of a menu extension the later version writes the DLL's name into
 `windows-menu-off.marker` in the configuration folder; 0.5.5 and earlier read any such file as
@@ -330,8 +331,7 @@ version knows. When you return to the later version, restore that copy in
 Settings → 布局与备份. Like the daily backups, it ages out after seven newer ones.
 
 A plugin that a later version installed and that needs that later version (`minPecoFence` in
-its plugin.json) does not start in the version you went back to, from the version after 0.5.5
-on: its fence says 需要更新 PecoFence, and its settings and data stay. 0.5.5 and earlier start
+its plugin.json) does not start in the version you went back to, from 0.5.6 on: its fence says 需要更新 PecoFence, and its settings and data stay. 0.5.5 and earlier start
 such a plugin without the calls it needs. Back in the later version it runs again by itself.
 
 ## Windows startup
@@ -343,6 +343,15 @@ points the entry at its own executable, so the copy that ran last starts with Wi
 
 Portable and development launches do not change startup entries. Changing the
 autostart switch in Settings remains an explicit opt-in/out.
+
+The Microsoft Store edition has no entry of its own: Windows starts it by the package's
+startup task, and 「随 Windows 启动」 follows the switch Windows keeps for it. From its 0.5.6
+package on, the Store edition also registers a task in Windows' Task Scheduler while that
+switch is on, `PecoFence start at sign-in (<user name>)`, which starts it sooner after the
+sign-in; switching 「随 Windows 启动」 off deletes the task. After the Store app was
+uninstalled, or replaced by a package of 0.5.5 or earlier, the task is still in the Task
+Scheduler's library and starts nothing: the program it names went with the package. Windows
+deletes it 30 days after PecoFence's last start, and it can be deleted there by hand before.
 
 ## Environment overrides
 

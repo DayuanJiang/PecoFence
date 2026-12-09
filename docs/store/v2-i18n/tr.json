@@ -1,0 +1,75 @@
+{
+  "label": "WINDOWS 11 MASAÜSTÜNÜZ İÇİN BİR YUVA",
+  "titles": [
+    "Önemli olana yer açın.",
+    "Dosyalarınız. Akışınız bozulmadan.",
+    "Tek kutu. Her proje.",
+    "Yeni dosyalar.\nDoğru yer.",
+    "İki hava. Sizin masaüstünüz.",
+    "Yazın, dosyayı bulun.",
+    "Aç ve Kaydet'te doğru klasör."
+  ],
+  "sub": [
+    "Projeler, ilham, günlük dosyalar. Hepsi güzelce düzenli.",
+    "Masaüstü dosyalarınızı, çalıştığınız uygulamanın önüne getirin.",
+    "Proje dosyalarından ilhama. Sekme değiştirmeniz yeter.",
+    "Dosya türüne göre bir kural koyun.\nSıralamayı PecoFence yapsın.",
+    "Açık ya da koyu. Kutularınız duvar kâğıdınıza yakışsın.",
+    "Ctrl + Alt + Boşluk'a basıp bir ad yazın. Kutularınızdaki eşleşen dosyalar hemen görünür.",
+    "Dosya Gezgini'ne geçip geri dönün; pencere orada açık olan klasöre atlar."
+  ],
+  "captions": [
+    "Sıvı Cam kutularda proje klasörleri, bir PDF ve özgün tasarım çalışmaları.",
+    "Göz At, kutuları örnek bir belge penceresinin önüne getirir. Açmak için Ctrl + Alt + Boşluk, dönmek için Esc.",
+    "Sekmeli tek bir kutu iki kez gösteriliyor: birinde Projects, diğerinde Inspiration açık.",
+    "Uzantı kuralları, yeni Form study.png ve Launch checklist.md dosyalarını yolları ve içerikleri değişmeden sıraladı.",
+    "Aynı tasarım dosyaları iki masaüstünde, açık ve koyu Sıvı Cam ile.",
+    "Göz At'ta “study” yazınca Inspiration kutusundaki altı dosya listelenir. Ctrl+1 ile Ctrl+6 arası onları açar.",
+    "Dosya Gezgini'nden dönünce Not Defteri'nin Aç penceresi, Gezgin'de açık olan Campaign klasörünü gösterir."
+  ],
+  "short": "PecoFence, Windows masaüstünüzü düzenler: simgeler cam panellere yerleşir, yeni dosyalar sizin için sıralanır. Bir kısayola basıp yazarak dosya bulun. Çince adlar pinyin ile de bulunur. Dosya açarken veya kaydederken pencere, Dosya Gezgini'nde açık olan klasöre atlayabilir. Hepsini sizin için bir yapay zekâ ajanı kurabilir. Ücretsiz ve açık kaynak, boştayken yaklaşık 2 ila 5 MB bellek, Windows 10 ve 11 için.",
+  "uploadCaptions": [
+    "Projeler, ilham ve günlük dosyalar; her biri kendi Sıvı Cam kutusunda.",
+    "Göz At, kutularınızı örnek bir belgenin önüne getirir. Açmak için Ctrl + Alt + Boşluk'a, geri dönmek için Esc'ye basın.",
+    "Projects ve Inspiration tek bir kutuyu paylaşıyor. Inspiration açık; geçmek için bir sekme seçin.",
+    "Uzantı kuralları, yeni PNG ve Markdown dosyalarını Images ve Documents kutularına kendiliğinden sıraladı.",
+    "Koyu bir duvar kâğıdında Sıvı Cam; proje klasörleri, tasarım örnekleri ve günlük belgeler elinizin altında.",
+    "Göz At açıkken yazın: “study” kutularınızdan altı dosyayı listeler; Enter ya da Ctrl ile bir rakam birini açar.",
+    "Dosya Gezgini'ne geçip geri dönün; Aç penceresi Gezgin'de açık olan Campaign klasörüne atlar."
+  ],
+  "labels": {
+    "projects": "PROJELER",
+    "inspiration": "İLHAM",
+    "autosort": "OTOMATİK SIRALAMA",
+    "light": "AÇIK",
+    "dark": "KOYU"
+  },
+  "description": "Düzenli bir masaüstü ve bulabildiğiniz dosyalar.\n\nHer projeye bir yer verin. PecoFence, Windows 11 ve 10 masaüstünüzdeki simgeleri kutulara yerleştirir: bir bakışta görebildiğiniz yarı saydam cam paneller.\n\nSIRALAMAYA DAHA AZ ZAMAN\nDosya türü, ad, yaş veya boyut için kurallar koyun. Masaüstüne gelen yeni dosyalar kendiliğinden doğru kutuda görünür. Otomatik sıralama, dosyaların diskteki yerini değiştirmez.\n\nYAZARKEN BULUN\nGöz At'ı açmak için Ctrl + Alt + Boşluk'a basın; kutularınız kullandığınız uygulamanın önüne gelir. Sonra yalnızca yazın: eşleşen dosya ve klasörler arama kutusunun altında görünür. Çince adlar pinyin veya baş harfleriyle de bulunur. Enter seçili öğeyi açar, Ctrl+1 ile Ctrl+9 arası ilk dokuz öğeyi açar, Esc sizi işinize geri götürür. Everything ücretsiz bir dosya arama aracıdır. Ayarlar'da Everything araması'nı açın; tüm bilgisayar da aranır. Kısayol olarak Ctrl'ye iki kez bas'ı da seçebilirsiniz: Ctrl'ye hızlıca iki kez basmak, Göz At'ı arama kutusu hazır olarak açar.\n\nAÇ VE KAYDET PENCERELERİNDE DOĞRU KLASÖR\nAç veya Farklı Kaydet penceresinde çoğu zaman klasör klasör tıklamak gerekir. Dosya pencerelerinde atla açıkken Dosya Gezgini'ne geçip geri dönün; pencere Gezgin'in gösterdiği klasöre atlar. Ctrl+G de oraya atlar, bir klasör kutusuna tıklamak ise pencereyi o kutunun klasörüne götürür. Dosya pencerelerinde atla varsayılan olarak kapalıdır. İşe yarayabileceği ilk seferde PecoFence onu açmayı önerir, Ayarlar da nasıl çalıştığını gösterir. Göz At araması, bu ayar kapalıyken bile her dosya penceresine yardım eder: bir sonuçta Enter'a basın; Aç penceresi o dosyayı açar, Kaydet penceresi ise dosyanın klasörüne gider ve adı doldurur.\n\nKURULUMU YAPAY ZEKÂNIZ YAPSIN\nPecoFence, pecofence-cli ile birlikte gelir. Claude Code, Codex veya Cursor gibi bir kodlama ajanına ne istediğinizi kendi sözlerinizle söyleyin: mevcut kurulumunuzu okur ve değişiklikleri uygular; yeni kutulardan ve sıralama kurallarından simge boyutlarına, renklere ve temalara kadar. Anlık görüntüler ve yapılandırmayı dışa aktarma, beğendiğiniz bir kurulumun kopyasını saklar.\n\nİSTEDİĞİNİZDE KÜÇÜK ARAÇLAR\nYapılacaklar içeren notlar, saat, hava durumu, geri sayım, bilgisayar durumu, pano geçmişi ve daha fazlası eklenti mağazasından gelir: bunları Ayarlar'ın Araçlar sayfasından yükleyin. Diğer kutular gibi taşıyıp topladığınız kutularda dururlar. Bir eklenti yalnızca listelediği şeyleri yapabilir; her sürüm otomatik olarak denetlenir ve gözden geçirilir. Yeni not ve Yeni araç, bildirim alanı menüsünde ve her kutunun menüsünde de bulunur. Kendi betiğiniz de çalışır: bir betik kutusu betiğin yazdırdıklarını gösterir; satırlarına tıklayarak bir bağlantı açabilir veya bir yapılacağı işaretleyebilirsiniz. Araçlar anahtarını kapatmak tüm araçları gizler ve her betiği durdurur.\n\nHER PROJE İÇİN BİR ALAN\nİlgili kutuları sekmelerde birleştirin. Tek tıklamayla geçin ya da bir sekmeyi sürükleyip kendi kutusuna ayırın. Bilgisayarınızdaki herhangi bir klasörü gösteren bir klasör kutusu ekleyin ve alt klasörlerine yerinde göz atın.\n\nODAKLANMAYA YER AÇIN\nKutularınızı gizlemek için masaüstündeki boş alana çift tıklayın, geri getirmek için yeniden çift tıklayın. Bir kutuyu başlık çubuğuna kadar toplayın, genişletmek için üzerine gelin.\n\nMASAÜSTÜNÜZE UYAN CAM\nFluent veya Sıvı Cam'ı, açık veya koyu modu seçin; sonra her kutunun rengini ve saydamlığını ayarlayın. Yerleşiminizi anlık görüntüler ve yedeklerle saklayın.\n\nBİLGİSAYARINIZI YORMAZ\nPecoFence, Görev Yöneticisi'nde göründüğü gibi boştayken yaklaşık 2 ila 5 MB bellek kullanan yerel bir uygulamadır. Ayarlar penceresi yalnızca açtığınızda yüklenir.\n\nApache 2.0 lisansıyla ücretsiz ve açık kaynak. Uygulama hesabı gerekmez. On iki yerleşik görüntü dili, çevrimdışı kullanılabilir. Windows 10 22H2 / Windows 11 x64 için tasarlandı.\n\nPecoFence gerçek dosyalarla çalışır: taşıma, yeniden adlandırma ve silme gibi sizin başlattığınız dosya işlemleri diskteki dosyaları etkiler. Uygulamadan çıkınca normal Windows masaüstü simgeleriniz geri gelir.",
+  "features": [
+    "Dosya türü, ad, yaş ve boyut kurallarıyla otomatik masaüstü düzeni",
+    "Kayıtlı bir aramanın güncel sonucunu gösteren akıllı kutular; örneğin son 7 günün indirilenleri",
+    "Her Windows sanal masaüstü için ayrı kutular",
+    "Ctrl + Alt + Boşluk'a basıp yazarak kutularınızdaki dosyaları, Everything araması açıkken tüm bilgisayarı arayın",
+    "Aç ve Kaydet pencereleri Dosya Gezgini'nde açık olan klasöre atlayabilir",
+    "Ctrl + Alt + Boşluk kutularınızı kullandığınız uygulamanın önüne getirir",
+    "Yerleşik pecofence-cli: Claude Code, Codex ve Cursor gibi yapay zekâ ajanları kutuları, kuralları ve görünümü kurabilir",
+    "Sekmeli kutular ve bilgisayarınızdaki herhangi bir klasörü gösteren klasör kutuları",
+    "Notlar ve yapılacaklar, saat, hava durumu ve daha fazlasını sunan, her sürümü gözden geçirilen bir eklenti mağazası; kendi betikleriniz için betik kutuları",
+    "Her kutuya özel renk ve saydamlıkla Fluent ve Sıvı Cam temaları",
+    "Kutuları çift tıklamayla gizleyin ya da başlık çubuklarına kadar toplayın",
+    "Yerleşim anlık görüntüleri, günlük yedekler ve yapılandırmayı dışa aktarma",
+    "Boştayken yaklaşık 2 ila 5 MB bellek kullanan yerel uygulama",
+    "Ücretsiz, açık kaynak ve on iki görüntü dilinde"
+  ],
+  "keywords": [
+    "masaüstü düzenleyici",
+    "masaüstü simge düzenleyici",
+    "masaüstü simgelerini düzenle",
+    "masaüstü bölmeleri",
+    "temiz masaüstü",
+    "simge grupları",
+    "masaüstü klasörleri"
+  ],
+  "trailerTitle": "PecoFence — masaüstünüzü düzenleyin ya da yapay zekânız düzenlesin",
+  "releaseNotes": "Bu güncellemedeki yenilikler:\n• Diğer programların sağ tık menüsü girdileri artık PecoFence'in dışında çalışıyor: biri çökerse veya yanıt vermezse PecoFence artık kapanmıyor ve kutular donmuyor.\n• Windows ile başlat açıkken PecoFence'i artık oturum açılır açılmaz Windows Görev Zamanlayıcı'nın bir görevi başlatıyor.\n• Microsoft Store sürümü ve kurulum sürümü artık aynı yerleşimi kullanıyor; ilk başlatma, bulduğu önceki yerleşimi kullanmayı öneriyor.\n• Bir simgenin menüsü hazırlanırken, başlangıçta ve Ayarlar ilk kez açılırken kutular yanıt vermeyi sürdürüyor.\n• Sürüklenen bir simge başka bir sekmenin üzerinde bekletilirse o sekme öne geliyor.\n• Masaüstü gibi diz açıkken simgeler her ekranın masaüstüne bırakılabiliyor.\n• Ekranın üstüne yerleştirilmiş bir kutu pencerelerin önünde açılabiliyor: Kutu seçenekleri… içinde Üzerine gelince öne getir.\n• Kutular arası boşluk için 1 px ve 2 px eklendi. Görüntü dillerine Türkçe eklendi.\n• Yerel eklenti yükle… kendi web eklentinizi klasöründen çalıştırıyor.\nDüzeltmeler:\n• Duvar kâğıdının dosyası artık yoksa masaüstü resmini koruyor ve kutular yanıp sönmüyor.\n• İşaretçi, başka bir programın penceresinin üzerindeyken kutunun boyutlandırma kenarlarını artık tutmuyor.\n• Harici bir ekran takıldığında veya çıkarıldığında dizüstü bilgisayardaki kutular düzenlediğiniz gibi kalıyor."
+}
