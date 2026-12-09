@@ -1447,9 +1447,10 @@ pub struct Fence {
     /// rolled up, its title row sits at the bottom of `geometry` instead of at the top.
     #[serde(default)]
     pub bottom_anchored: bool,
-    /// 像桌面一样排列 (the inbox only): no plate, title row, rim or shadow; the icons stand
-    /// down columns from the top-left of the monitor's work area, around the other fences,
-    /// like the Windows desktop with 自动排列图标.
+    /// 像桌面一样排列 (the inbox, and the fence made for another monitor's loose icons, which
+    /// follows the inbox's switch): no plate, title row, rim or shadow; the icons stand down
+    /// columns from the top-left of the monitor's work area, around the other fences, like the
+    /// Windows desktop with 自动排列图标.
     #[serde(default)]
     pub desktop_layout: bool,
     /// 自由摆放 (with `desktop_layout`): an icon stays in the grid cell it is dropped in, as
@@ -1593,6 +1594,15 @@ impl Fence {
 
     pub fn contains_item(&self, id: ItemId) -> bool {
         self.items.iter().any(|r| r.item_id == id)
+    }
+
+    /// 「桌面」, or a fence made for another monitor's loose icons (feedback #283, #285):
+    /// arranged like the desktop there while 「桌面」 is.
+    pub fn is_loose_area(&self) -> bool {
+        let made_for_it = self.kind == FenceKind::Virtual && self.desktop_layout;
+        self.tab_host.is_none()
+            && self.holds_items()
+            && (self.kind == FenceKind::Inbox || made_for_it)
     }
 
     /// A double-clicked folder opens inside the fence: `portal_navigate` for a folder portal,
@@ -2148,6 +2158,18 @@ fn pair_monitors(saved: &[MonitorIdentity], now: &[WorkArea]) -> Option<(Vec<usi
     pairs.map(|p| (p, by_id))
 }
 
+/// What [`Config::carry_fences`] did with the fences of the layout shown last.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Carried {
+    /// The new layout has no spot for them: they keep the one they had.
+    pub unplaced: Vec<FenceId>,
+    /// On a monitor that is as it was: they keep the spot and roll state they have.
+    pub stayed: Vec<FenceId>,
+    /// One of `stayed` stands elsewhere or is rolled otherwise than the new layout saved it, or
+    /// is new to it: its screen was arranged anew since that layout was shown.
+    pub rearranged: bool,
+}
+
 /// The layout shown last (it holds the fences as they are), `None` in files from 0.1.3 and
 /// earlier.
 pub fn last_shown(layouts: &[Layout]) -> Option<usize> {
@@ -2481,10 +2503,15 @@ impl Config {
         true
     }
 
-    /// Gives layout `to` the fences of layout `from` as they are, each with the geometry and
-    /// roll state `to` saved for it. Returns the fences `to` had no spot for: they keep the one
-    /// they had in `from`.
-    pub fn carry_fences(&mut self, from: usize, to: usize) -> Vec<FenceId> {
+    /// Gives layout `to` the fences of layout `from` as they are. A fence on a monitor that is
+    /// connected `now` at the resolution and scale `from` has it at keeps the spot and roll
+    /// state it has: that screen is as it was, so what was arranged on it stays (feedback #319:
+    /// a notebook's fences went back to an older arrangement, and rolled or opened again, each
+    /// time the external monitor came or went). It takes the spot `to` saved only when that one
+    /// is on another monitor: the monitor it came from is back. Every other fence takes the
+    /// geometry and roll state `to` saved for it; one `to` has no spot for keeps the one it had
+    /// in `from`.
+    pub fn carry_fences(&mut self, from: usize, to: usize, now: &[WorkArea]) -> Carried {
         type Spot = (NormGeometry, bool, f32, BTreeMap<ItemId, [u16; 2]>);
         let spots: HashMap<FenceId, Spot> = self.layouts[to]
             .fences
@@ -2494,10 +2521,25 @@ impl Config {
                 (f.id, (f.geometry.clone(), f.rolled_up, f.expanded_h, cells))
             })
             .collect();
+        let unchanged: Vec<String> = (self.layouts[from].fingerprint.iter())
+            .filter(|m| {
+                let here = |w: &&WorkArea| w.device_path == m.device_path;
+                m.knows_mode() && now.iter().find(here).is_some_and(|w| m.same_mode(w))
+            })
+            .map(|m| m.device_path.clone())
+            .collect();
         let mut fences = self.layouts[from].fences.clone();
-        let mut unplaced = Vec::new();
+        let mut carried = Carried::default();
         for f in &mut fences {
+            let stays = unchanged.contains(&f.geometry.monitor);
             match spots.get(&f.id) {
+                Some((geometry, rolled_up, expanded_h, _))
+                    if stays && geometry.monitor == f.geometry.monitor =>
+                {
+                    carried.rearranged |= (geometry, rolled_up, expanded_h)
+                        != (&f.geometry, &f.rolled_up, &f.expanded_h);
+                    carried.stayed.push(f.id);
+                }
                 Some((geometry, rolled_up, expanded_h, cells)) => {
                     f.geometry = geometry.clone();
                     f.rolled_up = *rolled_up;
@@ -2508,11 +2550,15 @@ impl Config {
                         f.desktop_cells = cells.clone();
                     }
                 }
-                None => unplaced.push(f.id),
+                None if stays => {
+                    carried.rearranged = true;
+                    carried.stayed.push(f.id);
+                }
+                None => carried.unplaced.push(f.id),
             }
         }
         self.layouts[to].fences = fences;
-        unplaced
+        carried
     }
 
     /// A new layout `to` for the connected monitors `now`, about to take the fences of `from`
@@ -4276,7 +4322,7 @@ mod tests {
         a.title = "A2".into();
         let new = Fence::new("C", FenceKind::Virtual, geo());
         c.layouts[0].fences = vec![a.clone(), new.clone()];
-        assert_eq!(c.carry_fences(0, 1), vec![new.id]);
+        assert_eq!(c.carry_fences(0, 1, &[]).unplaced, vec![new.id]);
         let l = &c.layouts[1].fences;
         assert_eq!(
             l.iter().map(|f| f.id).collect::<Vec<_>>(),
@@ -4287,6 +4333,62 @@ mod tests {
             ("A2", 40.0, true)
         );
         assert_eq!(l[1].geometry, new.geometry);
+    }
+
+    /// Feedback #319: a notebook with an external monitor. What was arranged on the notebook's
+    /// screen while the monitor was connected stays when it goes; the monitor's own fences take
+    /// the spots the notebook alone saved, and go home when it is back.
+    #[test]
+    fn a_fence_on_a_monitor_that_is_as_it_was_keeps_its_spot() {
+        let on = |f: &Fence, monitor: &str, x: f32, rolled: bool| {
+            let mut f = f.clone();
+            (f.geometry.monitor, f.geometry.x, f.rolled_up) = (monitor.into(), x, rolled);
+            f
+        };
+        let [moved, made, away] =
+            ["Moved", "Made", "Away"].map(|t| Fence::new(t, FenceKind::Virtual, geo()));
+        let (notebook, external) = (monitor("BOE1#L", D1), monitor("GSM7787#A", D2));
+        let mut c = Config::default();
+        c.layouts.push(saved(&[("BOE1#L", D1)]));
+        c.layouts.push(saved(&[("BOE1#L", D1), ("GSM7787#A", D2)]));
+        // The notebook alone, as it was left: the external monitor's fence parked on it.
+        c.layouts[0].fences = vec![
+            on(&moved, "BOE1#L", 40.0, false),
+            on(&away, "BOE1#L", 900.0, false),
+        ];
+        // With the monitor: one fence moved and rolled on the notebook, one made there.
+        c.layouts[1].fences = vec![
+            on(&moved, "BOE1#L", 500.0, true),
+            on(&made, "BOE1#L", 40.0, false),
+            on(&away, "GSM7787#A", 100.0, false),
+        ];
+        let gone = c.carry_fences(1, 0, std::slice::from_ref(&notebook));
+        assert_eq!(
+            (gone.stayed, gone.unplaced, gone.rearranged),
+            (vec![moved.id, made.id], vec![], true)
+        );
+        let spot = |c: &Config, l: usize, id: FenceId| {
+            let f = c.layouts[l].fences.iter().find(|f| f.id == id).unwrap();
+            (f.geometry.monitor.clone(), f.geometry.x, f.rolled_up)
+        };
+        assert_eq!(spot(&c, 0, moved.id), ("BOE1#L".into(), 500.0, true));
+        assert_eq!(spot(&c, 0, made.id), ("BOE1#L".into(), 40.0, false));
+        assert_eq!(spot(&c, 0, away.id), ("BOE1#L".into(), 900.0, false));
+        // The monitor is back: its fence goes home, the notebook's stay; nothing was arranged anew.
+        let back = c.carry_fences(0, 1, &[notebook.clone(), external]);
+        assert_eq!(
+            (back.stayed, back.unplaced, back.rearranged),
+            (vec![moved.id, made.id], vec![], false)
+        );
+        assert_eq!(spot(&c, 1, away.id), ("GSM7787#A".into(), 100.0, false));
+        // The notebook at another scale is another screen: the spots saved for it there count.
+        c.layouts[1].fences[0].geometry.x = 700.0;
+        let scaled = WorkArea {
+            dpi: 144,
+            ..notebook
+        };
+        assert!(c.carry_fences(1, 0, &[scaled]).stayed.is_empty());
+        assert_eq!(spot(&c, 0, moved.id), ("BOE1#L".into(), 500.0, true));
     }
 
     /// Fence review S7: 100 %, then a 150 % sign-in (squeezed spots), then a second monitor at
@@ -4330,7 +4432,7 @@ mod tests {
         let now = [at("M1", 96), at("M2", 96)];
         c.layouts.push(set(&now, vec![], 0));
         assert_eq!(c.seed_layout(2, 3, &now), vec![(media.id, 0)]);
-        assert!(c.carry_fences(2, 3).contains(&locked.id));
+        assert!(c.carry_fences(2, 3, &now).unplaced.contains(&locked.id));
         let l = &c.layouts[3].fences;
         let x = |id: FenceId| l.iter().find(|f| f.id == id).map(|f| f.geometry.x);
         assert_eq!((x(media.id), x(locked.id)), (Some(440.0), Some(200.0)));
@@ -4365,12 +4467,12 @@ mod tests {
         let mut never_free = inbox.clone();
         never_free.desktop_cells.clear();
         c.layouts[2].fences = vec![never_free];
-        c.carry_fences(0, 1);
+        c.carry_fences(0, 1, &[]);
         assert_eq!(
             c.layouts[1].fences[0].desktop_cells,
             BTreeMap::from([(x, [1, 4])])
         );
-        c.carry_fences(0, 2);
+        c.carry_fences(0, 2, &[]);
         assert_eq!(c.layouts[2].fences[0].desktop_cells, inbox.desktop_cells);
     }
 

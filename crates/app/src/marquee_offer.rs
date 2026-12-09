@@ -244,7 +244,7 @@ impl MarqueeOffer {
 
 /// Which corner of `rect` the point `near` (where the button went up) is nearest to: (the
 /// left one, the top one).
-fn release_corner(rect: &RECT, near: pecofence_platform::POINT) -> (bool, bool) {
+pub(crate) fn release_corner(rect: &RECT, near: pecofence_platform::POINT) -> (bool, bool) {
     (
         near.x - rect.left < rect.right - near.x,
         near.y - rect.top < rect.bottom - near.y,

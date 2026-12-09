@@ -1,28 +1,27 @@
 //! Explorer's own context menu (`IContextMenu`) for one or more file-system items, merged into a
 //! popup menu we own (plan §10.3 task 16: 发送到 / 复制 / 删除 / 固定 … come from the shell).
 //!
-//! Shell extensions need a few menu messages routed back to them (`WM_INITMENUPOPUP` for lazy
-//! submenus such as "Send to", owner-draw messages, `WM_MENUCHAR`). The window procedure calls
-//! [`forward_menu_message`] first, which forwards to the menu that is currently being tracked.
+//! Only the shell helper (`pecofence-shell.exe`) builds such a menu: it reads the rows out of a
+//! menu handle that is never shown ([`MenuData`]) and hands them to PecoFence as data. A
+//! submenu that fills when it opens gets its `WM_INITMENUPOPUP` from [`MenuData::expand`].
 
 use crate::bindings::*;
 use crate::wide::to_wide;
-use std::cell::RefCell;
+use pecofence_ipc::shell::{Entry, Picture, Sub};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use windows_core::{Error, Interface, PCSTR, PCWSTR, PWSTR, Result};
 
-const WM_MENUCHAR: u32 = 0x0120;
 /// `GCS_VERBW`: ask `GetCommandString` for the canonical verb as UTF-16.
 const GCS_VERBW: u32 = 0x0004;
 /// `CMF_OPTIMIZEFORINVOKE`: the menu is not shown, a verb is invoked by name right after.
 const CMF_OPTIMIZEFORINVOKE: u32 = 0x0800;
-
-thread_local! {
-    /// The shell menu currently shown by `TrackPopupMenuEx` on this thread (at most one).
-    static ACTIVE: RefCell<Option<IContextMenu>> = const { RefCell::new(None) };
-}
+/// `CMF_ASYNCVERBSTATE`: File Explorer builds the classic menu of an icon with it. Windows
+/// then asks a packaged app's command for its state without leave to be slow: one that fails
+/// has no row (Bandizip's packaged entry, made for the Windows 11 menu); one that answers
+/// E_PENDING gets a grey row and is asked again with leave once the menu is up.
+const CMF_ASYNCVERBSTATE: u32 = 0x0400;
 
 /// Where `prepare_handler_cache` is: not started, running, or done (whatever its outcome).
 static CACHE_STATE: AtomicU8 = AtomicU8::new(CACHE_NOT_STARTED);
@@ -34,10 +33,10 @@ const CACHE_WAIT: Duration = Duration::from_secs(2);
 /// `prepare_handler_cache` got the cache started (its library icon came back).
 static CACHE_READY: AtomicBool = AtomicBool::new(false);
 
-/// The thread on which `prewarm` is building its menu, 0 when none is.
+/// The thread on which [`prewarm_now`] is building its menu, 0 when none is.
 static PREWARM_THREAD: AtomicU32 = AtomicU32::new(0);
 
-/// Whether the calling thread is `prewarm`'s, in the middle of its menu: a crash here is a
+/// Whether the calling thread is in the middle of [`prewarm_now`]'s menu: a crash here is a
 /// crash while Windows' menu for a file was built, as at a right-click (crashlog's line
 /// says `command=Prewarm`).
 pub(crate) fn prewarming_here() -> bool {
@@ -45,13 +44,129 @@ pub(crate) fn prewarming_here() -> bool {
     PREWARM_THREAD.load(Ordering::Relaxed) == unsafe { GetCurrentThreadId() }
 }
 
+/// What the menu's site was asked for since the last [`take_site_asks`], each with the modules
+/// that asked and how often: `window by shell32.dll < shellext.dll`, `service {GUID} as {GUID}
+/// by windows.storage.dll < shell32.dll`.
+static SITE_ASKS: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// What Windows' menu code and the menu extensions asked the menu's site for since the last
+/// call, for the log of a build: the window, and the services File Explorer's view would
+/// answer (the shell browser, the folder view), which this site has none of.
+pub fn take_site_asks() -> Vec<(String, u32)> {
+    SITE_ASKS
+        .lock()
+        .map(|mut asks| std::mem::take(&mut *asks))
+        .unwrap_or_default()
+}
+
+/// Notes one ask of the site with the modules that called in, nearest first, three at most
+/// (`shell32.dll < shellext.dll < shell32.dll`: Defender's extension, which Windows' menu code
+/// asked for its rows), this program's own frames left out.
+fn note_site_ask(what: String) {
+    let mut frames = [core::ptr::null_mut::<core::ffi::c_void>(); 24];
+    // SAFETY: the buffer holds as many frames as are asked for.
+    let n = unsafe { RtlCaptureStackBackTrace(1, frames.len() as u32, frames.as_mut_ptr(), None) };
+    let ours = crate::crashlog::module_path(None);
+    let mut by: Vec<String> = Vec::new();
+    for frame in &frames[..n as usize] {
+        let Some(module) = crate::crashlog::module_holding(*frame as usize as u64) else {
+            continue;
+        };
+        let path = crate::crashlog::module_path(Some(module));
+        let file = path.rsplit(['\\', '/']).next().unwrap_or_default();
+        // Windows' libraries of small helpers (`IUnknown_GetWindow`, `IUnknown_QueryService`)
+        // ask on behalf of their callers: they are left out too.
+        let helper = ["shcore.dll", "shlwapi.dll", "kernel32.dll", "ntdll.dll"]
+            .contains(&file.to_ascii_lowercase().as_str());
+        if path == ours || helper || by.last().is_some_and(|last| last == file) {
+            continue;
+        }
+        by.push(file.to_string());
+        if by.len() == 3 {
+            break;
+        }
+    }
+    let ask = format!("{what} by {}", by.join(" < "));
+    if let Ok(mut asks) = SITE_ASKS.lock() {
+        match asks.iter_mut().find(|(a, _)| *a == ask) {
+            Some((_, count)) => *count += 1,
+            None => asks.push((ask, 1)),
+        }
+    }
+}
+
+/// The site Windows' menu object gets, as File Explorer's view is the site of its own menus:
+/// it names the window the menu is for. Microsoft Defender's extension (shellext.dll) asks its
+/// site for a window, then the thread for its active window, and adds no row when neither has
+/// one: it loads its icon for that window's scale. In pecofence.exe the fence that was
+/// right-clicked was the thread's active window; a thread of the shell helper never has one,
+/// and 「使用 Microsoft Defender 扫描...」 was missing from the icon menu.
+/// Asked for a service (`IServiceProvider`), it has none, as a menu object without a site
+/// has none: the ask is written down ([`take_site_asks`]).
+struct MenuSite(isize);
+
+windows_core::implement_decl! {
+    impl MenuSite as MenuSite_Impl: [IOleWindow, IServiceProvider]
+}
+
+impl IOleWindow_Impl for MenuSite_Impl {
+    fn GetWindow(&self) -> Result<HWND> {
+        note_site_ask("window".to_string());
+        Ok(HWND(self.0 as *mut core::ffi::c_void))
+    }
+    fn ContextSensitiveHelp(&self, _: windows_core::BOOL) -> Result<()> {
+        // E_NOTIMPL.
+        Err(Error::from_hresult(windows_core::HRESULT(
+            0x80004001_u32 as i32,
+        )))
+    }
+}
+
+impl IServiceProvider_Impl for MenuSite_Impl {
+    fn QueryService(
+        &self,
+        service: *const windows_core::GUID,
+        iid: *const windows_core::GUID,
+        out: *mut *mut core::ffi::c_void,
+    ) -> Result<()> {
+        // SAFETY: the caller's two identifiers and its out pointer, each read or written only
+        // when it is there.
+        unsafe {
+            if !out.is_null() {
+                *out = core::ptr::null_mut();
+            }
+            if !service.is_null() && !iid.is_null() {
+                note_site_ask(format!("service {:?} as {:?}", *service, *iid));
+            }
+        }
+        // E_NOINTERFACE.
+        Err(Error::from_hresult(windows_core::HRESULT(
+            0x80004002_u32 as i32,
+        )))
+    }
+}
+
+windows_core::link!("shlwapi.dll" "system" fn IUnknown_SetSite(object: *mut core::ffi::c_void, site: *mut core::ffi::c_void) -> windows_core::HRESULT);
+
 /// The shell's context menu object for a set of items plus the command-id range it was given.
 pub struct ShellContextMenu {
     menu: IContextMenu,
     first: u32,
     end: u32,
+    /// The menu object has a [`MenuSite`]: taken away again before the object is let go.
+    sited: bool,
     /// Dropped after `menu`: the Work Folders extension stays out until the handler is gone.
     _work_folders_out: WorkFoldersOut,
+}
+
+impl Drop for ShellContextMenu {
+    fn drop(&mut self) {
+        if self.sited {
+            // SAFETY: a live COM object; the site goes, as Explorer takes its own away, so
+            // that no extension keeps it past the menu.
+            let _ = unsafe { IUnknown_SetSite(self.menu.as_raw(), core::ptr::null_mut()) };
+        }
+    }
 }
 
 impl ShellContextMenu {
@@ -81,6 +196,7 @@ impl ShellContextMenu {
             menu: bound?,
             first: 0,
             end: 0,
+            sited: false,
             _work_folders_out: work_folders_out,
         })
     }
@@ -99,13 +215,29 @@ impl ShellContextMenu {
         let menu = unsafe {
             let array: IShellItemArray = SHCreateShellItemArrayFromIDLists(&pidls)?;
             array.BindToHandler(None, &BHID_SFUIObject)
-        }?;
+        };
         Ok(Self {
-            menu,
+            menu: menu?,
             first: 0,
             end: 0,
+            sited: false,
             _work_folders_out: work_folders_out,
         })
+    }
+
+    /// Gives the menu object a site that names `window` ([`MenuSite`]), before the menu is
+    /// filled: Windows hands the site to each extension it asks for rows.
+    pub fn set_site(&mut self, window: HWND) {
+        let site: IOleWindow = MenuSite(window.0 as isize).into();
+        // SAFETY: two live COM objects; the menu object takes its own reference to the site.
+        let hr = unsafe { IUnknown_SetSite(self.menu.as_raw(), site.as_raw()) };
+        self.sited = hr.is_ok();
+        if hr.is_err() {
+            tracing::warn!(
+                hresult = hr.0,
+                "shell menu: Windows' menu object took no site; an extension that asks for the menu's window gets none"
+            );
+        }
     }
 
     /// Whether the item offers a top-level command whose canonical verb is `verb` (ASCII case
@@ -161,7 +293,7 @@ impl ShellContextMenu {
         last: u32,
         extended: bool,
     ) -> Result<u32> {
-        let mut flags = CMF_NORMAL as u32;
+        let mut flags = CMF_NORMAL as u32 | CMF_ASYNCVERBSTATE;
         if extended {
             flags |= CMF_EXTENDEDVERBS as u32;
         }
@@ -175,59 +307,7 @@ impl ShellContextMenu {
         let count = (hr.0 as u32) & 0xFFFF;
         self.first = first;
         self.end = first + count;
-        ACTIVE.with(|a| *a.borrow_mut() = Some(self.menu.clone()));
         Ok(count)
-    }
-
-    /// Removes the shell's top-level items whose canonical verb is one of `verbs` (ASCII case
-    /// insensitive): commands the host menu already offers under its own label. Returns how
-    /// many went; tidy the separators afterwards.
-    pub fn remove_verbs(&self, hmenu: HMENU, verbs: &[&str]) -> u32 {
-        let mut removed = 0;
-        // SAFETY: plain FFI calls on the caller's menu; positions are walked from the end, so
-        // removing one never shifts a position still to be visited.
-        unsafe {
-            for pos in (0..GetMenuItemCount(Some(hmenu)).max(0)).rev() {
-                let id = GetMenuItemID(hmenu, pos);
-                if self
-                    .verb(id)
-                    .is_some_and(|v| verbs.iter().any(|w| v.eq_ignore_ascii_case(w)))
-                {
-                    let _ = RemoveMenu(hmenu, pos as u32, MF_BYPOSITION as u32);
-                    removed += 1;
-                }
-            }
-        }
-        removed
-    }
-
-    /// The menu was shown and has closed, and the caller keeps this object for a while:
-    /// menu messages are no longer routed to it.
-    pub fn rest(&self) {
-        self.leave_active();
-    }
-
-    fn leave_active(&self) {
-        ACTIVE.with(|a| {
-            let mut slot = a.borrow_mut();
-            if slot
-                .as_ref()
-                .is_some_and(|m| m.as_raw() == self.menu.as_raw())
-            {
-                *slot = None;
-            }
-        });
-    }
-
-    /// Canonical verbs of the shell's top-level items in `hmenu`, in menu order; items without
-    /// one (submenus such as 发送到, most extensions) are left out.
-    pub fn verbs(&self, hmenu: HMENU) -> Vec<String> {
-        // SAFETY: plain FFI calls on the caller's menu.
-        unsafe {
-            (0..GetMenuItemCount(Some(hmenu)).max(0))
-                .filter_map(|pos| self.verb(GetMenuItemID(hmenu, pos)))
-                .collect()
-        }
     }
 
     /// True when `cmd` (as returned by `TrackPopupMenuEx`) belongs to the shell's range.
@@ -401,12 +481,6 @@ impl ShellContextMenu {
     }
 }
 
-impl Drop for ShellContextMenu {
-    fn drop(&mut self) {
-        self.leave_active();
-    }
-}
-
 /// Makes the shell start its item handler cache now, on a worker thread, so that no item menu
 /// has to start it. The shell starts that cache on a thread of its own the first time a
 /// process needs it, and the caller waits for that thread without answering messages
@@ -449,80 +523,28 @@ pub fn prepare_handler_cache() {
     }
 }
 
-/// Builds the shell's menu for one file once on a worker thread, `after` from now, and
-/// drops it unseen: the first item menu after a start loads every menu extension of the
-/// installed programs, which took 0.5 to 0.9 s on a PC with many of them (the later menus 60 to
-/// 180 ms), and that loading is done here instead. The modules it loaded are pinned: the
-/// worker's COM apartment would unload the extensions again when it ends, while those the UI
-/// thread loads stay anyway. Only once `prepare_handler_cache` got the handler cache started,
-/// and only for a file: a folder's menu runs Windows' 「包含到库中」 helper, where the 0.2.4
-/// freeze started (see there). A shortcut's menu is built from its target's, so a shortcut to
-/// a folder is a folder here: `pick` chooses the file on the worker (it may read shortcut
-/// targets and ask the disk; COM is initialized), None when no file fits.
-/// One file and no more: 0.5.2 went on to one file of each other kind in the fences, and a
-/// kind's own handlers then ran two seconds after every start without the user having touched
-/// a file of that kind. Where one of them faults (AutoCAD's property handler for its
-/// drawings, feedback #269) the run ended there, and the next one left Windows' part out of
-/// every item menu.
-pub fn prewarm(
-    pick: impl FnOnce() -> Option<std::path::PathBuf> + Send + 'static,
-    after: Duration,
-) {
-    let spawned = std::thread::Builder::new()
-        .name("shell menu prewarm".into())
-        .spawn(move || {
-            std::thread::sleep(after);
-            wait_for_handler_cache();
-            if !CACHE_READY.load(Ordering::Acquire) {
-                tracing::info!("shell menu not prewarmed: the handler cache is not prepared");
-                return;
-            }
-            let _sta = crate::com::OleGuard::init();
-            let Some(path) = pick() else {
-                tracing::info!("shell menu not prewarmed: no file on the desktop fits");
-                return;
-            };
-            let _loads = LoadWatch::new("Prewarm");
-            let started = Instant::now();
-            let before = loaded_modules();
-            // SAFETY: plain FFI call.
-            PREWARM_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
-            let built = (|| -> Result<u32> {
-                let mut menu = ShellContextMenu::for_paths(&[path.as_path()])?;
-                // SAFETY: a menu of our own, destroyed below; ids as the item menu hands out.
-                let hmenu = unsafe { CreatePopupMenu() };
-                let n = menu.populate(hmenu, 0, 0x1000, 0x6FFF, false);
-                // SAFETY: as above.
-                let _ = unsafe { DestroyMenu(hmenu) };
-                n
-            })();
-            PREWARM_THREAD.store(0, Ordering::Relaxed);
-            let mut pinned = 0;
-            for module in loaded_modules() {
-                if before.contains(&module) {
-                    continue;
-                }
-                let mut out = HMODULE::default();
-                // SAFETY: `module` is the base address of a module loaded in this process.
-                let ok = unsafe {
-                    GetModuleHandleExW(
-                        (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN)
-                            as u32,
-                        PCWSTR(module.0 as *const u16),
-                        &mut out,
-                    )
-                };
-                pinned += ok.as_bool() as u32;
-            }
-            let ms = started.elapsed().as_millis() as u64;
-            match built {
-                Ok(shell_ids) => tracing::info!(ms, shell_ids, pinned, "shell menu prewarmed"),
-                Err(e) => tracing::warn!(ms, pinned, error = %e, "shell menu prewarm failed"),
-            }
-        });
-    if let Err(e) = spawned {
-        tracing::warn!(error = %e, "shell menu prewarm thread failed to start");
+/// Builds Windows' menu for `paths` once on the calling thread and lets go of it unseen: the
+/// first item menu after a start loads every menu extension of the installed programs, which
+/// took 0.5 to 0.9 s on a PC with many of them (the later menus 60 to 180 ms), and that
+/// loading is done here instead. For the shell helper, on the thread that builds its menus:
+/// what is loaded stays in that thread's apartment, which lasts as long as the process. Only
+/// once `prepare_handler_cache` got the handler cache started (`Ok(0)` otherwise). The
+/// caller chooses `paths`: PecoFence sends one file and never a folder, whose menu runs
+/// Windows' 「包含到库中」 helper, where the 0.2.4 freeze started (see there), and one file and
+/// no more, since a kind's own handlers would run without the user having touched a file of
+/// that kind (AutoCAD's property handler for its drawings, feedback #269).
+pub fn prewarm_now(paths: &[&Path], window: Option<HWND>) -> Result<u32> {
+    wait_for_handler_cache();
+    if !CACHE_READY.load(Ordering::Acquire) {
+        tracing::info!("shell menu not prewarmed: the handler cache is not prepared");
+        return Ok(0);
     }
+    // SAFETY: plain FFI call.
+    PREWARM_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+    // Ids as the item menu hands out.
+    let built = MenuData::build(paths, 0x1000, 0x6FFF, false, window);
+    PREWARM_THREAD.store(0, Ordering::Relaxed);
+    built.map(|menu| menu.shell.end - menu.shell.first)
 }
 
 /// Says in the log which modules of other programs an operation brought into this process:
@@ -532,6 +554,8 @@ pub fn prewarm(
 pub struct LoadWatch {
     by: &'static str,
     before: Vec<HMODULE>,
+    /// [`names`](Self::names) handed the modules out: `drop` logs nothing.
+    told: bool,
 }
 
 impl LoadWatch {
@@ -539,23 +563,27 @@ impl LoadWatch {
         Self {
             by,
             before: loaded_modules(),
+            told: false,
         }
+    }
+
+    /// The file names of the other programs' modules loaded since this watch was made, every
+    /// one of them (the log line comes once per module and run). The shell helper sends them
+    /// to PecoFence, which writes the lines with `in=helper`; this watch then logs nothing.
+    pub fn names(mut self) -> Vec<String> {
+        self.told = true;
+        others_loaded_since(&self.before)
     }
 }
 
 impl Drop for LoadWatch {
     fn drop(&mut self) {
         static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        if self.told {
+            return;
+        }
         let by = self.by;
-        for module in loaded_modules() {
-            if self.before.contains(&module) {
-                continue;
-            }
-            let path = crate::crashlog::module_path(Some(module));
-            if crate::crashlog::module_owner(&path) != "other" {
-                continue;
-            }
-            let file = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+        for file in others_loaded_since(&self.before) {
             let mut logged = LOGGED.lock().unwrap_or_else(|e| e.into_inner());
             if logged.iter().any(|l| l.eq_ignore_ascii_case(&file)) {
                 continue;
@@ -565,6 +593,18 @@ impl Drop for LoadWatch {
             tracing::info!(module = %file, by, "shell extension loaded");
         }
     }
+}
+
+/// The file names of the modules of other programs that are loaded now and are not in
+/// `before`.
+fn others_loaded_since(before: &[HMODULE]) -> Vec<String> {
+    let new = loaded_modules().into_iter().filter(|m| !before.contains(m));
+    new.filter_map(|module| {
+        let path = crate::crashlog::module_path(Some(module));
+        let other = !path.is_empty() && crate::crashlog::module_owner(&path) == "other";
+        other.then(|| path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string())
+    })
+    .collect()
 }
 
 /// The modules loaded in this process (their base addresses).
@@ -611,7 +651,7 @@ fn wait_for_handler_cache() {
 /// so for a selection with both the shell bound nothing (delete, cut, copy and Explorer's menu
 /// did nothing); such a selection comes as items of the desktop itself, which merges the two
 /// folders as Explorer's desktop does.
-fn id_lists_for(paths: &[&Path]) -> Vec<LPCITEMIDLIST> {
+pub(crate) fn id_lists_for(paths: &[&Path]) -> Vec<LPCITEMIDLIST> {
     let parent = |p: &Path| p.parent().map(|d| d.to_string_lossy().to_lowercase());
     if paths.iter().any(|p| parent(p) != parent(paths[0]))
         && let Some(children) = desktop_children(paths)
@@ -754,16 +794,8 @@ fn desktop_children(paths: &[&Path]) -> Option<Vec<LPCITEMIDLIST>> {
     None
 }
 
-/// Routes menu messages to the active shell menu. Returns the result to hand back to the system
-/// when the shell handled the message; `None` otherwise (including when no shell menu is active).
-pub fn forward_menu_message(msg: u32, wparam: usize, lparam: isize) -> Option<isize> {
-    const INITMENUPOPUP: u32 = WM_INITMENUPOPUP as u32;
-    const DRAWITEM: u32 = WM_DRAWITEM as u32;
-    const MEASUREITEM: u32 = WM_MEASUREITEM as u32;
-    if !matches!(msg, INITMENUPOPUP | DRAWITEM | MEASUREITEM | WM_MENUCHAR) {
-        return None;
-    }
-    let menu = ACTIVE.with(|a| a.borrow().clone())?;
+/// Hands a menu message to one menu object; `None` when it did not take it.
+fn menu_message(menu: &IContextMenu, msg: u32, wparam: usize, lparam: isize) -> Option<isize> {
     // SAFETY: plain COM calls on an interface we hold a reference to.
     unsafe {
         if let Ok(m3) = menu.cast::<IContextMenu3>() {
@@ -783,6 +815,225 @@ pub fn forward_menu_message(msg: u32, wparam: usize, lparam: isize) -> Option<is
         }
     }
     None
+}
+
+// ---- Windows' menu as data, for the shell helper
+
+/// Windows' menu for a set of items on a menu handle that is never shown, read out as rows:
+/// what the shell helper keeps of its last build. PecoFence shows the rows in a menu of its
+/// own, so no other program's menu extension runs in PecoFence.
+pub struct MenuData {
+    shell: ShellContextMenu,
+    hmenu: HMENU,
+    /// The submenus seen so far, each with its row's place in the menu above; a [`Sub::id`]
+    /// is the place in this list plus 1.
+    subs: Vec<(HMENU, u32)>,
+    /// The canonical verb of each command id: an extension is asked once per row, however
+    /// often the rows are read.
+    verbs: std::collections::HashMap<u32, String>,
+}
+
+impl MenuData {
+    /// Binds Windows' menu for `paths` and fills it with command ids `first..=last`, as an
+    /// icon's menu is filled ([`ShellContextMenu::populate`]), then tells the extensions that
+    /// the menu opens, as the window of a shown menu does. `window`: the window the menu
+    /// object names to its extensions ([`ShellContextMenu::set_site`]).
+    pub fn build(
+        paths: &[&Path],
+        first: u32,
+        last: u32,
+        extended: bool,
+        window: Option<HWND>,
+    ) -> Result<Self> {
+        let mut shell = ShellContextMenu::for_paths(paths)?;
+        if let Some(window) = window {
+            shell.set_site(window);
+        }
+        // SAFETY: a menu of our own, destroyed in `drop`.
+        let hmenu = unsafe { CreatePopupMenu() };
+        let (subs, verbs) = Default::default();
+        let mut data = Self {
+            shell,
+            hmenu,
+            subs,
+            verbs,
+        };
+        data.shell.populate(hmenu, 0, first, last, extended)?;
+        let opens = WM_INITMENUPOPUP as u32;
+        let _ = menu_message(&data.shell.menu, opens, hmenu.0 as usize, 0);
+        Ok(data)
+    }
+
+    /// The rows the menu itself (`sub` 0) or one of its submenus has now, the rows of the
+    /// submenus below it nested; `None` for a submenu that no read has seen.
+    pub fn rows(&mut self, sub: u32) -> Option<Vec<Entry>> {
+        let hmenu = match sub {
+            0 => self.hmenu,
+            n => self.subs.get(n as usize - 1)?.0,
+        };
+        let (shell, verbs) = (&self.shell, &mut self.verbs);
+        let mut verb = |id| {
+            let ask = || shell.verb(id).unwrap_or_default();
+            (shell.contains(id)).then(|| verbs.entry(id).or_insert_with(ask).clone())
+        };
+        Some(read_rows(hmenu, &mut self.subs, &mut verb))
+    }
+
+    /// The submenu `sub` opens: its extension fills it now (`WM_INITMENUPOPUP`). The rows it
+    /// has when the message returns; 发送到 gets its own over the next half second.
+    pub fn expand(&mut self, sub: u32) -> Option<Vec<Entry>> {
+        let (hmenu, at) = *self.subs.get((sub as usize).checked_sub(1)?)?;
+        let opens = WM_INITMENUPOPUP as u32;
+        let _ = menu_message(&self.shell.menu, opens, hmenu.0 as usize, at as isize);
+        self.rows(sub)
+    }
+
+    /// The menu object, to run an entry ([`ShellContextMenu::invoke`]).
+    pub fn shell(&self) -> &ShellContextMenu {
+        &self.shell
+    }
+}
+
+impl Drop for MenuData {
+    fn drop(&mut self) {
+        // SAFETY: the menu made in `build`; the menu object is let go after it, the order in
+        // which PecoFence closed a menu and kept its object.
+        let _ = unsafe { DestroyMenu(self.hmenu) };
+    }
+}
+
+/// The rows of `hmenu` as they are now. `subs` numbers the submenus ([`MenuData::subs`]);
+/// `verb` gives the canonical verb of a command id, `None` for an id outside the menu's range
+/// (such a row goes out with the id 0).
+fn read_rows(
+    hmenu: HMENU,
+    subs: &mut Vec<(HMENU, u32)>,
+    verb: &mut dyn FnMut(u32) -> Option<String>,
+) -> Vec<Entry> {
+    windows_core::link!("user32.dll" "system" fn GetMenuItemInfoW(menu: HMENU, item: u32, by_position: i32, info: *mut MENUITEMINFOW) -> windows_core::BOOL);
+    const MIIM_SUBMENU: i32 = 4;
+    const MIIM_CHECKMARKS: i32 = 8;
+    const MFT_OWNERDRAW: u32 = 0x100;
+    const MFT_RADIOCHECK: u32 = 0x200;
+    const MFS_GRAYED: u32 = 3;
+    // SAFETY: plain FFI call; a handle that is no menu any more counts as empty.
+    let count = unsafe { GetMenuItemCount(Some(hmenu)) }.max(0) as u32;
+    let mut rows = Vec::with_capacity(count as usize);
+    for pos in 0..count {
+        let mut text = [0u16; 512];
+        let mut info = MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: (MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING | MIIM_BITMAP)
+                as u32
+                | MIIM_CHECKMARKS as u32,
+            dwTypeData: PWSTR(text.as_mut_ptr()),
+            cch: text.len() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the text buffer's length is passed; `cch` comes back as the length written.
+        if !unsafe { GetMenuItemInfoW(hmenu, pos, 1, &mut info) }.as_bool() {
+            continue;
+        }
+        let verb_of = verb(info.wID);
+        let sub = (!info.hSubMenu.0.is_null()).then(|| {
+            let known = subs.iter().position(|s| s.0 == info.hSubMenu);
+            let at = known.unwrap_or_else(|| {
+                subs.push((info.hSubMenu, pos));
+                subs.len() - 1
+            });
+            subs[at].1 = pos;
+            Sub {
+                id: at as u32 + 1,
+                entries: read_rows(info.hSubMenu, subs, verb),
+            }
+        });
+        // An icon the old way (`SetMenuItemBitmaps`) stands where the check mark would.
+        let own = |b: HBITMAP| !(-1..=11).contains(&(b.0 as isize));
+        let bitmap = if own(info.hbmpItem) {
+            info.hbmpItem
+        } else {
+            info.hbmpUnchecked
+        };
+        let icon = bitmap_picture(bitmap);
+        rows.push(Entry {
+            // The picture came from the two check mark fields: Windows draws it in the check
+            // mark's place at its own size. Also for a row whose own bitmap is "drawn by a
+            // callback" (HBMMENU_CALLBACK, the second 「移动到 OneDrive」): no window asks the
+            // extension to draw here, and when PecoFence showed Windows' menu itself the
+            // picture of such a row was the one in these fields too.
+            mark: icon.is_some() && !own(info.hbmpItem),
+            id: if verb_of.is_some() { info.wID } else { 0 },
+            text: String::from_utf16_lossy(&text[..(info.cch as usize).min(text.len() - 1)]),
+            verb: verb_of.unwrap_or_default(),
+            separator: info.fType & MFT_SEPARATOR as u32 != 0,
+            grey: info.fState & MFS_GRAYED != 0,
+            checked: info.fState & MFS_CHECKED as u32 != 0,
+            radio: info.fType & MFT_RADIOCHECK != 0,
+            default: info.fState & MFS_DEFAULT as u32 != 0,
+            drawn: info.fType & MFT_OWNERDRAW != 0,
+            icon,
+            sub,
+        });
+    }
+    rows
+}
+
+/// The pixels of a menu row's bitmap. `None` for no bitmap, for one that is not the row's own
+/// (`HBMMENU_CALLBACK` is -1, Windows' own pictures are 1 to 11) and for one larger than a
+/// menu icon is at any scale (64 pixels), so that a menu's line stays far below its limit.
+fn bitmap_picture(bitmap: HBITMAP) -> Option<Picture> {
+    windows_core::link!("gdi32.dll" "system" fn GetDIBits(hdc: HDC, hbm: HBITMAP, start: u32, lines: u32, bits: *mut core::ffi::c_void, info: *mut BITMAPINFO, usage: u32) -> i32);
+    if (-1..=11).contains(&(bitmap.0 as isize)) {
+        return None;
+    }
+    let mut b = BITMAP::default();
+    // SAFETY: plain GDI calls; the buffer holds `w * h` pixels of 32 bits, which is what the
+    // header asks for, rows from the top; the memory DC made here is deleted.
+    unsafe {
+        let size = size_of::<BITMAP>() as i32;
+        if GetObjectW(HANDLE(bitmap.0), size, Some((&raw mut b).cast())) == 0 {
+            return None;
+        }
+        let (w, h) = (b.bmWidth, b.bmHeight);
+        if !(1..=64).contains(&w) || !(1..=64).contains(&h) {
+            return None;
+        }
+        let mut bits = vec![0u8; (w * h * 4) as usize];
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB as u32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (dc, to) = (CreateCompatibleDC(None), bits.as_mut_ptr().cast());
+        let lines = GetDIBits(
+            dc,
+            bitmap,
+            0,
+            h as u32,
+            to,
+            &mut info,
+            DIB_RGB_COLORS as u32,
+        );
+        let _ = DeleteDC(dc);
+        if lines != h {
+            return None;
+        }
+        // A bitmap without an alpha channel (fewer than 32 bits, or every alpha 0) is opaque.
+        if b.bmBitsPixel != 32 || bits.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+            bits.as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .for_each(|p| p[3] = 255);
+        }
+        Picture::from_bgra(w as u32, h as u32, &bits)
+    }
 }
 
 // ---- Windows' Work Folders menu extension stays out of this process
@@ -988,6 +1239,27 @@ impl Drop for WorkFoldersOut {
     }
 }
 
+/// Held by a test for as long as it has Windows build a menu, taken before the test's COM
+/// guard so that it is let go after it: one test thread at a time loads, uses and unloads the
+/// menu extensions of the installed programs. The test harness runs several tests at once,
+/// each on a thread and in a COM apartment of its own, and an apartment that ends unloads
+/// the extensions it loaded, so the next menu loads them afresh. TortoiseSVN's extension,
+/// which GitHub's Windows runners have, cannot take two threads asking for its menu object at
+/// once right after its DLLs were loaded: its `DllGetClassObject` starts APR with
+/// `apr_initialize`, which lets a second thread through before the first has made APR's
+/// global pool, and that thread reads through the null pool (CI of PR #299, 2026-12-05: the
+/// test program ended with 0xc0000005 while `binds_and_populates_for_a_file` and
+/// `a_namespace_shortcut_is_offered_only_with_the_runas_verb` ran side by side; reproduced on
+/// Windows Server 2022 with TortoiseSVN 1.15.0; released 0.5.5 ended that way in 20 of 300
+/// starts, when a right-click met the menu built in the background). In the programs one
+/// thread builds every menu, the main thread of the shell helper, and its apartment lasts as
+/// long as its process.
+#[cfg(test)]
+pub(crate) fn one_shell_menu_test_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1029,9 +1301,96 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The read-out of a menu made by hand: texts, flags, ids inside and outside the range,
+    /// a submenu with its number and rows, the pixels of a row's own bitmap, and an icon that
+    /// stands in the check mark's place (also beside a bitmap drawn by a callback).
+    #[test]
+    fn rows_are_read_out_of_a_menu_handle() {
+        let pixels: [u8; 16] = [0, 0, 255, 255, 0, 128, 0, 128, 9, 9, 9, 9, 0, 0, 0, 0];
+        let state = |state: i32, bitmap: HBITMAP| MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: (MIIM_STATE | MIIM_BITMAP) as u32,
+            fState: state as u32,
+            hbmpItem: bitmap,
+            ..Default::default()
+        };
+        // SAFETY: menus and a bitmap of our own, destroyed below; the strings are literals.
+        let (menu, bitmap) = unsafe {
+            let (menu, sub) = (CreatePopupMenu(), CreatePopupMenu());
+            let bitmap = CreateBitmap(2, 2, 1, 32, Some(pixels.as_ptr().cast()));
+            let (string, popup) = (MF_STRING as u32, MF_POPUP as u32);
+            let _ = AppendMenuW(sub, string, 0x1005, windows_core::w!("inner"));
+            let _ = AppendMenuW(menu, string, 0x1001, windows_core::w!("&Open\tCtrl+O"));
+            let _ = AppendMenuW(menu, MF_SEPARATOR as u32, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, popup, sub.0 as usize, windows_core::w!("发送到"));
+            let _ = AppendMenuW(menu, string, 0x9000, windows_core::w!("outside"));
+            let _ = SetMenuItemInfoW(menu, 0, true, &state(MFS_DEFAULT | MFS_CHECKED, bitmap));
+            let _ = SetMenuItemInfoW(menu, 3, true, &state(MF_GRAYED, HBITMAP(-1isize as _)));
+            // An icon set the old way: the two check mark bitmaps, no bitmap of the row's own.
+            let _ = AppendMenuW(menu, string, 0x1006, windows_core::w!("old way"));
+            let marks = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: 8,
+                hbmpChecked: bitmap,
+                hbmpUnchecked: bitmap,
+                ..Default::default()
+            };
+            let _ = SetMenuItemInfoW(menu, 4, true, &marks);
+            // The same two bitmaps beside a bitmap of the row's own that is "drawn by a
+            // callback": the picture is the one of the check mark fields here too.
+            let _ = AppendMenuW(menu, string, 0x1007, windows_core::w!("callback"));
+            let callback = MENUITEMINFOW {
+                fMask: 8 | MIIM_BITMAP as u32,
+                hbmpItem: HBITMAP(-1isize as _),
+                ..marks
+            };
+            let _ = SetMenuItemInfoW(menu, 5, true, &callback);
+            (menu, bitmap)
+        };
+        let mut subs = Vec::new();
+        let mut verb = |id: u32| (id >> 12 == 1).then(|| format!("verb{id:x}"));
+        let rows = read_rows(menu, &mut subs, &mut verb);
+        let again = read_rows(menu, &mut subs, &mut verb);
+        // SAFETY: made above.
+        unsafe {
+            let _ = DestroyMenu(menu);
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        }
+        assert_eq!(rows, again, "a second read numbers the submenus the same");
+        assert_eq!(rows.len(), 6);
+        let open = &rows[0];
+        assert_eq!((open.id, open.text.as_str()), (0x1001, "&Open\tCtrl+O"));
+        assert_eq!(open.verb, "verb1001");
+        assert!(open.default && open.checked && !open.grey && !open.separator);
+        let icon = open.icon.as_ref().expect("the row's own bitmap");
+        assert_eq!((icon.w, icon.h), (2, 2));
+        assert_eq!(icon.pixels().unwrap(), pixels);
+        assert!(!open.mark, "the row's own bitmap is no check mark");
+        let old_way = &rows[4];
+        assert!(old_way.mark && old_way.icon.as_ref().is_some_and(|i| i.w == 2));
+        let callback = &rows[5];
+        assert!(
+            callback.mark && callback.icon.as_ref().is_some_and(|i| i.w == 2),
+            "a callback row's picture is its check mark bitmap, in the check mark's place"
+        );
+        assert!(rows[1].separator && rows[1].id == 0 && rows[1].text.is_empty());
+        let sub = rows[2].sub.as_ref().expect("a submenu");
+        assert_eq!(
+            (rows[2].text.as_str(), sub.id, subs.len()),
+            ("发送到", 1, 1)
+        );
+        let inner = &sub.entries[0];
+        assert_eq!((inner.id, inner.text.as_str()), (0x1005, "inner"));
+        let outside = &rows[3];
+        // An id outside the range has no id here; a callback bitmap is no icon.
+        assert_eq!((outside.id, outside.verb.as_str()), (0, ""));
+        assert!(outside.grey && outside.icon.is_none());
+    }
+
     /// Binds Explorer's menu for a real file and merges it into a fresh popup menu.
     #[test]
     fn binds_and_populates_for_a_file() {
+        let _turn = one_shell_menu_test_at_a_time();
         let _com = crate::com::OleGuard::init().expect("COM");
         let dir = std::env::temp_dir().join("pecofence-shell-menu-test");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1050,11 +1409,7 @@ mod tests {
         // At least one of the items carries a canonical verb (open / delete / properties …).
         let verbs: Vec<String> = (0..count).filter_map(|i| menu.verb(0x1000 + i)).collect();
         assert!(verbs.iter().any(|v| !v.is_empty()), "no verbs: {verbs:?}");
-        // While populated, menu messages are accepted (WM_INITMENUPOPUP on an unknown submenu is
-        // simply ignored by the shell, but must not panic).
-        let _ = forward_menu_message(WM_INITMENUPOPUP as u32, hmenu.0 as usize, 0);
         drop(menu);
-        assert!(forward_menu_message(WM_INITMENUPOPUP as u32, 0, 0).is_none());
         // SAFETY: we own the menu.
         let _ = unsafe { DestroyMenu(hmenu) };
         let _ = std::fs::remove_dir_all(&dir);

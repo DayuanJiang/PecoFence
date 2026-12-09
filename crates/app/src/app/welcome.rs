@@ -26,6 +26,10 @@
 //!   icons are one file, with 「隐藏 Windows 桌面图标」 and 「保持显示」 (`offer_icons_twice`).
 //!   It waits while another card is up, and leaves when the Windows icons are hidden.
 //!
+//! - a first start that found the layout of an earlier copy (the Store edition, a ZIP copy
+//!   started with `--portable`) offers it once, in place of the first tip, with 「接着用」 and
+//!   「不用」 (`found_layout.rs`); the tips follow unless the layout was taken over.
+//!
 //! None of them shows under a test script or `--exit-after`. What was shown is kept in
 //! `notices.json` beside config.json.
 
@@ -73,6 +77,12 @@ struct Saved {
     undo_delete_shown: bool,
     undo_rules_shown: bool,
     undo_desktops_shown: bool,
+    /// The card that offers an earlier copy's layout was shown (`found_layout.rs`).
+    found_layout_offered: bool,
+    /// 「接着用」 took this layout over, and the configuration with it is not in the file yet
+    /// (the save failed: another program holds config.json, the disk is full). The next
+    /// start then finds the first start's configuration and offers the layout again.
+    found_layout_unsaved: Option<pecofence_core::found_layout::Candidate>,
 }
 
 /// What the update card did for which version (kept in `notices.json`; the app keeps a copy
@@ -138,6 +148,9 @@ pub(super) enum Welcome {
     /// #193, #236, #238): the card says that both icons are one file and offers to hide the
     /// Windows icons.
     IconsTwice,
+    /// A first start found the layout of an earlier copy and offers to go on with it
+    /// (`found_layout.rs`).
+    FoundLayout(pecofence_core::found_layout::Candidate),
 }
 
 impl Welcome {
@@ -154,6 +167,7 @@ impl Welcome {
             Welcome::RuleAdded { .. } => "rule_added",
             Welcome::LiveWallpaper { .. } => "live_wallpaper",
             Welcome::IconsTwice => "icons_twice",
+            Welcome::FoundLayout(_) => "found_layout",
         }
     }
 }
@@ -190,6 +204,19 @@ pub(super) enum Tip {
     Tabs,
 }
 
+/// Debug builds: `PECOFENCE_TEST_SLOW_NOTICES_MS` makes every write of the notices' record
+/// take that long, standing in for a disk that is busy right after a sign-in (the kit's
+/// stress-perf M).
+fn test_slow_notices() {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_NOTICES_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
 impl App {
     fn notices_path(&self) -> PathBuf {
         self.state
@@ -200,8 +227,12 @@ impl App {
     }
 
     fn load_notices(&self) -> Saved {
-        std::fs::read(self.notices_path())
-            .ok()
+        // What was saved last and is not in the file yet (`save_notices`) comes first.
+        let unwritten = (self.notices_unwritten.lock())
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        unwritten
+            .or_else(|| std::fs::read(self.notices_path()).ok())
             .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
             .unwrap_or_default()
     }
@@ -228,17 +259,78 @@ impl App {
         self.save_notices(&saved);
     }
 
+    /// Writes the notices' record on a thread of its own. The write ran on the UI thread, and
+    /// a first start records itself here before its fences show: on a Windows 10 PC that had
+    /// just signed in, with its disk busy, that kept the start for 759 ms. Writes go in the
+    /// order they were asked for; until one is in the file, `load_notices` gives what it
+    /// writes; the exit waits for the last one (`notices_written`).
     fn save_notices(&self, saved: &Saved) {
+        let json = match serde_json::to_vec_pretty(saved) {
+            Ok(json) => json,
+            Err(error) => {
+                tracing::warn!(%error, "notice state not saved");
+                return;
+            }
+        };
         let path = self.notices_path();
-        // The first start records itself before the first configuration save made the folder.
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Err(error) = serde_json::to_vec_pretty(saved)
-            .map_err(std::io::Error::other)
-            .and_then(|j| std::fs::write(&path, j))
+        let lock = |unwritten: &std::sync::Mutex<Option<Vec<u8>>>, to: Option<Vec<u8>>| {
+            *unwritten.lock().unwrap_or_else(|e| e.into_inner()) = to;
+        };
+        lock(&self.notices_unwritten, Some(json.clone()));
+        let unwritten = self.notices_unwritten.clone();
+        let earlier = self.notices_write.take();
+        let (file, bytes) = (path.clone(), json.clone());
+        let write = move || {
+            if let Some(earlier) = earlier {
+                let _ = earlier.join();
+            }
+            let started = Instant::now();
+            test_slow_notices();
+            // The first start records itself before the first configuration save made the
+            // folder.
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let written = std::fs::write(&file, &bytes);
+            // In the file now: the next read is the file's, unless a newer record waits.
+            {
+                let mut unwritten = unwritten.lock().unwrap_or_else(|e| e.into_inner());
+                if unwritten.as_deref() == Some(&bytes[..]) {
+                    *unwritten = None;
+                }
+            }
+            let ms = started.elapsed().as_millis() as u64;
+            match written {
+                Err(error) => tracing::warn!(%error, "notice state not saved"),
+                Ok(()) if ms >= 30 => {
+                    tracing::info!(ms, "notice state saved on its own thread")
+                }
+                Ok(()) => {}
+            }
+        };
+        match std::thread::Builder::new()
+            .name("pecofence-notices".into())
+            .spawn(write)
         {
-            tracing::warn!(%error, "notice state not saved");
+            Ok(writing) => self.notices_write.set(Some(writing)),
+            Err(_) => {
+                // No thread: written here, as it was.
+                lock(&self.notices_unwritten, None);
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                if let Err(error) = std::fs::write(&path, json) {
+                    tracing::warn!(%error, "notice state not saved");
+                }
+            }
+        }
+    }
+
+    /// The notices' record is in its file: waited for at the exit, where the process ends
+    /// right after (a card that showed once must not show again for a write that was cut).
+    pub(super) fn notices_written(&self) {
+        if let Some(writing) = self.notices_write.take() {
+            let _ = writing.join();
         }
     }
 
@@ -259,12 +351,39 @@ impl App {
         first
     }
 
-    /// At startup: the tips on a first start, else the what's-new notice if this build has one
-    /// the user has not seen. Under a test script only the record is kept.
+    /// The card that offers an earlier copy's layout was shown in this folder before.
+    pub(super) fn found_layout_offered(&self) -> bool {
+        self.load_notices().found_layout_offered
+    }
+
+    /// The layout that 「接着用」 took over in a run before without its save reaching the file.
+    pub(super) fn unsaved_found_layout(&self) -> Option<pecofence_core::found_layout::Candidate> {
+        self.load_notices().found_layout_unsaved
+    }
+
+    /// That card counts as shown: it does not come again, whatever the answer. With `unsaved`,
+    /// the layout was taken over and waits for its save: until that is in the file (noted
+    /// with `None` again), the next start offers it once more.
+    pub(super) fn note_found_layout(
+        &self,
+        unsaved: Option<&pecofence_core::found_layout::Candidate>,
+    ) {
+        let mut saved = self.load_notices();
+        saved.found_layout_offered = true;
+        saved.found_layout_unsaved = unsaved.cloned();
+        self.save_notices(&saved);
+    }
+
+    /// At startup: the tips on a first start (after the offer of an earlier copy's layout, when
+    /// one was found), else the what's-new notice if this build has one the user has not seen.
+    /// Under a test script only the record is kept.
     pub(super) fn offer_welcome(&mut self) {
         let mut saved = self.load_notices();
         let first_run = self.state.first_run;
-        let offer = if first_run {
+        let found = self.found_layout.take();
+        let offer = if let Some(found) = found {
+            Some(Welcome::FoundLayout(found))
+        } else if first_run {
             Some(Welcome::Tip(0))
         } else if saved.whats_new < WHATS_NEW {
             Some(Welcome::WhatsNew)
@@ -287,7 +406,28 @@ impl App {
         if self.notices
             && let Some(offer) = offer
         {
+            let found = matches!(offer, Welcome::FoundLayout(_));
+            // The Store edition's question about the other of its two layouts goes to a user
+            // who is not new: no tips follow it, and without the card the layout is kept at once.
+            use pecofence_core::found_layout::Edition::{Shared, StoreOwn};
+            let own = match &offer {
+                Welcome::FoundLayout(found) if matches!(found.edition, StoreOwn | Shared) => {
+                    Some(found.clone())
+                }
+                _ => None,
+            };
             self.show_welcome(offer);
+            if let Some(own) = own {
+                if self.welcome.is_none() {
+                    self.keep_store_layout(&own);
+                }
+            } else if found && self.welcome.is_some() {
+                // Once, whatever the answer. The first tip waits for it.
+                self.note_found_layout(None);
+                self.displaced_tip = Some(Welcome::Tip(0));
+            } else if found {
+                self.show_welcome(Welcome::Tip(0));
+            }
         }
     }
 
@@ -440,6 +580,40 @@ impl App {
                 },
                 text("改用 Fluent"),
             ),
+            Welcome::FoundLayout(found) => {
+                use pecofence_core::found_layout::Edition;
+                let saved = pecofence_platform::fileinfo::format_local_timestamp(found.saved);
+                // The minute is enough: 2026-12-04 21:30.
+                let saved = saved.get(..16).unwrap_or(&saved).to_string();
+                let said = [found.fences.to_string(), saved, found.dir.clone()];
+                let body = match found.edition {
+                    Edition::Portable => pecofence_core::i18n::format(
+                        "便携版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。",
+                        &said,
+                    ),
+                    Edition::Store => pecofence_core::i18n::format(
+                        "微软商店版里有一份布局：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。",
+                        &said,
+                    ),
+                    Edition::StoreOwn => pecofence_core::i18n::format(
+                        "微软商店版现在和安装版共用一份布局。屏幕上是安装版的布局，它是最后保存的。\n商店版原来的布局有 {0} 个栅栏，最后保存于 {1}。\n要接着用商店版原来的吗？另一份会存为快照。",
+                        &said,
+                    ),
+                    Edition::Shared => pecofence_core::i18n::format(
+                        "微软商店版现在和安装版共用一份布局。屏幕上是商店版原来的布局，它是最后保存的。\n安装版的布局有 {0} 个栅栏，最后保存于 {1}。\n要接着用安装版的吗？另一份会存为快照。",
+                        &said,
+                    ),
+                    Edition::Temp => pecofence_core::i18n::format(
+                        "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。",
+                        &said,
+                    ),
+                };
+                (
+                    pecofence_core::i18n::text("找到了你之前的布局").to_string(),
+                    body,
+                    pecofence_core::i18n::text("接着用"),
+                )
+            }
             // With the full path, so that check-locales.py reads these texts.
             Welcome::IconsTwice => (
                 pecofence_core::i18n::text("栅栏里的文件在桌面上也有图标").to_string(),
@@ -558,6 +732,7 @@ impl App {
                 | Welcome::RuleTip { .. }
                 | Welcome::LiveWallpaper { .. }
                 | Welcome::IconsTwice
+                | Welcome::FoundLayout(_)
         ) {
             return;
         }
@@ -580,7 +755,9 @@ impl App {
         // The two offers can be turned down; the roll-up tip only informs. The live wallpaper
         // card names both looks.
         let secondary = match which {
-            Welcome::FolderTip { .. } | Welcome::RuleTip { .. } => Some(text("不用")),
+            Welcome::FolderTip { .. } | Welcome::RuleTip { .. } | Welcome::FoundLayout(_) => {
+                Some(text("不用"))
+            }
             Welcome::LiveWallpaper { .. } => Some(text("保留 Liquid Glass")),
             Welcome::IconsTwice => Some(pecofence_core::i18n::text("保持显示")),
             _ => None,
@@ -644,6 +821,9 @@ impl App {
             self.live_card_told = Some(saved.live_wallpaper_told);
         }
         if event != crate::notice::NoticeEvent::Action {
+            if let Welcome::FoundLayout(found) = &which {
+                self.keep_store_layout(found);
+            }
             return;
         }
         match which {
@@ -693,6 +873,7 @@ impl App {
                 new.custom_theme = None;
                 self.apply_settings(new, "live wallpaper card");
             }
+            Welcome::FoundLayout(found) => self.take_over_found_layout(&found),
             Welcome::IconsTwice => {
                 // As 「隐藏」 of Settings › 常规 › Windows 桌面图标.
                 let mut new = self.state.config.settings.clone();
@@ -1039,7 +1220,7 @@ impl App {
         };
         let url = format!("https://pecofence.jiang.jp/{dir}manual/{anchor}");
         tracing::info!(%url, "opening the manual");
-        let _ = shell::shell_execute(Path::new(&url), None, None);
+        super::items::open_detached(url, None, "manual", |_| ());
     }
 }
 
@@ -1056,6 +1237,7 @@ fn welcome_kind(which: &Welcome) -> String {
         Welcome::RuleAdded { already, .. } => format!("RuleAdded(already={already})"),
         Welcome::LiveWallpaper { key, .. } => format!("LiveWallpaper({key})"),
         Welcome::IconsTwice => "IconsTwice".into(),
+        Welcome::FoundLayout(found) => format!("FoundLayout({:?})", found.edition),
     }
 }
 

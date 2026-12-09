@@ -75,10 +75,32 @@ pub(super) struct FeedbackState {
     previous_run_words: Vec<(&'static str, &'static str)>,
     /// The crash balloon is up; clicking it opens the feedback form.
     crash_offer_pending: bool,
-    /// Item menus are built without Windows' part (`windows-menu-off.marker` beside the
-    /// config): a run ended inside another program's module while it built such a menu, and
-    /// the same right-click would end the next run too. The tray menu turns it back on.
-    windows_menu_off: bool,
+}
+
+/// Whether Windows' part of the item menus is off from the start: `marker`
+/// (`windows-menu-off.marker` beside the config) is there with the name of a module in it.
+/// The shell helper died three times in ten minutes in an earlier run, and a menu extension
+/// that crashes every time must not cost three menus at every start; the tray menu turns the
+/// part back on. An empty marker is one of 0.4.0 to 0.5.5, from a crash in a menu extension
+/// inside PecoFence itself: that cannot happen any more, and the marker goes.
+pub(super) fn windows_menu_off_at_start(marker: &Path) -> bool {
+    let Ok(module) = std::fs::read_to_string(marker) else {
+        return false;
+    };
+    let module = module.trim();
+    if module.is_empty() {
+        let removed = std::fs::remove_file(marker).is_ok();
+        tracing::info!(
+            removed,
+            "marker of an earlier version for menus without the Windows part removed"
+        );
+        return false;
+    }
+    tracing::info!(
+        module,
+        "item menus are built without the Windows part: the shell helper died three times"
+    );
+    true
 }
 
 /// Whether a shareable log records a crash: the panic hook's `PANIC` or crashlog's line.
@@ -103,10 +125,12 @@ fn crash_field<'a>(log: &'a str, name: &str) -> Option<&'a str> {
     line_field(line, name)
 }
 
-/// The value of the field `name` in a line of a shareable log.
+/// The value of the field `name` in a line of a shareable log, or in a log line the shell
+/// helper sent, where a word stands in quotes (`module_owner="other"`).
 fn line_field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     line.split_whitespace()
         .find_map(|w| w.strip_prefix(name)?.strip_prefix('='))
+        .map(|value| value.trim_matches('"'))
 }
 
 /// What a usage report says about a run that crashed or was cut off, read from its shareable
@@ -187,17 +211,6 @@ fn other_programs_module(log: &str) -> Option<&str> {
     (crash_field(log, "module_owner") == Some("other"))
         .then(|| crash_module(log))
         .flatten()
-}
-
-/// Whether the run of a shareable log ended inside another program's module while it built
-/// Windows' menu for an icon, for a Peek search row or, two seconds after its start, in the
-/// background (crashlog's `command=ItemMenu`, `PeekSearchRowMenu`, `Prewarm`).
-fn crashed_building_menu(log: &str) -> bool {
-    other_programs_module(log).is_some()
-        && matches!(
-            crash_field(log, "command"),
-            Some("ItemMenu" | "PeekSearchRowMenu" | "Prewarm")
-        )
 }
 
 /// ExplorerPatcher's DLL: registered as a shell extension, it loads into every program that
@@ -468,23 +481,10 @@ impl App {
             }
             self.feedback.previous_run_words = words;
         }
-        // A menu extension that ended the last run would end this one at the same
-        // right-click: Windows' part of the item menus stays out until the user asks for it.
-        let marker = self.state.windows_menu_marker();
-        let menu_crash = crashed && previous.as_deref().is_some_and(crashed_building_menu);
-        if menu_crash && let Err(e) = std::fs::write(&marker, b"") {
-            tracing::warn!(error = %e, "marker for menus without the Windows part not written");
-        }
-        self.feedback.windows_menu_off = menu_crash || marker.exists();
-        if self.feedback.windows_menu_off {
-            tracing::info!(
-                after_crash = menu_crash,
-                "item menus are built without the Windows part"
-            );
-            // The way back is in the tray menu: the icon shows until it was taken.
-            if !self.state.config.settings.show_tray_icon {
-                self.apply_tray_wanted("item menus are without the Windows part");
-            }
+        // Item menus without the Windows part (`windows_menu_off_at_start`): the way back
+        // is in the tray menu, so the icon shows until it was taken.
+        if self.windows_menu_off() && !self.state.config.settings.show_tray_icon {
+            self.apply_tray_wanted("item menus are without the Windows part");
         }
         if !crashed {
             return;
@@ -492,28 +492,11 @@ impl App {
         tracing::info!("previous run crashed; offering to send feedback");
         let log = previous.as_deref().unwrap_or_default();
         let text = if crash_module(log).is_some_and(is_explorer_patcher) {
-            tracing::info!(menu_crash, "the crash was inside ExplorerPatcher");
-            // While a menu was built: Windows' part of the item menus is off now as well, so
-            // the notice names both steps, the setting first (the banner holds no more).
-            if menu_crash {
-                pecofence_core::i18n::text(
-                    "右键菜单里的 Windows 菜单项已暂时关闭。先在 ExplorerPatcher 的 Properties 里取消“Register as shell extension”，再从托盘菜单恢复。",
-                )
-            } else {
-                pecofence_core::i18n::text(
-                    "请在 ExplorerPatcher 的 Properties › File Explorer 里取消“Register as shell extension”并重启资源管理器。上次因它出错而关闭。",
-                )
-            }
-            .to_string()
-        } else if let Some(module) = other_programs_module(log).filter(|_| menu_crash) {
-            tracing::info!(module, "the crash was inside another program's module");
-            // What the user can do comes first, the file last. Windows' banner shows 4 lines
-            // of about 36 Latin or 18 Chinese characters and cuts the rest: keep every
-            // language inside that with a 24-character file name (`i18n` tests the length).
-            pecofence_core::i18n::format(
-                "右键菜单里的 Windows 菜单项已暂时关闭，可以在托盘菜单里恢复。上次因其他程序的 {0} 出错而关闭。",
-                &[module.to_string()],
+            tracing::info!("the crash was inside ExplorerPatcher");
+            pecofence_core::i18n::text(
+                "请在 ExplorerPatcher 的 Properties › File Explorer 里取消“Register as shell extension”并重启资源管理器。上次因它出错而关闭。",
             )
+            .to_string()
         } else if let Some(module) = other_programs_module(log) {
             tracing::info!(module, "the crash was inside another program's module");
             pecofence_core::i18n::format(
@@ -529,9 +512,45 @@ impl App {
         }
     }
 
-    /// Item menus are built without Windows' part (see `FeedbackState::windows_menu_off`).
+    /// Item menus are built without Windows' part (see `windows_menu_off_at_start`).
     pub(super) fn windows_menu_off(&self) -> bool {
-        self.feedback.windows_menu_off
+        self.shell_host.borrow().is_off()
+    }
+
+    /// A shell helper died; `crash`: the `CRASH` line a helper logged last. With `off` it was
+    /// the third death in ten minutes and Windows' part of the item menus is off: the marker
+    /// keeps it off at the next start, and one notice says so and names the module.
+    pub(super) fn on_shell_helper_died(&mut self, crash: Option<&str>, off: bool) {
+        // The helper itself when no other program's module is named.
+        let module = crash
+            .and_then(other_programs_module)
+            .unwrap_or(pecofence_ipc::shell::EXE);
+        tracing::info!(
+            module,
+            off,
+            "shell helper died: the module its crash was in"
+        );
+        if !off {
+            return;
+        }
+        tracing::warn!(
+            module,
+            "Windows entries turned off after three deaths of the shell helper"
+        );
+        if let Err(e) = std::fs::write(self.state.windows_menu_marker(), module) {
+            tracing::warn!(error = %e, "marker for menus without the Windows part not written");
+        }
+        if !self.state.config.settings.show_tray_icon {
+            self.apply_tray_wanted("item menus are without the Windows part");
+        }
+        // What the user can do comes first, the file last ({0} is another program's file or
+        // the helper's own, so the sentence names no owner). Windows' banner shows 4 lines of
+        // about 36 Latin or 18 Chinese characters and cuts the rest: keep every language
+        // inside that with a 24-character file name (`i18n` tests the length).
+        self.toast(pecofence_core::i18n::format(
+            "右键菜单里的 Windows 菜单项已暂时关闭，可以在托盘菜单里恢复。建菜单时 {0} 连续出错。",
+            &[module.to_string()],
+        ));
     }
 
     /// The tray menu's entry: Windows' part is in the item menus again.
@@ -542,7 +561,7 @@ impl App {
         {
             tracing::warn!(error = %e, "marker for menus without the Windows part not removed");
         }
-        self.feedback.windows_menu_off = false;
+        self.shell_host.borrow_mut().turn_on();
         tracing::info!("the Windows part of item menus turned back on from the tray menu");
         if !self.state.config.settings.show_tray_icon {
             self.apply_tray_wanted("the Windows part of item menus is back");
@@ -653,7 +672,7 @@ impl App {
             .and_then(|a| a.as_ref().map(|a| a.window_report()))
         {
             Some(w) => format!(
-                "{} fences: {} visible, {} cloaked, {} topmost, {} below the desktop, {} above other windows{}, {} off screen; hidden by double-click {}, peek {}, show desktop {}, windows desktop {}; host {}",
+                "{} fences: {} visible, {} cloaked, {} topmost, {} below the desktop, {} above other windows{}, {} off screen, {} resize strips over other programs; hidden by double-click {}, peek {}, show desktop {}, windows desktop {}; host {}",
                 w.fences,
                 w.visible,
                 w.cloaked,
@@ -666,6 +685,7 @@ impl App {
                     format!(" ({})", w.covered_classes.join(", "))
                 },
                 w.off_screen,
+                w.strips_above_windows,
                 on_off(w.quick_hidden),
                 on_off(w.peeking),
                 on_off(w.show_desktop),
@@ -874,30 +894,26 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_extension_that_ended_the_run_is_recognised() {
-        // A crash inside another program's module while an item menu was built.
-        let menu = "t ERROR pecofence_platform::crashlog: CRASH (unhandled exception) code=0xc0000005 at=qingshellext64.dll+0x1b7b3 command=ItemMenu module_owner=other access=read stack=  qingshellext64.dll+0x1b7b3\n";
-        assert!(crashed_building_menu(menu));
-        assert!(crashed_building_menu(
-            &menu.replace("command=ItemMenu", "command=PeekSearchRowMenu")
-        ));
-        // The same in the menu built in the background after a start (a DLL that faults
-        // while it is loaded gets there first).
-        assert!(crashed_building_menu(
-            &menu.replace("command=ItemMenu", "command=Prewarm")
-        ));
-        // Another command, or PecoFence's own code under the menu: the menus stay whole.
-        assert!(!crashed_building_menu(
-            &menu.replace("command=ItemMenu", "command=Launch")
-        ));
-        assert!(!crashed_building_menu(
-            &menu.replace("module_owner=other", "module_owner=pecofence")
-        ));
-        // The hang watch's line, when it ended a run stuck in a menu extension, reads the same.
+    fn the_marker_of_three_deaths_keeps_windows_entries_off_and_an_older_one_goes() {
+        let marker = std::env::temp_dir().join(format!("pf-marker-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        assert!(!windows_menu_off_at_start(&marker));
+        // 0.4.0 to 0.5.5 wrote an empty file after a crash while a menu was built.
+        std::fs::write(&marker, b"").unwrap();
+        assert!(!windows_menu_off_at_start(&marker));
+        assert!(!marker.exists());
+        // Three deaths of the shell helper write the module's name.
+        std::fs::write(&marker, "qingshellext64.dll").unwrap();
+        assert!(windows_menu_off_at_start(&marker));
+        assert!(marker.exists());
+        let _ = std::fs::remove_file(&marker);
+        // The helper's crash line reads as PecoFence's own, and so does the hang watch's.
+        let crash = "pecofence_platform::crashlog: CRASH (unhandled exception) code=0xc0000005 at=pf_shellext_fault.dll+0x3350 command=\"ItemMenu\" module_owner=\"other\" access=\"read\" stack=  pf_shellext_fault.dll+0x3350\n  pecofence-shell.exe+0x2f1\n";
+        assert_eq!(other_programs_module(crash), Some("pf_shellext_fault.dll"));
+        assert_eq!(crash_field(crash, "command"), Some("ItemMenu"));
         let hang = "t ERROR pecofence_platform::hangwatch: HANG: ending to restart at=YunShellExt64.dll+0x4c2 command=ItemMenu module_owner=other stack=  ntdll.dll+0x1\n";
         assert!(log_records_crash(hang));
         assert_eq!(other_programs_module(hang), Some("YunShellExt64.dll"));
-        assert!(crashed_building_menu(hang));
     }
 
     #[test]

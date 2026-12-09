@@ -2,12 +2,13 @@
 
 use crate::anchor::{self, AnchorCell, DesktopAnchor, ShowDesktopBehavior, ZMode};
 use crate::commands::{
-    Command, CommandQueue, TransferMode, WM_APP_COMMAND, WM_APP_DIALOG_OFFER,
-    WM_APP_EVERYTHING_SETUP, WM_APP_FRAME, WM_APP_FS_CHANGED, WM_APP_LIVE_WALLPAPER,
-    WM_APP_NAME_BOX_SHOWN, WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE, WM_APP_SAVE_FAILED,
-    WM_APP_SCRIPT_DONE, WM_APP_SHELL_CHANGED, WM_APP_SMART_FS, WM_APP_SMART_READ,
-    WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK, WM_APP_THEMES_CHANGED, WM_APP_TRAY,
-    WM_APP_WALLPAPER, WM_APP_WALLPAPER_READ,
+    Command, CommandQueue, TransferMode, WM_APP_AFTER_SAVE, WM_APP_COMMAND, WM_APP_DEVICE_AHEAD,
+    WM_APP_DIALOG_OFFER, WM_APP_EVERYTHING_SETUP, WM_APP_FRAME, WM_APP_FS_CHANGED,
+    WM_APP_ICONS_SELECTED, WM_APP_LIVE_WALLPAPER, WM_APP_NAME_BOX_SHOWN, WM_APP_NAMES_LISTED,
+    WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE, WM_APP_SAVE_FAILED, WM_APP_SAVE_WRITTEN,
+    WM_APP_SCRIPT_DONE, WM_APP_SHELL_CHANGED, WM_APP_SHELL_HOST, WM_APP_SMART_FS,
+    WM_APP_SMART_READ, WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK, WM_APP_THEMES_CHANGED,
+    WM_APP_TRAY, WM_APP_WALLPAPER, WM_APP_WALLPAPER_READ,
 };
 use crate::fence_window::{
     BackdropMode, BackdropSets, Behavior, FenceContext, FenceWindow, ItemView, SearchMarks, TabView,
@@ -16,9 +17,10 @@ use crate::icons::{IconCache, IconVariant, WM_APP_ICON_READY};
 use crate::ipc_server::{IpcServer, PendingQueue};
 use crate::layout::GridSpec;
 use crate::peek::PeekOverlay;
+use crate::quiet_timer::QuietTimer;
 use crate::settings_host::{HostKind, SettingsHost, WebEnvironment};
 use crate::shadow::{ShadowStyle, ShadowWindow};
-use crate::state::AppState;
+use crate::state::{AppState, FolderFrom};
 use pecofence_core::geometry::WorkArea;
 use pecofence_core::hotkey::Hotkey;
 use pecofence_core::{
@@ -29,7 +31,6 @@ use pecofence_platform::clipboard;
 use pecofence_platform::frameclock::FrameClock;
 use pecofence_platform::hotkey;
 use pecofence_platform::shell;
-use pecofence_platform::shell_menu::ShellContextMenu;
 use pecofence_platform::shell_notify::ShellChangeWatch;
 use pecofence_platform::sysparams;
 use pecofence_platform::tray::{self, PopupMenu, TrayIcon};
@@ -66,7 +67,10 @@ mod fence_options;
 mod fences;
 mod fileops;
 mod filter;
+mod found_layout;
 mod group;
+mod helper_drop;
+mod helper_files;
 mod ipc;
 mod items;
 mod keyfocus;
@@ -89,6 +93,7 @@ mod push;
 mod rating;
 mod search;
 mod settings;
+mod shared_folder;
 mod smart;
 mod smart_editor;
 mod sync;
@@ -99,6 +104,7 @@ mod testscript;
 mod tools;
 mod undo;
 mod updates;
+pub(crate) use items::wait_for_opens;
 pub(crate) use updates::{confirm_zip_update, finish_zip_update};
 mod usage;
 mod vdesktops;
@@ -119,7 +125,7 @@ use visuals::{
     write_starter_theme,
 };
 use wallpaper_refresh::{
-    BackdropCache, FIRST_CHECK_MS, RefreshSchedule, WallpaperReader, supersedes,
+    BackdropCache, FIRST_CHECK_MS, RefreshSchedule, WallpaperReader, key_change, supersedes,
 };
 
 const TIMER_SAVE: usize = 40;
@@ -163,8 +169,8 @@ const TIMER_WALLPAPER_POLL: usize = 50;
 const TIMER_IPC_EVENTS: usize = 53;
 /// Read only the 16-byte desktop identity, never images/COM, while otherwise idle.
 const TIMER_DESKTOP_ID: usize = 51;
-/// Re-armed by every panel draw: fires once drawing has been quiet this long and releases
-/// GPU scratch memory (`RenderStack::trim`).
+/// Pushed back by every panel draw (`GPU_TRIM`): due once drawing has been quiet this long,
+/// and releases GPU scratch memory (`RenderStack::trim`).
 const TIMER_GPU_TRIM: usize = 54;
 const GPU_TRIM_IDLE_MS: u32 = 3_000;
 /// Prepares the other virtual desktops' wallpapers once wallpaper signals have been quiet
@@ -186,7 +192,7 @@ const TIMER_SYSTEM_SETTINGS_RETRY: usize = 52;
 /// Rebuilding the GPU device failed (driver reset in progress): try again, backing off.
 const TIMER_DEVICE_RETRY: usize = 59;
 const DEVICE_RETRY_FIRST_MS: u32 = 1_000;
-/// Re-armed by every panel draw, like `TIMER_GPU_TRIM`: once drawing has been quiet this long,
+/// Pushed back by every panel draw, like `TIMER_GPU_TRIM`: once drawing has been quiet this long,
 /// hands the memory the last burst of work touched back to Windows
 /// (`memstats::trim_working_set`). While memory is plentiful Windows leaves a normal-priority
 /// process's pages resident, so without it Task Manager keeps counting everything any earlier
@@ -194,6 +200,24 @@ const DEVICE_RETRY_FIRST_MS: u32 = 1_000;
 /// ~3 MB.
 const TIMER_IDLE_TRIM: usize = 60;
 const IDLE_TRIM_MS: u32 = 30_000;
+
+// No call into Windows per draw: the two only note the time (`QuietTimer`). Until they are
+// due, Windows' timers tick once a second and once in five seconds.
+thread_local! {
+    static GPU_TRIM: QuietTimer = const { QuietTimer::new(TIMER_GPU_TRIM, 1_000) };
+    static IDLE_TRIM: QuietTimer = const { QuietTimer::new(TIMER_IDLE_TRIM, 5_000) };
+}
+
+/// The GPU trim is due `ms` from now (`QuietTimer::arm`).
+fn arm_gpu_trim(control: HWND, ms: u32) {
+    GPU_TRIM.with(|t| t.arm(control, ms));
+}
+
+/// The idle trim is due `ms` from now.
+fn arm_idle_trim(control: HWND, ms: u32) {
+    IDLE_TRIM.with(|t| t.arm(control, ms));
+}
+
 /// The live wallpaper capture worker finished (`WM_APP_LIVE_WALLPAPER`); retried while the App
 /// is borrowed.
 const TIMER_LIVE_CAPTURED: usize = 61;
@@ -222,8 +246,14 @@ const TIMER_THEMES: usize = 66;
 const TIMER_SCRIPT_DONE: usize = 67;
 /// An icon's name box is on screen (`WM_APP_NAME_BOX_SHOWN`): taken up once the App is free.
 const TIMER_NAME_BOX_SHOWN: usize = 137;
+/// `WM_APP_AFTER_SAVE` handled; retried while the App is borrowed.
+const TIMER_AFTER_SAVE: usize = 103;
+/// `WM_APP_SAVE_WRITTEN` handled; retried while the App is borrowed.
+const TIMER_SAVE_WRITTEN: usize = 104;
 /// 脚本栅栏: a run PecoFence started by itself has taken a second: its footer says so now.
 const TIMER_SCRIPT_QUIET: usize = 131;
+/// Peek: the one late look at the window in front (`peek_keyboard_left`).
+const TIMER_PEEK_FRONT: usize = 173;
 /// Search box: the typing pause before Everything is asked is over.
 const TIMER_EVERYTHING: usize = 68;
 /// 搜索整台电脑: Everything was installed or started; the settings card asks again.
@@ -279,6 +309,14 @@ const TIMER_WINDOWS_DESKTOP_FADE: usize = 87;
 /// How long the fences stay after File Explorer was asked for its icons, at 退出 and for
 /// 「临时显示 Windows 桌面」.
 const ICONS_BACK_HOLD_MS: u32 = 400;
+/// Looks whether Explorer has answered the show or hide of its desktop icons that something
+/// waits for (`App::after_icons_answer`), every 30 ms until it has.
+const TIMER_ICONS_ANSWER: usize = 171;
+/// How long that waits at most; then it goes on as it did when the UI thread itself had
+/// waited this long without an answer.
+const ICONS_ANSWER_WAIT: Duration = Duration::from_secs(4);
+/// What goes on once Explorer has answered: for the log, since when, and the step itself.
+type IconsThen = (&'static str, Instant, Box<dyn FnOnce(&mut App)>);
 const CONFIG_LOCKED_RETRY_MS: u32 = 2_000;
 const THEMES_SETTLE_MS: u32 = 300;
 const DEVICE_RETRY_MAX_MS: u32 = 30_000;
@@ -305,6 +343,9 @@ const HOTKEY_WINDOWS_DESKTOP: i32 = 3;
 /// Ctrl+V while Explorer's desktop is in front with its icons hidden (`follow_desktop_paste`).
 /// 4 is the dialog jump's Ctrl+G.
 const HOTKEY_DESKTOP_PASTE: i32 = 5;
+/// No registered hotkey: 「双击 Ctrl」 that came while a start waited for its reads, handed to
+/// the control window again when the fence windows are made (`App::start_keeps`).
+const HOTKEY_DOUBLE_CTRL_KEPT: i32 = 0x7001;
 /// The undo step of a paste through the shell (`finish_shell_paste`): Ctrl+Z stops there.
 const SHELL_PASTE_STEP: &str = "pasted through the shell";
 
@@ -407,6 +448,70 @@ struct BesideDrop {
     claimed: Vec<PathBuf>,
 }
 
+/// What the start still has to do from the desktop sync on (`App::start_goes_on`), kept while
+/// it waits, with the message loop running, for the reads of the desktop and the wallpaper and
+/// then for Explorer's answer about Windows' icon places.
+struct StartRest {
+    args: Args,
+    started: Instant,
+    after_explorer_s: Option<f64>,
+    desktops_differ: Rc<Cell<bool>>,
+    /// The desktop as a thread has been reading it since the start began; the sync takes it.
+    read: Option<sync::StartRead>,
+    /// The wallpaper, read and decoded by a thread; taken when the fence windows are made.
+    backdrops: Option<StartupBackdrops>,
+    startup_snapshot: Option<wallpaper::WallpaperSnapshot>,
+    /// When the start first asked whether the desktop's read is in, and the wallpaper's.
+    desktop_asked: Option<Instant>,
+    wallpaper_asked: Option<Instant>,
+    /// And whether its texts are laid out (`App::start_text_in`).
+    text_asked: Option<Instant>,
+    /// Since when the start waits with the message loop running; None: it runs.
+    waits: Option<Instant>,
+    /// How long it has waited so in all: not the start's own time.
+    waited: Duration,
+    /// The desktop is synced (`read` is taken then) and the fence windows are made.
+    filed: bool,
+    /// The fences waited for Windows' icon places (`startup done` was written before).
+    places_waited: bool,
+    /// What came for the control window while the start waited for its reads, in the order
+    /// it came: the poke for queued commands and requests (once), hotkeys, clicks on the tray
+    /// icon. The window gets them again when the fence windows are made (`App::start_keeps`).
+    kept: Vec<(u32, usize, isize)>,
+    /// So did a batch of folder changes (with its `desktop` flag, see `on_fs_batch`).
+    fs_again: Option<bool>,
+    /// A display or work area change came meanwhile (`App::start_holds_display`).
+    display_again: bool,
+    /// Tells the two reader threads which window to wake when they are done.
+    wake: sync::StartWake,
+    /// The Store edition's own layout of before, when it was saved last (`shared_folder.rs`).
+    store_first: Option<pecofence_core::found_layout::Candidate>,
+}
+
+impl StartRest {
+    /// The start's own time on the UI thread so far, in ms.
+    fn own_ms(&self) -> u64 {
+        let waiting = self.waits.map_or(Duration::ZERO, |since| since.elapsed());
+        self.started
+            .elapsed()
+            .saturating_sub(self.waited + waiting)
+            .as_millis() as u64
+    }
+}
+
+/// How long the start waits on the UI thread for its reads (`App::start_read_in`): they are
+/// in by then on a PC at rest.
+const START_READS_ON_UI: Duration = Duration::from_millis(30);
+/// How long the start waits, with the message loop running, for the thread that lays the
+/// fences' titles out (`App::start_text_in`). A font's file that Windows keeps from opening
+/// for longer is opened by the first drawing itself, as it was before that thread: the
+/// fences do not come sooner for it, and the start does not hang on a file that never opens
+/// for another thread. The opens seen held after a sign-in took 0.4 to 0.9 s.
+const START_TEXT_LIMIT: Duration = Duration::from_secs(2);
+/// Looks whether the start's reads are in (`App::start_reads_tick`).
+const TIMER_START_READS: usize = 172;
+const START_READS_TICK_MS: u32 = 10;
+
 pub struct Args {
     pub light: bool,
     pub dark: bool,
@@ -424,7 +529,14 @@ pub struct Args {
     pub instance: Option<String>,
     /// The crashed run's exit code ("0xC0000005") when the watchdog started this one again.
     pub restarted_after_crash: Option<String>,
+    /// With it, from the watchdog: when the crashed run ended, when the watchdog saw its end
+    /// and when it asked for this run (milliseconds of the Unix clock, space-separated).
+    pub restart_times: Option<String>,
 }
+
+/// One action that waits for a save (`App::after_save`). Asked on the UI thread whether its
+/// wait is over (told to wait for that when the bool is set): it then goes on and says true.
+type AfterSave = Box<dyn FnMut(&mut App, bool) -> bool>;
 
 pub struct App {
     state: AppState,
@@ -441,6 +553,10 @@ pub struct App {
     /// private commit instead: software rendering reports no GPU memory.
     gpu_baseline: Option<(bool, u64)>,
     gpu_rebuilt: Option<Instant>,
+    /// The device of an idle rebuild while its thread makes it (`motion::PendingDevice`).
+    device_ahead: Option<motion::PendingDevice>,
+    /// The test script asked for an idle rebuild (`hand-back-gpu`).
+    test_hand_back: bool,
     /// `--test-script` state while a script runs.
     test: Option<testscript::TestScript>,
     /// 发送使用统计: set in a run that may record (`usage.rs`).
@@ -454,9 +570,16 @@ pub struct App {
     /// `dnd::DROP_PLACE_FOR` after a drop that was only heard); taken by the first icons
     /// placed.
     desktop_menu_at: Option<(Instant, POINT)>,
+    /// Until when the wait for what the desktop menu's 新建 makes stands, whose name box is
+    /// due: from a right-click on the bare desktop until the first new desktop items or
+    /// another program's window in front (`name_what_the_desktop_menu_made`, GitHub #314).
+    name_after_menu: Option<Instant>,
+    /// An item the desktop menu's 新建 made in 「桌面」 with free places (its fence, since
+    /// when): its name box opens once its cell is placed (`name_what_the_desktop_menu_made`).
+    name_box_due: Option<(FenceId, ItemId, Instant)>,
     /// Whether 「桌面」 had saved cells in the last arrange: cells gone since mean a sort lined
     /// the icons up again, and a right-click before it is dropped.
-    desktop_had_cells: bool,
+    desktop_had_cells: HashSet<FenceId>,
     /// Our rubber band for desktop marquees (created on first use), and whether the marquee in
     /// progress shows it (only while Explorer's icons are hidden: Explorer draws its own).
     marquee_band: Option<crate::marquee_band::MarqueeBand>,
@@ -488,9 +611,13 @@ pub struct App {
     /// Portal folders whose watcher could not be started after a long wait (an unreachable
     /// network share): how many times, and when to try again (see `ensure_portal_watchers`).
     watcher_retry: HashMap<PathBuf, (u32, Instant)>,
-    /// Folders on a share that were listed on a thread of their own: when the last listing
-    /// began, and whether it is still under way (`read_share_portal`).
-    share_reads: HashMap<PathBuf, (Instant, bool)>,
+    /// Folders on a share that were listed on a thread of their own (`read_share_portal`).
+    share_reads: HashMap<PathBuf, sync::ShareRead>,
+    /// Fences on a folder on a share whose first listing since the start is not back yet:
+    /// they say nothing where an empty folder's fence says 此文件夹为空。
+    share_unread: HashSet<FenceId>,
+    /// `sync::SHARE_WAIT_SAID` has passed since the start: such a fence says 正在读取… now.
+    share_waits_long: bool,
     /// `TIMER_PORTAL_BACK` is set: a folder shown in a fence is gone (see `sync.rs`).
     portal_back_armed: bool,
     /// Per window: the tab, icon size and height before its icon size changed, and the height
@@ -519,6 +646,9 @@ pub struct App {
     _progress_watch: Option<pecofence_platform::winevent::WinEventHook>,
     /// Hears drags of other programs that end on the bare desktop (`dnd::watch_desktop_drops`).
     _desktop_drop_watch: Option<pecofence_platform::winevent::WinEventHook>,
+    /// The items of each copy or move that runs, by the operation's serial: another operation
+    /// on one of them is not started (`start_fileop`).
+    transferring: Vec<(u64, Vec<PathBuf>)>,
     /// Files a shell delete is running for; another Delete leaves them out (`start_shell_delete`).
     deleting: HashSet<PathBuf>,
     /// CLI requests waiting for the UI thread (see `ipc_server.rs` / `ipc.rs`).
@@ -527,6 +657,8 @@ pub struct App {
     _ipc: Option<IpcServer>,
     /// Warnings the CLI handler being run has queued for its reply (see `ipc.rs`).
     ipc_warnings: Vec<String>,
+    /// What the reply of the request being handled still needs from the disk (`ipc::DiskPart`).
+    ipc_disk: Option<ipc::DiskPart>,
     /// Open `events.subscribe` streams and the last tick's state they are diffed against.
     ipc_subscribers: Vec<ipc::IpcSubscriber>,
     ipc_event_state: Option<ipc::EventState>,
@@ -550,6 +682,15 @@ pub struct App {
     /// The first start's tip, the what's-new notice or a 对话框跳转 notice while it is on screen
     /// (see `welcome.rs`).
     welcome: Option<(crate::notice::Notice, welcome::Welcome)>,
+    /// The start's texts being laid out on threads of their own (`prepare_start_text`): each
+    /// flag is set when its thread is done; the start's fence windows wait for all of them.
+    start_texts: Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// The texts handed to those threads so far: the second hand-over takes the new ones.
+    start_texts_laid: std::collections::HashSet<String>,
+    /// The notices' record that was saved last, until it is in its file (`save_notices`).
+    notices_unwritten: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    /// The thread that writes the notices' record last (`save_notices`).
+    notices_write: Cell<Option<std::thread::JoinHandle<()>>>,
     /// Ctrl+Z in a fence: the newest undoable step last (see `undo.rs`).
     undo: Vec<undo::UndoStep>,
     /// A welcome card whose button was just clicked, while the app acts on it: a card that
@@ -560,6 +701,12 @@ pub struct App {
     /// The tip (a first-start tip, the roll-up tip) that an offer took the place of: it comes
     /// back later (`feature_tip_allowed`).
     displaced_tip: Option<welcome::Welcome>,
+    /// The earlier layout of another copy that this first start found and has not offered yet
+    /// (see `found_layout.rs`).
+    found_layout: Option<pecofence_core::found_layout::Candidate>,
+    /// 「接着用」 took an earlier layout over in this run and its save is not in the file yet
+    /// (`found_layout.rs`: the notices file says so for the next start).
+    found_layout_unsaved: bool,
     /// F6 gave the keyboard to a card: the window that was in front then, and the fence the
     /// key was pressed in (null: none), to give the keyboard back to.
     card_keys_back: Option<(HWND, HWND)>,
@@ -572,6 +719,11 @@ pub struct App {
     /// The buttons that were clicked, fading out (their window hides itself at the end), and
     /// the rectangle that fades with them.
     marquee_offer_leaving: Option<(crate::marquee_offer::MarqueeOffer, RECT)>,
+    /// The question to Explorer whether its own rectangle selected icons is out: its number
+    /// and the fence the buttons will offer when the answer is none
+    /// (`ask_desktop_icons_selected`). `offer_asks` counts the questions.
+    offer_ask: Option<(usize, RECT)>,
+    offer_asks: usize,
     /// The folder picker of 「在此显示文件夹…」 / 「选择其他文件夹…」 is open (on its own thread).
     folder_picker_open: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The welcome, what's-new and 对话框跳转 notices may show (not under a test script or
@@ -583,6 +735,13 @@ pub struct App {
     /// The fence Settings › 「栅栏」 is editing, which wears the selection ring (`group.rs`).
     settings_ring: Option<FenceId>,
     web_env: Option<WebEnvironment>,
+    /// WebView2's library, which a worker thread loads before the first environment is asked
+    /// for (`web_library_loaded`): None not asked yet, false being loaded, true done.
+    web_library: Option<bool>,
+    /// The environment was asked for without a wait (`load_hosts`): where its answer comes.
+    web_env_made: Option<Rc<Cell<Option<windows_core::Result<WebEnvironment>>>>>,
+    /// The fence windows whose web plugin page starts once the environment is there.
+    web_env_wanted: Vec<FenceId>,
     settings_class: WindowClass,
     /// 智能栅栏编辑器: its window class and the editor while it is open (one at a time).
     editor_class: WindowClass,
@@ -669,6 +828,18 @@ pub struct App {
     /// (`end_peek_now`).
     peek_from: Option<HWND>,
     peek_back: Option<HWND>,
+    /// The hidden owner of an open that was made with a window of the Peek in front (Enter on
+    /// a search result): when the Peek begins to end it stands alone and takes the foreground
+    /// (`peek_open_stands_alone`).
+    peek_open: Option<HWND>,
+    /// The Peek that opens now was asked for with a key (`toggle_peek_by_key`).
+    peek_by_key: bool,
+    /// The reason of an `end_peek` that came while the Peek took the keyboard; decided in
+    /// `on_peek_focused`.
+    peek_left_held: Option<&'static str>,
+    /// In this Peek a window's coming to the front was passed over, a window of the Peek being
+    /// in front by the time it was handled (`peek_keyboard_left`).
+    peek_passed_over: Option<Instant>,
     /// The Peek shows this fence window alone (a plugin command's shortcut, `launch.rs`).
     peek_only: Option<HWND>,
     /// The search list (rows, Everything's answer, a dialog waiting behind the Peek).
@@ -691,8 +862,19 @@ pub struct App {
     /// A batch held for that delete asked for a sync of the desktop: the batch that is taken
     /// next carries the request.
     delete_held_desktop: bool,
+    /// A batch of folder changes waits for the listing of the desktop that a thread of its own
+    /// reads (`on_fs_batch`): since when, and whether a batch that came due meanwhile asked for
+    /// a sync of the desktop.
+    desktop_read: Option<(Instant, bool)>,
+    /// That listing, back: the batch it is for files it.
+    desktop_listing: Option<sync::DesktopListing>,
+    /// How many times the item table moved on by itself, by a sync of the desktop or a rename
+    /// of PecoFence's own: tells a listing that it was overtaken.
+    desktop_syncs: u64,
     /// The tray told the user that the configuration cannot be saved (once per run).
     save_failure_shown: bool,
+    /// Actions that go on once a save is written, oldest first (`after_save`).
+    after_saves: VecDeque<AfterSave>,
     /// Tries to read the config file another program held open at start (`retry_locked_config`).
     config_lock_tries: u32,
     /// Last run of the rules that depend on the clock ("闲置天数"); see `housekeeping`.
@@ -722,6 +904,20 @@ pub struct App {
     /// desktops' prepared pictures are laid out by.
     last_wallpaper: Option<wallpaper::WallpaperSnapshot>,
     wallpaper_cache: BackdropCache,
+    /// The signature of a wallpaper not seen before that a worker thread decodes for a check
+    /// (`show_wallpaper`).
+    decoding: Option<String>,
+    /// Liquid Glass before a rebuild of the render stack (`glass_pictures_ready`): Some(false)
+    /// while a worker thread decodes the wallpaper's full pictures for it, Some(true) once
+    /// they are back in the backdrops.
+    glass_pictures: Option<bool>,
+    /// The theme a worker thread decodes the wallpaper for (`refresh_visuals`), and how many
+    /// such decodes were started: only the last one's pictures are taken.
+    refreshing: Option<Theme>,
+    refresh_jobs: u64,
+    /// The backdrops a worker thread decoded for a theme, for the `refresh_visuals` that
+    /// asked for them and runs again with them.
+    decoded: Option<(Theme, windows_core::Result<(Rc<BackdropSets>, String)>)>,
     /// Another virtual desktop's wallpaper being decoded ahead of a switch there.
     prewarm: Option<visuals::PrewarmJob>,
     /// The startup wallpaper worker, while Explorer has not answered it (see `StartupBackdrops`).
@@ -767,6 +963,12 @@ pub struct App {
     /// 「临时显示 Windows 桌面」 is on: every fence hidden, the icons PecoFence hid shown. Never
     /// saved.
     windows_desktop: bool,
+    /// What waits for Explorer's answer to a show or hide of its desktop icons
+    /// (`after_icons_answer`).
+    icons_then: Option<IconsThen>,
+    /// The rest of the start, while the fences wait for Windows' icon places
+    /// (`windows_places_before_show`).
+    start_rest: Option<StartRest>,
     /// A paste through the shell waiting for the App to be free (`paste_shell_items`).
     shell_paste: Option<items::ShellPaste>,
     /// 在哪个虚拟桌面显示 (see `vdesktops.rs`): whether the virtual-desktop poll runs, and (a
@@ -798,17 +1000,23 @@ pub struct App {
     /// Explorer's 「文件扩展名」 as last seen: when it changes, the icons' names are asked again
     /// (`follow_extensions_setting`).
     show_extensions: bool,
+    /// Explorer's 「始终显示图标，从不显示缩略图」 as last seen: when it changes, the thumbnails
+    /// and folder previews are asked again (`on_system_settings_changed`).
+    icons_only: bool,
     /// The names were asked again once in this run (at the first housekeeping).
     names_asked_again: bool,
-    /// Windows' menu object of the icon menu shown last, and when that menu closed. Windows
-    /// starts helper processes for some entries (在终端中打开 of Windows Terminal, WPS Office's
-    /// packaged entries), which end a few seconds after the menu object is released; the
-    /// next menu then waits for them to start again, 0.2 s for a folder on a test PC, at
-    /// every right-click. File Explorer keeps the menu object of the selected icon, so a
-    /// second right-click on it finds the helpers running. This keeps it the same way: until
-    /// the next icon menu is built (which takes its place when it closes), or for
-    /// `KEPT_ITEM_MENU_FOR` at most. None after a menu whose Windows entry was chosen.
-    kept_item_menu: Option<(ShellContextMenu, Instant)>,
+    /// How often the names were asked again (`follow_extensions_setting`), and what the
+    /// thread of an ask left: its number, the names and how long the listing took. The names
+    /// of an ask that is no longer the last are dropped.
+    names_asked: u64,
+    names_listed: Arc<Mutex<Option<(u64, crate::state::DisplayNames, u64)>>>,
+    /// The shell helper `pecofence-shell.exe`: Windows' part of the icon menus comes from
+    /// it, and 属性 opens in a process of its own. Shared with the menu that is open, which
+    /// holds the App (`menus::live_menu_changes`).
+    shell_host: Rc<RefCell<crate::shell_host::ShellHost>>,
+    /// The Windows entry that runs in the helper is one of a special icon (回收站, 此电脑):
+    /// the desktop is listed again when it has returned.
+    shell_resync: bool,
     cut_clip_seq: u32,
     /// A paste of cut files is still being moved by a worker thread: the serial of that file
     /// operation and the clipboard sequence number at the paste. The clipboard is emptied when
@@ -830,6 +1038,27 @@ fn not_encrypted_hint() -> &'static str {
 
 /// Seconds from Explorer's start to this process's, to a tenth (negative: Explorer restarted
 /// since).
+/// Where the time between a crashed run's end and this run's first line went, from the
+/// watchdog's three moments: its wait until the old process was gone, its own checks up to
+/// asking for this run, Windows making this process, and this process up to here.
+fn restart_ms(times: Option<&str>) -> [Option<u64>; 4] {
+    let times: Vec<u64> = (times.unwrap_or_default().split(' '))
+        .filter_map(|t| t.parse().ok())
+        .collect();
+    let [ended, seen, asked] = times[..] else {
+        return [None; 4];
+    };
+    let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+        .map_or(0, |d| d.as_millis() as u64);
+    let made = process::made_unix_ms();
+    [
+        Some(seen.saturating_sub(ended)),
+        Some(asked.saturating_sub(seen)),
+        Some(made.saturating_sub(asked)),
+        Some(now.saturating_sub(made)),
+    ]
+}
+
 fn seconds_after_explorer() -> Option<f64> {
     let explorer = desktop::window_pid(desktop::shell_window());
     process::seconds_after_start_of(explorer).map(|s| (s * 10.0).round() / 10.0)
@@ -982,6 +1211,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::PeekDragEnded { .. }
             | Command::PeekDropElsewhere
             | Command::PeekKeysToFence
+            | Command::PeekKeyboardLeft
             | Command::PeekSearchFaded
             | Command::NoteCaretBlink { .. }
             | Command::SmartResults { .. }
@@ -989,11 +1219,14 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::DeviceLost
             | Command::RedrawAll
             | Command::WindowGone(_)
+            | Command::BrowserStep
+            | Command::NamesListed
             | Command::FadeOutDone(_)
             | Command::ToolShownChanged
             | Command::SettingsActivated
             | Command::RolledWidthStale(_)
             | Command::FenceInkChanged { .. }
+            | Command::ScriptPicturesReady { .. }
             // A web plugin's page asks for these, not the user: every `pf.*` call, its
             // notifications, its own start, reload and failure.
             | Command::StartWebFence(_)
@@ -1001,6 +1234,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::WebNotification { .. }
             | Command::WebPageReload { .. }
             | Command::WebPageFailed { .. }
+            | Command::HostBrowserGone(_)
             // One for every row of a plugin fence the pointer goes onto or off.
             | Command::PluginHover { .. }
             // One for every frame while the 「新建栅栏」 button fades away by itself.
@@ -1077,6 +1311,12 @@ impl App {
         // Explorer shows how long a launch at sign-in waited.
         let after_explorer_s = seconds_after_explorer();
         let install = feedback::install_kind(args.portable);
+        let [
+            restart_wait_ms,
+            restart_ask_ms,
+            restart_make_ms,
+            restart_line_ms,
+        ] = restart_ms(args.restart_times.as_deref());
         tracing::info!(
             version = env!("CARGO_PKG_VERSION"),
             install = install.as_str(),
@@ -1086,6 +1326,10 @@ impl App {
             after_explorer_s = ?after_explorer_s,
             remote_desktop = sysparams::remote_session(),
             restarted_after_crash = %args.restarted_after_crash.as_deref().unwrap_or("None"),
+            ?restart_wait_ms,
+            ?restart_ask_ms,
+            ?restart_make_ms,
+            ?restart_line_ms,
             "process started"
         );
         let stack = Rc::new(RenderStack::new()?);
@@ -1101,12 +1345,19 @@ impl App {
 
         let areas = work_areas();
         fences::log_monitors(&areas);
+        // The Store edition shares %APPDATA%\PecoFence with the setup edition: its own folder
+        // of before is brought over first (`shared_folder.rs`).
+        let store_asks = (process::is_packaged() && !args.portable)
+            .then(shared_folder::share_folder)
+            .flatten();
+        let (store_asks, store_first) = store_asks.unzip();
         let state = AppState::load(areas, args.portable);
         // Which file the settings came from: config.json, its .bak, a daily backup, or none
         // (a new configuration, after a first start or with every file unusable).
         let source = match &state.recovered_from {
             Some(from) if from.extension().is_some_and(|e| e == "bak") => "config.bak",
             Some(_) => "daily backup",
+            None if state.folder_from == FolderFrom::None => "new: no folder",
             None if state.locked_config.is_some() => "new: files locked",
             None if state.first_run && !state.load_failures.is_empty() => "new: files unusable",
             None if state.first_run => "new",
@@ -1115,6 +1366,7 @@ impl App {
         tracing::info!(
             path = %state.config_path().display(),
             storage = state.storage_kind(),
+            folder_from = state.folder_from.as_str(),
             source,
             schema = state.config.schema_version,
             first_run = state.first_run,
@@ -1131,7 +1383,9 @@ impl App {
         if let Some(p) = &state.unreadable_moved_to {
             tracing::warn!(to = %p.display(), "config.json unreadable; kept aside");
         }
-        if let Some(p) = &state.locked_config {
+        if let Some(p) = &state.locked_config
+            && state.folder_from != FolderFrom::None
+        {
             tracing::warn!(
                 path = %p.display(),
                 "config file locked by another program; saves held until it can be read"
@@ -1153,8 +1407,15 @@ impl App {
             accent.as_ref(),
         );
         // Decoded on a worker while the rest of startup runs; in place before the first fence.
-        let mut startup_backdrops =
-            StartupBackdrops::start(&theme, args.wallpaper_override.as_deref());
+        let start_wake = sync::StartWake::default();
+        let startup_backdrops = StartupBackdrops::start(
+            &theme,
+            args.wallpaper_override.as_deref(),
+            start_wake.clone(),
+        );
+        // The desktop is listed, and the targets of its new shortcuts are read, on a thread
+        // as well: the sync takes them when the start gets there.
+        let start_read = sync::StartRead::begin(&state, start_wake.clone());
 
         let queue = CommandQueue::new();
         // Whether a virtual-desktop switch can change the picture (see `sync_desktops_differ`).
@@ -1218,6 +1479,15 @@ impl App {
             };
             Box::new(
                 move |hwnd: HWND, message: u32, wparam: usize, lparam: isize| -> Option<isize> {
+                    // A start that still waits for its reads keeps a hotkey and a click on
+                    // the tray icon until its fence windows are made (`App::start_keeps`).
+                    if matches!(message, msg::WM_HOTKEY | WM_APP_TRAY)
+                        && let Ok(mut guard) = cell.try_borrow_mut()
+                        && let Some(app) = guard.as_mut()
+                        && app.start_keeps(message, wparam, lparam)
+                    {
+                        return Some(0);
+                    }
                     match message {
                         WM_APP_COMMAND => {
                             if let Ok(mut guard) = cell.try_borrow_mut() {
@@ -1251,7 +1521,25 @@ impl App {
                             }
                             Some(0)
                         }
+                        // The dimmer went to another place among the windows: the fences go
+                        // back above it (no change of the keyboard).
+                        WM_APP_PEEK_FOCUSED if lparam == 3 => {
+                            crate::peek::mask_move_taken();
+                            if let Ok(mut guard) = cell.try_borrow_mut()
+                                && let Some(app) = guard.as_mut()
+                            {
+                                app.on_peek_mask_moved(HWND(wparam as *mut core::ffi::c_void));
+                            } else {
+                                // The App is busy: the focus path's retry puts them back too.
+                                peek_focus_pending.set(Some(wparam));
+                                window::set_timer(hwnd, TIMER_PEEK_FOCUS_RETRY, 50);
+                            }
+                            Some(0)
+                        }
                         WM_APP_PEEK_FOCUSED => {
+                            if lparam != 0 {
+                                crate::peek::taking_done(lparam == 2);
+                            }
                             peek_focus_pending.set(Some(wparam));
                             if let Ok(mut guard) = cell.try_borrow_mut()
                                 && let Some(app) = guard.as_mut()
@@ -1341,6 +1629,30 @@ impl App {
                             window::set_timer(hwnd, TIMER_NAME_BOX_SHOWN, 1);
                             Some(0)
                         }
+                        WM_APP_AFTER_SAVE => {
+                            window::set_timer(hwnd, TIMER_AFTER_SAVE, 1);
+                            Some(0)
+                        }
+                        WM_APP_SAVE_WRITTEN => {
+                            window::set_timer(hwnd, TIMER_SAVE_WRITTEN, 1);
+                            Some(0)
+                        }
+                        WM_APP_ICONS_SELECTED => {
+                            // While a menu or dialog holds the App the answer is dropped: the
+                            // rectangle it was for brings no buttons.
+                            if let Ok(mut guard) = cell.try_borrow_mut()
+                                && let Some(app) = guard.as_mut()
+                            {
+                                app.on_desktop_icons_selected(wparam, lparam);
+                            }
+                            Some(0)
+                        }
+                        // The device of an idle rebuild is made: the next idle point
+                        // puts it in (`App::hand_back_gpu_memory`).
+                        WM_APP_DEVICE_AHEAD => {
+                            arm_idle_trim(hwnd, 1);
+                            Some(0)
+                        }
                         WM_APP_SAVE_FAILED => {
                             // While a menu or dialog holds the App, the next save takes
                             // the failure.
@@ -1371,6 +1683,10 @@ impl App {
                             window::set_timer(hwnd, lnk_targets::TIMER_LNK_TARGETS, 1);
                             Some(0)
                         }
+                        WM_APP_NAMES_LISTED => {
+                            queue.push(Command::NamesListed);
+                            Some(0)
+                        }
                         // Everything's answer to a smart fence's search.
                         pecofence_platform::everything::WM_COPYDATA_MSG => {
                             if let Some((kind, bytes)) =
@@ -1394,6 +1710,18 @@ impl App {
                         }
                         WM_APP_PREWARM_DONE => {
                             window::set_timer(hwnd, TIMER_PREWARM_FINISH, 1);
+                            Some(0)
+                        }
+                        // A thread of the shell helper has something for this one. While an
+                        // icon menu holds the App it is that menu's rows.
+                        WM_APP_SHELL_HOST => {
+                            if let Ok(mut guard) = cell.try_borrow_mut()
+                                && let Some(app) = guard.as_mut()
+                            {
+                                app.on_shell_events();
+                            } else {
+                                menus::live_menu_changes();
+                            }
                             Some(0)
                         }
                         WM_APP_LIVE_WALLPAPER => {
@@ -1422,7 +1750,7 @@ impl App {
                                 && let Some(app) = guard.as_mut()
                             {
                                 pecofence_core::usage::event_with("hotkey", "peek");
-                                app.toggle_peek();
+                                app.toggle_peek_by_key();
                             } else {
                                 menu_frames::hotkey_in_menu(wparam, lparam);
                             }
@@ -1435,9 +1763,21 @@ impl App {
                                 && let Some(app) = guard.as_mut()
                             {
                                 pecofence_core::usage::event_with("hotkey", "double_ctrl");
-                                app.search_by_double_ctrl();
+                                // During a start that waits for its reads: kept as a hotkey.
+                                let kept = (msg::WM_HOTKEY, HOTKEY_DOUBLE_CTRL_KEPT as usize, 0);
+                                if !app.start_keeps(kept.0, kept.1, kept.2) {
+                                    app.search_by_double_ctrl();
+                                }
                             }
                             None
+                        }
+                        msg::WM_HOTKEY if wparam as i32 == HOTKEY_DOUBLE_CTRL_KEPT => {
+                            if let Ok(mut guard) = cell.try_borrow_mut()
+                                && let Some(app) = guard.as_mut()
+                            {
+                                app.search_by_double_ctrl();
+                            }
+                            Some(0)
                         }
                         msg::WM_HOTKEY if wparam as i32 == crate::dialog_jump::HOTKEY_ID => {
                             pecofence_core::usage::event_with("hotkey", "dialog_jump");
@@ -1495,9 +1835,27 @@ impl App {
                         }
                         WM_APP_TRAY => {
                             let ev = tray::decode_tray_message(wparam, lparam);
+                            // Every message but the pointer's moves: a click that opened
+                            // nothing either never reached the icon (the release test of 0.5.5
+                            // clicked beside it, and the log could not say so) or came while
+                            // the App was busy.
+                            if ev.event != msg::WM_MOUSEMOVE {
+                                tracing::debug!(
+                                    event = ev.event,
+                                    x = ev.x,
+                                    y = ev.y,
+                                    "tray icon message"
+                                );
+                            }
                             // Right click (or Shift+F10) = menu; left click (or Enter) =
                             // settings, at once: no double-click action to wait for.
-                            if ev.event == tray::TRAY_EVENT_CONTEXTMENU {
+                            if ev.event == tray::TRAY_EVENT_ADD_FAILED {
+                                // From the tray thread: the taskbar is not there yet (logon).
+                                // wParam: 2 s, or 250 ms for the add after TaskbarCreated.
+                                let retry_ms = wparam as u32;
+                                tracing::warn!(retry_ms, "tray icon not added yet; retrying");
+                                window::set_timer(hwnd, TIMER_TRAY_RETRY, retry_ms);
+                            } else if ev.event == tray::TRAY_EVENT_CONTEXTMENU {
                                 if let Ok(mut guard) = cell.try_borrow_mut()
                                     && let Some(app) = guard.as_mut()
                                 {
@@ -1548,7 +1906,7 @@ impl App {
                                         window::kill_timer(hwnd, TIMER_FS);
                                         fs_armed.set(false);
                                         let started = Instant::now();
-                                        app.on_fs_changed(fs_desktop.take());
+                                        app.on_fs_batch(fs_desktop.take());
                                         fs_took.set(started.elapsed());
                                         if fs_own.take() {
                                             fs_own_at.set(Some(Instant::now()));
@@ -1561,11 +1919,20 @@ impl App {
                                     }
                                 }
                                 TIMER_GPU_TRIM => {
-                                    if let Ok(mut guard) = cell.try_borrow_mut()
-                                        && let Some(app) = guard.as_mut()
-                                    {
-                                        window::kill_timer(hwnd, TIMER_GPU_TRIM);
-                                        app.trim_gpu_if_idle();
+                                    if GPU_TRIM.with(|t| t.due(hwnd)) {
+                                        if let Ok(mut guard) = cell.try_borrow_mut()
+                                            && let Some(app) = guard.as_mut()
+                                        {
+                                            let quiet_ms = GPU_TRIM.with(|t| t.stop(hwnd));
+                                            tracing::debug!(quiet_ms, "GPU trim timer due");
+                                            app.trim_gpu_if_idle();
+                                        } else {
+                                            GPU_TRIM.with(|t| t.again(hwnd));
+                                        }
+                                    } else {
+                                        tracing::debug!(
+                                            "GPU trim timer: pushed back since it was set; it waits for the rest"
+                                        );
                                     }
                                 }
                                 TIMER_START_ICONS => {
@@ -1600,12 +1967,35 @@ impl App {
                                         app.hide_fences_for_windows_desktop();
                                     }
                                 }
-                                TIMER_IDLE_TRIM => {
+                                TIMER_ICONS_ANSWER => {
                                     if let Ok(mut guard) = cell.try_borrow_mut()
                                         && let Some(app) = guard.as_mut()
                                     {
-                                        window::kill_timer(hwnd, TIMER_IDLE_TRIM);
-                                        app.trim_if_idle();
+                                        app.icons_answer_tick(false);
+                                    }
+                                }
+                                TIMER_START_READS => {
+                                    if let Ok(mut guard) = cell.try_borrow_mut()
+                                        && let Some(app) = guard.as_mut()
+                                    {
+                                        app.start_reads_tick();
+                                    }
+                                }
+                                TIMER_IDLE_TRIM => {
+                                    if IDLE_TRIM.with(|t| t.due(hwnd)) {
+                                        if let Ok(mut guard) = cell.try_borrow_mut()
+                                            && let Some(app) = guard.as_mut()
+                                        {
+                                            let quiet_ms = IDLE_TRIM.with(|t| t.stop(hwnd));
+                                            tracing::debug!(quiet_ms, "idle trim timer due");
+                                            app.trim_if_idle();
+                                        } else {
+                                            IDLE_TRIM.with(|t| t.again(hwnd));
+                                        }
+                                    } else {
+                                        tracing::debug!(
+                                            "idle trim timer: pushed back since it was set; it waits for the rest"
+                                        );
                                     }
                                 }
                                 crate::dialog_jump::RECHECK_TIMER => {
@@ -1625,8 +2015,11 @@ impl App {
                                 | TIMER_THEMES
                                 | TIMER_SCRIPT_DONE
                                 | TIMER_NAME_BOX_SHOWN
+                                | TIMER_AFTER_SAVE
+                                | TIMER_SAVE_WRITTEN
                                 | TIMER_SCRIPT_QUIET
                                 | TIMER_EVERYTHING
+                                | TIMER_PEEK_FRONT
                                 | TIMER_EVERYTHING_STATUS
                                 | TIMER_EVERYTHING_SETUP
                                 | TIMER_DIALOG_OFFER
@@ -1662,8 +2055,11 @@ impl App {
                                             TIMER_THEMES => app.on_themes_changed(),
                                             TIMER_SCRIPT_DONE => app.drain_scripts(),
                                             TIMER_NAME_BOX_SHOWN => app.item_name_box_shown(),
+                                            TIMER_AFTER_SAVE => app.go_on_after_saves(false),
+                                            TIMER_SAVE_WRITTEN => app.note_take_over_saved(),
                                             TIMER_SCRIPT_QUIET => app.show_long_script_runs(),
                                             TIMER_EVERYTHING => app.send_everything_query(),
+                                            TIMER_PEEK_FRONT => app.peek_keyboard_left(true),
                                             TIMER_EVERYTHING_STATUS => {
                                                 // Everything was started or installed: the
                                                 // smart fences waiting for it search now
@@ -1889,11 +2285,10 @@ impl App {
                                 }
                                 TIMER_TRAY_RETRY => {
                                     window::kill_timer(hwnd, TIMER_TRAY_RETRY);
-                                    let shown = cell
-                                        .try_borrow()
-                                        .ok()
-                                        .and_then(|g| g.as_ref().map(App::show_tray));
-                                    if shown != Some(true) {
+                                    let shown = cell.try_borrow().ok().and_then(|g| {
+                                        g.as_ref().map(|a| a.show_tray(TRAY_RETRY_MS))
+                                    });
+                                    if shown.is_none() {
                                         window::set_timer(hwnd, TIMER_TRAY_RETRY, TRAY_RETRY_MS);
                                     }
                                 }
@@ -1902,6 +2297,10 @@ impl App {
                                     if let Ok(mut guard) = cell.try_borrow_mut()
                                         && let Some(app) = guard.as_mut()
                                     {
+                                        if app.start_holds_display() {
+                                            window::set_timer(hwnd, TIMER_WORKAREA, 250);
+                                            return Some(0);
+                                        }
                                         display_settling.set(false);
                                         live_wallpaper::screen_away(
                                             live_wallpaper::AWAY_SETTLING,
@@ -1963,6 +2362,7 @@ impl App {
                                     "registry"
                                 });
                                 if wparam == 1 {
+                                    app.name_wait_front(HWND(lparam as *mut core::ffi::c_void));
                                     app.notices_below(HWND(lparam as *mut core::ffi::c_void));
                                     app.follow_desktop_paste(HWND(
                                         lparam as *mut core::ffi::c_void,
@@ -2063,8 +2463,8 @@ impl App {
                             let shown = cell
                                 .try_borrow()
                                 .ok()
-                                .and_then(|g| g.as_ref().map(App::show_tray));
-                            if shown != Some(true) {
+                                .and_then(|g| g.as_ref().map(|a| a.show_tray(250)));
+                            if shown.is_none() {
                                 window::set_timer(hwnd, TIMER_TRAY_RETRY, 250);
                             }
                             if let Ok(mut guard) = cell.try_borrow_mut()
@@ -2081,10 +2481,14 @@ impl App {
                                 && let Some(app) = guard.as_mut()
                             {
                                 app.commit_open_note();
-                                app.state.save_and_wait("session end");
+                                app.go_on_after_saves(true);
+                                if app.state.save_and_wait("session end") {
+                                    app.note_take_over_saved();
+                                }
                                 if let Some(a) = app.anchor.borrow_mut().as_mut() {
                                     a.release_desktop_icons();
                                 }
+                                app.notices_written();
                                 app.save_usage();
                             } else {
                                 // The session may end before the menu or dialog returns.
@@ -2131,6 +2535,9 @@ impl App {
                             // (WM_QUERYENDSESSION saved and showed the icons). Staying makes
                             // Windows wait, then kill it and report a hang.
                             tracing::info!(close_app = lparam & 1 != 0, "session ending: quitting");
+                            if lparam & 1 == 0 {
+                                items::session_ends_now();
+                            }
                             // Windows may end the process any time from here: the line
                             // that says why is in the file first.
                             pecofence_core::log_file::written(pecofence_core::log_file::LINE_WAIT);
@@ -2358,6 +2765,7 @@ impl App {
                 opening_since: std::cell::Cell::new(None),
                 opening_plain: std::cell::Cell::new(false),
                 frame_landings: std::cell::RefCell::new(Vec::new()),
+                step_heights: std::cell::RefCell::new(Vec::new()),
             }),
         });
 
@@ -2377,12 +2785,10 @@ impl App {
         // 「显示托盘图标」 off: the icon is made all the same, for the notifications.
         let tray_wanted = state.config.settings.show_tray_icon;
         tracing::info!(shown = tray_wanted, "tray icon at start, by the setting");
-        if let Some(t) = &tray
-            && let Err(e) = t.set_wanted(tray_wanted)
-        {
-            // At logon the taskbar may not exist yet; TaskbarCreated or the retry adds it.
-            tracing::warn!(error = %e, "tray icon not added yet; retrying");
-            window::set_timer(control.hwnd(), TIMER_TRAY_RETRY, TRAY_RETRY_MS);
+        if let Some(t) = &tray {
+            // At logon the taskbar may not exist yet; TaskbarCreated or the retry adds it
+            // (TRAY_EVENT_ADD_FAILED).
+            t.set_wanted(tray_wanted, TRAY_RETRY_MS);
         }
 
         // Watchers.
@@ -2415,6 +2821,20 @@ impl App {
         let plugins = plugins::Plugins::load(&state.config_path_on_disk());
         let wallpaper_reader =
             WallpaperReader::start(control.hwnd(), args.wallpaper_override.clone());
+        // Windows' entries are off from the start while the marker of three deaths is there.
+        let menus_off = feedback::windows_menu_off_at_start(&state.windows_menu_marker());
+        let wake_to = control.hwnd().0 as isize;
+        let wake = move || {
+            let control = HWND(wake_to as *mut core::ffi::c_void);
+            window::post_message(control, WM_APP_SHELL_HOST, 0, 0);
+        };
+        let shell_host = crate::shell_host::ShellHost::new(menus_off, Box::new(wake));
+        // Windows' file and folder dialogs open in a process of the helper from here on.
+        crate::shell_dialog::install(shell_host.shots());
+        // From here on Windows' operations on folders and the drops on a folder's own drop
+        // target run in processes of the helper.
+        helper_files::install(shell_host.shots());
+        helper_drop::install(shell_host.shots(), wake);
         let mut app = App {
             state,
             ctx,
@@ -2431,11 +2851,14 @@ impl App {
             portal_forward: HashMap::new(),
             watcher_retry: HashMap::new(),
             share_reads: HashMap::new(),
+            share_unread: HashSet::new(),
+            share_waits_long: false,
             portal_back_armed: false,
             icon_size_heights: HashMap::new(),
             apply_to_all_rects: Vec::new(),
             fits_at_once: false,
             fs_pending,
+            transferring: Vec::new(),
             fileops_done: Arc::new(Mutex::new(Vec::new())),
             launches_done: Arc::new(Mutex::new(Vec::new())),
             resort_waiting: Vec::new(),
@@ -2447,6 +2870,7 @@ impl App {
             ipc_pending,
             _ipc: ipc,
             ipc_warnings: Vec::new(),
+            ipc_disk: None,
             ipc_subscribers: Vec::new(),
             ipc_event_state: None,
             instance: args.instance.clone(),
@@ -2459,20 +2883,31 @@ impl App {
             updates: Default::default(),
             rating,
             welcome: None,
+            start_texts: Vec::new(),
+            start_texts_laid: Default::default(),
+            notices_unwritten: Default::default(),
+            notices_write: Cell::new(None),
             undo: Vec::new(),
             answered_card: None,
             roll_tip_waits: Default::default(),
             displaced_tip: None,
+            found_layout: store_asks,
+            found_layout_unsaved: false,
             card_keys_back: None,
             undo_notice: None,
             undo_waiting: false,
             marquee_offer: None,
             marquee_offer_leaving: None,
+            offer_ask: None,
+            offer_asks: 0,
             folder_picker_open: Default::default(),
             notices: args.exit_after_ms.is_none() && args.test_script.is_none(),
             tip_drags: HashMap::new(),
             settings_ring: None,
             web_env: None,
+            web_library: None,
+            web_env_made: None,
+            web_env_wanted: Vec::new(),
             settings_class,
             editor_class,
             smart_editor: None,
@@ -2521,6 +2956,10 @@ impl App {
             peek_rest_in: None,
             peek_from: None,
             peek_back: None,
+            peek_open: None,
+            peek_by_key: false,
+            peek_left_held: None,
+            peek_passed_over: None,
             peek_only: None,
             search: Default::default(),
             everything_installing: false,
@@ -2530,11 +2969,15 @@ impl App {
             device_retry_ms: DEVICE_RETRY_FIRST_MS,
             gpu_baseline: None,
             gpu_rebuilt: None,
+            device_ahead: None,
+            test_hand_back: false,
             test: None,
             usage: None,
             marquee_base: None,
             desktop_menu_at: None,
-            desktop_had_cells: false,
+            name_after_menu: None,
+            name_box_due: None,
+            desktop_had_cells: HashSet::new(),
             marquee_band: None,
             marquee_work: Default::default(),
             marquee_draws_band: false,
@@ -2543,6 +2986,8 @@ impl App {
             peek_hotkey_wanted: None,
             hotkeys_paused: false,
             windows_desktop: false,
+            icons_then: None,
+            start_rest: None,
             shell_paste: None,
             desktop_poll: false,
             vd_poll_only: false,
@@ -2553,7 +2998,11 @@ impl App {
             lnk_filed: Instant::now(),
             delete_hold: None,
             delete_held_desktop: false,
+            desktop_read: None,
+            desktop_listing: None,
+            desktop_syncs: 0,
             save_failure_shown: false,
+            after_saves: VecDeque::new(),
             config_lock_tries: 0,
             idle_rules_checked: None,
             memory_logged: None,
@@ -2569,8 +3018,12 @@ impl App {
             refused_reopened: None,
             undone_delete: None,
             show_extensions: pecofence_platform::shell_icons::show_extensions(),
+            icons_only: pecofence_platform::shell_icons::icons_only(),
             names_asked_again: false,
-            kept_item_menu: None,
+            names_asked: 0,
+            names_listed: Arc::default(),
+            shell_host: Rc::new(RefCell::new(shell_host)),
+            shell_resync: false,
             cut_clip_seq: 0,
             cut_paste: None,
             windows_places: desktop_import::WindowsPlaces::default(),
@@ -2578,6 +3031,11 @@ impl App {
             wallpaper_reader,
             last_wallpaper: None,
             wallpaper_cache: BackdropCache::default(),
+            decoding: None,
+            glass_pictures: None,
+            refreshing: None,
+            refresh_jobs: 0,
+            decoded: None,
             prewarm: None,
             startup_backdrops: None,
             live: Vec::new(),
@@ -2619,13 +3077,16 @@ impl App {
         app.sync_windows_desktop_hotkey();
         app.sync_dialog_jump();
         app.sync_theme_watcher();
-        // Before the first fence: a custom theme's fonts.
-        app.apply_fonts();
+        // The titles and names the first fences show are laid out on a thread from here on,
+        // in the fonts they will have: the fonts' files are opened there. The fonts are set
+        // when that is done, before the first fence (`start_goes_on`).
+        app.prepare_start_text(Some(&start_wake));
         if let Some(a) = app.anchor.borrow_mut().as_mut() {
             let q = app.queue.clone();
             a.on_peek_interrupted = Some(Box::new(move || {
                 q.push(Command::EndPeek("another window came to the front"))
             }));
+            a.helper_fence = Some(Box::new(app.shell_host.borrow().fence_of()));
             let control_hwnd = app.control.hwnd().0 as isize;
             a.on_foreground_changed = Some(Box::new(move |foreground| {
                 window::post_message(
@@ -2653,7 +3114,19 @@ impl App {
             .load_failures
             .iter()
             .any(|(_, _, e)| e.not_encrypted());
-        if app.state.locked_config.is_some() {
+        if app.state.folder_from == FolderFrom::None {
+            // The whole run: nothing in it can bring a folder, so no retry is armed.
+            tracing::info!("notice: no configuration folder");
+            if let Some(t) = &app.tray {
+                t.show_info(
+                    "PecoFence",
+                    pecofence_core::i18n::text(
+                        "现在的更改不会保存：Windows 没有给出 AppData 文件夹。请注销后重新登录。",
+                    ),
+                    true,
+                );
+            }
+        } else if app.state.locked_config.is_some() {
             window::set_timer(
                 app.control.hwnd(),
                 TIMER_CONFIG_LOCKED,
@@ -2736,34 +3209,363 @@ impl App {
         let control = app.control.hwnd();
         crate::commands::CONTROL.store(control.0 as isize, std::sync::atomic::Ordering::Relaxed);
         pecofence_render::stack::set_draw_hook(move || {
-            window::set_timer(control, TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
-            window::set_timer(control, TIMER_IDLE_TRIM, IDLE_TRIM_MS);
+            arm_gpu_trim(control, GPU_TRIM_IDLE_MS);
+            arm_idle_trim(control, IDLE_TRIM_MS);
             // A fence that draws may need its live wallpaper's frames again.
             if live_wallpaper::wake_live_streams() {
                 window::set_timer(control, TIMER_LIVE_FRAME, 1);
             }
         });
-        window::set_timer(control, TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
-        window::set_timer(control, TIMER_IDLE_TRIM, IDLE_TRIM_MS);
-        // Initial desktop sync + windows.
+        arm_gpu_trim(control, GPU_TRIM_IDLE_MS);
+        arm_idle_trim(control, IDLE_TRIM_MS);
+        // What is left of the start needs the desktop's listing and the wallpaper, which two
+        // threads have been reading since the start began: it goes on when they are in.
+        let rest = StartRest {
+            args,
+            started,
+            after_explorer_s,
+            desktops_differ,
+            read: Some(start_read),
+            backdrops: Some(startup_backdrops),
+            startup_snapshot: None,
+            desktop_asked: None,
+            wallpaper_asked: None,
+            text_asked: None,
+            waits: None,
+            waited: Duration::ZERO,
+            filed: false,
+            places_waited: false,
+            kept: Vec::new(),
+            fs_again: None,
+            display_again: false,
+            wake: start_wake,
+            store_first: store_first.flatten(),
+        };
+        app.start_goes_on(rest);
+        *cell.borrow_mut() = Some(app);
+        Ok(cell)
+    }
+
+    /// Takes the start as far as it goes without this thread waiting for a disk or for
+    /// Explorer: the desktop sync once the desktop is read, the fence windows once the
+    /// wallpaper is (`start_read_in`), then the fences' show, once Windows' icon places are
+    /// in (`windows_places_before_show`). Where it has to wait, the rest is kept in
+    /// `start_rest` and the message loop runs: `TIMER_START_READS` or `start_after_places`
+    /// come back here. The start stood in each of these waits on the UI thread: 0.8 s for one
+    /// shortcut's file and 1.3 to 1.8 s for the wallpaper's right after a sign-in, 1.5 s for
+    /// the places.
+    fn start_goes_on(&mut self, mut rest: StartRest) {
+        if let Some(since) = rest.waits.take() {
+            rest.waited += since.elapsed();
+        }
+        let control = self.control.hwnd();
+        let mut came = (Vec::new(), None);
+        if !rest.filed {
+            // The sync runs while the wallpaper is still being decoded, as it always did.
+            let synced = rest.read.is_none();
+            // The fence windows wait for the wallpaper and for the texts' fonts alike.
+            let read = self.start_read_in(&mut rest, synced);
+            let text = !synced || self.start_text_in(&mut rest);
+            if !(read && text) {
+                rest.wake.set(control);
+                rest.waits = Some(Instant::now());
+                self.start_rest = Some(rest);
+                window::set_timer(control, TIMER_START_READS, START_READS_TICK_MS);
+                return;
+            }
+            if !synced {
+                self.start_syncs(&mut rest);
+                return self.start_goes_on(rest);
+            }
+            window::kill_timer(control, TIMER_START_READS);
+            self.start_texts.clear();
+            self.start_texts_laid = Default::default();
+            // Before the first fence: a custom theme's fonts, the chosen font, Windows' icon
+            // font. Setting a font lays a text out; the threads above have its file open.
+            self.apply_fonts();
+            self.start_windows(&mut rest);
+            rest.filed = true;
+            came = (std::mem::take(&mut rest.kept), rest.fs_again.take());
+            // 自由摆放 with no saved cells reads Windows' icon places: taken before the fences
+            // show, so the icons do not jump into them. Explorer answers within a few ms as a
+            // rule. When it does not (it is busy, or has no desktop yet at a sign-in), the
+            // fences wait for the answer, 1.5 s at most.
+            if self.windows_places_before_show() {
+                // What the start itself had to do is done; the line stands here so that its
+                // time is the start's own, and the fences' show gets a line of its own.
+                tracing::info!(
+                    ms = rest.own_ms(),
+                    waited_ms = rest.waited.as_millis() as u64,
+                    windows = self.fences.len(),
+                    icons_hidden = pecofence_platform::shell_icons::desktop_icons_hidden(),
+                    fences_wait = true,
+                    "startup done"
+                );
+                log_layered_covers();
+                rest.places_waited = true;
+                rest.waits = Some(Instant::now());
+                self.start_rest = Some(rest);
+                self.start_catches_up(came);
+                return;
+            }
+        }
+        self.finish_start(rest);
+        self.start_catches_up(came);
+    }
+
+    /// Whether the start still waits for its reads with the message loop running. The desktop
+    /// is not filed and no fence has a window yet, so what comes meanwhile is not taken up
+    /// before that is done.
+    pub(super) fn start_waits_for_reads(&self) -> bool {
+        self.start_rest.as_ref().is_some_and(|rest| !rest.filed)
+    }
+
+    /// Commands, requests of other programs and results of our own threads that come while
+    /// the start waits for its reads stay where they are queued: they waited in the message
+    /// queue while the start kept this thread, and are taken up in the same order now
+    /// (`start_catches_up`).
+    fn start_holds(&mut self) -> bool {
+        self.start_keeps(WM_APP_COMMAND, 0, 0)
+    }
+
+    /// Whether a message for the control window is kept for later because the start still
+    /// waits for its reads: no fence has a window yet, and a Peek, a tray menu or a command
+    /// would act on a desktop that is not filed. The poke for queued commands, a hotkey and a
+    /// click on the tray icon are posted to the window again, in the order they came, when
+    /// the windows are made (`start_catches_up`); while the start kept this thread they
+    /// waited in its message queue just so.
+    pub(super) fn start_keeps(&mut self, message: u32, wparam: usize, lparam: isize) -> bool {
+        let Some(rest) = self.start_rest.as_mut().filter(|rest| !rest.filed) else {
+            return false;
+        };
+        // The pointer's moves over the tray icon need no answer later.
+        if message == WM_APP_TRAY
+            && tray::decode_tray_message(wparam, lparam).event == msg::WM_MOUSEMOVE
+        {
+            return true;
+        }
+        // One poke takes up every queued command and request.
+        let poked = message == WM_APP_COMMAND && rest.kept.iter().any(|k| k.0 == WM_APP_COMMAND);
+        if !poked && rest.kept.len() < 64 {
+            rest.kept.push((message, wparam, lparam));
+            tracing::info!(
+                msg_id = message,
+                id = wparam,
+                kept = rest.kept.len(),
+                "start: a command, a hotkey or a click on the tray icon came before the fence windows are made; it is taken up when they are"
+            );
+        }
+        true
+    }
+
+    /// As `start_holds`, for a batch of folder changes (`on_fs_batch`): the changes stay
+    /// pending, and the batch is taken up when the desktop is filed.
+    pub(super) fn start_holds_fs(&mut self, desktop: bool) -> bool {
+        let Some(rest) = self.start_rest.as_mut().filter(|rest| !rest.filed) else {
+            return false;
+        };
+        if rest.fs_again.is_none() {
+            tracing::info!(
+                desktop,
+                "start: folder changes came before the start's reads are in; the batch waits for the desktop to be filed"
+            );
+        }
+        rest.fs_again = Some(rest.fs_again.unwrap_or(false) | desktop);
+        true
+    }
+
+    /// As `start_holds_fs`, for a display or work area change (`TIMER_WORKAREA`):
+    /// `on_display_changed` makes the window of every fence that has none, and in this wait
+    /// that is all of them, before the wallpaper is in and the fonts are set. The timer comes
+    /// again, and the change is taken up when the start has made the windows.
+    pub(super) fn start_holds_display(&mut self) -> bool {
+        let Some(rest) = self.start_rest.as_mut().filter(|rest| !rest.filed) else {
+            return false;
+        };
+        if !rest.display_again {
+            rest.display_again = true;
+            tracing::info!(
+                "start: a display or work area change came before the fence windows are made; it is taken up when they are"
+            );
+        }
+        true
+    }
+
+    /// What came while the start waited for its reads (`start_keeps`, `start_holds_fs`) is
+    /// handed to the control window again, in the order it came, the desktop being filed and
+    /// the fence windows made; a batch of folder changes last, behind its usual short wait.
+    fn start_catches_up(&mut self, (kept, fs_again): (Vec<(u32, usize, isize)>, Option<bool>)) {
+        let control = self.control.hwnd();
+        if !kept.is_empty() || fs_again.is_some() {
+            tracing::info!(
+                kept = kept.len(),
+                folder_changes = fs_again.is_some(),
+                "start: what came before the fence windows were made is taken up now"
+            );
+        }
+        for (message, wparam, lparam) in kept {
+            window::post_message(control, message, wparam, lparam);
+        }
+        if let Some(desktop) = fs_again {
+            window::post_message(control, WM_APP_FS_CHANGED, usize::from(desktop), 0);
+        }
+    }
+
+    /// Whether one of the start's two reads is in: the desktop's listing with the new
+    /// shortcuts' targets (`sync::StartRead`), which the sync needs, or with `wallpaper` the
+    /// wallpaper, read and decoded, which the fence windows need (`StartupBackdrops`; an
+    /// Explorer that does not answer the wallpaper's question within 150 ms is not waited
+    /// for, as before: the fences then start on the plain backdrop). The first time this
+    /// thread gives the read `START_READS_ON_UI`, which is all the desktop needs on a PC at
+    /// rest. However long it takes after that, the start waits for it as it always did,
+    /// with the message loop running now.
+    fn start_read_in(&mut self, rest: &mut StartRest, wallpaper: bool) -> bool {
+        let slot = if wallpaper {
+            &mut rest.wallpaper_asked
+        } else {
+            &mut rest.desktop_asked
+        };
+        let first = slot.is_none();
+        let asked = *slot.get_or_insert_with(Instant::now);
+        let ready = |rest: &mut StartRest| {
+            if wallpaper {
+                (rest.backdrops.as_mut()).is_none_or(|backdrops| backdrops.settled(asked))
+            } else {
+                rest.read.as_ref().is_none_or(|read| read.done())
+            }
+        };
+        let mut is_in = ready(rest);
+        while first && !is_in && asked.elapsed() < START_READS_ON_UI {
+            std::thread::sleep(Duration::from_millis(2));
+            is_in = ready(rest);
+        }
+        let since_asked_ms = asked.elapsed().as_millis() as u64;
+        match (wallpaper, is_in) {
+            (false, false) if first => tracing::info!(
+                "start: the desktop is not read yet; the start goes on when it is, the UI thread does not wait"
+            ),
+            (true, false) if first => tracing::info!(
+                "start: the wallpaper is not read yet; the start goes on when it is, the UI thread does not wait"
+            ),
+            (false, true) if !first => tracing::info!(
+                since_asked_ms,
+                "start: the desktop's read is in, the start goes on"
+            ),
+            (true, true) if !first => tracing::info!(
+                since_asked_ms,
+                "start: the wallpaper is in, the start goes on"
+            ),
+            _ => {}
+        }
+        is_in
+    }
+
+    /// Whether the start's texts are laid out on their threads (`prepare_start_text`): the
+    /// fonts' files are opened there, and a fence drawn before that would wait for the same
+    /// open on this thread. The first time this thread gives them `START_READS_ON_UI`, as it
+    /// gives the reads; after that the start waits with the message loop running.
+    fn start_text_in(&mut self, rest: &mut StartRest) -> bool {
+        use std::sync::atomic::Ordering;
+        let first = rest.text_asked.is_none();
+        let asked = *rest.text_asked.get_or_insert_with(Instant::now);
+        let ready = |app: &Self| app.start_texts.iter().all(|t| t.load(Ordering::Acquire));
+        let mut is_in = ready(self);
+        while first && !is_in && asked.elapsed() < START_READS_ON_UI {
+            std::thread::sleep(Duration::from_millis(2));
+            is_in = ready(self);
+        }
+        match (is_in, first) {
+            (false, true) => tracing::info!(
+                limit_ms = START_TEXT_LIMIT.as_millis() as u64,
+                "start: the texts are not laid out yet; the start goes on when they are or at the limit, the UI thread does not wait"
+            ),
+            (true, false) => tracing::info!(
+                since_asked_ms = asked.elapsed().as_millis() as u64,
+                "start: the texts are laid out, the start goes on"
+            ),
+            (false, false) if asked.elapsed() >= START_TEXT_LIMIT => {
+                tracing::warn!(
+                    since_asked_ms = asked.elapsed().as_millis() as u64,
+                    "start: the texts are not laid out within the limit; the start goes on, the first drawing opens the fonts' files itself"
+                );
+                return true;
+            }
+            _ => {}
+        }
+        is_in
+    }
+
+    /// `TIMER_START_READS`: looks again whether the start's reads are in.
+    fn start_reads_tick(&mut self) {
+        match self.start_rest.take_if(|rest| !rest.filed) {
+            Some(rest) => self.start_goes_on(rest),
+            // Not waiting for the reads (any more): nothing to look for.
+            None => window::kill_timer(self.control.hwnd(), TIMER_START_READS),
+        }
+    }
+
+    /// The start's desktop sync, with what the read of the desktop brought.
+    fn start_syncs(&mut self, rest: &mut StartRest) {
+        let app = self;
+        // The listing and the targets of the new shortcuts come from the thread that read
+        // them; a read that had no thread is made here.
+        app.take_start_read(rest.read.take());
         app.sync_desktop_if_available("startup");
-        app.state.refresh_all_portals();
-        let mut startup_snapshot = None;
-        match startup_backdrops.finish(&app.ctx.theme.borrow(), app.control.hwnd()) {
-            Some(Ok((backdrops, snapshot, signature))) => {
+        // The names the desktop brought (a first start knows none before): laid out on a
+        // thread while the wallpaper is decoded.
+        app.prepare_start_text(None);
+        // A folder on a share is not read here: at a sign-in while its server is off, each such
+        // folder kept the start waiting until the network gave up, before any fence showed
+        // (63 s in a test). Its fence comes up without icons and is filled when the share
+        // answers, behind the watch `sync_fence_windows` asks for (`read_share_portal`).
+        app.state.refresh_portals_where(|dir| !sync::on_share(dir));
+        app.share_unread = (app.state.fences().iter())
+            .filter(|f| {
+                let dir = app.state.portal_path(f.id);
+                dir.is_some_and(|dir| sync::on_share(&dir))
+            })
+            .map(|f| f.id)
+            .collect();
+        if !app.share_unread.is_empty() {
+            tracing::info!(
+                fences = app.share_unread.len(),
+                "folders on a share are read after the start, away from the UI thread"
+            );
+            // A share that is there has filled its fence by then (0.3 s in a test), and a
+            // text that flashes is worse than none.
+            let (jobs, control) = (app.light.jobs.clone(), app.control.hwnd().0 as isize);
+            std::thread::spawn(move || {
+                std::thread::sleep(sync::SHARE_WAIT_SAID);
+                let job: light_host::UiJob = Box::new(|app: &mut App| app.say_share_waits());
+                Self::post_job(&jobs, control, job);
+            });
+        }
+    }
+
+    /// The start's fence windows, on the wallpaper that was read for them.
+    fn start_windows(&mut self, rest: &mut StartRest) {
+        let app = self;
+        let args = &rest.args;
+        match rest.backdrops.take().map(|mut backdrops| {
+            let taken = backdrops.finish(&app.ctx.theme.borrow(), app.control.hwnd());
+            (taken, backdrops)
+        }) {
+            Some((Some(Ok((backdrops, snapshot, signature))), _)) => {
                 *app.ctx.backdrops.borrow_mut() = backdrops.clone();
                 app.wallpaper_cache.insert(signature.clone(), backdrops);
                 app.wallpaper_sig = Some(signature);
-                startup_snapshot = Some(snapshot);
+                rest.startup_snapshot = Some(snapshot);
             }
-            Some(Err(error)) => {
+            Some((Some(Err(error)), _)) => {
                 tracing::warn!(%error, "wallpaper unavailable at startup; solid backdrop");
             }
-            // Explorer is slow to answer: the fences go up now, the glass follows.
-            None => {
-                startup_backdrops.generation = app.wallpaper_cache.generation();
-                app.startup_backdrops = Some(startup_backdrops);
+            // Explorer is slow to answer, or the wallpaper took too long to read: the fences
+            // go up now, the glass follows.
+            Some((None, mut backdrops)) => {
+                backdrops.generation = app.wallpaper_cache.generation();
+                app.startup_backdrops = Some(backdrops);
             }
+            None => {}
         }
         app.sync_fence_windows();
         if app.state.first_run {
@@ -2781,9 +3583,23 @@ impl App {
                 .unwrap_or((400, 300));
             app.create_portal(PathBuf::from(folder), cx, cy, None);
         }
-        // 自由摆放 with no saved cells reads Windows' icon places: taken before the fences show,
-        // so the icons do not jump into them.
-        app.windows_places_before_show();
+    }
+
+    /// The start from the moment the fences show: at once in `create`, or when Explorer has
+    /// answered the read of Windows' icon places that the fences wait for (`start_goes_on`).
+    fn finish_start(&mut self, rest: StartRest) {
+        let StartRest {
+            args,
+            started,
+            after_explorer_s,
+            startup_snapshot,
+            desktops_differ,
+            waited,
+            store_first,
+            places_waited,
+            ..
+        } = rest;
+        let app = self;
         if let Some(a) = app.anchor.borrow_mut().as_mut() {
             a.reanchor("startup");
         }
@@ -2840,6 +3656,13 @@ impl App {
             // Windows icons are hidden or not.
             a.spawn_watchdog_in_background();
         }
+        // Before the startup entry of another copy is rewritten below: it may name the folder
+        // of that copy's layout.
+        // The Store edition's own layout of before was saved last: it shows first.
+        if let Some(own) = store_first {
+            app.take_over_at_start(&own);
+        }
+        app.look_for_earlier_layout(&args);
         // Portable/development runs do not change login startup. Normal releases
         // adopt the renamed entry while keeping an existing working PecoFence copy.
         if !args.portable {
@@ -2912,13 +3735,28 @@ impl App {
                 window::set_timer(app.control.hwnd(), TIMER_TEST, 50);
             }
         }
-        tracing::info!(
-            ms = started.elapsed().as_millis() as u64,
-            windows = app.fences.len(),
-            icons_hidden = pecofence_platform::shell_icons::desktop_icons_hidden(),
-            "startup done"
-        );
+        // `ms`: the start's own time on this thread; `waited_ms`: how long it waited meanwhile
+        // for a disk or for Explorer with the message loop running.
+        let own_ms = started.elapsed().saturating_sub(waited).as_millis() as u64;
+        if places_waited {
+            tracing::info!(
+                ms = own_ms,
+                waited_ms = waited.as_millis() as u64,
+                windows = app.fences.len(),
+                "start: the fences show, after the wait for the Windows desktop's icon places"
+            );
+        } else {
+            tracing::info!(
+                ms = own_ms,
+                waited_ms = waited.as_millis() as u64,
+                windows = app.fences.len(),
+                icons_hidden = pecofence_platform::shell_icons::desktop_icons_hidden(),
+                "startup done"
+            );
+            log_layered_covers();
+        }
         app.begin_usage(&args, after_explorer_s);
+        crate::read_own_file_ahead();
         // The first item menu would load every installed program's menu extensions while the
         // user waits for it: load them in the background once things have settled. Not after a
         // run that crashed or stopped: one of them may have been the cause, and loading it at
@@ -2944,6 +3782,18 @@ impl App {
             list.into_iter().take(32).map(PathBuf::from).collect()
         };
         let (shortcuts, files, items) = (take(shortcuts), take(files), paths.len());
+        // The helper process starts now, with PecoFence, so that a right-click in the first
+        // two seconds does not have to start it; what loads the menu extensions comes later.
+        app.shell_host.borrow_mut().start();
+        // Where File Explorer has not made its list of 新建's kinds yet, the fence menu's 新建
+        // reads them from the registry's classes (41 ms for 3,600 classes): now, off this
+        // thread, and not at the first fence menu.
+        if let Err(e) = std::thread::Builder::new()
+            .name("new kinds".into())
+            .spawn(pecofence_platform::shell_new::warm)
+        {
+            tracing::warn!(error = %e, "new kinds: no thread to read the registry's classes at the start");
+        }
         if !app.previous_run_ended_normally() {
             tracing::info!("shell menu not prewarmed: the previous run did not end normally");
         } else if app.windows_menu_off() {
@@ -2951,10 +3801,21 @@ impl App {
         } else if items == 0 {
             tracing::info!("shell menu not prewarmed: no file on the desktop");
         } else {
-            pecofence_platform::shell_menu::prewarm(
-                move || prewarm_file(&shortcuts, &files, items),
-                Duration::from_secs(2),
-            );
+            // Two seconds from now the helper builds that one menu unseen, in its own process.
+            let start = app.shell_host.borrow().prewarmer();
+            let spawned = std::thread::Builder::new()
+                .name("shell menu prewarm".into())
+                .spawn(move || {
+                    std::thread::sleep(Duration::from_secs(2));
+                    let file = prewarm_file(&shortcuts, &files, items);
+                    if file.is_none() {
+                        tracing::info!("shell menu not prewarmed: no file on the desktop fits");
+                    }
+                    start(file.into_iter().collect());
+                });
+            if let Err(e) = spawned {
+                tracing::warn!(error = %e, "shell menu prewarm thread failed to start");
+            }
         }
         if args.dump_stats {
             match pecofence_platform::memstats::MemoryStats::current() {
@@ -2962,12 +3823,84 @@ impl App {
                 Err(e) => tracing::warn!(error = %e, "memstats failed"),
             }
         }
-        *cell.borrow_mut() = Some(app);
-        Ok(cell)
     }
 
     fn schedule_save(&self) {
         window::set_timer(self.control.hwnd(), TIMER_SAVE, 800);
+    }
+
+    /// For an action that needs the configuration in its files before it goes on (an import
+    /// lists the backups, a local plugin's approval is written, an earlier layout's files are
+    /// copied in): hands the configuration to the saver thread, and a thread of its own waits
+    /// for the files, does `work` with the outcome (true: written; false: the write failed or
+    /// was held) and tells this thread, which then runs `then` with what `work` returned.
+    /// This thread goes on meanwhile. It used to wait for the files itself (`save_and_wait`):
+    /// while another program copied 6 GB onto the desktop, every fence stood still for as long
+    /// as the disk kept the save waiting, 36 s on a test box. False when no thread could be
+    /// started: the action ends there, and `then` never runs.
+    pub(super) fn after_save<T: Send + 'static>(
+        &mut self,
+        by: &'static str,
+        work: impl FnOnce(bool) -> T + Send + 'static,
+        then: impl FnOnce(&mut App, T) + 'static,
+    ) -> bool {
+        let files = self.state.save_for_caller();
+        let (done, result) = std::sync::mpsc::channel();
+        let control = self.control.hwnd().0 as isize;
+        let tell = move || {
+            window::post_message(
+                HWND(control as *mut core::ffi::c_void),
+                WM_APP_AFTER_SAVE,
+                0,
+                0,
+            )
+        };
+        let wait = move || {
+            let _ = done.send(work(files.is_some_and(|files| files.wait_written())));
+            tell();
+        };
+        tracing::debug!(
+            by,
+            waiting = self.after_saves.len() + 1,
+            "an action waits for the config save off the UI thread"
+        );
+        if let Err(error) = std::thread::Builder::new()
+            .name("pecofence-after-save".into())
+            .spawn(wait)
+        {
+            tracing::error!(by, %error, "no thread to wait for the config save: the action is not finished");
+            return false;
+        }
+        let mut then = Some(then);
+        self.after_saves.push_back(Box::new(move |app, wait| {
+            // `wait`: PecoFence is quitting, and this thread waits for the action's thread.
+            let outcome = if wait {
+                result.recv().ok()
+            } else {
+                match result.try_recv() {
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                    answer => answer.ok(),
+                }
+            };
+            if let (Some(outcome), Some(then)) = (outcome, then.take()) {
+                then(app, outcome);
+            }
+            true
+        }));
+        true
+    }
+
+    /// `WM_APP_AFTER_SAVE`: the actions whose save is written go on, in the order they came.
+    /// With `wait`, at a quit and at the end of the session, every action still under way is
+    /// waited for and finished first, as when this thread did the waiting itself: an earlier
+    /// layout half copied in, or an approval not written, would be what the next start finds.
+    fn go_on_after_saves(&mut self, wait: bool) {
+        while let Some(mut first) = self.after_saves.pop_front() {
+            if !first(self, wait) {
+                self.after_saves.push_front(first);
+                break;
+            }
+        }
     }
 
     /// Asks whether a save failed on the saver thread since the last call: when one fails
@@ -2992,7 +3925,6 @@ impl App {
     }
 
     fn housekeeping(&mut self) {
-        self.release_old_item_menu();
         self.sync_media_keys();
         self.check_busy();
         self.check_cut_clipboard();
@@ -3010,7 +3942,7 @@ impl App {
         // Icons no window needs any more, if a change left some behind without a redraw; the
         // GPU trim then frees the released uploads.
         if self.prune_icons() {
-            window::set_timer(self.control.hwnd(), TIMER_GPU_TRIM, GPU_TRIM_IDLE_MS);
+            arm_gpu_trim(self.control.hwnd(), GPU_TRIM_IDLE_MS);
         }
         self.revive_watchers();
         // A themes folder made by hand gets its watcher here.
@@ -3145,6 +4077,9 @@ impl App {
 
     /// Drains and executes queued commands. Loops because handlers may enqueue more.
     pub fn process_commands(&mut self) {
+        if self.start_holds() {
+            return;
+        }
         self.check_cut_clipboard();
         self.drain_fileops();
         self.drain_launches();
@@ -3178,6 +4113,7 @@ impl App {
                     Command::MoveItems { .. } | Command::ExternalDrop { .. }
                 );
                 let started = Instant::now();
+                let cpu_before = pecofence_platform::busy::own_thread_cpu();
                 let in_menus = tray::time_in_menus();
                 pecofence_platform::hangwatch::running(Some(&name));
                 self.handle(cmd);
@@ -3203,10 +4139,16 @@ impl App {
                     // One by one from 50 ms: shorter ones (a raise, a settings message) come by
                     // the dozen in an hour and filled the feedback logs; the activity line
                     // counts them.
+                    // `cpu_ms`: the processor time of this thread over the command. Far less
+                    // than `ms` (a state for Settings that takes 10 ms as a rule took 331 and
+                    // 379 ms on two test boxes): the thread waited and did not work.
+                    let cpu_ms = cpu_before
+                        .zip(pecofence_platform::busy::own_thread_cpu())
+                        .map(|(before, after)| after.saturating_sub(before).as_millis() as u64);
                     if spent >= Duration::from_millis(50) {
-                        tracing::info!(ms, command = name, "slow command");
+                        tracing::info!(ms, command = name, cpu_ms, "slow command");
                     } else {
-                        tracing::debug!(ms, command = name, "slow command");
+                        tracing::debug!(ms, command = name, cpu_ms, "slow command");
                     }
                 }
             }
@@ -3467,6 +4409,14 @@ impl App {
                     // The window's copy of the saved cells catches up (it placed them so).
                     self.arrange_desktop_fence();
                 }
+                // What the desktop menu's 新建 made has its cell now (GitHub #314).
+                if let Some((due, item, since)) = self.name_box_due.take() {
+                    if due == fence && since.elapsed() < Duration::from_secs(5) {
+                        self.name_box_after_menu(fence, item);
+                    } else {
+                        tracing::info!(%due, placed = %fence, "name box of a new desktop item not opened: its cell came late or for another fence");
+                    }
+                }
             }
             Command::DesktopIconsAtRest => self.arrange_desktop_fence(),
             Command::MoveItemsToInbox { items, at } => {
@@ -3571,9 +4521,11 @@ impl App {
                         .parent()
                         .is_some_and(|parent| desktop_dirs.iter().any(|d| d == parent))
                     {
-                        // On the desktop but not yet synced: sync then retry.
+                        // On the desktop but not yet synced: sync then retry. A listing that
+                        // was read before the file came is older than this sync.
                         let entries = shell::enumerate_desktop();
                         self.state.sync_desktop(&entries);
+                        self.desktop_syncs += 1;
                         if let Some(id) = self.state.item_by_path(&p) {
                             ids.push(id);
                         }
@@ -3732,12 +4684,16 @@ impl App {
                 lead,
                 x,
                 y,
-            } => self.show_item_menu(fence, items, lead, x, y),
-            Command::ClipboardVerb { fence, items, cut } => self.clipboard_verb(fence, &items, cut),
+                keys,
+            } => self.show_item_menu(fence, items, lead, (x, y), keys),
+            Command::ClipboardVerb { fence, items, cut } => {
+                let items = self.with_loose_selection(fence, items);
+                self.clipboard_verb(fence, &items, cut)
+            }
             Command::Paste { fence } => self.paste_into(fence),
             Command::NewFolder { fence } => self.create_desktop_item(fence, true),
             Command::StepIconSize { fence, larger } => self.step_icon_size(fence, larger),
-            Command::ItemProperties { fence, items } => self.show_properties(fence, &items),
+            Command::ItemProperties { fence, items } => self.show_properties(fence, &items, None),
             // F5 in a smart fence runs its search again.
             Command::RefreshFence(fence) if self.state.smart_spec(fence).is_some() => {
                 self.run_smart(fence, "f5")
@@ -3792,6 +4748,7 @@ impl App {
                 self.plugin_notify(fence, &title, &body, false)
             }
             Command::WebPageFailed { page, failure } => self.web_page_failed(page, failure),
+            Command::HostBrowserGone(hwnd) => self.host_browser_gone(hwnd),
             Command::WebPageReload { page, uri } => self.reload_web_page(page, uri),
             Command::EditNote { fence, caret } => self.edit_note(fence, caret),
             Command::NoteEditState {
@@ -3854,6 +4811,7 @@ impl App {
                     self.script_row_clicked(fence, row, cell, fraction, dragging, double)
                 }
             }
+            Command::ScriptPicturesReady { fence, serial } => self.rows_ready(fence, serial),
             Command::FenceInkChanged { fence, light_text } => {
                 self.plugin_ink_changed(fence, light_text)
             }
@@ -4017,15 +4975,7 @@ impl App {
                         if text != name {
                             tracing::info!(%item, "name box: its text changed since Enter, the text it holds now is checked");
                         }
-                        match self.name_box_problem(item, &text) {
-                            Some(why) => {
-                                tracing::info!(%item, "name box stays open after Enter: the name cannot be taken");
-                                if !crate::rename::show_hint(&why) {
-                                    self.toast(why);
-                                }
-                            }
-                            None => crate::rename::end_active(true),
-                        }
+                        self.name_box_enter(item, &text);
                     }
                 }
             }
@@ -4034,10 +4984,14 @@ impl App {
                 fence,
                 items,
                 permanent,
-            } => self.delete_items(fence, &items, permanent),
+            } => {
+                let items = self.with_loose_selection(fence, items);
+                self.delete_items(fence, &items, permanent)
+            }
             Command::DeviceLost => self.recover_device(),
             Command::TogglePeek => self.toggle_peek(),
             Command::EndPeek(reason) => self.end_peek(reason),
+            Command::PeekKeyboardLeft => self.peek_keyboard_left(false),
             Command::PeekDragStarted => self.peek_drag(true),
             Command::DragOverDesktop { pt } => {
                 let title = self
@@ -4100,31 +5054,29 @@ impl App {
             }
             Command::Quit(reason) => {
                 tracing::info!(reason, "quitting");
-                self.state.save_and_wait("quit");
+                self.go_on_after_saves(true);
+                if self.state.save_and_wait("quit") {
+                    self.note_take_over_saved();
+                }
                 let hidden = pecofence_platform::shell_icons::desktop_icons_hidden();
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.release_desktop_icons();
                 }
-                // File Explorer shows its icons about a third of a second after it was asked
-                // (343 ms with Windows' animations on, measured with 45 icons), and the fences
-                // had gone after 167 ms: the desktop was empty in between. The fences stay for
-                // `ICONS_BACK_HOLD_MS` first, so that their fade ends after the icons are back.
-                let icons_coming =
-                    hidden && !pecofence_platform::shell_icons::desktop_icons_hidden();
-                let holds = icons_coming
-                    && reason != "session end"
-                    && self.ctx.motion.enabled()
-                    && !self.fences.is_empty();
-                tracing::debug!(
-                    reason,
-                    icons_coming,
-                    holds,
-                    "quit: the fences wait for File Explorer's icons"
-                );
-                if holds {
-                    window::set_timer(self.control.hwnd(), TIMER_QUIT_FADE, ICONS_BACK_HOLD_MS);
+                // The fences go once Explorer has answered, as they did when this thread
+                // waited for the answer; the end of the session does not wait.
+                if reason == "session end" {
+                    self.quit_after_icons(reason, hidden);
                 } else {
-                    self.fade_out_and_quit(reason);
+                    let out = pecofence_platform::shell_icons::toggle_out().is_some();
+                    self.after_icons_answer("quit", move |app| {
+                        // Asked once more after a wait: a show that could not go out while
+                        // a hide was still without its answer goes now, and the marker of
+                        // one that Explorer has done since is taken away.
+                        if out && let Some(a) = app.anchor.borrow_mut().as_mut() {
+                            a.release_desktop_icons();
+                        }
+                        app.quit_after_icons(reason, hidden)
+                    });
                 }
             }
             Command::SettingsActivated => self.query_store_startup(),
@@ -4147,6 +5099,8 @@ impl App {
                 // Dropping the window destroys it (RevokeDragDrop + DestroyWindow).
                 self.dying.retain(|w| w.hwnd() != hwnd);
             }
+            Command::BrowserStep => self.load_hosts(),
+            Command::NamesListed => self.names_listed(),
             Command::SettingsMessage(json) => self.on_settings_message(&json),
             Command::EditorMessage(json) => self.on_editor_message(&json),
             Command::Notice(card, event) => {
@@ -4158,6 +5112,74 @@ impl App {
             Command::CardKeys { from } => self.card_takes_keys(from),
             Command::CardKeysBack => self.card_gives_keys_back(),
             Command::Undo => self.undo_last("Ctrl+Z"),
+        }
+    }
+
+    /// 退出, with Explorer's answer to the show of its icons in (`hidden`: they were hidden
+    /// before it was asked).
+    fn quit_after_icons(&mut self, reason: &'static str, hidden: bool) {
+        // File Explorer shows its icons about a third of a second after it was asked
+        // (343 ms with Windows' animations on, measured with 45 icons), and the fences
+        // had gone after 167 ms: the desktop was empty in between. The fences stay for
+        // `ICONS_BACK_HOLD_MS` first, so that their fade ends after the icons are back.
+        let icons_coming = hidden && !pecofence_platform::shell_icons::desktop_icons_hidden();
+        let holds = icons_coming
+            && reason != "session end"
+            && self.ctx.motion.enabled()
+            && !self.fences.is_empty();
+        tracing::debug!(
+            reason,
+            icons_coming,
+            holds,
+            "quit: the fences wait for File Explorer's icons"
+        );
+        if holds {
+            window::set_timer(self.control.hwnd(), TIMER_QUIT_FADE, ICONS_BACK_HOLD_MS);
+        } else {
+            self.fade_out_and_quit(reason);
+        }
+    }
+
+    /// Runs `then` once Explorer has answered the show or hide of its desktop icons that is
+    /// out; at once when none is out, which is the rule (it answers within the 0.1 s the
+    /// anchor waits). The UI thread waited for that answer where this is called, up to 4 s
+    /// while Explorer was busy, with every fence standing still; now it goes on, and
+    /// `TIMER_ICONS_ANSWER` looks for the answer. `what` (a fixed text) goes to the log.
+    pub(super) fn after_icons_answer(
+        &mut self,
+        what: &'static str,
+        then: impl FnOnce(&mut App) + 'static,
+    ) {
+        // One at a time: what waited before goes on first.
+        self.icons_answer_tick(true);
+        if pecofence_platform::shell_icons::toggle_out().is_none() {
+            return then(self);
+        }
+        tracing::info!(
+            what,
+            "desktop icons: Explorer has not answered yet; what follows waits for its answer, the UI thread does not"
+        );
+        self.icons_then = Some((what, Instant::now(), Box::new(then)));
+        window::set_timer(self.control.hwnd(), TIMER_ICONS_ANSWER, 30);
+    }
+
+    /// `TIMER_ICONS_ANSWER`: what waits for Explorer's answer goes on when the answer is in,
+    /// after `ICONS_ANSWER_WAIT` without one, or `now`.
+    fn icons_answer_tick(&mut self, now: bool) {
+        let out = pecofence_platform::shell_icons::toggle_out().is_some();
+        let waits = |(_, since, _): &IconsThen| out && since.elapsed() < ICONS_ANSWER_WAIT;
+        if !now && self.icons_then.as_ref().is_some_and(waits) {
+            return;
+        }
+        window::kill_timer(self.control.hwnd(), TIMER_ICONS_ANSWER);
+        if let Some((what, since, then)) = self.icons_then.take() {
+            tracing::info!(
+                what,
+                answered = !out,
+                waited_ms = since.elapsed().as_millis() as u64,
+                "desktop icons: what waited for Explorer's answer goes on"
+            );
+            then(self);
         }
     }
 
@@ -4214,10 +5236,7 @@ impl App {
             why,
             "tray icon shown or hidden"
         );
-        if let Err(e) = t.set_wanted(wanted) {
-            tracing::warn!(error = %e, "tray icon not added yet; retrying");
-            window::set_timer(self.control.hwnd(), TIMER_TRAY_RETRY, TRAY_RETRY_MS);
-        }
+        t.set_wanted(wanted, TRAY_RETRY_MS);
     }
 
     /// A notification went away: an icon that was only there for it leaves again.
@@ -4227,18 +5246,12 @@ impl App {
         }
     }
 
-    /// (Re)adds the notification icon, unless 「显示托盘图标」 keeps it out; false while the
-    /// taskbar does not take it.
-    fn show_tray(&self) -> bool {
-        let Some(t) = &self.tray else {
-            return true;
-        };
-        match t.show() {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::debug!(error = %e, "tray icon not added");
-                false
-            }
+    /// (Re)adds the notification icon, unless 「显示托盘图标」 keeps it out. A taskbar that does
+    /// not take it says so later (TRAY_EVENT_ADD_FAILED), and the add is tried again `retry_ms`
+    /// after that.
+    fn show_tray(&self, retry_ms: u32) {
+        if let Some(t) = &self.tray {
+            t.show(retry_ms);
         }
     }
 
@@ -4246,20 +5259,35 @@ impl App {
         self.quit_light();
         self.end_peek_now();
         self.commit_open_note();
-        self.state.save_and_wait("exit");
-        // Released here: the helper processes of its entries end with it. Left to the end
-        // of the process they stayed for minutes, until Windows noticed that it was gone.
-        self.kept_item_menu = None;
-        self.fences.clear();
+        self.go_on_after_saves(true);
+        if self.state.save_and_wait("exit") {
+            self.note_take_over_saved();
+        }
+        // A fence with a web page is taken off the screen and left to end with the process.
+        // Destroying its window has WebView2 take leave of the browser on this thread, and
+        // closing its page does the same: a quit stood as long as a browser gave no answer
+        // (42 s in a test). The browser's processes end by themselves once this one is gone.
+        for (id, w) in self.fences.drain() {
+            if w.web().is_some() {
+                w.cloak();
+                tracing::info!(fence = %id, "web plugin: quitting, the fence's window and its page are left to end with the process");
+                std::mem::forget(w);
+            }
+        }
         self.dying.clear();
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
             a.release_desktop_icons();
         }
         pecofence_core::usage::event("exit");
+        self.notices_written();
         self.save_usage();
         self.tray = None;
         // Last, with the fences and the tray icon already gone: it may take up to a second.
         self.end_streams_at_quit();
+        let new_version = crate::START_NEW_VERSION.load(std::sync::atomic::Ordering::Relaxed);
+        if items::opens_under_way() > 0 || new_version {
+            self.leave_the_process(new_version);
+        }
     }
 }
 
@@ -4339,4 +5367,18 @@ fn prewarm_file(shortcuts: &[PathBuf], files: &[PathBuf], items: usize) -> Optio
         "shell menu prewarm: the file it is made for, by kind"
     );
     file.map(|(p, _)| p.to_path_buf())
+}
+
+/// At the start: another program's full-screen layered window over the desktop, by class and
+/// program file name (`desktop::layered_covers`). With one, every change of a window's place or
+/// size takes Windows up to a display refresh (2026-12-08, NVIDIA's overlay on the owner's PC):
+/// a report of animations that lose frames can be read against this line.
+fn log_layered_covers() {
+    for (class, module) in pecofence_platform::desktop::layered_covers() {
+        tracing::info!(
+            class = %class,
+            module = %module,
+            "a full-screen layered window of another program lies over the desktop"
+        );
+    }
 }

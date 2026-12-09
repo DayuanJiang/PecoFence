@@ -12,7 +12,7 @@ use pecofence_platform::window::{
 };
 use pecofence_platform::{HWND, RECT, desktop, dwm, monitors, msg, paint};
 use pecofence_render::ThemeMode;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use windows_core::Result;
@@ -49,11 +49,123 @@ pub struct WebEnvironment {
     pub(crate) env: Environment,
 }
 
+/// Once per run, on a worker thread: Windows reads WebView2's library (loaded with the
+/// environment) into memory. The first use of a part of it since Windows started reads that
+/// part from the disk on the thread that uses it, the UI thread: a web plugin's first page
+/// kept it 97 to 433 ms in 34 of 42 starts of test boxes, in the first minute after their
+/// start (the handler of the page's files, `add_WebResourceRequested`). Read ahead, which
+/// takes 54 to 116 ms here, the page's setup took 1 to 2 ms in 42 of 42.
+fn read_library_ahead() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("webview-read-ahead".into())
+            .spawn(|| {
+                let started = std::time::Instant::now();
+                let bytes =
+                    pecofence_platform::process::read_module_ahead("EmbeddedBrowserWebView.dll");
+                tracing::debug!(
+                    ms = started.elapsed().as_millis() as u64,
+                    bytes = bytes.unwrap_or(0),
+                    read = bytes.is_some(),
+                    "settings: WebView2 library read ahead"
+                );
+            });
+    });
+}
+
+/// At the program's start, on a worker thread: Windows reads the file of WebView2's library
+/// into memory, before anything asks for a WebView2 environment. The library is loaded for
+/// the first environment of a run (the first opening of Settings or of the smart fence
+/// editor, the first web plugin fence), and one that Windows has not read since it started
+/// is read from the disk right then: 592 to 1,308 ms on test boxes that had not used
+/// WebView2 since they were made, 139 to 252 ms on boxes just started that had. That load is
+/// on a worker thread too (`load_library`); read ahead, it is short, and the window's page
+/// comes that much sooner.
+pub fn read_library_file_ahead() {
+    /// How long after the start the file is read.
+    const AHEAD_AFTER_START: std::time::Duration = std::time::Duration::from_secs(3);
+    let _ = std::thread::Builder::new()
+        .name("webview-file-ahead".into())
+        .spawn(|| {
+            // Not during the start: Windows' antivirus looks at the library when it is mapped
+            // (half a second and more the first time after the runtime changed), and the
+            // start's own file opens waited for that (starts of 576 to 1,061 ms for 216 to 286).
+            std::thread::sleep(AHEAD_AFTER_START);
+            let started = std::time::Instant::now();
+            let file = pecofence_platform::process::webview_library_file();
+            let bytes = file
+                .as_deref()
+                .and_then(pecofence_platform::process::read_image_ahead);
+            tracing::debug!(
+                ms = started.elapsed().as_millis() as u64,
+                file = %file.as_deref().map(|f| f.display().to_string()).unwrap_or_default(),
+                bytes = bytes.unwrap_or(0),
+                read = bytes.is_some(),
+                "settings: WebView2 library file read ahead"
+            );
+        });
+}
+
+/// On a worker thread, before the first WebView2 environment of a run is asked for: loads
+/// WebView2's library into the process. The ask (`WebEnvironment::create_async`) loads it on
+/// the asking thread, the UI thread, where it took 94 to 130 ms on test boxes and 624 to 734 ms
+/// the first time after a box's start whenever it came before the file was read ahead
+/// (`read_library_file_ahead`: Settings opened in the first 3 s of a run, a web plugin fence
+/// there at the start). With the library in the process the ask only finds it.
+pub fn load_library() {
+    let started = std::time::Instant::now();
+    let file = pecofence_platform::process::webview_library_file();
+    // Beside the load, another thread has Windows read every page of the file: the ask runs
+    // the library's code on the UI thread, and a page not read yet comes from the disk right
+    // there (the ask still took 60 to 66 ms after the load alone on test boxes just started).
+    // The load does not wait for that read: on a slow disk the whole file took 312 ms once
+    // where the load takes 54 to 65, and the window's page would come that much later.
+    if let Some(file) = file.clone() {
+        let _ = std::thread::Builder::new()
+            .name("webview-file-read".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let bytes = pecofence_platform::process::read_image_ahead(&file);
+                tracing::debug!(
+                    ms = started.elapsed().as_millis() as u64,
+                    bytes = bytes.unwrap_or(0),
+                    "settings: WebView2 library file read beside its load"
+                );
+            });
+    }
+    let loaded = file
+        .as_deref()
+        .is_some_and(pecofence_platform::process::load_library);
+    let load_ms = started.elapsed().as_millis() as u64;
+    // The browser's program file, three folders up: the library opens it when the environment
+    // is made, on the UI thread, and an open that Windows keeps waiting (an antivirus looks
+    // at the file, a cold disk) kept that thread as long: 4.0 s with the open held 4 s in a
+    // test. Opened and read once here, the wait is this thread's.
+    let program = (file.as_deref())
+        .and_then(|f| Some(f.parent()?.parent()?.parent()?.join("msedgewebview2.exe")));
+    let program_read = program.as_deref().map(|p| {
+        use std::io::Read;
+        std::fs::File::open(p)
+            .and_then(|mut f| f.read(&mut [0u8; 4096]))
+            .is_ok()
+    });
+    tracing::info!(
+        ms = started.elapsed().as_millis() as u64,
+        load_ms,
+        found = file.is_some(),
+        loaded,
+        program_read,
+        "settings: WebView2 library loaded, and the browser's program file opened once, on a worker thread before the environment is asked for (not found or not loaded: the ask loads it on the UI thread, as before)"
+    );
+}
+
 /// WebView2's user data folder of this instance (the web plugins' profiles are in it too).
+/// In the temporary folder only when Windows names no local application data folder at all:
+/// the browser cannot start without one, and it builds a lost profile again.
 pub fn user_data_folder() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
+    pecofence_platform::shell::local_app_data()
+        .map_or_else(|_| std::env::temp_dir(), |(dir, _)| dir)
         .join("PecoFence")
         // Keep independent instances from sharing incompatible controller options.
         .join("WebView2Profiles")
@@ -65,7 +177,29 @@ pub fn user_data_folder() -> PathBuf {
 }
 
 impl WebEnvironment {
-    pub fn create() -> Result<Self> {
+    /// Made without a wait: `done` gets it from the message loop, so the command that needs
+    /// it (the settings window, the smart fence editor, a web plugin's page) returns at once.
+    pub fn create_async(done: impl FnOnce(Result<Self>) + 'static) -> Result<()> {
+        let options = Self::options();
+        let started = std::time::Instant::now();
+        let asked = Environment::with_options_async(&options, move |env| {
+            tracing::debug!(ok = env.is_ok(), "settings: WebView2 environment ready");
+            done(env.map(|env| Self { env }))
+        });
+        // The call finds WebView2's library in the process (`load_library` ran on a worker
+        // thread before it); without that it loaded the library on this thread, the UI thread.
+        tracing::debug!(
+            ms = started.elapsed().as_millis() as u64,
+            ok = asked.is_ok(),
+            "settings: WebView2 environment asked for"
+        );
+        asked?;
+        // WebView2's library is loaded by now; the browser is still being started.
+        read_library_ahead();
+        Ok(())
+    }
+
+    fn options() -> EnvironmentOptions {
         let user_data = user_data_folder();
         let _ = std::fs::create_dir_all(&user_data);
         crate::web_plugin::delete_left_profiles(&user_data);
@@ -105,9 +239,18 @@ impl WebEnvironment {
                 &[&format!("{}://*", crate::web_plugin::SCHEME)],
             );
         tracing::debug!("settings: creating WebView2 environment");
-        let env = Environment::with_options(&options)?;
-        tracing::debug!("settings: WebView2 environment ready");
-        Ok(Self { env })
+        // Debug builds: `PECOFENCE_TEST_SLOW_WEBVIEW_MS` keeps this thread that long before the
+        // environment is made (the kit's showdesk-settings-cold): a stall of the UI thread
+        // while Settings opens, as a WebView2 whose files Windows had not read made one
+        // before the library was loaded on a worker thread (`load_library`).
+        #[cfg(debug_assertions)]
+        if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_WEBVIEW_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        options
     }
 }
 struct HostState {
@@ -123,20 +266,128 @@ struct HostState {
     /// The browser's window stands beside the client area, out of sight, until the page has
     /// drawn (`SettingsHost::reveal`).
     parked: bool,
-    /// Where a close of the settings window stands (`Closing`).
+    /// What a close of the window waits for (`Closing`).
     closing: Closing,
+    /// `load` is handing the page to the browser (`SettingUp`): a `WM_CLOSE` waits for its end.
+    setting_up: bool,
+    /// WebView2 was asked for the controller and has not answered yet (`load`): a close
+    /// meanwhile hides the window, and it goes when the page is in it (`Closing::Loading`).
+    creating: bool,
+    /// The page gets the keyboard when it comes into the window (`reveal`): the pointer was
+    /// on the title bar when the browser had the page (`pointer_on_frame`).
+    focus_put_off: bool,
 }
 
-/// The settings window is asked to close: the page first finishes an edit in progress.
+/// The pointer is on the window's title bar or frame. The keyboard handed to a page that
+/// still loads, and a press on a title bar button within the next 60 ms, lost the press's
+/// release: Windows' own loop for the pressed button held the mouse and was not woken until
+/// the mouse moved again, so the window stayed and no fence answered (the close box, a click
+/// of 40 ms with a pointer that keeps still: 18 of 1,298; held 120 ms or more, or with the
+/// page loaded: 0). A pointer that rests there is the only one that can press so soon.
+fn pointer_on_frame(hwnd: HWND) -> bool {
+    const HTCLIENT: isize = 1;
+    let at = window::cursor_pos();
+    window::send_message(hwnd, msg::WM_NCHITTEST, 0, msg::make_lparam(at.x, at.y)) > HTCLIENT
+}
+
+// `WM_NCHITTEST` answers for the three title bar buttons.
+const HTMINBUTTON: usize = 8;
+const HTMAXBUTTON: usize = 9;
+const HTCLOSE: usize = 20;
+/// How often `TitlePress` looks whether the button is up while Windows' loop still runs.
+const TITLE_PRESS_CHECK: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// Lives while Windows follows a pressed title bar button (its own loop inside
+/// `DefWindowProc`, which ends at the button's release). The browser is another process
+/// whose window is a child of this one, so both share one input queue; a release that came
+/// while the browser took the keyboard (`controller.move_focus` and some tens of
+/// milliseconds after it) stayed in that queue: Windows' loop was not given it until the
+/// pointer really moved, the window stayed and no fence answered (real clicks of 40 ms with
+/// a pointer that keeps still, the hand-over at load whatever the pointer is on: 61 of 531;
+/// presses handled later than 63 ms after the hand-over: none). A message sent to the
+/// window, input that moves the pointer by nothing and a release sent only once the window
+/// had the mouse did not bring it; setting the pointer to where it is does (`SetCursorPos`:
+/// nothing moves, Windows looks at the queue again): 0 of 177, the loop over within 125 ms.
+/// A thread of its own does that every 30 ms while the button is up and the loop still
+/// runs. Windows' loop then decides as always: the window closes when the release was on
+/// the button.
+struct TitlePress(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl TitlePress {
+    fn begin(kind: HostKind, button: usize) -> Self {
+        use std::sync::atomic::Ordering;
+        let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = over.clone();
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-title-press".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let mut set = 0u32;
+                // A button held for minutes is the user's; the thread does not outlive it
+                // by more than the check.
+                while !seen.load(Ordering::Acquire) {
+                    std::thread::sleep(TITLE_PRESS_CHECK);
+                    if seen.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if !window::primary_button_down_async() && window::set_cursor_where_it_is() {
+                        set += 1;
+                    }
+                }
+                let ms = started.elapsed().as_millis() as u64;
+                // One check can fall between the release and the loop's end; with more of
+                // them the loop still ran 30 ms and more after the release.
+                if set > 1 {
+                    tracing::info!(
+                        ?kind,
+                        button,
+                        ms,
+                        set,
+                        "settings: Windows' loop for a pressed title bar button went on after the release; the pointer was set to where it is until the loop ended"
+                    );
+                } else {
+                    tracing::debug!(?kind, button, ms, set, "settings: title bar button followed");
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "settings: no thread to follow the title bar button's press");
+        }
+        Self(over)
+    }
+}
+
+impl Drop for TitlePress {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// While it lives, a close of the host window is put off (`HostState::setting_up`).
+struct SettingUp(Rc<RefCell<HostState>>);
+impl Drop for SettingUp {
+    fn drop(&mut self) {
+        self.0.borrow_mut().setting_up = false;
+    }
+}
+
+/// What a window that was asked to close waits for before it goes. Whether it goes at the
+/// wait's end is not kept here: the person may open the window again meanwhile and close it
+/// once more, and each of these is recorded as it comes (`SettingsHost::open`, the window
+/// procedure's `WM_CLOSE` and `WM_WINDOWPOSCHANGED`); the wait's end acts on the last one. Read
+/// from whether the window was visible at the wait's end, a window opened again and closed
+/// again stayed on screen: the second close found a wait under way and did nothing, and the
+/// wait's end took the visible window for one that is wanted (10 of 10 with a close 40 ms
+/// after the window showed, the next open at once and a click on the close box).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Closing {
+    /// No wait.
     No,
-    /// Hidden; the page was told and `CLOSE_TIMER` runs.
+    /// The page was told to finish an edit in progress and `CLOSE_TIMER` runs.
     Asked,
-    /// The wait is over: the next `WM_CLOSE` destroys the window.
+    /// The wait is over and the window is not wanted: the next `WM_CLOSE` destroys it.
     Now,
-    /// Hidden: the close came while the page was loading (`parked`). The window is destroyed,
-    /// and its browser closed, once the page is in the window (`reveal`).
+    /// The close came while the page was loading (`parked`): the wait ends when the page is
+    /// in the window (`reveal`), since a browser closed during its load ended PecoFence.
     Loading,
 }
 
@@ -177,6 +428,13 @@ pub struct SettingsHost {
     pub opened: std::time::Instant,
     kind: HostKind,
     queue: CommandQueue,
+    /// WebView2 was asked for the window's controller (`load`), and its answer once it is in.
+    asked: bool,
+    created: Rc<Cell<Option<Result<Controller>>>>,
+    /// What the person last asked for: the window open, or closed (`Closing`).
+    open: Rc<Cell<bool>>,
+    /// The browser gave no controller once, and a new one was asked (`load`).
+    again: bool,
     /// Caption icons (small/big); destroyed with the host.
     icons: Vec<pecofence_platform::tray::OwnedIcon>,
     _registrations: Vec<windows_webview::EventRegistration>,
@@ -216,6 +474,9 @@ impl SettingsHost {
             pending_theme: None,
             parked: true,
             closing: Closing::No,
+            setting_up: false,
+            creating: false,
+            focus_put_off: false,
         }));
 
         let mons = monitors::enumerate();
@@ -261,6 +522,9 @@ impl SettingsHost {
         // per-pixel transparent); windows-webview 0.100 only wraps the HWND controller, so the
         // Mica sheet stays behind an experiment flag and the page paints the theme's base colour.
         let mica_asked = pecofence_core::brand::var_os("PECOFENCE_SETTINGS_MICA").is_some();
+        // What the person last asked for: the window open (true) or closed.
+        let open = Rc::new(Cell::new(true));
+        let wanted = open.clone();
         let handler: MessageHandler = {
             let state = state.clone();
             let queue = queue.clone();
@@ -321,20 +585,51 @@ impl SettingsHost {
                             Some(0)
                         }
                         msg::WM_SETFOCUS => {
-                            // Keyboard focus belongs to the page, not the host window.
-                            if let Some(c) = state.borrow().controller.as_ref() {
+                            // Keyboard focus belongs to the page, not the host window. A page
+                            // that still loads gets it at `reveal` when the pointer is on the
+                            // title bar (`pointer_on_frame`).
+                            if state.try_borrow().is_ok_and(|s| s.parked) && pointer_on_frame(hwnd)
+                            {
+                                if let Ok(mut s) = state.try_borrow_mut() {
+                                    s.focus_put_off = true;
+                                }
+                            } else if let Some(c) = state.borrow().controller.as_ref() {
                                 let _ =
                                     c.move_focus(windows_webview::MoveFocusReason::Programmatic);
                             }
                             Some(0)
+                        }
+                        // Windows follows the pressed button in a loop of its own; the
+                        // release reaches it for sure (`TitlePress`).
+                        msg::WM_NCLBUTTONDOWN
+                            if [HTMINBUTTON, HTMAXBUTTON, HTCLOSE].contains(&wparam) =>
+                        {
+                            let press = TitlePress::begin(kind, wparam);
+                            let result = window::def_window_proc(hwnd, message, wparam, lparam);
+                            drop(press);
+                            Some(result)
                         }
                         msg::WM_TIMER if wparam == REVEAL_TIMER => {
                             tracing::warn!(
                                 ?kind,
                                 "settings: the page did not say it has drawn, shown anyway"
                             );
-                            reveal(hwnd, &state);
+                            reveal(hwnd, &state, &wanted);
                             Some(0)
+                        }
+                        // The window is shown again (the tray icon, a menu, the command
+                        // line) after a close was asked: open is what is asked for now.
+                        msg::WM_WINDOWPOSCHANGED => {
+                            // SAFETY: lParam is the WINDOWPOS of this message.
+                            if unsafe { window::windowpos_shown(lparam) } && !wanted.replace(true) {
+                                let waits = state.try_borrow().map(|s| s.closing).ok();
+                                tracing::info!(
+                                    ?kind,
+                                    ?waits,
+                                    "settings: shown again after a close was asked; the window is wanted open"
+                                );
+                            }
+                            None
                         }
                         msg::WM_TIMER if wparam == THEME_TIMER => {
                             // The state in use by a message being handled: the timer comes
@@ -355,6 +650,54 @@ impl SettingsHost {
                             }
                             Some(0)
                         }
+                        // A close that arrives inside the calls that hand the page to the
+                        // browser (`load`; WebView2 lets messages in there, in the focus call
+                        // above all) is asked again when they have returned. Handled inside
+                        // that call it destroyed the window under it, and the call then kept
+                        // the UI thread 0.8 to 1.0 s (7 of 59 closes a third of a second after
+                        // the window showed).
+                        msg::WM_CLOSE if state.try_borrow().is_ok_and(|s| s.setting_up) => {
+                            wanted.set(false);
+                            window::set_timer(hwnd, CLOSE_AGAIN_TIMER, CLOSE_AGAIN_MS);
+                            tracing::info!(
+                                ?kind,
+                                "settings: close asked while the page is handed to the browser, asked again in a moment"
+                            );
+                            Some(0)
+                        }
+                        // A wait is under way (`Closing::Loading`, `Closing::Asked`) and the
+                        // window is closed again, after it was opened again: closed is what
+                        // is asked for now. The window hides, and the wait's end takes it.
+                        msg::WM_CLOSE
+                            if state.try_borrow().is_ok_and(|s| {
+                                matches!(s.closing, Closing::Loading | Closing::Asked)
+                            }) =>
+                        {
+                            let again = wanted.replace(false);
+                            if desktop::is_visible(hwnd) {
+                                desktop::hide_window(hwnd);
+                            }
+                            // Opened again and closed again while the page finishes its
+                            // edit: the page is told once more, and the wait starts anew.
+                            let told = again
+                                && state.try_borrow().is_ok_and(|s| {
+                                    s.closing == Closing::Asked
+                                        && s.webview.as_ref().is_some_and(|w| {
+                                            w.post_web_message_as_json(r#"{"type":"closing"}"#)
+                                                .is_ok()
+                                        })
+                                });
+                            if told {
+                                window::set_timer(hwnd, CLOSE_TIMER, CLOSE_AFTER_MS);
+                            }
+                            tracing::info!(
+                                ?kind,
+                                again,
+                                told,
+                                "settings: close asked while an earlier close waits; hidden, the wait's end takes the window"
+                            );
+                            Some(0)
+                        }
                         // A close while the page loads. The browser closed 0.15 to 0.2 s after
                         // the page was handed to it ended PecoFence a few tenths of a second
                         // later, inside WebView2, when the page's load came to its end there
@@ -363,23 +706,29 @@ impl SettingsHost {
                         // showed, since 0.4.0 shows the frame before the page). The window hides at once; it is
                         // destroyed, and the browser closed, when the page is in the window
                         // (`reveal`: the page says it has drawn, or `REVEAL_TIMER`).
+                        // The same while WebView2 still makes the controller (`creating`):
+                        // a window destroyed then kept the UI thread 1.2 to 5.9 s inside
+                        // WebView2's own window procedure, 10 ms after it was gone, on test
+                        // boxes whose disk the browser's start kept busy (28 of 36 closes
+                        // 1.3 s after the first opening; none of 5 that came once the
+                        // controller was there and went this way).
                         msg::WM_CLOSE
                             if state.try_borrow().is_ok_and(|s| {
-                                s.parked && s.controller.is_some() && s.closing != Closing::Now
+                                s.parked
+                                    && (s.controller.is_some() || s.creating)
+                                    && s.closing != Closing::Now
                             }) =>
                         {
+                            wanted.set(false);
                             match state.try_borrow_mut() {
                                 Ok(mut s) => {
-                                    let first = s.closing != Closing::Loading;
                                     s.closing = Closing::Loading;
                                     drop(s);
-                                    if first {
-                                        desktop::hide_window(hwnd);
-                                        tracing::info!(
-                                            ?kind,
-                                            "settings: close asked while the page loads; hidden, the window goes once the page is in it"
-                                        );
-                                    }
+                                    desktop::hide_window(hwnd);
+                                    tracing::info!(
+                                        ?kind,
+                                        "settings: close asked while the page loads; hidden, the window goes once the page is in it"
+                                    );
                                 }
                                 // In use by a message being handled: asked again in a moment.
                                 Err(_) => {
@@ -393,6 +742,7 @@ impl SettingsHost {
                         // page is told to finish its edit, the window hides at once and goes
                         // when the page's answer had time to arrive.
                         msg::WM_CLOSE if kind == HostKind::Settings => {
+                            wanted.set(false);
                             // A close sent by another program can arrive inside a call to
                             // the browser that a handler makes with the state in hand (a
                             // resize, the focus): taking the state here ended PecoFence
@@ -413,9 +763,9 @@ impl SettingsHost {
                             let closing = s.closing;
                             drop(s);
                             match (closing, page) {
-                                // The timer's: Windows destroys the window.
+                                // The wait's end: Windows destroys the window.
                                 (Closing::Now, _) => None,
-                                // Asked again while it waits.
+                                // A wait under way has an arm of its own above.
                                 (Closing::Asked | Closing::Loading, _) => Some(0),
                                 // No page yet, or none on screen: nothing to wait for.
                                 (Closing::No, None) => None,
@@ -438,7 +788,16 @@ impl SettingsHost {
                         }
                         msg::WM_TIMER if wparam == CLOSE_AGAIN_TIMER => {
                             window::kill_timer(hwnd, CLOSE_AGAIN_TIMER);
-                            window::send_message(hwnd, msg::WM_CLOSE, 0, 0);
+                            // Opened again in the meantime: the close that was put off is
+                            // no longer what is asked for.
+                            if wanted.get() {
+                                tracing::info!(
+                                    ?kind,
+                                    "settings: the close that was put off is dropped, the window was opened again"
+                                );
+                            } else {
+                                window::send_message(hwnd, msg::WM_CLOSE, 0, 0);
+                            }
                             Some(0)
                         }
                         msg::WM_TIMER if wparam == CLOSE_TIMER => {
@@ -448,8 +807,13 @@ impl SettingsHost {
                                 return Some(0);
                             };
                             window::kill_timer(hwnd, CLOSE_TIMER);
-                            // Opened again meanwhile (the tray icon, a menu): it stays.
-                            let reopened = desktop::is_visible(hwnd);
+                            // The browser ended meanwhile: that ended the wait.
+                            if s.closing != Closing::Asked {
+                                return Some(0);
+                            }
+                            // Opened again meanwhile (the tray icon, a menu) and not closed
+                            // again: it stays.
+                            let reopened = wanted.get();
                             s.closing = if reopened { Closing::No } else { Closing::Now };
                             drop(s);
                             tracing::info!(reopened, "settings: the wait for the page is over");
@@ -463,6 +827,7 @@ impl SettingsHost {
                             None
                         }
                         msg::WM_DESTROY => {
+                            pecofence_platform::hangwatch::browser_host(hwnd, false);
                             crate::double_ctrl::watch_close_key(hwnd, false);
                             // Where the window stood, for the next open. A maximized or
                             // minimized window has no place of its own to keep.
@@ -532,9 +897,43 @@ impl SettingsHost {
             opened,
             kind,
             queue,
+            asked: false,
+            created: Rc::default(),
+            open,
+            again: false,
             icons: Vec::new(),
             _registrations: Vec::new(),
         })
+    }
+
+    /// The browser process ended (a crash, or `hangwatch::watch_browser` ended one that gave
+    /// no answer): the window stays, and `load` asks a new browser for the page as at the
+    /// window's opening. What was typed into a field of the page and not yet taken is lost.
+    pub fn browser_gone(&mut self) {
+        {
+            let mut s = self.state.borrow_mut();
+            // Dropped, not closed: there is no browser left to close them in.
+            (s.webview, s.controller) = (None, None);
+            (s.parked, s.creating) = (true, false);
+            // A window that waits for its page before it goes: the wait is over. Closed, it
+            // goes now; opened again meanwhile, it stays and loads its page again.
+            if s.closing != Closing::No {
+                s.closing = if self.open.get() {
+                    Closing::No
+                } else {
+                    Closing::Now
+                };
+            }
+        }
+        // Sent, not posted: no open can come between the wait's end and the window's.
+        if self.state.borrow().closing == Closing::Now {
+            window::send_message(self.window.hwnd(), msg::WM_CLOSE, 0, 0);
+        }
+        self._registrations.clear();
+        self.created.set(None);
+        (self.asked, self.ready, self.drawn) = (false, false, false);
+        window::kill_timer(self.window.hwnd(), REVEAL_TIMER);
+        tracing::warn!(kind = ?self.kind, "settings: the browser process ended; the page is loaded again in this window");
     }
 
     /// Puts the window on screen before its page exists: the frame with the title, and the
@@ -550,43 +949,66 @@ impl SettingsHost {
         paint::update_now(hwnd);
         // About 0.2 s from now WebView2 gives the keyboard to its own window, and only once
         // its controller is ready, about 0.1 s later, a key pressed there comes to this
-        // window; this thread reads no keys while the controller is made. Alt+F4 pressed in
-        // that time closed nothing, about every second time (stress round marquee-17).
+        // window. Alt+F4 pressed in that time closed nothing, about every second time
+        // (stress round marquee-17).
         // Until the page is in, Alt+F4 is read from the keyboard's raw input.
         crate::double_ctrl::watch_close_key(hwnd, true);
         let ms = self.opened.elapsed().as_millis() as u64;
         tracing::info!(kind = ?self.kind, ms, front, "settings: window frame shown, the page follows");
     }
 
-    /// Creates the WebView2 controller in the window and loads the page. Page messages are
+    /// Creates the WebView2 controller in the window and loads the page, a step at each call.
+    /// The first call asks WebView2 for the controller and returns: the browser needs 0.3 s
+    /// to start, 2.6 s the first time, and a command that waited for it kept every other
+    /// command waiting. WebView2 answers from the message loop (`Command::BrowserStep`), and
+    /// the call after that loads the page; any other call does nothing. Page messages are
     /// forwarded to the command queue as `Command::SettingsMessage` (the editor's as
-    /// `Command::EditorMessage`). False when the user closed the window while the browser was
-    /// starting (its frame is on screen by then and WebView2's wait handles input).
+    /// `Command::EditorMessage`). False when the user closed the window meanwhile.
     pub fn load(&mut self, env: &WebEnvironment) -> Result<bool> {
         let (hwnd, kind, mica) = (self.window.hwnd(), self.kind, self.mica);
+        let created = self.created.take();
+        if created.is_some() {
+            self.state.borrow_mut().creating = false;
+        }
+        if self.asked && created.is_none() {
+            // The browser is still starting, or the page is in already.
+            return Ok(true);
+        }
         if !desktop::is_window(hwnd) {
             tracing::info!(?kind, "settings: window closed before the browser started");
             return Ok(false);
         }
         let mode = self.state.borrow().mode;
-        // WebView2 reads this variable when it makes the controller: the browser's window then
-        // has the page's background colour from its first paint on, in a host that is already
-        // on screen. `set_default_background_color` below can only be called once the
-        // controller exists.
-        let bg = page_background(mode, mica);
-        // SAFETY: Windows keeps the environment block behind a lock of its own; no other
-        // thread of this process reads this variable.
-        unsafe {
-            std::env::set_var(
-                "WEBVIEW2_DEFAULT_BACKGROUND_COLOR",
-                format!("{:02X}{:02X}{:02X}{:02X}", bg.a, bg.r, bg.g, bg.b),
-            );
-        }
-        // SAFETY: `hwnd` is a live window owned by this thread and outlives the controller
-        // (the controller is closed in WM_DESTROY).
-        let created = unsafe {
-            env.env
-                .create_controller_for_hwnd(pecofence_platform::hwnd_ptr(hwnd))
+        let Some(created) = created else {
+            self.asked = true;
+            // No background colour for the whole process here (the variable
+            // WEBVIEW2_DEFAULT_BACKGROUND_COLOR): WebView2 gives it to every controller made
+            // afterwards, over the controller's own options, and a web plugin's fence made
+            // after this window had the page's grey behind it and hid the fence's glass (pull
+            // request #311). The browser stands beside the client area until its page has
+            // drawn (`reveal`), and its background is set below, before the page is loaded.
+            self.state.borrow_mut().creating = true;
+            // The browser's window becomes this window's child: a browser that gives no
+            // answer from here on is ended (`hangwatch::watch_browser`), and the page is
+            // loaded again (`browser_gone`).
+            pecofence_platform::hangwatch::browser_host(hwnd, true);
+            let (answer, queue) = (self.created.clone(), self.queue.clone());
+            // SAFETY: `hwnd` is a live window owned by this thread. A controller that comes
+            // for a window that is gone by then is closed here; one that is in its window is
+            // closed in WM_DESTROY.
+            unsafe {
+                env.env.create_controller_async(
+                    pecofence_platform::hwnd_ptr(hwnd),
+                    move |created| {
+                        if let (false, Ok(c)) = (desktop::is_window(hwnd), &created) {
+                            let _ = c.close();
+                        }
+                        answer.set(Some(created));
+                        queue.push(Command::BrowserStep);
+                    },
+                )?;
+            }
+            return Ok(true);
         };
         let controller = match created {
             Ok(c) => c,
@@ -595,16 +1017,47 @@ impl SettingsHost {
                 tracing::info!(?kind, error = %e, "settings: window closed while the browser started");
                 return Ok(false);
             }
+            // No browser for a window that was closed meanwhile and waits hidden for its
+            // page (`Closing::Loading`): it goes now, and nothing is said of the failure.
+            Err(e) if self.state.borrow().closing == Closing::Loading && !self.open.get() => {
+                tracing::info!(?kind, error = %e, "settings: no browser for a window closed while it started; the window goes");
+                self.state.borrow_mut().closing = Closing::Now;
+                window::send_message(hwnd, msg::WM_CLOSE, 0, 0);
+                return Ok(false);
+            }
+            // The browser ended while it made the controller (`hangwatch::watch_browser`, a
+            // crash): a new browser is asked for this window, once.
+            Err(e) if !std::mem::replace(&mut self.again, true) => {
+                tracing::warn!(?kind, error = %e, "settings: the browser gave no controller; a new browser is asked once more");
+                self.queue.push(Command::HostBrowserGone(hwnd));
+                return Ok(true);
+            }
             Err(e) => return Err(e),
         };
         let ms = self.opened.elapsed().as_millis() as u64;
         tracing::debug!(ms, "settings: WebView2 controller ready");
+        // Every call from here on goes into the WebView2 library on this thread: which of them
+        // took how long, as the web fence says it (`web_plugin::Laps`). A close that arrives
+        // inside `visible` or `focus` is handled there, and `close` is the controller's end.
+        let mut laps = crate::web_plugin::Laps::new();
+        self.state.borrow_mut().setting_up = true;
+        let setting_up = SettingUp(self.state.clone());
+        let said = |laps: &crate::web_plugin::Laps, closed: bool| {
+            tracing::debug!(
+                ?kind,
+                closed,
+                total_ms = laps.total(),
+                steps = %laps.text(),
+                "settings: page set up, step by step"
+            );
+        };
         if !desktop::is_window(hwnd) {
             tracing::info!(?kind, "settings: window closed while the browser started");
             let _ = controller.close();
             return Ok(false);
         }
         let webview = controller.webview()?;
+        laps.lap("webview");
         // Beside the client area until the page has drawn (`reveal`): the browser's window is
         // black until its first frame, and the page as it loads has built-in values, and its
         // dark colours in light mode for a frame. The host's own background shows meanwhile.
@@ -614,8 +1067,10 @@ impl SettingsHost {
         // was lost (207 px became 106) and its first frame could lack the navigation's last row.
         let (cw, ch) = self.window.client_size();
         controller.set_bounds(cw, 0, 2 * cw, ch)?;
+        laps.lap("bounds");
         // Transparent page over DWM Mica; opaque theme colour when Mica is unavailable.
         controller.set_default_background_color(page_background(mode, mica))?;
+        laps.lap("background");
         if let Ok(settings) = webview.settings() {
             let _ = settings.set_default_context_menus_enabled(false);
             let _ = settings.set_status_bar_enabled(false);
@@ -630,6 +1085,7 @@ impl SettingsHost {
             let _ = settings.set_dev_tools_enabled(dev_tools);
             tracing::debug!(dev_tools, "settings: browser keys off");
         }
+        laps.lap("settings");
 
         let mut registrations = Vec::new();
         {
@@ -642,6 +1098,15 @@ impl SettingsHost {
                 });
             })?);
         }
+        {
+            let queue = self.queue.clone();
+            registrations.push(webview.on_process_failed(move |args| {
+                if args.kind() == windows_webview::ProcessFailedKind::BrowserProcessExited {
+                    queue.push(Command::HostBrowserGone(hwnd));
+                }
+            })?);
+        }
+        laps.lap("message handler");
         // Tell the page whether it sits on Mica before it renders (opaque fallback class).
         let payload = pecofence_core::i18n::ui_payload()
             .to_string()
@@ -696,7 +1161,9 @@ impl SettingsHost {
             &format!("<html lang=\"zh-CN\" class=\"{}\">", classes.join(" ")),
             1,
         );
+        laps.lap("document");
         webview.navigate_to_string(&html)?;
+        laps.lap("navigation");
         let ms = self.opened.elapsed().as_millis() as u64;
         tracing::debug!(ms, "settings: page navigation submitted");
 
@@ -706,14 +1173,22 @@ impl SettingsHost {
         // already borrowed" (2 of 33 closes about 0.3 s after the window showed), so the
         // state gets the browser after them.
         let _ = controller.set_visible(true);
-        // The window took the keyboard when its frame was shown, before there was a page
-        // to hand it to (`WM_SETFOCUS`).
-        if desktop::foreground_window() == hwnd {
+        laps.lap("visible");
+        // The window took the keyboard when its frame was shown, before there was a page to
+        // hand it to (`WM_SETFOCUS`). The page gets it now, so that keys typed right after the
+        // window opened land in it; with the pointer on the title bar it gets it at `reveal`.
+        let put_off = pointer_on_frame(hwnd);
+        self.state.borrow_mut().focus_put_off = put_off;
+        if desktop::foreground_window() == hwnd && !put_off {
             let _ = controller.move_focus(windows_webview::MoveFocusReason::Programmatic);
         }
+        laps.lap("focus");
+        drop(setting_up);
         if !desktop::is_window(hwnd) {
             tracing::info!(?kind, "settings: window closed while its page was shown");
             let _ = controller.close();
+            laps.lap("close");
+            said(&laps, true);
             return Ok(false);
         }
         {
@@ -723,6 +1198,7 @@ impl SettingsHost {
         }
         self._registrations = registrations;
         window::set_timer(hwnd, REVEAL_TIMER, REVEAL_FALLBACK_MS);
+        said(&laps, false);
         Ok(true)
     }
 
@@ -745,7 +1221,7 @@ impl SettingsHost {
     /// The page says it has drawn what it was sent (`drawn`): its browser comes into the
     /// window, over the plain background the frame showed until now.
     pub fn reveal(&self) {
-        reveal(self.window.hwnd(), &self.state);
+        reveal(self.window.hwnd(), &self.state, &self.open);
     }
 
     /// 栅栏选项…: moves the window beside `fence` (screen px) on the fence's monitor, on the
@@ -907,7 +1383,7 @@ fn icon_stand_ins(html: &str, has: impl Fn(char) -> Option<bool>) -> (String, bo
 }
 
 /// Moves the browser's window from beside the client area into it (once).
-fn reveal(hwnd: HWND, state: &Rc<RefCell<HostState>>) {
+fn reveal(hwnd: HWND, state: &Rc<RefCell<HostState>>, open: &Cell<bool>) {
     // The state in use by a message being handled: the timer comes again.
     let Ok(mut s) = state.try_borrow_mut() else {
         return;
@@ -915,31 +1391,44 @@ fn reveal(hwnd: HWND, state: &Rc<RefCell<HostState>>) {
     window::kill_timer(hwnd, REVEAL_TIMER);
     // From here on the page has the keyboard and WebView2 hands Alt+F4 to the window.
     crate::double_ctrl::watch_close_key(hwnd, false);
-    if !std::mem::take(&mut s.parked) {
+    if !s.parked {
         return;
     }
-    // Asked to close while the page loaded: the load is over, the window goes now. Shown
-    // again meanwhile (the tray icon, a menu, the command line): it stays.
+    // Asked to close while the page loaded: the load is over, and what was asked for last
+    // decides. Closed: the window goes now. Opened again (the tray icon, a menu, the command
+    // line) and not closed again: it stays.
     if s.closing == Closing::Loading {
-        let reopened = desktop::is_visible(hwnd);
+        let reopened = open.get();
         s.closing = if reopened { Closing::No } else { Closing::Now };
-        drop(s);
         tracing::info!(
             reopened,
             "settings: the page is loaded; the window asked to close while it loaded goes now unless it was opened again"
         );
         if !reopened {
-            window::post_message(hwnd, msg::WM_CLOSE, 0, 0);
+            drop(s);
+            // Sent, not posted: no open can come between the wait's end and the window's.
+            window::send_message(hwnd, msg::WM_CLOSE, 0, 0);
             return;
         }
-    } else {
-        drop(s);
     }
+    s.parked = false;
+    drop(s);
     let (w, h) = window::client_size_of(hwnd);
     if let Some(c) = state.borrow().controller.as_ref() {
         let _ = c.set_bounds(0, 0, w, h);
     }
-    tracing::debug!(w, h, "settings: the browser's window moved into the frame");
+    // The keyboard goes to the page now when `load` put that off (`pointer_on_frame`): the
+    // page is loaded, and the hand-over is safe then (0 of 354 clicks on the close box right
+    // after it). A close that arrives inside the call waits for it (`setting_up`).
+    if std::mem::take(&mut state.borrow_mut().focus_put_off) && desktop::foreground_window() == hwnd
+    {
+        state.borrow_mut().setting_up = true;
+        let put_off = SettingUp(state.clone());
+        if let Some(c) = state.borrow().controller.as_ref() {
+            let _ = c.move_focus(windows_webview::MoveFocusReason::Programmatic);
+        }
+        drop(put_off);
+    }
 }
 
 /// The title bar and the browser's own background take `mode`. The state is not borrowed

@@ -26,7 +26,7 @@ cp "$DL"/pecofence-v*-x64-portable.zip "$OUT/portable.zip"
 # The CI build itself, for run.sh / suite.sh / run-hyperv.sh --bin: Defender's machine-learning
 # verdicts that take dev-box builds away now and then in the guests left it alone (2026-11-08).
 mkdir -p "$OUT/bin"
-unzip -o -q "$OUT/portable.zip" pecofence.exe pecofence-cli.exe pecofence-watchdog.exe WebView2Loader.dll -d "$OUT/bin"
+unzip -o -q "$OUT/portable.zip" pecofence.exe pecofence-cli.exe pecofence-watchdog.exe pecofence-shell.exe WebView2Loader.dll -d "$OUT/bin"
 gh release download "$OLD" -p '*-x64-setup.exe' -D "$DL" --clobber
 cp "$DL"/pecofence-"$OLD"-x64-setup.exe "$OUT/old-setup.exe"
 rm -r "$DL"

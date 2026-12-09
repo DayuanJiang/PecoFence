@@ -158,6 +158,27 @@ function ProbeLines() {
 }
 function ProbeCount() { return @(ProbeLines).Count }
 function ProbeWait($n, $sec = 6) { for ($i = 0; $i -lt $sec * 20; $i++) { if ((ProbeCount) -ge $n) { return $true }; Start-Sleep -Milliseconds 50 }; return $false }
+# PecoFence's part of an open is to hand it to a thread of its own at the click (its line
+# "launch: started on a thread of its own"); how long Windows then takes to start the program is
+# Windows' time: 60 ms as a rule, 3 to 6 s at times on a box just started. So a check that an
+# icon opens reads the hand-over from the log and waits up to 10 s for the program, and the time
+# is logged. LaunchMark before the clicks; LaunchClicked right after them when other steps come
+# before the wait; LaunchSeen waits for $want programs more and tells.
+function LaunchMark() {
+  $script:LaunchLines = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'launch: started on a thread of its own' }).Count
+  $script:LaunchProbes = ProbeCount; $script:LaunchAt = $null
+}
+function LaunchClicked() { $script:LaunchAt = [datetime]::UtcNow; $script:LaunchSw = [Diagnostics.Stopwatch]::StartNew() }
+function LaunchSeen([string]$what, [int]$want = 1) {
+  if (-not $script:LaunchAt) { LaunchClicked }
+  $came = ProbeWait ($script:LaunchProbes + $want) 10; $ms = $script:LaunchSw.ElapsedMilliseconds
+  $handed = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'launch: started on a thread of its own' } | Select-Object -Skip $script:LaunchLines)
+  $lag = $null
+  if ($handed.Count -ge 1 -and $handed[-1] -match '^(\S+Z)\s') { $lag = [math]::Round(([datetime]::Parse($Matches[1]).ToUniversalTime() - $script:LaunchAt).TotalMilliseconds) }
+  $said = "handed to a thread of its own $lag ms after the clicks were sent (lines $($handed.Count)); Windows started the program after $ms ms (came: $came)"
+  Log "$($what): $said"
+  return @{ ok = ($handed.Count -eq $want -and $lag -ne $null -and $lag -le 50); said = $said }
+}
 # What started since $n0: the arguments of each, in order.
 function Started($n0) { return @(ProbeLines | Select-Object -Skip $n0 | ForEach-Object { ($_ -split $TAB)[6] }) }
 function StartedIn($n0) { return @(ProbeLines | Select-Object -Skip $n0 | ForEach-Object { ($_ -split $TAB)[5] }) }
@@ -197,7 +218,8 @@ if ($UiScale) {
     return @([int]($wr.x + ($i % $cols) * $pitch + $pitch / 2), [int]($wr.y + (36 + 8) * $s + [math]::Floor($i / $cols) * 96 * $s + 32 * $s))
   }
 }
-function Boxes() { return @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -eq 'pecofence' }) }
+# The boxes PecoFence shows: its own questions, and 属性, which opens in a shell helper process.
+function Boxes() { return @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -in 'pecofence', 'pecofence-shell' }) }
 function CloseBoxes() { foreach ($d in @([W]::Tops('#32770'))) { [LW]::PostMessageW($d, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null } }
 $animWas = [Anim]::Get(); [Anim]::Set($true)
 CloseWindows
@@ -361,17 +383,17 @@ if ($Part -eq 'E') {
   KillProbes
   # a double-click on the same spot later opens what stands there
   Start-Sleep -Milliseconds 300
-  $n1 = ProbeCount; [LW]::Clicks($p0[0], $p0[1], 2, 30, 110, 0, 0, 0, 0) | Out-Null; ProbeWait ($n1 + 1) 3 | Out-Null
-  Check 'E a double-click on that spot a second later opens the file there' (((ProbeCount) - $n1) -eq 1) "started: '$(@(Started $n1) -join ' ; ')'"
+  $n1 = ProbeCount; LaunchMark; [LW]::Clicks($p0[0], $p0[1], 2, 30, 110, 0, 0, 0, 0) | Out-Null; $o = LaunchSeen 'E the double-click a second later'
+  Check 'E a double-click on that spot a second later opens the file there' ($o.ok -and ((ProbeCount) - $n1) -eq 1) "started: '$(@(Started $n1) -join ' ; ')'; $($o.said)"
   KillProbes
   # and a double-click on another icon right after going in opens it
   Pf fence up Docs | Out-Null; Start-Sleep -Milliseconds 900; DeskClick 1200 760; Start-Sleep -Milliseconds 500
   $p1 = CellPt Docs 1
-  $n2 = ProbeCount
+  $n2 = ProbeCount; LaunchMark
   [LW]::Clicks($p0[0], $p0[1], 2, 30, 110, 0, 0, 0, 0) | Out-Null
   [LW]::Settle = 60; [LW]::Clicks($p1[0], $p1[1], 2, 30, 110, 0, 0, 0, 0) | Out-Null; [LW]::Settle = 150
-  ProbeWait ($n2 + 1) 3 | Out-Null
-  Check 'E a double-click on another icon right after going in opens that one' ((@(Started $n2) -join ';') -eq '--id other') "started: '$(@(Started $n2) -join ' ; ')'"
+  $o = LaunchSeen 'E the double-click on another icon'
+  Check 'E a double-click on another icon right after going in opens that one' ($o.ok -and (@(Started $n2) -join ';') -eq '--id other') "started: '$(@(Started $n2) -join ' ; ')'; $($o.said)"
   Check 'E the log says which double-click was left out' (@(PfLogAll | Where-Object { $_ -match 'double-click on an icon ignored' }).Count -eq 1) "$(@(PfLogAll | Where-Object { $_ -match 'double-click on an icon ignored' }).Count) lines"
   KillProbes
 }
@@ -424,10 +446,23 @@ if ($Part -eq 'F') {
     CloseBoxes; Start-Sleep -Seconds 45
   }
   $n0 = ProbeCount
-  [LW]::Clicks($pq[0], $pq[1], 2, 40, 130, 0, 0, 0, 0) | Out-Null; ProbeWait ($n0 + 1) 3 | Out-Null
+  # PecoFence's part of the second open is to hand it to a thread of its own at the double-click
+  # (its line "launch: started on a thread of its own ... under_way=2"); how long Windows then
+  # takes to start the program is Windows' time: 60 ms as a rule, 5.9 s once while the first
+  # open waited for its computer. So the check reads the hand-over from the log, and the steps
+  # wait up to 10 s for the program and log how long it took.
+  $l0 = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'launch: started on a thread of its own' }).Count
+  [LW]::Clicks($pq[0], $pq[1], 2, 40, 130, 0, 0, 0, 0) | Out-Null
+  $c1 = [datetime]::UtcNow; $sw2 = [Diagnostics.Stopwatch]::StartNew()
+  $came = ProbeWait ($n0 + 1) 10; $cameMs = $sw2.ElapsedMilliseconds
   $other = (ProbeCount) - $n0
+  $handed = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'launch: started on a thread of its own' } | Select-Object -Skip $l0)
+  $lag = $null
+  if ($handed.Count -ge 1 -and $handed[0] -match '^(\S+Z)\s') { $lag = [math]::Round(([datetime]::Parse($Matches[1]).ToUniversalTime() - $c1).TotalMilliseconds) }
+  $meanwhile = ($handed.Count -eq 1 -and $handed[0] -match 'under_way=2' -and $lag -ne $null -and $lag -le 50)
+  Log "the second open: handed to a thread of its own $lag ms after the double-click was sent (below zero: before its second click was let go), lines $($handed.Count); Windows started the program after $cameMs ms (came: $came)"
   Check 'F while the shortcut waits for its computer the pointer is the "working in background" arrow' ($box -lt 0 -and @($seen | Where-Object { $_.what -match '^appstarting .* over PecoFence\.Fence ' }).Count -eq 4) ($tries -join ' | ')
-  Check 'F another icon opens meanwhile' ($other -eq 1) "started $other"
+  Check 'F another icon opens meanwhile' ($meanwhile -and $other -eq 1) "handed to a thread of its own $lag ms after the double-click (lines $($handed.Count)); started $other, after $cameMs ms"
   $box = -1
   while ([LW]::Ms($t0, [LW]::Q()) -lt 40000) { if (@(Boxes).Count) { $box = [math]::Round([LW]::Ms($t0, [LW]::Q())); break }; Start-Sleep -Milliseconds 200 }
   [G]::MoveTo($pq[0] + 3, $pq[1]); Start-Sleep -Milliseconds 300
@@ -456,9 +491,9 @@ if ($Part -eq 'G') {
   Check 'G the box belongs to PecoFence''s own window: no taskbar button of its own' ($box.Count -eq 1 -and $owner -ne [IntPtr]::Zero) "boxes $($box.Count), owner $owner ($(if ($owner -ne [IntPtr]::Zero) { [L]::Cls($owner) }))"
   Check 'G the box is in front' ($box.Count -eq 1 -and $front -eq $box[0]) "front: $(Fg)"
   # the fences work on while the box waits
-  $n0 = ProbeCount
-  [LW]::Clicks($pq[0], $pq[1], 2, 40, 130, 0, 0, 0, 0) | Out-Null; ProbeWait ($n0 + 1) 3 | Out-Null
-  Check 'G another icon opens while the box waits' (((ProbeCount) - $n0) -eq 1) "started $((ProbeCount) - $n0)"
+  $n0 = ProbeCount; LaunchMark
+  [LW]::Clicks($pq[0], $pq[1], 2, 40, 130, 0, 0, 0, 0) | Out-Null; $o = LaunchSeen 'G another icon while the box waits'
+  Check 'G another icon opens while the box waits' ($o.ok -and ((ProbeCount) - $n0) -eq 1) "started $((ProbeCount) - $n0); $($o.said)"
   CloseBoxes; Start-Sleep -Milliseconds 800
   Check 'G the box closes' (@(Boxes).Count -eq 0) "boxes $(@(Boxes).Count)"
   $PfAllowLogErrors = $true
@@ -497,15 +532,15 @@ if ($Part -eq 'P') {
     Case 'P a double-click: the icon stays still'
     $p = CellPt LT 1
     ParkMouse; Start-Sleep -Milliseconds 500
-    $n0 = ProbeCount
+    $n0 = ProbeCount; LaunchMark
     [LW]::WatchStart($p[0] - 40, $p[1] - 32, 80, 100)
-    [LW]::Settle = 60; $t0 = [LW]::Clicks($p[0], $p[1], 2, 40, 130, 0, 0, 0, 0); [LW]::Settle = 150
+    [LW]::Settle = 60; $t0 = [LW]::Clicks($p[0], $p[1], 2, 40, 130, 0, 0, 0, 0); [LW]::Settle = 150; LaunchClicked
     Start-Sleep -Milliseconds 340
     $ch = Changes $t0
     [LW]::Strip("$PfShots\P-strip.png", $t0, 20)
     ParkMouse
-    ProbeWait ($n0 + 1) 3 | Out-Null
-    Check 'P the double-click opens the program' (((ProbeCount) - $n0) -eq 1) "opened $((ProbeCount) - $n0)"
+    $o = LaunchSeen 'P the double-click'
+    Check 'P the double-click opens the program' ($o.ok -and ((ProbeCount) - $n0) -eq 1) "opened $((ProbeCount) - $n0); $($o.said)"
     Check 'P the icon''s place does not change from 0.17 to 0.32 s after the second press' (Still $ch) "changes of the icon's place after the second press (ms:pixels): $(ChText $ch)"
 
     Case 'P Enter on a selected icon: nothing in its place changes'
@@ -543,15 +578,15 @@ if ($Part -eq 'P') {
     $seen = PfWaitLog 'click to open setting changed' 4
     DeskClick | Out-Null
     $p = CellPt LT 1
-    $n0 = ProbeCount
+    $n0 = ProbeCount; LaunchMark
     [LW]::WatchStart($p[0] - 40, $p[1] - 32, 80, 100)
-    [LW]::Settle = 60; $t0 = [LW]::Clicks($p[0], $p[1], 1, 40, 0, 0, 0, 0, 0); [LW]::Settle = 150
+    [LW]::Settle = 60; $t0 = [LW]::Clicks($p[0], $p[1], 1, 40, 0, 0, 0, 0, 0); [LW]::Settle = 150; LaunchClicked
     Start-Sleep -Milliseconds 340
     $ch = Changes $t0
     ParkMouse
-    ProbeWait ($n0 + 1) 3 | Out-Null
+    $o = LaunchSeen 'P the single click'
     [Th]::SetSingleClick($false); Start-Sleep -Seconds 2
-    Check 'P one click opens the program and the icon''s place does not change from 0.17 to 0.32 s after it' ([bool]$seen -and (((ProbeCount) - $n0) -eq 1) -and (Still $ch)) "setting seen: $([bool]$seen); opened $((ProbeCount) - $n0); changes (ms:pixels): $(ChText $ch)"
+    Check 'P one click opens the program and the icon''s place does not change from 0.17 to 0.32 s after it' ([bool]$seen -and $o.ok -and (((ProbeCount) - $n0) -eq 1) -and (Still $ch)) "setting seen: $([bool]$seen); opened $((ProbeCount) - $n0); $($o.said); changes (ms:pixels): $(ChText $ch)"
   }
   KillProbes
 }

@@ -22,3 +22,13 @@
     SHQueryUserNotificationState
     QUERY_USER_NOTIFICATION_STATE
     QUNS_ACCEPTS_NOTIFICATIONS
+    // The package's signature (only a Store-signed package registers the sign-in task) and what
+    // started this process (the package's startup task or something else).
+    Windows.ApplicationModel.Package
+    Windows.ApplicationModel.IPackageStatics.Current
+    Windows.ApplicationModel.IPackage4.SignatureKind
+    Windows.ApplicationModel.PackageSignatureKind
+    Windows.ApplicationModel.AppInstance
+    Windows.ApplicationModel.IAppInstanceStatics.GetActivatedEventArgs
+    Windows.ApplicationModel.Activation.IActivatedEventArgs.Kind
+    Windows.ApplicationModel.Activation.ActivationKind

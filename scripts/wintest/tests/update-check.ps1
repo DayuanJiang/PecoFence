@@ -39,9 +39,18 @@ function Restart([string]$url = '', [switch]$Installer, [switch]$KeepNotices, [s
   [G]::MoveTo(700, 450)
 }
 function Since($re) { return @(Lines $re | Where-Object { $_.Length -gt 27 -and $_.Substring(0, 27) -ge $script:Since }) }
-# How many times it was logged since the restart (the share log has each line too, a few us apart).
-function Times($re) { return @(Since $re | ForEach-Object { $_.Substring(0, 23) } | Sort-Object -Unique).Count }
-function WaitLine($re, $sec = 20) { for ($i = 0; $i -lt $sec * 4; $i++) { $l = Since $re; if ($l.Count) { return $l[-1] }; Start-Sleep -Milliseconds 250 }; return $null }
+# How many times it was logged since the restart. The share log has each line too, a few us apart: two lines less
+# than a millisecond apart are one event (the first 23 characters of the two stamps differed when the event fell on
+# both sides of a millisecond, 42.542990 and 42.543010 in the release test of 0.5.6, and one check counted as two).
+function Times($re) {
+  $n = 0; $last = [DateTime]::MinValue
+  foreach ($t in @(Since $re | ForEach-Object { [DateTime]::Parse($_.Substring(0, 27), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) } | Sort-Object)) {
+    if (($t - $last).TotalMilliseconds -ge 1) { $n++ }
+    $last = $t
+  }
+  return $n
+}
+function WaitLine($re, $sec = 20) { for ($i = 0; $i -lt $sec * 4; $i++) { $l = @(Since $re); if ($l.Count) { return $l[-1] }; Start-Sleep -Milliseconds 250 }; return $null }
 function CardText($name) { $n = NoticeWin; if ($n -eq [IntPtr]::Zero) { return '' }; $r = Rect $n; return (OcrText $r.L $r.T ($r.R - $r.L) ($r.B - $r.T) $name) }
 # What Windows sends after a sleep (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC).
 function Resume() { $h = [G]::FindWindowW('PecoFence.Control', [NullString]::Value); $r = [IntPtr]::Zero; [G]::SendMessageTimeoutW($h, 0x218, [IntPtr]0x12, [IntPtr]0, 2, 5000, [ref]$r) | Out-Null }
@@ -50,6 +59,19 @@ function Record() { $j = Get-Content $script:Notices -Raw -ErrorAction SilentlyC
 
 Case 'setup'
 CloseWindows
+# The taskbar's window of hidden icons may stand open from the job before (Windows leaves it open, and in front, when
+# the program whose tray menu was used ends: 12 of 12 quits from the tray menu on a test box; open and no longer in
+# front after a run of this file, 2 of 3): the card would be shown above it and the steps' right-click on the icon
+# would land on the card (5 checks failed, on the code before the change of 2026-12-07 as well).
+$ov = [G]::FindWindowW('TopLevelWindowForOverflowXamlIsland', [NullString]::Value)
+if ($ov -ne [IntPtr]::Zero -and [G]::IsWindowVisible($ov)) {
+  # A click on the desktop leaves it open; its arrow on the taskbar closes it.
+  $bar = [Windows.Automation.AutomationElement]::FromHandle([G]::FindWindowW('Shell_TrayWnd', [NullString]::Value))
+  $arrow = @($bar.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) | Where-Object { $_.Current.Name -match 'hidden icons|chevron' -and (OnScreen $_) } | Select-Object -First 1
+  if ($arrow) { $r = $arrow.Current.BoundingRectangle; [G]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)); Start-Sleep -Milliseconds 800 }
+  [G]::MoveTo(700, 450)
+  Log "setup: the hidden icons' window stood open from the job before; its arrow was clicked: $([bool]$arrow); open now: $([G]::IsWindowVisible($ov))"
+}
 # The feed offers the build's version plus one patch.
 # The CLI says its version without the app (kit builds have no version resource).
 $v = [version]((& "$PfBin\pecofence-cli.exe" describe 2>$null | Out-String) | ConvertFrom-Json).cli

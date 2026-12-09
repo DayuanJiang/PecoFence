@@ -1,6 +1,7 @@
 use super::dnd::url_shortcut_base_name;
-use super::fileops::{foreground_after_progress, top_made};
 use super::items::{pasted_duplicates, pasted_to_select};
+use pecofence_platform::progress_front::{first_coming, foreground_after_progress};
+use pecofence_platform::shell::top_made;
 
 /// Files of one paste that arrive one after the other: a later one joins the pasted icons
 /// selected before, and nothing is selected (so nothing scrolls and no name box closes) while
@@ -1401,4 +1402,22 @@ fn a_fence_disabled_for_a_question_does_not_pass_the_foreground_to_the_desktop()
         Some(1)
     );
     assert_eq!(foreground_after_progress([gone, gone, gone]), None);
+}
+
+/// A progress window gives the foreground back the first time it comes to the front (hidden,
+/// at the operation's start). The second time Windows is showing it: a look in the
+/// milliseconds before it is on screen must not take it for a hidden one.
+#[test]
+fn a_progress_window_comes_to_the_front_for_the_first_time_once() {
+    let mut seen = Vec::new();
+    let all = |_: isize| true;
+    assert!(first_coming(&mut seen, 0x1a2b, all));
+    assert!(!first_coming(&mut seen, 0x1a2b, all));
+    // A second operation runs beside the first: each window counts for itself.
+    assert!(first_coming(&mut seen, 0x3c4d, all));
+    assert!(!first_coming(&mut seen, 0x1a2b, all));
+    assert!(!first_coming(&mut seen, 0x3c4d, all));
+    // The first operation is over and its window is gone: only the live one stays noted.
+    assert!(first_coming(&mut seen, 0x5e6f, |w| w != 0x1a2b));
+    assert_eq!(seen, vec![0x3c4d, 0x5e6f]);
 }

@@ -5,7 +5,8 @@
 # --fleet N            launches N boxes from the image for this run and terminates them at the
 #                      end (box.sh image, box.sh fleet). A line that fails there runs once more
 #                      on its box at once, as name~2: the boxes are gone afterwards, and on a
-#                      new box the first start of a program is slow.
+#                      new box the first start of a program is slow. For the same reason the
+#                      guard's limit for PecoFence's own start is 2 s there (GuardStartMs).
 # --bin / --debug-bin  the release and debug builds (default target/wintest-bin and
 #                      target/wintest-bin-debug: build.sh, build.sh --debug); give an older
 #                      release's folder to see which checks fail there.
@@ -61,6 +62,14 @@ grep -v -E '^\s*(#|$)' "$KIT/suite.txt" |
   SHELLEXT=$REPO/target/wintest-shellext
   if [[ "$opts" == *@shellext* && ! -f "$SHELLEXT/pf_shellext_fault.dll" ]]; then echo "$name	needs the test shell extension (build.sh)" >> "$OUT/skipped"; continue; fi
   opts=${opts//@shellext/$SHELLEXT}
+  # Steps that compare with the last release take it from the same folder: fetched once.
+  steps=$file; [[ "$opts" =~ --steps\ ([^\ ]+) ]] && steps=${BASH_REMATCH[1]}
+  if grep -q 'PfExtra\\last-release' "$KIT/tests/$steps" && [ ! -f "$SHELLEXT/last-release/pecofence.exe" ]; then
+    "$KIT/last-release.sh" > "$OUT/last-release.log" 2>&1 || { echo "$name	needs the last release (last-release.sh failed: last-release.log)" >> "$OUT/skipped"; continue; }
+  fi
+  # A line's --extra folder is written from the repository's root: the same folder wherever
+  # this script is called from.
+  if [[ "$opts" =~ (^|\ )--extra\ ([^/@\ ][^\ ]*) ]]; then opts=${opts/--extra ${BASH_REMATCH[2]}/--extra $REPO/${BASH_REMATCH[2]}}; fi
   line="$name	$where	$build	$file	${opts//@installers/$INST}"
   if [ "$where" = vm ] || { [ "$where" = ec2 ] && [ "$INVM" = 1 ]; }; then
     if [ -z "$VM" ]; then echo "$name	needs a guest (--vm)" >> "$OUT/skipped"; else echo "$line" >> "$OUT/queue-vm"; fi
@@ -75,19 +84,22 @@ pop() { flock "$1.lock" bash -c 'head -n 1 "$1"; sed -i 1d "$1"' _ "$1"; }
 run_one() {  # target name where build file opts
   local target=$1 name=$2 where=$3 build=$4 file=$5 opts=$6 bin=$BIN t=$(date +%s)
   [ "$build" = debug ] && bin=$DBIN
+  # A fleet box's disk fills from the image as it is read: PecoFence's first start took 1.46 s
+  # there once (0.2 to 0.45 s otherwise), over the guard's 1 s for a start.
+  local fleet=${FLEET:+--var GuardStartMs=2000}
   {
     case "$where" in
       unit) "$KIT/unit.sh" --box "$target" --out "$OUT/$name" ;;
-      resize) "$KIT/tests/free-placement.sh" --box "$target" $opts --bin "$bin" --out "$OUT/$name" ;;
+      resize) "$KIT/tests/free-placement.sh" --box "$target" $opts $fleet --bin "$bin" --out "$OUT/$name" ;;
       uac)
         # The steps' UAC prompts are ended from here: no program in pf's session can do it.
         "$KIT/uac.sh" answer "$target" Escape 1200 > "$OUT/$name.uac.txt" 2>&1 &
         local answer=$!
-        "$KIT/run.sh" --box "$target" --bin "$bin" --out "$OUT/$name" $opts "$KIT/tests/$file"
+        "$KIT/run.sh" --box "$target" --bin "$bin" --out "$OUT/$name" $fleet $opts "$KIT/tests/$file"
         kill "$answer" 2>/dev/null ;;
       vm|ec2)
         if [[ "$target" == ec2-* ]]; then
-          "$KIT/run.sh" --box "$target" --bin "$bin" --out "$OUT/$name" $opts "$KIT/tests/$file"
+          "$KIT/run.sh" --box "$target" --bin "$bin" --out "$OUT/$name" $fleet $opts "$KIT/tests/$file"
         else
           "$KIT/hyperv/run-hyperv.sh" --vm "$target" --bin "$bin" --out "$OUT/$name" $opts "$KIT/tests/$file"
         fi ;;

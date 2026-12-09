@@ -136,6 +136,7 @@ impl FenceWindow {
             tab_settle: None,
             drop_tab: None,
             drag_peek_armed: false,
+            drag_tab_switch: None,
             rbutton_press: None,
             renaming: None,
             title_renaming: false,
@@ -190,6 +191,7 @@ impl FenceWindow {
             suppress_dblclk: false,
             dblclk_blank: false,
             item_dblclk: None,
+            item_press: None,
             navigated_at: None,
             navigate_folders: false,
             portal_folder: None,
@@ -227,6 +229,10 @@ impl FenceWindow {
             script_scroll: ScriptScrollState::default(),
             quiet_glide: false,
             script_images: Vec::new(),
+            script_decoding: Vec::new(),
+            script_decoded: Default::default(),
+            script_wanted: None,
+            script_serial: 0,
             script_fades: Fades::new(motion::FASTER, motion::FASTER, Curve::Linear),
             script_footer_form: "full",
             note_box_hover: None,
@@ -349,6 +355,7 @@ impl FenceWindow {
             expand_upward,
             row_bottom,
             anim_upward: row_bottom,
+            once: std::cell::Cell::new(None),
             backdrop_override: None,
             opacity: 1.0,
             desktop: None,
@@ -543,6 +550,7 @@ impl FenceWindow {
             v.retired = true;
             // A dying window is not ticked any more: freeze motion in flight and stop the
             // hover-peek timers instead of leaving them to fire into a fading window.
+            v.height_step_dropped();
             v.roll_anim = None;
             v.height_anim = None;
             window::kill_timer(hwnd, TIMER_PEEK_OPEN);
@@ -572,7 +580,16 @@ impl FenceWindow {
             // moment's look, not a place the layout, the other fences or a save may use.
             return r;
         }
-        self.window.window_rect()
+        // The part that shows, where a height animation keeps the window larger meanwhile.
+        let mut r = self.window.window_rect();
+        if let Ok(guard) = self.view.try_borrow()
+            && let Some((h, _)) = guard
+                .as_ref()
+                .and_then(|v| v.behavior.step_height(self.hwnd()))
+        {
+            r.bottom = r.top + h;
+        }
+        r
     }
 
     /// The app has given the window a place it is not at yet: a display change's move that
@@ -887,6 +904,8 @@ impl FenceWindow {
         let cur = self.window.window_rect();
         let hwnd = self.hwnd();
         let deferred = self.view.borrow_mut().as_mut().is_some_and(|v| {
+            // This placement gives the window its size.
+            v.behavior.set_step_height(hwnd, None);
             v.height_anim = None;
             // The height glide an icon size step waited for is over: its "selection back in
             // view" does not wait for some later glide.
@@ -936,6 +955,8 @@ impl FenceWindow {
                 v.apply_dpi(dpi);
             }
             v.finish_content_swap_now();
+            // This placement gives the window its size.
+            v.behavior.set_step_height(hwnd, None);
             v.roll_anim = None;
             v.height_anim = None;
             v.peeking = false;
@@ -1205,8 +1226,16 @@ impl FenceWindow {
                 return;
             };
             let before = v.scroll_target();
+            let stood = v.scroll_y;
             if !v.rolled_up && !v.mouse_inside {
                 v.scroll_into_view(i, true);
+            }
+            // With Windows' animations off the scroll is there at once and no frame of a glide
+            // draws it: the fence went on showing the rows it stood at until something else
+            // drew it (a fence sorted by date, scrolled down, with a new first file).
+            let at_once = v.scroll_anim.is_none() && v.scroll_y != stood;
+            if at_once {
+                let _ = v.redraw_content();
             }
             let to = v.scroll_target();
             if to != before || v.rolled_up || v.mouse_inside {
@@ -1217,6 +1246,7 @@ impl FenceWindow {
                     pointer_on_fence = v.mouse_inside,
                     from = before,
                     to,
+                    at_once,
                     "new icon in a fence: scrolled into view unless the fence is rolled up or under the pointer"
                 );
             }
@@ -2206,6 +2236,15 @@ impl FenceWindow {
         });
     }
 
+    /// 脚本栅栏: before new rows of fence `fence` are shown, their bigger pictures go to a
+    /// worker thread. Some: `Command::ScriptPicturesReady` with this number follows when they
+    /// are decoded; None: nothing to wait for (`FenceViewState::prepare_script_pictures`).
+    pub fn prepare_script_pictures(&self, fence: FenceId, rows: &[ScriptRowView]) -> Option<u32> {
+        let mut serial = None;
+        self.with_view(|v| serial = v.prepare_script_pictures(fence, rows));
+        serial
+    }
+
     /// 文字大小 of the note or script fence shown (0 to 3, 1 = normal).
     pub fn set_text_size(&self, size: u8) {
         self.with_view(|v| {
@@ -2957,6 +2996,14 @@ impl FenceWindow {
         let mut any = false;
         self.with_view(|v| any = v.band_desktop_items(band));
         any
+    }
+
+    /// 像桌面一样排列: whether `rect` (screen px) touches an icon or its name. Selects nothing.
+    pub fn desktop_icon_under(&self, rect: RECT) -> bool {
+        self.view
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| !v.desktop_items_touched(rect).is_empty())
     }
 
     /// The rectangle is done; returns how many icons are selected now.

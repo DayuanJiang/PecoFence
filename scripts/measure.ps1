@@ -5,7 +5,8 @@
 #   scripts/measure.ps1 -Launch         # start target/release/pecofence.exe first, then sample
 #
 # Reports Private WS / Working Set / Commit (Private Bytes), CPU % (process, all cores), GDI and
-# USER handle counts, thread count, plus the watchdog's footprint. Budgets from the plan:
+# USER handle counts, thread count, plus the watchdog's footprint and that of the shell helper
+# (pecofence-shell.exe: the menu helper and any single-shot process). Budgets from the plan:
 # idle Private WS < 40 MB, idle CPU < 0.5 %.
 param(
     [int]$Seconds = 30,
@@ -51,6 +52,7 @@ function Sample($proc) {
 $main = Get-Process -Name pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $main) { throw "pecofence.exe is not running (use -Launch)" }
 $dog = Get-Process -Name pecofence-watchdog -ErrorAction SilentlyContinue | Select-Object -First 1
+$shell = @(Get-Process -Name pecofence-shell -ErrorAction SilentlyContinue)
 $cores = [Environment]::ProcessorCount
 
 $rows = @()
@@ -86,6 +88,9 @@ $summary = [pscustomobject]@{
     GDI_Max = ($rows | Measure-Object GDI -Maximum).Maximum
     USER_Max = ($rows | Measure-Object USER -Maximum).Maximum
     Watchdog_PrivateWS_MB = if ($dog) { [math]::Round($dog.PrivateMemorySize64 / 1MB, 1) } else { $null }
+    # Other programs' menu extensions live in the helper: its memory is what they take.
+    ShellHelper_Count = $shell.Count
+    ShellHelper_PrivateWS_MB = [math]::Round((($shell | ForEach-Object { PrivateWorkingSet $_.Id }) | Measure-Object -Sum).Sum, 1)
     Exe_KB = [math]::Round((Get-Item $main.Path).Length / 1KB)
 }
 Write-Host "summary:"

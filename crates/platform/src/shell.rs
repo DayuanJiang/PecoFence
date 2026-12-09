@@ -2,6 +2,7 @@
 
 use crate::bindings::*;
 use crate::wide::to_wide;
+use pecofence_ipc::shell::FilesRequest;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -17,6 +18,9 @@ const FOLDERID_PICTURES: GUID = GUID::from_u128(0x33E28130_4E1E_4676_835A_98395C
 // FOLDERID_Screenshots / FOLDERID_Recent (KnownFolders.h).
 const FOLDERID_SCREENSHOTS: GUID = GUID::from_u128(0xB7BEDE81_DF94_4682_A7D8_57A52620B86F);
 const FOLDERID_RECENT: GUID = GUID::from_u128(0xAE50C081_EBD2_438A_8655_8A092E34987A);
+// FOLDERID_RoamingAppData / FOLDERID_LocalAppData (KnownFolders.h).
+const FOLDERID_ROAMING_APP_DATA: GUID = GUID::from_u128(0x3EB685DB_65F9_4CF6_A03A_E3EF65729F3D);
+const FOLDERID_LOCAL_APP_DATA: GUID = GUID::from_u128(0xF1B32785_6FBA_4FCF_9D55_7B8E7F157091);
 
 pub(crate) fn take_string(pwstr: PWSTR) -> String {
     if pwstr.is_null() {
@@ -31,10 +35,56 @@ pub(crate) fn take_string(pwstr: PWSTR) -> String {
 }
 
 fn known_folder(id: &GUID) -> Option<PathBuf> {
+    known_folder_or_error(id).ok()
+}
+
+/// [`known_folder`], with Windows' reason when it names none.
+fn known_folder_or_error(id: &GUID) -> Result<PathBuf> {
     // SAFETY: plain FFI call; result freed by take_string.
-    let p = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?;
+    let p = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }?;
     let s = take_string(p);
-    (!s.is_empty()).then(|| PathBuf::from(s))
+    if s.is_empty() {
+        return Err(E_FAIL.into());
+    }
+    Ok(PathBuf::from(s))
+}
+
+/// How an application data folder was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppDataFrom {
+    /// The environment variable (`APPDATA`, `LOCALAPPDATA`), as every version before 0.5.6.
+    Env,
+    /// Windows named it: the process was started without the variable.
+    KnownFolder,
+}
+
+/// The folder the environment variable names; without the variable (or with an empty one) the
+/// folder `known` gives, or its error.
+fn env_or_known<E>(
+    env: Option<std::ffi::OsString>,
+    known: impl FnOnce() -> std::result::Result<PathBuf, E>,
+) -> std::result::Result<(PathBuf, AppDataFrom), E> {
+    match env.filter(|value| !value.is_empty()) {
+        Some(value) => Ok((PathBuf::from(value), AppDataFrom::Env)),
+        None => known().map(|dir| (dir, AppDataFrom::KnownFolder)),
+    }
+}
+
+/// The user's roaming application data folder (`%APPDATA%`), where the configuration lives.
+/// A process started without `APPDATA` in its environment asks Windows for the folder; the
+/// error is Windows' when it names none either.
+pub fn roaming_app_data() -> Result<(PathBuf, AppDataFrom)> {
+    env_or_known(std::env::var_os("APPDATA"), || {
+        known_folder_or_error(&FOLDERID_ROAMING_APP_DATA)
+    })
+}
+
+/// The user's local application data folder (`%LOCALAPPDATA%`), found as
+/// [`roaming_app_data`] is: the logs, the icon marker, WebView2's profiles.
+pub fn local_app_data() -> Result<(PathBuf, AppDataFrom)> {
+    env_or_known(std::env::var_os("LOCALAPPDATA"), || {
+        known_folder_or_error(&FOLDERID_LOCAL_APP_DATA)
+    })
 }
 
 /// The user's Desktop folder (may be redirected, e.g. OneDrive).
@@ -463,6 +513,11 @@ pub fn recycle_bin_has_items_now(wait: std::time::Duration) -> Option<bool> {
 /// Empties the Recycle Bin of every drive, with Windows' own confirmation, progress and sound.
 /// Blocks until it is done: call it off the UI thread.
 pub fn empty_recycle_bin(owner: Option<HWND>) -> Result<bool> {
+    // Windows loads the copy hooks of other programs for it (measured with a folder in the
+    // bin): in `pecofence.exe` the helper does it.
+    if let Some(done) = files_outside("empty", &[], "", false, false, owner) {
+        return done.result;
+    }
     // SAFETY: plain FFI call; no root path means every drive.
     unsafe { SHEmptyRecycleBinW(owner, PCWSTR::null(), 0) }.ok()?;
     Ok(true)
@@ -1553,6 +1608,124 @@ pub fn move_to_folder(paths: &[PathBuf], dest: &Path, owner: Option<HWND>) -> Re
 /// sink: its path and its creation time as read at that moment.
 pub type MadeItem = (PathBuf, Option<std::time::SystemTime>);
 
+/// Of the items a copy reported, the ones it was asked to make: what a copied folder holds is
+/// reported too (under the folder's own path) and is no copy of its own. Told by the reported
+/// paths alone, however the destination folder is spelled.
+pub fn top_made(items: Vec<MadeItem>) -> Vec<MadeItem> {
+    // An item is under another one when a folder above it is in the list too: a look-up per
+    // folder above it. (Each item against every other: the reports of 2,000 duplicated files
+    // took 3.2 s on the UI thread, those of 10,000 kept it for 43 s at a stretch.)
+    let keep: Vec<bool> = {
+        let all: std::collections::HashSet<&Path> =
+            items.iter().map(|(p, _)| p.as_path()).collect();
+        (items.iter())
+            .map(|(p, _)| !p.ancestors().skip(1).any(|above| all.contains(above)))
+            .collect()
+    };
+    (items.into_iter().zip(keep))
+        .filter_map(|(item, keep)| keep.then_some(item))
+        .collect()
+}
+
+/// How a file operation ended that the helper process ran: what the function that asked
+/// returns, whether an item went into the Recycle Bin, and the items it wrote at the
+/// destination (the ones it was asked to make).
+pub struct FilesDone {
+    pub result: Result<bool>,
+    pub recycled: bool,
+    pub made: Vec<MadeItem>,
+}
+
+/// Has the helper process run a [`FilesRequest`] and waits for it; the window is the one that
+/// owned Windows' boxes. `None`: the process could not be created, nothing was asked of it.
+pub type FilesOutside = Box<dyn Fn(&FilesRequest, Option<HWND>) -> Option<FilesDone> + Send + Sync>;
+static FILES_OUTSIDE: std::sync::OnceLock<FilesOutside> = std::sync::OnceLock::new();
+
+/// `pecofence.exe` at its start: from here on a copy, move, delete, recycle or rename of a
+/// folder runs in the helper process (`pecofence-shell.exe --verb files`). Windows asks other
+/// programs' copy hooks about a folder inside the process that runs the operation; one that
+/// crashes or hangs there takes the helper, and PecoFence stays. The helper sets nothing and
+/// runs the operation itself.
+pub fn set_files_outside(run: FilesOutside) {
+    let _ = FILES_OUTSIDE.set(run);
+}
+
+/// The error of an operation whose helper process ended, or was ended, without its answer:
+/// what it did is not known.
+pub const E_HELPER_LOST: HRESULT = HRESULT(0xA004_0001_u32 as i32);
+
+/// The five file operations below begin here. `Some`: the helper ran it (`set_files_outside`
+/// was called and a source is a folder, or a link or junction to one). `None`: it runs in
+/// this process, as every operation on files alone does: those ask no copy hook (measured)
+/// and are the most frequent.
+fn files_outside(
+    verb: &str,
+    sources: &[&Path],
+    to: &str,
+    flag: bool,
+    record_undo: bool,
+    owner: Option<HWND>,
+) -> Option<FilesDone> {
+    let run = FILES_OUTSIDE.get()?;
+    // `is_dir` follows a link and a junction. The Recycle Bin (no source) may hold folders.
+    if !sources.is_empty() && !sources.iter().any(|p| p.is_dir()) {
+        return None;
+    }
+    let (x, y) = owner.map_or((0, 0), |h| {
+        let r = crate::window::window_rect(h);
+        ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    });
+    let request = FilesRequest {
+        version: pecofence_ipc::shell::VERSION,
+        verb: verb.into(),
+        sources: sources
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+        to: to.into(),
+        flag,
+        record_undo,
+        x,
+        y,
+        front: crate::desktop::foreground_window().0 as i64,
+    };
+    run(&request, owner)
+}
+
+/// What the helper process does with a [`FilesRequest`]: the operation, by the function of
+/// this file that `pecofence.exe` was in. `owner` owns Windows' boxes.
+pub fn run_files(request: &FilesRequest, owner: HWND) -> FilesDone {
+    let sources: Vec<PathBuf> = request.sources.iter().map(PathBuf::from).collect();
+    let made = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recycled = std::sync::Arc::new(AtomicBool::new(false));
+    let first = sources
+        .first()
+        .map(PathBuf::as_path)
+        .unwrap_or(Path::new(""));
+    let result = match request.verb.as_str() {
+        verb @ ("copy" | "move") => transfer_to_folder(
+            &sources,
+            Path::new(&request.to),
+            Some(owner),
+            verb == "copy",
+            request.flag,
+            request.record_undo,
+            Some(&made),
+        ),
+        "delete" => delete_items(&sources, Some(owner), request.flag, &recycled),
+        "recycle" => recycle_only(first, request.record_undo).map(|()| true),
+        "rename" => rename_with_prompt(first, &request.to, Some(owner)),
+        "empty" => empty_recycle_bin(Some(owner)),
+        _ => Err(E_FAIL.into()),
+    };
+    let made = made.lock().map(|mut m| std::mem::take(&mut *m));
+    FilesDone {
+        result,
+        recycled: recycled.load(Ordering::Relaxed),
+        made: top_made(made.unwrap_or_default()),
+    }
+}
+
 /// One shell file operation (`IFileOperation`, with undo and the shell's own conflict /
 /// progress UI): moves or copies `paths` into `dest`. Blocks until it finishes — callers on
 /// the UI thread run it on a worker thread with its own STA (the operation takes hundreds of
@@ -1572,6 +1745,15 @@ pub fn transfer_to_folder(
 ) -> Result<bool> {
     if paths.is_empty() {
         return Ok(true);
+    }
+    let sources: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let (verb, to) = (if copy { "copy" } else { "move" }, dest.to_string_lossy());
+    if let Some(done) = files_outside(verb, &sources, &to, rename_on_collision, record_undo, owner)
+    {
+        if let Some(mut list) = made.and_then(|m| m.lock().ok()) {
+            list.extend(done.made);
+        }
+        return done.result;
     }
     // SAFETY: COM calls on objects created here; the caller's thread has COM initialized.
     unsafe {
@@ -1669,6 +1851,9 @@ pub fn recycle_quietly(path: &Path) -> Result<()> {
 fn recycle_only(path: &Path, record_undo: bool) -> Result<()> {
     const FOFX_RECYCLEONDELETE: u32 = 0x0008_0000;
     const FOF_NOERRORUI: u32 = 0x0400;
+    if let Some(done) = files_outside("recycle", &[path], "", false, record_undo, None) {
+        return done.result.map(|_| ());
+    }
     let mut flags = (FOF_NOCONFIRMATION | FOF_SILENT) as u32;
     if record_undo {
         flags |= FOF_ALLOWUNDO as u32;
@@ -1977,6 +2162,11 @@ pub fn delete_items(
     const FOFX_RECYCLEONDELETE: u32 = 0x0008_0000;
     // Ask before an item that does not fit the bin is deleted for good, as Explorer does.
     const FOF_WANTNUKEWARNING: u32 = 0x4000;
+    let sources: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    if let Some(done) = files_outside("delete", &sources, "", permanent, !permanent, owner) {
+        recycled.store(done.recycled, Ordering::Relaxed);
+        return done.result;
+    }
     // SAFETY: COM calls on objects created here; the caller's thread has COM initialized.
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL as u32)?;
@@ -2085,6 +2275,9 @@ const E_CANCELLED: windows_core::HRESULT = windows_core::HRESULT(0x8007_04C7_u32
 /// administrator-permission prompt. Blocks like [`transfer_to_folder`]; returns false when
 /// the user cancelled.
 pub fn rename_with_prompt(path: &Path, new_name: &str, owner: Option<HWND>) -> Result<bool> {
+    if let Some(done) = files_outside("rename", &[path], new_name, false, true, owner) {
+        return done.result;
+    }
     let name = to_wide(new_name);
     // SAFETY: COM calls on objects created here; the caller's thread has COM initialized and
     // `name` outlives the operation.
@@ -2251,36 +2444,31 @@ fn has_runas_verb(path: &Path) -> bool {
     }
 }
 
-/// Whether Windows can start `path` with its "runas" verb, for the files Explorer's own menu
-/// offers "Run as administrator" for: a file whose type has that verb (see [`has_runas_verb`]),
-/// a shortcut to such a file, or a shortcut to a packaged app (AppsFolder/MSIX) that offers it.
-/// Reading a shortcut's target reads the link file.
-pub fn can_run_as_admin(path: &Path) -> bool {
+/// Whether Windows can start `path` with its "runas" verb, as far as that is decided without a
+/// menu: a file whose type has the verb (see [`has_runas_verb`]: the files Explorer's own menu
+/// offers "Run as administrator" for), or a shortcut to such a file. Reading a shortcut's target
+/// reads the link file; one that is only online is not read (reading it would download it, on
+/// the UI thread that builds the menu). Whether a shortcut to a packaged app
+/// ([`is_app_shortcut`]) may be elevated is not answered here: that app's own menu decides it
+/// (Windows Terminal can, many Store apps cannot), and `pecofence.exe` reads it from the verbs
+/// of the menu the shell helper built.
+pub fn can_run_as_admin_file(path: &Path) -> bool {
     has_runas_verb(path)
         || (path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
-            // A shortcut that is only online is not read: reading it would download it, on the
-            // UI thread that builds the menu (as `shortcut_tip` refuses to).
             && file_attributes(path) & ATTRS_NOT_HERE == 0
-            && (shortcut_target_expanded(path).is_some_and(|t| has_runas_verb(&t))
-                // A packaged app's shortcut has no file target: it points at a shell item whose
-                // own menu decides whether it may be elevated (Windows Terminal can, many UWP
-                // apps cannot), so the verb is read, never assumed.
-                || shortcut_elevatable_app(path)))
+            && shortcut_target_expanded(path).is_some_and(|t| has_runas_verb(&t)))
 }
 
-/// True when `path` is a packaged-app shortcut (no file-system target, an AppsFolder id list
-/// instead) whose shell item offers the "runas" verb. Builds the item's context menu once with
-/// `CMF_OPTIMIZEFORINVOKE` and reads its verbs; it is never shown.
-fn shortcut_elevatable_app(path: &Path) -> bool {
+/// True when `path` is a shortcut to a packaged app: no file target, an item of the AppsFolder
+/// instead. Reads the link file; no menu extension is loaded for it.
+pub fn is_app_shortcut(path: &Path) -> bool {
     match shortcut_app_idlist(path) {
         Some(pidl) => {
-            let ok = crate::shell_menu::ShellContextMenu::for_idlist(pidl)
-                .is_ok_and(|m| m.has_verb("runas"));
             // SAFETY: the id list came from `GetIDList` and is freed once.
             unsafe { ILFree(Some(pidl)) };
-            ok
+            true
         }
         None => false,
     }
@@ -2319,36 +2507,39 @@ pub fn is_user_cancelled(error: &windows_core::Error) -> bool {
 /// through UAC, and a refused prompt fails with [`is_user_cancelled`]'s code.
 ///
 /// A `.lnk` to a file is resolved first, so its target starts with the shortcut's own arguments
-/// and working directory, as Explorer's "Run as administrator" on that shortcut does; the shell's
-/// id-list form would hand the link to its own menu handler instead. A `.lnk` to a packaged app
-/// (no file target) is elevated through that app's own shell menu "runas" verb, which is where
-/// Explorer's own entry comes from. Any other file starts by its path, in its own folder.
+/// and working directory, as Explorer's "Run as administrator" on that shortcut does; any other
+/// file starts by its path, in its own folder. No file goes in as its id list
+/// ([`shell_execute`]): the shell asks the item's menu for the verb then and loads every menu
+/// extension into this process. A shortcut to a packaged app ([`is_app_shortcut`]) has no other
+/// way than that menu, so the shell helper starts it in a process of its own
+/// ([`run_app_shortcut_as_admin`]).
 ///
-/// No file goes in as its id list ([`shell_execute`]): the shell asks the item's menu for the verb
-/// then and loads every menu extension into this process, also on a PC where the Windows part of
-/// the item menus is off because one of them ended an earlier run.
-///
-/// `Ok` names the way taken, for the log: `shortcut target`, `packaged app` or `file`.
-pub fn run_as_admin(path: &Path, owner: Option<HWND>) -> Result<&'static str> {
+/// `Ok` names the way taken, for the log: `shortcut target` or `file`.
+pub fn run_as_admin_file(path: &Path, owner: Option<HWND>) -> Result<&'static str> {
     if let Some((target, arguments, directory)) = shortcut_launch_info(path, owner)? {
         return execute_elevated(&target, arguments.as_deref(), directory.as_deref(), owner)
             .map(|()| "shortcut target");
     }
-    if let Some(pidl) = shortcut_app_idlist(path) {
-        let result = run_as_admin_idlist(pidl, owner);
-        // SAFETY: the id list came from `GetIDList` and is freed once.
-        unsafe { ILFree(Some(pidl)) };
-        return result.map(|()| "packaged app");
-    }
     execute_elevated(path, None, path.parent(), owner).map(|()| "file")
 }
 
-/// Invokes the "runas" verb of the shell item `pidl` names (a packaged app in the AppsFolder),
-/// the way Explorer's "Run as administrator" on that app does. A refused UAC prompt comes back as
-/// [`is_user_cancelled`]'s code, as elsewhere.
-fn run_as_admin_idlist(pidl: *const ITEMIDLIST, owner: Option<HWND>) -> Result<()> {
-    let menu = crate::shell_menu::ShellContextMenu::for_idlist(pidl)?;
-    menu.invoke_verb("runas", owner.unwrap_or_default(), POINT::default(), false)
+/// 以管理员身份运行 for a shortcut to a packaged app, as the shell helper runs it in a process
+/// of its own: the "runas" verb of the app's own menu, which loads every menu extension.
+/// `Ok(false)`: `path` is no such shortcut, or the app does not offer the verb (it cannot be
+/// elevated). A refused UAC prompt is an error with [`is_user_cancelled`]'s code.
+pub fn run_app_shortcut_as_admin(path: &Path, owner: HWND, at: POINT) -> Result<bool> {
+    let Some(pidl) = shortcut_app_idlist(path) else {
+        return Ok(false);
+    };
+    let ran = crate::shell_menu::ShellContextMenu::for_idlist(pidl).and_then(|menu| {
+        if !menu.has_verb("runas") {
+            return Ok(false);
+        }
+        menu.invoke_verb("runas", owner, at, false).map(|()| true)
+    });
+    // SAFETY: the id list came from `GetIDList` and is freed once.
+    unsafe { ILFree(Some(pidl)) };
+    ran
 }
 
 /// `runas` on a file by its path, with the arguments and working directory a shortcut keeps. For
@@ -2383,7 +2574,7 @@ fn execute_elevated(
     unsafe { ShellExecuteExW(&mut info) }.ok()
 }
 
-/// What a shortcut starts, for [`run_as_admin`]: its target (environment variables expanded),
+/// What a shortcut starts, for [`run_as_admin_file`]: its target (environment variables expanded),
 /// its command-line arguments and its working directory. None for a file that is no `.lnk` or
 /// cannot be read as one.
 ///
@@ -2514,6 +2705,73 @@ pub fn show_properties_sheet(path: &Path, owner: HWND) -> bool {
     // SAFETY: the string is NUL-terminated and outlives the call.
     unsafe { SHObjectProperties(owner, SHOP_FILEPATH, PCWSTR(file.as_ptr()), PCWSTR::null()) }
         .as_bool()
+}
+
+/// Opens 属性 for `paths` at the screen point `at`, as the shell helper does in a process of
+/// its own. The items go to Windows as a data object that carries the point ("Shell Object
+/// Offsets"), which is how the `properties` verb of a menu hands on its invoke point: the
+/// sheet's top left is at the point, moved into the work area where it would not fit, the
+/// place PecoFence's sheets had when the verb ran in its own process. The items' menu is not
+/// built, so of other programs only property sheet pages are loaded. The sheet runs on a
+/// thread of Windows and takes no count on the process reference. A sheet of the same items
+/// that is open already comes to the front where it is, and nothing else opens.
+///
+/// This PC and Network have no sheet: their 属性 is a window of another program, and only
+/// [`show_properties_sheet`] opens it (the way above shows Windows' box "not available").
+/// False when Windows could not be asked.
+pub fn show_properties(paths: &[&Path], owner: HWND, at: POINT) -> bool {
+    windows_core::link!("shell32.dll" "system" fn SHMultiFileProperties(data: *mut core::ffi::c_void, flags: u32) -> windows_core::HRESULT);
+    static OFFSETS: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+    // `SFGAO_FILESYSTEM`: the user's folder among the desktop's own icons is a folder.
+    let on_disk = |path: &Path| {
+        let asked = shell_item(path).and_then(|item| {
+            // SAFETY: COM call on a live item.
+            unsafe { item.GetAttributes(SFGAOF(0x4000_0000)) }
+        });
+        asked.is_ok_and(|have| have.0 != 0)
+    };
+    if let [one] = paths
+        && is_namespace_path(one)
+        && !is_recycle_bin_path(one)
+        && !on_disk(one)
+    {
+        return show_properties_sheet(one, owner);
+    }
+    let pidls = crate::shell_menu::id_lists_for(paths);
+    // Windows makes the sheet, and the hidden window that places it, on a thread that knows
+    // the system's DPI only, whatever this program is, and reads the point as that thread has
+    // the screen. On a monitor of another scale our point names another place there: the
+    // sheet stood 1.2 times as far from the screen's corner on a monitor of 125 % beside a
+    // primary of 150 %, or at the primary's edge where that place was on no monitor.
+    let (px, py) = (at.x, at.y);
+    let (x, y) = crate::monitors::point_for_system_aware_thread(px, py).unwrap_or((px, py));
+    tracing::info!(
+        px,
+        py,
+        x,
+        y,
+        "properties: the point as the sheet's thread has it"
+    );
+    // The point, then each item's place relative to it (none: all at the point).
+    let mut points = [x.to_le_bytes(), y.to_le_bytes()].concat();
+    points.resize(8 * (pidls.len() + 1), 0);
+    // SAFETY: the array copies the id lists, which are freed once below; the data object
+    // lives until the call returns.
+    unsafe {
+        let data = SHCreateShellItemArrayFromIDLists(&pidls)
+            .and_then(|items| items.BindToHandler::<_, IDataObject>(None, &BHID_DataObject));
+        for pidl in pidls {
+            ILFree(Some(pidl));
+        }
+        data.is_ok_and(|data| {
+            let format = crate::dragdrop::registered_format("Shell Object Offsets", &OFFSETS);
+            let format = crate::dragdrop::hglobal_format(format);
+            if let Err(e) = crate::dragdrop::set_hglobal(&data, &format, &points) {
+                tracing::warn!(error = %e, "properties: no point for the sheet, Windows places it");
+            }
+            SHMultiFileProperties(data.as_raw(), 0).is_ok()
+        })
+    }
 }
 
 /// Windows classes files of this extension (without the dot) as dangerous to open: programs,
@@ -2686,6 +2944,66 @@ pub fn url_shortcut_target(path: &Path) -> Option<String> {
     let text = url_file_text(path)?;
     text.lines()
         .find_map(|l| l.strip_prefix("URL=").map(|u| u.trim().to_string()))
+}
+
+#[cfg(test)]
+mod app_data_tests {
+    use super::*;
+
+    fn known(dir: &str) -> impl FnOnce() -> std::result::Result<PathBuf, &'static str> {
+        let dir = PathBuf::from(dir);
+        move || Ok(dir)
+    }
+
+    #[test]
+    fn the_variable_wins_and_windows_is_not_asked() {
+        let asked = std::cell::Cell::new(false);
+        let found = env_or_known(Some(r"C:\Users\a\AppData\Roaming".into()), || {
+            asked.set(true);
+            Ok::<_, &str>(PathBuf::from(r"D:\other"))
+        });
+        assert_eq!(
+            found,
+            Ok((
+                PathBuf::from(r"C:\Users\a\AppData\Roaming"),
+                AppDataFrom::Env
+            ))
+        );
+        assert!(!asked.get());
+    }
+
+    #[test]
+    fn without_the_variable_the_folder_is_the_one_windows_names() {
+        let named = r"C:\Users\a\AppData\Roaming";
+        let want = Ok((PathBuf::from(named), AppDataFrom::KnownFolder));
+        assert_eq!(env_or_known(None, known(named)), want);
+        // A variable that is there and empty names no folder.
+        assert_eq!(env_or_known(Some("".into()), known(named)), want);
+    }
+
+    #[test]
+    fn without_the_variable_and_without_a_named_folder_the_error_is_windows_own() {
+        let found = env_or_known(None, || Err::<PathBuf, _>("0x80070002"));
+        assert_eq!(found, Err("0x80070002"));
+    }
+
+    /// What the fallback rests on: Windows names the folders the variables name.
+    #[test]
+    fn windows_names_the_folders_of_the_variables() {
+        let same = |var: &str, id: &GUID| {
+            let env = PathBuf::from(std::env::var_os(var).unwrap());
+            let named = known_folder_or_error(id).unwrap();
+            assert_eq!(
+                env.to_string_lossy().to_lowercase(),
+                named.to_string_lossy().to_lowercase(),
+                "{var}"
+            );
+        };
+        same("APPDATA", &FOLDERID_ROAMING_APP_DATA);
+        same("LOCALAPPDATA", &FOLDERID_LOCAL_APP_DATA);
+        assert_eq!(roaming_app_data().unwrap().1, AppDataFrom::Env);
+        assert_eq!(local_app_data().unwrap().1, AppDataFrom::Env);
+    }
 }
 
 #[cfg(test)]
@@ -3005,6 +3323,9 @@ mod move_tests {
     /// is replaced.
     #[test]
     fn icon_source_names_the_icon_file_and_its_stamp_follows_the_file() {
+        // The shortcuts below are written through COM: without this the test passed only while
+        // another test's thread happened to keep a multithreaded apartment alive.
+        let _com = crate::com::OleGuard::init().expect("COM");
         let dir =
             std::env::temp_dir().join(format!("pecofence-icon-source-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -3414,11 +3735,11 @@ mod admin_tests {
             directory.as_deref().is_some_and(|d| same(d, &dir)),
             "{directory:?} / {dir:?}"
         );
-        assert!(can_run_as_admin(&link_path));
-        assert!(can_run_as_admin(&program));
+        assert!(can_run_as_admin_file(&link_path));
+        assert!(can_run_as_admin_file(&program));
         let text = dir.join("notes.txt");
         std::fs::write(&text, b"x").unwrap();
-        assert!(!can_run_as_admin(&text));
+        assert!(!can_run_as_admin_file(&text));
         // The other types Explorer's menu has the entry for, and those it has none for.
         for (name, offered) in [
             ("run.bat", true),
@@ -3429,19 +3750,19 @@ mod admin_tests {
         ] {
             let file = dir.join(name);
             std::fs::write(&file, b"x").unwrap();
-            assert_eq!(can_run_as_admin(&file), offered, "{name}");
+            assert_eq!(can_run_as_admin_file(&file), offered, "{name}");
         }
         // A shortcut to a batch file is offered like the batch file, a shortcut to a document
         // is not; arguments longer than the 1,023 characters of the other readers stay whole.
         let long = format!("--first {} --last", "x".repeat(3000));
         let to_batch = dir.join("Batch.lnk");
         save_link(&to_batch, &dir.join("run.bat"), &long, &dir);
-        assert!(can_run_as_admin(&to_batch));
+        assert!(can_run_as_admin_file(&to_batch));
         let (_, arguments, _) = shortcut_launch_info(&to_batch, None).unwrap().unwrap();
         assert_eq!(arguments.as_deref(), Some(long.as_str()));
         let to_text = dir.join("Notes.lnk");
         save_link(&to_text, &text, "", &dir);
-        assert!(!can_run_as_admin(&to_text));
+        assert!(!can_run_as_admin_file(&to_text));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3477,12 +3798,14 @@ mod admin_tests {
     }
 
     /// A shortcut that points at a shell item with no file-system path (as a packaged app's
-    /// shortcut does) is found as an id-list shortcut, not a file one; but it is offered for
-    /// elevation only when its item truly carries the "runas" verb. The Recycle Bin stands in
-    /// for such a target on any machine: a namespace item, no file path, and no "runas", so it
-    /// is recognised yet refused — the rule never assumes an item can be elevated.
+    /// shortcut does) is found as an id-list shortcut, not a file one; but it is run elevated
+    /// only when its item truly carries the "runas" verb. The Recycle Bin stands in for such a
+    /// target on any machine: a namespace item, no file path, and no "runas", so it is
+    /// recognised yet refused: the rule never assumes an item can be elevated.
     #[test]
-    fn a_namespace_shortcut_is_offered_only_with_the_runas_verb() {
+    fn a_namespace_shortcut_is_run_only_with_the_runas_verb() {
+        // `run_app_shortcut_as_admin` has Windows build the item's menu.
+        let _turn = crate::shell_menu::one_shell_menu_test_at_a_time();
         let _com = crate::com::StaGuard::init().unwrap();
         let dir = std::env::temp_dir().join(format!("pecofence-runas-ns-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3512,9 +3835,13 @@ mod admin_tests {
         let pidl = shortcut_app_idlist(&link_path).expect("an id-list shortcut");
         // SAFETY: from `shortcut_app_idlist`, freed once here.
         unsafe { ILFree(Some(pidl)) };
-        // …and, lacking the "runas" verb, it is not offered for elevation.
-        assert!(!shortcut_elevatable_app(&link_path));
-        assert!(!can_run_as_admin(&link_path));
+        assert!(is_app_shortcut(&link_path));
+        // …and, lacking the "runas" verb, it is neither offered without a menu nor run.
+        assert!(!can_run_as_admin_file(&link_path));
+        assert_eq!(
+            run_app_shortcut_as_admin(&link_path, HWND::default(), POINT::default()).ok(),
+            Some(false)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

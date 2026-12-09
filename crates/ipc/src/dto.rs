@@ -244,11 +244,12 @@ pub struct FenceDto {
     /// stays.
     #[serde(default)]
     pub hide_when_empty: bool,
-    /// The inbox only: drawn like the Windows desktop, its icons down columns from the top-left
-    /// of its monitor around the other fences (像桌面一样排列).
+    /// The inbox, and the fence made for another monitor's loose icons (it follows the inbox's
+    /// switch): drawn like the Windows desktop, its icons down columns from the top-left of its
+    /// monitor around the other fences (像桌面一样排列).
     #[serde(default)]
     pub desktop_layout: bool,
-    /// The inbox only, while `desktopLayout`: 自由摆放, each icon stays in the grid cell it is
+    /// The same fences, while `desktopLayout`: 自由摆放, each icon stays in the grid cell it is
     /// dropped in instead of standing down the columns in order (on in a new configuration).
     #[serde(default)]
     pub free_placement: bool,

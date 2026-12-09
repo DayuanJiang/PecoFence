@@ -207,6 +207,69 @@ pub fn monitor_from_point(x: i32, y: i32) -> HMONITOR {
     unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST as u32) }
 }
 
+/// A screen point of this program, which has every monitor in that monitor's own pixels, as
+/// a thread has it that knows the system's DPI only. Windows makes some windows on such a
+/// thread whatever the program is (the property sheet of a file, and the hidden window that
+/// places it). For that thread a monitor of another scale has another size and lies
+/// elsewhere, so the same numbers name another place there, or none on any monitor. The
+/// point keeps its place inside its monitor: Windows is asked for that monitor's rectangle
+/// in both views.
+///
+/// Windows keeps such a sheet on the monitor of the hidden window, the one that holds most
+/// of it (it is of the smallest size a window has). Near an edge shared with another monitor
+/// that is the neighbour, and the point is then given as the neighbour's scale has it: the
+/// sheet stands at the neighbour's edge at the point's height, as between two monitors of
+/// one scale. `None` when Windows gave no rectangle.
+pub fn point_for_system_aware_thread(x: i32, y: i32) -> Option<(i32, i32)> {
+    windows_core::link!("user32.dll" "system" fn SetThreadDpiAwarenessContext(context: DPI_AWARENESS_CONTEXT) -> DPI_AWARENESS_CONTEXT);
+    const SYSTEM_AWARE: DPI_AWARENESS_CONTEXT = DPI_AWARENESS_CONTEXT(-2 as _);
+    const SM_CXMINTRACK: i32 = 34;
+    const SM_CYMINTRACK: i32 = 35;
+    let monitor = monitor_from_point(x, y);
+    let ours = query(monitor)?.bounds;
+    // SAFETY: plain FFI calls; the thread has its own awareness again afterwards.
+    let (theirs, most, most_theirs) = unsafe {
+        let before = SetThreadDpiAwarenessContext(SYSTEM_AWARE);
+        let theirs = query(monitor).map(|m| m.bounds);
+        // The hidden window at the point as that thread has it, and the monitor it is on.
+        let most = theirs.map(|theirs| {
+            let (left, top) = map_point((x, y), &ours, &theirs);
+            let window = RECT {
+                left,
+                top,
+                right: left + GetSystemMetrics(SM_CXMINTRACK),
+                bottom: top + GetSystemMetrics(SM_CYMINTRACK),
+            };
+            MonitorFromRect(&window, MONITOR_DEFAULTTONEAREST as u32)
+        });
+        let most_theirs = most.and_then(query).map(|m| m.bounds);
+        if !before.0.is_null() {
+            SetThreadDpiAwarenessContext(before);
+        }
+        (theirs?, most?, most_theirs)
+    };
+    if most != monitor
+        && let (Some(ours), Some(theirs)) = (query(most).map(|m| m.bounds), most_theirs)
+    {
+        return Some(map_point((x, y), &ours, &theirs));
+    }
+    Some(map_point((x, y), &ours, &theirs))
+}
+
+/// Where a point of the rectangle `from` lies in `to`, the same area in other units.
+fn map_point((x, y): (i32, i32), from: &RECT, to: &RECT) -> (i32, i32) {
+    let along = |v: i32, f0: i32, f1: i32, t0: i32, t1: i32| {
+        if f1 == f0 {
+            return t0;
+        }
+        t0 + (f64::from(v - f0) * f64::from(t1 - t0) / f64::from(f1 - f0)).round() as i32
+    };
+    (
+        along(x, from.left, from.right, to.left, to.right),
+        along(y, from.top, from.bottom, to.top, to.bottom),
+    )
+}
+
 pub fn dpi_for_window(hwnd: HWND) -> u32 {
     // SAFETY: plain FFI call.
     unsafe { GetDpiForWindow(hwnd) }
@@ -225,6 +288,29 @@ mod tests {
     fn edid_ids_read_like_device_manager() {
         // An LG UltraFine as QueryDisplayConfig reports it: 27934 / 30599.
         assert_eq!(edid_model(27934, 30599), "GSM7787");
+    }
+
+    #[test]
+    fn a_point_keeps_its_place_inside_its_monitor() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        // A second monitor of 1600 x 900 at 125 % to the right of a primary at 150 %, and
+        // where a thread that knows 150 % only has it: 1.2 times as large, further right.
+        let (ours, theirs) = (rect(2560, 0, 4160, 900), rect(3072, 0, 4992, 1080));
+        assert_eq!(map_point((2712, 196), &ours, &theirs), (3254, 235));
+        assert_eq!(map_point((2560, 0), &ours, &theirs), (3072, 0));
+        assert_eq!(map_point((4160, 900), &ours, &theirs), (4992, 1080));
+        // To the left of the primary and above it: the far corner stays the far corner.
+        let (ours, theirs) = (rect(-1600, -900, 0, 0), rect(-1920, -1080, 0, 0));
+        assert_eq!(map_point((-1600, -900), &ours, &theirs), (-1920, -1080));
+        assert_eq!(map_point((-800, -450), &ours, &theirs), (-960, -540));
+        // The same scale: the same point.
+        let same = rect(0, 0, 2560, 1440);
+        assert_eq!(map_point((470, 376), &same, &same), (470, 376));
     }
 
     #[test]

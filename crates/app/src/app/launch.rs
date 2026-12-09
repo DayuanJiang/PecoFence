@@ -213,7 +213,7 @@ impl App {
             self.peek_only = Some(hwnd);
         } else if self.peek.is_none() {
             self.peek_only = Some(hwnd);
-            self.toggle_peek();
+            self.toggle_peek_by_key();
             if self.peek.is_none() {
                 tracing::info!(%fence, "plugin shortcut: no Peek opened, the fence shows as it is");
                 self.peek_only = None;
@@ -536,11 +536,6 @@ impl App {
         args: &Value,
     ) -> std::result::Result<Value, String> {
         let id = args[0].as_str().unwrap_or_default().to_string();
-        let item = || {
-            self.launch_items(fence)
-                .into_iter()
-                .find(|i| i["id"].as_str() == Some(&id))
-        };
         match name {
             "launch.list" => {
                 let items = self.launch_items(fence);
@@ -587,15 +582,20 @@ impl App {
                 }
             }
             "launch.remove" => Ok(json!(self.remove_launch_item(fence, &id))),
-            _ => {
-                let path = item().and_then(|i| Some(PathBuf::from(i["path"].as_str()?)));
-                let path = path.ok_or_else(|| format!("launch.open: no item {id}"))?;
-                let _loads = pecofence_platform::shell_menu::LoadWatch::new("Launch");
-                let opened = pecofence_platform::shell::shell_execute(&path, None, None);
-                tracing::info!(%fence, id, ok = opened.is_ok(), kind = pecofence_platform::shell::log_ext(&path), "launcher item opened");
-                opened.map(|_| Value::Null).map_err(|e| e.to_string())
-            }
+            _ => Err(format!("{name}: no such call")),
         }
+    }
+
+    /// The file of item `id` of launcher fence `fence`, for `pf.launch.open`: the plugin's
+    /// call opens it on its own thread (`AppHost::call`).
+    pub(super) fn launch_path(
+        &self,
+        fence: FenceId,
+        id: &str,
+    ) -> std::result::Result<PathBuf, String> {
+        let item = (self.launch_items(fence).into_iter()).find(|i| i["id"].as_str() == Some(id));
+        item.and_then(|i| Some(PathBuf::from(i["path"].as_str()?)))
+            .ok_or_else(|| format!("launch.open: no item {id}"))
     }
 
     /// What the settings page shows of fence `fence` of plugin `m`: its items (移除) and its

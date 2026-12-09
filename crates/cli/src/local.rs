@@ -111,8 +111,13 @@ pub fn default_paths(
 
 /// Resolves the paths, asking a running instance for its config path first (`status.get`).
 pub fn resolve(instance: Option<&str>, status_config_path: Option<String>) -> Paths {
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
+    // As the app finds them: the variable, or without it the folder Windows names.
+    let local = pecofence_platform::shell::local_app_data()
+        .ok()
+        .map(|(dir, _)| dir);
+    let roaming = pecofence_platform::shell::roaming_app_data()
+        .ok()
+        .map(|(dir, _)| dir);
     let has_data = |dir: &Path| {
         dir.join("config.json").is_file()
             || dir.join("config.bak").is_file()

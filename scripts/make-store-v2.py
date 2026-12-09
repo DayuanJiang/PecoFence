@@ -25,6 +25,9 @@ LOCALE_ROOT = ROOT / "docs/store/v2-i18n"
 LANGUAGES = [dict(entry, storeCode="en-US" if entry["code"] == "en" else entry["code"])
              for entry in json.loads((ROOT / "site/site.json").read_text(encoding="utf-8"))["languages"]]
 EXPECTED_LOCALES = {entry["storeCode"] for entry in LANGUAGES}
+# Listings of languages the website does not have: their file holds the texts, which go into
+# Partner Center by hand, and their screenshots are the English ones (docs/STORE.md).
+TEXT_ONLY_LOCALES = {"tr"}
 
 
 # Screenshots per language: the five of the second pack, then search and dialog jump (0.3.0,
@@ -33,7 +36,7 @@ SHOTS = 7
 
 
 def load_locales():
-    available = {path.stem for path in LOCALE_ROOT.glob("*.json")}
+    available = {path.stem for path in LOCALE_ROOT.glob("*.json")} - TEXT_ONLY_LOCALES
     if available != EXPECTED_LOCALES:
         raise ValueError(f"Store locale coverage differs from site/site.json: missing={EXPECTED_LOCALES-available}, extra={available-EXPECTED_LOCALES}")
     interface = json.loads((ROOT / "docs/store/v2-ui.json").read_text(encoding="utf-8"))
