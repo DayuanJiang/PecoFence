@@ -24,6 +24,11 @@ function PsRound([string]$a, [bool]$closed) {
   $h = WaitWin 'PecoFence.Settings' 15
   if ($closed -and $h -ne [IntPtr]::Zero) { $res = [IntPtr]::Zero; [G]::SendMessageTimeoutW($h, 0x10, [IntPtr]0, [IntPtr]0, 2, 5000, [ref]$res) | Out-Null }
   Start-Sleep -Seconds 4
+  # The browser's own start can take longer than these 4 s (a fleet box, twice in the rounds of 0.5.6: the page's
+  # set-up had not reached the held step yet, and the check read an empty list of steps): the line of the set-up
+  # is waited for, 16 s more at most.
+  for ($w = 0; $w -lt 64 -and -not @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'settings: page set up, step by step' }).Count; $w++) { Start-Sleep -Milliseconds 250 }
+  if ($w -gt 0) { Log "the page's set-up was waited for $($w * 250) ms more" }
   PfStallEnd
   $log = @(Get-Content (PfLogPath) -Encoding UTF8)
   $held = @($log | Where-Object { $_ -match 'test: the browser.s processes stand still' }).Count
