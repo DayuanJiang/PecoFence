@@ -516,6 +516,8 @@ zoom-GP            3   ec2    release pr245-zoom.ps1                --var Part=G
 empty-fence-hint   1   ec2    release empty-fence-hint.ps1
 # Plugins in the Store edition: a test-signed package and the portable exe in one Hyper-V guest (manual: see the header of tests/msix-plugins.ps1).
 msix-plugins       6   manual debug   msix-plugins.ps1
+# The same steps on any EC2 box: the build's files as a loose package under the Store's identity (developer mode by run.sh --devmode, the startup task taken out of the manifest, so nothing starts at sign-in). Since 0.5.6 the packaged program's configuration, plugins and plugin data are in the real %APPDATA%\PecoFence. Manual: from the repository's root, for --extra.
+msix-plugins-loose 4   manual debug   msix-plugins.ps1               --extra packaging/msix --devmode --var Loose=1
 # Plugin interface 3 and PecoFence 0.5.0: the feed of assets/index3-feed (index.json with stand-ins, index-3.json); this build reads index-3.json, takes pf-keep down and updates pf-big with its 2 MB file; with index.json only it updates nothing from a stand-in. index3-old runs it with 0.5.0 (manual: --bin of the 0.5.0 release).
 plugin-index3      2   ec2    release plugin-index3.ps1             --var Part=new
 index3-fallback    2   ec2    release plugin-index3.ps1             --var Part=fallback

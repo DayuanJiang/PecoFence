@@ -10,6 +10,9 @@
 # Pictures: shots\<old|new>-<tool>-<light|dark>.png, cut to the fence.
 # manual in suite.txt: the --extra folder comes from the plugin repository (tools/build-index.py),
 # made by hand for the version under test.
+# The job ends the session while #223's script fence still runs (a script that keeps running):
+# PecoFence gives such scripts a second to end by themselves, by design (guard.ps1, $PfAllowEndWait).
+$PfAllowEndWait = 'the session ends while #223''s script fence, a script that keeps running, is still there'
 $Rects = [ordered]@{
   notes = '40,60,300,220'; clock = '360,60,260,150'; 'pc-status' = '640,60,320,330'
   weather = '980,60,440,170'; github = '40,420,520,360'; clipboard = '980,420,380,420'; script223 = '580,420,380,420'
@@ -204,12 +207,12 @@ Check 'copying entries back makes no new entries' ((Entries).Count -eq 5) "entry
 
 Case 'clipboard history: pin, Show entries'
 ClickRow clipboard-history 6 2 | Out-Null
-$pin = Get-Content "$script:Config\plugins-data\clipboard-history\c-$($script:Fences.clipboard)-pinned.json" -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+$pin = Get-Content "$script:Config\plugins-data\clipboard-history\$($script:Fences.clipboard)-pinned.json" -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
 ClickRow clipboard-history 3 0 | Out-Null
 Check 'the pinned text is written down and goes to the top' ($pin -match 'PecoFence 剪贴板 1' -and (ClipNow) -eq 'text:PecoFence 剪贴板 1') "pinned=$pin rows=$((Entries) -join ',')"
 ClickRow clipboard-history 0 0 | Out-Null
 Shot 'clipboard-history-blurred'
-$cfg = Get-Content "$script:Config\plugins-data\clipboard-history\c-$($script:Fences.clipboard)-settings.json" -Raw -ErrorAction SilentlyContinue
+$cfg = Get-Content "$script:Config\plugins-data\clipboard-history\$($script:Fences.clipboard)-settings.json" -Raw -ErrorAction SilentlyContinue
 Check 'Show entries off is kept' ($cfg -match '"show":false') $cfg
 ClickRow clipboard-history 0 0 | Out-Null
 
@@ -221,7 +224,8 @@ Clip files 'C:\Windows\win.ini|C:\Windows\system.ini'
 Clip image
 Start-Sleep -Seconds 2
 Pictures 'new'
-ClickRow clipboard-history 1 0 | Out-Null
+# 全部删除 is the second cell of the first row.
+ClickRow clipboard-history 0 1 | Out-Null
 Check 'Delete all keeps the pinned entry only' ((Entries).Count -eq 1 -and @(Get-ChildItem "$script:Config\plugins-data\clipboard-history" -Filter '*.png').Count -eq 0) "entry rows=$((Entries) -join ',')"
 
 Case 'quit'

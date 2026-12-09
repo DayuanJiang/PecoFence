@@ -76,7 +76,10 @@ foreach ($mode in 'light', 'dark') {
   Start-Sleep -Seconds 1
   $ok = ToolsPage
   $h = [G]::FindWindowW('PecoFence.Settings', [NullString]::Value)
+  # The window opens at the size it was closed with: the first look of every mode is at the size
+  # the window had when it first opened.
   $r = Rect $h
+  if ($script:First) { [L]::MoveWindow($h, $script:First.L, $script:First.T, $script:First.R - $script:First.L, $script:First.B - $script:First.T, $true) | Out-Null; Start-Sleep -Seconds 1; $r = Rect $h } else { $script:First = $r }
   Log "$mode first size: window $($r.R - $r.L)x$($r.B - $r.T) at $($r.L),$($r.T); page light=$(Js "document.documentElement.classList.contains('light')")"
   Look "$mode-first-size-$dpi"
   # The smallest the window goes: Windows keeps it at its minimum track size.
