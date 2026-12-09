@@ -543,6 +543,9 @@ stress-marquee-D   4   ec2    release stress-marquee.ps1             --var Part=
 sort-chevron       2   ec2    release fb217-sort-chevron.ps1
 # List and details views: a click and a drag on the icon, the name, another column's text and the empty parts of a row (feedback #218).
 row-blank          2   ec2    release fb218-row-blank.ps1
+# GitHub #318: two presses on a folder in a fence, 250 and 700 ms apart and 0, 3 and 8 px apart, on the name, the icon and the blank part of a row (the name and the icon of a cell), unselected and selected before. Within the double-click time the folder opens up to the distance at which a drag begins (Windows itself reports a double-click only within 4 x 4 px, so 0.5.5 opened the name box or did nothing at 3 px); farther away nothing happens and no name box opens; after the double-click time the second click on the name opens the name box.
+dblclick-list      3   ec2    release gh318-double-click.ps1         --var Want=1 --var View=list --var Gaps=250,700 --var Offs=0,3,8
+dblclick-icons     2   ec2    release gh318-double-click.ps1         --var Want=1 --var View=icons --var Gaps=250,700 --var Offs=0,3,8
 # An icon's name box: every way it ends (Enter, Esc, a click on the desktop, a click in another fence, Alt+Tab to Notepad) in an ordinary fence, the desktop fence, a folder fence and a tab (#184, PR #257).
 rename-focus-1     4   ec2    release pr257-rename-focus.ps1         --var Click=single
 rename-focus-2     3   ec2    release pr257-rename-focus.ps1         --var Click=double
