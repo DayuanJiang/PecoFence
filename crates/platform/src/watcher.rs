@@ -219,6 +219,10 @@ struct Hub {
     wake: isize,
     /// Watches added and not ended yet.
     count: Arc<AtomicUsize>,
+    /// This thread has the folders on shares: starting a read there, or closing such a folder,
+    /// can wait for a server that does not answer, and the commands of the other folders
+    /// (which the thread of the windows waits for) must not wait behind that.
+    remote: bool,
 }
 
 static HUBS: Mutex<Vec<Hub>> = Mutex::new(Vec::new());
@@ -247,12 +251,13 @@ fn wake(event: isize) {
     }
 }
 
-/// Hands `watch` to a hub thread with room (a new one when all are full).
-fn add_to_hub(watch: Box<Watch>) -> Result<(Sender<Cmd>, isize, Receiver<bool>)> {
+/// Hands `watch` to a hub thread of its kind (`remote`: a folder on a share) with room (a new
+/// one when all are full).
+fn add_to_hub(watch: Box<Watch>, remote: bool) -> Result<(Sender<Cmd>, isize, Receiver<bool>)> {
     let mut hubs = HUBS.lock().unwrap_or_else(|e| e.into_inner());
     let at = match hubs
         .iter()
-        .position(|h| h.count.load(Ordering::SeqCst) < PER_THREAD)
+        .position(|h| h.remote == remote && h.count.load(Ordering::SeqCst) < PER_THREAD)
     {
         Some(at) => at,
         None => {
@@ -283,6 +288,7 @@ fn add_to_hub(watch: Box<Watch>) -> Result<(Sender<Cmd>, isize, Receiver<bool>)>
                 tx,
                 wake: event,
                 count,
+                remote,
             });
             hubs.len() - 1
         }
@@ -398,6 +404,8 @@ pub struct DirWatcher {
     alive: Arc<AtomicBool>,
     /// Creation time of the folder the handle was opened on (see [`Self::still_at`]).
     created: Option<u64>,
+    /// The folder is on a share: its watch is ended on a thread of its own (see `drop`).
+    remote: bool,
 }
 
 impl DirWatcher {
@@ -465,7 +473,8 @@ impl DirWatcher {
             on_events: Box::new(on_events),
             alive: alive.clone(),
         });
-        let (tx, wake_event, armed) = match add_to_hub(watch) {
+        let remote = matches!(crate::shell::drive_kind(dir), "network" | "unc");
+        let (tx, wake_event, armed) = match add_to_hub(watch, remote) {
             Ok(hub) => hub,
             Err(e) => {
                 handle.close();
@@ -485,6 +494,7 @@ impl DirWatcher {
             hub: (tx, wake_event),
             alive,
             created: folder_created(dir),
+            remote,
         })
     }
 
@@ -503,14 +513,27 @@ impl DirWatcher {
 
 impl Drop for DirWatcher {
     fn drop(&mut self) {
-        let (done, answer) = channel();
-        if self.hub.0.send(Cmd::Remove(self.id, done)).is_ok() {
-            wake(self.hub.1);
-            // The thread cancels the read under way and lets go of the watch.
-            let _ = answer.recv();
+        let (hub, id, handle) = (self.hub.clone(), self.id, self.handle.clone());
+        let end = move || {
+            let (done, answer) = channel();
+            if hub.0.send(Cmd::Remove(id, done)).is_ok() {
+                wake(hub.1);
+                // The thread cancels the read under way and lets go of the watch.
+                let _ = answer.recv();
+            }
+            // No thread uses the handle any more.
+            handle.close();
+        };
+        // The watch of a folder on a share is ended on a thread of its own: its hub thread and
+        // the close of its handle wait for the server when that does not answer, and the
+        // thread of the windows stood still with them for up to 53.7 s at the minute's new
+        // watch in a test. A batch of that watch may still come for a moment.
+        if self.remote {
+            self.alive.store(false, Ordering::SeqCst);
+            std::thread::spawn(end);
+        } else {
+            end();
         }
-        // No thread uses the handle any more.
-        self.handle.close();
     }
 }
 
@@ -768,8 +791,12 @@ mod tests {
             DirWatcher::start(&dir, move |e| seen.lock().unwrap().extend(e)).unwrap()
         };
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(wait_for(|| !watcher.is_running()));
-        assert!(seen.lock().unwrap().contains(&FsEvent::Overflow));
+        // The watch ends first and the request for a new listing follows (`Watch::gone`: whoever
+        // takes the request finds the watch ended and can start another). A look right after
+        // the end came between the two, now and then: the request is waited for as well.
+        assert!(wait_for(|| {
+            !watcher.is_running() && seen.lock().unwrap().contains(&FsEvent::Overflow)
+        }));
         // The name is free again at once.
         std::fs::create_dir_all(&dir).unwrap();
         drop(watcher);

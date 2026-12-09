@@ -12,6 +12,8 @@ pub mod dto;
 #[cfg(feature = "describe")]
 pub mod schema;
 pub mod selector;
+/// The lines between PecoFence and its helper `pecofence-shell.exe` (not the CLI's protocol).
+pub mod shell;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

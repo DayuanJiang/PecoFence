@@ -19,7 +19,14 @@ const MAX_LINE_CHARS: usize = 300;
 /// A row of cells (a `::` line) holds several rows' worth of parameters.
 const MAX_CELL_LINE_CHARS: usize = 2000;
 /// CREATE_NO_WINDOW: no console flashes up on the desktop.
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+///
+/// The console programs this crate's unit tests start get it too. PecoFence is a Windows
+/// subsystem program and has no console, and its test program is built the same way, so a
+/// child without the flag gets a console of its own, which Windows 11 hands to Windows
+/// Terminal as a new tab. A tab that arrives while that Terminal is closing (the tab of the
+/// child before was its last) is closed with it: the child ends with 0xC000013A before it has
+/// run anything (8 of 4,500 runs of the tests that start such children, 2026-12-06).
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// How a run ended.
 #[derive(Clone, Debug, PartialEq)]
@@ -123,7 +130,7 @@ pub struct RunEnv {
     /// `PECOFENCE_FENCE`: the fence's id.
     pub fence: String,
     /// `PECOFENCE_LANGUAGE`: PecoFence's display language (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`,
-    /// `de`, `fr`, `es`, `pt-BR`, `ru` or `it`).
+    /// `de`, `fr`, `es`, `pt-BR`, `ru`, `it` or `tr`).
     pub language: &'static str,
 }
 

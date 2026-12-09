@@ -9,39 +9,56 @@
 use super::*;
 use crate::anchor::MarqueeEvent;
 
-/// Smallest rectangle (DIPs) that offers a new fence: a title with two icons side by side
-/// under it. It was 48 device pixels each way: a small drag by habit brought the buttons up,
-/// and the fence made from it (64 x 50) held neither an icon nor its own name box.
+/// Smallest fence (DIPs) the buttons beside a drawn rectangle make: a title with two icons side
+/// by side under it. A rectangle of 48 device pixels each way brought the buttons up, and the
+/// fence made from it (64 x 50) held neither an icon nor its own name box.
 const OFFER_MIN_W: f32 = 160.0;
 const OFFER_MIN_H: f32 = 128.0;
 
-/// [`OFFER_MIN_W`] x [`OFFER_MIN_H`] in device pixels at `dpi`.
-fn offer_min_px(dpi: u32) -> (i32, i32) {
-    let scale = dpi.max(96) as f32 / 96.0;
-    (
-        (OFFER_MIN_W * scale).round() as i32,
-        (OFFER_MIN_H * scale).round() as i32,
-    )
+/// `dip` in device pixels at `dpi`.
+fn px(dip: f32, dpi: u32) -> i32 {
+    (dip * dpi.max(96) as f32 / 96.0).round() as i32
 }
 
-/// A rectangle drawn on the empty desktop (screen px) has room for a fence one can use, at
-/// the scale of the monitor it was drawn on.
-fn large_enough_for_a_fence(rect: RECT) -> bool {
-    let dpi = monitors::query(monitors::monitor_from_point(rect.left, rect.top))
-        .map_or(monitors::system_dpi(), |m| m.dpi);
-    let (min_w, min_h) = offer_min_px(dpi);
+/// The fence that a rectangle drawn on the empty desktop offers (screen px): the rectangle
+/// itself when the smallest fence fits in it; grown to that size when it is as long as the
+/// smallest fence one way and at least half of it the other way (a row or a column of icons);
+/// None for a smaller one, a drag by habit (100 x 100, say). From 0.5.2 to 0.5.5 the buttons
+/// came only for a rectangle of the smallest fence's size, and nothing said so: someone who
+/// drew the row of icons he wanted, a little under 128 DIPs high, got nothing (feedback #310:
+/// 19 of 28 rectangles, "by luck").
+/// It grows towards the corner where the button came up (`at_left`, `at_top`:
+/// `marquee_offer::release_corner`), so the corner where the drag began stays, and is moved
+/// back into `work`, its monitor's work area.
+fn fence_rect_for(rect: RECT, at_left: bool, at_top: bool, dpi: u32, work: RECT) -> Option<RECT> {
     let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-    let fits = w >= min_w && h >= min_h;
-    tracing::debug!(
-        w,
-        h,
-        min_w,
-        min_h,
-        dpi,
-        fits,
-        "desktop marquee touched nothing: room for a fence?"
-    );
-    fits
+    let (min_w, min_h) = (px(OFFER_MIN_W, dpi), px(OFFER_MIN_H, dpi));
+    let row = w >= min_w && 2 * h >= min_h;
+    let column = h >= min_h && 2 * w >= min_w;
+    if !row && !column {
+        return None;
+    }
+    let (grow_w, grow_h) = ((min_w - w).max(0), (min_h - h).max(0));
+    let mut r = rect;
+    if at_left {
+        r.left -= grow_w;
+    } else {
+        r.right += grow_w;
+    }
+    if at_top {
+        r.top -= grow_h;
+    } else {
+        r.bottom += grow_h;
+    }
+    // Only what was added may leave the work area: a rectangle drawn across it stays as drawn.
+    let dx = (work.left - r.left).max(0).min(grow_w) - (r.right - work.right).max(0).min(grow_w);
+    let dy = (work.top - r.top).max(0).min(grow_h) - (r.bottom - work.bottom).max(0).min(grow_h);
+    Some(RECT {
+        left: r.left + dx,
+        top: r.top + dy,
+        right: r.right + dx,
+        bottom: r.bottom + dy,
+    })
 }
 
 /// What the events of one desktop rectangle cost the UI thread (`App::on_desktop_marquee`).
@@ -107,7 +124,9 @@ impl App {
                 };
                 self.set_fence_selection(kept.clone());
                 self.marquee_base = Some(kept);
-                if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
+                // A new rectangle: an answer still out belongs to the one before.
+                self.offer_ask = None;
+                for w in self.fences.values().filter(|w| w.is_desktop_arranged()) {
                     w.begin_desktop_band(additive, invert);
                 }
                 // The rectangle the 「＋ 新建栅栏」 buttons stand beside stays for now: the press
@@ -124,7 +143,7 @@ impl App {
                 self.marquee_draws_band = pecofence_platform::shell_icons::desktop_icons_hidden();
             }
             MarqueeEvent::Moved(rect) => {
-                if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
+                for w in self.fences.values().filter(|w| w.is_desktop_arranged()) {
                     w.band_desktop_items(rect);
                 }
                 let selection = self.marquee_selection(rect);
@@ -138,20 +157,33 @@ impl App {
                 // 像桌面一样排列: icons the rectangle selected count as touched (no new-fence
                 // offer for them, as for selected Windows icons).
                 let mut banded = false;
-                if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
-                    banded = w.band_desktop_items(rect);
-                    let selected = w.end_desktop_band();
-                    if selected > 0 {
-                        // The press and the release went to Explorer's desktop, which kept
-                        // the keyboard: Delete, F2, Enter or Ctrl+C did nothing to the icons
-                        // (feedback #108). Their fence takes it, as a click on an icon does.
-                        let foreground = window::claim_foreground(w.hwnd());
-                        tracing::info!(
-                            selected,
-                            foreground,
-                            "icons selected on the desktop; their fence takes the keyboard"
-                        );
+                // The loose area that takes the keyboard: 「桌面」 when icons of several
+                // monitors are selected (its Ctrl+C and Delete are for all of them,
+                // `with_loose_selection`).
+                let inbox = self.state.inbox_id();
+                let mut keys: Option<(bool, HWND)> = None;
+                let mut selected = 0;
+                for (id, w) in &self.fences {
+                    if !w.is_desktop_arranged() {
+                        continue;
                     }
+                    banded |= w.band_desktop_items(rect);
+                    let here = w.end_desktop_band();
+                    selected += here;
+                    if here > 0 && keys.is_none_or(|(is_inbox, _)| !is_inbox) {
+                        keys = Some((Some(*id) == inbox, w.hwnd()));
+                    }
+                }
+                if let Some((_, hwnd)) = keys {
+                    // The press and the release went to Explorer's desktop, which kept the
+                    // keyboard: Delete, F2, Enter or Ctrl+C did nothing to the icons
+                    // (feedback #108). Their fence takes it, as a click on an icon does.
+                    let foreground = window::claim_foreground(hwnd);
+                    tracing::info!(
+                        selected,
+                        foreground,
+                        "icons selected on the desktop; their fence takes the keyboard"
+                    );
                 }
                 let touched = banded
                     || !self.fences_touching(rect).is_empty()
@@ -162,21 +194,27 @@ impl App {
                 self.set_fence_selection(selection);
                 if touched {
                     tracing::info!(count, "fences selected on the desktop");
-                } else if large_enough_for_a_fence(rect) {
+                } else if let Some(fence) = self.room_for_a_fence(rect) {
                     if !self.state.config.settings.offer_new_fence {
                         tracing::info!("desktop marquee touched no fence; new fence offer is off");
-                    } else if !self.desktop_icons_selected() {
-                        self.offer_new_fence(rect);
+                    } else if !self.ask_desktop_icons_selected(fence) {
+                        self.offer_new_fence(fence);
                     }
                 }
                 // The rectangle stays, fainter, while the buttons are offered: it is what they
-                // refer to. It goes with them (`on_marquee_offer`).
-                let offered = self.marquee_offer.is_some();
-                if offered && self.marquee_draws_band {
-                    self.show_marquee_band(rect, crate::marquee_band::OFFERED);
-                } else {
+                // refer to, at the size the fence will have (a rectangle smaller than the
+                // smallest fence has grown to it). It goes with them (`on_marquee_offer`).
+                let offered = self.marquee_offer.as_ref().map(|(_, fence)| *fence);
+                if let Some(fence) = offered
+                    && self.marquee_draws_band
+                {
+                    self.show_marquee_band(fence, crate::marquee_band::OFFERED);
+                } else if self.offer_ask.is_none() {
                     self.hide_marquee_band();
                 }
+                // (With the question to Explorer out, the rectangle stays as drawn until the
+                // answer brings the buttons or takes it away: `on_desktop_icons_selected`.)
+                let offered = offered.is_some();
                 tracing::debug!(
                     offered,
                     band = self.marquee_draws_band,
@@ -186,7 +224,7 @@ impl App {
             MarqueeEvent::Cancelled => {
                 self.hide_marquee_band();
                 self.marquee_base = None;
-                if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
+                for w in self.fences.values().filter(|w| w.is_desktop_arranged()) {
                     w.end_desktop_band();
                 }
             }
@@ -196,7 +234,7 @@ impl App {
                 let fences = kept.len();
                 self.set_fence_selection(kept);
                 let mut icons = 0;
-                if let Some(w) = self.fences.values().find(|w| w.is_desktop_arranged()) {
+                for w in self.fences.values().filter(|w| w.is_desktop_arranged()) {
                     // A rectangle that touches no icon leaves the ones kept at the press.
                     let nowhere = RECT {
                         left: i32::MIN,
@@ -205,7 +243,7 @@ impl App {
                         bottom: i32::MIN,
                     };
                     w.band_desktop_items(nowhere);
-                    icons = w.end_desktop_band();
+                    icons += w.end_desktop_band();
                 }
                 tracing::info!(
                     fences,
@@ -224,8 +262,62 @@ impl App {
                     "desktop menu opened there: the next new icons go under it"
                 );
                 self.desktop_menu_at = Some((Instant::now() + super::fences::MENU_PLACE_FOR, pt));
+                self.name_after_menu = Some(Instant::now() + super::fences::MENU_PLACE_FOR);
             }
         }
+    }
+
+    /// The fence a rectangle that touched nothing offers (`fence_rect_for`), with the reason in
+    /// the log when it offers none: the buttons came or stayed away without a word, and a
+    /// report could not say why (feedback #310).
+    fn room_for_a_fence(&self, rect: RECT) -> Option<RECT> {
+        // The monitor the fence will stand on: the one that holds the rectangle's centre
+        // (`AppState::new_fence`). A row drawn across two monitors grew at the scale of the
+        // one its top-left corner was on, and its fence came up on the other, lower than the
+        // smallest fence there (224 px on a monitor at 200 %, where that is 256).
+        let centre = ((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+        let monitor = monitors::query(monitors::monitor_from_point(centre.0, centre.1));
+        let dpi = monitor.as_ref().map_or(monitors::system_dpi(), |m| m.dpi);
+        let work = monitor.map_or(rect, |m| m.work_area);
+        let (at_left, at_top) = crate::marquee_offer::release_corner(&rect, window::cursor_pos());
+        let fence = fence_rect_for(rect, at_left, at_top, dpi, work);
+        let grown = fence.is_some_and(|f| f != rect);
+        // A rectangle that grew is shown where its fence will stand: the click snaps it as a
+        // fence dragged there (`on_marquee_offer`), and one pushed back from a work-area edge
+        // lay right at that edge, so its fence came up the snapping gap away from the pale
+        // rectangle (14 px at 175 %). A rectangle that did not grow stays as it was drawn.
+        let fence = fence.map(|f| match grown {
+            true => crate::fence_window::snap_drawn_rect(&self.ctx.behavior, f),
+            false => f,
+        });
+        // The part that was added must be empty desktop too.
+        let in_the_way = grown
+            && fence
+                .is_some_and(|f| !self.fences_touching(f).is_empty() || self.locked_fence_under(f));
+        // And no icon of 「桌面」 arranged like the desktop may stand there: the rectangle as
+        // drawn touched none (it would have selected it), and the fence made over one sent
+        // that icon to another cell.
+        let icon_in_the_way = grown
+            && !in_the_way
+            && fence.is_some_and(|f| {
+                self.fences
+                    .values()
+                    .any(|w| w.is_desktop_arranged() && w.desktop_icon_under(f))
+            });
+        tracing::info!(
+            w = rect.right - rect.left,
+            h = rect.bottom - rect.top,
+            fence_w = px(OFFER_MIN_W, dpi),
+            fence_h = px(OFFER_MIN_H, dpi),
+            dpi,
+            offers = fence.is_some() && !in_the_way && !icon_in_the_way,
+            grown,
+            fence_in_the_way = in_the_way,
+            icon_in_the_way,
+            fence = ?fence,
+            "desktop rectangle touched nothing: the fence it offers (grown: to the smallest fence; fence_in_the_way: another fence stands where it would reach; icon_in_the_way: an icon of the desktop fence arranged like the desktop does; fence: where it will stand, snapped when grown)"
+        );
+        fence.filter(|_| !in_the_way && !icon_in_the_way)
     }
 
     /// A marquee on the empty desktop that touched nothing: two small buttons beside the
@@ -301,9 +393,14 @@ impl App {
         }
     }
 
-    /// The Windows icons show and Explorer's own marquee selected some of them: the drag was
-    /// for those files, so the new-fence offer stays out of the way of their menu.
-    fn desktop_icons_selected(&self) -> bool {
+    /// The Windows icons show, so Explorer's own rectangle may have selected some of them:
+    /// the drag was for those files then, and the new-fence offer stays out of the way of
+    /// their menu. Explorer is asked on a thread (the question stood on this one for up to
+    /// 200 ms while Explorer's desktop thread was busy), and the buttons for `fence` come when
+    /// the answer is in (`on_desktop_icons_selected`). False when nothing is asked (the icons
+    /// are hidden, or there is no desktop view): the buttons come now.
+    fn ask_desktop_icons_selected(&mut self, fence: RECT) -> bool {
+        self.offer_ask = None;
         if pecofence_platform::shell_icons::desktop_icons_hidden() {
             return false;
         }
@@ -313,16 +410,51 @@ impl App {
             .as_ref()
             .and_then(|a| a.host())
             .map(|h| h.def_view);
-        let selected = def_view
-            .and_then(pecofence_platform::shell_icons::desktop_selected_count)
-            .unwrap_or(0);
-        if selected > 0 {
+        let Some(def_view) = def_view else {
+            return false;
+        };
+        self.offer_asks += 1;
+        let asked = pecofence_platform::shell_icons::ask_desktop_selected_count(
+            def_view,
+            self.control.hwnd(),
+            crate::commands::WM_APP_ICONS_SELECTED,
+            self.offer_asks,
+        );
+        if asked {
+            self.offer_ask = Some((self.offer_asks, fence));
+        }
+        asked
+    }
+
+    /// Explorer's answer to `ask_desktop_icons_selected` (`count` -1: none within 200 ms,
+    /// which counts as no icon selected, as it did when this thread waited for it).
+    pub(super) fn on_desktop_icons_selected(&mut self, ask: usize, count: isize) {
+        let Some((_, fence)) = self.offer_ask.take_if(|(n, _)| *n == ask) else {
+            tracing::debug!(
+                ask,
+                count,
+                "an answer about selected icons for a rectangle that is gone"
+            );
+            return;
+        };
+        if count > 0 {
             tracing::info!(
-                selected,
+                selected = count,
                 "desktop marquee selected icons; no new fence offer"
             );
+            self.hide_marquee_band();
+            return;
         }
-        selected > 0
+        tracing::info!(
+            count,
+            "desktop marquee selected no icon of Windows'; the new fence offer comes"
+        );
+        self.offer_new_fence(fence);
+        if self.marquee_offer.is_some() && self.marquee_draws_band {
+            self.show_marquee_band(fence, crate::marquee_band::OFFERED);
+        } else {
+            self.hide_marquee_band();
+        }
     }
 
     fn show_marquee_band(&mut self, rect: RECT, strength: u8) {
@@ -431,6 +563,28 @@ impl App {
     /// Replaces the selection, updating the rings of the fences that joined or left it.
     /// Ends the icon selection in every fence window but `except`, as a click elsewhere on the
     /// Windows desktop does (the fences and the desktop are one view to the user).
+    /// 像桌面一样排列: a rectangle drawn over icons of several monitors selects them in each
+    /// monitor's loose area, and Ctrl+C, Ctrl+X or Delete pressed then is for all of them, as
+    /// on a Windows desktop. `items` of the loose area `fence`, with the icons selected in
+    /// the other areas (a press on a fence ends the selection of every other one, so those
+    /// are of the same rectangle).
+    pub(super) fn with_loose_selection(
+        &self,
+        fence: FenceId,
+        mut items: Vec<ItemId>,
+    ) -> Vec<ItemId> {
+        let host = self.state.host_of(fence);
+        let loose = |id: &FenceId| self.fences.get(id).is_some_and(|w| w.is_desktop_arranged());
+        if loose(&host) {
+            let others = self
+                .fences
+                .iter()
+                .filter(|(id, _)| **id != host && loose(id));
+            items.extend(others.flat_map(|(_, w)| w.selected_items()));
+        }
+        items
+    }
+
     pub(super) fn end_item_selection(&self, except: HWND) {
         for w in self.fences.values() {
             if w.hwnd() != except {
@@ -495,16 +649,102 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::offer_min_px;
+    use super::{RECT, fence_rect_for, px};
 
-    /// The smallest rectangle that offers a new fence grows with the scale (it was 48 device
-    /// pixels at every scale: 24 DIPs on a 200 % screen).
+    fn r(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+    const WORK: RECT = RECT {
+        left: 0,
+        top: 0,
+        right: 1600,
+        bottom: 860,
+    };
+
+    /// The sizes follow the scale (the limit was 48 device pixels at every scale: 24 DIPs on a
+    /// 200 % screen).
     #[test]
-    fn the_smallest_offered_rectangle_follows_the_scale() {
-        assert_eq!(offer_min_px(96), (160, 128));
-        assert_eq!(offer_min_px(144), (240, 192));
-        assert_eq!(offer_min_px(192), (320, 256));
+    fn the_sizes_follow_the_scale() {
+        assert_eq!((px(160.0, 96), px(128.0, 96)), (160, 128));
+        assert_eq!((px(160.0, 144), px(128.0, 144)), (240, 192));
+        assert_eq!((px(160.0, 192), px(128.0, 192)), (320, 256));
         // A monitor that reports no scale counts as 100 %.
-        assert_eq!(offer_min_px(0), (160, 128));
+        assert_eq!((px(160.0, 0), px(128.0, 0)), (160, 128));
+    }
+
+    /// A rectangle the smallest fence fits in is the fence; a drag by habit offers none.
+    #[test]
+    fn a_large_rectangle_is_the_fence_and_a_small_drag_offers_none() {
+        let drawn = r(300, 200, 600, 400);
+        assert_eq!(fence_rect_for(drawn, false, false, 96, WORK), Some(drawn));
+        // The drag by habit of the stress round.
+        assert_eq!(
+            fence_rect_for(r(300, 200, 400, 300), false, false, 96, WORK),
+            None
+        );
+        // Long enough one way, under half the smallest fence the other way.
+        assert_eq!(
+            fence_rect_for(r(300, 200, 379, 400), false, false, 96, WORK),
+            None
+        );
+        assert_eq!(
+            fence_rect_for(r(300, 200, 600, 263), false, false, 96, WORK),
+            None
+        );
+        // At 175 % the same pixels are a smaller drag.
+        assert_eq!(
+            fence_rect_for(r(300, 200, 500, 300), false, false, 168, WORK),
+            None
+        );
+    }
+
+    /// Feedback #310: rectangles a row of icons high, under the smallest fence's height, grow
+    /// to it away from the corner the drag began at.
+    #[test]
+    fn a_row_or_a_column_grows_towards_the_release_corner() {
+        // A row released at the bottom right: the top-left corner stays.
+        assert_eq!(
+            fence_rect_for(r(300, 200, 700, 290), false, false, 96, WORK),
+            Some(r(300, 200, 700, 328))
+        );
+        // A row released at the top left: the bottom-right corner stays.
+        assert_eq!(
+            fence_rect_for(r(300, 200, 500, 290), true, true, 96, WORK),
+            Some(r(300, 162, 500, 290))
+        );
+        // A column.
+        assert_eq!(
+            fence_rect_for(r(300, 200, 390, 400), false, false, 96, WORK),
+            Some(r(300, 200, 460, 400))
+        );
+        // The report's 482 x 147 px at 175 % (280 x 224 px is the smallest fence there).
+        assert_eq!(
+            fence_rect_for(
+                r(2534, 1074, 3016, 1221),
+                false,
+                false,
+                168,
+                r(0, 0, 3840, 2160)
+            ),
+            Some(r(2534, 1074, 3016, 1298))
+        );
+    }
+
+    /// What was added stays on the screen: the fence moves back into the work area.
+    #[test]
+    fn the_grown_fence_stays_in_the_work_area() {
+        assert_eq!(
+            fence_rect_for(r(1400, 790, 1590, 860), false, false, 96, WORK),
+            Some(r(1400, 732, 1590, 860))
+        );
+        assert_eq!(
+            fence_rect_for(r(10, 10, 200, 80), true, true, 96, WORK),
+            Some(r(10, 0, 200, 128))
+        );
     }
 }

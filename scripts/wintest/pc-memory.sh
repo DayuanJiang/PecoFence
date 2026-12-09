@@ -8,8 +8,8 @@
 # --feed: a local plugin index (tools/build-index.py --out of the plugin repository) or the store's
 # address (https://raw.githubusercontent.com/DayuanJiang/PecoFence-plugins/index/index.json) that
 # both builds read as their store, so tool fences become plugins as on a real upgrade.
-# A build dir holds pecofence.exe, pecofence-cli.exe and WebView2Loader.dll (a release zip
-# unpacked, or target/wintest-bin). Run it as the background command: about 2 hours for the
+# A build dir holds pecofence.exe, pecofence-cli.exe, WebView2Loader.dll and, from 0.5.6 on,
+# pecofence-shell.exe (a release zip unpacked, or target/wintest-bin). Run it as the background command: about 2 hours for the
 # default order. The user's own PecoFence keeps running; the test copy has autostart, hotkeys,
 # hooks, the tray icon, update checks and usage uploads off, and hides no desktop icons.
 set -uo pipefail
@@ -50,6 +50,9 @@ rm -f "$OUT/user-config.json"
 ssh win "Remove-Item -Recurse -Force $ROOT -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force $ROOT\\a, $ROOT\\b | Out-Null" >/dev/null
 scp -q "$A"/pecofence.exe "$A"/pecofence-cli.exe "$A"/WebView2Loader.dll "win:$RROOT/a/" || exit 2
 scp -q "$B"/pecofence.exe "$B"/pecofence-cli.exe "$B"/WebView2Loader.dll "win:$RROOT/b/" || exit 2
+# The shell helper, for a build that has one (0.5.6 on): without it the menus have no Windows part.
+[ -f "$A/pecofence-shell.exe" ] && { scp -q "$A/pecofence-shell.exe" "win:$RROOT/a/" || exit 2; }
+[ -f "$B/pecofence-shell.exe" ] && { scp -q "$B/pecofence-shell.exe" "win:$RROOT/b/" || exit 2; }
 scp -q "$OUT/config.json" "$KIT/pc-memory.ps1" "win:$RROOT/" || exit 2
 URLARG=
 case $FEED in
@@ -86,6 +89,7 @@ rows = list(csv.DictReader(open(sys.argv[1], encoding='utf-8-sig')))
 names = {'a': sys.argv[2], 'b': sys.argv[3]}
 cols = [('group_ws_mb', 'Task Manager, PecoFence group (MB)'), ('app_ws_mb', 'Task Manager, pecofence.exe (MB)'),
         ('app_commit_mb', 'private commit (MB)'), ('children_ws_mb', 'processes it started (MB)'),
+        ('helper_ws_mb', 'of them the shell helper (MB)'),
         ('gpu_dedicated_mb', 'GPU dedicated (MB)'), ('gpu_shared_mb', 'GPU shared (MB)'),
         ('threads', 'threads'), ('handles', 'handles')]
 print(f"{'':38s}" + ''.join(f'{b + " median":>14s}{b + " max":>11s}' for b in 'ab'))

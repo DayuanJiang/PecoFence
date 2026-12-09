@@ -1058,6 +1058,8 @@ fn build(text: &str, queue: CommandQueue, dark: bool, avoid: &[RECT]) -> Option<
                         let other = HWND(lparam as *mut core::ffi::c_void);
                         if !crate::peek::keeps_peek(other) {
                             queue.push(Command::EndPeek("search box lost the focus"));
+                        } else if other.0.is_null() {
+                            queue.push(Command::PeekKeyboardLeft);
                         }
                         None
                     }

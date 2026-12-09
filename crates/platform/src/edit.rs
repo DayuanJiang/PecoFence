@@ -630,18 +630,20 @@ impl EditHandle {
     }
 
     /// Opens the control's own text menu (cut, copy, paste, select all) at screen point
-    /// (`x`, `y`). Returns when the menu has closed.
+    /// (`x`, `y`). Returns when the menu has closed. The control runs the menu's loop inside
+    /// this message, so the time the menu stands open is the user's and counts as a wait
+    /// that handles messages (`window::pumping`): a command that opens it is not slow by it.
     pub fn context_menu(&self, x: i32, y: i32) {
         let at = ((y as u32 & 0xFFFF) << 16 | (x as u32 & 0xFFFF)) as i32 as isize;
         // SAFETY: a plain message to our control.
-        unsafe {
+        crate::window::pumping(|| unsafe {
             SendMessageW(
                 self.0,
                 WM_CONTEXTMENU as u32,
                 WPARAM(self.0.0 as usize),
                 LPARAM(at),
             );
-        }
+        });
     }
 }
 
@@ -915,7 +917,7 @@ unsafe extern "system" fn subclass_proc(
 
 /// Where the word before `caret` starts in `text` (UTF-16 units): the blanks before the
 /// caret are passed, then the run of one kind before them (letters and digits, or signs).
-fn word_start_before(text: &[u16], caret: usize) -> usize {
+pub fn word_start_before(text: &[u16], caret: usize) -> usize {
     // 0 blank, 1 letter or digit (half of a surrogate pair too), 2 a sign.
     let kind = |u: u16| match char::from_u32(u32::from(u)) {
         Some(c) if c.is_whitespace() => 0,
@@ -962,6 +964,19 @@ fn delete_word_back(edit: EditHandle) {
 unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, refdata: usize) -> LRESULT {
     // SAFETY: refdata is the `KeyHandler` fn pointer registered in `create`.
     unsafe {
+        // Ctrl+Backspace while an input method composes a word: the key is the input method's.
+        // One that hands it on gets no word deleted from the text behind its letters, in a
+        // note or in a name box; the character the control makes of the key is refused below.
+        if msg == WM_KEYDOWN as u32
+            && wparam.0 == VK_BACK as usize
+            && GetKeyState(VK_CONTROL) < 0
+            && crate::ime::composing(hwnd)
+        {
+            tracing::debug!(
+                "edit: Ctrl+Backspace while an input method composes: nothing is deleted"
+            );
+            return DefSubclassProc(hwnd, msg, wparam, lparam);
+        }
         if msg == WM_KEYDOWN as u32 && refdata != 0 {
             let handler: KeyHandler = core::mem::transmute::<usize, KeyHandler>(refdata);
             let handled = handler(wparam.0 as u32);

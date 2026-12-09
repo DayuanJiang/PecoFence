@@ -472,10 +472,325 @@ fn watch_registry_key(
         .map_err(|_| windows_core::Error::from_hresult(E_FAIL))
 }
 
+/// The file the desktop's picture was set from, as Windows tells every program that asks with
+/// `SPI_GETDESKWALLPAPER` (`Control Panel\Desktop\WallPaper`); `None` for a solid colour.
+/// Asking this way leaves Explorer as it is, which asking `IDesktopWallpaper` does not when
+/// that file is gone (see [`query`]).
+fn picture_setting() -> Option<PathBuf> {
+    const SPI_GETDESKWALLPAPER: u32 = 0x0073;
+    let mut buffer = [0u16; 520];
+    // SAFETY: the buffer's length in characters is passed with it.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buffer.len() as u32,
+            buffer.as_mut_ptr().cast(),
+            0,
+        )
+    };
+    let path = crate::wide::from_wide(&buffer);
+    (ok.as_bool() && !path.is_empty()).then(|| PathBuf::from(path))
+}
+
+/// How the picture is laid out, from the values Windows keeps beside the picture's path.
+fn position_setting() -> Position {
+    const RRF_RT_REG_SZ: u32 = 0x02;
+    let text = |name: &str| {
+        registry_value(r"Control Panel\Desktop", name, RRF_RT_REG_SZ)
+            .and_then(|data| utf16_text(&data))
+            .unwrap_or_default()
+    };
+    match text("WallpaperStyle").trim() {
+        "2" => Position::Stretch,
+        "6" => Position::Fit,
+        "22" => Position::Span,
+        "0" if text("TileWallpaper").trim() == "1" => Position::Tile,
+        "0" => Position::Center,
+        _ => Position::Fill,
+    }
+}
+
+/// The desktop's solid colour (RGB), as every program can ask for it.
+fn background_setting() -> [u8; 3] {
+    const COLOR_DESKTOP: i32 = 1;
+    // SAFETY: plain FFI call.
+    let color = unsafe { GetSysColor(COLOR_DESKTOP) };
+    [color as u8, (color >> 8) as u8, (color >> 16) as u8]
+}
+
+/// The picture Windows shows for `set_from`: the file itself, or Windows' own copy of it once
+/// the file is gone or is no picture any more (the copy whose record names the file, else the
+/// copy of the one picture all monitors share; a copy that is itself no picture is left out).
+fn shown_picture(set_from: &Path) -> PathBuf {
+    if is_picture(set_from) {
+        return set_from.to_path_buf();
+    }
+    windows_copy(set_from)
+        .filter(|copy| is_picture(copy))
+        .or_else(|| {
+            let shared = PathBuf::from(std::env::var_os("APPDATA")?)
+                .join(r"Microsoft\Windows\Themes\TranscodedWallpaper");
+            is_picture(&shared).then_some(shared)
+        })
+        .unwrap_or_else(|| set_from.to_path_buf())
+}
+
+/// Explorer's record of the picture, put back on once in a run while the picture's file is gone
+/// (see [`query`]): an earlier version's reads, or another program's, may have left it off, and
+/// the desktop then shows the solid colour from the next time Explorer draws it. Every
+/// `IDesktopWallpaper` object turns the record over, and the object's answer tells how it left it:
+/// the picture's path when the record is on again. So at most two objects are made, until one
+/// answers with a path. Returns how many were made and whether the last one named a picture.
+/// An object `kept` from the reads before is asked first, which turns nothing over: when it
+/// names a picture the record is on and no object is made.
+fn put_picture_record_back(kept: Option<&IDesktopWallpaper>) -> (u32, bool) {
+    // SAFETY: a call on the live interface.
+    if let Some(dw) = kept
+        && unsafe { dw.GetWallpaper(PCWSTR::null()) }
+            .is_ok_and(|path| !take_string(path).is_empty())
+    {
+        return (0, true);
+    }
+    for made in 1..=2 {
+        // SAFETY: standard COM activation and a call on the live interface.
+        let named = unsafe {
+            CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL as u32)
+                .and_then(|dw| dw.GetWallpaper(PCWSTR::null()))
+                .map(|path| !take_string(path).is_empty())
+        };
+        match named {
+            Ok(true) => return (made, true),
+            Ok(false) => {}
+            Err(_) => return (made, false),
+        }
+    }
+    (2, false)
+}
+
+/// When Explorer's record of the picture was found off in this run and put back on.
+static RECORD_WAS_OFF: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// How long until Explorer has the picture again after its record was put back on in this
+/// run; `None` when the record was not off, or that time is over. A desktop that Explorer
+/// drew while the record was off shows the solid colour, and it draws the picture again the
+/// next time it draws the desktop once it has loaded it: measured on build 26100, a redraw
+/// 1 s and 2 s after the record came back still left the solid colour, one 4 s after brought
+/// the picture. PecoFence makes Explorer draw the desktop when it hides Windows' icons at its
+/// start, 0.3 s in: too early, so that hiding waits for this.
+pub fn picture_back_in() -> Option<std::time::Duration> {
+    const LOADED_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+    LOADED_AFTER.checked_sub(RECORD_WAS_OFF.get()?.elapsed())
+}
+
+/// One entry per monitor Windows shows a desktop on, each with the one picture of the setting:
+/// the wallpaper without Explorer's word on the monitors.
+fn monitors_of_windows(set_from: Option<&Path>) -> Vec<MonitorWallpaper> {
+    let picture = set_from.map(shown_picture);
+    crate::monitors::enumerate()
+        .into_iter()
+        .map(|monitor| MonitorWallpaper {
+            monitor_id: monitor.device_name,
+            rect: monitor.bounds,
+            path: picture.clone(),
+        })
+        .collect()
+}
+
+/// What a read was built from: one log line whenever it is not what the read before was built
+/// from. A report of fences in the wrong colour needs it (feedback #313, #317: the log said
+/// only that backdrops were ready, or that they were not).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReadFacts {
+    /// Explorer was asked (`IDesktopWallpaper`); false when the picture's file is gone.
+    asked_explorer: bool,
+    /// The monitors Explorer listed, and those of them it gave a rectangle for.
+    listed: u32,
+    with_rectangle: u32,
+    /// The first error of a rectangle, 0 for none.
+    rect_error: i32,
+    /// The monitors of the snapshot, those with a picture, and the pictures that are Windows'
+    /// copies of a file that is gone.
+    monitors: u32,
+    pictures: u32,
+    windows_copies: u32,
+}
+
+fn note_read(snapshot: &WallpaperSnapshot, facts: ReadFacts) {
+    static LAST: std::sync::Mutex<Option<(ReadFacts, Position, [u8; 3])>> =
+        std::sync::Mutex::new(None);
+    let now = Some((facts, snapshot.position, snapshot.background));
+    let Ok(mut last) = LAST.lock() else { return };
+    if *last == now {
+        return;
+    }
+    *last = now;
+    tracing::info!(
+        asked_explorer = facts.asked_explorer,
+        listed = facts.listed,
+        with_rectangle = facts.with_rectangle,
+        rect_error = format_args!("0x{:08X}", facts.rect_error),
+        monitors = facts.monitors,
+        pictures = facts.pictures,
+        windows_copies = facts.windows_copies,
+        background = ?snapshot.background,
+        position = ?snapshot.position,
+        "wallpaper read: what it was built from (logged when it changes)"
+    );
+}
+
+/// How many of `monitors` have a picture, and how many of those pictures lie in Windows'
+/// folder of copies.
+fn count_pictures(monitors: &[MonitorWallpaper]) -> (u32, u32) {
+    let themes = std::env::var_os("APPDATA")
+        .map(|appdata| PathBuf::from(appdata).join(r"Microsoft\Windows\Themes"));
+    let pictures = monitors.iter().filter_map(|m| m.path.as_deref());
+    let copies = pictures
+        .clone()
+        .filter(|p| themes.as_deref().is_some_and(|t| p.starts_with(t)))
+        .count();
+    (pictures.count() as u32, copies as u32)
+}
+
+/// The wallpaper as the desktop shows it. Requires COM on this thread.
+///
+/// Two cases are answered without Explorer's list of monitors, from the setting every program
+/// can read and the monitors Windows lists:
+///
+/// - The file the picture was set from is gone (deleted, moved, on a drive that is away; a
+///   wallpaper program that set it from a temporary file). The desktop keeps showing Windows'
+///   copy. Explorer keeps a flag from its start, and while it is set every new
+///   `IDesktopWallpaper` object makes Explorer read its pictures again
+///   (`CDesktopWallpaper::CreateInstance` calls `CWallpaperRenderer::InitializeImages`); with
+///   the file gone that read turns Explorer's own record of the picture over, off and on
+///   again. Windows 11 24H2 (build 26100) never clears the flag. Windows 10 clears it at the
+///   first paint on a single monitor and keeps it with two or more monitors: measured on
+///   builds 17763 and 19045 with two monitors (a guest of build 19045 with one monitor
+///   answers the same every time); feedback #315 is build 19045 with two monitors. Every
+///   second read said "no picture" (the fences changed between the picture and the solid
+///   colour at every check), and when Explorer drew the desktop again after a read that left
+///   the record off (PecoFence hides Windows' icons at its start), the picture was gone from
+///   the desktop itself (builds 26100 and 19045). So Explorer is not asked while that file
+///   is gone. A file that is there and is no picture any more (overwritten in place) is
+///   worse: Explorer cannot load it either, and for a new object it reads the file again and
+///   gives up its own copy of the picture too. On build 26100 the three objects made at a
+///   start (the startup read, its check, the reading thread's) left the desktop plain at
+///   every start. Explorer is not asked in that state either, and no object is made to put
+///   the record back.
+/// - Explorer lists no monitor with a rectangle (feedback #317: every read for 21 hours, on a
+///   PC with one monitor). There was nothing to build a backdrop from, and the fences stood in
+///   the theme's solid colour.
 pub fn query() -> Result<WallpaperSnapshot> {
-    // SAFETY: standard COM activation.
-    let dw: IDesktopWallpaper =
-        unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL as u32)? };
+    ExplorerObject::default().query()
+}
+
+/// Explorer's wallpaper object (`IDesktopWallpaper`), kept by the thread that reads the
+/// wallpaper for all its reads. The object lives in Explorer, one for all programs, and for
+/// every new client object Explorer reads its pictures again while a flag from its start is set
+/// (`CDesktopWallpaper::CreateInstance`, see [`query`]: always on Windows 11 24H2, on Windows 10
+/// when Explorer started with two or more monitors). A new object at every check, every five
+/// seconds, made Explorer do that work for as long as PecoFence ran. A kept object answers
+/// what a new one answers after every change (picture, position, colour, a slideshow's step,
+/// a picture per monitor, a monitor removed and added: measured on builds 17763 and 26100).
+/// When Explorer ended or was started again its calls fail (0x800706BA): a new object is made
+/// once and the read is tried again.
+///
+/// Declare it after the thread's COM guard, so that it is released before COM is left.
+#[derive(Default)]
+pub struct ExplorerObject {
+    kept: Option<IDesktopWallpaper>,
+}
+
+impl ExplorerObject {
+    /// [`query`], with this object kept for the next read.
+    pub fn query(&mut self) -> Result<WallpaperSnapshot> {
+        let set_from = picture_setting();
+        // A file that is gone, or that is there and is no picture any more (overwritten in
+        // place): Explorer cannot load either, and that is when a new object turns its record
+        // over.
+        if let Some(gone) = set_from.as_deref().filter(|picture| !is_picture(picture)) {
+            if gone.is_file() {
+                // No object at all here, not even to put the record back: for a new object
+                // Explorer reads the file again, finds no picture in it and gives up its own
+                // copy too (build 26100: two objects at a start, and the desktop was plain
+                // from the next time it was drawn, at every start).
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::info!(
+                        "wallpaper: the file the picture was set from is no picture any more; Explorer is not asked while it is, Windows' copy of the picture goes behind the fences"
+                    );
+                });
+            } else {
+                static RECORD_PUT_BACK: std::sync::Once = std::sync::Once::new();
+                RECORD_PUT_BACK.call_once(|| {
+                    let (asked, picture_named) = put_picture_record_back(self.kept.as_ref());
+                    if asked == 1 && picture_named {
+                        // The first object found the record off: the desktop may be drawn
+                        // without its picture (see `picture_back_in`).
+                        let _ = RECORD_WAS_OFF.set(std::time::Instant::now());
+                    }
+                    tracing::info!(
+                        asked,
+                        picture_named,
+                        "wallpaper: the file the picture was set from is gone; Explorer's record of the picture was put back on, and Explorer is not asked again while the file is gone"
+                    );
+                });
+            }
+            let snapshot = WallpaperSnapshot {
+                position: position_setting(),
+                background: background_setting(),
+                monitors: monitors_of_windows(Some(gone)),
+            };
+            let (pictures, windows_copies) = count_pictures(&snapshot.monitors);
+            note_read(
+                &snapshot,
+                ReadFacts {
+                    asked_explorer: false,
+                    listed: 0,
+                    with_rectangle: 0,
+                    rect_error: 0,
+                    monitors: snapshot.monitors.len() as u32,
+                    pictures,
+                    windows_copies,
+                },
+            );
+            return Ok(snapshot);
+        }
+        let from_before = self.kept.is_some();
+        let dw = self.object()?;
+        match read_explorer(&dw, set_from.as_deref()) {
+            Ok(snapshot) => Ok(snapshot),
+            Err(error) => {
+                // Whatever failed, the next read starts with a new object, as every read did
+                // before the object was kept.
+                self.kept = None;
+                if !from_before {
+                    return Err(error);
+                }
+                tracing::info!(
+                    %error,
+                    "wallpaper: the Explorer object kept from the reads before did not answer (Explorer ended or was started again); a new one is asked"
+                );
+                let dw = self.object()?;
+                read_explorer(&dw, set_from.as_deref()).inspect_err(|_| self.kept = None)
+            }
+        }
+    }
+
+    fn object(&mut self) -> Result<IDesktopWallpaper> {
+        if let Some(dw) = &self.kept {
+            return Ok(dw.clone());
+        }
+        // SAFETY: standard COM activation.
+        let dw: IDesktopWallpaper =
+            unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL as u32)? };
+        self.kept = Some(dw.clone());
+        Ok(dw)
+    }
+}
+
+/// One read of what Explorer says: position, background colour, and each monitor with its
+/// rectangle and picture.
+fn read_explorer(dw: &IDesktopWallpaper, set_from: Option<&Path>) -> Result<WallpaperSnapshot> {
     // SAFETY: COM calls on a live interface.
     unsafe {
         let position = match dw.GetPosition()? {
@@ -495,15 +810,31 @@ pub fn query() -> Result<WallpaperSnapshot> {
 
         let count = dw.GetMonitorDevicePathCount()?;
         let mut monitors = Vec::with_capacity(count as usize);
+        let (mut with_rectangle, mut rect_error) = (0u32, 0i32);
+        // For the desktop tests: the read goes as if Explorer gave no monitor a rectangle,
+        // the state of feedback #317, which no test box could be brought into.
+        let no_rectangle = std::env::var_os("PECOFENCE_TEST_NO_MONITOR_RECT").is_some();
         for i in 0..count {
             let id = take_string(dw.GetMonitorDevicePathAt(i)?);
             let id_w = to_wide(&id);
             // Explorer retains disconnected outputs and returns E_FAIL for their rectangle.
             // They are not part of the visible wallpaper and must not fail the whole read.
-            let rect = dw.GetMonitorRECT(PCWSTR(id_w.as_ptr())).unwrap_or_default();
+            let rect = dw
+                .GetMonitorRECT(PCWSTR(id_w.as_ptr()))
+                .and_then(|rect| match no_rectangle {
+                    true => Err(windows_core::Error::from_hresult(E_FAIL)),
+                    false => Ok(rect),
+                })
+                .unwrap_or_else(|error| {
+                    if rect_error == 0 {
+                        rect_error = error.code().0;
+                    }
+                    RECT::default()
+                });
             // A failed query on a live monitor is not a solid-colour wallpaper. Preserve
             // that distinction so a switch-in-progress cannot replace good pixels with black.
             let path = if rect.right > rect.left && rect.bottom > rect.top {
+                with_rectangle += 1;
                 let path = take_string(dw.GetWallpaper(PCWSTR(id_w.as_ptr()))?);
                 (!path.is_empty()).then(|| {
                     let path = PathBuf::from(path);
@@ -522,11 +853,30 @@ pub fn query() -> Result<WallpaperSnapshot> {
                 path,
             });
         }
-        Ok(WallpaperSnapshot {
+        if with_rectangle == 0 {
+            // The monitors Windows lists, with the picture of the setting (the same on every
+            // monitor: which picture goes where is Explorer's word too).
+            monitors = monitors_of_windows(set_from);
+        }
+        let snapshot = WallpaperSnapshot {
             position,
             background,
             monitors,
-        })
+        };
+        let (pictures, windows_copies) = count_pictures(&snapshot.monitors);
+        note_read(
+            &snapshot,
+            ReadFacts {
+                asked_explorer: true,
+                listed: count,
+                with_rectangle,
+                rect_error,
+                monitors: snapshot.monitors.len() as u32,
+                pictures,
+                windows_copies,
+            },
+        );
+        Ok(snapshot)
     }
 }
 
@@ -601,12 +951,14 @@ pub fn decode_native(
 
 /// The WIC pipeline of both: `size` maps the picture's size to the size it is scaled to and
 /// the part of the scaled picture (x, y, width, height) that is copied out.
-fn decode(
-    path: &Path,
-    size: impl FnOnce(u32, u32) -> ((u32, u32), [u32; 4]),
-) -> Result<DecodedImage> {
+/// Opens `path` as a picture: the WIC factory, the first frame and its size. Fails for a file
+/// that is no picture.
+///
+/// # Safety
+/// COM must be initialized on this thread.
+unsafe fn open_picture(path: &Path) -> Result<(IWICImagingFactory, IWICBitmapSource, u32, u32)> {
     let wide: Vec<u16> = path.as_os_str().encode_wide_nul();
-    // SAFETY: standard WIC pipeline; every interface is owned for the duration of the call.
+    // SAFETY: standard WIC calls; the caller has COM initialized.
     unsafe {
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -623,6 +975,48 @@ fn decode(
         if w == 0 || h == 0 {
             return Err(windows_core::Error::from_hresult(E_FAIL));
         }
+        Ok((factory, frame_src, w, h))
+    }
+}
+
+/// Whether the file `path` is a picture Windows can show (it opens as one). Asked at every
+/// read of the wallpaper, so the answer is kept for as long as the file's size and time stay.
+/// Requires COM on this thread.
+fn is_picture(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // The file of the setting and Windows' copies of it: a handful at most.
+    static CHECKED: std::sync::Mutex<Vec<(PathBuf, u64, u64, bool)>> =
+        std::sync::Mutex::new(Vec::new());
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    let stamp = (meta.file_size(), meta.last_write_time());
+    if let Ok(checked) = CHECKED.lock()
+        && let Some((.., picture)) = checked
+            .iter()
+            .find(|(of, size, time, _)| of == path && (*size, *time) == stamp)
+    {
+        return *picture;
+    }
+    // SAFETY: the callers read the wallpaper with COM initialized.
+    let picture = stamp.0 > 0 && unsafe { open_picture(path) }.is_ok();
+    if let Ok(mut checked) = CHECKED.lock() {
+        checked.retain(|(of, ..)| of != path);
+        if checked.len() >= 8 {
+            checked.remove(0);
+        }
+        checked.push((path.to_path_buf(), stamp.0, stamp.1, picture));
+    }
+    picture
+}
+
+fn decode(
+    path: &Path,
+    size: impl FnOnce(u32, u32) -> ((u32, u32), [u32; 4]),
+) -> Result<DecodedImage> {
+    // SAFETY: standard WIC pipeline; every interface is owned for the duration of the call.
+    unsafe {
+        let (factory, frame_src, w, h) = open_picture(path)?;
         let ((dst_w, dst_h), [x, y, out_w, out_h]) = size(w, h);
 
         let scaler = factory.CreateBitmapScaler()?;

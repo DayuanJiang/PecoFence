@@ -232,6 +232,11 @@ impl App {
                         w.test_lose_device();
                     }
                 }
+                // The idle rebuild of the render stack, whatever the memory says.
+                ["hand-back-gpu"] => {
+                    self.test_hand_back = true;
+                    super::arm_idle_trim(self.control.hwnd(), 1);
+                }
                 ["device-state"] => {
                     let lost = self.fences.values().filter(|w| w.device_lost()).count();
                     tracing::info!(

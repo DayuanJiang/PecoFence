@@ -7,7 +7,8 @@ package after certification, so no code-signing certificate is needed.
 
 - `packaging/msix/AppxManifest.xml`: manifest template. `runFullTrust` (desktop hooks,
   icon host, tray), Windows 10 2004 minimum (`10.0.19041.0`), x64, a `windows.startupTask`
-  for run-at-logon, tile assets under `Assets\`.
+  for run-at-logon, the execution aliases of `pecofence.exe` (for the sign-in task, see below)
+  and `pecofence-cli.exe` (an Application entry of its own), tile assets under `Assets\`.
 - `packaging/msix/identity.json`: the identity Partner Center assigned
   (Product management > Product identity). These values are not secret and must match
   the manifest exactly or the upload is rejected.
@@ -27,9 +28,17 @@ package after certification, so no code-signing certificate is needed.
 ./scripts/make-msix.ps1 -TestSign    # also writes a self-signed copy for local installs
 ```
 
-Requires the Windows SDK (`winget install Microsoft.WindowsSDK.10.0.26100`) and Python
-with Pillow. The package version is `<Cargo.toml version>.0`; the Store requires the
-fourth part to be 0.
+Requires the Windows SDK (`winget install Microsoft.WindowsSDK.10.0.26100`), Python
+with Pillow, and cargo (the licence notices are read with `cargo metadata`). The package
+version is `<Cargo.toml version>.0`; the Store requires the fourth part to be 0.
+`-Version 0.5.6` sets it without a version commit.
+
+With `-SkipBuild` the script takes four exes from `<TargetDir>/release`: `pecofence.exe`,
+`pecofence-watchdog.exe`, `pecofence-shell.exe` (the shell helper, from 0.5.6 on) and
+`pecofence-cli.exe`; without one of them it stops at the copy. `-TestSign` needs an
+interactive session: over ssh `New-SelfSignedCertificate` and `signtool` with a `.pfx` are
+refused (NTE_PERM). The release workflow on GitHub makes the ZIP and the setup only, never
+this package.
 
 Local install test: import `dist/pecofence-test-signing.cer` into
 `Cert:\LocalMachine\TrustedPeople` (administrator), then
@@ -43,6 +52,17 @@ PecoFence first; both builds share the single-instance mutex.
   the MSVC runtime statically (`+crt-static`); verify with a dependency scan before
   uploading that only `api-ms-win-crt-*` (Universal CRT, part of Windows) and system DLLs
   remain.
+- The Windows App Certification Kit (10.0.26100.7705) on the package of 0.5.6, a test-signed
+  copy on build 26100 (2026-12-09): overall PASS. Two optional items fail: "One package
+  should not define more than one app in the manifest", new with the second Application
+  (see "If certification refuses the second Application" below), and "references to process
+  launch APIs and blocked executables", which the package of 0.5.5 has as well. The kit's
+  "High-DPI support" warned about `pecofence-cli.exe` once that was an Application of its
+  own (overall WARNING); the exe says PerMonitorV2 in its manifest since
+  (`crates/app/build.rs`), which changes nothing for a program without a window. Run it
+  elevated in an interactive session: `appcert.exe reset`, then `appcert.exe test
+  -appxpackagepath <msix> -reportoutputpath <xml>`; it takes under a minute and starts no
+  program of the package.
 
 ## Behavior differences in the packaged build
 
@@ -57,13 +77,154 @@ PecoFence first; both builds share the single-instance mutex.
   why under the switch, and a click opens Settings > Apps > Startup. The log has
   `startup task state old=.. new=..` for each new state and `startup task set on=.. old=..
   new=..` for each click.
-- Configuration: when `%APPDATA%\PecoFence` does not exist yet, the Store edition writes
-  `config.json` into the package's virtualized AppData
-  (`%LOCALAPPDATA%\Packages\DayuanJiang.PecoFence_0bme5nfnaj27p\LocalCache\Roaming\PecoFence\`),
-  and uninstalling the package removes it. When the folder already exists (the setup or the
-  ZIP edition ran before), the Store edition reads and writes that real folder, as the other
-  editions do, and the configuration stays after the package is uninstalled (checked
-  2026-10-17 with a test-signed 0.2.2 package).
+- Start at the sign-in: Windows runs the manifest's startup task after the programs of the Run
+  key (27 to 46 s after the sign-in on a PC with about ten of them). While the startup switch
+  is on, the Store edition therefore keeps a sign-in task in the Task Scheduler's library,
+  `PecoFence start at sign-in (<user name>)`, registered through the Task Scheduler's COM
+  interface as the signed-in user (`crates/platform/src/signin_task.rs`; the definition and
+  the reasons for its settings: `crates/core/src/signin_task.rs`). Its action is the package's
+  execution alias of `pecofence.exe` with `--autostart`. Only a package the Store signed
+  registers it (`Package.Current.SignatureKind`): a test-signed or loose package never does.
+  The task follows Windows' startup switch (registered or renewed when it is read as on,
+  deleted when it is read as off; a start by the task with the switch off deletes the task
+  and ends with exit code 2). The manifest's startup task stays as the fallback, and its
+  later start ends quietly when PecoFence runs. After an uninstall the task stays, starts
+  nothing (the alias is gone) and is deleted by Windows when its trigger has ended, 30 days
+  after the last start. The manifest has two Application entries for it: Windows takes one
+  `windows.appExecutionAlias` extension per Application, so `pecofence-cli.exe` has the entry
+  `PecoFenceCli` (`AppListEntry="none"`) and the main program's alias is on `PecoFence`;
+  started through its alias, PecoFence is the application `…!PecoFence`, as from the Start menu.
+- Configuration: the Store edition reads and writes the real `%APPDATA%\PecoFence`, as the
+  setup and the ZIP edition do, and the configuration stays after the package is uninstalled.
+  Windows sends a packaged program's new files under `%APPDATA%` to the package's virtualized
+  AppData (`%LOCALAPPDATA%\Packages\DayuanJiang.PecoFence_0bme5nfnaj27p\LocalCache\Roaming\`),
+  but hands it the real folder when that exists and the package has none of the same name
+  (checked 2026-10-17 with a test-signed 0.2.2 package, 2026-12-05 and 2026-12-06 with loose
+  packages under the Store's identity on builds 20348 and 26100). So at each start, before the
+  configuration is read (`crates/app/src/app/shared_folder.rs`): a real folder that is
+  missing is made by a child process; the folder that 0.5.5 and earlier kept in the package is
+  renamed to `PecoFence.before-shared` there (never removed by PecoFence; Windows removes
+  it with the package) and its files are copied to the real folder and compared (when both
+  folders hold a layout the user made, the one saved last shows and a card asks once about
+  the other: see docs/UPGRADING.md); a probe
+  file shows where Windows really puts a new file, and when that is the package folder
+  after all the run goes on as 0.5.5 did. The log folder (`%LOCALAPPDATA%\PecoFence`) is left
+  to Windows' rule as before: the package's `LocalCache\Local` when the Store edition was the
+  first to start, the real folder when another edition's log was there first.
+  Checks with a loose package: `scripts/wintest/tests/config-one-place.ps1`. Checked
+  2026-12-07 with the Store-signed package (0.5.5.0 installed from the Microsoft Store, Windows 11
+  build 26300): a child process of the packaged `pecofence.exe` has no package identity and
+  makes its folder in the real `%APPDATA%`; this build, started inside that package's context
+  (`Invoke-CommandInDesktopPackage`), renamed the folder in the package, and its probe file and
+  its copies landed in the real folder; the published 0.5.5 then read and saved there. Not
+  shown, because 0.5.5 has no such code: the package's own signed `pecofence.exe` doing the
+  rename.
+
+## The sign-in task in a package flight
+
+Nothing with autostart runs on a build of our own (unsigned builds that registered a sign-in
+task were taken by Microsoft Defender in October 2026), so the sign-in task is proved with
+Store-signed packages only: a package flight to a known user group, before the public
+submission. Needed: the group with the testers' Microsoft accounts in Partner Center, the
+flight's submission, and a tester account signed in to the Store app on each test PC
+(Windows 11 and Windows 10 22H2, Defender's real-time, behaviour and cloud protection on).
+
+The route (decided 2026-12-09):
+
+- The flight's package is the release's own package: made after the tag, from the four exes
+  of the released ZIP on the release page (the build GitHub's Release workflow made for the
+  tag, so the Store's exes are the published ones, byte for byte, and their hashes match the
+  release page), with `scripts/make-msix.ps1` (docs/RELEASING.md). Never from a test build
+  and never from a CI run of the release's pull request: each build gives other bytes. The
+  Store wants the fourth part of a package's version to be 0, and two
+  packages of one architecture cannot have the same version, so a version number is uploaded
+  once: a package made from other exes would use it up. (A rehearsal package of 2026-12-09,
+  made from a dev box build whose exes still said 0.5.5, proved the packaging, the
+  registration and the certification kit's result and was not uploaded for that reason.)
+- It goes to the flight first, so the flight starts after the tag; the GitHub release, the
+  setup and the ZIP do not wait for it. The rows below run on the test PCs.
+- After they pass, the same package is copied into the public submission: on the Packages
+  page of a new submission Partner Center offers to copy packages from a package flight, so
+  nothing is uploaded a second time. The same validation rules apply to it there.
+- If a row fails, the fix takes the next version number, goes to the flight in the same
+  way, and the public Store edition stays on the version it has (0.5.5 for the first flight)
+  until a package has passed.
+
+In this order, each step on fresh snapshots where it says so (flight A is the package under
+test):
+
+1. Public version to flight A through the Store. The log has `sign-in task registered` with
+   `renewed=false` (and not `the Store did not sign this package`); both aliases of
+   `pecofence.exe` are there (`%LOCALAPPDATA%\Microsoft\WindowsApps` and the package's folder
+   in it).
+2. The command line program, which has an Application entry of its own from this version on:
+   `pecofence-cli fence list` in a terminal reaches the running PecoFence and answers (before
+   and after the update); on a PC where the user had turned `pecofence-cli.exe` off under
+   Windows' app execution aliases before the update, it is still off after it. Nothing new in
+   Start, in the search, in Settings' list of installed apps, in the Startup list and in
+   "Open with" (measured with a stand-in package on build 26100: the apps folder that Start and
+   the search read has the main program only, "Open with" is unchanged for five kinds of files;
+   the page of the app execution aliases lists the alias under the name "PecoFence CLI").
+3. Defender at the registration, on fresh snapshots of both systems: no detection, no event,
+   a quick scan, the exe and the task still there. In the Task Scheduler: the name, the
+   description, the trigger with its end date, the settings.
+4. Three cold sign-ins on each system: seconds from the sign-in (System event 7001) to the
+   process and to `startup done` in the log; `this run was started by the sign-in task`; no
+   window and no error box at any moment (a window watcher from the sign-in on); tray icon,
+   wallpaper and hidden desktop icons right at once; one process after the package's own
+   startup task came, and no Settings window; `renewed=true` at each start.
+5. The shell late (held back 8 s by a logon script) and the PC under load (one processor,
+   busy threads), on each system. The task starts PecoFence 0.3 to 0.8 s after the sign-in,
+   before the shell; a start with `--autostart` waits for Explorer's desktop with no window of
+   its own and without a limit (`sign-in start: Explorer's desktop is not there yet`, then
+   `... is there, the start goes on` with `waited_ms`). Expected, as measured without a task
+   (`scripts/wintest/tests/start-before-shell.ps1`, Explorer away for 8 s and for 70 s in a
+   running session on build 26100, four runs): nothing of PecoFence on screen and no message
+   box until the shell's window is there; the fences 1.0 to 1.7 s after it, the tray icon 1.0
+   to 1.4 s, the Windows icons hidden 1.1 to 1.8 s, the wallpaper read 0.3 to 1.1 s; one
+   process.
+6. A program opened from a fence after a start by the task: normal priority; what ending the
+   task in the Task Scheduler does to PecoFence and to that program.
+7. The switch: off in Task Manager while PecoFence runs, then a sign-in: no fences, the task's
+   last result 2, the task gone, and the package's startup task does not start it either; on
+   again in Windows' settings and PecoFence opened: registered again. Off and on in PecoFence's
+   own settings: deleted and registered at once. How long the read of the switch takes at a
+   start by the task (the time between the task's start and the log's first line).
+8. A second, standard user who never opened PecoFence: nothing starts at that sign-in and no
+   task is registered; after that user opened PecoFence once: a task of their own, and each
+   user's sign-in starts their own.
+9. A notebook, if one is at hand: a sign-in on battery, and the power plug pulled while
+   PecoFence runs.
+10. An update with the task untouched: the next sign-in starts the new version, the task's
+    definition is the same, §renewed=true§. This needs a second package with a higher version
+    after flight A, and there is one only with the next version (or with a fix, when a row
+    failed): it is run at that package's flight, and is not a condition for copying flight A
+    into the public submission. Until then: the task's action has no version in its path,
+    and an update of a stand-in package wrote all four alias files again (build 26100).
+11. Uninstall with the switch on, two sign-ins: no window, no box, the task's last result.
+    Then the clock 31 days ahead: when the task leaves the library (at the end time, at a
+    sign-in, at a restart).
+12. Install again, a sign-in before PecoFence was opened: whether the task that was left
+    starts it, and what Windows reports for the switch then. After the first start: registered.
+13. Last, on a PC with many startup programs (27 to 46 s today): the seconds to the fences.
+
+### If certification refuses the second Application
+
+The package has two Application entries because Windows takes one execution alias extension
+per Application, and the sign-in task needs an alias of `pecofence.exe` beside the one of
+`pecofence-cli.exe`. The Windows App Certification Kit notes that as an optional item ("One
+package should not define more than one app in the manifest"); optional items do not decide
+a desktop app's onboarding, and Store packages with several Applications exist (Python's
+has four). Should a flight's certification object all the same, the way back to one
+Application, not built: the main program's alias and the entry `PecoFenceCli` go, the CLI's
+alias returns to the Application `PecoFence` as in 0.5.5, and the sign-in task's action
+becomes that alias with a new command of the command line program that starts
+`pecofence.exe --autostart` from the package and ends at once. A console program started
+by the Task Scheduler gets a console window: with a command that returns at once it was a
+window of size zero for 16 to 760 ms in the stand-in runs of 2026-12-09 (the published 0.5.5,
+`pecofence-cli --version` as the task's action), and a start through the CLI is the
+application `PecoFence` as well. What the flight would have to show again then: no window
+at a sign-in, and the task's rows of the list above.
 
 ## Submission checklist (Partner Center)
 
@@ -73,7 +234,9 @@ PecoFence first; both builds share the single-instance mutex.
 3. Age ratings: IARC questionnaire, utility with no user-generated or online content.
 4. Packages: upload `dist/pecofence-<version>-x64.msix`.
 5. Store listings: all eleven app languages (en-US, zh-CN, zh-TW, ja, ko, de, fr, es,
-   pt-BR, ru, it). Review the second revision at
+   pt-BR, ru, it). Turkish, a language of the package since 0.5.6, has a listing of text
+   only: `docs/store/v2-i18n/tr.json` holds its fields, and its screenshots, hero art and
+   trailer are the English ones. Review the second revision at
    `dist/store-listing-v2/index.html`. Rebuild from its local native captures with
    `uv run --with pillow python scripts/make-store-v2.py`.
    Its `PecoFence-store-v2.zip` contains five native screenshots, matching localized

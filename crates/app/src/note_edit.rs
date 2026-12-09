@@ -717,6 +717,25 @@ fn on_key(vk: u32) -> bool {
             None => {}
         }
     }
+    // Ctrl+Backspace deletes the word before the caret, as in a name box and in Notepad
+    // (feedback #320: it did nothing in a note; the control itself would type the character
+    // 0x7F). A selection goes as a whole.
+    if vk == VK_BACK && ctrl && !alt {
+        let raw = handle.text();
+        let units: Vec<u16> = raw.encode_utf16().collect();
+        let (first, last) = handle.selection();
+        if first == last {
+            let at = note::crlf_to_lf_offset(&units, first);
+            let from = word_back_from(&raw.replace("\r\n", "\n"), at);
+            tracing::debug!(%fence, at, from, "note editor: Ctrl+Backspace deletes back to the word's start");
+            if from == at {
+                return true;
+            }
+            handle.select(note::lf_to_crlf_offset(&units, from), first);
+        }
+        handle.replace_selection("");
+        return true;
+    }
     // Backspace right after a to-do's check box takes the check box away: its marker is not
     // shown, so deleting it character by character would seem to do nothing at first. All of
     // the marker but its last character goes here; the control deletes that one itself when
@@ -745,6 +764,28 @@ fn on_key(vk: u32) -> bool {
     false
 }
 
+/// Where Ctrl+Backspace deletes back to from `at` in a note's text (places in UTF-16 units,
+/// line breaks are `\n`): the start of the word before the caret, as a name box does it
+/// (`edit::word_start_before`), but no further than the start of the line's own text. At that
+/// start a to-do's check box goes (its marker is not shown), as with Backspace; a plain line
+/// joins the line before; the first line stays as it is.
+fn word_back_from(text: &str, at: usize) -> usize {
+    let spans = note::line_spans(text);
+    let Some(line) = spans.iter().rposition(|s| s.start <= at) else {
+        return at;
+    };
+    let span = &spans[line];
+    let text_start = span.start + span.prefix.min(span.len);
+    if at > text_start {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        edit::word_start_before(&units, at).max(text_start)
+    } else if span.prefix > 0 {
+        span.start
+    } else {
+        at.saturating_sub(usize::from(line > 0))
+    }
+}
+
 /// Closes the editor (if open); `commit` hands its text to the App.
 pub fn end_active(commit: bool) {
     let session = ACTIVE.with(|a| a.borrow_mut().take());
@@ -769,5 +810,26 @@ pub fn end_active(commit: bool) {
         }
         drop(s.edit);
         drop(s.window);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::word_back_from;
+
+    /// Ctrl+Backspace in a note: the word before the caret with the blanks after it, signs as
+    /// a run of their own, never past the start of the line's own text; there a to-do's check
+    /// box goes, a plain line joins the line before, and the first line stays.
+    #[test]
+    fn ctrl_backspace_in_a_note_keeps_to_the_lines_own_text() {
+        assert_eq!(word_back_from("alpha beta", 10), 6);
+        assert_eq!(word_back_from("alpha beta  ", 12), 6);
+        assert_eq!(word_back_from("alpha beta, ", 12), 10);
+        assert_eq!(word_back_from("one\ntwo", 7), 4);
+        assert_eq!(word_back_from("one\n   two", 7), 4);
+        assert_eq!(word_back_from("one\ntwo", 4), 3);
+        assert_eq!(word_back_from("one", 0), 0);
+        assert_eq!(word_back_from("[ ] milk", 8), 4);
+        assert_eq!(word_back_from("x\n[ ] milk", 6), 2);
     }
 }

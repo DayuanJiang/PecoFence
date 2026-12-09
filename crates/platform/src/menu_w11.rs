@@ -452,6 +452,63 @@ pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
 ///
 /// Up to 0.5.2 the text was always in the Han face with ClearType asked for: an English menu was
 /// set in Microsoft YaHei UI, whatever font smoothing the user had chosen (feedback #258).
+/// Measures one short string in Windows' status font, the font of its tooltips, on a DC of its
+/// own; nothing is drawn. The first text of a process that goes through GDI's Uniscribe part
+/// opens the file of its font fallback data (`C:\Windows\Fonts\staticcache.dat`) and fills
+/// GDI's caches for the font: `tooltip::prepare_text` has a thread of its own pay for that
+/// before the UI thread's first tooltip. False when Windows gave no DC or measured nothing.
+pub(crate) fn measure_first_text() -> bool {
+    const DT_WORDBREAK: u32 = 0x10;
+    const DT_CALCRECT: u32 = 0x400;
+    // SAFETY: an all-zero NONCLIENTMETRICSW is a valid value; plain FFI calls on a DC and a
+    // font made and let go here; the text and the rectangle outlive the call that reads them.
+    unsafe {
+        let mut metrics: NonClientMetrics = core::mem::zeroed();
+        metrics.cb_size = size_of::<NonClientMetrics>() as u32;
+        let read = SystemParametersInfoW(
+            SPI_GETNONCLIENTMETRICS,
+            metrics.cb_size,
+            (&raw mut metrics).cast(),
+            0,
+        ) != 0;
+        let dc = CreateCompatibleDC(core::ptr::null_mut());
+        if dc.is_null() {
+            return false;
+        }
+        let font = if read {
+            CreateFontIndirectW(&metrics.status_font)
+        } else {
+            core::ptr::null_mut()
+        };
+        let before = if font.is_null() {
+            core::ptr::null_mut()
+        } else {
+            SelectObject(dc, font)
+        };
+        // A Latin letter and two Han ones: the font linking for Chinese is part of the cost.
+        let text: Vec<u16> = "A 文件".encode_utf16().collect();
+        let mut rect = Rect {
+            left: 0,
+            top: 0,
+            right: 360,
+            bottom: 0,
+        };
+        let height = DrawTextW(
+            dc,
+            text.as_ptr(),
+            text.len() as i32,
+            &mut rect,
+            DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX,
+        );
+        if !font.is_null() {
+            SelectObject(dc, before);
+            DeleteObject(font);
+        }
+        DeleteDC(dc);
+        height > 0
+    }
+}
+
 fn text_font(px: i32, han: Option<&str>) -> (H, String, i32, u8) {
     // SAFETY: an all-zero NONCLIENTMETRICSW is a valid value; the out-pointer is a sized local.
     let mut metrics: NonClientMetrics = unsafe { core::mem::zeroed() };

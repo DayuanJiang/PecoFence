@@ -316,6 +316,8 @@ public static class M {
 # A popup menu left open by the case before is closed first: while one is open the CLI and the
 # test script wait, and every later check fails after a timeout.
 function Case($name) {
+  # The module guard looks while the case that ends is still the current one.
+  if ($ModGuard -gt 0) { ModLook 'the end' }
   if ($script:PfCaseClock) { Log "== case $script:PfCase done in $([int]$script:PfCaseClock.Elapsed.TotalSeconds) s" }
   CloseMenus
   $script:PfCase = $name
@@ -345,6 +347,7 @@ function PfTrap($e) {
 }
 
 function Check($name, $ok, $detail = '') {
+  if ($ModGuard -gt 0) { ModLook "the check '$name'" }
   $r = if ($ok) { 'PASS' } else { 'FAIL' }
   $d = "$detail" -replace '[\t\r\n]+', ' '
   if ($d.Length -gt 400) { $d = $d.Substring(0, 400) + '...' }
@@ -377,7 +380,7 @@ function Shot($name) {
 # A second PfStart in the same job keeps the config, so it tests a restart.
 # Variables set in $env: before PfStart reach the app (PECOFENCE_WEBVIEW_ARGS,
 # PECOFENCE_UI_TEST_WINDOWS for a debug build).
-function PfStart([string[]]$Script = @('sleep 3600000'), [string]$Lang = 'en', [string]$LogLevel = 'pecofence=debug') {
+function PfStart([string[]]$Script = @('sleep 3600000'), [string]$Lang = 'en', [string]$LogLevel = 'pecofence=debug,pecofence::height_step=trace') {
   if (Get-Process pecofence -ErrorAction SilentlyContinue) { PfQuit }
   # A start renames the last log to .prev.log and a third start drops it: keep a copy of every
   # earlier run's log for PfLogAll and the end-of-job check.
@@ -396,6 +399,7 @@ function PfStart([string[]]$Script = @('sleep 3600000'), [string]$Lang = 'en', [
   Log "started $PfInst control=$h"
   Start-Sleep -Seconds 3
   if ($Lang) { Pf settings set language $Lang | Out-Null }
+  if ($ModGuard -gt 0) { ModLook 'the start' }
 }
 
 # A local proxy for https (CONNECT, the bytes passed through) that keeps each request line, and
@@ -541,6 +545,7 @@ function PrivateWs([int[]]$ids) {
 # Ends PecoFence the way a sign-out does (it saves, restores the desktop icons and quits).
 # Killing it instead makes the watchdog report a crash.
 function PfQuit() {
+  if ($ModGuard -gt 0) { ModLook 'a quit' }
   $h = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
   $r = [IntPtr]::Zero
   if ($h -ne [IntPtr]::Zero) {
@@ -550,7 +555,7 @@ function PfQuit() {
   for ($i = 0; $i -lt 50 -and (Get-Process pecofence -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
   $left = [bool](Get-Process pecofence -ErrorAction SilentlyContinue)
   Log "quit; still running: $left"
-  if ($left) { Get-Process pecofence, pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force }
+  if ($left) { Get-Process pecofence, pecofence-watchdog, pecofence-shell -ErrorAction SilentlyContinue | Stop-Process -Force }
 }
 function Quit() { PfQuit }
 
@@ -643,8 +648,9 @@ function ClearFences() {
   return $n
 }
 # The Start menu's or Search's window in front, also the hidden one that holds the keyboard
-# while Start loads: a press on a fence does not take the keyboard from it (the icon is
-# selected, the keys go to Start), a click on the desktop does. On boxes fresh from an image
+# while Start loads: up to 0.5.5 a press on a fence did not take the keyboard from it (the
+# icon was selected, the keys went to Start; tests/start-menu-press.ps1 holds that it does
+# now), a click on the desktop does on every build. On boxes fresh from an image
 # that window had the foreground when a job began (polish-undo), or took it each time the
 # fence in front was deleted (polish-drop), and every key of the steps went there.
 function DeskFront() {
@@ -667,6 +673,23 @@ function Pf {
 function PfJson { return ((Pf @args) | ConvertFrom-Json) }
 
 function PfLogPath() { return "$env:LOCALAPPDATA\PecoFence\pecofence.$PfInst.log" }
+
+# The size a fence shows during a height animation, step by step, as the program logs it: one line
+# "height step" per step, at trace level under pecofence::height_step (PfStart's log level has it). A
+# fence whose lower edge alone moves keeps its window at the larger size for the whole animation and
+# clips its picture in between, so the window's rectangle says nothing of the steps: these lines do,
+# whichever way the steps are made. StepPos: a place in the log to read from. StepsSince: the steps
+# logged after it (utc, fence id, w, h), of one fence with its id. ShownH: the last of them, -1 for none.
+function StepPos() { $fs = [IO.File]::Open((PfLogPath), 'Open', 'Read', 'ReadWrite'); try { return $fs.Length } finally { $fs.Close() } }
+function StepsSince([long]$pos, [string]$Fence = '') {
+  $fs = [IO.File]::Open((PfLogPath), 'Open', 'Read', 'ReadWrite')
+  try { $fs.Position = $pos; $text = (New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $fs.Close() }
+  foreach ($m in [regex]::Matches($text, '(?m)^(\S+Z)\s+TRACE pecofence::height_step: height step fence=(\S+) w=(\d+) h=(\d+)')) {
+    if ($Fence -and $m.Groups[2].Value -ne $Fence) { continue }
+    [pscustomobject]@{ utc = [DateTime]::Parse($m.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal); fence = $m.Groups[2].Value; w = [int]$m.Groups[3].Value; h = [int]$m.Groups[4].Value }
+  }
+}
+function ShownH([long]$pos, [string]$Fence = '') { $s = @(StepsSince $pos $Fence); if ($s.Count) { return $s[-1].h }; return -1 }
 
 # Every app log of this job: the test instance's earlier runs (kept by PfStart) and the logs in
 # %LOCALAPPDATA%\PecoFence, which run.sh empties before each job, so an installed or portable
@@ -720,6 +743,39 @@ function TitleClick($h) { $r = Rect $h; [G]::Click($r.L + 260, $r.T + 14); Start
 function NotepadTitles() { (Get-Process notepad -ErrorAction SilentlyContinue | ForEach-Object { $_.MainWindowTitle }) -join ' | ' }
 
 # Closes Explorer folder windows and Notepads (left over from earlier cases).
+# Windows' "show desktop" (Win+D) raises the desktop's window over every window. It does not
+# go back to the bottom by itself: closed while the desktop is shown, the windows that were
+# open leave it raised, and the next job starts with it so (stress-perf-G took 57 s and 67 s
+# on boxes that had run gh180-paste before: PecoFence's drag shield, a window "at the bottom",
+# lay under the desktop, 2026-12-08). Steps that press Win+D call this at their end, and every
+# job starts with it (job.ps1). The state is told by a window that is never shown: sent to the
+# bottom of all windows, does it stand above the desktop's window ([W]::BottomIsAboveDesktop)?
+# True when the desktop had to be put back.
+function DesktopBack([string]$when = '') {
+  if ([W]::BottomIsAboveDesktop()) { return $false }
+  $below = [W]::BelowDesktop()
+  # A program's window that comes to the front ends it (a window of this job, clicked, did
+  # not get the foreground over the raised desktop; the desktop's window sent to the bottom
+  # by hand stayed above a window sent there after it). A Notepad that is still there from
+  # the steps would take the new one in as a tab of its minimized window: it goes first.
+  Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep -Milliseconds 400
+  Start-Process notepad.exe
+  for ($i = 0; $i -lt 60 -and -not (@([W]::Tops('Notepad')).Count); $i++) { Start-Sleep -Milliseconds 250 }
+  for ($i = 0; $i -lt 20 -and -not [W]::BottomIsAboveDesktop(); $i++) { Start-Sleep -Milliseconds 250 }
+  $how = 'Notepad was opened and closed'
+  if (-not [W]::BottomIsAboveDesktop()) {
+    # Windows still counts the desktop as shown: Win+D once more brings the windows back.
+    Chord 0x5B 0x44
+    for ($i = 0; $i -lt 12 -and -not [W]::BottomIsAboveDesktop(); $i++) { Start-Sleep -Milliseconds 250 }
+    $how += ', then Win+D was pressed'
+  }
+  Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep -Milliseconds 500
+  Log "desktop: a window sent to the bottom stood under the desktop's window $when, as Win+D leaves it (${below}: windows below the desktop's, of them on screen). To end it $how; a window at the bottom is above the desktop now: $([W]::BottomIsAboveDesktop())"
+  return $true
+}
+
 function CloseWindows() {
   (New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -967,6 +1023,33 @@ public static class W {
   public static bool IconsVisible() { var d = DefView(); if (d == IntPtr.Zero) return false; var lv = FindWindowExW(d, IntPtr.Zero, "SysListView32", null); return lv != IntPtr.Zero && IsWindowVisible(lv); }
   // Explorer's View > Show desktop icons.
   public static void ToggleIcons() { var d = DefView(); if (d != IntPtr.Zero) PostMessageW(d, 0x111, (IntPtr)0x7402, IntPtr.Zero); }
+  [DllImport("user32.dll", EntryPoint="SetWindowPos")] static extern bool SetWindowPosZ(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  // The window that holds the desktop's icons (Progman, or the WorkerW they were moved into).
+  public static IntPtr DesktopWindow() { var d = DefView(); return d == IntPtr.Zero ? IntPtr.Zero : GetAncestor(d, 2); }
+  // "below shown": how many top-level windows stand below the desktop's window, and how many of
+  // those show. None in a session in which Windows has not shown the desktop (Win+D) yet.
+  public static string BelowDesktop() {
+    IntPtr host = DesktopWindow(); int below = 0, shown = 0; bool past = false;
+    EnumWindows((h, l) => { if (h == host) { past = true; return true; } if (past) { below++; if (IsWindowVisible(h)) shown++; } return true; }, IntPtr.Zero);
+    return below + " " + shown;
+  }
+  // The desktop's window back at the bottom of all windows (HWND_BOTTOM; no move, size or activation).
+  public static bool DesktopToBottom() { IntPtr host = DesktopWindow(); return host != IntPtr.Zero && SetWindowPosZ(host, (IntPtr)1, 0, 0, 0, 0, 0x0013); }
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr CreateWindowExW(uint ex, string cls, string name, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr p);
+  [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr h);
+  // Does a window sent to the bottom of all windows (HWND_BOTTOM) stand above the desktop's
+  // window? It does while Windows keeps the desktop's window as the bottom one; not while the
+  // desktop is shown (Win+D) or was left so. Tried with a window that is never shown.
+  public static bool BottomIsAboveDesktop() {
+    IntPtr host = DesktopWindow(); if (host == IntPtr.Zero) return true;
+    IntPtr probe = CreateWindowExW(0x08000080, "Static", "pf bottom probe", 0x80000000, 0, 0, 1, 1, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    if (probe == IntPtr.Zero) return true;
+    SetWindowPosZ(probe, (IntPtr)1, 0, 0, 0, 0, 0x0013);
+    int at = -1, hostAt = -1, i = 0;
+    EnumWindows((h, l) => { if (h == probe) at = i; if (h == host) hostAt = i; i++; return true; }, IntPtr.Zero);
+    DestroyWindow(probe);
+    return at >= 0 && hostAt >= 0 && at < hostAt;
+  }
 }
 '@
 
@@ -1014,13 +1097,62 @@ function LogTime($line) { if ($line -match '^(\S+Z)\s') { return [DateTimeOffset
 
 # Windows' client-area animations (SPI_GETCLIENTAREAANIMATION): an RDP session starts with them
 # off, which makes PecoFence snap where a normal desktop animates (tab slides, fades).
+# Set(false) is what Windows' own switch "Animation effects" does (Settings, Accessibility, Visual effects;
+# read on a test box by turning that switch, 2026-12-07): with the client-area animations it turns off the
+# window animation (MinAnimate), the menu, combo box and tooltip animations, the UI effects and the
+# selection fade. With only the first one off, Windows went on fading a window in as it opens, on a
+# machine that has its animations on (a Windows 11 PC; an RDP box has them all off), and stress-marquee's
+# part L took those frames for the page's own fade. Set(true) puts the others back as they were before
+# the last Set(false) and turns the client-area animations on.
+# The other six are turned for the session only, never written into the profile, and Leave() puts them back
+# when the steps end with Set(false): the end of every job calls it (job.ps1). Until 2026-12-08 they were
+# written into the profile. An RDP session answers "off" for the UI effects at its start whatever the profile
+# says, so Set(false) wrote "off" into pf's profile and Set(true) put that same "off" back; on a PC, steps
+# that end with Set(false) (stress-dndout part A, the zoom lines, o2-scale) or a job stopped between the two
+# calls left all six off. With the profile's bit for the UI effects off, menu animation, menu fade and drop
+# shadows cannot be switched on: stress-menus failed its setup on every standing box that had run a job
+# (eight of nine looked at; measured on ec2-3: the bit put back, stress-menus passes; stress-dndout-A with
+# the old Set, the bit is off, stress-menus fails). UiEffectsOn() is for such a box (job.ps1, EC2 boxes only).
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class Anim {
+  [StructLayout(LayoutKind.Sequential)] struct ANIMATIONINFO { public uint cbSize; public int iMinAnimate; }
   [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint a, uint b, ref int v, uint f);
   [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint a, uint b, IntPtr v, uint f);
+  [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint a, uint b, ref ANIMATIONINFO v, uint f);
+  // menu, combo box and tooltip animation, UI effects, selection fade: the number that reads each (the one after it sets it).
+  static readonly uint[] Others = { 0x1002, 0x1004, 0x1016, 0x103E, 0x1014 };
+  static int[] was;
+  static int Window() { var ai = new ANIMATIONINFO(); ai.cbSize = 8; SystemParametersInfoW(0x0048, 8, ref ai, 0); return ai.iMinAnimate; }
+  static void Window(int on) { var ai = new ANIMATIONINFO(); ai.cbSize = 8; ai.iMinAnimate = on; SystemParametersInfoW(0x0049, 8, ref ai, 2); }
   public static bool Get() { int v = 0; SystemParametersInfoW(0x1042, 0, ref v, 0); return v != 0; }
-  public static void Set(bool on) { SystemParametersInfoW(0x1043, 0, (IntPtr)(on ? 1 : 0), 3); }
+  public static void Set(bool on) {
+    if (!on && was == null) {
+      was = new int[Others.Length + 1];
+      for (int i = 0; i < Others.Length; i++) SystemParametersInfoW(Others[i], 0, ref was[i], 0);
+      was[Others.Length] = Window();
+    }
+    if (was != null) {
+      for (int i = 0; i < Others.Length; i++) SystemParametersInfoW(Others[i] + 1, 0, (IntPtr)(on ? was[i] : 0), 2);
+      Window(on ? was[Others.Length] : 0);
+      if (on) was = null;
+    }
+    SystemParametersInfoW(0x1043, 0, (IntPtr)(on ? 1 : 0), 3);
+  }
+  // The other six as they were before the last Set(false), when the steps left them off.
+  public static void Leave() {
+    if (was == null) return;
+    for (int i = 0; i < Others.Length; i++) SystemParametersInfoW(Others[i] + 1, 0, (IntPtr)was[i], 2);
+    Window(was[Others.Length]); was = null;
+  }
+  // Windows' UI effects on, in the profile too.
+  public static void UiEffectsOn() { SystemParametersInfoW(0x103F, 0, (IntPtr)1, 3); }
+  // What a program reads now: "client area 1, window 1, menu 1, combo box 1, tooltip 1, UI effects 1, selection fade 1".
+  public static string All() {
+    var names = new[] { "menu", "combo box", "tooltip", "UI effects", "selection fade" }; var s = "client area " + (Get() ? 1 : 0) + ", window " + Window();
+    for (int i = 0; i < Others.Length; i++) { int v = 0; SystemParametersInfoW(Others[i], 0, ref v, 0); s += ", " + names[i] + " " + (v != 0 ? 1 : 0); }
+    return s;
+  }
 }
 '@
 
@@ -1257,6 +1389,12 @@ public static class Th {
     var h = OpenThread(0x0002, false, tid); if (h == IntPtr.Zero) return false;
     SuspendThread(h); System.Threading.Thread.Sleep(ms); ResumeThread(h); CloseHandle(h); return true;
   }
+  // The same without waiting here: the thread stops now and goes on `ms` later.
+  public static bool FreezeFor(uint tid, int ms) {
+    var h = OpenThread(0x0002, false, tid); if (h == IntPtr.Zero) return false;
+    var t = new System.Threading.Thread(() => { SuspendThread(h); System.Threading.Thread.Sleep(ms); ResumeThread(h); CloseHandle(h); });
+    t.IsBackground = true; t.Start(); return true;
+  }
   public static IntPtr Suspend(uint tid) { var h = OpenThread(0x0002, false, tid); if (h != IntPtr.Zero) SuspendThread(h); return h; }
   public static int Terminate(int pid, uint code) {
     var h = OpenProcess(0x0001, false, (uint)pid); if (h == IntPtr.Zero) return 0;
@@ -1334,6 +1472,9 @@ function DeskLink($name) { $p = Join-Path $PfDesk $name; $s = (New-Object -ComOb
 
 # Visible windows of a class owned by a process (Properties dialogs of PecoFence, Open With).
 function ProcTops($cls, $proc) { return @([W]::Tops($cls) | Where-Object { [W]::ProcOf($_) -eq $proc }) }
+# PecoFence's own dialogs on screen: its question boxes are windows of pecofence.exe, Windows' file and
+# folder dialogs it asks for are shown by a process of its shell helper (pecofence-shell.exe).
+function PfDialogs() { return @(@([W]::Tops('#32770')) | Where-Object { @('pecofence', 'pecofence-shell') -contains [W]::ProcOf($_) }) }
 
 # ---- modules: the settings page over CDP, pixel reads, the user's copy and setup
 . "$PSScriptRoot\page.ps1"

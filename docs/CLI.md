@@ -205,9 +205,10 @@ shows that folder inside the fence instead of opening File Explorer; off by defa
 `portalNavigate` (portals: double-clicking a subfolder opens it inside the portal; on by default),
 `portalTitleIcon`, `hideWhenEmpty` (no window while the fence is empty, and back at its saved spot
 when an item lands in it; a portal hides only at its root folder, a tab or a host of tabs stays;
-this is also how to keep the inbox, which cannot be deleted, out of sight), `desktopLayout` (the inbox
-only: no title row, glass or edges; its icons stand down columns from the top-left of the monitor
-like the Windows desktop, around the other fences), `freePlacement` (the inbox only, while
+this is also how to keep the inbox, which cannot be deleted, out of sight), `desktopLayout` (the inbox,
+and the fence 「桌面 2」 made for another monitor's loose icons, where it sets the inbox's switch:
+no title row, glass or edges; its icons stand down columns from the top-left of the monitor
+like the Windows desktop, around the other fences), `freePlacement` (the same fences, while
 `desktopLayout` is on: an icon dropped on the desktop stays in that grid cell, as on a Windows desktop
 with auto arrange off; on in a new configuration; with no cells saved yet the icons start in the cells of
 their places on the Windows desktop; new icons take the first free cell down the columns; `fence get` lists each
@@ -307,7 +308,7 @@ hidden when PecoFence exits, so they do not flash at the next sign-in; default o
 `hideInboxWhenIconsShown` (while `hideRealIcons` is off, the inbox
 fence shows no window and its items only show among the Windows desktop icons; a tab or a host of
 tabs stays; default off), `offerNewFence` (a rectangle drawn on empty desktop that touches no fence
-and is large enough for one, 160 x 128 at 100 %, shows two small buttons beside the corner where
+and is at least a row or a column of icons (160 x 64 or 80 x 128 at 100 %; the fence is made 160 x 128 or larger) shows two small buttons beside the corner where
 the mouse button went up, 「新建栅栏」 and 「在此显示文件夹…」; default on), `featureTips` (「功能提示」: one-time cards in the corner when a
 feature would help, such as rolling up fences once there are many, showing a folder opened often on
 the desktop, or a rule for files of one type dragged into one fence; each shows once; default on),
@@ -317,8 +318,10 @@ each of the three once ever; `false` shows none, and Ctrl+Z on a fence still und
 `showTrayIcon` (「显示托盘图标」: PecoFence's icon in the notification area of the taskbar; `false`
 takes it out at once, and it comes back only while a notification of PecoFence shows and in the
 two states whose notice names the tray menu (no Peek shortcut can be registered; the item menus
-are without their Windows entries after a crash); starting PecoFence again or `settings open-ui`
-opens the settings window then, where 「退出 PecoFence」 is under the switch; default on),
+are without their Windows entries because the shell helper that builds them ended three times
+within ten minutes, until 「恢复右键菜单里的 Windows 菜单项」 in the tray menu turns them back on;
+a start after a crash keeps the entries); starting PecoFence again or `settings open-ui` opens
+the settings window then, where 「退出 PecoFence」 is under the switch; default on),
 `liveWallpaper.realtime` (「动态壁纸实时渲染」: Liquid Glass fences show the live wallpaper under
 them as it plays, where Windows lets PecoFence read the player's window (it does on Windows 11
 26H2); elsewhere, and with `false`, they show the still capture or the translucent pane as
@@ -370,7 +373,8 @@ how long the pointer or a dragged file rests on a rolled fence before it expands
 the pointer rests on a tab before `rollUp.switchTabOnHover` switches to it, `fast` 150 ms,
 `normal` Windows' mouse hover time (400 ms unless changed), `slow` 1 s; default `normal`; that
 is the wait of the first one: after one rolled fence has expanded under the pointer, the next
-rolled fence the pointer comes to within a second expands after 50 ms, and after one tab
+rolled fence the pointer comes to within a second expands 50 ms after the pointer has come to
+rest on its title row (a pointer that only crosses the row opens nothing), and after one tab
 switch the next tabs of the strip follow the pointer after 50 ms; the full wait is back when
 the pointer has been off the rolled titles, or the tabs, for a second or a mouse button was
 pressed),
@@ -563,7 +567,7 @@ Every run gets these environment variables:
 | `PECOFENCE_DATA` | a folder of this fence's own for what the script keeps: `<config folder>\scripts-data\<fence id>` (`pecofence-cli paths` shows the config folder). PecoFence creates it, and removes it with what is in it at the first start after the fence is deleted (not while a snapshot still has the fence, and not after a start from a backup) |
 | `PECOFENCE_THEME` | `light` or `dark`, PecoFence's theme |
 | `PECOFENCE_FENCE` | the fence's id |
-| `PECOFENCE_LANGUAGE` | PecoFence's display language: `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `de`, `fr`, `es`, `pt-BR`, `ru` or `it` |
+| `PECOFENCE_LANGUAGE` | PecoFence's display language: `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `de`, `fr`, `es`, `pt-BR`, `ru`, `it` or `tr` |
 
 A to-do list kept in a text file and ticked from the fence (Windows PowerShell 5.1 reads a script
 without a BOM in the ANSI code page: save a script that contains non-ASCII text, such as emoji or

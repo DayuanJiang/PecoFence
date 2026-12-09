@@ -1205,6 +1205,10 @@ fn replace_file(dir: &Path, file: &Path, bytes: &[u8], mark: bool) -> Result<(),
 }
 
 impl pecofence_plugin_host::Host for AppHost {
+    fn thread_time(&self) -> Option<Duration> {
+        pecofence_platform::process::thread_run_time()
+    }
+
     fn call(&self, fence: FenceId, name: &str, args: Value) -> Result<Value, String> {
         let arg = |i: usize| args[i].as_str().unwrap_or_default().to_string();
         match name {
@@ -1291,6 +1295,29 @@ impl pecofence_plugin_host::Host for AppHost {
             "folder.write" | "folder.writeBytes" | "folder.mkdir" | "folder.trash" => {
                 self.folder_change(fence, name, &args)
             }
+            // Windows is asked on this thread, the call's own: `ShellExecuteEx` comes back only
+            // once the program has started or a box of Windows is answered, and on the UI thread
+            // no fence did anything until then. The UI thread only says which item it is.
+            "launch.open" => {
+                let id = arg(0);
+                // With the owner of what Windows shows for it, made on the UI thread
+                // (`open_owner`: the UAC prompt of an item that asks for administrator rights).
+                let (path, owner) = self.on_ui(move |app| {
+                    let at = (app.window_for(fence)).map_or(app.control.hwnd(), |w| w.hwnd());
+                    Ok((
+                        app.launch_path(fence, &id)?,
+                        super::items::open_owner(at, None),
+                    ))
+                })?;
+                let _under_way = super::items::OpenUnderWay::new();
+                let _sta = pecofence_platform::com::OleGuard::init();
+                let _loads = pecofence_platform::shell_menu::LoadWatch::new("Launch");
+                let began = Instant::now();
+                let opened =
+                    pecofence_platform::shell::shell_execute(&path, None, Some(owner.hwnd()));
+                tracing::info!(%fence, id = arg(0), ok = opened.is_ok(), kind = pecofence_platform::shell::log_ext(&path), ms = began.elapsed().as_millis() as u64, "launcher item opened");
+                opened.map(|_| Value::Null).map_err(|e| e.to_string())
+            }
             n if n.starts_with("launch.") => {
                 let name = name.to_string();
                 self.on_ui(move |app| app.launch_call(fence, &name, &args))
@@ -1301,12 +1328,20 @@ impl pecofence_plugin_host::Host for AppHost {
                 } else {
                     "taskmgr.exe".into()
                 };
-                self.on_ui(move |app| {
-                    let owner = app.window_for(fence).map(|w| w.hwnd());
-                    let opened = pecofence_platform::shell::shell_execute(Path::new(&target), None, owner);
-                    tracing::info!(%fence, ok = opened.is_ok(), "plugin opened a page or Task Manager");
-                    opened.map(|_| Value::Null).map_err(|e| e.to_string())
-                })
+                // The owner of what Windows shows for it, at the plugin's fence (`open_owner`).
+                let owner = self.on_ui(move |app| {
+                    Ok(app
+                        .window_for(fence)
+                        .map(|w| super::items::open_owner(w.hwnd(), None)))
+                })?;
+                let owner = owner.as_ref().map(|o| o.hwnd());
+                let _under_way = super::items::OpenUnderWay::new();
+                let _sta = pecofence_platform::com::OleGuard::init();
+                let began = Instant::now();
+                let opened =
+                    pecofence_platform::shell::shell_execute(Path::new(&target), None, owner);
+                tracing::info!(%fence, ok = opened.is_ok(), ms = began.elapsed().as_millis() as u64, "plugin opened a page or Task Manager");
+                opened.map(|_| Value::Null).map_err(|e| e.to_string())
             }
             "media.current" => self.media_current(fence),
             "media.control" => Ok(json!(self.media.control(&arg(0), self.control)?)),
@@ -1434,8 +1469,10 @@ mod tests {
         let dir = temp("bat");
         let bat = dir.join("echo.bat");
         std::fs::write(&bat, "@echo off\r\necho [%1]\r\n").unwrap();
+        use std::os::windows::process::CommandExt;
         let out = program_command(&bat)
             .arg("&echo INJECTED")
+            .creation_flags(crate::scripts::CREATE_NO_WINDOW)
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
@@ -1444,6 +1481,7 @@ mod tests {
         std::fs::write(&ps1, "Write-Output \"[$($args[0])]\"\r\n").unwrap();
         let out = program_command(&ps1)
             .arg("a; echo INJECTED")
+            .creation_flags(crate::scripts::CREATE_NO_WINDOW)
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
@@ -1461,10 +1499,12 @@ mod tests {
         let program = notes.join("drop.cmd");
         std::fs::write(&program, "@echo off\r\n").unwrap();
         let junction = dir.join("J");
+        use std::os::windows::process::CommandExt;
         let made = std::process::Command::new("cmd")
             .args(["/c", "mklink", "/J"])
             .arg(&junction)
             .arg(&notes)
+            .creation_flags(crate::scripts::CREATE_NO_WINDOW)
             .output()
             .unwrap();
         assert!(made.status.success(), "{made:?}");
@@ -1477,12 +1517,12 @@ mod tests {
         assert!(in_real_folder(&program, std::slice::from_ref(&junction)));
         // Its short 8.3 name, where the drive keeps short names.
         // The command line as written (raw_arg): `arg` would escape the quotes for cmd.
-        use std::os::windows::process::CommandExt;
         let short = std::process::Command::new("cmd")
             .raw_arg(format!(
                 "/c for %I in (\"{}\") do @echo %~sI",
                 program.display()
             ))
+            .creation_flags(crate::scripts::CREATE_NO_WINDOW)
             .output()
             .unwrap();
         let short = String::from_utf8_lossy(&short.stdout).trim().to_string();
@@ -1650,9 +1690,11 @@ mod tests {
         assert!(inside(r"C:\x", &[]).is_err());
         // A junction is followed: out of the folder refused, to a folder inside it allowed.
         let junction = |at: PathBuf, to: PathBuf| {
+            use std::os::windows::process::CommandExt;
             let made = std::process::Command::new("cmd")
                 .args(["/c", "mklink", "/J"])
                 .args([at, to])
+                .creation_flags(crate::scripts::CREATE_NO_WINDOW)
                 .output()
                 .unwrap();
             assert!(made.status.success(), "{made:?}");

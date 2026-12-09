@@ -123,7 +123,7 @@ impl FileIcon {
 
 impl Drop for FileIcon {
     fn drop(&mut self) {
-        // SAFETY: the icon came from SHGetFileInfoW and is owned here.
+        // SAFETY: the icon was made for this value (`small_icon`) and is owned here.
         unsafe {
             let _ = DestroyIcon(self.0);
         }
@@ -134,11 +134,34 @@ impl Drop for FileIcon {
 /// icon, a shortcut's target icon); otherwise only its type counts, which never touches the
 /// disk (for network and removable drives). Namespace items (`::{CLSID}`) go through their id
 /// list.
+///
+/// The icon is taken out of the system image list by its index, with the shortcut arrow from
+/// the list's own overlay place. Asked for the finished icon (`SHGFI_ICON`), Windows starts
+/// its icon overlay manager at the first shortcut to get the arrow, and that manager loads
+/// the icon overlay handlers of every other program (sync marks, version control states)
+/// into this process and asks each about the file: 16 modules of six programs came in with
+/// the first letter typed in Peek, and a shortcut on a share that did not answer took 21 s
+/// once. The picture is the same pixel for pixel (measured for files, folders, shortcuts,
+/// programs, 此电脑, the Recycle Bin and files in working copies): no row ever carried
+/// another program's mark.
 pub fn small_icon(path: &Path, is_folder: bool, exact: bool) -> Option<FileIcon> {
+    windows_core::link!("comctl32.dll" "system" fn ImageList_GetIcon(list: usize, index: i32, flags: u32) -> HICON);
+    const SHGFI_SYSICONINDEX: u32 = 0x4000;
+    const SHGFI_ATTRIBUTES: u32 = 0x800;
+    const SHGFI_ATTR_SPECIFIED: u32 = 0x2_0000;
+    const SFGAO_LINK: u32 = 0x1_0000;
+    /// Windows' own overlays have fixed places in the system image list (1 shared, 2
+    /// shortcut, 3 slow file); the other programs' come after them. `INDEXTOOVERLAYMASK(2)`.
+    const SHORTCUT_ARROW: u32 = 2 << 8;
     let w = to_wide(&path.to_string_lossy());
-    let mut info = SHFILEINFOW::default();
-    let flags = (SHGFI_ICON | SHGFI_SMALLICON) as u32;
-    let ok = if crate::shell::is_namespace_path(path) {
+    // Only one attribute is asked for: whether Windows draws the item as a shortcut.
+    let mut info = SHFILEINFOW {
+        dwAttributes: SFGAO_LINK,
+        ..Default::default()
+    };
+    let flags =
+        SHGFI_SYSICONINDEX | SHGFI_SMALLICON as u32 | SHGFI_ATTRIBUTES | SHGFI_ATTR_SPECIFIED;
+    let list = if crate::shell::is_namespace_path(path) {
         let mut pidl: LPITEMIDLIST = std::ptr::null_mut();
         // SAFETY: the string outlives the call; the id list is freed below.
         let hr =
@@ -148,7 +171,7 @@ pub fn small_icon(path: &Path, is_folder: bool, exact: bool) -> Option<FileIcon>
         }
         // SAFETY: with SHGFI_PIDL the first argument is the id list; `info` is a live
         // out-struct of the declared size.
-        let ok = unsafe {
+        let list = unsafe {
             SHGetFileInfoW(
                 PCWSTR(pidl.cast()),
                 0,
@@ -159,7 +182,7 @@ pub fn small_icon(path: &Path, is_folder: bool, exact: bool) -> Option<FileIcon>
         };
         // SAFETY: the id list came from SHParseDisplayName.
         unsafe { ILFree(Some(pidl)) };
-        ok
+        list
     } else {
         let attrs = if is_folder {
             FILE_ATTRIBUTE_DIRECTORY as u32
@@ -182,7 +205,21 @@ pub fn small_icon(path: &Path, is_folder: bool, exact: bool) -> Option<FileIcon>
             )
         }
     };
-    (ok != 0 && !info.hIcon.0.is_null()).then(|| FileIcon(info.hIcon))
+    let shortcut = info.dwAttributes & SFGAO_LINK != 0;
+    let overlay = if shortcut { SHORTCUT_ARROW } else { 0 };
+    // SAFETY: with SHGFI_SYSICONINDEX the call returns the system image list (0: it failed),
+    // which is Windows' own and not freed; the icon made from it is owned by the caller.
+    let icon = (list != 0).then(|| unsafe { ImageList_GetIcon(list, info.iIcon, overlay) });
+    let icon = icon.filter(|i| !i.0.is_null());
+    if icon.is_none() {
+        // Once per run: the rows of a search would repeat it for every file.
+        static TOLD: std::sync::Once = std::sync::Once::new();
+        let (listed, index) = (list != 0, info.iIcon);
+        TOLD.call_once(|| {
+            tracing::info!(listed, index, shortcut, exact, "small icon: none from the system image list; the row shows without one (logged once)")
+        });
+    }
+    icon.map(FileIcon)
 }
 
 /// Unix seconds → the local time of day without seconds in the user's locale ("14:32",

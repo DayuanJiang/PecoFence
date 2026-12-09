@@ -497,6 +497,7 @@
     WINEVENT_SKIPOWNPROCESS
     RegisterWindowMessageW
     SendMessageTimeoutW
+    SendNotifyMessageW
     SMTO_ABORTIFHUNG
     SMTO_BLOCK
     RtlGetVersion
@@ -1140,3 +1141,15 @@
     VT_I4
     VT_DISPATCH
     IsHungAppWindow
+    // ---- Task Scheduler: the Store edition's sign-in task (signin_task.rs)
+    TaskScheduler
+    ITaskService.Connect
+    ITaskService.GetFolder
+    ITaskFolder.GetTask
+    ITaskFolder.RegisterTask
+    ITaskFolder.DeleteTask
+    // For the unit test that lets the Task Scheduler read the definition without registering it.
+    ITaskService.NewTask
+    ITaskDefinition.put_XmlText
+    TASK_CREATE_OR_UPDATE
+    TASK_LOGON_INTERACTIVE_TOKEN

@@ -53,6 +53,7 @@ first-run-layout	23
 fixes-024-A	248
 fixes-024-B	141
 fixes-024-C	116
+frame-calls	100
 frame-pacing	109
 free-place-scale	97
 free-place-size	94
@@ -175,6 +176,7 @@ owner-tools-A	64
 owner-tools-B	51
 owner-tools-C	108
 owner-tools-I	31
+page-steps-held	195
 paste-missing-file	44
 peek-chinese	182
 peek-cold-icons	110
@@ -197,6 +199,7 @@ plugin-seeing	129
 plugin-ui	83
 plugin-view	158
 plugins	380
+pointer-asks	55
 polish-drop	120
 polish-drop-glide	39
 polish-fills	27
@@ -290,6 +293,7 @@ st-scroll-pixels	67
 st-scroll-rows	75
 st-scroll-time	40
 stack-expand-207	125
+start-before-shell	136
 start-menu-drop	56
 store-unreachable	79
 stress-dndin	204
@@ -329,6 +333,7 @@ tab-fit-208	67
 tabs	210
 tabs-compact	124
 theme-cards	77
+thumbs-switch	112
 tips	110
 tips-chinese	113
 tips-off	79

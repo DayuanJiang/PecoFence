@@ -1,7 +1,7 @@
 # Upgrading to PecoFence
 
 PecoFence is the new name of this project. The executable is now `pecofence.exe`,
-with `pecofence-watchdog.exe` beside it.
+with `pecofence-watchdog.exe` and `pecofence-shell.exe` beside it.
 
 ## Existing installations
 
@@ -36,10 +36,12 @@ Script fences of your own, and examples you edited, stay script fences (「用�
 
 Plugins and their data live in the configuration folder: `plugins\<id>\<version>\` and
 `plugins-data\<id>\`. The ZIP edition keeps them in its `config` folder beside the executable.
-The Store edition keeps them, like its configuration, in its package's own copy of AppData
-(`%LOCALAPPDATA%\Packages\<package>\LocalCache\Roaming\PecoFence`), so uninstalling the Store
-app removes them; a web plugin's browser data is under `LocalCache\Local\PecoFence\WebView2Profiles`
-there. Web plugins need WebView2 152 or newer.
+Up to 0.5.5 the Store edition kept them, like its configuration, in its package's own copy of
+AppData (`%LOCALAPPDATA%\Packages\<package>\LocalCache\Roaming\PecoFence`), which Windows removes
+with the Store app. From 0.5.6 it keeps them in `%APPDATA%\PecoFence` like the
+installer's copy (see "The Microsoft Store edition and the installer share one folder" below). A web
+plugin's browser data is under `LocalCache\Local\PecoFence\WebView2Profiles` in the package folder.
+Web plugins need WebView2 152 or newer.
 
 ## Switching between the ZIP and the installer
 
@@ -54,8 +56,82 @@ settings. Exit PecoFence from its tray menu first.
 - **Installer to ZIP:** uninstall through Windows Settings (your data is kept),
   then extract the ZIP and run `pecofence.exe`.
 - If you started the ZIP with `--portable`, its configuration is in the `config`
-  folder beside the executable, which other copies do not read. Use **Export or
-  import configuration** in Settings to carry it over.
+  folder beside the executable, which other copies do not read. From 0.5.6 the
+  installer's copy, the Store edition and a ZIP started without `--portable` find
+  it at their first start, when the portable copy was the last PecoFence that ran or
+  the startup entry starts it: a card in the corner, 「找到了你之前的布局」, names the
+  folder, and 「接着用」 brings the layout over. Later, or with an earlier version, use
+  **Export or import configuration** in Settings to carry it over.
+
+### The Microsoft Store edition and the installer share one folder
+
+From 0.5.6 the Store edition reads and writes `%APPDATA%\PecoFence`,
+the folder of the installer's copy and of the ZIP. A change between these editions, in
+either direction, keeps the fences, rules, snapshots, plugins and settings, and two of
+them installed side by side show one layout (they cannot run at the same time).
+Uninstalling the Store app leaves this folder, as uninstalling the installer's copy does.
+
+Up to 0.5.5 the Store edition kept its configuration in its package folder
+(`%LOCALAPPDATA%\Packages\DayuanJiang.PecoFence_0bme5nfnaj27p\LocalCache\Roaming\PecoFence`)
+whenever no `%APPDATA%\PecoFence` existed at its first start. At the first start after
+the update:
+
+- That folder gets the name `PecoFence.before-shared` in the same place, its files are
+  copied to `%APPDATA%\PecoFence`, and every file is compared with its copy. PecoFence
+  never removes or changes the folder under its other name: it holds everything as it
+  was before the update. Windows removes it together with the package folder when the
+  Store app is uninstalled.
+- When `%APPDATA%\PecoFence` already holds a layout of your own (you used the installer's
+  copy or the ZIP as well), the layout that was saved last shows, and the card
+  「找到了你之前的布局」 asks once about the other one; it says which one is on screen.
+  - The layout of `%APPDATA%\PecoFence` was saved last: nothing is copied. 「接着用」 brings
+    the Store edition's earlier layout over as described under "What 「接着用」 does": the
+    layout that was on screen becomes the snapshot 「导入配置前」, the daily backups of
+    `%APPDATA%\PecoFence` stay, and the Store edition's earlier backups stay in the folder
+    `PecoFence.before-shared`. 「不用」, × or 30 seconds without an answer keep what is on
+    screen, and the Store edition's earlier fences are saved, with the icons put into them,
+    as the snapshot 「微软商店版原来的布局」 (Settings › 布局与备份); its rules, settings and
+    plugins stay in the folder `PecoFence.before-shared`.
+  - The Store edition's own layout was saved last: it is taken over before the first fence
+    shows. The config.json that was in `%APPDATA%\PecoFence` is copied to
+    `%APPDATA%\PecoFence\before-shared\config.json` first, and its fences become the
+    snapshot 「导入配置前」; the daily backups there stay. 「接着用」 on the card brings
+    that layout back whole (fences, rules, settings), and the Store edition's becomes a
+    snapshot 「导入配置前」 in turn. 「不用」, × or 30 seconds leave everything as it is.
+- When the folder cannot get its other name (another program holds one of its files open),
+  when `%APPDATA%\PecoFence` cannot be written or a file cannot be copied, the Store
+  edition goes on with its own folder as before and tries again at the next start. The log
+  (`shared folder: …`) names the step that failed.
+
+A Store edition that has not been updated yet still keeps its layout in the package
+folder: the installer's copy of 0.5.6 or later finds it at its first start, while the
+Store app is installed on drive C:, and shows the card. A Store edition installed on
+another drive keeps its own folder also after the update.
+
+### From a copy that was started without APPDATA (0.5.5 and before)
+
+Up to 0.5.5, PecoFence started by a program that handed it an environment without the
+`APPDATA` variable kept its configuration in `%TEMP%\PecoFence`. From 0.5.6 such a start
+reads `%APPDATA%\PecoFence` like every other, so its first start there shows the three
+fences of a new installation. That first start finds the layout in `%TEMP%\PecoFence` and
+shows the same card, which says that an earlier version kept this layout in the temporary
+folder. 「接着用」 brings it to `%APPDATA%\PecoFence`; the folder in `%TEMP%` stays as it is,
+until a disk clean-up empties it.
+
+### What 「接着用」 does
+
+It copies into `%APPDATA%\PecoFence`: the daily backups (`backups`), the plugins
+with their data and cached views (`plugins`, `plugins-data`, `plugins-host`), the
+script fences' data (`scripts-data`), the theme files (`themes`) and the record of
+the cards already shown (`notices.json`); and it reads the earlier `config.json`
+the way an import does. The fences, tabs, rules, snapshots and settings show at
+once. The folder it came from stays as it is, so the other copy still starts with
+its own layout; from then on the two no longer follow each other. The three fences
+of the first start are kept as the snapshot 「导入配置前」. Whether this copy starts
+with Windows and whether it sends usage statistics do not change. 「不用」, × or
+30 seconds without an answer copy nothing; the card does not come a second time.
+The other way round (a `--portable` copy taking the layout of `%APPDATA%\PecoFence`)
+there is no card: export and import.
 
 ## Going back to 0.1.3 or earlier
 
@@ -207,7 +283,7 @@ its configuration with everything in it.
 
 ## Going back to 0.5.5
 
-Local plugins (Settings › 小工具 › 加载本地插件…) come after 0.5.5. 0.5.5 and earlier do not run
+Local plugins (Settings › 小工具 › 加载本地插件…) come with 0.5.6. 0.5.5 and earlier do not run
 them: their fences stay where they are and say 这个插件还没有安装. Such a version also saves
 `config.json` without the part `plugins`, where the later version keeps which folders are local
 plugins. Back in the later version the fences are still there and still empty: load each plugin
@@ -216,12 +292,34 @@ settings and what it saved (`plugins-data\<id>`) are kept through the trip.
 
 A web plugin that plays the files of a picked folder, internet radios, or takes the keyboard's
 media keys (`pf.folder.url`, `pf.folder.pickFile`, the permissions `streams` and `mediakeys`, a
-`network` host written `*.example.com`) needs the version after 0.5.5 and says so in
+`network` host written `*.example.com`) needs 0.5.6 or later and says so in
 `minPecoFence`. 0.5.5 and earlier do not install such a plugin from the store (需要更新 PecoFence).
 One that is already installed stays, and 0.5.5 starts its page without those calls: a file of a
 folder does not play, a radio is refused, the media keys stay with the other programs. A plugin
 whose `network` names a `*.` host does not start at all there. Nothing of it is lost: back in the
 later version it works as before, with the folders that were picked.
+
+This also applies to offline image previews: a page that shows local pictures with
+`pf.folder.url` shows none in 0.5.5. A plugin that saves the picture's path and asks for a fresh
+address when its page opens again has them back in the later version. See
+[网页插件预览本地图片](FEATURES.md#网页插件预览本地图片) for the folder grant of each fence and the
+kinds of files.
+
+0.5.6 has a fourth program, `pecofence-shell.exe` ("PecoFence helper" in Task Manager), in which
+other programs' right-click menu entries and property pages run and which shows Windows' file
+dialogs. 0.5.5 and earlier do not use it: they build
+those menus inside PecoFence again, and a ZIP copy that goes back may keep the file, which does
+no harm. After three crashes of a menu extension the later version writes the DLL's name into
+`windows-menu-off.marker` in the configuration folder; 0.5.5 and earlier read any such file as
+"Windows' entries are off" and show them again after 「恢复右键菜单里的 Windows 菜单项」 in the
+tray menu.
+
+From 0.5.6 the Microsoft Store edition keeps its configuration in
+`%APPDATA%\PecoFence` (see "The Microsoft Store edition and the installer share one folder").
+A Store edition of 0.5.5 or earlier that is started afterwards finds that folder, shows the same
+fences and saves there: Windows hands a packaged program the real folder when its package has
+none of the same name (measured with the published 0.5.5 from the Microsoft Store). The folder
+`PecoFence.before-shared` in the package folder stays as it is; no version reads it.
 
 ## Going back to an earlier version from a later one
 
@@ -232,6 +330,10 @@ a copy in the `backups` folder, named for the day and the later version
 version knows. When you return to the later version, restore that copy in
 Settings → 布局与备份. Like the daily backups, it ages out after seven newer ones.
 
+A plugin that a later version installed and that needs that later version (`minPecoFence` in
+its plugin.json) does not start in the version you went back to, from 0.5.6 on: its fence says 需要更新 PecoFence, and its settings and data stay. 0.5.5 and earlier start
+such a plugin without the calls it needs. Back in the later version it runs again by itself.
+
 ## Windows startup
 
 A normal release launch registers the `PecoFence` startup entry when required.
@@ -241,6 +343,15 @@ points the entry at its own executable, so the copy that ran last starts with Wi
 
 Portable and development launches do not change startup entries. Changing the
 autostart switch in Settings remains an explicit opt-in/out.
+
+The Microsoft Store edition has no entry of its own: Windows starts it by the package's
+startup task, and 「随 Windows 启动」 follows the switch Windows keeps for it. From its 0.5.6
+package on, the Store edition also registers a task in Windows' Task Scheduler while that
+switch is on, `PecoFence start at sign-in (<user name>)`, which starts it sooner after the
+sign-in; switching 「随 Windows 启动」 off deletes the task. After the Store app was
+uninstalled, or replaced by a package of 0.5.5 or earlier, the task is still in the Task
+Scheduler's library and starts nothing: the program it names went with the package. Windows
+deletes it 30 days after PecoFence's last start, and it can be deleted there by hand before.
 
 ## Environment overrides
 

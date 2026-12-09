@@ -54,6 +54,9 @@ pub(super) struct Installed {
     pub(super) ready: bool,
     /// A version that stopped right after an update: not taken again by itself.
     failed: Option<String>,
+    /// It needs a newer PecoFence than this one (`minPecoFence`, or a newer interface): it was
+    /// installed by a later version, and this one was put back in its place.
+    pub(super) newer: bool,
 }
 
 /// Manifest fields shared by a store card and the local installation permission dialog.
@@ -82,9 +85,10 @@ impl Installed {
         self.local_source && self.dir == path && self.manifest.permissions.folders.writes()
     }
 
-    /// Its main file is there and the index has not taken it down: a fence can run it.
+    /// Its main file is there, the index has not taken it down and this PecoFence is new
+    /// enough for it: a fence can run it.
     pub(super) fn usable(&self) -> bool {
-        self.ready && self.disabled.is_none()
+        self.ready && self.disabled.is_none() && !self.newer
     }
 }
 
@@ -513,7 +517,19 @@ fn read_installed(root: &Path, id: &str) -> Option<Installed> {
     let vdir = dir.join(&version);
     let manifest = list::parse_manifest(&std::fs::read(vdir.join("plugin.json")).ok()?).ok();
     let manifest = manifest.filter(|m| m.id == id && m.version == version)?;
+    let running = env!("CARGO_PKG_VERSION");
+    let newer = list::needs_newer_app(&manifest, running);
+    if newer {
+        tracing::warn!(
+            id,
+            needs = manifest.min_pecofence,
+            api = manifest.api,
+            running,
+            "plugins: not started, it needs a newer PecoFence"
+        );
+    }
     Some(Installed {
+        newer,
         ready: vdir.join(manifest.main_file()).is_file(),
         local_source: false,
         dir: vdir,
@@ -708,6 +724,9 @@ impl Plugins {
                 ready: true,
                 disabled: None,
                 failed: None,
+                // One that needs a newer PecoFence is refused before it is registered
+                // (`local_plugin::web_manifest`).
+                newer: false,
             },
         );
     }
@@ -739,6 +758,15 @@ impl Plugins {
 }
 
 impl App {
+    /// The `plugins` folder took the content of an earlier copy's (`found_layout.rs`): what
+    /// is installed is read again. Downloads and the index check go on as they were.
+    pub(super) fn reread_plugins(&mut self) {
+        let read = Plugins::load(&self.state.config_path_on_disk());
+        tracing::info!(installed = read.installed.len(), "plugins: read again");
+        self.plugins.installed = read.installed;
+        self.plugins.index = read.index;
+    }
+
     pub(super) fn drop_external_registrations(&mut self) {
         let local: Vec<_> = self
             .plugins
@@ -877,6 +905,7 @@ impl App {
                 disabled: Some(why),
                 ..
             }) => Some(i18n::format("已下架：{0}", std::slice::from_ref(why))),
+            Some(p) if p.newer => Some(i18n::text("需要更新 PecoFence").to_string()),
             Some(p) if p.ready => None,
             _ => Some(
                 i18n::text("这个插件还没有安装。右键这个栅栏，选“插件详情”去安装。").to_string(),
@@ -1850,9 +1879,19 @@ impl App {
     }
 
     fn confirm_local(&mut self) {
-        let Some((preview, expected)) = self.plugins.local_preview.take() else {
-            return;
-        };
+        if let Some((preview, expected)) = self.plugins.local_preview.take() {
+            self.load_local(preview, expected, false);
+        }
+    }
+
+    /// Loads the local plugin the question showed. `folders_saved`: the configuration without
+    /// its old folder grants is in its file (the second call, from `after_save`).
+    fn load_local(
+        &mut self,
+        preview: local_plugin::Prepared,
+        expected: Option<String>,
+        folders_saved: bool,
+    ) {
         if self.held_scripts_wait() {
             return self.settings_error(super::settings::scripts_held_text());
         }
@@ -1890,27 +1929,35 @@ impl App {
                 .local_error("Choose a folder outside PecoFence's managed plugin directories");
         }
         let reg = LocalRegistration { path: target };
-        let dir = match preview.load(|| {
-            let previously_writable = self
-                .plugin(id)
-                .is_some_and(|p| p.granted_folder_writes_at(&reg.path));
-            let writes = preview.manifest.permissions.folders.writes();
-            if writes && !previously_writable {
-                if clear_unconfirmed_folders(
-                    &mut self.state.config,
-                    id,
-                    previously_writable,
-                    writes,
-                ) {
-                    self.state.mark_dirty();
-                }
-                // A restart must not pair the new durable approval with stale folder grants.
-                if !self.state.save_and_wait("local plugin folder permissions") {
-                    return Err("Could not save folder permissions".into());
-                }
+        let previously_writable = self
+            .plugin(id)
+            .is_some_and(|p| p.granted_folder_writes_at(&reg.path));
+        let writes = preview.manifest.permissions.folders.writes();
+        if writes && !previously_writable && !folders_saved {
+            // Nothing changes when its plugin.json is no longer the one the question showed.
+            if let Err(e) = preview.load(|| Ok(())) {
+                return self.local_error(&e);
             }
-            self.plugins.record_approval(&reg, &preview.manifest)
-        }) {
+            if clear_unconfirmed_folders(&mut self.state.config, id, previously_writable, writes) {
+                self.state.mark_dirty();
+            }
+            // A restart must not pair the new durable approval with stale folder grants: the
+            // approval is written, and the plugin listed, once the configuration without them
+            // is in its file. A thread of its own waits for that; this one goes on.
+            self.after_save(
+                "local plugin folder permissions",
+                |written| written,
+                move |app, written| {
+                    if written {
+                        app.load_local(preview, expected, true);
+                    } else {
+                        app.local_error("Could not save folder permissions");
+                    }
+                },
+            );
+            return;
+        }
+        let dir = match preview.load(|| self.plugins.record_approval(&reg, &preview.manifest)) {
             Ok(dir) => dir,
             Err(e) => return self.local_error(&e),
         };
@@ -2012,7 +2059,7 @@ impl App {
                     i.offer(id).is_some() && !self.plugin(id).is_some_and(|p| p.local_source)
                 }) {
                     let url = list::page_url(&index.commit, id);
-                    let _ = pecofence_platform::shell::shell_execute(Path::new(&url), None, None);
+                    super::items::open_detached(url, None, "plugin page", |_| ());
                 }
             }
             _ => {}
@@ -2054,6 +2101,7 @@ impl App {
                 let state = match (mine, offered) {
                     _ if self.plugins.busy.contains_key(id) => "busy",
                     (Some(_), _) if reason.is_some() => "disabled",
+                    (Some(p), _) if p.newer => "newer",
                     (Some(p), Some(o)) if list::update_kind(&p.manifest, o, app) == Update::Confirm => "confirm",
                     (Some(_), _) if self.plugin_fences(id).is_empty() => "add",
                     (Some(_), _) => "installed",
@@ -2312,6 +2360,39 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn an_installed_plugin_that_needs_a_newer_pecofence_is_not_usable() {
+        use super::read_installed;
+        let root = std::env::temp_dir().join(format!("pecofence-min-{}", std::process::id()));
+        let place = |id: &str, min: &str, api: u32| {
+            let dir = root.join(id).join("1.0.0");
+            std::fs::create_dir_all(&dir).unwrap();
+            let manifest = serde_json::json!({
+                "id": id, "version": "1.0.0", "api": api, "name": { "en": "Test" },
+                "description": { "en": "A test plugin." }, "author": "tester", "minPecoFence": min,
+            });
+            std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+            std::fs::write(dir.join("main.js"), "pf.show({ rows: [] });").unwrap();
+            std::fs::write(root.join(id).join("current.txt"), "1.0.0").unwrap();
+        };
+        place("old-enough", "0.5.0", 1);
+        place("this-version", env!("CARGO_PKG_VERSION"), 1);
+        place("needs-newer", "99.0.0", 1);
+        place("newer-interface", "0.5.0", 99);
+        for (id, usable) in [
+            ("old-enough", true),
+            ("this-version", true),
+            ("needs-newer", false),
+            ("newer-interface", false),
+        ] {
+            let p = read_installed(&root, id).expect(id);
+            // Its code is there either way: only the version keeps it from running.
+            assert!(p.ready, "{id}");
+            assert_eq!((p.usable(), p.newer), (usable, !usable), "{id}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

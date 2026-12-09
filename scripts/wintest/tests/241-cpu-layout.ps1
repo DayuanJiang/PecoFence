@@ -1,7 +1,9 @@
 # GitHub #241, the reporter's layout (Windows Server 2022, 200 %): three rolled fences along the
 # top edge (hover to open), a folder fence and a fence with tabs at the right, the 「桌面」 fence
 # arranged like the desktop, Liquid Glass (--var Part=left: the taskbar on the left, as there). Measures the processor time of the test instance at
-# rest with the icons hidden and shown. Run it in a 200 % session (box.sh up with WINTEST_SCALE=200).
+# rest with the icons hidden and shown. Run it in a 3840 x 2160 session at 200 % (the box's RDP link
+# started with WINTEST_SIZE=3840x2160 WINTEST_SCALE=200, as tests/free-placement.sh starts one): the
+# layout's rectangles are the reporter's, and on a smaller screen three of its fences are refused.
 $PfAllowLogErrors = $true
 
 function CpuOver([int]$Seconds) {
@@ -54,6 +56,11 @@ Pf fence roll TopC | Out-Null
 Start-Sleep -Seconds 12
 $fl = @(PfJson fence list)
 Log ("fences: " + (($fl | ForEach-Object { "$($_.title)[$($_.windowRect.x),$($_.windowRect.y) $($_.windowRect.w)x$($_.windowRect.h) rolled=$($_.rolledUp) desk=$($_.desktopLayout)]" }) -join ' '))
+# A tab that is not in front is listed without a window.
+$want = 'TopA', 'TopB', 'TopC', 'TabOne', 'TabTwo', 'cpu-sql'
+$have = @($fl | ForEach-Object { $_.title })
+$behind = @($fl | Where-Object { $_.title -eq 'TabTwo' -and -not $_.windowRect }).Count
+Check 'the layout is whole: three rolled fences, the folder fence, the fence with two tabs' (@($want | Where-Object { $have -notcontains $_ }).Count -eq 0 -and @($fl | Where-Object { $_.rolledUp }).Count -eq 3 -and $behind -eq 1) "fences $($have -join ', '); rolled $(@($fl | Where-Object { $_.rolledUp }).Count); TabTwo a tab behind TabOne: $($behind -eq 1); screen $($b.Width)x$($b.Height)"
 ParkMouse
 $n0 = @(PfLogAll).Count
 $h1 = CpuOver 20
