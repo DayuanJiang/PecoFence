@@ -50,7 +50,7 @@ function Times($re) {
   }
   return $n
 }
-function WaitLine($re, $sec = 20) { for ($i = 0; $i -lt $sec * 4; $i++) { $l = Since $re; if ($l.Count) { return $l[-1] }; Start-Sleep -Milliseconds 250 }; return $null }
+function WaitLine($re, $sec = 20) { for ($i = 0; $i -lt $sec * 4; $i++) { $l = @(Since $re); if ($l.Count) { return $l[-1] }; Start-Sleep -Milliseconds 250 }; return $null }
 function CardText($name) { $n = NoticeWin; if ($n -eq [IntPtr]::Zero) { return '' }; $r = Rect $n; return (OcrText $r.L $r.T ($r.R - $r.L) ($r.B - $r.T) $name) }
 # What Windows sends after a sleep (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC).
 function Resume() { $h = [G]::FindWindowW('PecoFence.Control', [NullString]::Value); $r = [IntPtr]::Zero; [G]::SendMessageTimeoutW($h, 0x218, [IntPtr]0x12, [IntPtr]0, 2, 5000, [ref]$r) | Out-Null }
