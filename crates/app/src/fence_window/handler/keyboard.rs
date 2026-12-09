@@ -543,6 +543,7 @@ pub(super) fn on_contextmenu(
         lead: Some(item),
         x,
         y,
+        keys: true,
     });
     Some(0)
 }

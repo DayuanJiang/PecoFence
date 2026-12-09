@@ -163,7 +163,7 @@ $before = ToolIds
 $b = RowButton '^Your own script' 'Choose script' -Row
 [G]::Click($b[0], $b[1])
 $dlg = [IntPtr]::Zero
-for ($i = 0; $i -lt 40 -and $dlg -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $dlg = @(ProcTops '#32770' 'pecofence') | Select-Object -First 1; if (-not $dlg) { $dlg = [IntPtr]::Zero } }
+for ($i = 0; $i -lt 40 -and $dlg -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $dlg = @(PfDialogs) | Select-Object -First 1; if (-not $dlg) { $dlg = [IntPtr]::Zero } }
 Start-Sleep -Milliseconds 800
 [QS]::ViaFileName($dlg, 'C:\pf\run\place.ps1') | Out-Null
 $own = NewTool $before

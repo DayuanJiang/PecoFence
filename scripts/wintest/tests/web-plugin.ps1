@@ -116,6 +116,7 @@ Check 'the test plugin is installed' (Test-Path "$script:Config\plugins\webdemo\
 
 if ($Part -eq 'A') {
   Case 'page in the fence'
+  Check 'Settings loads before the first web fence' (PfSettings) ''
   $fid = PfPluginFence 'Web' '420,160,380,460' 'webdemo'
   $loaded = PfWaitLog 'web plugin: page loading' 30
   Check 'the browser is made and the page loads' ($null -ne $loaded) "$loaded"
@@ -128,6 +129,17 @@ if ($Part -eq 'A') {
   $v = Js "[location.origin, isSecureContext, typeof crypto.subtle].join()"
   Check 'the page has an origin of its own and is a secure context' ($v -eq 'pecofence-plugin://webdemo,true,object') "$v"
   Check 'the page background is transparent' ((Js "getComputedStyle(document.body).backgroundColor") -eq 'rgba(0, 0, 0, 0)') (Js "getComputedStyle(document.body).backgroundColor")
+  # CSS is transparent even when the controller paints a solid colour behind it.
+  # Sample webdemo's clear padding, outside its text and controls.
+  $png = CdpCall 'Page.captureScreenshot' @{ format = 'png'; fromSurface = $true }
+  $stream = [IO.MemoryStream]::new([Convert]::FromBase64String($png.result.data))
+  try {
+    $frame = [Drawing.Bitmap]::new($stream)
+    try { $alpha = $frame.GetPixel(2, 5).A } finally { $frame.Dispose() }
+  } finally { $stream.Dispose() }
+  Check 'the first web fence renders a transparent background after Settings opens' ($alpha -eq 0) "alpha=$alpha"
+  [L]::PostMessageW((WaitWin 'PecoFence.Settings'), 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  WaitGoneWin 'PecoFence.Settings' 5 | Out-Null
   Shot 'A1-page'
 
   Case 'mouse'

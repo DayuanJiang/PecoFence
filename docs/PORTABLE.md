@@ -7,6 +7,7 @@ Extract the complete ZIP and run `pecofence.exe`. Keep these files together:
 
 - `pecofence.exe`
 - `pecofence-watchdog.exe`
+- `pecofence-shell.exe`
 - `WebView2Loader.dll`
 - `pecofence-cli.exe` (optional command-line control, see below)
 
@@ -14,10 +15,13 @@ Windows 10 1809 or later, or Windows 11 (x64), and Microsoft Edge WebView2 Runti
 
 Right-click the tray icon to open Settings or exit. Under General, choose your
 display language: English, Simplified/Traditional Chinese, Japanese, Korean,
-German, French, Spanish, Portuguese (Brazil), Russian, Italian or Follow system.
+German, French, Spanish, Portuguese (Brazil), Russian, Italian, Turkish or Follow system.
 
 By default, settings are saved in `%APPDATA%\PecoFence\config.json`. Launch with
 `--portable` to use a `config` folder beside the executable.
+A copy that reads `%APPDATA%` (the installer's, the Microsoft Store edition, or this ZIP started without the flag) offers
+the layout of a `--portable` copy once, at its first start: see "Switching between the ZIP and
+the installer" in the upgrade guide.
 A `--portable` copy writes no startup entry by itself: the autostart toggle in
 Settings shows whether Windows' entry starts this copy, and turning it on writes an
 entry that starts it with `--portable`. An entry an earlier version wrote without

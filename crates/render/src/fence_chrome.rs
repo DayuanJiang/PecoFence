@@ -2143,6 +2143,125 @@ fn text_locale() -> &'static str {
     pecofence_core::i18n::han_for(pecofence_platform::locale::ui_language()).0
 }
 
+/// The fonts the fences' titles and the icons' names are drawn in, for [`prepare_text`].
+pub struct TextFonts {
+    title_face: Option<String>,
+    title_weight: i32,
+    label: (String, f32, i32),
+}
+
+impl TextFonts {
+    /// As `FenceChrome::set_title_font` and `set_icon_title_font` take them: the titles'
+    /// family (None: the built-in one) and weight, the names' family, size and weight (None:
+    /// the built-in font).
+    pub fn new(
+        title_face: Option<String>,
+        title_weight: Option<i32>,
+        label: Option<(String, f32, i32)>,
+    ) -> Self {
+        let (family, size, weight) = label.unwrap_or(("Segoe UI".into(), 12.0, 400));
+        let family = if family.eq_ignore_ascii_case("Segoe UI") {
+            font_small().to_string()
+        } else {
+            family
+        };
+        Self {
+            title_face,
+            title_weight: title_weight.unwrap_or(600),
+            label: (family, size.clamp(8.0, 40.0), weight),
+        }
+    }
+}
+
+/// Has DirectWrite lay out the start's texts on a thread of its own, in the fonts they are
+/// drawn in, before the first fence is drawn: `first` (the fences' titles), after which
+/// `done` is called on that thread, then `rest` (the icons' names), which nothing waits for.
+/// The first time a process shapes a text with a font, DirectWrite opens that font's file
+/// itself, for the tables its shaping library asks for (`DWriteFactory::OpenFontFile` under
+/// `IDWriteTextLayout::GetMetrics`), and the file of the fallback font when the text has a
+/// script the font lacks. Windows makes that open wait on a disk that is busy or while an
+/// antivirus looks at the file: inside the first fence's title, on the UI thread, it took
+/// 0.9 s on a Windows 10 PC that had just signed in (the semibold face), and the names of the
+/// next fence 0.4 s (the regular face). The titles are laid out in both formats: they open
+/// the two faces every start draws with, and the start waits for `done` with its message
+/// loop running, for a time (`App::start_text_in`). The names may bring fallback fonts that
+/// the first drawing does not need: they come after `done`, for whoever draws them later.
+pub fn prepare_text(
+    fonts: TextFonts,
+    first: Vec<String>,
+    rest: Vec<String>,
+    done: Box<dyn FnOnce() + Send>,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("pecofence-text-layout".into())
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            // A DirectWrite factory of this thread's own: while it waits for a font's file
+            // here, the shared factory's lock is free for the UI thread's texts.
+            let own_factory = windows_canvas::isolate_text_on_this_thread()
+                .map_err(|error| tracing::warn!(%error, "text: no DirectWrite factory of its own for the texts' thread; it uses the shared one"))
+                .is_ok();
+            let titles =
+                FenceChrome::build_title_fonts(fonts.title_face.as_deref(), fonts.title_weight);
+            let (family, size, weight) = &fonts.label;
+            let label = FenceChrome::build_label_format(family, *size, FontWeight(*weight));
+            for text in &first {
+                if let Ok(titles) = &titles {
+                    crate::text::measure_width(text, &titles.titles[1]);
+                }
+                if let Ok(label) = &label {
+                    crate::text::measure_lines(text, label, 76.0);
+                }
+            }
+            tracing::info!(
+                texts = first.len(),
+                ms = started.elapsed().as_secs_f32() * 1000.0,
+                own_factory,
+                "text: the fences' titles laid out on a thread of their own"
+            );
+            done();
+            let started = std::time::Instant::now();
+            test_text_font(*size);
+            if let Ok(label) = &label {
+                for text in &rest {
+                    crate::text::measure_lines(text, label, 76.0);
+                }
+            }
+            if !rest.is_empty() {
+                tracing::info!(
+                    texts = rest.len(),
+                    ms = started.elapsed().as_secs_f32() * 1000.0,
+                    "text: the icons' names laid out on a thread of their own"
+                );
+            }
+        });
+    if let Err(error) = spawned {
+        // The first drawing pays for it, as before. (`done` went with the closure: the
+        // caller's flag is set when it is dropped unrun, see `App::prepare_start_text`.)
+        tracing::warn!(%error, "text: no thread to lay out the start's texts ahead");
+    }
+}
+
+/// Debug builds: `PECOFENCE_TEST_TEXT_FONT` names a font family the texts' thread lays one
+/// text out in before the names: a font no fence draws with, whose file the desktop tests
+/// keep from opening (text-font-held.ps1 part other), to show that the UI thread's own texts
+/// do not wait for that thread.
+fn test_text_font(size: f32) {
+    #[cfg(debug_assertions)]
+    if let Ok(family) = std::env::var("PECOFENCE_TEST_TEXT_FONT") {
+        let started = std::time::Instant::now();
+        if let Ok(format) = FenceChrome::build_label_format(&family, size, FontWeight(400)) {
+            crate::text::measure_lines("Peek fences", &format, 76.0);
+        }
+        tracing::info!(
+            ms = started.elapsed().as_secs_f32() * 1000.0,
+            "text: the test's font laid out on the texts' thread"
+        );
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = size;
+}
+
 impl FenceChrome {
     /// Draws `text` in `rect` over what `fx` gives a caption straight on wallpaper: a theme's
     /// soft shadow, then the halo outline (¾ DIP four ways built in; eight ways when a theme
@@ -2603,7 +2722,18 @@ impl FenceChrome {
         if let Some(w) = fonts.widths.borrow().get(&key) {
             return *w;
         }
+        let started = std::time::Instant::now();
         let w = crate::text::measure_width(title, &fonts.titles[usize::from(size.min(3))]);
+        let ms = started.elapsed().as_secs_f32() * 1000.0;
+        // The first title of a run, and any that took long: laying a text out reads what it
+        // needs from the disk the first time (`prepare_text`).
+        if ms >= 5.0 || fonts.widths.borrow().is_empty() {
+            tracing::debug!(
+                ms,
+                size,
+                "text: a title's width was laid out on the UI thread"
+            );
+        }
         let mut widths = fonts.widths.borrow_mut();
         if widths.len() >= KEPT {
             widths.clear();

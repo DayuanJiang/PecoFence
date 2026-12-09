@@ -10,7 +10,7 @@ import winreg
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-LANGUAGES = ("en", "ja", "zh-TW", "ko", "de", "fr", "es", "pt-BR", "ru", "it", "zh-CN")
+LANGUAGES = ("en", "ja", "zh-TW", "ko", "de", "fr", "es", "pt-BR", "ru", "it", "tr", "zh-CN")
 
 
 def autostart_value():
@@ -35,6 +35,7 @@ def main():
     stage.mkdir(parents=True)
     shutil.copy2(binary, stage / "pecofence.exe")
     shutil.copy2(binary.parent / "pecofence-watchdog.exe", stage / "pecofence-watchdog.exe")
+    shutil.copy2(binary.parent / "pecofence-shell.exe", stage / "pecofence-shell.exe")
     shutil.copy2(ROOT / "third_party/webview2/WebView2Loader.x64.dll", stage / "WebView2Loader.dll")
     environment = dict(
         os.environ, PECOFENCE_INSTANCE=instance, RUST_LOG="info",

@@ -1,7 +1,9 @@
 //! The kinds of files Explorer's 新建 submenu offers, for the fence menu's 新建: Windows keeps
 //! them in the registry (`ShellNew` under each kind's extension) and Explorer keeps the list of
-//! these extensions for its own menu. Kinds that start a program instead of making a file
-//! (快捷方式's wizard, the Briefcase) are left to Explorer.
+//! these extensions for its own menu. Explorer makes that list when its own 新建 is first
+//! opened: until then (a new account, or after a Windows upgrade that threw the list away)
+//! the extensions are read from the registry's classes here. Kinds that start a program
+//! instead of making a file (快捷方式's wizard, the Briefcase) are left to Explorer.
 
 use crate::bindings::*;
 use crate::wide::to_wide;
@@ -144,16 +146,101 @@ fn content_of(key: &str) -> Option<NewContent> {
     if let Some(data) = reg_bytes(HKEY_CLASSES_ROOT, key, "Data", RRF_RT_REG_BINARY) {
         return Some(NewContent::Data(data));
     }
+    // `Data` as text: the file starts as that text (RTF 文档 on Windows 10: 「{\rtf1}」).
+    // Windows writes it in the PC's code page; plain ASCII is the same bytes in every one.
+    if let Some(text) = reg_text(HKEY_CLASSES_ROOT, key, "Data") {
+        let ascii = text.is_ascii();
+        tracing::debug!(
+            key,
+            ascii,
+            "a kind of Explorer's 新建 whose starting bytes are text"
+        );
+        return ascii.then(|| NewContent::Data(text.into_bytes()));
+    }
     reg_bytes(HKEY_CLASSES_ROOT, key, "NullFile", RRF_RT_ANY).map(|_| NewContent::Empty)
 }
 
-/// The kinds of files Explorer's 新建 offers on this PC, by name; without `.txt` (the fence
-/// menu has its own 文本文档) and the kinds that start a program. Reads the registry: a
-/// few milliseconds.
-pub fn new_kinds() -> Vec<NewKind> {
-    let started = std::time::Instant::now();
-    // Explorer's own list of the extensions that have a ShellNew key.
-    let classes = reg_bytes(
+/// True when HKEY_CLASSES_ROOT has the key.
+fn class_key(key: &str) -> bool {
+    let wide = to_wide(key);
+    let mut opened = HKEY(std::ptr::null_mut());
+    // SAFETY: the string outlives the call; `opened` is a live out value, closed when given.
+    unsafe {
+        let there = RegOpenKeyExW(
+            HKEY_CLASSES_ROOT,
+            PCWSTR(wide.as_ptr()),
+            None,
+            ACCESS_MASK(KEY_READ as u32),
+            &mut opened,
+        )
+        .0 == 0;
+        if there {
+            let _ = RegCloseKey(opened);
+        }
+        there
+    }
+}
+
+/// The extensions with a `ShellNew` key, read from the registry's classes: what Explorer
+/// puts in its list. Every class is looked at (3,600 on a test box: 41 ms there), so it is
+/// read once per run, at the start ([`warm`]).
+fn own_classes() -> Vec<String> {
+    windows_core::link!("advapi32.dll" "system" fn RegEnumKeyExW(hkey: HKEY, index: u32, name: *mut u16, len: *mut u32, reserved: *const u32, class: *mut u16, class_len: *mut u32, written: *mut core::ffi::c_void) -> LSTATUS);
+    const ERROR_MORE_DATA: i32 = 234;
+    static FOUND: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let started = std::time::Instant::now();
+            let mut found = Vec::new();
+            let mut name = [0u16; 256];
+            let mut keys = 0u32;
+            for index in 0.. {
+                let mut len = name.len() as u32;
+                // SAFETY: `name` is a live buffer of `len` characters; the rest is not asked for.
+                let status = unsafe {
+                    RegEnumKeyExW(
+                        HKEY_CLASSES_ROOT,
+                        index,
+                        name.as_mut_ptr(),
+                        &mut len,
+                        std::ptr::null(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    )
+                };
+                if status.0 == ERROR_MORE_DATA {
+                    continue; // a name over 255 characters is no extension
+                }
+                if status.0 != 0 {
+                    break;
+                }
+                keys += 1;
+                if name[0] != u16::from(b'.') {
+                    continue;
+                }
+                let ext = String::from_utf16_lossy(&name[..len as usize]);
+                let under_kind = reg_text(HKEY_CLASSES_ROOT, &ext, "")
+                    .is_some_and(|p| class_key(&format!(r"{ext}\{p}\ShellNew")));
+                if under_kind || class_key(&format!(r"{ext}\ShellNew")) {
+                    found.push(ext);
+                }
+            }
+            tracing::info!(
+                keys,
+                found = found.len(),
+                ms = started.elapsed().as_millis() as u64,
+                "Explorer's list of its 新建 is not there yet: the extensions with a ShellNew key read from the registry's classes"
+            );
+            found
+        })
+        .clone()
+}
+
+/// Explorer's own list of the extensions that have a ShellNew key (None: it has not made
+/// the list yet, or the list names no extension).
+fn explorer_classes() -> Option<Vec<String>> {
+    reg_bytes(
         HKEY_CURRENT_USER,
         r"Software\Microsoft\Windows\CurrentVersion\Explorer\Discardable\PostSetup\ShellNew",
         "Classes",
@@ -165,7 +252,26 @@ pub fn new_kinds() -> Vec<NewKind> {
             .map(str::to_string)
             .collect::<Vec<_>>()
     })
-    .unwrap_or_default();
+    .filter(|listed| listed.iter().any(|c| c.starts_with('.')))
+}
+
+/// At PecoFence's start, on a thread of its own: where Explorer's list is not there, the
+/// registry's classes are read now and not at the first fence menu, on the thread of the
+/// windows.
+pub fn warm() {
+    if explorer_classes().is_none() {
+        own_classes();
+    }
+}
+
+/// The kinds of files Explorer's 新建 offers on this PC, by name; without `.txt` (the fence
+/// menu has its own 文本文档) and the kinds that start a program. Reads the registry: a
+/// few milliseconds.
+pub fn new_kinds() -> Vec<NewKind> {
+    let started = std::time::Instant::now();
+    let classes = explorer_classes();
+    let from_explorer = classes.is_some();
+    let classes = classes.unwrap_or_else(own_classes);
     let mut kinds = Vec::new();
     for ext in classes.iter().filter(|c| c.starts_with('.')) {
         if ext.eq_ignore_ascii_case(".txt") || ext.eq_ignore_ascii_case(".lnk") {
@@ -195,6 +301,7 @@ pub fn new_kinds() -> Vec<NewKind> {
     kinds.truncate(24);
     tracing::info!(
         listed = classes.len(),
+        from_explorer,
         kinds = kinds.len(),
         us = started.elapsed().as_micros() as u64,
         "the kinds of files Explorer's 新建 offers"
@@ -212,6 +319,17 @@ mod tests {
         // shell32's name of a folder: some text, whatever Windows' language.
         let name = indirect(r"@%SystemRoot%\system32\shell32.dll,-10152");
         assert!(name.is_some_and(|n| !n.starts_with('@')));
+    }
+
+    #[test]
+    fn the_registrys_classes_give_the_extensions_explorer_lists() {
+        // Every Windows has 文本文档 in its 新建.
+        let found = own_classes();
+        assert!(found.iter().all(|e| e.starts_with('.')));
+        assert!(
+            found.iter().any(|e| e.eq_ignore_ascii_case(".txt")),
+            "{found:?}"
+        );
     }
 
     #[test]

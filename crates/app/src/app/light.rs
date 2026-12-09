@@ -240,6 +240,7 @@ impl App {
         if self.hold_light(fence, Some((id, main))) {
             return;
         }
+        // A plugin that needs a newer PecoFence has its main.js on the disk and does not run.
         let Some(p) = self.plugin(id).filter(|p| p.usable()) else {
             return;
         };
@@ -351,10 +352,38 @@ impl App {
         self.web_events("lang", json!(lang));
     }
 
+    /// A view of the plugin of fence `fence` takes its place: its rows, its menu and its
+    /// caption. False: the plugin went or was started again since the view came (`number`).
+    pub(super) fn show_plugin_view(
+        &mut self,
+        fence: FenceId,
+        number: u32,
+        rows: Vec<crate::fence_window::ScriptRowView>,
+        menu: Vec<host::view::MenuItem>,
+        caption: Option<String>,
+    ) -> bool {
+        let Some((shown, ..)) = (self.light.running.get_mut(&fence)).filter(|r| r.3 == number)
+        else {
+            return false;
+        };
+        *shown = Some(rows);
+        self.light.menus.insert(fence, menu);
+        match caption {
+            Some(caption) => {
+                self.light.captions.insert(fence, caption);
+            }
+            None => {
+                self.light.captions.remove(&fence);
+            }
+        }
+        true
+    }
+
     pub(super) fn stop_light(&mut self, fence: FenceId) {
         if self.hold_light(fence, None) {
             return;
         }
+        self.script_runs.rows_waiting.remove(&fence);
         self.light.stopped.remove(&fence);
         self.light.stops.remove(&fence);
         if let Some(Ok(mut plugins)) = self.light.host.as_ref().map(|h| h.plugins.lock()) {
@@ -599,20 +628,16 @@ impl App {
             match output {
                 host::Output::Show(fence, _, mut view) => {
                     let menu = std::mem::take(&mut view.menu);
-                    self.light.menus.insert(fence, menu);
-                    match view.caption.take() {
-                        Some(caption) => {
-                            self.light.captions.insert(fence, caption);
-                        }
-                        None => {
-                            self.light.captions.remove(&fence);
-                        }
+                    let caption = view.caption.take();
+                    let rows = self.plugin_rows(fence, view);
+                    // Shown now, or kept aside while its pictures are decoded (`hold_rows`).
+                    let view = super::tools::RowsContent::Plugin(number, rows, menu, caption);
+                    if let Some(super::tools::RowsContent::Plugin(number, rows, menu, caption)) =
+                        self.hold_rows(fence, view)
+                    {
+                        self.show_plugin_view(fence, number, rows, menu, caption);
+                        hosts.push(self.state.host_of(fence));
                     }
-                    let shown = self.plugin_rows(fence, view);
-                    if let Some((rows, ..)) = self.light.running.get_mut(&fence) {
-                        *rows = Some(shown);
-                    }
-                    hosts.push(self.state.host_of(fence));
                 }
                 host::Output::Post(fence, _, json) => {
                     let data = serde_json::from_str(&json).unwrap_or_default();

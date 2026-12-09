@@ -26,7 +26,7 @@ runas-menu         1   ec2    release 265-run-as-admin.ps1           --var Part=
 runas-elevated     2   manual release 265-run-as-admin.ps1           --extra @shellext --var Part=E
 runas-refused      1   manual release 265-run-as-admin.ps1           --var Part=C
 tools-030          2   ec2    debug   030-tools.ps1
-everything-15      2   manual release 030-everything15.ps1
+everything-15      2   manual debug   030-everything15.ps1
 tabs               4   ec2    release holdout-tabs.ps1
 tabs-compact       2   ec2    release tabs-column-compact.ps1
 # Feedback #221: a rolled strip that scrolls takes the item count's room; tabs that fit keep it.
@@ -38,6 +38,8 @@ fixes-024-B        3   ec2    release holdout2-fixes.ps1             --var Part=
 fixes-024-C        2   ec2    release holdout2-fixes.ps1             --var Part=C
 config-undo        4   ec2    release config-and-undo.ps1
 watchdog           5   ec2    release watchdog-restart.ps1
+# A crash dump that never finishes: the watchdog ends PecoFence after 15 s and starts it again.
+watchdog-dump      2   ec2    debug   watchdog-dump-stuck.ps1
 desktop-input-A    2   ec2    release desktop-clicks-and-focus.ps1   --var Part=A
 desktop-input-B    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=B
 desktop-input-C    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=C
@@ -50,6 +52,23 @@ showdesk-taskbar   2   ec2    release fb266-floating-under-taskbar.ps1
 # Feedback #300: Settings opened after a click on the taskbar while Windows shows the desktop; the
 # fences do not stand over the windows that come back.
 showdesk-settings  2   ec2    release fb300-settings-after-show-desktop.ps1
+# The same at the first Settings open of a process whose browser is slow to start (0.5.5: 173 ms on
+# a box that had just started); a debug build stands in for the unread files.
+showdesk-settings-cold 1 ec2  debug   fb300-settings-after-show-desktop.ps1 --var Part=D
+# The rectangle drawn on the bare desktop, its new-fence buttons and the loose icons of 「桌面」 while Windows shows the desktop, and after it was shown and left so before PecoFence started (parts A and D of stress-marquee in those states).
+showdesk-marquee    2  ec2    release stress-marquee.ps1             --var Part=AD --var Desk=shown
+showdesk-marquee-left 2 ec2   release stress-marquee.ps1             --var Part=AD --var Desk=left
+# A command that keeps the UI thread over a second is written down with its stack (the watch a
+# user has: no PECOFENCE_HANG_MS, so the guard is off for this line).
+slow-command-stack 1 ec2    release slow-command-stack.ps1         --var GuardMs=0
+# Feedback #294: inside a folder shown in a fence the menu ticks the order really used (by name),
+# 手动 is greyed, and a refused drag says why.
+folder-sort-menu   1   ec2    release fb294-folder-sort-menu.ps1
+# Feedback #316 and #318: the strips outside a fence's edges do not stay above the other programs'
+# windows after the fences floated there (show desktop, a Peek, a docked fence's hover).
+strips-over-programs 5 ec2    release fb318-strips-over-programs.ps1
+# Feedback #310: a rectangle that is a row or a column of icons offers a fence of the smallest size.
+offer-rectangle    2   ec2    release fb310-offer-rectangle.ps1
 showdesk-dblclick  1   vm     release owner-showdesktop-dblclick.ps1
 showdesk-win10     4   vm     release issues-vm-win10-ontop.ps1
 menu-sendto        2   vm     release issues-vm-sendto.ps1
@@ -57,8 +76,24 @@ explorer-freeze    2   ec2    release explorer-busy.ps1              --var Part=
 explorer-burst     3   ec2    release explorer-busy.ps1              --var Part=burst
 explorer-start     3   ec2    release explorer-busy.ps1              --var Part=start
 explorer-wallpaper 1   ec2    release explorer-busy.ps1              --var Part=wallpaper
+# The wallpaper is decoded on a worker thread (round 2026-12-07): a configuration import, the colour mode switched to dark and back (theme and backdrop in one step, as before), a wallpaper not seen before; the UI thread's messages stay under 50 ms.
+wallpaper-decode   2   ec2    release wallpaper-decode.ps1
+# Liquid Glass and a lost graphics device (round 2026-12-07): the wallpaper's full pictures are decoded on a worker thread before the device is rebuilt; three losses, the third with two rebuilds that fail first; no recovery keeps the UI thread 50 ms.
+glass-device-lost  2   ec2    debug   glass-device-lost.ps1
+# Liquid Glass and the idle rebuild of the graphics device (2026-12-07, where the two changes above and idle-rebuild-held met): the device made ahead waits while the wallpaper's full pictures are decoded on a worker thread, then goes in; two rebuilds asked for by the test script, each a swap of about 15 ms with no window message of 50 ms.
+glass-idle-rebuild 2   ec2    release glass-idle-rebuild.ps1
+# The wallpaper read (feedback #313, #317; round 2026-12-07): the file the picture was set from is gone (Explorer is not asked while it is, so the backdrop is not built again at every check and the desktop keeps its picture, also when Explorer's record of it was off at the start), and Explorer names no monitor with a rectangle (PECOFENCE_TEST_NO_MONITOR_RECT: the monitors Windows lists are used). G3, G4, G6 and M2 fail on 0.5.5 on a box of Windows 11's generation.
+wallpaper-read     4   ec2    release wallpaper-read.ps1
+# The same on Windows 10 with two monitors (feedback #315): there Explorer does it only when it started with two or more monitors, so the steps start it again with both there. Manual: the box needs a second monitor (the steps file's header says how). 0.5.1 and 0.5.5 fail the check marked (new) on builds 17763 and 19045.
+wallpaper-two-mon  3   manual release wallpaper-two-monitors.ps1     --var Left=1 --var Restart=1
+# The reading thread keeps one IDesktopWallpaper object for all its reads (found with feedback #315; a new one at every check made Explorer read its pictures again): changes are still followed (position, colour, picture), Explorer started again or away for 12 s (one new object, one log line), a start while Explorer is away, a picture file that is no picture any more (on build 26100 the fences changed colour at every check and the desktop was plain after the end). E1, E3 and, on build 26100, N1 to N3 fail on the code before. The lock line disconnects the box's RDP session, so it is run by hand.
+wallpaper-kept     3   ec2    release wallpaper-kept-object.ps1
+wallpaper-kept-lock 2  manual release wallpaper-kept-object.ps1      --var Part=L
 explorer-drop      2   ec2    release explorer-busy.ps1              --var Part=drop
 explorer-quit      2   ec2    release explorer-busy.ps1              --var Part=quit
+explorer-icons     3   ec2    release explorer-busy.ps1              --var Part=icons
+# Round 2026-12-08: Windows' icons shown: a press on the desktop, a rectangle's release and a double-click each asked Explorer on the UI thread (up to 200 ms each while its desktop thread was busy); with Explorer at rest, slow and stopped the UI thread's longest message stays under 60 ms, the buttons come and the fences hide when Explorer answers (5 of 19 checks fail on the program before).
+explorer-select    2   ec2    release explorer-busy.ps1              --var Part=select
 free-placement     2   ec2    release free-placement.ps1             --var Part=A
 free-place-size    3   resize release free-placement.ps1             --part B
 free-place-scale   3   resize release free-placement.ps1             --part C
@@ -84,6 +119,8 @@ roll-screen-follows 1  ec2    release fb-roll-screen-follows.ps1
 issues-hover-G     3   ec2    release issues-hover.ps1               --var Part=G
 issues-hover-H     4   ec2    release issues-hover.ps1               --var Part=H
 issues-hover-MX    3   ec2    release issues-hover.ps1               --var Part=MX
+# GitHub #307: three rolled fences in a column, the first opened by a resting pointer; on its way to the third the pointer crosses the second's title row at 200 to 800 px a second: the second stays rolled, the third opens when the pointer rests on it, no fence lies over another, and all roll up when the pointer leaves (before: from 400 px a second the second opened too, pushed the third to the bottom of the screen, and the third opened over it). At 125 %: tests/free-placement.sh --steps hover-pass.ps1 --var Scale=125.
+hover-pass         3   ec2    release hover-pass.ps1
 keys-A             3   ec2    release keyboard-and-menu-items.ps1    --var Part=A
 keys-B             2   ec2    release keyboard-and-menu-items.ps1    --var Part=B
 keys-C             2   ec2    release keyboard-and-menu-items.ps1    --var Part=C
@@ -134,8 +171,12 @@ plugin-http-save   1   ec2    release plugin-http-save.ps1
 plugin-folders     3   ec2    debug   plugin-folders.ps1
 # Local web plugins (pull request #300 in its small form): Settings › 小工具 › 加载本地插件… under the store's cards: a folder loaded, the question, an edit, a changed permission, refusals, a registration without an approval, 移除, a folder put into plugins by hand.
 plugin-local-load  4   ec2    debug   plugin-local-load.ps1
+# The first WebView2 environment of a run (round 2026-12-07): Settings asked for with the start and a web plugin fence there at the start; a worker thread reads and loads WebView2's library before the UI thread asks, the ask takes under 50 ms, one copy of the library is in the process. For the state "the box has just started": restart the box, then --var Plain=0 (the steps' header).
+web-library-load   2   ec2    debug   web-library-load.ps1
 # Web plugins that play media (pull request #302): pf.folder.url (a 6 MB file whole and by Range), pf.folder.pickFile (the dialog's title, read or read and write), streams, mediakeys, a network host written *.wikipedia.org, the User-Agent of pf.http. Needs the internet.
 plugin-media-files 2   ec2    debug   plugin-media-files.ps1
+# The offline part of the steps above alone (pull request #312): a page shows local pictures with pf.folder.url (jpg, png, webp; the folder grant of each fence, a file outside the grant refused, the address asked for again after a reload, a path from the clipboard). Needs no internet.
+plugin-image-previews 1 ec2   debug   plugin-media-files.ps1          --var Part=Images
 plugin-drag        5   ec2    debug   plugin-drag.ps1
 plugin-drag-mon    3   manual debug   plugin-drag-monitors.ps1
 plugin-lan         2   ec2    debug   plugin-lan.ps1                 --var Lan=self
@@ -169,12 +210,17 @@ drop-on-program-A  2   ec2    release fb-file-drop-program.ps1       --var Part=
 drop-on-program-B  2   ec2    release fb-file-drop-program.ps1       --var Part=B
 drop-on-program-C  2   ec2    release fb-file-drop-program.ps1       --var Part=C
 drop-on-program-D  3   ec2    release fb-file-drop-program.ps1       --var Part=D
+# The same drop while Windows keeps the next open of the program's file waiting 3 s, as an antivirus does with a program it has not seen (assets/hold-open.ps1), from the drag over the icon on and from the drop on, onto a program and onto a shortcut to one: the program gets the file, and the thread of the windows waits for nothing (3 s each before the program's drop target went to a thread of its own).
+drop-on-program-H  2   ec2    release fb-file-drop-program.ps1       --var Part=H
+# The same drop onto a program with the mark of a download: SmartScreen asks inside the drop, and Windows' call is back when a person has answered. While it asks, from a File Explorer window: a right-click on a fence opens its menu (it waited for the call before the keys and the mouse were handled for a drag from another program), the command line answers, no second drag begins (Windows runs one at a time), and the program gets the file after "Run anyway"; from a fence the same without the click. 退出 in the tray menu meanwhile: the fences go at once and the program still gets the file when the answer comes within 10 s, then PecoFence ends; it ends after 10 s with the question left, and at once when the session ends (the quit was lost before, and PecoFence stayed with its fences faded out).
+drop-on-program-W  2   ec2    release fb-file-drop-program.ps1       --var Part=W
 drop-on-notepad    1   ec2    release fb-file-drop-program.ps1       --var Part=N
 free-place-windows 3   ec2    release fb-free-place-import.ps1
 send-to-rules      2   ec2    release fb-sendto-rules.ps1
 send-to-upgrade    1   manual release fb-sendto-upgrade.ps1
 send-to-clip       1   manual release fb-sendto-rec.ps1
-pc-status          3   manual release fb-pr201.ps1
+# The 电脑状态 example of earlier versions in a script fence (PR #201; the example is a store plugin since 0.5.0): an unedited copy is shown by PecoFence itself, the IP row copies with its tip, an edited copy runs as a script, seven drive rows in three heights.
+pc-status          2   ec2    release fb-pr201.ps1
 # The fence polish round (2026-11-12): one steps file per group of changes.
 polish-keys        3   ec2    release polish-keys.ps1
 polish-paste-A     2   ec2    release polish-paste.ps1               --var Part=A
@@ -191,9 +237,13 @@ big-copy-save-A    2   ec2    release big-copy-save.ps1              --var Part=
 big-copy-save-B    1   ec2    release big-copy-save.ps1              --var Part=B
 polish-undo        2   ec2    release polish-undo.ps1
 polish-undo-C      1   ec2    debug   polish-undo.ps1                --var Part=C
+# A listing of the desktop folders that was read before PecoFence renamed a file, or before a paste read the desktop itself, and is taken up after it (found on a Windows 10 guest by new-rename, once in three runs: the renamed icon left its fence for 0.4 s and came back unselected). A debug build holds each listing 2 s between its read and its use: the name box renames an icon while one is held, a new desktop file is cut and pasted into a fence while one is held; the icon stays in its fence and selected, and the old name is never taken for a new file. 4 of 11 checks fail without the fix.
+rename-listing     1   ec2    debug   rename-during-listing.ps1
 polish-undo-D      1   ec2    release polish-undo.ps1                --var Part=D
 polish-undo-E      1   ec2    release polish-undo.ps1                --var Part=E
 polish-rename      1   ec2    release polish-rename.ps1
+# GitHub #314: what 新建 makes has its name in edit at once, by every way and in every place: a fence's own menu and Ctrl+Shift+N (a plain fence, a folder fence), and the desktop's own menu (「桌面」 arranged like the desktop with and without 自由摆放, a plain 「桌面」, a rule that takes the file into a fence, one that is rolled up); Enter or a click elsewhere keeps the typed name and the item is selected, Esc keeps the default name; the menu's 粘贴 opens no box, nor does an empty file another program writes to the desktop after the menu's own item, after a click on a fence, or after another program's window came to the front.
+new-rename         4   ec2    release gh314-new-rename.ps1
 rename-in-use-207  1   ec2    release 207-rename-in-use.ps1
 polish-drop        2   ec2    release polish-drop.ps1
 stress-dndin       3   ec2    release stress-dndin.ps1
@@ -245,6 +295,7 @@ issues-covered     3   ec2    release issues-crash.ps1               --var Part=
 issues-conflict    5   ec2    release issues-crash.ps1               --var Part=C
 shellext-load      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=A
 shellext-hang      2   ec2    release shellext-fault.ps1             --extra @shellext --var Part=H
+dialogs-helper     4   ec2    release dialogs-helper.ps1             --extra @shellext
 shellext-stall     2   ec2    debug   shellext-fault.ps1             --extra @shellext --var Part=S
 # Feedback #251 (0.5.1): the log splits the wait for an icon's menu into its parts and says when the menu was on screen (a test extension that takes 0.4 s shows in both); Windows' menu object of the last icon menu is kept as File Explorer keeps the selected icon's, so a folder's menu 8 s later does not wait for Windows' helper processes again (parts T and K fail on 0.5.3). Part L: released after five minutes. Part R measures a box with real programs' extensions.
 menu-wait          2   ec2    release 251-menu-wait.ps1              --extra @shellext
@@ -259,9 +310,59 @@ submenu-kept-real  1   manual release 275-submenu-kept.ps1           --var Part=
 # Mail of 2026-12-01 (Open in Directory Opus): a chosen entry of Windows or of another program gets the icon's folder as Explorer gives its own: %W in an entry's command line and the working directory of the program it starts, also of a script run with 使用 PowerShell 运行 (five checks fail on 0.5.4); %1 %L %V %I, a DDE entry and Windows' own entries as before. Part O: Directory Opus installed.
 icon-menu-verbs    1   ec2    release icon-menu-verbs.ps1            --extra @shellext
 icon-menu-verbs-opus 3 manual release icon-menu-verbs.ps1            --var Part=O
+# 2026-12-08: 「使用 Microsoft Defender 扫描...」 was in 0.5.5's icon menu and missing from the menu the shell helper builds (Defender's extension adds its row only when it finds the menu's window: at its site, or as the thread's active window), and no line saw it. The menus on screen of a text file, a shortcut, a folder, a picture, two files, the fence's background and the bare desktop, with their submenus, are read row by row from the last release and from this build in one job and compared; the kit's test extension has a row that needs the menu's window. suite.sh fetches the last release (last-release.sh) into the @shellext folder.
+menu-rows          4   ec2    release menu-rows.ps1                  --extra @shellext
+# The same on the box with the twelve real programs (tests/real-programs.sh <box> install): their rows against the last release's too. Manual, as real-programs.
+menu-rows-programs 6   manual release menu-rows.ps1                  --extra @shellext
+# The same with dark menus in 菜单样式 Windows 11 at 150 %, as on the owner's PC, where two pictures were drawn differently (2026-12-08: 「共享」 dark grey on the dark menu, the cloud of the second 「移动到 OneDrive」 larger): Windows makes a row's picture for the mode of the process it is in, and a picture that is not made for the scale shows whether it is drawn at its own size.
+menu-rows-dark-150 6   resize release free-placement.ps1             --steps menu-rows.ps1 --extra @shellext --var Scale=150 --var Dark=1 --var Style=windows11
+# The window the menu names to the extensions has the scale of the monitor the menu opens on, as the fence had in the last release. Manual: two monitors at different scales (the steps file's head).
+menu-window-scale  1   manual release menu-window-scale.ps1          --extra @shellext
+menu-window-scale-keys 1 manual release menu-window-scale.ps1        --extra @shellext --var Keys=1
+# After feedback #275 (0.5.5): the menu of an icon is built with the flag File Explorer builds its classic menu with (CMF_ASYNCVERBSTATE), so a packaged program's command that refuses the quick question for its state has no row (Bandizip's packaged 「Bandizip」 row, which is for the Windows 11 menu), and one that answers late no longer holds the menu: its row is grey until the answer and then enabled or gone. The test command is the test extension's second class as a loose package (needs developer mode: --devmode); Explorer's own classic menu is asked first (3 of 6 checks per menu style and 2 more fail on 0.5.5: 8 of 25).
+packaged-command   3   ec2    release packaged-command.ps1           --extra @shellext --devmode
 # Feedback #269 (0.5.2): a program's handler for its own kind of file that faults is not called by the start; the menu built in the background is for one file.
 shellext-kind      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=K
+# The shell helper (pecofence-shell.exe) alone, driven through its pipes: ready with the protocol version, a request and its answer, a line that is no request, the end when its input closes, the single-shot mode's exit code.
+shell-helper-lines 2   ec2    release shell-helper-lines.ps1         --extra @shellext --devmode
+# The shell helper under faults ("PecoFence never closes"): the test extension crashes, hangs, is slow, prints and shows a message box in every entry point and by every way to a menu; three deaths; commands, 属性 and 发送到 in the helper (one part per line, the file's header has them). Part V needs a guest whose job runs elevated (run-hyperv.sh --elevated), part S 3 GB free.
+shellhost-crash    4   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=E
+shellhost-hang     4   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=H
+shellhost-ways     4   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=W
+shellhost-deaths   2   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=T
+shellhost-commands 3   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=C
+shellhost-late     3   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=L
+shellhost-sheets   2   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=P
+shellhost-sendto   3   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=S
+shellhost-busy     2   ec2    release shellhost-fault.ps1            --extra @shellext --var Part=R
+shellhost-elevated 1   manual release shellhost-fault.ps1            --extra @shellext --var Part=V
+# plan-rest.md steps 3 and 4: Windows' operations on a folder and the drops of what is no plain list of files run in the shell helper
+# (pecofence-shell.exe --verb files / drop). Each line reads from the log that the helper did it; -F and -H want the test extension.
+shell-files-W      2   ec2    release shell-files.ps1                --var Part=W
+shell-files-L      3   ec2    release shell-files.ps1                --var Part=L
+shell-files-U      1   ec2    release shell-files.ps1                --var Part=U
+shell-files-K      2   ec2    release shell-files.ps1                --var Part=K
+shell-files-P      2   ec2    release shell-files.ps1                --var Part=P
+shell-files-F      3   ec2    release shell-files.ps1                --extra @shellext --var Part=F
+shell-files-T      3   ec2    release shell-files.ps1                --var Part=T
+shell-drop-A       2   ec2    release shell-drop.ps1                 --var Part=A
+shell-drop-F       1   ec2    release shell-drop.ps1                 --var Part=F
+shell-drop-Z       2   ec2    release shell-drop.ps1                 --var Part=Z
+shell-drop-C       2   ec2    release shell-drop.ps1                 --var Part=C
+shell-drop-G       2   ec2    release shell-drop.ps1                 --var Part=G
+shell-drop-H       4   ec2    release shell-drop.ps1                 --extra @shellext --var Part=H
+# PecoFence is told to quit while the call of a folder drop into the helper is out (the test handler never returns), by 退出 in the tray menu and by the end of the session: it ends within 5 s, the drop's helper, the menus' helper and the kept process with it, and the end records no stall. (The loop inside the call took the quit and lost it: PecoFence stayed with its fences gone.)
+shell-drop-Q       2   ec2    release shell-drop.ps1                 --extra @shellext --var Part=Q
+# The icon menu is built without the UI thread waiting: while the shell helper builds Windows' part (a slow extension, one that hangs for the 5 s of a menu) the UI thread handles its messages, and the menu belongs to the click or key that asked for it: a click, the wheel, a key, a hotkey or another window in front before it shows and no menu comes (on 925173cc the UI thread stood still for the build, a click meanwhile was lost and a drag chose an entry of the menu unseen). Part R records the before / after clips (by hand).
+menu-no-wait-N     2   ec2    release menu-no-wait.ps1               --extra @shellext --var Part=N
+menu-no-wait-I     5   ec2    release menu-no-wait.ps1               --extra @shellext --var Part=I
+# 属性 comes up where 0.5.6 before the shell helper opened it, for each way in: at the pointer for Alt+Enter and Alt+double-click, at the menu's point for 属性 chosen in a menu, moved into the work area where it would not fit (the helper builder's steps).
+properties-place   1   ec2    release properties-place.ps1
+# 属性 asked from a monitor of another scale than the primary one (round 2026-12-08: the sheet stood at the primary monitor's edge; Windows makes it on a thread that knows the system's scale only, and PecoFence now hands the point over as that thread has it). The second monitor to the right, to the left and above, the pointer on the icon and near each edge, two icons, the menu row, a loose icon of 「桌面」, a Peek search row, an icon on the primary monitor; the primary's scale changed after the sign-in. A manual line: it needs a box whose user is on the console session with two virtual monitors of different scale (WINTEST_NO_RDP=1 and hyperv/vdd-two-monitors.ps1 --var First=2560x1440@150 --var Second=1600x900@125 before it; an RDP session gives every monitor one scale).
+properties-mon2    5   manual release properties-second-monitor.ps1
 owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scripts/wintest/assets/old-examples
+# Pictures of script fence and plugin rows are decoded off the UI thread (round 2026-12-07): new rows wait for their photos, which a worker thread decodes, and come with them in one frame (new output, a first result, a plugin's blurred photo under the pointer; an icon is decoded in the draw as before); the frames are read by colour, the UI thread's messages stay under 50 ms.
+script-pictures    2   ec2    release script-pictures.ps1
 script-cells       1   ec2    release pr223-cells.ps1
 script-cell-gate   1   ec2    release pr223-cell-gate.ps1
 plugin-api         2   ec2    release plugin-api.ps1
@@ -281,10 +382,10 @@ o2-requests-TD     2   ec2    release owner2-requests.ps1            --var Part=
 o2-requests-FV     2   ec2    release owner2-requests.ps1            --var Part=FV
 o2-requests-page   2   ec2    debug   owner2-requests.ps1            --var Part=FVS
 o2-hardening       3   ec2    release owner2-hardening.ps1
-# Eleven languages at about 100 s each: two jobs, or the 900 s limit of a job ends the
+# Twelve languages at about 100 s each: two jobs, or the 900 s limit of a job ends the
 # line after the ninth language (it did in every run up to 2026-11-14).
 o2-lang-A          10  ec2    release owner2-hunt-lang.ps1           --var Langs=zh-CN,en,ja,zh-TW,ko,de
-o2-lang-B          9   ec2    release owner2-hunt-lang.ps1           --var Langs=fr,es,pt-BR,ru,it
+o2-lang-B          11  ec2    release owner2-hunt-lang.ps1           --var Langs=fr,es,pt-BR,ru,it,tr
 o2-tabs            4   ec2    release owner2-hunt-tabs.ps1
 o2-smart           4   ec2    release owner2-hunt-smart.ps1
 o2-smart-page      2   ec2    debug   owner2-hunt-smart.ps1          --var Part=G
@@ -380,8 +481,12 @@ usage-desc         2   ec2    debug   usage-description.ps1
 usage-gaps         4   ec2    release usage-gaps.ps1
 # Feedback #194: a monitor goes and comes back, a scale change, the primary switch (two monitors in a Hyper-V guest: see the file).
 monitor-sets-move  6   manual release monitor-sets-move.ps1
-# Feedback #207, #203: a new file after a right-click on the second monitor's desktop; icons dragged between a fence and 「桌面」, recorded (two monitors in a Hyper-V guest: see the file).
+# Feedback #319: what is arranged on the notebook's screen while an external monitor of another scale is connected stays when the monitor goes and when it is back, and the other way round (two virtual monitors on a console box: see the file).
+fb319-monitor-sets 2   manual release fb319-monitor-sets.ps1
+# Feedback #207, #203: a new file after a right-click on the second monitor's desktop while 「桌面」 is a fence (arranged like the desktop it stays loose there: loose-areas below); icons dragged between a fence and 「桌面」, recorded (two monitors in a Hyper-V guest, or a console box with --var Console=1: see the file).
 monitors-1122      3   manual release issues1122-monitors.ps1
+# Feedback #283, #285: the loose icons of 像桌面一样排列 on the other monitors. Each other monitor has a loose area of its own, a fence 「桌面 2」 arranged like the desktop there: an icon let go on its empty desktop stays in that cell, the desktop menu's 新建 and 粘贴 there stand under the click, icons moved by hand, selected with a rectangle (also one over icons of both monitors: Ctrl+C, Delete, Ctrl+Z), dragged back and into a fence, several at once, a file of a folder fence, Ctrl+Z, the area emptied and used again, 像桌面一样排列 and 自由摆放 off and on, the double-click that hides, Win+D, Peek, a restart, sorting, a second area on one monitor, Windows' own icons shown, a scale change, the monitor unplugged and back, the area's fence deleted, the title in Chinese. Manual: a box whose user is on the console session with two virtual monitors (the steps file's head; --var Place=left or above for the second monitor's other places). 0.5.5 fails the first three.
+loose-areas        4   manual release loose-areas.ps1
 # 撤销提示 (feedback #185, #188): the undo card leaves after 10 s; the switch off shows none, Ctrl+Z still undoes;
 # each of the three undo cards shows once (the delete, 立即应用, a fence sent to another virtual desktop).
 undo-notices       3   ec2    release undo-notices.ps1
@@ -412,6 +517,8 @@ zoom-GP            3   ec2    release pr245-zoom.ps1                --var Part=G
 empty-fence-hint   1   ec2    release empty-fence-hint.ps1
 # Plugins in the Store edition: a test-signed package and the portable exe in one Hyper-V guest (manual: see the header of tests/msix-plugins.ps1).
 msix-plugins       6   manual debug   msix-plugins.ps1
+# The same steps on any EC2 box: the build's files as a loose package under the Store's identity (developer mode by run.sh --devmode, the startup task taken out of the manifest, so nothing starts at sign-in). Since 0.5.6 the packaged program's configuration, plugins and plugin data are in the real %APPDATA%\PecoFence. Manual: from the repository's root, for --extra.
+msix-plugins-loose 4   manual debug   msix-plugins.ps1               --extra packaging/msix --devmode --var Loose=1
 # Plugin interface 3 and PecoFence 0.5.0: the feed of assets/index3-feed (index.json with stand-ins, index-3.json); this build reads index-3.json, takes pf-keep down and updates pf-big with its 2 MB file; with index.json only it updates nothing from a stand-in. index3-old runs it with 0.5.0 (manual: --bin of the 0.5.0 release).
 plugin-index3      2   ec2    release plugin-index3.ps1             --var Part=new
 index3-fallback    2   ec2    release plugin-index3.ps1             --var Part=fallback
@@ -439,6 +546,9 @@ stress-marquee-D   4   ec2    release stress-marquee.ps1             --var Part=
 sort-chevron       2   ec2    release fb217-sort-chevron.ps1
 # List and details views: a click and a drag on the icon, the name, another column's text and the empty parts of a row (feedback #218).
 row-blank          2   ec2    release fb218-row-blank.ps1
+# GitHub #318: two presses on a folder in a fence, 250 and 700 ms apart and 0, 3 and 8 px apart, on the name, the icon and the blank part of a row (the name and the icon of a cell), unselected and selected before. Within the double-click time the folder opens up to the distance at which a drag begins (Windows itself reports a double-click only within 4 x 4 px, so 0.5.5 opened the name box or did nothing at 3 px); farther away nothing happens and no name box opens; after the double-click time the second click on the name opens the name box.
+dblclick-list      3   ec2    release gh318-double-click.ps1         --var Want=1 --var View=list --var Gaps=250,700 --var Offs=0,3,8
+dblclick-icons     2   ec2    release gh318-double-click.ps1         --var Want=1 --var View=icons --var Gaps=250,700 --var Offs=0,3,8
 # An icon's name box: every way it ends (Enter, Esc, a click on the desktop, a click in another fence, Alt+Tab to Notepad) in an ordinary fence, the desktop fence, a folder fence and a tab (#184, PR #257).
 rename-focus-1     4   ec2    release pr257-rename-focus.ps1         --var Click=single
 rename-focus-2     3   ec2    release pr257-rename-focus.ps1         --var Click=double
@@ -490,6 +600,10 @@ st-launch-pointer  3   ec2    release stress-launch.ps1              --var Part=
 st-launch-box      1   ec2    release stress-launch.ps1              --var Part=G
 # GitHub #284, feedback #268 (0.5.2, 0.5.3): the UAC prompt of a program opened from a fence is in front, for every way of opening (pf's own prompt: the box needs no other state).
 uac-prompt         3   uac    release 284-uac-prompt.ps1
+# The same ways while Windows is slow to bring its prompt (the open of consent.exe held 0.6 s, as a cold start or a virus scan keep it): the prompt of a Peek search row waits minimized in the taskbar, with another window open and with the fences in front (2 of 2 each in a Hyper-V guest, released 0.5.5 too; once in ten plain runs there). It fails until the end of the Peek no longer gives the foreground away before the prompt has come.
+uac-prompt-held    3   uac    release 284-uac-prompt.ps1            --var Held=2
+# ShellExecuteEx off the UI thread (round 2026-12-07): a script row whose file is gone (Windows' box stands, the other fences and the command line answer), a row whose program asks for administrator rights (the prompt as before, PecoFence answers while it waits), rows that open a web address, a file and a folder (the click's command is short, the log has Windows' time on the thread); the prompt in front with another program's window or a fence in front, for a row and a launcher plugin's item; a quit while Windows still starts what a row opened (the program still starts).
+open-off-ui        4   uac    release open-off-ui.ps1
 # Feedback #296 (0.5.4): an icon opens from a fence as Windows itself opens the file (a kind with one program, with two and no pick, with none, a shortcut), and the log names the kind of file.
 fb296-open-kinds   1   ec2    release fb296-open-with.ps1
 # An icon that is opened stays still (the dip of 0.5.2 to 0.5.4 is gone): by a double-click, Enter, in the list and details views, by Windows' single click.
@@ -529,6 +643,9 @@ stress-perf-P      1   ec2    release stress-perf.ps1                --var Part=
 stress-perf-X      1   ec2    release stress-perf.ps1                --var Part=X
 stress-perf-R      1   ec2    release stress-perf.ps1                --var Part=R
 stress-perf-G      2   ec2    release stress-perf.ps1                --var Part=G
+# The same drag in the two states in which a window "at the bottom of all windows" is under the desktop's window: while Windows shows the desktop (Win+D with a window open; the fences float over the raised desktop), and after the desktop was shown and left so before PecoFence started. Windows' desktop is held for 8 s from the press on (as while it takes in new files): the drag ends within 3 s of the release, because the drag shield stands directly above the desktop's window. Before, the shield stood at the bottom of all windows, under the desktop in these states: the drag waited for Windows' desktop (6.5 to 6.8 s here; 35 to 86 s after 2,000 new files, which is how stress-perf-G failed on boxes that had run gh180-paste).
+stress-perf-G-shown 2  ec2    release stress-perf.ps1                --var Part=G --var Desk=shown
+stress-perf-G-left 2   ec2    release stress-perf.ps1                --var Part=G --var Desk=left
 # Stress round 2026-11-27: 20 files opened from a fence, one a second: the configuration is saved at most twice meanwhile, and the number of opens is in it after the exit.
 stress-perf-L      1   ec2    release stress-perf.ps1                --var Part=L
 # Stress round 2026-11-27: Ctrl+A, the icon menu, a drag of one icon and Delete in a 「桌面」 of 1,200 icons each answer within half a second (on df3bcdc6 the fences never answered).
@@ -539,6 +656,8 @@ stress-perf-B      1   ec2    debug   stress-perf.ps1                --var Part=
 stress-perf-T      1   ec2    release stress-perf.ps1                --var Part=T
 # Stress round 2026-11-27: 2,000 files appear on the desktop at once while the app runs: every file is in 「桌面」, the fences answer within a second all the time and the memory stays under 600 MB (on df3bcdc6: no answer, 3.7 GB).
 stress-perf-A      1   ec2    release stress-perf.ps1                --var Part=A
+# 600 files appear on the desktop in six lots while every listing of the desktop folders for a batch of changes lasts 600 ms longer (debug build): the folders are listed off the UI thread with the names Explorer shows, the fences never stand still for 300 ms (450 ms where Windows draws by software, as on the test boxes: the shadow bitmaps of 150 and more new names take 0.1 to 0.3 s of one refresh there, about 20 ms on a graphics card), and no shortcut shows under its file name (before: the UI thread listed the folders and asked for the names, 0.35 to 0.5 s a batch while Explorer brought 2,000 files back).
+stress-perf-K      1   ec2    debug   stress-perf.ps1                --var Part=K
 # Stress round 2026-11-27: 2,000 icons selected in a fence and cut with Ctrl+X: all are on the clipboard and the fences answer within half a second (on df3bcdc6: 1.9 s).
 stress-perf-C      2   ec2    release stress-perf.ps1                --var Part=C
 # Stress round 2026-11-27: 60 icons dragged to another fence, then into an Explorer window, while the drag shield is up (from 20 dragged icons on Windows' desktop does not see the drag: it looked at every file first, 15 to 70 s for 2,000): both drops arrive, none comes to the shield; with Ctrl held the shield is out of the way and Windows makes the copies, and once Ctrl is let go it is back and the release is PecoFence's own move (review 3: it stayed away for the rest of the drag). stress-perf-G checks that the drag to the bare desktop ends within 3 s of the release.
@@ -557,6 +676,10 @@ scroll-fence-options 2 ec2   debug   scroll-fence-options.ps1
 stress-perf-F      1   ec2    release stress-perf.ps1                --var Part=F
 # Stress round 2026-11-27: a watchdog that takes 3 s to start (debug hook) does not hold the start of PecoFence (it ran on the thread that owns the windows: startup done after 3.8 s, now 0.25 s), and the Windows desktop icons are hidden only after it has started.
 stress-perf-W      1   ec2    debug   stress-perf.ps1                --var Part=W
+# Round 2026-12-08: a write of the Windows icons' marker that takes 1.5 s (debug hook; 743 ms on a Windows 10 guest right after a sign-in) does not keep the UI thread (it ran on it), and the icons are hidden when it is written.
+stress-perf-M      1   ec2    debug   stress-perf.ps1                --var Part=M
+# Round 2026-12-08 (whole-suite round on bin-82): the shell's listing of the icons' names (debug hook: 1.5 s) ran on the UI thread inside the first one-minute tick (6 to 11 ms as a rule, 62 ms seen on a busy box, and as long as a desktop folder in OneDrive or on a share takes). It has a thread of its own: the names come when the listing is back, also after Explorer's 文件扩展名 was switched.
+stress-perf-U      1   ec2    debug   stress-perf.ps1                --var Part=U
 # Third review of the stress round 2026-11-27 (T1, T2, T5, T6, T11): the settings window closed while it is resized; a fence name kept
 # when the page answers the close late; two fences 2 px apart each keep their own edge; a right-click and a double-click on the strip
 # outside an edge; a 「桌面」 with a few icons draws parts under the pointer (parts B to E fail on 1dea058b).
@@ -573,7 +696,7 @@ settings-info-tips 5   ec2    debug   settings-info-tips.ps1
 settings-gap       1   ec2    debug   settings-gap.ps1
 # Feedback #252 (with #168, GitHub #187): the wallpaper stayed black after WPS Office opened a file while Windows' icons are hidden (WPS's two 0x052C messages to Progman hide Explorer's wallpaper layer); PecoFence asks Explorer for the layer again. Manual: a Windows Server 2019 or 2022 box with pf on the console session (no RDP), see the steps file's header (parts A, B and W fail on 0.5.3).
 fb252-wallpaper    4   manual release fb252-wps-wallpaper-layer.ps1
-# Feedback #267: a folder fence on a share whose server sends no change notices shows a file that comes later within a minute, as the pointer comes onto the fence and on F5 (on 7e36b258 never, F5 or not); with --var Block=1 the fences go on answering while the server does not. Manual: a Samba share and a loop on its server that stands in for the scanner (the steps file's header).
+# Feedback #267: a folder fence on a share whose server sends no change notices shows a file that comes later within a minute, as the pointer comes onto the fence and on F5 (on 7e36b258 never, F5 or not); with --var Block=1 the fences go on answering while the server does not; with --var Die=1 also when the server closes its connections first (on 67317b36 no fence answered for 63 s); with --var Refuse=1 a server that refuses watches is asked for one later and later (on 67317b36 every minute); with --var Start=1 PecoFence is started while the server is away and its fences show at once (on 67317b36 and on 94dca5e4 the first fence showed after 63 s). Manual: a Samba share and a loop on its server that stands in for the scanner (the steps file's header).
 share-no-notices   3   manual release fb267-share-no-notices.ps1
 # Feedback #253: a Store app dragged out of the Start menu's list of all apps onto a fence lands in that fence (on 7e36b258 in the fence the rules pick for a new program: Windows writes its shortcut after the drop, under another name than the drag described); a classic program does too, a second time as 「(2)」.
 start-menu-drop    1   ec2    release fb253-start-menu-drop.ps1
@@ -585,3 +708,90 @@ round1201-meeting-share 3 manual release round1201-meeting.ps1          --var Pa
 new-icon           1   ec2    release fb290-new-icon.ps1
 # Feedback #270: a window of another program inside Explorer's desktop window, above the icon view, takes the right-click on the empty desktop (no Windows menu) while a left press still counts as the bare desktop; the log names that window once per class (the three log checks fail on 0.5.4).
 fb270-foreign-win  1   ec2    release fb270-foreign-desktop-window.ps1
+# GitHub #301: started without APPDATA in its environment, PecoFence reads and saves %APPDATA%\PecoFence (the folder Windows names) and leaves nothing in the temporary folder (on 0.5.5 the configuration went to %TEMP%\PecoFence); part L the same without LOCALAPPDATA for the log, the icon marker and the settings window's browser profile. Part N (debug build): Windows names no folder either: default fences, a notice, one ERROR line, nothing saved, the saved configuration untouched.
+gh301-no-appdata   2   ec2    release gh301-no-appdata.ps1           --var Part=AL
+gh301-no-folder    1   ec2    debug   gh301-no-appdata.ps1           --var Part=N
+# Round of 2026-12-02 (found beside feedback #273): a fence sorted by date, scrolled to its end, gets a new first file with Windows' animations off and with them on: its first row with the new file shows (on 0.5.4 with animations off the fence kept showing its last rows until something else drew it).
+arrival-redraw     1   ec2    release fb273-arrival-redraw.ps1
+# 找到了你之前的布局 (feedback #264, GitHub #301): a first start in %APPDATA% offers the layout of an earlier copy once (the Store edition's package folder, a --portable copy named by the log of the run before or by the startup entry), 接着用 brings it over and leaves the other folder alone. found-layout-cards: stand-in folders and a debug build, which takes the language of a first start from a variable (the card in eleven languages, the one saved last of two, 不用, 接着用). The other two use released builds as the earlier copies (a ZIP started with --portable; its files as the Store edition) and a released installation holding the build under test. Manual: the box needs an administrator first and --extra with old-portable.zip, new-setup.exe and packaging/msix/AppxManifest.xml (the steps file's header); on 0.5.5 no card comes.
+found-layout-cards    2   ec2    debug   found-layout-cards.ps1
+found-layout-portable 3   manual release found-layout.ps1               --var Part=P
+found-layout-store    3   manual release found-layout.ps1               --var Part=S
+# The same card for a layout in %TEMP%\PecoFence, where 0.5.5 and before kept the configuration of a copy started without APPDATA (GitHub #301): the copy under test is started without APPDATA, reads %APPDATA% and offers that layout (不用, not with a configuration in %APPDATA%, 接着用). Manual as the two above.
+found-layout-temp     3   manual release found-layout.ps1               --var Part=T
+# One configuration folder for the Store edition and the setup edition (shared_folder.rs): the Store edition (a loose package with the Store's identity) reads and writes the real %APPDATA%\PecoFence; its own folder of 0.5.5 and before is renamed, copied and compared at the first start. Manual: the box is prepared by an administrator as for found-layout.ps1; --extra holds old-portable.zip (released 0.5.5), AppxManifest.xml, bin-056\ and bin-debug\ (see the head of the steps).
+config-one-place-change   4   manual release config-one-place.ps1           --var Part=M
+config-one-place-new      1   manual release config-one-place.ps1           --var Part=N
+config-one-place-existing 2   manual release config-one-place.ps1           --var Part=E
+config-one-place-both-1   2   manual release config-one-place.ps1           --var Part=B1
+config-one-place-both-2   2   manual release config-one-place.ps1           --var Part=B2
+config-one-place-both-3   2   manual release config-one-place.ps1           --var Part=B3
+config-one-place-both-4   2   manual release config-one-place.ps1           --var Part=B4
+config-one-place-fails    2   manual release config-one-place.ps1           --var Part=F
+config-one-place-probe    1   manual release config-one-place.ps1           --var Part=G
+config-one-place-cards-1  4   manual release config-one-place.ps1           --var Part=L1
+config-one-place-cards-2  5   manual release config-one-place.ps1           --var Part=L2
+# Round 2026-12-03: a press on a fence while the Start menu, Search, Quick settings or the notification center is in front closes it and gives the fence the keyboard (F2 renames), also with the pointer at rest on the icon, on the empty plate, with the right button, a slow double-click, during a Peek, for an icon drag, a title drag and a drag of the strip outside an edge; with another program in front, and when the Start menu is closed any other way, everything is as before (23 of 67 checks fail on 0.5.4).
+start-menu-press   2   ec2    release start-menu-press.ps1
+# Round 2026-12-07: a Peek opened with a key (its shortcut, Ctrl twice) while the Start menu, Search, the notification center or Quick settings is in front: that window closes and the Peek has the keyboard (Esc closes the Peek, typed letters are in the search box); the press with nothing clicked on a box just signed in, Notepad in front as the control, the shortcut's keys held, the tray menu and Settings with the Start menu open (18 of 41 checks fail on the program before). On Windows 11 preview build 26300 the session's first Start menu keeps the keyboard after it has closed: the case checks that state (the Start menu closed, the shortcut closes the Peek, a click on a fence gives it the keyboard) and runs once more.
+peek-shell-front   3   ec2    release peek-shell-front.ps1
+# Feedback #306: another program that answers Ctrl twice as well (Listary 6.3, its launcher's default hot key). Its window takes the foreground about 30 ms after the Peek began: the Peek ends, as in 0.5.5, and is never left on under that window; a request for the foreground that Windows refuses leaves the Peek its keyboard; the shareable log names the window (a WPF class has ';'). Manual: Listary must be installed on the box (the file's header).
+peek-listary       2   manual release peek-listary.ps1
+# Real programs' extensions (the lead's word of 2026-12-06: part of every release test). A box of its own with twelve real programs (assets/real-programs/installers.txt; tests/real-programs.sh <box> install puts them there in six minutes and removes them again). real-programs: the menus of nine kinds of icon row by row with every submenu, one entry of each program run once, the pages of 属性, and no module of theirs in pecofence.exe; run it with the last release as --bin too and compare the two runs with real-programs-compare.py (2026-12-06, 0.5.6's candidate against the build before the shell helper: 95 menus, 1,055 rows, no difference). real-programs-ops: one operation at a time, which of them brings another program's code into pecofence.exe (today: a copy, move or delete of a folder and Peek's search rows; any other fails the line). Manual: the installs need an administrator.
+real-programs      8   manual release real-programs.ps1
+real-programs-ops  8   manual release real-programs-ops.ps1
+# Tray calls off the UI thread (2026-12-07): a thread of its own makes every Shell_NotifyIcon call (the icon's add, change and removal, the notices) in the order asked for. The steps stop the taskbar's thread on purpose: a notice asked for meanwhile leaves the command line answered and shows once the taskbar runs again, a start takes its usual time and the icon comes afterwards, and a quit waits 2 s at most for the icon's removal (on c3c2b6a3 the UI thread stood as long as the taskbar: parts N, S and Q1 fail there). With Explorer ended: an add the taskbar does not take is tried again after 2 s at a start and after 250 ms after TaskbarCreated.
+tray-thread        2   ec2    release tray-thread.ps1
+# The first tooltip of a run while the open of Windows' font fallback data is kept waiting 2 s (round 2026-12-07: once 2.1 s on the UI thread inside the first tooltip, on a box just started). Run it with tests/first-text-held.sh: an Administrator's helper points that file at a copy for the job and back, so it is a manual line.
+first-text-held    1   manual release first-text-held.ps1
+# The idle rebuild of the graphics device while the open that D3D11CreateDevice makes of the program's own file is kept waiting 1.5 s (round 2026-12-07: once 0.4 s on the UI thread in render-memory).
+idle-rebuild-held  1   ec2    release device-held.ps1
+# A first start while the open of a file the start reads is kept waiting 1.5 s: a new shortcut on the desktop, a new internet shortcut, the wallpaper (round 2026-12-07: 0.8 s in one shortcut's open inside a start of 5.6 s right after a sign-in, 1.2 s in an internet shortcut's, 1.3 to 1.8 s in the wallpaper's during a Defender scan). The start waits for these reads with the message loop running: no hang record, the start's own time under 1 s, and the fences come when the reads are done, as before (on 3fc02c2e the UI thread stood 1.6 s in each part).
+start-held         2   ec2    release start-held.ps1
+# Round 2026-12-08: a start while the open of a font's file is kept waiting (DirectWrite opens the file at the first shaped text; 0.9 s inside the first fence's title on a Windows 10 guest just signed in). Held 1.5 s: the UI thread does not wait, the start waits for the titles' thread with the message loop running. Held 10 s: the start goes on at its limit of 2 s and the first drawing opens the file itself, as before. A font no fence draws with, held on that thread (debug build): the fences come as on any start.
+text-font-held     1   ec2    release text-font-held.ps1
+text-font-other    1   ec2    debug   text-font-held.ps1             --var Part=other
+# What comes while a start waits for its reads (round 2026-12-07): the session's end, command line calls, the Peek hotkey, a click on the tray icon, a second copy and new desktop files, each while an oplock keeps the start in the wait for the desktop's read or for the wallpaper; a start with a folder fence on a server that does not answer, and with 1,200 and 2,000 desktop files. Everything is carried out once, in its order, when the fence windows are made (on 304156f4 the Peek hotkey is lost and the tray menu opens in the wait). Since 2026-12-08 also in the third wait, for the fences' texts (a held font file), and part M: Windows' notices of a changed setting, theme, wallpaper, display, work area and time, a new taskbar and a clipboard change in each wait leave the fonts and the display change to the start (on fb002893 a settings notice keeps the UI thread 1.8 s in the held font, and a display change makes the fence windows in the wait).
+start-stages       6   ec2    release start-stages.ps1
+# A start by the Store edition's sign-in task comes before the shell (the task runs 0.3 to 0.8 s after the sign-in): with --autostart the start waits for Explorer's desktop with no window of its own, however long, and the fences, the tray icon, the wallpaper and the hidden Windows icons come one to two seconds after it; no message box, one process. In a running session the steps let Explorer leave, start the build with --autostart and start Explorer again after 8 s and after 70 s: no task, no sign-in, no package. The code before fails 10 of the 24 checks (four fences on a bare screen 0.8 s after the start, 18 and 48 lines of a start without the desktop, the hide of the Windows icons given up with Explorer away for 70 s). A hide of the Windows icons that was sent and only missed its own two short waits (100 ms for Explorer's answer, 30 ms for its marker file) right after Explorer's start is no failure: the log says "hide is on its way" and the icons are hidden a moment later; the warning "desktop icons not hidden yet" is written only when the hide could not be sent, and counts as a sign.
+start-before-shell 3   ec2    release start-before-shell.ps1
+# The name under an icon is the one Explorer shows, for 24 odd kinds of item however they arrive (there at a first start, alone, with 23 others, by a rename; on the desktop and in a folder fence), with Explorer's hide-extensions setting on and off: 386 names with the share, which an Administrator makes before the job (New-SmbShare -Name pfnb; without it the share's rows are left out). On the build before the desktop's listing left the UI thread 9 names differ, all ending in dots.
+names-shown        7   ec2    release names-shown.ps1
+# A folder fence on the root of a share takes a change at once (round 2026-12-07: 50 to 56 s on 0.5.5, since the folder of a changed file, \\server\share\, was never the fence's \\server\share; Explorer 1.1 to 1.6 s): one new file, a rename, a delete and 24 new files within 3 s each, beside a fence on a subfolder and an Explorer window. Manual: an Administrator makes the share \\localhost\pfnb before the job (the command is at the head of share-fence.ps1). share-fence-slow: every listing of the share takes 3 s longer; the icon comes that much later and the fences answer meanwhile.
+share-fence        2   manual release share-fence.ps1
+share-fence-slow   1   manual debug   share-fence.ps1                --var Part=S
+# Settings closed by a message before WebView2 has made its browser (round 2026-12-07: once 1.1 s on the UI thread in tool-text-notes; 1.2 to 5.9 s on boxes launched without the warm-up).
+settings-close-early 3 ec2    release settings-close-early.ps1
+# 59 real clicks of 40 ms on the close box right after Settings appeared, the pointer still afterwards (round 2026-12-07: the rest of the 0.5.5 stall, 3 of 354 clicks of a pointer that arrives 10 ms before the press).
+settings-close-click 3 ec2    release settings-close-click.ps1
+# A browser process that gives no answer (round 2026-12-07): every msedgewebview2.exe suspended for 20 s while Settings is set up, closed, minimized, a fence's menu is asked for, the page is clicked, the smart fence editor is set up and closed, a web plugin fence is set up and deleted, and at a quit: the fences answer again within 6.5 s, the page comes again, the quit takes under 1.5 s; suspended for 3 s: nothing is ended.
+browser-silent     7   ec2    release browser-silent.ps1
+# Settings closed while its page loads, opened again at once and its close box clicked (round 2026-12-07, a Hyper-V guest whose browser started slowly: 1 of 59 clicks of settings-close-click): the click did nothing, the window stayed until it was closed once more (10 of 10 before the fix).
+settings-close-reopen 2 ec2   release settings-close-reopen.ps1
+# Round 2026-12-07, Hyper-V guests only (hyperv/run-hyperv.sh; the command is in each file's header). A real end of the session with Windows' icons hidden by PecoFence: sign-out, restart, sign-out while Explorer takes in 1,500 new files; the icons are back after signing in again.
+signout-icons      4   manual release signout-icons.ps1
+# The first start after a cold boot (the job started by pf's sign-in): the first tooltip and the first Settings open, one row with the UI thread's longest message; with tests/web-library-load.ps1 (Plain=0) for the web plugin fence and Settings at the start.
+cold-boot-first    4   manual release cold-boot-first.ps1
+# The question before a local plugin with 14 permissions is loaded, at 150 % (run-hyperv.sh --scale 150), at the window's first and smallest size, light and dark: inside the page, what does not fit scrolls, the real wheel reaches the end, 取消 closes it.
+plugin-question-looks 2 manual debug  plugin-question-looks.ps1
+# Dialogs asked from a second monitor with another scale (run-hyperv.sh --prep hyperv/vdd-prep.ps1 --extra <folder with vdd>): the helper's file dialog, folder picker, Export / Import, the question of Shift+Delete and the property sheet stand on the monitor they were asked from, at its DPI; the same for a loose icon of the inbox arranged like the desktop there. The property sheet stands there too (it opened on the first monitor in 0.5.5).
+dialogs-second-monitor 3 manual debug dialogs-second-monitor.ps1
+# The desktop anchor looks at every top-level window at each change of the window in front: 200 windows of a helper whose thread takes no message, one of them over a fence, thirty changes: the UI thread takes every message (round 2026-12-07: a record of 335 ms named that look; it took 5 ms of it).
+anchor-deaf-windows 2 ec2   release anchor-deaf-windows.ps1
+# Which steps of the Settings page's set-up wait for the browser: a debug build has the browser's processes stand still for 0.5 s after each of the nine steps in turn, the window open and closed while it loads; the keyboard's hand-over is the one that waits, and another step that begins to wait fails the line (round 2026-12-08: a guest's record of 398 ms with 199 ms in the background colour and 154 ms in the navigation; neither waits for the browser).
+page-steps-held    3   ec2    debug   page-steps-held.ps1
+# No call into Windows' window manager per frame: SetTimer and the other calls of pecofence.exe counted during a roll, an expansion under the pointer, a scroll and a drag (round 2026-12-08: two SetTimer per drawn surface and one per step of the shadow made single frames of 15 to 22 ms on the owner's PC with its display on); the GPU trim and the idle trim still come 3 s and 30 s after the last draw.
+frame-calls        2   ec2    release frame-calls.ps1
+# How often Windows asks which window is under the pointer while a fence rolls and opens beside it: a window of the steps under the resting pointer counts the questions (round 2026-12-08: on the owner's PC that question reads NVIDIA's full-screen layered overlay from the graphics card under the window manager's lock, and PecoFence's UI thread waits behind it: 12 to 13 frames of 12 ms and more in six rolls and openings, none with the pointer on the fence). Every change of a window's place or size is one question: 0.63 a frame with a size per step, which is what the program does (1 is allowed), 0.14 with the windows sized once per animation, which PECOFENCE_SIZE_ONCE=1 turns on (the second line; 0.3 is allowed).
+pointer-asks       1   ec2    release pointer-asks.ps1
+pointer-asks-once  1   ec2    release pointer-asks.ps1               --var AppEnv=PECOFENCE_SIZE_ONCE=1 --var MaxPerFrame=0.3
+# The hang watch takes the UI thread's stack halfway to the limit too: a stall of 450 ms by the test script has both stacks in its record (round 2026-12-07: the stack at the limit named what ran after a stall of 335 ms).
+hang-halfway       1   ec2    debug   hang-halfway.ps1
+# "Always show icons, never thumbnails" switched in File Explorer's folder options while PecoFence runs: the thumbnails and folder previews already shown follow at once, like the ones that come later (before, the ones shown kept their kind until PecoFence started again, so both kinds stood side by side; five checks fail on 0.5.5). The steps click in the folder options window at its places in a session at 100 %.
+thumbs-switch      2   ec2    release thumbnails-switch.ps1
+# Feedback #320: Ctrl+Backspace in a note deletes the word before the caret (it did nothing, 0.5.2 to 0.5.5), within the line's own text: a to-do's check box and the line break go at the start of it. Ctrl+Delete, Ctrl+Left / Right, Ctrl+Shift+Left and Ctrl+A with it, in a note, the name boxes of an icon and of a fence title, a folder fence's filter box and the Peek's search box (5 of 22 checks fail on bin-87).
+text-keys          1   ec2    release text-keys.ps1
+# Feedback #321, #213, #286: a drag that rests on the pill of a tab that is not shown brings that tab up after the hover delay (from another fence into a folder of that tab, from a tab of the same fence, a pass over the pill, Esc after the switch, a drop on the pill right away; 4 of 8 checks fail on bin-87).
+drag-tab           1   ec2    release drag-tab.ps1
+# Round 2026-12-08: a starter that gives PecoFence a pipe for stderr and does not read it (a launcher, a script). Every log line was also written there by the thread that logged it, and the start stopped after the first 4 KB of lines; now nothing goes to stderr while there is a log file.
+stderr-unread      1   ec2    release stderr-unread.ps1

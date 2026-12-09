@@ -5,7 +5,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 
 const settingsUrl = new URL('../ui/settings.html', import.meta.url);
-const languageTags = ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it'];
+const languageTags = ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it', 'tr'];
 const catalogs = Object.fromEntries(await Promise.all(languageTags.map(async language =>
   [language, JSON.parse(await readFile(new URL('../locales/' + language + '.json', import.meta.url), 'utf8'))])));
 const port = Number(process.env.PECOFENCE_UI_TEST_PORT || 43190);
@@ -556,6 +556,20 @@ async function runTests() {
       doc.getElementById(accept ? 'plOk' : 'plCancel').click();
       assert(last().name === (accept ? 'pluginLocalInstall' : 'pluginLocalCancel') && last().token === 'preview', 'Wrong local confirmation');
     }
+    // A plugin that asks for much: the question is as high as the page lets it be, its title and
+    // buttons stay inside and its list scrolls; the question after it, which fits, is laid out as always.
+    const much = { ...current().plugins.list[2], token: 'preview', sourcePath: 'asks-for-much', network: ['a.example', 'b.example'], system: ['calc.exe'],
+      folders: 'any', clipboard: 'read', background: true, notify: true, screen: true, pointer: true, focus: true, camera: true, microphone: true, location: true, webrtc: true };
+    frame.contentWindow.testHost({ type: 'localPluginPreview', plugin: much });
+    const inPage = (id) => { const r = doc.getElementById(id).getBoundingClientRect(); return r.top >= 0 && r.bottom <= frame.contentWindow.innerHeight; };
+    const scrolls = (el) => el.scrollHeight > el.clientHeight;
+    assert(!back.hidden && doc.getElementById('plDoes').children.length === 14, 'Rows of the plugin that asks for much: ' + doc.getElementById('plDoes').children.length);
+    assert(inPage('plTitle') && inPage('plCancel') && inPage('plOk'), 'The question of a plugin that asks for much leaves the page');
+    assert(scrolls(doc.getElementById('plDoes')) || scrolls(doc.querySelector('.pl-body')), 'Nothing scrolls in a question higher than the page');
+    doc.getElementById('plCancel').click();
+    frame.contentWindow.testHost({ type: 'localPluginPreview', plugin: { ...current().plugins.list[2], token: 'preview', sourcePath: 'team-todos' } });
+    assert(!back.hidden && !doc.querySelector('.pl-dialog').classList.contains('pl-tall'), 'A question that fits kept the layout of a high one');
+    doc.getElementById('plCancel').click();
     const catalog = current().plugins.list;
     current().plugins.list = [...catalog, ...['team-todos', 'office-clock'].map(id => ({
       ...catalog[2], id, name: id, installed: true, state: 'add', page: false, localSource: true,
@@ -1559,7 +1573,7 @@ async function runTests() {
   await test('A dragged slider keeps its row still and its tick labels apart in every window width and language', async () => {
     doc.querySelector('[data-page=fences]').click();
     change(doc, 'fenceSel', 'fence-a');
-    for (const language of ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it']) {
+    for (const language of ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it', 'tr']) {
       change(doc, 'language', language); await settle();
       for (const [id, values] of [['fenceIconSize', ['52', '128', '24', '48']], ['fenceSpacing', ['4', '-12', '32', '0']]]) {
         const input = doc.getElementById(id), card = input.closest('.card');
@@ -3140,7 +3154,7 @@ async function runTests() {
     doc.getElementById('nrName').value = 'My rule 中文 {0}';
     change(doc, 'nrKind', 'type');
     doc.querySelector('#nrCats input').checked = true;
-    for (const language of ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it', 'zh-CN', 'system']) {
+    for (const language of ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it', 'tr', 'zh-CN', 'system']) {
       change(doc, 'language', language);
       await settle();
       const locale = language === 'system' ? 'en' : language;
@@ -3433,7 +3447,7 @@ async function runTests() {
       const w = doc.getElementById('seWindow');
       seType(w.querySelector('.se-name'), 'Kept name');
       rowsOf(doc)[6].querySelector('.se-text').value = 'kept text';
-      for (const language of ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it', 'zh-CN']) {
+      for (const language of ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it', 'tr', 'zh-CN']) {
         const catalogs = JSON.parse(doc.getElementById('fixture-catalogs').textContent);
         ew().testReceive({ ...ew().testState, locale: language, translations: catalogs[language] || {} }); await settle();
         const w2 = doc.getElementById('seWindow');

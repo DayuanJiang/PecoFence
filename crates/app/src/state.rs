@@ -13,6 +13,21 @@ use pecofence_platform::shell::{self, DesktopEntry, EntryOrigin};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+/// The names the shell shows for the files of some folders: per folder, by lowercase file name.
+pub type DisplayNames = HashMap<PathBuf, HashMap<String, String>>;
+
+/// The shell's listing of each folder (`State::display_name_folders`), for a thread that may
+/// wait: a COM apartment is the caller's.
+pub fn list_display_names(folders: Vec<PathBuf>) -> DisplayNames {
+    folders
+        .into_iter()
+        .map(|dir| {
+            let names = shell::display_names_in(&dir);
+            (dir, names)
+        })
+        .collect()
+}
+
 /// How long the record of a deleted desktop item the user placed is kept, so the item goes back
 /// to its fence and spot when it returns (a restore from the Recycle Bin, a re-download).
 const ORPHAN_GC_SECS: i64 = 7 * 24 * 3600;
@@ -48,18 +63,25 @@ pub struct AppState {
     opened_folders: HashMap<FenceId, OpenedFolder>,
     /// Portals whose folder could not be found at the last read.
     portal_missing: HashSet<FenceId>,
+    /// Fences that wait for the listing of a folder on a share, and since when (`show_folder`).
+    portal_waiting: HashMap<FenceId, std::time::Instant>,
     /// Fences whose view or sort order just changed with the folder they show
     /// (`follow_folder_view`), until their window has taken it (`take_folder_view_changed`).
     folder_view_changed: HashSet<FenceId>,
     /// Plugin fences whose view holds a note (`input: note`): their text is a note's, kept in
     /// `Config::notes`, and they are edited and ticked as note fences are.
     pub note_inputs: HashSet<FenceId>,
+    /// The real path of config.json, kept ([`Self::config_path_on_disk`]).
+    on_disk: std::cell::RefCell<OnDisk>,
     /// When the youngest `.tmp` the rules skipped as too new has lasted `TMP_SETTLE_SECS`
     /// (Unix seconds): the App syncs the desktop again then (`take_tmp_settle_at`).
     tmp_settle_at: std::cell::Cell<Option<i64>>,
     /// Fences that new desktop files of these paths go to at once, whatever the rules say: the
     /// files a paste or a drop is bringing (`set_routes_for_new`).
     routes_for_new: HashMap<ItemKey, FenceId>,
+    /// The names Explorer shows for the desktop's files, per folder, as a thread listed them
+    /// for the next sync (`set_names_read`): that sync asks the shell for no folder's names.
+    names_read: Option<HashMap<PathBuf, HashMap<String, String>>>,
     /// The desktop files the last sync put into fences that already showed icons, with the
     /// fence each went to (`take_arrived`).
     arrived: Vec<(FenceId, ItemId)>,
@@ -67,6 +89,11 @@ pub struct AppState {
     /// Fences with no spot saved on the current monitors (see [`Self::ensure_layout`]): they
     /// sit where their spot elsewhere puts them until the App moves them out of the others' way.
     pub unplaced: Vec<FenceId>,
+    /// The last change of monitors, for the log's line per fence: the fences that kept their
+    /// spot because their monitor is as it was, and those that took the spot these monitors
+    /// saved but give way to the first ones where they overlap (they are in `unplaced` too).
+    pub stayed: Vec<FenceId>,
+    pub gives_way: Vec<FenceId>,
     pub first_run: bool,
     pub recovered_from: Option<PathBuf>,
     /// Where an unreadable `config.json` was moved at load (see `ConfigStore::load_reporting`).
@@ -82,8 +109,15 @@ pub struct AppState {
     pub current_desktop: Option<String>,
     /// A config file another program held open at load (see `ConfigStore::load_waiting`):
     /// what shows came from a file further down the line or is the defaults, and no save may
-    /// replace or rotate the files until this one is read (`load_after_lock`).
+    /// replace or rotate the files until this one is read (`load_after_lock`). Also set, for
+    /// the whole run, when no configuration folder was found (`folder_from`).
     pub locked_config: Option<PathBuf>,
+    /// No save goes to the saver thread now: another thread is copying an earlier layout's
+    /// files into the configuration folder (`found_layout.rs`), and a save beside it would put
+    /// this first start's daily backup back among them.
+    pub saves_held: bool,
+    /// How the configuration folder was found.
+    pub folder_from: FolderFrom,
 }
 
 /// Summary of a desktop sync pass.
@@ -134,18 +168,98 @@ impl SyncReport {
     }
 }
 
-fn config_dir(portable: bool) -> PathBuf {
-    if portable {
-        let exe = std::env::current_exe().unwrap_or_default();
-        return exe
-            .parent()
-            .map(|p| p.join("config"))
-            .unwrap_or_else(|| PathBuf::from("config"));
+/// How the configuration folder was found (`folder_from` in the start log).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderFrom {
+    /// `--portable`: the folder next to the program.
+    Portable,
+    /// The environment variable `APPDATA`.
+    Env,
+    /// Windows named the roaming application data folder: no `APPDATA` in the environment.
+    KnownFolder,
+    /// Neither: default fences show and nothing is read or saved in this run.
+    None,
+}
+
+impl FolderFrom {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FolderFrom::Portable => "portable",
+            FolderFrom::Env => "env",
+            FolderFrom::KnownFolder => "known folder",
+            FolderFrom::None => "none",
+        }
     }
-    std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("PecoFence")
+}
+
+/// The configuration "folder" of a run that found none. No file or folder of this name can be
+/// made (Windows refuses `<` and `>` in names), so nothing is ever read from or written to it:
+/// a folder that disk clean-up empties, as the temporary folder 0.5.5 and before took here,
+/// would lose the fences later without a word.
+const NO_CONFIG_DIR: &str = r"<no configuration folder>\PecoFence";
+
+fn portable_config_dir() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    exe.parent()
+        .map(|p| p.join("config"))
+        .unwrap_or_else(|| PathBuf::from("config"))
+}
+
+/// The configuration folder and how it was found: next to the program for `--portable`, else
+/// `PecoFence` in the roaming application data folder `roaming` gives
+/// (`shell::roaming_app_data`). Its error (no `APPDATA` in the environment, and Windows named
+/// no folder) is logged here and gives [`NO_CONFIG_DIR`].
+fn config_dir_from<E: std::fmt::Display>(
+    portable: bool,
+    roaming: impl FnOnce() -> std::result::Result<(PathBuf, shell::AppDataFrom), E>,
+) -> (PathBuf, FolderFrom) {
+    if portable {
+        return (portable_config_dir(), FolderFrom::Portable);
+    }
+    match roaming() {
+        Ok((base, shell::AppDataFrom::Env)) => (base.join("PecoFence"), FolderFrom::Env),
+        Ok((base, shell::AppDataFrom::KnownFolder)) => {
+            (base.join("PecoFence"), FolderFrom::KnownFolder)
+        }
+        Err(error) => {
+            tracing::error!(
+                %error,
+                "no configuration folder: APPDATA is not in the environment and Windows named no roaming application data folder (SHGetKnownFolderPath failed); default fences show and nothing is saved in this run"
+            );
+            (PathBuf::from(NO_CONFIG_DIR), FolderFrom::None)
+        }
+    }
+}
+
+fn config_dir(portable: bool) -> (PathBuf, FolderFrom) {
+    config_dir_from(portable, || {
+        // A test instance stands in for a PC where the variable is missing and Windows names
+        // no folder either.
+        #[cfg(debug_assertions)]
+        if pecofence_core::brand::var("PECOFENCE_TEST_NO_CONFIG_FOLDER").is_ok() {
+            return Err(pecofence_platform::Error::from_hresult(
+                windows_core::HRESULT(0x8007_0002_u32 as i32),
+            ));
+        }
+        shell::roaming_app_data()
+    })
+}
+
+/// True for a folder on a share (`\\server\share`, a mapped network drive). Its server may send
+/// no change notices at all (a scanner's or a NAS's share), and asking for it can keep the
+/// caller waiting until the network gives up.
+pub fn on_share(dir: &Path) -> bool {
+    matches!(shell::drive_kind(dir), "network" | "unc")
+}
+
+/// A folder's path for comparing folders: lower case, no separator at its end. The folder a
+/// file of a share's root is in comes out of `Path::parent` as `\\server\share\` (the share's
+/// root directory), and a fence that shows that folder has it as `\\server\share`: compared as
+/// they are spelled, the two were never the same folder, so a fence on the root of a share took
+/// no change its watch reported and showed a new file only at the pass that lists every share
+/// once a minute (15 and 61 s measured; within a second in a subfolder of the same share).
+pub fn folder_key(dir: &Path) -> String {
+    dir.to_string_lossy().trim_end_matches('\\').to_lowercase()
 }
 
 /// `path` as the file system spells it (real casing, symlinks and junctions resolved), without
@@ -153,21 +267,37 @@ fn config_dir(portable: bool) -> PathBuf {
 /// `\\?\UNC\server\share\…`, which must turn into `\\server\share\…`, not a relative path.
 /// `path` itself when it cannot be resolved.
 pub fn canonical_path(path: PathBuf) -> PathBuf {
-    match std::fs::canonicalize(&path) {
-        Ok(real) => {
-            let s = real.to_string_lossy();
-            match s.strip_prefix(r"\\?\UNC\") {
-                Some(unc) => PathBuf::from(format!(r"\\{unc}")),
-                None => PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s)),
-            }
-        }
-        Err(_) => path,
-    }
+    resolved_path(&path).unwrap_or(path)
+}
+
+/// [`canonical_path`]'s answer; None when the file system cannot resolve `path`.
+fn resolved_path(path: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(path).ok()?;
+    let s = real.to_string_lossy();
+    Some(match s.strip_prefix(r"\\?\UNC\") {
+        Some(unc) => PathBuf::from(format!(r"\\{unc}")),
+        None => PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s)),
+    })
+}
+
+/// How long `AppState::config_path_on_disk` leaves the file system alone after it asked in
+/// vain (no config.json yet: a first start before its first save).
+const ON_DISK_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What `AppState::config_path_on_disk` keeps.
+#[derive(Default)]
+struct OnDisk {
+    /// The real path, once the file system gave it.
+    real: Option<PathBuf>,
+    /// When it was last asked in vain.
+    in_vain: Option<std::time::Instant>,
+    /// How many times the file system was asked.
+    asks: u32,
 }
 
 /// Whether `path` really lives in the Store package's private copy of %APPDATA% (see
 /// `AppState::config_path_on_disk`).
-fn in_package_folder(path: &Path) -> bool {
+pub(crate) fn in_package_folder(path: &Path) -> bool {
     std::fs::canonicalize(path).is_ok_and(|real| real.to_string_lossy().contains(r"\Packages\"))
 }
 
@@ -185,10 +315,50 @@ pub fn wake_on_save_failure(control: pecofence_platform::HWND) {
     SAVE_FAILED_WAKE.store(control.0 as isize, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The App asked to hear of the next save that is in its file (`tell_next_write`).
+static WRITTEN_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The next save that reaches config.json posts `WM_APP_SAVE_WRITTEN` to the control window,
+/// once, from the saver thread, whichever change asked for that save.
+pub fn tell_next_write() {
+    WRITTEN_WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Posts `message` to the control window, when `wake_on_save_failure` has named it.
+fn tell_control(message: u32) {
+    let control = SAVE_FAILED_WAKE.load(std::sync::atomic::Ordering::Relaxed);
+    if control != 0 {
+        pecofence_platform::window::post_message(
+            pecofence_platform::HWND(control as *mut core::ffi::c_void),
+            message,
+            0,
+            0,
+        );
+    }
+}
+
 /// The saver thread for `store`'s files. It logs how every write ended.
 fn saver_for(store: &ConfigStore) -> ConfigSaver {
     let files = store.clone();
     let done = move |took: std::time::Duration, result: &Result<(), SaveError>| {
+        // Debug builds: `PECOFENCE_TEST_SLOW_SAVE_MS` keeps every save that much longer on the
+        // saver thread, as a busy disk does: whoever waits for the files waits for it too.
+        #[cfg(debug_assertions)]
+        if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_SAVE_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        // config.json holds every change (a missed backup copy is no failed save), and the
+        // App waits to hear of that.
+        if result
+            .as_ref()
+            .map_or_else(|e| e.config_written(), |()| true)
+            && WRITTEN_WANTED.swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            tell_control(crate::commands::WM_APP_SAVE_WRITTEN);
+        }
         let ms = crate::share_log::millis(took);
         let primary = files.primary_path();
         match result {
@@ -225,15 +395,7 @@ fn saver_for(store: &ConfigStore) -> ConfigSaver {
                     place = shell::path_place(&primary),
                     "config save failed"
                 );
-                let control = SAVE_FAILED_WAKE.load(std::sync::atomic::Ordering::Relaxed);
-                if control != 0 {
-                    pecofence_platform::window::post_message(
-                        pecofence_platform::HWND(control as *mut core::ffi::c_void),
-                        crate::commands::WM_APP_SAVE_FAILED,
-                        0,
-                        0,
-                    );
-                }
+                tell_control(crate::commands::WM_APP_SAVE_FAILED);
             }
         }
     };
@@ -242,8 +404,8 @@ fn saver_for(store: &ConfigStore) -> ConfigSaver {
 
 impl AppState {
     pub fn load(work_areas: Vec<WorkArea>, portable: bool) -> Self {
-        let directory = config_dir(portable);
-        let store = if portable {
+        let (directory, folder_from) = config_dir(portable);
+        let store = if portable || folder_from == FolderFrom::None {
             ConfigStore::new(&directory)
         } else {
             ConfigStore::with_legacy(
@@ -254,8 +416,18 @@ impl AppState {
         if store.dir() != directory {
             tracing::info!(path = %store.dir().display(), "reusing pre-rename configuration");
         }
+        // Without a configuration folder the run takes the way of a configuration another
+        // program holds open: defaults stand in, and nothing is saved.
         #[cfg_attr(not(debug_assertions), allow(unused_mut))]
-        let (outcome, mut report) = store.load_reporting();
+        let (outcome, mut report) = if folder_from == FolderFrom::None {
+            let report = pecofence_core::config_store::LoadReport {
+                locked: Some(store.primary_path()),
+                ..Default::default()
+            };
+            (LoadOutcome::Fresh(Config::default()), report)
+        } else {
+            store.load_reporting()
+        };
         // A test instance stands in for a PC where Windows refuses the saved files (os error
         // 409 needs the Store edition on a second drive).
         #[cfg(debug_assertions)]
@@ -311,19 +483,26 @@ impl AppState {
             portal_cwd: HashMap::new(),
             opened_folders: HashMap::new(),
             portal_missing: HashSet::new(),
+            portal_waiting: HashMap::new(),
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
+            on_disk: Default::default(),
             tmp_settle_at: std::cell::Cell::new(None),
             routes_for_new: HashMap::new(),
+            names_read: None,
             arrived: Vec::new(),
             work_areas,
             unplaced: Vec::new(),
+            stayed: Vec::new(),
+            gives_way: Vec::new(),
             first_run,
             recovered_from,
             unreadable_moved_to: report.moved_to,
             load_failures: report.failures,
             current_desktop: None,
             locked_config: report.locked,
+            saves_held: false,
+            folder_from,
         };
         // Setup's 「发送使用统计」 box was unticked on a first installation: the configuration may
         // not exist yet then, so Setup left `usage.off` (`ApplyUsageStatsTask` in
@@ -392,16 +571,53 @@ impl AppState {
     /// `config_path` where Explorer can find it. The Store package's writes under %APPDATA%
     /// land in its `LocalCache\Roaming`, so only this process sees the file at the %APPDATA%
     /// path; the final path of the opened file names the real one.
+    ///
+    /// The file system is asked until it gives the path, at most once a second, and never
+    /// after: the folder is chosen before the configuration is read and stays for the run.
+    /// The App wants this path at every picture a plugin fence sends, and each ask opens the
+    /// file: one open took 628 ms on the thread of the windows (the release test of 0.5.6;
+    /// every version before asked each time). [`Self::forget_config_on_disk`] drops the
+    /// answer where the folder's files are replaced.
     pub fn config_path_on_disk(&self) -> PathBuf {
-        canonical_path(self.config_path())
+        let path = self.config_path();
+        let mut kept = self.on_disk.borrow_mut();
+        if let Some(real) = &kept.real {
+            return real.clone();
+        }
+        if kept.in_vain.is_some_and(|at| at.elapsed() < ON_DISK_RETRY) {
+            return path;
+        }
+        kept.real = resolved_path(&path);
+        kept.in_vain = kept.real.is_none().then(std::time::Instant::now);
+        kept.asks += 1;
+        tracing::debug!(
+            resolved = kept.real.is_some(),
+            asks = kept.asks,
+            "config path on disk: the file system was asked"
+        );
+        kept.real.clone().unwrap_or(path)
+    }
+
+    /// The next [`Self::config_path_on_disk`] asks the file system again: an earlier layout's
+    /// files were brought into the folder (the card 「找到了你之前的布局」, and the Store
+    /// edition's own layout at its start).
+    pub fn forget_config_on_disk(&self) {
+        let asks = self.on_disk.borrow().asks;
+        *self.on_disk.borrow_mut() = OnDisk {
+            asks,
+            ..Default::default()
+        };
     }
 
     /// Where the configuration lives, as a fixed name for the log and feedback: the portable
     /// folder next to the program, %APPDATA% (under the old OpenFence name when that is
-    /// reused), or the Store package's private copy of %APPDATA%.
+    /// reused), the Store package's private copy of %APPDATA%, or nowhere in this run.
     pub fn storage_kind(&self) -> &'static str {
         let dir = self.store.dir();
-        if dir == config_dir(true) {
+        if self.folder_from == FolderFrom::None {
+            return "none";
+        }
+        if dir == portable_config_dir() {
             return "portable";
         }
         // A Store edition's first start has no folder yet: with no real %APPDATA%\PecoFence its
@@ -585,6 +801,19 @@ impl AppState {
         id
     }
 
+    /// Keeps the layouts of `other`, the configuration of another copy on this PC, as a
+    /// snapshot: its items take the ids this configuration has for the same files.
+    pub fn keep_as_snapshot(&mut self, mut other: Config, name: &str) {
+        let known = |(id, item): (&ItemId, &Item)| Some((*id, *self.catalog.get(&item.key)?));
+        let map: HashMap<ItemId, ItemId> = other.items.iter().filter_map(known).collect();
+        other.rename_items(&map);
+        let id = self.save_snapshot(name);
+        if let Some(snapshot) = self.config.snapshots.iter_mut().find(|s| s.id == id) {
+            snapshot.layouts = other.layouts;
+            (snapshot.notes, snapshot.scripts) = (other.notes, other.scripts);
+        }
+    }
+
     /// Restores a snapshot's layouts (settings, rules and items stay as they are) after saving
     /// a `backup_name` snapshot of the current ones. The target is looked up first, so the
     /// backup's eviction at `MAX_SNAPSHOTS` can never remove it. Returns the backup's id, or
@@ -653,19 +882,26 @@ impl AppState {
             portal_cwd: HashMap::new(),
             opened_folders: HashMap::new(),
             portal_missing: HashSet::new(),
+            portal_waiting: HashMap::new(),
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
+            on_disk: Default::default(),
             tmp_settle_at: std::cell::Cell::new(None),
             routes_for_new: HashMap::new(),
+            names_read: None,
             arrived: Vec::new(),
             work_areas: self.work_areas.clone(),
             unplaced: Vec::new(),
+            stayed: Vec::new(),
+            gives_way: Vec::new(),
             first_run: false,
             recovered_from: None,
             unreadable_moved_to: None,
             load_failures: Vec::new(),
             current_desktop: None,
             locked_config: None,
+            saves_held: false,
+            folder_from: self.folder_from,
         };
         scratch.apply_snapshot_layouts(snap.layouts.clone());
         let layout = scratch.layout;
@@ -835,12 +1071,46 @@ impl AppState {
                 "new monitor set: spots taken from layouts with the same monitor, resolution and scale"
             );
         }
+        self.stayed.clear();
+        self.gives_way.clear();
         let mut unplaced = if source == target {
             // Import / snapshot restore run this twice before the App settles them: keep the
             // fences the first pass found no spot for.
             std::mem::take(&mut self.unplaced)
         } else {
-            let unplaced = self.config.carry_fences(source, target);
+            let carried = self.config.carry_fences(source, target, &self.work_areas);
+            let mut unplaced = carried.unplaced;
+            // A screen that is as it was has been arranged anew since these monitors were shown
+            // last: the spots they saved for the other fences were found around its fences as
+            // they stood then. One that lies on a fence that stayed gives way now (a locked one
+            // keeps its spot; 像桌面一样排列 lies under the others anyway).
+            if carried.rearranged {
+                let fences = &self.config.layouts[target].fences;
+                let alone = |f: &&Fence| f.tab_host.is_none() && !f.desktop_layout;
+                let stayed = |f: &&Fence| carried.stayed.contains(&f.id);
+                let kept: Vec<PxRect> = (fences.iter().filter(alone).filter(stayed))
+                    .map(|f| self.fence_px_rect(f))
+                    .collect();
+                let on_one = |f: &&Fence| {
+                    let r = self.fence_px_rect(f);
+                    let on = |k: &PxRect| {
+                        r.left < k.right && k.left < r.right && r.top < k.bottom && k.top < r.bottom
+                    };
+                    !f.locked && !stayed(f) && !unplaced.contains(&f.id) && kept.iter().any(on)
+                };
+                self.gives_way = (fences.iter().filter(alone).filter(on_one))
+                    .map(|f| f.id)
+                    .collect();
+            }
+            tracing::info!(
+                layout = target,
+                from_layout = source,
+                stayed = carried.stayed.len(),
+                rearranged = carried.rearranged,
+                give_way = self.gives_way.len(),
+                "fences on a monitor that is as it was keep their spots"
+            );
+            self.stayed = carried.stayed;
             // Fences snapped together go to the new work area as one piece: placed one by
             // one, each by its own anchor, a column or a pair comes apart.
             let gap = self.config.settings.snapping.gap_px.clamp(0, 64) as f32;
@@ -857,6 +1127,7 @@ impl AppState {
                 kept,
                 "fences without a spot here: snapped groups carried as one piece"
             );
+            unplaced.extend(&self.gives_way);
             unplaced
         };
         // A spot on a monitor that is not connected is no spot (older versions cloned a whole
@@ -1176,6 +1447,19 @@ impl AppState {
             .map(|f| f.id)
     }
 
+    /// The loose areas, 「桌面」 first: it and the fences made for the loose icons of the other
+    /// monitors. None while 「桌面」 is not arranged like the desktop.
+    pub fn loose_areas(&self) -> Vec<FenceId> {
+        let mut areas: Vec<&Fence> = (self.fences().iter())
+            .filter(|f| f.is_loose_area() && f.desktop_layout)
+            .collect();
+        areas.sort_by_key(|f| f.kind != FenceKind::Inbox);
+        match areas.first() {
+            Some(first) if first.kind == FenceKind::Inbox => areas.iter().map(|f| f.id).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The fences kept without a window: 为空时自动隐藏 is on and they show no items (a
     /// portal only at its root folder and a regular fence not while it shows a folder opened in
     /// it, so opening an empty folder keeps it), and the inbox while 显示 Windows 桌面图标时隐藏
@@ -1186,6 +1470,7 @@ impl AppState {
         // 像桌面一样排列 draws the loose icons where Windows shows its own: with the Windows
         // icons shown they would be there twice, so 「桌面」 goes as with the option below.
         let for_windows_icons = !settings.hide_real_icons;
+        let areas = self.loose_areas();
         self.fences()
             .iter()
             .filter(|f| {
@@ -1194,8 +1479,8 @@ impl AppState {
                     && !self.can_go_up(f.id)
                     && self.unsorted_held_items_of(f).next().is_none();
                 let beside_windows_icons = for_windows_icons
-                    && f.kind == FenceKind::Inbox
-                    && (settings.hide_inbox_when_icons_shown || f.desktop_layout);
+                    && (areas.contains(&f.id)
+                        || (f.kind == FenceKind::Inbox && settings.hide_inbox_when_icons_shown));
                 // A tool that is switched off shows nothing (tool fences never join tabs).
                 let tool_off = f.tool.is_some_and(|t| !t.enabled(&settings.tools));
                 tool_off
@@ -1239,9 +1524,13 @@ impl AppState {
         if !self.dirty {
             return;
         }
+        if self.saves_held {
+            tracing::debug!("config save held: an earlier layout's files are being copied in");
+            return;
+        }
         if let Some(locked) = &self.locked_config {
             // Saving would rotate the user's files away while they cannot be read.
-            tracing::debug!(path = %locked.display(), "config save held: a config file is locked by another program");
+            tracing::debug!(path = %locked.display(), folder_from = self.folder_from.as_str(), "config save held: a config file is locked by another program, or there is no configuration folder");
             return;
         }
         let pruned = self.config.prune_notes();
@@ -1274,6 +1563,17 @@ impl AppState {
             self.save_failed = false;
         }
         !self.dirty
+    }
+
+    /// For a command whose caller reads the files next and has a thread of its own to wait on
+    /// (the command line's connection): hands the configuration to the saver thread, as
+    /// [`Self::save_if_dirty`] does, and returns the handle to wait for the files with. `None`
+    /// when nothing could be handed over (a config file is locked): not saved.
+    pub fn save_for_caller(&mut self) -> Option<pecofence_core::config_store::SaveWaiter> {
+        // A save that failed earlier is tried again here.
+        self.note_save_failure();
+        self.save_if_dirty();
+        (!self.dirty).then(|| self.saver.waiter())
     }
 
     /// Takes a failed save from the saver thread: its changes count as unsaved again, so
@@ -1392,8 +1692,20 @@ impl AppState {
     /// The fences the files of a running paste or drop go to (the App's pending routes), named
     /// before a sync: a new desktop file among them is put into its fence by that sync itself.
     /// It was first filed by the rules (into 「桌面」, mostly) and moved from there right after.
+    /// The keys of the desktop files and folders PecoFence has a record of: what the start's
+    /// read of the desktop (`sync::StartRead`) need not read targets or names for.
+    pub fn known_keys(&self) -> HashSet<ItemKey> {
+        self.catalog.keys().cloned().collect()
+    }
+
     pub fn set_routes_for_new(&mut self, routes: HashMap<ItemKey, FenceId>) {
         self.routes_for_new = routes;
+    }
+
+    /// The names of the desktop's files that came with a listing made off the UI thread
+    /// (`App::on_fs_batch`), for the sync that follows; None: that sync asks the shell itself.
+    pub fn set_names_read(&mut self, names: Option<HashMap<PathBuf, HashMap<String, String>>>) {
+        self.names_read = names;
     }
 
     /// `id` if it is a fence that can hold routed desktop items. A folder portal never shows
@@ -1449,12 +1761,15 @@ impl AppState {
     ) -> pecofence_core::ItemFacts {
         let mut facts = Self::plain_facts(entry, last_opened, now);
         let lower = entry.file_name.to_lowercase();
+        // What a target is kept for: the time and the size (`lnk_targets::Stamp`).
+        let stamp = (entry.mtime, entry.size);
         if lower.ends_with(".lnk") {
             // The target read off the UI thread when there is one (the App keeps a new
-            // shortcut out of its syncs until then, `hold_unread_shortcuts`); read here at
-            // the start and for a shortcut that waited too long.
-            let known =
-                crate::app::lnk_targets::known(&entry.path.to_string_lossy(), Some(entry.mtime));
+            // shortcut out of its syncs until then, `hold_unread_shortcuts`, and the start
+            // reads them on a thread, `sync::StartRead`); read here after an operation of our
+            // own and for a shortcut that waited too long, once.
+            let path = entry.path.to_string_lossy();
+            let known = crate::app::lnk_targets::known(&path, Some(stamp));
             facts.shortcut_target = known.unwrap_or_else(|| {
                 let started = std::time::Instant::now();
                 crate::app::lnk_targets::test_slow_target();
@@ -1467,6 +1782,7 @@ impl AppState {
                         "a shortcut's target took long to read on the UI thread"
                     );
                 }
+                crate::app::lnk_targets::keep(&path, stamp, target.clone());
                 target
             });
             facts.shortcut_target_ext = facts
@@ -1474,7 +1790,16 @@ impl AppState {
                 .as_deref()
                 .map(pecofence_core::rules::target_ext);
         } else if lower.ends_with(".url") {
-            facts.shortcut_target = shell::url_shortcut_target(&entry.path);
+            // As a .lnk: read off the UI thread when the file was held back for it or came
+            // with the start's read of the desktop, here otherwise.
+            let path = entry.path.to_string_lossy();
+            let known = crate::app::lnk_targets::known(&path, Some(stamp));
+            facts.shortcut_target = known.unwrap_or_else(|| {
+                crate::app::lnk_targets::test_slow_target();
+                let target = shell::url_shortcut_target(&entry.path);
+                crate::app::lnk_targets::keep(&path, stamp, target.clone());
+                target
+            });
             facts.shortcut_target_ext = Some(".url".into());
         }
         facts
@@ -1599,13 +1924,14 @@ impl AppState {
         // what the rules read to place them (a shortcut's target).
         let names_started = std::time::Instant::now();
         let mut route_time = std::time::Duration::ZERO;
-        let listed: HashMap<&Path, HashMap<String, String>> = if new_count > 2 {
-            new_dirs
+        let listed: HashMap<PathBuf, HashMap<String, String>> = match self.names_read.take() {
+            // Listed off the UI thread, with the folders.
+            Some(read) => read,
+            None if new_count > 2 => new_dirs
                 .iter()
-                .map(|d| (*d, shell::display_names_in(d)))
-                .collect()
-        } else {
-            HashMap::new()
+                .map(|d| (d.to_path_buf(), shell::display_names_in(d)))
+                .collect(),
+            None => HashMap::new(),
         };
         let names_time = names_started.elapsed();
 
@@ -1722,17 +2048,7 @@ impl AppState {
                 .and_then(|names| names.get(&entry.file_name.to_lowercase()))
                 .cloned()
                 .or_else(|| shell::display_name(&entry.path))
-                .unwrap_or_else(|| {
-                    let stem = Path::new(&entry.file_name)
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| entry.file_name.clone());
-                    if entry.is_folder {
-                        entry.file_name.clone()
-                    } else {
-                        stem
-                    }
-                });
+                .unwrap_or_else(|| plain_name(entry));
             let item = Item {
                 id: uuid::Uuid::new_v4(),
                 key: key.clone(),
@@ -2038,9 +2354,35 @@ impl AppState {
         self.sorted_members(fence, true)
     }
 
+    /// Whether `fence` keeps an order of its own for what it shows: its own icons do, each
+    /// with a place a drag can change. The files of a folder (a folder fence, a folder opened
+    /// in a fence) and a smart fence's results are listed anew at every read and have none.
+    pub fn keeps_manual_order(&self, fence: &Fence) -> bool {
+        self.folder_root(fence.id).is_none() && fence.smart.is_none()
+    }
+
+    /// The order `fence` shows its items in: its `view.sort`, and by name where that is 手动
+    /// and there is no order by hand to show (`keeps_manual_order`). A fence is in 手动 order
+    /// unless the user chose another, and a folder opened in it takes that over: its files
+    /// came in the order of their names, the menu ticked 「手动」, and an icon dragged to
+    /// another place was refused without the reason the other orders give (feedback #294).
+    pub fn shown_sort(&self, fence: &Fence) -> SortMode {
+        if fence.view.sort == SortMode::Manual && !self.keeps_manual_order(fence) {
+            SortMode::Name
+        } else {
+            fence.view.sort
+        }
+    }
+
     fn sorted_members(&self, fence: &Fence, held: bool) -> Vec<&Item> {
         let mut items = self.fence_members(fence, held);
-        match fence.view.sort {
+        // The fence's own icons, held while it shows a folder opened in it, are in its own order.
+        let sort = if held && self.portal_root(fence.id).is_none() && fence.smart.is_none() {
+            fence.view.sort
+        } else {
+            self.shown_sort(fence)
+        };
+        match sort {
             SortMode::Manual => items.sort_by_cached_key(|(r, it)| {
                 (
                     r.and_then(|r| r.manual_index).unwrap_or(u32::MAX),
@@ -2074,7 +2416,7 @@ impl AppState {
                     .then_with(|| natural_cmp(&a.1.display_name, &b.1.display_name))
             }),
         }
-        if fence.view.sort != SortMode::Manual {
+        if sort != SortMode::Manual {
             // Explorer keeps the Recycle Bin and friends ahead of files whatever the order.
             items.sort_by_key(|(_, it)| !it.is_namespace());
         }
@@ -2084,10 +2426,7 @@ impl AppState {
         // After the reverse, so folders stay on top in either direction, under the Recycle Bin
         // and the other system items. Date groups keep their order: a folder moved out of its
         // section would break the headers.
-        if fence.view.folders_first
-            && fence.view.sort != SortMode::Manual
-            && !fence.view.group_by_date
-        {
+        if fence.view.folders_first && sort != SortMode::Manual && !fence.view.group_by_date {
             items.sort_by_key(|(_, it)| (!it.is_namespace(), !it.is_folder));
         }
         items.into_iter().map(|(_, it)| it).collect()
@@ -2123,7 +2462,7 @@ impl AppState {
 
     /// The folder a fence navigates from: a folder opened in it, else a portal's root.
     /// Navigation never goes above it.
-    fn folder_root(&self, id: FenceId) -> Option<PathBuf> {
+    pub fn folder_root(&self, id: FenceId) -> Option<PathBuf> {
         self.opened_folders
             .get(&id)
             .map(|s| s.root.clone())
@@ -2218,7 +2557,9 @@ impl AppState {
         let Some(root) = self.folder_root(id) else {
             return false;
         };
-        if !dir.is_dir() {
+        // A folder on a share is not asked for here: its listing finds one that is gone.
+        let share = on_share(dir);
+        if !share && !dir.is_dir() {
             return false;
         }
         let root_key = ItemKey::from_path(&root.to_string_lossy());
@@ -2230,13 +2571,33 @@ impl AppState {
         if dk == rk {
             self.portal_cwd.remove(&id);
         } else if dk.starts_with(&dir_prefix(rk)) {
-            self.portal_cwd.insert(id, folder_path_with_real_case(dir));
+            let real = (!share).then(|| folder_path_with_real_case(dir));
+            self.portal_cwd
+                .insert(id, real.unwrap_or_else(|| dir.to_path_buf()));
         } else {
             return false;
         }
         self.follow_folder_view(id, shown);
-        self.refresh_portal(id);
+        self.show_folder(id);
         true
+    }
+
+    /// Shows the folder `id` now points at. A folder on a share is not read here (its server
+    /// may not answer: every fence waited 73 s in a test): the fence is left without icons and
+    /// waits for the listing its caller asks for on a thread (`App::list_awaited_share`).
+    fn show_folder(&mut self, id: FenceId) {
+        if self.portal_path(id).is_some_and(|dir| on_share(&dir)) {
+            self.evict_portal_members(id);
+            self.portal_missing.remove(&id);
+            self.portal_waiting.insert(id, std::time::Instant::now());
+        } else {
+            self.refresh_portal(id);
+        }
+    }
+
+    /// Since when `id` waits for the listing of a folder on a share; None once it has one.
+    pub fn portal_waiting_since(&self, id: FenceId) -> Option<std::time::Instant> {
+        self.portal_waiting.get(&id).copied()
     }
 
     /// Makes regular fence `id` show `dir` (a desktop folder or a folder shortcut's target) in
@@ -2312,7 +2673,7 @@ impl AppState {
                 let shown = self.folder_view_key(id);
                 self.portal_cwd.remove(&id);
                 self.follow_folder_view(id, shown);
-                self.refresh_portal(id);
+                self.show_folder(id);
                 true
             }
         }
@@ -2323,7 +2684,7 @@ impl AppState {
         let shown = self.folder_view_key(id);
         if self.portal_cwd.remove(&id).is_some() {
             self.follow_folder_view(id, shown);
-            self.refresh_portal(id);
+            self.show_folder(id);
             true
         } else {
             false
@@ -2383,7 +2744,9 @@ impl AppState {
     /// Creates a folder-portal fence (plan §12 "文件夹门户", pulled into the MVP on request): a
     /// fence whose items are the folder's entries. Files are never moved.
     pub fn new_portal_fence(&mut self, folder: &Path, rect: RECT) -> Option<FenceId> {
-        let title = shell::display_name(folder).unwrap_or_else(|| {
+        // The shell asks a share's server for the folder's name: its file name serves there.
+        let shell_name = (!on_share(folder)).then(|| shell::display_name(folder));
+        let title = shell_name.flatten().unwrap_or_else(|| {
             folder
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
@@ -2399,7 +2762,7 @@ impl AppState {
             };
             f.view.sort = SortMode::Name;
         }
-        self.refresh_portal(id);
+        self.show_folder(id);
         Some(id)
     }
 
@@ -2424,13 +2787,8 @@ impl AppState {
     /// Re-reads a portal's folder. Returns true when the items changed (set, order or content:
     /// a case-only rename or a size/mtime change must redraw a Details view too).
     pub fn refresh_portal(&mut self, id: FenceId) -> bool {
-        if let Some(cwd) = self.portal_cwd.get(&id)
-            && !cwd.is_dir()
-        {
-            tracing::info!(%id, folder = %cwd.display(), "portal subfolder vanished; back to root");
-            let shown = self.folder_view_key(id);
-            self.portal_cwd.remove(&id);
-            self.follow_folder_view(id, shown);
+        if self.portal_cwd.get(&id).is_some_and(|cwd| !cwd.is_dir()) {
+            self.portal_back_to_root(id);
         }
         let Some(dir) = self.portal_path(id) else {
             return false;
@@ -2440,7 +2798,20 @@ impl AppState {
         // A folder that is gone lists as empty; the fence must say which of the two it is. Only
         // an empty listing asks (one more round trip on an unreachable share otherwise).
         let missing = entries.is_empty() && !dir.is_dir();
-        self.set_portal_listing(id, &dir, entries, missing, started)
+        self.set_portal_listing(id, &dir, entries, missing, None, started)
+    }
+
+    /// The subfolder `id` shows is gone: the fence shows the folder it navigates from again.
+    /// False when it shows no subfolder. The caller reads that folder next.
+    pub fn portal_back_to_root(&mut self, id: FenceId) -> bool {
+        let Some(cwd) = self.portal_cwd.get(&id) else {
+            return false;
+        };
+        tracing::info!(%id, folder = %cwd.display(), "portal subfolder vanished; back to root");
+        let shown = self.folder_view_key(id);
+        self.portal_cwd.remove(&id);
+        self.follow_folder_view(id, shown);
+        true
     }
 
     /// Shows `entries` as what `dir`, the folder portal `id` shows, holds (`missing`: the
@@ -2453,8 +2824,10 @@ impl AppState {
         dir: &Path,
         entries: Vec<DesktopEntry>,
         missing: bool,
+        names: Option<HashMap<String, String>>,
         started: std::time::Instant,
     ) -> bool {
+        self.portal_waiting.remove(&id);
         let was_missing = self.portal_missing.contains(&id);
         let old_items = self.evict_portal_members(id);
         let known = KnownNames::of(&old_items);
@@ -2464,18 +2837,27 @@ impl AppState {
             self.portal_missing.remove(&id);
         }
         let unnamed = entries.iter().filter(|e| known.get(e).is_none()).count();
-        // A first read (startup, a subfolder entered) names the whole folder in one go.
-        let listed = if unnamed > 2 {
-            shell::display_names_in(dir)
-        } else {
-            HashMap::new()
+        // A first read (startup, a subfolder entered) names the whole folder in one go. A
+        // listing made on a thread (a folder on a share) brings its `names`, and an entry
+        // without one shows its file name: the shell would ask the server again, from here.
+        let off_thread = names.is_some();
+        let listed = match names {
+            Some(names) => names,
+            None if unnamed > 2 => shell::display_names_in(dir),
+            None => HashMap::new(),
         };
         let mut ids = Vec::new();
         let mut new_items = Vec::new();
         for entry in entries {
-            let name = known
-                .get(&entry)
-                .or_else(|| listed.get(&entry.file_name.to_lowercase()).cloned());
+            // A name that was just read with the listing comes before one kept from an
+            // earlier read. A folder that gets its desktop.ini name a moment after it was
+            // made (a copy brings the folder, then the file, then the folder's attribute)
+            // keeps its path and time through the last step: listed in between, it showed
+            // under its plain name from then on. A fence on a share lists at every change
+            // its watch reports and brings the names each time.
+            let name = (listed.get(&entry.file_name.to_lowercase()).cloned())
+                .or_else(|| known.get(&entry))
+                .or_else(|| off_thread.then(|| plain_name(&entry)));
             let item = runtime_item(entry, name);
             new_items.push(item.clone());
             ids.push(item.id);
@@ -2551,9 +2933,10 @@ impl AppState {
         )
     }
 
-    /// Re-reads every folder a fence shows (startup, watcher batches). Returns the fences that
-    /// changed.
-    pub fn refresh_all_portals(&mut self) -> Vec<FenceId> {
+    /// Re-reads the folders fences show that `here` says yes to (startup, a watch that ended);
+    /// the others keep what they show (the caller has them read elsewhere: a folder on a
+    /// share, on a thread of its own). Returns the fences that changed.
+    pub fn refresh_portals_where(&mut self, here: impl Fn(&Path) -> bool) -> Vec<FenceId> {
         let portals: Vec<FenceId> = self
             .fences()
             .iter()
@@ -2576,7 +2959,9 @@ impl AppState {
         }
         portals
             .into_iter()
-            .filter(|id| self.refresh_portal(*id))
+            .filter(|id| {
+                self.portal_path(*id).is_some_and(|dir| here(&dir)) && self.refresh_portal(*id)
+            })
             .collect()
     }
 
@@ -2606,27 +2991,47 @@ impl AppState {
             .any(|r| r.item_id == id && r.assigned_by == AssignedBy::User)
     }
 
-    /// Asks the shell again for the name of every desktop item (one listing per folder) and
-    /// takes the ones that changed; returns how many. A name is otherwise asked once, when its
+    /// The shell is asked again for the name of every desktop item (one listing per folder) and
+    /// the ones that changed are taken. A name is otherwise asked once, when its
     /// file first shows: after Explorer's 「文件扩展名」 was switched, the icons already there
     /// kept their old spelling beside new files in the new one, across restarts too.
-    pub fn refresh_display_names(&mut self) -> usize {
-        let mut listed: HashMap<PathBuf, HashMap<String, String>> = HashMap::new();
+    ///
+    /// The listing is the shell's and can wait for a disk or a server (a desktop folder in
+    /// OneDrive or on a share): [`Self::display_name_folders`] says which folders to list,
+    /// a thread lists them ([`list_display_names`]) and [`Self::take_display_names`] takes
+    /// what it found.
+    pub fn display_name_folders(&self) -> Vec<PathBuf> {
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for item in self.config.items.values() {
+            if item.is_namespace() {
+                continue;
+            }
+            if let Some(dir) = item.path.as_deref().and_then(|p| Path::new(p).parent())
+                && !folders.iter().any(|f| f == dir)
+            {
+                folders.push(dir.to_path_buf());
+            }
+        }
+        folders
+    }
+
+    /// Takes the names of [`list_display_names`] that differ from the ones kept; returns how
+    /// many.
+    pub fn take_display_names(&mut self, listed: &DisplayNames) -> usize {
         let mut changed = 0;
         for item in self.config.items.values_mut() {
             if item.is_namespace() {
                 continue;
             }
-            let Some(path) = item.path.as_deref().map(PathBuf::from) else {
+            let Some(path) = item.path.as_deref().map(Path::new) else {
                 continue;
             };
             let (Some(dir), Some(file)) = (path.parent(), path.file_name()) else {
                 continue;
             };
-            let names = listed
-                .entry(dir.to_path_buf())
-                .or_insert_with(|| shell::display_names_in(dir));
-            if let Some(name) = names.get(&file.to_string_lossy().to_lowercase())
+            if let Some(name) = listed
+                .get(dir)
+                .and_then(|names| names.get(&file.to_string_lossy().to_lowercase()))
                 && *name != item.display_name
             {
                 item.display_name = name.clone();
@@ -2668,9 +3073,8 @@ impl AppState {
         item.path = Some(new.to_string_lossy().into_owned());
         item.is_folder = is_folder;
         item.display_name = shell::display_name(new).unwrap_or_else(|| {
-            new.file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default()
+            let file_name = new.file_name().unwrap_or_default().to_string_lossy();
+            plain_file_name(&file_name, is_folder)
         });
         let (icon_key, _) = crate::icons::icon_key_for(new, is_folder, item.mtime);
         item.icon_key = icon_key;
@@ -3889,16 +4293,28 @@ impl KnownNames {
 /// The name a folder entry shows: the shell's (no extension, a localized folder's own name),
 /// else the file name without its extension. Asks the shell (COM).
 pub(crate) fn entry_display_name(entry: &DesktopEntry) -> String {
-    shell::display_name(&entry.path).unwrap_or_else(|| {
-        if entry.is_folder {
-            entry.file_name.clone()
-        } else {
-            Path::new(&entry.file_name)
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| entry.file_name.clone())
-        }
-    })
+    shell::display_name(&entry.path).unwrap_or_else(|| plain_name(entry))
+}
+
+/// A folder entry's file name, a file's without its extension.
+fn plain_name(entry: &DesktopEntry) -> String {
+    plain_file_name(&entry.file_name, entry.is_folder)
+}
+
+/// The name shown for a file or folder the shell gave no name for: a folder's whole name, a
+/// file's without its extension. A name that ends in a dot or a space has no extension, and
+/// Explorer shows it whole. The shell cannot be asked for such a path (it reads `notes...` as
+/// `notes`), and `Path::file_stem` took the last dot for the start of an empty extension: the
+/// file showed as `notes..` when it arrived alone or was renamed, and as `notes...` when it
+/// was listed with its folder.
+fn plain_file_name(file_name: &str, is_folder: bool) -> String {
+    if is_folder || file_name.ends_with(['.', ' ']) {
+        return file_name.to_string();
+    }
+    Path::new(file_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| file_name.to_string())
 }
 
 /// The runtime item of a folder portal's entry or a smart fence's result; `display_name` when
@@ -3988,6 +4404,38 @@ mod tests {
         assert_eq!(by_key, by_cmp);
     }
 
+    /// The real path of config.json is asked of the file system until it is there, at most
+    /// once a second, and never after (`config_path_on_disk`): a plugin fence's every picture
+    /// wants it, and each ask opened the file on the thread of the windows until 0.5.6.
+    #[test]
+    fn the_config_path_on_disk_is_asked_once() {
+        let asks = |state: &AppState| state.on_disk.borrow().asks;
+        let mut state = test_state();
+        let asked = state.config_path();
+        // No file yet: the path as asked, and no second look within the second.
+        assert_eq!(state.config_path_on_disk(), asked);
+        assert_eq!(state.config_path_on_disk(), asked);
+        assert_eq!(asks(&state), 1);
+        state.mark_dirty();
+        assert!(state.save_and_wait("config path on disk"));
+        // The file is there and the second is over (here: the answer is dropped).
+        state.forget_config_on_disk();
+        let real = state.config_path_on_disk();
+        assert!(real.is_file(), "{}", real.display());
+        assert_eq!(asks(&state), 2);
+        // Twenty pictures of a plugin fence later the file system was not asked again, even
+        // with the file gone.
+        std::fs::remove_file(&real).unwrap();
+        for _ in 0..20 {
+            assert_eq!(state.config_path_on_disk(), real);
+        }
+        assert_eq!(asks(&state), 2);
+        // An earlier layout's files came into the folder: asked again.
+        state.forget_config_on_disk();
+        assert_eq!(state.config_path_on_disk(), asked);
+        assert_eq!(asks(&state), 3);
+    }
+
     fn monitor(id: &str, left: i32, w: i32, h: i32, dpi: u32) -> WorkArea {
         WorkArea {
             device_path: id.into(),
@@ -4030,19 +4478,26 @@ mod tests {
             portal_cwd: HashMap::new(),
             opened_folders: HashMap::new(),
             portal_missing: HashSet::new(),
+            portal_waiting: HashMap::new(),
             folder_view_changed: HashSet::new(),
             note_inputs: HashSet::new(),
+            on_disk: Default::default(),
             tmp_settle_at: std::cell::Cell::new(None),
             routes_for_new: HashMap::new(),
+            names_read: None,
             arrived: Vec::new(),
             work_areas,
             unplaced: Vec::new(),
+            stayed: Vec::new(),
+            gives_way: Vec::new(),
             first_run: true,
             recovered_from: None,
             unreadable_moved_to: None,
             load_failures: Vec::new(),
             current_desktop: None,
             locked_config: None,
+            saves_held: false,
+            folder_from: FolderFrom::Env,
         };
         state.ensure_layout();
         state
@@ -4132,6 +4587,26 @@ mod tests {
                 .iter()
                 .all(|l| l.fences.iter().any(|f| f.id == shared))
         );
+    }
+
+    #[test]
+    fn no_save_is_handed_over_while_saves_are_held() {
+        let mut state = test_state();
+        state.mark_dirty();
+        state.saves_held = true;
+        state.save_if_dirty();
+        assert!(state.is_dirty(), "held");
+        assert!(
+            state.save_for_caller().is_none(),
+            "nothing handed over: nothing to wait for"
+        );
+        assert!(matches!(
+            state.store.load(),
+            pecofence_core::LoadOutcome::Fresh(_)
+        ));
+        state.saves_held = false;
+        assert!(state.save_and_wait("test"));
+        assert!(!state.is_dirty());
     }
 
     #[test]
@@ -4391,11 +4866,13 @@ mod tests {
         state.work_areas = vec![laptop.clone(), big.clone()];
         state.ensure_layout();
         assert_eq!(state.layout, 0);
-        // Back at the docked spots, plus the new fence, which has no spot here yet.
+        // Back at the docked spots, plus the new fence, which stays where it was made: the laptop's screen is as it was.
         let f = state.fence(first).unwrap();
         assert_eq!(f.title, "Laptop title");
         assert_eq!(f.geometry, docked[0].geometry);
-        assert_eq!(state.unplaced, vec![made]);
+        assert_eq!(state.stayed, vec![made]);
+        // The docked fences are on the big monitor: none lies on the new one.
+        assert!(state.unplaced.is_empty() && state.gives_way.is_empty());
         assert_eq!(
             state.fence(made).unwrap().geometry.monitor,
             laptop.device_path
@@ -4410,6 +4887,50 @@ mod tests {
             laptop.device_path
         );
         assert!(!state.unplaced.contains(&first));
+    }
+
+    /// Feedback #319: what is arranged on the notebook's screen while the external monitor is
+    /// connected stays when the monitor goes, and when it is back.
+    #[test]
+    fn a_screen_that_is_as_it_was_keeps_what_was_arranged_on_it() {
+        let laptop = monitor("BOE0A1B#4&1A&0&UID1", 0, 1920, 1020, 120);
+        let big = monitor("GSM7787#5&2C948443&0&UID24832", 1920, 1920, 1032, 96);
+        let mut state = state_on(vec![laptop.clone()]);
+        let first = state.fences()[0].id;
+        let alone = state.fence(first).unwrap().geometry.clone();
+        state.work_areas = vec![laptop.clone(), big.clone()];
+        state.ensure_layout();
+        assert_eq!(state.fence(first).unwrap().geometry, alone);
+        // With the monitor: a fence moved and rolled on the laptop, one made on the monitor.
+        state.unplaced.clear();
+        state.set_fence_bounds(first, rect(700, 300, 300, 40), true, 200, false, false);
+        let moved = state.fence(first).unwrap().geometry.clone();
+        let away = state
+            .new_fence("On the monitor", rect(2000, 100, 300, 200))
+            .unwrap();
+
+        state.work_areas = vec![laptop.clone()];
+        state.ensure_layout();
+        let f = state.fence(first).unwrap();
+        assert_eq!((&f.geometry, f.rolled_up), (&moved, true));
+        assert!(state.stayed.contains(&first) && state.unplaced.contains(&away));
+        // The App moves the monitor's fence to a free spot on the laptop and records it there.
+        state.unplaced.clear();
+        state.set_fence_bounds(away, rect(1200, 500, 300, 200), false, 200, false, false);
+        let parked = state.fence(away).unwrap().geometry.clone();
+
+        state.work_areas = vec![laptop.clone(), big.clone()];
+        state.ensure_layout();
+        let f = state.fence(first).unwrap();
+        assert_eq!((&f.geometry, f.rolled_up), (&moved, true));
+        assert_eq!(state.fence(away).unwrap().geometry.monitor, big.device_path);
+        // Nothing was arranged anew while the monitor was away: no fence gives way.
+        assert!(state.gives_way.is_empty() && state.unplaced.is_empty());
+
+        state.work_areas = vec![laptop];
+        state.ensure_layout();
+        assert_eq!(state.fence(away).unwrap().geometry, parked);
+        assert!(state.unplaced.is_empty());
     }
 
     /// Files from 0.1.3 kept separate fences per monitor set: the first start merges them.
@@ -4806,6 +5327,58 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// Feedback #294: a folder opened in a fence that is in 手动 order (every fence's first
+    /// order) shows its files by name, and the order shown is named so (the menu's tick,
+    /// Settings, `fence get`, the reason at a refused drag all read `shown_sort`). The
+    /// fence's own icons keep their order by hand and have it again when the folder is left.
+    #[test]
+    fn a_folder_opened_in_a_manual_fence_is_shown_by_name() {
+        let root = std::env::temp_dir().join(format!("pecofence-browse-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["file10.txt", "b.txt", "file2.txt"] {
+            std::fs::write(root.join(name), b"").unwrap();
+        }
+        let mut state = test_state();
+        let fence = state.fences()[0].id;
+        add_item(&mut state, fence, "own");
+        let shown = |state: &AppState| -> Vec<String> {
+            let f = state.fence(fence).unwrap();
+            (state.items_of(f).iter())
+                .map(|it| it.display_name.trim_end_matches(".txt").to_string())
+                .collect()
+        };
+        let f = state.fence(fence).unwrap();
+        assert_eq!(f.view.sort, SortMode::Manual);
+        assert_eq!(state.shown_sort(f), SortMode::Manual);
+        assert!(state.keeps_manual_order(f));
+
+        assert!(state.open_folder(fence, &root));
+        let f = state.fence(fence).unwrap();
+        assert_eq!(f.view.sort, SortMode::Manual);
+        assert_eq!(state.shown_sort(f), SortMode::Name);
+        assert!(!state.keeps_manual_order(f));
+        // By name as the order 「按名称」 has it: 2 before 10.
+        assert_eq!(shown(&state), ["b", "file2", "file10"]);
+        // Another order chosen there is that order.
+        state.set_sort(fence, SortMode::Size);
+        assert_eq!(
+            state.shown_sort(state.fence(fence).unwrap()),
+            SortMode::Size
+        );
+        state.set_sort(fence, SortMode::Manual);
+        assert_eq!(
+            state.shown_sort(state.fence(fence).unwrap()),
+            SortMode::Name
+        );
+
+        assert!(state.portal_up(fence));
+        let f = state.fence(fence).unwrap();
+        assert_eq!(state.shown_sort(f), SortMode::Manual);
+        assert!(state.keeps_manual_order(f));
+        assert_eq!(shown(&state), ["own"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// While the 桌面 fence shows a folder opened in it, 「移出栅栏（放回“桌面”）」, a drop on the
     /// bare desktop, a pending route and `item move` only change membership: the desktop file
     /// is never moved into that folder, and the icon is back in view after going up.
@@ -4911,6 +5484,40 @@ mod tests {
         assert!(state.refresh_portal(fence));
         assert!(!state.portal_missing(fence));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A folder on a share is not asked for by the calls the UI thread makes: its fence waits
+    /// for a listing made elsewhere and takes the names that come with it.
+    #[test]
+    fn a_fence_on_a_share_waits_for_its_listing() {
+        // No server of this name: a call that asked it would take seconds to fail.
+        let root = PathBuf::from(r"\\pecofence-test-no-server\share\folder");
+        let mut state = test_state();
+        let started = std::time::Instant::now();
+        let fence = state.new_portal_fence(&root, RECT::default()).unwrap();
+        assert!(state.portal_enter(fence, &root.join("sub")));
+        assert!(state.portal_up(fence));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(state.portal_waiting_since(fence).is_some());
+        assert!(!state.portal_missing(fence));
+        let entry = |name: &str| DesktopEntry {
+            path: root.join(name),
+            file_name: name.to_string(),
+            origin: EntryOrigin::UserDesktop,
+            is_folder: false,
+            attributes: 0x20,
+            mtime: 0,
+            size: 1,
+            created: 0,
+        };
+        let entries = vec![entry("a.txt"), entry("b.txt")];
+        let names = HashMap::from([("a.txt".to_string(), "Alpha".to_string())]);
+        assert!(state.set_portal_listing(fence, &root, entries, false, Some(names), started));
+        assert!(state.portal_waiting_since(fence).is_none());
+        let shown: Vec<&str> = (state.items_of(state.fence(fence).unwrap()).iter())
+            .map(|it| it.display_name.as_str())
+            .collect();
+        assert_eq!(shown, ["Alpha", "b"]);
     }
 
     #[test]
@@ -5029,6 +5636,37 @@ mod tests {
         let moved = add_item(&mut state, other, "1");
         assert_eq!(state.move_items(&[moved], fence), 1);
         assert_eq!(names(&state, fence), ["a", "b", "d", "c", "0", "e", "1"]);
+    }
+
+    #[test]
+    fn a_file_in_the_root_of_a_share_is_in_the_folder_a_fence_shows() {
+        let shown = Path::new(r"\\Server\Scans");
+        let in_root = Path::new(r"\\server\scans\page 1.pdf").parent().unwrap();
+        assert_ne!(in_root, shown);
+        assert_eq!(folder_key(in_root), folder_key(shown));
+        let sub = Path::new(r"\\server\scans\2026\page 1.pdf")
+            .parent()
+            .unwrap();
+        assert_eq!(
+            folder_key(sub),
+            folder_key(Path::new(r"\\server\scans\2026"))
+        );
+        assert_ne!(folder_key(sub), folder_key(shown));
+        assert_eq!(
+            folder_key(Path::new(r"C:\")),
+            folder_key(Path::new(r"c:\x.txt").parent().unwrap())
+        );
+    }
+
+    #[test]
+    fn a_name_that_ends_in_dots_or_a_space_is_shown_whole() {
+        assert_eq!(plain_file_name("notes...", false), "notes...");
+        assert_eq!(plain_file_name("notes.", false), "notes.");
+        assert_eq!(plain_file_name("notes ", false), "notes ");
+        assert_eq!(plain_file_name("notes.txt", false), "notes");
+        assert_eq!(plain_file_name("pack.tar.gz", false), "pack.tar");
+        assert_eq!(plain_file_name(".hidden", false), ".hidden");
+        assert_eq!(plain_file_name("dir.v2", true), "dir.v2");
     }
 
     #[test]
@@ -5667,6 +6305,40 @@ mod tests {
         assert_eq!(state.config.fence_of_item(0, again), routed_to);
     }
 
+    /// Feedback #283, #285: a fence made for another monitor's loose icons is a loose area
+    /// while 「桌面」 is arranged like the desktop, after 「桌面」 in the order; with Windows' own
+    /// icons shown it has no window, as 「桌面」.
+    #[test]
+    fn loose_areas_follow_the_inbox() {
+        let mut state = test_state();
+        let inbox = state.inbox_id().unwrap();
+        let other = state.fences().iter().find(|f| f.id != inbox).unwrap().id;
+        let item = add_item(&mut state, other, "loose");
+        state.set_desktop_layout(other, true);
+        state.set_desktop_layout(inbox, false);
+        assert!(state.loose_areas().is_empty(), "「桌面」 is a fence");
+        state.set_desktop_layout(inbox, true);
+        assert_eq!(state.loose_areas(), vec![inbox, other]);
+        // As a tab it is part of another window.
+        state.attach_tab(other, inbox);
+        assert_eq!(state.loose_areas(), vec![inbox]);
+        state.detach_tab(other);
+        assert_eq!(state.loose_areas(), vec![inbox, other]);
+        state.config.settings.hide_real_icons = false;
+        let hidden = state.hidden_fences();
+        assert!(hidden.contains(&inbox) && hidden.contains(&other));
+        state.config.settings.hide_real_icons = true;
+        state.set_hide_when_empty(other, true);
+        assert!(!state.hidden_fences().contains(&other), "it holds an icon");
+        state.move_items(&[item], inbox);
+        assert!(state.hidden_fences().contains(&other));
+        assert_eq!(
+            state.loose_areas(),
+            vec![inbox, other],
+            "empty, it is still there"
+        );
+    }
+
     /// Issue #39: the inbox cannot be deleted, but 为空时自动隐藏 keeps an empty one out of sight.
     /// Feedback #88: every other fence can hide the same way.
     #[test]
@@ -5742,5 +6414,40 @@ mod tests {
         assert_eq!(dir_prefix("d:\\users"), "d:\\users\\");
         assert!("d:\\users".starts_with(&dir_prefix("d:\\")));
         assert!(!"d:\\usersx".starts_with(&dir_prefix("d:\\users")));
+    }
+
+    /// GitHub #301: a start without APPDATA took the temporary folder for the configuration.
+    #[test]
+    fn the_config_folder_is_the_programs_the_variables_or_the_one_windows_names() {
+        type Found = std::result::Result<(PathBuf, shell::AppDataFrom), &'static str>;
+        let (dir, from) = config_dir_from(true, || -> Found {
+            panic!("the portable edition asks for no application data folder")
+        });
+        assert_eq!(from, FolderFrom::Portable);
+        assert_eq!(dir, portable_config_dir());
+        let roaming = PathBuf::from(r"C:\Users\a\AppData\Roaming");
+        for (found, want) in [
+            (shell::AppDataFrom::Env, FolderFrom::Env),
+            (shell::AppDataFrom::KnownFolder, FolderFrom::KnownFolder),
+        ] {
+            let (dir, from) = config_dir_from(false, || -> Found { Ok((roaming.clone(), found)) });
+            assert_eq!(dir, roaming.join("PecoFence"));
+            assert_eq!(from, want);
+        }
+    }
+
+    #[test]
+    fn without_any_application_data_folder_nothing_can_be_written_and_temp_is_not_taken() {
+        type Found = std::result::Result<(PathBuf, shell::AppDataFrom), &'static str>;
+        let (dir, from) = config_dir_from(false, || -> Found { Err("0x80070002") });
+        assert_eq!(from, FolderFrom::None);
+        assert!(!dir.starts_with(std::env::temp_dir()), "{dir:?}");
+        // No folder and no file of that name can be made, from any working directory.
+        assert!(std::fs::create_dir_all(&dir).is_err());
+        assert!(std::fs::write(dir.join("config.json"), "{}").is_err());
+        assert!(!dir.exists() && !Path::new("<no configuration folder>").exists());
+        let store = ConfigStore::new(&dir);
+        assert!(store.save(&Config::default()).is_err());
+        assert!(matches!(store.load(), LoadOutcome::Fresh(_)));
     }
 }

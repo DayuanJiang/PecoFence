@@ -43,6 +43,9 @@ pub const WM_APP_PEEK_FOCUSED: u32 = msg::WM_APP + 11;
 pub const WM_APP_SHELL_CHANGED: u32 = msg::WM_APP + 12;
 /// Posted by the worker that decoded another virtual desktop's wallpaper in advance.
 pub const WM_APP_PREWARM_DONE: u32 = msg::WM_APP + 13;
+/// A thread of the shell helper's module left something for the UI thread
+/// (`ShellHost::events`, `ShellHost::changes`).
+pub const WM_APP_SHELL_HOST: u32 = msg::WM_APP + 36;
 /// wparam 0: the live wallpaper capture worker finished; 1: the desktop came to the front;
 /// 2: fences that were hidden show again (`fences_shown_again`).
 pub const WM_APP_LIVE_WALLPAPER: u32 = msg::WM_APP + 14;
@@ -86,6 +89,16 @@ pub const WM_APP_SMART_FS: u32 = msg::WM_APP + 33;
 /// A save of the configuration failed on the saver thread (`state::saver_for`); the App takes
 /// the failure and says so on the tray.
 pub const WM_APP_SAVE_FAILED: u32 = msg::WM_APP + 23;
+/// The thread that waited for a save in an action's place is done (`App::after_save`): the
+/// action goes on.
+pub const WM_APP_AFTER_SAVE: u32 = msg::WM_APP + 46;
+/// A save of the configuration is in its file, told by the saver thread once after
+/// `state::tell_next_write` asked for it (a layout taken over from an earlier copy waits for
+/// that).
+pub const WM_APP_SAVE_WRITTEN: u32 = msg::WM_APP + 47;
+/// The graphics device of an idle rebuild is made, told by the thread that made it
+/// (`App::hand_back_gpu_memory`).
+pub const WM_APP_DEVICE_AHEAD: u32 = msg::WM_APP + 48;
 /// An icon's name box is on screen: a worker thread waited for Windows' next frame after the
 /// box was painted (`rename::notify_when_shown`), and the fence may now draw the icon without
 /// its name.
@@ -93,6 +106,16 @@ pub const WM_APP_NAME_BOX_SHOWN: u32 = msg::WM_APP + 24;
 /// A mouse press anywhere while a fence is zoomed (`fence_window/zoom.rs`; lParam the screen
 /// point, x in the low word and y in the high word).
 pub const WM_APP_ZOOM_PRESS: u32 = msg::WM_APP + 45;
+/// A worker thread has the shell's names of the icons, asked again
+/// (`App::follow_extensions_setting`, `Command::NamesListed`).
+pub const WM_APP_NAMES_LISTED: u32 = msg::WM_APP + 52;
+/// A worker thread has Explorer's answer how many of Windows' desktop icons are selected, asked
+/// at the release of a rectangle on the empty desktop (`App::ask_desktop_icons_selected`;
+/// wParam the question's number, lParam the count or -1).
+pub const WM_APP_ICONS_SELECTED: u32 = msg::WM_APP + 51;
+/// To a fence window: a worker thread has decoded the pictures of script or plugin rows that
+/// wait for them (`FenceViewState::take_script_pictures`).
+pub const WM_APP_SCRIPT_PICTURE: u32 = msg::WM_APP + 50;
 
 /// What a file drop does with the dropped paths (Explorer's Move / Copy / Create shortcut, the
 /// effect the drop target reported).
@@ -384,6 +407,9 @@ pub enum Command {
         lead: Option<ItemId>,
         x: i32,
         y: i32,
+        /// Asked for with the keyboard (the Menu key, Shift+F10): the keys that follow are
+        /// for the menu.
+        keys: bool,
     },
     RenameFence {
         fence: FenceId,
@@ -548,6 +574,12 @@ pub enum Command {
         /// The second click of a double-click: the row's `dblaction=` runs.
         double: bool,
     },
+    /// 脚本栅栏: the pictures of the new rows of `fence` that the app keeps aside are decoded
+    /// (`serial`: the number `FenceWindow::prepare_script_pictures` gave the wait).
+    ScriptPicturesReady {
+        fence: FenceId,
+        serial: u32,
+    },
     /// A script fence's content turned to light text or back (the wallpaper behind it, the
     /// theme): its light plugin's `pf.theme` follows.
     FenceInkChanged {
@@ -646,6 +678,9 @@ pub enum Command {
     TogglePeek,
     /// End the peek; the reason (a fixed text) goes to the log.
     EndPeek(&'static str),
+    /// A window of the Peek (the search box, a dimmer) lost the keyboard to a window of another
+    /// thread, which Windows does not name with the message (`App::peek_keyboard_left`).
+    PeekKeyboardLeft,
     /// A file drag out of a fence started: during a Peek the dimmer fades away while it runs.
     PeekDragStarted,
     /// That drag ended; `elsewhere`: it was dropped on another program's window, which ends a
@@ -659,8 +694,8 @@ pub enum Command {
     /// once, so its dimmer and the floating fences do not cover the question.
     PeekDropElsewhere,
     /// A mouse button went down in a fence during a Peek while the search box had the keyboard
-    /// (feedback #240): the keyboard goes to the dimmer, which hands the keys a fence uses
-    /// (Delete, F2, Ctrl+C / X / V, Enter, the arrows) on to that fence.
+    /// (feedback #240) or no window had it: the keyboard goes to the dimmer, which hands the
+    /// keys a fence uses (Delete, F2, Ctrl+C / X / V, Enter, the arrows) on to that fence.
     PeekKeysToFence,
     /// Text typed during a Peek while the search box did not have the keyboard: opens the
     /// box with it, or adds it to the box, which takes the keyboard.
@@ -706,6 +741,9 @@ pub enum Command {
     Quit(&'static str),
     /// A window was destroyed (unregister).
     WindowGone(HWND),
+    /// The browser process of Settings or of the smart fence editor (the window) ended: its
+    /// page is loaded again in the same window (`App::host_browser_gone`).
+    HostBrowserGone(HWND),
     /// The settings window became the active window (back from Windows' Startup page, say).
     SettingsActivated,
     /// A retired fence window (deleted / merged) finished fading out: destroy it now.
@@ -735,8 +773,14 @@ pub enum Command {
         fence: FenceId,
         sort: pecofence_core::SortMode,
     },
+    /// WebView2 answered the settings window or the smart fence editor (its environment, a
+    /// window's controller): `App::load_hosts` goes on.
+    BrowserStep,
     /// JSON message from the settings page.
     SettingsMessage(String),
+    /// The thread that asked the shell for the icons' names is done
+    /// (`App::follow_extensions_setting`).
+    NamesListed,
     /// JSON message from the smart fence editor's page.
     EditorMessage(String),
     /// The rating notice was clicked or went away (see `notice.rs`).

@@ -372,15 +372,20 @@ impl FenceViewState {
 
     /// `above`: where the tip's bottom edge goes when it has no room below (`Tooltip::show`).
     pub(super) fn show_tip_text_at(&mut self, text: &str, x: i32, y: i32, above: i32) {
-        if self.tip.is_none() {
+        // Windows makes the tip's font ready at the first tip of a process: both steps are timed.
+        let started = Instant::now();
+        let new_window = self.tip.is_none();
+        if new_window {
             let dark = matches!(self.theme.mode, pecofence_render::ThemeMode::Dark);
             self.tip = Tooltip::create(self.hwnd, dark)
                 .map_err(|e| tracing::warn!(error = %e, "tooltip window failed"))
                 .ok();
         }
         if let Some(t) = self.tip.as_mut() {
+            let made_ms = started.elapsed().as_secs_f32() * 1000.0;
             t.show(text, x, y, above);
-            tracing::debug!(fence = %self.fence_id, target = ?self.tip_target, "infotip shown");
+            let show_ms = started.elapsed().as_secs_f32() * 1000.0 - made_ms;
+            tracing::debug!(fence = %self.fence_id, target = ?self.tip_target, new_window, made_ms, show_ms, "infotip shown");
             self.tip_shown = true;
             self.tip_armed = false;
             window::set_timer(

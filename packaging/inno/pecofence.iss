@@ -80,6 +80,7 @@ Name: "usagestats"; Description: "{cm:SendUsageStats}"; Check: IsFirstInstall
 [Files]
 ; Explicit payload: never collect config, caches or arbitrary files from a checkout.
 Source: "{#PayloadDir}\pecofence-watchdog.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\pecofence-shell.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\pecofence-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion

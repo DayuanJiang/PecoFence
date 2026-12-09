@@ -98,10 +98,11 @@ fn test_feed() -> bool {
 
 /// The release page in the browser (the ZIP edition's download, 「查看新功能」).
 fn open_release_page(page: &str) {
-    match shell::shell_execute(Path::new(page), None, None) {
-        Ok(_) => tracing::info!(page, "update: release page opened"),
+    let shown = page.to_string();
+    super::items::open_detached(page, None, "release page", move |opened| match opened {
+        Ok(_) => tracing::info!(page = shown, "update: release page opened"),
         Err(e) => tracing::warn!(error = %e, "opening the release page failed"),
-    }
+    });
 }
 const MAX_SETUP_BYTES: usize = 64 * 1024 * 1024;
 /// How long the new exe of a zip may take to start once and end (antivirus reads it first).
@@ -544,8 +545,10 @@ impl App {
             Some(_) => {
                 release.zip.is_some()
                     && program_dir().is_some_and(|dir| {
-                        let local = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
-                        !zip_update::winget_copy(&dir, Path::new(&local))
+                        let local = shell::local_app_data()
+                            .map(|(dir, _)| dir)
+                            .unwrap_or_default();
+                        !zip_update::winget_copy(&dir, &local)
                     })
             }
             None => false,
@@ -1107,14 +1110,22 @@ impl App {
         }
     }
 
-    /// Hands over to setup and exits. `/UPDATE=` lists this process and its watchdogs: setup
-    /// waits for them before its running-app check and starts PecoFence again when done.
+    /// Hands over to setup and exits. `/UPDATE=` lists this process, its watchdogs and the
+    /// processes of the shell helper (the menu helper, an open 属性 window: they end when this
+    /// process has, and hold `pecofence-shell.exe` until then): setup waits for them before
+    /// its running-app check and starts PecoFence again when done.
     fn start_setup(&mut self, setup: &Path) -> std::result::Result<(), String> {
         let mut wait = vec![pecofence_platform::process::current_pid()];
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
             a.settle_watchdog(true);
             wait.extend_from_slice(a.watchdog_pids());
         }
+        let helpers = self.shell_host.borrow().process_ids();
+        tracing::info!(
+            helpers = helpers.len(),
+            "update: setup also waits for the shell helper's processes"
+        );
+        wait.extend(helpers);
         let wait: Vec<String> = wait.iter().map(u32::to_string).collect();
         std::process::Command::new(setup)
             .args(["/SP-", "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])

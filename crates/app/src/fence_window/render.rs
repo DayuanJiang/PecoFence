@@ -1311,7 +1311,7 @@ impl FenceViewState {
     /// so the moving bottom edge only reveals or conceals finished pixels. Liquid Glass
     /// instead follows the curved bottom bezel each frame. Returns whether the crop changed.
     pub(super) fn update_backdrop(&mut self) -> bool {
-        let r = window::window_rect(self.hwnd);
+        let r = self.shown_rect();
         self.update_backdrop_at(r)
     }
 
@@ -1913,6 +1913,11 @@ impl FenceViewState {
     /// than twice that on screen. The last 40 pictures are kept (a list of pictures shows that many at once).
     /// A plugin's picture (`plugin`) is read only when it is at most 20 MB and 4096 pixels on a
     /// side; `blur` keeps it blurred (a plugin row's `blur`).
+    ///
+    /// Decoded here, in the draw, only when it is not there yet: a small file always is
+    /// (`IN_DRAW_BYTES`), a bigger one when the rows did not wait for it
+    /// (`prepare_script_pictures`: another tab's rows, another display scale, a file changed
+    /// since).
     fn script_image_key(
         &mut self,
         path: &str,
@@ -1921,69 +1926,226 @@ impl FenceViewState {
         plugin: bool,
         blur: bool,
     ) -> String {
-        use pecofence_plugin_host::view::{MAX_IMAGE_BYTES, MAX_IMAGE_SIDE};
-        const KEPT: usize = 40;
-        let bound = ((height_dip * scale).ceil() as u32 * 2).clamp(64, 1024);
-        // A picture comes from this computer's own disks: a share or a mapped network drive is
-        // not even asked whether the file is there (that already signs in to the server, with
-        // no click, and the fence would wait for a slow one at every draw).
-        let place = pecofence_platform::shell::drive_kind(std::path::Path::new(path));
-        let network = !matches!(place, "fixed" | "removable" | "ramdisk");
-        let stamp = if network {
-            None
-        } else {
-            std::fs::metadata(path).ok()
+        let p = ScriptPicture::of(path, height_dip, scale, blur);
+        if self.script_images.iter().any(|(k, _)| *k == p.key) {
+            return p.key;
         }
-        .and_then(|m| Some((m.modified().ok()?, m.len())))
-        .and_then(|(t, len)| Some((t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs(), len)))
-        .unwrap_or_default();
-        let key = format!("scriptimg:{path}|{}|{}|{bound}|{blur}", stamp.0, stamp.1);
-        if self.script_images.iter().any(|(k, _)| *k == key) {
-            return key;
-        }
-        let decoded = if network {
+        let began = Instant::now();
+        let image = if p.network() {
+            let place = p.place;
             tracing::warn!(
                 place,
                 "script fence picture not on this computer's disks: not read"
             );
             None
-        } else if plugin && stamp.1 > MAX_IMAGE_BYTES {
-            tracing::warn!(bytes = stamp.1, path, "plugin picture over 20 MB: not read");
+        } else if p.too_big(plugin) {
+            tracing::warn!(
+                bytes = p.file_bytes,
+                path,
+                "plugin picture over 20 MB: not read"
+            );
             None
         } else {
-            let file = std::path::Path::new(path);
-            let decoded = if plugin {
-                pecofence_platform::wallpaper::decode_scaled_within(
-                    file,
-                    bound,
-                    bound,
-                    MAX_IMAGE_SIDE,
-                )
-            } else {
-                pecofence_platform::wallpaper::decode_scaled(file, bound, bound)
-            };
-            decoded
-                .map(|d| {
-                    let mut image = Image {
-                        width: d.width,
-                        height: d.height,
-                        bgra: d.bgra,
-                    };
-                    // Decoded at up to twice its size on screen: the blur is as wide there.
-                    if blur {
-                        image.blur(8.0 * scale);
-                    }
-                    image
-                })
-                .map_err(|e| tracing::warn!(error = %e, path, plugin, "script fence picture not decoded (a plugin's: past 4096 pixels on a side, or not a picture)"))
-                .ok()
+            let mut image = decode_script_picture(path, p.bound, plugin);
+            // Decoded at up to twice its size on screen: the blur is as wide there.
+            if blur && let Some(image) = image.as_mut() {
+                image.blur(8.0 * scale);
+            }
+            if p.file_bytes > IN_DRAW_BYTES {
+                tracing::debug!(
+                    ms = (began.elapsed().as_secs_f64() * 10_000.0).round() / 10.0,
+                    file_bytes = p.file_bytes,
+                    bound = p.bound,
+                    plugin,
+                    blur,
+                    "script fence picture decoded in the draw: the rows did not wait for it (another tab's rows, another scale, a file changed since)"
+                );
+            }
+            image
         };
-        self.script_images.push((key.clone(), decoded));
+        self.keep_script_picture(p.key.clone(), image);
+        p.key
+    }
+
+    /// Keeps a decoded picture (None: it cannot be shown) with the last 40.
+    fn keep_script_picture(&mut self, key: String, image: Option<Image>) {
+        const KEPT: usize = 40;
+        self.script_images.push((key, image));
         while self.script_images.len() > KEPT {
             let (old, _) = self.script_images.remove(0);
             self.bitmaps.borrow_mut().remove(&old);
         }
-        key
+    }
+
+    /// Before new rows of fence `fence` are shown (`App::hold_rows`): the pictures the draw
+    /// would decode, the ones of files over `IN_DRAW_BYTES` that are not decoded yet, go to
+    /// a worker thread, a blurred one with its sharp form (the draw wants that one under the
+    /// pointer). Some: they are on their way, and `Command::ScriptPicturesReady` with this
+    /// number follows when all of them are there; None: there is nothing to wait for. At the
+    /// draw a photo of 1 MB took 11 to 17 ms and one of 20 MB 104 to 192 ms on a test box,
+    /// with the fences standing still.
+    pub(super) fn prepare_script_pictures(
+        &mut self,
+        fence: FenceId,
+        rows: &[ScriptRowView],
+    ) -> Option<u32> {
+        let scale = self.scale();
+        // One job per file and size, with the keys wanted of it (the sharp picture, the
+        // blurred one).
+        let mut jobs: Vec<PictureJob> = Vec::new();
+        let mut keys: Vec<String> = Vec::new();
+        let mut want = |path: &str, height: f32, plugin: bool, blur: bool| {
+            for blurred in [false, true] {
+                if blurred && !blur {
+                    continue;
+                }
+                let p = ScriptPicture::of(path, height, scale, blurred);
+                if p.network()
+                    || p.too_big(plugin)
+                    || p.file_bytes <= IN_DRAW_BYTES
+                    || keys.contains(&p.key)
+                    || self.script_images.iter().any(|(k, _)| *k == p.key)
+                {
+                    continue;
+                }
+                keys.push(p.key.clone());
+                // A worker of rows that waited before has it already.
+                if self.script_decoding.contains(&p.key) {
+                    continue;
+                }
+                self.script_decoding.push(p.key.clone());
+                let same = jobs
+                    .iter_mut()
+                    .find(|j| j.path == path && j.bound == p.bound && j.plugin == plugin);
+                match same {
+                    Some(job) => job.keys.push((p.key, blurred)),
+                    None => jobs.push(PictureJob {
+                        path: path.to_string(),
+                        bound: p.bound,
+                        plugin,
+                        file_bytes: p.file_bytes,
+                        keys: vec![(p.key, blurred)],
+                    }),
+                }
+            }
+        };
+        // The pictures as `draw_script_rows` asks for them.
+        for r in rows {
+            if let Some(path) = r.image.as_deref() {
+                want(path, r.image_height, r.plugin, r.blur);
+            }
+            for cell in &r.cells {
+                if let Some(path) = cell.image.as_deref() {
+                    want(path, cell.image_height, r.plugin, cell.blur);
+                }
+            }
+            for step in r.canvas.as_ref().map_or(&[][..], |c| &c.draw[..]) {
+                if let Some(path) = step.image.as_deref() {
+                    let h = step.at.get(3).copied().unwrap_or(256.0).clamp(8.0, 2000.0);
+                    want(path, h, true, false);
+                }
+            }
+        }
+        if keys.is_empty() {
+            self.script_wanted = None;
+            return None;
+        }
+        if !jobs.is_empty() {
+            let (to, tell) = (
+                self.script_decoded.clone(),
+                self.poster(WM_APP_SCRIPT_PICTURE, 0),
+            );
+            let work = jobs.clone();
+            let spawned = std::thread::Builder::new()
+                .name("pecofence-row-picture".into())
+                .spawn(move || {
+                    let began = Instant::now();
+                    let _com = pecofence_platform::com::MtaGuard::init();
+                    for job in work {
+                        let one = Instant::now();
+                        let sharp = decode_script_picture(&job.path, job.bound, job.plugin);
+                        let made: Vec<(String, Option<Image>)> = job
+                            .keys
+                            .into_iter()
+                            .map(|(key, blurred)| {
+                                let mut image = sharp.clone();
+                                if blurred && let Some(image) = image.as_mut() {
+                                    image.blur(8.0 * scale);
+                                }
+                                (key, image)
+                            })
+                            .collect();
+                        tracing::debug!(
+                            ms = (one.elapsed().as_secs_f64() * 10_000.0).round() / 10.0,
+                            file_bytes = job.file_bytes,
+                            bound = job.bound,
+                            plugin = job.plugin,
+                            forms = made.len(),
+                            ok = sharp.is_some(),
+                            "script fence picture decoded on a worker thread"
+                        );
+                        if let Ok(mut done) = to.lock() {
+                            done.extend(made);
+                        }
+                    }
+                    tracing::debug!(
+                        ms = (began.elapsed().as_secs_f64() * 10_000.0).round() / 10.0,
+                        "script fence pictures: the worker thread is through; the window is told"
+                    );
+                    tell();
+                });
+            if let Err(e) = spawned {
+                tracing::warn!(error = %e, "script fence pictures: no thread to decode them; the rows are shown now, their pictures decoded in the draw");
+                self.script_decoding
+                    .retain(|k| !jobs.iter().any(|j| j.keys.iter().any(|(key, _)| key == k)));
+                self.script_wanted = None;
+                return None;
+            }
+        }
+        self.script_serial = self.script_serial.wrapping_add(1);
+        tracing::debug!(
+            %fence,
+            serial = self.script_serial,
+            pictures = keys.len(),
+            files = jobs.len(),
+            "script fence: a worker thread decodes the pictures of the new rows; the app is told when they are all there"
+        );
+        self.script_wanted = Some((fence, self.script_serial, keys));
+        Some(self.script_serial)
+    }
+
+    /// `WM_APP_SCRIPT_PICTURE`: a worker thread is through with its pictures: they are kept, and
+    /// once every picture the app waits for is there it is told (`Command::ScriptPicturesReady`).
+    pub(super) fn take_script_pictures(&mut self) {
+        let pictures = match self.script_decoded.lock() {
+            Ok(mut done) => std::mem::take(&mut *done),
+            Err(_) => Vec::new(),
+        };
+        for (key, image) in pictures {
+            self.script_decoding.retain(|k| *k != key);
+            self.keep_script_picture(key, image);
+        }
+        let Some((fence, serial, keys)) = &self.script_wanted else {
+            return;
+        };
+        let missing = keys
+            .iter()
+            .filter(|k| !self.script_images.iter().any(|(c, _)| c == *k))
+            .count();
+        tracing::debug!(
+            %fence,
+            serial,
+            pictures = keys.len(),
+            missing,
+            "script fence pictures: are all the pictures the new rows wait for decoded (the app is told when none is missing)"
+        );
+        if missing == 0 {
+            self.queue.push(Command::ScriptPicturesReady {
+                fence: *fence,
+                serial: *serial,
+            });
+            self.script_wanted = None;
+        }
     }
 
     /// 脚本栅栏: the script's output lines and the footer in place of items, scrolled as the
@@ -3490,6 +3652,92 @@ pub(super) fn group_header_draws(
             text: bucket_caption(h.bucket),
         })
         .collect()
+}
+
+/// A picture of a script or plugin row whose file is at most this big is decoded in the draw
+/// (an icon took 0.4 to 0.6 ms on a test box); a bigger one on a worker thread before its
+/// rows are shown (`FenceViewState::prepare_script_pictures`).
+const IN_DRAW_BYTES: u64 = 64 * 1024;
+
+/// What is known of a row's picture before it is decoded.
+struct ScriptPicture {
+    /// The path, the file's time and size, the size it is decoded to and whether blurred.
+    key: String,
+    /// The side it is decoded to at most, in pixels.
+    bound: u32,
+    file_bytes: u64,
+    /// `shell::drive_kind` of the path.
+    place: &'static str,
+}
+
+impl ScriptPicture {
+    fn of(path: &str, height_dip: f32, scale: f32, blur: bool) -> Self {
+        let bound = ((height_dip * scale).ceil() as u32 * 2).clamp(64, 1024);
+        let place = pecofence_platform::shell::drive_kind(std::path::Path::new(path));
+        let mut picture = Self {
+            key: String::new(),
+            bound,
+            file_bytes: 0,
+            place,
+        };
+        let stamp = if picture.network() {
+            None
+        } else {
+            std::fs::metadata(path).ok()
+        }
+        .and_then(|m| Some((m.modified().ok()?, m.len())))
+        .and_then(|(t, len)| Some((t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs(), len)))
+        .unwrap_or_default();
+        picture.file_bytes = stamp.1;
+        picture.key = format!("scriptimg:{path}|{}|{}|{bound}|{blur}", stamp.0, stamp.1);
+        picture
+    }
+
+    /// A picture comes from this computer's own disks: a share or a mapped network drive is
+    /// not even asked whether the file is there (that already signs in to the server, with
+    /// no click, and the fence would wait for a slow one at every draw).
+    fn network(&self) -> bool {
+        !matches!(self.place, "fixed" | "removable" | "ramdisk")
+    }
+
+    /// A plugin's picture of more than 20 MB is not read.
+    fn too_big(&self, plugin: bool) -> bool {
+        plugin && self.file_bytes > pecofence_plugin_host::view::MAX_IMAGE_BYTES
+    }
+}
+
+/// The pictures a worker thread makes of one file at one size: their keys, and whether each
+/// is the blurred form.
+#[derive(Clone)]
+struct PictureJob {
+    path: String,
+    bound: u32,
+    plugin: bool,
+    file_bytes: u64,
+    keys: Vec<(String, bool)>,
+}
+
+/// Decodes a row's picture, on the UI thread in a draw or on a worker thread.
+fn decode_script_picture(path: &str, bound: u32, plugin: bool) -> Option<Image> {
+    let file = std::path::Path::new(path);
+    let decoded = if plugin {
+        pecofence_platform::wallpaper::decode_scaled_within(
+            file,
+            bound,
+            bound,
+            pecofence_plugin_host::view::MAX_IMAGE_SIDE,
+        )
+    } else {
+        pecofence_platform::wallpaper::decode_scaled(file, bound, bound)
+    };
+    decoded
+        .map(|d| Image {
+            width: d.width,
+            height: d.height,
+            bgra: d.bgra,
+        })
+        .map_err(|e| tracing::warn!(error = %e, path, plugin, "script fence picture not decoded (a plugin's: past 4096 pixels on a side, or not a picture)"))
+        .ok()
 }
 
 #[cfg(test)]

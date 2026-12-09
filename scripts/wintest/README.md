@@ -11,7 +11,8 @@ scripts/wintest/box.sh down ec2-2              # stop the box when the round is 
 ```
 
 `run.sh` takes a box (`--box ec2-2`, default the first free one), copies the build and the files
-in `--extra DIR` only when they changed, checks every steps file for parse errors and for
+in `--extra DIR` only when they changed, switches Windows' developer mode on for the run with
+`--devmode` (and back as it was at the end), checks every steps file for parse errors and for
 functions that a PowerShell alias would shadow, then runs one job per steps file in pf's desktop
 session with a fresh `C:\pf\run` and fresh PecoFence data; what a job creates on pf's desktop is
 removed when it ends (a job that times out leaves its files). Output:
@@ -32,6 +33,7 @@ the screenshots of failed checks first; the others are for reports and visual ch
 ```bash
 scripts/wintest/build.sh && scripts/wintest/build.sh --debug
 scripts/wintest/installers.sh                  # old-setup.exe, new-setup.exe, portable.zip of a CI run
+scripts/wintest/last-release.sh                # the last release's ZIP into target/wintest-shellext/last-release, for the steps that compare with it (menu-rows; suite.sh fetches it when it is missing)
 scripts/wintest/suite.sh --installers <the folder it printed>          # about 25 min on three boxes
 scripts/wintest/suite.sh --only 'tabs|rolled' --bin <older release>    # a few lines, another build
 scripts/wintest/suite.sh --fleet 48                                    # the whole suite in 18 min on boxes made for this run
@@ -48,7 +50,7 @@ With `--fleet N` the run launches N boxes from the image (see "The boxes"), uses
 terminates them at the end; AWS bills them by the second, so more boxes cost about the same and
 the run ends sooner (2026-12-01, 359 lines: 48 boxes 18 minutes and 6.50 USD, 24 boxes 28 minutes
 and 5.10 USD; from about 60 boxes on the longest line, 10.6 minutes, sets the time). A line that
-fails on a fleet box runs once more there at once and shows as `name~2` in the table. The longest job comes first: by the seconds each line took in the last whole
+fails on a fleet box runs once more there at once and shows as `name~2` in the table. On fleet boxes `suite.sh` also passes `--var GuardStartMs=2000`: the guard's limit for PecoFence's own start is 1 s, and the first start on a box fresh from the image took 1.46 s once, since its disk fills from the image as it is read (give the same to `run.sh` on a box taken with `box.sh fleet`). The longest job comes first: by the seconds each line took in the last whole
 run (`suite-seconds.txt`), or by the minutes in `suite.txt` for a line that is not in there yet.
 After a whole run, refresh it: `cut -f1,3 <out>/times | sort > scripts/wintest/suite-seconds.txt`.
 `installers.sh` downloads the build under test from a CI run (default: the latest green run on
@@ -185,6 +187,18 @@ Check 'new-note opens the editor' ($ed -ne [IntPtr]::Zero) "editor=$ed"
   state helpers read that copy; setup and uninstall by their buttons (`Wizard`, `Uninstall`,
   `SilentSetup`, `SilentUninstall`, `ClickButton`, `SetupBoxes`), the tray (`TrayIconRect`,
   `TrayMenu`, `TrayPick`), `CloseNotice`. `tests/holdout-*.ps1` show all of them in use.
+- The module guard (modguard.ps1): no code of another program runs inside `pecofence.exe`. The
+  modules of every running `pecofence.exe` are listed after each start, at each check, at the end
+  of each case, at each quit and at the end of the job, and the job fails on a module that is
+  neither PecoFence's own (in its folder), nor Windows' own (under `%SystemRoot%` with a valid
+  signature of Microsoft's; the path comes first), nor on the short list in the file (the
+  WebView2 runtime, the graphics driver's libraries, the capture library of NVIDIA's overlay,
+  Windows Defender, an input method registered with Windows). `pecofence-shell.exe` is not looked at: other programs' menu extensions and
+  property pages belong there. The finding names the module, its company and signer, the check at
+  which it was first seen and, where PecoFence's log has `shell extension loaded module=… by=…`,
+  the operation; `logs/modules.tsv` of the job has every module that is neither PecoFence's nor
+  Windows'. `run.sh --var ModGuard=0` switches it off; a steps file that brings such code in on
+  purpose says why in `$PfAllowModules`.
 - At the end of every job the app logs are checked for ERROR and panic lines (set
   `$PfAllowLogErrors = $true` when a test causes them on purpose); a job without any app log
   says so in `job.log` instead.
@@ -209,10 +223,55 @@ Check 'new-note opens the editor' ($ed -ne [IntPtr]::Zero) "editor=$ed"
 - Another program's shell extension inside PecoFence: `build.sh` also builds
   `tools/shellext-fault` into `target/wintest-shellext`, a menu handler and copy hook that writes
   every call to `calls.log` beside the DLL and faults in the entry point named in `fault.txt`
-  (or, with `<entry> hang`, never returns from it), only inside pecofence.exe.
+  (or, with `<entry> hang`, never returns from it), only inside pecofence.exe and its shell
+  helper pecofence-shell.exe, where other programs' menu extensions and property sheet pages
+  run. More switches (a slow call, a submenu that fills late, an entry it draws, a print to
+  standard output, a message box) are in the header of `tools/shellext-fault/src/lib.rs`.
   `tests/shellext-fault.ps1` (`--extra target/wintest-shellext`)
   registers it for pf alone and removes it again; copy its `ExtRegister` / `ExtArm` for another
-  test of that kind.
+  test of that kind. `tests/shellhost-fault.ps1` has every entry point, crash and hang, by every
+  way to a menu: PecoFence stays the same process in each.
+- Real programs' extensions, for every release test: `tests/real-programs.sh <box> install` puts twelve
+  real programs onto a box of your own (`box.sh fleet 1`; the list with versions and addresses is
+  `assets/real-programs/installers.txt`, the Administrator's part `assets/real-programs/setup.ps1`),
+  `... remove` takes them off again. `tests/real-programs.ps1` writes the icon menus of nine kinds
+  of icon down row by row with every submenu, runs one entry of each program and reads the pages of
+  属性; run it with the last release as `--bin` and with the build under test, and
+  `real-programs-compare.py <old>/real-programs <new>/real-programs` lists every difference, program
+  by program. `tests/real-programs-ops.ps1` does one operation at a time and has the module guard say
+  which of them brings another program's code into `pecofence.exe`. Both are `manual` lines of the
+  suite. Baidu Netdisk's download address answers the boxes with an empty file more often than not:
+  the wrapper then fetches that installer on the dev box, copies it over and installs it alone.
+- A packaged program's menu command (the kind Windows 11 programs register in their package,
+  which Windows asks for its state in another way than a classic menu extension): the same DLL
+  has one, `PF command test`, and `build.sh` puts its package manifest beside it
+  (`tools/shellext-fault/package/AppxManifest.xml`). `tests/packaged-command.ps1` registers
+  the folder as a loose package for pf (`Add-AppxPackage -Register`) and removes it again;
+  `command.txt` beside the DLL says how the command answers (there, refuses the quick
+  question, answers late). Registering a loose package needs developer mode, a machine setting
+  pf may not change: run such steps with `run.sh --devmode` (`run-hyperv.sh --devmode` in a
+  guest). Windows takes a new package's commands in over the next ten seconds or so; until
+  then a menu can lack the row without the command having been asked.
+- A file's open kept waiting, as an antivirus or a busy disk keeps it: `assets\hold-open.ps1` takes
+  an exclusive oplock on the file and lets it go a given time after another program opened the
+  file, so that open takes that long (`tests/device-held.ps1`: the program's own exe file, which
+  Windows opens for every graphics device; `tests/first-text-held.ps1`: Windows' font fallback
+  data; `tests/start-held.ps1`: a new shortcut or internet shortcut on the desktop and the
+  wallpaper, which a start reads; a file on the desktop is held a few seconds after it was
+  written, when Explorer has looked at it). The oplock is given only while nobody else has the file open. A file of Windows that many
+  programs keep open is reached through a copy: `tests/first-text-held.sh` starts an
+  Administrator's helper beside the job that points Windows at the copy and back. Such a helper
+  runs from `C:\pf`, started by a command that does not name `C:\pf\kit\assets`: every job
+  begins by ending the script hosts whose command line names a file of that folder (leftovers of
+  earlier jobs).
+- What a start reads from the disk through page faults: `hf-trace.sh <box> <bin dir> <out dir>
+  <steps.ps1>` restarts the box, records the kernel's hard page faults with file names while the
+  steps run as the first job, and prints which files pecofence.exe's threads read and how long
+  each read waited (`hf-analyze.py`). A stall inside drawing or text code right after a start
+  has no telling stack: the thread stands in ordinary code of d2d1, dwrite or d3d10warp while a
+  page of it is read. The boxes run Windows Server, which reads nothing ahead for a program (no
+  Prefetch), so such reads fall on the first use here; a PC with Windows 10 or 11 reads them at
+  the program's start.
 - An RDP session starts with Windows' client-area animations off, so PecoFence snaps where a
   normal desktop animates: switch them on in the steps when a test is about animation.
 - pf's Explorer shows icons only, never thumbnails (IconsOnly=1): switch it off for a thumbnail
@@ -306,13 +365,34 @@ The guest runner:
   the secure desktop);
 - runs one PFJob job per steps file, with the kit's `ctl.ps1 reset` before each, and packs
   `C:\pf\run` as `run.sh` does;
+- between two steps files takes `@restart`, a cold boot (the guest shut down and started again;
+  the job after it is started by pf's sign-in itself, a logon trigger of PFJob, as a program
+  that starts with Windows is: PowerShell Direct answers only half a minute later), and
+  `@signin`, pf's password typed at the sign-in screen through Hyper-V's keyboard after steps
+  that ended with `shutdown /l` (`tests/signout-icons.ps1`, `tests/cold-boot-first.ps1`); steps
+  that restart the guest themselves (`shutdown /r /t 0`) need neither;
+- with `--scale 150` sets the scale of pf's desktop before the first job (a restart), with
+  `--uac` presses Esc at every UAC prompt the steps announce, as `uac.sh answer` does on a box
+  (the suite's `uac` lines);
+- turns Windows Security's and OneDrive's notices off for pf and ends OneDrive (a guest restored
+  from a checkpoint says "Update virus protection", OneDrive "Turn On Windows Backup" a few
+  minutes after a start, both over the corner where the steps read PecoFence's notices, and
+  their window closes the taskbar's flyout of hidden icons before a click on PecoFence's icon
+  lands); between jobs it also ends Task Manager, which runs elevated there (pf is an
+  administrator) and which the steps that started it cannot close;
+- takes the age limit off pf's password when no PowerShell Direct session comes (it expires 42
+  days after it was set, and the guest then stops at the sign-in screen): `Copy-VMFile`, which
+  needs no account, puts a start-up script of the local Group Policy there, two restarts, about
+  a minute; the checkpoint restore undoes it and the guest's disk stays as it was;
 - turns the guest off, restores the checkpoint and the video settings and deletes the checkpoint.
 
 All steps files take about 30 minutes in one guest; a Win11 and a Win10 guest can run at the same
 time (keep at most four guests running across sessions). Where the guests differ from the EC2 box:
 they are no Remote Desktop session (the feedback form's "remote desktop" fact), pf is an
 administrator there (no UAC prompt for the Public Desktop), and Windows 10 keeps the tray icon in
-the overflow window, which `TrayPick` does not open yet. Windows 10 also reports the desktop
+the overflow window, which `TrayPick` does not open yet (the three tray checks of `explorer-icons`
+fail there for that). A guest has OneDrive: its `FileSyncShell64.dll` comes into `pecofence.exe`
+with Windows' folder dialog, which the module guard reports (`plugin-question-looks`). Windows 10 also reports the desktop
 coming to the front late or not at all now and then: a step that clicks the desktop and acts at
 once can see that.
 
@@ -341,6 +421,31 @@ the image as it is read, about 65 MB/s, which made the first start of every prog
 of 359 lines fail the first time on 48 boxes; with the files read ahead it was 10, as on boxes
 that had been stopped. `dialog-jump-old` still fails the first time on every fleet box (its
 property sheet comes late) and passes the second time.
+
+A box keeps the versions of its image for a whole run. At its first call after each start of a box,
+`box.sh up` switches Edge's updater and Windows' automatic update off (`boot.ps1`: the updater's two
+scheduled tasks and two services, and the policies for Windows Update and for the Store's apps) and has
+Windows Defender take its security intelligence update, before the first job (from Microsoft's server
+directly: those policies refuse Windows Update at every later start of the box; asked again while an
+update that Defender started by itself is running). Defender's "block at
+first sight" is switched off with them: with it a file Defender's cloud has not seen can wait up to
+10 s for the cloud at its first run, under Windows Security's notice "Security scan required" in the
+corner of the screen, where the checks look (it covered the window under test in four jobs on
+2026-12-07, on standing boxes). Left to itself a box
+just launched replaces Edge and the WebView2 runtime four to seven minutes after its start and installs
+Windows components for a quarter of an hour, in the middle of the lines. Two things follow:
+
+- The WebView2 runtime under test is the image's. `box.sh webview <name>` prints it and its age
+  ("WebView2 runtime 158.0.4370.45, built 2026-11-25, 12 days ago"). Before a release, and whenever it
+  is weeks old, make the image again with the current one: on a box of your own (`box.sh fleet 1`),
+  `WINTEST_UPDATES=on scripts/wintest/box.sh up <name>` puts the updaters back,
+  `box.sh ssh <name> "Get-ScheduledTask -TaskName 'MicrosoftEdgeUpdateTaskMachineUA*' | Start-ScheduledTask"`
+  starts Edge's; when `box.sh webview <name>` shows the new version and no longer says that the updater
+  is installing (three to six minutes: it replaces Edge as well), `box.sh image <name>`.
+- The release test's install pass runs with Windows' own behaviour, updates on, since that is what a
+  person's PC does: `WINTEST_UPDATES=on scripts/wintest/suite.sh --installers <folder> --fleet 3`.
+  With `WINTEST_UPDATES=on`, `up` leaves the updaters and Defender's block at first sight as Windows has
+  them, and switches them on again on a box that had them off.
 
 Private settings live outside the repo in `~/.config/pecofence-wintest/`: `config.sh` (pf's
 password, AMI, subnet, security group, `WINTEST_IMAGE`, `WINTEST_TAGS` for more tags on what a

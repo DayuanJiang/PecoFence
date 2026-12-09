@@ -684,14 +684,19 @@ impl App {
                 usize::from(back)
             }
             UndoStep::SpillFence { fence, items } => {
-                // The icons still in it go back to 「桌面」 (past its edge again, with the mark).
+                // The icons still in it go back to the loose icons of its monitor (past the edge
+                // again, with the mark).
+                let middle = (self.fences.get(&fence))
+                    .map(|w| w.rect())
+                    .map(|r| ((r.left + r.right) / 2, (r.top + r.bottom) / 2));
+                let desk = middle.and_then(|pt| self.loose_area_at(pt));
                 let inside: HashSet<ItemId> = self
                     .state
                     .fence(fence)
                     .map(|f| f.items.iter().map(|r| r.item_id).collect())
                     .unwrap_or_default();
                 let back: Vec<ItemId> = items.into_iter().filter(|i| inside.contains(i)).collect();
-                let moved = match self.state.inbox_id() {
+                let moved = match desk.or(self.state.inbox_id()) {
                     Some(inbox) if !back.is_empty() => self.move_items_unrecorded(&back, inbox),
                     _ => 0,
                 };

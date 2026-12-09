@@ -177,7 +177,9 @@ pub const RAW_BASE: &str = "https://raw.githubusercontent.com/";
 pub fn store_notes_url(raw_base: &str, version: &str, ui_language: &str) -> Option<String> {
     let file = match ui_language {
         "en" => "en-US",
-        "zh-CN" | "zh-TW" | "ja" | "ko" | "de" | "fr" | "es" | "it" | "pt-BR" | "ru" => ui_language,
+        "zh-CN" | "zh-TW" | "ja" | "ko" | "de" | "fr" | "es" | "it" | "pt-BR" | "ru" | "tr" => {
+            ui_language
+        }
         _ => return None,
     };
     Some(format!(
@@ -583,5 +585,37 @@ mod tests {
             )
         );
         assert_eq!(store_notes_url(RAW_BASE, "0.3.3", "system"), None);
+        assert_eq!(
+            store_notes_url(RAW_BASE, "0.5.6", "tr").as_deref(),
+            Some(
+                "https://raw.githubusercontent.com/DayuanJiang/PecoFence/v0.5.6/docs/store/v2-i18n/tr.json"
+            )
+        );
+    }
+
+    /// Every display language has Store notes the update card can read: a language added to
+    /// `i18n::SUPPORTED` without its place in `store_notes_url`, or without its file in
+    /// `docs/store/v2-i18n`, showed the card's general sentence (Turkish, before 0.5.6 went out).
+    #[test]
+    fn every_display_language_has_store_notes_with_a_first_line() {
+        let folder =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/store/v2-i18n");
+        for &language in crate::i18n::SUPPORTED {
+            let tag = language.tag();
+            let url = store_notes_url(RAW_BASE, "0.5.6", tag)
+                .unwrap_or_else(|| panic!("no Store notes address for {tag}"));
+            let name = url.rsplit('/').next().unwrap();
+            // The files are read where the sources are (the dev box, CI); the test boxes get
+            // the test programs alone, and there the addresses above are the whole check.
+            if !folder.is_dir() {
+                continue;
+            }
+            let json = std::fs::read_to_string(folder.join(name))
+                .unwrap_or_else(|e| panic!("docs/store/v2-i18n/{name}: {e}"));
+            assert!(
+                store_notes_line(&json).is_some(),
+                "docs/store/v2-i18n/{name} has no first line under its heading"
+            );
+        }
     }
 }

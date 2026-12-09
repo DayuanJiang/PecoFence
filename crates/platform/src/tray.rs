@@ -3,7 +3,9 @@
 use crate::bindings::*;
 use crate::wide::to_wide;
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 use windows_core::{Error, PCSTR, PCWSTR, Result};
 
@@ -14,14 +16,21 @@ windows_core::link!("user32.dll" "system" fn EndMenu() -> windows_core::BOOL);
 const MFT_RADIOCHECK: u32 = 0x200;
 windows_core::link!("user32.dll" "system" fn GetSubMenu(hmenu: HMENU, npos: i32) -> HMENU);
 windows_core::link!("user32.dll" "system" fn InsertMenuW(hmenu: HMENU, uposition: u32, uflags: u32, uidnewitem: usize, lpnewitem: PCWSTR) -> windows_core::BOOL);
+windows_core::link!("user32.dll" "system" fn IsMenu(hmenu: HMENU) -> windows_core::BOOL);
 
 /// Microseconds spent in [`PopupMenu`]s so far (`TrackPopupMenuEx` waits for the user).
 static MENU_TIME_US: AtomicU64 = AtomicU64::new(0);
 
 /// How long this process has waited in popup menus so far, so code timed around one can leave
-/// the user's time in it out.
+/// the user's time in it out. The other waits that go on handling this thread's messages
+/// count with them (`window::pumping`: a question box, Windows' file and colour dialogs).
 pub fn time_in_menus() -> Duration {
     Duration::from_micros(MENU_TIME_US.load(Ordering::Relaxed))
+}
+
+/// `window::pumping` has waited that long.
+pub(crate) fn add_pumped(waited: Duration) {
+    MENU_TIME_US.fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
 }
 
 /// `TPM_VERTICAL`: a menu that cannot open at its point without covering the rectangle it
@@ -59,6 +68,9 @@ static DARK_MENUS: AtomicBool = AtomicBool::new(false);
 /// only (135 `SetPreferredAppMode`, 136 `FlushMenuThemes`), and before Windows 10 1903 (build
 /// 18362) ordinal 135 is another function, so older builds keep their light menus.
 pub fn set_dark_menus(dark: bool) {
+    // The shell helper takes the same mode before it builds a menu ([`dark_menus`]): Windows
+    // and menu extensions make a row's picture for the mode of the process they are in
+    // (「共享」: black in a light program, white in a dark one).
     /// `PreferredAppMode::ForceDark` / `ForceLight`.
     const FORCE_DARK: i32 = 2;
     const FORCE_LIGHT: i32 = 3;
@@ -154,6 +166,72 @@ const LOAN_MIN: Duration = Duration::from_secs(1);
 /// one it keeps back, as during 请勿打扰).
 const LOAN_MAX_MS: u32 = 30_000;
 
+/// The longest the end of the program waits for the tray thread to take the icon out.
+const END_WAIT: Duration = Duration::from_secs(2);
+
+/// One `Shell_NotifyIcon` for the tray thread. That call waits for Explorer's taskbar (0.4 s
+/// measured while Explorer was busy), so the thread that owns the windows never makes it: it
+/// queues the call, and the tray thread makes the calls in the order they were asked for.
+struct Call {
+    what: &'static str,
+    /// `NIM_ADD`, `NIM_MODIFY` or `NIM_DELETE`.
+    message: u32,
+    /// Not 0: a failure is told to the icon's window ([`TRAY_EVENT_ADD_FAILED`]) with this
+    /// number, the milliseconds its asker wants before the next try.
+    retry_ms: u32,
+    data: NOTIFYICONDATAW,
+    asked: Instant,
+}
+
+// SAFETY: the window and icon handles in `data` are only passed on to Explorer.
+unsafe impl Send for Call {}
+
+impl Call {
+    fn make(mut self) {
+        let queued_ms = self.asked.elapsed().as_millis() as u64;
+        let begun = Instant::now();
+        // SAFETY: fully initialized structure.
+        let (ok, code) = unsafe {
+            let mut ok = Shell_NotifyIconW(self.message, &self.data).as_bool();
+            let refused = Error::from_thread().code();
+            if self.message == NIM_ADD as u32 {
+                // Already present (`TaskbarCreated` also comes on other occasions) is success.
+                ok = ok || Shell_NotifyIconW(NIM_MODIFY as u32, &self.data).as_bool();
+                if ok {
+                    self.data.Anonymous.uVersion = NOTIFYICON_VERSION_4 as u32;
+                    let _ = Shell_NotifyIconW(NIM_SETVERSION as u32, &self.data);
+                }
+            }
+            (ok, if ok { Default::default() } else { refused })
+        };
+        // `what`: a field name whose text the shareable log keeps (share_log's code text).
+        let what = self.what;
+        tracing::info!(
+            what,
+            ok,
+            error = %code,
+            queued_ms,
+            took_ms = begun.elapsed().as_millis() as u64,
+            "tray: the taskbar answered"
+        );
+        if !ok && self.retry_ms > 0 {
+            let (to, message) = (self.data.hWnd, self.data.uCallbackMessage);
+            let event = TRAY_EVENT_ADD_FAILED as isize;
+            crate::window::post_message(to, message, self.retry_ms as usize, event);
+        }
+    }
+}
+
+/// The tray thread: makes the queued calls one after the other until the queue is closed.
+/// Dropping `_ended` tells [`TrayIcon`]'s drop that the last call is made.
+fn tray_thread(calls: Receiver<Call>, _ended: Sender<()>) {
+    tracing::debug!("tray: thread started");
+    for call in calls {
+        call.make();
+    }
+    tracing::debug!("tray: thread ends, its queue is closed");
+}
+
 /// A notification-area icon; removed on drop. Keeps what it was added with, so it can be
 /// added again when Explorer restarts.
 pub struct TrayIcon {
@@ -169,14 +247,29 @@ pub struct TrayIcon {
     /// Timer on `hwnd` that ends such a loan after [`LOAN_MAX_MS`]; its owner calls
     /// [`Self::end_loan`] then.
     loan_timer: usize,
+    /// The tray thread's queue (None: no thread could be started, the calls are made here).
+    calls: Option<Sender<Call>>,
+    /// Disconnected once the tray thread has ended.
+    ended: Receiver<()>,
 }
 
 impl TrayIcon {
     /// An icon for `hwnd`, not in the notification area until [`Self::show`]. Notifications
     /// arrive as `callback_message` on `hwnd` (NOTIFYICON_VERSION_4: `LOWORD(lParam)` = event
-    /// such as `WM_CONTEXTMENU`/`NIN_SELECT`, x/y in wParam). `icon` must outlive the tray icon.
+    /// such as `WM_CONTEXTMENU`/`NIN_SELECT`, x/y in wParam; [`TRAY_EVENT_ADD_FAILED`] comes
+    /// from the tray thread). `icon` must outlive the tray icon.
     pub fn new(hwnd: HWND, id: u32, callback_message: u32, icon: HICON, tip: &str) -> Self {
+        let (calls, queue) = channel();
+        let (ended_tx, ended) = channel();
+        let calls = std::thread::Builder::new()
+            .name("pecofence-tray".into())
+            .spawn(move || tray_thread(queue, ended_tx))
+            .map_err(|e| tracing::error!(error = %e, "tray: no thread, calls stay on this one"))
+            .ok()
+            .map(|_| calls);
         Self {
+            calls,
+            ended,
             hwnd,
             id,
             callback_message,
@@ -196,16 +289,15 @@ impl TrayIcon {
 
     /// The user wants the icon in the notification area or not. Not wanted, it is taken out
     /// now and [`Self::show`] adds nothing; a notification still brings it for as long as it
-    /// shows ([`Self::show_info`]). Wanted, it is added now.
-    pub fn set_wanted(&self, wanted: bool) -> Result<()> {
+    /// shows ([`Self::show_info`]). Wanted, it is added now (`retry_ms`: see [`Self::show`]).
+    pub fn set_wanted(&self, wanted: bool, retry_ms: u32) {
         self.wanted.set(wanted);
         self.lent.set(None);
         crate::window::kill_timer(self.hwnd, self.loan_timer);
         if wanted {
-            self.add()
+            self.add(retry_ms);
         } else {
             self.remove();
-            Ok(())
         }
     }
 
@@ -215,18 +307,36 @@ impl TrayIcon {
     }
 
     /// Adds the icon to the notification area, unless the user does not want it there. Call it
-    /// again on `TaskbarCreated`: a restarted Explorer starts without anyone's icons. Already
-    /// present (the message also comes on other occasions) counts as success.
-    pub fn show(&self) -> Result<()> {
+    /// again on `TaskbarCreated`: a restarted Explorer starts without anyone's icons. A taskbar
+    /// that does not take it says so with [`TRAY_EVENT_ADD_FAILED`], whose wParam is
+    /// `retry_ms`: how long the caller wants to wait before it tries again.
+    pub fn show(&self, retry_ms: u32) {
         if !self.wanted.get() {
             // A new taskbar has neither the lent icon nor its notification.
             self.lent.set(None);
-            return Ok(());
+            return;
         }
-        self.add()
+        self.add(retry_ms);
     }
 
-    fn add(&self) -> Result<()> {
+    /// Queues `call` for the tray thread.
+    fn call(&self, what: &'static str, message: i32, retry_ms: u32, data: NOTIFYICONDATAW) {
+        let call = Call {
+            what,
+            message: message as u32,
+            retry_ms,
+            data,
+            asked: Instant::now(),
+        };
+        match &self.calls {
+            // A thread that is gone hands the call back.
+            Some(queue) => queue.send(call).unwrap_or_else(|back| back.0.make()),
+            None => call.make(),
+        }
+    }
+
+    /// `retry_ms` 0: the icon comes for a notice, and nobody is told when it does not.
+    fn add(&self, retry_ms: u32) {
         let mut data = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: self.hwnd,
@@ -237,18 +347,12 @@ impl TrayIcon {
             ..Default::default()
         };
         copy_tip(&mut data.szTip, &self.tip);
-        // SAFETY: fully initialized structure.
-        unsafe {
-            if !Shell_NotifyIconW(NIM_ADD as u32, &data).as_bool() {
-                let err = Error::from_thread();
-                if !Shell_NotifyIconW(NIM_MODIFY as u32, &data).as_bool() {
-                    return Err(err);
-                }
-            }
-            data.Anonymous.uVersion = NOTIFYICON_VERSION_4 as u32;
-            let _ = Shell_NotifyIconW(NIM_SETVERSION as u32, &data);
-        }
-        Ok(())
+        let what = if retry_ms > 0 {
+            "add"
+        } else {
+            "add for a notice"
+        };
+        self.call(what, NIM_ADD, retry_ms, data);
     }
 
     /// Shows a toast/balloon notification. Windows shows one only for an icon that is in the
@@ -257,9 +361,7 @@ impl TrayIcon {
     /// notification on screen away.
     pub fn show_info(&self, title: &str, text: &str, warning: bool) {
         if !self.wanted.get() && !text.is_empty() {
-            if let Err(e) = self.add() {
-                tracing::debug!(error = %e, "hidden tray icon not added for a notification");
-            }
+            self.add(0);
             self.lent.set(Some(Instant::now()));
             crate::window::set_timer(self.hwnd, self.loan_timer, LOAN_MAX_MS);
             tracing::debug!("hidden tray icon shown while a notification is up");
@@ -278,10 +380,7 @@ impl TrayIcon {
         };
         copy_wide(&mut data.szInfoTitle, title);
         copy_wide(&mut data.szInfo, text);
-        // SAFETY: fully initialized structure.
-        unsafe {
-            let _ = Shell_NotifyIconW(NIM_MODIFY as u32, &data);
-        }
+        self.call("notice", NIM_MODIFY, 0, data);
     }
 
     /// Windows reported that a notification went away (timed out, closed or clicked): an icon
@@ -308,16 +407,35 @@ impl TrayIcon {
             uID: self.id,
             ..Default::default()
         };
-        // SAFETY: fully initialized structure.
-        unsafe {
-            let _ = Shell_NotifyIconW(NIM_DELETE as u32, &data);
-        }
+        self.call("remove", NIM_DELETE, 0, data);
     }
 }
 
 impl Drop for TrayIcon {
+    /// The icon is out of the notification area before the program ends: the queue closes
+    /// behind the removal, and the tray thread gets [`END_WAIT`] for what is still in it.
     fn drop(&mut self) {
         self.remove();
+        self.calls = None;
+        let begun = Instant::now();
+        let ended = self.ended.recv_timeout(END_WAIT) == Err(RecvTimeoutError::Disconnected);
+        let waited_ms = begun.elapsed().as_millis() as u64;
+        let limit_ms = END_WAIT.as_millis() as u64;
+        if ended {
+            tracing::info!(
+                waited_ms,
+                limit_ms,
+                "tray: icon dropped, its removal is done"
+            );
+        } else {
+            // Explorer takes the icon out itself when it finds its window gone (as the pointer
+            // passes over it), or when it gets to the removal that is still queued.
+            tracing::warn!(
+                waited_ms,
+                limit_ms,
+                "tray: icon dropped, the taskbar did not answer: going on without its removal done"
+            );
+        }
     }
 }
 
@@ -354,6 +472,9 @@ pub const TRAY_EVENT_KEYSELECT: u32 = NIN_KEYSELECT as u32;
 pub const TRAY_EVENT_BALLOONUSERCLICK: u32 = NIN_BALLOONUSERCLICK as u32;
 pub const TRAY_EVENT_BALLOONTIMEOUT: u32 = NIN_BALLOONTIMEOUT as u32;
 pub const TRAY_EVENT_BALLOONHIDE: u32 = NIN_BALLOONHIDE as u32;
+/// From the tray thread, never from Explorer: the taskbar did not take the icon. wParam: the
+/// milliseconds the one who asked for the add wants before the next try.
+pub const TRAY_EVENT_ADD_FAILED: u32 = 0xffff;
 
 /// Draws the Segoe Fluent Icons `glyph` into a `px`-square top-down 32-bit DIB section in
 /// `color` (a COLORREF) with premultiplied alpha, the format themed menus alpha-blend as an
@@ -438,9 +559,102 @@ fn glyph_bitmap(glyph: char, px: i32, color: u32) -> Option<HBITMAP> {
     }
 }
 
+/// A bitmap of the picture `icon` (width, height and that many top-down BGRA pixels, colour
+/// premultiplied by alpha) at its own size, as the menu extension made it: Windows draws a
+/// row's bitmap as large as it is, and so did PecoFence when it showed Windows' menu itself (a
+/// 16 px picture on a 150 % monitor stays 16 px). The format of [`glyph_bitmap`].
+fn picture_bitmap((w, h, bgra): &(u32, u32, Vec<u8>)) -> Option<HBITMAP> {
+    let (w, h) = (*w as usize, *h as usize);
+    if w == 0 || h == 0 || bgra.len() != w * h * 4 {
+        return None;
+    }
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            biHeight: -(h as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB as u32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
+    // SAFETY: `bits` spans w*h 4-byte pixels of the DIB section made here, which the caller
+    // owns from now on.
+    unsafe {
+        let dib = CreateDIBSection(None, &info, DIB_RGB_COLORS as u32, &mut bits, None, 0);
+        if dib.0.is_null() || bits.is_null() {
+            return None;
+        }
+        core::slice::from_raw_parts_mut(bits.cast::<u8>(), bgra.len()).copy_from_slice(bgra);
+        Some(dib)
+    }
+}
+
+/// The small-icon size of the monitor under the pointer, where context menus open.
+fn menu_icon_px() -> i32 {
+    let mut cursor = POINT::default();
+    // SAFETY: the out-pointer references a local; the other call is plain FFI.
+    unsafe {
+        let _ = GetCursorPos(&mut cursor);
+        let dpi = crate::monitors::query(crate::monitors::monitor_from_point(cursor.x, cursor.y))
+            .map_or(USER_DEFAULT_SCREEN_DPI as u32, |m| m.dpi);
+        GetSystemMetricsForDpi(SM_CXSMICON, dpi)
+    }
+}
+
+/// Whether this process's menus are dark ([`set_dark_menus`]).
+pub fn dark_menus() -> bool {
+    DARK_MENUS.load(Ordering::Relaxed)
+}
+
+/// One row of a part of a menu that comes as data: Windows' entries for an icon, which the
+/// shell helper reads in its own process ([`PopupMenu::set_rows`]).
+#[derive(Default)]
+pub struct MenuRow {
+    pub id: u32,
+    /// With its `&` and its tab, as a menu takes it.
+    pub text: String,
+    pub separator: bool,
+    pub grey: bool,
+    pub checked: bool,
+    /// The check mark is a bullet.
+    pub radio: bool,
+    pub default: bool,
+    /// Width, height and that many top-down BGRA pixels, colour premultiplied by alpha.
+    pub icon: Option<(u32, u32, Vec<u8>)>,
+    /// The icon stands where the check mark would (one set the old way,
+    /// `SetMenuItemBitmaps`: Windows measures and places such a row by it).
+    pub mark: bool,
+    /// A submenu: its number (not 0) and the rows it has so far.
+    pub sub: Option<(u32, Vec<MenuRow>)>,
+}
+
+/// A hash of all a row shows; of its submenu only the number.
+fn row_key(row: &MenuRow) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let flags = (row.separator, row.grey, row.checked, row.radio, row.default);
+    let sub = row.sub.as_ref().map(|s| s.0);
+    (row.id, &row.text, flags, &row.icon, row.mark, sub).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// A popup menu built from items; destroyed on drop.
 pub struct PopupMenu {
     hmenu: HMENU,
+    /// Where the rows of `set_rows(0, ..)` are in this menu: position and count.
+    part: Cell<Option<(u32, u32)>>,
+    /// The submenus rows brought, by their numbers. Rows that change keep a submenu they still
+    /// name; one that no row names any more stays here until the menu goes.
+    subs: Rc<RefCell<Vec<(u32, HMENU)>>>,
+    /// Told the number of such a submenu when it opens ([`PopupMenu::on_submenu`]).
+    opens: RefCell<Option<Rc<dyn Fn(u32)>>>,
+    /// What `set_rows` put where last: per level (0: this menu) each row's id and a hash of
+    /// all it shows.
+    shown: RefCell<Vec<(u32, Vec<(u32, u64)>)>>,
     /// Item bitmaps from `icon`, its submenus' included: a menu does not own them.
     bitmaps: RefCell<Vec<HBITMAP>>,
     /// Item tooltips from `tip`: the item id and its text.
@@ -466,6 +680,26 @@ thread_local! {
     static MENU_TIPS: RefCell<Option<MenuTips>> = const { RefCell::new(None) };
     /// The access keys of the menu shown now (`PopupMenu::key`), for [`menu_char`].
     static MENU_KEYS: RefCell<Vec<(char, MenuKey)>> = const { RefCell::new(Vec::new()) };
+    /// The submenus the rows of the menu shown now brought, and who hears that one opens.
+    static ROW_SUBMENUS: RefCell<Option<RowSubmenus>> = const { RefCell::new(None) };
+}
+
+type RowSubmenus = (Rc<RefCell<Vec<(u32, HMENU)>>>, Rc<dyn Fn(u32)>);
+
+/// `WM_INITMENUPOPUP` of the open menu: the submenu `wparam` opens. One that a row of
+/// [`PopupMenu::set_rows`] brought is filled now by whoever [`PopupMenu::on_submenu`] named.
+pub(crate) fn submenu_opens(wparam: usize) {
+    let found = ROW_SUBMENUS.with(|shown| {
+        let shown = shown.try_borrow().ok()?;
+        let (subs, tell) = shown.as_ref()?;
+        let subs = subs.borrow();
+        let (number, _) = subs.iter().find(|(_, h)| h.0 as usize == wparam)?;
+        Some((*number, tell.clone()))
+    });
+    // Called with nothing borrowed: it changes the submenu's rows.
+    if let Some((number, tell)) = found {
+        tell(number);
+    }
 }
 
 /// What an access key of [`PopupMenu::key`] stands for.
@@ -574,6 +808,10 @@ impl PopupMenu {
         // SAFETY: plain FFI call.
         Self {
             hmenu: unsafe { CreatePopupMenu() },
+            part: Cell::new(None),
+            subs: Rc::default(),
+            opens: RefCell::new(None),
+            shown: RefCell::default(),
             bitmaps: RefCell::default(),
             tips: RefCell::default(),
             keys: RefCell::default(),
@@ -607,6 +845,139 @@ impl PopupMenu {
         if self.at.get().is_some() {
             self.at.set(Some(pos + 1));
         }
+        // A row above the rows of `set_rows` moves them down.
+        if let Some((start, count)) = self.part.get()
+            && (pos < start || (pos == start && self.at.get().is_some()))
+        {
+            self.part.set(Some((start + 1, count)));
+        }
+    }
+
+    /// Puts `rows` in place of the rows this call put there before: with `sub` 0 into this
+    /// menu (the first time where the next item would go), else into the submenu of that
+    /// number, which a row brought. Works on a menu that is open: Windows resizes and redraws
+    /// it at every row that is put in or taken out, so only the rows that differ are touched,
+    /// and one whose state alone changed is changed in place. False: no submenu has that number.
+    pub fn set_rows(&self, sub: u32, rows: &[MenuRow]) -> bool {
+        let known = self
+            .subs
+            .borrow()
+            .iter()
+            .find(|(n, _)| *n == sub)
+            .map(|s| s.1);
+        let (hmenu, start) = match (sub, known) {
+            (0, _) => {
+                let part = self.part.get();
+                let start = part.map_or_else(|| self.at.get().unwrap_or(self.len()), |p| p.0);
+                self.part.set(Some((start, rows.len() as u32)));
+                (self.hmenu, start)
+            }
+            (_, Some(h)) => (h, 0),
+            (_, None) => return false,
+        };
+        let now: Vec<(u32, u64)> = rows.iter().map(|r| (r.id, row_key(r))).collect();
+        let mut shown = self.shown.borrow_mut();
+        let slot = shown
+            .iter()
+            .position(|(n, _)| *n == sub)
+            .unwrap_or(shown.len());
+        if slot == shown.len() {
+            shown.push((sub, Vec::new()));
+        }
+        let was = std::mem::replace(&mut shown[slot].1, now.clone());
+        drop(shown);
+        // The rows at both ends that stay as they are, and what lies between.
+        let same = |a: &(&(u32, u64), &(u32, u64))| a.0 == a.1;
+        let head = was.iter().zip(&now).take_while(same).count();
+        let (was, now) = (&was[head..], &now[head..]);
+        let tail = was
+            .iter()
+            .rev()
+            .zip(now.iter().rev())
+            .take_while(same)
+            .count();
+        let (gone, new) = (was.len() - tail, now.len() - tail);
+        let in_place = gone == new
+            && was
+                .iter()
+                .zip(now)
+                .take(new)
+                .all(|(a, b)| a.0 == b.0 && a.0 != 0);
+        let at = start + head as u32;
+        for (i, row) in rows[head..head + new].iter().enumerate() {
+            self.put_row(hmenu, at + i as u32, row, in_place);
+        }
+        // Taken out after the new rows are in: an open menu is never without a row.
+        for _ in 0..if in_place { 0 } else { gone } {
+            // SAFETY: plain FFI call on a menu we own. `RemoveMenu` leaves a row's submenu
+            // alive: a row that still names it has it.
+            unsafe {
+                let _ = RemoveMenu(hmenu, at + new as u32, MF_BYPOSITION as u32);
+            }
+        }
+        true
+    }
+
+    /// One row into `hmenu` at `pos`, or in place of the row there.
+    fn put_row(&self, hmenu: HMENU, pos: u32, row: &MenuRow, in_place: bool) {
+        const MIIM_SUBMENU: u32 = 4;
+        const MIIM_CHECKMARKS: u32 = 8;
+        const MFS_GRAYED: u32 = 3;
+        let mut text = to_wide(&row.text);
+        let mut info = MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: (MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_STRING | MIIM_BITMAP) as u32
+                | MIIM_CHECKMARKS,
+            fType: if row.separator {
+                MFT_SEPARATOR as u32
+            } else {
+                0
+            } | if row.radio { MFT_RADIOCHECK } else { 0 },
+            fState: if row.grey { MFS_GRAYED } else { 0 }
+                | if row.checked { MFS_CHECKED as u32 } else { 0 }
+                | if row.default { MFS_DEFAULT as u32 } else { 0 },
+            wID: row.id,
+            dwTypeData: windows_core::PWSTR(text.as_mut_ptr()),
+            ..Default::default()
+        };
+        // An icon set the old way keeps the check mark's place.
+        let bitmap = row.icon.as_ref().and_then(picture_bitmap);
+        if let Some(bitmap) = bitmap {
+            match row.mark {
+                true => (info.hbmpChecked, info.hbmpUnchecked) = (bitmap, bitmap),
+                false => info.hbmpItem = bitmap,
+            }
+            self.bitmaps.borrow_mut().push(bitmap);
+        }
+        if let Some((number, rows)) = &row.sub {
+            let known = self
+                .subs
+                .borrow()
+                .iter()
+                .find(|(n, _)| n == number)
+                .map(|s| s.1);
+            // SAFETY: plain FFI call; the new menu is owned through `subs`.
+            let sub = known.unwrap_or_else(|| unsafe { CreatePopupMenu() });
+            if known.is_none() {
+                self.subs.borrow_mut().push((*number, sub));
+                self.set_rows(*number, rows);
+            }
+            info.fMask |= MIIM_SUBMENU;
+            info.hSubMenu = sub;
+        }
+        // SAFETY: plain FFI calls on a menu we own; `text` outlives them.
+        unsafe {
+            let _ = match in_place {
+                true => SetMenuItemInfoW(hmenu, pos, true, &info),
+                false => InsertMenuItemW(hmenu, pos, true, &info),
+            };
+        }
+    }
+
+    /// `tell` hears the number of a submenu that rows brought ([`PopupMenu::set_rows`]) each
+    /// time it opens, before it is on screen: the moment to fill it.
+    pub fn on_submenu(&self, tell: impl Fn(u32) + 'static) {
+        *self.opens.borrow_mut() = Some(Rc::new(tell));
     }
 
     pub fn handle(&self) -> HMENU {
@@ -756,16 +1127,9 @@ impl PopupMenu {
         let Some(pos) = self.last.get() else {
             return self;
         };
-        let mut cursor = POINT::default();
-        // SAFETY: out-pointer references a local.
-        unsafe {
-            let _ = GetCursorPos(&mut cursor);
-        }
-        let dpi = crate::monitors::query(crate::monitors::monitor_from_point(cursor.x, cursor.y))
-            .map_or(USER_DEFAULT_SCREEN_DPI as u32, |m| m.dpi);
+        let px = menu_icon_px();
         // SAFETY: plain FFI calls on a menu we own; the bitmap outlives the menu (`Drop`).
         unsafe {
-            let px = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
             let disabled =
                 GetMenuState(self.hmenu, pos, MF_BYPOSITION as u32) & MF_GRAYED as u32 != 0;
             // A dark menu's text is white, its disabled text grey; the system colours stay
@@ -874,6 +1238,12 @@ impl PopupMenu {
                     let _ = RemoveMenu(self.hmenu, pos, MF_BYPOSITION as u32);
                 }
                 removed += 1;
+                // The rows of `set_rows` are one fewer, or one higher.
+                match self.part.get() {
+                    Some((start, n)) if pos < start => self.part.set(Some((start - 1, n))),
+                    Some((start, n)) if pos < start + n => self.part.set(Some((start, n - 1))),
+                    _ => {}
+                }
             } else {
                 after_is_separator = true;
             }
@@ -927,6 +1297,16 @@ impl PopupMenu {
                 "popup menu keeps clear of a rectangle"
             );
         }
+        // A word being composed in a window of this thread (Peek's search box, an icon's name
+        // box) is dropped first. Its window loses the keyboard to the menu, the input method
+        // then puts the word's letters in, and the menu took them as the letters of its rows:
+        // pinyin "bao" in Peek's search box and a right-click on an icon, and the "a" ran
+        // 复制为路径 in a menu that was on screen for 19 ms.
+        if crate::ime::drop_composition_in_focus() {
+            tracing::info!(
+                "popup menu: a word being composed was dropped before the menu took the keyboard"
+            );
+        }
         // A menu opened while another thread has the foreground never gets Esc, and clicks
         // outside it go to the other window: it stays open until an item is chosen, and the
         // UI thread waits in it all that time (a Windows Security toast took the foreground
@@ -974,6 +1354,8 @@ impl PopupMenu {
         // Items with tooltips: a hook on this thread sees the highlight move for as long as
         // the menu is open.
         MENU_KEYS.with(|k| *k.borrow_mut() = self.keys.borrow().clone());
+        let opens = self.opens.borrow().clone();
+        ROW_SUBMENUS.with(|s| *s.borrow_mut() = opens.map(|tell| (self.subs.clone(), tell)));
         self.apply_look(x, y);
         let tips = self.tips.borrow().clone();
         let hook = if tips.is_empty() {
@@ -1049,6 +1431,7 @@ impl PopupMenu {
         // The tip window goes with the state.
         MENU_TIPS.with(|t| t.borrow_mut().take());
         MENU_KEYS.with(|k| k.borrow_mut().clear());
+        ROW_SUBMENUS.with(|s| s.borrow_mut().take());
         crate::menu_w11::end();
         cmd
     }
@@ -1222,9 +1605,15 @@ unsafe extern "system" fn check_menu_foreground(_: HWND, _: u32, _: usize, _: u3
 
 impl Drop for PopupMenu {
     fn drop(&mut self) {
-        // SAFETY: we own the menu and its item bitmaps; the menu goes first.
+        // SAFETY: we own the menu and its item bitmaps; the menu goes first, and with it the
+        // submenus its rows still name. One that no row names any more is still a menu.
         unsafe {
             let _ = DestroyMenu(self.hmenu);
+            for (_, sub) in self.subs.take() {
+                if IsMenu(sub).as_bool() {
+                    let _ = DestroyMenu(sub);
+                }
+            }
             for bitmap in self.bitmaps.take() {
                 let _ = DeleteObject(HGDIOBJ(bitmap.0));
             }

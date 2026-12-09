@@ -25,6 +25,7 @@ that folder together:
 <installation-directory>/                 // Default: %LOCALAPPDATA%/Programs/PecoFence
 ├── pecofence.exe                         // Desktop application
 ├── pecofence-watchdog.exe                // Restores desktop icons after an abnormal exit
+├── pecofence-shell.exe                   // Runs other programs' right-click menu entries
 ├── pecofence-cli.exe                     // Command-line control
 ├── WebView2Loader.dll                    // Loader for the Settings browser
 ├── README.md                             // This installer edition guide

@@ -15,6 +15,8 @@ const SHOW_INFO_TIP_BIT: u32 = 1 << 11; // SHELLSTATE::fShowInfoTip
 const SSF_SHOWINFOTIP: u32 = 0x2000;
 const SHOW_EXTENSIONS_BIT: u32 = 1 << 1; // SHELLSTATE::fShowExtensions
 const SSF_SHOWEXTENSIONS: u32 = 0x2;
+const ICONS_ONLY_BIT: u32 = 1 << 4; // SHELLSTATE::fIconsOnly, in the second bit field
+const SSF_ICONSONLY: u32 = 0x0100_0000;
 const CMD_TOGGLE_DESKTOP_ICONS: usize = 0x7402;
 /// The desktop view's Edit › Undo (`SFVIDM_EDIT_UNDO`).
 const CMD_UNDO: usize = 0x701B;
@@ -24,14 +26,19 @@ const LVM_GETITEMCOUNT: u32 = 0x1000 + 4; // LVM_FIRST + 4
 const LVM_GETITEMSTATE: u32 = 0x1000 + 44; // LVM_FIRST + 44
 const LVIS_DROPHILITED: isize = 0x0008;
 
-/// The first bit field of the shell's `SHELLSTATE`, with the flags in `mask` filled in.
-fn shell_flags(mask: u32) -> u32 {
+/// The shell's `SHELLSTATE`, with the flags in `mask` filled in.
+fn shell_state(mask: u32) -> SHELLSTATEW {
     let mut state = SHELLSTATEW::default();
     // SAFETY: SHELLSTATEA and SHELLSTATEW share the same layout; `state` outlives the call.
     unsafe {
         SHGetSetSettings(Some((&mut state as *mut SHELLSTATEW).cast()), mask, false);
     }
-    state._bitfield1.0 as u32
+    state
+}
+
+/// The first bit field of the shell's `SHELLSTATE`, with the flags in `mask` filled in.
+fn shell_flags(mask: u32) -> u32 {
+    shell_state(mask)._bitfield1.0 as u32
 }
 
 /// True when the shell currently hides desktop icons.
@@ -55,6 +62,12 @@ pub fn show_info_tips() -> bool {
 /// extensions): the names the shell gives for files then carry them.
 pub fn show_extensions() -> bool {
     shell_flags(SSF_SHOWEXTENSIONS) & SHOW_EXTENSIONS_BIT != 0
+}
+
+/// True when Explorer shows type icons in place of thumbnails (Folder Options › View › "Always
+/// show icons, never thumbnails"): the shell then hands out no thumbnails and no folder previews.
+pub fn icons_only() -> bool {
+    shell_state(SSF_ICONSONLY)._bitfield2.0 as u32 & ICONS_ONLY_BIT != 0
 }
 
 /// Sends the toggle command to the desktop view (falls back to `Progman` when `def_view` is
@@ -158,6 +171,44 @@ pub fn desktop_selected_count(def_view: HWND) -> Option<usize> {
     (ok.0 != 0).then_some(count)
 }
 
+/// [`desktop_selected_count`] asked on a thread of its own, so that the UI thread does not
+/// wait for Explorer (up to 200 ms when Explorer's desktop thread is busy). The answer is
+/// posted to `reply_to` as `message`, with `tag` in wParam and the count in lParam, -1 when
+/// there is no list or Explorer did not answer in that time. False when the thread could not
+/// be started: nothing will be posted.
+pub fn ask_desktop_selected_count(
+    def_view: HWND,
+    reply_to: HWND,
+    message: u32,
+    tag: usize,
+) -> bool {
+    let (def_view, reply_to) = (def_view.0 as isize, reply_to.0 as isize);
+    std::thread::Builder::new()
+        .name("pecofence-icons-selected".into())
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            let selected = desktop_selected_count(HWND(def_view as *mut core::ffi::c_void));
+            tracing::info!(
+                ?selected,
+                tag,
+                ms = started.elapsed().as_millis() as u64,
+                "desktop icons: Explorer was asked how many are selected, off the UI thread"
+            );
+            let count = selected.map_or(-1, |n| n as isize);
+            // SAFETY: plain FFI call; a window that is gone by now takes nothing.
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(reply_to as *mut core::ffi::c_void)),
+                    message,
+                    WPARAM(tag),
+                    LPARAM(count),
+                );
+            }
+        })
+        .is_ok()
+}
+
 /// True when the pointer is on one of Windows' own desktop icons: `window` (what
 /// `WindowFromPoint` found under it) is Explorer's desktop list view, and the icon it tracks for
 /// its hover highlight is set. False for its empty space, any other window, or no answer.
@@ -179,6 +230,50 @@ pub fn desktop_icon_hovered(window: HWND) -> bool {
         );
     }
     (item as isize) >= 0
+}
+
+/// [`desktop_icon_hovered`] asked on a thread of its own, so that the UI thread does not wait
+/// for Explorer at a press on the desktop. The answer is posted to `reply_to` as `message`,
+/// with `tag` in wParam and in lParam the index of the icon under the pointer, -1 for none,
+/// -2 when Explorer did not answer within 200 ms. False when the thread could not be started:
+/// nothing will be posted.
+pub fn ask_desktop_icon_hovered(list: HWND, reply_to: HWND, message: u32, tag: usize) -> bool {
+    let (list, reply_to) = (list.0 as isize, reply_to.0 as isize);
+    std::thread::Builder::new()
+        .name("pecofence-icon-hovered".into())
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            let mut item = usize::MAX;
+            // SAFETY: plain FFI call with a timeout; Explorer owns the list view.
+            let answered = unsafe {
+                SendMessageTimeoutW(
+                    HWND(list as *mut core::ffi::c_void),
+                    LVM_GETHOTITEM,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG as u32,
+                    200,
+                    Some(&mut item),
+                )
+            }
+            .0 != 0;
+            let item = if answered { (item as isize).max(-1) } else { -2 };
+            let ms = started.elapsed().as_millis() as u64;
+            if ms >= 20 || !answered {
+                tracing::info!(item, answered, tag, ms, "desktop icons: Explorer was asked which one is under the pointer, off the UI thread");
+            }
+            // SAFETY: plain FFI call; a window that is gone by now takes nothing.
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(reply_to as *mut core::ffi::c_void)),
+                    message,
+                    WPARAM(tag),
+                    LPARAM(item),
+                );
+            }
+        })
+        .is_ok()
 }
 
 /// How long [`desktop_icon_drop_target`] may ask Explorer in all. 1500 icons take about
@@ -268,13 +363,54 @@ const TOGGLE_SHOW: u8 = 2;
 /// about 0.3 s when idle; at sign-in, or with a large copy into the desktop, it took 20 s.
 const TOGGLE_ANSWER_MS: u32 = 60_000;
 
+/// The state a toggle of this process leads to (true: hidden) that Explorer has not answered
+/// yet; None when none is out.
+pub fn toggle_out() -> Option<bool> {
+    match TOGGLE_OUT.load(std::sync::atomic::Ordering::Acquire) {
+        TOGGLE_HIDE => Some(true),
+        TOGGLE_SHOW => Some(false),
+        _ => None,
+    }
+}
+
 /// [`set_desktop_icons_hidden`] on a worker thread, waiting `wait` at most for it. The UI
 /// thread waited on Explorer for 20.6 s here (the 1000 ms timeout of the call did not hold
 /// there), with every fence frozen. A toggle the other way still out is waited for first
-/// (within `wait`); one the same way is not sent again. A toggle still out when the process
-/// ends is lost: exit waits longer.
+/// (within `wait`); one the same way is not sent again. A toggle the worker has not sent, or
+/// that Explorer has not taken, when the process ends is lost: PecoFence shows the icons with
+/// [`show_desktop_icons_within`].
 pub fn set_desktop_icons_hidden_within(
     hidden: bool,
+    def_view: HWND,
+    fallback: HWND,
+    wait: std::time::Duration,
+) -> IconToggle {
+    toggle_within(hidden, false, def_view, fallback, wait)
+}
+
+/// Shows the icons again, with the toggle handed to Explorer before anything is waited for
+/// (`SendNotifyMessageW`) when they are hidden and no toggle of this process is out. Handed
+/// over like this it stays in Explorer's queue and is done even when this process has ended
+/// before Explorer took it; one sent with a wait for its answer (`SendMessageTimeoutW`) is
+/// dropped then (Windows Server 2025, the sender ended while Explorer's desktop thread was
+/// stopped: 2 of 2 each way). So the end of the session and 退出 need not hold the UI thread
+/// until Explorer answers (4 s when it was busy): the worker only waits for the answer, and
+/// `wait` is how long the caller cares to know it. Without the question that goes first in
+/// [`set_desktop_icons_hidden_within`]: the icons PecoFence shows are the ones it hid, and no
+/// toggle of its own is out.
+pub fn show_desktop_icons_within(
+    def_view: HWND,
+    fallback: HWND,
+    wait: std::time::Duration,
+) -> IconToggle {
+    toggle_within(false, true, def_view, fallback, wait)
+}
+
+/// `ahead`: the toggle goes to Explorer before the worker starts (see
+/// [`show_desktop_icons_within`]).
+fn toggle_within(
+    hidden: bool,
+    ahead: bool,
     def_view: HWND,
     fallback: HWND,
     wait: std::time::Duration,
@@ -296,6 +432,30 @@ pub fn set_desktop_icons_hidden_within(
     };
     if target.0.is_null() {
         return IconToggle::Failed;
+    }
+    if ahead {
+        if desktop_icons_hidden() != hidden {
+            // SAFETY: plain FFI call that does not wait; Explorer owns the target window.
+            let handed = unsafe {
+                SendNotifyMessageW(
+                    target,
+                    WM_COMMAND as u32,
+                    WPARAM(CMD_TOGGLE_DESKTOP_ICONS),
+                    LPARAM(0),
+                )
+            }
+            .as_bool();
+            tracing::info!(
+                hidden,
+                handed,
+                "desktop icons toggle handed to Explorer ahead of its answer"
+            );
+            if !handed {
+                return IconToggle::Failed;
+            }
+        } else {
+            return IconToggle::Done(hidden);
+        }
     }
     let (answer, answered) = std::sync::mpsc::channel();
     let target = target.0 as isize;
@@ -328,8 +488,9 @@ pub fn set_desktop_icons_hidden_within(
             // one to act on. Without it the watchdog toggled the icons back to hidden.
             let state = if !send(WM_NULL as u32, 0) {
                 None
-            } else if desktop_icons_hidden() == hidden {
-                Some(hidden)
+            } else if ahead || desktop_icons_hidden() == hidden {
+                // Handed over before: Explorer has done it by the time it answers this.
+                Some(desktop_icons_hidden())
             } else {
                 send(WM_COMMAND as u32, CMD_TOGGLE_DESKTOP_ICONS).then(desktop_icons_hidden)
             };
@@ -344,6 +505,9 @@ pub fn set_desktop_icons_hidden_within(
         });
     if spawned.is_err() {
         TOGGLE_OUT.store(0, Ordering::Release);
+        if ahead {
+            return IconToggle::Waiting;
+        }
         return set_desktop_icons_hidden(hidden, def_view, fallback)
             .map_or(IconToggle::Failed, IconToggle::Done);
     }

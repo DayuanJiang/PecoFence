@@ -189,6 +189,11 @@ pub fn set_command(value_name: &str, command: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// The command line of PecoFence's own startup entry, whichever copy it starts.
+pub fn product_command() -> Option<String> {
+    registered_command(pecofence_core::brand::NAME)
+}
+
 /// The executable path currently registered for `value_name` (quotes stripped), if any.
 pub fn registered_path(value_name: &str) -> Option<String> {
     registered_command(value_name).map(|command| command_path(&command).to_string())

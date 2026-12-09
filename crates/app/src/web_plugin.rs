@@ -36,7 +36,7 @@ use windows_webview::{
 };
 
 /// The custom scheme of the plugins' pages (registered with the environment,
-/// `WebEnvironment::create`).
+/// `WebEnvironment::create_async`).
 pub const SCHEME: &str = "pecofence-plugin";
 /// `WM_TIMER` id on the fence window: its hidden page is suspended.
 pub const TIMER_WEB_SUSPEND: usize = 0x5E0;
@@ -251,6 +251,68 @@ pub struct WebFence {
     files: Rc<RefCell<pecofence_core::web_files::Files>>,
 }
 
+/// How long each step of `WebFence::ready` took, for the log (and each step of the settings
+/// window's page: `SettingsHost::load`).
+pub(crate) struct Laps {
+    at: std::time::Instant,
+    took: Vec<(&'static str, f32)>,
+}
+
+impl Laps {
+    pub(crate) fn new() -> Self {
+        #[cfg(debug_assertions)]
+        test_hold_browser("start");
+        Self {
+            at: std::time::Instant::now(),
+            took: Vec::new(),
+        }
+    }
+
+    /// The step `what` ends now.
+    pub(crate) fn lap(&mut self, what: &'static str) {
+        let now = std::time::Instant::now();
+        self.took
+            .push((what, (now - self.at).as_secs_f32() * 1000.0));
+        #[cfg(debug_assertions)]
+        test_hold_browser(what);
+        self.at = std::time::Instant::now();
+    }
+
+    pub(crate) fn total(&self) -> u32 {
+        self.took.iter().map(|(_, ms)| ms).sum::<f32>().round() as u32
+    }
+
+    /// `name=ms` for every step of half a millisecond or more.
+    pub(crate) fn text(&self) -> String {
+        (self.took.iter())
+            .filter(|(_, ms)| *ms >= 0.5)
+            .map(|(what, ms)| format!("{what}={ms:.0}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// Debug builds, `PECOFENCE_TEST_HOLD_AFTER=<step>:<ms>`: when that step of a page's set-up has
+/// ended (`start`: before the first), every process of the browser stands still for so long:
+/// the steps after it show in the log which of them wait for the browser.
+#[cfg(debug_assertions)]
+fn test_hold_browser(step: &str) {
+    let Ok(wanted) = pecofence_core::brand::var("PECOFENCE_TEST_HOLD_AFTER") else {
+        return;
+    };
+    let Some((name, ms)) = wanted.split_once(':') else {
+        return;
+    };
+    if name == step {
+        let ms = ms.parse().unwrap_or(500);
+        let held = pecofence_platform::process::test_hold_descendants(
+            "msedgewebview2.exe",
+            std::time::Duration::from_millis(ms),
+        );
+        tracing::debug!(step, ms, held, "test: the browser's processes stand still");
+    }
+}
+
 impl WebFence {
     /// `pf.folder.url`: the address of `path` (a real path inside a folder the user picked, of a
     /// kind `web_files::type_of_path` knows), which this page's `<audio>`, `<video>` and `fetch`
@@ -298,6 +360,9 @@ impl WebFence {
             drag_data: RefCell::new(None),
             files: Rc::default(),
         });
+        // A browser that gives no answer while the page is made or closed is ended
+        // (`hangwatch::watch_browser`).
+        pecofence_platform::hangwatch::browser_page(true);
         let options = ControllerOptions::new()
             .profile_name(format!("plugin-{}", web.plugin.id))
             .default_background_color(Color::TRANSPARENT);
@@ -314,7 +379,8 @@ impl WebFence {
                         window::set_timer(web.hwnd, TIMER_WEB_READY, 0);
                     }
                     (Some(web), Err(e)) => {
-                        tracing::warn!(plugin = %web.plugin.id, error = %e, "web plugin: browser not made")
+                        tracing::warn!(plugin = %web.plugin.id, error = %e, "web plugin: browser not made");
+                        web.not_made();
                     }
                     (None, Ok(comp)) => {
                         // The fence went while the browser was being made.
@@ -339,22 +405,48 @@ impl WebFence {
             return;
         };
         let ms = self.started.elapsed().as_millis() as u64;
-        match self.ready(comp) {
+        let mut laps = Laps::new();
+        let made = self.ready(comp, &mut laps);
+        // Every call of `ready` goes into the WebView2 library on this thread: which of them
+        // took how long (`files` kept the thread 97 to 433 ms at the first page after Windows
+        // started, until the library was read ahead: `settings_host::read_library_ahead`).
+        tracing::debug!(
+            plugin = %self.plugin.id,
+            fence = %self.fence,
+            total_ms = laps.total(),
+            steps = %laps.text(),
+            "web plugin: page set up, step by step"
+        );
+        match made {
             Ok(()) => {
                 tracing::info!(plugin = %self.plugin.id, fence = %self.fence, ms, version = self.version, background = self.plugin.background, "web plugin: page loading");
             }
             Err(e) => {
-                tracing::warn!(plugin = %self.plugin.id, error = %e, "web plugin: browser setup failed")
+                tracing::warn!(plugin = %self.plugin.id, error = %e, "web plugin: browser setup failed");
+                self.not_made();
             }
         }
     }
 
-    fn ready(&self, comp: CompositionController) -> windows_core::Result<()> {
+    /// The browser gave no page (it ended meanwhile): the app makes the page anew or has the
+    /// fence show why, as after a failure of a running page (`App::web_page_failed`).
+    fn not_made(&self) {
+        let page = self.me.clone();
+        self.queue.push(Command::WebPageFailed {
+            page,
+            failure: Failure::BrowserExited,
+        });
+    }
+
+    fn ready(&self, comp: CompositionController, laps: &mut Laps) -> windows_core::Result<()> {
         let controller = comp.controller()?;
         let webview = controller.webview()?;
+        laps.lap("controller");
         comp.set_root_visual_target((&self.visual.as_raw()).into())?;
+        laps.lap("visual");
         // The fence gives the scale with the bounds (`set_bounds`).
         controller.set_should_detect_monitor_scale_changes(false)?;
+        laps.lap("scale mode");
         if let Ok(s) = webview.settings() {
             let _ = s.set_default_context_menus_enabled(false);
             let _ = s.set_status_bar_enabled(false);
@@ -366,10 +458,12 @@ impl WebFence {
                 && pecofence_core::brand::var("PECOFENCE_WEBVIEW_ARGS").is_ok();
             let _ = s.set_dev_tools_enabled(debug);
         }
+        laps.lap("settings");
         // prefers-color-scheme follows what the fence draws (the profile is the plugin's own).
         if let Ok(profile) = webview.profile() {
             let _ = profile.set_preferred_color_scheme(scheme(self.dark.get()));
         }
+        laps.lap("profile");
         let id = self.plugin.id.clone();
         let origin = self.plugin.origin();
         let mut events = Vec::new();
@@ -465,6 +559,7 @@ impl WebFence {
                 })?,
             );
         }
+        laps.lap("files");
         // `streams` opens every http and https address to the page's media elements. One of this
         // computer or the local network is answered here, before the browser connects: WebView2
         // would ask about it in the fence with a prompt of its own, which the manifest cannot
@@ -481,6 +576,7 @@ impl WebFence {
                 Some(WebResourceResponse::new(Vec::new()).status(403, "Forbidden"))
             })?);
         }
+        laps.lap("streams");
         {
             let (id, origin, page, queue) = (
                 id.clone(),
@@ -504,6 +600,7 @@ impl WebFence {
                 }
             })?);
         }
+        laps.lap("navigation");
         {
             let id = id.clone();
             events.push(webview.on_new_window_requested(move |args| {
@@ -511,6 +608,7 @@ impl WebFence {
                 tracing::info!(plugin = %id, uri = %short(&args.uri()), "web plugin: new window refused");
             })?);
         }
+        laps.lap("new window");
         {
             let (id, asks) = (id.clone(), self.plugin.asks);
             events.push(webview.on_permission_requested(move |args| {
@@ -534,6 +632,7 @@ impl WebFence {
                 }
             })?);
         }
+        laps.lap("permission");
         // L1: the screen picker shows only for a plugin with `screen`; for any other page the
         // capture is cancelled before it shows (0.5.0 let every page open it).
         {
@@ -553,6 +652,7 @@ impl WebFence {
                 }
             }
         }
+        laps.lap("screen capture");
         // Web notifications: PecoFence's corner card (`notify`), never Windows' own.
         {
             let (id, fence, queue, notify) = (
@@ -575,6 +675,7 @@ impl WebFence {
                 Err(e) => tracing::warn!(plugin = %self.plugin.id, error = %e, "web plugin: no notification event, notifications stay refused"),
             }
         }
+        laps.lap("notification");
         {
             let id = id.clone();
             events.push(webview.on_download_starting(move |args| {
@@ -582,6 +683,7 @@ impl WebFence {
                 tracing::info!(plugin = %id, "web plugin: download refused");
             })?);
         }
+        laps.lap("download");
         // `pf.*`: only the plugin's own main frame is heard; the app answers.
         {
             let (id, origin, page, queue) = (
@@ -609,6 +711,7 @@ impl WebFence {
                 queue.push(Command::WebCall { page, id, call, args });
             })?);
         }
+        laps.lap("message");
         // A crashed or hung page: the app makes it anew, or shows why (`App::web_page_failed`).
         {
             let (id, fence, page, queue) =
@@ -629,6 +732,7 @@ impl WebFence {
                 queue.push(Command::WebPageFailed { page, failure });
             })?);
         }
+        laps.lap("process failed");
         // What the page drags out passes the allow-list of a row's drag, or does not start
         // (runtime 144 and later; on an older one the bridge stops every drag in the page).
         // Debug builds: `PECOFENCE_TEST_OLD_WEBVIEW` stands in for an older runtime.
@@ -672,8 +776,10 @@ impl WebFence {
                 false
             }
         };
+        laps.lap("drag");
         // The browser takes no drop itself: the fence hands the page what it declared (`drop`).
         let _ = controller.set_allow_external_drop(false);
+        laps.lap("external drop");
         {
             let hwnd = self.hwnd;
             let comp2 = comp.clone();
@@ -683,18 +789,30 @@ impl WebFence {
                 }
             })?);
         }
-        webview.add_script_to_execute_on_document_created(&bridge_script(
-            &origin,
-            &self.init,
-            drags,
-            self.plugin.asks.webrtc,
-        ))?;
+        laps.lap("cursor");
+        // The page is asked for once WebView2 says that the bridge script is registered, and
+        // nothing waits for that here: a wait that read messages went on for ever when the
+        // fence was deleted during it (the browser closed, no answer came), and it took the
+        // WM_QUIT of the exit for itself, so PecoFence did not end (a fence deleted 0.15 to
+        // 0.35 s after it was made).
+        let script = bridge_script(&origin, &self.init, drags, self.plugin.asks.webrtc);
+        let (me, page) = (self.me.clone(), webview.clone());
+        let at = (self.at.clone()).unwrap_or_else(|| format!("{origin}index.html"));
+        webview.add_script_to_execute_on_document_created_async(&script, move |added| {
+            if let (Some(web), Err(e)) = (me.upgrade(), added.and_then(|_| page.navigate(&at))) {
+                tracing::warn!(plugin = %web.plugin.id, error = %e, "web plugin: page not asked for");
+            }
+        })?;
+        laps.lap("bridge script");
         let (x, y, w, h, scale) = self.bounds.get();
         controller.set_rasterization_scale(scale)?;
+        laps.lap("scale");
         controller.set_bounds(x, y, x + w, y + h)?;
+        laps.lap("bounds");
         controller.set_visible(true)?;
-        webview.navigate(self.at.as_deref().unwrap_or(&format!("{origin}index.html")))?;
+        laps.lap("visible");
         self.look_for_browser_window();
+        laps.lap("browser window");
         *self.live.borrow_mut() = Some(Live {
             comp,
             controller,
@@ -936,8 +1054,25 @@ impl WebFence {
         if let Some(win) = over {
             let ex = pecofence_platform::desktop::ex_style(win);
             if ex & WS_EX_LAYERED != 0 && ex & WS_EX_TRANSPARENT == 0 {
-                pecofence_platform::desktop::set_ex_style(win, ex | WS_EX_TRANSPARENT);
-                tracing::info!(plugin = %self.plugin.id, ex, version = self.version, "web plugin: the mouse goes through the browser's window to the fence");
+                // On a thread of its own: the call has the browser's thread change the style
+                // and waits for it. With a browser that was slow to answer it kept the fences
+                // that long (0.41 to 0.49 s in 4 of 16 starts of a web plugin fence whose
+                // browser was held 0.5 s).
+                let (win, plugin, version) =
+                    (win.0 as usize, self.plugin.id.clone(), self.version.clone());
+                let style = move || {
+                    let started = Instant::now();
+                    pecofence_platform::desktop::set_ex_style(
+                        HWND(win as *mut _),
+                        ex | WS_EX_TRANSPARENT,
+                    );
+                    let ms = started.elapsed().as_millis() as u64;
+                    tracing::info!(%plugin, ex, version, ms, "web plugin: the mouse goes through the browser's window to the fence");
+                };
+                let worker = std::thread::Builder::new().name("web-page-style".into());
+                if let Err(e) = worker.spawn(style) {
+                    tracing::warn!(error = %e, "web plugin: no thread for the style of the browser's window; the mouse over the page goes to the browser");
+                }
             }
         } else if tries == 0 && self.shown.get() {
             tracing::info!(plugin = %self.plugin.id, version = self.version, "web plugin: no browser window over the page found, the fence gets the mouse as it is");
@@ -1060,6 +1195,8 @@ impl Drop for WebFence {
             let _ = live.controller.close();
             tracing::info!(plugin = %self.plugin.id, fence = %self.fence, "web plugin: page closed");
         }
+        // After the close: the browser's watch is there while the close waits.
+        pecofence_platform::hangwatch::browser_page(false);
     }
 }
 
@@ -1311,7 +1448,7 @@ pub fn keep_profile(id: &str) {
     );
 }
 
-/// Before the browser starts (`WebEnvironment::create`): the profiles `delete_profile` left.
+/// Before the browser starts (`WebEnvironment::create_async`): the profiles `delete_profile` left.
 pub fn delete_left_profiles(data: &Path) {
     let list = data.join(LEFT_PROFILES);
     let Ok(text) = std::fs::read_to_string(&list) else {

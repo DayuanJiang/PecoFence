@@ -28,12 +28,26 @@ struct JobAccounting {
     terminated_processes: u32,
 }
 
-/// Every process assigned to it ends when it is dropped (or at [`Self::terminate`]).
+/// Every process assigned to it ends when it is dropped (or at [`Self::terminate`]), and when
+/// the process that holds it is gone, however that one went: Windows closes the handle then.
 pub struct KillOnCloseJob(HANDLE);
 
+/// What a process of the job starts is not in the job (JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK).
+const SILENT_BREAKAWAY_OK: u32 = 0x1000;
+
 impl KillOnCloseJob {
-    /// None when Windows refuses a job object.
+    /// A job for a program and all it starts. None when Windows refuses a job object.
     pub fn new() -> Option<Self> {
+        Self::with(0)
+    }
+
+    /// A job for the processes assigned to it alone: a program one of them starts (what a
+    /// person opens from a menu or a dialog of the shell helper) is not in it and stays.
+    pub fn alone() -> Option<Self> {
+        Self::with(SILENT_BREAKAWAY_OK)
+    }
+
+    fn with(more: u32) -> Option<Self> {
         // SAFETY: plain FFI; the info struct outlives the call and its size is passed.
         unsafe {
             let job = CreateJobObjectW(None, windows_core::PCWSTR::null());
@@ -41,7 +55,8 @@ impl KillOnCloseJob {
                 return None;
             }
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE as _;
+            info.BasicLimitInformation.LimitFlags =
+                (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE as u32 | more) as _;
             let ok = SetInformationJobObject(
                 job,
                 JobObjectExtendedLimitInformation,
@@ -97,5 +112,6 @@ impl Drop for KillOnCloseJob {
     }
 }
 
-// SAFETY: a job handle may be used and closed from any thread.
+// SAFETY: a job handle may be used and closed from any thread, and by several at once.
 unsafe impl Send for KillOnCloseJob {}
+unsafe impl Sync for KillOnCloseJob {}

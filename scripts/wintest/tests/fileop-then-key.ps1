@@ -51,11 +51,13 @@ public static class Fk {
 function Peeking() { $h = [G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value); return ($h -ne [IntPtr]::Zero -and [G]::IsWindowVisible($h)) }
 function Running() { return $null -ne (Get-Process pecofence -ErrorAction SilentlyContinue) }
 function Crashes() { return @(PfLogAll | Where-Object { $_ -match 'CRASH \(unhandled' }).Count }
-function PfPid() { $p = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1; if ($p) { return [uint32]$p.Id }; return [uint32]0 }
+# PecoFence's processes: pecofence.exe, and its helper pecofence-shell.exe, which runs Windows' file
+# operations on folders (the progress window and the question of such a one are the helper's).
+function PfPids() { return @(Get-Process pecofence, pecofence-shell -ErrorAction SilentlyContinue | ForEach-Object { [uint32]$_.Id }) }
 # The foreground window: its class, whether it shows, whether it is PecoFence's.
-function Front() { $h = [L]::GetForegroundWindow(); return "$([L]::Cls($h)) visible=$([G]::IsWindowVisible($h)) ours=$([Fk]::Pid($h) -eq (PfPid))" }
+function Front() { $h = [L]::GetForegroundWindow(); return "$([L]::Cls($h)) visible=$([G]::IsWindowVisible($h)) ours=$((PfPids) -contains [Fk]::Pid($h))" }
 # PecoFence's progress windows that show.
-function StatusWins() { return @(@([W]::Tops('OperationStatusWindow')) | Where-Object { [Fk]::Pid($_) -eq (PfPid) }) }
+function StatusWins() { $pids = PfPids; return @(@([W]::Tops('OperationStatusWindow')) | Where-Object { $pids -contains [Fk]::Pid($_) }) }
 function KeysFence() { return (FenceGet 'Keys').windowRect }
 function BlankPt() { $r = KeysFence; return @([int]($r.x + $r.w - 40), [int]($r.y + $r.h - 40)) }
 function ToKeys([string[]]$paths) { Pf item move $paths --to Keys | Out-Null; Start-Sleep -Milliseconds 1500 }
@@ -116,7 +118,7 @@ function ClipFilesSet($path, [bool]$cut) {
 function AnswerYes($sec = 4) {
   for ($i = 0; $i -lt $sec * 20; $i++) {
     $h = [L]::GetForegroundWindow()
-    if ([L]::Cls($h) -eq '#32770' -and [Fk]::Pid($h) -eq (PfPid)) { Start-Sleep -Milliseconds 250; [G]::Press(0x59); return $true }
+    if ([L]::Cls($h) -eq '#32770' -and (PfPids) -contains [Fk]::Pid($h)) { Start-Sleep -Milliseconds 250; [G]::Press(0x59); return $true }
     Start-Sleep -Milliseconds 50
   }
   Log "no question came; in front: $(Front)"; return $false

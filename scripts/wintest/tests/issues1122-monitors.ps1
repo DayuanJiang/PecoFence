@@ -1,11 +1,14 @@
 # Issues round 2026-11-22, two monitors.
-#   A  Feedback #207: 「桌面」 arranged like the desktop stands on the first monitor only. A file
-#      made from the desktop menu (新建) after a right-click on the empty desktop of the second
-#      monitor went into it there; now it goes into the plain fence nearest the click on the
-#      second monitor (a folder fence takes nothing), and the menu's 新建 › 文件夹 opens its name
-#      box there (a rolled fence opens; a locked one, also with tabs, takes nothing). With no fence
-#      on that monitor, or on 「桌面」's own monitor (also while it is hidden because it is empty),
-#      it still goes to 「桌面」. On the first monitor it takes the cell under the click (#238).
+#   A  Feedback #207: 「桌面」 stands on the first monitor only. A file made from the desktop menu
+#      (新建) after a right-click on the empty desktop of the second monitor went into it there;
+#      now it goes into the plain fence nearest the click on the second monitor (a folder fence
+#      takes nothing), and the menu's 新建 › 文件夹 opens its name box there (a rolled fence
+#      opens; a locked one, also with tabs, takes nothing). With no fence on that monitor, or on
+#      「桌面」's own monitor (also while it is hidden because it is empty), it still goes to
+#      「桌面」. This is the rule while 「桌面」 is a fence: arranged like the desktop, what the
+#      menu makes on another monitor stays loose there (feedback #283, tests/loose-areas.ps1),
+#      so these cases run with 像桌面一样排列 off. On the first monitor, arranged like the
+#      desktop, it takes the cell under the click (#238).
 #   B  Feedback #203: icons dragged from a fence onto 「桌面」 arranged like the desktop and
 #      back, one and several at once, recorded (rec.ps1) so the frames can be looked at.
 # Default: both parts.
@@ -13,6 +16,8 @@
 # Needs a Hyper-V guest with a second monitor (see monitor-sets-move.ps1):
 #   scripts/wintest/hyperv/run-hyperv.sh --vm PF-Win11-2 --prep scripts/wintest/hyperv/vdd-prep.ps1 \
 #     --extra <folder> scripts/wintest/tests/issues1122-monitors.ps1
+# or a box whose user is on the console session with two virtual monitors, the first at 100 %
+# and the second at 125 % to its right (hyperv/vdd-two-monitors.ps1), with --var Console=1.
 if (-not $Part) { $Part = 'AB' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\mon2.ps1
@@ -81,6 +86,9 @@ function M2WaitWhere($file, $sec = 8) {
 # classic one), found by UI Automation; false when it is not there.
 function M2MenuClick($name) {
   $cond = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, $name)
+  # Windows 10's classic desktop menu (#32768) hands its rows to UI Automation only after the
+  # top-level windows were listed once (build 19045: 'New' was not found in 5 s without this).
+  try { $null = [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition) } catch { }
   for ($i = 0; $i -lt 10; $i++) {
     foreach ($h in @([W]::Tops('Microsoft.UI.Content.PopupWindowSiteBridge')) + @([W]::Tops('XamlExplorerHostIslandWindow_WASDK')) + @([W]::Tops('#32768'))) {
       try {
@@ -103,7 +111,7 @@ function M2MenuClick($name) {
 function M2Fmtw($w) { if (-not $w) { return 'not found' }; return "fence '$($w.fence)' ($($w.kind), desktop=$($w.desktop)) $(M2Fmt $w.rect) cell=$($w.cell) at $($w.pt -join ',')" }
 
 Case 'two monitors: A 1920x1080 at 100 % (primary), B at 125 % to its right'
-$GdiA, $GdiB = Mon2Pair 1920 1080 100 125
+if (-not (Get-Variable Console -ErrorAction SilentlyContinue)) { $GdiA, $GdiB = Mon2Pair 1920 1080 100 125 }
 PfStart
 Start-Sleep -Seconds 4
 $mons = @(PfJson monitor list)
@@ -125,6 +133,9 @@ if ($Part -match 'A') {
   $at = M2Bare $MB.workArea
   Check 'setup: bare desktop found on B' ($at -ne $null) "at=$($at -join ',') B work $(M2Fmt $MB.workArea)"
   if ($at) {
+    # 「桌面」 as a fence: arranged like the desktop, the new file would stay loose on B.
+    Pf fence set $inbox.id desktopLayout false | Out-Null
+    Start-Sleep -Seconds 2
     # No fence on B: the new file stays in 「桌面」 (on A), as before.
     Case 'A: no fence on B: a new file after a right-click on B goes to 「桌面」'
     [Mon2]::Click($at[0], $at[1], $true); Start-Sleep -Milliseconds 900
@@ -135,7 +146,7 @@ if ($Part -match 'A') {
     Set-Content -LiteralPath (Join-Path $PfDesk $n0) 'x'
     $w0 = M2WaitWhere $n0
     ShotAll 'a-no-fence-on-b'
-    Check 'with no fence on B the new file goes to 「桌面」' ($w0 -and $w0.desktop) (M2Fmtw $w0)
+    Check 'with no fence on B the new file goes to 「桌面」' ($w0 -and $w0.kind -eq 'inbox') (M2Fmtw $w0)
     Remove-Item -LiteralPath (Join-Path $PfDesk $n0) -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 1
 
@@ -237,7 +248,9 @@ if ($Part -match 'A') {
     }
     Start-Sleep -Seconds 1
 
-    # The same on A: 「桌面」 takes it under the click (0.5.0, #238).
+    # The same on A, arranged like the desktop again: 「桌面」 takes it under the click (0.5.0, #238).
+    Pf fence set $inbox.id desktopLayout true | Out-Null
+    Start-Sleep -Seconds 3
     Case 'A: a new file after a right-click on the empty desktop of A (as before)'
     $atA = M2Bare $MA.workArea
     [Mon2]::Click($atA[0], $atA[1], $true); Start-Sleep -Milliseconds 900

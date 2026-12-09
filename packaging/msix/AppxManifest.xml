@@ -38,6 +38,7 @@
     <Resource Language="pt-BR" />
     <Resource Language="ru" />
     <Resource Language="it" />
+    <Resource Language="tr" />
   </Resources>
 
   <Dependencies>
@@ -70,6 +71,31 @@
         <desktop:Extension Category="windows.startupTask" Executable="pecofence.exe" EntryPoint="Windows.FullTrustApplication">
           <desktop:StartupTask TaskId="PecoFenceStartup" Enabled="true" DisplayName="PecoFence" />
         </desktop:Extension>
+        <!-- A name that starts pecofence.exe from outside the package: the sign-in task of the
+             Task Scheduler runs it (crates/core/src/signin_task.rs), earlier than Windows runs
+             the startup task above, which stays as the fallback. The alias in the package's own
+             folder (%LOCALAPPDATA%\Microsoft\WindowsApps\<package family name>) is there
+             whatever is chosen under Settings > Apps > Advanced app settings > App execution
+             aliases. Started through it, PecoFence is this Application, as from the Start menu. -->
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="pecofence.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias>
+            <uap5:ExecutionAlias Alias="pecofence.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+    <!-- The command line program has an entry of its own, not shown in the Start menu: Windows
+         takes one windows.appExecutionAlias extension per Application ("must only be declared
+         once"). -->
+    <Application Id="PecoFenceCli" Executable="pecofence-cli.exe" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL">
+      <uap:VisualElements
+        DisplayName="PecoFence CLI"
+        Description="PecoFence's command line program."
+        BackgroundColor="#4768DE"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png"
+        AppListEntry="none" />
+      <Extensions>
         <!-- `pecofence-cli` on PATH for terminals and coding agents; users can turn the alias
              off under Settings > Apps > Advanced app settings > App execution aliases. -->
         <uap5:Extension Category="windows.appExecutionAlias" Executable="pecofence-cli.exe" EntryPoint="Windows.FullTrustApplication">

@@ -31,8 +31,38 @@ pub(super) struct ScriptRuns {
     /// goes on showing the last run's time until the run has taken [`QUIET_RUN`], so a
     /// script that answers at once does not make the footer blink at every run.
     quiet: HashMap<FenceId, Instant>,
+    /// New rows of script and plugin fences kept aside while their pictures are decoded
+    /// (`App::hold_rows`).
+    pub(super) rows_waiting: HashMap<FenceId, RowsWaiting>,
     tx: std::sync::mpsc::Sender<ScriptMsg>,
     rx: std::sync::mpsc::Receiver<ScriptMsg>,
+}
+
+/// New rows of a script or plugin fence that wait for their pictures: since when, the number
+/// its window gave the wait, and what is shown once the pictures are decoded.
+pub(super) struct RowsWaiting {
+    since: Instant,
+    serial: u32,
+    /// The fence window that decodes the pictures: the rows are shown when it goes.
+    window: isize,
+    content: RowsContent,
+    /// The newest rows that came meanwhile (a script that keeps printing): they have their
+    /// turn when `content` is shown; rows between the two were overtaken and are not shown.
+    next: Option<RowsContent>,
+    /// How many rows `next` overtook.
+    overtaken: u32,
+}
+
+pub(super) enum RowsContent {
+    /// A script's output and when it came.
+    Script(Outcome, i64),
+    /// A plugin's view: the number of its start, its rows, its menu and its caption.
+    Plugin(
+        u32,
+        Vec<ScriptRowView>,
+        Vec<pecofence_plugin_host::view::MenuItem>,
+        Option<String>,
+    ),
 }
 
 /// How long a run PecoFence started by itself goes on without 「正在运行…」 in the footer.
@@ -69,6 +99,7 @@ impl Default for ScriptRuns {
             streams: HashMap::new(),
             next_stream: 0,
             quiet: HashMap::new(),
+            rows_waiting: HashMap::new(),
             tx,
             rx,
         }
@@ -803,6 +834,142 @@ impl App {
         }
     }
 
+    /// New output of script fence `id` is the fence's output from now on, unless its rows wait
+    /// for their pictures (`hold_rows`).
+    fn take_script_outcome(&mut self, id: FenceId, outcome: Outcome, at: i64) {
+        if let Some(RowsContent::Script(outcome, at)) =
+            self.hold_rows(id, RowsContent::Script(outcome, at))
+        {
+            self.script_runs.last.insert(id, (outcome, at));
+        }
+    }
+
+    /// New rows for fence `fence`: they come back to be shown now, or are kept aside while a
+    /// worker thread of the fence's window decodes their bigger pictures
+    /// (`FenceWindow::prepare_script_pictures`). Until `rows_ready` the fence's rows are the
+    /// ones on screen in every respect: what a click, a key or a tick on a row does is looked
+    /// up in them, and the command line reads them. The rows and their pictures then take
+    /// their place in one step and one draw. Decoded in the draw, a photo of 1 MB kept the UI
+    /// thread 11 to 17 ms and one of 20 MB 104 to 192 ms on a test box.
+    ///
+    /// Rows that come while earlier ones wait (a script that keeps printing, faster than its
+    /// pictures are decoded) wait behind them: the earlier rows are shown when their pictures
+    /// are there, then the newest that came meanwhile have their turn. Every screen that is
+    /// shown has its pictures, the last one printed is always shown, and what was overtaken
+    /// in between is not. Taking the place of the rows that waited, as it was first built,
+    /// showed nothing while such a script printed: of seven screens 120 ms apart, each with a
+    /// photo that takes 200 ms, one came on screen, 1.3 s after the first was printed. (A
+    /// tool fence takes no part in tabs: its window shows it alone.)
+    pub(super) fn hold_rows(
+        &mut self,
+        fence: FenceId,
+        content: RowsContent,
+    ) -> Option<RowsContent> {
+        if let Some(waiting) = self.script_runs.rows_waiting.get_mut(&fence) {
+            if waiting.next.replace(content).is_some() {
+                waiting.overtaken += 1;
+            }
+            tracing::debug!(%fence, serial = waiting.serial, overtaken = waiting.overtaken, "script fence: new rows came while earlier rows wait for their pictures; they wait behind them (overtaken: rows between the two that are not shown)");
+            return None;
+        }
+        let (serial, window) = {
+            let rows = match &content {
+                RowsContent::Script(Outcome::Done(text), _) => {
+                    std::borrow::Cow::Owned(ScriptRowView::from_output(text))
+                }
+                RowsContent::Script(..) => std::borrow::Cow::Owned(Vec::new()),
+                RowsContent::Plugin(_, rows, ..) => std::borrow::Cow::Borrowed(&rows[..]),
+            };
+            let window = self.window_for(fence);
+            (
+                window.and_then(|w| w.prepare_script_pictures(fence, &rows)),
+                window.map_or(0, |w| w.hwnd().0 as isize),
+            )
+        };
+        let Some(serial) = serial else {
+            return Some(content);
+        };
+        tracing::debug!(%fence, serial, "script fence: the new rows are kept aside until their pictures are decoded; the rows on screen and what a click on them does stay");
+        let waiting = RowsWaiting {
+            since: Instant::now(),
+            serial,
+            window,
+            content,
+            next: None,
+            overtaken: 0,
+        };
+        self.script_runs.rows_waiting.insert(fence, waiting);
+        None
+    }
+
+    /// `Command::ScriptPicturesReady`: the pictures of the rows kept aside for fence `fence`
+    /// are decoded. The rows take their place, with what a click on them does, and are drawn
+    /// with their pictures.
+    pub(super) fn rows_ready(&mut self, fence: FenceId, serial: u32) {
+        let Some(waiting) = self.script_runs.rows_waiting.remove(&fence) else {
+            return tracing::debug!(%fence, serial, "script fence pictures ready: no rows wait for them any more");
+        };
+        if waiting.serial != serial {
+            tracing::debug!(%fence, serial, waits_for = waiting.serial, "script fence pictures ready: the rows that wait have another number");
+            self.script_runs.rows_waiting.insert(fence, waiting);
+            return;
+        }
+        self.show_rows(fence, waiting, "their pictures are decoded");
+    }
+
+    /// The rows kept aside for fence `fence` take their place, with what a click on them does,
+    /// and are drawn (not when the fence's script or plugin went meanwhile). The newest rows
+    /// that came behind them have their turn: shown at once, or kept aside for their pictures.
+    fn show_rows(&mut self, fence: FenceId, waiting: RowsWaiting, why: &'static str) {
+        let (serial, waited_ms) = (waiting.serial, waiting.since.elapsed().as_millis() as u64);
+        let shows = self.take_rows(fence, waiting.content);
+        tracing::debug!(%fence, serial, waited_ms, shows, why, behind = waiting.next.is_some(), overtaken = waiting.overtaken, "script fence: the rows kept aside take their place; rows and pictures are shown together (shows: false, the fence's script or plugin went meanwhile; behind: newer rows have their turn now)");
+        let next = waiting.next.and_then(|next| self.hold_rows(fence, next));
+        let shows_next = next.is_some_and(|next| self.take_rows(fence, next));
+        if shows || shows_next {
+            pecofence_render::stack::quiet_draws(|| self.push_tool_view(self.state.host_of(fence)));
+        }
+    }
+
+    /// `content` is what fence `fence` shows from now on. False: the fence's script or plugin
+    /// went since the rows came.
+    fn take_rows(&mut self, fence: FenceId, content: RowsContent) -> bool {
+        match content {
+            RowsContent::Script(outcome, at) => {
+                let there = self.state.config.scripts.contains_key(&fence);
+                if there {
+                    self.script_runs.last.insert(fence, (outcome, at));
+                }
+                there
+            }
+            RowsContent::Plugin(number, rows, menu, caption) => {
+                self.show_plugin_view(fence, number, rows, menu, caption)
+            }
+        }
+    }
+
+    /// After fence windows were made or closed: rows kept aside for a window that is gone
+    /// would wait for good (its worker's word goes with it). They are shown now, in the
+    /// fence's window of today, their pictures decoded in the draw.
+    pub(super) fn show_rows_without_window(&mut self) {
+        let waits = &self.script_runs.rows_waiting;
+        let gone: Vec<FenceId> = (waits.iter())
+            .filter(|(fence, w)| {
+                self.window_for(**fence).map(|f| f.hwnd().0 as isize) != Some(w.window)
+            })
+            .map(|(fence, _)| *fence)
+            .collect();
+        for fence in gone {
+            if let Some(waiting) = self.script_runs.rows_waiting.remove(&fence) {
+                self.show_rows(
+                    fence,
+                    waiting,
+                    "the window that decoded their pictures is gone",
+                );
+            }
+        }
+    }
+
     /// Takes the finished script runs and the streaming scripts' blocks and shows them.
     pub(super) fn drain_scripts(&mut self) {
         let mut shown: Vec<FenceId> = Vec::new();
@@ -842,7 +1009,7 @@ impl App {
                             "script fence: a failed run shows its error line above its output"
                         );
                     }
-                    self.script_runs.last.insert(id, (outcome, at));
+                    self.take_script_outcome(id, outcome, at);
                     shown.push(id);
                     let next = self
                         .script_runs
@@ -870,7 +1037,7 @@ impl App {
                     }
                     match event {
                         crate::scripts::StreamEvent::Block(text) => {
-                            self.script_runs.last.insert(id, (Outcome::Done(text), at));
+                            self.take_script_outcome(id, Outcome::Done(text), at);
                         }
                         crate::scripts::StreamEvent::Ended(outcome) => {
                             tracing::info!(%id, outcome = outcome.kind(), "script fence stream ended");
@@ -887,7 +1054,7 @@ impl App {
                                 Instant::now()
                                     + std::time::Duration::from_secs(u64::from(minutes) * 60),
                             );
-                            self.script_runs.last.insert(id, (outcome, at));
+                            self.take_script_outcome(id, outcome, at);
                         }
                     }
                     shown.push(id);
@@ -1019,10 +1186,12 @@ impl App {
         let mut refresh = row.refresh;
         match row.action {
             Some(RowAction::Href(_)) | Some(RowAction::Open(_)) => {
-                if let Some((_, path)) = &opens
-                    && let Err(e) = shell::shell_execute(path, None, owner)
-                {
-                    tracing::warn!(%fence, what = kind, error = %e, "script row: open failed");
+                if let Some((_, path)) = opens {
+                    super::items::open_detached(path, owner, "script row", move |opened| {
+                        if let Err(e) = opened {
+                            tracing::warn!(%fence, what = kind, error = %e, "script row: open failed");
+                        }
+                    });
                 }
             }
             Some(RowAction::Run { program, args }) => {
@@ -1055,9 +1224,14 @@ impl App {
                     // A program that asks for administrator rights (Task Manager) starts only
                     // through the shell, which shows Windows' prompt.
                     Err(e) if e.raw_os_error() == Some(740) && args.is_empty() => {
-                        let started =
-                            shell::shell_execute(std::path::Path::new(&program), None, owner);
-                        tracing::info!(%fence, ok = started.is_ok(), "script row: program started through the shell (administrator)");
+                        super::items::open_detached(
+                            program,
+                            owner,
+                            "script row program",
+                            move |started| {
+                                tracing::info!(%fence, ok = started.is_ok(), "script row: program started through the shell (administrator)");
+                            },
+                        );
                     }
                     Err(e) => {
                         tracing::warn!(%fence, error = %e, "script row: program did not start")
@@ -1160,6 +1334,7 @@ impl App {
         self.state.mark_dirty();
         self.schedule_save();
         self.script_runs.last.remove(&id);
+        self.script_runs.rows_waiting.remove(&id);
         self.script_runs.due.remove(&id);
         self.start_script(id);
         self.push_tool_view(self.state.host_of(id));
@@ -1180,6 +1355,7 @@ impl App {
     pub(super) fn forget_script(&mut self, id: FenceId) {
         self.stop_script(id);
         self.script_runs.last.remove(&id);
+        self.script_runs.rows_waiting.remove(&id);
         self.script_runs.due.remove(&id);
     }
 
@@ -1401,16 +1577,21 @@ impl App {
             return;
         };
         let owner = self.window_for(fence).map(|w| w.hwnd());
-        let opened = shell::shell_execute(std::path::Path::new(&address), None, owner);
         // The address itself stays out of the log: it is the user's.
-        tracing::info!(
-            %fence,
-            line,
-            chars = address.len(),
-            https = address.to_ascii_lowercase().starts_with("https://"),
-            ok = opened.is_ok(),
-            "note link opened in the browser"
+        let (chars, https) = (
+            address.len(),
+            address.to_ascii_lowercase().starts_with("https://"),
         );
+        super::items::open_detached(address, owner, "note link", move |opened| {
+            tracing::info!(
+                %fence,
+                line,
+                chars,
+                https,
+                ok = opened.is_ok(),
+                "note link opened in the browser"
+            );
+        });
     }
 
     /// The editor closed: its text replaces the note's (line breaks stored as `\n`).

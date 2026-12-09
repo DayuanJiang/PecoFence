@@ -716,6 +716,15 @@ impl FenceDropHandler {
             tracing::debug!(fence = %v.fence_id, "a drag came over the fence: the pointer counts as on it");
             v.set_mouse_inside(true);
         }
+        // Before anything below returns: a tab that takes no drop itself (a note) may stand
+        // in front of the one the drag is meant for.
+        let over_tab = (v.tabs.len() > 1)
+            .then(|| {
+                let r = window::window_rect(v.hwnd);
+                v.tab_at(pt.x - r.left, pt.y - r.top)
+            })
+            .flatten();
+        v.drag_over_tab(over_tab);
         if v.plugin_drop.is_some() && !over_other_tab(v, pt.x, pt.y) {
             let effect = plugin_effect(self.kind, allowed);
             let title = v.title.clone();
@@ -2171,19 +2180,42 @@ impl FenceViewState {
         (content_changed, chrome_changed)
     }
 
-    /// Stops the drag dwell timer (drag left, dropped, or ended).
+    /// Stops the drag dwell timers (drag left, dropped, or ended).
     pub(super) fn end_drag_dwell(&mut self) {
         if self.drag_peek_armed {
             self.drag_peek_armed = false;
             window::kill_timer(self.hwnd, TIMER_DRAG_PEEK);
         }
+        self.drag_over_tab(None);
+    }
+
+    /// A drag is over the pill of tab `tab` (None: over no pill, or the drag is gone). Resting
+    /// on the pill of a tab that is not shown brings that tab up after the hover delay of
+    /// 「展开快慢」, as the taskbar brings a window up and a browser a tab, so that what is dragged
+    /// can be let go at a place in it: on a program or a folder there, or between its icons
+    /// (feedback #321, #213, #286). A drop on the pill itself lands in that tab as before.
+    /// The pointer moving to another pill starts the wait again.
+    pub(super) fn drag_over_tab(&mut self, tab: Option<usize>) {
+        let to = tab
+            .and_then(|i| self.tabs.get(i))
+            .map(|t| t.id)
+            .filter(|id| *id != self.active && (!self.rolled_up || self.peeking));
+        if to == self.drag_tab_switch {
+            return;
+        }
+        self.drag_tab_switch = to;
+        if to.is_some() {
+            let ms = self.behavior.hover_open_ms();
+            tracing::debug!(tab = ?tab, ms, "a drag rests on another tab: it shows after the hover delay");
+            window::set_timer(self.hwnd, TIMER_DRAG_TAB, ms);
+        } else {
+            window::kill_timer(self.hwnd, TIMER_DRAG_TAB);
+        }
     }
 
     /// Drag dwell bookkeeping for a drag hovering this window (called from DragEnter / DragOver
-    /// after the highlights were updated): arms the rolled-fence unroll once. A drag resting on
-    /// a tab head deliberately does NOT switch tabs (Explorer's own strip does not either, and
-    /// a drop onto the head already lands in that tab's page); a switch mid-drag would also run
-    /// the content cross-fade and clear the selection while the OLE loop is active.
+    /// after the highlights were updated): arms the rolled-fence unroll once. (A tab's pill has
+    /// its own wait: `drag_over_tab`.)
     pub(super) fn update_drag_dwell(&mut self, hover_peek: bool) {
         if self.rolled_up
             && !self.peeking

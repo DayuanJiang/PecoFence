@@ -135,7 +135,28 @@ separate migration.
 
 The Microsoft Store package is built locally with `./scripts/make-msix.ps1`
 and uploaded in Partner Center, see
-[STORE.md](STORE.md).
+[STORE.md](STORE.md). The release workflow does not build it. From 0.5.6 on the script
+needs four exes (`pecofence-shell.exe` too, beside `pecofence.exe`, `pecofence-watchdog.exe`
+and `pecofence-cli.exe`): with `-SkipBuild` put all four from the released ZIP into
+`target/package/release`. Its `-TestSign` needs an interactive session (it fails over ssh).
+
+From 0.5.6 on the Store package goes to a package flight first and to everyone after it
+(STORE.md, "The sign-in task in a package flight"):
+
+1. After the tag, make the package once, from the four exes of the released ZIP on the
+   release page (the Release workflow's build of the tag; check the ZIP against the page's
+   digest and its `.sha256` asset). Not from a CI run of the pull request and not from a
+   test build: a version number can be uploaded once, and each build gives other bytes.
+2. Submit it to the package flight (the known user group of testers). Everyone else keeps
+   the public version.
+3. Run the rows of STORE.md's list on the test PCs with the Store-signed flight package.
+4. After they pass, make the public submission and copy the package from the flight on its
+   Packages page ("copy packages from one of your package flights"); do not upload it again.
+5. If a row fails, fix it under the next version number and start at 1 with that version's
+   exes; the public Store edition stays on the version it has until a package has passed.
+
+The GitHub release, the setup and the ZIP do not wait for the flight; the flight starts
+after them.
 
 ## Config JSON Schema on the website
 

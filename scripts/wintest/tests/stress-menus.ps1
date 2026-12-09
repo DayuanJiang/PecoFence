@@ -370,7 +370,7 @@ if (SmOn 'A') {
   # Windows' own letter still answers: R opens the properties
   $m = SmItemMenu '月度报告.txt'; Start-Sleep -Milliseconds 600
   [G]::Press(0x52); Start-Sleep -Milliseconds 2000
-  $dlg = @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -eq 'pecofence' })
+  $dlg = @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -eq 'pecofence-shell' })
   Check 'A R still opens Windows'' Properties' ($dlg.Count -ge 1) "dialogs: $(@($dlg | ForEach-Object { [W]::Title($_) }) -join ', ')"
   foreach ($w in $dlg) { [W]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
   Start-Sleep -Milliseconds 600; SmEsc; $null = DeskClick 1300 600
@@ -473,6 +473,38 @@ if (SmOn 'Z') {
 
 if (SmOn 'X') {
   Case 'X the fence menu''s 新建 has the kinds of Explorer''s 新建 (menus-13)'
+  # Explorer makes its list of these kinds when its own 新建 is first opened (a new account has
+  # none, and the fence's 新建 had only 文件夹 and 文本文档 there: seen in the Windows 10 guest,
+  # "listed=0"). Without the list the kinds are read from the registry's classes; a kind whose
+  # starting bytes are text (RTF 文档 on Windows 10) is one of them.
+  $snKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Discardable\PostSetup\ShellNew'
+  $snOld = (Get-ItemProperty $snKey -ErrorAction SilentlyContinue).Classes
+  Remove-ItemProperty $snKey -Name Classes -ErrorAction SilentlyContinue
+  New-Item 'HKCU:\Software\Classes\.pfnewtext\ShellNew' -Force | Out-Null
+  Set-ItemProperty 'HKCU:\Software\Classes\.pfnewtext' -Name '(default)' -Value 'pfnewtext.file'
+  New-Item 'HKCU:\Software\Classes\pfnewtext.file' -Force | Out-Null
+  Set-ItemProperty 'HKCU:\Software\Classes\pfnewtext.file' -Name '(default)' -Value 'PF text kind'
+  Set-ItemProperty 'HKCU:\Software\Classes\.pfnewtext\ShellNew' -Name 'Data' -Value '{pf}'
+  $w = (FenceGet $SmF).windowRect
+  [G]::RClick($w.x + $w.w - 200, $w.y + $w.h - 40); $m = MenuWin 8; Start-Sleep -Milliseconds 700
+  $sp2 = MenuPoint $m '^新建'; [G]::Click($sp2[0], $sp2[1]); Start-Sleep -Milliseconds 2000
+  $sub = @([W]::Tops('#32768'))[0]
+  $bare = @(SmTexts $sub)
+  $madeText = Join-Path $PfDesk 'newtext.pfnewtext'
+  if ($bare -contains 'PF text kind') {
+    $null = MenuPick '^PF text kind$' $sub; Start-Sleep -Milliseconds 2000
+    [G]::Type('newtext'); Start-Sleep -Milliseconds 400; [G]::Press(0x0D); Start-Sleep -Milliseconds 2500
+  } else { SmEsc }
+  SmEsc
+  $line = "$(@(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'the kinds of files Explorer' }) | Select-Object -Last 1)"
+  Check 'X without Explorer''s list of its 新建 the fence''s 新建 has the kinds all the same' (@($bare | Where-Object { $_ -match 'zip|压缩' }).Count -eq 1 -and $line -match 'from_explorer=false') "rows: $($bare -join ' | '); the log: $($line -replace '^.*shell_new: ', '')"
+  # The classes are read once per run: on a box that had no list before this part they were read before the test kind was there.
+  if ($snOld) {
+    $textOk = (Test-Path -LiteralPath $madeText) -and ([IO.File]::ReadAllText($madeText) -eq '{pf}')
+    Check 'X a kind whose starting bytes are text in the registry is offered and its file starts as that text' ($bare -contains 'PF text kind' -and $textOk) "rows: $($bare -join ' | '); file: $(if (Test-Path -LiteralPath $madeText) { [IO.File]::ReadAllText($madeText) } else { 'none' })"
+  } else { Log 'X this box had no list of Explorer before the part: the text kind is not looked at' }
+  Remove-Item -LiteralPath $madeText -Force -ErrorAction SilentlyContinue
+  Remove-Item 'HKCU:\Software\Classes\.pfnewtext', 'HKCU:\Software\Classes\pfnewtext.file' -Recurse -Force -ErrorAction SilentlyContinue
   # Explorer's own list, from the background menu of a folder window
   New-Item -ItemType Directory -Force "$PfRun\newkinds" | Out-Null
   $ex = SmExplorer "$PfRun\newkinds"

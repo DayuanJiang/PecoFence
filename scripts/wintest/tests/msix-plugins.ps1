@@ -4,12 +4,19 @@
 # the install warning; both fences; where the plugin's files, data and web profile land; a restart;
 # an update by itself; a take-down; an uninstall (folder and profile gone); a note and a clock of
 # the old tools with the index unreachable.
+# Since 0.5.6 the packaged program keeps its configuration, the plugins and their data in the real
+# %APPDATA%\PecoFence (docs/STORE.md); the log and the web profiles stay under the package's
+# LocalCache\Local when the package was the first to start.
 # Manual (a Hyper-V guest, the debug build packed and signed first):
 #   run-hyperv.sh --vm PF-Win11-3 --bin <debug bin> --extra <dir> --prep <dir>/prep.ps1 tests/msix-plugins.ps1
 # <dir> holds sdk\ (makeappx, signtool and their dlls, pecofence-test-signing.pfx/.cer, the PC's
 # Windows SDK and C:\Users\me\Documents\pf-task-src\dist), assets\ (Assets and *.pri of a Store
 # package), AppxManifest.xml (packaging/msix with the identity filled, no startup task) and
 # prep.ps1 (trusts the certificate, packs C:\pf\bin, signs it as C:\pf\msix\pf.msix).
+# --var Loose=1 (the suite line msix-plugins-loose, any EC2 box): the build's files registered as a
+# loose package with the Store's identity (Add-AppxPackage -Register, developer mode: run.sh
+# --devmode), the startup task taken out of the manifest, so nothing starts at sign-in:
+#   run.sh --devmode --bin <debug bin> --extra packaging/msix --var Loose=1 tests/msix-plugins.ps1
 $Feed = 'C:\pf\run\pfeed'
 $Inst = 'msix'
 $script:Mode = 'pack'
@@ -96,7 +103,7 @@ function Start-App() {
   else { PfStart -Lang en }
 }
 # Where the app's own files are on disk: the package's private copy of %APPDATA% or the real one.
-function DataRoot() { if ($script:Mode -eq 'pack') { return "$script:Lc\Roaming\PecoFence" } else { return Split-Path (PfJson status).configPath } }
+function DataRoot() { return Split-Path (PfJson status).configPath }
 function Installed($id) { $c = DataRoot; $v = Get-Content "$c\plugins\$id\current.txt" -ErrorAction SilentlyContinue; if ($v -and (Test-Path "$c\plugins\$id\$v\plugin.json")) { return $v }; return $null }
 function WebProfile($id) {
   $roots = if ($script:Mode -eq 'pack') { @("$script:Lc\Local\PecoFence\WebView2Profiles", "$env:LOCALAPPDATA\PecoFence\WebView2Profiles") } else { @("$env:LOCALAPPDATA\PecoFence\WebView2Profiles") }
@@ -125,8 +132,10 @@ function RunAll() {
   $proc = (Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1).Path
   Log "status: $($st | ConvertTo-Json -Compress -Depth 3)"
   $loaded = PfWaitLog 'config loaded' 5
-  $packed = $proc -like '*\WindowsApps\*'
-  Check "${m}: the app runs$(if ($m -eq 'pack') { ' from the package, config in the store package' } else { ' as the portable exe' })" ($(if ($m -eq 'pack') { $packed -and $loaded -match 'storage="?store package' } else { -not $packed -and [bool]$st })) "exe=$proc $loaded"
+  $started = "$(PfWaitLog 'process started' 5)"
+  $packed = $started -match 'install="?Microsoft Store"? packaged=true'
+  $inPkg = Test-Path "$script:Lc\Roaming\PecoFence"
+  Check "${m}: the app runs$(if ($m -eq 'pack') { ' with the package''s identity, its configuration in the real %APPDATA%\PecoFence, none in the package folder' } else { ' as the portable exe' })" ($(if ($m -eq 'pack') { $packed -and $loaded -match 'storage="?appdata' -and "$($st.configPath)" -like "$env:APPDATA\PecoFence\*" -and -not $inPkg } else { -not $packed -and [bool]$st })) "exe=$proc; $($started -replace '^.*process started ', ''); $loaded; config=$($st.configPath); folder in the package=$inPkg"
   $ok = ToolsPage
   $rows = PluginRows
   Shot "$m-tools-page"
@@ -141,8 +150,8 @@ function RunAll() {
   Check "${m}: the light plugin's fence runs and its data is written and read back" ((Installed 'pf-test') -eq '1.0.0' -and $f.Count -eq 1 -and "$($f[0].script.output)" -match 'pf-test 1\.0\.0 data=saved by 1\.0\.0') "fences=$($f.Count) out=$($f[0].script.output) $line"
   $root = DataRoot
   $file = @(Get-ChildItem $root -Recurse -File -Filter 'msix-test.txt' -ErrorAction SilentlyContinue | ForEach-Object FullName)
-  $real = @(Get-ChildItem "$env:APPDATA\PecoFence" -Recurse -File -Filter 'msix-test.txt' -ErrorAction SilentlyContinue)
-  Check "${m}: the plugin and its data are in the app's own folder$(if ($m -eq 'pack') { ' (the package LocalCache, nothing in the real AppData)' })" ((Test-Path "$root\plugins\pf-test\1.0.0\main.js") -and $file.Count -eq 1 -and $(if ($m -eq 'pack') { $real.Count -eq 0 } else { $true })) "data=$($file -join ', ') real=$($real.Count) root=$root"
+  $real = @(Get-ChildItem "$script:Lc\Roaming" -Recurse -File -Filter 'msix-test.txt' -ErrorAction SilentlyContinue)
+  Check "${m}: the plugin and its data are in the app's own folder$(if ($m -eq 'pack') { ' (the real %APPDATA%\PecoFence, nothing in the package''s LocalCache\Roaming)' })" ((Test-Path "$root\plugins\pf-test\1.0.0\main.js") -and $file.Count -eq 1 -and $(if ($m -eq 'pack') { $real.Count -eq 0 -and $root -eq "$env:APPDATA\PecoFence" } else { $true })) "data=$($file -join ', ') in the package=$($real.Count) root=$root"
   $d = InstallVia 'PF Web'
   $wl = PfWaitLog 'web plugin: page loading plugin=pf-web' 30
   Start-Sleep -Seconds 4
@@ -208,17 +217,36 @@ function RunAll() {
   if ($m -eq 'pack') { New-Item -ItemType Directory -Force "$PfRun\logs" | Out-Null; Get-ChildItem "$script:Lc\Local\PecoFence\pecofence.$Inst*.log" -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName "$PfRun\logs\app-pack-$($_.Name)" } }
 }
 
-Case 'setup: the test-signed package'
+Case 'setup: the package'
 CloseWindows
 New-Item -ItemType Directory -Force $Feed | Out-Null
 $script:FeedProc = PfFeed 8731 -log 'C:\pf\run\pfeed.log'
 # A real %APPDATA%\PecoFence left by earlier jobs would be used by the package instead of its own copy.
 Remove-Item -Recurse -Force "$env:APPDATA\PecoFence", "$env:LOCALAPPDATA\PecoFence" -ErrorAction SilentlyContinue
-$add = try { Add-AppxPackage C:\pf\msix\pf.msix -ErrorAction Stop; 'ok' } catch { "failed: $($_.Exception.Message)" }
+$mf = ''
+if ($Loose) {
+  $PkgDir = 'C:\pf\run\pkg'
+  Get-AppxPackage DayuanJiang.PecoFence | Remove-AppxPackage -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force "$PkgDir\Assets" | Out-Null
+  Copy-Item "$PfBin\*" $PkgDir -Recurse -Force
+  Add-Type -AssemblyName System.Drawing
+  $bmp = New-Object Drawing.Bitmap 150, 150; $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::RoyalBlue); $g.Dispose()
+  foreach ($n in 'StoreLogo', 'Square150x150Logo', 'Square44x44Logo', 'Wide310x150Logo', 'SmallTile', 'LargeTile', 'SplashScreen') { $bmp.Save("$PkgDir\Assets\$n.png", [Drawing.Imaging.ImageFormat]::Png) }
+  $bmp.Dispose()
+  # The Store's identity (packaging/msix/identity.json). Nothing starts at sign-in: the startup
+  # task goes; the two aliases stay as in the Store's package.
+  $mf = [IO.File]::ReadAllText("$PfExtra\AppxManifest.xml")
+  $mf = $mf -replace '__IDENTITY_NAME__', 'DayuanJiang.PecoFence' -replace '__IDENTITY_PUBLISHER__', 'CN=94E0B5CF-FE67-4C83-862C-83AAB7BFABF1' -replace '__VERSION__', '0.5.6.0' -replace '__PUBLISHER_DISPLAY_NAME__', 'PecoFence test'
+  $mf = [regex]::Replace($mf, '(?s)<desktop:Extension Category="windows.startupTask".*?</desktop:Extension>', '')
+  [IO.File]::WriteAllText("$PkgDir\AppxManifest.xml", $mf)
+  $add = try { Add-AppxPackage -Register "$PkgDir\AppxManifest.xml" -ErrorAction Stop; 'ok' } catch { "failed: $($_.Exception.Message)" }
+}
+else { $add = try { Add-AppxPackage C:\pf\msix\pf.msix -ErrorAction Stop; 'ok' } catch { "failed: $($_.Exception.Message)" } }
 $pkg = Get-AppxPackage DayuanJiang.PecoFence
 $script:Pfn = $pkg.PackageFamilyName
 $script:Lc = "$env:LOCALAPPDATA\Packages\$script:Pfn\LocalCache"
-Check 'the test-signed package installs' ($add -eq 'ok' -and $pkg) "add=$add pfn=$script:Pfn at $($pkg.InstallLocation)"
+$dev = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -ErrorAction SilentlyContinue).AllowDevelopmentWithoutDevLicense
+Check "the $(if ($Loose) { 'loose package registers, without a startup task' } else { 'test-signed package installs' })" ($add -eq 'ok' -and $pkg -and $mf -notmatch 'startupTask') "developer mode=$dev add=$add pfn=$script:Pfn at $($pkg.InstallLocation)"
 
 $script:Mode = 'pack'
 RunAll
@@ -227,6 +255,11 @@ RunAll
 
 Case 'cleanup'
 foreach ($n in 'PECOFENCE_INSTANCE', 'PECOFENCE_PLUGINS_URL', 'PECOFENCE_WEBVIEW_ARGS', 'RUST_LOG') { [Environment]::SetEnvironmentVariable($n, $null, 'User') }
+if ($Loose) {
+  $task = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -match 'PecoFence' } | ForEach-Object TaskName) -join ', '
+  $runv = "$((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).PecoFence)"
+  Check 'the loose package registered nothing to start at sign-in: no scheduled task, no Run value' (-not $task -and -not $runv) "tasks='$task' run='$runv'"
+}
 Get-AppxPackage DayuanJiang.PecoFence | Remove-AppxPackage -ErrorAction SilentlyContinue
 Stop-Process -Id $script:FeedProc.Id -Force -ErrorAction SilentlyContinue
 Check 'cleanup' $true ''

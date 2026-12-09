@@ -74,9 +74,10 @@ function VerbsRemove() {
 }
 function Rows($h) { $rows = @(); foreach ($r in @(MenuRows $h)) { $rows += [pscustomobject]@{ text = ($r.text -replace '&', ''); popup = [bool]($r.state -band 0x10); L = $r.L; T = $r.T; R = $r.R; B = $r.B } }; return $rows }
 function ClickRow($row) { [G]::Click([int](($row.L + $row.R) / 2), [int](($row.T + $row.B) / 2)) }
-# Windows' own message box of the PecoFence process (an entry that failed), closed; its text.
+# Windows' own message box of PecoFence or of its shell helper, where Windows' entries run (an
+# entry that failed), closed; its text.
 function Box() {
-  $box = @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -eq 'pecofence' }) | Select-Object -First 1
+  $box = @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -match '^pecofence(-shell)?$' }) | Select-Object -First 1
   if (-not $box) { return '' }
   $text = "$([L]::Text($box)): $([W]::Statics($box))"
   if (-not $script:BoxShot) { $script:BoxShot = $true; Shot 'V-box-of-a-failed-entry' | Out-Null }
@@ -211,7 +212,7 @@ if ($Part -match 'V') {
   Check "V Windows' 创建快捷方式 makes the shortcut" ($there -and $lnk.Count -eq 1) "made: $(($lnk | ForEach-Object { $_.Name }) -join ', ')"
   $there = Choose '^(Properties|属性)$'
   $sheet = [IntPtr]::Zero
-  for ($i = 0; $i -lt 50 -and $sheet -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 200; $sheet = @(ProcTops '#32770' 'pecofence') | Select-Object -First 1; if (-not $sheet) { $sheet = [IntPtr]::Zero } }
+  for ($i = 0; $i -lt 50 -and $sheet -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 200; $sheet = @(ProcTops '#32770' 'pecofence-shell') | Select-Object -First 1; if (-not $sheet) { $sheet = [IntPtr]::Zero } }
   $title = if ($sheet -ne [IntPtr]::Zero) { [L]::Text($sheet) } else { '' }
   Check "V Windows' 属性 opens the folder's sheet" ($there -and $title -match 'mv folder') "window: '$title'"
   if ($sheet -ne [IntPtr]::Zero) { [L]::PostMessageW($sheet, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 800 }
@@ -244,7 +245,6 @@ if ($Part -match 'O') {
   Case 'O Open in Directory Opus'
   $opus = 'C:\Program Files\GPSoftware\Directory Opus'
   $k = "$Shell\openindopus"
-  Check 'O Directory Opus is installed and has its entry for folders' ((Test-Path "$opus\dopusrt.exe") -and (Test-Path "$k\command")) "command: $((Get-ItemProperty -Path "$k\command" -ErrorAction SilentlyContinue).'(default)'); version $((Get-Item "$opus\dopus.exe" -ErrorAction SilentlyContinue).VersionInfo.FileVersion)"
   function Listers() { return @([W]::Tops('dopus.lister')) }
   function CloseListers() { foreach ($w in Listers) { [L]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }; Start-Sleep -Milliseconds 900 }
   function OpusOn($on) {
@@ -255,6 +255,11 @@ if ($Part -match 'O') {
   }
   $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $PfDesk 'mv link.lnk')); $s.TargetPath = $Folder; $s.Save()
   OpusOn $true
+  # Directory Opus writes its entry for folders into a user's classes at its first start as
+  # that user, once the window of that first start is closed (OpusOn closes it): on a box
+  # where it was only installed, as Administrator, the entry comes now.
+  for ($i = 0; $i -lt 30 -and -not (Test-Path "$k\command"); $i++) { Start-Sleep -Seconds 1; OpusOn $true }
+  Check 'O Directory Opus is installed and has its entry for folders' ((Test-Path "$opus\dopusrt.exe") -and (Test-Path "$k\command")) "command: $((Get-ItemProperty -Path "$k\command" -ErrorAction SilentlyContinue).'(default)'); version $((Get-Item "$opus\dopus.exe" -ErrorAction SilentlyContinue).VersionInfo.FileVersion)"
   MvStart
   Pf item move (Join-Path $PfDesk 'mv link.lnk') --to MV | Out-Null
   Pf fence set MV sort name | Out-Null

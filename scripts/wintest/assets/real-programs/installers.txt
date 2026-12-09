@@ -1,0 +1,21 @@
+# The real programs of tests/real-programs.ps1 (their menu extensions, property pages, copy hooks,
+# drag-and-drop handlers and icon overlays): what assets/real-programs/setup.ps1 installs and
+# removes, as Administrator. The addresses and the unattended switches are the ones the
+# winget-pkgs manifest of that version names (winget itself cannot open its source on Windows
+# Server 2025). For another version: the manifest's installer address, and for an MSI or a
+# bundle the product code or the cached setup of that version in the two columns of removal.
+# Tab-separated: key, program, version, file name, installer address, switches, uninstaller,
+# its switches. A file that ends in .msi is installed with msiexec /i <file> /qn /norestart
+# and the switches. "registry" as the uninstaller: the program's own uninstall entry names it.
+7zip	7-Zip	26.06	7z-x64.exe	https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe	/S	C:\Program Files\7-Zip\Uninstall.exe	/S
+winrar	WinRAR	7.23	winrar-x64-sc.exe	https://www.rarlab.com/rar/winrar-x64-723sc.exe	-s1	C:\Program Files\WinRAR\Uninstall.exe	/S
+bandizip	Bandizip	7.47	bandizip-x64.exe	https://bandisoft.app/bandizip/BANDIZIP-SETUP-STD-X64.EXE	/S	C:\Program Files\Bandizip\Uninstall.exe	/S
+tsvn	TortoiseSVN	1.15.0	tsvn-x64.msi	https://sourceforge.net/projects/tortoisesvn/files/1.15.0/Application/TortoiseSVN-1.15.0.29830-x64-svn-1.15.0.msi/download	ADDLOCAL=ALL	msiexec.exe	/x {BEAE635F-424A-414A-8A92-8CB9AF10AE85} /qn /norestart
+git	Git for Windows	2.56.1	git-64.exe	https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe	/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART	C:\Program Files\Git\unins000.exe	/VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+tgit	TortoiseGit	2.19.1	tgit-64.msi	https://download.tortoisegit.org/tgit/2.19.0.0/TortoiseGit-2.19.1.0-64bit.msi		msiexec.exe	/x {8707B9CA-B2A7-4320-A26E-113278F773EC} /qn /norestart
+npp	Notepad++	8.9.9.1	npp-x64.exe	https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.9.9.1/npp.8.9.9.1.Installer.x64.exe	/S	C:\Program Files\Notepad++\uninstall.exe	/S
+vscode	Visual Studio Code	1.149.0	vscode-x64.exe	https://vscode.download.prss.microsoft.com/dbazure/download/stable/fd90a6deb021003d28f232fd2199a70348aa3d28/VSCodeSetup-x64-1.149.0.exe	/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /mergetasks=!runcode,addcontextmenufiles,addcontextmenufolders,associatewithfiles,addtopath	C:\Program Files\Microsoft VS Code\unins000.exe	/VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+powertoys	PowerToys	0.102.3101	powertoys-x64.exe	https://github.com/microsoft/PowerToys/releases/download/v0.102.3101/PowerToysSetup-0.102.3101.0-x64.exe	/quiet /norestart	C:\ProgramData\Package Cache\{D324162D-1B7B-4245-A200-7F7EF7756930}\PowerToysSetup-0.102.3101.0-x64.exe	/uninstall /quiet /norestart
+baidu	Baidu Netdisk	8.10.5	baidunetdisk.exe	https://issuepcdn.baidupcs.com/issue/netdisk/yunguanjia/BaiduNetdisk_8.10.5.101.exe	/S	registry	/S
+dropbox	Dropbox	281.4.5455	dropbox-x64.exe	https://edge.dropboxstatic.com/dbx-releng/client/omaha4/Dropbox%20281.4.5455%20Offline%20Installer.x64.exe	/S	C:\Program Files (x86)\Dropbox\Client\DropboxUninstaller.exe	/S
+nutstore	Nutstore	7.2.12	nutstore.exe	https://pkg-cdn.jianguoyun.com/static/exe/installer/7.2.12/NutstoreWindowsWPF_Full_7.2.12.exe	/exenoui /quiet /norestart	msiexec.exe	/x {E3DC3D82-CD26-412C-9D19-08BE32E0A5D0} /qn /norestart
