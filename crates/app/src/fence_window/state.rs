@@ -358,6 +358,11 @@ pub struct FenceViewState {
     /// The last double-click on an item: when and where (client px). With `navigated_at` it
     /// tells presses three and four of a quick row on a folder (`on_lbuttondblclk`).
     pub(super) item_dblclk: Option<(Instant, i32, i32)>,
+    /// The last plain press on an icon: when, on which one, where (client px). The next press
+    /// on it within the double-click time is the second press of a double-click when the
+    /// pointer has not gone farther than a drag begins (`second_press_of_double_click`), and
+    /// never the slow second click that renames.
+    pub(super) item_press: Option<(Instant, ItemId, i32, i32)>,
     /// When the fence last showed another folder (`begin_portal_navigation`).
     pub(super) navigated_at: Option<Instant>,
     /// Double-click on a folder item navigates inside the portal instead of launching it.

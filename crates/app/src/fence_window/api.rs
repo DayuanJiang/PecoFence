@@ -191,6 +191,7 @@ impl FenceWindow {
             suppress_dblclk: false,
             dblclk_blank: false,
             item_dblclk: None,
+            item_press: None,
             navigated_at: None,
             navigate_folders: false,
             portal_folder: None,

@@ -187,6 +187,34 @@ pub(super) fn on_mouseleave(
     Some(0)
 }
 
+fn double_click_time() -> Duration {
+    Duration::from_millis(u64::from(
+        pecofence_platform::sysparams::double_click_time_ms(),
+    ))
+}
+
+/// The press at the client point is on the icon the last plain press was on, within the
+/// double-click time of it and no farther from it than a drag begins (4 DIPs at least). That
+/// press is then used up: a third one begins anew.
+fn second_press_of_double_click(view: &RefCell<Option<FenceViewState>>, x: i32, y: i32) -> bool {
+    let mut guard = view.borrow_mut();
+    let Some(v) = guard.as_mut() else {
+        return false;
+    };
+    let Some((at, last, px, py)) = v.item_press else {
+        return false;
+    };
+    let (tx, ty) = window::drag_threshold();
+    let dips = (4.0 * v.scale()).round() as i32;
+    let near = (x - px).abs() <= tx.max(dips) && (y - py).abs() <= ty.max(dips);
+    let on_it = (v.hit_item(x, y).and_then(|i| v.items.get(i))).is_some_and(|it| it.id == last);
+    let second = near && on_it && at.elapsed() < double_click_time();
+    if second {
+        v.item_press = None;
+    }
+    second
+}
+
 pub(super) fn on_lbuttondown(
     h: &HandlerCtx,
     hwnd: HWND,
@@ -204,6 +232,14 @@ pub(super) fn on_lbuttondown(
     let y = msg::hi_i16(lparam);
     let ctrl = wparam & msg::MK_CONTROL as usize != 0;
     let shift = wparam & msg::MK_SHIFT as usize != 0;
+    // GitHub #318: Windows reports a double-click only when the second press is within 4 x 4
+    // px of the first (2 px away it is a plain press, at every scale), on its own desktop too:
+    // the icon then did nothing and the name went into edit. A fence takes the second press on
+    // the same icon for the double-click it is, up to the distance at which a drag begins.
+    if !ctrl && !shift && second_press_of_double_click(view, x, y) {
+        tracing::debug!(fence = %fence_id, "second press on the icon within the double-click time, not far enough for a drag: a double-click");
+        return on_lbuttondblclk(h, hwnd, wparam, lparam);
+    }
     // Decide and mutate under the borrow; every call that can re-enter the
     // window procedure (SetForegroundWindow, SetCapture) happens after it.
     let (focus, capture) = {
@@ -443,6 +479,13 @@ pub(super) fn on_lbuttondown(
                 // double-click rename.
                 let press = press_item(&mut v.selected, &mut v.range_anchor, i, shift, ctrl);
                 v.anchor_index = Some(i);
+                // A second click within the double-click time is no slow second click: it
+                // starts no rename, wherever on the icon it lands.
+                let id = v.items.get(i).map(|it| it.id);
+                let quick = (v.item_press.zip(id)).is_some_and(|((at, last, ..), id)| {
+                    last == id && at.elapsed() < double_click_time()
+                });
+                v.item_press = id.map(|id| (Instant::now(), id, x, y));
                 // A click that brings the fence back from behind another program's window
                 // only selects, as on Windows' desktop: the second click that renames is one
                 // made while the fence already had the keyboard (in a Peek: the keys).
@@ -461,7 +504,7 @@ pub(super) fn on_lbuttondown(
                     start: (x, y),
                     item: i,
                     collapse_on_up: press.collapse_on_up,
-                    was_sole_selected: press.was_sole_selected && had_keyboard,
+                    was_sole_selected: press.was_sole_selected && had_keyboard && !quick,
                     deselect_on_up: press.deselect_on_up,
                     open_on_up: h.behavior.single_click.get() && !ctrl && !shift,
                 });
@@ -929,8 +972,9 @@ pub(super) fn on_lbuttondblclk(
     let y = msg::hi_i16(lparam);
     let mut guard = view.borrow_mut();
     if let Some(v) = guard.as_mut() {
-        // A real double-click launches; it never renames.
+        // A real double-click launches; it never renames. Its two presses are used up.
         v.cancel_pending_rename();
+        v.item_press = None;
         v.hide_tip_now("double-click");
         v.end_focus_mark();
         if let Some(col) = v.divider_hit(x, y) {
