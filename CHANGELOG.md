@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.6
 
 - The Microsoft Store edition and the installer's copy keep one configuration, in `%APPDATA%\PecoFence` (the owner's decision of 2026-12-06 on the cause behind feedback #264 and GitHub #301; the card 「找到了你之前的布局」 by itself only makes the other copy's layout findable). Until now the Store edition kept a configuration of its own in its package folder whenever it was the first PecoFence to start on a PC: a user who went from the Store edition to the installer met the three fences of a new installation, and two editions on one PC showed one layout or two by the order they were installed in. Windows keeps a packaged program's new files under `%APPDATA%` in the package folder, but it reads and writes the real folder when that exists and the package has none of the same name, new files too (measured on builds 20348, 26100 and 26300). The Store edition now makes sure of that state at each start, before it reads its configuration.
   - **A new Store installation**: the real `%APPDATA%\PecoFence` is made before the first save (by a child process, `cmd /c mkdir`: a folder the packaged program made itself would land in the package folder again). Its first start is the same as before; the installer's copy or the ZIP, installed later, shows the same fences.
