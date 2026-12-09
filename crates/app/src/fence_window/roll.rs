@@ -9,18 +9,23 @@ pub(super) fn roll_target_of(rolling_to: Option<bool>, rolled_up: bool) -> bool 
 
 /// Top of window rect `r` once it is `h` tall: the top edge stays, or the bottom edge when the
 /// title row is at the bottom (a 向上展开 fence that opened upward).
-/// A height animation may size its window once (`FenceWindow::on_frame`). PECOFENCE_SIZE_PER_STEP
-/// in the environment keeps the size per step, for a comparison of the two on one build.
+/// A height animation may size its window once (`FenceWindow::on_frame`) with PECOFENCE_SIZE_ONCE
+/// in the environment. Without it the window takes a size at every step, as in 0.5.5: on a PC
+/// with a graphics card the first pictures of an animation that follows a rest reach the screen
+/// late (owner's PC, release test of 0.5.6, a roll-up at 1/30 speed: the screen stood up to
+/// 0.14 s behind the program until 0.28 s after the command). A window sized at every step
+/// gets shorter on time meanwhile, with a straight lower edge; one that keeps its size shows
+/// nothing of the roll-up until the pictures come.
 pub(super) fn sizes_once() -> bool {
     static ONCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ONCE.get_or_init(|| {
-        let per_step = pecofence_core::brand::var_os("PECOFENCE_SIZE_PER_STEP").is_some();
-        if per_step {
+        let once = pecofence_core::brand::var_os("PECOFENCE_SIZE_ONCE").is_some();
+        if once {
             tracing::info!(
-                "PECOFENCE_SIZE_PER_STEP: height animations size their window at every step"
+                "PECOFENCE_SIZE_ONCE: height animations size their window once where they can"
             );
         }
-        !per_step
+        once
     })
 }
 

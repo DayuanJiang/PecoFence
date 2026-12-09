@@ -15,9 +15,13 @@ if (-not (Get-Variable AppEnv -ErrorAction SilentlyContinue)) { $AppEnv = '' }
 # four rolls and four openings (0.63 a frame). Sized once per animation (the window at the larger of its
 # two ends, the steps by the clip; the shadow's window likewise, only its picture changing): 18 in 131
 # (0.14: the one new size of each window and the resize strips going and coming).
-# $AppEnv: NAME=VALUE;... for the program's environment (PECOFENCE_SIZE_PER_STEP=1 with --var
-# MaxPerFrame=1 gives the size per step again). run.sh with a release build. About a minute.
-if (-not (Get-Variable MaxPerFrame -ErrorAction SilentlyContinue)) { $MaxPerFrame = 0.3 }
+# The program sizes at every step unless PECOFENCE_SIZE_ONCE is in its environment (0.5.6: the first
+# pictures of an animation after a rest reach the screen late on a PC with a graphics card, and a
+# window that keeps its size shows nothing of a roll-up until they come), so 1 a frame is allowed.
+# $AppEnv: NAME=VALUE;... for the program's environment (PECOFENCE_SIZE_ONCE=1 with --var
+# MaxPerFrame=0.3 is the one size per animation: the suite's line pointer-asks-once).
+# run.sh with a release build. About a minute.
+if (-not (Get-Variable MaxPerFrame -ErrorAction SilentlyContinue)) { $MaxPerFrame = 1.0 }
 Add-Type @'
 using System; using System.Runtime.InteropServices; using System.Threading;
 public static class Under {
