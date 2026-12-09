@@ -437,12 +437,17 @@ if ($Part -match 'K' -or $Part -match 'L') {
     Start-Sleep -Seconds 3
     $hostsL = @(Get-Process dllhost -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
     $wl = MenuWait 'MW' 'mw 文件夹 2'
+    $closed = [datetime]::UtcNow
     # The helpers of this menu: those that were not there before the first folder menu.
     $helpersL = @($script:MenuHosts | Where-Object { $hosts -notcontains $_ })
-    $line = PfWaitLog 'menu object of the last icon menu released' 400
-    Check 'L the log says that the menu object was released' ([bool]$line) ("$line" -replace '^\S+\s+\S+\s+\S+\s+', '')
-    $s = Num $line 's'
-    Check 'L it was kept for five to six and a half minutes' ($s -ge 300 -and $s -le 390) "kept for $s s"
+    # From 0.5.6 on the shell helper keeps Windows' menu object and writes this line when it
+    # lets go of it (0.5.5 kept the object in PecoFence and wrote "menu object of the last icon
+    # menu released" with the seconds in the line). How long it was kept is read from the
+    # line's own time, against the moment the menu closed.
+    $line = PfWaitLog 'menu let go: no request named it for five minutes' 400
+    Check 'L the log says that the menu object was let go' ([bool]$line) ("$line" -replace '^\S+\s+\S+\s+\S+\s+', '')
+    $s = if ("$line" -match '^(\S+Z)\s') { [int]([datetime]::Parse($Matches[1]).ToUniversalTime() - $closed).TotalSeconds } else { -1 }
+    Check 'L it was kept for five to six and a half minutes' ($s -ge 295 -and $s -le 390) "let go $s s after the menu closed"
     Start-Sleep -Seconds 20
     $aliveL = @($helpersL | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count
     Check 'L the helper processes end after that' ($helpersL.Count -eq 0 -or $aliveL -eq 0) "helper processes of the kept menu: $($helpersL.Count), still running: $aliveL"

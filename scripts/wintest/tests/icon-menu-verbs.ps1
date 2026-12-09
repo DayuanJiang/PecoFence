@@ -245,7 +245,6 @@ if ($Part -match 'O') {
   Case 'O Open in Directory Opus'
   $opus = 'C:\Program Files\GPSoftware\Directory Opus'
   $k = "$Shell\openindopus"
-  Check 'O Directory Opus is installed and has its entry for folders' ((Test-Path "$opus\dopusrt.exe") -and (Test-Path "$k\command")) "command: $((Get-ItemProperty -Path "$k\command" -ErrorAction SilentlyContinue).'(default)'); version $((Get-Item "$opus\dopus.exe" -ErrorAction SilentlyContinue).VersionInfo.FileVersion)"
   function Listers() { return @([W]::Tops('dopus.lister')) }
   function CloseListers() { foreach ($w in Listers) { [L]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }; Start-Sleep -Milliseconds 900 }
   function OpusOn($on) {
@@ -256,6 +255,11 @@ if ($Part -match 'O') {
   }
   $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $PfDesk 'mv link.lnk')); $s.TargetPath = $Folder; $s.Save()
   OpusOn $true
+  # Directory Opus writes its entry for folders into a user's classes at its first start as
+  # that user, once the window of that first start is closed (OpusOn closes it): on a box
+  # where it was only installed, as Administrator, the entry comes now.
+  for ($i = 0; $i -lt 30 -and -not (Test-Path "$k\command"); $i++) { Start-Sleep -Seconds 1; OpusOn $true }
+  Check 'O Directory Opus is installed and has its entry for folders' ((Test-Path "$opus\dopusrt.exe") -and (Test-Path "$k\command")) "command: $((Get-ItemProperty -Path "$k\command" -ErrorAction SilentlyContinue).'(default)'); version $((Get-Item "$opus\dopus.exe" -ErrorAction SilentlyContinue).VersionInfo.FileVersion)"
   MvStart
   Pf item move (Join-Path $PfDesk 'mv link.lnk') --to MV | Out-Null
   Pf fence set MV sort name | Out-Null

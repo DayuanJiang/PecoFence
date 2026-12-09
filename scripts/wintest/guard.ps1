@@ -105,7 +105,7 @@ function GuardFindings() {
     # What the start that follows waited for its locked configuration files.
     if ($l -match ': config files held open by another program at load; waited waited_ms=(\d+)') { $lockWait = [int]$Matches[1] }
     if ($l -match 'UI thread not responding ms=\d+ command="?([^" ]+)') {
-      $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $mods = @(); $warp = $false
+      $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $mods = @(); $warp = $false; $endAt = $null
       $scriptWait = -1; $exitAt = ''; $afterEnd = $false
       for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 100); $b--) {
         if ($lines[$b] -match 'hang watch started|: process started ') { break }
@@ -119,7 +119,25 @@ function GuardFindings() {
         if ($lines[$j] -match ': startup done ms=(\d+)') { $start = [int]$Matches[1] }
         if ($lines[$j] -match ': quit: streaming scripts asked to end; .* waited_ms=(\d+)') { $scriptWait = [int]$Matches[1] }
         if ($lines[$j] -match ': process exiting ') { $exitAt = $lines[$j]; break }
-        if ($lines[$j] -match 'UI thread responding again ms=(\d+)') { $total = $Matches[1]; break }
+        if ($lines[$j] -match 'UI thread responding again ms=(\d+)') { $total = $Matches[1]; $endAt = GuardTime $lines[$j]; break }
+      }
+      # The start's last message can end right as the hang watch writes its line: the UI
+      # thread's "startup done" then stands a few lines before "not responding", and the
+      # record does not hold it. With a threshold under the start's own time that comes about
+      # (menu-no-wait's part P at 50 ms: a start of 163 ms whose last message took 68 ms, one
+      # start in five). A record that began before that line was written is the start's, whose
+      # time is judged below.
+      if ($start -lt 0 -and $total -ne '?' -and $endAt) {
+        $beganAt = $endAt.AddMilliseconds(-[int]$total)
+        for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 300); $b--) {
+          if ($lines[$b] -match 'hang watch started|UI thread responding again') { break }
+          if ($lines[$b] -match ': startup done ms=(\d+)') {
+            $doneAt = GuardTime $lines[$b]
+            if ($doneAt -and $doneAt -ge $beganAt) { $start = [int]$Matches[1] }
+            break
+          }
+        }
+        if ($start -ge 0) { continue }
       }
       # The start itself: the record holds the line "startup done" and ends with the start
       # (the UI thread answers within $GuardMs of it). The start's own time is judged below.
