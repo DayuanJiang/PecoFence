@@ -219,7 +219,8 @@ free-place-windows 3   ec2    release fb-free-place-import.ps1
 send-to-rules      2   ec2    release fb-sendto-rules.ps1
 send-to-upgrade    1   manual release fb-sendto-upgrade.ps1
 send-to-clip       1   manual release fb-sendto-rec.ps1
-pc-status          3   manual release fb-pr201.ps1
+# The 电脑状态 example of earlier versions in a script fence (PR #201; the example is a store plugin since 0.5.0): an unedited copy is shown by PecoFence itself, the IP row copies with its tip, an edited copy runs as a script, seven drive rows in three heights.
+pc-status          2   ec2    release fb-pr201.ps1
 # The fence polish round (2026-11-12): one steps file per group of changes.
 polish-keys        3   ec2    release polish-keys.ps1
 polish-paste-A     2   ec2    release polish-paste.ps1               --var Part=A
