@@ -83,7 +83,11 @@ Pf fence set inbox desktopLayout false | Out-Null
 Pf fence move inbox --x ($b.Width - (D 300)) --y (D 40) | Out-Null
 Pf fence resize inbox --w (D 280) --h (D 300) | Out-Null
 Start-Sleep -Seconds 1
-[G]::Click((D 250), (D 620)); Start-Sleep -Milliseconds 500
+# The work area in DIPs: on a screen of 1600 x 900 at 150 % it is 1067 x 552, and a point at
+# 600 DIPs down is on the taskbar (release test of 0.5.6: the drag of part F and the row of
+# part I began there, and no rectangle came).
+$WorkB = [int]([Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Bottom / $S)
+[G]::Click((D 250), (D ([math]::Min(620, $WorkB - 40)))); Start-Sleep -Milliseconds 500
 if (-not $Part) { $Part = 'ABCDEFGHIJ' }
 Log "scale $S (dpi $dpi), screen $($b.Width) x $($b.Height)"
 
@@ -146,8 +150,11 @@ if ($Part -match 'E') {
 }
 if ($Part -match 'F') {
   Case 'F drawn towards the top left'
-  $got = DrawFence 1000 600 700 510
-  Check 'F a row drawn from its bottom-right corner keeps that corner: the fence is 300 x 128 above it' ($got -eq '700,472 300x128') "fence $got"
+  # From 1000,600, or 30 DIPs over the work area's lower edge where the screen ends before that
+  # (farther from it than a fence is pulled to the gap).
+  $fy = [math]::Min(600, $WorkB - 30)
+  $got = DrawFence 1000 $fy 700 ($fy - 90)
+  Check 'F a row drawn from its bottom-right corner keeps that corner: the fence is 300 x 128 above it' ($got -eq "700,$($fy - 128) 300x128") "fence $got, drawn from 1000,$fy"
   Unmake
 }
 if ($Part -match 'R') {
@@ -254,11 +261,27 @@ if ($Part -match 'I') {
   Log "I Windows' icons: $($icons -join ' ; '); spacing $([DeskIcons]::Spacing())"
   $low = @($icons | ForEach-Object { $p = $_ -split '\|'; [pscustomobject]@{ name = $p[0]; x = [int]$p[1]; y = [int]$p[2] } } | Where-Object { $_.x -lt (D 60) } | Sort-Object y) | Select-Object -Last 1
   $bottom = $low.y + (D 90)
-  Log "I lowest icon of the first column: $($low.name) at $($low.x),$($low.y); its cell ends near y=$bottom"
+  # The row goes under that icon: 110 DIPs of bare desktop are needed there. Where the first
+  # column is full (ten icons on a screen of 1600 x 900 at 150 % fill two columns of five), a
+  # new file starts a column of its own, and the row goes under it.
+  $probe = Join-Path $PfDesk 'pf offer probe.txt'
+  if ($bottom + (D 110) -gt (D $WorkB)) {
+    Set-Content -LiteralPath $probe 'x'; Start-Sleep -Seconds 4
+    $icons = @([DeskIcons]::List())
+    $all = @($icons | ForEach-Object { $p = $_ -split '\|'; [pscustomobject]@{ name = $p[0]; x = [int]$p[1]; y = [int]$p[2] } })
+    $last = ($all | Measure-Object x -Maximum).Maximum
+    $low = @($all | Where-Object { $_.x -eq $last } | Sort-Object y) | Select-Object -Last 1
+    $bottom = $low.y + (D 90)
+    Log "I the first column has no room under it: with a new file the icons are $($icons -join ' ; ')"
+  }
+  # The row begins left of an icon of the first column, as before; under an icon of a later
+  # column just inside its cell, clear of the column before it.
+  $ix = if ($low.x -lt (D 60)) { D 10 } else { $low.x + (D 2) }
+  Log "I the icon the row goes under: $($low.name) at $($low.x),$($low.y); its cell ends near y=$bottom; the row begins at x=$ix; the work area ends at $(D $WorkB)"
   # A row 80 high that begins 20 under the icon, drawn from its bottom-left corner: the smallest
   # fence reaches 28 over the icon's cell.
   $n0 = LogCount 'the fence it offers'
-  Marq (D 10) ($bottom + (D 100)) (D 410) ($bottom + (D 20))
+  Marq $ix ($bottom + (D 100)) ($ix + (D 400)) ($bottom + (D 20))
   $shown = [Mo]::WaitVis($OFFER, 900)
   Start-Sleep -Milliseconds 900
   Shot 'I1-windows-icons-released'
@@ -284,7 +307,7 @@ if ($Part -match 'I') {
   Shot 'I2-arranged-before'
   RecOn 'icon' 0 ($bottom - (D 220)) (D 600) (D 400)
   RecStep '在图标正下方拖出一行高的矩形（400 × 80），从左下角拖到右上角'
-  Marq (D 10) ($bottom + (D 100)) (D 410) ($bottom + (D 20))
+  Marq $ix ($bottom + (D 100)) ($ix + (D 400)) ($bottom + (D 20))
   $shown = [Mo]::WaitVis($OFFER, 900)
   Start-Sleep -Milliseconds 900
   Shot 'I2-arranged-released'
@@ -306,6 +329,7 @@ if ($Part -match 'I') {
   Unmake
   EscOffer
   Pf fence set inbox desktopLayout false | Out-Null; Start-Sleep -Seconds 2
+  Remove-Item -LiteralPath $probe -ErrorAction SilentlyContinue
 }
 Case 'cleanup'
 [void](ClearFences)
