@@ -115,35 +115,78 @@ if ($two) {
   $mons[0].name = 'left'; $mons[1].name = 'right'
   $L = $mons[0]; $R = $mons[1]
   [void](ClearFences)
-  Pf fence set inbox desktopLayout false | Out-Null
-  Pf fence move inbox --x ($L.wl + 1800) --y ($L.wt + 1200) | Out-Null
-  Pf fence resize inbox --w ([int](280 * $L.s)) --h ([int](300 * $L.s)) | Out-Null
-  Start-Sleep -Seconds 1
-  [Mon2]::Click($L.wl + 1500, $L.wt + 700, $false); Start-Sleep -Milliseconds 500
-  foreach ($m in $mons) {
-    if ($Only -eq 'across') { continue }
-    Case "$($m.name) monitor at $([int]($m.s * 100)) %"
+  # The rectangles of one monitor: what is drawn (from x0,y0 to x1,y1) and the fence expected
+  # (left, top, width, height).
+  function Plan($m) {
     $s = $m.s
     function P($dip) { return [int][math]::Round($dip * $s) }
     $mw = P 160; $mh = P 128; $gap = P 8   # the snapping gap a new fence keeps from a work-area edge
+    # A fence let go within 10 DIPs of the middle of the work area goes there (the centre
+    # lines): a rectangle that would start so near to it starts 30 DIPs earlier (a column 525
+    # px high from 400 on a work area 1356 high came up at 416).
+    function Off($at, $from, $to, $size) { $mid = [int](($from + $to) / 2 - $size / 2); if ([math]::Abs($at - $mid) -le (P 12)) { return $at - (P 30) }; return $at }
+    $list = @()
     # a row 400 x 110 in the middle, drawn from its top-left corner
-    $x = $m.wl + 600; $y = $m.wt + 500
-    One $m 'a row in the middle' $x $y ($x + (P 400)) ($y + (P 110)) "$x,$y $(P 400)x$mh"
+    $x = Off ($m.wl + 600) $m.wl $m.wr (P 400); $y = Off ($m.wt + 500) $m.wt $m.wb $mh
+    $list += [pscustomobject]@{ name = 'a row in the middle'; d = @($x, $y, ($x + (P 400)), ($y + (P 110))); f = @($x, $y, (P 400), $mh) }
     # a column 100 x 300 that ends 10 before the shared edge, drawn towards that edge: the smallest
-    # fence would cross the edge, so the added part comes back onto this monitor
-    $y = $m.wt + 400
+    # fence would cross the edge, so the added part comes back onto this monitor (300 DIPs
+    # high, or as high as the work area leaves under 400: a monitor 900 high at 150 % has 828,
+    # and a column of 450 from 400 was moved up to fit); the same at the outer edge
+    $ch = [math]::Min((P 300), $m.wb - $m.wt - 400 - (P 40))
+    $y = Off ($m.wt + 400) $m.wt $m.wb $ch
+    $atRight = @(($m.wr - (P 110)), $y, ($m.wr - (P 10)), ($y + $ch)); $fRight = @(($m.wr - $gap - $mw), $y, $mw, $ch)
+    $atLeft = @(($m.wl + (P 110)), $y, ($m.wl + (P 10)), ($y + $ch)); $fLeft = @(($m.wl + $gap), $y, $mw, $ch)
     if ($m.name -eq 'left') {
-      One $m 'a column at the shared edge' ($m.wr - (P 110)) $y ($m.wr - (P 10)) ($y + (P 300)) "$($m.wr - $gap - $mw),$y $($mw)x$(P 300)"
-      One $m 'a column at the outer edge' ($m.wl + (P 110)) $y ($m.wl + (P 10)) ($y + (P 300)) "$($m.wl + $gap),$y $($mw)x$(P 300)"
+      $list += [pscustomobject]@{ name = 'a column at the shared edge'; d = $atRight; f = $fRight }
+      $list += [pscustomobject]@{ name = 'a column at the outer edge'; d = $atLeft; f = $fLeft }
     } else {
-      One $m 'a column at the shared edge' ($m.wl + (P 110)) $y ($m.wl + (P 10)) ($y + (P 300)) "$($m.wl + $gap),$y $($mw)x$(P 300)"
-      One $m 'a column at the outer edge' ($m.wr - (P 110)) $y ($m.wr - (P 10)) ($y + (P 300)) "$($m.wr - $gap - $mw),$y $($mw)x$(P 300)"
+      $list += [pscustomobject]@{ name = 'a column at the shared edge'; d = $atLeft; f = $fLeft }
+      $list += [pscustomobject]@{ name = 'a column at the outer edge'; d = $atRight; f = $fRight }
     }
     # a row 400 x 80 that ends 10 over the taskbar, drawn downwards; one that ends 10 under the top
     # edge, drawn upwards
-    $x = $m.wl + 600
-    One $m 'a row over the taskbar' $x ($m.wb - (P 90)) ($x + (P 400)) ($m.wb - (P 10)) "$x,$($m.wb - $gap - $mh) $(P 400)x$mh"
-    One $m 'a row under the top edge' $x ($m.wt + (P 90)) ($x + (P 400)) ($m.wt + (P 10)) "$x,$($m.wt + $gap) $(P 400)x$mh"
+    $list += [pscustomobject]@{ name = 'a row over the taskbar'; d = @($x, ($m.wb - (P 90)), ($x + (P 400)), ($m.wb - (P 10))); f = @($x, ($m.wb - $gap - $mh), (P 400), $mh) }
+    $list += [pscustomobject]@{ name = 'a row under the top edge'; d = @($x, ($m.wt + (P 90)), ($x + (P 400)), ($m.wt + (P 10))); f = @($x, ($m.wt + $gap), (P 400), $mh) }
+    return $list
+  }
+  $plans = @{ left = @(Plan $L); right = @(Plan $R) }
+  # 桌面 holds the desktop's icons, as small as a fence can be, on the left monitor: right of
+  # the rows (which begin at 600 and are 400 DIPs wide) and under the row in the middle, at
+  # the first height at which it is clear of every expected fence and level with none of
+  # them. A new fence lines up with another fence's edge, on either monitor, when that pull is
+  # shorter than the one to the gap from a work-area edge, and a rectangle drawn over a fence
+  # selects it and offers nothing. With 桌面 moved by fixed numbers (made for 3840 x 2160) a
+  # monitor of 2560 x 1440 refused the move, the resize put 桌面 into the work area's corner,
+  # and the fences next to the shared edge and the taskbar stood level with it, at the edge,
+  # without the gap; on monitors 1920 wide the column at the shared edge was drawn over it
+  # (release test of 0.5.6, five arrangements).
+  $iw = [int][math]::Round(160 * $L.s); $ih = [int][math]::Round(128 * $L.s)
+  $ix = $L.wl + 600 + [int](480 * $L.s); $iy = -1
+  $far = [int](18 * [math]::Max($L.s, $R.s)) + 4   # farther than a fence is pulled: the gap of 8 DIPs and the reach of 10
+  for ($try = $L.wt + 500 + [int](168 * $L.s); $try + $ih -le $L.wb - $far -and $iy -lt 0; $try += $far) {
+    $level = $false
+    foreach ($c in @($plans.left) + @($plans.right)) {
+      $f = $c.f
+      if ([math]::Abs($try - $f[1]) -le $far -or [math]::Abs($try + $ih - $f[1] - $f[3]) -le $far -or [math]::Abs($ix - $f[0]) -le $far -or [math]::Abs($ix + $iw - $f[0] - $f[2]) -le $far) { $level = $true }
+      if ($ix -lt $f[0] + $f[2] + $far -and $ix + $iw -gt $f[0] - $far -and $try -lt $f[1] + $f[3] + $far -and $try + $ih -gt $f[1] - $far) { $level = $true }
+    }
+    if (-not $level) { $iy = $try }
+  }
+  Pf fence set inbox desktopLayout false | Out-Null
+  Pf fence resize inbox --w $iw --h $ih | Out-Null
+  if ($iy -ge 0) { Pf fence move inbox --x $ix --y $iy | Out-Null }
+  Start-Sleep -Seconds 1
+  $ir = (FenceGet 'inbox').windowRect
+  Check '桌面 stands where the steps put it, clear of the rectangles and level with none of their fences' ($iy -ge 0 -and $ir.x -eq $ix -and $ir.y -eq $iy -and $ir.w -eq $iw -and $ir.h -eq $ih) "asked $ix,$iy $($iw)x$ih (-1: no such place on this left monitor, which is smaller than 1920 x 1080); it stands at $($ir.x),$($ir.y) $($ir.w)x$($ir.h)"
+  # A click on the bare desktop, left of the rows and above the columns.
+  [Mon2]::Click($L.wl + 300, $L.wt + 300, $false); Start-Sleep -Milliseconds 500
+  foreach ($m in $mons) {
+    if ($Only -eq 'across') { continue }
+    Case "$($m.name) monitor at $([int]($m.s * 100)) %"
+    foreach ($c in $plans[$m.name]) {
+      One $m $c.name $c.d[0] $c.d[1] $c.d[2] $c.d[3] "$($c.f[0]),$($c.f[1]) $($c.f[2])x$($c.f[3])"
+    }
   }
   Case 'rectangles across the shared edge'
   # A new fence stands on one monitor, the one that holds the rectangle's centre (an older rule: the
@@ -152,7 +195,8 @@ if ($two) {
   # one; last a rectangle 300 px high, which a fence fits in.
   $seen = @()
   foreach ($c in @(@(400, 200, 192, $L), @(200, 400, 192, $R), @(300, 300, 300, $R))) {
-    $y = $L.wt + 1000; $h = $c[2]; $on = $c[3]
+    # At a height both monitors have, with room under it for the tallest of the three.
+    $y = [math]::Min($L.wb, $R.wb) - 420; $h = $c[2]; $on = $c[3]
     VMarq ($L.wr - $c[0]) $y ($R.wl + $c[1]) ($y + $h)
     $shown = [V2]::WaitVis($OFFER, 900)
     Start-Sleep -Milliseconds 1000
