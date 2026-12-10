@@ -144,6 +144,41 @@ on it; row 1 is its update row (the public 0.5.5 to the flight's 0.5.6), and row
 for the next package. A first package, with the second Application hidden, was refused at
 the upload (see "Partner Center refuses an Application that is not shown").
 
+What the flight showed on 2026-12-10, on a Windows 11 guest (build 26300) and a Windows 10
+22H2 guest, each updated from the public 0.5.5 through the Store with the testers' account
+(rows 1 to 5, 7, 11 and the entry of row 2; no row failed):
+
+- The update (row 1): the Store does not install it while PecoFence runs. Its downloads page
+  lists PecoFence with "App was in use" and an Update button; that button installs it within
+  30 s and PecoFence comes back by itself. Then: 0.5.6.0 with the Store's signature, the task
+  `\PecoFence start at sign-in (<user name>)` with the main program's alias and
+  `--autostart`, an end 30 days ahead, priority 4, no time limit, both battery settings off,
+  the user's own rights; four alias files; the fences as before; `sign-in task registered`.
+- A sign-in (rows 4 and 5): the task starts `pecofence.exe` 0.22 to 0.68 s after the sign-in;
+  it waits 0.3 to 0.6 s for Explorer's desktop; `startup done` 1.3 to 1.7 s after the sign-in
+  on Windows 10 and 1.6 to 3.5 s on Windows 11, where 0.5.5 took 15.1 to 17.3 s and 9.8 to
+  16.3 s on the same guests. `this run was started by the sign-in task` and `renewed=true`
+  each time. With the shell held back 8 s by a logon script it waited 8.0 and 8.4 s and was
+  done 0.2 to 1.2 s after the shell's desktop. No console, no terminal, no dialog and no
+  Settings window at any sign-in.
+- The package's own startup task came 15 to 18 s after the sign-in on Windows 10 and 17 s
+  (sign-out and in) or 42 to 43 s (two cold boots) on Windows 11; its start ended by itself
+  after 37 to 458 ms with exit code 0, and one `pecofence.exe` was left.
+- Defender (row 3; real-time, behaviour and cloud protection on): no detection and no event
+  at the registration, after a quick scan and at every sign-in.
+- The switch (row 7): off and on in PecoFence's settings deletes and registers the task at
+  once. Off in Windows, then a sign-in: the task's start ends after 0.4 s with exit code 2,
+  no fences, the task is gone and the package's startup task starts nothing; on again and
+  PecoFence opened: registered again.
+- Uninstall with the switch on (row 11): the task stays, the Task Scheduler cannot start it
+  at the next two sign-ins (0x80070002), no window and no box.
+- The second entry (row 2): Start has "PecoFence" and "PecoFence Settings"; it opens Settings
+  in the running copy (one process) and starts PecoFence with its fences when none runs;
+  `pecofence-cli fence list` answers through its alias.
+- Not run in this flight: rows 6, 8, 9, 12 and 13, the clock 31 days ahead of row 11, load
+  with one processor, the entry within 30 s of a start, and the pages of installed apps,
+  startup apps, "Open with" and the app execution aliases by eye.
+
 Nothing with autostart runs on a build of our own (unsigned builds that registered a sign-in
 task were taken by Microsoft Defender in October 2026), so the sign-in task is proved with
 Store-signed packages only: a package flight to a known user group, before the public
