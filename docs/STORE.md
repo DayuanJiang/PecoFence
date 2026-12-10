@@ -142,7 +142,12 @@ visible second entry. It was submitted at 00:24 JST, had passed certification tw
 later without a note and was in the Store for the group by the morning. The rows below run
 on it; row 1 is its update row (the public 0.5.5 to the flight's 0.5.6), and row 10 waits
 for the next package. A first package, with the second Application hidden, was refused at
-the upload (see "Partner Center refuses an Application that is not shown").
+the upload (see "Partner Center refuses an Application that is not shown"). After the rows
+below the same package went into the public Submission 24, copied from the flight on the
+Packages page ("Copy packages from package flights", the package's box, "Use selected
+package(s)"; the package of 0.5.5 is marked for removal and leaves at Save), and was
+submitted for certification on 2026-12-10 at 14:59 JST with the What's new of
+`docs/store/v2-i18n` in twelve languages.
 
 What the flight showed on 2026-12-10, on a Windows 11 guest (build 26300) and a Windows 10
 22H2 guest, each updated from the public 0.5.5 through the Store with the testers' account
@@ -342,7 +347,9 @@ Looked at and not taken for 0.5.6:
    declares as Incomplete and wants its whole listing before the submission can go
    (description, features, short description, seven keywords, the screenshots with their
    captions, the hero art, the trailer chosen from the uploaded videos with its thumbnail
-   and title). Review the second revision at
+   and title). A listing's text fields are read back after each Save: typed into a
+   one-line box, Korean and Russian text lost spaces with the browser tool of 2026-12-10,
+   and the box's value had to be set directly. Review the second revision at
    `dist/store-listing-v2/index.html`. Rebuild from its local native captures with
    `uv run --with pillow python scripts/make-store-v2.py`.
    Its `PecoFence-store-v2.zip` contains five native screenshots, matching localized
