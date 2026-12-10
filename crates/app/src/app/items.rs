@@ -1472,6 +1472,11 @@ impl App {
             return;
         }
         tracing::info!(from = %old.display(), to = %new.display(), "item renamed");
+        let mut dirs: Vec<_> = old.parent().map(Path::to_path_buf).into_iter().collect();
+        let folder_changed = self.track_folder_rename(old, new, false, &mut dirs);
+        if folder_changed {
+            self.schedule_save();
+        }
         if self.state.is_portal_item(item) {
             // Portal ids are path hashes. Update the old view's identity before the folder
             // refresh so rename does not clear selection and focus.
@@ -1479,17 +1484,15 @@ impl App {
             for w in self.fences.values() {
                 w.rekey_item(item, new_id);
             }
-            self.refresh_portals_in(
-                &old.parent()
-                    .map(Path::to_path_buf)
-                    .into_iter()
-                    .collect::<Vec<_>>(),
-            );
+            self.refresh_portals_in(&dirs);
         } else {
             self.state.forget_orphan_at(new);
             if self.state.rename_item(old, new) {
                 self.refresh_fences_with(item);
                 self.schedule_save();
+            }
+            if folder_changed {
+                self.refresh_portals_in(&dirs);
             }
         }
     }
@@ -2712,9 +2715,26 @@ impl App {
     /// The user dragged `items` to display index `index` of their own fence (手动 order):
     /// one step of Ctrl+Z, which puts the order back.
     pub(super) fn reorder_items(&mut self, fence: FenceId, items: &[ItemId], index: usize) {
-        let before = self.state.manual_places(fence);
-        if self.state.reorder_items(fence, items, index) {
-            self.note_order_for_undo(fence, before, Vec::new());
+        let query = self.fence_filter(fence);
+        let folder_order = self.state.portal_order(fence);
+        let places = if folder_order.is_none() {
+            self.state.manual_places(fence)
+        } else {
+            Vec::new()
+        };
+        if self
+            .state
+            .reorder_visible_items(fence, items, index, |item| {
+                query
+                    .as_deref()
+                    .is_none_or(|q| filter::filter_keeps(item, q))
+            })
+        {
+            if let Some((folder, order)) = folder_order {
+                self.note_folder_order_for_undo(fence, folder, order);
+            } else {
+                self.note_order_for_undo(fence, places, Vec::new());
+            }
             self.refresh_fence(fence);
             self.schedule_save();
         }

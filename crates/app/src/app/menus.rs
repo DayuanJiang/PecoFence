@@ -1595,8 +1595,7 @@ impl App {
             menu.submenu(pecofence_core::i18n::text("视图"), view_menu)
                 .icon(glyph::VIEW_ALL)
                 .key('V');
-            // What the fence really shows: a folder's files and a smart fence's results have
-            // no order by hand, so 「手动」 is greyed there and the tick is on the order used.
+            // The tick follows the displayed order. Smart search results cannot be reordered.
             let sort = self.state.shown_sort(&f);
             let sort_menu = PopupMenu::new();
             sort_menu

@@ -1475,11 +1475,14 @@ pub struct Fence {
     /// the registry (`{GUID}`); empty = every desktop. A window with tabs follows its host's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub virtual_desktops: Vec<String>,
-    /// View and sort order of the folders it showed that differ from its own, the one shown
-    /// last at the end, at most [`Fence::MAX_FOLDER_VIEWS`] (see `show_folder_view`). `view`
-    /// is always what the fence shows now.
+    /// Views that differ from the inherited view, the most recently shown last. The cache
+    /// limit applies to folders without a saved manual order. `view` is what the fence shows now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folder_views: Vec<FolderView>,
+    /// Manual display order per folder path, including the root. Entries are file names,
+    /// case-folded like Windows paths, in forward order.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folder_orders: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub items: Vec<ItemRef>,
 }
@@ -1515,17 +1518,19 @@ impl Fence {
             smart: None,
             virtual_desktops: Vec::new(),
             folder_views: Vec::new(),
+            folder_orders: BTreeMap::new(),
             items: Vec::new(),
         }
     }
 
-    /// How many folders a fence remembers a view for; the one shown longest ago goes first.
+    /// How many folder views to cache in addition to folders with a saved manual order.
     pub const MAX_FOLDER_VIEWS: usize = 50;
 
     /// The fence stops showing `from` and shows `to` (a folder's path in lower case; None:
     /// its own folder or its own icons). The view and sort order of `from` are remembered
-    /// when they differ from the fence's own, and `view` becomes what was remembered for
-    /// `to`: a folder never changed takes the fence's own. Returns whether `view` changed.
+    /// when they differ from the inherited view, and `view` becomes what was remembered for
+    /// `to`. New folders inherit the fence's view, with Name in place of Manual.
+    /// Returns whether `view` changed.
     pub fn show_folder_view(&mut self, from: Option<&str>, to: Option<&str>) -> bool {
         let before = FolderView::of("", &self.view);
         // At its own folder or icons, `view` is the fence's own; away from them it waits in
@@ -1535,10 +1540,14 @@ impl Fence {
             (Some(_), Some(own)) => own.clone(),
             _ => before.clone(),
         };
+        let mut inherited = own.clone();
+        if inherited.sort == SortMode::Manual {
+            inherited.sort = SortMode::Name;
+        }
         self.folder_views.retain(|v| !v.path.is_empty());
         if let Some(path) = from {
             self.folder_views.retain(|v| v.path != path);
-            if !before.same_view(&own) {
+            if !before.same_view(&inherited) {
                 self.folder_views.push(FolderView::of(path, &self.view));
             }
         }
@@ -1550,10 +1559,18 @@ impl Fence {
                 self.folder_views.push(kept.clone());
                 kept
             }
+            None if to.is_some() => inherited,
             None => own.clone(),
         };
-        if self.folder_views.len() > Self::MAX_FOLDER_VIEWS {
-            self.folder_views.remove(0);
+        let mut cached = self.folder_views.iter().enumerate().filter(|(_, view)| {
+            !self
+                .folder_orders
+                .contains_key(view.path.trim_end_matches('\\'))
+        });
+        if let Some((oldest, _)) = cached.next()
+            && cached.count() >= Self::MAX_FOLDER_VIEWS
+        {
+            self.folder_views.remove(oldest);
         }
         if to.is_some() {
             self.folder_views.insert(0, own);
