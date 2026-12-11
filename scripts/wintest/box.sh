@@ -14,6 +14,7 @@
 #   box.sh ssh <name> [cmd]  PowerShell on the box as Administrator
 #   box.sh ime-reset <name>  end pf's hung input method (Chinese input waits 10 s per key)
 #   box.sh image <name>      stop a ready box and make an image of it (WINTEST_IMAGE in config.sh)
+#   box.sh patch <name>      install Windows' updates on a box (the boxes have Windows Update off)
 #   box.sh fleet <n>         launch n boxes from the image for one run (ready about 5 minutes
 #                            later), print their names; suite.sh --fleet <n> does it by itself
 #   box.sh drop <name> ...   terminate boxes and take them off the list
@@ -136,6 +137,11 @@ case "${1:-}" in
     name=${2:?name}; iid=$(box_id "$name")
     [ -z "$iid" ] && { echo "no box $name in $CONF/boxes"; exit 1; }
     st=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].State.Name' --output text)
+    # A box that stood stopped has no security update since box.sh patch wrote its Patched tag.
+    if [ "$st" = stopped ] && [ "${WINTEST_UPDATES:-off}" != on ]; then
+      patched=$(aws ec2 describe-tags --filters "Name=resource-id,Values=$iid" Name=key,Values=Patched --query 'Tags[0].Value' --output text)
+      [ "$patched" != None ] && [ $(( ($(date +%s) - $(date -d "$patched" +%s)) / 86400 )) -le 35 ] || { echo "box $name: Windows' updates last installed: $patched. First: box.sh patch $name"; exit 1; }
+    fi
     if [ "$st" = stopped ]; then aws ec2 start-instances --instance-ids "$iid" >/dev/null; fi
     [ "$st" != running ] && aws ec2 wait instance-running --instance-ids "$iid"
     for _ in $(seq 1 60); do
@@ -206,9 +212,42 @@ case "${1:-}" in
     sed -i '/^WINTEST_IMAGE=/d' "$CONF/config.sh"; echo "WINTEST_IMAGE=$ami" >> "$CONF/config.sh"
     echo "image $ami of $name; box.sh fleet <n> launches boxes from it"
     ;;
+  patch)
+    # Windows' security updates on a box. boot.ps1 keeps Windows Update off on the boxes, so a box
+    # and the image get them only here: after Microsoft's update day of each month, before a release
+    # test, and when a security notice names an update. A fleet box: box.sh image <name> afterwards.
+    # A round installs what Windows Update offers and restarts the box; the round that finds nothing
+    # ends it (about 40 minutes for two months of updates).
+    name=${2:?name}; iid=$(box_id "$name")
+    [ -z "$iid" ] && { echo "no box $name in $CONF/boxes"; exit 1; }
+    WINTEST_UPDATES=on "$0" up "$name" >/dev/null || exit 1
+    scp -q -i "$CONF/pfwin" -o IdentitiesOnly=yes -o UserKnownHostsFile="$CONF/known_hosts" -o ControlPath="$STATE/ssh-$name" \
+      "$(dirname "$0")/patch.ps1" "Administrator@$(box_ip "$name"):C:/pf/patch.ps1" || exit 1
+    # The update service reads its policy at its start: without the restart a search still fails
+    # with 0x80240438 on a box that had the updates off.
+    ssh_box "$name" 'Restart-Service wuauserv -Force; Register-ScheduledTask -TaskName PFPatch -User SYSTEM -RunLevel Highest -Force -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -ExecutionPolicy Bypass -File C:\pf\patch.ps1") | Out-Null; exit 0'
+    line=
+    for _ in 1 2 3 4 5 6; do
+      ssh_box "$name" 'Remove-Item C:\pf\patch.log -ErrorAction SilentlyContinue; Start-ScheduledTask PFPatch; exit 0'
+      until line=$(ssh_box "$name" 'Get-Content C:\pf\patch.log -ErrorAction SilentlyContinue' 2>/dev/null | tr -d '\r' | grep '^done:'); do sleep 30; done
+      ssh_box "$name" 'Get-Content C:\pf\patch.log' 2>/dev/null | tr -d '\r' | grep -v '^start'
+      [[ "$line" == *"found 0,"* ]] && break
+      ssh_box "$name" 'shutdown /r /t 0' >/dev/null 2>&1
+      ssh -O exit -o ControlPath="$STATE/ssh-$name" x 2>/dev/null
+      sleep 90
+      until ssh_box "$name" 'exit 0' >/dev/null 2>&1; do sleep 15; done
+    done
+    ssh_box "$name" 'Unregister-ScheduledTask -TaskName PFPatch -Confirm:$false; exit 0'
+    [[ "$line" == *"found 0,"* ]] || { echo "box $name: updates are still offered after six rounds"; exit 1; }
+    aws ec2 create-tags --resources "$iid" --tags "Key=Patched,Value=$(date +%F)"
+    echo "box $name has every update Windows Update offers (${line#done: })"
+    ;;
   fleet)
     n=${2:?how many boxes}
     [ -n "${WINTEST_IMAGE:-}" ] || { echo "no WINTEST_IMAGE in $CONF/config.sh: box.sh image <a ready box>" >&2; exit 1; }
+    # An image has the security updates of the day it was made, and its boxes take none.
+    age=$(( ($(date +%s) - $(date -d "$(aws ec2 describe-images --image-ids "$WINTEST_IMAGE" --query 'Images[0].CreationDate' --output text)" +%s)) / 86400 ))
+    [ "$age" -gt 35 ] && [ -z "${WINTEST_OLD_IMAGE:-}" ] && { echo "the image is $age days old: WINTEST_OLD_IMAGE=1 box.sh fleet 1, box.sh patch <name>, box.sh image <name>" >&2; exit 1; }
     # A box that turns itself off is terminated: see the PFExpire task below.
     ids=$(aws ec2 run-instances --count "$n" --image-id "$WINTEST_IMAGE" --instance-type "${WINTEST_TYPE:-m6i.xlarge}" \
       --subnet-id "$WINTEST_SUBNET" --security-group-ids "$WINTEST_SG" --metadata-options HttpTokens=required \

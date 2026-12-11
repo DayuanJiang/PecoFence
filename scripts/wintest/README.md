@@ -449,6 +449,16 @@ Windows components for a quarter of an hour, in the middle of the lines. Two thi
   person's PC does: `WINTEST_UPDATES=on scripts/wintest/suite.sh --installers <folder> --fleet 3`.
   With `WINTEST_UPDATES=on`, `up` leaves the updaters and Defender's block at first sight as Windows has
   them, and switches them on again on a box that had them off.
+- Windows' security updates come only with `box.sh patch <name>`: a box with Windows Update off takes
+  none by itself, and the company's own patch runs fail on it too (a search ends with 0x80240438; on
+  2026-12-11 a security notice named two updates that no box had). After Microsoft's update day of each
+  month, before a release test, and when a notice names an update: `box.sh fleet 1`,
+  `box.sh patch <name>`, `box.sh image <name>`, and `box.sh patch <name>` for every standing box.
+  `patch` puts the updaters back, installs what Windows Update offers as SYSTEM (`patch.ps1`: the
+  installer refuses an ssh session), restarts the box and goes on until nothing is offered; it writes
+  the tag `Patched` on the instance. `fleet` refuses an image older than 35 days
+  (`WINTEST_OLD_IMAGE=1` for the box that makes the new one), and `up` refuses to start a stopped box
+  whose `Patched` tag is older than that.
 
 Private settings live outside the repo in `~/.config/pecofence-wintest/`: `config.sh` (pf's
 password on the boxes `WINTEST_PF_PASSWORD` and in the Hyper-V guests `WINTEST_HV_PASSWORD`, AMI,
