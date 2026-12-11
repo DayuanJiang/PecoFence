@@ -4,6 +4,8 @@
 # and only for them. The shortcut's icon is read from a copy that a process outside the package makes
 # (robocopy), its 属性 is shown by Explorer's own process, and a double-click opens it through rundll32.
 # The same program under D:\Apps stands beside it: its icon, its open and its 属性 need none of that.
+# A fourth shortcut points to a program in the hidden place that is really gone: Explorer then shows Windows'
+# own box and the call waits for it on a thread of its own, while the fences go on answering.
 # Manual: the rig first, once, as Administrator (scripts/wintest/assets/store-drive-rig.ps1: the D:
 # partition, the tools, a Store package's layout without its startup task, the test certificate, the two
 # program folders). The steps put the build under test into that layout, pack and sign it, and install it
@@ -73,6 +75,8 @@ foreach ($s in @(@('WorkBuddy', $Hidden), @('WorkBuddy2', $Outside))) {
 }
 # A third one names the hidden program as its icon file too, as many installers write their shortcuts.
 $l = $ws.CreateShortcut("$PfDesk\WorkBuddy3.lnk"); $l.TargetPath = "$Hidden\WorkBuddy.exe"; $l.IconLocation = "$Hidden\WorkBuddy.exe,0"; $l.Save()
+# And one to a program in that place that is really gone (a program taken off the PC).
+$l = $ws.CreateShortcut("$PfDesk\WorkBuddyGone.lnk"); $l.TargetPath = 'D:\Users\pf\AppData\Local\Programs\Gone\Gone.exe'; $l.Save()
 UserEnv 'PECOFENCE_INSTANCE' $PfInst
 UserEnv 'RUST_LOG' 'pecofence=debug'
 if (-not (Test-Path "$PfApp\pecofence-cli.exe")) { New-Item -ItemType Directory -Force $PfApp | Out-Null; Copy-Item "$PfBin\*" $PfApp -Force }
@@ -86,7 +90,7 @@ Pf settings set featureTips false | Out-Null
 ClearFences | Out-Null
 Pf fence create --title 'Apps' --rect '300,180,520,320' | Out-Null
 Start-Sleep -Seconds 2
-Pf item move "$PfDesk\WorkBuddy.lnk" "$PfDesk\WorkBuddy2.lnk" "$PfDesk\WorkBuddy3.lnk" --to Apps | Out-Null
+Pf item move "$PfDesk\WorkBuddy.lnk" "$PfDesk\WorkBuddy2.lnk" "$PfDesk\WorkBuddy3.lnk" "$PfDesk\WorkBuddyGone.lnk" --to Apps | Out-Null
 Pf fence set Apps sort name | Out-Null
 Start-Sleep -Seconds 6
 ParkMouse
@@ -163,11 +167,32 @@ if ($Admin) {
   CloseSheets
 }
 
+Case 'a shortcut there whose program is really gone'
+# Explorer, asked to run the entry, shows Windows' own box "Missing Shortcut", and the call waits until the box is
+# closed. It waits on a thread of its own: the fences go on answering meanwhile.
+$asked = @(AppLog 'Explorer.s own process was asked to run the entry').Count
+$m = RClickItem 'Apps' 'WorkBuddyGone'; Start-Sleep -Milliseconds 800
+$t = MenuPick '^Open file location' $m
+$box = ''; for ($i = 0; $i -lt 32 -and $box -notmatch 'Shortcut'; $i++) { Start-Sleep -Milliseconds 250; $box = @([W]::Tops('#32770') | ForEach-Object { "'$([L]::Text($_))' of $([W]::ProcOf($_))" }) -join ' | ' }
+Shot 'sd04-gone-program'
+Check '(new) Open file location of it: Windows'' box about the missing program comes from Explorer' ($box -match "Shortcut' of explorer") "picked '$t'; boxes: $box"
+$waiting = @(AppLog 'Explorer.s own process was asked to run the entry').Count - $asked
+$sw = [Diagnostics.Stopwatch]::StartNew(); $list = Pf fence list; $cli = [int]$sw.ElapsedMilliseconds
+Get-Process WorkBuddy -ErrorAction SilentlyContinue | Stop-Process -Force
+$pt = ItemPt 'Apps' 'WorkBuddy2'; DoubleClick $pt[0] $pt[1]
+$wb = $null; for ($i = 0; $i -lt 32 -and -not $wb; $i++) { Start-Sleep -Milliseconds 250; $wb = Get-Process WorkBuddy -ErrorAction SilentlyContinue | Select-Object -First 1 }
+Check 'while that box is up, PecoFence answers a command and opens another icon' ($cli -lt 1500 -and [bool]$wb) "fence list in $cli ms; the other program started: $([bool]$wb); the call's log line written meanwhile: $waiting"
+Get-Process WorkBuddy -ErrorAction SilentlyContinue | Stop-Process -Force
+CloseSheets
+Start-Sleep -Seconds 2
+if ($waiting -eq 0) { Check '(new) the call ends when the box is closed' ((@(AppLog 'Explorer.s own process was asked to run the entry').Count - $asked) -eq 1) "log lines after the box closed: $(@(AppLog 'Explorer.s own process was asked to run the entry').Count - $asked)" }
+CloseWindows
+
 Case 'cleanup'
 PfQuit
 New-Item -ItemType Directory -Force "$PfRun\logs" | Out-Null
 Get-Content -LiteralPath (PfLogPath) -Encoding UTF8 -ErrorAction SilentlyContinue | Set-Content "$PfRun\logs\store-on-d.log" -Encoding UTF8
 Get-AppxPackage DayuanJiang.PecoFence | Remove-AppxPackage -ErrorAction SilentlyContinue
 foreach ($n in 'PECOFENCE_INSTANCE', 'RUST_LOG') { UserEnv $n $null }
-Remove-Item "$PfDesk\WorkBuddy.lnk", "$PfDesk\WorkBuddy2.lnk", "$PfDesk\WorkBuddy3.lnk" -Force -ErrorAction SilentlyContinue
+Remove-Item "$PfDesk\WorkBuddy.lnk", "$PfDesk\WorkBuddy2.lnk", "$PfDesk\WorkBuddy3.lnk", "$PfDesk\WorkBuddyGone.lnk" -Force -ErrorAction SilentlyContinue
 Check 'the package is removed again' (-not (Get-AppxPackage DayuanJiang.PecoFence)) ''
