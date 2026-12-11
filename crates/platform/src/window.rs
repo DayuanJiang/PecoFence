@@ -1918,6 +1918,12 @@ thread_local! {
     static MESSAGE_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+/// Whether the thread's processor time is read before a message, for `cpu_ms` of the line
+/// "slow message": before the outermost one, and before no raw input message (`wndproc`).
+fn times_cpu(depth: u32, msg: u32) -> bool {
+    depth == 0 && msg != crate::msg::WM_INPUT
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY: GWLP_USERDATA holds either null or a `Box<State>` we installed. The handler is
     // an `Rc<dyn Fn>` cloned before the call, so re-entrant messages (and even destruction of
@@ -1965,7 +1971,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // The thread's own processor time over the message: far less than the time that
             // passed says it waited (for the processor, a disk, a lock, another process)
             // and did not work. Windows counts it in steps of its clock (up to 16 ms).
-            let cpu_before = (depth == 0).then(crate::busy::own_thread_cpu).flatten();
+            // Not around a raw input message: Windows 10 and Server 2022 send one for every
+            // report of the mouse, up to thousands a second, and each read is a system call.
+            let cpu_before = times_cpu(depth, msg)
+                .then(crate::busy::own_thread_cpu)
+                .flatten();
             handled = handler(hwnd, msg, wparam.0, lparam.0);
             MESSAGE_DEPTH.with(|d| d.set(depth));
             let spent = started.elapsed();
@@ -2022,6 +2032,20 @@ pub fn create_click_through(class: &WindowClass, title: &str) -> Result<Window> 
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+
+    #[test]
+    fn the_processor_time_is_read_for_the_outermost_message_but_no_raw_input() {
+        // A timer, a mouse move over a fence, a command: read.
+        assert!(times_cpu(0, crate::msg::WM_TIMER));
+        assert!(times_cpu(0, crate::msg::WM_MOUSEMOVE));
+        assert!(times_cpu(0, crate::msg::WM_APP + 1));
+        // A message handled inside another one: its time is the outer one's.
+        assert!(!times_cpu(1, crate::msg::WM_TIMER));
+        // Raw input (0x00FF): one per report of the mouse on Windows 10 and Server 2022.
+        assert_eq!(crate::msg::WM_INPUT, 0x00FF);
+        assert!(!times_cpu(0, crate::msg::WM_INPUT));
+        assert!(!times_cpu(1, crate::msg::WM_INPUT));
+    }
 
     #[test]
     fn what_ends_the_wait_for_a_menu_that_is_being_built() {
