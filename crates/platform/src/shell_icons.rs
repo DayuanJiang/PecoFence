@@ -209,6 +209,42 @@ pub fn ask_desktop_selected_count(
         .is_ok()
 }
 
+/// The point of the two messages of [`double_click_hidden_icon_view`], as a mouse message
+/// carries it: 100 px left of and above the icon view's corner. The view's corner is the
+/// corner of all screens, so no icon stands there.
+fn nowhere_in_the_icon_view() -> isize {
+    let off = (-100i16) as u16 as isize;
+    (off << 16) | off
+}
+
+/// A double-click on the bare desktop that PecoFence does not use goes on to Explorer's icon
+/// view when that view is hidden. PecoFence hides Windows' icons with Explorer's own switch,
+/// and Windows then gives the desktop's clicks to the view's parent; programs that act on a
+/// double-click on the desktop listen at the icon view. Measured with Listary 6.3 (GitHub
+/// #323): its menu came in 0 of 3 double-clicks with the view hidden (by PecoFence, and by
+/// Windows' own 显示桌面图标 with PecoFence not running), and in 3 of 3 with these two messages
+/// posted to the hidden view. The messages' point is none of a hidden icon, which a
+/// double-click at the pointer's own place could open; such a program shows what it shows at
+/// the pointer (Listary's menu did, wherever the message's point was).
+/// False, and nothing posted: the view under `def_view` shows (it got the double-click
+/// itself), or there is none.
+pub fn double_click_hidden_icon_view(def_view: HWND) -> bool {
+    let class = to_wide("SysListView32");
+    // SAFETY: plain FFI calls; the string outlives the call, and a window that is gone takes
+    // nothing.
+    unsafe {
+        let list = FindWindowExW(Some(def_view), None, PCWSTR(class.as_ptr()), PCWSTR::null());
+        if list.0.is_null() || IsWindowVisible(list).as_bool() {
+            return false;
+        }
+        let at = LPARAM(nowhere_in_the_icon_view());
+        let down = PostMessageW(Some(list), WM_LBUTTONDBLCLK as u32, WPARAM(1), at);
+        // The button's release ends what the view began with the press.
+        let up = PostMessageW(Some(list), WM_LBUTTONUP as u32, WPARAM(0), at);
+        down.as_bool() && up.as_bool()
+    }
+}
+
 /// True when the pointer is on one of Windows' own desktop icons: `window` (what
 /// `WindowFromPoint` found under it) is Explorer's desktop list view, and the icon it tracks for
 /// its hover highlight is set. False for its empty space, any other window, or no answer.
@@ -742,5 +778,21 @@ pub fn desktop_icon_places() -> Result<DesktopIconPlaces, (&'static str, String)
             auto_arrange,
             icons,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_point_of_a_handed_on_double_click_is_outside_the_icon_view() {
+        // As a window reads a mouse message's point: two signed 16 bit numbers.
+        let at = nowhere_in_the_icon_view();
+        let (x, y) = (
+            (at & 0xffff) as u16 as i16,
+            ((at >> 16) & 0xffff) as u16 as i16,
+        );
+        assert_eq!((x, y), (-100, -100));
     }
 }

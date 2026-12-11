@@ -2621,12 +2621,30 @@ impl DesktopAnchor {
             self.quick.pending_click = None;
             return;
         }
-        if !self.quick_hide_enabled {
-            tracing::debug!(?pt, "press on the bare desktop; quick hide is off");
-            return;
-        }
         let limit = pecofence_platform::sysparams::double_click_time_ms() as u128;
         let slop = rawinput::double_click_slop_px();
+        if !self.quick_hide_enabled {
+            // Not PecoFence's to use: other programs act on a double-click on the desktop and
+            // listen for it at Windows' icon view, which gets none while its icons are hidden
+            // (GitHub #323). The second click is handed on there.
+            let double = self.quick.desktop_press(at, pt, limit, slop);
+            let passed_on = double.is_some()
+                && (self.host)
+                    .is_some_and(|h| shell_icons::double_click_hidden_icon_view(h.def_view));
+            tracing::debug!(
+                ?pt,
+                double = double.is_some(),
+                passed_on,
+                "press on the bare desktop; quick hide is off"
+            );
+            if passed_on {
+                tracing::info!(
+                    ?pt,
+                    "double-click on the bare desktop, not used here: handed on to Windows' hidden icon view"
+                );
+            }
+            return;
+        }
         if let Some((interval_ms, first)) = self.quick.desktop_press(at, pt, limit, slop) {
             let asked = self.ask_icon_selected();
             tracing::info!(
