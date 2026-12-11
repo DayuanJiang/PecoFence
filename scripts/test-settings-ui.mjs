@@ -2119,15 +2119,16 @@ async function runTests() {
   });
   await test('Dependent rows are disabled while their master switch is off', async () => {
     const guides = doc.querySelector('[data-bind="snapping.guideLines"]'), hotkey = doc.getElementById('peekHotkey');
+    // Guide lines show without snapping too (an edge the hand puts level gets its line, GitHub #269 item 3): the row stays usable.
     doc.querySelector('[data-bind="snapping.enabled"]').click(); await settle();
-    assert(!current().settings.snapping.enabled && guides.closest('.card').classList.contains('disabled'), 'Guide lines stay active without snapping');
+    assert(!current().settings.snapping.enabled && !guides.closest('.card').classList.contains('disabled') && guides.tabIndex === 0 && guides.getAttribute('aria-disabled') !== 'true', 'Guide lines are greyed out without snapping');
     const before = current().settings.snapping.guideLines;
     guides.click(); await settle();
-    assert(current().settings.snapping.guideLines === before, 'A disabled switch still changed its setting');
-    assert(guides.getAttribute('aria-disabled') === 'true' && guides.tabIndex === -1, 'Disabled switch is still announced as enabled');
+    assert(current().settings.snapping.guideLines === !before, 'The guide lines switch took no click while snapping is off');
+    guides.click(); await settle();
     assert(!doc.querySelector('[data-bind="snapping.gapPx"]').disabled && !doc.querySelector('[data-bind="snapping.sizeToCells"]').closest('.card').classList.contains('disabled'), 'Independent snapping options were disabled');
     doc.querySelector('[data-bind="snapping.enabled"]').click(); await settle();
-    assert(!guides.closest('.card').classList.contains('disabled') && guides.tabIndex === 0, 'Guide lines did not return');
+    assert(current().settings.snapping.enabled && current().settings.snapping.guideLines === before, 'Snapping or the guide lines did not come back as they were');
     doc.querySelector('[data-bind="peek.enabled"]').click(); await settle();
     assert(hotkey.disabled && doc.getElementById('peekHotkeyWin').disabled && doc.getElementById('peekHotkeyChoice').disabled
       && !doc.querySelector('[data-bind="peek.dim"]').closest('.card').classList.contains('disabled'), 'Peek hotkey/dim dependency wrong');
@@ -4188,11 +4189,15 @@ async function runTests() {
   await test('A row that its master switch greys out fades with that switch', async () => {
     doc = await reset();
     assert(await motionReady(), 'The page never allowed transitions');
-    const row = doc.querySelector('[data-bind="snapping.guideLines"]').closest('.card');
-    doc.querySelector('[data-bind="snapping.enabled"]').click();
-    assert(row.classList.contains('disabled'), '显示对齐参考线 is not greyed out while 吸附 is off');
+    // Everything's card under its switch (速览与搜索): the one row left that a master switch greys out.
+    doc.querySelector('[data-page=peek]').click(); await settle();
+    const master = doc.querySelector('[data-bind="tools.everything"]'), row = doc.getElementById('everythingCard');
+    if (row.classList.contains('disabled')) { master.click(); await until(() => !row.classList.contains('disabled') && !doc.getAnimations().some(a => row.contains(a.effect.target))); }
+    assert(!row.classList.contains('disabled'), "Everything's card is greyed out while its switch is on");
+    master.click();
+    assert(row.classList.contains('disabled'), "Everything's card is not greyed out while its switch is off");
     const fading = doc.getAnimations().filter(a => a.transitionProperty === 'color' && row.contains(a.effect.target)).map(a => a.effect.target.className);
-    assert(fading.includes('t') && fading.includes('switch-label'), 'The text of the row turns grey in one frame while its switch fades: ' + fading.join());
+    assert(fading.includes('t'), 'The text of the row turns grey in one frame while its switch fades: ' + fading.join());
     doc = await reset();
   });
   await test('The arrow of 「新建规则」 turns for as long as its body opens or closes', async () => {

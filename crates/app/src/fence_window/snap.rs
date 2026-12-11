@@ -55,7 +55,8 @@ thread_local! {
     static ALT_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Alt held while dragging or resizing pauses snapping and its guides. Each time Alt is first
+/// Alt held while dragging or resizing pauses snapping (an edge that the hand puts level with
+/// another fence's still gets its guide). Each time Alt is first
 /// seen down, an unassigned key is tapped so that releasing Alt does not reach the foreground
 /// window (fences never activate) as a lone Alt press, which would open its menu bar.
 pub(super) fn snap_paused() -> bool {
@@ -126,7 +127,8 @@ pub(super) fn update_drag_feedback(
     show_guides(behavior, hwnd, if covering { &[] } else { guides });
 }
 
-/// Shows `lines` above `hwnd` (hidden when empty or `snapping.guideLines` is off).
+/// Shows `lines` above `hwnd` (hidden when empty or `snapping.guideLines` is off; the lines
+/// do not wait for `snapping.enabled`).
 pub(super) fn show_guides(behavior: &Behavior, hwnd: HWND, lines: &[GuideLine]) {
     let Ok(mut guides) = behavior.drag_guides.try_borrow_mut() else {
         return;
@@ -179,6 +181,28 @@ pub(super) fn snap_rect(rect: &mut RECT, me: HWND, gap: i32, dist: i32) -> Vec<G
     let work = work_area_under(rect);
     snap_among(rect, &others, work.as_ref(), gap, dist);
     alignment_guides(rect, &others, work.as_ref())
+}
+
+/// The guides of `rect` where the hand alone put it. A drag that does not snap (snapping
+/// switched off, or Alt held) shows its lines all the same: for each edge that is exactly level
+/// with another fence's, and for a centre exactly on the work area's centre line (GitHub #269,
+/// item 3: without snapping there was nothing to line a fence up by).
+pub(super) fn guides_where_it_stands(rect: &RECT, me: HWND) -> Vec<GuideLine> {
+    alignment_guides(rect, &other_fence_rects(me), work_area_under(rect).as_ref())
+}
+
+/// The guides of a resize: those of `rect` that lie on an edge the pointer drags.
+pub(super) fn edge_guides(rect: &RECT, others: &[RECT], edges: SizingEdges) -> Vec<GuideLine> {
+    alignment_guides(rect, others, None)
+        .into_iter()
+        .filter(|g| {
+            if g.vertical {
+                (edges.right && g.at == rect.right) || (edges.left && g.at == rect.left)
+            } else {
+                (edges.bottom && g.at == rect.bottom) || (edges.top && g.at == rect.top)
+            }
+        })
+        .collect()
 }
 
 /// Moves `rect` by the shortest pull within `dist` on each axis, towards: outer edges a `gap`
@@ -384,19 +408,7 @@ pub(super) fn size_among(
             rect.top = rect.top.max(limit);
         }
     }
-    if !n.align {
-        return Vec::new();
-    }
-    alignment_guides(rect, n.others, None)
-        .into_iter()
-        .filter(|g| {
-            if g.vertical {
-                (edges.right && g.at == rect.right) || (edges.left && g.at == rect.left)
-            } else {
-                (edges.bottom && g.at == rect.bottom) || (edges.top && g.at == rect.top)
-            }
-        })
-        .collect()
+    edge_guides(rect, n.others, edges)
 }
 
 /// Where a dragged edge goes: `anchor` is the opposite edge, `edge` the pointer's, `sign` +1 for

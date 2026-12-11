@@ -103,7 +103,7 @@ fn shifted(r: &RECT, dx: i32, dy: i32) -> RECT {
 /// `rect`: every member keeps its offset to it. With `snap` (gap, capture distance) the group's
 /// bounding box snaps to `others` (the fences outside the group) and the work area `work_for`
 /// finds under the box; `rect` takes the same shift. Returns the members' rects (in order) and
-/// the guides of the snapped box.
+/// the guides of the box where it then stands (without `snap`: where the hand put it).
 pub(super) fn place_group(
     rect: &mut RECT,
     start: &RECT,
@@ -122,15 +122,14 @@ pub(super) fn place_group(
             bottom: b.bottom.max(r.bottom),
         }
     });
-    let mut guides = Vec::new();
-    let (mut sx, mut sy) = (0, 0);
+    let work = work_for(&bbox);
+    let mut snapped = bbox;
     if let Some((gap, dist)) = snap {
-        let work = work_for(&bbox);
-        let mut snapped = bbox;
         snap_among(&mut snapped, others, work.as_ref(), gap, dist);
-        guides = alignment_guides(&snapped, others, work.as_ref());
-        (sx, sy) = (snapped.left - bbox.left, snapped.top - bbox.top);
     }
+    // Without `snap`: the box's lines where the hand alone put it (GitHub #269, item 3).
+    let guides = alignment_guides(&snapped, others, work.as_ref());
+    let (sx, sy) = (snapped.left - bbox.left, snapped.top - bbox.top);
     *rect = shifted(rect, sx, sy);
     let placed = members
         .iter()

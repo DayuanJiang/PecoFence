@@ -2051,11 +2051,12 @@
       }
     });
   }
-  // Only these rows depend on their master switch: guide lines need snapping, hiding the inbox
-  // beside the Windows icons needs those icons shown ('!': while the master is off), and the
-  // shortcut rows (renderPeekHotkey) are what Peek's switch turns on. Gap, whole-cell sizing
-  // and dimming apply without them. A child starting with '#' is a button's id.
-  const DEPENDENT = [['snapping.guideLines', 'snapping.enabled'], ['#everythingAction', 'tools.everything']];
+  // Only these rows depend on their master switch: Everything's button needs its switch ('!'
+  // before a master: while it is off), and the shortcut rows (renderPeekHotkey) are what Peek's
+  // switch turns on. Guide lines (shown also where the hand alone lines a fence up, GitHub
+  // #269), gap, whole-cell sizing and dimming apply without them. A child starting with '#' is
+  // a button's id.
+  const DEPENDENT = [['#everythingAction', 'tools.everything']];
   // 「小工具」 page.
   function renderTools() {
     // Scripts of an imported configuration wait for the switch: its card says so and lists

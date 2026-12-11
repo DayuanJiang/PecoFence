@@ -1202,6 +1202,13 @@ pub(super) fn on_sizing(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize
         &rules,
         near.as_ref(),
     );
+    // An edge that does not snap (snapping off, or Alt held) still gets the line of the edge
+    // the hand put it level with.
+    let guides = if near.as_ref().is_some_and(|n| n.align) {
+        guides
+    } else {
+        edge_guides(rect, &other_fence_rects(hwnd), edges)
+    };
     // A dragged edge stops at the work area (under the taskbar the fence could not be reached,
     // and a restart, which keeps saved rects inside the work area, would move it): the saved
     // rect stays where the window is.
@@ -1312,6 +1319,8 @@ pub(super) fn on_moving(
             snap_gap_px(behavior.snap_gap_dip.get(), scale),
             (SNAP_DIST_DIP as f32 * scale) as i32,
         );
+    } else if target == 0 {
+        guides = guides_where_it_stands(rect, hwnd);
     }
     let (radius, hang) = view
         .try_borrow()

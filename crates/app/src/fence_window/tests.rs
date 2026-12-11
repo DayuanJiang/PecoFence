@@ -2069,6 +2069,26 @@ fn group_drag_keeps_offsets_and_snaps_its_bounding_box() {
     assert_eq!(r, rc(150, 150, 350, 350));
     assert_eq!(placed, vec![rc(370, 150, 570, 310)]);
     assert!(guides.is_empty());
+    // Without snapping the box stays where the hand put it, and an edge that the hand put
+    // level with another fence's gets its line all the same (GitHub #269, item 3).
+    let level = rc(700, 150, 900, 400);
+    let mut r = rc(150, 150, 350, 350);
+    let (placed, guides) = place_group(&mut r, &start, &[member], &[level], |_| Some(work), None);
+    assert_eq!(r, rc(150, 150, 350, 350));
+    assert_eq!(placed, vec![rc(370, 150, 570, 310)]);
+    assert_eq!(
+        guides,
+        vec![GuideLine {
+            vertical: false,
+            at: 150,
+            from: 150,
+            to: 900,
+        }]
+    );
+    // One pixel off: no line.
+    let mut r = rc(150, 151, 350, 351);
+    let (_, guides) = place_group(&mut r, &start, &[member], &[level], |_| Some(work), None);
+    assert!(guides.is_empty());
     // The box (170..590) ends 10 px short of a gap before the fence at 600: it moves 2 px
     // right as a whole, and its top joins that fence's top.
     let other = rc(600, 0, 800, 400);
@@ -2378,4 +2398,31 @@ fn a_cancelled_title_drag_takes_the_other_monitors_scale_out_of_the_size() {
         size_after_cancel((300, 260), (450, 390), 0, 144),
         (450, 390)
     );
+}
+
+/// A resize shows the lines of the edges the pointer drags, and of no other edge: also when it
+/// does not snap (GitHub #269, item 3).
+#[test]
+fn a_resize_shows_the_guides_of_the_dragged_edges_only() {
+    let other = rc(600, 100, 800, 500);
+    // Top and bottom are both level with the other fence's; the pointer drags the bottom edge.
+    let me = rc(100, 100, 400, 500);
+    let bottom = SizingEdges {
+        bottom: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        edge_guides(&me, &[other], bottom),
+        vec![GuideLine {
+            vertical: false,
+            at: 500,
+            from: 100,
+            to: 800,
+        }]
+    );
+    let right = SizingEdges {
+        right: true,
+        ..Default::default()
+    };
+    assert!(edge_guides(&me, &[other], right).is_empty());
 }

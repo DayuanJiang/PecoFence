@@ -874,8 +874,9 @@ pub struct SnappingSettings {
     pub gap_px: i32,
     /// Resizing keeps whole icon columns and rows.
     pub size_to_cells: bool,
-    /// While snapping, guide lines along the edges a dragged or resized fence lines up with
-    /// and the screen centre lines it snapped to.
+    /// Guide lines along the edges a dragged or resized fence is level with and the screen
+    /// centre lines its centre is on: where snapping pulled it, and where the hand alone put
+    /// it (snapping off, or Alt held).
     pub guide_lines: bool,
 }
 
