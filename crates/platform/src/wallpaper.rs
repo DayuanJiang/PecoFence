@@ -97,6 +97,68 @@ fn session_id() -> Option<u32> {
 
 const DESKTOPS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops";
 
+/// Explorer's own key. Both places of the current virtual desktop are under it: `VirtualDesktops`
+/// (Windows 11) and `SessionInfo\<id>\VirtualDesktops` (Windows 10).
+const EXPLORER_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer";
+
+/// The current virtual desktop as the follower read it last ([`follow_desktop_id`]).
+static DESKTOP_ID_KEPT: std::sync::Mutex<Option<[u8; 16]>> = std::sync::Mutex::new(None);
+
+/// [`desktop_id`] without a registry read: the follower's last reading. For a poll on the UI
+/// thread: a registry read there waits for as long as Windows holds the registry's lock, which
+/// its own maintenance tasks do for over half a second (2026-12-11: the registry backup and the
+/// inventory of the telemetry service, on a test PC a quarter of an hour after its start).
+pub fn desktop_id_kept() -> Option<[u8; 16]> {
+    *DESKTOP_ID_KEPT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keeps a new reading; whether it is another one than the one kept.
+fn keep_desktop_id(now: Option<[u8; 16]>) -> bool {
+    let mut kept = DESKTOP_ID_KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    std::mem::replace(&mut *kept, now) != now
+}
+
+/// Reads the current virtual desktop now and from then on off the calling thread, for
+/// [`desktop_id_kept`]: a thread reads it again whenever a value under Explorer's key changes.
+/// The Store edition gets no registry notifications (see [`watch_changes`]): there the thread
+/// reads four times a second, as the UI thread's foreground poll did before. Once per process.
+pub fn follow_desktop_id() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        keep_desktop_id(desktop_id());
+        let read = || {
+            if keep_desktop_id(desktop_id()) {
+                tracing::debug!("current virtual desktop: another one read off the UI thread");
+            }
+        };
+        let packaged = crate::process::is_packaged();
+        let started = if packaged {
+            (std::thread::Builder::new().name("pecofence-desktop-id".into()))
+                .stack_size(64 * 1024)
+                .spawn(move || {
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        read();
+                    }
+                })
+                .is_ok()
+        } else {
+            watch_registry_key(EXPLORER_KEY, true, "pecofence-desktop-id", read).is_ok()
+        };
+        // Not started: the value kept stays the one of the start, and a switch of the desktop
+        // is seen by the foreground change alone.
+        tracing::info!(
+            started,
+            way = if packaged {
+                "a read every 250 ms"
+            } else {
+                "registry notifications"
+            },
+            "current virtual desktop: read off the UI thread from here on"
+        );
+    });
+}
+
 /// Reads a registry value of `kind` (RRF_RT_*) into a byte buffer.
 fn registry_value(key: &str, value: &str, kind: u32) -> Option<Vec<u8>> {
     let key = to_wide(key);
@@ -312,6 +374,11 @@ pub fn watch_changes(on_change: impl Fn() + Send + 'static) -> Result<()> {
     ] {
         let callback = on_change.clone();
         match watch_registry_key(path, subtree, name, move || {
+            note_signal(if subtree {
+                Signal::DesktopsKey
+            } else {
+                Signal::DesktopKey
+            });
             if let Ok(callback) = callback.lock() {
                 callback();
             }
@@ -432,12 +499,7 @@ fn watch_registry_key(
                     )
                 };
                 if st.0 == 0 {
-                    tracing::debug!(?key, "wallpaper registry change received");
-                    note_signal(if subtree {
-                        Signal::DesktopsKey
-                    } else {
-                        Signal::DesktopKey
-                    });
+                    tracing::trace!(?key, "registry change received");
                     on_change();
                     continue;
                 }
@@ -1159,6 +1221,71 @@ o\such.png"
             delivered,
             "real registry writes did not wake the wallpaper watcher"
         );
+    }
+
+    #[test]
+    fn the_desktop_kept_tells_another_one_once() {
+        let (a, b) = ([1u8; 16], [2u8; 16]);
+        keep_desktop_id(None);
+        assert_eq!(desktop_id_kept(), None);
+        // The second desktop is made: Windows names a current one.
+        assert!(keep_desktop_id(Some(a)));
+        assert_eq!(desktop_id_kept(), Some(a));
+        // Other values of Explorer's key change: the same desktop is no news.
+        assert!(!keep_desktop_id(Some(a)));
+        assert!(keep_desktop_id(Some(b)));
+        assert_eq!(desktop_id_kept(), Some(b));
+        // Back to one desktop.
+        assert!(keep_desktop_id(None));
+        assert!(!keep_desktop_id(None));
+    }
+
+    #[test]
+    fn a_watch_on_a_key_hears_a_value_three_keys_below() {
+        use std::{sync::mpsc, time::Duration};
+        use windows_sys::Win32::System::Registry as registry;
+        // As the current desktop of Windows 10 lies below Explorer's key:
+        // SessionInfo\<id>\VirtualDesktops, value CurrentVirtualDesktop.
+        let path = format!(r"Software\PecoFenceDesktopIdTest-{}", std::process::id());
+        let below = to_wide(&format!(r"{path}\SessionInfo\1\VirtualDesktops"));
+        let value = to_wide("CurrentVirtualDesktop");
+        let mut key = core::ptr::null_mut();
+        unsafe {
+            assert_eq!(
+                registry::RegCreateKeyW(registry::HKEY_CURRENT_USER, below.as_ptr(), &mut key),
+                0
+            );
+        }
+        let (send, receive) = mpsc::channel();
+        watch_registry_key(&path, true, "desktop-id-test", move || {
+            let _ = send.send(());
+        })
+        .unwrap();
+        let mut delivered = false;
+        for version in 0..20u8 {
+            unsafe {
+                assert_eq!(
+                    registry::RegSetValueExW(
+                        key,
+                        value.as_ptr(),
+                        0,
+                        registry::REG_BINARY,
+                        [version; 16].as_ptr(),
+                        16,
+                    ),
+                    0
+                );
+            }
+            if receive.recv_timeout(Duration::from_millis(50)).is_ok() {
+                delivered = true;
+                break;
+            }
+        }
+        unsafe {
+            registry::RegCloseKey(key);
+            registry::RegDeleteTreeW(registry::HKEY_CURRENT_USER, to_wide(&path).as_ptr());
+        }
+        assert!(delivered, "a write three keys below did not wake the watch");
     }
 
     #[test]

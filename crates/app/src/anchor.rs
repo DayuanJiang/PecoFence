@@ -865,7 +865,10 @@ impl DesktopAnchor {
             parked_over_raised: false,
             last_foreground: 0,
             switch_looks: 0,
-            poll_desktop: pecofence_platform::wallpaper::desktop_id(),
+            poll_desktop: {
+                pecofence_platform::wallpaper::follow_desktop_id();
+                pecofence_platform::wallpaper::desktop_id_kept()
+            },
             desktop_front: false,
             dialog_from: None,
             last_foreground_at: Instant::now(),
@@ -3535,9 +3538,10 @@ impl DesktopAnchor {
                 }
                 // Windows 10 reports no foreground change when Win+Ctrl+Left/Right shows another
                 // virtual desktop, and the desktop comes to the front only with the first click on
-                // it: that click went unseen and the first double-click hid nothing. The current
-                // desktop is one registry read, so the poll notices the switch itself.
-                let current = pecofence_platform::wallpaper::desktop_id();
+                // it: that click went unseen and the first double-click hid nothing. So the poll
+                // notices the switch itself, from the current desktop a thread keeps read for it
+                // (a registry read here waits whenever Windows holds the registry's lock).
+                let current = pecofence_platform::wallpaper::desktop_id_kept();
                 if current != self.poll_desktop {
                     let before = std::mem::replace(&mut self.poll_desktop, current);
                     if let Some((fence, _)) = self.hover_front {
