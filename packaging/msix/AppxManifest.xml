@@ -85,13 +85,14 @@
       </Extensions>
     </Application>
     <!-- A second entry of the Start menu, named after the settings window (its title in each
-         language, written by scripts/make-msix.ps1). It starts pecofence.exe without an argument,
-         as the first entry does: the running PecoFence then opens its settings window (a second
-         start with any argument ends quietly). It carries the alias of
-         the command line program: Windows takes one windows.appExecutionAlias extension per
-         Application ("must only be declared once"), and the Store refuses an Application that is
-         not shown in the Start menu (AppListEntry none, a "headless app"). -->
-    <Application Id="PecoFenceSettings" Executable="pecofence.exe" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL">
+         language, written by scripts/make-msix.ps1). It starts pecofence.exe with the argument
+         that opens the settings window: in the running PecoFence, or after the start when none
+         runs (crates/core/src/second_start.rs; the package of 0.5.6 had the entry without the
+         argument, because a second start with any argument ended quietly then). It carries the
+         alias of the command line program: Windows takes one windows.appExecutionAlias extension
+         per Application ("must only be declared once"), and the Store refuses an Application
+         that is not shown in the Start menu (AppListEntry none, a "headless app"). -->
+    <Application Id="PecoFenceSettings" Executable="pecofence.exe" uap10:Parameters="--open-settings" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL">
       <uap:VisualElements
         DisplayName="ms-resource:SettingsEntry"
         Description="Opens the settings of PecoFence."

@@ -97,17 +97,18 @@ PecoFence first; both builds share the single-instance mutex.
   `PecoFence` and the alias of `pecofence-cli.exe` is on a second entry,
   `PecoFenceSettings`; started through its alias, PecoFence is the application
   `…!PecoFence`, as from the Start menu.
-- The second Start menu entry: `PecoFenceSettings` is `pecofence.exe` again, without an
-  argument, and the Start menu shows it under the settings window's title in the display
-  language (「PecoFence 设置」, "PecoFence Settings"; `ms-resource:SettingsEntry`, written by
+- The second Start menu entry: `PecoFenceSettings` is `pecofence.exe --open-settings`,
+  and the Start menu shows it under the settings window's title in the display language
+  (「PecoFence 设置」, "PecoFence Settings"; `ms-resource:SettingsEntry`, written by
   `scripts/make-msix.ps1` from `locales/<language>.json` for the manifest's twelve
-  languages). While PecoFence runs it opens the Settings window in the running copy, as a
-  second start from the first entry does (and like it not within 30 s of PecoFence's start);
-  when PecoFence does not run it starts PecoFence. The entry is there because the Store
-  refuses an Application that the Start menu does not show, and it has no argument because a
-  second start with an argument ends quietly in 0.5.6 (`crates/app/src/main.rs`): with
-  `--open-settings` it opened nothing while PecoFence ran. Both are in "Partner Center
-  refuses an Application that is not shown" below.
+  languages). While PecoFence runs it opens the Settings window in the running copy, at
+  once; when PecoFence does not run it starts PecoFence, and the Settings window opens when
+  it is up (`crates/core/src/second_start.rs`). The entry is there because the Store refuses
+  an Application that the Start menu does not show ("Partner Center refuses an Application
+  that is not shown" below). In the package of 0.5.6 the entry has no argument, because a
+  second start with any argument ended quietly then: there it opens Settings as a second
+  start from the first entry does (not within 30 s of PecoFence's start), and starts
+  PecoFence without the Settings window when none runs.
 - Configuration: the Store edition reads and writes the real `%APPDATA%\PecoFence`, as the
   setup and the ZIP edition do, and the configuration stays after the package is uninstalled.
   Windows sends a packaged program's new files under `%APPDATA%` to the package's virtualized
@@ -308,13 +309,15 @@ the command line program's alias; everything else is the tag's manifest, and the
 the released ones, so the sign-in task is the released one. Two things were learned on the
 way:
 
-- The entry has no argument. With `uap10:Parameters="--open-settings"` it opened Settings
+- In 0.5.6 the entry has no argument. With `uap10:Parameters="--open-settings"` it opened Settings
   only when PecoFence did not run: a second start of `pecofence.exe` with any argument ends
   quietly in 0.5.6 (the single-instance branch of `crates/app/src/main.rs`; that is how
   `--autostart` and `--update-probe` stay silent), and only one
-  without arguments asks the running copy for its Settings window. On the list for the next
-  version: a second start with `--open-settings` tells the running copy, and the entry gets
-  the argument then, so that it opens Settings at a first start too.
+  without arguments asks the running copy for its Settings window. Since the version after
+  0.5.6 a second start with `--open-settings` alone tells the running copy too, whatever
+  its age, and the entry has the argument again, so that it opens Settings at a first start
+  as well (`scripts/wintest/tests/second-start-settings.ps1` and, as a loose package,
+  `store-second-entry.ps1`).
 - Its name is a string resource. `scripts/make-msix.ps1` writes `Strings/<language>/
   Resources.resw` for the manifest's languages before `makepri` runs, takes the language
   resource packs out of makepri's configuration (a single msix loads `resources.pri` only)
