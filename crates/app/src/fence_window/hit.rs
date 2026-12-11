@@ -236,17 +236,14 @@ impl FenceViewState {
             else {
                 return false;
             };
-            let (Some(&tab_x), Some(&(_, tab_w))) = (
-                self.tab_draw_xs(Instant::now()).get(i),
-                self.tab_rects().get(i),
-            ) else {
+            let Some(&(tab_x, tab_w)) = self.tab_draw_rects(Instant::now()).get(i) else {
                 return false;
             };
             if self.tab_at(x_px, y_px) != Some(i) {
                 return false;
             }
             let badge = self.tab_badge(t.id);
-            self.chrome.tab_up_box(
+            let Some(r) = self.chrome.tab_up_box(
                 &self.theme,
                 tab_x,
                 tab_w,
@@ -254,7 +251,10 @@ impl FenceViewState {
                 t.title_size,
                 t.desktop_icon,
                 badge.as_deref(),
-            )
+            ) else {
+                return false;
+            };
+            r
         } else if self.tabs_on_rail() {
             match self.rail_up_box() {
                 Some(r) => r,
@@ -415,8 +415,7 @@ impl FenceViewState {
             return None;
         }
         let i = self.active_index();
-        let (_, h) = *self.tab_rects().get(i)?;
-        let y = *self.tab_draw_xs(Instant::now()).get(i)?;
+        let (y, h) = *self.tab_draw_rects(Instant::now()).get(i)?;
         let row = Rect::from_xywh(
             RAIL_ROW_INSET,
             y,

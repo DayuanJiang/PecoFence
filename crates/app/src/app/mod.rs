@@ -2722,6 +2722,7 @@ impl App {
                 idle_opacity: std::cell::Cell::new(state.config.settings.idle_opacity),
                 title_on_hover: std::cell::Cell::new(state.config.settings.roll_up.title_on_hover),
                 title_align: std::cell::Cell::new(state.config.settings.title_align),
+                title_width: std::cell::Cell::new(state.config.settings.title_width),
                 tab_bar: std::cell::Cell::new(state.config.settings.tab_bar),
                 label_color: std::cell::Cell::new(state.config.settings.label_color),
                 hide_inactive_scrollbar: std::cell::Cell::new(

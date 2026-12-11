@@ -208,6 +208,8 @@ pub struct Behavior {
     pub title_on_hover: std::cell::Cell<bool>,
     /// Title (or tab strip) position in the title row (`titleAlign`).
     pub title_align: std::cell::Cell<pecofence_core::TitleAlign>,
+    /// Fit top tabs to their captions or share the title row equally (`titleWidth`).
+    pub title_width: std::cell::Cell<pecofence_core::TitleWidth>,
     /// Tabs in the title row or in a column on the left (`tabBar`).
     pub tab_bar: std::cell::Cell<pecofence_core::TabBar>,
     /// Item names in the backdrop's ink or always white / black (`labelColor`).

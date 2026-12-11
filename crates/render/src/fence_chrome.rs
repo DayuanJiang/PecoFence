@@ -952,11 +952,13 @@ pub fn tab_glyphs_w(folder_icon: bool, desktop_icon: bool) -> f32 {
 }
 
 /// A tab pill's caption as `FenceChrome::draw` lays it out: where it starts, how wide it is
-/// drawn, its fitted text and the badge's width after it.
+/// drawn, the glyphs that fit before it, and the badge's width after it.
 struct TabCaption {
     x: f32,
     w: f32,
     fitted: String,
+    folder_icon: bool,
+    desktop_icon: bool,
     badge_w: f32,
 }
 
@@ -2798,14 +2800,21 @@ impl FenceChrome {
         badge: Option<&str>,
     ) -> TabCaption {
         let fmt = &self.tab_format(size);
-        let badge_w = badge.map_or(0.0, |b| self.tab_badge_width(b));
+        // Leave the glyph's 2 DIP optical offset room on both sides. The folder button
+        // takes precedence over the Task View glyph and count on a narrow tab.
+        let folder_icon = folder_icon && w >= TAB_ICON_W + 4.0;
+        let desktop_icon = desktop_icon && w >= tab_icon_w(folder_icon) + TAB_ICON_W + 4.0;
         let icon_w = tab_glyphs_w(folder_icon, desktop_icon);
+        let badge_w = badge
+            .map(|b| self.tab_badge_width(b))
+            .filter(|&badge_w| icon_w + badge_w + TAB_TEXT_MIN_PADDING <= w)
+            .unwrap_or(0.0);
         let title_w = crate::text::measure_width(title, fmt);
         let padding = tab_text_inset(theme, w - badge_w, title_w + icon_w);
         let caption_w = (w - badge_w - icon_w - padding).max(0.0);
         let fitted = crate::text::fit_width(title, fmt, caption_w);
         // An unelided caption keeps the width measured above.
-        let shown_w = if badge.is_some() || icon_w > 0.0 {
+        let shown_w = if badge_w > 0.0 || icon_w > 0.0 {
             if fitted == title {
                 title_w
             } else {
@@ -2819,6 +2828,8 @@ impl FenceChrome {
             x: icon_w + (w - icon_w - shown_w - badge_w) * 0.5,
             w: shown_w,
             fitted,
+            folder_icon,
+            desktop_icon,
             badge_w,
         }
     }
@@ -2840,7 +2851,7 @@ impl FenceChrome {
     }
 
     /// The up button of a folder tab's pill at `x`, `w` wide, in a title-row strip: the square
-    /// around its folder glyph, as drawn. The app hit-tests the same box.
+    /// around its folder glyph, if it fits. The app hit-tests the same box.
     pub fn tab_up_box(
         &self,
         theme: &Theme,
@@ -2850,13 +2861,15 @@ impl FenceChrome {
         size: u8,
         desktop_icon: bool,
         badge: Option<&str>,
-    ) -> Rect {
+    ) -> Option<Rect> {
         let caption = self.tab_caption(theme, w, title, size, (true, desktop_icon), badge);
         // The folder glyph comes first, the Task View glyph between it and the caption.
-        glyph_up_square(
-            tab_glyph_centre(x + caption.x - tab_icon_w(desktop_icon)),
-            theme.title_height,
-        )
+        caption.folder_icon.then(|| {
+            glyph_up_square(
+                tab_glyph_centre(x + caption.x - tab_icon_w(caption.desktop_icon)),
+                theme.title_height,
+            )
+        })
     }
 
     /// Room a smart fence's count capsule takes at the right end of the title row (its gap
@@ -3748,13 +3761,12 @@ impl FenceChrome {
                     session.draw_rounded_rect(&px.ring(rect, radius), &ring, px.hair());
                 }
                 let fmt = &self.tab_format(tab.title_size);
-                let icon_w = tab_glyphs_w(tab.folder_icon, tab.desktop_icon);
-                // The Task View glyph sits right before the caption, the folder glyph before it.
-                let desktop_w = tab_icon_w(tab.desktop_icon);
                 let TabCaption {
                     x: caption_dx,
                     w: shown_w,
                     fitted,
+                    folder_icon,
+                    desktop_icon,
                     badge_w,
                 } = self.tab_caption(
                     theme,
@@ -3765,9 +3777,11 @@ impl FenceChrome {
                     tab.badge,
                 );
                 let caption_x = tab.x + caption_dx;
+                let icon_w = tab_glyphs_w(folder_icon, desktop_icon);
+                let desktop_w = tab_icon_w(desktop_icon);
                 // A persistent marker identifies the selected tab even on uniform wallpaper. It
                 // stays under the glyph and caption when a badge widens the pill.
-                let (marker_x, marker_w) = if tab.badge.is_some() {
+                let (marker_x, marker_w) = if badge_w > 0.0 {
                     let w = tab.w - badge_w;
                     (caption_x - icon_w + (icon_w + shown_w - w) * 0.5, w)
                 } else {
@@ -3804,19 +3818,18 @@ impl FenceChrome {
                 };
                 let brush = session.create_solid_brush(with_alpha(color, ca))?;
                 let fx = legible.as_ref().map(|l| l.fx(theme, color, ca, false));
-                if tab.desktop_icon {
+                if desktop_icon {
                     let slot =
                         Rect::from_xywh(caption_x - TAB_ICON_W - 2.0, 0.0, TAB_ICON_W, title_h);
                     session.draw_text(DESKTOP_GLYPH, &self.title_glyph_format, &slot, &brush);
                 }
-                if tab.folder_icon {
+                if folder_icon {
                     let slot = Rect::from_xywh(caption_x - icon_w - 2.0, 0.0, TAB_ICON_W, title_h);
+                    let box_r = glyph_up_square(tab_glyph_centre(caption_x - desktop_w), title_h);
                     if tab.up_button {
                         // Inside a subfolder the folder glyph is the up button: Up (Segoe
                         // Fluent E74A) in the caption's ink, with the lone portal button's
                         // hover fill and pressed look in a square around it.
-                        let box_r =
-                            glyph_up_square(tab_glyph_centre(caption_x - desktop_w), title_h);
                         draw_up_box_fill(session, &backdrop, theme, scale, box_r, state, ta)?;
                         let ink = session.create_solid_brush(with_alpha(
                             if state.up_pressed {
@@ -3830,21 +3843,22 @@ impl FenceChrome {
                     } else {
                         // At the root the shown tab's glyph opens the folder in Explorer.
                         if tab.active {
-                            let box_r = glyph_up_square(tab_glyph_centre(caption_x), title_h);
                             draw_up_box_fill(session, &backdrop, theme, scale, box_r, state, ta)?;
                         }
                         session.draw_text("\u{E8B7}", &self.title_glyph_format, &slot, &brush);
                     }
                 }
-                self.draw_caption(
-                    session,
-                    &fitted,
-                    fmt,
-                    &Rect::from_xywh(caption_x, 0.0, shown_w, title_h),
-                    &brush,
-                    fx,
-                );
-                if let Some(badge) = tab.badge {
+                if !fitted.is_empty() {
+                    self.draw_caption(
+                        session,
+                        &fitted,
+                        fmt,
+                        &Rect::from_xywh(caption_x, 0.0, shown_w, title_h),
+                        &brush,
+                        fx,
+                    );
+                }
+                if let Some(badge) = tab.badge.filter(|_| badge_w > 0.0) {
                     let r = Rect::from_xywh(
                         caption_x + shown_w + TAB_BADGE_GAP,
                         ((title_h - TAB_BADGE_H) * 0.5).round(),
@@ -7979,12 +7993,31 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_tab_keeps_its_caption_and_badge_inside_the_pill() {
+        let chrome = FenceChrome::new().unwrap();
+        let theme = Theme::dark();
+        for w in [12.0, 24.0, 42.0, 80.0] {
+            let caption = chrome.tab_caption(&theme, w, "项目", 1, (true, true), Some("100"));
+            assert!(caption.x >= 0.0 && caption.x + caption.w + caption.badge_w <= w);
+            let button = chrome.tab_up_box(&theme, 100.0, w, "项目", 1, true, Some("100"));
+            if w < 24.0 {
+                assert!(button.is_none());
+            } else {
+                let button = button.unwrap();
+                assert!(button.left >= 100.0 && button.right <= 100.0 + w);
+            }
+        }
+    }
+
+    #[test]
     fn a_folder_tabs_up_button_is_the_square_around_its_glyph() {
         let chrome = FenceChrome::new().unwrap();
         for theme in [Theme::dark().with_liquid_glass(), Theme::dark()] {
             let caption = crate::text::measure_width("项目", &chrome.tab_format(1));
             let w = caption + TAB_ICON_W + tab_text_padding(&theme);
-            let r = chrome.tab_up_box(&theme, 100.0, w, "项目", 1, false, None);
+            let r = chrome
+                .tab_up_box(&theme, 100.0, w, "项目", 1, false, None)
+                .unwrap();
             // The glyph starts the centred group (glyph, then caption) and keeps its slot.
             let glyph_mid = 100.0 + (w - TAB_ICON_W - caption) * 0.5 - 2.0 + TAB_ICON_W * 0.5;
             assert_eq!((r.width(), r.height()), (20.0, 20.0));
@@ -8003,7 +8036,9 @@ mod tests {
         let theme = Theme::dark();
         let caption = crate::text::measure_width("项目", &chrome.tab_format(1));
         let w = caption + 2.0 * TAB_ICON_W + tab_text_padding(&theme);
-        let r = chrome.tab_up_box(&theme, 100.0, w, "项目", 1, true, None);
+        let r = chrome
+            .tab_up_box(&theme, 100.0, w, "项目", 1, true, None)
+            .unwrap();
         let glyph_mid = 100.0 + (w - 2.0 * TAB_ICON_W - caption) * 0.5 - 2.0 + TAB_ICON_W * 0.5;
         assert!((r.left + 10.0 - glyph_mid).abs() < 0.01);
         let both = TitleDeco {

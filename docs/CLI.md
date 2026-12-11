@@ -335,6 +335,7 @@ Peek open by pressing Ctrl twice quickly, with its search box, instead of the sh
 saved but is not registered; setting `peek.hotkey` or `peek.customHotkey` turns it off; works only
 while `peek.enabled` is on; default off), `quickHide.enabled`,
 `titleAlign` (left/center/right: the title and tab strip in every title row),
+`titleWidth` (fitContent/equal: widths of top tabs in all fences, defaults to fitContent),
 `menuColor` (「菜单颜色」: followMode/light/dark: the colours of every popup menu of PecoFence, the
 tray menu and the fence and item menus with the entries Windows adds, and their tips; followMode
 takes the light or dark of `theme`; Windows 10 before 1903 keeps light menus; default followMode),

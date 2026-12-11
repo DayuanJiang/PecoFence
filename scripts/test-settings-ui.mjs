@@ -18,7 +18,7 @@ const fixture = {
   settings: {
     language: 'zh-CN', idleOpacity: 1,
     autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
-    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
+    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', labelColor: 'auto', titleAlign: 'left', titleWidth: 'fitContent', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
@@ -1232,6 +1232,26 @@ async function runTests() {
     assert(doc.getElementById('toastText').textContent === '其他栅栏已经和它一样' && doc.getElementById('toastUndo').hidden, 'Nothing left to change, notice: ' + doc.getElementById('toastText').textContent);
     change(doc, 'fenceSel', 'inbox'); await settle();
     assert(doc.getElementById('fenceLooksAll').hidden && doc.getElementById('fenceLayoutAll').hidden, 'Offered for 「桌面」 arranged like the desktop');
+  });
+  await test('Title width is a global appearance setting directly after title alignment', async () => {
+    doc = await reset();
+    doc.querySelector('[data-page=general]').click(); await settle();
+    const align = doc.querySelector('#page-general [data-bind=titleAlign]');
+    const width = doc.querySelector('#page-general [data-bind=titleWidth]');
+    assert(width && align.closest('.card').nextElementSibling === width.closest('.card'), 'Title width should follow title alignment');
+    assert(width.value === 'fitContent', 'Saved width mode is missing');
+    assert([...width.options].map(o => o.textContent).join('/') === '适应内容/均分', 'Incorrect width choices');
+    assert(!doc.querySelector('#page-fences [data-fence=titleWidth]'), 'Per-fence width setting is still present');
+    for (const value of ['equal', 'fitContent']) {
+      const messages = frame.contentWindow.testMessages;
+      const before = messages.length;
+      width.value = value;
+      width.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true }));
+      const sent = messages.slice(before).find(m => m.type === 'patchSettings');
+      assert(sent?.settings.titleWidth === value, 'Expected a global settings message for ' + value);
+      await settle();
+      assert(current().settings.titleWidth === value && width.value === value, 'Width did not survive the settings refresh');
+    }
   });
   await test('菜单颜色 offers 跟随颜色模式, 浅色 and 深色 and posts the choice', async () => {
     doc = await reset();

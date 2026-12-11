@@ -248,6 +248,9 @@ pub struct Settings {
     /// Where every fence's title (or tab strip) sits in its title row.
     #[serde(default)]
     pub title_align: TitleAlign,
+    /// How top tabs use the available title row width in every fence.
+    #[serde(default)]
+    pub title_width: TitleWidth,
     /// Where a fence with two or more tabs shows them.
     #[serde(default)]
     pub tab_bar: TabBar,
@@ -588,6 +591,7 @@ impl Default for Settings {
             font: None,
             label_color: LabelColor::Auto,
             title_align: TitleAlign::Left,
+            title_width: TitleWidth::FitContent,
             tab_bar: TabBar::Top,
             icon_size: 48,
             quick_hide: QuickHideSettings::default(),
@@ -695,6 +699,15 @@ pub enum TitleAlign {
     Left,
     Center,
     Right,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum TitleWidth {
+    #[default]
+    FitContent,
+    Equal,
 }
 
 /// Where a tabbed fence shows its tabs: side by side in the title row, or listed in a column
@@ -3588,6 +3601,25 @@ mod tests {
         assert!(legacy.undo_notices);
         assert!(!legacy.hide_inbox_when_icons_shown);
         assert!(!legacy.keep_icons_hidden);
+    }
+
+    #[test]
+    fn global_title_width_defaults_to_fit_content_and_round_trips() {
+        let mut settings = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(
+            settings
+                .as_object_mut()
+                .unwrap()
+                .remove("titleWidth")
+                .unwrap(),
+            "fitContent"
+        );
+        let legacy: Settings = serde_json::from_value(settings.clone()).unwrap();
+        assert_eq!(legacy.title_width, TitleWidth::FitContent);
+        settings["titleWidth"] = serde_json::json!("equal");
+        let chosen: Settings = serde_json::from_value(settings).unwrap();
+        assert_eq!(chosen.title_width, TitleWidth::Equal);
+        assert_eq!(serde_json::to_value(chosen).unwrap()["titleWidth"], "equal");
     }
 
     #[test]

@@ -16,6 +16,33 @@ pub(super) struct TabDrag {
     pub(super) pointer_x: f32,
 }
 
+/// Position and width travel together when equal tabs make room for a merge.
+pub(super) struct TabSlide {
+    pub(super) x: Tween,
+    width: Tween,
+}
+
+impl TabSlide {
+    pub(super) fn new(from: (f32, f32), to: (f32, f32), dur: Duration, now: Instant) -> Self {
+        Self {
+            x: Tween::new(from.0, to.0, dur, Curve::PointToPoint, now),
+            width: Tween::new(from.1, to.1, dur, Curve::PointToPoint, now),
+        }
+    }
+
+    pub(super) fn rect_at(&self, now: Instant) -> (f32, f32) {
+        (self.x.value_at(now), self.width.value_at(now))
+    }
+
+    pub(super) fn is_done(&self, now: Instant) -> bool {
+        self.x.is_done(now)
+    }
+
+    fn target(&self) -> (f32, f32) {
+        (self.x.target(), self.width.target())
+    }
+}
+
 /// Where a tab pill is painted: `pointer_x - grab_dx` clamped so the pill stays inside the
 /// strip (`first_x` = first slot's x, `strip_end` = last slot's right edge).
 pub(super) fn dragged_tab_x(
@@ -236,6 +263,23 @@ pub(super) fn tab_strip_rects_with(
         .collect()
 }
 
+/// Splits the title row into equal tabs, including one empty slot during a merge.
+/// Below the minimum width the full strip is laid out for scrolling.
+pub(super) fn tab_strip_rects_equal(
+    tabs: usize,
+    gap: Option<usize>,
+    available: f32,
+) -> Vec<(f32, f32)> {
+    let gap = gap.map(|i| i.min(tabs));
+    let slots = tabs + usize::from(gap.is_some());
+    let space = TAB_GAP * slots.saturating_sub(1) as f32;
+    let width = ((available - space) / slots.max(1) as f32).max(TAB_MIN_W);
+    (0..slots)
+        .filter(|&i| gap != Some(i))
+        .map(|i| (TAB_LEFT + i as f32 * (width + TAB_GAP), width))
+        .collect()
+}
+
 /// A title-row strip whose pills take `span` DIPs leaves room for the rolled item count
 /// (`count_w`, with the lock glyph's `lock_w`) before the chevron in a fence `width` DIPs wide.
 /// A strip that has to scroll takes that room itself: it then ends where it ends in the open
@@ -420,6 +464,23 @@ impl FenceViewState {
         }
     }
 
+    /// Restores the order before a local tab drag and clears its press state.
+    pub(super) fn restore_tab_drag(&mut self) -> bool {
+        let Some(td) = self.tab_drag.take() else {
+            return false;
+        };
+        if td.index < self.tabs.len() {
+            let t = self.tabs.remove(td.index);
+            self.tabs.insert(td.start_index.min(self.tabs.len()), t);
+        }
+        self.pressed = None;
+        self.press_inside = false;
+        self.tab_hover = None;
+        self.tab_edge_last = None;
+        self.hide_tip();
+        true
+    }
+
     /// Esc / right button while a tab is dragged along the strip or a torn-off window is being
     /// dragged: puts the tab back (the strip slides to its original order) or hands the torn-off
     /// fence back to the App. The caller releases the capture and pushes the commands with no
@@ -427,21 +488,8 @@ impl FenceViewState {
     pub(super) fn cancel_tab_or_remote_drag(&mut self) -> Option<DragCancel> {
         if self.tab_drag.is_some() {
             let now = Instant::now();
-            let prev: Vec<(FenceId, f32)> = self
-                .tabs
-                .iter()
-                .map(|t| t.id)
-                .zip(self.tab_draw_xs(now))
-                .collect();
-            let td = self.tab_drag.take()?;
-            if td.index < self.tabs.len() {
-                let t = self.tabs.remove(td.index);
-                self.tabs.insert(td.start_index.min(self.tabs.len()), t);
-            }
-            self.pressed = None;
-            self.press_inside = false;
-            self.tab_hover = None;
-            self.hide_tip();
+            let prev = self.painted_tab_slots(now);
+            self.restore_tab_drag();
             // The released pill slides from under the pointer back into its original slot along
             // with the neighbours it had displaced.
             self.sync_tab_slides(&prev, now);
@@ -471,10 +519,9 @@ impl FenceViewState {
     }
 
     /// Tab header rects (x, w) in DIPs along the strip; empty unless there are 2+ tabs. In the
-    /// title row x is the window x and the natural width is the caption + 16 padding, clamped
-    /// to [48, 160]; in the left column (`tabs_on_rail`) x is the window y and every row is
-    /// `RAIL_ROW_H` tall. A title row too narrow for its tabs scrolls (`tab_scroll`); a column
-    /// too short shrinks every tab proportionally.
+    /// title row x is the window x. Tabs either share its room equally or size to their
+    /// captions and scroll when the row is too narrow. In the left column (`tabs_on_rail`)
+    /// x is the window y and every row is naturally `RAIL_ROW_H` tall.
     pub(super) fn tab_rects(&self) -> Vec<(f32, f32)> {
         self.tab_rects_with_gap(self.merge_gap)
     }
@@ -486,6 +533,15 @@ impl FenceViewState {
             return Vec::new();
         }
         let (start, end) = self.tab_strip_bounds();
+        let available = (end - start).max(0.0);
+        if self.equal_tab_widths() {
+            let mut rects = tab_strip_rects_equal(self.tabs.len(), gap, available);
+            let scroll = self.title_strip_scroll(available, self.equal_tab_min_span(gap), &rects);
+            for (x, _) in &mut rects {
+                *x -= scroll;
+            }
+            return rects;
+        }
         let natural = self.tab_natural_widths();
         if self.tabs_on_rail() {
             // The column fills from its top (标题对齐 may move the rows down, below). A merge
@@ -562,37 +618,15 @@ impl FenceViewState {
                 .map(|(y, h)| (y + shift, h))
                 .collect();
         }
-        let available = (end - TAB_LEFT).max(0.0);
         let phantom = gap.map(|g| (g, TAB_MERGE_GAP_W));
         let span = tab_strip_span(&natural, phantom);
         if span > available + 0.5 {
-            // Wider than its room: the pills keep their widths and the strip scrolls, just far
-            // enough to show the active tab whole, so a wheel notch or Ctrl+Tab brings the next
-            // one in. While a tab is dragged along it or a fence over it, only the pointer at
-            // its ends scrolls it (`tab_strip_autoscroll`).
-            let max = span - available;
-            let mut scroll = self.tab_scroll.get().clamp(0.0, max);
-            if self.tab_drag.as_ref().is_none_or(|d| !d.moved)
-                && self.merge_gap.is_none()
-                && let Some(&(x, w)) =
-                    tab_strip_scrolled(&natural, phantom, 0.0).get(self.active_index())
-            {
-                scroll = scroll_to_show(scroll, x - TAB_LEFT, w, available, max);
+            let mut rects = tab_strip_scrolled(&natural, phantom, 0.0);
+            let scroll = self.title_strip_scroll(available, span, &rects);
+            for (x, _) in &mut rects {
+                *x -= scroll;
             }
-            let before = self.tab_scroll.get();
-            if (scroll - before).abs() > 0.5 {
-                tracing::debug!(
-                    fence = %self.fence_id,
-                    from = before,
-                    to = scroll,
-                    room = available,
-                    max,
-                    active = self.active_index(),
-                    "tab strip scroll: active tab kept in view, or the scroll clamped to the room"
-                );
-            }
-            self.tab_scroll.set(scroll);
-            return tab_strip_scrolled(&natural, phantom, scroll);
+            return rects;
         }
         self.tab_scroll.set(0.0);
         // 标题对齐 moves the strip as a whole. The offset is measured without the merge gap, so
@@ -612,6 +646,41 @@ impl FenceViewState {
             .into_iter()
             .map(|(x, w)| (x + shift, w))
             .collect()
+    }
+
+    fn equal_tab_min_span(&self, gap: Option<usize>) -> f32 {
+        let slots = self.tabs.len() + usize::from(gap.is_some());
+        slots as f32 * TAB_MIN_W + TAB_GAP * slots.saturating_sub(1) as f32
+    }
+
+    /// Scrolls the active tab into view unless the pointer owns the scroll during a drag.
+    fn title_strip_scroll(&self, room: f32, span: f32, rects: &[(f32, f32)]) -> f32 {
+        let max = span - room;
+        if max <= 0.5 {
+            self.tab_scroll.set(0.0);
+            return 0.0;
+        }
+        let before = self.tab_scroll.get();
+        let mut scroll = before.clamp(0.0, max);
+        if self.tab_drag.as_ref().is_none_or(|d| !d.moved)
+            && self.merge_gap.is_none()
+            && let Some(&(x, w)) = rects.get(self.active_index())
+        {
+            scroll = scroll_to_show(scroll, x - TAB_LEFT, w, room, max);
+        }
+        if (scroll - before).abs() > 0.5 {
+            tracing::debug!(
+                fence = %self.fence_id,
+                from = before,
+                to = scroll,
+                room,
+                max,
+                active = self.active_index(),
+                "tab strip scroll: active tab kept in view, or the scroll clamped to the room"
+            );
+        }
+        self.tab_scroll.set(scroll);
+        scroll
     }
 
     /// Start and end of the strip, in DIPs along it.
@@ -638,17 +707,23 @@ impl FenceViewState {
             } else {
                 TAB_LEFT
             }
-        } else if self.roll_target() && self.tabs_leave_count_room() {
-            TAB_RIGHT_RESERVE
-                + lock_w
-                + pecofence_render::fence_chrome::header_count_width(
+        } else {
+            let count_progress = if self.equal_tabs_follow_roll_width() {
+                self.roll_t.value_at(Instant::now())
+            } else {
+                self.roll_target() as u8 as f32
+            };
+            let count_w = if count_progress > 0.0 && self.tabs_leave_count_room() {
+                pecofence_render::fence_chrome::header_count_width(
                     width - lock_w,
                     self.tabs.len(),
                     self.deco.title_x(),
                     self.rolled_count_room(),
-                )
-        } else {
-            TAB_RIGHT_RESERVE + lock_w
+                ) * count_progress
+            } else {
+                0.0
+            };
+            TAB_RIGHT_RESERVE + lock_w + count_w
         };
         (TAB_LEFT, (width - reserve).max(TAB_LEFT))
     }
@@ -678,8 +753,13 @@ impl FenceViewState {
             return None;
         }
         let (start, end) = self.tab_strip_bounds();
-        let phantom = self.merge_gap.map(|g| (g, TAB_MERGE_GAP_W));
-        let max = tab_strip_span(&self.tab_natural_widths(), phantom) - (end - start).max(0.0);
+        let span = if self.equal_tab_widths() {
+            self.equal_tab_min_span(self.merge_gap)
+        } else {
+            let phantom = self.merge_gap.map(|g| (g, TAB_MERGE_GAP_W));
+            tab_strip_span(&self.tab_natural_widths(), phantom)
+        };
+        let max = span - (end - start).max(0.0);
         if max <= 0.5 {
             return None;
         }
@@ -727,11 +807,21 @@ impl FenceViewState {
             return true;
         }
         strip_leaves_count_room(
-            tab_strip_span(&self.tab_natural_widths(), None),
+            self.title_tab_ideal_span(),
             self.expanded_w_px as f32 / self.scale(),
             self.deco.lock_w(),
             self.rolled_count_room(),
         )
+    }
+
+    /// Width that fits every top tab's caption, using the widest one for equal tabs.
+    fn title_tab_ideal_span(&self) -> f32 {
+        let mut widths = self.tab_natural_widths();
+        if self.equal_tab_widths() {
+            let widest = widths.iter().copied().fold(0.0, f32::max);
+            widths.fill(widest);
+        }
+        tab_strip_span(&widths, None)
     }
 
     /// The tabs stack in a column on the left (标签栏位置 → 左侧, two or more tabs).
@@ -742,6 +832,15 @@ impl FenceViewState {
     /// The title row holds the tab strip (two or more tabs along the top) instead of a title.
     pub(super) fn title_row_strip(&self) -> bool {
         self.tabs.len() > 1 && !self.tabs_on_rail()
+    }
+
+    pub(super) fn equal_tab_widths(&self) -> bool {
+        self.title_row_strip()
+            && self.behavior.title_width.get() == pecofence_core::TitleWidth::Equal
+    }
+
+    pub(super) fn equal_tabs_follow_roll_width(&self) -> bool {
+        self.equal_tab_widths() && self.roll_anim.as_ref().is_some_and(|a| a.width.is_some())
     }
 
     /// Width of the tab column in DIPs (0 without one), as measured by `sync_rail`.
@@ -934,7 +1033,7 @@ impl FenceViewState {
     }
 
     /// Width (device px) of a rolled title row that shows all of it: the name (or the time of a
-    /// clock) with its glyphs, or every tab at its natural width, then the item count, the lock
+    /// clock) with its glyphs, or enough room for every tab's caption, then the count, the lock
     /// glyph and the chevron where they show; never wider than the fence opens to.
     pub(super) fn compact_w_px(&self) -> i32 {
         let hide = self.behavior.hide_count_and_chevron.get();
@@ -945,7 +1044,7 @@ impl FenceViewState {
         };
         let lock = self.deco.lock_w();
         let dip = if self.tabs.len() > 1 {
-            let span = tab_strip_span(&self.tab_natural_widths(), None);
+            let span = self.title_tab_ideal_span();
             let end = if hide && lock == 0.0 {
                 TAB_LEFT
             } else {
@@ -1120,7 +1219,12 @@ impl FenceViewState {
         } else {
             x_screen.saturating_sub(r.left)
         };
-        merge_slot_for(along as f32 / self.scale(), &self.tab_rects())
+        let rects = if self.equal_tab_widths() {
+            self.tab_draw_rects(Instant::now())
+        } else {
+            self.tab_rects()
+        };
+        merge_slot_for(along as f32 / self.scale(), &rects)
     }
 
     /// Opens (or closes) the insertion gap at screen point `at` for a drag-to-merge hint; the
@@ -1139,13 +1243,11 @@ impl FenceViewState {
             return false;
         }
         let now = Instant::now();
-        let prev: Vec<(FenceId, f32)> = self
-            .tabs
-            .iter()
-            .map(|t| t.id)
-            .zip(self.tab_draw_xs(now))
-            .collect();
+        let prev = self.painted_tab_slots(now);
         self.merge_gap = gap;
+        if self.equal_tab_widths() {
+            self.pill_anim = None;
+        }
         self.sync_tab_slides(&prev, now);
         true
     }
@@ -1190,7 +1292,7 @@ impl FenceViewState {
         }
         // Pills sliding into new slots ride along with the strip.
         for (_, t) in &mut self.tab_slide {
-            t.shift(moved);
+            t.x.shift(moved);
         }
         if let Some((_, t)) = &mut self.tab_settle {
             t.shift(moved);
@@ -1215,12 +1317,7 @@ impl FenceViewState {
         else {
             return;
         };
-        let prev: Vec<(FenceId, f32)> = self
-            .tabs
-            .iter()
-            .map(|t| t.id)
-            .zip(self.tab_draw_xs(now))
-            .collect();
+        let prev = self.painted_tab_slots(now);
         let mut reordered = false;
         for _ in 0..self.tabs.len() {
             let rects = self.tab_rects();
@@ -1269,55 +1366,69 @@ impl FenceViewState {
             return None;
         }
         let x = self.tab_axis(x_px, y_px);
-        let rects = self.tab_rects();
+        let rects = self.tab_draw_rects(Instant::now());
         // The parts of a scrolled strip cut off at its ends are not there to click.
         if let Some(clip) = self.tab_strip_clip()
             && (x < clip.left || x >= clip.right)
         {
             return None;
         }
-        let xs = self.tab_draw_xs(Instant::now());
+        let contains = |(left, w): (f32, f32)| x >= left && x < left + w;
         if let Some(drag) = &self.tab_drag
             && drag.moved
-            && drag.index < rects.len()
-            && x >= xs[drag.index]
-            && x < xs[drag.index] + rects[drag.index].1
+            && rects.get(drag.index).copied().is_some_and(contains)
         {
             return Some(drag.index);
         }
-        (0..rects.len())
-            .rev()
-            .find(|&i| x >= xs[i] && x < xs[i] + rects[i].1)
+        rects.iter().copied().rposition(contains)
     }
 
-    /// Where each tab pill is painted this frame (DIPs): its slot, or the tween sliding it into
-    /// its slot, or — for the tab being dragged — the pointer minus the grab offset, clamped to
-    /// the strip. Hit-testing (`tab_at`) follows these same painted positions.
-    pub(super) fn tab_draw_xs(&self, now: Instant) -> Vec<f32> {
-        let rects = self.tab_rects();
-        // `rects` is empty for a single tab (no strip), while a slide keyed by id could in
-        // principle outlive a shrink: index by `get_mut`, never by position.
-        let mut xs: Vec<f32> = rects.iter().map(|(x, _)| *x).collect();
+    /// The pill rectangles used for drawing and hit testing, including any slide or drag.
+    pub(super) fn tab_draw_rects(&self, now: Instant) -> Vec<(f32, f32)> {
+        let mut rects = self.tab_rects();
+        let equal = self.equal_tab_widths();
         let index_of = |id: FenceId| self.tabs.iter().position(|t| t.id == id);
-        // A finished slide is drawn in its slot: the strip may have moved since it started.
+        // A finished slide goes back to its slot because the strip may have resized meanwhile.
         for (id, t) in self.tab_slide.iter().filter(|(_, t)| !t.is_done(now)) {
-            if let Some(x) = index_of(*id).and_then(|i| xs.get_mut(i)) {
-                *x = t.value_at(now);
+            if let Some(rect) = index_of(*id).and_then(|i| rects.get_mut(i)) {
+                let (x, w) = t.rect_at(now);
+                rect.0 = x;
+                if equal {
+                    rect.1 = w;
+                }
             }
         }
         if let Some((id, t)) = &self.tab_settle
             && !t.is_done(now)
-            && let Some(x) = index_of(*id).and_then(|i| xs.get_mut(i))
+            && let Some(rect) = index_of(*id).and_then(|i| rects.get_mut(i))
         {
-            *x = t.value_at(now);
+            rect.0 = t.value_at(now);
         }
         if let Some(td) = &self.tab_drag
             && let Some(x) = self.dragged_tab_x(td, &rects)
-            && let Some(slot) = xs.get_mut(td.index)
+            && let Some(rect) = rects.get_mut(td.index)
         {
-            *slot = x;
+            rect.0 = x;
         }
-        xs
+        if equal && !rects.is_empty() && self.tab_strip_clip().is_none() {
+            // A resize can move the strip's end while a slide is in flight. A scrolled
+            // strip clips the drawing at its viewport and keeps the pills' full widths.
+            let (left, end) = self.tab_strip_bounds();
+            for (x, w) in &mut rects {
+                let right = (*x + *w).clamp(left, end);
+                *x = x.clamp(left, end);
+                *w = (right - *x).max(0.0);
+            }
+        }
+        rects
+    }
+
+    pub(super) fn painted_tab_slots(&self, now: Instant) -> Vec<(FenceId, (f32, f32))> {
+        self.tabs
+            .iter()
+            .map(|t| t.id)
+            .zip(self.tab_draw_rects(now))
+            .collect()
     }
 
     /// The dragged pill's painted x (None when the strip is gone, or while the press has not
@@ -1331,20 +1442,28 @@ impl FenceViewState {
         Some(dragged_tab_x(td.pointer_x, td.grab_dx, w, first, end))
     }
 
-    /// After the strip order changed: every tab whose painted x (`prev`, by id) differs from
-    /// its new slot slides there over 167 ms point-to-point (TabView / Edge neighbours moving
+    /// Every tab whose painted rectangle (`prev`, by id) differs from its new slot slides
+    /// there over 167 ms point-to-point (TabView / Edge neighbours moving
     /// into the vacated slot); the tab being dragged keeps following the pointer. Snaps when
     /// animations are off. PointToPoint (the plan's layout-motion curve) rather than the
     /// Decelerate its tab row names: a pill moving a full slot is a translation between two
     /// resting places, and Decelerate reads as a snap-then-drift over 60 DIP.
-    pub(super) fn sync_tab_slides(&mut self, prev: &[(FenceId, f32)], now: Instant) {
+    pub(super) fn sync_tab_slides(&mut self, prev: &[(FenceId, (f32, f32))], now: Instant) {
+        if self.equal_tabs_follow_roll_width() {
+            // The row changes width on every frame, so fixed slide endpoints go stale.
+            self.tab_slide.clear();
+            self.tab_settle = None;
+            self.pill_anim = None;
+            return;
+        }
         let rects = self.tab_rects();
+        let animate_width = self.equal_tab_widths();
         // A pressed tab still within the drag threshold sits in its slot and slides with it.
         let dragged = self.tab_drag.as_ref().filter(|d| d.moved).map(|d| d.index);
         let dur = self.anim_dur(motion::FAST);
         let mut live = false;
         for (i, tab) in self.tabs.iter().enumerate() {
-            let Some(&(slot, _)) = rects.get(i) else {
+            let Some(&slot) = rects.get(i) else {
                 continue;
             };
             let slot_entry = self.tab_slide.iter().position(|(id, _)| *id == tab.id);
@@ -1354,24 +1473,24 @@ impl FenceViewState {
                 }
                 continue;
             }
-            let from = prev
+            let mut from = prev
                 .iter()
                 .find(|(id, _)| *id == tab.id)
-                .map_or(slot, |(_, x)| *x);
-            if (from - slot).abs() < 0.5 {
+                .map_or(slot, |(_, rect)| *rect);
+            if !animate_width {
+                from.1 = slot.1;
+            }
+            if (from.0 - slot.0).abs() < 0.5 && (from.1 - slot.1).abs() < 0.5 {
                 if let Some(k) = slot_entry {
                     self.tab_slide.remove(k);
                 }
                 continue;
             }
+            let slide = TabSlide::new(from, slot, dur, now);
             match slot_entry {
-                Some(k) => self.tab_slide[k]
-                    .1
-                    .retarget(slot, dur, Curve::PointToPoint, now),
-                None => self.tab_slide.push((
-                    tab.id,
-                    Tween::new(from, slot, dur, Curve::PointToPoint, now),
-                )),
+                Some(k) if self.tab_slide[k].1.target() == slot => {}
+                Some(k) => self.tab_slide[k].1 = slide,
+                None => self.tab_slide.push((tab.id, slide)),
             }
             live = true;
         }

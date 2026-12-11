@@ -1173,6 +1173,11 @@ impl FenceViewState {
             )),
             rolled_at_end: true,
         });
+        if self.equal_tab_widths() {
+            self.tab_slide.clear();
+            self.tab_settle = None;
+            self.pill_anim = None;
+        }
         tracing::debug!(
             fence = %self.fence_id,
             from_w,
@@ -1192,14 +1197,8 @@ impl FenceViewState {
             self.lift_peek_block("the fence opens");
         }
         let now = Instant::now();
-        // Painted x per tab before the target state changes: the pills slide the 64 DIP the
-        // item-count reserve takes (or frees) instead of jumping there.
-        let prev: Vec<(FenceId, f32)> = self
-            .tabs
-            .iter()
-            .map(|t| t.id)
-            .zip(self.tab_draw_xs(now))
-            .collect();
+        // The pills slide into the space the item-count reserve takes or frees.
+        let prev = self.painted_tab_slots(now);
         // 向上展开: which way the fence opens is decided as it starts to expand, from the room
         // on either side of its title row, which stays where it is. A roll that takes over a
         // running height animation keeps moving the same edge.
@@ -1370,7 +1369,9 @@ impl FenceViewState {
             .retarget(rolled as u8 as f32, self.anim_dur(dur), curve, now);
         // A left tab column keeps its pills where they are (it has no item count to make room
         // for, and it is hidden while rolled).
-        if self.tabs.len() > 1 && self.tab_drag.is_none() && !self.tabs_on_rail() {
+        if self.title_row_strip()
+            && (self.tab_drag.is_none() || self.equal_tabs_follow_roll_width())
+        {
             self.sync_tab_slides(&prev, now);
         }
         // 时钟与日期 or a plugin with a caption (feedback #175): the title row swaps the name for
