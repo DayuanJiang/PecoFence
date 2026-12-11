@@ -865,10 +865,7 @@ impl DesktopAnchor {
             parked_over_raised: false,
             last_foreground: 0,
             switch_looks: 0,
-            poll_desktop: {
-                pecofence_platform::wallpaper::follow_desktop_id();
-                pecofence_platform::wallpaper::desktop_id_kept()
-            },
+            poll_desktop: pecofence_platform::wallpaper::desktop_id_kept(),
             desktop_front: false,
             dialog_from: None,
             last_foreground_at: Instant::now(),

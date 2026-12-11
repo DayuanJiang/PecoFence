@@ -101,60 +101,121 @@ const DESKTOPS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\
 /// (Windows 11) and `SessionInfo\<id>\VirtualDesktops` (Windows 10).
 const EXPLORER_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer";
 
-/// The current virtual desktop as the follower read it last ([`follow_desktop_id`]).
-static DESKTOP_ID_KEPT: std::sync::Mutex<Option<[u8; 16]>> = std::sync::Mutex::new(None);
+/// What the follower read last ([`follow_desktops`]): the current virtual desktop, and the
+/// desktops in Task View order with their names ([`desktop_id`], [`virtual_desktops`]).
+#[derive(Default, PartialEq)]
+struct DesktopsKept {
+    current: Option<[u8; 16]>,
+    listed: Vec<(String, Option<String>)>,
+}
 
-/// [`desktop_id`] without a registry read: the follower's last reading. For a poll on the UI
-/// thread: a registry read there waits for as long as Windows holds the registry's lock, which
-/// its own maintenance tasks do for over half a second (2026-12-11: the registry backup and the
+impl DesktopsKept {
+    /// Keeps a new reading; whether it is another one than the one kept.
+    fn take(&mut self, now: DesktopsKept) -> bool {
+        let other = *self != now;
+        *self = now;
+        other
+    }
+}
+
+static DESKTOPS_KEPT: std::sync::Mutex<DesktopsKept> = std::sync::Mutex::new(DesktopsKept {
+    current: None,
+    listed: Vec::new(),
+});
+/// Called by the follower after a reading that is another one ([`on_desktops_read`]).
+static DESKTOPS_READ: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(None);
+/// How many polls take the kept values ten times a second ([`desktops_polled`]).
+static DESKTOPS_POLLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The reading kept; the first call reads the registry itself and starts the follower.
+fn desktops_kept() -> std::sync::MutexGuard<'static, DesktopsKept> {
+    follow_desktops();
+    DESKTOPS_KEPT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// [`desktop_id`] without a registry read: the follower's last reading. For the UI thread: a
+/// registry read there waits for as long as Windows holds the registry's lock, which its own
+/// maintenance tasks do for over half a second (2026-12-11: the registry backup and the
 /// inventory of the telemetry service, on a test PC a quarter of an hour after its start).
 pub fn desktop_id_kept() -> Option<[u8; 16]> {
-    *DESKTOP_ID_KEPT.lock().unwrap_or_else(|e| e.into_inner())
+    desktops_kept().current
 }
 
-/// Keeps a new reading; whether it is another one than the one kept.
-fn keep_desktop_id(now: Option<[u8; 16]>) -> bool {
-    let mut kept = DESKTOP_ID_KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    std::mem::replace(&mut *kept, now) != now
+/// [`virtual_desktops`] without a registry read, like [`desktop_id_kept`].
+pub fn virtual_desktops_kept() -> Vec<(String, Option<String>)> {
+    desktops_kept().listed.clone()
 }
 
-/// Reads the current virtual desktop now and from then on off the calling thread, for
-/// [`desktop_id_kept`]: a thread reads it again whenever a value under Explorer's key changes.
-/// The Store edition gets no registry notifications (see [`watch_changes`]): there the thread
-/// reads four times a second, as the UI thread's foreground poll did before. Once per process.
-pub fn follow_desktop_id() {
+/// `told` is called on the follower's thread after each reading that is another one.
+pub fn on_desktops_read(told: impl Fn() + Send + 'static) {
+    *DESKTOPS_READ.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(told));
+}
+
+/// A poll that takes the kept values every 100 ms starts (`on`) or stops. Only the Store
+/// edition's follower needs to know: it reads as often while one runs.
+pub fn desktops_polled(on: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if on {
+        DESKTOPS_POLLS.fetch_add(1, Relaxed);
+    } else {
+        DESKTOPS_POLLS.fetch_sub(1, Relaxed);
+    }
+}
+
+/// One reading on the follower's thread.
+fn read_desktops() {
+    let now = DesktopsKept {
+        current: desktop_id(),
+        listed: virtual_desktops(),
+    };
+    let other = (DESKTOPS_KEPT.lock().unwrap_or_else(|e| e.into_inner())).take(now);
+    if other {
+        tracing::debug!("virtual desktops: another reading off the UI thread");
+        if let Some(told) = (DESKTOPS_READ.lock().unwrap_or_else(|e| e.into_inner())).as_ref() {
+            told();
+        }
+    }
+}
+
+/// Reads the virtual desktops once on the calling thread and from then on off it, for
+/// [`desktop_id_kept`] and [`virtual_desktops_kept`]: a thread reads them again whenever a
+/// value under Explorer's key changes. The Store edition gets no registry notifications (see
+/// [`watch_changes`]): there the thread reads four times a second, as the UI thread's
+/// foreground poll did before, and ten times while a poll of the UI thread takes the values
+/// that often. Once per process.
+fn follow_desktops() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        keep_desktop_id(desktop_id());
-        let read = || {
-            if keep_desktop_id(desktop_id()) {
-                tracing::debug!("current virtual desktop: another one read off the UI thread");
-            }
-        };
+        (DESKTOPS_KEPT.lock().unwrap_or_else(|e| e.into_inner())).take(DesktopsKept {
+            current: desktop_id(),
+            listed: virtual_desktops(),
+        });
         let packaged = crate::process::is_packaged();
         let started = if packaged {
-            (std::thread::Builder::new().name("pecofence-desktop-id".into()))
+            (std::thread::Builder::new().name("pecofence-desktops".into()))
                 .stack_size(64 * 1024)
-                .spawn(move || {
+                .spawn(|| {
                     loop {
-                        std::thread::sleep(std::time::Duration::from_millis(250));
-                        read();
+                        let polled = DESKTOPS_POLLS.load(std::sync::atomic::Ordering::Relaxed) > 0;
+                        let wait = if polled { 100 } else { 250 };
+                        std::thread::sleep(std::time::Duration::from_millis(wait));
+                        read_desktops();
                     }
                 })
                 .is_ok()
         } else {
-            watch_registry_key(EXPLORER_KEY, true, "pecofence-desktop-id", read).is_ok()
+            watch_registry_key(EXPLORER_KEY, true, "pecofence-desktops", read_desktops).is_ok()
         };
-        // Not started: the value kept stays the one of the start, and a switch of the desktop
-        // is seen by the foreground change alone.
+        // Not started: the values kept stay those of the start, and a switch of the desktop is
+        // seen by the foreground change alone.
         tracing::info!(
             started,
             way = if packaged {
-                "a read every 250 ms"
+                "a read every 250 ms, every 100 ms while a poll takes the values"
             } else {
                 "registry notifications"
             },
-            "current virtual desktop: read off the UI thread from here on"
+            "virtual desktops: read off the UI thread from here on"
         );
     });
 }
@@ -239,7 +300,7 @@ pub fn desktop_key(id: &[u8; 16]) -> String {
 /// The virtual desktops' [`desktop_key`]s in Task View order. Empty while there is only one
 /// desktop: Explorer writes the list with the second one. An Explorer detail like
 /// [`desktop_id`]; one registry read.
-pub fn virtual_desktop_keys() -> Vec<String> {
+fn virtual_desktop_keys() -> Vec<String> {
     const RRF_RT_REG_BINARY: u32 = 0x08;
     registry_value(DESKTOPS_KEY, "VirtualDesktopIDs", RRF_RT_REG_BINARY)
         .map(|ids| ids.as_chunks::<16>().0.iter().map(guid_string).collect())
@@ -1224,20 +1285,27 @@ o\such.png"
     }
 
     #[test]
-    fn the_desktop_kept_tells_another_one_once() {
-        let (a, b) = ([1u8; 16], [2u8; 16]);
-        keep_desktop_id(None);
-        assert_eq!(desktop_id_kept(), None);
-        // The second desktop is made: Windows names a current one.
-        assert!(keep_desktop_id(Some(a)));
-        assert_eq!(desktop_id_kept(), Some(a));
-        // Other values of Explorer's key change: the same desktop is no news.
-        assert!(!keep_desktop_id(Some(a)));
-        assert!(keep_desktop_id(Some(b)));
-        assert_eq!(desktop_id_kept(), Some(b));
-        // Back to one desktop.
-        assert!(keep_desktop_id(None));
-        assert!(!keep_desktop_id(None));
+    fn the_desktops_kept_tell_another_reading_once() {
+        let reading = |current: Option<u8>, names: &[Option<&str>]| DesktopsKept {
+            current: current.map(|b| [b; 16]),
+            listed: (names.iter().enumerate())
+                .map(|(i, n)| (format!("{{{i}}}"), n.map(str::to_string)))
+                .collect(),
+        };
+        let mut kept = DesktopsKept::default();
+        // One desktop: Windows names no current one and lists none.
+        assert!(!kept.take(reading(None, &[])));
+        // The second desktop is made.
+        assert!(kept.take(reading(Some(1), &[None, None])));
+        // Other values of Explorer's key change: the same reading is no news.
+        assert!(!kept.take(reading(Some(1), &[None, None])));
+        // A switch, a rename, a third desktop, back to one: each is told once.
+        assert!(kept.take(reading(Some(2), &[None, None])));
+        assert!(kept.take(reading(Some(2), &[None, Some("Work")])));
+        assert!(!kept.take(reading(Some(2), &[None, Some("Work")])));
+        assert!(kept.take(reading(Some(2), &[None, Some("Work"), None])));
+        assert!(kept.take(reading(None, &[])));
+        assert!(kept.current.is_none() && kept.listed.is_empty());
     }
 
     #[test]

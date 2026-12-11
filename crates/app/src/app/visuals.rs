@@ -1111,7 +1111,7 @@ impl App {
         let candidates = other_desktop_snapshots(
             &snapshot,
             &wallpaper::desktop_wallpapers(),
-            wallpaper::desktop_id(),
+            wallpaper::desktop_id_kept(),
         );
         for candidate in candidates {
             if candidate

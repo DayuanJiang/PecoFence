@@ -1089,6 +1089,7 @@ fn sync_desktops_differ(control: HWND, differ: &Cell<bool>) {
     // Starts false with no poll running.
     if differ.replace(now) != now {
         tracing::debug!(desktops_differ = now, "virtual desktop wallpapers");
+        wallpaper::desktops_polled(now);
         if now {
             window::set_coalescable_timer(control, TIMER_DESKTOP_ID, 100, 25);
         } else {
@@ -1457,7 +1458,7 @@ impl App {
             let display_signals = Cell::new((0u32, 0u32));
             // This lives outside App so nested/modal loops cannot lose a wallpaper signal.
             let wallpaper_schedule = Rc::new(Cell::new(RefreshSchedule::default()));
-            let last_desktop_id = Cell::new(wallpaper::desktop_id());
+            let last_desktop_id = Cell::new(wallpaper::desktop_id_kept());
             let desktops_differ = desktops_differ.clone();
             let session_anchor = session_anchor.clone();
             // Waits for the saver thread when a menu or dialog holds the App at the end of
@@ -2187,7 +2188,7 @@ impl App {
                                     }
                                 }
                                 TIMER_DESKTOP_ID => {
-                                    if let Some(id) = wallpaper::desktop_id()
+                                    if let Some(id) = wallpaper::desktop_id_kept()
                                         && last_desktop_id.replace(Some(id)) != Some(id)
                                     {
                                         tracing::debug!(
@@ -2370,6 +2371,12 @@ impl App {
                                         lparam as *mut core::ffi::c_void,
                                     ));
                                 }
+                            }
+                            if wparam == 3 {
+                                // The thread that keeps the virtual desktops read others
+                                // (`wallpaper::on_desktops_read`): that was for the fences
+                                // above; the picture has its own signals.
+                                return Some(0);
                             }
                             if wparam == 1 {
                                 // A foreground change: a desktop switch announcing itself. It
@@ -3075,6 +3082,16 @@ impl App {
             }) {
                 tracing::warn!(error = %e, "wallpaper registry watcher failed; polling only");
             }
+            // The fences follow the virtual desktops once the thread that keeps them has read
+            // the new ones: the wallpaper's own notice above can come before that reading.
+            wallpaper::on_desktops_read(move || {
+                window::post_message(
+                    HWND(control_hwnd as *mut core::ffi::c_void),
+                    WM_APP_WALLPAPER,
+                    3,
+                    0,
+                );
+            });
         }
         app.sync_peek_hotkey();
         app.sync_windows_desktop_hotkey();
