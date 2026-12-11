@@ -144,8 +144,14 @@ pub enum Asked {
 #[derive(Debug, PartialEq)]
 pub enum Event {
     /// A chosen entry has returned. `in_front`: it opened no window, the fence it was
-    /// chosen in (`fence`, 0: none) takes the keyboard back.
-    Done { in_front: bool, fence: isize },
+    /// chosen in (`fence`, 0: none) takes the keyboard back. `denied`: Windows refused it
+    /// with "access is denied" (0x80070005), as it does 固定到“开始” from every program but
+    /// Explorer.
+    Done {
+        in_front: bool,
+        fence: isize,
+        denied: bool,
+    },
     /// A chosen entry did not run (the helper refused it or ended before it began): the
     /// notice 「这一项没有执行，请再试一次」.
     NotRun,
@@ -428,6 +434,7 @@ impl State {
                 self.events.push(Event::Done {
                     in_front: *in_front,
                     fence: h.fence,
+                    denied: error.as_deref().is_some_and(|e| e.contains("0x80070005")),
                 });
                 return true;
             }
@@ -1502,7 +1509,8 @@ mod tests {
             state.events,
             [Event::Done {
                 in_front: true,
-                fence: 77
+                fence: 77,
+                denied: false
             }]
         );
         // Busy until idle, and all the same the helper of the next menu: it is asked a moment

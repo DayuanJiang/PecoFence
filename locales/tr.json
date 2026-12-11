@@ -1189,6 +1189,7 @@
   "双击栅栏里没有图标的地方，栅栏放大到屏幕正中，图标一起变大；再双击回到原位。放大时不能拖动，也不能改大小；“像桌面一样排列”的栅栏不参与": "Bir kutuda simge olmayan bir yere çift tıklayın: simgeleriyle birlikte ekranın ortasına büyür; geri koymak için tekrar çift tıklayın. Büyütülmüşken sürüklenemez veya boyutlandırılamaz; masaüstü gibi dizilen kutular bunun dışındadır.",
   "以管理员身份运行\tCtrl+Shift+Enter": "Yönetici olarak çalıştır\tCtrl+Shift+Enter",
   "无法以管理员身份运行。": "Yönetici olarak çalıştırılamadı.",
+  "“开始”的固定和取消固定只能在 Windows 自己的桌面上做。请在托盘菜单选“临时显示 Windows 桌面”，再右键这个图标。": "Başlangıç’a sabitleme ve kaldırma yalnızca Windows masaüstünde olur. Tepsi menüsü: “Windows masaüstünü geçici olarak göster”.",
   "栅栏里的文件在桌面上也有图标": "Kutulardaki dosyaların masaüstünde de simgesi var",
   "Windows 桌面图标现在是显示的，所以栅栏里的每个文件在桌面上还有一个图标。两个图标是同一个文件，没有多出一份。想让文件只显示在栅栏里，就隐藏 Windows 桌面图标。": "Windows masaüstü simgeleri şu anda gösteriliyor, bu yüzden kutudaki her dosyanın masaüstünde bir simgesi daha var. İki simge de aynı dosyadır, ikinci bir kopya yoktur. Dosyaları yalnızca kutularda görmek için Windows masaüstü simgelerini gizleyin.",
   "隐藏 Windows 桌面图标": "Windows masaüstü simgelerini gizle",

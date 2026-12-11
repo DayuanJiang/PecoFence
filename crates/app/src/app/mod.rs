@@ -1017,6 +1017,8 @@ pub struct App {
     /// The Windows entry that runs in the helper is one of a special icon (回收站, 此电脑):
     /// the desktop is listed again when it has returned.
     shell_resync: bool,
+    /// The verb of the Windows entry that runs in the helper (`start_pin_refused`).
+    shell_verb_run: Option<String>,
     cut_clip_seq: u32,
     /// A paste of cut files is still being moved by a worker thread: the serial of that file
     /// operation and the clipboard sequence number at the paste. The clipboard is emptied when
@@ -3024,6 +3026,7 @@ impl App {
             names_listed: Arc::default(),
             shell_host: Rc::new(RefCell::new(shell_host)),
             shell_resync: false,
+            shell_verb_run: None,
             cut_clip_seq: 0,
             cut_paste: None,
             windows_places: desktop_import::WindowsPlaces::default(),

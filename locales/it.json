@@ -1189,6 +1189,7 @@
   "双击栅栏里没有图标的地方，栅栏放大到屏幕正中，图标一起变大；再双击回到原位。放大时不能拖动，也不能改大小；“像桌面一样排列”的栅栏不参与": "Doppio clic dove non ci sono icone: il riquadro si ingrandisce al centro dello schermo, icone comprese; un altro doppio clic lo riporta. Da ingrandito non si può trascinare né ridimensionare, e i riquadri «Disponi come il desktop» restano esclusi.",
   "以管理员身份运行\tCtrl+Shift+Enter": "Esegui come amministratore\tCtrl+Shift+Enter",
   "无法以管理员身份运行。": "Impossibile eseguire come amministratore.",
+  "“开始”的固定和取消固定只能在 Windows 自己的桌面上做。请在托盘菜单选“临时显示 Windows 桌面”，再右键这个图标。": "Solo il desktop di Windows aggiunge o rimuove da Start. Menu dell’icona: «Mostra temporaneamente il desktop di Windows».",
   "栅栏里的文件在桌面上也有图标": "I file nei riquadri hanno un’icona anche sul desktop",
   "Windows 桌面图标现在是显示的，所以栅栏里的每个文件在桌面上还有一个图标。两个图标是同一个文件，没有多出一份。想让文件只显示在栅栏里，就隐藏 Windows 桌面图标。": "Le icone del desktop di Windows ora sono visibili, quindi ogni file di un riquadro ha un’altra icona sul desktop. Le due icone sono lo stesso file, non c’è una copia. Per vedere i file solo nei riquadri, nascondi le icone del desktop di Windows.",
   "隐藏 Windows 桌面图标": "Nascondi le icone",

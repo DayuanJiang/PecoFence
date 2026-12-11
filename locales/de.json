@@ -1189,6 +1189,7 @@
   "双击栅栏里没有图标的地方，栅栏放大到屏幕正中，图标一起变大；再双击回到原位。放大时不能拖动，也不能改大小；“像桌面一样排列”的栅栏不参与": "Doppelklick auf eine Stelle ohne Symbole: Der Bereich wächst in die Bildschirmmitte, die Symbole mit; ein weiterer Doppelklick stellt ihn zurück. Vergrößert lässt er sich weder ziehen noch in der Größe ändern, und Bereiche mit „Wie den Desktop anordnen“ bleiben außen vor.",
   "以管理员身份运行\tCtrl+Shift+Enter": "Als Administrator ausführen\tCtrl+Shift+Enter",
   "无法以管理员身份运行。": "Konnte nicht als Administrator ausgeführt werden.",
+  "“开始”的固定和取消固定只能在 Windows 自己的桌面上做。请在托盘菜单选“临时显示 Windows 桌面”，再右键这个图标。": "An „Start“ anheften oder lösen kann nur der Windows-Desktop. Menü im Infobereich: „Vorübergehend Windows-Desktop zeigen“.",
   "栅栏里的文件在桌面上也有图标": "Dateien in Bereichen haben auch auf dem Desktop ein Symbol",
   "Windows 桌面图标现在是显示的，所以栅栏里的每个文件在桌面上还有一个图标。两个图标是同一个文件，没有多出一份。想让文件只显示在栅栏里，就隐藏 Windows 桌面图标。": "Die Windows-Desktopsymbole werden gerade angezeigt. Deshalb hat jede Datei in einem Bereich noch ein Symbol auf dem Desktop. Beide Symbole sind dieselbe Datei, es gibt keine zweite Kopie. Sollen Dateien nur in Bereichen stehen, blende die Windows-Desktopsymbole aus.",
   "隐藏 Windows 桌面图标": "Symbole ausblenden",

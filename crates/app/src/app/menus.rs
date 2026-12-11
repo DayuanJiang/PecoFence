@@ -90,6 +90,16 @@ impl ShellPart {
     }
 }
 
+/// Whether the Windows entry that returned was 固定到“开始” or its opposite and Windows refused
+/// it (`denied`: 0x80070005), which it does to every program but Explorer.
+pub(super) fn start_pin_refused(verb: Option<&str>, denied: bool) -> bool {
+    denied
+        && verb.is_some_and(|v| {
+            v.eq_ignore_ascii_case("PinToStartScreen")
+                || v.eq_ignore_ascii_case("UnpinFromStartScreen")
+        })
+}
+
 /// Windows' rows as a menu takes them. A row with a verb of `own` chooses that command of
 /// ours in Windows' place, with Windows' text and icon, or stays out (command 0). A row its
 /// extension draws itself shows its text and icon, and stays out when it has no text.
@@ -735,6 +745,7 @@ impl App {
             let handed = host.invoke(part.id, cmd, (x, y), shift, directory, Some(owner));
             host.menu_closed(part.id);
             drop(host);
+            self.shell_verb_run = handed.then(|| verb.to_string());
             if !handed {
                 self.toast(pecofence_core::i18n::text("这一项没有执行，请再试一次。").to_string());
             } else if let Some(before) = before
@@ -883,7 +894,30 @@ impl App {
         let events = self.shell_host.borrow_mut().events();
         for event in events {
             match event {
-                Event::Done { in_front, fence } => {
+                Event::Done {
+                    in_front,
+                    fence,
+                    denied,
+                } => {
+                    // 固定到“开始” and 从“开始”屏幕取消固定 (GitHub #322): Windows runs them for
+                    // Explorer alone and answers every other program "access is denied", also
+                    // one that asks Explorer's own automation object (measured on build 26100:
+                    // the helper, a script, the desktop view's Shell.Application, its verb on the
+                    // selection). The entry did nothing and said nothing. The notice says where
+                    // it works: Windows' own desktop, which the tray menu shows.
+                    let verb = self.shell_verb_run.take().unwrap_or_default();
+                    if start_pin_refused(Some(&verb), denied) {
+                        tracing::info!(
+                            %verb,
+                            "a Windows entry was refused: Windows pins to Start for Explorer alone; the notice says where it works"
+                        );
+                        self.toast(
+                            pecofence_core::i18n::text(
+                                "“开始”的固定和取消固定只能在 Windows 自己的桌面上做。请在托盘菜单选“临时显示 Windows 桌面”，再右键这个图标。",
+                            )
+                            .to_string(),
+                        );
+                    }
                     // The entry opened no window: the fence it was chosen in has the keyboard
                     // again. One that did is watched by the foreground hook (`fence_of`).
                     let fence = HWND(fence as *mut core::ffi::c_void);
@@ -2267,6 +2301,17 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    /// GitHub #322: the notice is for the two verbs of Start alone, and only when Windows
+    /// refused them.
+    #[test]
+    fn a_refused_pin_to_start_is_told_and_nothing_else() {
+        assert!(super::start_pin_refused(Some("PinToStartScreen"), true));
+        assert!(super::start_pin_refused(Some("unpinfromstartscreen"), true));
+        assert!(!super::start_pin_refused(Some("PinToStartScreen"), false));
+        assert!(!super::start_pin_refused(Some("properties"), true));
+        assert!(!super::start_pin_refused(None, true));
+    }
+
     /// A glyph the icon font of this Windows lacks is drawn as an empty box beside the menu
     /// item (退出 PecoFence on Windows 10 1809, #219).
     #[test]
