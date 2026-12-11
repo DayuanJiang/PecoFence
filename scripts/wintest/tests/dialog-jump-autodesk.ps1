@@ -5,7 +5,11 @@
 # the dialog there and, unlike Windows' old dialog, leave the path in the box. Each check reads
 # where the dialog is (the "Look in" list and how many files it lists) and what its file name box
 # holds: back from Explorer, a typed name that must stay, Ctrl+G, a press on a folder fence;
-# nothing is opened.
+# nothing is opened. Then the save kind of the same dialog (plot to a file, "Browse for Plot File"),
+# which stands in for AutoCAD's Save Drawing As. In that kind a folder in the file name box and OK do not
+# open the folder: the dialog closes and the file is written (measured). So it must be left alone: back from
+# Explorer and a press on the folder fence change nothing, the name in its box stays, nothing is saved.
+# On the first fix for #263 (4c5f051f) the save kind's checks marked (new) fail: the plot was written.
 # Manual: DWG TrueView (free) must be installed on the box first, as Administrator:
 #   DWGTrueView_2022_English_64bit_dlm.sfx.exe -suppresslaunch -d C:\pf\dl\tv, then Setup.exe -q
 # (2022 was used; the 2023 version ended at its start on the test boxes, with and without
@@ -142,9 +146,61 @@ $got = WaitLookIn $dlg 'Acad C'
 Check '(new) a press on a folder fence sends the dialog to the fence''s folder' ($got -eq 'Acad C' -and (Listed $dlg) -eq 7 -and [AD]::Text((NameBox $dlg)) -eq '' -and (SelectFile) -eq $dlg) (State $dlg)
 Shot 'ad03-fence-pressed'
 
-Case 'cleanup'
 [AD]::SendMessageW($dlg, 0x111, [IntPtr]2, [IntPtr]::Zero) | Out-Null; Start-Sleep -Seconds 1
 Check 'nothing was opened: the dialog was closed with Cancel and DWG TrueView shows its start page' ((SelectFile) -eq [IntPtr]::Zero -and [AD]::Text($main) -match 'Start') "main window '$([AD]::Text($main))'"
+
+Case 'the save kind of the dialog: plot to a file'
+# The same dialog with a Save button and a name in its box ("Browse for Plot File"; AutoCAD's Save Drawing As is
+# of this kind). A plot left by an earlier run is removed first. DWG TrueView is started again with a drawing (a DXF of one line, written here), Ctrl+P, the
+# plotter "DWG To PDF.pc3", OK.
+[AD]::SendMessageW($dlg, 0x111, [IntPtr]2, [IntPtr]::Zero) | Out-Null; Start-Sleep -Seconds 1
+Get-Process dwgviewr -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 2
+$dxf = 'C:\pf\run\demo\line.dxf'
+Get-ChildItem $a, $b, ([Environment]::GetFolderPath('MyDocuments')) -Filter 'line-Model*.pdf' -ErrorAction SilentlyContinue | Remove-Item -Force
+Set-Content -Path $dxf -Encoding ASCII -Value @('0', 'SECTION', '2', 'ENTITIES', '0', 'LINE', '8', '0', '10', '0.0', '20', '0.0', '30', '0.0', '11', '100.0', '21', '100.0', '31', '0.0', '0', 'ENDSEC', '0', 'EOF')
+$sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk.FullName)
+Start-Process $sc.TargetPath -ArgumentList ($sc.Arguments + ' "' + $dxf + '"') -WorkingDirectory $sc.WorkingDirectory
+for ($i = 0; $i -lt 90; $i++) { Start-Sleep -Seconds 1; if (@(TvTops).Count -gt 0 -and $i -gt 30) { break } }
+$main = @(TvTops | Where-Object { [AD]::Cls($_) -like 'Afx*' }) | Select-Object -First 1
+[G]::SetForegroundWindow($main) | Out-Null; Start-Sleep -Milliseconds 800
+Chord 0x11 0x50
+$plot = [IntPtr]::Zero
+for ($i = 0; $i -lt 40 -and $plot -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $plot = @(TvTops | Where-Object { [AD]::Text($_) -like 'Plot*' }) | Select-Object -First 1; if (-not $plot) { $plot = [IntPtr]::Zero } }
+Start-Sleep -Seconds 3
+$combo = [AD]::GetDlgItem($plot, 1020)
+[AD]::SendMessageW($combo, 0x14D, [IntPtr](-1), 'DWG To PDF.pc3') | Out-Null
+[AD]::SendMessageW($plot, 0x111, [IntPtr]((1 -shl 16) -bor 1020), $combo) | Out-Null
+Start-Sleep -Seconds 3
+$opened = LogCount 'a dialog opened; it keeps its own folder.*kind=Old'
+[L]::PostMessageW($plot, 0x111, [IntPtr]1, [IntPtr]::Zero) | Out-Null
+$dlg = [IntPtr]::Zero
+for ($i = 0; $i -lt 40 -and $dlg -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250; $dlg = SelectFile }
+Start-Sleep -Seconds 3
+$name = [AD]::Text((NameBox $dlg)); $own2 = LookIn $dlg
+Check 'the plot-to-file dialog is open: the save kind, with a name in its box' ($dlg -ne [IntPtr]::Zero -and [AD]::Text([AD]::GetDlgItem($dlg, 1)) -match 'Save' -and $name -match '\.pdf$' -and [AD]::Kid($dlg, 'Address Band Root') -eq [IntPtr]::Zero) "dialog=$dlg title='$([AD]::Text($dlg))' button='$([AD]::Text([AD]::GetDlgItem($dlg, 1)))' $(State $dlg)"
+Check '(new) PecoFence leaves the save kind alone: it is no file dialog here' ((LogCount 'a dialog opened; it keeps its own folder.*kind=Old') - $opened -eq 0 -and (LogCount "no file dialog window=$dlg") -ge 1) "opened lines: $((LogCount 'a dialog opened; it keeps its own folder.*kind=Old') - $opened), 'no file dialog' lines: $(LogCount "no file dialog window=$dlg")"
+[AD]::ShowWindow($main, 9) | Out-Null; Start-Sleep -Milliseconds 500
+[AD]::MoveWindow($main, 0, 300, 800, 550, $true) | Out-Null
+$pr = Rect $plot; [AD]::MoveWindow($plot, 10, 310, $pr.R - $pr.L, $pr.B - $pr.T, $true) | Out-Null
+$dr = Rect $dlg; [AD]::MoveWindow($dlg, 20, 320, $dr.R - $dr.L, $dr.B - $dr.T, $true) | Out-Null; Start-Sleep -Milliseconds 500
+TitleClick $ex; AltD $a
+Front $dlg
+$got = WaitLookIn $dlg 'Acad A'
+Check '(new) back from Explorer the save dialog is still open, in its own folder, with its name' ((SelectFile) -eq $dlg -and $got -eq $own2 -and [AD]::Text((NameBox $dlg)) -eq $name) "$(State $dlg); before: look in='$own2' name='$name'"
+Front $dlg
+[G]::Click(1100, 494)
+$got = WaitLookIn $dlg 'Acad C'
+Check '(new) and after a press on the folder fence' ((SelectFile) -eq $dlg -and $got -eq $own2 -and [AD]::Text((NameBox $dlg)) -eq $name) (State $dlg)
+Shot 'ad04-save-kind'
+[AD]::SendMessageW($dlg, 0x111, [IntPtr]2, [IntPtr]::Zero) | Out-Null; Start-Sleep -Seconds 1
+foreach ($h in @(TvTops | Where-Object { [AD]::Text($_) -like 'Plot*' })) { [L]::PostMessageW($h, 0x111, [IntPtr]2, [IntPtr]::Zero) | Out-Null }
+Start-Sleep -Seconds 1
+$pdfs = @(Get-ChildItem $a, $b, $c, ([Environment]::GetFolderPath('MyDocuments')) -Filter '*.pdf' -ErrorAction SilentlyContinue | ForEach-Object Name)
+Check '(new) nothing was plotted or saved' ($pdfs.Count -eq 0 -and (SelectFile) -eq [IntPtr]::Zero) "pdf files: $($pdfs -join ', ')"
+Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'line-Model' } | Stop-Process -Force
+Get-ChildItem $a, $b, $c, ([Environment]::GetFolderPath('MyDocuments')) -Filter 'line-Model*.pdf' -ErrorAction SilentlyContinue | Remove-Item -Force
+
+Case 'cleanup'
 PfQuit
 Get-Process dwgviewr -ErrorAction SilentlyContinue | Stop-Process -Force
 CloseWindows

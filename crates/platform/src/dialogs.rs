@@ -176,11 +176,15 @@ fn old_name_box(dlg: HWND) -> Option<HWND> {
 const AUTODESK_FILE_NAME: i32 = 13006;
 const AUTODESK_LOOK_IN: i32 = 13001;
 
-/// The file name box of Autodesk's own file dialog: the edit of its "File name" combo box,
-/// taken only beside its "Look in" list, so that another program's control 13006 is not.
-/// Measured on DWG TrueView 2022: a folder in that box and the OK command send the dialog to
-/// the folder, with or without the separator at the path's end, and the dialog stays open;
-/// unlike Windows' old dialog it leaves the path in the box ([`keeps_typed_folder`]).
+/// The file name box of Autodesk's own file dialog in its OPEN kind: the edit of its "File
+/// name" combo box, taken only beside its "Look in" list, so that another program's control
+/// 13006 is not, and only when the OK button says "Open" ([`says_open`]).
+/// Measured on DWG TrueView 2022. Open kind ("Select File"): a folder in that box and the OK
+/// command send the dialog to the folder, with or without the separator at the path's end,
+/// and the dialog stays open; unlike Windows' old dialog it leaves the path in the box
+/// ([`keeps_typed_folder`]). SAVE kind ("Browse for Plot File", the same controls, OK reads
+/// "Save"): the same folder and OK close the dialog and WRITE the file. So the save kind,
+/// AutoCAD's Save Drawing As among it, is never typed into: it is no file dialog here.
 fn autodesk_name_box(dlg: HWND) -> Option<HWND> {
     // SAFETY: plain FFI calls on another process's windows (read-only).
     unsafe {
@@ -189,8 +193,35 @@ fn autodesk_name_box(dlg: HWND) -> Option<HWND> {
         if name.0.is_null() || look_in.0.is_null() {
             return None;
         }
+        if !says_open(&window_text(GetDlgItem(Some(dlg), 1))) {
+            return None;
+        }
         child_of_class(name, "Edit")
     }
+}
+
+/// Whether a button's label says "Open" in one of the languages AutoCAD comes in, whatever
+/// its access key ("&Open", "打开(&O)"). Any other word, "Save" in any language and a word
+/// not listed here alike, is a no: a dialog that is not known to open is left alone.
+fn says_open(label: &str) -> bool {
+    const OPEN: [&str; 13] = [
+        "open",
+        "打开",
+        "開啟",
+        "開く",
+        "열기",
+        "öffnen",
+        "ouvrir",
+        "abrir",
+        "apri",
+        "открыть",
+        "otevřít",
+        "otwórz",
+        "megnyitás",
+    ];
+    let plain: String = label.chars().filter(|c| *c != '&').collect();
+    let word = plain.split('(').next().unwrap_or("").trim().to_lowercase();
+    OPEN.contains(&word.as_str())
 }
 
 /// Whether `edit` is a file name box whose dialog leaves a typed folder in it after it went
@@ -922,6 +953,32 @@ pub fn choose(dlg: HWND, path: &Path, is_folder: bool) -> JumpOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_open_button_makes_autodesks_dialog_a_file_dialog() {
+        for label in [
+            "&Open",
+            "Open",
+            "打开(&O)",
+            "開く(&O)",
+            "Ö&ffnen",
+            "  ouvrir ",
+        ] {
+            assert!(says_open(label), "{label}");
+        }
+        // The save kind writes the file at OK; an unknown word is left alone too.
+        for label in [
+            "&Save",
+            "保存(&S)",
+            "Speichern",
+            "OK",
+            "",
+            "Open file",
+            "Select",
+        ] {
+            assert!(!says_open(label), "{label}");
+        }
+    }
 
     #[test]
     fn address_text_matches_its_folder() {
