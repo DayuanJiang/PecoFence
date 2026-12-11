@@ -201,7 +201,7 @@ pub struct FenceViewState {
     pub(super) tab_drag: Option<TabDrag>,
     /// Tab pills sliding to their slots after a reorder (drag past a neighbour, 左移 / 右移,
     /// cancel): 167 ms point-to-point, keyed by tab id so a strip refresh cannot desync them.
-    pub(super) tab_slide: Vec<(FenceId, Tween)>,
+    pub(super) tab_slide: Vec<(FenceId, TabSlide)>,
     /// The just-released dragged pill settling from the pointer into its slot (167 ms).
     pub(super) tab_settle: Option<(FenceId, Tween)>,
     /// Slot a fence being dragged over this title would be inserted at (drag-to-merge onto a
@@ -382,7 +382,7 @@ pub struct FenceViewState {
     /// Details columns shown (header context menu).
     pub(super) columns_visible: [bool; 3],
     pub(super) col_drag: Option<ColDrag>,
-    /// The fence shown is a folder portal (sort-only: no manual arrangement).
+    /// The fence shows the files in a folder, either at its root or after navigating there.
     pub(super) is_portal: bool,
     /// 便签与待办: the fence shown is a note with this text, drawn in place of items (None =
     /// it shows items).

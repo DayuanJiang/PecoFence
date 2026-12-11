@@ -784,6 +784,7 @@ impl AppState {
         } else {
             name.to_string()
         };
+        self.remember_folder_views();
         let snap = pecofence_core::Snapshot {
             id: uuid::Uuid::new_v4(),
             name,
@@ -1537,6 +1538,7 @@ impl AppState {
         if pruned > 0 {
             tracing::info!(pruned, "note texts without a fence dropped");
         }
+        self.remember_folder_views();
         self.config.saved_by = Some(env!("CARGO_PKG_VERSION").to_string());
         self.saver.save(self.config.clone());
         self.dirty = false;
@@ -2354,18 +2356,12 @@ impl AppState {
         self.sorted_members(fence, true)
     }
 
-    /// Whether `fence` keeps an order of its own for what it shows: its own icons do, each
-    /// with a place a drag can change. The files of a folder (a folder fence, a folder opened
-    /// in a fence) and a smart fence's results are listed anew at every read and have none.
+    /// Smart fences show search results, which have no persistent manual order.
     pub fn keeps_manual_order(&self, fence: &Fence) -> bool {
-        self.folder_root(fence.id).is_none() && fence.smart.is_none()
+        fence.smart.is_none()
     }
 
-    /// The order `fence` shows its items in: its `view.sort`, and by name where that is 手动
-    /// and there is no order by hand to show (`keeps_manual_order`). A fence is in 手动 order
-    /// unless the user chose another, and a folder opened in it takes that over: its files
-    /// came in the order of their names, the menu ticked 「手动」, and an icon dragged to
-    /// another place was refused without the reason the other orders give (feedback #294).
+    /// Smart fences fall back to Name if a saved or requested sort is Manual.
     pub fn shown_sort(&self, fence: &Fence) -> SortMode {
         if fence.view.sort == SortMode::Manual && !self.keeps_manual_order(fence) {
             SortMode::Name
@@ -2382,15 +2378,40 @@ impl AppState {
         } else {
             self.shown_sort(fence)
         };
-        match sort {
-            SortMode::Manual => items.sort_by_cached_key(|(r, it)| {
+        let folder = if sort == SortMode::Manual && (!held || self.portal_root(fence.id).is_some())
+        {
+            self.portal_path(fence.id)
+        } else {
+            None
+        };
+        match (sort, folder) {
+            (SortMode::Manual, Some(dir)) => {
+                let ranks: HashMap<&str, usize> = fence
+                    .folder_orders
+                    .get(&folder_key(&dir))
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(i, name)| (name.as_str(), i))
+                    .collect();
+                items.sort_by_cached_key(|(_, it)| {
+                    let rank = it
+                        .path()
+                        .and_then(|path| folder_item_name(Path::new(path)))
+                        .and_then(|name| ranks.get(name.as_str()).copied());
+                    (rank.unwrap_or(usize::MAX), NaturalKey::of(&it.display_name))
+                });
+            }
+            (SortMode::Manual, None) => items.sort_by_cached_key(|(r, it)| {
                 (
                     r.and_then(|r| r.manual_index).unwrap_or(u32::MAX),
                     it.display_name.to_lowercase(),
                 )
             }),
-            SortMode::Name => items.sort_by_cached_key(|(_, it)| NaturalKey::of(&it.display_name)),
-            SortMode::Type => items.sort_by(|a, b| {
+            (SortMode::Name, _) => {
+                items.sort_by_cached_key(|(_, it)| NaturalKey::of(&it.display_name));
+            }
+            (SortMode::Type, _) => items.sort_by(|a, b| {
                 let ka = (
                     !a.1.is_folder,
                     ext_of_key(&a.1.key),
@@ -2403,14 +2424,14 @@ impl AppState {
                 );
                 ka.cmp(&kb)
             }),
-            SortMode::Date => items.sort_by_key(|(_, it)| std::cmp::Reverse(it.mtime)),
-            SortMode::Size => items.sort_by(|a, b| {
+            (SortMode::Date, _) => items.sort_by_key(|(_, it)| std::cmp::Reverse(it.mtime)),
+            (SortMode::Size, _) => items.sort_by(|a, b| {
                 // Folders first (Explorer), then largest first, ties by name.
                 (!a.1.is_folder, std::cmp::Reverse(a.1.size))
                     .cmp(&(!b.1.is_folder, std::cmp::Reverse(b.1.size)))
                     .then_with(|| natural_cmp(&a.1.display_name, &b.1.display_name))
             }),
-            SortMode::OpenCount => items.sort_by(|a, b| {
+            (SortMode::OpenCount, _) => items.sort_by(|a, b| {
                 std::cmp::Reverse(a.1.open_count)
                     .cmp(&std::cmp::Reverse(b.1.open_count))
                     .then_with(|| natural_cmp(&a.1.display_name, &b.1.display_name))
@@ -2538,6 +2559,20 @@ impl AppState {
     /// Whether `id`'s view or sort order changed with the folder it shows since the last call.
     pub fn take_folder_view_changed(&mut self, id: FenceId) -> bool {
         self.folder_view_changed.remove(&id)
+    }
+
+    /// Saves the current folder's view even if the user quits without navigating out of it.
+    fn remember_folder_views(&mut self) {
+        let shown: Vec<_> = self
+            .fences()
+            .iter()
+            .filter_map(|f| self.folder_view_key(f.id).map(|path| (f.id, path)))
+            .collect();
+        for (id, path) in shown {
+            if let Some(f) = self.fence_mut(id) {
+                f.show_folder_view(Some(&path), Some(&path));
+            }
+        }
     }
 
     /// Every fence shows its own folder or icons (a start, an import, a snapshot): a fence
@@ -3052,11 +3087,9 @@ impl AppState {
         // is renamed over its name. The item already on the new key (the document's) is kept;
         // the sync finds the file again. AutoCAD does the same with `.bak` as the temporary
         // name (abcd.dwg → abcd.bak, then sav*.tmp → abcd.dwg).
-        let to_temp = new.file_name().is_some_and(|n| {
-            let n = n.to_string_lossy();
-            pecofence_core::rules::is_temporary(&n, None)
-                || pecofence_core::rules::ext_of(&n) == ".bak"
-        });
+        let to_temp = new
+            .file_name()
+            .is_some_and(|n| saves_as_temporary(&n.to_string_lossy()));
         if to_temp || (new_key != old_key && self.catalog.contains_key(&new_key)) {
             return false;
         }
@@ -3132,23 +3165,34 @@ impl AppState {
         n
     }
 
-    /// Manual arrangement: places `items` (keeping their relative order) before display index
-    /// `index` of `fence`. Only for 手动-sorted virtual fences (portals are sort-only; a sorted
-    /// fence snaps back, like Explorer with auto-arrange on). Returns true when the order changed.
+    /// Places `items` before display index `index` of `fence`, in their current relative order.
     pub fn reorder_items(&mut self, fence: FenceId, items: &[ItemId], index: usize) -> bool {
-        if self.portal_path(fence).is_some() {
-            return false;
-        }
+        self.reorder_visible_items(fence, items, index, |_| true)
+    }
+
+    /// Reorders visible icons at a visible drop index. Hidden icons keep their slots.
+    pub fn reorder_visible_items(
+        &mut self,
+        fence: FenceId,
+        items: &[ItemId],
+        index: usize,
+        visible: impl Fn(&Item) -> bool,
+    ) -> bool {
         let Some(f) = self.fence(fence) else {
             return false;
         };
-        if f.view.sort != SortMode::Manual {
+        if self.shown_sort(f) != SortMode::Manual {
             return false;
         }
         let reverse = f.view.reverse;
-        let mut order: Vec<ItemId> = self.items_of(f).iter().map(|it| it.id).collect();
-        let before_order = order.clone();
-        let moved: Vec<ItemId> = order
+        let displayed = self.items_of(f);
+        let slots: Vec<_> = displayed
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| visible(item).then_some(i))
+            .collect();
+        let before: Vec<_> = slots.iter().map(|&i| displayed[i].id).collect();
+        let moved: Vec<_> = before
             .iter()
             .copied()
             .filter(|id| items.contains(id))
@@ -3156,19 +3200,36 @@ impl AppState {
         if moved.is_empty() {
             return false;
         }
-        let before = order[..index.min(order.len())]
+        let index = index.min(before.len());
+        let at = index
+            - before[..index]
+                .iter()
+                .filter(|id| items.contains(id))
+                .count();
+        let mut reordered: Vec<_> = before
             .iter()
-            .filter(|id| items.contains(id))
-            .count();
-        order.retain(|id| !items.contains(id));
-        let at = index.saturating_sub(before).min(order.len());
-        order.splice(at..at, moved);
-        if order == before_order {
+            .copied()
+            .filter(|id| !items.contains(id))
+            .collect();
+        reordered.splice(at..at, moved);
+        if reordered == before {
             return false;
         }
+        let mut order: Vec<_> = displayed.iter().map(|item| item.id).collect();
+        for (i, id) in slots.into_iter().zip(reordered) {
+            order[i] = id;
+        }
         if reverse {
-            // manual_index is stored in forward order; the view reverses it on display.
+            // Manual positions are stored in forward order; the view reverses them on display.
             order.reverse();
+        }
+        if let Some(dir) = self.portal_path(fence) {
+            let names = order
+                .iter()
+                .filter_map(|id| self.portal_items.get(id)?.path())
+                .filter_map(|path| folder_item_name(Path::new(path)))
+                .collect();
+            return self.set_portal_order(fence, folder_key(&dir), names);
         }
         let Some(fm) = self.fence_mut(fence) else {
             return false;
@@ -3180,6 +3241,113 @@ impl AppState {
         }
         self.dirty = true;
         true
+    }
+
+    /// The folder's forward order before a drag, including files still in their default slots.
+    pub fn portal_order(&self, fence: FenceId) -> Option<(String, Vec<String>)> {
+        let folder = folder_key(&self.portal_path(fence)?);
+        let f = self.fence(fence)?;
+        let mut order = f.folder_orders.get(&folder).cloned().unwrap_or_default();
+        let ranked: HashSet<_> = order.iter().cloned().collect();
+        let mut shown = self.items_of(f);
+        if f.view.reverse {
+            shown.reverse();
+        }
+        order.extend(
+            shown
+                .iter()
+                .filter_map(|item| folder_item_name(Path::new(item.path()?)))
+                .filter(|name| !ranked.contains(name)),
+        );
+        Some((folder, order))
+    }
+
+    pub fn set_portal_order(&mut self, fence: FenceId, folder: String, order: Vec<String>) -> bool {
+        let Some(f) = self.fence_mut(fence) else {
+            return false;
+        };
+        let changed = if order.is_empty() {
+            f.folder_orders.remove(&folder).is_some()
+        } else if f.folder_orders.get(&folder) != Some(&order) {
+            f.folder_orders.insert(folder, order);
+            true
+        } else {
+            false
+        };
+        self.dirty |= changed;
+        changed
+    }
+
+    /// Carries saved folder views and manual ranks across a rename. Shown folders that moved
+    /// are added to `refresh` so their items and watcher can be read from the new path.
+    pub fn rename_portal_item(
+        &mut self,
+        rename: &FolderRename,
+        refresh: &mut Vec<PathBuf>,
+    ) -> bool {
+        let mut changed = false;
+        for f in self
+            .config
+            .layouts
+            .iter_mut()
+            .flat_map(|layout| &mut layout.fences)
+        {
+            if let Some(order) = f.folder_orders.get_mut(&rename.parent) {
+                changed |= rename.rekey_order(&rename.parent, order);
+            }
+            let orders: Vec<_> = f
+                .folder_orders
+                .keys()
+                .filter_map(|key| Some((key.clone(), rename.rekey_folder(key)?)))
+                .collect();
+            let views: Vec<_> = f
+                .folder_views
+                .iter()
+                .filter_map(|view| Some((view.path.clone(), rename.rekey_folder(&view.path)?)))
+                .collect();
+            changed |= !orders.is_empty() || !views.is_empty();
+            for (old, new) in orders {
+                if let Some(order) = f.folder_orders.remove(&old) {
+                    f.folder_orders.insert(new, order);
+                }
+            }
+            for (old, new) in views {
+                f.folder_views.retain(|view| view.path != new);
+                if let Some(view) = f.folder_views.iter_mut().find(|view| view.path == old) {
+                    view.path = new;
+                }
+            }
+        }
+        let moved: Vec<_> = self
+            .portal_cwd
+            .iter()
+            .filter(|(id, _)| {
+                self.portal_root(**id)
+                    .is_none_or(|root| rename.rekey_path(&root).is_none())
+            })
+            .filter_map(|(&id, path)| Some((id, rename.rekey_path(path)?)))
+            .collect();
+        changed |= !moved.is_empty();
+        for (id, path) in moved {
+            self.portal_cwd.insert(id, path.clone());
+            refresh.push(path);
+        }
+        for (id, opened) in &mut self.opened_folders {
+            if let Some(path) = rename.rekey_path(&opened.root) {
+                changed = true;
+                opened.title = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                opened.root = path;
+                if !self.portal_cwd.contains_key(id) {
+                    refresh.push(opened.root.clone());
+                }
+            }
+        }
+        self.dirty |= changed;
+        changed
     }
 
     /// The 手动 place of every icon of `fence` as saved now, for putting a reorder back
@@ -3499,7 +3667,7 @@ impl AppState {
             && f.view.reverse != on
         {
             f.view.reverse = on;
-            Self::sort_free_cells(f);
+            self.sort_free_cells(id);
             self.dirty = true;
         }
     }
@@ -3524,7 +3692,7 @@ impl AppState {
             changed = true;
         }
         if changed {
-            Self::sort_free_cells(f);
+            self.sort_free_cells(id);
             self.dirty = true;
         }
     }
@@ -3747,15 +3915,19 @@ impl AppState {
             changed = true;
         }
         if changed {
-            Self::sort_free_cells(f);
+            self.sort_free_cells(id);
             self.dirty = true;
         }
     }
 
-    /// 自由摆放: a new sort order lines the icons up again from the top-left in that order, as
+    /// 自由摆放: sorting the fence's own icons lines them up again from the top-left, as
     /// Explorer's 排序方式 does on a desktop without 自动排列图标.
-    fn sort_free_cells(f: &mut Fence) {
-        if f.free_placement && !f.desktop_cells.is_empty() {
+    fn sort_free_cells(&mut self, id: FenceId) {
+        if self.portal_path(id).is_none()
+            && let Some(f) = self.fence_mut(id)
+            && f.free_placement
+            && !f.desktop_cells.is_empty()
+        {
             tracing::info!(fence = %f.id, cells = f.desktop_cells.len(), "free placement: sort lines the icons up again");
             f.desktop_cells.clear();
         }
@@ -3780,7 +3952,7 @@ impl AppState {
             changed = true;
         }
         if changed {
-            Self::sort_free_cells(f);
+            self.sort_free_cells(id);
             self.dirty = true;
         }
     }
@@ -4344,6 +4516,76 @@ fn runtime_item(entry: DesktopEntry, display_name: Option<String>) -> Item {
         last_opened: None,
         path: Some(path_str),
     }
+}
+
+fn saves_as_temporary(name: &str) -> bool {
+    pecofence_core::rules::is_temporary(name, None) || pecofence_core::rules::ext_of(name) == ".bak"
+}
+
+/// One same-directory rename, applied to saved ranks, folder paths and pending undo steps.
+pub struct FolderRename<'a> {
+    parent: String,
+    from_name: String,
+    to_name: String,
+    from_key: String,
+    to: &'a Path,
+    replacing_from_temporary: bool,
+}
+
+impl<'a> FolderRename<'a> {
+    pub fn new(from: &Path, to: &'a Path, watched: bool, is_folder: bool) -> Option<Self> {
+        let parent = folder_key(from.parent()?);
+        let from_name = folder_item_name(from)?;
+        let to_name = folder_item_name(to)?;
+        if from_name == to_name || parent != folder_key(to.parent()?) {
+            return None;
+        }
+        // A safe-save leaves the document's name reserved while a new copy takes its place.
+        if watched && !is_folder && saves_as_temporary(&to_name) {
+            return None;
+        }
+        let replacing_from_temporary = watched && !is_folder && saves_as_temporary(&from_name);
+        Some(Self {
+            parent,
+            from_name,
+            to_name,
+            from_key: folder_key(from),
+            to,
+            replacing_from_temporary,
+        })
+    }
+
+    pub fn rekey_order(&self, folder: &str, order: &mut Vec<String>) -> bool {
+        if folder != self.parent || !order.contains(&self.from_name) {
+            return false;
+        }
+        if self.replacing_from_temporary && order.contains(&self.to_name) {
+            return false;
+        }
+        order.retain(|name| name != &self.to_name);
+        if let Some(name) = order.iter_mut().find(|name| **name == self.from_name) {
+            name.clone_from(&self.to_name);
+        }
+        true
+    }
+
+    pub fn rekey_folder(&self, key: &str) -> Option<String> {
+        let suffix = Path::new(key).strip_prefix(&self.from_key).ok()?;
+        Some(folder_key(&self.to.join(suffix)))
+    }
+
+    pub fn rekey_path(&self, path: &Path) -> Option<PathBuf> {
+        let key = folder_key(path);
+        Path::new(&key).strip_prefix(&self.from_key).ok()?;
+        let suffix = path.iter().skip(Path::new(&self.from_key).iter().count());
+        let mut renamed = self.to.to_path_buf();
+        renamed.extend(suffix);
+        Some(renamed)
+    }
+}
+
+fn folder_item_name(path: &Path) -> Option<String> {
+    Some(path.file_name()?.to_string_lossy().to_lowercase())
 }
 
 /// Stable id for a portal item derived from its (case-folded) path, so selections and pending
@@ -5327,12 +5569,8 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// Feedback #294: a folder opened in a fence that is in 手动 order (every fence's first
-    /// order) shows its files by name, and the order shown is named so (the menu's tick,
-    /// Settings, `fence get`, the reason at a refused drag all read `shown_sort`). The
-    /// fence's own icons keep their order by hand and have it again when the folder is left.
     #[test]
-    fn a_folder_opened_in_a_manual_fence_is_shown_by_name() {
+    fn a_folder_opened_in_a_manual_fence_defaults_to_name_and_can_be_reordered() {
         let root = std::env::temp_dir().join(format!("pecofence-browse-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         for name in ["file10.txt", "b.txt", "file2.txt"] {
@@ -5354,28 +5592,133 @@ mod tests {
 
         assert!(state.open_folder(fence, &root));
         let f = state.fence(fence).unwrap();
-        assert_eq!(f.view.sort, SortMode::Manual);
         assert_eq!(state.shown_sort(f), SortMode::Name);
-        assert!(!state.keeps_manual_order(f));
-        // By name as the order 「按名称」 has it: 2 before 10.
-        assert_eq!(shown(&state), ["b", "file2", "file10"]);
-        // Another order chosen there is that order.
-        state.set_sort(fence, SortMode::Size);
-        assert_eq!(
-            state.shown_sort(state.fence(fence).unwrap()),
-            SortMode::Size
-        );
-        state.set_sort(fence, SortMode::Manual);
-        assert_eq!(
-            state.shown_sort(state.fence(fence).unwrap()),
-            SortMode::Name
-        );
-
-        assert!(state.portal_up(fence));
-        let f = state.fence(fence).unwrap();
-        assert_eq!(state.shown_sort(f), SortMode::Manual);
         assert!(state.keeps_manual_order(f));
+        assert_eq!(shown(&state), ["b", "file2", "file10"]);
+        state.set_sort(fence, SortMode::Manual);
+        let file10 = state.items_of(state.fence(fence).unwrap())[2].id;
+        assert!(state.reorder_items(fence, &[file10], 0));
+        assert_eq!(shown(&state), ["file10", "b", "file2"]);
+
+        std::fs::write(root.join("a.txt"), b"").unwrap();
+        assert!(state.refresh_portal(fence));
+        assert_eq!(shown(&state), ["file10", "b", "file2", "a"]);
+        assert!(state.portal_up(fence));
         assert_eq!(shown(&state), ["own"]);
+        assert!(state.open_folder(fence, &root));
+        assert_eq!(shown(&state), ["file10", "b", "file2", "a"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manual_folder_order_is_saved_while_the_folder_is_still_open() {
+        let root = std::env::temp_dir().join(format!("pecofence-browse-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(root.join(name), b"").unwrap();
+        }
+        let mut state = test_state();
+        let fence = state.fences()[0].id;
+        assert!(state.open_folder(fence, &root));
+        state.set_sort(fence, SortMode::Manual);
+        // Undo of the first drag needs the default positions too, in case a file is renamed.
+        assert_eq!(state.portal_order(fence).unwrap().1, ["a.txt", "b.txt"]);
+        let b = state.items_of(state.fence(fence).unwrap())[1].id;
+        assert!(state.reorder_items(fence, &[b], 0));
+        assert!(state.save_and_wait("manual folder order regression"));
+
+        let mut restarted = test_state();
+        restarted.config =
+            serde_json::from_slice(&std::fs::read(state.config_path()).unwrap()).unwrap();
+        restarted.show_own_views();
+        assert!(restarted.open_folder(fence, &root));
+        let f = restarted.fence(fence).unwrap();
+        assert_eq!(restarted.shown_sort(f), SortMode::Manual);
+        assert_eq!(restarted.items_of(f)[0].id, b);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn folder_order_regression_filtered_reorder_leaves_hidden_slots_alone() {
+        let mut state = test_state();
+        let fence = state.fences()[0].id;
+        let a = add_item(&mut state, fence, "a");
+        add_item(&mut state, fence, "ax");
+        let b = add_item(&mut state, fence, "b");
+        let visible = |item: &Item| item.display_name != "ax";
+        assert_eq!(names(&state, fence), ["a", "ax", "b"]);
+        assert!(!state.reorder_visible_items(fence, &[a], 1, visible));
+        assert_eq!(names(&state, fence), ["a", "ax", "b"]);
+        assert!(state.reorder_visible_items(fence, &[b], 0, visible));
+        assert_eq!(names(&state, fence), ["b", "ax", "a"]);
+    }
+
+    #[test]
+    fn folder_order_regression_safe_save_keeps_the_documents_rank() {
+        let root = Path::new(r"C:\Documents");
+        let mut state = test_state();
+        let fence = state.fences()[0].id;
+        let key = folder_key(root);
+        let order = vec!["plan.dwg".into(), "sav.tmp".into(), "other.dwg".into()];
+        state.set_portal_order(fence, key.clone(), order.clone());
+        assert!(
+            FolderRename::new(&root.join("plan.dwg"), &root.join("plan.bak"), true, false)
+                .is_none()
+        );
+        let doc = root.join("plan.dwg");
+        let replace = FolderRename::new(&root.join("sav.tmp"), &doc, true, false).unwrap();
+        assert!(!state.rename_portal_item(&replace, &mut Vec::new()));
+        assert_eq!(state.fence(fence).unwrap().folder_orders[&key], order);
+        let backup = root.join("plan.bak");
+        let explicit = FolderRename::new(&doc, &backup, false, false).unwrap();
+        assert!(state.rename_portal_item(&explicit, &mut Vec::new()));
+        assert_eq!(
+            state.fence(fence).unwrap().folder_orders[&key][0],
+            "plan.bak"
+        );
+    }
+
+    #[test]
+    fn folder_order_regression_subfolder_rename_keeps_views_and_orders() {
+        let root = std::env::temp_dir().join(format!("pecofence-browse-{}", uuid::Uuid::new_v4()));
+        let old = root.join("Old");
+        let new = root.join("New");
+        let deep = old.join("Deep");
+        let sibling = root.join("Older");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        for dir in [&old, &deep] {
+            for name in ["a.txt", "b.txt"] {
+                std::fs::write(dir.join(name), b"").unwrap();
+            }
+        }
+        let mut state = test_state();
+        let fence = state.new_portal_fence(&root, RECT::default()).unwrap();
+        for dir in [&sibling, &old, &deep] {
+            assert!(state.portal_enter(fence, dir));
+            state.set_sort(fence, SortMode::Manual);
+            let b = portal_item_id(&dir.join("b.txt").to_string_lossy());
+            if dir != &sibling {
+                assert!(state.reorder_items(fence, &[b], 0));
+            }
+        }
+        std::fs::rename(&old, &new).unwrap();
+        let rename = FolderRename::new(&old, &new, true, true).unwrap();
+        let mut refresh = Vec::new();
+        assert!(state.rename_portal_item(&rename, &mut refresh));
+        assert_eq!(refresh, [new.join("Deep")]);
+        assert!(state.portal_home(fence));
+        for dir in [&new, &new.join("Deep")] {
+            assert!(state.portal_enter(fence, dir));
+            let f = state.fence(fence).unwrap();
+            assert_eq!(state.shown_sort(f), SortMode::Manual);
+            assert_eq!(
+                state.items_of(f)[0].id,
+                portal_item_id(&dir.join("b.txt").to_string_lossy())
+            );
+        }
+        assert!(state.portal_enter(fence, &sibling));
+        assert_eq!(state.fence(fence).unwrap().view.sort, SortMode::Manual);
         std::fs::remove_dir_all(root).unwrap();
     }
 

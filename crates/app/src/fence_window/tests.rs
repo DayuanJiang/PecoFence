@@ -371,6 +371,59 @@ fn narrow_tab_strips_cannot_cover_the_chevron_or_count() {
     }
 }
 
+#[test]
+fn equal_tabs_fill_the_strip_and_reserve_a_slot_for_a_merge() {
+    for available in [320.0, 600.0] {
+        let plain = tab_strip_rects_equal(4, None, available);
+        assert_eq!(plain.len(), 4);
+        assert_eq!(plain[0].0, TAB_LEFT);
+        assert!(plain.iter().all(|&(_, w)| w == plain[0].1 && w > 0.0));
+        assert!((plain[3].0 + plain[3].1 - TAB_LEFT - available).abs() < 0.001);
+
+        let gapped = tab_strip_rects_equal(4, Some(2), available);
+        assert_eq!(gapped.len(), 4);
+        assert!(gapped.iter().all(|&(_, w)| w == gapped[0].1));
+        assert!((gapped[3].0 + gapped[3].1 - TAB_LEFT - available).abs() < 0.001);
+        let gap_center = (gapped[1].0 + gapped[1].1 + gapped[2].0) / 2.0;
+        assert_eq!(merge_slot_for(gap_center, &gapped), 2);
+    }
+}
+
+#[test]
+fn equal_tabs_stay_readable_when_the_strip_needs_to_scroll() {
+    let room = 108.0;
+    for gap in [None, Some(1)] {
+        let rects = tab_strip_rects_equal(8, gap, room);
+        assert!(rects.iter().all(|&(_, w)| w == TAB_MIN_W));
+        let (x, w) = rects[7];
+        assert!(x + w > TAB_LEFT + room);
+        if gap.is_some() {
+            assert_eq!(rects[1].0 - rects[0].0, 2.0 * (TAB_MIN_W + TAB_GAP));
+        }
+    }
+}
+
+#[test]
+fn equal_tab_merge_gap_slides_do_not_cover_other_tabs_or_the_chevron() {
+    let room = 348.0;
+    let now = Instant::now();
+    let duration = Duration::from_millis(167);
+    for (from, to) in [(None, Some(1)), (Some(1), None), (Some(1), Some(2))] {
+        let from = tab_strip_rects_equal(2, from, room);
+        let to = tab_strip_rects_equal(2, to, room);
+        let a = TabSlide::new(from[0], to[0], duration, now);
+        let b = TabSlide::new(from[1], to[1], duration, now);
+        assert_eq!(b.rect_at(now), from[1]);
+        for ms in 0..=167 {
+            let time = now + Duration::from_millis(ms);
+            let (ax, aw) = a.rect_at(time);
+            let (bx, bw) = b.rect_at(time);
+            assert!(ax >= TAB_LEFT && ax + aw <= bx + 0.001);
+            assert!(bx + bw <= TAB_LEFT + room + 0.001);
+        }
+    }
+}
+
 /// Feedback #221: the rolled item count stays only where every tab fits before it. Five tabs
 /// in a 240 DIP fence take the count's room (the strip then ends where it ends in the open
 /// fence); two tabs in a 400 DIP fence keep the count; a lock glyph needs its 16 DIPs too.

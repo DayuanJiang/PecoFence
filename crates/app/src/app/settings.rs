@@ -1773,6 +1773,7 @@ impl App {
             .title_on_hover
             .set(new.roll_up.title_on_hover);
         self.ctx.behavior.title_align.set(new.title_align);
+        self.ctx.behavior.title_width.set(new.title_width);
         self.ctx.behavior.tab_bar.set(new.tab_bar);
         self.ctx.behavior.label_color.set(new.label_color);
         self.ctx.behavior.zoom_enabled.set(new.zoom.enabled);
@@ -1811,6 +1812,11 @@ impl App {
         if chrome_changed {
             for w in self.fences.values() {
                 w.redraw();
+            }
+        }
+        if new.title_width != old.title_width {
+            for w in self.fences.values() {
+                w.sync_title_width();
             }
         }
         // 收起时缩到标题的宽度 (GitHub #242): rolled fences narrow to their title rows or widen

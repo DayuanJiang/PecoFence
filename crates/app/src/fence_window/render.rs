@@ -1103,7 +1103,7 @@ impl FenceViewState {
         // The tab rects first: they bring the strip's scroll up to this size (the active tab in
         // view), and the strip's clip in `title_state` reads that scroll. In the other order a
         // narrowed fence kept the last frame's scroll and a fade at its right end.
-        let rects = self.tab_rects();
+        let rects = self.tab_draw_rects(now);
         let state = self.title_state(now);
         // DIP size the crop covers (larger than the surface mid size animation).
         let (crop_w, crop_h) = self.backdrop_rect.map_or((0.0, 0.0), |(_, _, w, h)| {
@@ -1164,7 +1164,6 @@ impl FenceViewState {
             .with_label_color(self.behavior.label_color.get());
         let scale = self.scale();
         let chrome = self.chrome.clone();
-        let xs = self.tab_draw_xs(now);
         let active = self.active_index();
         // A pressed tab counts as dragged only past the drag threshold; a plain click keeps the
         // pressed caption and the SwitchTab pill glide.
@@ -1227,7 +1226,7 @@ impl FenceViewState {
             .enumerate()
             .map(|(i, (t, (x, w)))| TabDraw {
                 key: t.id.as_u128(),
-                x: xs.get(i).copied().unwrap_or(*x),
+                x: *x,
                 w: *w,
                 title: &t.title,
                 title_size: t.title_size,

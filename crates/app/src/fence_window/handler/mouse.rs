@@ -341,9 +341,9 @@ pub(super) fn on_lbuttondown(
             }
             let pointer_x = v.tab_axis(x, y);
             let slot_x = v
-                .tab_draw_xs(Instant::now())
+                .tab_draw_rects(Instant::now())
                 .get(t)
-                .copied()
+                .map(|&(x, _)| x)
                 .unwrap_or(pointer_x);
             v.tab_drag = Some(TabDrag {
                 start: (x, y),

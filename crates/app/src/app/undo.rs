@@ -8,7 +8,7 @@
 //! when the whole layout is replaced (import, backup, snapshot restore).
 
 use super::*;
-use crate::state::DeletedFence;
+use crate::state::{DeletedFence, FolderRename};
 use items::RenameError;
 
 /// Steps kept; the oldest go first.
@@ -39,6 +39,12 @@ pub(super) enum UndoStep {
         fence: FenceId,
         places: Vec<(ItemId, Option<u32>)>,
         cells: Vec<(ItemId, [u16; 2])>,
+    },
+    /// The order before icons were dragged within a folder shown in a fence.
+    FolderOrder {
+        fence: FenceId,
+        folder: String,
+        order: Vec<String>,
     },
     /// A fence deleted from its menu.
     Deleted(Box<DeletedFence>),
@@ -120,11 +126,20 @@ pub(super) enum UndoNotice {
 static NEXT_REFILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl UndoStep {
+    pub(super) fn folder_item_renamed(&mut self, rename: &FolderRename) {
+        if let Self::FolderOrder { folder, order, .. } = self {
+            rename.rekey_order(folder, order);
+            if let Some(new) = rename.rekey_folder(folder) {
+                *folder = new;
+            }
+        }
+    }
+
     fn kind(&self) -> &'static str {
         match self {
             Self::Bounds { .. } => "bounds",
             Self::Items { .. } => "items",
-            Self::Order { .. } => "icon order",
+            Self::Order { .. } | Self::FolderOrder { .. } => "icon order",
             Self::Deleted(_) => "deleted fence",
             Self::Desktops { .. } => "virtual desktops",
             Self::NewFence(_) => "new fence",
@@ -137,6 +152,32 @@ impl UndoStep {
             Self::Merged { .. } => "merge into tabs",
             Self::Split { .. } => "tab split out",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_order_regression_undo_follows_renamed_items_and_folders() {
+        let mut step = UndoStep::FolderOrder {
+            fence: FenceId::new_v4(),
+            folder: r"c:\files\old".into(),
+            order: vec!["b.txt".into(), "a.txt".into(), "c.txt".into()],
+        };
+        let old = Path::new(r"C:\Files\Old");
+        let new = Path::new(r"C:\Files\New");
+        let file = old.join("z.txt");
+        let item = FolderRename::new(&old.join("b.txt"), &file, true, false).unwrap();
+        step.folder_item_renamed(&item);
+        let folder = FolderRename::new(old, new, true, true).unwrap();
+        step.folder_item_renamed(&folder);
+        let UndoStep::FolderOrder { folder, order, .. } = step else {
+            unreachable!();
+        };
+        assert_eq!(folder, r"c:\files\new");
+        assert_eq!(order, ["z.txt", "a.txt", "c.txt"]);
     }
 }
 
@@ -384,6 +425,19 @@ impl App {
                 cells,
             });
         }
+    }
+
+    pub(super) fn note_folder_order_for_undo(
+        &mut self,
+        fence: FenceId,
+        folder: String,
+        order: Vec<String>,
+    ) {
+        self.push_undo(UndoStep::FolderOrder {
+            fence,
+            folder,
+            order,
+        });
     }
 
     pub(super) fn note_deleted_for_undo(&mut self, deleted: DeletedFence) {
@@ -645,6 +699,17 @@ impl App {
                     self.refresh_fence(fence);
                 }
                 usize::from(order || moved)
+            }
+            UndoStep::FolderOrder {
+                fence,
+                folder,
+                order,
+            } => {
+                let changed = self.state.set_portal_order(fence, folder, order);
+                if changed {
+                    self.refresh_fence(fence);
+                }
+                usize::from(changed)
             }
             UndoStep::Deleted(d) => {
                 let id = d.fence.id;
