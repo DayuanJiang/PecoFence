@@ -6,7 +6,9 @@ param([string]$VM, [string]$Tag, [int]$MaxSec = 600)
 # screen), with the guest's clock; and it saves a picture of the guest's screen every 0.75 s into
 # %TEMP%\pf-pc-checks\watch-<Tag> (desktop, "Signing out", sign-in screen; "This app is preventing ..."
 # would show there). It ends 3 s after the sign-in screen or after MaxSec.
-#   on the dev box, in one chain:  ssh win "powershell -NoProfile -ExecutionPolicy Bypass -File <this file on the PC> -VM PF-Win10 -Tag run1" > run1.watch.txt &
+# pf's password in the guests is not in the repo: it comes on standard input, one line, from the private settings.
+#   on the dev box, in one chain:  . ~/.config/pecofence-wintest/config.sh
+#                                  printf '%s\n' "$WINTEST_HV_PASSWORD" | ssh win "powershell -NoProfile -ExecutionPolicy Bypass -File <this file on the PC> -VM PF-Win10 -Tag run1" > run1.watch.txt &
 #                                  run-hyperv.sh --vm PF-Win10 ... steps-that-sign-out.ps1 @signin steps-after.ps1 ;  wait
 # The steps log "the session ends now" right before "shutdown /l": that line's time is the start, the row
 # "+ LogonUI|<pid>|session N" of the new session the end. A run must go on after the sign-out (@signin and
@@ -15,7 +17,9 @@ param([string]$VM, [string]$Tag, [int]$MaxSec = 600)
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $ProgressPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Drawing
-$cred = New-Object PSCredential('pf', (ConvertTo-SecureString 'pecofence' -AsPlainText -Force))
+$pfPassword = [Console]::In.ReadLine()
+if (-not $pfPassword) { 'no password on standard input: WINTEST_HV_PASSWORD of the private config.sh, see the lines above'; exit 2 }
+$cred = New-Object PSCredential('pf', (ConvertTo-SecureString $pfPassword -AsPlainText -Force))
 $dir = Join-Path $env:TEMP "pf-pc-checks\watch-$Tag"
 New-Item -ItemType Directory -Force $dir | Out-Null
 function Say($t) { "{0} {1}" -f (Get-Date -Format 'HH:mm:ss.fff'), $t }

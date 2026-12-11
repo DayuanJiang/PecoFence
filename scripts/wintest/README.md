@@ -352,6 +352,9 @@ scripts/wintest/hyperv/run-hyperv.sh --vm PF-Win10 --extra <dir> scripts/wintest
 It copies the kit, the build and `--extra` to a folder of its own under the PC's `%TEMP%`, starts
 `hyperv/guest-run.ps1` there outside the ssh session (so a dropped connection does not end the
 run), waits for it and prints the same table as `run.sh`. Run it as the background command itself.
+pf's password in the guests is `WINTEST_HV_PASSWORD` in the private `config.sh` (below): `run-hyperv.sh`
+puts it into a file of the run's folder on the PC, which the guest runner reads once and removes;
+`hyperv/signout-watch.ps1` takes it on standard input.
 The guest runner:
 
 - needs the guest Off with no checkpoint (another session's checkpoint means it is in use);
@@ -448,7 +451,8 @@ Windows components for a quarter of an hour, in the middle of the lines. Two thi
   them, and switches them on again on a box that had them off.
 
 Private settings live outside the repo in `~/.config/pecofence-wintest/`: `config.sh` (pf's
-password, AMI, subnet, security group, `WINTEST_IMAGE`, `WINTEST_TAGS` for more tags on what a
+password on the boxes `WINTEST_PF_PASSWORD` and in the Hyper-V guests `WINTEST_HV_PASSWORD`, AMI,
+subnet, security group, `WINTEST_IMAGE`, `WINTEST_TAGS` for more tags on what a
 launch makes), `boxes` (`name instance-id private-ip` per line), the ssh key `pfwin` and
 `known_hosts`.
 
