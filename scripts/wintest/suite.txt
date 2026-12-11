@@ -795,3 +795,5 @@ text-keys          1   ec2    release text-keys.ps1
 drag-tab           1   ec2    release drag-tab.ps1
 # Round 2026-12-08: a starter that gives PecoFence a pipe for stderr and does not read it (a launcher, a script). Every log line was also written there by the thread that logged it, and the start stopped after the first 4 KB of lines; now nothing goes to stderr while there is a log file.
 stderr-unread      1   ec2    release stderr-unread.ps1
+# GitHub #324: a corner card (the update card, what is new, a tip) and the offer after a rectangle are drawn on the colour mode's opaque ground with the theme's text colours; the ready-made midnight has white text and leaves that ground alone, so in light mode the card was white on white (1.18 : 1). The what's-new card in six looks and both modes, and the update card with its two buttons in midnight and light mode: and the offer's plain button: the text has 4.5 : 1 or more against its ground (three checks fail on the released 0.5.6).
+card-ink           4   ec2    release fb324-card-ink.ps1             --var Part=WUO

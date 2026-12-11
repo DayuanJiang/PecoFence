@@ -360,7 +360,8 @@ impl Notice {
             stack: ctx.stack.clone(),
             card,
             layout,
-            theme: *ctx.theme.borrow(),
+            // The card is drawn on the theme's solid ground: its text reads against that.
+            theme: ctx.theme.borrow().on_solid(),
             dpi,
             hover: NoticeHit::None,
             pressed: NoticeHit::None,

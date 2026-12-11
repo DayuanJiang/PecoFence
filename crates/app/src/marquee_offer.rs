@@ -209,7 +209,8 @@ impl MarqueeOffer {
             stack: ctx.stack.clone(),
             buttons,
             layout,
-            theme: *ctx.theme.borrow(),
+            // 在此显示文件夹… is drawn on the theme's solid ground: its label reads against that.
+            theme: ctx.theme.borrow().on_solid(),
             dpi,
             hover: OfferHit::None,
             pressed: OfferHit::None,

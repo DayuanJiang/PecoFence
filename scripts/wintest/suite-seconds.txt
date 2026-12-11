@@ -2,6 +2,7 @@ big-copy-save-A	75
 big-copy-save-B	26
 busy-line	152
 busy-line-low	153
+card-ink	204
 cards-about	40
 cards-rating	200
 cards-whats-new	40

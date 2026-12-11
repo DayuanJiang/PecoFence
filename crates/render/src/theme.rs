@@ -972,6 +972,39 @@ impl Theme {
         ink
     }
 
+    /// The theme for a card drawn on the opaque ground [`Self::solid_fill`]: a notice card, the
+    /// offer after a rectangle. A theme file sets its text colours for its own plate and may
+    /// leave that ground to the colour mode: the ready-made midnight has white text, and in
+    /// light mode the ground is light (GitHub #324: a white title on a white card). Where the
+    /// text has less than `SECONDARY_BAR` : 1 against the ground, the card takes the text and
+    /// control-feedback tokens of the built-in style whose ground that is; where it then has
+    /// less against the plain button's fill over the ground, that fill too. The ground, the
+    /// accent and the geometry stay the theme's.
+    pub fn on_solid(self) -> Self {
+        let ground = [self.solid_fill.r, self.solid_fill.g, self.solid_fill.b];
+        // Under this luminance white text has the higher contrast, over it black text.
+        let side = if relative_luminance(ground) > 0.179 {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        let mut plain = Self::for_mode(side);
+        if self.liquid_glass {
+            plain = plain.with_liquid_glass();
+        }
+        let mut card = self;
+        if contrast_over(card.text_primary, ground) < SECONDARY_BAR {
+            card = card.with_ink_of(Ink::of(&plain));
+        }
+        let button = |fill: ColorF| {
+            [0, 1, 2].map(|i| ground[i] + ([fill.r, fill.g, fill.b][i] - ground[i]) * fill.a)
+        };
+        if contrast_over(card.text_primary, button(card.layer_fill)) < SECONDARY_BAR {
+            card.layer_fill = plain.layer_fill;
+        }
+        card
+    }
+
     /// Takes the text and control-feedback tokens of `foreground`; material, accent and
     /// geometry stay.
     fn with_ink_of(mut self, foreground: Ink) -> Self {
