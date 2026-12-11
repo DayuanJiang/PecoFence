@@ -348,7 +348,9 @@ The Microsoft Store edition has no entry of its own: Windows starts it by the pa
 startup task, and 「随 Windows 启动」 follows the switch Windows keeps for it. From its 0.5.6
 package on, the Store edition also registers a task in Windows' Task Scheduler while that
 switch is on, `PecoFence start at sign-in (<user name>)`, which starts it sooner after the
-sign-in; switching 「随 Windows 启动」 off deletes the task. After the Store app was
+sign-in; switching 「随 Windows 启动」 off deletes the task. The same package has a second
+entry in the Start menu, 「PecoFence 设置」 (PecoFence Settings): it opens the settings window
+of the running PecoFence, and starts PecoFence when it does not run. After the Store app was
 uninstalled, or replaced by a package of 0.5.5 or earlier, the task is still in the Task
 Scheduler's library and starts nothing: the program it names went with the package. Windows
 deletes it 30 days after PecoFence's last start, and it can be deleted there by hand before.
