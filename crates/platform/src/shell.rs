@@ -1532,8 +1532,10 @@ fn icon_through_outside_copy(file: &Path, index: i32, size_px: u32) -> Option<Sh
         .flatten();
     let _ = std::fs::remove_file(&copy);
     let removed = std::fs::remove_dir(&to).is_ok() || !to.exists();
+    // The extension as `log_ext` gives it: letters and digits or "other", never a name.
+    let ext = log_ext(file);
     tracing::info!(
-        file_ext = log_ext(file).as_str(),
+        file_ext = ext.as_str(),
         code,
         read = image.is_some(),
         removed,
