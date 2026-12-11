@@ -95,7 +95,9 @@ The build also writes `update.json`, the app's second source for its update chec
 GitHub's API for the latest release and, without an answer within 8 seconds, this file
 (`parse_site_update` in `crates/core/src/updates.rs`). It holds the version of the latest
 published release, whether that release has a setup, the site's download page, and per language
-the first point of the Store notes of that tag (the line of the app's update card). This is the
+the first point of the Store notes of that tag (the line of the app's update card): for the
+website's languages and for every other language with a file in `docs/store/v2-i18n` (Turkish
+is a display language of the program without pages here; `scripts/test-site-update.py`). This is the
 one step that needs the network: the release comes from GitHub's API (with `GITHUB_TOKEN` or
 `GH_TOKEN` when set, which lifts the limit of 60 requests an hour) and the notes from the tag's
 `docs/store/v2-i18n` files. It never takes the version from the checkout, so the file names a
