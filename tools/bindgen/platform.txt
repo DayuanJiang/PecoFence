@@ -294,6 +294,7 @@
 
     // ---- layered windows (shadow window)
     SetLayeredWindowAttributes
+    GetLayeredWindowAttributes
     UpdateLayeredWindow
     UpdateWindow
     LWA_ALPHA

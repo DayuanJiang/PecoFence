@@ -257,7 +257,31 @@ pub fn windows_of_class(class: &str) -> Vec<HWND> {
 /// covers a monitor hides the fences there, whichever window has the foreground. During a
 /// Peek, and while Windows shows the desktop, the fences are above the other windows and the
 /// list is empty.
+///
+/// A window that shows nothing is left out as well (`shows_nothing`): an overlay that waits
+/// with a window as large as the screen (NVIDIA's has one that takes the mouse) hid no fence,
+/// and counted as a cover it kept the live wallpaper's stream closed for as long as it was
+/// there (GitHub #327: after a game, until the PC was started again).
 pub fn windows_above(fences: &[HWND]) -> Vec<RECT> {
+    (above(fences).into_iter())
+        .map(crate::window::window_rect)
+        .collect()
+}
+
+/// The first window of [`windows_above`] that covers `area` whole: its class and its program's
+/// file name, for the log line of a live wallpaper stream that closes because nothing shows.
+pub fn cover_above(fences: &[HWND], area: &RECT) -> Option<(String, String)> {
+    let cover = above(fences).into_iter().find(|&hwnd| {
+        let c = crate::window::window_rect(hwnd);
+        c.left <= area.left && c.top <= area.top && c.right >= area.right && c.bottom >= area.bottom
+    })?;
+    let module = crate::process::image_path(window_pid(cover))
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    Some((class_name(cover), module))
+}
+
+fn above(fences: &[HWND]) -> Vec<HWND> {
     let own = std::process::id();
     top_level_windows()
         .into_iter()
@@ -268,9 +292,23 @@ pub fn windows_above(fences: &[HWND]) -> Vec<RECT> {
                 && !is_cloaked(hwnd)
                 && window_pid(hwnd) != own
                 && ex_style(hwnd) & WS_EX_TRANSPARENT as u32 == 0
+                && !shows_nothing(hwnd)
         })
-        .map(crate::window::window_rect)
         .collect()
+}
+
+/// A layered window whose whole-window alpha is 0: it is on screen and nothing of it shows.
+/// (A layered window that gets its picture with UpdateLayeredWindow has no such value, and
+/// what its picture shows cannot be asked: it counts as a window that shows.)
+pub fn shows_nothing(hwnd: HWND) -> bool {
+    if ex_style(hwnd) & WS_EX_LAYERED as u32 == 0 {
+        return false;
+    }
+    let (mut alpha, mut flags) = (0u8, 0u32);
+    // SAFETY: out values of this frame; a window that is gone by now answers with an error.
+    let asked =
+        unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)) };
+    asked.as_bool() && flags & LWA_ALPHA as u32 != 0 && alpha == 0
 }
 
 /// True when this process shows a dialog box (`#32770`) that another thread than the calling
@@ -873,6 +911,42 @@ mod anchor_tests {
         // Already in the correct visible position: do not try inserting after itself.
         insert_above(target.hwnd(), host.hwnd())?;
         assert_eq!(window_above(target.hwnd()), reference.hwnd());
+        Ok(())
+    }
+
+    /// GitHub #327: an overlay's window with a whole-window alpha of 0 covers no fence.
+    #[test]
+    fn a_layered_window_with_alpha_0_shows_nothing() -> Result<()> {
+        let class = WindowClass::register("PecoFence.Test.ShowsNothing", ClassOptions::default())?;
+        let make = |ex| {
+            WindowBuilder::new(&class)
+                .style(style::POPUP)
+                .ex_style(style::EX_TOOLWINDOW | style::EX_NOACTIVATE | ex)
+                .bounds(-32000, -32000, 8, 8)
+                .create(Box::new(|_, _, _, _| None))
+        };
+        let plain = make(0)?;
+        let layered = make(style::EX_LAYERED)?;
+        for w in [&plain, &layered] {
+            w.show_no_activate();
+        }
+        assert!(!shows_nothing(plain.hwnd()), "a window that is not layered");
+        // No attributes yet (as a window drawn with UpdateLayeredWindow): it counts as shown.
+        assert!(!shows_nothing(layered.hwnd()), "layered, no attributes");
+        for (alpha, nothing) in [(0u8, true), (1, false), (255, false)] {
+            // SAFETY: our own off-screen fixture.
+            unsafe {
+                SetLayeredWindowAttributes(layered.hwnd(), COLORREF(0), alpha, LWA_ALPHA as u32)
+                    .ok()?
+            };
+            assert_eq!(shows_nothing(layered.hwnd()), nothing, "alpha {alpha}");
+        }
+        // A colour key alone hides only that colour.
+        // SAFETY: as above.
+        unsafe {
+            SetLayeredWindowAttributes(layered.hwnd(), COLORREF(0), 0, LWA_COLORKEY as u32).ok()?
+        };
+        assert!(!shows_nothing(layered.hwnd()), "colour key");
         Ok(())
     }
 

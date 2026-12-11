@@ -697,6 +697,7 @@ mod tests {
         ("at", "?args.position()"), // where a drag began in a web page: two numbers
         ("behavior", "?behavior"),  // ShowDesktopBehavior enum
         ("by", "by"),               // `&'static str`: what saved a fence rect / changed settings
+        ("by", "%by"),              // class of the window that covers a live wallpaper's monitor
         ("differs", "differs"),     // wallpaper_refresh::key_change: fixed words
         ("class", "%class"),        // window class (under the cursor / above the desktop)
         ("class", "%cls"),          // class of the window that ended a peek

@@ -1133,6 +1133,23 @@ pub unsafe fn GetLastError() -> u32 {
     unsafe { GetLastError() }
 }
 #[inline]
+pub unsafe fn GetLayeredWindowAttributes(
+    hwnd: HWND,
+    pcrkey: Option<*mut COLORREF>,
+    pbalpha: Option<*mut u8>,
+    pdwflags: Option<*mut u32>,
+) -> windows_core::BOOL {
+    windows_core::link!("user32.dll" "system" fn GetLayeredWindowAttributes(hwnd : HWND, pcrkey : *mut COLORREF, pbalpha : *mut u8, pdwflags : *mut u32) -> windows_core::BOOL);
+    unsafe {
+        GetLayeredWindowAttributes(
+            hwnd,
+            pcrkey.unwrap_or(core::mem::zeroed()) as _,
+            pbalpha.unwrap_or(core::mem::zeroed()) as _,
+            pdwflags.unwrap_or(core::mem::zeroed()) as _,
+        )
+    }
+}
+#[inline]
 pub unsafe fn GetLogicalDrives() -> u32 {
     windows_core::link!("kernel32.dll" "system" fn GetLogicalDrives() -> u32);
     unsafe { GetLogicalDrives() }

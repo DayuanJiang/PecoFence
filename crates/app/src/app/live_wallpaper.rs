@@ -1219,12 +1219,37 @@ impl App {
                 StreamStep::Rest => {}
                 StreamStep::Sleep | StreamStep::Later | StreamStep::Drop => {
                     let class = desktop::class_name(HWND(window as *mut core::ffi::c_void));
+                    let reason = match step {
+                        StreamStep::Later => "no first frame came",
+                        StreamStep::Drop => "its window went or has another size",
+                        _ => "no fence has shown it for a while",
+                    };
+                    // What hides the fences there, when another program's window does: a
+                    // stream that stays closed with the desktop in sight names its cover.
+                    let fence_windows: Vec<HWND> = fences.iter().map(|f| f.0).collect();
+                    let cover = (players.iter().filter(mine))
+                        .filter(|p| hidden(&p.monitor))
+                        .find_map(|p| {
+                            let area = (self.state.work_areas.iter())
+                                .map(|w| RECT {
+                                    left: w.left,
+                                    top: w.top,
+                                    right: w.right,
+                                    bottom: w.bottom,
+                                })
+                                .find(|w| overlap(w, &p.monitor))?;
+                            desktop::cover_above(&fence_windows, &area)
+                        });
+                    let (by, module) = cover.unwrap_or_default();
                     tracing::info!(
                         %class,
-                        ?step,
+                        reason,
                         shown = seen,
                         frames = stream.frame.is_some(),
-                        "live wallpaper stream closed"
+                        covered = !by.is_empty(),
+                        by = %by,
+                        %module,
+                        "live wallpaper stream closed (by, module: the window of another program that covers the monitor)"
                     );
                     stream.capturer = None;
                     moved = true;
