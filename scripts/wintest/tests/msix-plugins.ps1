@@ -234,10 +234,13 @@ if ($Loose) {
   foreach ($n in 'StoreLogo', 'Square150x150Logo', 'Square44x44Logo', 'Wide310x150Logo', 'SmallTile', 'LargeTile', 'SplashScreen') { $bmp.Save("$PkgDir\Assets\$n.png", [Drawing.Imaging.ImageFormat]::Png) }
   $bmp.Dispose()
   # The Store's identity (packaging/msix/identity.json). Nothing starts at sign-in: the startup
-  # task goes; the two aliases stay as in the Store's package.
+  # task goes; the two aliases stay as in the Store's package. The second entry's name is a
+  # string resource that scripts/make-msix.ps1 writes: a loose package has none (the
+  # registration fails with "NamedResource Not Found"), so the name is plain text here.
   $mf = [IO.File]::ReadAllText("$PfExtra\AppxManifest.xml")
   $mf = $mf -replace '__IDENTITY_NAME__', 'DayuanJiang.PecoFence' -replace '__IDENTITY_PUBLISHER__', 'CN=94E0B5CF-FE67-4C83-862C-83AAB7BFABF1' -replace '__VERSION__', '0.5.6.0' -replace '__PUBLISHER_DISPLAY_NAME__', 'PecoFence test'
   $mf = [regex]::Replace($mf, '(?s)<desktop:Extension Category="windows.startupTask".*?</desktop:Extension>', '')
+  $mf = $mf -replace 'ms-resource:SettingsEntry', 'PecoFence Settings'
   [IO.File]::WriteAllText("$PkgDir\AppxManifest.xml", $mf)
   $add = try { Add-AppxPackage -Register "$PkgDir\AppxManifest.xml" -ErrorAction Stop; 'ok' } catch { "failed: $($_.Exception.Message)" }
 }
