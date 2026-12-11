@@ -165,8 +165,9 @@ What the flight showed on 2026-12-10, on a Windows 11 guest (build 26300) and a 
   on Windows 10 and 1.6 to 3.5 s on Windows 11, where 0.5.5 took 15.1 to 17.3 s and 9.8 to
   16.3 s on the same guests. `this run was started by the sign-in task` and `renewed=true`
   each time. With the shell held back 8 s by a logon script it waited 8.0 and 8.4 s and was
-  done 0.2 to 1.2 s after the shell's desktop. No console, no terminal, no dialog and no
-  Settings window at any sign-in.
+  done 0.2 to 1.2 s after the shell's desktop. No console, no terminal, no dialog of
+  PecoFence and no Settings window at any sign-in (Explorer showed its own box
+  "Personalized Settings" once, at the first start after the update).
 - The package's own startup task came 15 to 18 s after the sign-in on Windows 10 and 17 s
   (sign-out and in) or 42 to 43 s (two cold boots) on Windows 11; its start ended by itself
   after 37 to 458 ms with exit code 0, and one `pecofence.exe` was left.
