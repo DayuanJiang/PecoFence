@@ -1444,17 +1444,104 @@ pub fn shortcut_icon(path: &Path, size_px: u32) -> Option<ShellImage> {
         unsafe { link.GetIconLocation(PWSTR(buf.as_mut_ptr()), buf.len() as i32, &mut index) }
             .is_ok()
             .then(|| PathBuf::from(expand_env(&crate::wide::from_wide(&buf))))
-            .filter(|file| here(file));
-    if let Some(image) = named.and_then(|file| icon_file_image(&file, index, size_px)) {
+            .filter(|file| !file.as_os_str().is_empty());
+    if let Some(image) = named
+        .as_deref()
+        .filter(|file| here(file))
+        .and_then(|file| icon_file_image(file, index, size_px))
+    {
         return Some(image);
     }
     let target = PathBuf::from(shortcut_path(&link, 0)?);
-    if !here(&target) {
-        return None;
+    if here(&target) {
+        return shell_image(&target, size_px, true)
+            .ok()
+            .filter(|image| dull_icon(image).is_none());
     }
-    shell_image(&target, size_px, true)
+    // GitHub #244: neither file is seen. In the Store edition installed on another drive that
+    // is also so for a file that is there (`hidden_in_package_view`): its icon is read from a
+    // copy that a process outside the package makes.
+    [(named, index), (Some(target), 0)]
+        .into_iter()
+        .filter_map(|(file, index)| file.map(|file| (file, index)))
+        .find(|(file, _)| hidden_in_package_view(file))
+        .and_then(|(file, index)| icon_through_outside_copy(&file, index, size_px))
+}
+
+/// Whether `file`, a program or an icon file, lies where this process cannot see it although
+/// it may be there: the Store edition installed on another drive, and a file under that
+/// drive's `Users\<name>\AppData` ([`under_package_view_of_appdata`]). False in every other
+/// edition and for every other place, before the disk is asked.
+fn hidden_in_package_view(file: &Path) -> bool {
+    crate::process::is_packaged()
+        && under_package_view_of_appdata(file)
+        && file.extension().is_some_and(|e| {
+            ["exe", "dll", "ico", "icl", "scr", "cpl"]
+                .iter()
+                .any(|kind| e.eq_ignore_ascii_case(kind))
+        })
+        && !file.exists()
+}
+
+/// The icon `index` of `file`, which this process cannot see ([`hidden_in_package_view`]),
+/// read from a copy: `robocopy`, a child process and as such outside the package, copies that
+/// one file into a folder of its own under the temporary folder, which a packaged process
+/// reads as it is (measured on a Store package installed on D:, GitHub #244); the copy and
+/// its folder are removed again. A file over 512 MB is left alone (`/MAX`). Blocks for the
+/// child's run: the caller is the icon worker.
+fn icon_through_outside_copy(file: &Path, index: i32, size_px: u32) -> Option<ShellImage> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let (from, name) = (file.parent()?, file.file_name()?);
+    let to = std::env::temp_dir().join(format!(
+        "PecoFence-icon-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let windows =
+        std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    let started = std::time::Instant::now();
+    // robocopy's exit codes below 8 are kinds of success; 1 is "one file copied".
+    let code = Command::new(windows.join("System32").join("robocopy.exe"))
+        .arg(from)
+        .arg(&to)
+        .arg(name)
+        .args([
+            "/R:0",
+            "/W:0",
+            "/MAX:536870912",
+            "/NP",
+            "/NJH",
+            "/NJS",
+            "/NFL",
+            "/NDL",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
         .ok()
-        .filter(|image| dull_icon(image).is_none())
+        .and_then(|status| status.code());
+    let copy = to.join(name);
+    let image = copy
+        .exists()
+        .then(|| icon_file_image(&copy, index, size_px))
+        .flatten();
+    let _ = std::fs::remove_file(&copy);
+    let removed = std::fs::remove_dir(&to).is_ok() || !to.exists();
+    tracing::info!(
+        file_ext = log_ext(file).as_str(),
+        code,
+        read = image.is_some(),
+        removed,
+        size_px,
+        ms = started.elapsed().as_millis() as u64,
+        "icon read from a copy that a process outside the package made"
+    );
+    image
 }
 
 /// The icon file and index of one of the shell's stock icons.
@@ -2676,6 +2763,53 @@ pub fn shell_execute_outside(path: &Path) -> std::io::Result<()> {
         .arg(path)
         .spawn()
         .map(drop)
+}
+
+/// Has Explorer's own process run `verb` (`"properties"`, `"opencontaining"`) on `path`, as if the user had chosen
+/// it on Explorer's desktop: the desktop's shell view hands out Explorer's `Shell.Application`,
+/// whose `ShellExecute` runs there. For an item the Store edition cannot see itself
+/// ([`under_package_view_of_appdata`], GitHub #244): Explorer is outside the package, and
+/// what it shows is its own window. COM must be initialized on the calling thread; the calls
+/// wait for Explorer, so not on the UI thread.
+pub fn run_verb_in_explorer(path: &Path, verb: &str) -> Result<()> {
+    // SAFETY: COM calls on interfaces this function owns; every result is checked, and the one
+    // string the VARIANT owns is freed by VariantClear.
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL as u32)?;
+        // CSIDL_DESKTOP is 0: an integer VARIANT of 0, and an empty one for the root.
+        let mut desktop = VARIANT::default();
+        (*desktop.Anonymous.Anonymous).vt = VARTYPE(VT_I4 as u16);
+        let mut hwnd = 0i32;
+        let view = windows
+            .FindWindowSW(
+                &desktop,
+                &VARIANT::default(),
+                SWC_DESKTOP,
+                &mut hwnd,
+                SWFO_NEEDDISPATCH,
+            )?
+            .cast::<IServiceProvider>()?
+            .QueryService::<IShellBrowser>(&SID_STopLevelBrowser)?
+            .QueryActiveShellView()?;
+        let explorer: IShellDispatch2 = view
+            .GetItemObject::<IDispatch>(SVGIO_BACKGROUND)?
+            .cast::<IShellFolderViewDual>()?
+            .Application()?
+            .cast()?;
+        let mut operation = VARIANT::default();
+        (*operation.Anonymous.Anonymous).vt = VARTYPE(VT_BSTR as u16);
+        (*operation.Anonymous.Anonymous).Anonymous.bstrVal =
+            std::mem::ManuallyDrop::new(windows_core::BSTR::from(verb));
+        let done = explorer.ShellExecute(
+            &windows_core::BSTR::from(path.to_string_lossy().as_ref()),
+            &VARIANT::default(),
+            &VARIANT::default(),
+            &operation,
+            &VARIANT::default(),
+        );
+        let _ = VariantClear(&mut operation);
+        done.ok()
+    }
 }
 
 #[link(name = "shlwapi")]

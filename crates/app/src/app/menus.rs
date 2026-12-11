@@ -37,6 +37,9 @@ const CMD_ITEM_OPEN: u32 = 100;
 const CMD_ITEM_LOCATION: u32 = 101;
 /// Canonical verb of Windows' 打开文件所在的位置 on a shortcut (its target's folder).
 const SHELL_VERB_TARGET_LOCATION: &str = "opencontaining";
+/// Windows' entries of a shortcut's menu that look up its program: 打开文件所在的位置 and
+/// 添加到收藏夹 (measured for GitHub #244; `run_hidden_in_explorer`).
+const VERBS_THAT_NEED_THE_TARGET: [&str; 2] = [SHELL_VERB_TARGET_LOCATION, "pintohomefile"];
 const CMD_ITEM_PROPERTIES: u32 = 102;
 const CMD_ITEM_TO_INBOX: u32 = 103;
 const CMD_ITEM_PORTAL: u32 = 104;
@@ -739,6 +742,18 @@ impl App {
             let shift = window::key_down(msg::VK_SHIFT);
             let location = verb.eq_ignore_ascii_case(SHELL_VERB_TARGET_LOCATION);
             let before = location.then(pecofence_platform::dialogs::explorer_windows);
+            // GitHub #244: the entries that look up a shortcut's program end in Windows' box
+            // "Problem with Shortcut" when the helper, which is in the package too, cannot see
+            // the program. Explorer's own process runs them for such a shortcut.
+            if let [p] = &paths[..]
+                && VERBS_THAT_NEED_THE_TARGET
+                    .iter()
+                    .any(|v| verb.eq_ignore_ascii_case(v))
+                && self.run_hidden_in_explorer(p, verb)
+            {
+                self.shell_host.borrow_mut().menu_closed(part.id);
+                return;
+            }
             // The entry runs in the helper that built the menu, or not at all. A window it
             // opens there gives the fence the keyboard back when it closes (`fence_of`).
             let mut host = self.shell_host.borrow_mut();

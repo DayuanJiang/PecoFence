@@ -1582,6 +1582,12 @@ impl App {
         let pointer = window::cursor_pos();
         let (x, y) = at.unwrap_or((pointer.x, pointer.y));
         let (count, menu) = (paths.len(), at.is_some());
+        // The helper is in the package too: its sheet of such a shortcut never showed.
+        if let [path] = paths.as_slice()
+            && self.run_hidden_in_explorer(path, "properties")
+        {
+            return;
+        }
         tracing::info!(
             count,
             x,
@@ -1593,6 +1599,30 @@ impl App {
         self.shell_host
             .borrow_mut()
             .run_verb(verb, &paths, (x, y), owner);
+    }
+
+    /// GitHub #244: for the shortcut at `path` whose program the Store edition, installed on
+    /// another drive, cannot see (`hidden_from_package`), Explorer's own process runs `verb`
+    /// (`shell::run_verb_in_explorer`), on a thread that may wait for Explorer. True when it
+    /// was asked; false for every other item, before anything is started.
+    pub(super) fn run_hidden_in_explorer(&self, path: &Path, verb: &str) -> bool {
+        if hidden_from_package(path).is_none() {
+            return false;
+        }
+        let (path, verb) = (path.to_path_buf(), verb.to_string());
+        std::thread::Builder::new()
+            .name("pecofence-explorer-verb".into())
+            .spawn(move || {
+                let _com = pecofence_platform::com::StaGuard::init();
+                let ran = shell::run_verb_in_explorer(&path, &verb);
+                tracing::info!(
+                    verb,
+                    ran = ran.is_ok(),
+                    error = ran.as_ref().err().map(|e| e.to_string()),
+                    "the shortcut's program is hidden from the Store edition here; Explorer's own process was asked to run the entry"
+                );
+            })
+            .is_ok()
     }
 
     /// 以管理员身份运行 / Ctrl+Shift+Enter: one program, batch file or management console, or
@@ -1622,6 +1652,10 @@ impl App {
         else {
             return;
         };
+        // Windows' own call would look the program up here and end in its box.
+        if self.run_hidden_in_explorer(&path, "runas") {
+            return;
+        }
         let ext = shell::log_ext(&path);
         let file = !shell::is_namespace_path(&path) && shell::can_run_as_admin_file(&path);
         if !file && shell::is_app_shortcut(&path) {

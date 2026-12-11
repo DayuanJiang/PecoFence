@@ -4735,6 +4735,85 @@ pub const FileOperation: windows_core::GUID =
     windows_core::GUID::from_u128(0x3ad05575_8857_4850_9277_11b85bdb8e09);
 pub const FileSaveDialog: windows_core::GUID =
     windows_core::GUID::from_u128(0xc0b4e2f3_ba21_4773_8dba_335ec946eb8b);
+windows_core::imp::define_interface!(Folder, Folder_Vtbl, 0xbbcbde60_c3ff_11ce_8350_444553540000);
+impl core::ops::Deref for Folder {
+    type Target = IDispatch;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+windows_core::imp::interface_hierarchy!(Folder, windows_core::IUnknown, IDispatch);
+#[repr(C)]
+pub struct Folder_Vtbl {
+    pub base__: IDispatch_Vtbl,
+    Title: usize,
+    Application: usize,
+    Parent: usize,
+    ParentFolder: usize,
+    Items: usize,
+    ParseName: usize,
+    NewFolder: usize,
+    MoveHere: usize,
+    CopyHere: usize,
+    GetDetailsOf: usize,
+}
+impl windows_core::RuntimeName for Folder {}
+windows_core::imp::define_interface!(
+    FolderItem,
+    FolderItem_Vtbl,
+    0xfac32c80_cbe4_11ce_8350_444553540000
+);
+impl core::ops::Deref for FolderItem {
+    type Target = IDispatch;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+windows_core::imp::interface_hierarchy!(FolderItem, windows_core::IUnknown, IDispatch);
+#[repr(C)]
+pub struct FolderItem_Vtbl {
+    pub base__: IDispatch_Vtbl,
+    Application: usize,
+    Parent: usize,
+    Name: usize,
+    SetName: usize,
+    Path: usize,
+    GetLink: usize,
+    GetFolder: usize,
+    IsLink: usize,
+    IsFolder: usize,
+    IsFileSystem: usize,
+    IsBrowsable: usize,
+    ModifyDate: usize,
+    SetModifyDate: usize,
+    Size: usize,
+    Type: usize,
+    Verbs: usize,
+    InvokeVerb: usize,
+}
+impl windows_core::RuntimeName for FolderItem {}
+windows_core::imp::define_interface!(
+    FolderItems,
+    FolderItems_Vtbl,
+    0x744129e0_cbe5_11ce_8350_444553540000
+);
+impl core::ops::Deref for FolderItems {
+    type Target = IDispatch;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+windows_core::imp::interface_hierarchy!(FolderItems, windows_core::IUnknown, IDispatch);
+#[repr(C)]
+pub struct FolderItems_Vtbl {
+    pub base__: IDispatch_Vtbl,
+    Count: usize,
+    Application: usize,
+    Parent: usize,
+    Item: usize,
+    _NewEnum: usize,
+}
+impl windows_core::RuntimeName for FolderItems {}
 pub const GAA_FLAG_INCLUDE_GATEWAYS: i32 = 128;
 pub const GAA_FLAG_SKIP_ANYCAST: i32 = 2;
 pub const GAA_FLAG_SKIP_DNS_SERVER: i32 = 8;
@@ -13256,6 +13335,263 @@ impl IShellBrowser_Vtbl {
 }
 impl windows_core::RuntimeName for IShellBrowser {}
 windows_core::imp::define_interface!(
+    IShellDispatch,
+    IShellDispatch_Vtbl,
+    0xd8f015c0_c278_11ce_a49e_444553540000
+);
+impl core::ops::Deref for IShellDispatch {
+    type Target = IDispatch;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+windows_core::imp::interface_hierarchy!(IShellDispatch, windows_core::IUnknown, IDispatch);
+#[repr(C)]
+pub struct IShellDispatch_Vtbl {
+    pub base__: IDispatch_Vtbl,
+    Application: usize,
+    Parent: usize,
+    NameSpace: usize,
+    BrowseForFolder: usize,
+    Windows: usize,
+    Open: usize,
+    Explore: usize,
+    MinimizeAll: usize,
+    UndoMinimizeALL: usize,
+    FileRun: usize,
+    CascadeWindows: usize,
+    TileVertically: usize,
+    TileHorizontally: usize,
+    ShutdownWindows: usize,
+    Suspend: usize,
+    EjectPC: usize,
+    SetTime: usize,
+    TrayProperties: usize,
+    Help: usize,
+    FindFiles: usize,
+    FindComputer: usize,
+    RefreshMenu: usize,
+    ControlPanelItem: usize,
+}
+impl windows_core::RuntimeName for IShellDispatch {}
+windows_core::imp::define_interface!(
+    IShellDispatch2,
+    IShellDispatch2_Vtbl,
+    0xa4c6892c_3ba9_11d2_9dea_00c04fb16162
+);
+impl core::ops::Deref for IShellDispatch2 {
+    type Target = IShellDispatch;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+windows_core::imp::interface_hierarchy!(
+    IShellDispatch2,
+    windows_core::IUnknown,
+    IDispatch,
+    IShellDispatch
+);
+impl IShellDispatch2 {
+    pub(crate) unsafe fn IsRestricted(
+        &self,
+        group: &windows_core::BSTR,
+        restriction: &windows_core::BSTR,
+    ) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).IsRestricted)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(group),
+                core::mem::transmute_copy(restriction),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub(crate) unsafe fn ShellExecute(
+        &self,
+        file: &windows_core::BSTR,
+        vargs: &VARIANT,
+        vdir: &VARIANT,
+        voperation: &VARIANT,
+        vshow: &VARIANT,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).ShellExecute)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(file),
+                core::mem::transmute_copy(vargs),
+                core::mem::transmute_copy(vdir),
+                core::mem::transmute_copy(voperation),
+                core::mem::transmute_copy(vshow),
+            )
+        }
+    }
+    pub(crate) unsafe fn FindPrinter(
+        &self,
+        name: &windows_core::BSTR,
+        location: &windows_core::BSTR,
+        model: &windows_core::BSTR,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).FindPrinter)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(name),
+                core::mem::transmute_copy(location),
+                core::mem::transmute_copy(model),
+            )
+        }
+    }
+    pub(crate) unsafe fn GetSystemInformation(
+        &self,
+        name: &windows_core::BSTR,
+    ) -> windows_core::Result<VARIANT> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetSystemInformation)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(name),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn ServiceStart(
+        &self,
+        servicename: &windows_core::BSTR,
+        persistent: &VARIANT,
+    ) -> windows_core::Result<VARIANT> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).ServiceStart)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(servicename),
+                core::mem::transmute_copy(persistent),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn ServiceStop(
+        &self,
+        servicename: &windows_core::BSTR,
+        persistent: &VARIANT,
+    ) -> windows_core::Result<VARIANT> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).ServiceStop)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(servicename),
+                core::mem::transmute_copy(persistent),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn IsServiceRunning(
+        &self,
+        servicename: &windows_core::BSTR,
+    ) -> windows_core::Result<VARIANT> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).IsServiceRunning)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(servicename),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn CanStartStopService(
+        &self,
+        servicename: &windows_core::BSTR,
+    ) -> windows_core::Result<VARIANT> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).CanStartStopService)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(servicename),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn ShowBrowserBar(
+        &self,
+        bstrclsid: &windows_core::BSTR,
+        bshow: &VARIANT,
+    ) -> windows_core::Result<VARIANT> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).ShowBrowserBar)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(bstrclsid),
+                core::mem::transmute_copy(bshow),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+}
+#[repr(C)]
+pub struct IShellDispatch2_Vtbl {
+    pub base__: IShellDispatch_Vtbl,
+    pub IsRestricted: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut i32,
+    ) -> windows_core::HRESULT,
+    pub ShellExecute: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        VARIANT,
+        VARIANT,
+        VARIANT,
+        VARIANT,
+    ) -> windows_core::HRESULT,
+    pub FindPrinter: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub GetSystemInformation: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut VARIANT,
+    ) -> windows_core::HRESULT,
+    pub ServiceStart: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        VARIANT,
+        *mut VARIANT,
+    ) -> windows_core::HRESULT,
+    pub ServiceStop: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        VARIANT,
+        *mut VARIANT,
+    ) -> windows_core::HRESULT,
+    pub IsServiceRunning: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut VARIANT,
+    ) -> windows_core::HRESULT,
+    pub CanStartStopService: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut VARIANT,
+    ) -> windows_core::HRESULT,
+    pub ShowBrowserBar: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        VARIANT,
+        *mut VARIANT,
+    ) -> windows_core::HRESULT,
+}
+impl windows_core::RuntimeName for IShellDispatch2 {}
+windows_core::imp::define_interface!(
     IShellFolder,
     IShellFolder_Vtbl,
     0x000214e6_0000_0000_c000_000000000046
@@ -13840,6 +14176,167 @@ impl IShellFolder_Vtbl {
     }
 }
 impl windows_core::RuntimeName for IShellFolder {}
+windows_core::imp::define_interface!(
+    IShellFolderViewDual,
+    IShellFolderViewDual_Vtbl,
+    0xe7a1af80_4d96_11cf_960c_0080c7f4ee85
+);
+impl core::ops::Deref for IShellFolderViewDual {
+    type Target = IDispatch;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+windows_core::imp::interface_hierarchy!(IShellFolderViewDual, windows_core::IUnknown, IDispatch);
+impl IShellFolderViewDual {
+    pub(crate) unsafe fn Application(&self) -> windows_core::Result<IDispatch> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Application)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
+    pub(crate) unsafe fn Parent(&self) -> windows_core::Result<IDispatch> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Parent)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
+    pub(crate) unsafe fn Folder(&self) -> windows_core::Result<Folder> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Folder)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
+    pub(crate) unsafe fn SelectedItems(&self) -> windows_core::Result<FolderItems> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).SelectedItems)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
+    pub(crate) unsafe fn FocusedItem(&self) -> windows_core::Result<FolderItem> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).FocusedItem)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
+    pub(crate) unsafe fn SelectItem(
+        &self,
+        pvfi: *const VARIANT,
+        dwflags: i32,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).SelectItem)(
+                windows_core::Interface::as_raw(self),
+                pvfi,
+                dwflags,
+            )
+        }
+    }
+    pub(crate) unsafe fn PopupItemMenu<P0>(
+        &self,
+        pfi: P0,
+        vx: &VARIANT,
+        vy: &VARIANT,
+    ) -> windows_core::Result<windows_core::BSTR>
+    where
+        P0: windows_core::Param<FolderItem>,
+    {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).PopupItemMenu)(
+                windows_core::Interface::as_raw(self),
+                pfi.param().abi(),
+                core::mem::transmute_copy(vx),
+                core::mem::transmute_copy(vy),
+                &mut result__,
+            )
+            .map(|| core::mem::transmute(result__))
+        }
+    }
+    pub(crate) unsafe fn Script(&self) -> windows_core::Result<IDispatch> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Script)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
+    pub(crate) unsafe fn ViewOptions(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).ViewOptions)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+}
+#[repr(C)]
+pub struct IShellFolderViewDual_Vtbl {
+    pub base__: IDispatch_Vtbl,
+    pub Application: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Parent: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Folder: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub SelectedItems: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub FocusedItem: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub SelectItem: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *const VARIANT,
+        i32,
+    ) -> windows_core::HRESULT,
+    pub PopupItemMenu: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        VARIANT,
+        VARIANT,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Script: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub ViewOptions:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+}
+impl windows_core::RuntimeName for IShellFolderViewDual {}
 windows_core::imp::define_interface!(
     IShellItem,
     IShellItem_Vtbl,
@@ -21583,7 +22080,11 @@ pub type SUBCLASSPROC = Option<
         dwrefdata: usize,
     ) -> LRESULT,
 >;
+pub type SVGIO = u32;
+pub const SVGIO_BACKGROUND: SVGIO = 0;
 pub type SVSIF = u32;
+pub const SWC_DESKTOP: ShellWindowTypeConstants = 8;
+pub const SWFO_NEEDDISPATCH: ShellWindowFindWindowOptions = 1;
 pub const SWP_ASYNCWINDOWPOS: i32 = 16384;
 pub const SWP_FRAMECHANGED: i32 = 32;
 pub const SWP_HIDEWINDOW: i32 = 128;
@@ -21625,6 +22126,8 @@ pub const S_FALSE: windows_core::HRESULT = windows_core::HRESULT(0x1_u32 as _);
 pub const S_OK: windows_core::HRESULT = windows_core::HRESULT(0x0_u32 as _);
 pub const ShellLink: windows_core::GUID =
     windows_core::GUID::from_u128(0x00021401_0000_0000_c000_000000000046);
+pub type ShellWindowFindWindowOptions = i32;
+pub type ShellWindowTypeConstants = i32;
 pub const ShellWindows: windows_core::GUID =
     windows_core::GUID::from_u128(0x9ba05972_f6a8_11cf_a442_00a0c90a8f39);
 pub const TASK_CREATE_OR_UPDATE: TASK_CREATION = 6;
@@ -21926,6 +22429,7 @@ pub struct VS_FIXEDFILEINFO {
     pub dwFileDateMS: u32,
     pub dwFileDateLS: u32,
 }
+pub const VT_BSTR: VARENUM = 8;
 pub const VT_DISPATCH: VARENUM = 9;
 pub const VT_I4: VARENUM = 3;
 pub const VirtualDesktopManager: windows_core::GUID =

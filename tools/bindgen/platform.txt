@@ -1093,6 +1093,12 @@
     WM_SETTEXT
     IShellWindows
     ShellWindows
+    IShellFolderViewDual
+    IShellDispatch2
+    SWC_DESKTOP
+    SWFO_NEEDDISPATCH
+    SVGIO_BACKGROUND
+    VT_BSTR
     IServiceProvider
     IShellBrowser
     IShellView
