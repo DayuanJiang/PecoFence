@@ -130,8 +130,9 @@ fn breadcrumbs(band: HWND) -> Option<HWND> {
 /// A file dialog (Open, Save As, Select Folder): a `#32770` window with Explorer's file list
 /// and either an Explorer address bar (the common dialog) or, in an old-style dialog, the
 /// standard file name box and OK button ([`old_name_box`]). Message boxes, property sheets and
-/// the Run dialog have no file list; a program's own dialog around a file list (AutoCAD's
-/// Select File) is not taken either, as nothing says which of its boxes takes a folder.
+/// the Run dialog have no file list; a program's own dialog around a file list is taken only
+/// when its file name box is known (Autodesk's Select File, [`old_name_box`]), as nothing
+/// else says which of its boxes takes a folder.
 pub fn is_file_dialog(hwnd: HWND) -> bool {
     !hwnd.0.is_null()
         && class_name(hwnd) == "#32770"
@@ -141,9 +142,10 @@ pub fn is_file_dialog(hwnd: HWND) -> bool {
 
 /// The file name box of a dialog without an address bar: the one of the old Explorer-style
 /// dialog (`GetOpenFileName` with a hook or a template, as 3ds Max's Open File and Save As,
-/// #263), combo box 1148, or edit 1152 in a program's older template. Only beside an OK
-/// button (control 1) that is enabled and on screen, as a jump presses it. In any other
-/// dialog a jump could type a path into a box meant for something else and confirm it.
+/// #263), combo box 1148, or edit 1152 in a program's older template; or the one of
+/// Autodesk's own dialog ([`autodesk_name_box`]). Only beside an OK button (control 1) that
+/// is enabled and on screen, as a jump presses it. In any other dialog a jump could type a
+/// path into a box meant for something else and confirm it.
 fn old_name_box(dlg: HWND) -> Option<HWND> {
     // SAFETY: plain FFI calls on another process's windows (read-only).
     unsafe {
@@ -165,8 +167,36 @@ fn old_name_box(dlg: HWND) -> Option<HWND> {
                 };
             }
         }
-        None
+        autodesk_name_box(dlg)
     }
+}
+
+/// "File name" and "Look in" of the file dialog that AutoCAD, AutoCAD LT and DWG TrueView draw
+/// themselves ("Select File", #263): combo boxes with control ids of Autodesk's own.
+const AUTODESK_FILE_NAME: i32 = 13006;
+const AUTODESK_LOOK_IN: i32 = 13001;
+
+/// The file name box of Autodesk's own file dialog: the edit of its "File name" combo box,
+/// taken only beside its "Look in" list, so that another program's control 13006 is not.
+/// Measured on DWG TrueView 2022: a folder in that box and the OK command send the dialog to
+/// the folder, with or without the separator at the path's end, and the dialog stays open;
+/// unlike Windows' old dialog it leaves the path in the box ([`keeps_typed_folder`]).
+fn autodesk_name_box(dlg: HWND) -> Option<HWND> {
+    // SAFETY: plain FFI calls on another process's windows (read-only).
+    unsafe {
+        let name = GetDlgItem(Some(dlg), AUTODESK_FILE_NAME);
+        let look_in = GetDlgItem(Some(dlg), AUTODESK_LOOK_IN);
+        if name.0.is_null() || look_in.0.is_null() {
+            return None;
+        }
+        child_of_class(name, "Edit")
+    }
+}
+
+/// Whether `edit` is a file name box whose dialog leaves a typed folder in it after it went
+/// there (Autodesk's): the jump then reads the "Look in" list to know that the dialog went.
+fn keeps_typed_folder(dlg: HWND, edit: HWND) -> bool {
+    autodesk_name_box(dlg) == Some(edit)
 }
 
 /// The visible controls of a window that holds Explorer's file list, as `class#id` in window
@@ -201,14 +231,18 @@ pub fn topmost_explorer() -> Option<HWND> {
 }
 
 /// What the dialog's address bar shows ("Address: C:\Users\me\Documents"), for the log. An
-/// old-style dialog: the folder's name in its "Look in" list (combo box 1137), if it has one.
+/// old-style dialog: the folder's name in its "Look in" list (combo box 1137, or Autodesk's
+/// own), if it has one.
 pub fn dialog_address(dlg: HWND) -> Option<String> {
     match child_of_class(dlg, "Address Band Root") {
         Some(band) => breadcrumbs(band).map(window_text),
         None => {
             // SAFETY: plain FFI call on another process's window (read-only).
-            let look_in = unsafe { GetDlgItem(Some(dlg), 1137) };
-            (!look_in.0.is_null()).then(|| window_text(look_in))
+            let look_in = [1137, AUTODESK_LOOK_IN]
+                .into_iter()
+                .map(|id| unsafe { GetDlgItem(Some(dlg), id) })
+                .find(|h| !h.0.is_null());
+            look_in.map(window_text)
         }
     }
 }
@@ -521,9 +555,13 @@ fn type_folder(dlg: HWND, edit: HWND, path: &str, dir: &Path) -> JumpOutcome {
     let wait = Duration::from_millis(if maybe_there { 300 } else { 1500 });
     let start = Instant::now();
     let mut went = false;
+    // A dialog that leaves the path in its box says by its "Look in" list that it went (a
+    // list that showed the folder's name before the jump says nothing).
+    let by_look_in = !maybe_there && keeps_typed_folder(dlg, edit);
     while !went && start.elapsed() < wait {
         std::thread::sleep(Duration::from_millis(15));
-        went = !window_text(edit).eq_ignore_ascii_case(path);
+        went =
+            !window_text(edit).eq_ignore_ascii_case(path) || (by_look_in && dialog_shows(dlg, dir));
     }
     let outcome = if went {
         JumpOutcome::Done
@@ -538,6 +576,7 @@ fn type_folder(dlg: HWND, edit: HWND, path: &str, dir: &Path) -> JumpOutcome {
         name_box,
         went,
         maybe_there,
+        by_look_in,
         ms = start.elapsed().as_millis() as u64,
         typed_chars = typed.chars().count(),
         "dialog: folder typed into the file name box of an old-style dialog"
