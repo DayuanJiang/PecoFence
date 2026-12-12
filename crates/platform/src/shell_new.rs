@@ -323,13 +323,20 @@ mod tests {
 
     #[test]
     fn the_registrys_classes_give_the_extensions_explorer_lists() {
-        // Every Windows has 文本文档 in its 新建.
+        // Text Document can be absent when its Explorer registration is removed.
+        // Compare enumeration with direct registry lookups for known extensions.
         let found = own_classes();
         assert!(found.iter().all(|e| e.starts_with('.')));
-        assert!(
-            found.iter().any(|e| e.eq_ignore_ascii_case(".txt")),
-            "{found:?}"
-        );
+        for ext in [".txt", ".lnk", ".zip"] {
+            let direct = class_key(&format!(r"{ext}\ShellNew"));
+            let handler = reg_text(HKEY_CLASSES_ROOT, ext, "")
+                .is_some_and(|id| class_key(&format!(r"{ext}\{id}\ShellNew")));
+            assert_eq!(
+                found.iter().any(|value| value.eq_ignore_ascii_case(ext)),
+                direct || handler,
+                "{ext}: {found:?}"
+            );
+        }
     }
 
     #[test]
