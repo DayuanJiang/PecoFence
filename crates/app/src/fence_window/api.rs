@@ -3322,6 +3322,11 @@ impl FenceWindow {
             return Some(crate::rename::TitlePlace {
                 x: px(x),
                 row_h: px(h),
+                room: Some((
+                    0,
+                    self.rail_row_screen_rect(fence)
+                        .map_or(px(80.0), |rect| rect.right - rect.left),
+                )),
                 font_dip: SIZES[usize::from(v.tabs[i].title_size.min(3))],
                 face,
                 weight: if shown { weight } else { 400 },
@@ -3329,7 +3334,7 @@ impl FenceWindow {
             });
         }
         let align = v.behavior.title_align.get();
-        let (x, size, aligned) = if v.tabs.len() > 1 {
+        let (x, size, aligned, room) = if v.tabs.len() > 1 {
             let i = v.tabs.iter().position(|t| t.id == fence)?;
             let t = &v.tabs[i];
             let (x, w) = *v.tab_rects().get(i)?;
@@ -3343,17 +3348,21 @@ impl FenceWindow {
                 (t.folder_icon, t.desktop_icon),
                 v.tab_badge(t.id).as_deref(),
             );
-            (x + dx, size, None)
+            let (from, to) = v.tab_strip_clip().map_or((x, x + w), |clip| {
+                (x.max(clip.left), (x + w).min(clip.right))
+            });
+            (x + dx, size, None, Some((px(from), px(to))))
         } else if align == pecofence_core::TitleAlign::Left {
-            (v.deco.title_x(), v.style.title_size.min(3), None)
+            (v.deco.title_x(), v.style.title_size.min(3), None, None)
         } else {
             let (x, end, (from, to)) = v.lone_title_text_span();
             let aligned = Some((align, px(end), (px(from), px(to))));
-            (x, v.style.title_size.min(3), aligned)
+            (x, v.style.title_size.min(3), aligned, None)
         };
         Some(crate::rename::TitlePlace {
             x: px(x),
             row_h: v.title_h_px(),
+            room,
             font_dip: SIZES[usize::from(size)],
             face,
             weight,

@@ -1017,10 +1017,13 @@ impl FenceViewState {
         TitleState {
             title: f.value(&ChromeKey::Title, now) * shown,
             hover: f.value(&ChromeKey::Hover, now) * shown,
-            up_hover: f.value(&ChromeKey::Up, now),
-            up_pressed: self.pressed == Some(PressTarget::Up) && inside,
-            chevron_hover: f.value(&ChromeKey::Chevron, now),
-            chevron_pressed: self.pressed == Some(PressTarget::Chevron) && inside,
+            renaming: self.title_renaming,
+            up_hover: f.value(&ChromeKey::Up, now) * f32::from(!self.title_renaming),
+            up_pressed: !self.title_renaming && self.pressed == Some(PressTarget::Up) && inside,
+            chevron_hover: f.value(&ChromeKey::Chevron, now) * f32::from(!self.title_renaming),
+            chevron_pressed: !self.title_renaming
+                && self.pressed == Some(PressTarget::Chevron)
+                && inside,
             count: f.value(&ChromeKey::Count, now),
             merge_hint: self.merge_t.value_at(now),
             plate_top,
