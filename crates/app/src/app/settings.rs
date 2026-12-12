@@ -1757,6 +1757,7 @@ impl App {
         }
         self.ctx.behavior.hover_peek.set(new.roll_up.hover_peek);
         self.ctx.behavior.snapping.set(new.snapping.enabled);
+        self.ctx.behavior.apply_jelly_setting(new.jelly_collision);
         self.ctx.behavior.magnets.settings.set(new.snapping);
         self.ctx.behavior.magnets.reset();
         pecofence_core::geometry::set_edge_gap_max(new.snapping.margin_dip().ceil() as i32);

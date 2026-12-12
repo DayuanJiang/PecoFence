@@ -1,7 +1,7 @@
 //! A fence window: composition-backed, never activated, anchored above the desktop.
 //!
-//! Visual tree: root → chrome panel (full window: backdrop, title, stroke) + content panel
-//! (below the title bar; its surface clips the icon grid naturally).
+//! The glass plate and rim can deform independently. The header and content surfaces
+//! keep their native pixel size; the content surface also clips its scrolling grid.
 
 use crate::anchor::{self, AnchorCell};
 use crate::commands::WidgetDropTarget;
@@ -34,10 +34,10 @@ use pecofence_platform::window::{
 use pecofence_platform::{HWND, RECT, desktop, dwm, hotkey, monitors, msg};
 use pecofence_plugin_host::view as host_view;
 use pecofence_render::fence_chrome::{
-    Backdrop, BackdropCrop, ContentDraw, CornerMark, EmptyAction, FenceChrome, FenceStyle,
-    GroupHeaderDraw, HeaderColumn, ItemCell, RAIL_BOTTOM, RAIL_COLLAPSED_BOTTOM, RAIL_ROW_H,
-    RAIL_ROW_INSET, RAIL_ROW_RIGHT, RAIL_TOP, RowCell, RowColumns, RowsDraw, ScrollbarDraw,
-    StripClip, TabDraw, TitleDeco, TitleState,
+    Backdrop, BackdropCrop, ChromePart, ContentDraw, CornerMark, EmptyAction, FenceChrome,
+    FenceStyle, GroupHeaderDraw, HeaderColumn, ItemCell, RAIL_BOTTOM, RAIL_COLLAPSED_BOTTOM,
+    RAIL_ROW_H, RAIL_ROW_INSET, RAIL_ROW_RIGHT, RAIL_TOP, RowCell, RowColumns, RowsDraw,
+    ScrollbarDraw, StripClip, TabDraw, TitleDeco, TitleState,
 };
 use pecofence_render::motion::{self, Curve, Fades, Motion, Prop, Tween};
 use pecofence_render::{
@@ -120,12 +120,14 @@ mod collision;
 mod consts;
 mod desktop_layout;
 mod dnd;
+mod elastic;
 mod frame;
 mod group;
 mod handler;
 mod hit;
 pub(crate) mod hosted;
 mod items;
+pub(crate) mod jelly;
 pub(crate) mod magnets;
 mod note_text;
 pub(crate) mod panel_layout;
@@ -201,6 +203,7 @@ pub struct Behavior {
     /// Geometry survives feedback changes throughout a drag, including capture loss.
     pub(crate) drag_contacts: RefCell<collision::DragSession>,
     /// Only views that received spring pressures need a visual reset.
+    pub(crate) elastic_windows: RefCell<HashSet<isize>>,
     pub(crate) hosted_drag: std::cell::Cell<hosted::DragState>,
     /// Open in icon activation order, so Esc on a group closes its latest popup.
     pub widget_popups: std::cell::RefCell<Vec<FenceId>>,
@@ -210,6 +213,7 @@ pub struct Behavior {
     pub floating: std::cell::Cell<bool>,
     pub hover_peek: std::cell::Cell<bool>,
     pub snapping: std::cell::Cell<bool>,
+    pub jelly_collision: std::cell::Cell<bool>,
     /// Gap kept to other fences and the work-area edges while snapping, in DIPs
     /// (`snapping.gapPx`).
     pub(crate) magnets: magnets::Magnets,
@@ -359,6 +363,21 @@ pub struct SizeMove {
 }
 
 impl Behavior {
+    pub(crate) fn jelly_enabled(&self) -> bool {
+        self.jelly_collision.get() && pecofence_platform::sysparams::client_area_animation()
+    }
+
+    pub fn apply_jelly_setting(&self, enabled: bool) {
+        if self.jelly_collision.replace(enabled) && !enabled {
+            jelly::clear();
+            elastic::clear(self);
+            if let Some(preview) = self.drop_preview.borrow_mut().as_mut() {
+                preview.reset_tile_jelly();
+            }
+            self.feedback_frames.request();
+        }
+    }
+
     /// An open is under way and nothing of it waits for the user: Windows' desktop shows its
     /// "working in background" pointer then (0.27 s after a double-click on a shortcut to a
     /// computer that does not answer, for the 21 s Windows takes to give up), and so do the

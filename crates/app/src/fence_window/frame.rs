@@ -237,7 +237,11 @@ impl FrameHandle {
                     let (cur_w, cur_h) = window::window_rect_size(hwnd);
                     h == cur_h && width.is_none_or(|w| w == cur_w)
                 });
-            let more = v.tick(now, draw_chrome) || gliding;
+            let elastic = v.tick_jelly(now) | v.tick_elastic(now);
+            // A caption drag must also see modifier changes with a stationary pointer.
+            let watch_modifiers =
+                v.remote_drag.is_some() && v.behavior.hosted_drag.get().tracks(hwnd);
+            let more = v.tick(now, draw_chrome) || gliding || elastic || watch_modifiers;
             (
                 height.map(|(h, done, rolled)| (width, h, done, rolled)),
                 more,

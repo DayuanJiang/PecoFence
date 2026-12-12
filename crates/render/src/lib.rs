@@ -17,10 +17,12 @@
 )]
 pub mod comp;
 pub mod contour;
+pub mod elastic_skin;
 
 pub mod backdrop;
 pub mod bitmaps;
 pub mod custom_theme;
+mod elastic_clip;
 pub mod fence_chrome;
 #[allow(
     non_snake_case,
@@ -55,8 +57,8 @@ pub use panel::{Clip, Panel};
 pub use stack::RenderStack;
 pub use theme::{Theme, ThemeMode};
 pub use windows_canvas::{
-    Bitmap, ColorF, DrawingSession, FontWeight, Matrix3x2, ParagraphAlignment, Rect, RenderTarget,
-    RoundedRect, TextAlignment, TextFormat, TextLayout, Vector2, WordWrapping,
+    Bitmap, ColorF, DrawingSession, FontWeight, Matrix3x2, ParagraphAlignment, Path, Rect,
+    RenderTarget, RoundedRect, TextAlignment, TextFormat, TextLayout, Vector2, WordWrapping,
 };
 pub use windows_composition::{ContainerVisual, DesktopWindowTarget, SpriteVisual, Visual};
 pub use windows_core::Result;

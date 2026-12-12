@@ -459,10 +459,21 @@ pub(super) fn widget_drop_feedback(
         target.map(|hwnd| grouping_visual_target(&behavior.widget_windows.borrow(), hwnd));
     // Keep the same edge hysteresis even with no animated tile.
     behavior.drag_contacts.borrow_mut().tile_target = receiver.map(|hwnd| (source, hwnd));
+    let pressure = behavior.jelly_enabled().then(|| {
+        super::elastic::tile_contact(
+            behavior,
+            source,
+            receiver.or(Some(source)),
+            carried,
+            radius,
+            point,
+        );
+        super::jelly::contact(source, receiver, Some(source), point, carried, true)
+    });
     if let Ok(mut preview) = behavior.drop_preview.try_borrow_mut()
         && let Some(preview) = preview.as_mut()
     {
-        if preview.move_tile(at) {
+        if preview.move_tile(at, pressure) {
             return;
         }
         if let Some(hwnd) = target {
@@ -776,6 +787,7 @@ pub(super) fn resolve_drag_contacts(
     point: (i32, i32),
 ) -> super::collision::DragResponse {
     let response = super::collision::drag_selection(behavior, hwnd, rect, start, members, point);
+    super::elastic::show_contacts(behavior, &response);
     response
 }
 
@@ -784,6 +796,8 @@ pub(super) fn hide_drag_feedback(behavior: &Behavior) {
     behavior.magnets.reset();
     behavior.group_resize_grip.set(None);
     behavior.drag_contacts.take();
+    super::jelly::clear();
+    super::elastic::clear(behavior);
     behavior.hosted_drag.set(Default::default());
     behavior.caption_preview.set(None);
     ALT_SEEN.with(|s| s.set(false));

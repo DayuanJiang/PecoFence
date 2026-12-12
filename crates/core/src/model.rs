@@ -324,6 +324,9 @@ pub struct Settings {
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub show_real_icons_when_fences_hidden: bool,
     pub snapping: SnappingSettings,
+    /// Elastic fence feedback during clicks and while dragging fences or plugin tiles.
+    #[serde(default = "default_true")]
+    pub jelly_collision: bool,
     pub zorder: ZOrderSetting,
     pub autostart: bool,
     /// Unused (see [`UNUSED_SETTINGS`]).
@@ -624,6 +627,7 @@ impl Default for Settings {
             usage_stats: true,
             show_real_icons_when_fences_hidden: false,
             snapping: SnappingSettings::default(),
+            jelly_collision: true,
             zorder: ZOrderSetting::InsertAboveHost,
             autostart: true,
             telemetry: false,

@@ -111,10 +111,20 @@ impl FenceWindow {
         target.set_root(&hosted_viewport);
         let idle_layer = ctx.stack.compositor.create_container_visual();
         root.children().insert_at_top(&idle_layer);
+        let jelly_layer = ctx.stack.compositor.create_container_visual();
+        let steady_content = ctx.stack.compositor.create_container_visual();
+        idle_layer.children().insert_at_top(&jelly_layer);
+        idle_layer.children().insert_at_top(&steady_content);
         let chrome_panel = Panel::new(&ctx.stack)?;
+        let header_panel = Panel::new(&ctx.stack)?;
         let content_panel = Panel::new(&ctx.stack)?;
-        idle_layer.children().insert_at_top(&chrome_panel.visual);
-        idle_layer.children().insert_at_top(&content_panel.visual);
+        jelly_layer.children().insert_at_top(&chrome_panel.visual);
+        steady_content
+            .children()
+            .insert_at_top(&header_panel.visual);
+        steady_content
+            .children()
+            .insert_at_top(&content_panel.visual);
 
         let dpi = window.dpi().max(96);
         // Re-derive the rolled height with the window's real DPI.
@@ -291,6 +301,7 @@ impl FenceWindow {
             live_drawn: None,
             live_sample: None,
             chrome_panel,
+            header_panel,
             content_panel,
             content_x: 0,
             content_y: (theme.title_height * dpi as f32 / 96.0).round() as i32,
@@ -302,6 +313,10 @@ impl FenceWindow {
             root,
             hosted_viewport,
             hosted_clip: None,
+            jelly_layer,
+            steady_content,
+            jelly: super::jelly::Jelly::default(),
+            elastic: super::elastic::Elastic::default(),
             anchor: ctx.anchor.clone(),
             idle_layer,
             idle_fade: Tween::at(1.0, Instant::now()),
@@ -695,7 +710,7 @@ impl FenceWindow {
             },
         );
         format!(
-            "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={}",
+            "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={} jelly=({:.3},{:.3}) absorption={:.3} absorption_opacity={:.3} hosted_clip={:?} content_scale=({:.3},{:.3}) dpi={} elastic={:?} icon_centres={:?}",
             v.title,
             v.idle_layer.opacity(),
             v.title_count,
@@ -785,6 +800,16 @@ impl FenceWindow {
                 && !v.shows_tool()
                 && v.empty_text_draw(Instant::now())
                     .is_some_and(|(text, _)| !text.is_empty()),
+            v.jelly_layer.scale().x,
+            v.jelly_layer.scale().y,
+            v.jelly.absorption(),
+            v.jelly_layer.opacity(),
+            v.hosted_clip.map(|r| (r.left, r.top, r.right, r.bottom)),
+            v.steady_content.scale().x,
+            v.steady_content.scale().y,
+            v.dpi,
+            v.elastic_debug(),
+            super::hosted::icon_centres(v),
         )
     }
 
@@ -3537,6 +3562,7 @@ impl FenceWindow {
             if let Err(e) = v
                 .chrome_panel
                 .recreate(stack)
+                .and_then(|_| v.header_panel.recreate(stack))
                 .and_then(|_| v.content_panel.recreate(stack))
             {
                 tracing::error!(error = %e, "surface recreation failed");

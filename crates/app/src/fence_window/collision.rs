@@ -394,6 +394,7 @@ fn exposed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fence_window::elastic::contact_loads;
     use crate::layout::clearance;
 
     fn panel(id: isize, left: i32, top: i32) -> Body {
@@ -418,6 +419,62 @@ mod tests {
             outline,
             points: outline.points(),
             scale: 1.0,
+        }
+    }
+
+    #[test]
+    fn feedback_never_changes_the_drag_snap_or_landing() {
+        let start = panel(1, 30, 30);
+        let right = panel(2, 150, 75);
+        let bottom = panel(3, 75, 150);
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 480,
+            bottom: 480,
+        };
+        let run = |enabled: [bool; 2]| {
+            let mut session = DragSession::default();
+            let mut held = start.rect;
+            let mut positions = Vec::new();
+            for (step, on) in enabled.into_iter().enumerate() {
+                let a = panel(1, 80, if step == 0 { 30 } else { 80 });
+                let contacts = [&right, &bottom]
+                    .into_iter()
+                    .filter_map(|b| {
+                        let hit = contour::contact(&a.points, &b.points, [0.0; 2], 1.0, None)?;
+                        Some(Contact::new(&a, b, hit, ContactKind::Push, 25.0))
+                    })
+                    .collect();
+                let response = session.resolve(contacts, |_| held);
+                assert_eq!(response.axes(), [true, step == 1]);
+                assert!(response.touching.is_some());
+                let loads = contact_loads(&response, on);
+                assert_eq!(loads.len(), if on { step + 2 } else { 0 });
+                held = a.rect;
+                response.correct(&mut held);
+                assert!(held.left < a.rect.left);
+                let mut snapped = panel(1, held.left + 2, held.top + 2).rect;
+                response.free_snap(held, &mut snapped, &mut Vec::new());
+                assert_eq!(snapped.left, held.left);
+                assert_eq!(snapped.top, held.top + if step == 0 { 2 } else { 0 });
+                positions.push(snapped);
+            }
+            let origin = session.rebound[&1];
+            assert_eq!(origin, start.rect);
+            let others = [right.rect, bottom.rect];
+            let landed =
+                clearance::rebound_spot(&held, (0, 0), &others, &work, true, 8, origin).unwrap();
+            assert!(
+                others
+                    .iter()
+                    .all(|other| !clearance::overlaps(&landed, other, 0))
+            );
+            (positions, landed)
+        };
+        let baseline = run([true, true]);
+        for switches in [[false, false], [true, false], [false, true]] {
+            assert_eq!(run(switches), baseline);
         }
     }
 
@@ -466,6 +523,8 @@ mod tests {
             vec![Contact::new(&child, &parent, hit, ContactKind::Pull, 0.0)],
             |_| panic!("pull requested a rebound"),
         );
+        assert_eq!(contact_loads(&response, true).len(), 2);
+        assert!(contact_loads(&response, false).is_empty());
         assert_eq!(response.axes(), [false; 2]);
         assert_eq!(response.correction, [0.0; 2]);
         assert!(session.rebound.is_empty());

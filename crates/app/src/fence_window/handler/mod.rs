@@ -465,6 +465,26 @@ impl FenceWindow {
                         v.forget_user_delete("a press in the fence");
                     }
                 }
+                if matches!(message, msg::WM_LBUTTONDOWN | msg::WM_LBUTTONDBLCLK)
+                    || (matches!(message, msg::WM_NCLBUTTONDOWN | msg::WM_NCLBUTTONDBLCLK)
+                        && wparam as isize == msg::HTCAPTION)
+                {
+                    if let Ok(mut guard) = h.view.try_borrow_mut()
+                        && let Some(v) = guard.as_mut()
+                    {
+                        v.elastic_press(true);
+                    }
+                } else if matches!(
+                    message,
+                    msg::WM_LBUTTONUP
+                        | WM_NCLBUTTONUP
+                        | msg::WM_CAPTURECHANGED
+                        | msg::WM_CANCELMODE
+                ) && let Ok(mut guard) = h.view.try_borrow_mut()
+                    && let Some(v) = guard.as_mut()
+                {
+                    v.elastic_press(false);
+                }
                 if let Some(done) = mouse::note_edit_mouse(h, hwnd, message, wparam, lparam) {
                     return Some(done);
                 }
@@ -472,6 +492,25 @@ impl FenceWindow {
                     return Some(done);
                 }
                 match message {
+                    super::jelly::PRESSURE => {
+                        if let Ok(mut guard) = h.view.try_borrow_mut()
+                            && let Some(v) = guard.as_mut()
+                        {
+                            v.jelly_pressure(
+                                f32::from_bits(wparam as u32),
+                                f32::from_bits(lparam as u32),
+                            );
+                        }
+                        Some(0)
+                    }
+                    super::jelly::ABSORB => {
+                        if let Ok(mut guard) = h.view.try_borrow_mut()
+                            && let Some(v) = guard.as_mut()
+                        {
+                            v.jelly_absorb(wparam, f32::from_bits(lparam as u32));
+                        }
+                        Some(0)
+                    }
                     msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
                     // Alt+F4 / SC_CLOSE while the fence is the active window: fences are
                     // furniture, they never close (DefWindowProc would DestroyWindow).

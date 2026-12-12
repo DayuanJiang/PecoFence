@@ -1257,5 +1257,7 @@
   "分组成员": "Miembros del grupo",
   "不同设置": "Valores mixtos",
   "分组 {0}": "Grupo {0}",
-  "已应用到 {0} 个栅栏": "Aplicado a {0} grupos"
+  "已应用到 {0} 个栅栏": "Aplicado a {0} grupos",
+  "果冻碰撞效果": "Efecto de colisión elástica",
+  "点击或拖动栅栏时显示弹性形变": "Mostrar deformación elástica al hacer clic en una cerca o arrastrarla"
 }

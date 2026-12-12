@@ -22,6 +22,7 @@ const fixture = {
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
+    jellyCollision: true,
     snapping: { enabled: true, gapPx: 8, sizeToCells: false, guideLines: true }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false },
     tools: { enabled: false, clockSeconds: false, dialogJump: false, everything: false, allowSystem: false },
   },
@@ -2353,6 +2354,18 @@ async function runTests() {
     assert(current().settings.rollUp.hideCountAndChevron === true, 'Turning it on was not posted');
     toggle.click(); await settle();
     assert(current().settings.rollUp.hideCountAndChevron === false, 'Turning it off was not posted');
+  });
+  await test('The Fences page switches Jelly feedback without changing fence options', async () => {
+    doc.querySelector('[data-page=fences]').click();
+    const toggle = doc.querySelector('[data-bind=jellyCollision]');
+    assert(toggle && visible(toggle) && toggle.getAttribute('aria-checked') === 'true', 'Jelly switch is unavailable or off');
+    const before = JSON.stringify(current().fences);
+    toggle.click(); await settle();
+    assert(current().settings.jellyCollision === false && toggle.getAttribute('aria-checked') === 'false', 'Jelly did not switch off');
+    assert(JSON.stringify(current().fences) === before, 'Switching Jelly changed fences');
+    toggle.click(); await settle();
+    assert(current().settings.jellyCollision === true, 'Jelly did not switch back on');
+    doc.querySelector('[data-page=general]').click();
   });
   await test('Dependent rows are disabled while their master switch is off', async () => {
     const guides = doc.querySelector('[data-bind="snapping.guideLines"]'), hotkey = doc.getElementById('peekHotkey');

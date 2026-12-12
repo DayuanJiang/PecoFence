@@ -251,7 +251,20 @@ impl Motion {
 
     /// Sets a uniform scale immediately (the resting value before / after [`Motion::scale_to`]).
     pub fn set_scale(&self, v: &Visual, s: f32) {
-        v.set_scale(Vector3::new(s, s, 1.0));
+        self.set_scale_xy(v, s, s);
+    }
+
+    pub fn set_scale_xy(&self, v: &Visual, x: f32, y: f32) {
+        v.set_scale(Vector3::new(x, y, 1.0));
+    }
+
+    /// Clips the plate to a path without affecting its sibling content visuals.
+    pub fn clip_contour(&self, v: &Visual, path: windows_canvas::Path) -> Result<()> {
+        crate::elastic_clip::clip(&self.raw, v, path)
+    }
+
+    pub fn has_contour_clip(&self, v: &Visual) -> bool {
+        crate::elastic_clip::has_clip(v)
     }
 
     pub fn clear_clip(&self, v: &Visual) -> Result<()> {

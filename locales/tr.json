@@ -1257,5 +1257,7 @@
   "此插件在组中的显示方式": "Bu eklentinin gruptaki görünümü",
   "解散分组": "Grubu dağıt",
   "跟随插件组": "Eklenti grubunun ayarını kullan",
-  "默认插件图标颜色": "Varsayılan eklenti simgesi rengi"
+  "默认插件图标颜色": "Varsayılan eklenti simgesi rengi",
+  "果冻碰撞效果": "Jöle çarpışma efekti",
+  "点击或拖动栅栏时显示弹性形变": "Çitlere tıklarken veya onları sürüklerken esnek şekil değişimini göster"
 }

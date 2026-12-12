@@ -569,6 +569,7 @@ pub struct FenceViewState {
     pub(super) live_sample: Option<Rc<Image>>,
     pub(super) chrome_panel: Panel,
     pub(super) content_panel: Panel,
+    pub(super) header_panel: Panel,
     /// Device px from the window's top-left corner to the content panel as last laid out
     /// (`layout_panels`, `sync_rail`): the left tab column's width (0 without one) and the
     /// title row's height (0 beside a left tab column). Client points become content points by
@@ -592,6 +593,10 @@ pub struct FenceViewState {
     pub(super) hosted_viewport: ContainerVisual,
     /// Temporary clip in client pixels while a native ancestor resize awaits group layout.
     pub(super) hosted_clip: Option<RECT>,
+    pub(super) jelly_layer: ContainerVisual,
+    pub(super) steady_content: ContainerVisual,
+    pub(super) jelly: super::jelly::Jelly,
+    pub(super) elastic: super::elastic::Elastic,
     pub(super) anchor: AnchorCell,
     /// Independent of root show/hide fades and content tab/roll transitions.
     pub(super) idle_layer: ContainerVisual,

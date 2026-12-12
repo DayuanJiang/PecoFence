@@ -474,6 +474,82 @@ fn draw_ring(img: &mut Image, pad: i32, w: i32, h: i32, scale: f32, ring: &Selec
     }
 }
 
+#[cfg(test)]
+#[test]
+fn moving_an_elastic_edge_marks_only_the_exterior_strip() {
+    let outline = [
+        [0.0, 0.0],
+        [100.0, 0.0],
+        [100.0, 80.0],
+        [0.0, 80.0],
+        [-4.0, 53.0],
+        [-4.0, 42.0],
+    ];
+    let strips = exterior_strips(&outline, 100, 80, 20);
+    assert_eq!(strips, [[14, 60, 20, 76]]);
+    let mask = outline_mask(&outline, strips[0], 20);
+    assert_eq!(mask[(49 + 20 - 60) * 6 + (18 - 14)], u8::MAX);
+    assert_eq!(mask[0], 0);
+}
+
+fn exterior_strips(points: &[[f32; 2]], w: i32, h: i32, pad: i32) -> Vec<[i32; 4]> {
+    let mut bounds = [[i32::MAX, i32::MAX, i32::MIN, i32::MIN]; 4];
+    for &[x, y] in points {
+        let x_at = x.floor() as i32 + pad;
+        let y_at = y.floor() as i32 + pad;
+        for (rect, outside) in bounds
+            .iter_mut()
+            .zip([x < 0.0, y < 0.0, x > w as f32, y > h as f32])
+        {
+            if outside {
+                rect[0] = rect[0].min(x_at - 2);
+                rect[1] = rect[1].min(y_at - 2);
+                rect[2] = rect[2].max(x_at + 3);
+                rect[3] = rect[3].max(y_at + 3);
+            }
+        }
+    }
+    let [left, top, right, bottom] = bounds;
+    [
+        [left[0], left[1], pad, left[3]],
+        [top[0], top[1], top[2], pad],
+        [pad + w, right[1], right[2], right[3]],
+        [bottom[0], pad + h, bottom[2], bottom[3]],
+    ]
+    .into_iter()
+    .map(|[l, t, r, b]| [l.max(0), t.max(0), r.min(w + 2 * pad), b.min(h + 2 * pad)])
+    .filter(|&[l, t, r, b]| l < r && t < b)
+    .collect()
+}
+
+fn outline_mask(points: &[[f32; 2]], [l, t, r, b]: [i32; 4], pad: i32) -> Vec<u8> {
+    let width = r - l;
+    let mut coverage = vec![0_u8; (width * (b - t)) as usize];
+    let mut crossings = Vec::with_capacity(8);
+    for y in t..b {
+        for sample in [0.25, 0.75] {
+            let at = (y - pad) as f32 + sample;
+            crossings.clear();
+            for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+                if (a[1] > at) != (b[1] > at) {
+                    crossings.push(a[0] + (at - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) + pad as f32);
+                }
+            }
+            crossings.sort_by(f32::total_cmp);
+            for interval in crossings.as_chunks::<2>().0 {
+                let lo = interval[0];
+                let hi = interval[1];
+                for x in (lo.floor() as i32).max(l)..(hi.ceil() as i32).min(r) {
+                    let amount = (hi.min(x as f32 + 1.0) - lo.max(x as f32)).clamp(0.0, 1.0);
+                    let value = &mut coverage[((y - t) * width + x - l) as usize];
+                    *value = value.saturating_add((amount * 127.5).round() as u8);
+                }
+            }
+        }
+    }
+    coverage
+}
+
 /// Renders the shadow bitmap for a body of `w` x `h` pixels, returning the padded image.
 fn render_shadow(w: i32, h: i32, scale: f32, style: &ShadowStyle) -> Image {
     let pad = style.pad_px(scale);
@@ -695,6 +771,13 @@ fn shared_template(dpi: u32, scale: f32, style: &ShadowStyle) -> Rc<ShadowTempla
     })
 }
 
+struct ElasticShadow {
+    key: (i32, i32, u32),
+    base: Image,
+    upload: LayeredImage,
+    dirty: Vec<[i32; 4]>,
+}
+
 pub struct ShadowWindow {
     window: Window,
     style: ShadowStyle,
@@ -716,6 +799,7 @@ pub struct ShadowWindow {
     /// every frame was up to half of what a roll frame's shadow cost.
     keep: Option<i32>,
     canvas: Option<LayeredImage>,
+    elastic: Option<ElasticShadow>,
     /// While `keep` holds: the window keeps the size of the section's whole room and only its
     /// picture changes from frame to frame (`keep_size`); and the window has that size now.
     fixed: Option<i32>,
@@ -824,6 +908,7 @@ impl ShadowWindow {
             cut: None,
             last_cut: None,
             canvas: None,
+            elastic: None,
             fixed: None,
             roomy: false,
         })
@@ -927,8 +1012,7 @@ impl ShadowWindow {
             self.style = style;
             self.template = None;
             self.short = None;
-            self.last = None;
-            self.presented = false;
+            self.invalidate();
         }
     }
 
@@ -937,6 +1021,7 @@ impl ShadowWindow {
     pub fn invalidate(&mut self) {
         self.last = None;
         self.presented = false;
+        self.elastic = None;
     }
 
     /// Constant alpha the shadow is shown with (0 = invisible, 255 = the style's opacity).
@@ -964,6 +1049,139 @@ impl ShadowWindow {
         }
     }
 
+    fn make_bitmap(&mut self, w: i32, h: i32, dpi: u32) -> Image {
+        let scale = dpi.max(96) as f32 / 96.0;
+        let pad = self.style.pad_px(scale);
+        if self.template.as_ref().is_none_or(|(d, _)| *d != dpi) {
+            self.template = Some((dpi, shared_template(dpi, scale, &self.style)));
+        }
+        let tpl = &self.template.as_ref().unwrap().1;
+        let min_body = tpl.min_body();
+        let mut img = if w >= min_body && h >= min_body {
+            tpl.make(w, h)
+        } else if w >= min_body {
+            // Short body (rolled title row, the tail of a roll / expand): a narrow template
+            // for this exact height, stretched sideways — rebuilt only when the height or DPI
+            // changes, so width changes of a rolled fence are memcpy-only.
+            if self
+                .short
+                .as_ref()
+                .is_none_or(|(d, sh, _)| (*d, *sh) != (dpi, h))
+            {
+                self.short = Some((
+                    dpi,
+                    h,
+                    ShadowTemplate::build_for_height(scale, &self.style, h),
+                ));
+            }
+            self.short.as_ref().unwrap().2.make_wide(w)
+        } else {
+            render_shadow(w, h, scale, &self.style)
+        };
+        if let Some(ring) = self.ring {
+            draw_ring(&mut img, pad, w, h, scale, &ring);
+        }
+        img
+    }
+
+    /// The shadow supplies the small pieces of the plate that bulge beyond the
+    /// native client area. Restore the former strips from the ordinary shadow,
+    /// then paint only the new strips into the same DIB.
+    pub fn update_outline(
+        &mut self,
+        body: RECT,
+        dpi: u32,
+        points: &[[f32; 2]],
+        fill: pecofence_render::ColorF,
+        rim: pecofence_render::ColorF,
+    ) -> bool {
+        let scale = dpi.max(96) as f32 / 96.0;
+        let pad = self.style.pad_px(scale);
+        let (w, h) = (body.right - body.left, body.bottom - body.top);
+        if w <= 0 || h <= 0 || self.cut.is_some() {
+            return false;
+        }
+        let dirty = exterior_strips(points, w, h, pad);
+        let key = (w, h, dpi);
+        if dirty.is_empty() && self.elastic.is_none() {
+            return false;
+        }
+        if self
+            .elastic
+            .as_ref()
+            .is_none_or(|overlay| overlay.key != key)
+        {
+            if dirty.is_empty() {
+                return false;
+            }
+            let base = self.make_bitmap(w, h, dpi);
+            let Ok(upload) = LayeredImage::new(base.width as i32, base.height as i32, &base.bgra)
+            else {
+                return false;
+            };
+            self.elastic = Some(ElasticShadow {
+                key,
+                base,
+                upload,
+                dirty: Vec::new(),
+            });
+        }
+        let overlay = self.elastic.as_mut().unwrap();
+        let pitch = overlay.base.width as usize * 4;
+        let pixels = overlay.upload.pixels_mut();
+        for &[l, t, r, b] in &overlay.dirty {
+            for y in t..b {
+                let row = y as usize * pitch;
+                let bytes = row + l as usize * 4..row + r as usize * 4;
+                pixels[bytes.clone()].copy_from_slice(&overlay.base.bgra[bytes]);
+            }
+        }
+        for &[l, t, r, b] in &dirty {
+            let coverage = outline_mask(points, [l, t, r, b], pad);
+            let width = (r - l) as usize;
+            for y in t..b {
+                for x in l..r {
+                    let sample = ((y - t) as usize * width) + (x - l) as usize;
+                    let mask = f32::from(coverage[sample]) / 255.0;
+                    let edge = (mask * (1.0 - mask) * 3.6).min(1.0);
+                    let highlight = if x < pad || y < pad { 0.85 } else { 0.49 };
+                    let a = fill.a * mask;
+                    let glow = rim.a.max(0.57) * edge * highlight;
+                    let i = y as usize * pitch + x as usize * 4;
+                    let alpha = f32::from(overlay.base.bgra[i + 3]) / 255.0;
+                    let channel =
+                        |f: f32, r: f32| (255.0 * (f * a * (1.0 - glow) + r * glow)).round() as u8;
+                    pixels[i..i + 4].copy_from_slice(&[
+                        channel(fill.b, rim.b),
+                        channel(fill.g, rim.g),
+                        channel(fill.r, rim.r),
+                        (255.0 * (glow + (1.0 - glow) * (a + (1.0 - a) * alpha))).round() as u8,
+                    ]);
+                }
+            }
+        }
+        overlay.dirty = dirty;
+        if overlay
+            .upload
+            .present(
+                self.window.hwnd(),
+                body.left - pad,
+                body.top - pad,
+                self.alpha,
+            )
+            .is_err()
+        {
+            self.invalidate();
+            return false;
+        }
+        self.last = Some((body, dpi));
+        self.last_cut = self.cut;
+        self.presented = true;
+        if overlay.dirty.is_empty() {
+            self.elastic = None;
+        }
+        self.elastic.is_some()
+    }
     /// Repositions/redraws the shadow for a fence body rectangle (screen pixels).
     pub fn update(&mut self, body: RECT, dpi: u32) {
         let scale = dpi.max(96) as f32 / 96.0;
@@ -1066,30 +1284,7 @@ impl ShadowWindow {
             }
             return;
         }
-        let mut img = if w >= min_body && h >= min_body {
-            tpl.make(w, h)
-        } else if w >= min_body {
-            // Short body (rolled title row, the tail of a roll / expand): a narrow template
-            // for this exact height, stretched sideways — rebuilt only when the height or DPI
-            // changes, so width changes of a rolled fence are memcpy-only.
-            if self
-                .short
-                .as_ref()
-                .is_none_or(|(d, sh, _)| (*d, *sh) != (dpi, h))
-            {
-                self.short = Some((
-                    dpi,
-                    h,
-                    ShadowTemplate::build_for_height(scale, &self.style, h),
-                ));
-            }
-            self.short.as_ref().unwrap().2.make_wide(w)
-        } else {
-            render_shadow(w, h, scale, &self.style)
-        };
-        if let Some(ring) = self.ring {
-            draw_ring(&mut img, pad, w, h, scale, &ring);
-        }
+        let img = self.make_bitmap(w, h, dpi);
         if pecofence_core::brand::var_os("PECOFENCE_DEBUG_SHADOW").is_some() {
             let mut bmp = Vec::new();
             let (iw, ih) = (img.width as i32, img.height as i32);

@@ -574,7 +574,9 @@ impl FenceViewState {
     pub(super) fn apply_shadow_alpha(&mut self, now: Instant) {
         let a = self.shadow_alpha.value_at(now).clamp(0.0, 1.0)
             * self.plate_alpha
-            * self.idle_fade.value_at(now);
+            * self.idle_fade.value_at(now)
+            * self.jelly.absorption_opacity()
+            * if self.hosted_clip.is_none() { 1.0 } else { 0.0 };
         self.shadow.set_alpha((a * 255.0).round() as u8);
     }
 

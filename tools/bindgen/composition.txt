@@ -10,6 +10,9 @@
     Windows.UI.Composition.ICompositor
     Windows.UI.Composition.ICompositor2
     Windows.UI.Composition.ICompositor4
+    Windows.UI.Composition.ICompositionPathFactory
+    Windows.UI.Composition.ICompositionPathGeometry.put_Path
+    Windows.UI.Composition.ICompositor5.CreatePathGeometry
     Windows.UI.Composition.ICompositor5.CreateRoundedRectangleGeometry
     Windows.UI.Composition.ICompositor6.CreateGeometricClipWithGeometry
     Windows.UI.Composition.ICompositorStatics

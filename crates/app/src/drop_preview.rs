@@ -4,6 +4,7 @@
 //! below the dragged fence (so above the fence it outlines). It fades in and out (83 ms,
 //! `layer_fade`).
 
+use crate::fence_window::jelly::{DragPressure, Jelly};
 use crate::layer_fade::FadingLayer;
 use pecofence_platform::frameclock::FrameClock;
 use pecofence_platform::layered::LayeredImage;
@@ -148,13 +149,14 @@ struct DraggedTile {
     icon: Rc<pecofence_render::Image>,
     at: (i32, i32),
     image: Option<([i32; 6], LayeredImage)>,
+    jelly: Jelly,
     last_frame: Instant,
 }
 
 impl DraggedTile {
     fn paint(&mut self, window: &window::Window, alpha: u8) -> Result<()> {
         let (w, h) = (self.icon.width, self.icon.height);
-        let ([px, py], [sx, sy], [left, top, right, bottom]) = ([0f32; 2], [1f32; 2], [0f32; 4]);
+        let ([px, py], [sx, sy], [left, top, right, bottom]) = self.jelly.pose(w as f32, h as f32);
         let w_scaled = (sx * w as f32).round().max(1.0) as i32;
         let h_scaled = (sy * h as f32).round().max(1.0) as i32;
         let x0 = ((left * sx).round() as i32).min(w_scaled - 1);
@@ -356,17 +358,30 @@ impl DropPreview {
             icon,
             at,
             image: None,
+            jelly: Jelly::default(),
             last_frame: Instant::now(),
         });
         let _ = desktop::insert_above(self.layer.window().hwnd(), source);
         self.layer.show();
     }
 
-    pub fn move_tile(&mut self, at: (i32, i32)) -> bool {
+    pub(crate) fn reset_tile_jelly(&mut self) {
+        if let Some(tile) = self.tile.as_mut() {
+            tile.jelly = Jelly::default();
+            let _ = tile.paint(self.layer.window(), self.layer.alpha());
+        }
+    }
+
+    pub fn move_tile(&mut self, at: (i32, i32), pressure: Option<DragPressure>) -> bool {
         let Some(tile) = self.tile.as_mut() else {
             return false;
         };
         tile.at = at;
+        if let Some(pressure) = pressure {
+            tile.jelly.set_drag(pressure);
+        } else {
+            tile.jelly = Jelly::default();
+        }
         let _ = tile.paint(self.layer.window(), self.layer.alpha());
         true
     }
@@ -389,7 +404,7 @@ impl DropPreview {
         if let Some(tile) = self.tile.as_mut() {
             let seconds = now.saturating_duration_since(tile.last_frame).as_secs_f32();
             tile.last_frame = now;
-            let moving = false;
+            let moving = tile.jelly.step(seconds);
             let _ = tile.paint(self.layer.window(), self.layer.alpha());
             return fading || moving;
         }

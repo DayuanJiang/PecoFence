@@ -1257,5 +1257,7 @@
   "分组成员": "Gruppenmitglieder",
   "不同设置": "Gemischt",
   "分组 {0}": "Gruppe {0}",
-  "已应用到 {0} 个栅栏": "Auf {0} Bereiche angewendet"
+  "已应用到 {0} 个栅栏": "Auf {0} Bereiche angewendet",
+  "果冻碰撞效果": "Elastischer Kollisionseffekt",
+  "点击或拖动栅栏时显示弹性形变": "Elastische Verformung beim Klicken oder Ziehen von Zäunen anzeigen"
 }

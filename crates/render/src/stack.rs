@@ -282,6 +282,35 @@ impl RenderStack {
         ))
     }
 
+    pub fn contour_path(&self, points: &[[f32; 2]], scale: f32) -> Result<windows_canvas::Path> {
+        windows_canvas::PathBuilder::new(&self.gpu.borrow().device)?.polygon(
+            points
+                .iter()
+                .map(|p| windows_numerics::Vector2::new(p[0] * scale, p[1] * scale)),
+        )
+    }
+
+    pub(crate) fn contour_ring(
+        &self,
+        outside: &[[f32; 2]],
+        inside: &[[f32; 2]],
+        scale: f32,
+    ) -> Result<windows_canvas::Path> {
+        let gpu = self.gpu.borrow();
+        let builder = windows_canvas::PathBuilder::new(&gpu.device)?;
+        let to_dip =
+            |point: &[f32; 2]| windows_numerics::Vector2::new(point[0] * scale, point[1] * scale);
+        let mut outer = outside.iter().map(to_dip);
+        let mut inner = inside.iter().rev().map(to_dip);
+        let start = outer.next().unwrap_or_default();
+        let figure = outer.fold(builder.begin(start), |path, p| path.line_to(p));
+        let start = inner.next().unwrap_or_default();
+        inner
+            .fold(figure.close().begin(start), |path, p| path.line_to(p))
+            .close()
+            .build()
+    }
+
     /// The current composition graphics device (allocates drawing surfaces).
     pub fn graphics(&self) -> CompositionGraphicsDevice {
         self.gpu.borrow().graphics.clone()
