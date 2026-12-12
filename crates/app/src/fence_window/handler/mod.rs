@@ -86,6 +86,20 @@ pub(in crate::fence_window) fn hover_select_mode(
 /// Opens `ids` as Enter does: a lone folder in a fence that navigates folders opens in place,
 /// anything else is launched.
 pub(super) fn open_items(v: &FenceViewState, queue: &CommandQueue, ids: Vec<ItemId>) {
+    let ids: Vec<_> = ids
+        .into_iter()
+        .filter(|&id| {
+            if v.items
+                .iter()
+                .any(|item| item.id == id && item.widget.is_some())
+            {
+                queue.push(Command::OpenWidget(id));
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
     let folder = (v.navigate_folders && ids.len() == 1)
         .then(|| {
             v.items
@@ -185,6 +199,23 @@ pub(super) fn finish_drag_cancel(
         }
         DragCancel::Tab => {}
     }
+}
+
+fn cancel_widget_drag(h: &HandlerCtx, hwnd: HWND) -> bool {
+    let dragged = h
+        .view
+        .borrow_mut()
+        .as_mut()
+        .and_then(|v| v.widget_drag.take());
+    if dragged.is_none() {
+        return false;
+    }
+    hotkey::unregister(hwnd, HOTKEY_WIDGET_ESC);
+    hide_drag_feedback(&h.behavior);
+    if window::get_capture() == hwnd {
+        window::release_capture();
+    }
+    true
 }
 
 /// The scale (DPI) of the monitor the middle of `rect` is on.
@@ -516,6 +547,10 @@ impl FenceWindow {
                     msg::WM_EXITSIZEMOVE => nc::on_exitsizemove(h, hwnd, wparam, lparam),
                     msg::WM_HOTKEY if wparam as i32 == HOTKEY_MOVE_ESC => {
                         nc::on_hotkey_move_esc(h, hwnd, wparam, lparam)
+                    }
+                    msg::WM_HOTKEY if wparam as i32 == HOTKEY_WIDGET_ESC => {
+                        cancel_widget_drag(h, hwnd);
+                        Some(0)
                     }
                     msg::WM_TIMER if wparam == TIMER_MOVE_RBUTTON => {
                         nc::on_timer_move_rbutton(h, hwnd, wparam, lparam)

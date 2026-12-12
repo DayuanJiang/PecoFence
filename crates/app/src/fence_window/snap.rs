@@ -434,6 +434,56 @@ pub(super) fn pass_through(hwnd: HWND) -> bool {
             ))
 }
 
+pub(super) fn widget_drop_feedback(
+    behavior: &Behavior,
+    source: HWND,
+    target: Option<HWND>,
+    radius: f32,
+    at: (i32, i32),
+) {
+    let carried = behavior
+        .drop_preview
+        .try_borrow()
+        .ok()
+        .and_then(|preview| preview.as_ref()?.tile_rect(at));
+    let (target, point) = match carried {
+        Some(rect) if target.is_none() => edge_contact(behavior, None, Some(source), &rect, at),
+        _ => (target, at),
+    };
+    let receiver =
+        target.map(|hwnd| grouping_visual_target(&behavior.widget_windows.borrow(), hwnd));
+    // Keep the same edge hysteresis even with no animated tile.
+    if let Ok(mut preview) = behavior.drop_preview.try_borrow_mut()
+        && let Some(preview) = preview.as_mut()
+    {
+        if preview.move_tile(at) {
+            return;
+        }
+        if let Some(hwnd) = target {
+            let target_radius = behavior
+                .fence_views
+                .borrow()
+                .get(&(hwnd.0 as isize))
+                .and_then(|weak| weak.upgrade())
+                .and_then(|view| {
+                    view.try_borrow()
+                        .ok()?
+                        .as_ref()
+                        .map(|v| v.theme.corner_radius)
+                })
+                .unwrap_or(radius);
+            preview.show_at(
+                window::window_rect(hwnd),
+                monitors::dpi_for_window(hwnd),
+                target_radius,
+                source,
+            );
+        } else {
+            preview.hide();
+        }
+    }
+}
+
 fn title_drag_merge(
     view: &ViewCell,
     behavior: &Behavior,

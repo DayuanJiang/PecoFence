@@ -313,7 +313,7 @@ impl App {
             })
             .collect();
         let matched = started.elapsed();
-        let views: Vec<ItemView> = kept
+        let mut views: Vec<ItemView> = kept
             .into_iter()
             .map(|it| {
                 let path = PathBuf::from(it.path().unwrap_or(""));
@@ -330,6 +330,33 @@ impl App {
                 )
             })
             .collect();
+        views.extend(fence.widgets.iter().filter_map(|&id| {
+            let widget = self.state.fence(id)?;
+            if widget.widget_display_in(fence) != pecofence_core::WidgetDisplay::Icons {
+                return None;
+            }
+            if filter
+                .as_ref()
+                .is_some_and(|q| !widget.title.to_lowercase().contains(&q.to_lowercase()))
+            {
+                return None;
+            }
+            let mut item = ItemView::new(
+                id,
+                PathBuf::new(),
+                widget.title.clone(),
+                false,
+                pecofence_core::IconKey::ByExt(String::new()),
+                true,
+                0,
+                0,
+            );
+            item.widget = Some(crate::fence_window::WidgetTile {
+                rgb: widget.widget_icon_rgb,
+                icon: self.widget_icon(id),
+            });
+            Some(item)
+        }));
         // What a list of thousands costs before the window gets it, part by part.
         if total >= 500 {
             let ms = crate::share_log::millis;

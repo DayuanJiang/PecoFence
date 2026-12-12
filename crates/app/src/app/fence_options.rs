@@ -223,6 +223,7 @@ pub(super) enum FenceProp {
     /// 自由摆放 (the inbox only; acts while it is arranged like the desktop).
     FreePlacement(bool),
     Layout(ViewLayout),
+    WidgetDisplay(pecofence_core::WidgetDisplay),
     Sort(SortMode),
     Reverse(bool),
     GroupByDate(bool),
@@ -295,6 +296,11 @@ pub(super) fn parse_fence_prop(
     let as_bool = || value.as_bool().ok_or_else(|| bad(&["true", "false"]));
     let as_str = |allowed: &[&str]| value.as_str().ok_or_else(|| bad(allowed));
     Ok(match prop {
+        "widgetDisplay" => FenceProp::WidgetDisplay(match value.as_str() {
+            Some("icons") => pecofence_core::WidgetDisplay::Icons,
+            Some("expanded") => pecofence_core::WidgetDisplay::Expanded,
+            _ => return Err(bad(&["icons", "expanded"])),
+        }),
         "title" => {
             let title = as_str(&["<non-empty string>"])?;
             FenceProp::Title(super::ipc::checked_name("title", title)?)
@@ -1092,6 +1098,17 @@ impl App {
         options["fenceSpacing"] = serde_json::json!(h.fence_spacing);
         options["resolvedSpacing"] =
             serde_json::json!({"gap":resolved.gap,"padding":resolved.padding.unwrap_or([8.;4])});
+        options["widgetHost"] = serde_json::json!(super::desktop_widgets::accepts_widgets(f));
+        options["widgetDisplay"] = serde_json::json!(f.widget_display);
+        options["widgetDisplayOverride"] = serde_json::json!(f.widget_display_override);
+        options["widgetIconColor"] = serde_json::json!(f.widget_icon_rgb.map(hex));
+        options["widgetTile"] = serde_json::json!(
+            self.state
+                .config
+                .scripts
+                .get(&f.id)
+                .is_some_and(|spec| spec.path.starts_with("plugin:"))
+        );
         options
     }
 
@@ -1155,7 +1172,54 @@ impl App {
             return;
         };
         let value = v.get("value").cloned().unwrap_or(serde_json::Value::Null);
-        if prop == "dockTop" {
+        if prop == "widgetDisplayOverride" {
+            let Ok(display) =
+                serde_json::from_value::<Option<pecofence_core::WidgetDisplay>>(value)
+            else {
+                return;
+            };
+            if !self.is_desktop_widget(fence) {
+                return;
+            }
+            if let Some(target) = self.state.fence_mut(fence) {
+                target.widget_display_override = display;
+                self.state.mark_dirty();
+                self.schedule_save();
+                if let Some(parent) = self.widget_parent(fence) {
+                    self.refresh_fence(parent);
+                    self.sync_widget_windows();
+                    self.sync_light();
+                }
+            }
+        } else if prop == "widgetIconColor" {
+            if !self
+                .state
+                .config
+                .scripts
+                .get(&fence)
+                .is_some_and(|spec| spec.path.starts_with("plugin:"))
+            {
+                return;
+            }
+            let rgb = match value.as_str() {
+                Some(s) => {
+                    let Some(rgb) = parse_hex(s.strip_prefix('#').unwrap_or(s)) else {
+                        return;
+                    };
+                    Some(rgb)
+                }
+                None if value.is_null() => None,
+                None => return,
+            };
+            if let Some(target) = self.state.fence_mut(fence) {
+                target.widget_icon_rgb = rgb;
+                self.state.mark_dirty();
+                self.schedule_save();
+                if let Some(parent) = self.widget_parent(fence) {
+                    self.refresh_fence(parent);
+                }
+            }
+        } else if prop == "dockTop" {
             // An action, not a property (the CLI has `fences.dockTop`); the page still sends
             // it through `setFence`.
             self.dock_to_top(self.state.host_of(fence));
@@ -1197,6 +1261,7 @@ impl App {
             "titleOnHover",
             "textSize",
             "layout",
+            "widgetDisplay",
             "sort",
             "reverse",
             "foldersFirst",
@@ -1241,6 +1306,7 @@ impl App {
             .map(|id| (*id, self.saved_rect(*id)))
             .collect();
         let (mut changed, mut skipped) = (0, 0);
+        let mut widget_display_changed = false;
         let mut fences = std::collections::HashSet::new();
         self.fits_at_once = true;
         for c in changes.into_iter().flatten() {
@@ -1260,8 +1326,11 @@ impl App {
             };
             match parse_fence_prop(prop, &value) {
                 Ok(p) if !(is_tool && p.is_about_icons()) => {
+                    let widget_display =
+                        matches!(p, FenceProp::WidgetDisplay(_) | FenceProp::FenceSpacing(_));
                     if self.apply_fence_prop(fence, p) {
                         changed += 1;
+                        widget_display_changed |= widget_display;
                     }
                     fences.insert(fence);
                     // As after one change of the CLI: the fences below make room for this one
@@ -1292,6 +1361,10 @@ impl App {
                 .filter_map(|(id, before)| Some((id, before?, self.saved_rect(id)?)))
                 .collect();
         }
+        if widget_display_changed {
+            self.sync_widget_windows();
+            self.sync_light();
+        }
         tracing::info!(
             what,
             fences = fences.len(),
@@ -1315,6 +1388,22 @@ impl App {
             self.state.fence(host).cloned(),
         );
         match prop {
+            FenceProp::WidgetDisplay(display) => {
+                let Some(target) = self.state.fence_mut(fence).filter(|f| {
+                    super::desktop_widgets::accepts_widgets(f) && f.widget_display != display
+                }) else {
+                    return false;
+                };
+                target.widget_display = display;
+                self.state.mark_dirty();
+                self.schedule_save();
+                self.refresh_fence(fence);
+                if !self.fits_at_once {
+                    self.sync_widget_windows();
+                    self.sync_light();
+                }
+                return true;
+            }
             // Tool data lives beside the fence (`Config::notes`, `Config::scripts`).
             FenceProp::NoteText(text) => {
                 let changed = self.state.set_note_text(fence, &text);

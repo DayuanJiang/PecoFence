@@ -506,7 +506,9 @@ pub(super) fn on_lbuttondown(
                     collapse_on_up: press.collapse_on_up,
                     was_sole_selected: press.was_sole_selected && had_keyboard && !quick,
                     deselect_on_up: press.deselect_on_up,
-                    open_on_up: h.behavior.single_click.get() && !ctrl && !shift,
+                    open_on_up: (v.items[i].widget.is_some() || h.behavior.single_click.get())
+                        && !ctrl
+                        && !shift,
                 });
                 v.pressed = Some(PressTarget::Item(i));
                 v.press_inside = true;
@@ -606,6 +608,28 @@ pub(super) fn on_lbuttonup(
         return Some(0);
     }
     let release = window::client_to_screen(hwnd, pecofence_platform::POINT { x, y });
+    let widget = view
+        .borrow_mut()
+        .as_mut()
+        .and_then(|v| v.widget_drag.take());
+    if let Some(widget) = widget {
+        hotkey::unregister(hwnd, HOTKEY_WIDGET_ESC);
+        let at = (release.x, release.y);
+        hide_drag_feedback(&h.behavior);
+        if window::get_capture() == hwnd {
+            let target = widget_drop_target(&h.behavior, &h.anchor, None, at, true);
+            window::release_capture();
+            if target != WidgetDropTarget::Blocked {
+                queue.push(Command::DropWidget {
+                    widget,
+                    target,
+                    at,
+                    start: None,
+                });
+            }
+        }
+        return Some(0);
+    }
     flush_window_drag(view, hwnd, Instant::now(), Some((release.x, release.y)));
     let remote = view.borrow_mut().as_mut().and_then(|v| {
         v.detach_pending = false;
@@ -949,6 +973,10 @@ pub(super) fn on_capturechanged(
     let mut guard = view.borrow_mut();
     if let Some(v) = guard.as_mut() {
         v.drag = None;
+        if v.widget_drag.take().is_some() {
+            hotkey::unregister(hwnd, HOTKEY_WIDGET_ESC);
+            hide_drag_feedback(&h.behavior);
+        }
         v.slider_drag = None;
         v.click_pending = None;
         v.rbutton_press = None;
@@ -1130,7 +1158,7 @@ pub(super) fn on_lbuttondblclk(
                         && v.navigated_at.is_some_and(|shown| shown >= at)
                 });
             // With single-click open the first click of the pair opened it already.
-            if h.behavior.single_click.get() {
+            if item.widget.is_some() || h.behavior.single_click.get() {
             } else if unseen {
                 tracing::debug!(
                     fence = %fence_id,
@@ -1183,6 +1211,9 @@ pub(super) fn on_rbuttondown(
     lparam: isize,
 ) -> Option<isize> {
     let HandlerCtx { view, queue, .. } = h;
+    if cancel_widget_drag(h, hwnd) {
+        return Some(0);
+    }
     if h.in_size_move.get() {
         // A title drag in the system move loop: the right button cancels it (as it does the
         // Liquid Glass drag below); the release finds no press and opens no menu.

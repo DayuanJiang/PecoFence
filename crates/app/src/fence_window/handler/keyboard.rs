@@ -325,11 +325,29 @@ pub(super) fn on_keydown(
             }
         }
         k if k == msg::VK_ESCAPE => {
+            if v.widget_drag.is_some() {
+                drop(guard);
+                cancel_widget_drag(h, hwnd);
+                return Some(0);
+            }
             // During a tab drag / tear-off Esc only cancels the drag (an OLE
             // drag's Esc leaves the selection alone too).
             if let Some(c) = v.cancel_tab_or_remote_drag() {
                 drop(guard);
                 finish_drag_cancel(c, &h.view, queue, &h.behavior);
+                return Some(0);
+            }
+            let popup = {
+                let windows = h.behavior.widget_windows.borrow();
+                let open = h.behavior.widget_popups.borrow();
+                open.iter().rev().copied().find(|&id| {
+                    windows.iter().any(|(&key, entry)| {
+                        entry.fence == id && (key == hwnd.0 as isize || entry.parent == Some(hwnd))
+                    })
+                })
+            };
+            if let Some(id) = popup {
+                queue.push(Command::CloseWidgetPopup(id));
                 return Some(0);
             }
             // A to-do dragged in a note goes back to its place.

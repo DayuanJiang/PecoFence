@@ -1,6 +1,45 @@
 use super::*;
 use crate::drag_guides::GuideLine;
 
+#[test]
+fn corner_radius_shapes_only_generated_widget_icons() {
+    let mut item = ItemView::new(
+        ItemId::new_v4(),
+        PathBuf::new(),
+        String::new(),
+        false,
+        IconKey::ByExt(String::new()),
+        true,
+        0,
+        0,
+    );
+    let rgb = [10, 80, 160];
+    item.widget = Some(WidgetTile {
+        rgb: None,
+        icon: None,
+    });
+    let mut opaque = vec![];
+    for radius in [0.0, 8.0, 16.0, 32.0] {
+        item.apply_widget_icon(48, rgb, radius);
+        let icon = item.icon.as_ref().unwrap();
+        opaque.push(
+            icon.bgra
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] == 255)
+                .count(),
+        );
+    }
+    assert_eq!(opaque[0], 48 * 48);
+    assert!(opaque.windows(2).all(|pair| pair[0] > pair[1]));
+
+    let asset = Rc::new(Image::solid(48, 48, rgb));
+    item.widget.as_mut().unwrap().icon = Some(("test".into(), asset.clone()));
+    item.apply_widget_icon(48, rgb, 32.0);
+    assert_eq!(item.icon.as_ref().unwrap().bgra, asset.bgra);
+}
+
 /// A fence that scrolls keeps the strip along its right edge for the thumb: plates end 8 DIPs
 /// before the edge and the rows' columns stay 4 inside their plate; a fence that shows
 /// everything uses its whole width. An icon's name keeps 8 DIPs beside it, 3 in the wider box.

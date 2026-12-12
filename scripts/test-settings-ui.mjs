@@ -174,6 +174,7 @@ function bridge() {
           else if (message.prop === 'portalTitleIcon') (fence.portal || fence.smart).titleIcon = message.value;
           // 在哪个虚拟桌面显示: `all` or one desktop's id, kept as the list of ids.
           else if (message.prop === 'virtualDesktops') fence.virtualDesktops = message.value === 'all' ? [] : [message.value];
+          else if (message.prop === 'widgetIconColor') fence.widgetIconColor = message.value?.slice(1).toUpperCase() || null;
           else if (message.prop !== 'dockTop') fence[message.prop] = message.value;
           if (message.prop === 'spacingPx') fence.spacing = message.value <= -8 ? 'compact' : message.value >= 12 ? 'loose' : 'normal';
         }
@@ -1375,6 +1376,89 @@ async function runTests() {
     change(doc, 'cornerPreset', '0'); await settle();
     assert([a, desktop, b].every(f => f.cornerRadius === 0), 'All missed a fence');
     assert(preset.value === '0', 'All did not show its shared override');
+  });
+  await test('All and a settings group edit only eligible plugin hosts and support undo', async () => {
+    doc = await reset();
+    const win = frame.contentWindow;
+    const [a, b, plugin] = win.testState.fences;
+    Object.assign(a, { widgetHost: true, widgetDisplay: 'icons' });
+    Object.assign(b, { widgetHost: true, widgetDisplay: 'expanded' });
+    Object.assign(plugin, { widgetTile: true, widgetDisplayOverride: 'icons' });
+    win.testState.fenceOrder = [{ kind: 'group', id: 'my-group', title: 'My group', members: [a.id, plugin.id] }];
+    win.testRefresh(); await settle();
+    doc.querySelector('[data-page=fences]').click();
+    change(doc, 'fenceSel', 'all');
+    const display = doc.querySelector('[data-fence=widgetDisplay]');
+    const edit = value => {
+      display.value = value;
+      display.dispatchEvent(new win.Event('change', { bubbles: true }));
+    };
+    const batch = () => win.testMessages.filter(m => m.type === 'setFences').at(-1);
+    assert(!display.closest('.card').hidden && display.value === '__mixed', 'All did not show mixed plugin display');
+    edit('icons'); await settle();
+    assert(batch().changes.length === 1 && batch().changes[0].id === b.id && batch().changes[0].prop === 'widgetDisplay', 'All wrote outside the eligible changed hosts');
+    doc.getElementById('toastUndo').click(); await settle();
+    assert(display.value === '__mixed', 'Undo failed to restore mixed plugin display');
+    change(doc, 'fenceSel', 'my-group');
+    assert(display.value === 'icons' && !display.closest('.card').classList.contains('scope-hidden'), 'Settings group hid plugin display');
+    edit('expanded'); await settle();
+    assert(batch().changes.length === 1 && batch().changes[0].id === a.id, 'Settings group changed an unrelated fence');
+    assert(plugin.widgetDisplayOverride === 'icons', 'Batch edit overwrote a plugin override');
+  });
+  await test('Plugin display and fallback color apply to the selected fence', async () => {
+    doc = await reset();
+    const win = frame.contentWindow;
+    Object.assign(win.testState.fences[0], {widgetHost: true, widgetDisplay: 'icons'});
+    Object.assign(win.testState.fences[1], {widgetTile: true, widgetIconColor: null});
+    win.testRefresh();
+    await settle();
+    doc.querySelector('[data-page=fences]').click();
+    change(doc, 'fenceSel', 'fence-a');
+    const display = doc.querySelector('[data-fence=widgetDisplay]');
+    assert(!display.closest('.card').hidden && display.value === 'icons', 'The host did not offer icon mode');
+    assert(doc.getElementById('fenceWidgetColor').hidden, 'A host was offered the color of its plugin instances');
+    display.value = 'expanded';
+    display.dispatchEvent(new win.Event('change', {bubbles: true}));
+    await settle();
+    const edits = () => win.testMessages.filter(m => m.type === 'setFence').at(-1);
+    assert(edits().id === 'fence-a' && edits().prop === 'widgetDisplay' && edits().value === 'expanded', 'Expanded mode was sent to the wrong fence');
+    change(doc, 'fenceSel', 'fence-b');
+    assert(display.closest('.card').hidden, 'A plugin instance was offered host display controls');
+    assert(!doc.getElementById('fenceWidgetColor').hidden, 'A plugin instance has no fallback color control');
+    change(doc, 'widgetColorPicker', '#27b5a0');
+    await settle();
+    assert(edits().id === 'fence-b' && edits().prop === 'widgetIconColor' && edits().value === '#27b5a0', 'Color was sent to the wrong fence');
+    doc.getElementById('widgetColorReset').click();
+    assert(edits().value === null, 'Following the system should clear the custom color');
+  });
+  await test('Grouped plugin instances choose their own display or inherit the group', async () => {
+    doc = await reset();
+    const win = frame.contentWindow;
+    const [group, first, second] = win.testState.fences;
+    Object.assign(group, { widgetHost: true, widgetDisplay: 'icons' });
+    Object.assign(first, { widgetTile: true, widgetDisplayOverride: null });
+    Object.assign(second, { widgetTile: true, widgetDisplayOverride: 'icons' });
+    win.testRefresh(); await settle();
+    doc.querySelector('[data-page=fences]').click();
+    const control = doc.querySelector('[data-fence=widgetDisplayOverride]');
+    const edits = () => win.testMessages.filter(m => m.type === 'setFence').at(-1);
+    const select = async value => {
+      control.value = value;
+      control.dispatchEvent(new win.Event('change', { bubbles: true }));
+      await settle();
+    };
+    change(doc, 'fenceSel', group.id);
+    assert(control.closest('.card').hidden, 'A host showed individual presentation controls');
+    change(doc, 'fenceSel', first.id);
+    assert(!control.closest('.card').hidden && control.value === '', 'An older instance should inherit');
+    await select('expanded');
+    assert(edits().id === first.id && edits().prop === 'widgetDisplayOverride' && edits().value === 'expanded', 'Wrong instance or presentation');
+    change(doc, 'fenceSel', second.id);
+    assert(control.value === 'icons', 'Changing one instance changed the other');
+    change(doc, 'fenceSel', first.id);
+    assert(control.value === 'expanded', 'Reselecting lost the override');
+    await select('');
+    assert(edits().id === first.id && edits().value === null && group.widgetDisplay === 'icons', 'Inheritance did not clear only the override');
   });
   await test('Fence cards group only on release and discard cancelled gestures', async () => {
     doc = await reset();

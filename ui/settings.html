@@ -966,6 +966,12 @@
       <div class="card"><div class="l"><span class="ic">&#xE8AC;</span><div><div class="t">栅栏名称</div></div></div>
         <input type="text" id="fenceTitle" data-fence="title" maxlength="120"></div>
       <div class="card" id="fenceAutoHeight"><div class="l"><span class="ic">&#xE745;</span><div><div class="t">自动高度</div><div class="s">高度跟随内容行数，内容增减时平滑过渡</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="autoHeight"></div></div>
+      <div class="card" id="fenceWidgetDisplay" hidden><div class="l"><span class="ic">&#xE74C;</span><div><div class="t">插件显示方式</div></div></div>
+        <select data-fence="widgetDisplay"><option value="icons">图标</option><option value="expanded">在栅栏中展开</option></select></div>
+      <div class="card" id="fenceWidgetDisplayOverride" hidden><div class="l"><span class="ic">&#xE74C;</span><div><div class="t">此插件在组中的显示方式</div></div></div>
+        <select data-fence="widgetDisplayOverride"><option value="">跟随插件组</option><option value="icons">图标</option><option value="expanded">在栅栏中展开</option></select></div>
+      <div class="card" id="fenceWidgetColor" hidden><div class="l"><span class="ic">&#xE790;</span><div><div class="t">默认插件图标颜色</div></div></div>
+        <div class="actions"><input type="color" id="widgetColorPicker"><button id="widgetColorReset">跟随系统</button></div></div>
       <div id="fenceSmartGroup">
       <h3>搜索条件</h3>
       <div class="card" id="smartSummaryCard"><div class="l"><span class="ic">&#xE721;</span><div><div class="t" id="smartSummary"></div><div class="s keep" id="smartStatus"></div></div></div>
@@ -3074,6 +3080,9 @@
     body.dataset.scope = f ? 'single' : 'batch';
     renderCornerRadius(f ? [f] : scope, !!f);
     renderFenceSpacing(f ? [f] : scope, !!f);
+    reveal(document.getElementById('fenceWidgetDisplay'), !!f?.widgetHost);
+    reveal(document.getElementById('fenceWidgetDisplayOverride'), !!f?.widgetTile);
+    reveal(document.getElementById('fenceWidgetColor'), !!f?.widgetTile);
     document.getElementById('fenceHostNote').style.display = f && (f.host || f.tabbed) ? '' : 'none';
     if (!f) {
       if (scope.length) renderBatchFenceOptions(scope);
@@ -3082,6 +3091,11 @@
     }
     for (const card of body.querySelectorAll('.scope-hidden')) card.classList.remove('scope-hidden');
     for (const marker of body.querySelectorAll('.fence-mixed-indicator')) marker.remove();
+    const widgetColor = document.getElementById('widgetColorPicker');
+    widgetColor.setAttribute('aria-label', t("默认插件图标颜色"));
+    widgetColor.value = f.widgetIconColor ? '#' + f.widgetIconColor : state.accent || '#60cdff';
+    widgetColor.onchange = () => setFence(f.id, 'widgetIconColor', widgetColor.value);
+    document.getElementById('widgetColorReset').onclick = () => setFence(f.id, 'widgetIconColor', null);
     document.getElementById('fenceHostNote').textContent = f.host
       ? tf("这是“{0}”中的一个标签页，外观、锁定和自动高度对整组标签页生效", f.host)
       : t("外观、锁定和自动高度对整组标签页生效");
@@ -3140,7 +3154,7 @@
         if (prop === 'titleColor') { ensureOption(el, /^[0-9A-F]{6}$/i.test(value) ? value : '', t("自定义 #") + value); el.querySelector('[value=tint]').disabled = !f.tint; el.closest('.card').querySelector('.s').hidden = !!f.tint; }
         el.value = value;
         el.onchange = () => {
-          const nullable = prop === 'tint' || prop === 'tabColor';
+          const nullable = prop === 'tint' || prop === 'tabColor' || prop === 'widgetDisplayOverride';
           setFence(f.id, prop, prop === 'labelLines' ? Number(el.value) : nullable ? (el.value || null) : el.value);
         };
       } else if (fenceSliders.has(el)) {
@@ -3181,6 +3195,7 @@
     return group ? fences.filter(f => group.members.includes(windowOfFence(f))) : fences.filter(f => f.id === fenceSel);
   }
   function batchFenceTargets(scope, prop) {
+    if (prop === 'widgetDisplay') return scope.filter(f => f.widgetHost);
     const layout = LAYOUT_PROPS.includes(prop);
     if (!layout && prop !== 'fenceSpacing' && !LOOKS_PROPS.includes(prop)) return [];
     const eligible = scope.filter(f => (prop === 'cornerRadius' || prop === 'fenceSpacing' || !desktopIconsFence(f)) && (!layout || !f.tool)

@@ -24,6 +24,7 @@ pub struct DropPreview {
     /// Size, DPI and corner radius of the presented outline; a pure move only repositions the
     /// window.
     last: Option<(i32, i32, u32, f32)>,
+    tile: Option<DraggedTile>,
     structure: Option<StructurePreview>,
 }
 
@@ -143,6 +144,50 @@ impl StructurePreview {
     }
 }
 
+struct DraggedTile {
+    icon: Rc<pecofence_render::Image>,
+    at: (i32, i32),
+    image: Option<([i32; 6], LayeredImage)>,
+    last_frame: Instant,
+}
+
+impl DraggedTile {
+    fn paint(&mut self, window: &window::Window, alpha: u8) -> Result<()> {
+        let (w, h) = (self.icon.width, self.icon.height);
+        let ([px, py], [sx, sy], [left, top, right, bottom]) = ([0f32; 2], [1f32; 2], [0f32; 4]);
+        let w_scaled = (sx * w as f32).round().max(1.0) as i32;
+        let h_scaled = (sy * h as f32).round().max(1.0) as i32;
+        let x0 = ((left * sx).round() as i32).min(w_scaled - 1);
+        let y0 = ((top * sy).round() as i32).min(h_scaled - 1);
+        let x1 = (w_scaled - (right * sx).round() as i32).max(x0 + 1);
+        let y1 = (h_scaled - (bottom * sy).round() as i32).max(y0 + 1);
+        let key = [w_scaled, h_scaled, x0, y0, x1, y1];
+        if self.image.as_ref().is_none_or(|(cached, _)| *cached != key) {
+            let mut pixels = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 4) as usize);
+            for y in y0 as u32..y1 as u32 {
+                for x in x0 as u32..x1 as u32 {
+                    let pixel =
+                        (y * h / h_scaled as u32 * w + x * w / w_scaled as u32) as usize * 4;
+                    pixels.extend_from_slice(&self.icon.bgra[pixel..pixel + 4]);
+                }
+            }
+            self.image = Some((key, LayeredImage::new(x1 - x0, y1 - y0, &pixels)?));
+        }
+        if let Some((_, image)) = &self.image {
+            image.present(
+                window.hwnd(),
+                self.at.0 - w as i32 / 2 + (px * (1.0 - sx)).round() as i32 + x0,
+                self.at.1 - h as i32 / 2 + (py * (1.0 - sy)).round() as i32 + y0,
+                alpha,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Premultiplied BGRA outline for a `w` x `h` px rectangle with `radius_dip` corners (the
+/// fences' own): a light wash, a white 2 DIP stroke and a dark 1 DIP hairline outside it,
+/// readable on light and dark wallpapers.
 fn render(w: i32, h: i32, scale: f32, radius_dip: f32) -> Vec<u8> {
     let radius = (radius_dip * scale).min(w.min(h) as f32 * 0.5);
     let stroke = 2.0 * scale;
@@ -191,6 +236,7 @@ impl DropPreview {
             _class: class,
             layer,
             last: None,
+            tile: None,
             structure: None,
         })
     }
@@ -293,7 +339,7 @@ impl DropPreview {
 
     pub fn hide(&mut self) {
         let structure = self.structure.take().is_some();
-        if structure {
+        if self.tile.take().is_some() || structure {
             self.last = None;
         }
         if structure {
@@ -303,10 +349,53 @@ impl DropPreview {
         }
     }
 
+    pub fn start_tile(&mut self, icon: Rc<pecofence_render::Image>, source: HWND, at: (i32, i32)) {
+        self.last = None;
+        self.structure = None;
+        self.tile = Some(DraggedTile {
+            icon,
+            at,
+            image: None,
+            last_frame: Instant::now(),
+        });
+        let _ = desktop::insert_above(self.layer.window().hwnd(), source);
+        self.layer.show();
+    }
+
+    pub fn move_tile(&mut self, at: (i32, i32)) -> bool {
+        let Some(tile) = self.tile.as_mut() else {
+            return false;
+        };
+        tile.at = at;
+        let _ = tile.paint(self.layer.window(), self.layer.alpha());
+        true
+    }
+
+    pub fn tile_rect(&self, at: (i32, i32)) -> Option<RECT> {
+        let tile = self.tile.as_ref()?;
+        let (w, h) = (tile.icon.width as i32, tile.icon.height as i32);
+        let (left, top) = (at.0 - w / 2, at.1 - h / 2);
+        Some(RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        })
+    }
+
+    /// One frame of the outline's fade. Returns true while it is still on its way.
     pub fn tick(&mut self, now: Instant) -> bool {
         let fading = self.layer.tick(now);
+        if let Some(tile) = self.tile.as_mut() {
+            let seconds = now.saturating_duration_since(tile.last_frame).as_secs_f32();
+            tile.last_frame = now;
+            let moving = false;
+            let _ = tile.paint(self.layer.window(), self.layer.alpha());
+            return fading || moving;
+        }
         fading
     }
+
     /// The outline's window rect while it is on screen, for test dumps.
     pub fn shown(&self) -> Option<RECT> {
         self.layer

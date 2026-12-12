@@ -160,6 +160,36 @@ impl App {
             })
     }
 
+    pub(super) fn widget_icon(
+        &self,
+        widget: FenceId,
+    ) -> Option<(String, Rc<pecofence_render::Image>)> {
+        let id = self
+            .state
+            .config
+            .scripts
+            .get(&widget)?
+            .path
+            .strip_prefix("plugin:")?;
+        let plugin = self.plugin(id)?;
+        let name = plugin.manifest.icon.as_deref()?;
+        let bytes = crate::app::local_plugin::read_asset(&plugin.dir, name).ok()?;
+        if !pecofence_core::plugins::valid_icon_png(&bytes) {
+            return None;
+        }
+        let image = pecofence_platform::wallpaper::decode_square_png(&bytes, 128, 512).ok()?;
+        let hash = pecofence_platform::http::sha256_hex(&bytes);
+        let key = format!("{id}/{}:{hash}", plugin.manifest.version);
+        Some((
+            key,
+            Rc::new(pecofence_render::Image {
+                width: image.width,
+                height: image.height,
+                bgra: image.bgra,
+            }),
+        ))
+    }
+
     pub(super) fn normalize_widget_groups(&mut self) {
         let plugins: HashSet<_> = self
             .state

@@ -321,10 +321,13 @@ pub(super) fn on_taskbar_created(
 // WM_QUERYENDSESSION. The real desktop icons come back first.
 pub(super) fn on_cancelmode(
     h: &HandlerCtx,
-    _hwnd: HWND,
+    hwnd: HWND,
     _wparam: usize,
     _lparam: isize,
 ) -> Option<isize> {
+    if cancel_widget_drag(h, hwnd) {
+        return Some(0);
+    }
     let HandlerCtx { anchor, .. } = h;
     if window::session_ending()
         && let Ok(mut guard) = anchor.try_borrow_mut()
