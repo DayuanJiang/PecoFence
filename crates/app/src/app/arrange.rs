@@ -112,6 +112,7 @@ impl App {
             .iter()
             .filter(|(fid, w)| {
                 **fid != id
+                    && self.widget_parent(**fid).is_none()
                     && pecofence_platform::desktop::is_visible(w.hwnd())
                     && !crate::anchor::is_desktop_fence(w.hwnd())
                     && self.share_a_desktop(id, **fid)
@@ -128,6 +129,7 @@ impl App {
             .iter()
             .filter(|(fid, w)| {
                 **fid != id
+                    && self.widget_parent(**fid).is_none()
                     && pecofence_platform::desktop::is_visible(w.hwnd())
                     && !crate::anchor::is_desktop_fence(w.hwnd())
             })
@@ -257,7 +259,11 @@ impl App {
         let fences: Vec<(FenceId, clearance::Resting)> = self
             .fences
             .iter()
-            .filter(|(id, w)| !w.is_desktop_arranged() && self.on_current_desktop(**id))
+            .filter(|(id, w)| {
+                !w.is_desktop_arranged()
+                    && self.widget_parent(**id).is_none()
+                    && self.on_current_desktop(**id)
+            })
             .map(|(id, w)| {
                 // A height animation in flight counts with the height it ends at: at startup an
                 // open fence fitted to the gap above the fence below (`rooms_without_push`)
@@ -334,6 +340,9 @@ impl App {
         self.reflow_pushed_except(&movers);
         self.resolve_overlaps(&movers, all);
         for id in movers {
+            if self.widget_parent(id).is_some() {
+                continue;
+            }
             let Some(w) = self.fences.get(&id) else {
                 continue;
             };
@@ -422,6 +431,7 @@ impl App {
         (self.fences.iter())
             .filter(|(fid, o)| {
                 !o.is_desktop_arranged()
+                    && self.widget_parent(**fid).is_none()
                     && !held.contains(&o.hwnd())
                     && self.on_current_desktop(**fid)
             })
@@ -466,7 +476,11 @@ impl App {
         let obstacles = self.gap_obstacles(&held);
         self.fences
             .iter()
-            .filter(|(_, w)| !w.is_desktop_arranged() && !held.contains(&w.hwnd()))
+            .filter(|(id, w)| {
+                !w.is_desktop_arranged()
+                    && self.widget_parent(**id).is_none()
+                    && !held.contains(&w.hwnd())
+            })
             .filter_map(|(&id, w)| {
                 let gap = self.gap_below(id, &obstacles)?;
                 let on_top = Self::gap_limits(w.expanded_height_px(), gap)?;
@@ -505,7 +519,9 @@ impl App {
             return;
         }
         let open: Vec<FenceId> = (self.fences.iter())
-            .filter(|(_, w)| !w.is_rolled() && !w.is_desktop_arranged())
+            .filter(|(id, w)| {
+                !w.is_rolled() && !w.is_desktop_arranged() && self.widget_parent(**id).is_none()
+            })
             .map(|(&id, _)| id)
             .collect();
         let obstacles = self.gap_obstacles(&[]);

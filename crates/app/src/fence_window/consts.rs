@@ -22,6 +22,7 @@ pub(super) const SEARCH_TAB_DIM_ALPHA: f32 = 0.4;
 /// Esc registered as a hotkey on the fence for the length of a title drag in the system move
 /// loop (`on_entersizemove`): the loop hears the keyboard only while the fence has the focus.
 pub(super) const HOTKEY_MOVE_ESC: i32 = 1;
+pub(super) const HOTKEY_WIDGET_ESC: i32 = 2;
 pub(super) const TIMER_PEEK_OPEN: usize = 31;
 pub(super) const TIMER_PEEK_CLOSE: usize = 32;
 pub(super) const TIMER_SHADOW: usize = 33;

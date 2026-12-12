@@ -622,6 +622,7 @@ pub(super) fn on_lbuttonup(
             applied = drag.applied,
             "title drag released"
         );
+        let rebound: Option<RECT> = None;
         window::release_capture();
         hide_drag_feedback(&h.behavior);
         if !drag.started {
@@ -645,20 +646,73 @@ pub(super) fn on_lbuttonup(
             return Some(0);
         }
         h.behavior.release_push(drag.hwnd);
+        let at = (release.x, release.y);
+        let caption = matches!(drag.origin, WindowDragOrigin::Caption { .. });
+        let entry = h
+            .behavior
+            .widget_windows
+            .borrow()
+            .get(&(drag.hwnd.0 as isize))
+            .copied();
+        let intent = if !drag.group.is_empty() {
+            TitleDragTarget::default()
+        } else if caption {
+            title_drag_target(view, &h.behavior, &h.anchor, drag.hwnd, at, true)
+        } else {
+            TitleDragTarget {
+                tabs: merge_target_at(drag.hwnd, at),
+                ..Default::default()
+            }
+        };
+        if caption
+            && drag.group.is_empty()
+            && !intent.has_receiver()
+            && finish_hosted_drag(&h.behavior, drag.hwnd, drag.fence, at, queue)
+        {
+            if drag.merge_target != 0 {
+                queue.push(Command::MergeHint {
+                    target: HWND::default(),
+                    at,
+                });
+            }
+            return Some(0);
+        }
+        let merge = intent.tabs;
+        if let WindowDragOrigin::Caption { rect, .. } = drag.origin
+            && drag.group.is_empty()
+            && merge.is_none()
+            && let Some(entry) = entry
+            && let Some(target) = intent
+                .drop
+                .or(entry.hosted.then_some(WidgetDropTarget::Blocked))
+            && (target != WidgetDropTarget::Desktop || entry.hosted)
+        {
+            queue.push(Command::DropWidget {
+                widget: drag.fence,
+                target,
+                at,
+                start: Some(rect),
+            });
+            return Some(0);
+        }
         queue_bounds_changed(queue, &h.behavior, drag.fence, drag.hwnd);
         if !drag.group.is_empty() {
-            queue.push(Command::FenceDropped(drag.fence));
+            queue.push(Command::FenceDropped {
+                fence: drag.fence,
+                rebound,
+            });
             commit_members(queue, &h.behavior, &drag.group);
-        } else if let Some(into) =
-            merge_target_at(drag.hwnd, HWND::default(), (release.x, release.y))
-        {
+        } else if let Some(into) = merge {
             queue.push(Command::MergeFence {
                 fence: drag.fence,
                 into,
                 at: (release.x, release.y),
             });
         } else {
-            queue.push(Command::FenceDropped(drag.fence));
+            queue.push(Command::FenceDropped {
+                fence: drag.fence,
+                rebound,
+            });
         }
         // After the merge, which reads the slot the gap sits at: without the gap a scrolled
         // strip moves back to its active tab and the pointer would point at another slot.
@@ -920,6 +974,7 @@ pub(super) fn on_capturechanged(
         v.detach_pending = false;
         v.merge_carry(false);
         if let Some(rd) = v.remote_drag.take() {
+            let rebound: Option<RECT> = None;
             hide_drag_feedback(&v.behavior);
             for (fence, hwnd) in std::iter::once((rd.fence, rd.hwnd))
                 .chain(rd.group.iter().map(|m| (m.fence, m.hwnd)))
@@ -928,6 +983,12 @@ pub(super) fn on_capturechanged(
                     v.behavior.release_push(hwnd);
                 }
                 queue_bounds_changed(queue, &v.behavior, fence, hwnd);
+            }
+            if rd.started && rebound.is_some() {
+                queue.push(Command::FenceDropped {
+                    fence: rd.fence,
+                    rebound,
+                });
             }
             if rd.merge_target != 0 {
                 queue.push(Command::MergeHint {

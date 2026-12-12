@@ -478,6 +478,8 @@ pub struct DesktopAnchor {
     host: Option<IconHost>,
     sentinel: Window,
     fences: Vec<(HWND, Option<HWND>)>,
+    /// Visible plugin panels and popups, directly above their group window.
+    widget_hosts: Vec<(HWND, HWND)>,
     /// Fences a hover peek brought to the top (`raise_for_hover`), with the place in `fences` they
     /// go back to when the peek ends.
     hover_raised: Vec<(HWND, usize)>,
@@ -833,6 +835,7 @@ impl DesktopAnchor {
             host: None,
             sentinel,
             fences: Vec::new(),
+            widget_hosts: Vec::new(),
             hover_raised: Vec::new(),
             hover_front: None,
             show_desktop_active: false,
@@ -1042,11 +1045,52 @@ impl DesktopAnchor {
     pub fn unregister_fence(&mut self, hwnd: HWND) {
         set_desktop_fence(hwnd, false);
         self.fences.retain(|(h, _)| *h != hwnd);
+        self.widget_hosts
+            .retain(|(widget, host)| *widget != hwnd && *host != hwnd);
         self.off_desktop.remove(&(hwnd.0 as isize));
         self.hover_raised.retain(|(h, _)| *h != hwnd);
         if self.hover_front.is_some_and(|(f, _)| f == hwnd) {
             self.clear_hover_front();
         }
+    }
+
+    pub fn set_widget_hosts(&mut self, hosts: Vec<(HWND, HWND)>) {
+        if self.widget_hosts != hosts {
+            self.widget_hosts = hosts;
+            self.reanchor("widget stacking changed");
+        }
+    }
+
+    /// Desktop z-order from bottom to top. A group's own order is preserved whenever
+    /// Explorer, Peek or an ordinary fence click causes the whole band to be restacked.
+    fn fences_in_z_order(&self) -> Vec<(HWND, Option<HWND>)> {
+        if self.widget_hosts.is_empty() {
+            return self.fences.clone();
+        }
+        let mut ordered = Vec::with_capacity(self.fences.len());
+        let mut pending: Vec<_> = self
+            .fences
+            .iter()
+            .rev()
+            .copied()
+            .filter(|(hwnd, _)| !self.widget_hosts.iter().any(|(widget, _)| widget == hwnd))
+            .collect();
+        while let Some(entry) = pending.pop() {
+            ordered.push(entry);
+            pending.extend(
+                self.widget_hosts
+                    .iter()
+                    .rev()
+                    .filter(|(_, host)| *host == entry.0)
+                    .filter_map(|(widget, _)| {
+                        self.fences
+                            .iter()
+                            .find(|(fence, _)| fence == widget)
+                            .copied()
+                    }),
+            );
+        }
+        ordered
     }
 
     /// Windows 10, a virtual-desktop switch seen by the foreground poll: the desktop's clicks are
@@ -1097,7 +1141,14 @@ impl DesktopAnchor {
 
     /// Puts `hwnd` above the other fences (clicked / newly created), keeping all of them just
     /// above the icon host. It stays there: a hover peek that raised it no longer puts it back.
-    pub fn raise_fence(&mut self, hwnd: HWND) {
+    pub fn raise_fence(&mut self, mut hwnd: HWND) {
+        for _ in &self.widget_hosts {
+            let Some(&(_, parent)) = self.widget_hosts.iter().find(|(child, _)| *child == hwnd)
+            else {
+                break;
+            };
+            hwnd = parent;
+        }
         self.hover_raised.retain(|(h, _)| *h != hwnd);
         self.move_to_top(hwnd, "raise fence");
     }
@@ -1338,7 +1389,7 @@ impl DesktopAnchor {
         // just closed is gone).
         let mut skipped = 0;
         self.with_anchoring(|s| {
-            for (f, shadow) in s.fences.clone() {
+            for (f, shadow) in s.fences_in_z_order() {
                 if s.peek_held.contains(&f) || s.peek_only.is_some_and(|only| only != f) {
                     continue;
                 }
@@ -1461,7 +1512,7 @@ impl DesktopAnchor {
             let _ = place(s.sentinel.hwnd());
             // Each fence is inserted directly above the host, so the *last* one placed ends up
             // lowest. Iterate in reverse: the end of `fences` (newest / last raised) is on top.
-            for (f, shadow) in s.fences.clone().into_iter().rev() {
+            for (f, shadow) in s.fences_in_z_order().into_iter().rev() {
                 if s.is_hover_front_window(f) {
                     continue;
                 }
@@ -2164,7 +2215,7 @@ impl DesktopAnchor {
                 for w in over {
                     let _ = desktop::set_topmost(*w, true);
                 }
-                for (f, shadow) in s.fences.clone() {
+                for (f, shadow) in s.fences_in_z_order() {
                     if s.peek_only.is_some_and(|only| only != f) {
                         continue;
                     }

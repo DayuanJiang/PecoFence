@@ -394,7 +394,10 @@ impl App {
             let below = self.rooms_without_push();
             let held = self.windows_in_hand();
             self.keep_expand_rooms(None, &below);
-            for w in self.fences.values().filter(|w| !held.contains(&w.hwnd())) {
+            for (&id, w) in &self.fences {
+                if self.widget_parent(id).is_some() || held.contains(&w.hwnd()) {
+                    continue;
+                }
                 let room = below.iter().find(|(h, _)| *h == w.hwnd());
                 w.fit_open_to_room(room.map_or(i32::MAX, |&(_, room)| room));
             }
@@ -429,7 +432,7 @@ impl App {
             for (&id, w) in &self.fences {
                 let hwnd = w.hwnd();
                 // 像桌面一样排列 lies under the others: it neither pushes nor is pushed.
-                if w.is_desktop_arranged() {
+                if w.is_desktop_arranged() || self.widget_parent(id).is_some() {
                     continue;
                 }
                 let Some((title_h, rest_h)) = w.resting_heights_px() else {
@@ -602,6 +605,9 @@ impl App {
     fn keep_expand_rooms(&self, lifted: Option<Vec<(HWND, i32)>>, below: &[(HWND, i32)]) {
         let mut rooms = Vec::new();
         for (&id, w) in &self.fences {
+            if self.widget_parent(id).is_some() {
+                continue;
+            }
             let room_below = below.iter().find(|(h, _)| *h == w.hwnd()).map(|&(_, b)| b);
             let upward = self.state.fence(id).is_some_and(|f| f.expand_upward);
             if !upward && room_below.is_none() {

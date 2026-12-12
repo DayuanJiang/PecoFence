@@ -1010,32 +1010,56 @@ pub fn secondary_button_pressed_async() -> bool {
     state & 0x8001 != 0
 }
 
+#[derive(Default)]
+struct PressWatches {
+    hook: Option<HHOOK>,
+    next: u64,
+    targets: Vec<(u64, HWND, u32)>,
+}
+
 thread_local! {
-    /// Where [`PressWatch`] posts the presses it sees, and with which message.
-    static PRESS_TARGET: std::cell::Cell<(HWND, u32)> =
-        const { std::cell::Cell::new((HWND(std::ptr::null_mut()), 0)) };
+    static PRESS_WATCHES: std::cell::RefCell<PressWatches> = Default::default();
 }
 
 /// While it lives, every press of a mouse button anywhere on the screen is posted to the
 /// target window: `lparam` is the screen point (x in the low word, y in the high word, both
 /// signed), `wparam` the button message. A low-level mouse hook on this thread, so a quick tap
 /// on a touchpad, pressed and released between two looks at the button state, counts too.
-pub struct PressWatch(HHOOK);
+pub struct PressWatch(u64, std::marker::PhantomData<std::rc::Rc<()>>);
 
 impl PressWatch {
     pub fn start(target: HWND, message: u32) -> Option<Self> {
-        PRESS_TARGET.set((target, message));
-        // SAFETY: a low-level hook needs no module handle.
-        let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(press_watch_proc), None, 0) };
-        (!hook.0.is_null()).then_some(Self(hook))
+        PRESS_WATCHES.with_borrow_mut(|watches| {
+            if watches.hook.is_none() {
+                // SAFETY: a low-level hook needs no module handle. One hook serves
+                // every transient window on this UI thread.
+                let hook =
+                    unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(press_watch_proc), None, 0) };
+                if hook.0.is_null() {
+                    return None;
+                }
+                watches.hook = Some(hook);
+            }
+            watches.next += 1;
+            watches.targets.push((watches.next, target, message));
+            Some(Self(watches.next, std::marker::PhantomData))
+        })
     }
 }
 
 impl Drop for PressWatch {
     fn drop(&mut self) {
-        // SAFETY: balances SetWindowsHookExW.
-        unsafe {
-            let _ = UnhookWindowsHookEx(self.0);
+        let hook = PRESS_WATCHES.with_borrow_mut(|watches| {
+            watches.targets.retain(|(id, _, _)| *id != self.0);
+            if watches.targets.is_empty() {
+                watches.hook.take()
+            } else {
+                None
+            }
+        });
+        if let Some(hook) = hook {
+            // SAFETY: balances the installation of this UI thread's hook.
+            let _ = unsafe { UnhookWindowsHookEx(hook) };
         }
     }
 }
@@ -1061,9 +1085,12 @@ unsafe extern "system" fn press_watch_proc(code: i32, wparam: WPARAM, lparam: LP
                 && crate::desktop::class_name(under) == "#32768"
         };
         if !on_menu {
-            let (target, message) = PRESS_TARGET.get();
             let packed = (pt.x as u16 as u32 | ((pt.y as u16 as u32) << 16)) as isize;
-            post_message(target, message, m as usize, packed);
+            PRESS_WATCHES.with_borrow(|watches| {
+                for &(_, target, message) in &watches.targets {
+                    post_message(target, message, m as usize, packed);
+                }
+            });
         }
     }
     // SAFETY: passes the event on unchanged.
@@ -1472,13 +1499,16 @@ pub fn show_normal(hwnd: HWND) {
     }
 }
 
+windows_core::link!("gdi32.dll" "system" fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize);
+windows_core::link!("gdi32.dll" "system" fn CombineRgn(dst: isize, a: isize, b: isize, mode: i32) -> i32);
+windows_core::link!("gdi32.dll" "system" fn DeleteObject(object: isize) -> windows_core::BOOL);
+windows_core::link!("gdi32.dll" "system" fn PtInRegion(rgn: isize, x: i32, y: i32) -> windows_core::BOOL);
+windows_core::link!("user32.dll" "system" fn GetWindowRgn(hwnd: HWND, rgn: isize) -> i32);
+windows_core::link!("user32.dll" "system" fn SetWindowRgn(hwnd: HWND, rgn: isize, redraw: windows_core::BOOL) -> i32);
+
 /// Limits where `hwnd` draws and takes clicks to the union of `rects` (window-relative px; an
 /// empty list leaves it no area at all). None gives it its whole rectangle again.
 pub fn set_window_region(hwnd: HWND, rects: Option<&[RECT]>) {
-    windows_core::link!("gdi32.dll" "system" fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize);
-    windows_core::link!("gdi32.dll" "system" fn CombineRgn(dst: isize, a: isize, b: isize, mode: i32) -> i32);
-    windows_core::link!("gdi32.dll" "system" fn DeleteObject(object: isize) -> windows_core::BOOL);
-    windows_core::link!("user32.dll" "system" fn SetWindowRgn(hwnd: HWND, rgn: isize, redraw: windows_core::BOOL) -> i32);
     const RGN_OR: i32 = 2;
     // SAFETY: plain GDI calls on regions created here; the window owns the region once
     // SetWindowRgn succeeds, else it is deleted here.
@@ -1501,6 +1531,22 @@ pub fn set_window_region(hwnd: HWND, rects: Option<&[RECT]>) {
         if SetWindowRgn(hwnd, rgn, windows_core::BOOL(1)) == 0 {
             let _ = DeleteObject(rgn);
         }
+    }
+}
+
+/// Tests a point in window coordinates against the window's input region.
+/// The caller has already checked the outer rectangle.
+pub fn window_region_contains(hwnd: HWND, x: i32, y: i32) -> bool {
+    // SAFETY: GDI writes into a region owned and freed here. Without a
+    // custom region the window occupies its whole rectangle.
+    unsafe {
+        let rgn = CreateRectRgn(0, 0, 0, 0);
+        if rgn == 0 {
+            return true;
+        }
+        let hit = GetWindowRgn(hwnd, rgn) == 0 || PtInRegion(rgn, x, y).as_bool();
+        let _ = DeleteObject(rgn);
+        hit
     }
 }
 

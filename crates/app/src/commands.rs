@@ -9,6 +9,35 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetDropTarget {
+    Fence { window: HWND, fence: FenceId },
+    Desktop,
+    Blocked,
+}
+
+impl WidgetDropTarget {
+    pub fn window(self) -> Option<HWND> {
+        match self {
+            Self::Fence { window, .. } => Some(window),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaptionTarget {
+    Tabs(HWND),
+    Nest(WidgetDropTarget),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CaptionPreview {
+    pub source: HWND,
+    pub target: CaptionTarget,
+    pub at: (i32, i32),
+}
+
 pub const WM_APP_COMMAND: u32 = msg::WM_APP + 1;
 /// File Explorer opens up to this many selected files with Enter and none beyond that; the
 /// fences ask before they open more (`Command::LaunchItems`, the item menu's 打开).
@@ -158,7 +187,10 @@ pub enum Command {
     },
     /// The user let go of a fence they were moving (not resized, not cancelled, not merged):
     /// if it now covers another fence, it moves to the nearest free spot.
-    FenceDropped(FenceId),
+    FenceDropped {
+        fence: FenceId,
+        rebound: Option<RECT>,
+    },
     ToggleRollUp(FenceId),
     /// A rolled title row as wide as it needs (`rollUp.compactRolled`) needs another width: a
     /// clock's time got longer or shorter (9:59 to 10:00).
@@ -750,6 +782,36 @@ pub enum Command {
     FadeOutDone(HWND),
     /// A tool fence's window was shown, hidden, rolled up or opened: its plugin learns it.
     ToolShownChanged,
+    DropWidget {
+        widget: FenceId,
+        target: WidgetDropTarget,
+        at: (i32, i32),
+        start: Option<RECT>,
+    },
+    OpenWidget(FenceId),
+    CloseWidgetPopup(FenceId),
+    DropItemsOnWidget {
+        widget: FenceId,
+        items: Vec<ItemId>,
+    },
+    RepositionWidgets,
+    RememberWidgetResize(FenceId),
+    StoreGroupLayout {
+        group: FenceId,
+        members: Vec<(FenceId, [f32; 2], [f32; 2])>,
+    },
+    ResizeHostedPanel {
+        fence: FenceId,
+        rect: RECT,
+        before: RECT,
+        slot: RECT,
+        dpi: u32,
+    },
+    MoveHostedPanel {
+        fence: FenceId,
+        group: FenceId,
+        position: Option<[f32; 2]>,
+    },
     /// The user clicked a fence: bring it above the other fences.
     RaiseFence(HWND),
     /// A hover peek (or a file drag resting on its title) opened a rolled fence: above the

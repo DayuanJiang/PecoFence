@@ -1384,7 +1384,7 @@ impl App {
                 self.state.mark_dirty();
                 self.schedule_save();
                 if !self.fits_at_once {
-                    self.sync_spacing();
+                    self.sync_widget_windows();
                 }
             }
             FenceProp::CornerRadius(radius) => {

@@ -1900,7 +1900,7 @@ impl App {
         let spacing_changed = old.snapping != new.snapping;
         self.state.config.settings = new;
         if spacing_changed {
-            self.sync_spacing();
+            self.sync_widget_windows();
         }
         self.refresh_language();
         self.state.mark_dirty();

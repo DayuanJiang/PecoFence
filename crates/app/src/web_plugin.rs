@@ -31,8 +31,8 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 use windows_webview::{
     Color, CompositionController, Controller, ControllerOptions, Environment, EventRegistration,
-    MemoryUsageTargetLevel, MoveFocusReason, PermissionKind, PermissionState, PreferredColorScheme,
-    ProcessFailedKind, WebResourceResponse, WebView,
+    KeyEventKind, MemoryUsageTargetLevel, MoveFocusReason, PermissionKind, PermissionState,
+    PreferredColorScheme, ProcessFailedKind, WebResourceResponse, WebView,
 };
 
 /// The custom scheme of the plugins' pages (registered with the environment,
@@ -237,6 +237,7 @@ pub struct WebFence {
     /// The page's place in the window's client area (px) and the fence's scale.
     bounds: Cell<(i32, i32, i32, i32, f64)>,
     shown: Cell<bool>,
+    widget_popup: Cell<bool>,
     /// Looks left for the browser's window over the page (`TIMER_WEB_INPUT`).
     input_tries: Cell<u32>,
     /// The pointer is over the page (it was sent a move and no leave since).
@@ -353,6 +354,7 @@ impl WebFence {
             started: std::time::Instant::now(),
             bounds: Cell::new((0, 0, 1, 1, 1.0)),
             shown: Cell::new(true),
+            widget_popup: Cell::new(false),
             input_tries: Cell::new(0),
             inside: Cell::new(false),
             captured: Cell::new(false),
@@ -428,6 +430,10 @@ impl WebFence {
         }
     }
 
+    pub fn set_widget_popup(&self, open: bool) {
+        self.widget_popup.set(open);
+    }
+
     /// The browser gave no page (it ended meanwhile): the app makes the page anew or has the
     /// fence show why, as after a failure of a running page (`App::web_page_failed`).
     fn not_made(&self) {
@@ -467,6 +473,17 @@ impl WebFence {
         let id = self.plugin.id.clone();
         let origin = self.plugin.origin();
         let mut events = Vec::new();
+        let weak = self.me.clone();
+        events.push(controller.on_accelerator_key_pressed(move |key| {
+            if key.virtual_key() == msg::VK_ESCAPE
+                && key.key_event_kind() == KeyEventKind::KeyDown
+                && let Some(page) = weak.upgrade()
+                && page.widget_popup.get()
+            {
+                let _ = key.set_handled(true);
+                page.queue.push(Command::CloseWidgetPopup(page.fence));
+            }
+        })?);
         // The plugin's files, each with the fixed CSP.
         {
             let (plugin, origin, files) = (self.plugin.clone(), origin.clone(), self.files.clone());

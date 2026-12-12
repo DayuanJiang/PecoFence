@@ -4,6 +4,7 @@
 //! (below the title bar; its surface clips the icon grid naturally).
 
 use crate::anchor::{self, AnchorCell};
+use crate::commands::WidgetDropTarget;
 use crate::commands::{
     Command, CommandQueue, DesktopDrop, DropPlace, TransferMode, WM_APP_DESKTOP_SHAPE,
     WM_APP_FADE_DONE, WM_APP_SCRIPT_PICTURE, WM_APP_SET_VISIBLE, WM_APP_TAB_RAIL,
@@ -122,9 +123,11 @@ mod frame;
 mod group;
 mod handler;
 mod hit;
+pub(crate) mod hosted;
 mod items;
 pub(crate) mod magnets;
 mod note_text;
+pub(crate) mod panel_layout;
 mod render;
 mod roll;
 mod scroll;
@@ -149,6 +152,7 @@ use self::consts::*;
 use self::dnd::*;
 use self::group::*;
 use self::hit::*;
+use self::hosted::{finish_hosted_drag, resize_hosted, show_hosted_guides, snap_hosted_drag};
 use self::items::*;
 use self::note_text::TodoDrag;
 use self::render::*;
@@ -187,6 +191,17 @@ pub struct FenceContext {
 
 /// Live-tunable behaviour flags shared by all fence windows (mirrors `Settings`).
 pub struct Behavior {
+    /// The current desktop membership/drop eligibility, shared by native move loops.
+    pub widget_windows: std::cell::RefCell<HashMap<isize, WidgetWindow>>,
+    pub(crate) widget_canvases: RefCell<HashMap<isize, hosted::Canvas>>,
+    pub(crate) group_resize_grip: Cell<Option<(HWND, usize)>>,
+    pub(crate) group_resize: RefCell<HashMap<isize, Rc<hosted::GroupBasis>>>,
+    pub(crate) fence_views: RefCell<HashMap<isize, std::rc::Weak<RefCell<Option<FenceViewState>>>>>,
+    /// Geometry survives feedback changes throughout a drag, including capture loss.
+    /// Only views that received spring pressures need a visual reset.
+    pub(crate) hosted_drag: std::cell::Cell<hosted::DragState>,
+    /// Open in icon activation order, so Esc on a group closes its latest popup.
+    pub widget_popups: std::cell::RefCell<Vec<FenceId>>,
     /// 闲置时的不透明度 (`idleOpacity`): what a fence nobody uses fades to; 1 = never.
     pub idle_opacity: std::cell::Cell<f32>,
     /// Temporary readability backing while fences float over other applications.
@@ -195,7 +210,6 @@ pub struct Behavior {
     pub snapping: std::cell::Cell<bool>,
     /// Gap kept to other fences and the work-area edges while snapping, in DIPs
     /// (`snapping.gapPx`).
-    pub(crate) fence_views: RefCell<HashMap<isize, std::rc::Weak<RefCell<Option<FenceViewState>>>>>,
     pub(crate) magnets: magnets::Magnets,
     /// Resizing keeps whole icon columns and rows (`snapping.sizeToCells`).
     pub size_to_cells: std::cell::Cell<bool>,
@@ -242,6 +256,8 @@ pub struct Behavior {
     /// Outline of the spot a fence dragged over another one will move to on release, or of
     /// the fence it would join as a tab.
     pub drop_preview: std::cell::RefCell<Option<crate::drop_preview::DropPreview>>,
+    pub(crate) caption_preview: std::cell::Cell<Option<crate::commands::CaptionPreview>>,
+    pub(crate) feedback_frames: Rc<pecofence_platform::frameclock::FrameClock>,
     pub drag_guides: std::cell::RefCell<Option<crate::drag_guides::DragGuides>>,
     /// Fence windows (and their host fence ids) selected with a marquee on the desktop; a
     /// title drag of one of them moves them all. Owned by the App (`App::set_fence_selection`).
@@ -296,6 +312,17 @@ pub struct Behavior {
     /// log when this changes (and for each open that begins so), not at every move of the
     /// pointer.
     pub opening_plain: std::cell::Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+pub struct WidgetWindow {
+    pub fence: FenceId,
+    pub widget: bool,
+    pub movable: bool,
+    pub parent: Option<HWND>,
+    pub accepts_widgets: bool,
+    pub hosted: bool,
+    pub panel_slot: Option<(RECT, u32)>,
 }
 
 /// How long the "working in background" pointer shows for an open: longer than Windows takes
@@ -603,6 +630,7 @@ pub struct ItemView {
     pub is_folder: bool,
     pub icon_key: IconKey,
     pub icon_only: bool,
+    pub widget: Option<WidgetTile>,
     /// Last write time (Unix seconds) and size in bytes, for the details columns.
     pub mtime: i64,
     pub size: u64,
@@ -637,6 +665,12 @@ pub struct ItemView {
     icon_stand_in: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct WidgetTile {
+    pub rgb: Option<[u8; 3]>,
+    pub icon: Option<(String, Rc<Image>)>,
+}
+
 /// Peek search marks for one fence: matching items are highlighted, every other item dims, and
 /// `current` (what Enter opens) is drawn selected with a focus ring. A rolled-up fence with
 /// matches expands until they are gone. `tab_hits` counts the matches in each tab: a tab with
@@ -648,7 +682,57 @@ pub struct SearchMarks {
     pub tab_hits: HashMap<FenceId, usize>,
 }
 
+/// A standard 48-DIP tile uses the fence radius; a smaller icon keeps the same silhouette.
+fn widget_tile_radius(edge_px: f32, fence_radius: f32) -> f32 {
+    edge_px * (fence_radius / 48.0).clamp(0.0, 0.5)
+}
+
 impl ItemView {
+    fn apply_widget_icon(&mut self, px: u32, accent: [u8; 3], corner_radius: f32) {
+        let Some(widget) = &self.widget else {
+            return;
+        };
+        let px = px.max(1);
+        let rgb = widget.rgb.unwrap_or(accent);
+        let source = widget.icon.as_ref();
+        let key = match source {
+            Some((asset, _)) => format!("widget:asset:{asset}:{px}"),
+            None => format!("widget:tile:{rgb:?}:{px}:{corner_radius}"),
+        };
+        if self.icon_stand_in.as_deref() == Some(&key) {
+            return;
+        }
+        let mut image = Image::solid(px, px, rgb);
+        if let Some((_, source)) = source {
+            for y in 0..px {
+                for x in 0..px {
+                    let from = ((y * source.height / px) * source.width + x * source.width / px)
+                        as usize
+                        * 4;
+                    let to = (y * px + x) as usize * 4;
+                    image.bgra[to..to + 4].copy_from_slice(&source.bgra[from..from + 4]);
+                }
+            }
+        } else if corner_radius > 0.0 {
+            let radius = widget_tile_radius(px as f32, corner_radius);
+            for y in 0..px {
+                for x in 0..px {
+                    let dx = (radius - x.min(px - 1 - x) as f32 - 0.5).max(0.0);
+                    let dy = (radius - y.min(px - 1 - y) as f32 - 0.5).max(0.0);
+                    let alpha = (radius + 0.5 - dx.hypot(dy)).clamp(0.0, 1.0);
+                    if alpha < 1.0 {
+                        let start = (y * px + x) as usize * 4;
+                        for channel in &mut image.bgra[start..start + 4] {
+                            *channel = (*channel as f32 * alpha).round() as u8;
+                        }
+                    }
+                }
+            }
+        }
+        self.icon = Some(Rc::new(image));
+        self.icon_px = px;
+        self.icon_stand_in = Some(key);
+    }
     /// Details "修改日期" text; namespace items (Recycle Bin, ...) have none.
     fn date_text(&self) -> String {
         if pecofence_platform::shell::is_namespace_path(&self.path) {
@@ -716,6 +800,7 @@ impl ItemView {
             is_folder,
             icon_key,
             icon_only,
+            widget: None,
             mtime,
             size,
             local_date,

@@ -3,51 +3,515 @@
 //! under the cursor.
 
 use super::*;
+use crate::commands::{CaptionPreview, CaptionTarget};
 use crate::drag_guides::GuideLine;
 
-/// Another fence's window whose title row or left tab column is under the cursor
-/// (drag-to-merge target).
-pub(super) fn merge_target_under_cursor(me: HWND) -> Option<HWND> {
-    merge_target_under_cursor_excluding(me, HWND(std::ptr::null_mut()))
+pub(super) fn widget_drop_target(
+    behavior: &Behavior,
+    anchor: &AnchorCell,
+    moving_window: Option<HWND>,
+    at: (i32, i32),
+    release: bool,
+) -> WidgetDropTarget {
+    widget_target_at(
+        behavior,
+        anchor,
+        moving_window,
+        surface_at(moving_window, at, release),
+        at,
+        release,
+    )
 }
 
-pub(super) fn merge_target_under_cursor_excluding(me: HWND, also: HWND) -> Option<HWND> {
-    let pt = window::cursor_pos();
-    merge_target_at(me, also, (pt.x, pt.y))
+fn widget_target_at(
+    behavior: &Behavior,
+    anchor: &AnchorCell,
+    moving_window: Option<HWND>,
+    hit: Option<HWND>,
+    at: (i32, i32),
+    release: bool,
+) -> WidgetDropTarget {
+    let Some(hwnd) = hit.filter(|hwnd| !hwnd.0.is_null() && Some(*hwnd) != moving_window) else {
+        return WidgetDropTarget::Blocked;
+    };
+    if let Some(entry) = behavior.widget_windows.borrow().get(&(hwnd.0 as isize)) {
+        return if entry.accepts_widgets {
+            WidgetDropTarget::Fence {
+                window: hwnd,
+                fence: entry.fence,
+            }
+        } else {
+            WidgetDropTarget::Blocked
+        };
+    }
+    let desktop_view = anchor.try_borrow().ok().and_then(|anchor| {
+        let anchor = anchor.as_ref()?;
+        anchor
+            .is_desktop_window(hwnd)
+            .then(|| anchor.host().map_or(HWND::default(), |host| host.def_view))
+    });
+    if desktop_view.is_some_and(|view| {
+        !release || pecofence_platform::shell_icons::desktop_point_is_empty(view, at.0, at.1)
+    }) {
+        WidgetDropTarget::Desktop
+    } else {
+        WidgetDropTarget::Blocked
+    }
 }
 
-pub(super) fn merge_target_at(me: HWND, also: HWND, point: (i32, i32)) -> Option<HWND> {
+fn surface_at(moving_window: Option<HWND>, at: (i32, i32), release: bool) -> Option<HWND> {
+    surface_under(at, release, |hwnd| Some(hwnd) == moving_window)
+}
+
+fn surface_under(at: (i32, i32), release: bool, carried: impl Fn(HWND) -> bool) -> Option<HWND> {
+    let native_hit = desktop::root_ancestor(desktop::window_from_point(at.0, at.1));
+    let hit = if carried(native_hit) || pass_through(native_hit) {
+        // Resolve both phases from the same point in z-order, without hiding
+        // the source or allowing a transparent overlay to take the drop.
+        surface_beneath(&desktop::top_level_windows(), native_hit, at, carried)
+    } else {
+        Some(native_hit)
+    };
+    if release {
+        tracing::trace!(
+            target: "pecofence::drag_frame",
+            ?at, native = ?desktop::class_name(native_hit),
+            resolved = ?hit.map(desktop::class_name),
+            "resolved fence release surface"
+        );
+    }
+    hit
+}
+
+/// Whole-fence grouping uses the body. Leave the tab strip to the existing
+/// merge gesture and keep incidental contact at the edges as an ordinary move.
+fn grouping_target(
+    behavior: &Behavior,
+    anchor: &AnchorCell,
+    source: HWND,
+    hit: Option<HWND>,
+    at: (i32, i32),
+    release: bool,
+) -> Option<WidgetDropTarget> {
+    let entry = behavior
+        .widget_windows
+        .borrow()
+        .get(&(source.0 as isize))
+        .copied()?;
+    if !entry.widget && !entry.movable {
+        return None;
+    }
+    let target = widget_target_at(behavior, anchor, Some(source), hit, at, release);
+    if let Some(hwnd) = target.window() {
+        if !valid_grouping_window(
+            &behavior.widget_windows.borrow(),
+            Some(source),
+            entry.parent,
+            hwnd,
+        ) {
+            return Some(WidgetDropTarget::Blocked);
+        }
+        let rect = window::window_rect(hwnd);
+        let content = behavior
+            .fence_views
+            .borrow()
+            .get(&(hwnd.0 as isize))
+            .and_then(std::rc::Weak::upgrade)
+            .and_then(|view| {
+                let slot = view.try_borrow().ok()?;
+                let view = slot.as_ref()?;
+                Some((view.content_x, view.content_y))
+            })
+            .unwrap_or_default();
+        if at.0 < rect.left + content.0 || at.1 < rect.top + content.1 {
+            return None;
+        }
+        if entry.widget {
+            return Some(target);
+        }
+        let scale = monitors::dpi_for_window(hwnd).max(96) as f32 / 96.0;
+        let inset = (8.0 * scale).round() as i32;
+        if at.0 < rect.left + inset
+            || at.0 >= rect.right - inset
+            || at.1 < rect.top + inset
+            || at.1 >= rect.bottom - inset
+        {
+            return None;
+        }
+        return Some(target);
+    }
+    (entry.widget || entry.hosted).then_some(target)
+}
+
+fn valid_grouping_window(
+    windows: &std::collections::HashMap<isize, WidgetWindow>,
+    source: Option<HWND>,
+    origin: Option<HWND>,
+    candidate: HWND,
+) -> bool {
+    if source == Some(candidate)
+        || origin == Some(candidate)
+        || !windows
+            .get(&(candidate.0 as isize))
+            .is_some_and(|entry| entry.accepts_widgets)
+    {
+        return false;
+    }
+    source.is_none_or(|source| !within_fence(windows, candidate, source))
+}
+
+/// Includes the root itself. Bound the walk in case a stale hierarchy contains a cycle.
+pub(super) fn within_fence(
+    windows: &std::collections::HashMap<isize, WidgetWindow>,
+    mut window: HWND,
+    root: HWND,
+) -> bool {
+    for _ in 0..=windows.len() {
+        if window == root {
+            return true;
+        }
+        let Some(parent) = windows.get(&(window.0 as isize)).and_then(|w| w.parent) else {
+            return false;
+        };
+        window = parent;
+    }
+    true
+}
+
+#[derive(Default)]
+pub(super) struct TitleDragTarget {
+    pub tabs: Option<HWND>,
+    pub drop: Option<WidgetDropTarget>,
+    pub contact: bool,
+}
+
+pub(super) fn title_drag_target(
+    view: &ViewCell,
+    behavior: &Behavior,
+    anchor: &AnchorCell,
+    source: HWND,
+    at: (i32, i32),
+    release: bool,
+) -> TitleDragTarget {
+    let hit = {
+        let windows = behavior.widget_windows.borrow();
+        // A carried group includes its visible descendants. Look through the whole
+        // subtree, while leaving unrelated windows in their normal hit-test order.
+        if windows
+            .get(&(source.0 as isize))
+            .and_then(|w| w.parent)
+            .is_some_and(|parent| {
+                windows
+                    .get(&(parent.0 as isize))
+                    .is_none_or(|w| !w.accepts_widgets)
+            })
+        {
+            return TitleDragTarget::default();
+        }
+        surface_under(at, release, |hwnd| within_fence(&windows, hwnd, source))
+    };
+    let tabs = title_drag_merge(view, behavior, source, at, hit);
+    let drop = if tabs.is_none() {
+        grouping_target(behavior, anchor, source, hit, at, release)
+    } else {
+        None
+    };
+    TitleDragTarget {
+        tabs,
+        drop,
+        contact: false,
+    }
+}
+
+impl TitleDragTarget {
+    pub(super) fn has_receiver(&self) -> bool {
+        self.tabs.is_some() || self.group().is_some()
+    }
+
+    /// A live panel can cross its siblings to enter a drop preview. Independent
+    /// desktop fences keep their existing contact displacement.
+    pub(super) fn takes_panel(&self, behavior: &Behavior, source: HWND) -> bool {
+        self.has_receiver()
+            && behavior
+                .widget_windows
+                .borrow()
+                .get(&(source.0 as isize))
+                .is_some_and(|w| w.panel_slot.is_some())
+    }
+
+    pub(super) fn group(&self) -> Option<HWND> {
+        self.drop.and_then(WidgetDropTarget::window)
+    }
+}
+
+pub(super) fn queue_caption_preview(
+    behavior: &Behavior,
+    _queue: &CommandQueue,
+    source: HWND,
+    at: (i32, i32),
+    target: &TitleDragTarget,
+) {
+    let intent = target
+        .tabs
+        .map(CaptionTarget::Tabs)
+        .or_else(|| {
+            target
+                .drop
+                .filter(|drop| drop.window().is_some())
+                .map(CaptionTarget::Nest)
+        })
+        .map(|target| CaptionPreview { source, target, at });
+    behavior.caption_preview.set(intent);
+}
+
+/// A dragged panel or tile can already press into a fence while its grab point
+/// is outside. Use the overlap for feedback only. Mouse-up still checks the
+/// exact point, including whether a foreign window covers the drop.
+fn edge_contact(
+    behavior: &Behavior,
+    source: Option<HWND>,
+    origin: Option<HWND>,
+    carried: &RECT,
+    at: (i32, i32),
+) -> (Option<HWND>, (i32, i32)) {
+    let previous: Option<HWND> = None;
+    let windows = desktop::top_level_windows();
+    let mut candidates = {
+        let entries = behavior.widget_windows.borrow();
+        windows
+            .iter()
+            .copied()
+            .filter(|&hwnd| {
+                valid_grouping_window(&entries, source, origin, hwnd) && desktop::is_visible(hwnd)
+            })
+            .filter_map(|hwnd| {
+                let visual = grouping_visual_target(&entries, hwnd);
+                let retained = Some(visual) == previous;
+                let rect = window::window_rect(hwnd);
+                let scale = monitors::dpi_for_window(hwnd).max(96) as f32 / 96.0;
+                let reach = if retained { 6.0 } else { 2.0 };
+                contact_samples(carried, &rect, at, (reach * scale).round() as i32)
+                    .map(|(area, points)| (hwnd, retained, area, points))
+            })
+            .collect::<Vec<_>>()
+    };
+    // A distant corner may brush a higher window while most of the dragged
+    // surface is pressing into the group. Equal contacts keep their z-order.
+    candidates.sort_by_key(|&(_, retained, area, _)| std::cmp::Reverse((retained, area)));
+    for (candidate, _, _, points) in candidates {
+        for (i, &point) in points.iter().enumerate() {
+            if points[..i].contains(&point) {
+                continue;
+            }
+            let hit = desktop::root_ancestor(desktop::window_from_point(point.0, point.1));
+            let exposed = if Some(hit) == source {
+                widget_surface_behind(&windows, hit, point)
+            } else {
+                Some(hit)
+            };
+            if exposed == Some(candidate) {
+                return (Some(candidate), point);
+            }
+        }
+    }
+    (None, at)
+}
+
+fn contact_samples(
+    a: &RECT,
+    b: &RECT,
+    at: (i32, i32),
+    reach: i32,
+) -> Option<(i64, [(i32, i32); 9])> {
+    let (left, top) = (a.left.max(b.left), a.top.max(b.top));
+    let (right, bottom) = (a.right.min(b.right), a.bottom.min(b.bottom));
+    let (width, height) = (right - left, bottom - top);
+    if b.left >= b.right
+        || b.top >= b.bottom
+        || width < -reach
+        || height < -reach
+        || (width <= 0 && height <= 0)
+    {
+        return None;
+    }
+    let probes = |start: i32, end: i32, low: i32, high: i32, cursor: i32| {
+        let midpoint = (start + (end - start) / 2).clamp(low, high - 1);
+        let near = cursor.clamp(start, end.saturating_sub(1).max(start));
+        let span = (end - start).max(0);
+        let first = (start + span / 4).clamp(low, high - 1);
+        let last = (end - 1 - span / 4).clamp(low, high - 1);
+        // At a thin contact or a small retreat, the exact frame line may
+        // consist entirely of transparent pixels. Verify the adjacent painted
+        // surface too, within the same reach used to retain the contact.
+        let first = if end == high && span <= reach {
+            first.min((high - 1 - reach).max(low))
+        } else {
+            first
+        };
+        let last = if start == low && span <= reach {
+            last.max((low + reach).min(high - 1))
+        } else {
+            last
+        };
+        [
+            (midpoint + (near.clamp(low, high - 1) - midpoint) / 2),
+            first,
+            last,
+        ]
+    };
+    let x = probes(left, right, b.left, b.right, at.0);
+    let y = probes(top, bottom, b.top, b.bottom, at.1);
+    // Probe across the contact. A transparent corner or a narrow intervening
+    // surface at one point shouldn't hide the rest of the target's edge.
+    let points = std::array::from_fn(|i| (x[i / 3], y[i % 3]));
+    Some((i64::from(width.max(0)) * i64::from(height.max(0)), points))
+}
+
+fn grouping_visual_target(windows: &HashMap<isize, WidgetWindow>, target: HWND) -> HWND {
+    windows
+        .get(&(target.0 as isize))
+        .filter(|entry| entry.widget)
+        .and_then(|entry| entry.parent)
+        .unwrap_or(target)
+}
+
+pub(super) fn hide_drop_outline(behavior: &Behavior) {
+    if let Ok(mut guard) = behavior.drop_preview.try_borrow_mut()
+        && let Some(preview) = guard.as_mut()
+    {
+        preview.hide();
+    }
+}
+
+/// Windows hit the dragged fence here. Walk from directly beneath it so
+/// click-through overlays higher in the stack cannot obscure a group preview.
+fn widget_surface_behind(windows: &[HWND], source: HWND, at: (i32, i32)) -> Option<HWND> {
+    surface_beneath(windows, source, at, |_| false)
+}
+
+pub(super) fn surface_beneath(
+    windows: &[HWND],
+    source: HWND,
+    at: (i32, i32),
+    skip: impl Fn(HWND) -> bool,
+) -> Option<HWND> {
+    let source_index = windows.iter().position(|&window| window == source)?;
+    windows[source_index + 1..].iter().copied().find(|&hwnd| {
+        if skip(hwnd) || !desktop::is_visible(hwnd) {
+            return false;
+        }
+        let rect = window::window_rect(hwnd);
+        if at.0 < rect.left
+            || at.0 >= rect.right
+            || at.1 < rect.top
+            || at.1 >= rect.bottom
+            || !desktop::has_visible_surface(hwnd)
+        {
+            return false;
+        }
+        !pass_through(hwnd)
+            && window::window_region_contains(hwnd, at.0 - rect.left, at.1 - rect.top)
+    })
+}
+
+pub(super) fn pass_through(hwnd: HWND) -> bool {
+    // Some overlays use constant alpha zero without the WS_EX_TRANSPARENT bit.
+    // Visible app windows still block a drop, including partially transparent ones.
+    let ex = desktop::ex_style(hwnd);
+    let click_through = ex & (style::EX_LAYERED | style::EX_TRANSPARENT)
+        == (style::EX_LAYERED | style::EX_TRANSPARENT);
+    click_through
+        || desktop::has_zero_layer_alpha(hwnd, ex)
+        || (desktop::window_pid(hwnd) == std::process::id()
+            && matches!(
+                desktop::class_name(hwnd).as_str(),
+                crate::shadow::SHADOW_CLASS
+                    | crate::shadow::GRAB_EDGE_CLASS
+                    | crate::drop_preview::DROP_PREVIEW_CLASS
+                    | crate::drag_guides::DRAG_GUIDE_CLASS
+            ))
+}
+
+fn title_drag_merge(
+    view: &ViewCell,
+    behavior: &Behavior,
+    source: HWND,
+    at: (i32, i32),
+    hit: Option<HWND>,
+) -> Option<HWND> {
+    let widget = behavior
+        .widget_windows
+        .borrow()
+        .get(&(source.0 as isize))
+        .is_some_and(|entry| entry.widget);
+    let tool = view
+        .try_borrow()
+        .ok()
+        .is_some_and(|guard| guard.as_ref().is_some_and(FenceViewState::shows_tool));
+    if widget || tool {
+        return None;
+    }
+    // The same surface owns both the tab strip and body. A different fence's
+    // covered title must not take priority over the body visible here.
+    let target = hit?;
+    if desktop::window_pid(target) != std::process::id()
+        || desktop::class_name(target) != anchor::FENCE_CLASS
+    {
+        return None;
+    }
+    {
+        let windows = behavior.widget_windows.borrow();
+        if within_fence(&windows, source, target)
+            || windows.get(&(target.0 as isize)).is_some_and(|w| w.widget)
+        {
+            return None;
+        }
+    }
+    let receiver = behavior
+        .fence_views
+        .borrow()
+        .get(&(target.0 as isize))?
+        .upgrade()?;
+    let slot = receiver.try_borrow().ok()?;
+    let receiver = slot.as_ref()?;
+    if receiver.locked || receiver.shows_tool() {
+        return None;
+    }
+    drop(slot);
+    point_on_merge_title(target, at).then_some(target)
+}
+
+/// Find the tab destination for a tab already being torn out.
+pub(super) fn merge_target_at(me: HWND, point: (i32, i32)) -> Option<HWND> {
     desktop::windows_of_class(anchor::FENCE_CLASS)
         .into_iter()
-        .find(|&w| {
-            if w == me || w == also || !desktop::is_visible(w) {
-                return false;
-            }
-            let r = window::window_rect(w);
-            let title_h = (pecofence_render::theme::TITLE_HEIGHT
-                * monitors::dpi_for_window(w).max(96) as f32
-                / 96.0)
-                .round() as i32;
-            if point.0 < r.left || point.0 >= r.right || point.1 < r.top || point.1 >= r.bottom {
-                return false;
-            }
-            // A fence with a left tab column has no title row: the column takes the drop.
-            // This process's fence windows share its UI thread, so the message is a direct
-            // call; another instance's windows (which cannot take a merge anyway) are never
-            // sent it, as a hung one would block the drag.
-            let rail = if desktop::window_pid(w) == std::process::id() {
-                window::send_message(w, WM_APP_TAB_RAIL, 0, 0) as i32
-            } else {
-                0
-            };
-            if rail < 0 {
-                false
-            } else if rail > 0 {
-                point.0 < r.left + rail
-            } else {
-                point.1 < r.top + title_h
-            }
-        })
+        .find(|&w| w != me && desktop::is_visible(w) && point_on_merge_title(w, point))
+}
+
+fn point_on_merge_title(w: HWND, point: (i32, i32)) -> bool {
+    let r = window::window_rect(w);
+    let title_h =
+        (pecofence_render::theme::TITLE_HEIGHT * monitors::dpi_for_window(w).max(96) as f32 / 96.0)
+            .round() as i32;
+    if point.0 < r.left || point.0 >= r.right || point.1 < r.top || point.1 >= r.bottom {
+        return false;
+    }
+    // A fence with a left tab column has no title row: the column takes the drop.
+    // This process's fence windows share its UI thread, so the message is a direct
+    // call; another instance's windows (which cannot take a merge anyway) are never
+    // sent it, as a hung one would block the drag.
+    let rail = if desktop::window_pid(w) == std::process::id() {
+        window::send_message(w, WM_APP_TAB_RAIL, 0, 0) as i32
+    } else {
+        0
+    };
+    if rail < 0 {
+        false
+    } else if rail > 0 {
+        point.0 < r.left + rail
+    } else {
+        point.1 < r.top + title_h
+    }
 }
 
 thread_local! {
@@ -72,23 +536,26 @@ pub(super) fn snap_paused() -> bool {
 /// another fence, or when the room it opens into (`hang` beyond `rect`, a rolled-up fence's
 /// expanded rect) is not on the screen. The alignment `guides` show only while neither
 /// applies. `radius_dip` is the fences' corner radius.
+/// Apply the same group/tab/placement preview to either title drag loop.
 pub(super) fn update_drag_feedback(
     behavior: &Behavior,
     hwnd: HWND,
     rect: &RECT,
     hang: (i32, i32),
-    merge: Option<HWND>,
+    target: TitleDragTarget,
     guides: &[GuideLine],
     radius_dip: f32,
 ) {
-    let dpi = monitors::dpi_for_window(hwnd).max(96);
-    if let Some(target) = merge {
-        if let Some(preview) = behavior.drop_preview.borrow_mut().as_mut() {
-            preview.show_at(window::window_rect(target), dpi, radius_dip, hwnd);
-        }
+    if target.tabs.is_some() || target.group().is_some() {
         show_guides(behavior, hwnd, &[]);
         return;
     }
+    if target.contact {
+        hide_drop_outline(behavior);
+        show_guides(behavior, hwnd, &[]);
+        return;
+    }
+    let dpi = monitors::dpi_for_window(hwnd).max(96);
     let obstacles: Vec<_> = other_windows(behavior, hwnd, &[])
         .into_iter()
         .map(|w| (w, window::window_rect(w)))
@@ -171,16 +638,17 @@ pub(super) fn show_distances(
     sizing: Option<SizingEdges>,
     lines: &[GuideLine],
 ) {
-    let axes = sizing.unwrap_or(SizingEdges {
-        left: true,
-        right: true,
-        top: true,
-        bottom: true,
-    });
+    let axes = sizing.unwrap_or_else(|| behavior.hosted_drag.get().axes);
     // A resizing group already owns the complete ruler for its contents
     // (refreshed after layout). Never mix in the parent's or monitor's gaps.
-    let measures = if behavior.magnets.settings.get().smart.distances {
-        let desktop = true;
+    let measures = if behavior.magnets.settings.get().smart.distances
+        && !(sizing.is_some() && behavior.has_panel_children(hwnd))
+    {
+        let desktop = !behavior
+            .widget_windows
+            .borrow()
+            .get(&(hwnd.0 as isize))
+            .is_some_and(|w| w.panel_slot.is_some());
         super::spacing::panel_measures_with(
             rect,
             peers,
@@ -238,20 +706,25 @@ pub(super) fn show_guide_feedback(
         guides.show_spacing(spacing, stack.as_deref(), dpi);
     });
 }
+
+/// Drag or resize over: outline and guides go away (and the next Alt press is masked again).
 pub(super) fn hide_drag_feedback(behavior: &Behavior) {
     behavior.magnets.reset();
+    behavior.group_resize_grip.set(None);
+
+    behavior.hosted_drag.set(Default::default());
+    behavior.caption_preview.set(None);
     ALT_SEEN.with(|s| s.set(false));
-    if let Ok(mut preview) = behavior.drop_preview.try_borrow_mut()
-        && let Some(preview) = preview.as_mut()
-    {
-        preview.hide();
-    }
+    hide_drop_outline(behavior);
     if let Ok(mut guides) = behavior.drag_guides.try_borrow_mut()
         && let Some(guides) = guides.as_mut()
     {
         guides.hide();
     }
 }
+
+/// Only independent desktop fences can be snap obstacles. A panel follows
+/// its group, so its edges must never feed back into the group's own sizing.
 pub(super) fn other_fence_rects(
     behavior: &Behavior,
     me: HWND,
@@ -262,8 +735,15 @@ pub(super) fn other_fence_rects(
         .map(window::window_rect)
         .collect()
 }
-pub(super) fn other_windows(_behavior: &Behavior, me: HWND, members: &[GroupMember]) -> Vec<HWND> {
-    let home = me;
+pub(super) fn other_windows(behavior: &Behavior, me: HWND, members: &[GroupMember]) -> Vec<HWND> {
+    let windows = behavior.widget_windows.borrow();
+    let mut home = me;
+    for _ in 0..windows.len() {
+        let Some(parent) = windows.get(&(home.0 as isize)).and_then(|w| w.parent) else {
+            break;
+        };
+        home = parent;
+    }
     desktop::windows_of_class(anchor::FENCE_CLASS)
         .into_iter()
         .filter(|&w| {
@@ -272,6 +752,9 @@ pub(super) fn other_windows(_behavior: &Behavior, me: HWND, members: &[GroupMemb
                 && !members.iter().any(|m| m.hwnd == w)
                 && desktop::is_visible(w)
                 && !anchor::is_desktop_fence(w)
+                && windows
+                    .get(&(w.0 as isize))
+                    .is_none_or(|entry| !entry.hosted)
         })
         .collect()
 }
@@ -517,7 +1000,7 @@ pub(super) fn alignment_guides(
 
 #[cfg(test)]
 mod tests {
-    use super::SizingEdges;
+    use super::{SizingEdges, contact_samples, fit_hosted_resize};
     use pecofence_platform::RECT;
 
     #[test]
@@ -576,5 +1059,162 @@ mod tests {
             assert_eq!(active_alignment_guides(lines, along_column), [y]);
             assert!(active_alignment_guides(lines, SizingEdges::default()).is_empty());
         }
+    }
+
+    #[test]
+    fn a_carried_subtree_leaves_its_sibling_and_the_siblings_children_targetable() {
+        use super::{WidgetWindow, valid_grouping_window, within_fence};
+        use pecofence_platform::HWND;
+        use std::collections::HashMap;
+
+        let hwnd = |id: usize| HWND(id as _);
+        // root > group > {source > carried child, target > nested target}
+        let windows: HashMap<_, _> = [
+            (1, None),
+            (2, Some(1)),
+            (3, Some(2)),
+            (4, Some(3)),
+            (5, Some(2)),
+            (6, Some(5)),
+        ]
+        .into_iter()
+        .map(|(id, parent)| {
+            (
+                id as isize,
+                WidgetWindow {
+                    fence: pecofence_core::FenceId::nil(),
+                    widget: false,
+                    movable: true,
+                    parent: parent.map(hwnd),
+                    accepts_widgets: true,
+                    hosted: parent.is_some(),
+                    panel_slot: None,
+                },
+            )
+        })
+        .collect();
+        let source = hwnd(3);
+        for id in 1..=6 {
+            let candidate = hwnd(id);
+            assert_eq!(
+                within_fence(&windows, candidate, source),
+                matches!(id, 3 | 4)
+            );
+            assert_eq!(
+                within_fence(&windows, source, candidate),
+                matches!(id, 1..=3)
+            );
+            assert_eq!(
+                valid_grouping_window(&windows, Some(source), Some(hwnd(2)), candidate),
+                matches!(id, 1 | 5 | 6)
+            );
+        }
+    }
+
+    #[test]
+    fn a_hosted_resize_keeps_the_fixed_edges_inside_the_slot() {
+        let slot = RECT {
+            left: 10,
+            top: 40,
+            right: 410,
+            bottom: 240,
+        };
+        let before = RECT {
+            left: 120,
+            top: 80,
+            right: 340,
+            bottom: 180,
+        };
+        let grow = RECT {
+            left: -50,
+            top: -20,
+            ..before
+        };
+        assert_eq!(
+            fit_hosted_resize(grow, before, slot, SizingEdges::from_wmsz(4), 140, 80),
+            RECT {
+                left: 10,
+                top: 40,
+                ..before
+            }
+        );
+        let shrink = RECT {
+            right: 135,
+            bottom: 85,
+            ..before
+        };
+        assert_eq!(
+            fit_hosted_resize(shrink, before, slot, SizingEdges::from_wmsz(8), 140, 80),
+            RECT {
+                right: 260,
+                bottom: 160,
+                ..before
+            }
+        );
+    }
+
+    #[test]
+    fn a_tight_hosted_slot_cannot_shift_the_fixed_edges() {
+        let before = RECT {
+            left: 120,
+            top: 90,
+            right: 340,
+            bottom: 280,
+        };
+        let slot = RECT {
+            left: 118,
+            top: 145,
+            right: 333,
+            bottom: 225,
+        };
+        let wanted = RECT {
+            left: 145,
+            top: 165,
+            right: 301,
+            bottom: 215,
+        };
+        for edge in [1, 3, 4, 6, 7] {
+            assert_eq!(
+                fit_hosted_resize(wanted, before, slot, SizingEdges::from_wmsz(edge), 140, 100),
+                before
+            );
+        }
+    }
+
+    #[test]
+    fn the_carried_edge_can_contact_a_group_before_the_pointer_enters_it() {
+        let group = RECT {
+            left: -400,
+            top: 100,
+            right: -25,
+            bottom: 440,
+        };
+        let mut carried = RECT {
+            left: -60,
+            top: 160,
+            right: 180,
+            bottom: 380,
+        };
+        let grab = (35, 172);
+        let (area, [(x, y), ..]) = contact_samples(&carried, &group, grab, 2).unwrap();
+        assert!(x < group.right && x >= carried.left && y >= carried.top && y < group.bottom);
+        let other = RECT {
+            left: 160,
+            top: 250,
+            right: 360,
+            bottom: 490,
+        };
+        assert!(area > contact_samples(&carried, &other, grab, 2).unwrap().0);
+        carried.left = group.right;
+        let (area, points) = contact_samples(&carried, &group, grab, 2).unwrap();
+        assert_eq!(area, 0);
+        assert_eq!(points[0].0, group.right - 1);
+        assert!(points.iter().any(|&(x, _)| x == group.right - 3));
+        assert!(points.windows(2).any(|p| p[0].1 != p[1].1));
+        carried.left += 5;
+        assert!(contact_samples(&carried, &group, grab, 2).is_none());
+        assert!(contact_samples(&carried, &group, grab, 6).is_some());
+        carried.top = group.bottom;
+        assert!(contact_samples(&carried, &group, grab, 6).is_none());
     }
 }

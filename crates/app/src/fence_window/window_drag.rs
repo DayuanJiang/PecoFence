@@ -51,7 +51,20 @@ pub(super) fn flush_window_drag(
     now: Instant,
     release: Option<(i32, i32)>,
 ) -> bool {
-    let (target_hwnd, point, offset, snapping, override_height, behavior, radius, group, hang) = {
+    let (
+        target_hwnd,
+        point,
+        press,
+        offset,
+        snapping,
+        override_height,
+        behavior,
+        radius,
+        group,
+        hang,
+        anchor,
+        own_caption,
+    ) = {
         let mut guard = view.borrow_mut();
         let Some(v) = guard.as_mut() else {
             return false;
@@ -66,6 +79,7 @@ pub(super) fn flush_window_drag(
             .as_ref()
             .filter(|d| d.hwnd == controller)
             .map_or((0, 0), |d| v.open_hang_px(&window::window_rect(d.hwnd)));
+        let modifier_changed = v.behavior.hosted_drag.get().modifier_changed(controller);
         let Some(drag) = v.remote_drag.as_mut() else {
             return false;
         };
@@ -75,12 +89,17 @@ pub(super) fn flush_window_drag(
         if !drag.started {
             return false;
         }
-        let Some(point) = drag.pending_pointer.take() else {
+        let Some(point) = drag
+            .pending_pointer
+            .take()
+            .or_else(|| modifier_changed.then_some(drag.last_pointer))
+        else {
             return false;
         };
         (
             drag.hwnd,
             point,
+            drag.press,
             grab_offset_for_dpi(
                 drag.offset,
                 drag.offset_dpi,
@@ -97,6 +116,8 @@ pub(super) fn flush_window_drag(
                 _ => None,
             },
             hang,
+            v.anchor.clone(),
+            drag.hwnd == controller && matches!(drag.origin, WindowDragOrigin::Caption { .. }),
         )
     };
     let began = Instant::now();
@@ -107,28 +128,46 @@ pub(super) fn flush_window_drag(
         right: point.0 - offset.0 + old.right - old.left,
         bottom: point.1 - offset.1 + override_height.unwrap_or(old.bottom - old.top),
     };
-    // A group drag never joins a tab strip.
-    let merge = if group.is_none() {
-        merge_target_at(target_hwnd, HWND::default(), point)
+    behavior
+        .hosted_drag
+        .set(hosted::DragState::moving(controller, press, point));
+    let feedback = if group.is_some() {
+        TitleDragTarget::default()
+    } else if own_caption {
+        title_drag_target(view, &behavior, &anchor, target_hwnd, point, false)
+    } else {
+        TitleDragTarget {
+            tabs: merge_target_at(target_hwnd, point),
+            ..Default::default()
+        }
+    };
+    let enter_panel_target = own_caption && feedback.takes_panel(&behavior, target_hwnd);
+    let mut hosted = if own_caption && group.is_none() && !enter_panel_target {
+        snap_hosted_drag(view, &behavior, target_hwnd, point, &mut rect)
     } else {
         None
     };
-    let target = merge.map_or(0, |h| h.0 as isize);
+    let target = feedback.tabs.map_or(0, |h| h.0 as isize);
     let target_done = Instant::now();
     let mut guides = Vec::new();
     let mut placed = Vec::new();
+    let mut group_measure = None;
     if let Some((start, members)) = &group {
         let windows = other_windows(&behavior, target_hwnd, members);
         let others: Vec<_> = windows.iter().copied().map(window::window_rect).collect();
-        let snap = (snapping && !snap_paused()).then(|| {
-            behavior.magnets.plan(
+        let snap = if behavior.snapping.get() && !snap_paused() {
+            Some(behavior.magnets.plan(
                 target_hwnd,
                 monitors::dpi_for_window(target_hwnd),
                 members,
                 windows.into_iter(),
-            )
-        });
-        (placed, guides, _) = place_group(
+            ))
+        } else {
+            behavior.magnets.reset();
+            None
+        };
+        let bounds;
+        (placed, guides, bounds) = place_group(
             &mut rect,
             start,
             members,
@@ -137,16 +176,24 @@ pub(super) fn flush_window_drag(
             snap,
             [false; 2],
         );
-    } else if snapping && target == 0 && !snap_paused() {
+        group_measure = Some((bounds, others));
+    } else if snapping
+        && target == 0
+        && feedback.group().is_none()
+        && hosted.is_none()
+        && !snap_paused()
+    {
         guides = snap_rect(
             &behavior,
             &mut rect,
             target_hwnd,
             monitors::dpi_for_window(target_hwnd),
         );
+    } else {
+        behavior.magnets.reset();
     }
     let snap_done = Instant::now();
-    let (queue, hint_changed, requests, applied) = {
+    let (queue, requests, applied) = {
         let mut guard = view.borrow_mut();
         let Some(v) = guard.as_mut() else {
             return false;
@@ -154,9 +201,7 @@ pub(super) fn flush_window_drag(
         let Some(drag) = v.remote_drag.as_mut().filter(|d| d.hwnd == target_hwnd) else {
             return false;
         };
-        let changed = drag.merge_target != target || (target != 0 && drag.merge_at != point);
         drag.merge_target = target;
-        drag.merge_at = point;
         if rect != old {
             drag.applied += 1;
         }
@@ -165,7 +210,7 @@ pub(super) fn flush_window_drag(
         // As in the system's move loop (`nc::on_moving`): a fence dragged by its own title
         // shows through while the drop would make it a tab. (Liquid Glass drags come this way.)
         v.merge_carry(own && target != 0);
-        (v.queue.clone(), changed, requests, applied)
+        (v.queue.clone(), requests, applied)
     };
     let moved = rect != old;
     if moved {
@@ -177,18 +222,37 @@ pub(super) fn flush_window_drag(
             rect.bottom - rect.top,
         );
     }
+    if release.is_none() {
+        queue_caption_preview(&behavior, &queue, target_hwnd, point, &feedback);
+    }
     match &group {
         Some((_, members)) => {
             move_members(members, &placed);
-            show_guides(&behavior, target_hwnd, &guides);
+            if let Some((bounds, others)) = group_measure {
+                show_distances(
+                    &behavior,
+                    target_hwnd,
+                    bounds,
+                    &others,
+                    work_area_under(&bounds),
+                    None,
+                    &guides,
+                );
+            }
         }
-        None => update_drag_feedback(&behavior, target_hwnd, &rect, hang, merge, &guides, radius),
-    }
-    if hint_changed {
-        queue.push(Command::MergeHint {
-            target: HWND(target as *mut core::ffi::c_void),
-            at: point,
-        });
+        None if let Some(feedback) = hosted.as_ref() => {
+            hide_drop_outline(&behavior);
+            show_hosted_guides(&behavior, target_hwnd, rect, feedback, None);
+        }
+        None => update_drag_feedback(
+            &behavior,
+            target_hwnd,
+            &rect,
+            hang,
+            feedback,
+            &guides,
+            radius,
+        ),
     }
     tracing::trace!(target: "pecofence::drag_frame", requests, applied, finish = release.is_some(),
         members = placed.len(),

@@ -112,7 +112,7 @@ impl App {
 
     /// Whether the window of `fence` (its host's, for a tab) belongs on the current desktop.
     pub(super) fn on_current_desktop(&self, fence: FenceId) -> bool {
-        self.state.on_current_desktop(fence)
+        self.state.on_current_desktop(self.widget_root(fence))
     }
 
     /// Whether the windows of `a` and `b` are ever on screen together: one shows on every
@@ -169,6 +169,9 @@ impl App {
         let mut held = Vec::new();
         for (id, w) in &self.fences {
             w.set_desktop_mark(self.desktop_tip(*id, &labels));
+            if self.widget_parent(*id).is_some() {
+                continue;
+            }
             let off = !self.on_current_desktop(*id);
             if !w.set_off_desktop(off) {
                 continue;
@@ -194,6 +197,7 @@ impl App {
                 shown.push(title);
             }
         }
+        self.sync_widget_windows();
         if hidden.is_empty() && shown.is_empty() && held.is_empty() {
             return;
         }

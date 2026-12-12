@@ -640,6 +640,7 @@ impl FenceViewState {
             self.search_dim.release_unless(animate, now, |_| false);
             self.search_fades_for = None;
         }
+        let popups = self.behavior.widget_popups.borrow();
         let out = drawn
             .map(|i| {
                 let id = &self.items[i].id;
@@ -647,7 +648,11 @@ impl FenceViewState {
                 (
                     self.item_hover.value(id, now),
                     self.item_sel.value(id, now),
-                    self.drop_fades.value(id, now),
+                    if popups.contains(id) {
+                        1.0
+                    } else {
+                        self.drop_fades.value(id, now)
+                    },
                     1.0 - dim * (1.0 - SEARCH_DIM_ALPHA),
                 )
             })
@@ -877,7 +882,8 @@ impl FenceViewState {
             .chain(arriving)
             .fold(0.0f32, f32::max)
             .clamp(0.0, 1.0);
-        (shown < 1.0).then(|| (self.empty_text(), 1.0 - shown))
+        let text = self.empty_text();
+        (shown < 1.0 && !text.is_empty()).then_some((text, 1.0 - shown))
     }
 
     /// The content height the text of an empty fence is placed by, when it is not the
@@ -915,7 +921,7 @@ impl FenceViewState {
             pecofence_core::i18n::text("找不到此文件夹。")
         } else if self.is_portal {
             pecofence_core::i18n::text("此文件夹为空。")
-        } else if self.is_clear() {
+        } else if self.is_clear() || self.hosted_panels_visible {
             ""
         } else {
             pecofence_core::i18n::text("将项目拖到此处")
@@ -1424,7 +1430,12 @@ impl FenceViewState {
         self.rail_dip = self.measure_rail_w();
         self.content_x = self.rail_px();
         self.content_y = self.head_px();
-        let content_h = (h - self.content_y).max(1);
+        let body_h = (h - self.content_y).max(1);
+        let content_h = if self.widget_split {
+            (body_h / 2).max(1)
+        } else {
+            body_h
+        };
         self.content_panel
             .resize((w - self.content_x).max(1), content_h)?;
         self.content_panel
@@ -1536,6 +1547,10 @@ impl FenceViewState {
                 continue;
             }
             let item = &mut self.items[i];
+            if item.widget.is_some() {
+                item.apply_widget_icon(icon_px, self.theme.accent_rgb8(), self.theme.corner_radius);
+                continue;
+            }
             if item.wants_icon(icon_px) {
                 let icon_only = item.icon_only || (rows && item.is_folder);
                 match icons.get(&item.icon_key, &item.path, icon_px, self.dpi, icon_only) {

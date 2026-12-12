@@ -106,7 +106,9 @@ impl FenceWindow {
 
         let target = ctx.stack.create_target(hwnd)?;
         let root = ctx.stack.compositor.create_container_visual();
-        target.set_root(&root);
+        let hosted_viewport = ctx.stack.compositor.create_container_visual();
+        hosted_viewport.children().insert_at_top(&root);
+        target.set_root(&hosted_viewport);
         let idle_layer = ctx.stack.compositor.create_container_visual();
         root.children().insert_at_top(&idle_layer);
         let chrome_panel = Panel::new(&ctx.stack)?;
@@ -298,6 +300,9 @@ impl FenceWindow {
             compact_collapsed: false,
             _target: target,
             root,
+            hosted_viewport,
+            hosted_clip: None,
+            anchor: ctx.anchor.clone(),
             idle_layer,
             idle_fade: Tween::at(1.0, Instant::now()),
             idle_opacity_applied: 1.0,
@@ -307,6 +312,9 @@ impl FenceWindow {
             bitmaps: ctx.bitmaps.clone(),
             queue: ctx.queue.clone(),
             drag: None,
+            widget_drag: None,
+            widget_split: false,
+            hosted_panels_visible: false,
             ole_drag: false,
             ole_drag_press: (0, 0),
             marquee: None,
@@ -499,6 +507,27 @@ impl FenceWindow {
     /// ago: new, torn off, new portal) adds the Fluent 0.97 → 1 scale. No-op when visible.
     pub fn show(&self, entrance: bool) {
         show_with_fade(&self.view, self.hwnd(), entrance);
+    }
+
+    /// The window can stay visible when a live panel moves into or out of a group.
+    pub fn animate_widget_placement(&self) {
+        self.with_view(|v| {
+            if !v.off_desktop
+                && v.vis_fade.is_none()
+                && desktop::is_visible(v.hwnd)
+                && v.prepare_fade_in(true)
+            {
+                v.start_fade_in(true);
+            }
+        });
+    }
+
+    pub fn dragging_caption(&self) -> bool {
+        self.view.borrow().as_ref().is_some_and(|v| {
+            v.remote_drag
+                .as_ref()
+                .is_some_and(|drag| drag.hwnd == v.hwnd && drag.started)
+        })
     }
 
     /// Ends a fade-in at once: the window (and its shadow) stand at full strength now. For a
@@ -909,6 +938,41 @@ impl FenceWindow {
             return;
         }
         self.place_window(r);
+    }
+
+    /// A group owns its panels' bounds. The native move/size messages already
+    /// lay out their surfaces, so don't restore and redraw a panel on every step.
+    pub fn set_hosted_bounds(&self, rect: RECT) {
+        let height = rect.bottom - rect.top;
+        let reset =
+            self.view.borrow().as_ref().is_some_and(|v| {
+                v.rolled_up || v.roll_anim.is_some() || v.peeking || v.zoom_busy()
+            });
+        if reset {
+            self.restore_geometry(rect, false, height);
+            return;
+        }
+        let dpi = monitors::query(monitors::monitor_from_point(
+            (rect.left + rect.right) / 2,
+            (rect.top + rect.bottom) / 2,
+        ))
+        .map(|monitor| monitor.dpi);
+        self.with_view(|v| {
+            if let Some(dpi) = dpi {
+                v.apply_dpi(dpi);
+            }
+            v.expanded_h_px = height;
+            v.capped_h_px = None;
+            v.expanded_w_px = rect.right - rect.left;
+            v.height_anim = None;
+            v.glide = None;
+            v.pending_place = None;
+            v.placing = true;
+        });
+        let _ = self
+            .window
+            .set_bounds(rect.left, rect.top, rect.right - rect.left, height);
+        self.with_view(|v| v.placing = false);
     }
 
     fn place_window(&self, r: RECT) {
@@ -1822,7 +1886,6 @@ impl FenceWindow {
                 offset: (pt.x - r.left, pt.y - r.top),
                 offset_dpi: monitors::dpi_for_window(hwnd),
                 merge_target: 0,
-                merge_at: (i32::MIN, i32::MIN),
                 moved_once: false,
                 origin: WindowDragOrigin::Tab(Box::new(change)),
                 group: Vec::new(),
@@ -2269,6 +2332,25 @@ impl FenceWindow {
         });
     }
 
+    pub(crate) fn panel_minimum(&self) -> [i32; 2] {
+        self.view.borrow().as_ref().map_or([1, 1], |v| {
+            let (cols, rows, columns_min, title_min) = v.resize_metrics();
+            // A list with tabs may have no standalone width limit. A hosted
+            // list must still have a usable content column beside its tab rail.
+            let width = cols.map_or_else(
+                || {
+                    let g = v.grid_metrics();
+                    v.content_x + ((g.pad_x * 2.0 + g.cell_w) * v.scale()).ceil() as i32
+                },
+                |_| columns_min,
+            );
+            [
+                width.max(title_min),
+                (rows.fixed + rows.step).round() as i32,
+            ]
+        })
+    }
+
     /// Screen rect of the content below the title row (the note editor opens over it).
     pub fn content_screen_rect(&self) -> RECT {
         let mut r = self.rect();
@@ -2277,6 +2359,33 @@ impl FenceWindow {
             r.top += v.content_y;
         }
         r
+    }
+
+    pub fn set_widget_split(&self, split: bool) {
+        self.with_view(|v| {
+            if v.widget_split == split {
+                return;
+            }
+            v.widget_split = split;
+            let (w, h) = v.chrome_panel.size_px();
+            let _ = v.layout_panels(w, h);
+            v.snap_scroll();
+            let _ = v.redraw();
+        });
+    }
+
+    pub fn finish_hosted_layout(&self, visible: bool, panel: bool) {
+        self.with_view(|v| {
+            if !panel {
+                v.set_hosted_clip(None);
+            }
+            if v.hosted_panels_visible != visible {
+                v.hosted_panels_visible = visible;
+                if v.items.is_empty() {
+                    let _ = v.redraw_content();
+                }
+            }
+        });
     }
 
     /// Whether the fence being shown is the desktop Inbox (chooses the empty-state text).

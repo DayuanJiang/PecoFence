@@ -315,6 +315,7 @@ pub(super) struct HandlerCtx {
     /// move, and a move that ends over another fence's title merges into it (Fences
     /// drag-to-merge); an unchanged full rect = the move was cancelled (Esc restores it
     /// exactly while the cursor stays where it is) and must not merge.
+    pub(super) last_sizing: Cell<Option<(usize, RECT)>>,
     pub(super) rect_at_enter: Cell<RECT>,
     /// Original caption press carried by SC_MOVE. The cursor can already be farther along
     /// the drag by the time Windows enters its modal move loop.
@@ -339,7 +340,6 @@ pub(super) struct HandlerCtx {
     pub(super) merge_target: Cell<isize>,
     /// Pointer screen point last reported with the merge hint (the target strip opens its
     /// insertion gap at that slot; re-sent only when the slot could have changed).
-    pub(super) merge_at: Cell<(i32, i32)>,
     /// The other selected fences moving along with this one in the system move loop (a title
     /// drag of a fence in the desktop selection); empty otherwise.
     pub(super) group: RefCell<Vec<GroupMember>>,
@@ -368,6 +368,7 @@ impl FenceWindow {
             peek_rest: Cell::new(None),
             menu_open: Cell::new(false),
             in_size_move: Cell::new(false),
+            last_sizing: Cell::default(),
             rect_at_enter: Cell::new(RECT::default()),
             move_start: Cell::new(None),
             move_cancelled: Cell::new(false),
@@ -375,7 +376,6 @@ impl FenceWindow {
             grab_offset: Cell::new((0, 0)),
             grab_dpi: Cell::new(96),
             merge_target: Cell::new(0isize),
-            merge_at: Cell::new((i32::MIN, i32::MIN)),
             group: RefCell::new(Vec::new()),
             movings: Cell::new(0),
             roll_in_move: Cell::new(false),

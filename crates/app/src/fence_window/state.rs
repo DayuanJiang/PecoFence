@@ -589,6 +589,10 @@ pub struct FenceViewState {
     pub(super) _target: DesktopWindowTarget,
     /// Root of the window's visual tree: whole-window fades / scales animate this.
     pub(super) root: ContainerVisual,
+    pub(super) hosted_viewport: ContainerVisual,
+    /// Temporary clip in client pixels while a native ancestor resize awaits group layout.
+    pub(super) hosted_clip: Option<RECT>,
+    pub(super) anchor: AnchorCell,
     /// Independent of root show/hide fades and content tab/roll transitions.
     pub(super) idle_layer: ContainerVisual,
     pub(super) idle_fade: Tween,
@@ -601,6 +605,10 @@ pub struct FenceViewState {
     pub(super) bitmaps: Rc<RefCell<BitmapCache>>,
     pub(super) queue: CommandQueue,
     pub(super) drag: Option<DragState>,
+    pub(super) widget_drag: Option<FenceId>,
+    /// An expanded collection uses the lower half of the body for its native plugin panels.
+    pub(super) widget_split: bool,
+    pub(super) hosted_panels_visible: bool,
     /// An OLE drag started from this window is running: hover is suppressed, the selection keeps
     /// its normal look (Explorer leaves the source drawn as is; the shell drag image is the only
     /// feedback).

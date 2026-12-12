@@ -164,6 +164,9 @@ pub(super) fn commit_members(queue: &CommandQueue, behavior: &Behavior, members:
         queue_bounds_changed(queue, behavior, m.fence, m.hwnd);
     }
     for m in members {
-        queue.push(Command::FenceDropped(m.fence));
+        queue.push(Command::FenceDropped {
+            fence: m.fence,
+            rebound: None,
+        });
     }
 }

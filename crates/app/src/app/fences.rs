@@ -111,6 +111,17 @@ impl App {
                 w.set_items(items);
                 // The window may have been kept across a layout switch (same FenceId, other
                 // per-fence view flags): push every persisted flag, not just items/title.
+                if self.widget_parent(fence.id).is_none()
+                    && self
+                        .ctx
+                        .behavior
+                        .widget_windows
+                        .borrow()
+                        .get(&(w.hwnd().0 as isize))
+                        .is_some_and(|placement| placement.hosted)
+                {
+                    self.place_from_state(&fence);
+                }
                 self.apply_fence_view(fence.id);
                 continue;
             }
@@ -139,7 +150,10 @@ impl App {
                 Ok(w) => {
                     w.set_tabs(tabs, active);
                     // A fence of another virtual desktop is created hidden and stays so.
-                    w.set_off_desktop(!self.on_current_desktop(fence.id));
+                    w.set_off_desktop(
+                        self.widget_parent(fence.id).is_some()
+                            || !self.on_current_desktop(fence.id),
+                    );
                     self.fences.insert(fence.id, w);
                     self.apply_fence_view(fence.id);
                 }
@@ -173,7 +187,7 @@ impl App {
         }
         let mut shown = false;
         for (id, w) in &self.fences {
-            if !before.contains(&w.hwnd()) {
+            if !before.contains(&w.hwnd()) && self.widget_parent(*id).is_none() {
                 // The fences are hidden (a double-click on the desktop, 「隐藏所有栅栏」,
                 // 「临时显示 Windows 桌面」): a window that comes meanwhile waits with them. It
                 // used to show alone (a fence with 「为空时自动隐藏」 that got a file, say). A
@@ -194,6 +208,7 @@ impl App {
         if shown && let Some(a) = self.anchor.borrow_mut().as_mut() {
             a.reanchor("new windows shown");
         }
+        self.sync_widget_windows();
         // A fence that came (shown just now) or went changes the cells the desktop-arranged
         // 「桌面」 fence may use.
         self.arrange_desktop_fence();
@@ -298,20 +313,6 @@ impl App {
         }
     }
 
-    pub(super) fn sync_spacing(&self) {
-        let m = &self.ctx.behavior.magnets;
-        let mut windows = m.windows.borrow_mut();
-        windows.clear();
-        for (&id, w) in &self.fences {
-            if let Some(f) = self.state.fence(id) {
-                windows.insert(
-                    w.hwnd().0 as isize,
-                    f.fence_spacing
-                        .resolve(m.settings.get().global_spacing(), None),
-                );
-            }
-        }
-    }
     pub(super) fn apply_fence_corners(&self, id: FenceId) {
         if let Some(w) = self.fences.get(&id) {
             let theme = super::visuals::fence_theme(*self.ctx.theme.borrow(), self.state.fence(id));
@@ -340,7 +341,6 @@ impl App {
             .map(|a| (a.backdrop.map(backdrop_mode_for), a.opacity.unwrap_or(1.0)))
             .unwrap_or((None, 1.0));
         w.set_appearance(bd, op);
-        self.sync_spacing();
         self.apply_fence_corners(id);
         w.set_title_on_hover(f.appearance.as_ref().and_then(|a| a.title_on_hover));
         w.set_title_hidden(f.appearance.as_ref().is_some_and(|a| a.title_hidden));
@@ -791,6 +791,14 @@ impl App {
     /// `room`: for `follow_drop_room`; else the fence's own height, recorded and saved.
     fn fit_auto_height(&mut self, id: FenceId, room: bool) {
         let id = self.state.host_of(id);
+        if self.widget_parent(id).is_some()
+            || self
+                .state
+                .fence(self.state.active_tab_of(id))
+                .is_some_and(|fence| self.has_expanded_widgets(fence))
+        {
+            return;
+        }
         let Some(w) = self.fences.get(&id) else {
             return;
         };
@@ -1447,14 +1455,20 @@ impl App {
             "icons without a cell on the desktop put into a new fence"
         );
         self.note_spill_fence_for_undo(id, taken);
+        self.name_new_fence(id);
+        self.schedule_save();
+    }
+
+    pub(super) fn name_new_fence(&mut self, id: FenceId) -> bool {
         let after_fade = self
             .fences
             .get(&id)
-            .is_some_and(|w| w.rename_after_fade_in());
+            .is_some_and(FenceWindow::rename_after_fade_in);
+        tracing::debug!(fence = %id, after_fade, "new fence: name box");
         if !after_fade {
             self.begin_rename(id);
         }
-        self.schedule_save();
+        after_fade
     }
 
     /// A fence made from a menu: its title opens for editing, as Explorer's 新建文件夹 does.
@@ -1462,14 +1476,7 @@ impl App {
         if let Some(id) = self.create_fence_at(rect, None) {
             self.note_new_fence_for_undo(id);
             // The name box opens once the fence has faded in (at once without a fade).
-            let after_fade = self
-                .fences
-                .get(&id)
-                .is_some_and(|w| w.rename_after_fade_in());
-            tracing::debug!(fence = %id, after_fade, "new fence: name box");
-            if !after_fade {
-                self.begin_rename(id);
-            }
+            let after_fade = self.name_new_fence(id);
             self.offer_roll_tip_after_name(after_fade);
         }
     }
@@ -1867,7 +1874,12 @@ impl App {
     fn placement_obstacles(&self) -> impl Iterator<Item = (HWND, RECT)> + '_ {
         self.fences
             .iter()
-            .filter(|(id, f)| !f.is_desktop_arranged() && self.on_current_desktop(**id))
+            .filter(|(id, f)| {
+                !f.is_desktop_arranged()
+                    && self.on_current_desktop(**id)
+                    && (self.widget_parent(**id).is_none()
+                        || self.ctx.behavior.widget_popups.borrow().contains(id))
+            })
             .map(|(_, f)| (f.hwnd(), f.footprint_rect()))
     }
 

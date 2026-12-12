@@ -228,7 +228,7 @@ pub fn detect_generation() -> Generation {
     }
 }
 
-fn find_child(parent: HWND, class: &str) -> HWND {
+pub(crate) fn find_child(parent: HWND, class: &str) -> HWND {
     let class = to_wide(class);
     // SAFETY: strings outlive the call.
     unsafe { FindWindowExW(Some(parent), None, PCWSTR(class.as_ptr()), PCWSTR::null()) }
@@ -408,6 +408,21 @@ pub fn resolve_icon_host(generation: Generation) -> Option<IconHost> {
 }
 
 const ANCHOR_FLAGS: u32 = (SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) as u32;
+
+windows_core::link!("user32.dll" "system" fn GetLayeredWindowAttributes(hwnd: HWND, key: *mut COLORREF, alpha: *mut u8, flags: *mut u32) -> windows_core::BOOL);
+
+/// A layered window whose constant alpha is explicitly set to zero.
+pub fn has_zero_layer_alpha(hwnd: HWND, extended_style: u32) -> bool {
+    if extended_style & WS_EX_LAYERED as u32 == 0 {
+        return false;
+    }
+    let (mut alpha, mut flags) = (255, 0);
+    // SAFETY: the alpha/flags outputs live through the call; the color key is optional.
+    (unsafe { GetLayeredWindowAttributes(hwnd, std::ptr::null_mut(), &mut alpha, &mut flags) })
+        .as_bool()
+        && flags & LWA_ALPHA as u32 != 0
+        && alpha == 0
+}
 
 /// A foreign window that can actually occlude the desktop. Minimized terminal
 /// windows and zero-sized pseudo-console hosts may keep WS_VISIBLE set.

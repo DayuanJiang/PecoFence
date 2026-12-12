@@ -138,7 +138,6 @@ pub(super) struct RemoteDrag {
     /// Merge target currently highlighted (0 = none).
     pub(super) merge_target: isize,
     /// Pointer screen point last sent with the hint (the target's insertion gap follows it).
-    pub(super) merge_at: (i32, i32),
     pub(super) moved_once: bool,
     /// Only the ownership and geometry changed by this gesture; used when cancelling.
     pub(super) origin: WindowDragOrigin,
