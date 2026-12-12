@@ -100,7 +100,7 @@ fn rests_above(f: &Slot, g: &Slot) -> bool {
         && f.rest_bottom() <= g.row_top()
 }
 
-/// The gap `f` rests at above `g`, at most `f.gap`: above `g`'s resting rect, or above its title
+/// The gap `f` rests at above `g`, at most their shared gap: above `g`'s resting rect, or above its title
 /// row when `f` rests inside `g`'s resting height (a fence saved expanded over the ones it
 /// lifts).
 fn up_slack(f: &Slot, g: &Slot) -> i32 {
@@ -109,7 +109,7 @@ fn up_slack(f: &Slot, g: &Slot) -> i32 {
     } else {
         g.row_top()
     };
-    (edge - f.rest_bottom()).clamp(0, f.gap)
+    (edge - f.rest_bottom()).clamp(0, f.gap.max(g.gap))
 }
 
 /// Gives every slot its top for the heights the windows have now. A free fence is pushed down
@@ -244,7 +244,7 @@ fn down_slack(a: &Slot, b: &Slot) -> i32 {
     } else {
         a.title_h
     };
-    (b.base - (a.base + rest_h)).clamp(0, b.gap)
+    (b.base - (a.base + rest_h)).clamp(0, b.gap.max(a.gap))
 }
 
 /// What an open fence keeps under its title row when the fences below leave it no room
@@ -620,12 +620,10 @@ impl App {
                     room_below.unwrap_or(wa.bottom - r.top),
                 ),
                 None => {
-                    let others = self.other_fence_rects(id);
-                    let gap = self.gap_px(w.hwnd());
-                    let top = crate::layout::clearance::limit_above(&others, &r, gap)
-                        .map_or(wa.top, |t| t.max(wa.top));
-                    let bottom = crate::layout::clearance::limit_below(&others, &r, gap)
-                        .map_or(wa.bottom, |b| b.min(wa.bottom));
+                    let (above, below) =
+                        self.growth_limits(w.hwnd(), &r, self.other_fence_rects(id));
+                    let top = above.map_or(wa.top, |t| t.max(wa.top));
+                    let bottom = below.map_or(wa.bottom, |(b, _)| b.min(wa.bottom));
                     (r.bottom - top, room_below.unwrap_or(bottom - r.top))
                 }
             };

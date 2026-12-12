@@ -9,12 +9,6 @@ const THEME_GUIDE_URL: &str = "https://github.com/DayuanJiang/PecoFence/blob/mai
 /// Largest snapping gap honoured, in DIPs; `snapping.gapPx` is clamped to `0..=` this.
 pub(super) const MAX_SNAP_GAP_DIP: i32 = 64;
 
-/// `snapping.gapPx` as the gap (DIPs) fence windows keep to each other and the work-area edges
-/// while snapping.
-pub(super) fn snap_gap_dip(snapping: &pecofence_core::SnappingSettings) -> i32 {
-    snapping.gap_px.clamp(0, MAX_SNAP_GAP_DIP)
-}
-
 /// A script error on the settings page (`pageError`): its JavaScript error type and position
 /// go to the log as fixed names and numbers; the page never sends the message, which can
 /// quote what the user typed.
@@ -1763,11 +1757,9 @@ impl App {
         }
         self.ctx.behavior.hover_peek.set(new.roll_up.hover_peek);
         self.ctx.behavior.snapping.set(new.snapping.enabled);
-        self.ctx
-            .behavior
-            .snap_gap_dip
-            .set(snap_gap_dip(&new.snapping));
-        pecofence_core::geometry::set_edge_gap_max(snap_gap_dip(&new.snapping));
+        self.ctx.behavior.magnets.settings.set(new.snapping);
+        self.ctx.behavior.magnets.reset();
+        pecofence_core::geometry::set_edge_gap_max(new.snapping.margin_dip().ceil() as i32);
         self.ctx
             .behavior
             .size_to_cells
@@ -1905,7 +1897,11 @@ impl App {
         }
         // 「调整大小时按整行整列对齐」 switched on keeps every rectangle: the rows fill any
         // height with whole icons (redrawn above), and rounding would undo fences lined up.
+        let spacing_changed = old.snapping != new.snapping;
         self.state.config.settings = new;
+        if spacing_changed {
+            self.sync_spacing();
+        }
         self.refresh_language();
         self.state.mark_dirty();
         self.schedule_save();

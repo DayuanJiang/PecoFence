@@ -281,7 +281,7 @@ impl App {
         // While it had no window, another fence may have grown or moved over its spot.
         for id in changed {
             if self.fences.contains_key(&id) {
-                self.move_out_of_overlap(id);
+                self.move_out_of_overlap(id, None);
             }
         }
         // (Claimed as after a rectangle drawn on the desktop: the window of 「桌面」 is its icons
@@ -296,6 +296,20 @@ impl App {
         }
     }
 
+    pub(super) fn sync_spacing(&self) {
+        let m = &self.ctx.behavior.magnets;
+        let mut windows = m.windows.borrow_mut();
+        windows.clear();
+        for (&id, w) in &self.fences {
+            if let Some(f) = self.state.fence(id) {
+                windows.insert(
+                    w.hwnd().0 as isize,
+                    f.fence_spacing
+                        .resolve(m.settings.get().global_spacing(), None),
+                );
+            }
+        }
+    }
     pub(super) fn apply_fence_corners(&self, id: FenceId) {
         if let Some(w) = self.fences.get(&id) {
             let theme = super::visuals::fence_theme(*self.ctx.theme.borrow(), self.state.fence(id));
@@ -324,6 +338,7 @@ impl App {
             .map(|a| (a.backdrop.map(backdrop_mode_for), a.opacity.unwrap_or(1.0)))
             .unwrap_or((None, 1.0));
         w.set_appearance(bd, op);
+        self.sync_spacing();
         self.apply_fence_corners(id);
         w.set_title_on_hover(f.appearance.as_ref().and_then(|a| a.title_on_hover));
         w.set_title_hidden(f.appearance.as_ref().is_some_and(|a| a.title_hidden));
@@ -467,11 +482,13 @@ impl App {
                 right: left + width,
                 bottom: r.bottom,
             };
-            let gap = self.gap_px(w.hwnd());
+            let magnets = &self.ctx.behavior.magnets;
             if width > r.right - r.left
-                && self.other_fence_rects(id).iter().any(|o| {
-                    crate::layout::clearance::overlaps(&grown, o, gap)
-                        && !crate::layout::clearance::overlaps(&r, o, gap)
+                && self.other_fence_rects(id).iter().any(|&(hwnd, other)| {
+                    let padded = magnets.obstacle(w.hwnd(), hwnd, other, scale);
+                    crate::layout::clearance::overlaps(&grown, &other, 0)
+                        || (crate::layout::clearance::overlaps(&grown, &padded, 0)
+                            && !crate::layout::clearance::overlaps(&r, &padded, 0))
                 })
             {
                 left = r.left;
@@ -591,7 +608,7 @@ impl App {
             // way of fences moved there since.
             if let Some(f) = self.state.fence(id).cloned() {
                 self.place_from_state(&f);
-                self.move_out_of_overlap(id);
+                self.move_out_of_overlap(id, None);
             }
         }
         for id in &spread {
@@ -1844,32 +1861,22 @@ impl App {
         self.place_new_fence_dip(w_dip, h_dip, x, y, near)
     }
 
-    /// Does `r` lie inside `work` without overlapping an existing fence window (gap/2 slack)?
-    pub(super) fn rect_free(&self, r: &RECT, work: &WorkArea) -> bool {
-        let fits = r.left >= work.left
-            && r.top >= work.top
-            && r.right <= work.right
-            && r.bottom <= work.bottom;
-        let gap = crate::fence_window::snap_gap_px(
-            settings::snap_gap_dip(&self.state.config.settings.snapping),
-            work.scale(),
-        );
-        fits && !self.overlaps_fence(r, gap)
+    // The desktop icon layer and panels inside a group do not own desktop space.
+    fn placement_obstacles(&self) -> impl Iterator<Item = (HWND, RECT)> + '_ {
+        self.fences
+            .iter()
+            .filter(|(id, f)| !f.is_desktop_arranged() && self.on_current_desktop(**id))
+            .map(|(_, f)| (f.hwnd(), f.footprint_rect()))
     }
 
-    /// 「桌面」 arranged like the desktop is no obstacle (its window spans its icons, often the
-    /// whole screen, and the icons make way for a fence).
-    pub(super) fn overlaps_fence(&self, r: &RECT, gap: i32) -> bool {
-        self.fences.values().any(|f| {
-            if f.is_desktop_arranged() {
-                return false;
-            }
-            let o = f.footprint_rect();
-            r.left < o.right - gap / 2
-                && r.right > o.left + gap / 2
-                && r.top < o.bottom - gap / 2
-                && r.bottom > o.top + gap / 2
-        })
+    pub(super) fn rect_free(&self, r: &RECT, work: &WorkArea) -> bool {
+        r.left >= work.left
+            && r.top >= work.top
+            && r.right <= work.right
+            && r.bottom <= work.bottom
+            && !self
+                .placement_obstacles()
+                .any(|(_, o)| crate::layout::clearance::overlaps(r, &o, 0))
     }
 
     /// `place_new_fence` for an explicit DIP size.
@@ -1891,12 +1898,7 @@ impl App {
         };
         let scale = work.scale();
         let (w, h) = ((w_dip * scale) as i32, (h_dip * scale) as i32);
-        // One gap on the desktop: the snapping gap (`snapping.gapPx`), the one fences dragged
-        // together keep.
-        let gap = crate::fence_window::snap_gap_px(
-            settings::snap_gap_dip(&self.state.config.settings.snapping),
-            scale,
-        );
+        let magnets = &self.ctx.behavior.magnets;
         let at = |left: i32, top: i32| RECT {
             left,
             top,
@@ -1917,44 +1919,37 @@ impl App {
                 .map(|(id, _)| *id)
         });
         let mut candidates = Vec::new();
-        if let Some(src) = near
-            .and_then(|id| self.fences.get(&id))
-            .map(|f| f.footprint_rect())
-        {
-            candidates.push(at(src.right + gap, src.top));
-            candidates.push(at(src.left - gap - w, src.top));
-            candidates.push(at(src.left, src.bottom + gap));
-            candidates.push(at(src.left, src.top - gap - h));
+        if let Some(f) = near.and_then(|id| self.fences.get(&id)) {
+            let src = f.footprint_rect();
+            let padded = magnets.obstacle(HWND::default(), f.hwnd(), src, scale);
+            candidates.push(at(padded.right, src.top));
+            candidates.push(at(padded.left - w, src.top));
+            candidates.push(at(src.left, padded.bottom));
+            candidates.push(at(src.left, padded.top - h));
         }
-        candidates.push(at(x - w / 2, y - h / 2));
-        if let Some(r) = candidates.iter().find(|r| self.rect_free(r, &work)) {
-            tracing::debug!(?near, gap, at = ?(r.left, r.top), "new fence placed: first free candidate");
-            return *r;
-        }
-        // The free spot nearest to the point: a gap from a fence or the work area's edge, in
-        // line with one of its edges, as a fence let go on another one lands.
-        let others: Vec<RECT> = self
-            .fences
-            .values()
-            .filter(|f| !f.is_desktop_arranged())
-            .map(|f| f.footprint_rect())
-            .collect();
+        use crate::layout::clearance::{fits, nearest_free};
+        let centred = at(x - w / 2, y - h / 2);
+        candidates.push(centred);
+        let (others, padded): (Vec<_>, Vec<_>) = self
+            .placement_obstacles()
+            .map(|(hwnd, r)| (r, magnets.obstacle(HWND::default(), hwnd, r, scale)))
+            .unzip();
         let area = RECT {
             left: work.left,
             top: work.top,
             right: work.right,
             bottom: work.bottom,
         };
-        let centred = at(x - w / 2, y - h / 2);
-        if let Some(r) = crate::layout::clearance::nearest_free(&centred, &others, &area, gap) {
-            tracing::debug!(?near, gap, at = ?(r.left, r.top), "new fence placed: nearest free spot");
-            return r;
+        for (bounds, obstacles) in [(magnets.screen(area, scale), &padded), (area, &others)] {
+            if let Some(r) = candidates
+                .iter()
+                .copied()
+                .find(|r| fits(r, &bounds, obstacles))
+                .or_else(|| nearest_free(&centred, obstacles, &bounds, 0))
+            {
+                return r;
+            }
         }
-        tracing::debug!(
-            ?near,
-            gap,
-            "new fence placed: no free spot, centred on the point"
-        );
         // Everything is covered: centre on the point, clamped into the work area.
         let left = (x - w / 2).clamp(work.left, (work.right - w).max(work.left));
         let top = (y - h / 2).clamp(work.top, (work.bottom - h).max(work.top));
@@ -1975,25 +1970,26 @@ impl App {
         let scale = work.scale();
         let (w, h) = ((w_dip * scale) as i32, (h_dip * scale) as i32);
         let gap = ((12.0 * scale) as i32).max(1);
-        // To other fences: the snapping gap, as everywhere a new fence is placed.
-        let fence_gap = crate::fence_window::snap_gap_px(
-            settings::snap_gap_dip(&self.state.config.settings.snapping),
-            scale,
-        );
         let right_side = work.right - win.right >= win.left - work.left;
         let (want_left, want_top) = if right_side {
             (win.right + gap, win.top)
         } else {
             (win.left - gap - w, win.top)
         };
-        // 「桌面」 arranged like the desktop is no obstacle (see `overlaps_fence`): its window
-        // spans its icons, often the whole screen, and every spot counted as on a fence.
-        let fences: Vec<RECT> = self
-            .fences
-            .values()
-            .filter(|f| !f.is_desktop_arranged())
-            .map(|f| f.footprint_rect())
+        let magnets = &self.ctx.behavior.magnets;
+        let fences: Vec<_> = self
+            .placement_obstacles()
+            .map(|(hwnd, r)| magnets.obstacle(HWND::default(), hwnd, r, scale))
             .collect();
+        let work = magnets.screen(
+            RECT {
+                left: work.left,
+                top: work.top,
+                right: work.right,
+                bottom: work.bottom,
+            },
+            scale,
+        );
         // (on a fence, px the window covers, px from the wanted spot): the smallest wins.
         let mut best: Option<((bool, i64, i32), RECT)> = None;
         // Off every fence with its title row (about 40 DIPs) clear of the window, any part of
@@ -2008,13 +2004,6 @@ impl App {
                 let (right, bottom) = (left + w, top + h);
                 let covered = i64::from((right.min(win.right) - left.max(win.left)).max(0))
                     * i64::from((bottom.min(win.bottom) - top.max(win.top)).max(0));
-                // The snapping gap to every fence.
-                let on_fence = fences.iter().any(|o| {
-                    left < o.right + fence_gap
-                        && right > o.left - fence_gap
-                        && top < o.bottom + fence_gap
-                        && bottom > o.top - fence_gap
-                });
                 let far = (left - want_left).abs() + (top - want_top).abs();
                 let rect = RECT {
                     left,
@@ -2022,6 +2011,9 @@ impl App {
                     right,
                     bottom,
                 };
+                let on_fence = fences
+                    .iter()
+                    .any(|o| crate::layout::clearance::overlaps(&rect, o, 0));
                 let key = (on_fence, covered, far);
                 if covered * 2 < i64::from(w) * i64::from(h) && best.is_none_or(|(b, _)| key < b) {
                     best = Some((key, rect));

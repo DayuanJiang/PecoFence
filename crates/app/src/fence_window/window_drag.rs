@@ -51,18 +51,7 @@ pub(super) fn flush_window_drag(
     now: Instant,
     release: Option<(i32, i32)>,
 ) -> bool {
-    let (
-        target_hwnd,
-        point,
-        offset,
-        snapping,
-        gap_dip,
-        override_height,
-        behavior,
-        radius,
-        group,
-        hang,
-    ) = {
+    let (target_hwnd, point, offset, snapping, override_height, behavior, radius, group, hang) = {
         let mut guard = view.borrow_mut();
         let Some(v) = guard.as_mut() else {
             return false;
@@ -98,7 +87,6 @@ pub(super) fn flush_window_drag(
                 monitors::dpi_for_window(drag.hwnd),
             ),
             v.behavior.snapping.get(),
-            v.behavior.snap_gap_dip.get(),
             (drag.hwnd == controller).then_some(height).flatten(),
             v.behavior.clone(),
             v.theme.corner_radius,
@@ -130,20 +118,31 @@ pub(super) fn flush_window_drag(
     let mut guides = Vec::new();
     let mut placed = Vec::new();
     if let Some((start, members)) = &group {
-        let scale = monitors::dpi_for_window(target_hwnd).max(96) as f32 / 96.0;
-        let snap = (snapping && !snap_paused()).then_some((
-            snap_gap_px(gap_dip, scale),
-            (SNAP_DIST_DIP as f32 * scale) as i32,
-        ));
-        let others = fence_rects_outside(target_hwnd, members);
-        (placed, guides) = place_group(&mut rect, start, members, &others, work_area_under, snap);
+        let windows = other_windows(&behavior, target_hwnd, members);
+        let others: Vec<_> = windows.iter().copied().map(window::window_rect).collect();
+        let snap = (snapping && !snap_paused()).then(|| {
+            behavior.magnets.plan(
+                target_hwnd,
+                monitors::dpi_for_window(target_hwnd),
+                members,
+                windows.into_iter(),
+            )
+        });
+        (placed, guides, _) = place_group(
+            &mut rect,
+            start,
+            members,
+            &others,
+            work_area_under,
+            snap,
+            [false; 2],
+        );
     } else if snapping && target == 0 && !snap_paused() {
-        let scale = monitors::dpi_for_window(target_hwnd).max(96) as f32 / 96.0;
         guides = snap_rect(
+            &behavior,
             &mut rect,
             target_hwnd,
-            snap_gap_px(gap_dip, scale),
-            (SNAP_DIST_DIP as f32 * scale) as i32,
+            monitors::dpi_for_window(target_hwnd),
         );
     }
     let snap_done = Instant::now();

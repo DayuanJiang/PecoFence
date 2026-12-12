@@ -15,6 +15,14 @@ impl Drop for FenceWindow {
         // RevokeDragDrop needs a live HWND; otherwise OLE keeps its AddRef'd IDropTarget (and
         // with it the view state and the shadow window) forever.
         self._drop_target.take();
+        if let Ok(guard) = self.view.try_borrow()
+            && let Some(v) = guard.as_ref()
+        {
+            v.behavior
+                .fence_views
+                .borrow_mut()
+                .remove(&(self.hwnd().0 as isize));
+        }
         // The uploaded wallpaper crop is keyed by HWND, which Windows may hand to the next
         // window: drop it so a new fence never starts with this one's backdrop.
         if let Ok(guard) = self.view.try_borrow()
@@ -445,6 +453,10 @@ impl FenceWindow {
         state.update_shadow();
         let shadow_hwnd = state.shadow.hwnd();
         *view.borrow_mut() = Some(state);
+        ctx.behavior
+            .fence_views
+            .borrow_mut()
+            .insert(hwnd.0 as isize, Rc::downgrade(&view));
 
         let drop_target = DropTargetRegistration::register(
             hwnd,

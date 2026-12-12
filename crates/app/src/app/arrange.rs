@@ -99,18 +99,15 @@ impl App {
         })
     }
 
-    /// The snapping gap (`snapping.gapPx`) in device px for `hwnd`'s monitor.
+    /// Vertical clearance at this window’s DPI, before considering a specific neighbour.
     pub(super) fn gap_px(&self, hwnd: HWND) -> i32 {
         let scale = monitors::dpi_for_window(hwnd).max(96) as f32 / 96.0;
-        crate::fence_window::snap_gap_px(
-            settings::snap_gap_dip(&self.state.config.settings.snapping),
-            scale,
-        )
+        (self.ctx.behavior.magnets.spacing(hwnd).gap[1] * scale).round() as i32
     }
 
     /// Screen rectangles of the other fence windows that are showing, and that `id` is ever
     /// on screen with (a fence of another virtual desktop may take the same spot).
-    pub(super) fn other_fence_rects(&self, id: FenceId) -> Vec<RECT> {
+    pub(super) fn other_fence_rects(&self, id: FenceId) -> Vec<(HWND, RECT)> {
         self.fences
             .iter()
             .filter(|(fid, w)| {
@@ -119,14 +116,14 @@ impl App {
                     && !crate::anchor::is_desktop_fence(w.hwnd())
                     && self.share_a_desktop(id, **fid)
             })
-            .map(|(_, w)| w.rect())
+            .map(|(_, w)| (w.hwnd(), w.rect()))
             .collect()
     }
 
     /// Where the other showing fences rest: without a push shift, and a rolled one (also while
     /// it hover-peeks or rolls up) as its title row. A drop is judged against these, so a spot
     /// a push or a peek only lends for a while does not count as free.
-    pub(super) fn resting_fence_rects(&self, id: FenceId) -> Vec<RECT> {
+    pub(super) fn resting_fence_rects(&self, id: FenceId) -> Vec<(HWND, RECT)> {
         self.fences
             .iter()
             .filter(|(fid, w)| {
@@ -134,7 +131,12 @@ impl App {
                     && pecofence_platform::desktop::is_visible(w.hwnd())
                     && !crate::anchor::is_desktop_fence(w.hwnd())
             })
-            .map(|(_, w)| self.ctx.behavior.resting_rect(w.hwnd(), w.resting_rect()))
+            .map(|(_, w)| {
+                (
+                    w.hwnd(),
+                    self.ctx.behavior.resting_rect(w.hwnd(), w.resting_rect()),
+                )
+            })
             .collect()
     }
 
@@ -189,7 +191,7 @@ impl App {
     /// counts with the room it opens into ([`clearance::landing_spot`]): let go near the
     /// bottom of the screen, it moves up to where it opens above the taskbar, and its saved
     /// rect is where its window is.
-    pub(super) fn move_out_of_overlap(&mut self, fence: FenceId) {
+    pub(super) fn move_out_of_overlap(&mut self, fence: FenceId, rebound: Option<RECT>) {
         let id = self.state.host_of(fence);
         let Some(w) = self.fences.get(&id) else {
             return;
@@ -200,7 +202,6 @@ impl App {
         }
         let r = w.resting_rect();
         let hang = w.open_hang_px();
-        let gap = self.gap_px(w.hwnd());
         let others = self.resting_fence_rects(id);
         let Some(wa) = self.work_area_at((r.left + r.right) / 2, (r.top + r.bottom) / 2) else {
             return;
@@ -228,7 +229,16 @@ impl App {
             && on_screen(foot.right - 1, foot.top)
             && on_screen(foot.left, foot.bottom - 1)
             && on_screen(foot.right - 1, foot.bottom - 1));
-        let Some(spot) = clearance::landing_spot(&r, hang, &others, &work, !off_screen, gap) else {
+        let landing = self.ctx.behavior.magnets.landing(
+            w.hwnd(),
+            r,
+            hang,
+            &others,
+            work,
+            !off_screen,
+            rebound,
+        );
+        let Some(spot) = landing else {
             if off_screen {
                 tracing::info!(%id, rect = ?(r.left, r.top, r.right, r.bottom), ?hang, "dropped fence off the screen stays: no spot");
             }
@@ -286,7 +296,10 @@ impl App {
                 let rest = clearance::Resting {
                     rect,
                     work,
-                    gap: self.gap_px(w.hwnd()),
+                    spacing: self.ctx.behavior.magnets.spacing(w.hwnd()),
+                    scale,
+                    margin: (self.state.config.settings.snapping.margin_dip() * scale).round()
+                        as i32,
                     rank,
                     // A locked fence keeps its place at startup, also when a fence saved expanded
                     // above it could not push it clear; one with no spot on these monitors moves.
@@ -330,6 +343,27 @@ impl App {
         self.schedule_save();
     }
 
+    pub(super) fn growth_limits(
+        &self,
+        hwnd: HWND,
+        r: &RECT,
+        others: impl IntoIterator<Item = (HWND, RECT)>,
+    ) -> (Option<i32>, Option<(i32, i32)>) {
+        let magnets = &self.ctx.behavior.magnets;
+        let scale = monitors::dpi_for_window(hwnd).max(96) as f32 / 96.;
+        let source = magnets.spacing(hwnd);
+        let mut above = None;
+        let mut below = None;
+        for (other, rect) in others {
+            let gap = source.pair(magnets.spacing(other), scale)[1];
+            above = above.max(clearance::limit_above(&[rect], r, gap));
+            if let Some(edge) = clearance::limit_below(&[rect], r, gap) {
+                below = Some(below.map_or((edge, gap), |v: (i32, i32)| v.min((edge, gap))));
+            }
+        }
+        (above, below)
+    }
+
     /// Lowest bottom edge host `id` at `r` may grow to without running into a fence below. One
     /// whose title row is at its bottom (a 向上展开 fence that opened upward) keeps that edge,
     /// so nothing below limits it.
@@ -338,7 +372,9 @@ impl App {
         if w.row_at_bottom() {
             return None;
         }
-        clearance::limit_below(&self.other_fence_rects(id), r, self.gap_px(w.hwnd()))
+        self.growth_limits(w.hwnd(), r, self.other_fence_rects(id))
+            .1
+            .map(|(edge, _)| edge)
     }
 
     /// Highest top edge host `id` at `r` may grow to without running into a fence above, for a
@@ -348,7 +384,8 @@ impl App {
         if !w.row_at_bottom() {
             return None;
         }
-        clearance::limit_above(&self.other_fence_rects(id), r, self.gap_px(w.hwnd()))
+        self.growth_limits(w.hwnd(), r, self.other_fence_rects(id))
+            .0
     }
 
     /// With `rollUp.pushNeighbors` off, the gap under host `id` (not one with 向上展开): the room
@@ -368,12 +405,11 @@ impl App {
         if w.row_at_bottom() {
             return None;
         }
-        let others: Vec<RECT> = (obstacles.iter())
+        let others = obstacles
+            .iter()
             .filter(|(fid, _)| *fid != id)
-            .map(|&(_, r)| r)
-            .collect();
-        let gap = self.gap_px(w.hwnd());
-        let limit = clearance::limit_below(&others, &r, gap)?;
+            .filter_map(|(fid, rect)| Some((self.fences.get(fid)?.hwnd(), *rect)));
+        let (limit, gap) = self.growth_limits(w.hwnd(), &r, others).1?;
         let scale = monitors::dpi_for_window(w.hwnd()).max(96) as f32 / 96.0;
         let steps = self.grid_steps(id, scale)?;
         Some((limit - r.top, steps.height_within(0), gap))
@@ -523,8 +559,8 @@ impl App {
         let scale = monitors::dpi_for_window(hwnd).max(96) as f32 / 96.0;
         // The snapping gap, as between fences the user drags together later.
         let gap = self.gap_px(hwnd);
-        let work = monitor.work_area;
-        let column_h = work.bottom - work.top - gap * 2;
+        let work = self.ctx.behavior.magnets.screen(monitor.work_area, scale);
+        let column_h = work.bottom - work.top;
         let mut heights = Vec::new();
         let mut rows = Vec::new();
         for &id in &ids {
@@ -544,7 +580,7 @@ impl App {
             heights.push(steps.rows_height(fit_rows.min(room)));
             rows.push(fit_rows);
         }
-        let mut top = work.top + gap;
+        let mut top = work.top;
         let mut shift = 0;
         let mut columns = 1;
         for (&id, &h) in ids.iter().zip(&heights) {
@@ -552,9 +588,9 @@ impl App {
                 continue;
             };
             let r = w.rect();
-            if top + h > work.bottom - gap && top > work.top + gap {
+            if top + h > work.bottom && top > work.top {
                 shift += r.right - r.left + gap;
-                top = work.top + gap;
+                top = work.top;
                 columns += 1;
             }
             let rect = RECT {

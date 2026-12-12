@@ -2709,9 +2709,8 @@ impl App {
                 floating: std::cell::Cell::new(false),
                 hover_peek: std::cell::Cell::new(state.config.settings.roll_up.hover_peek),
                 snapping: std::cell::Cell::new(state.config.settings.snapping.enabled),
-                snap_gap_dip: std::cell::Cell::new(settings::snap_gap_dip(
-                    &state.config.settings.snapping,
-                )),
+                fence_views: RefCell::new(HashMap::new()),
+                magnets: crate::fence_window::magnets::Magnets::new(state.config.settings.snapping),
                 size_to_cells: std::cell::Cell::new(state.config.settings.snapping.size_to_cells),
                 guide_lines: std::cell::Cell::new(state.config.settings.snapping.guide_lines),
                 backdrop: std::cell::Cell::new(backdrop_mode_for(state.config.settings.backdrop)),
@@ -4214,7 +4213,7 @@ impl App {
                 self.sync_light();
             }
             Command::ToolShownChanged => self.sync_light(),
-            Command::FenceDropped(fence) => self.move_out_of_overlap(fence),
+            Command::FenceDropped(fence) => self.move_out_of_overlap(fence, None),
             Command::GlideEnded(fence) => {
                 tracing::debug!(%fence, "glide ended: auto height fits the fence where it stands");
                 self.apply_auto_height(fence);

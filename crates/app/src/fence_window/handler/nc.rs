@@ -1094,6 +1094,79 @@ thread_local! {
     static TITLE_MIN_LOGGED: Cell<bool> = const { Cell::new(false) };
 }
 
+impl FenceViewState {
+    pub(in crate::fence_window) fn resize_metrics(&self) -> (Option<Cells>, Cells, i32, i32) {
+        let scale = self.scale();
+        let metrics = self.grid_metrics();
+        // Above the rows: the title row, nothing beside a left tab column.
+        let title_h = self.head_px();
+        let slack = FIT_SLACK_PX as f32;
+        // Rows (List / Details): rows below the title (+ fixed header), free width.
+        let (cols, rows, min_w) = match self.row_metrics() {
+            Some(rm) => (
+                None,
+                Cells {
+                    fixed: title_h as f32 + (rm.header_h + rm.pad_y * 2.0) * scale + slack,
+                    step: (rm.row_h * scale).max(1.0),
+                },
+                1,
+            ),
+            None => {
+                // A left tab column sits before the first column.
+                let cols = Cells {
+                    fixed: metrics.pad_x * 2.0 * scale + self.content_x as f32,
+                    step: (metrics.cell_w * scale).max(1.0),
+                };
+                (
+                    Some(cols),
+                    Cells {
+                        fixed: title_h as f32 + metrics.pad_y * 2.0 * scale + slack,
+                        step: (metrics.cell_h * scale).max(1.0),
+                    },
+                    (cols.fixed + cols.step).round() as i32,
+                )
+            }
+        };
+        // A single title keeps room for the start of the name (two characters and the ellipsis)
+        // beside what else sits in its row (its glyphs, a smart fence's count capsule, the
+        // chevron): at one icon column wide the title row showed only 「…」. A tab strip scrolls
+        // and a left tab column has its own width.
+        let title_min = if self.title_row_strip() || self.tabs_on_rail() {
+            0
+        } else {
+            (self.chrome.lone_title_min_width(
+                &self.title,
+                self.title_count.as_deref(),
+                self.style.title_size,
+                self.deco,
+            ) * scale)
+                .ceil() as i32
+        };
+        (cols, rows, min_w, title_min)
+    }
+
+    fn resize_rules(&self, cells: bool) -> (SizeRules, i32, i32) {
+        let (cols, rows, columns_min, title_min) = self.resize_metrics();
+        let scale = self.scale();
+        let min_w = columns_min.max(title_min);
+        // "按时间分组" interleaves header bands with the rows: no whole-row rhythm to keep.
+        let grouped = self.group_by_date && {
+            let (cw, _) = self.content_size_px();
+            self.layout(cw as f32 / scale).is_grouped()
+        };
+        let rules = SizeRules {
+            cols: cols.filter(|_| cells),
+            rows: (cells && !grouped).then_some(rows),
+            min_w,
+            min_h: (rows.fixed + rows.step).round() as i32,
+            rolled_h: self.rolled_up.then(|| self.rolled_h_px()),
+            // A tool fence has no rows of icons to fit.
+            fit_h: (!self.rolled_up && !self.shows_tool()).then(|| self.fitting_height_px()),
+        };
+        (rules, columns_min, title_min)
+    }
+}
+
 pub(super) fn on_sizing(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) -> Option<isize> {
     let HandlerCtx { view, behavior, .. } = h;
     // 「调整大小时按整行整列对齐」 (snapping.sizeToCells, Fences' "sized to even multiples of
@@ -1101,74 +1174,18 @@ pub(super) fn on_sizing(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize
     // edge lines up with another fence (the columns then share the rest of the width, the rest
     // of the height stays empty under the whole rows). Off, sizes are free (one column / one
     // row at least).
-    let cells = behavior.size_to_cells.get();
+    let cells = behavior.size_to_cells.get() && !snap_paused();
     let guard = view.try_borrow().ok()?;
     let v = guard.as_ref()?;
-    let scale = v.scale();
-    let metrics = v.grid_metrics();
-    // Above the rows: the title row, nothing beside a left tab column.
-    let title_h = v.head_px();
-    let slack = FIT_SLACK_PX as f32;
-    // Rows (List / Details): rows below the title (+ fixed header), free width.
-    let (cols, rows, min_w) = match v.row_metrics() {
-        Some(rm) => (
-            None,
-            Cells {
-                fixed: title_h as f32 + (rm.header_h + rm.pad_y * 2.0) * scale + slack,
-                step: (rm.row_h * scale).max(1.0),
-            },
-            1,
-        ),
-        None => {
-            // A left tab column sits before the first column.
-            let cols = Cells {
-                fixed: metrics.pad_x * 2.0 * scale + v.content_x as f32,
-                step: (metrics.cell_w * scale).max(1.0),
-            };
-            (
-                Some(cols),
-                Cells {
-                    fixed: title_h as f32 + metrics.pad_y * 2.0 * scale + slack,
-                    step: (metrics.cell_h * scale).max(1.0),
-                },
-                (cols.fixed + cols.step).round() as i32,
-            )
-        }
-    };
-    // A single title keeps room for the start of the name (two characters and the ellipsis)
-    // beside what else sits in its row (its glyphs, a smart fence's count capsule, the
-    // chevron): at one icon column wide the title row showed only 「…」. A tab strip scrolls
-    // and a left tab column has its own width.
-    let title_min = if v.title_row_strip() || v.tabs_on_rail() {
-        0
-    } else {
-        (v.chrome.lone_title_min_width(
-            &v.title,
-            v.title_count.as_deref(),
-            v.style.title_size,
-            v.deco,
-        ) * scale)
-            .ceil() as i32
-    };
-    let columns_min = min_w;
-    let min_w = min_w.max(title_min);
-    // "按时间分组" interleaves header bands with the rows: no whole-row rhythm to keep.
-    let grouped = v.group_by_date && {
-        let (cw, _) = v.content_size_px();
-        v.layout(cw as f32 / scale).is_grouped()
-    };
-    let rules = SizeRules {
-        cols: cols.filter(|_| cells),
-        rows: (cells && !grouped).then_some(rows),
-        min_w,
-        min_h: (rows.fixed + rows.step).round() as i32,
-        rolled_h: v.rolled_up.then(|| v.rolled_h_px()),
-        // A tool fence has no rows of icons to fit.
-        fit_h: (!v.rolled_up && !v.shows_tool()).then(|| v.fitting_height_px()),
-    };
+    let (rules, columns_min, title_min) = v.resize_rules(cells);
     drop(guard);
     // SAFETY: lParam is the RECT* being sized for this message.
     let rect = unsafe { &mut *(lparam as *mut RECT) };
+    let mut edges = SizingEdges::from_wmsz(wparam);
+    if rules.rolled_h.is_some() {
+        edges.top = false;
+        edges.bottom = false;
+    }
     // Once per size loop: the title's minimum, not the icon column's, holds the edge.
     let asked_w = rect.right - rect.left;
     if title_min > columns_min && asked_w < title_min && !TITLE_MIN_LOGGED.replace(true) {
@@ -1180,27 +1197,26 @@ pub(super) fn on_sizing(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize
             "sizing: the width stops where the title still shows the start of its name"
         );
     }
-    let others = if behavior.snapping.get() {
-        other_fence_rects(hwnd)
-    } else {
-        Vec::new()
-    };
+    let windows = other_windows(behavior, hwnd, &[]);
+    let others: Vec<_> = windows.iter().copied().map(window::window_rect).collect();
     let work = work_area_under(rect);
-    // Snapping on: edges line up with other fences (Alt held: free) and stop at them.
-    let near = behavior.snapping.get().then(|| Neighbours {
-        others: &others,
-        work: work.as_ref(),
-        gap: snap_gap_px(behavior.snap_gap_dip.get(), scale),
-        dist: (SNAP_DIST_DIP as f32 * scale) as i32,
-        align: !snap_paused(),
+    let raw = *rect;
+    // Hard stops are the actual edges. A preferred gutter must never become a minimum.
+    let plan = (behavior.snapping.get() && !snap_paused()).then(|| {
+        behavior.magnets.plan(
+            hwnd,
+            monitors::dpi_for_window(hwnd),
+            &[],
+            windows.into_iter(),
+        )
     });
-    let edges = SizingEdges::from_wmsz(wparam);
-    let guides = size_among(
+    constrain_size(
         rect,
         &window::window_rect(hwnd),
         edges,
         &rules,
-        near.as_ref(),
+        &others,
+        plan.as_ref(),
     );
     // A dragged edge stops at the work area (under the taskbar the fence could not be reached,
     // and a restart, which keeps saved rects inside the work area, would move it): the saved
@@ -1221,7 +1237,18 @@ pub(super) fn on_sizing(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize
             rect.left = rect.left.max(w.left).min(rect.right - rules.min_w);
         }
     }
-    show_guides(behavior, hwnd, &guides);
+    let mut guides = Vec::new();
+    if let Some(plan) = plan {
+        guides = plan.resize(raw, rect, edges, &rules, &others, work, false, |r| {
+            can_snap(r, raw, &others, work)
+                && others
+                    .iter()
+                    .all(|p| !crate::layout::clearance::overlaps(&r, p, 0))
+        });
+    } else {
+        behavior.magnets.reset();
+    }
+    show_distances(behavior, hwnd, *rect, &others, work, Some(edges), &guides);
     Some(1)
 }
 
@@ -1279,24 +1306,38 @@ pub(super) fn on_moving(
     rect.right = rect.left + w;
     rect.bottom = rect.top + h;
     if !group.is_empty() {
-        let scale = monitors::dpi_for_window(hwnd).max(96) as f32 / 96.0;
-        let snap = (behavior.snapping.get() && !snap_paused()).then(|| {
-            (
-                snap_gap_px(behavior.snap_gap_dip.get(), scale),
-                (SNAP_DIST_DIP as f32 * scale) as i32,
-            )
-        });
-        let others = fence_rects_outside(hwnd, &group);
-        let (placed, guides) = place_group(
+        let windows = other_windows(behavior, hwnd, &group);
+        let others: Vec<_> = windows.iter().copied().map(window::window_rect).collect();
+        let snap = if behavior.snapping.get() && !snap_paused() {
+            Some(behavior.magnets.plan(
+                hwnd,
+                monitors::dpi_for_window(hwnd),
+                &group,
+                windows.into_iter(),
+            ))
+        } else {
+            behavior.magnets.reset();
+            None
+        };
+        let (placed, guides, bounds) = place_group(
             rect,
             &rect_at_enter.get(),
             &group,
             &others,
             work_area_under,
             snap,
+            [false; 2],
         );
         move_members(&group, &placed);
-        show_guides(behavior, hwnd, &guides);
+        show_distances(
+            behavior,
+            hwnd,
+            bounds,
+            &others,
+            work_area_under(&bounds),
+            None,
+            &guides,
+        );
         return Some(1);
     }
     // Snapping and merging fight: the 8 px snap would hold the dragged fence
@@ -1304,14 +1345,7 @@ pub(super) fn on_moving(
     // Follow the cursor freely over a target, and while Alt is held.
     let mut guides = Vec::new();
     if behavior.snapping.get() && target == 0 && !snap_paused() {
-        // Snap to other fences and the work area (snapping.gapPx gap, 10 px capture).
-        let scale = monitors::dpi_for_window(hwnd).max(96) as f32 / 96.0;
-        guides = snap_rect(
-            rect,
-            hwnd,
-            snap_gap_px(behavior.snap_gap_dip.get(), scale),
-            (SNAP_DIST_DIP as f32 * scale) as i32,
-        );
+        guides = snap_rect(behavior, rect, hwnd, monitors::dpi_for_window(hwnd));
     }
     let (radius, hang) = view
         .try_borrow()

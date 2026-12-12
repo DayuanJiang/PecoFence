@@ -2955,13 +2955,15 @@ impl App {
                 pecofence_platform::desktop::is_visible(w.hwnd())
                     && !crate::anchor::is_desktop_fence(w.hwnd())
             })
-            .map(|(id, w)| {
+            .filter_map(|(id, w)| {
                 let r = w.rect();
                 let dx = (r.left - pt.0).max(pt.0 - (r.right - 1)).max(0);
                 let dy = (r.top - pt.1).max(pt.1 - (r.bottom - 1)).max(0);
-                (dx.max(dy), self.gap_px(w.hwnd()).max(4), *id)
+                let spacing = self.ctx.behavior.magnets.spacing(w.hwnd());
+                let scale = monitors::dpi_for_window(w.hwnd()).max(96) as f32 / 96.;
+                let [gx, gy] = spacing.pair(spacing, scale).map(|n| n.max(4));
+                (dx <= gx && dy <= gy).then_some((dx.max(dy), if dx > dy { gx } else { gy }, *id))
             })
-            .filter(|(far, gap, _)| far <= gap)
             .min_by_key(|(far, _, _)| *far);
         let (far, gap, host) = near?;
         let to = self.state.active_tab_of(host);

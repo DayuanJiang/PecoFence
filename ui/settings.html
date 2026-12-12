@@ -247,6 +247,12 @@
   #cornerEditor:not([hidden]) { display: flex; flex-basis: 100%; align-items: center; justify-content: flex-end; gap: 8px; }
   #cornerEditor .slider { flex: 0 1 200px; min-width: 0; }
   #cornerEditor .slider-track { padding-bottom: 0; }
+  .spacing-controls .card { min-height: 52px; }
+  .spacing-controls input[type=range] { width: clamp(80px, 16vw, 190px); accent-color: var(--accent); }
+  .spacing-controls input[type=number] { width: 76px; }
+  .spacing-controls .actions { font-size: 12px; color: var(--text2); }
+  #spacingAdvanced > summary { cursor: pointer; padding: 14px 16px; margin-bottom: 4px; border-radius: var(--r-card); background: var(--card); }
+  #spacingAdvanced > button { margin: 4px 0 12px; }
   #cornerNumber { width: 64px; }
   .slider-track { position: relative; width: 300px; max-width: 100%; padding-bottom: 14px; }
   .slider input { position: relative; z-index: 1; display: block; width: 100%; height: 32px; margin: 0; appearance: none; background: transparent; cursor: pointer; }
@@ -908,8 +914,12 @@
         <div class="card"><div class="l"><span class="ic">&#xE8E3;</span><div><div class="t">移动栅栏时吸附对齐</div><div class="s">拖动时吸附到其他栅栏、屏幕边缘和屏幕中线；按住 Alt 可暂时不吸附</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="snapping.enabled"></div></div>
         <div class="card child"><div class="l"><div><div class="t">显示对齐参考线</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="snapping.guideLines"></div></div>
       </div>
-      <div class="card"><div class="l"><span class="ic">&#xECA5;</span><div><div class="t">栅栏间距</div><div class="s">移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离</div></div></div>
-        <select data-bind="snapping.gapPx"><option value="0">0 px</option><option value="1">1 px</option><option value="2">2 px</option><option value="4">4 px</option><option value="8">8 px</option><option value="12">12 px</option><option value="16">16 px</option><option value="24">24 px</option><option value="32">32 px</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xECA5;</span><div><div class="t">栅栏间距</div><div class="s">用于吸附和自动布局。按住 Alt 可自由微调。</div></div></div>
+        <select data-bind="snapping.gapPx"><option value="0">0 DIP</option><option value="0.5">0.5 DIP</option><option value="1">1 DIP</option><option value="2">2 DIP</option><option value="4">4 DIP</option><option value="8">8 DIP</option><option value="12">12 DIP</option><option value="16">16 DIP</option><option value="24">24 DIP</option><option value="32">32 DIP</option></select></div>
+      <details id="spacingAdvanced"><summary>自定义间距与吸附</summary>
+        <div class="spacing-controls" id="smartSpacing"></div>
+        <button id="resetSpacing">重置间距与吸附参数</button>
+      </details>
       <div class="card"><div class="l"><span class="ic">&#xE80A;</span><div><div class="t">调整大小时按整行整列对齐</div><div class="s">宽度按整列、高度按整行；关闭后可自由调整大小，图标自动铺满</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="snapping.sizeToCells"></div></div>
     </section>
 
@@ -986,6 +996,7 @@
       <div class="card"><div class="l"><span class="ic">&#xE737;</span><div><div class="t">显示标题栏</div><div class="s">鼠标悬停时显示：平时隐藏标题栏，鼠标移到栅栏上才出现。不显示：栅栏没有标题栏，按住上边缘可以拖动栅栏；标签页排在顶部时，鼠标移上去仍会出现</div></div></div>
         <select id="fenceTitleOnHover" data-fence="titleOnHover"><option value="default">跟随常规设置</option><option value="always">始终显示</option><option value="hover">鼠标悬停时显示</option><option value="never">不显示</option></select></div>
       <h3>布局</h3>
+      <div id="fenceSpacingControls" class="spacing-controls"></div>
       <div id="fenceLayoutGroup">
       <div class="card"><div class="l"><span class="ic">&#xE8A9;</span><div><div class="t">视图</div></div></div>
         <select id="fenceLayout" data-fence="layout"><option value="icons">图标</option><option value="list">列表</option><option value="details">详细信息</option></select></div>
@@ -2062,11 +2073,12 @@
   });
 
   function bindAll() {
+    renderSmartSpacing();
     document.querySelectorAll('[data-bind]').forEach(el => {
       const path = el.dataset.bind;
       const root = path.startsWith('rules.') ? state.rules : state.settings;
       const p = path.startsWith('rules.') ? path.slice(6) : path;
-      const cur = get(root, p);
+      const cur = path === 'snapping.gapPx' ? globalGap() : get(root, p);
       if (el.classList.contains('toggle')) {
         el.classList.toggle('on', !!cur); el.setAttribute('aria-checked', String(!!cur));
         el.onclick = () => {
@@ -2083,14 +2095,22 @@
         } else {
           const value = String(cur);
           if (path === 'snapping.gapPx') {
-            ensureOption(el, value, tf("{0} px", cur));
-            // A gap that is no preset stands among the presets by its size: 5 px after 4 px.
+            ensureOption(el, value, value + " DIP");
+            // A gap that is no preset stands among the presets by its size: 5 DIP after 4 DIP.
             const custom = el.querySelector('[data-custom]');
             if (custom) el.insertBefore(custom, [...el.options].find(o => Number(o.value) > cur) || null);
           }
           el.value = value;
         }
-        el.onchange = () => { const v = el.value; set(root, p, isNaN(v) || v === '' ? v : Number(v)); commit(path); };
+        el.onchange = () => {
+          const v = el.value;
+          if (path === 'snapping.gapPx') {
+            root.snapping.gapHalf = !Number.isInteger(Number(v));
+            set(root, p, Math.floor(Number(v)));
+            renderSmartSpacing();
+          } else set(root, p, isNaN(v) || v === '' ? v : Number(v));
+          commit(path);
+        };
       } else if (el === defaultIconSize.input) {
         defaultIconSize.set(cur);
         defaultIconSize.onInput = v => { set(root, p, v); renderAppearance(); };
@@ -3053,6 +3073,7 @@
     body.style.display = fences.length ? '' : 'none';
     body.dataset.scope = f ? 'single' : 'batch';
     renderCornerRadius(f ? [f] : scope, !!f);
+    renderFenceSpacing(f ? [f] : scope, !!f);
     document.getElementById('fenceHostNote').style.display = f && (f.host || f.tabbed) ? '' : 'none';
     if (!f) {
       if (scope.length) renderBatchFenceOptions(scope);
@@ -3152,7 +3173,7 @@
   }
   const LOOKS_PROPS = ['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'cornerRadius', 'titleColor', 'titleSize', 'titleOnHover', 'textSize'];
   const LAYOUT_PROPS = ['layout', 'sort', 'reverse', 'foldersFirst', 'iconSize', 'spacingPx', 'labelLines', 'iconAlign'];
-  const SHARED_FENCE_PROPS = new Set(['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'cornerRadius', 'titleOnHover']);
+  const SHARED_FENCE_PROPS = new Set(['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'cornerRadius', 'fenceSpacing', 'titleOnHover']);
   const desktopIconsFence = f => f.kind === 'inbox' && f.desktopLayout && !f.tabbed;
   function fenceScope(order, fences) {
     if (fenceSel === 'all') return fences;
@@ -3161,13 +3182,176 @@
   }
   function batchFenceTargets(scope, prop) {
     const layout = LAYOUT_PROPS.includes(prop);
-    if (!layout && !LOOKS_PROPS.includes(prop)) return [];
-    const eligible = scope.filter(f => (prop === 'cornerRadius' || !desktopIconsFence(f)) && (!layout || !f.tool)
+    if (!layout && prop !== 'fenceSpacing' && !LOOKS_PROPS.includes(prop)) return [];
+    const eligible = scope.filter(f => (prop === 'cornerRadius' || prop === 'fenceSpacing' || !desktopIconsFence(f)) && (!layout || !f.tool)
       && (prop !== 'textSize' || ['note', 'script'].includes(f.tool?.kind))
       && (prop !== 'tintTitleOnly' || f.tint)
       && (prop !== 'transparentOnHover' || f.opacity === 'transparent'));
     return SHARED_FENCE_PROPS.has(prop) ? [...new Map(eligible.map(f => [windowOfFence(f), f])).values()] : eligible;
   }
+  // Numeric editors share one commit path. Dragging a slider changes its readout
+  // locally so a settings refresh cannot interrupt the pointer gesture.
+  function spacingControls(root) {
+    root.replaceChildren();
+    function row(id, label, description = '') {
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.innerHTML = '<div class="l"><div><label class="t" for="' + id + '">' + esc(label) +
+        '</label>' + (description ? '<div class="s">' + esc(description) + '</div>' : '') + '</div></div><div class="actions"></div>';
+      root.append(card);
+      return card.lastElementChild;
+    }
+    function number(id, label, value, apply, max = 64, step = 0.5) {
+      const actions = row(id, label);
+      const range = document.createElement('input'), input = document.createElement('input');
+      for (const el of [range, input]) {
+        Object.assign(el, { type: el === range ? 'range' : 'number', min: 0, max, step, value: value ?? '' });
+        el.setAttribute('aria-label', label);
+      }
+      input.id = id;
+      range.id = id + 'Range';
+      input.placeholder = t("不同设置");
+      range.hidden = value == null;
+      range.oninput = () => { input.value = range.value; };
+      range.onchange = () => apply(range.valueAsNumber);
+      input.onchange = () => {
+        if (input.value && input.validity.valid) apply(input.valueAsNumber);
+        else input.value = value ?? '';
+      };
+      input.onkeydown = e => {
+        if (e.key === 'Escape') input.value = value ?? '';
+        if (e.key === 'Enter' || e.key === 'Escape') input.blur();
+      };
+      actions.append(range, input, 'DIP');
+    }
+    function choice(id, label, value, choices, apply, hint) {
+      const select = document.createElement('select');
+      select.id = id;
+      for (const [key, text] of choices) select.add(new Option(text, key));
+      if (value == null) {
+        const option = new Option(t("不同设置"), '__mixed');
+        option.disabled = true;
+        select.prepend(option);
+      }
+      select.value = value ?? '__mixed';
+      select.onchange = () => apply(select.value);
+      row(id, label, hint).append(select);
+    }
+    function toggle(id, label, on, apply) {
+      const el = document.createElement('div');
+      Object.assign(el, { id, className: on ? 'toggle on' : 'toggle', tabIndex: 0 });
+      el.setAttribute('role', 'switch');
+      el.setAttribute('aria-checked', String(on));
+      el.setAttribute('aria-label', label);
+      el.onclick = () => apply(!on);
+      keyToggle(el);
+      row(id, label).append(el);
+    }
+    return { number, choice, toggle };
+  }
+
+  function globalGap() {
+    const s = state.settings.snapping;
+    return Math.min(64, Math.max(0, s.gapPx + (s.gapHalf ? 0.5 : 0)));
+  }
+  function renderSmartSpacing() {
+    const root = document.getElementById('smartSpacing');
+    const s = state.settings.snapping;
+    const key = JSON.stringify([s, state.locale]);
+    if (root.dataset.key === key) return;
+    root.dataset.key = key;
+    const p = { ...state.spacingDefaults, ...s.smart };
+    const { number, choice, toggle } = spacingControls(root);
+    const update = patch => {
+      state.settings.snapping.smart = { ...p, ...patch };
+      commit('snapping.smart');
+      renderSmartSpacing();
+    };
+    const gap = globalGap();
+    number('gapExact', t("栅栏间距"), gap, v => {
+      const s = state.settings.snapping;
+      s.gapPx = Math.floor(v);
+      s.gapHalf = !Number.isInteger(v);
+      commit('snapping.gapPx');
+      bindAll();
+    });
+    toggle('marginLinked', t("屏幕边距跟随栅栏间距"), p.screenMargin == null, on => update({ screenMargin: on ? null : gap }));
+    if (p.screenMargin != null) number('screenMargin', t("屏幕边距"), p.screenMargin, screenMargin => update({ screenMargin }), 128);
+    toggle('paddingAuto', t("根据图标自动设置组内边距"), p.padding == null, on => update({ padding: on ? null : 8 }));
+    if (p.padding != null) number('groupPadding', t("组内边距"), p.padding, padding => update({ padding }));
+    const levels = [[2, 4, t("弱吸附")], [3, 6, t("标准")], [6, 10, t("强吸附")]];
+    const match = levels.findIndex(([a, b]) => a === p.capture && b === p.release);
+    choice('snapLevel', t("吸附强度"), String(match), [...levels.map(([, , label], i) => [String(i), label]), ['-1', t("自定义…")]], v => {
+      if (v === '-1') document.getElementById('capture').focus();
+      else update({ capture: levels[v][0], release: levels[v][1] });
+    });
+    number('capture', t("吸附距离"), p.capture, capture => update({ capture, release: Math.max(capture, p.release) }), 32, 1);
+    number('release', t("脱离距离"), p.release, release => update({ release: Math.max(p.capture, release) }), 64, 1);
+    for (const [name, label] of [['edges', t("边缘对齐")], ['centers', t("中心对齐")], ['icons', t("对齐组内图标")],
+      ['gaps', t("吸附到设定间距")], ['distances', t("显示间距数值")]]) {
+      toggle('snap-' + name, label, p[name], on => update({ [name]: on }));
+    }
+    number('guideDistance', t("间距提示距离"), p.guideDistance, guideDistance => update({ guideDistance }), 256, 1);
+    choice('equalSpacing', t("等距吸附"), p.equal,
+      [['shortcut', t("仅按住 F8")], ['automatic', t("自动")], ['off', t("禁用等距吸附")]], equal => update({ equal }));
+    if (p.equal !== 'off') number('equalTolerance', t("等距容差"), p.equalTolerance, equalTolerance => update({ equalTolerance }), 64, 1);
+    document.getElementById('resetSpacing').onclick = () => {
+      const s = state.settings.snapping;
+      s.gapPx = 8;
+      s.gapHalf = false;
+      s.smart = { ...state.spacingDefaults };
+      commit('snapping.smart');
+      bindAll();
+    };
+  }
+
+  let spacingLinks = {};
+  function renderFenceSpacing(scope, single) {
+    const root = document.getElementById('fenceSpacingControls');
+    const entries = batchFenceTargets(scope, 'fenceSpacing').map(f => {
+      const id = windowOfFence(f), host = fenceById(id) || f;
+      const old = host.fenceSpacing ?? { mode: 'parent' };
+      const resolved = old.mode === 'custom' ? old : host.resolvedSpacing;
+      const gap = resolved?.gap ?? Array(2).fill(globalGap());
+      const padding = resolved?.padding ?? Array(4).fill(state.settings.snapping.smart?.padding ?? 8);
+      return { id, old, prop: 'fenceSpacing', custom: { mode: 'custom', gap, padding } };
+    });
+    root.hidden = !entries.length;
+    if (!entries.length) return;
+    const selection = JSON.stringify([fenceSel, entries.map(e => e.id)]);
+    if (spacingLinks.selection !== selection) spacingLinks = { selection };
+    const key = JSON.stringify([selection, entries, state.locale, spacingLinks]);
+    if (root.dataset.key === key) return;
+    root.dataset.key = key;
+    const { number, choice, toggle } = spacingControls(root);
+    const common = get => entries.every(e => get(e) === get(entries[0])) ? get(entries[0]) : null;
+    const apply = fn => {
+      const changes = entries.map(e => ({ ...e, value: fn(e.custom) }))
+        .filter(e => JSON.stringify(e.old) !== JSON.stringify(e.value));
+      if (single && changes.length) setFence(changes[0].id, 'fenceSpacing', changes[0].value);
+      else sendFenceBatch(changes);
+    };
+    const mode = common(e => e.old.mode);
+    choice('spacingMode', t("栅栏间距"), mode, [['parent', t("跟随父栅栏")], ['global', t("跟随常规设置")], ['custom', t("自定义…")]],
+      mode => apply(custom => mode === 'custom' ? custom : { mode }), t("最外层默认跟随常规设置。相邻栅栏采用较大的间距。"));
+    if (mode !== 'custom') return;
+    function sides(name, linkLabel, allLabel, labels) {
+      const uniform = entries.every(e => e.custom[name].every(n => n === e.custom[name][0]));
+      const linked = uniform && spacingLinks[name] !== false;
+      toggle('link-' + name, linkLabel, linked, on => {
+        spacingLinks[name] = on;
+        if (on) apply(c => ({ ...c, [name]: c[name].map(() => c[name][0]) }));
+        renderFenceSpacing(scope, single);
+      });
+      (linked ? [allLabel] : labels).forEach((label, i) => {
+        number(name + i, label, common(e => e.custom[name][i]), v => apply(c =>
+          ({ ...c, [name]: c[name].map((n, j) => linked || i === j ? v : n) })));
+      });
+    }
+    sides('gap', t("同步水平和垂直间距"), t("栅栏间距"), [t("水平间距"), t("垂直间距")]);
+    sides('padding', t("同步四边内边距"), t("组内边距"), [t("上内边距"), t("右内边距"), t("下内边距"), t("左内边距")]);
+  }
+
   function renderCornerRadius(scope, single) {
     const targets = batchFenceTargets(scope, 'cornerRadius');
     const preset = document.getElementById('cornerPreset'), editor = document.getElementById('cornerEditor');

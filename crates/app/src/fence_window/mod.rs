@@ -123,12 +123,14 @@ mod group;
 mod handler;
 mod hit;
 mod items;
+pub(crate) mod magnets;
 mod note_text;
 mod render;
 mod roll;
 mod scroll;
 mod selection;
 mod snap;
+mod spacing;
 mod state;
 mod tabs;
 #[cfg(test)]
@@ -193,7 +195,8 @@ pub struct Behavior {
     pub snapping: std::cell::Cell<bool>,
     /// Gap kept to other fences and the work-area edges while snapping, in DIPs
     /// (`snapping.gapPx`).
-    pub snap_gap_dip: std::cell::Cell<i32>,
+    pub(crate) fence_views: RefCell<HashMap<isize, std::rc::Weak<RefCell<Option<FenceViewState>>>>>,
+    pub(crate) magnets: magnets::Magnets,
     /// Resizing keeps whole icon columns and rows (`snapping.sizeToCells`).
     pub size_to_cells: std::cell::Cell<bool>,
     /// Alignment guides while dragging / resizing with snapping on (`snapping.guideLines`).
@@ -355,6 +358,15 @@ impl Behavior {
         !plain
     }
 
+    fn update_drag_guides(&self, update: impl FnOnce(&mut crate::drag_guides::DragGuides)) {
+        if let Ok(mut slot) = self.drag_guides.try_borrow_mut()
+            && let Some(guides) = slot.as_mut()
+        {
+            update(guides);
+            guides.restack(|hwnd| self.fence_views.borrow().contains_key(&(hwnd.0 as isize)));
+        }
+    }
+
     /// One frame of the drag feedback's fades (the alignment guides and the landing outline
     /// are layered windows: their alpha is a client tween, ticked by `App::on_frame`). Returns
     /// true while one is still on its way.
@@ -365,11 +377,7 @@ impl Behavior {
         {
             more |= preview.tick(now);
         }
-        if let Ok(mut guides) = self.drag_guides.try_borrow_mut()
-            && let Some(guides) = guides.as_mut()
-        {
-            more |= guides.tick(now);
-        }
+        self.update_drag_guides(|guides| more |= guides.tick(now));
         more
     }
 
@@ -517,13 +525,6 @@ impl Behavior {
     }
 }
 
-/// The snapping gap (`snapping.gapPx`, DIPs) in device px at `scale`, rounded. Every place
-/// that lines fences up takes it from here: cut off in some and rounded in others, a fence
-/// moved next to another sat 1 px closer than one sized to it (a gap of 3 at 150 %).
-pub fn snap_gap_px(gap_dip: i32, scale: f32) -> i32 {
-    (gap_dip as f32 * scale).round() as i32
-}
-
 /// A rectangle the user drew for a new fence, moved as a fence dragged there snaps: the
 /// snapping gap from a fence or screen edge it nearly touches, in line with an edge it nearly
 /// lines up with. Unchanged with snapping off.
@@ -534,10 +535,10 @@ pub fn snap_drawn_rect(behavior: &Behavior, rect: RECT) -> RECT {
         let scale = monitors::query(monitors::monitor_from_point(centre.0, centre.1))
             .map_or(1.0, |m| m.scale());
         snap_rect(
+            behavior,
             &mut snapped,
             HWND::default(),
-            snap_gap_px(behavior.snap_gap_dip.get(), scale),
-            (SNAP_DIST_DIP as f32 * scale) as i32,
+            (scale * 96.).round() as u32,
         );
     }
     tracing::debug!(drawn = ?rect, ?snapped, "drawn rectangle snapped for a new fence");

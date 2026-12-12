@@ -351,6 +351,64 @@ async function runTests() {
     assert(icons.filter(i => i === select().closest('.card').querySelector('.ic').textContent).length === 1, 'The card shares its icon with another card of the page');
     doc = await reset();
   });
+  await test('Fence gap smart controls keep fractional DIPs, ranges and independent guides', async () => {
+    doc = await reset();
+    const win = frame.contentWindow, s = () => current().settings.snapping;
+    current().spacingDefaults = { capture: 3, release: 6, guideDistance: 64, equalTolerance: 12, equal: 'shortcut',
+      edges: true, centers: true, icons: true, gaps: true, distances: true };
+    s().smart = { ...current().spacingDefaults };
+    win.testRefresh(); await settle();
+    doc.getElementById('spacingAdvanced').open = true;
+    change(doc, 'gapExact', '2.5'); await settle();
+    assert(s().gapPx === 2 && s().gapHalf && doc.querySelector('[data-bind="snapping.gapPx"]').value === '2.5', 'Half DIP lost');
+    change(doc, 'gapExact', '64.5'); await settle();
+    assert(s().gapPx === 2 && s().gapHalf, 'Invalid custom gap committed');
+    doc.getElementById('marginLinked').click();
+    change(doc, 'screenMargin', '17.5'); await settle();
+    change(doc, 'gapExactRange', '1'); await settle();
+    assert(s().gapPx === 1 && !s().gapHalf && s().smart.screenMargin === 17.5, 'Screen margin changed with unlinked gap');
+    change(doc, 'snapLevel', '2'); await settle();
+    assert(s().smart.capture === 6 && s().smart.release === 10, 'High strength preset');
+    change(doc, 'capture', '14'); await settle();
+    assert(s().smart.release === 14, 'Release must not be shorter than capture');
+    change(doc, 'equalSpacing', 'off'); await settle();
+    assert(!doc.getElementById('equalTolerance') && s().smart.equal === 'off', 'Equal spacing disabled');
+    doc.getElementById('snap-distances').click(); await settle();
+    assert(!s().smart.distances && s().guideLines, 'Independent distances');
+    doc.getElementById('resetSpacing').click(); await settle();
+    assert(s().gapPx === 8 && s().smart.capture === 3 && s().smart.equal === 'shortcut', 'Reset failed');
+    doc = await reset();
+  });
+  await test('Fence gap overrides on a single fence, mixed groups, undo, and All', async () => {
+    doc = await reset();
+    const win = frame.contentWindow, [a, tab, desktop, b] = win.testState.fences;
+    tab.hostId = a.id;
+    win.testState.fenceOrder = [{ kind: 'group', id: 'spacing', name: 'Spacing', members: [a.id, b.id] }];
+    win.testRefresh();
+    doc.querySelector('[data-page=fences]').click();
+    doc.querySelector('[data-fence-expand="spacing"]').click();
+    change(doc, 'fenceSel', a.id);
+    assert(doc.getElementById('spacingMode').value === 'parent', 'Older fences inherit');
+    change(doc, 'spacingMode', 'custom'); await settle();
+    change(doc, 'gap0', '4.5'); await settle();
+    assert(a.fenceSpacing.gap.join() === '4.5,4.5', 'Linked gaps');
+    doc.getElementById('link-gap').click();
+    change(doc, 'gap1', '10'); await settle();
+    doc.getElementById('link-padding').click();
+    change(doc, 'padding3', '2'); await settle();
+    assert(a.fenceSpacing.gap.join() === '4.5,10' && a.fenceSpacing.padding.join() === '8,8,8,2', 'Independent sides');
+    change(doc, 'fenceSel', 'spacing');
+    assert(doc.getElementById('spacingMode').value === '__mixed', 'Mixed mode missing');
+    change(doc, 'spacingMode', 'custom'); await settle();
+    change(doc, 'gap1', '12'); await settle();
+    assert(a.fenceSpacing.gap.join() === '4.5,12' && b.fenceSpacing.gap.join() === '8,12', 'Edited another axis');
+    doc.getElementById('toastUndo').click(); await settle();
+    assert(a.fenceSpacing.gap[1] === 10 && b.fenceSpacing.gap[1] === 8, 'Batch undo lost distinct values');
+    change(doc, 'fenceSel', 'all');
+    change(doc, 'spacingMode', 'global'); await settle();
+    assert(!tab.fenceSpacing && [a, desktop, b].every(f => f.fenceSpacing.mode === 'global'), 'All must deduplicate shared windows');
+    doc = await reset();
+  });
   await test('Fence gap shows custom values and posts small presets as numbers', async () => {
     doc = await reset();
     const win = frame.contentWindow;
@@ -360,18 +418,18 @@ async function runTests() {
       current().settings.snapping.gapPx = gap;
       win.testRefresh(); await settle();
       assert(select.value === String(gap), `Host gap ${gap} must stay selected, got "${select.value}"`);
-      assert(select.selectedOptions[0].textContent === `${gap} px`, 'Custom gap is missing its unit');
+      assert(select.selectedOptions[0].textContent === gap + " DIP", 'Custom gap is missing its unit');
       assert(select.querySelectorAll('[data-custom]').length === 1, 'Stale or duplicate custom gap');
       const sizes = [...select.options].map(o => Number(o.value));
       assert(sizes.every((v, i) => !i || sizes[i - 1] < v), `Gap ${gap} is out of order in the list: ${sizes}`);
     }
-    for (const gap of [1, 2, 0]) {
+    for (const gap of [0.5, 1, 2, 0]) {
       select.value = String(gap);
       assert(select.value === String(gap), `The ${gap} px preset is missing`);
       select.dispatchEvent(new win.Event('change', { bubbles: true }));
       await settle();
       const patch = win.testMessages.filter(m => m.type === 'patchSettings').at(-1);
-      assert(patch?.settings.snapping.gapPx === gap, `The ${gap} px preset must post a number`);
+      assert(patch?.settings.snapping.gapPx === Math.floor(gap) && !!patch.settings.snapping.gapHalf === !Number.isInteger(gap), `The ${gap} px preset must post a number`);
       win.testRefresh(); await settle();
       assert(select.value === String(gap) && !select.querySelector('[data-custom]'), 'The preset must replace the custom gap');
     }

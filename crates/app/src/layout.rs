@@ -1271,6 +1271,31 @@ pub mod clearance {
             .max()
     }
 
+    pub fn axis_span(r: RECT, axis: usize) -> [i32; 2] {
+        if axis == 0 {
+            [r.left, r.right]
+        } else {
+            [r.top, r.bottom]
+        }
+    }
+    pub fn expand(r: RECT, [x, y]: [i32; 2]) -> RECT {
+        RECT {
+            left: r.left - x,
+            right: r.right + x,
+            top: r.top - y,
+            bottom: r.bottom + y,
+        }
+    }
+    pub fn fits(r: &RECT, work: &RECT, occupied: &[RECT]) -> bool {
+        r.left < r.right
+            && r.top < r.bottom
+            && r.left >= work.left
+            && r.top >= work.top
+            && r.right <= work.right
+            && r.bottom <= work.bottom
+            && !occupied.iter().any(|other| overlaps(r, other, 0))
+    }
+
     /// True when `a` and `b` overlap by more than half a gap (fences snapped a gap apart, or
     /// touching, do not count).
     pub fn overlaps(a: &RECT, b: &RECT, gap: i32) -> bool {
@@ -1416,14 +1441,7 @@ pub mod clearance {
             return None;
         }
         let (w, h) = (rest.right - rest.left, rest.bottom - rest.top);
-        // The window may go only where the room it opens into stays in the work area (one
-        // taller than the work area opens from its top, as a restart places it).
-        let room = RECT {
-            left: work.left,
-            top: work.top,
-            right: (work.right - hang.0.max(0)).max(work.left + w),
-            bottom: (work.bottom - hang.1.max(0)).max(work.top + h),
-        };
+        let room = opening_room(rest, hang, work);
         nearest_free(rest, others, &room, gap)
             .or_else(|| {
                 (!on_screen).then(|| {
@@ -1440,13 +1458,103 @@ pub mod clearance {
             .filter(|spot| spot != rest)
     }
 
+    fn opening_room(rest: &RECT, hang: (i32, i32), work: &RECT) -> RECT {
+        // A panel taller than the work area opens from its top.
+        RECT {
+            right: (work.right - hang.0.max(0)).max(work.left + rest.right - rest.left),
+            bottom: (work.bottom - hang.1.max(0)).max(work.top + rest.bottom - rest.top),
+            ..*work
+        }
+    }
+
+    /// Give a released pair room to spring apart. Fall back to exact
+    /// clearance, then to the pre-contact position in a crowded work area.
+    pub fn rebound_spot(
+        rest: &RECT,
+        hang: (i32, i32),
+        others: &[RECT],
+        work: &RECT,
+        on_screen: bool,
+        gap: i32,
+        previous: RECT,
+    ) -> Option<RECT> {
+        if on_screen && others.iter().all(|other| apart(rest, other, gap)) {
+            return None;
+        }
+        let is_clear = |rect: &RECT| !others.iter().any(|other| overlaps(rect, other, 0));
+        let mut previous = RECT {
+            left: previous.left,
+            top: previous.top,
+            right: previous.left + rest.right - rest.left,
+            bottom: previous.top + rest.bottom - rest.top,
+        };
+        if !is_clear(&previous) {
+            previous = nearest_free(&previous, others, work, 0).unwrap_or(previous);
+        }
+        nearest_free_apart(rest, others, &opening_room(rest, hang, work), gap)
+            .filter(|spot| spot != rest && is_clear(spot))
+            .or_else(|| landing_spot(rest, hang, others, work, on_screen, 0).filter(is_clear))
+            .or_else(|| {
+                (!is_clear(rest) && is_clear(&previous) && previous != *rest).then_some(previous)
+            })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_release_separates_contact_inside_snap_tolerance() {
+        let rect = |left, right| RECT {
+            left,
+            top: 0,
+            right,
+            bottom: 80,
+        };
+        let held = rect(48, 102);
+        let other = rect(100, 200);
+        let work = rect(0, 240);
+        assert_eq!(landing_spot(&held, (0, 0), &[other], &work, true, 8), None);
+        for pressed in [held, rect(46, 100)] {
+            let spot = rebound_spot(&pressed, (0, 0), &[other], &work, true, 8, rect(28, 82))
+                .expect("separation");
+            assert!(spot.right <= other.left - 8);
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn an_already_clear_origin_is_used_if_the_current_work_area_is_full() {
+        let held = RECT {
+            left: 5,
+            top: 0,
+            right: 105,
+            bottom: 90,
+        };
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 110,
+            bottom: 90,
+        };
+        let previous = RECT {
+            left: -150,
+            top: 0,
+            right: -50,
+            bottom: 90,
+        };
+        assert_eq!(
+            rebound_spot(&held, (0, 0), &[work], &work, true, 8, previous),
+            Some(previous)
+        );
+    }
+
     /// One fence for [`pull_apart`].
     #[derive(Clone, Copy, Debug)]
     pub struct Resting {
         pub rect: RECT,
         /// Its monitor's work area.
         pub work: Option<RECT>,
-        pub gap: i32,
+        pub spacing: pecofence_core::ResolvedSpacing,
+        pub scale: f32,
+        pub margin: i32,
         /// Kept in this order: 0 for a fence at its own spot, higher for ones placed later.
         pub rank: u8,
         pub movable: bool,
@@ -1473,33 +1581,47 @@ pub mod clearance {
             (fences[i].rank, std::cmp::Reverse(area(r)), r.top, r.left)
         });
         let mut rects: Vec<RECT> = fences.iter().map(|f| f.rect).collect();
-        let mut kept: Vec<RECT> = Vec::new();
+        let mut kept: Vec<usize> = Vec::new();
         let mut moves = Vec::new();
         for i in order {
             let (f, r) = (&fences[i], rects[i]);
-            let covers = kept.iter().any(|k| overlaps(&r, k, f.gap));
+            let covers = kept.iter().any(|&k| overlaps(&r, &rects[k], 0));
             let Some(work) = f.work.filter(|_| covers && f.movable) else {
-                kept.push(r);
+                kept.push(i);
                 continue;
             };
-            let others: Vec<RECT> = (0..rects.len())
-                .filter(|&j| j != i)
-                .map(|j| rects[j])
-                .collect();
             let room = RECT {
                 right: (work.right - f.hang.0.max(0)).max(work.left + (r.right - r.left)),
                 bottom: (work.bottom - f.hang.1.max(0)).max(work.top + (r.bottom - r.top)),
                 ..work
             };
-            let spot = nearest_free(&r, &others, &room, f.gap)
-                .or_else(|| nearest_free(&r, &kept, &room, f.gap))
-                .or_else(|| nearest_free_shorter(&r, &others, &room, f.gap, f.min_h))
-                .or_else(|| nearest_free_shorter(&r, &kept, &room, f.gap, f.min_h));
+            // Resolve the same pair on the destination monitor as a manual drop.
+            let find = |padded: bool| {
+                let obstacle = |j: usize| {
+                    if padded {
+                        expand(rects[j], f.spacing.pair(fences[j].spacing, f.scale))
+                    } else {
+                        rects[j]
+                    }
+                };
+                let others: Vec<_> = (0..rects.len()).filter(|&j| j != i).map(obstacle).collect();
+                let fixed: Vec<_> = kept.iter().copied().map(obstacle).collect();
+                let room = if padded {
+                    expand(room, [-f.margin; 2])
+                } else {
+                    room
+                };
+                nearest_free(&r, &others, &room, 0)
+                    .or_else(|| nearest_free(&r, &fixed, &room, 0))
+                    .or_else(|| nearest_free_shorter(&r, &others, &room, 0, f.min_h))
+                    .or_else(|| nearest_free_shorter(&r, &fixed, &room, 0, f.min_h))
+            };
+            let spot = find(true).or_else(|| find(false));
             if let Some(spot) = spot {
                 rects[i] = spot;
                 moves.push((i, spot));
             }
-            kept.push(rects[i]);
+            kept.push(i);
         }
         moves
     }
@@ -1513,23 +1635,34 @@ pub mod clearance {
         pub bottom: Option<i32>,
     }
 
+    #[cfg(test)]
     pub fn sizing_limits(others: &[RECT], cur: &RECT, proposed: &RECT, gap: i32) -> EdgeLimits {
+        sizing_limits_by(others, cur, proposed, |_| [gap; 2])
+    }
+
+    pub fn sizing_limits_by(
+        others: &[RECT],
+        cur: &RECT,
+        proposed: &RECT,
+        gaps: impl Fn(usize) -> [i32; 2],
+    ) -> EdgeLimits {
         let mut l = EdgeLimits::default();
-        for o in others {
+        for (i, o) in others.iter().enumerate() {
+            let [x, y] = gaps(i);
             if spans_y(o, proposed) {
                 if o.left >= cur.right {
-                    l.right = Some(l.right.map_or(o.left - gap, |v| v.min(o.left - gap)));
+                    l.right = Some(l.right.map_or(o.left - x, |v| v.min(o.left - x)));
                 }
                 if o.right <= cur.left {
-                    l.left = Some(l.left.map_or(o.right + gap, |v| v.max(o.right + gap)));
+                    l.left = Some(l.left.map_or(o.right + x, |v| v.max(o.right + x)));
                 }
             }
             if spans_x(o, proposed) {
                 if o.top >= cur.bottom {
-                    l.bottom = Some(l.bottom.map_or(o.top - gap, |v| v.min(o.top - gap)));
+                    l.bottom = Some(l.bottom.map_or(o.top - y, |v| v.min(o.top - y)));
                 }
                 if o.bottom <= cur.top {
-                    l.top = Some(l.top.map_or(o.bottom + gap, |v| v.max(o.bottom + gap)));
+                    l.top = Some(l.top.map_or(o.bottom + y, |v| v.max(o.bottom + y)));
                 }
             }
         }
@@ -1700,7 +1833,12 @@ mod tests {
         let fence = |rect: pecofence_platform::RECT, rank| Resting {
             rect,
             work: Some(work),
-            gap: 10,
+            spacing: pecofence_core::ResolvedSpacing {
+                gap: [10.0; 2],
+                padding: None,
+            },
+            scale: 1.,
+            margin: 10,
             rank,
             movable: rank > 0,
             min_h: rect.bottom - rect.top,
@@ -1750,7 +1888,12 @@ mod tests {
         let fence = |rect: pecofence_platform::RECT, min_h| Resting {
             rect,
             work: Some(work),
-            gap: 12,
+            spacing: pecofence_core::ResolvedSpacing {
+                gap: [12.0; 2],
+                padding: None,
+            },
+            scale: 1.,
+            margin: 12,
             rank: 1,
             movable: true,
             min_h,

@@ -154,7 +154,8 @@ pub(super) const SHADOW_MIN_INTERVAL_MS: u128 = 40;
 pub(super) const SHADOW_FRAME_MS: u128 = 15;
 /// Hover-peek closes this long after the pointer left (no Fluent reference value).
 pub(super) const PEEK_CLOSE_MS: u32 = 400;
-pub(super) const SNAP_DIST_DIP: i32 = 10;
+#[cfg(test)]
+pub(super) const SNAP_DIST_DIP: i32 = 3;
 /// Tab header geometry (DIPs).
 pub(super) const TAB_MIN_W: f32 = 48.0;
 pub(super) const TAB_MAX_W: f32 = 160.0;

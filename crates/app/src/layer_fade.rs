@@ -72,12 +72,16 @@ impl FadingLayer {
 
     /// Shows the window (its bitmap is presented): fades in from where it stands.
     pub fn show(&mut self) {
-        if self.shown {
+        self.show_with_animation(true);
+    }
+
+    pub fn show_with_animation(&mut self, animate: bool) {
+        let animate = animate && sysparams::client_area_animation();
+        if self.shown && (animate || !self.fading) {
             return;
         }
         self.shown = true;
         let now = Instant::now();
-        let animate = sysparams::client_area_animation();
         let from = match (animate, self.window.is_visible()) {
             (false, _) => 1.0,
             (true, true) => self.value(now),
@@ -90,6 +94,12 @@ impl FadingLayer {
         if animate {
             self.frames.request();
         }
+    }
+
+    pub fn hide_now(&mut self) {
+        self.shown = false;
+        self.fading = false;
+        self.window.hide();
     }
 
     /// Fades the window out and hides it.

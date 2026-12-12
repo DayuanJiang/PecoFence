@@ -68,6 +68,7 @@ pub(super) const FENCE_PROPS: &[&str] = &[
     "excludeFromQuickHide",
     "opacity",
     "cornerRadius",
+    "fenceSpacing",
     "tint",
     "tintTitleOnly",
     "tabColor",
@@ -197,6 +198,7 @@ pub(super) enum FenceProp {
     /// None = the global default; otherwise a preset (`OPACITY_CLEAR` / `_SOLID` / `_NONE`).
     Opacity(Option<f32>),
     CornerRadius(Option<u8>),
+    FenceSpacing(pecofence_core::FenceSpacing),
     Tint(Option<[u8; 3]>),
     TintTitleOnly(bool),
     /// None = the tab's tint.
@@ -351,6 +353,16 @@ pub(super) fn parse_fence_prop(
                 _ => return Err(bad(ALLOWED)),
             })
         }
+        "fenceSpacing" => FenceProp::FenceSpacing(
+            serde_json::from_value::<pecofence_core::FenceSpacing>(value.clone())
+                .ok()
+                .filter(|s| s.valid())
+                .ok_or_else(|| {
+                    bad(&[
+                        "parent, global or custom gaps and padding from 0 to 64 in half DIP steps",
+                    ])
+                })?,
+        ),
         "cornerRadius" => FenceProp::CornerRadius(if value.is_null() {
             None
         } else {
@@ -976,6 +988,10 @@ impl App {
     pub(super) fn fence_options_json(&self, f: &pecofence_core::Fence) -> serde_json::Value {
         let host_id = self.state.host_of(f.id);
         let h = self.state.fence(host_id).unwrap_or(f);
+        let resolved = self.window_for(host_id).map_or_else(
+            || self.state.config.settings.snapping.global_spacing(),
+            |w| self.ctx.behavior.magnets.spacing(w.hwnd()),
+        );
         let (tint, _, _) = self.style_of(host_id);
         let (_, title_rgb, title_size) = self.style_of(f.id);
         let opacity = h.appearance.as_ref().and_then(|a| a.opacity);
@@ -1014,7 +1030,7 @@ impl App {
                 "titleIcon": !f.hide_title_icon,
             })
         });
-        let options = serde_json::json!({
+        let mut options = serde_json::json!({
             "id": f.id,
             "hostId": host_id,
             "title": f.title,
@@ -1073,6 +1089,9 @@ impl App {
                 s
             }),
         });
+        options["fenceSpacing"] = serde_json::json!(h.fence_spacing);
+        options["resolvedSpacing"] =
+            serde_json::json!({"gap":resolved.gap,"padding":resolved.padding.unwrap_or([8.;4])});
         options
     }
 
@@ -1169,6 +1188,7 @@ impl App {
         const PROPS: &[&str] = &[
             "opacity",
             "cornerRadius",
+            "fenceSpacing",
             "transparentOnHover",
             "tint",
             "tintTitleOnly",
@@ -1193,7 +1213,7 @@ impl App {
         let geometry_neutral = changes.is_some_and(|changes| {
             changes
                 .iter()
-                .all(|c| matches!(c["prop"].as_str(), Some("cornerRadius")))
+                .all(|c| matches!(c["prop"].as_str(), Some("cornerRadius" | "fenceSpacing")))
         });
         // 撤销 gives each window back its place and height too: spacing, name lines and icon
         // size fit a fence's height to its icons, the cell snap can move it left. A window moved
@@ -1247,7 +1267,7 @@ impl App {
                     // As after one change of the CLI: the fences below make room for this one
                     // (its final height, see `fits_at_once`) before the next grows, so the last
                     // one in a column is the one kept short.
-                    if !matches!(prop, "cornerRadius") {
+                    if !matches!(prop, "cornerRadius" | "fenceSpacing") {
                         self.reflow_pushed();
                     }
                 }
@@ -1352,6 +1372,21 @@ impl App {
             }
             FenceProp::ExcludeFromQuickHide(on) => self.set_fence_quick_hide_excluded(fence, on),
             FenceProp::Opacity(op) => self.set_fence_opacity(fence, op),
+            FenceProp::FenceSpacing(spacing) => {
+                let Some(f) = self
+                    .state
+                    .fence_mut(host)
+                    .filter(|f| f.fence_spacing != spacing)
+                else {
+                    return false;
+                };
+                f.fence_spacing = spacing;
+                self.state.mark_dirty();
+                self.schedule_save();
+                if !self.fits_at_once {
+                    self.sync_spacing();
+                }
+            }
             FenceProp::CornerRadius(radius) => {
                 self.state.set_corner_radius(host, radius);
                 self.apply_fence_corners(host);
